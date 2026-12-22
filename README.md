@@ -6,9 +6,9 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume and shows a shell in a window that the mouse moves by its title. The display, keyboard and mouse work; the desktop is the next piece of work.
+The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Still to come: tear-off menus, the dock, and files on the desktop.
 
-![X51 on the Mach5](Docs/first-screen.png)
+![X51 on the Mach5](Docs/desktop.png)
 
 ## Build and run
 
@@ -22,7 +22,7 @@ swift test -c release           # after ./build.sh
     --type 'uname -a\nls -l /\nshutdown\n'      # without a window, on the serial console
 ```
 
-The app's volume is `X51/Build/Desktop.img`. Every `./build.sh` makes it new, so files saved in X51 last until the next build. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
+The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and gives it each new build's `/System`, `/Apps` and `/dev`; everything else on it stays. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
 
 ## The computer
 
@@ -43,8 +43,17 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Kernel** (`X51/Kernel`): protected address spaces with copy-on-write `fork`, preemptive processes, signals, pipes, terminals, named ports, shared memory, `poll`. The kernel itself is not preempted.
 * **Strata** (`X51/Strata`): the file system. A volume is a tree of checksummed blocks and nothing in it is overwritten; a change becomes real in one step, when a new volume header is written. So a power cut leaves the last complete state, and keeping an old root keeps the whole volume as it was: a *layer*, readable under `/Layers`. Files have attributes.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
-* **Screen** (`X51/Programs/screen.c`): the display, pointer and keyboard, with a terminal in a window. Its typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
+* **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
+* **Toolkit** (`X51/Toolkit`): windows, buttons, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
+* **Apps** (`X51/Apps`): Terminal, Clock, Monitor and the Launcher that starts them.
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
+
+### Windows
+
+* The title is a button: hold it and drag. Near another window or an edge of the screen the window snaps to it, in both directions at once.
+* Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
+* The bottom right corner resizes; the red dot closes.
+* `windows` lists them from any shell.
 
 ## Tests
 

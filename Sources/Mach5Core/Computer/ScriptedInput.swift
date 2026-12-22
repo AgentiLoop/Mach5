@@ -28,15 +28,17 @@ extension Mach5Computer {
         }
     }
 
-    public func dragPointer(from start: (x: Int, y: Int), to end: (x: Int, y: Int)) throws {
+    public func dragPointer(from start: (x: Int, y: Int), to end: (x: Int, y: Int), button: UInt32 = 0) throws {
         input.movePointer(x: start.x, y: start.y)
         try run(Self.cyclesPerAction)
-        input.button(0, down: true)
+        input.button(button, down: true)
         for step in 1...20 {
             input.movePointer(x: start.x + (end.x - start.x) * step / 20, y: start.y + (end.y - start.y) * step / 20)
             try run(Self.cyclesPerAction)
         }
-        input.button(0, down: false)
+        input.button(button, down: false)
         try run(Self.cyclesPerAction * 10)
     }
+
+    public func click(x: Int, y: Int) throws { try dragPointer(from: (x, y), to: (x, y)) }
 }

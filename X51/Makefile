@@ -5,23 +5,29 @@ CC := $(LLVM)/clang --target=powerpc-unknown-elf -mcpu=750
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
 COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include
 KERNEL_FLAGS := $(COMMON) -msoft-float -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
-PROGRAM_FLAGS := $(COMMON) -fno-builtin -fno-strict-aliasing
+PROGRAM_FLAGS := $(COMMON) -IToolkit -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m elf32ppc --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Library/include/*.h Library/include/sys/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_OBJECTS := $(BUILD)/Kernel/Entry.o $(patsubst Kernel/%.c,$(BUILD)/Kernel/%.o,$(wildcard Kernel/*.c)) $(BUILD)/Kernel/Strata.o
 LIBRARY_OBJECTS := $(BUILD)/Library/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
+TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
+FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold)
+APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
-all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(BUILD)/Fonts/Meridian
+all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS)
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
-$(BUILD)/Fonts/Meridian: $(BUILD)/buildfont
+$(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7
+$(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4
+$(BUILD)/Fonts/MeridianBold: FONT_SHAPE := 0.8 2.0
+$(BUILD)/Fonts/%: $(BUILD)/buildfont
 	@mkdir -p $(@D)
-	$< $@
+	$< $@ $(FONT_SHAPE)
 
 $(BUILD)/BootROM.elf: $(BUILD)/BootROM/Reset.o $(BUILD)/BootROM/Boot.o BootROM/BootROM.ld
 	$(LINK) -T BootROM/BootROM.ld -o $@ $(filter %.o,$^)
@@ -47,8 +53,18 @@ $(BUILD)/Kernel/Strata.o: Strata/Strata.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 
-$(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) Library/Program.ld
-	$(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $<
+# What a program does not use of the library and toolkit is left out by the linker.
+$(BUILD)/Programs/% $(BUILD)/Apps/%: LINK_PROGRAM = $(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) $<
+$(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK_PROGRAM)
+$(BUILD)/Apps/%: $(BUILD)/Apps/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK_PROGRAM)
+$(BUILD)/Apps/%.o: Apps/%.c $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Toolkit/%.o: Toolkit/%.c $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 $(BUILD)/Programs/%.o: Programs/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@

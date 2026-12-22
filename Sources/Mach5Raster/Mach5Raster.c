@@ -181,7 +181,9 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
                 if (rightColumn >= command->sourceWidth) rightColumn = command->sourceWidth - 1;
                 uint32_t above = mixColors(loadPixel(upper + leftColumn * 4), loadPixel(upper + rightColumn * 4), portionX);
                 uint32_t below = mixColors(loadPixel(lower + leftColumn * 4), loadPixel(lower + rightColumn * 4), portionX);
-                uint32_t pixel = scalePixel(mixColors(above, below, portionY), opacity);
+                uint32_t strength = opacity;
+                if (rowIsRounded) strength = strength * cornerCoverage(x - command->destinationX, row, width, height, radius) / 255;
+                uint32_t pixel = scalePixel(mixColors(above, below, portionY), strength);
                 storePixel(destination, blendOver(pixel, loadPixel(destination)));
             }
             break;

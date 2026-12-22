@@ -1,0 +1,103 @@
+// Monitor: how busy the processor is, how full memory and the volume are, and who is at work.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "Toolkit.h"
+
+#define HISTORY_LENGTH 90
+#define MARGIN 14
+#define PROCESS_LIMIT 128
+
+static Window *window;
+static int history[HISTORY_LENGTH];     // percent, newest last
+static struct { int32_t process; uint32_t milliseconds; } before[PROCESS_LIMIT];
+static int beforeCount;
+static struct { char name[32]; int percent; uint32_t kilobytes; } busiest[PROCESS_LIMIT];
+static int busiestCount;
+static uint32_t lastSampleTime;
+static struct X51SystemInformation machine;
+static struct X51VolumeInformation volume;
+
+static int comparePercent(const void *left, const void *right) { return *(const int *)((const char *)right + 32) - *(const int *)((const char *)left + 32); }
+
+static void takeSample(void) {
+    static struct X51ProcessInformation processes[PROCESS_LIMIT];
+    int count = x51ListProcesses(processes, PROCESS_LIMIT), total = 0;
+    uint32_t now = x51Milliseconds(), elapsed = now - lastSampleTime ? now - lastSampleTime : 1;
+    lastSampleTime = now;
+    busiestCount = 0;
+    for (int index = 0; index < count; index++) {
+        uint32_t earlier = processes[index].processorMilliseconds;
+        for (int old = 0; old < beforeCount; old++) if (before[old].process == processes[index].process) earlier = before[old].milliseconds;
+        int used = (int)(processes[index].processorMilliseconds - earlier);
+        total += used;
+        if (processes[index].state == X51ProcessFinished) continue;
+        strlcpy(busiest[busiestCount].name, processes[index].name, sizeof busiest[0].name);
+        busiest[busiestCount].percent = (int)((uint32_t)used * 100 / elapsed);
+        busiest[busiestCount++].kilobytes = processes[index].memoryPages * 4;
+    }
+    beforeCount = count > 0 ? count : 0;
+    for (int index = 0; index < beforeCount; index++) { before[index].process = processes[index].process; before[index].milliseconds = processes[index].processorMilliseconds; }
+    if (busiestCount) qsort(busiest, (size_t)busiestCount, sizeof busiest[0], comparePercent);
+    memmove(history, history + 1, sizeof history - sizeof history[0]);
+    int percent = (int)((uint32_t)total * 100 / elapsed);
+    history[HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
+    x51SystemInformation(&machine);
+    x51VolumeInformation(&volume);
+    if (window) redrawWindow(window);
+}
+
+static void drawBar(const Surface *surface, int y, const char *label, uint32_t used, uint32_t total, const char *unit, uint32_t color) {
+    char text[48];
+    int width = surface->width - 2 * MARGIN, filled = total ? (int)((uint64_t)used * (uint32_t)(width - 2) / total) : 0;
+    snprintf(text, sizeof text, "%u of %u %s", used, total, unit);
+    drawText(&boldFont, surface, MARGIN, y, label, COLOR_INK);
+    drawText(&smallFont, surface, surface->width - MARGIN - textWidth(&smallFont, text), y, text, COLOR_INK_QUIET);
+    fill(surface, MARGIN, y + 20, width, 10, COLOR_EDGE)->cornerRadius = 5;
+    if (filled > 0) fill(surface, MARGIN + 1, y + 21, filled < 8 ? 8 : filled, 8, color)->cornerRadius = 4;
+}
+
+static void drawMonitor(Window *shown) {
+    const Surface *surface = &shown->surface;
+    char text[48];
+    int graphWidth = shown->width - 2 * MARGIN, graphHeight = 70, graphTop = 32;
+    fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
+    snprintf(text, sizeof text, "%d%%", history[HISTORY_LENGTH - 1]);
+    drawText(&boldFont, surface, MARGIN, 10, "Processor", COLOR_INK);
+    drawText(&smallFont, surface, shown->width - MARGIN - textWidth(&smallFont, text), 10, text, COLOR_INK_QUIET);
+    fill(surface, MARGIN, graphTop, graphWidth, graphHeight, COLOR_EDGE)->cornerRadius = 6;
+    for (int index = 0; index < HISTORY_LENGTH; index++) {
+        int left = MARGIN + 3 + index * (graphWidth - 6) / HISTORY_LENGTH, right = MARGIN + 3 + (index + 1) * (graphWidth - 6) / HISTORY_LENGTH;
+        int height = 1 + history[index] * (graphHeight - 8) / 100;
+        drawGradient(surface, left, graphTop + graphHeight - 3 - height, right - left - 1 > 0 ? right - left - 1 : 1, height, 0xFF7CC0FF, COLOR_ACCENT);
+    }
+    drawBar(surface, 112, "Memory", (machine.memoryBytes - machine.freeMemoryBytes) >> 20, machine.memoryBytes >> 20, "MB", COLOR_ACCENT);
+    uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
+    drawBar(surface, 152, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
+    int y = 194;
+    fill(surface, MARGIN, y, graphWidth, 1, COLOR_EDGE);
+    for (int index = 0; index < busiestCount && y + 26 < shown->height; index++) {
+        drawText(&smallFont, surface, MARGIN, y + 6, busiest[index].name, COLOR_INK);
+        snprintf(text, sizeof text, "%u KB", busiest[index].kilobytes);
+        drawText(&smallFont, surface, shown->width - MARGIN - 50 - textWidth(&smallFont, text), y + 6, text, COLOR_INK_QUIET);
+        snprintf(text, sizeof text, "%d%%", busiest[index].percent);
+        drawText(&smallFont, surface, shown->width - MARGIN - textWidth(&smallFont, text), y + 6, text, COLOR_INK);
+        y += 20;
+    }
+}
+
+int main(void) {
+    struct X51DisplayInformation display;
+    startApplication();
+    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    window = createWindow("Monitor", 300, 340, WindowStyleResizable);
+    window->smallestWidth = 240;
+    window->smallestHeight = 200;
+    window->x = (int)display.width - 460;
+    window->y = 360;
+    window->draw = drawMonitor;
+    takeSample();
+    repeatEvery(1000, takeSample);
+    runApplication();
+    return 0;
+}

@@ -34,7 +34,7 @@ void *x51MapShare(uint32_t share);
 int x51UnmapShare(void *memory);
 int x51PublishPort(const char *name);
 int x51ConnectPort(const char *name);
-int x51AcceptPort(int descriptor);
+int x51AcceptPort(int descriptor, int flags);     // flags: X51_OPEN_NONBLOCKING or 0
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
 int x51ControlDisplay(enum X51DisplayOperation operation, uint32_t argument);
 int x51SwitchPower(enum X51PowerAction action);

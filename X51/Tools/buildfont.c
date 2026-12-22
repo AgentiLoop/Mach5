@@ -1,7 +1,9 @@
 // Runs on the Mac at build time: draws Meridian, X51's own typeface, from its strokes and
 // writes it as antialiased coverage for /System/Fonts.
 //
-//   buildfont OUTPUT
+//   buildfont OUTPUT SCALE STROKE
+//
+// SCALE 1 gives cells 11 x 23; STROKE is the pen's width in pixels.
 //
 // A glyph is a set of strokes on a grid 8 wide. Points are two hexadecimal digits, x then y:
 // capitals reach from y 1 to the baseline at b, small letters start at 5 and tails end at e.
@@ -9,15 +11,14 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CELL_WIDTH 11
 #define CELL_HEIGHT 23
-#define UNIT_WIDTH 1.0
 #define UNIT_HEIGHT 1.5
 #define LEFT_MARGIN 1.5
 #define TOP_MARGIN 0.5
-#define STROKE_WIDTH 1.7
 #define SAMPLES 4
 #define FIRST_CHARACTER 32
 
@@ -44,6 +45,8 @@ static const char *const glyphs[95] = {
     "61~4143~4626~4649~4b6b", "404d", "21~4143~4666~4649~4b2b", "08~0547~8986"
 };
 
+static double scale, strokeWidth;
+
 typedef struct { double x, y; } Point;
 static Point segments[512][2];
 static int segmentCount;
@@ -60,7 +63,7 @@ static void readStrokes(const char *text) {
         if (*text == ' ') { hasPrevious = 0; text++; continue; }
         int bends = *text == '~';
         if (bends) text++;
-        Point point = { LEFT_MARGIN + digit(text[0]) * UNIT_WIDTH, TOP_MARGIN + digit(text[1]) * UNIT_HEIGHT };
+        Point point = { (LEFT_MARGIN + digit(text[0])) * scale, (TOP_MARGIN + digit(text[1]) * UNIT_HEIGHT) * scale };
         text += 2;
         if (bends) { control = point; hasControl = 1; continue; }
         if (hasPrevious && hasControl) {
@@ -86,7 +89,7 @@ static int isInked(double x, double y) {
         double dx = to.x - from.x, dy = to.y - from.y, length = dx * dx + dy * dy;
         double along = length > 0 ? ((x - from.x) * dx + (y - from.y) * dy) / length : 0;
         along = along < 0 ? 0 : along > 1 ? 1 : along;
-        double radius = length > 0 ? STROKE_WIDTH / 2 : STROKE_WIDTH * 0.7; // a point on its own is a dot
+        double radius = length > 0 ? strokeWidth / 2 : strokeWidth * 0.7; // a point on its own is a dot
         if (hypot(x - from.x - along * dx, y - from.y - along * dy) <= radius) return 1;
     }
     return 0;
@@ -95,14 +98,17 @@ static int isInked(double x, double y) {
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
 
 int main(int count, char **arguments) {
-    FILE *file = count == 2 ? fopen(arguments[1], "wb") : NULL;
-    if (!file) { fprintf(stderr, "usage: buildfont OUTPUT\n"); return 1; }
+    FILE *file = count == 4 ? fopen(arguments[1], "wb") : NULL;
+    if (!file) { fprintf(stderr, "usage: buildfont OUTPUT SCALE STROKE\n"); return 1; }
+    scale = atof(arguments[2]);
+    strokeWidth = atof(arguments[3]);
+    const int cellWidth = (int)lround(CELL_WIDTH * scale), cellHeight = (int)lround(CELL_HEIGHT * scale);
     putWord(file, 0x464F4E54); // 'FONT'
-    putWord(file, CELL_WIDTH); putWord(file, CELL_HEIGHT);
+    putWord(file, (uint32_t)cellWidth); putWord(file, (uint32_t)cellHeight);
     putWord(file, FIRST_CHARACTER); putWord(file, 95);
     for (int glyph = 0; glyph < 95; glyph++) {
         readStrokes(glyphs[glyph]);
-        for (int row = 0; row < CELL_HEIGHT; row++) for (int column = 0; column < CELL_WIDTH; column++) {
+        for (int row = 0; row < cellHeight; row++) for (int column = 0; column < cellWidth; column++) {
             int inked = 0;
             for (int sample = 0; sample < SAMPLES * SAMPLES; sample++)
                 inked += isInked(column + (sample % SAMPLES + 0.5) / SAMPLES, row + (sample / SAMPLES + 0.5) / SAMPLES);

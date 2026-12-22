@@ -212,6 +212,33 @@ public final class VolumeImage {
         return information
     }
 
+    /// Takes a directory away with everything in it.
+    public func removeTree(_ name: String, from directory: UInt32) throws {
+        let node = try lookup(name, in: directory)
+        if try information(of: node).mode & Self.kindMask == Self.kindDirectory {
+            for child in try entries(of: node).keys { try removeTree(child, from: node) }
+        }
+        try remove(name, from: directory)
+    }
+
+    /// Copies a file or a whole directory out of another volume, attributes included.
+    public func copyTree(_ name: String, from source: VolumeImage, node sourceNode: UInt32, into directory: UInt32) throws {
+        let information = try source.information(of: sourceNode), kind = information.mode & Self.kindMask
+        let node = try create(name, in: directory, kind: kind, permissions: information.mode & 0o7777, owner: information.owner,
+                              device: kind == Self.kindDevice ? information.parentOrDevice : 0)
+        if kind == Self.kindDirectory {
+            for (child, childNode) in try source.entries(of: sourceNode).sorted(by: { $0.key < $1.key }) {
+                try copyTree(child, from: source, node: childNode, into: node)
+            }
+        } else {
+            let contents = try source.contents(of: sourceNode)
+            guard try write(contents, to: node) == contents.count else { throw VolumeError(code: -28, operation: "copy \(name)") }
+        }
+        for attribute in try source.attributeNames(of: sourceNode) {
+            if let value = try source.attribute(attribute, of: sourceNode) { try setAttribute(attribute, of: node, to: value) }
+        }
+    }
+
     /// Copies a folder on this Mac into a directory of the volume, permissions included.
     /// Symbolic links are kept as links.
     public func importFolder(_ folder: URL, into directory: UInt32, owner: UInt32 = 0) throws {

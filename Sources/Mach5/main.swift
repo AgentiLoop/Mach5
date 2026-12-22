@@ -22,6 +22,8 @@ struct CommandLineOptions {
 
 let usage = """
 Mach5 create-volume --from FOLDER --image FILE [--name NAME] [--megabytes N]
+Mach5 update-volume --image FILE --system FILE
+    Gives a volume the system of another; everything else on it stays.
 Mach5 verify-volume --image FILE
 Mach5 window --rom FILE --disk FILE
     Runs in a window, with this Mac's keyboard and mouse.
@@ -38,6 +40,13 @@ func createVolume(_ options: inout CommandLineOptions) throws {
     let name = options.value("--name") ?? "Mach5", megabytes = options.value("--megabytes").flatMap(Int.init) ?? 256
     try options.finish()
     try SystemVolume.create(at: URL(fileURLWithPath: image), from: URL(fileURLWithPath: folder), name: name, megabytes: megabytes)
+}
+
+func updateVolume(_ options: inout CommandLineOptions) throws {
+    guard let image = options.value("--image"), let system = options.value("--system") else { throw EmulationError.configuration(usage) }
+    try options.finish()
+    let changed = try SystemVolume.update(URL(fileURLWithPath: image), from: URL(fileURLWithPath: system))
+    print(changed ? "Updated" : "Already up to date")
 }
 
 func verifyVolume(_ options: inout CommandLineOptions) throws -> Bool {
@@ -91,6 +100,7 @@ var options = CommandLineOptions(Array(CommandLine.arguments.dropFirst()))
 do {
     switch options.next() {
     case "create-volume": try createVolume(&options)
+    case "update-volume": try updateVolume(&options)
     case "verify-volume": if !(try verifyVolume(&options)) { exit(1) }
     case "run": try runComputer(&options)
     case "window": try runInWindow(&options)
@@ -98,7 +108,8 @@ do {
         // Opened as an application: build.sh wrote down where its parts are.
         guard let rom = Bundle.main.object(forInfoDictionaryKey: "Mach5ROM") as? String,
               let disk = Bundle.main.object(forInfoDictionaryKey: "Mach5Disk") as? String else { print(usage); break }
-        try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk))
+        let system = Bundle.main.object(forInfoDictionaryKey: "Mach5System") as? String
+        try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), system: system.map { URL(fileURLWithPath: $0) })
     default: print(usage)
     }
 } catch {

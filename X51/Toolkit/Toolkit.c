@@ -1,0 +1,314 @@
+#include "Toolkit.h"
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+Font textFont, smallFont, boldFont;
+
+static int server = -1;
+static Window *allWindows;
+static uint32_t nextWindowNumber = 1;
+
+#define WATCH_LIMIT 8
+static struct { int descriptor; void (*ready)(int descriptor); } watches[WATCH_LIMIT];
+static int watchCount;
+#define TIMER_LIMIT 8
+static struct { uint32_t period, dueTime; void (*action)(void); } timers[TIMER_LIMIT];
+static int timerCount;
+
+static void stopWith(const char *what, int status) {
+    fprintf(stderr, "%s: %s\n", what, strerror(-status));
+    exit(1);
+}
+
+void startApplication(void) {
+    signal(SIGPIPE, SIG_IGN);
+    // The server may only just be starting.
+    for (int attempt = 0; (server = x51ConnectPort(WINDOW_PORT)) < 0; attempt++) {
+        if (attempt == 50) stopWith("window server", server);
+        x51Sleep(100);
+    }
+    int status = loadFont(&textFont, "/System/Fonts/Meridian");
+    if (status == 0) status = loadFont(&smallFont, "/System/Fonts/MeridianSmall");
+    if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
+    if (status < 0) stopWith("fonts", status);
+}
+
+static void sendMessage(const struct WindowMessage *message) {
+    if (write(server, message, sizeof *message) != sizeof *message) exit(0); // the desktop has gone
+}
+
+// MARK: - Windows
+
+Window *createWindow(const char *title, int width, int height, unsigned style) {
+    Window *window = calloc(1, sizeof *window), **link = &allWindows;
+    if (!window) stopWith("window", -X51ErrorOutOfMemory);
+    window->number = nextWindowNumber++;
+    strlcpy(window->title, title, sizeof window->title);
+    window->style = style;
+    window->x = window->y = WINDOW_ANYWHERE;
+    window->width = width;
+    window->height = height;
+    window->smallestWidth = window->smallestHeight = WINDOW_SMALLEST;
+    window->isStale = 1;
+    while (*link) link = &(*link)->next;
+    *link = window;
+    return window;
+}
+
+void closeWindow(Window *window) {
+    if (window->isOpen) sendMessage(&(struct WindowMessage){ .kind = WindowClose, .window = window->number });
+    for (Window **link = &allWindows; *link; link = &(*link)->next) if (*link == window) { *link = window->next; break; }
+    while (window->buttons) { Button *button = window->buttons; window->buttons = button->next; free(button); }
+    releaseSurface(&window->surface);
+    free(window);
+}
+
+void redrawWindow(Window *window) { window->isStale = 1; }
+
+void retitleWindow(Window *window, const char *title) {
+    if (strncmp(window->title, title, WINDOW_LONGEST_TITLE) == 0) return;
+    strlcpy(window->title, title, sizeof window->title);
+    if (!window->isOpen) return;
+    struct WindowMessage message = { .kind = WindowRetitle, .window = window->number };
+    strlcpy(message.text, title, sizeof message.text);
+    sendMessage(&message);
+}
+
+Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button)) {
+    Button *button = calloc(1, sizeof *button);
+    if (!button) stopWith("button", -X51ErrorOutOfMemory);
+    button->frame = (Rectangle){ x, y, width, height };
+    strlcpy(button->label, label, sizeof button->label);
+    button->action = action;
+    button->next = window->buttons;
+    window->buttons = button;
+    redrawWindow(window);
+    return button;
+}
+
+static void drawButton(const Window *window, const Button *button) {
+    Rectangle frame = button->frame;
+    int sunk = button->isPressed && button->isUnderPointer;
+    uint32_t top = sunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF4A5C78 : 0xFF3D4D67, bottom = sunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF33425A : 0xFF2A374C;
+    fill(&window->surface, frame.x, frame.y, frame.width, frame.height, COLOR_EDGE)->cornerRadius = 7;
+    drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
+    if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, 0x40404040);
+    drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, button->label, COLOR_INK);
+}
+
+static void drawWindow(Window *window) {
+    window->changed = (Rectangle){ 0, 0, window->width, window->height };
+    if (window->draw) window->draw(window);
+    for (Button *button = window->buttons; button; button = button->next) drawButton(window, button);
+    int status = finishDrawing();
+    if (status < 0) stopWith("drawing", status);
+    window->isStale = window->needsEverything = 0;
+}
+
+static void replaceSurface(Window *window) {
+    Surface surface = createSurface(window->width, window->height, 4);
+    if (!surface.memory) stopWith("window", -X51ErrorOutOfMemory);
+    releaseSurface(&window->surface);
+    window->surface = surface;
+    window->needsEverything = 1;
+    if (window->resized) window->resized(window);
+}
+
+static void showWindow(Window *window) {
+    struct WindowMessage message = { .window = window->number };
+    if (!window->isOpen) {
+        replaceSurface(window);
+        drawWindow(window);
+        message.kind = WindowOpen;
+        message.value = window->surface.share;
+        message.detail = window->style;
+        message.x = window->x; message.y = window->y; message.width = window->width; message.height = window->height;
+        strlcpy(message.text, window->title, sizeof message.text);
+        window->isOpen = 1;
+    } else {
+        drawWindow(window);
+        if (isEmpty(window->changed)) return;
+        message.kind = WindowChanged;
+        message.x = window->changed.x; message.y = window->changed.y; message.width = window->changed.width; message.height = window->changed.height;
+        window->awaitsShown = 1;
+    }
+    sendMessage(&message);
+}
+
+static void takeSize(Window *window, int width, int height) {
+    if (width < window->smallestWidth) width = window->smallestWidth;
+    if (height < window->smallestHeight) height = window->smallestHeight;
+    if (window->fitSize) window->fitSize(window, &width, &height);
+    if (width != window->width || height != window->height) {
+        window->width = width;
+        window->height = height;
+        replaceSurface(window);
+        drawWindow(window);
+    }
+    sendMessage(&(struct WindowMessage){ .kind = WindowContents, .window = window->number, .value = window->surface.share, .width = width, .height = height });
+}
+
+// MARK: - Events
+
+static int contains(Rectangle rectangle, int x, int y) {
+    return x >= rectangle.x && x < rectangle.x + rectangle.width && y >= rectangle.y && y < rectangle.y + rectangle.height;
+}
+
+static void handlePointer(Window *window, const struct WindowMessage *message) {
+    int x = message->x, y = message->y;
+    Button *pressed = window->trackedButton;
+    for (Button *button = window->buttons; button; button = button->next) {
+        int isUnder = message->kind != WindowPointerLeft && contains(button->frame, x, y) && (!pressed || pressed == button);
+        if (isUnder != button->isUnderPointer) { button->isUnderPointer = isUnder; redrawWindow(window); }
+        if (isUnder && message->kind == WindowButtonDown && message->value == 0) {
+            button->isPressed = 1;
+            window->trackedButton = pressed = button;
+            redrawWindow(window);
+        }
+    }
+    if (!pressed) { if (window->pointerEvent) window->pointerEvent(window, message->kind, x, y, message->value); return; }
+    if (message->kind != WindowButtonUp || message->value != 0) return;
+    window->trackedButton = NULL;
+    pressed->isPressed = 0;
+    redrawWindow(window);
+    if (pressed->isUnderPointer && pressed->action) pressed->action(window, pressed);
+}
+
+static void handleMessage(const struct WindowMessage *message) {
+    Window *window = allWindows;
+    while (window && window->number != message->window) window = window->next;
+    if (!window) return;
+    switch (message->kind) {
+    case WindowKeyDown: if (window->keyPressed) window->keyPressed(window, message->value, message->detail); break;
+    case WindowPointerMoved: case WindowPointerLeft: case WindowButtonDown: case WindowButtonUp: handlePointer(window, message); break;
+    case WindowScrolled: if (window->scrolled) window->scrolled(window, (int)message->value); break;
+    case WindowFocusChanged:
+        window->isFocused = message->value != 0;
+        if (window->focusChanged) window->focusChanged(window);
+        break;
+    case WindowCloseWanted: if (window->closeWanted) window->closeWanted(window); else closeWindow(window); break;
+    case WindowSizeWanted: takeSize(window, message->width, message->height); break;
+    case WindowShown: window->awaitsShown = 0; break;
+    default: break;
+    }
+}
+
+static void readServer(void) {
+    struct WindowMessage messages[64];
+    ssize_t byteCount = read(server, messages, sizeof messages);
+    if (byteCount <= 0 && errno != EINTR) exit(0);
+    int count = (int)(byteCount / (ssize_t)sizeof messages[0]);
+    for (int index = 0; index < count; index++) {
+        // Of several moves in a row only the last matters.
+        if (messages[index].kind == WindowPointerMoved && index + 1 < count && messages[index + 1].kind == WindowPointerMoved
+            && messages[index + 1].window == messages[index].window) continue;
+        handleMessage(&messages[index]);
+    }
+}
+
+void watchDescriptor(int descriptor, void (*ready)(int descriptor)) {
+    int index = 0;
+    while (index < watchCount && watches[index].descriptor != descriptor) index++;
+    if (!ready) { if (index < watchCount) watches[index] = watches[--watchCount]; return; }
+    if (index == WATCH_LIMIT) stopWith("watch", -X51ErrorTooManyFiles);
+    if (index == watchCount) watchCount++;
+    watches[index].descriptor = descriptor;
+    watches[index].ready = ready;
+}
+
+void repeatEvery(uint32_t milliseconds, void (*action)(void)) {
+    if (timerCount == TIMER_LIMIT) stopWith("timer", -X51ErrorTooManyFiles);
+    timers[timerCount].period = milliseconds;
+    timers[timerCount].dueTime = x51Milliseconds() + milliseconds;
+    timers[timerCount++].action = action;
+}
+
+// Runs what is due; milliseconds until the next, or -1.
+static int runTimers(void) {
+    int shortest = -1;
+    for (int index = 0; index < timerCount; index++) {
+        int remaining = (int)(timers[index].dueTime - x51Milliseconds());
+        if (remaining <= 0) {
+            timers[index].dueTime += timers[index].period;
+            if ((int)(timers[index].dueTime - x51Milliseconds()) <= 0) timers[index].dueTime = x51Milliseconds() + timers[index].period; // far behind: start over
+            timers[index].action();
+            remaining = (int)(timers[index].dueTime - x51Milliseconds());
+            if (remaining < 1) remaining = 1;
+        }
+        if (shortest < 0 || remaining < shortest) shortest = remaining;
+    }
+    return shortest;
+}
+
+void runApplication(void) {
+    while (allWindows) {
+        int timeout = runTimers();
+        for (Window *window = allWindows; window; window = window->next) if (window->isStale && !window->awaitsShown) showWindow(window);
+        struct X51PollEntry entries[1 + WATCH_LIMIT] = { { server, X51_POLL_READ, 0 } };
+        int count = 1;
+        for (; count <= watchCount; count++) entries[count] = (struct X51PollEntry){ watches[count - 1].descriptor, X51_POLL_READ, 0 };
+        int readyCount = x51Poll(entries, (uint32_t)count, timeout);
+        if (readyCount < 0 && readyCount != -X51ErrorInterrupted) stopWith("waiting", readyCount);
+        if (readyCount <= 0) continue;
+        if (entries[0].ready) readServer();
+        for (int entry = 1; entry < count; entry++) {
+            if (!entries[entry].ready) continue;
+            for (int index = 0; index < watchCount; index++) if (watches[index].descriptor == entries[entry].descriptor) { watches[index].ready(entries[entry].descriptor); break; }
+        }
+    }
+}
+
+int textForKey(uint32_t usage, uint32_t modifiers, char text[8]) {
+    static const char digits[] = "1234567890", shiftedDigits[] = "!@#$%^&*()";
+    static const char marks[] = "-=[]\\\\;'`,./", shiftedMarks[] = "_+{}||:\"~<>?"; // usages 2d ... 38
+    static const char keypad[] = "/*-+\r1234567890.";                            // usages 54 ... 63
+    int isShifted = (modifiers & X51_MODIFIER_SHIFT) != 0;
+    const char *sequence = NULL;
+    if (usage >= 0x04 && usage <= 0x1D) {
+        text[0] = (char)('a' + usage - 0x04);
+        if (modifiers & X51_MODIFIER_CONTROL) text[0] -= 'a' - 1;
+        else if (isShifted != ((modifiers & X51_MODIFIER_CAPS_LOCK) != 0)) text[0] -= 'a' - 'A';
+        return 1;
+    }
+    if (usage >= 0x1E && usage <= 0x27) { text[0] = (isShifted ? shiftedDigits : digits)[usage - 0x1E]; return 1; }
+    if (usage >= 0x2D && usage <= 0x38) { text[0] = (isShifted ? shiftedMarks : marks)[usage - 0x2D]; return 1; }
+    if (usage >= 0x54 && usage <= 0x63) { text[0] = keypad[usage - 0x54]; return 1; }
+    switch (usage) {
+    case 0x28: sequence = "\r"; break;
+    case 0x29: sequence = "\x1b"; break;
+    case 0x2A: sequence = "\x7f"; break;
+    case 0x2B: sequence = "\t"; break;
+    case 0x2C: sequence = " "; break;
+    case 0x4A: sequence = "\x1b[H"; break;
+    case 0x4C: sequence = "\x1b[3~"; break;
+    case 0x4D: sequence = "\x1b[F"; break;
+    case 0x4F: sequence = "\x1b[C"; break;
+    case 0x50: sequence = "\x1b[D"; break;
+    case 0x51: sequence = "\x1b[B"; break;
+    case 0x52: sequence = "\x1b[A"; break;
+    default: return 0;
+    }
+    return (int)strlcpy(text, sequence, 8);
+}
+
+int launchProgram(const char *path) {
+    const char *slash = strrchr(path, '/');
+    int process = fork();
+    if (process == 0) {
+        // Its parent ends at once, so the first process takes it in when it ends.
+        if (fork() != 0) _exit(0);
+        setpgid(0, 0);
+        signal(SIGPIPE, SIG_DFL);
+        execve(path, (char *[]){ (char *)(slash ? slash + 1 : path), NULL }, environ);
+        perror(path);
+        _exit(1);
+    }
+    if (process < 0) return -errno;
+    waitpid(process, NULL, 0);
+    return process;
+}

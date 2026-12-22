@@ -1,0 +1,79 @@
+// The X51 toolkit: windows, buttons and the loop that keeps a program's windows alive.
+#ifndef TOOLKIT_H
+#define TOOLKIT_H
+
+#include "Drawing.h"
+#include "WindowProtocol.h"
+
+#define COLOR_PAPER         0xFF1B2433u
+#define COLOR_PAPER_RAISED  0xFF263246u
+#define COLOR_EDGE          0xFF0B111Au
+#define COLOR_INK           0xFFE8EDF4u
+#define COLOR_INK_QUIET     0xFF93A1B5u
+#define COLOR_ACCENT        0xFF4F9BE8u
+#define COLOR_ACCENT_WARM   0xFFF2B04Au
+
+extern Font textFont, smallFont, boldFont;
+
+typedef struct Window Window;
+
+typedef struct Button {
+    Rectangle frame;
+    char label[32];
+    void (*action)(Window *window, struct Button *button);
+    int tag;                            // for the program's own use
+    int isPressed, isUnderPointer;
+    struct Button *next;
+} Button;
+
+// Every function a window has may be NULL.
+struct Window {
+    uint32_t number;
+    char title[WINDOW_LONGEST_TITLE + 1];
+    unsigned style;
+    int x, y;                           // where to open; WINDOW_ANYWHERE leaves it to the server
+    int width, height;
+    int smallestWidth, smallestHeight;
+    Surface surface;
+    int isFocused;
+    int needsEverything;                // draw must draw it all: the surface is new
+    void *context;
+
+    // Draws into `surface`. It may set `changed` to less than the whole window.
+    void (*draw)(Window *window);
+    Rectangle changed;
+    void (*keyPressed)(Window *window, uint32_t usage, uint32_t modifiers);
+    void (*pointerEvent)(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button);
+    void (*scrolled)(Window *window, int lines);
+    void (*fitSize)(Window *window, int *width, int *height);   // may change a wanted size
+    void (*resized)(Window *window);    // before the first drawing at a new size
+    void (*focusChanged)(Window *window);
+    void (*closeWanted)(Window *window);    // NULL: it closes
+
+    Button *buttons, *trackedButton;
+    int isOpen, isStale, awaitsShown;
+    Window *next;
+};
+
+// Connects to the window server and loads the typefaces. Ends the program if it cannot.
+void startApplication(void);
+// Opens once the loop runs, so that the functions can be set first.
+Window *createWindow(const char *title, int width, int height, unsigned style);
+void closeWindow(Window *window);
+void redrawWindow(Window *window);
+void retitleWindow(Window *window, const char *title);
+Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
+
+// Calls `ready` when there is something to read; a NULL one stops that.
+void watchDescriptor(int descriptor, void (*ready)(int descriptor));
+// Calls `action` every so many milliseconds.
+void repeatEvery(uint32_t milliseconds, void (*action)(void));
+// Until the last window has closed.
+void runApplication(void);
+
+// The bytes a key sends to a program on a terminal; how many, up to 7.
+int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
+// Starts a program on its own; its process or a negated X51Error.
+int launchProgram(const char *path);
+
+#endif

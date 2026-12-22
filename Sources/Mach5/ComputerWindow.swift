@@ -211,15 +211,34 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     }
 }
 
+/// Attaches the owner's disk, made from `system` the first time and given its system files
+/// whenever those are newer; what the owner keeps on it stays.
+private func attachDisk(_ disk: URL, system: URL?, to computer: Mach5Computer) throws {
+    if let system {
+        if !FileManager.default.fileExists(atPath: disk.path) { try FileManager.default.copyItem(at: system, to: disk) }
+        try computer.storage.attach(image: disk)    // first, so that nobody else is using it
+        try SystemVolume.update(disk, from: system)
+    } else {
+        try computer.storage.attach(image: disk)
+    }
+}
+
 /// Starts the computer in a window; returns only by ending the program.
-func showComputer(rom: URL, disk: URL) throws {
+func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.regular)
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
-    try computer.storage.attach(image: disk)
+    do { try attachDisk(disk, system: system, to: computer) } catch {
+        guard system != nil else { throw error }
+        let alert = NSAlert()
+        alert.messageText = "The Mach5 cannot start"
+        alert.informativeText = "\(error)"
+        alert.runModal()
+        throw error
+    }
     computer.compilesBlocks = true
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
-    let application = NSApplication.shared
-    application.setActivationPolicy(.regular)
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()
     applicationMenu.addItem(withTitle: "Hide Mach5", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     applicationMenu.addItem(withTitle: "Quit Mach5", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

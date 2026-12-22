@@ -1,4 +1,4 @@
-// The first process: gives the console a shell and the display its program, and takes in
+// The first process: gives the console a shell and starts the window server, and takes in
 // processes whose parents ended.
 #include <fcntl.h>
 #include <stdio.h>
@@ -25,17 +25,17 @@ static int start(const char *path, char *name, int user, int takesConsole) {
 }
 
 static int startShell(void) { return start("/System/Programs/sh", "sh", 0, 1); }
-static int startScreen(void) { return start("/System/Programs/screen", "screen", DESKTOP_USER, 0); }
+static int startWindows(void) { return start("/System/Programs/windowserver", "windowserver", DESKTOP_USER, 0); }
 
 int main(void) {
     open("/dev/console", O_RDWR);
     dup2(0, 1);
     dup2(0, 2);
-    int shell = startShell(), screen = startScreen();
+    int shell = startShell(), windows = startWindows();
     for (;;) {
         int status, process = wait(&status);
         if (process == shell) shell = startShell();
-        else if (process == screen) { sleep(1); screen = startScreen(); }
+        else if (process == windows) { sleep(1); windows = startWindows(); }
         else if (process < 0) sleep(1);
     }
 }

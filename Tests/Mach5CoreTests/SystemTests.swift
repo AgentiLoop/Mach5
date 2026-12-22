@@ -75,7 +75,39 @@ final class SystemTests: XCTestCase {
             computer.console.type("cd /Home; while true; do cp -r /System/Programs work; mv work work\(cut); rm -r work\(cut); sync; done\n")
             try computer.run(Mach5Computer.coreFrequency / 1000 * (150 + cut * 137))
             XCTAssertGreaterThan(computer.storage.blocksWritten, 0)
+            try computer.storage.detach()
             try assertSound(disk, "cut \(cut)")
         }
+    }
+
+    func testANewSystemLeavesTheOwnersFilesAlone() throws {
+        let disk = try copyOfDisk(), system = try copyOfDisk()
+        func change(_ url: URL, _ body: (VolumeImage) throws -> Void) throws { try body(VolumeImage(mounting: FileVolumeMedium(url: url))) }
+        try change(disk) { volume in
+            let home = try volume.node(at: "Home"), note = try volume.create("note", in: home, kind: VolumeImage.kindFile, permissions: 0o644, owner: 100)
+            try volume.write(Array("mine".utf8), to: note)
+            try volume.setAttribute("position", of: note, to: [1, 2])
+            try volume.createLayer("before")
+            _ = try volume.create("Leftover", in: volume.node(at: "Apps"), kind: VolumeImage.kindFile, permissions: 0o755)
+        }
+        XCTAssertFalse(try SystemVolume.update(disk, from: system), "the same build was copied again")
+        try change(system) { volume in
+            try volume.setAttribute(SystemVolume.buildAttribute, of: volume.node(at: "System"), to: Array("newer".utf8))
+            try volume.write(Array("addition".utf8), to: volume.create("Added", in: volume.node(at: "System"), kind: VolumeImage.kindFile, permissions: 0o644))
+        }
+        XCTAssertTrue(try SystemVolume.update(disk, from: system))
+        try change(disk) { volume in
+            let note = try volume.node(at: "Home/note")
+            XCTAssertEqual(try volume.contents(of: note), Array("mine".utf8))
+            XCTAssertEqual(try volume.attribute("position", of: note), [1, 2])
+            XCTAssertEqual(try volume.information(of: note).owner, 100)
+            XCTAssertEqual(try volume.contents(of: volume.node(at: "System/Added")), Array("addition".utf8))
+            XCTAssertThrowsError(try volume.node(at: "Apps/Leftover"))
+            XCTAssertEqual(volume.layers().map(\.name), ["before"])
+        }
+        try assertSound(disk)
+        let computer = try computer(disk: disk)
+        computer.console.type("cat /Home/note\n")
+        try run(computer, until: "mine")
     }
 }

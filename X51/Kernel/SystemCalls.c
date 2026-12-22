@@ -167,7 +167,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallOpenTerminalPair: result = openTerminalPair(a); break;
     case X51CallPublishPort: result = publishPort(a); break;
     case X51CallConnectPort: result = connectPort(a); break;
-    case X51CallAcceptPort: result = acceptPort((int32_t)a); break;
+    case X51CallAcceptPort: result = acceptPort((int32_t)a, b); break;
     case X51CallDraw: result = drawCommands(a, b); break;
     case X51CallDisplayControl: result = controlDisplay(a, b); break;
     case X51CallPower: result = switchPowerCall(a); break;

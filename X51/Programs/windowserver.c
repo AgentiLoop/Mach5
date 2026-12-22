@@ -1,0 +1,847 @@
+// windowserver: runs the display. Programs draw their windows' contents; the server frames
+// them, puts them together on the glass, moves, snaps and joins them, and hands each program
+// the keys and pointer events meant for it.
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "Toolkit.h"
+
+#define TITLE_HEIGHT 32
+#define CORNER_RADIUS 11
+#define SHADOW_REACH 26
+#define SHADOW_DROP 9
+#define SNAP_REACH 14
+#define GRIP_SIZE 18
+#define CLIENT_LIMIT 40
+#define WINDOW_LIMIT 64
+#define LINK_LIMIT 256
+#define GLOW_LIMIT 16
+#define OPENING_MILLISECONDS 170
+#define CLOSING_MILLISECONDS 130
+#define GLOW_MILLISECONDS 420
+
+typedef struct { int channel; } Client;     // channel -1: free
+
+typedef enum { PhaseOpening, PhaseSteady, PhaseClosing } Phase;
+typedef struct DeskWindow {
+    Client *client;                 // NULL once it is closing
+    uint32_t number, serial;        // the program's number; the server's
+    char title[WINDOW_LONGEST_TITLE + 1];
+    unsigned style;
+    int x, y, width, height;        // of the whole frame, title included
+    int lagX, lagY;                 // how far what is shown still is from there
+    Surface contents, frame;        // the program's picture; the title and the contents as last shown
+    Phase phase;
+    uint32_t phaseStart;
+    int owesShown;
+    int wantedWidth, wantedHeight, askedWidth, askedHeight, awaitsSize; // of the contents
+    int dragX, dragY;               // from the dragged window's corner
+    int isMarked;
+} DeskWindow;
+
+typedef struct { DeskWindow *first, *second; } Link;
+typedef struct { Rectangle seam; uint32_t start; } Glow;
+
+static struct X51DisplayInformation display;
+static Surface glass, composed, backdrop;
+static Rectangle stale;                     // what of the glass is out of date
+static Client clients[CLIENT_LIMIT];
+static DeskWindow *windows[WINDOW_LIMIT];   // back to front
+static int windowCount;
+static uint32_t nextSerial = 1;
+static Link links[LINK_LIMIT];
+static int linkCount;
+static Glow glows[GLOW_LIMIT];
+static int glowCount;
+static DeskWindow *focused, *underPointer, *captured;
+static int pointerX, pointerY;
+
+typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionDetach } Action;
+static Action action;                       // what the held button is doing to a frame
+static DeskWindow *actedOn;
+static uint32_t actionButton;
+static int grabX, grabY, snapX, snapY;
+
+static void stopWith(const char *what, int status) {
+    fprintf(stderr, "windowserver: %s: %s\n", what, strerror(-status));
+    exit(1);
+}
+
+static int limited(int value, int least, int most) { return value > most ? most : value < least ? least : value; }
+
+// MARK: - Talking to programs
+
+// Never waits: a program that does not read loses events, not the desktop.
+static int sendTo(DeskWindow *window, struct WindowMessage message) {
+    if (!window || !window->client) return 0;
+    message.window = window->number;
+    return write(window->client->channel, &message, sizeof message) == sizeof message;
+}
+
+// MARK: - What has to be drawn again
+
+static void damage(Rectangle rectangle) { stale = unionOf(stale, intersection(rectangle, (Rectangle){ 0, 0, glass.width, glass.height })); }
+
+static void damageWindow(const DeskWindow *window) {
+    damage((Rectangle){ window->x + window->lagX - SHADOW_REACH, window->y + window->lagY - SHADOW_REACH,
+                        window->width + 2 * SHADOW_REACH, window->height + 2 * SHADOW_REACH + SHADOW_DROP });
+}
+
+// MARK: - Joined windows
+
+static int overlap(int start, int length, int otherStart, int otherLength) {
+    int first = start > otherStart ? start : otherStart, last = start + length < otherStart + otherLength ? start + length : otherStart + otherLength;
+    return last - first;
+}
+
+// Whether two frames share part of an edge, and which part.
+static int findSeam(const DeskWindow *a, const DeskWindow *b, Rectangle *seam) {
+    int rows = overlap(a->y, a->height, b->y, b->height), columns = overlap(a->x, a->width, b->x, b->width);
+    int top = a->y > b->y ? a->y : b->y, left = a->x > b->x ? a->x : b->x;
+    if (rows > 0 && (a->x + a->width == b->x || b->x + b->width == a->x)) { *seam = (Rectangle){ left - 2, top, 4, rows }; return 1; }
+    if (columns > 0 && (a->y + a->height == b->y || b->y + b->height == a->y)) { *seam = (Rectangle){ left, top - 2, columns, 4 }; return 1; }
+    return 0;
+}
+
+static int isLinked(const DeskWindow *window) {
+    for (int index = 0; index < linkCount; index++) if (links[index].first == window || links[index].second == window) return 1;
+    return 0;
+}
+
+static void drawTitle(DeskWindow *window);
+
+static void removeLink(int index) {
+    Link removed = links[index];
+    links[index] = links[--linkCount];
+    drawTitle(removed.first);
+    drawTitle(removed.second);
+}
+
+static void unlinkWindow(const DeskWindow *window) {
+    for (int index = linkCount - 1; index >= 0; index--) if (links[index].first == window || links[index].second == window) removeLink(index);
+}
+
+// Marks `window` and everything joined to it, directly or through others.
+static void markGroup(DeskWindow *window) {
+    for (int index = 0; index < windowCount; index++) windows[index]->isMarked = 0;
+    window->isMarked = 1;
+    for (int hasGrown = 1; hasGrown;) {
+        hasGrown = 0;
+        for (int index = 0; index < linkCount; index++) {
+            DeskWindow *first = links[index].first, *second = links[index].second;
+            if (first->isMarked == second->isMarked) continue;
+            first->isMarked = second->isMarked = 1;
+            hasGrown = 1;
+        }
+    }
+}
+
+static void joinTouching(DeskWindow *window) {
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *other = windows[index];
+        Rectangle seam;
+        if (other == window || other->phase == PhaseClosing || !findSeam(window, other, &seam)) continue;
+        int isKnown = 0;
+        for (int link = 0; link < linkCount; link++) {
+            if ((links[link].first == window && links[link].second == other) || (links[link].first == other && links[link].second == window)) isKnown = 1;
+        }
+        if (isKnown || linkCount == LINK_LIMIT) continue;
+        links[linkCount++] = (Link){ window, other };
+        if (glowCount < GLOW_LIMIT) glows[glowCount++] = (Glow){ seam, x51Milliseconds() };
+        drawTitle(window);
+        drawTitle(other);
+    }
+}
+
+static void dropBrokenLinks(void) {
+    Rectangle seam;
+    for (int index = linkCount - 1; index >= 0; index--) if (!findSeam(links[index].first, links[index].second, &seam)) removeLink(index);
+}
+
+// MARK: - Frames
+
+static void drawDisc(const Surface *target, int centerX, int centerY, int radius, uint32_t color) {
+    fill(target, centerX - radius, centerY - radius, radius * 2, radius * 2, color)->cornerRadius = (uint32_t)radius;
+}
+
+static int detachCenter(const DeskWindow *window) { return window->width - 19; }
+
+// The title is a button: it stands up from the frame, and goes in while it is held.
+static void drawTitle(DeskWindow *window) {
+    int isHeld = actedOn == window && action == ActionDrag, isFocused = window == focused;
+    const Surface *frame = &window->frame;
+    int left = 34, width = window->width - 68, top = 4, height = TITLE_HEIGHT - 8;
+    fill(frame, 0, 0, window->width, TITLE_HEIGHT, isFocused ? 0xFF24344D : 0xFF222A38);
+    fill(frame, 0, TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
+    fill(frame, left - 1, top - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 9;
+    if (isHeld) drawGradient(frame, left, top, width, height, 0xFF1F4F86, 0xFF3F86CF)->cornerRadius = 8;
+    else if (isFocused) drawGradient(frame, left, top, width, height, 0xFF5590D0, 0xFF32639C)->cornerRadius = 8;
+    else drawGradient(frame, left, top, width, height, 0xFF465268, 0xFF303A4C)->cornerRadius = 8;
+    if (!isHeld) fill(frame, left + 8, top, width - 16, 1, 0x50505050);
+    int inset = (width - textWidth(&boldFont, window->title)) / 2;
+    setClip((Rectangle){ left + 6, 0, width - 12, TITLE_HEIGHT });
+    drawText(&boldFont, frame, left + (inset < 8 ? 8 : inset), top + (height - boldFont.cellHeight) / 2 + isHeld, window->title, isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB);
+    clearClip();
+    if (!(window->style & WindowStyleStays)) {
+        int isSunk = actedOn == window && action == ActionClose;
+        drawDisc(frame, 18, TITLE_HEIGHT / 2, 8, COLOR_EDGE);
+        drawDisc(frame, 18, TITLE_HEIGHT / 2, 7, isSunk ? 0xFFB5413A : isFocused ? 0xFFE8685F : 0xFF596579);
+        drawDisc(frame, 18, TITLE_HEIGHT / 2, 3, isSunk ? 0xFF6A1F1B : 0xFF2A3446);
+    }
+    if (isLinked(window)) { // two rings, through each other
+        int center = detachCenter(window);
+        for (int side = -4; side <= 4; side += 8) {
+            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 6, COLOR_ACCENT_WARM);
+            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 4, isFocused ? 0xFF24344D : 0xFF222A38);
+        }
+        fill(frame, center - 4, TITLE_HEIGHT / 2 - 1, 8, 2, COLOR_ACCENT_WARM);
+    }
+    damageWindow(window);
+}
+
+// Takes over what the program has drawn. Fails if its share is smaller than it said.
+static int takeContents(DeskWindow *window, Rectangle changed) {
+    finishDrawing();
+    changed.y += TITLE_HEIGHT;
+    setClip(intersection(changed, (Rectangle){ 0, TITLE_HEIGHT, window->width, window->height - TITLE_HEIGHT }));
+    placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, TITLE_HEIGHT);
+    if (window->style & WindowStyleResizable) {
+        for (int mark = 4; mark <= 12; mark += 4) for (int dot = 0; dot * 4 + 4 <= mark; dot++) {
+            fill(&window->frame, window->width - 3 - mark + dot * 4, window->height - 5 - dot * 4, 2, 2, 0xFF8291A8);
+        }
+    }
+    clearClip();
+    int status = finishDrawing();
+    changed.x += window->x + window->lagX;
+    changed.y += window->y + window->lagY;
+    if (window->phase == PhaseSteady) damage(changed); else damageWindow(window);
+    return status;
+}
+
+// Gives the window contents of a new size. 0, or an error that ends the program's connection.
+static int adoptContents(DeskWindow *window, uint32_t share, int width, int height) {
+    if (width < WINDOW_SMALLEST || height < WINDOW_SMALLEST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
+    Surface contents = mapSurface(share, width, height), frame = createSurface(width, height + TITLE_HEIGHT, 4);
+    if (!contents.memory || !frame.memory) {
+        releaseSurface(&contents);
+        releaseSurface(&frame);
+        return -X51ErrorInvalid;
+    }
+    finishDrawing();
+    releaseSurface(&window->contents);
+    releaseSurface(&window->frame);
+    if (window->width) damageWindow(window);
+    window->contents = contents;
+    window->frame = frame;
+    window->width = width;
+    window->height = height + TITLE_HEIGHT;
+    drawTitle(window);
+    return takeContents(window, (Rectangle){ 0, 0, width, height });
+}
+
+// MARK: - The order of windows and the focus
+
+static int indexOf(const DeskWindow *window) { int index = 0; while (index < windowCount && windows[index] != window) index++; return index; }
+
+static void focusOn(DeskWindow *window) {
+    if (window == focused) return;
+    DeskWindow *previous = focused;
+    focused = window;
+    if (previous) { drawTitle(previous); sendTo(previous, (struct WindowMessage){ .kind = WindowFocusChanged, .value = 0 }); }
+    if (window) { drawTitle(window); sendTo(window, (struct WindowMessage){ .kind = WindowFocusChanged, .value = 1 }); }
+}
+
+// Brings the window forward with everything joined to it, itself in front of them all.
+static void bringForward(DeskWindow *window) {
+    DeskWindow *ordered[WINDOW_LIMIT];
+    int count = 0;
+    markGroup(window);
+    for (int index = 0; index < windowCount; index++) if (!windows[index]->isMarked) ordered[count++] = windows[index];
+    for (int index = 0; index < windowCount; index++) if (windows[index]->isMarked && windows[index] != window) ordered[count++] = windows[index];
+    ordered[count] = window;
+    for (int index = 0; index < windowCount; index++) {
+        if (windows[index] != ordered[index]) damageWindow(ordered[index]);
+        windows[index] = ordered[index];
+    }
+    focusOn(window);
+}
+
+static void beginClosing(DeskWindow *window) {
+    if (window->phase == PhaseClosing) return;
+    unlinkWindow(window);
+    window->phase = PhaseClosing;
+    window->phaseStart = x51Milliseconds();
+    window->client = NULL;
+    finishDrawing();
+    releaseSurface(&window->contents);
+    if (actedOn == window) { action = ActionNone; actedOn = NULL; }
+    if (captured == window) captured = NULL;
+    if (underPointer == window) underPointer = NULL;
+    damageWindow(window);
+    if (focused != window) return;
+    focused = NULL;
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing) { focusOn(windows[index]); break; }
+}
+
+static void discardWindow(DeskWindow *window) {
+    damageWindow(window);
+    finishDrawing();
+    releaseSurface(&window->frame);
+    int index = indexOf(window);
+    windowCount--;
+    memmove(windows + index, windows + index + 1, (size_t)(windowCount - index) * sizeof windows[0]);
+    free(window);
+}
+
+static void endClient(Client *client) {
+    for (int index = 0; index < windowCount; index++) if (windows[index]->client == client) beginClosing(windows[index]);
+    close(client->channel);
+    client->channel = -1;
+}
+
+// MARK: - Snapping
+
+typedef struct { int distance; } Pull;      // the shortest move to a line worth snapping to
+
+static void consider(Pull *pull, int distance) { if (abs(distance) < abs(pull->distance)) pull->distance = distance; }
+
+// How far to move the edges of `moving` along one axis so that they meet an edge of `fixed`:
+// always when the frames would stand side by side, and also in line with it when they are
+// one above the other.
+static void considerEdges(Pull *pull, int start, int length, int fixedStart, int fixedLength, int isBeside, int isAcross, int endOnly) {
+    if (isBeside) {
+        if (!endOnly) consider(pull, fixedStart + fixedLength - start);
+        consider(pull, fixedStart - (start + length));
+    }
+    if (isAcross) {
+        if (!endOnly) consider(pull, fixedStart - start);
+        consider(pull, fixedStart + fixedLength - (start + length));
+    }
+}
+
+static int isNear(int distance) { return abs(distance) <= SNAP_REACH; }
+
+// The move that snaps `frame` to the other windows and the edges of the screen, in both
+// directions at once. With `endOnly` only its right and bottom edges can move.
+static void considerSnaps(Rectangle frame, int endOnly, Pull *horizontal, Pull *vertical) {
+    considerEdges(horizontal, frame.x, frame.width, 0, glass.width, 0, 1, endOnly);
+    considerEdges(vertical, frame.y, frame.height, 0, glass.height, 0, 1, endOnly);
+    for (int index = 0; index < windowCount; index++) {
+        const DeskWindow *other = windows[index];
+        if (other->isMarked || other->phase == PhaseClosing) continue;
+        int rows = overlap(frame.y, frame.height, other->y, other->height), columns = overlap(frame.x, frame.width, other->x, other->width);
+        int besideRows = rows >= -SNAP_REACH, besideColumns = columns >= -SNAP_REACH;
+        int stacked = besideColumns && (isNear(other->y + other->height - frame.y) || isNear(other->y - frame.y - frame.height));
+        int abreast = besideRows && (isNear(other->x + other->width - frame.x) || isNear(other->x - frame.x - frame.width));
+        considerEdges(horizontal, frame.x, frame.width, other->x, other->width, besideRows, stacked, endOnly);
+        considerEdges(vertical, frame.y, frame.height, other->y, other->height, besideColumns, abreast, endOnly);
+    }
+}
+
+static int distanceOf(Pull pull) { return isNear(pull.distance) ? pull.distance : 0; }
+
+// MARK: - Moving and resizing
+
+static void moveGroupTo(int x, int y) {
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!window->isMarked) continue;
+        damageWindow(window);
+        window->x = x + window->dragX;
+        window->y = y + window->dragY;
+        damageWindow(window);
+    }
+}
+
+static void beginDrag(DeskWindow *window, int isAlone) {
+    if (isAlone) unlinkWindow(window);
+    markGroup(window);
+    action = ActionDrag;
+    actedOn = window;
+    grabX = pointerX - window->x;
+    grabY = pointerY - window->y;
+    snapX = snapY = 0;
+    for (int index = 0; index < windowCount; index++) {
+        windows[index]->dragX = windows[index]->x - window->x;
+        windows[index]->dragY = windows[index]->y - window->y;
+    }
+    drawTitle(window);
+}
+
+static void continueDrag(void) {
+    // A title always stays within reach.
+    int x = limited(pointerX - grabX, 60 - actedOn->width, glass.width - 60), y = limited(pointerY - grabY, 0, glass.height - TITLE_HEIGHT);
+    Pull horizontal = { SNAP_REACH + 1 }, vertical = { SNAP_REACH + 1 };
+    for (int index = 0; index < windowCount; index++) {
+        const DeskWindow *window = windows[index];
+        if (window->isMarked) considerSnaps((Rectangle){ x + window->dragX, y + window->dragY, window->width, window->height }, 0, &horizontal, &vertical);
+    }
+    int newSnapX = distanceOf(horizontal), newSnapY = distanceOf(vertical);
+    if (y + newSnapY < 0) newSnapY = -y;
+    // Going into a snap and out of one is a short glide rather than a jump.
+    int changeX = snapX - newSnapX, changeY = snapY - newSnapY;
+    int jumpsX = (snapX == 0) != (newSnapX == 0), jumpsY = (snapY == 0) != (newSnapY == 0);
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!window->isMarked) continue;
+        damageWindow(window);
+        if (jumpsX) window->lagX += changeX;
+        if (jumpsY) window->lagY += changeY;
+    }
+    snapX = newSnapX;
+    snapY = newSnapY;
+    moveGroupTo(x + snapX, y + snapY);
+}
+
+static void finishDrag(void) {
+    DeskWindow *window = actedOn;
+    action = ActionNone;
+    actedOn = NULL;
+    markGroup(window);
+    DeskWindow *moved[WINDOW_LIMIT];
+    int count = 0;
+    for (int index = 0; index < windowCount; index++) if (windows[index]->isMarked) moved[count++] = windows[index];
+    for (int index = 0; index < count; index++) joinTouching(moved[index]);
+    drawTitle(window);
+}
+
+static void askForSize(DeskWindow *window) {
+    if (window->awaitsSize || (window->wantedWidth == window->askedWidth && window->wantedHeight == window->askedHeight)) return;
+    if (!sendTo(window, (struct WindowMessage){ .kind = WindowSizeWanted, .width = window->wantedWidth, .height = window->wantedHeight })) return;
+    window->askedWidth = window->wantedWidth;
+    window->askedHeight = window->wantedHeight;
+    window->awaitsSize = 1;
+}
+
+static void continueResize(void) {
+    DeskWindow *window = actedOn;
+    int width = pointerX + grabX - window->x, height = pointerY + grabY - window->y;
+    Pull horizontal = { SNAP_REACH + 1 }, vertical = { SNAP_REACH + 1 };
+    for (int index = 0; index < windowCount; index++) windows[index]->isMarked = windows[index] == window;
+    considerSnaps((Rectangle){ window->x, window->y, width, height }, 1, &horizontal, &vertical);
+    window->wantedWidth = limited(width + distanceOf(horizontal), 160, WINDOW_LARGEST);
+    window->wantedHeight = limited(height + distanceOf(vertical) - TITLE_HEIGHT, WINDOW_SMALLEST, WINDOW_LARGEST);
+    askForSize(window);
+}
+
+// Parts the window from its neighbours, with a small hop away from them.
+static void detachWindow(DeskWindow *window) {
+    int pushX = 0, pushY = 0;
+    for (int index = 0; index < linkCount; index++) {
+        if (links[index].first != window && links[index].second != window) continue;
+        const DeskWindow *other = links[index].first == window ? links[index].second : links[index].first;
+        if (window->x + window->width == other->x) pushX--; else if (other->x + other->width == window->x) pushX++;
+        if (window->y + window->height == other->y) pushY--; else if (other->y + other->height == window->y) pushY++;
+    }
+    unlinkWindow(window);
+    if (!pushX && !pushY) pushX = pushY = 1;    // hemmed in on opposite sides
+    int newX = limited(window->x + (pushX > 0) * 24 - (pushX < 0) * 24, 60 - window->width, glass.width - 60);
+    int newY = limited(window->y + (pushY > 0) * 24 - (pushY < 0) * 24, 0, glass.height - TITLE_HEIGHT);
+    damageWindow(window);
+    window->lagX += window->x - newX;
+    window->lagY += window->y - newY;
+    window->x = newX;
+    window->y = newY;
+    damageWindow(window);
+}
+
+// MARK: - The pointer and the keyboard
+
+static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
+
+static DeskWindow *windowAt(int x, int y) {
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && isInside(windows[index], x, y)) return windows[index];
+    return NULL;
+}
+
+static void sendPointer(DeskWindow *window, enum WindowMessageKind kind, uint32_t button) {
+    sendTo(window, (struct WindowMessage){ .kind = kind, .value = button, .x = pointerX - window->x, .y = pointerY - window->y - TITLE_HEIGHT });
+}
+
+static void pointAt(DeskWindow *window) {
+    if (window == underPointer) return;
+    sendTo(underPointer, (struct WindowMessage){ .kind = WindowPointerLeft });
+    underPointer = window;
+}
+
+static void movePointer(uint32_t position) {
+    pointerX = (int)(position >> 16);
+    pointerY = (int)(position & 0xFFFF);
+    x51ControlDisplay(X51DisplayMovePointer, position);
+    if (action == ActionDrag) { continueDrag(); return; }
+    if (action == ActionResize) { continueResize(); return; }
+    if (action != ActionNone) return;
+    if (captured) { sendPointer(captured, WindowPointerMoved, 0); return; }
+    DeskWindow *window = windowAt(pointerX, pointerY);
+    if (window && pointerY < window->y + TITLE_HEIGHT) window = NULL;
+    pointAt(window);
+    if (window) sendPointer(window, WindowPointerMoved, 0);
+}
+
+static int isOver(int centerX, const DeskWindow *window) { return abs(pointerX - window->x - centerX) <= 13 && pointerY < window->y + TITLE_HEIGHT; }
+
+static void pressButton(uint32_t button) {
+    DeskWindow *window = windowAt(pointerX, pointerY);
+    if (!window || action != ActionNone || captured) return;
+    bringForward(window);
+    actionButton = button;
+    int fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
+    if (pointerY < window->y + TITLE_HEIGHT) {
+        if (button == 0 && isOver(18, window) && !(window->style & WindowStyleStays)) { action = ActionClose; actedOn = window; drawTitle(window); }
+        else if (button == 0 && isLinked(window) && isOver(detachCenter(window), window)) { action = ActionDetach; actedOn = window; }
+        else beginDrag(window, button != 0);    // the other button takes the window out of its group
+    } else if (button == 0 && window->style & WindowStyleResizable && fromRight <= GRIP_SIZE && fromBottom <= GRIP_SIZE) {
+        action = ActionResize;
+        actedOn = window;
+        grabX = fromRight;
+        grabY = fromBottom;
+        window->askedWidth = window->wantedWidth = window->width;
+        window->askedHeight = window->wantedHeight = window->height - TITLE_HEIGHT;
+    } else {
+        captured = window;
+        sendPointer(window, WindowButtonDown, button);
+    }
+}
+
+static void releaseButton(uint32_t button) {
+    if (button != actionButton) return;
+    if (captured) {
+        sendPointer(captured, WindowButtonUp, button);
+        captured = NULL;
+        return;
+    }
+    DeskWindow *window = actedOn;
+    Action finished = action;
+    if (finished == ActionNone) return;
+    if (finished == ActionDrag) { finishDrag(); return; }
+    action = ActionNone;
+    actedOn = NULL;
+    if (finished == ActionClose) {
+        drawTitle(window);
+        if (isInside(window, pointerX, pointerY) && isOver(18, window)) sendTo(window, (struct WindowMessage){ .kind = WindowCloseWanted });
+    } else if (finished == ActionDetach) {
+        if (isInside(window, pointerX, pointerY) && isOver(detachCenter(window), window)) detachWindow(window);
+    } else {
+        joinTouching(window);
+    }
+}
+
+static void handleInput(const struct X51InputEvent *event) {
+    switch (event->kind) {
+    case X51InputKeyDown: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
+    case X51InputPointerMoved: movePointer(event->value); break;
+    case X51InputButtonDown: movePointer(event->value); pressButton(event->code); break;
+    case X51InputButtonUp: movePointer(event->value); releaseButton(event->code); break;
+    case X51InputScrolled: {
+        DeskWindow *window = windowAt(pointerX, pointerY);
+        sendTo(window, (struct WindowMessage){ .kind = WindowScrolled, .value = event->value });
+        break;
+    }
+    default: break;
+    }
+}
+
+// MARK: - What programs ask for
+
+static DeskWindow *findWindow(const Client *client, uint32_t number) {
+    for (int index = 0; index < windowCount; index++) if (windows[index]->client == client && windows[index]->number == number) return windows[index];
+    return NULL;
+}
+
+static int openWindowFor(Client *client, const struct WindowMessage *message) {
+    static int cascade;
+    DeskWindow *window = windowCount < WINDOW_LIMIT ? calloc(1, sizeof *window) : NULL;
+    if (!window) return -X51ErrorOutOfMemory;
+    window->client = client;
+    window->number = message->window;
+    window->serial = nextSerial++;
+    window->style = message->detail;
+    strlcpy(window->title, message->text, sizeof window->title);
+    window->phaseStart = x51Milliseconds();
+    int status = adoptContents(window, message->value, message->width, message->height);
+    if (status < 0) {
+        releaseSurface(&window->contents);
+        releaseSurface(&window->frame);
+        free(window);
+        return status;
+    }
+    window->x = message->x;
+    window->y = message->y;
+    if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
+        window->x = 48 + cascade % 8 * 36;
+        window->y = 40 + cascade % 8 * 34;
+        cascade++;
+    }
+    window->x = limited(window->x, 60 - window->width, glass.width - 60);
+    window->y = limited(window->y, 0, glass.height - TITLE_HEIGHT);
+    windows[windowCount++] = window;
+    damageWindow(window);
+    if (action == ActionNone && !captured) focusOn(window);
+    return 0;
+}
+
+static void listWindows(const Client *client) {
+    struct WindowMessage answer = { .kind = WindowListed };
+    for (int index = 0; index < windowCount; index++) {
+        const DeskWindow *window = windows[index];
+        if (window->phase == PhaseClosing) continue;
+        markGroup(windows[index]);
+        answer.window = answer.value = window->serial;
+        for (int other = 0; other < windowCount; other++) if (windows[other]->isMarked && windows[other]->serial < answer.value) answer.value = windows[other]->serial;
+        answer.detail = window == focused;
+        answer.x = window->x; answer.y = window->y; answer.width = window->width; answer.height = window->height;
+        memcpy(answer.text, window->title, sizeof answer.text);
+        write(client->channel, &answer, sizeof answer);
+    }
+    if (actedOn) markGroup(actedOn);
+    write(client->channel, &(struct WindowMessage){ .kind = WindowListed }, sizeof answer);
+}
+
+// 0, or an error: the program does not keep to the protocol.
+static int handleRequest(Client *client, struct WindowMessage *message) {
+    message->text[WINDOW_LONGEST_TITLE] = 0;
+    DeskWindow *window = findWindow(client, message->window);
+    if (message->kind == WindowOpen) return window ? -X51ErrorExists : openWindowFor(client, message);
+    if (message->kind == WindowList) { listWindows(client); return 0; }
+    if (!window) return -X51ErrorNotFound;
+    int status = 0;
+    switch (message->kind) {
+    case WindowClose: beginClosing(window); break;
+    case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); break;
+    case WindowContents:
+        status = adoptContents(window, message->value, message->width, message->height);
+        window->awaitsSize = 0;
+        if (status == 0) { dropBrokenLinks(); askForSize(window); }
+        break;
+    case WindowChanged:
+        status = takeContents(window, (Rectangle){ limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST),
+                                                   limited(message->width, 0, WINDOW_LARGEST), limited(message->height, 0, WINDOW_LARGEST) });
+        window->owesShown = 1;
+        break;
+    default: status = -X51ErrorInvalid;
+    }
+    return status;
+}
+
+static void readClient(Client *client) {
+    struct WindowMessage messages[32];
+    ssize_t byteCount = read(client->channel, messages, sizeof messages);
+    if (byteCount < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (byteCount <= 0 || byteCount % (ssize_t)sizeof messages[0]) { endClient(client); return; }
+    for (int index = 0; index < byteCount / (ssize_t)sizeof messages[0]; index++) {
+        int status = handleRequest(client, &messages[index]);
+        if (status == 0) continue;
+        fprintf(stderr, "windowserver: a program sent a bad request (%u): %s\n", messages[index].kind, strerror(-status));
+        endClient(client);
+        return;
+    }
+}
+
+static void acceptClient(int port) {
+    int channel = x51AcceptPort(port, X51_OPEN_NONBLOCKING);
+    if (channel < 0) return;
+    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; return; }
+    close(channel);
+}
+
+// MARK: - The picture
+
+static void drawBackdrop(void) {
+    int width = backdrop.width, height = backdrop.height;
+    drawGradient(&backdrop, 0, 0, width, height, 0xFF1C5D78, 0xFF2B2350);
+    // Rings of light rising from below the edge.
+    for (int size = 1500; size >= 500; size -= 200) {
+        struct X51DrawCommand *disc = fill(&backdrop, width - size * 2 / 3, height - size / 2, size, size, 0xFFFFFFFF);
+        disc->opacity = 9;
+        disc->cornerRadius = (uint32_t)size / 2;
+    }
+    drawText(&textFont, &backdrop, 24, height - 40, "Mach5  PowerPC 750", 0xFFFFFFFF);
+}
+
+// Only the ring around the window: it covers the rest of its shadow itself.
+static void drawShadow(Rectangle frame, uint32_t opacity) {
+    Rectangle outside = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH + SHADOW_DROP, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH };
+    int innerTop = frame.y + CORNER_RADIUS, innerBottom = frame.y + frame.height - CORNER_RADIUS, innerRight = frame.x + frame.width - CORNER_RADIUS;
+    Rectangle parts[4] = {
+        { outside.x, outside.y, outside.width, innerTop - outside.y },
+        { outside.x, innerBottom, outside.width, outside.y + outside.height - innerBottom },
+        { outside.x, innerTop, frame.x + CORNER_RADIUS - outside.x, innerBottom - innerTop },
+        { innerRight, innerTop, outside.x + outside.width - innerRight, innerBottom - innerTop }
+    };
+    for (int index = 0; index < 4; index++) {
+        Rectangle visible = intersection(parts[index], stale);
+        if (isEmpty(visible)) continue;
+        setClip(visible);
+        struct X51DrawCommand *shadow = addCommand(X51DrawShadow, &composed, outside.x, outside.y, outside.width, outside.height);
+        shadow->firstColor = 0xFF000000;
+        shadow->opacity = opacity;
+        shadow->cornerRadius = 2 * SHADOW_REACH;
+    }
+    setClip(stale);
+}
+
+// 0 ... 256 through a phase, quick at first.
+static int progressOf(uint32_t start, uint32_t length) {
+    uint32_t elapsed = x51Milliseconds() - start;
+    if (elapsed >= length) return 256;
+    int remaining = 256 - (int)(elapsed * 256 / length);
+    return 256 - remaining * remaining / 256;
+}
+
+static void drawDeskWindow(const DeskWindow *window) {
+    Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, window->height };
+    Rectangle reach = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP };
+    if (isEmpty(intersection(reach, stale))) return;
+    int presence = 256;
+    if (window->phase == PhaseOpening) presence = progressOf(window->phaseStart, OPENING_MILLISECONDS);
+    if (window->phase == PhaseClosing) presence = 256 - progressOf(window->phaseStart, CLOSING_MILLISECONDS);
+    uint32_t shadowOpacity = window == focused ? 165 : 95;
+    if (presence == 256) {
+        drawShadow(frame, shadowOpacity);
+        placeSurface(X51DrawBlend, &window->frame, &composed, frame.x, frame.y)->cornerRadius = CORNER_RADIUS;
+        return;
+    }
+    if (presence <= 0) return;
+    // Grows out of a slightly smaller, fainter self, or shrinks back into it.
+    int shrinkX = frame.width * (256 - presence) / 2048, shrinkY = frame.height * (256 - presence) / 2048;
+    Rectangle smaller = { frame.x + shrinkX, frame.y + shrinkY, frame.width - 2 * shrinkX, frame.height - 2 * shrinkY };
+    drawShadow(smaller, shadowOpacity * (uint32_t)presence / 256);
+    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, &window->frame, &composed, smaller.x, smaller.y);
+    picture->destinationWidth = (int16_t)smaller.width;
+    picture->destinationHeight = (int16_t)smaller.height;
+    picture->opacity = (uint32_t)presence * 255 / 256;
+    picture->cornerRadius = CORNER_RADIUS;
+}
+
+static int catchUp(int lag) { return lag * 5 / 8; }
+
+// Moves everything that is under way on by one frame; whether anything is.
+static int animate(void) {
+    int isMoving = 0;
+    uint32_t now = x51Milliseconds();
+    for (int index = windowCount - 1; index >= 0; index--) {
+        DeskWindow *window = windows[index];
+        if (window->lagX || window->lagY) {
+            damageWindow(window);
+            window->lagX = catchUp(window->lagX);
+            window->lagY = catchUp(window->lagY);
+            damageWindow(window);
+            isMoving = 1;
+        }
+        if (window->phase == PhaseSteady) continue;
+        isMoving = 1;
+        damageWindow(window);
+        if (window->phase == PhaseOpening && now - window->phaseStart >= OPENING_MILLISECONDS) window->phase = PhaseSteady;
+        else if (window->phase == PhaseClosing && now - window->phaseStart >= CLOSING_MILLISECONDS) discardWindow(window);
+    }
+    for (int index = glowCount - 1; index >= 0; index--) {
+        Rectangle seam = glows[index].seam;
+        damage((Rectangle){ seam.x - 4, seam.y - 4, seam.width + 8, seam.height + 8 });
+        isMoving = 1;
+        if (now - glows[index].start >= GLOW_MILLISECONDS) glows[index] = glows[--glowCount];
+    }
+    return isMoving;
+}
+
+static void showStale(void) {
+    if (isEmpty(stale)) return;
+    setClip(stale);
+    placeSurface(X51DrawCopy, &backdrop, &composed, 0, 0);
+    for (int index = 0; index < windowCount; index++) drawDeskWindow(windows[index]);
+    for (int index = 0; index < glowCount; index++) {
+        Rectangle seam = glows[index].seam;
+        uint32_t strength = (uint32_t)(256 - progressOf(glows[index].start, GLOW_MILLISECONDS));
+        for (int spread = 4; spread >= 0; spread -= 2) {
+            struct X51DrawCommand *light = fill(&composed, seam.x - spread, seam.y - spread, seam.width + 2 * spread, seam.height + 2 * spread, spread ? COLOR_ACCENT_WARM : 0xFFFFF2D8);
+            light->cornerRadius = (uint32_t)spread + 2;
+            light->opacity = strength * (spread ? 70 : 230) / 256;
+        }
+    }
+    placeSurface(X51DrawCopy, &composed, &glass, 0, 0);
+    clearClip();
+    int status = finishDrawing();
+    if (status < 0) stopWith("drawing", status);
+    stale = (Rectangle){ 0, 0, 0, 0 };
+}
+
+// A dart with its point at the hot spot, dark with a light edge.
+static int isInsideDart(int x, int y) { // eighths of a pixel from the point
+    // Two triangles, mirrored about the diagonal; test the lower one.
+    if (x > y) { int swapped = x; x = y; y = swapped; }
+    return 17 * x - 5 * y >= 0 && 3 * (y - 64) <= -9 * (x - 64);
+}
+static int dartCoverage(int column, int row) {
+    int inside = 0;
+    for (int sample = 0; sample < 16; sample++) inside += isInsideDart((column - 2) * 8 + sample % 4 * 2 + 1, (row - 2) * 8 + sample / 4 * 2 + 1);
+    return inside * 255 / 16;
+}
+static void setPointerImage(void) {
+    static struct X51PointerImage image;
+    image.hotSpotX = image.hotSpotY = 2;
+    for (int row = 0; row < 32; row++) for (int column = 0; column < 32; column++) {
+        int inside = dartCoverage(column, row), edge = inside;
+        for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + near % 3 - 1, row + near / 3 - 1); if (coverage > edge) edge = coverage; }
+        int light = edge * (255 - inside) / 255, alpha = light + inside;
+        int shade = light + inside * 24 / 255;
+        image.pixels[row * 32 + column] = (uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade;
+    }
+    int status = x51ControlDisplay(X51DisplaySetPointerImage, (uint32_t)&image);
+    if (status < 0) stopWith("pointer", status);
+}
+
+// MARK: - Start
+
+static void prepareDisplay(void) {
+    int status = x51ControlDisplay(X51DisplayClaim, 0);
+    if (status == 0) status = x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    if (status == 0) status = loadFont(&textFont, "/System/Fonts/Meridian");
+    if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
+    if (status < 0) stopWith("display", status);
+    glass = createSurface((int)display.width, (int)display.height, 4);
+    composed = createSurface((int)display.width, (int)display.height, 4);
+    backdrop = createSurface((int)display.width, (int)display.height, 4);
+    if (!glass.memory || !composed.memory || !backdrop.memory) stopWith("display", -X51ErrorOutOfMemory);
+    drawBackdrop();
+    damage((Rectangle){ 0, 0, glass.width, glass.height });
+    showStale();
+    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow };
+    status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
+    if (status < 0) stopWith("display", status);
+    movePointer(display.width / 2 << 16 | display.height / 2);
+    setPointerImage();
+}
+
+int main(void) {
+    static const char *const firstPrograms[] = { "/Apps/Launcher", "/Apps/Monitor", "/Apps/Clock", "/Apps/Terminal" };
+    for (int index = 0; index < CLIENT_LIMIT; index++) clients[index].channel = -1;
+    signal(SIGPIPE, SIG_IGN);
+    int input = open("/dev/input", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (input < 0) stopWith("/dev/input", -errno);
+    prepareDisplay();
+    int port = x51PublishPort(WINDOW_PORT);
+    if (port < 0) stopWith("port", port);
+    for (size_t index = 0; index < sizeof firstPrograms / sizeof firstPrograms[0]; index++) launchProgram(firstPrograms[index]);
+
+    for (;;) {
+        struct X51PollEntry entries[2 + CLIENT_LIMIT] = { { input, X51_POLL_READ, 0 }, { port, X51_POLL_READ, 0 } };
+        for (int index = 0; index < CLIENT_LIMIT; index++) entries[2 + index] = (struct X51PollEntry){ clients[index].channel, X51_POLL_READ, 0 };
+        int isAnimating = animate();
+        int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, isAnimating || !isEmpty(stale) ? 0 : -1);
+        if (readyCount < 0 && readyCount != -X51ErrorInterrupted) stopWith("waiting", readyCount);
+        if (readyCount > 0 && entries[0].ready) {
+            struct X51InputEvent events[64];
+            ssize_t byteCount = read(input, events, sizeof events);
+            for (ssize_t index = 0; index < byteCount / (ssize_t)sizeof events[0]; index++) handleInput(&events[index]);
+        }
+        if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
+        if (readyCount > 0 && entries[1].ready) acceptClient(port);
+        int hasNewPicture = !isEmpty(stale);
+        showStale();
+        for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
+        if (hasNewPicture || isAnimating) x51ControlDisplay(X51DisplayWaitForFrame, 0);   // no more often than the glass is refreshed
+    }
+}

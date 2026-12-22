@@ -30,6 +30,30 @@ public enum SystemVolume {
         for (link, target) in [("bin", "System/Programs"), ("tmp", "Temporary")] {
             try volume.write(Array(target.utf8), to: try volume.create(link, in: root, kind: VolumeImage.kindLink, permissions: 0o777))
         }
+        try volume.setAttribute(buildAttribute, of: try volume.node(at: "System"), to: Array(UUID().uuidString.utf8))
         try volume.commit()
+    }
+
+    /// On /System: which build it is.
+    static let buildAttribute = "build"
+    /// What belongs to the system. Everything else on a volume is its owner's.
+    static let systemDirectories = ["System", "Apps", "dev"]
+
+    /// Gives a volume the system of another one, unless it has it already. Files anywhere
+    /// but in the system's own directories, and every layer, stay as they are. Whether
+    /// anything was changed.
+    @discardableResult
+    public static func update(_ url: URL, from system: URL) throws -> Bool {
+        let source = try VolumeImage(mounting: FileVolumeMedium(url: system))
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: url), cacheBlocks: 32768)
+        let build = try source.attribute(buildAttribute, of: source.node(at: "System"))
+        if let node = try? volume.node(at: "System"), try volume.attribute(buildAttribute, of: node) == build { return false }
+        let root = VolumeImage.rootNode, present = try volume.entries(of: root)
+        for name in systemDirectories {
+            if present[name] != nil { try volume.removeTree(name, from: root) }
+            try volume.copyTree(name, from: source, node: source.node(at: name), into: root)
+        }
+        try volume.commit() // the old system until here, the new one after
+        return true
     }
 }

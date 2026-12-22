@@ -1,0 +1,233 @@
+// Terminal: a shell in a window.
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "Toolkit.h"
+
+#define TEXT_MARGIN 10
+
+static Window *window;
+
+// MARK: - The terminal's text
+
+#define MOST_COLUMNS 220
+#define MOST_ROWS 110
+#define KEPT_LINES 1024     // the screen and what has scrolled off it
+#define CELL_COLOR_SHIFT 8  // a cell is a character, its colour, and whether it is reversed
+#define CELL_REVERSED 0x8000u
+
+static uint16_t lines[KEPT_LINES][MOST_COLUMNS];
+static uint16_t shownCells[MOST_ROWS][MOST_COLUMNS];
+static int columnCount = 80, rowCount = 25;
+static int firstLine, cursorColumn, cursorRow, wrapsNext;
+static int scrolledBack;                // lines
+static unsigned style = 7u << CELL_COLOR_SHIFT;
+static int escapeState, escapeValues[8], escapeCount;
+
+static const uint32_t palette[8] = { 0xFF5C6370, 0xFFFF7B72, 0xFF7EE0A1, 0xFFF2CC60, 0xFF79B8FF, 0xFFD2A8FF, 0xFF76E3EA, 0xFFE8EDF4 };
+#define PAPER 0xFF121A26u
+#define NO_CELL 0xFFFF     // nothing is shown there yet
+
+static uint16_t *lineAt(int row) { return lines[(firstLine + row + KEPT_LINES) % KEPT_LINES]; }
+
+static void eraseCells(int row, int from, int to) { for (uint16_t *line = lineAt(row); from < to; from++) line[from] = 7u << CELL_COLOR_SHIFT | ' '; }
+
+static void startNextLine(void) {
+    wrapsNext = 0;
+    if (cursorRow < rowCount - 1) { cursorRow++; return; }
+    firstLine++;
+    eraseCells(rowCount - 1, 0, MOST_COLUMNS);
+    if (scrolledBack && scrolledBack < KEPT_LINES - rowCount) scrolledBack++; // stay on what is being read
+}
+
+static int limited(int value, int most) { return value < 0 ? 0 : value > most ? most : value; }
+
+static void finishEscape(char final) {
+    int first = escapeValues[0], amount = first ? first : 1;
+    wrapsNext = 0;
+    switch (final) {
+    case 'A': cursorRow = limited(cursorRow - amount, rowCount - 1); break;
+    case 'B': cursorRow = limited(cursorRow + amount, rowCount - 1); break;
+    case 'C': cursorColumn = limited(cursorColumn + amount, columnCount - 1); break;
+    case 'D': cursorColumn = limited(cursorColumn - amount, columnCount - 1); break;
+    case 'H': cursorRow = limited(amount - 1, rowCount - 1); cursorColumn = limited(escapeCount > 0 ? escapeValues[1] - 1 : 0, columnCount - 1); break;
+    case 'J':
+        if (first == 0) eraseCells(cursorRow, cursorColumn, columnCount);
+        for (int row = first == 0 ? cursorRow + 1 : 0; row < rowCount; row++) eraseCells(row, 0, columnCount);
+        break;
+    case 'K': eraseCells(cursorRow, first ? 0 : cursorColumn, first == 1 ? cursorColumn + 1 : columnCount); break;
+    case 'm':
+        for (int index = 0; index <= escapeCount; index++) {
+            int value = escapeValues[index];
+            if (value == 0) style = 7u << CELL_COLOR_SHIFT;
+            else if (value == 7) style |= CELL_REVERSED;
+            else if (value >= 30 && value <= 37) style = (style & CELL_REVERSED) | (unsigned)(value - 30) << CELL_COLOR_SHIFT;
+        }
+        break;
+    default: break;
+    }
+}
+
+static void printByte(unsigned char byte) {
+    if (escapeState == 1) {
+        escapeState = byte == '[' ? 2 : 0;
+        escapeCount = 0;
+        memset(escapeValues, 0, sizeof escapeValues);
+        return;
+    }
+    if (escapeState == 2) {
+        if (byte >= '0' && byte <= '9') { if (escapeValues[escapeCount] < 1000) escapeValues[escapeCount] = escapeValues[escapeCount] * 10 + byte - '0'; return; }
+        if (byte == ';') { if (escapeCount < 7) escapeCount++; return; }
+        if (byte < 0x40) return;
+        escapeState = 0;
+        finishEscape((char)byte);
+        return;
+    }
+    switch (byte) {
+    case 27: escapeState = 1; return;
+    case '\n': cursorColumn = 0; startNextLine(); return;
+    case '\r': cursorColumn = 0; wrapsNext = 0; return;
+    case '\b': if (cursorColumn) cursorColumn--; wrapsNext = 0; return;
+    case '\t': cursorColumn = limited((cursorColumn | 7) + 1, columnCount - 1); return;
+    default: break;
+    }
+    if (byte < 32 || byte == 127 || (byte & 0xC0) == 0x80) return;
+    if (byte > 127) byte = '?';         // Meridian has no letters beyond ASCII yet
+    if (wrapsNext) { cursorColumn = 0; startNextLine(); }
+    lineAt(cursorRow)[cursorColumn] = (uint16_t)(style | byte);
+    if (cursorColumn == columnCount - 1) wrapsNext = 1; else cursorColumn++;
+}
+
+// MARK: - Showing it
+
+static int caretIsOn = 1;
+
+static void drawTerminal(Window *shown) {
+    int firstRow = rowCount, lastRow = -1;
+    if (shown->needsEverything) {
+        fill(&shown->surface, 0, 0, shown->width, shown->height, PAPER);
+        for (int row = 0; row < MOST_ROWS; row++) for (int column = 0; column < MOST_COLUMNS; column++) shownCells[row][column] = NO_CELL;
+    }
+    for (int row = 0; row < rowCount; row++) {
+        const uint16_t *line = lineAt(row - scrolledBack);
+        for (int column = 0; column < columnCount; column++) {
+            unsigned cell = line[column];
+            if ((caretIsOn || !shown->isFocused) && !scrolledBack && row == cursorRow && column == cursorColumn) cell ^= CELL_REVERSED;
+            if (cell == shownCells[row][column]) continue;
+            shownCells[row][column] = (uint16_t)cell;
+            if (row < firstRow) firstRow = row;
+            lastRow = row;
+            uint32_t ink = palette[cell >> CELL_COLOR_SHIFT & 7], paper = PAPER;
+            if (cell & CELL_REVERSED) { paper = shown->isFocused ? ink : 0xFF6B7789; ink = PAPER; }
+            int x = TEXT_MARGIN + column * smallFont.cellWidth, y = TEXT_MARGIN + row * smallFont.cellHeight;
+            fill(&shown->surface, x, y, smallFont.cellWidth, smallFont.cellHeight, paper);
+            drawCell(&smallFont, &shown->surface, x, y, cell & 0xFF, ink);
+        }
+    }
+    if (!shown->needsEverything) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * smallFont.cellHeight, shown->width, (lastRow - firstRow + 1) * smallFont.cellHeight };
+}
+
+static void fitCells(Window *shown, int *width, int *height) {
+    // The glass between the last whole cell and the edge stays empty: a snapped edge fits exactly.
+    if (*width > 2 * TEXT_MARGIN + MOST_COLUMNS * smallFont.cellWidth) *width = 2 * TEXT_MARGIN + MOST_COLUMNS * smallFont.cellWidth;
+    if (*height > 2 * TEXT_MARGIN + MOST_ROWS * smallFont.cellHeight) *height = 2 * TEXT_MARGIN + MOST_ROWS * smallFont.cellHeight;
+}
+
+static int controller = -1, shellProcess;
+
+static void tellShellTheSize(void) {
+    struct X51TerminalSettings settings;
+    if (controller < 0 || x51GetTerminalSettings(controller, &settings) < 0) return;
+    settings.columns = (uint32_t)columnCount;
+    settings.rows = (uint32_t)rowCount;
+    x51SetTerminalSettings(controller, &settings);
+}
+
+static void takeNewSize(Window *shown) {
+    int newRows = (shown->height - 2 * TEXT_MARGIN) / smallFont.cellHeight;
+    columnCount = (shown->width - 2 * TEXT_MARGIN) / smallFont.cellWidth;
+    // The line being typed on stays in sight; a taller window shows lines from before.
+    if (cursorRow >= newRows) { firstLine += cursorRow - newRows + 1; cursorRow = newRows - 1; }
+    for (int row = rowCount; row < newRows; row++) {
+        if (firstLine > 0) { firstLine--; cursorRow++; } else eraseCells(row, 0, MOST_COLUMNS);
+    }
+    rowCount = newRows;
+    cursorColumn = limited(cursorColumn, columnCount - 1);
+    wrapsNext = scrolledBack = 0;
+    tellShellTheSize();
+}
+
+// MARK: - The shell
+
+static void startShell(void) {
+    int descriptors[2], status = x51OpenTerminalPair(descriptors);
+    if (status < 0) { fprintf(stderr, "Terminal: %s\n", strerror(-status)); exit(1); }
+    controller = descriptors[0];
+    tellShellTheSize();
+    shellProcess = fork();
+    if (shellProcess == 0) {
+        setpgid(0, 0);
+        x51TakeTerminal(descriptors[1]);
+        for (int descriptor = 0; descriptor < 3; descriptor++) dup2(descriptors[1], descriptor);
+        close(descriptors[1]);
+        execve("/System/Programs/sh", (char *[]){ "sh", NULL }, environ);
+        perror("/System/Programs/sh");
+        _exit(1);
+    }
+    if (shellProcess < 0) { perror("Terminal"); exit(1); }
+    close(descriptors[1]);
+}
+
+static void readShell(int descriptor) {
+    char bytes[8192];
+    ssize_t count = read(descriptor, bytes, sizeof bytes);
+    if (count < 0 && errno == EINTR) return;
+    if (count <= 0) { // the shell has ended, and everything it started
+        waitpid(shellProcess, NULL, 0);
+        exit(0);
+    }
+    for (ssize_t index = 0; index < count; index++) printByte((unsigned char)bytes[index]);
+    caretIsOn = 1;
+    redrawWindow(window);
+}
+
+// MARK: - Keys and the wheel
+
+static void scrollBy(Window *shown, int lineCount) {
+    int available = firstLine < KEPT_LINES - rowCount ? firstLine : KEPT_LINES - rowCount;
+    scrolledBack = limited(scrolledBack - lineCount, available);
+    redrawWindow(shown);
+}
+
+static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
+    char text[8];
+    if (usage == 0x4B || usage == 0x4E) { scrollBy(shown, usage == 0x4B ? -(rowCount - 1) : rowCount - 1); return; }
+    int count = textForKey(usage, modifiers, text);
+    if (!count) return;
+    scrolledBack = 0;
+    write(controller, text, (size_t)count);
+}
+
+static void blinkCaret(void) { caretIsOn = !caretIsOn; if (window->isFocused) redrawWindow(window); }
+
+int main(void) {
+    startApplication();
+    for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
+    window = createWindow("Terminal", 2 * TEXT_MARGIN + columnCount * smallFont.cellWidth, 2 * TEXT_MARGIN + rowCount * smallFont.cellHeight, WindowStyleResizable);
+    window->smallestWidth = 2 * TEXT_MARGIN + 20 * smallFont.cellWidth;
+    window->smallestHeight = 2 * TEXT_MARGIN + 4 * smallFont.cellHeight;
+    window->draw = drawTerminal;
+    window->fitSize = fitCells;
+    window->resized = takeNewSize;
+    window->keyPressed = pressKey;
+    window->scrolled = scrollBy;
+    window->focusChanged = redrawWindow;
+    startShell();
+    watchDescriptor(controller, readShell);
+    repeatEvery(500, blinkCaret);
+    runApplication();
+    return 0;
+}

@@ -57,7 +57,7 @@ void kernelRelease(void *memory, size_t byteCount);
 #define USER_STACK_TOP      0xB0000000u
 #define USER_STACK_LIMIT    (8u << 20)
 #define USER_ADDRESS_LIMIT  0xB0000000u
-#define REGION_LIMIT 48
+#define REGION_LIMIT 128
 
 typedef struct Share {
     uint32_t identifier, byteCount, order, holdCount;
@@ -281,7 +281,7 @@ int openTerminalPair(uint32_t descriptorsAddress);
 int terminalControl(int32_t descriptor, uint32_t operation, uint32_t argument);
 int publishPort(uint32_t name);
 int connectPort(uint32_t name);
-int acceptPort(int32_t descriptor);
+int acceptPort(int32_t descriptor, uint32_t flags);
 int fileInformation(uint32_t path, uint32_t address, uint32_t followsLinks);
 int descriptorInformation(int32_t descriptor, uint32_t address);
 int readDirectory(int32_t descriptor, uint32_t address, uint32_t capacity);

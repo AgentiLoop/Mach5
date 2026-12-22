@@ -678,7 +678,7 @@ failed:
     return -X51ErrorOutOfMemory;
 }
 
-int acceptPort(int32_t descriptor) {
+int acceptPort(int32_t descriptor, uint32_t flags) {
     OpenFile *portFile;
     int status = fileFromDescriptor(descriptor, &portFile);
     if (status < 0) return status;
@@ -688,7 +688,7 @@ int acceptPort(int32_t descriptor) {
         status = sleepOn(port, 1, 0);
         if (status < 0) return status;
     }
-    OpenFile *file = createFile(FileChannel, X51_OPEN_READ | X51_OPEN_WRITE | X51_OPEN_CLOSE_ON_EXECUTE);
+    OpenFile *file = createFile(FileChannel, X51_OPEN_READ | X51_OPEN_WRITE | X51_OPEN_CLOSE_ON_EXECUTE | (flags & X51_OPEN_NONBLOCKING));
     if (!file) return -X51ErrorOutOfMemory;
     file->channel = port->waiting[0];
     file->channelEnd = 0;

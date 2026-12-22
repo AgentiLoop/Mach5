@@ -1,8 +1,17 @@
 import XCTest
 @testable import Mach5Core
 
-/// X51's screen used as a person would: by the display, the keyboard and the mouse alone.
+/// X51's desktop used as a person would: by the display, the keyboard and the mouse. The
+/// `windows` command, run on the serial console, tells where the windows are.
 final class ScreenTests: XCTestCase {
+    private struct ListedWindow: Equatable {
+        var isFocused: Bool, number: Int, group: Int, x: Int, y: Int, width: Int, height: Int, title: String
+        var right: Int { x + width }
+        var bottom: Int { y + height }
+        /// A place on the title button.
+        var handle: (x: Int, y: Int) { (x + width / 2, y + 16) }
+    }
+
     private var disk: URL?
 
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
@@ -15,8 +24,42 @@ final class ScreenTests: XCTestCase {
         let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
-        try computer.run(Mach5Computer.coreFrequency)
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Apps", "Clock", "Monitor", "Terminal"])
         return computer
+    }
+
+    /// What a command prints on the serial console.
+    private func output(of command: String, _ computer: Mach5Computer) throws -> String {
+        let start = computer.console.transcript.count
+        computer.console.type(command + "; echo fin''ished\n")
+        for _ in 0..<500 {
+            try computer.run(Mach5Computer.coreFrequency / 100)
+            let text = String(decoding: computer.console.transcript[start...], as: UTF8.self)
+            if let end = text.range(of: "finished\n") { return String(text[..<end.lowerBound]) }
+        }
+        XCTFail("\(command) did not finish:\n\(computer.console.transcriptText.suffix(2000))")
+        return ""
+    }
+
+    private func windows(_ computer: Mach5Computer) throws -> [ListedWindow] {
+        try output(of: "windows", computer).split(separator: "\n").compactMap { line in
+            let fields = line.dropFirst().split(whereSeparator: { " ,x".contains($0) }).map(String.init)
+            let numbers = fields.prefix(6).compactMap(Int.init)
+            guard numbers.count == 6, fields.count == 7 else { return nil }
+            return ListedWindow(isFocused: line.hasPrefix("*"), number: numbers[0], group: numbers[1], x: numbers[2], y: numbers[3], width: numbers[4], height: numbers[5], title: fields[6])
+        }
+    }
+
+    private func window(_ title: String, _ computer: Mach5Computer) throws -> ListedWindow {
+        try XCTUnwrap(try windows(computer).first { $0.title == title }, "there is no window \(title)")
+    }
+
+    /// Drags a window by its title so that its corner comes to (x, y), or where that snaps to.
+    private func move(_ title: String, toX x: Int, y: Int, button: UInt32 = 0, _ computer: Mach5Computer) throws {
+        let window = try window(title, computer), handle = window.handle
+        try computer.dragPointer(from: handle, to: (handle.x + x - window.x, handle.y + y - window.y), button: button)
+        try computer.run(Mach5Computer.coreFrequency / 2)
     }
 
     private func picture(_ computer: Mach5Computer) -> [UInt8] {
@@ -25,50 +68,138 @@ final class ScreenTests: XCTestCase {
         return pixels
     }
 
-    /// The part of the picture `width` × `height` at (x, y).
     private func part(_ picture: [UInt8], x: Int, y: Int, width: Int, height: Int) -> [UInt8] {
         (y..<y + height).flatMap { row in picture[(row * 1280 + x) * 4 ..< (row * 1280 + x + width) * 4] }
     }
 
     func testKeysReachTheShellInTheWindow() throws {
         let computer = try startedComputer()
-        let before = picture(computer)
-        XCTAssertGreaterThan(Set(before).count, 50, "the display is blank")
-        try computer.typeOnKeyboard("echo \"Typed: ~!@#$%^&*()_+{}|:<>?[];',./-=\" > keys; cat keys\n")
-        try computer.run(Mach5Computer.coreFrequency / 2)
-        XCTAssertNotEqual(picture(computer), before)
-        computer.console.type("echo [$(cat /Home/keys)]; stat /Home/keys\n")
-        try computer.run(Mach5Computer.coreFrequency)
-        XCTAssertTrue(computer.console.transcriptText.contains("[Typed: ~!@#$%^&*()_+{}|:<>?[];',./-=]"), computer.console.transcriptText)
-        XCTAssertTrue(computer.console.transcriptText.contains("user 100"), "the window's shell is not the desktop user's")
+        XCTAssertGreaterThan(Set(picture(computer)).count, 50, "the display is blank")
+        XCTAssertTrue(try window("Terminal", computer).isFocused)
+        try computer.typeOnKeyboard("echo \"Typed: ~!@#$%^&*()_+{}|:<>?[];',./-=\" > keys\n")
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertTrue(try output(of: "cat /Home/keys", computer).contains("Typed: ~!@#$%^&*()_+{}|:<>?[];',./-="))
+        XCTAssertTrue(try output(of: "stat /Home/keys", computer).contains("user 100"), "the window's shell is not the desktop user's")
     }
 
-    func testTheMouseMovesThePointerAndTheWindow() throws {
+    func testAWindowMovesWithItsPictureByItsTitleAlone() throws {
         let computer = try startedComputer()
-        computer.input.movePointer(x: 20, y: 20)
-        try computer.run(Mach5Computer.coreFrequency / 20)
-        let before = picture(computer)
-        computer.input.movePointer(x: 60, y: 30)
-        try computer.run(Mach5Computer.coreFrequency / 20)
-        let moved = picture(computer)
-        XCTAssertNotEqual(part(moved, x: 20, y: 20, width: 12, height: 12), part(before, x: 20, y: 20, width: 12, height: 12))
-        XCTAssertNotEqual(part(moved, x: 60, y: 30, width: 12, height: 12), part(before, x: 60, y: 30, width: 12, height: 12))
+        let before = try window("Terminal", computer)
+        // Rows of the shell's window, away from the caret.
+        func text(_ window: ListedWindow) -> [UInt8] { part(picture(computer), x: window.x + 8, y: window.y + 80, width: 300, height: 200) }
+        try computer.typeOnKeyboard("ls /System/Programs; ls -l /\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let shown = text(before)
+        try computer.dragPointer(from: (before.x + 200, before.y + 200), to: (before.x + 320, before.y + 260))
+        XCTAssertEqual(try window("Terminal", computer), before)
+        try move("Terminal", toX: before.x + 57, y: before.y + 83, computer)
+        let after = try window("Terminal", computer)
+        XCTAssertEqual([after.x, after.y], [before.x + 57, before.y + 83])
+        XCTAssertEqual(text(after), shown)
+    }
 
-        // Everything in the window goes with its title, and only then.
-        let text = part(moved, x: 300, y: 150, width: 200, height: 60)
-        try computer.dragPointer(from: (640, 400), to: (700, 430))
-        XCTAssertEqual(part(picture(computer), x: 300, y: 150, width: 200, height: 60), text)
-        try computer.dragPointer(from: (640, 105), to: (560, 155))
-        XCTAssertEqual(part(picture(computer), x: 220, y: 200, width: 200, height: 60), text)
+    func testWindowsSnapToEveryEdgeOfTheScreen() throws {
+        let computer = try startedComputer()
+        do {
+            let title = "Monitor"
+            let size = try window(title, computer)
+            for (x, y, wantedX, wantedY) in [(9, 300, 0, 300), (300, 11, 300, 0), (1280 - size.width - 8, 380, 1280 - size.width, 380),
+                                             (500, 800 - size.height + 10, 500, 800 - size.height), (-7, 800 - size.height - 6, 0, 800 - size.height)] {
+                // Alone on the screen's edges: the others are out of the way or far from these places.
+                for other in ["Clock", "Terminal"] where try windows(computer).contains(where: { $0.title == other }) {
+                    try computer.click(x: try window(other, computer).x + 18, y: try window(other, computer).y + 16)
+                    try computer.run(Mach5Computer.coreFrequency / 2)
+                }
+                try move(title, toX: x, y: y, computer)
+                let moved = try window(title, computer)
+                XCTAssertEqual([moved.x, moved.y], [wantedX, wantedY], "moved to \(x), \(y)")
+            }
+        }
+    }
+
+    func testWindowsSnapTogetherMoveTogetherAndPart() throws {
+        let computer = try startedComputer()
+        try computer.click(x: try window("Monitor", computer).x + 18, y: try window("Monitor", computer).y + 16)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Monitor" }, "the close button did not close")
+        try move("Terminal", toX: 200, y: 150, computer)
+        let terminal = try window("Terminal", computer)
+        let size = try window("Clock", computer)
+
+        // On each side in turn, near but not exactly in place; tops or left edges fall in line.
+        for (x, y, wantedX, wantedY) in [(terminal.right + 9, terminal.y - 8, terminal.right, terminal.y), (terminal.x - size.width - 10 , terminal.y + 7, terminal.x - size.width, terminal.y),
+                                         (terminal.x + 6, terminal.bottom - 9, terminal.x, terminal.bottom), (terminal.x + 100, terminal.bottom + 12, terminal.x + 100, terminal.bottom)] {
+            try move("Clock", toX: x, y: y, button: 1, computer)
+            let clock = try window("Clock", computer)
+            XCTAssertEqual([clock.x, clock.y], [wantedX, wantedY], "moved to \(x), \(y)")
+            XCTAssertEqual(clock.group, terminal.number < clock.number ? terminal.number : clock.number)
+            XCTAssertEqual(try window("Terminal", computer).group, clock.group)
+        }
+
+        // Either takes the other along.
+        try move("Terminal", toX: 260, y: 61, computer)
+        XCTAssertEqual(try window("Terminal", computer).x, 260)
+        XCTAssertEqual(try window("Clock", computer).x, 360)
+        XCTAssertEqual(try window("Clock", computer).y, try window("Terminal", computer).bottom)
+        try move("Clock", toX: 400, y: try window("Clock", computer).y + 30, computer)
+        XCTAssertEqual(try window("Terminal", computer).x, 300)
+
+        // The rings at the end of the title part them.
+        let joined = try window("Clock", computer)
+        try computer.click(x: joined.right - 19, y: joined.y + 16)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let parted = try window("Clock", computer)
+        XCTAssertNotEqual(parted.group, try window("Terminal", computer).group)
+        XCTAssertGreaterThan(parted.y, joined.y)
+        try move("Clock", toX: 40, y: 500, computer)
+        XCTAssertEqual(try window("Terminal", computer).x, 300)
+    }
+
+    func testAWindowIsResizedByItsCorner() throws {
+        let computer = try startedComputer()
+        let before = try window("Terminal", computer)
+        try computer.dragPointer(from: (before.right - 6, before.bottom - 6), to: (before.right - 126, before.bottom + 74))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let after = try window("Terminal", computer)
+        XCTAssertEqual([after.x, after.y, after.width, after.height], [before.x, before.y, before.width - 120, before.height + 80])
+        try computer.typeOnKeyboard("echo resized > size\n")
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertTrue(try output(of: "cat /Home/size", computer).contains("resized\n"))
+        // Far too small: the program decides how small it can be.
+        try computer.dragPointer(from: (after.right - 6, after.bottom - 6), to: (after.x + 20, after.y + 40))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertGreaterThan(try window("Terminal", computer).width, 180)
+    }
+
+    func testProgramsStartFromTheLauncherAndEndWithTheirWindows() throws {
+        let computer = try startedComputer()
+        let launcher = try window("Apps", computer)
+        // Clock, Monitor, Terminal: the third button.
+        try computer.click(x: launcher.x + 60, y: launcher.y + 32 + 8 + 2 * 42 + 17)
+        try computer.run(Mach5Computer.coreFrequency)
+        let opened = try windows(computer).filter { $0.title == "Terminal" }
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(opened.filter(\.isFocused).count, 1)
+        try computer.typeOnKeyboard("exit\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 1)
+
+        // A program that is killed takes its window with it, and the desktop goes on.
+        let monitor = try output(of: "ps | grep Monitor", computer).split(separator: "\n").first { $0.contains("asleep") }
+        let process = try XCTUnwrap(monitor?.split(separator: " ").first)
+        _ = try output(of: "kill -9 \(process)", computer)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Apps", "Clock", "Terminal"])
     }
 
     func testTheWheelShowsWhatHasScrolledAway() throws {
         let computer = try startedComputer()
-        computer.input.movePointer(x: 5, y: 5)
+        let terminal = try window("Terminal", computer)
+        computer.input.movePointer(x: terminal.x + 400, y: terminal.y + 60)
         try computer.typeOnKeyboard("seq 300\n")
         try computer.run(Mach5Computer.coreFrequency / 2)
         // Rows of text, away from the caret at the bottom.
-        func text() -> [UInt8] { part(picture(computer), x: 210, y: 160, width: 300, height: 400) }
+        func text() -> [UInt8] { part(picture(computer), x: terminal.x + 8, y: terminal.y + 40, width: 300, height: 350) }
         let atEnd = text()
         computer.input.scroll(lines: -40)
         try computer.run(Mach5Computer.coreFrequency / 10)
@@ -76,16 +207,5 @@ final class ScreenTests: XCTestCase {
         computer.input.scroll(lines: 40)
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertEqual(text(), atEnd)
-    }
-
-    func testTheShellComesBackAfterExit() throws {
-        let computer = try startedComputer()
-        try computer.typeOnKeyboard("exit\n")
-        try computer.run(Mach5Computer.coreFrequency)
-        try computer.typeOnKeyboard("echo again > keys\n")
-        try computer.run(Mach5Computer.coreFrequency / 5)
-        computer.console.type("echo [$(cat /Home/keys)]\n")
-        try computer.run(Mach5Computer.coreFrequency)
-        XCTAssertTrue(computer.console.transcriptText.contains("[again]"), computer.console.transcriptText)
     }
 }

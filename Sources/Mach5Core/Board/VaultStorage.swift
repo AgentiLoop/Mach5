@@ -35,6 +35,10 @@ public final class VaultStorage: RegisterDevice {
 
     public func attach(image: URL, readOnly: Bool = false) throws {
         let handle = readOnly ? try FileHandle(forReadingFrom: image) : try FileHandle(forUpdating: image)
+        // A volume has one user at a time; two would destroy it.
+        guard readOnly || flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+            throw EmulationError.configuration("\(image.lastPathComponent) is in use by another Mach5")
+        }
         let length = try handle.seekToEnd()
         guard length >= UInt64(Self.blockSize), length % UInt64(Self.blockSize) == 0, length / UInt64(Self.blockSize) <= UInt64(UInt32.max) else {
             throw EmulationError.configuration("\(image.path) is not a whole number of \(Self.blockSize)-byte blocks")
@@ -42,6 +46,13 @@ public final class VaultStorage: RegisterDevice {
         file = handle
         blockCount = UInt32(length / UInt64(Self.blockSize))
         isReadOnly = readOnly
+    }
+
+    /// Pulls the drive out, whatever the guest is doing.
+    public func detach() throws {
+        try file?.close()
+        file = nil
+        blockCount = 0
     }
 
     override func readRegister(_ offset: UInt32) -> UInt32 {

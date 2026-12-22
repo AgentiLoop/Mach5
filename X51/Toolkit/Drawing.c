@@ -1,0 +1,197 @@
+#include "Drawing.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <string.h>
+#include <unistd.h>
+
+static struct X51DrawCommand commands[X51_LONGEST_DRAW_LIST];
+static uint32_t commandCount;
+static int drawingStatus;           // of a list sent early because it was full
+static Rectangle clip = { 0, 0, 32767, 32767 };
+
+Surface createSurface(int width, int height, int pixelBytes) {
+    Surface surface = { 0, (uint32_t)(width * pixelBytes), width, height, NULL };
+    surface.memory = x51CreateShare(surface.bytesPerRow * (uint32_t)height, &surface.share);
+    return surface;
+}
+
+Surface mapSurface(uint32_t share, int width, int height) {
+    Surface surface = { share, (uint32_t)width * 4, width, height, x51MapShare(share) };
+    return surface;
+}
+
+void releaseSurface(Surface *surface) {
+    if (surface->memory) x51UnmapShare(surface->memory);
+    memset(surface, 0, sizeof *surface);
+}
+
+int isEmpty(Rectangle rectangle) { return rectangle.width <= 0 || rectangle.height <= 0; }
+
+static int smaller(int left, int right) { return left < right ? left : right; }
+static int larger(int left, int right) { return left > right ? left : right; }
+
+Rectangle intersection(Rectangle left, Rectangle right) {
+    int x = larger(left.x, right.x), y = larger(left.y, right.y);
+    return (Rectangle){ x, y, smaller(left.x + left.width, right.x + right.width) - x, smaller(left.y + left.height, right.y + right.height) - y };
+}
+
+Rectangle unionOf(Rectangle left, Rectangle right) {
+    if (isEmpty(left)) return right;
+    if (isEmpty(right)) return left;
+    int x = smaller(left.x, right.x), y = smaller(left.y, right.y);
+    return (Rectangle){ x, y, larger(left.x + left.width, right.x + right.width) - x, larger(left.y + left.height, right.y + right.height) - y };
+}
+
+void setClip(Rectangle newClip) { clip = newClip; }
+void clearClip(void) { clip = (Rectangle){ 0, 0, 32767, 32767 }; }
+
+static void sendCommands(void) {
+    int status = commandCount ? x51Draw(commands, commandCount) : 0;
+    if (status < 0) drawingStatus = status;
+    commandCount = 0;
+}
+
+int finishDrawing(void) {
+    sendCommands();
+    int status = drawingStatus;
+    drawingStatus = 0;
+    return status;
+}
+
+struct X51DrawCommand *addCommand(enum X51DrawOperation operation, const Surface *target, int x, int y, int width, int height) {
+    if (commandCount == X51_LONGEST_DRAW_LIST) sendCommands();
+    struct X51DrawCommand *command = &commands[commandCount++];
+    Rectangle visible = intersection(clip, (Rectangle){ 0, 0, target->width, target->height });
+    if (isEmpty(visible)) visible.width = visible.height = 0;
+    memset(command, 0, sizeof *command);
+    command->operation = operation;
+    command->destinationShare = target->share;
+    command->destinationBytesPerRow = target->bytesPerRow;
+    command->destinationX = (int16_t)x; command->destinationY = (int16_t)y;
+    command->destinationWidth = (int16_t)width; command->destinationHeight = (int16_t)height;
+    command->clipX = (int16_t)visible.x; command->clipY = (int16_t)visible.y;
+    command->clipWidth = (int16_t)visible.width; command->clipHeight = (int16_t)visible.height;
+    command->opacity = 255;
+    return command;
+}
+
+struct X51DrawCommand *fill(const Surface *target, int x, int y, int width, int height, uint32_t color) {
+    struct X51DrawCommand *command = addCommand(X51DrawFill, target, x, y, width, height);
+    command->firstColor = color;
+    return command;
+}
+
+struct X51DrawCommand *drawGradient(const Surface *target, int x, int y, int width, int height, uint32_t top, uint32_t bottom) {
+    struct X51DrawCommand *command = addCommand(X51DrawGradient, target, x, y, width, height);
+    command->firstColor = top;
+    command->secondColor = bottom;
+    return command;
+}
+
+struct X51DrawCommand *placeSurface(enum X51DrawOperation operation, const Surface *source, const Surface *target, int x, int y) {
+    struct X51DrawCommand *command = addCommand(operation, target, x, y, source->width, source->height);
+    command->sourceShare = source->share;
+    command->sourceBytesPerRow = source->bytesPerRow;
+    command->sourceWidth = (int16_t)source->width;
+    command->sourceHeight = (int16_t)source->height;
+    return command;
+}
+
+void drawLine(const Surface *target, double fromX, double fromY, double toX, double toY, double width, uint32_t color) {
+    sendCommands();
+    double dx = toX - fromX, dy = toY - fromY, length = dx * dx + dy * dy, reach = width / 2 + 1;
+    int left = larger(0, (int)floor((fromX < toX ? fromX : toX) - reach)), right = smaller(target->width - 1, (int)ceil((fromX > toX ? fromX : toX) + reach));
+    int top = larger(0, (int)floor((fromY < toY ? fromY : toY) - reach)), bottom = smaller(target->height - 1, (int)ceil((fromY > toY ? fromY : toY) + reach));
+    for (int y = top; y <= bottom; y++) {
+        uint32_t *pixel = (uint32_t *)((char *)target->memory + (uint32_t)y * target->bytesPerRow) + left;
+        for (int x = left; x <= right; x++, pixel++) {
+            double px = x + 0.5 - fromX, py = y + 0.5 - fromY, along = length > 0 ? (px * dx + py * dy) / length : 0;
+            along = along < 0 ? 0 : along > 1 ? 1 : along;
+            double awayX = px - along * dx, awayY = py - along * dy, squared = awayX * awayX + awayY * awayY;
+            if (squared >= reach * reach) continue;
+            double coverage = width / 2 + 0.5 - sqrt(squared);
+            if (coverage <= 0) continue;
+            uint32_t strength = coverage >= 1 ? 255 : (uint32_t)(coverage * 255), kept = 255 - (color >> 24) * strength / 255, mixed = 0;
+            for (int shift = 0; shift < 32; shift += 8) mixed |= ((color >> shift & 255) * strength / 255 + (*pixel >> shift & 255) * kept / 255) << shift;
+            *pixel = mixed;
+        }
+    }
+}
+
+// MARK: - Text (fonts come from X51/Tools/buildfont.c)
+
+struct FontHeader { uint32_t identifier, cellWidth, cellHeight, firstCharacter, characterCount; };
+
+static void measureGlyphs(Font *font) {
+    int widestDigit = 0, gap = font->cellWidth > 9 ? 3 : 2;
+    for (int index = 0; index < font->characterCount; index++) {
+        const uint8_t *coverage = (const uint8_t *)font->glyphs.memory + index * font->cellHeight * font->cellWidth;
+        int first = font->cellWidth, last = -1;
+        for (int row = 0; row < font->cellHeight; row++) for (int column = 0; column < font->cellWidth; column++) {
+            if (coverage[row * font->cellWidth + column] < 24) continue;
+            if (column < first) first = column;
+            if (column > last) last = column;
+        }
+        int character = font->firstCharacter + index;
+        font->inkStart[character] = last < 0 ? 0 : (uint8_t)first;
+        font->inkWidth[character] = last < 0 ? 0 : (uint8_t)(last - first + 1);
+        font->advance[character] = (uint8_t)(last < 0 ? font->cellWidth / 2 : last - first + 1 + gap);
+        if (character >= '0' && character <= '9' && font->advance[character] > widestDigit) widestDigit = font->advance[character];
+    }
+    for (int digit = '0'; digit <= '9'; digit++) font->advance[digit] = (uint8_t)widestDigit; // numbers that change do not move
+}
+
+int loadFont(Font *font, const char *path) {
+    struct FontHeader header;
+    int descriptor = open(path, O_RDONLY), status = -X51ErrorInvalid;
+    if (descriptor < 0) return -errno;
+    if (read(descriptor, &header, sizeof header) == sizeof header && header.identifier == 0x464F4E54 && header.cellWidth && header.cellWidth <= 64
+        && header.cellHeight && header.cellHeight <= 128 && header.firstCharacter == 32 && header.characterCount && header.characterCount <= 95) {
+        font->cellWidth = (int)header.cellWidth; font->cellHeight = (int)header.cellHeight;
+        font->firstCharacter = (int)header.firstCharacter; font->characterCount = (int)header.characterCount;
+        font->glyphs = createSurface(font->cellWidth, font->cellHeight * font->characterCount, 1);
+        int byteCount = font->glyphs.width * font->glyphs.height;
+        if (!font->glyphs.memory) status = -X51ErrorOutOfMemory;
+        else if (read(descriptor, font->glyphs.memory, (size_t)byteCount) == byteCount) { measureGlyphs(font); status = 0; }
+    }
+    close(descriptor);
+    return status;
+}
+
+static void drawGlyph(const Font *font, const Surface *target, int x, int y, int character, int firstColumn, int columns, uint32_t color) {
+    struct X51DrawCommand *command = addCommand(X51DrawTintCoverage, target, x, y, columns, font->cellHeight);
+    command->sourceShare = font->glyphs.share;
+    command->sourceBytesPerRow = font->glyphs.bytesPerRow;
+    command->sourceX = (int16_t)firstColumn;
+    command->sourceY = (int16_t)((character - font->firstCharacter) * font->cellHeight);
+    command->firstColor = color;
+}
+
+void drawCell(const Font *font, const Surface *target, int x, int y, unsigned character, uint32_t color) {
+    if (character <= ' ' || character >= (unsigned)(font->firstCharacter + font->characterCount)) return;
+    drawGlyph(font, target, x, y, (int)character, 0, font->cellWidth, color);
+}
+
+static int shownCharacter(const Font *font, unsigned char character) {
+    if ((character & 0xC0) == 0x80) return 0;       // the rest of a letter Meridian does not have
+    return character >= font->firstCharacter && character < font->firstCharacter + font->characterCount ? character : '?';
+}
+
+int drawText(const Font *font, const Surface *target, int x, int y, const char *text, uint32_t color) {
+    int start = x;
+    for (; *text; text++) {
+        int character = shownCharacter(font, (unsigned char)*text);
+        if (!character) continue;
+        int isDigit = character >= '0' && character <= '9', inset = isDigit ? (font->advance[character] - font->inkWidth[character]) / 2 : 0;
+        if (font->inkWidth[character]) drawGlyph(font, target, x + inset, y, character, font->inkStart[character], font->inkWidth[character], color);
+        x += font->advance[character];
+    }
+    return x - start;
+}
+
+int textWidth(const Font *font, const char *text) {
+    int width = 0;
+    for (; *text; text++) { int character = shownCharacter(font, (unsigned char)*text); if (character) width += font->advance[character]; }
+    return width;
+}
