@@ -17,8 +17,13 @@ extern Font textFont, smallFont, boldFont;
 
 typedef struct Window Window;
 
+// A push button, an on-off switch with its label beside it, or one of several choices.
+enum ButtonKind { ButtonPush, ButtonSwitch, ButtonChoice };
+
 typedef struct Button {
     Rectangle frame;
+    enum ButtonKind kind;
+    int isOn;                           // switches and choices; the action changes it
     char label[32];
     void (*action)(Window *window, struct Button *button);
     int tag;                            // for the program's own use
@@ -72,6 +77,7 @@ void startApplication(const char *programName);
 Window *createWindow(const char *title, int width, int height, unsigned style);
 void closeWindow(Window *window);
 void redrawWindow(Window *window);
+void raiseWindow(Window *window);
 void retitleWindow(Window *window, const char *title);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
@@ -130,6 +136,7 @@ void tellServer(enum WindowMessageKind kind, const char *text);
 void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
 int launchProgram(const char *path);
+int launchProgramWith(const char *path, const char *argument);     // NULL: none
 
 // MARK: Carrying files from window to window
 
@@ -143,6 +150,47 @@ const char *nextCarried(const char *payload, int *x, int *y, char path[X51_LONGE
 
 // With everything inside, attributes and times. `to` must not exist.
 int copyTree(const char *from, const char *to);
+void copyFileAttributes(const char *from, const char *to);
 int removeTree(const char *path);
+
+// MARK: What was cut or copied, for every program (Dialog.c)
+
+int copyToClipboard(const char *text, int length);  // 0, or a negated X51Error
+char *readClipboard(int *length);                   // to be freed; NULL when there is nothing
+
+// MARK: A line of text to type in (Dialog.c)
+
+typedef struct { char text[X51_LONGEST_PATH]; int caret; } TextField;
+void setField(TextField *field, const char *text);
+int editField(TextField *field, uint32_t usage, uint32_t modifiers);    // whether the key did something
+void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive);
+
+// MARK: Questions (Dialog.c). One at a time; a new one takes the place of the old.
+
+// Buttons from the left; the last of them, Escape and closing the window mean no.
+void askQuestion(const char *title, const char *detail, const char *const *labels, int labelCount, void (*answered)(int choice));
+void askForText(const char *title, const char *detail, const char *text, const char *label, void (*answered)(const char *text));
+void showNotice(const char *title, const char *detail);
+
+// MARK: Settings of the whole system (System.c), changed in the program Settings
+
+typedef struct {
+    int backdrop;               // a number below BACKDROP_COUNT
+    int snapReach;              // pixels from which windows snap; 0: not at all
+    int hasLargeText;           // in documents and terminals
+    int hasMovement;            // whether things glide to their places
+    int dockIsByName;           // rather than by use
+    char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
+} SystemSettings;
+extern SystemSettings systemSettings;
+
+void loadSystemSettings(void);
+// Keeps a setting under its name in SystemSettings and tells every program.
+void changeSystemSetting(const char *name, const char *value);
+void watchSystemSettings(void (*changed)(void));
+
+#define BACKDROP_COUNT 6
+const char *backdropName(int backdrop);
+void drawBackdrop(const Surface *surface, int backdrop);    // over all of it, at any size
 
 #endif

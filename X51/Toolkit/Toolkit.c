@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 Font textFont, smallFont, boldFont;
+const char *applicationName;
 
 static int server = -1;
 static Window *allWindows;
@@ -28,6 +29,7 @@ static void stopWith(const char *what, int status) {
 static void sendMessage(const struct WindowMessage *message);
 
 void startApplication(const char *programName) {
+    applicationName = programName;
     signal(SIGPIPE, SIG_IGN);
     // The server may only just be starting.
     for (int attempt = 0; (server = x51ConnectPort(WINDOW_PORT)) < 0; attempt++) {
@@ -38,6 +40,7 @@ void startApplication(const char *programName) {
     if (status == 0) status = loadFont(&smallFont, "/System/Fonts/MeridianSmall");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("fonts", status);
+    loadSystemSettings();
     if (programName) tellServer(WindowIntroduce, programName);
 }
 
@@ -86,6 +89,8 @@ void closeWindow(Window *window) {
 
 void redrawWindow(Window *window) { window->isStale = 1; }
 
+void raiseWindow(Window *window) { if (window->isOpen) sendMessage(&(struct WindowMessage){ .kind = WindowRaise, .window = window->number }); }
+
 void retitleWindow(Window *window, const char *title) {
     if (strncmp(window->title, title, WINDOW_LONGEST_TITLE) == 0) return;
     strlcpy(window->title, title, sizeof window->title);
@@ -107,9 +112,20 @@ Button *addButton(Window *window, int x, int y, int width, int height, const cha
     return button;
 }
 
+static void drawSwitch(const Surface *surface, const Button *button) {
+    int left = button->frame.x, top = button->frame.y + (button->frame.height - 20) / 2;
+    fill(surface, left, top, 38, 20, COLOR_EDGE)->cornerRadius = 10;
+    if (button->isOn) drawGradient(surface, left + 1, top + 1, 36, 18, 0xFFC07F2A, 0xFFF2B95A)->cornerRadius = 9;
+    else drawGradient(surface, left + 1, top + 1, 36, 18, 0xFF1F2A3B, 0xFF3A4A62)->cornerRadius = 9;
+    int knob = left + (button->isOn ? 20 : 2);
+    drawGradient(surface, knob, top + 2, 16, 16, 0xFFFFFFFF, button->isUnderPointer ? 0xFFFFFFFF : 0xFFC3CEDC)->cornerRadius = 8;
+    drawText(&smallFont, surface, left + 48, button->frame.y + (button->frame.height - smallFont.cellHeight) / 2, button->label, COLOR_INK);
+}
+
 static void drawButton(const Window *window, const Button *button) {
+    if (button->kind == ButtonSwitch) { drawSwitch(&window->surface, button); return; }
     Rectangle frame = button->frame;
-    int sunk = button->isPressed && button->isUnderPointer;
+    int sunk = (button->isPressed && button->isUnderPointer) || (button->kind == ButtonChoice && button->isOn);
     uint32_t top = sunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF4A5C78 : 0xFF3D4D67, bottom = sunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF33425A : 0xFF2A374C;
     fill(&window->surface, frame.x, frame.y, frame.width, frame.height, COLOR_EDGE)->cornerRadius = 7;
     drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
@@ -230,7 +246,11 @@ static void passCarried(Window *window, const struct WindowMessage *message, voi
     x51UnmapShare(payload);
 }
 
+static void (*settingsHeard)(void);
+void watchSystemSettings(void (*changed)(void)) { settingsHeard = changed; }
+
 static void handleMessage(const struct WindowMessage *message) {
+    if (message->kind == WindowSettingsChanged) { loadSystemSettings(); if (settingsHeard) settingsHeard(); return; }
     if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;
     while (window && window->number != message->window) window = window->next;
@@ -363,7 +383,9 @@ int textForKey(uint32_t usage, uint32_t modifiers, char text[8]) {
     return (int)strlcpy(text, sequence, 8);
 }
 
-int launchProgram(const char *path) {
+int launchProgram(const char *path) { return launchProgramWith(path, NULL); }
+
+int launchProgramWith(const char *path, const char *argument) {
     const char *slash = strrchr(path, '/');
     int process = fork();
     if (process == 0) {
@@ -371,7 +393,7 @@ int launchProgram(const char *path) {
         if (fork() != 0) _exit(0);
         setpgid(0, 0);
         signal(SIGPIPE, SIG_DFL);
-        execve(path, (char *[]){ (char *)(slash ? slash + 1 : path), NULL }, environ);
+        execve(path, (char *[]){ (char *)(slash ? slash + 1 : path), (char *)argument, NULL }, environ);
         perror(path);
         _exit(1);
     }

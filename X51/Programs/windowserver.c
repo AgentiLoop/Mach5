@@ -15,7 +15,6 @@
 #define CORNER_RADIUS 11
 #define SHADOW_REACH 26
 #define SHADOW_DROP 9
-#define SNAP_REACH 14
 #define GRIP_SIZE 18
 #define CLIENT_LIMIT 40
 #define WINDOW_LIMIT 64
@@ -129,15 +128,21 @@ static void noteUse(const DeskWindow *window) {
     write(programWatcher->channel, &message, sizeof message);
 }
 
-// The programs a fresh desktop starts with, each once the one before has its window, so that
+// The desktop and then the programs the settings name, each once the one before has its window, so that
 // the last always ends up in front.
-static const char *const firstPrograms[] = { "/Apps/Files", "/Apps/Monitor", "/Apps/Clock", "/Apps/Terminal" };
-#define FIRST_PROGRAM_COUNT 4
+static char firstPrograms[128];                 // the names of those still to be started
 #define FIRST_PROGRAM_PATIENCE 3000     // milliseconds without any event, then the next one starts regardless
-static int firstProgramsStarted;
 
-static int isStillStarting(void) { return firstProgramsStarted < FIRST_PROGRAM_COUNT; }
-static void startNextProgram(void) { if (isStillStarting()) launchProgram(firstPrograms[firstProgramsStarted++]); }
+static int isStillStarting(void) { return firstPrograms[strspn(firstPrograms, " ")] != 0; }
+static void startNextProgram(void) {
+    char path[160];
+    if (!isStillStarting()) return;
+    const char *name = firstPrograms + strspn(firstPrograms, " ");
+    size_t length = strcspn(name, " ");
+    snprintf(path, sizeof path, "/Apps/%.*s", (int)length, name);
+    memmove(firstPrograms, name + length, strlen(name + length) + 1);
+    launchProgram(path);
+}
 
 // MARK: - What has to be drawn again
 
@@ -415,7 +420,7 @@ static void beginClosing(DeskWindow *window) {
     if (carry.source == window) stopCarrying();
     unlinkWindow(window);
     window->phase = PhaseClosing;
-    window->phaseStart = x51Milliseconds();
+    window->phaseStart = x51Milliseconds() - (systemSettings.hasMovement ? 0 : CLOSING_MILLISECONDS);
     const Client *client = window->client;
     window->client = NULL;
     finishDrawing();
@@ -498,7 +503,7 @@ static void considerEdges(Pull *pull, int start, int length, int fixedStart, int
     }
 }
 
-static int isNear(int distance) { return abs(distance) <= SNAP_REACH; }
+static int isNear(int distance) { return abs(distance) <= systemSettings.snapReach; }
 
 // The move that snaps `frame` to the other windows and the edges of the screen, in both
 // directions at once. With `endOnly` only its right and bottom edges can move.
@@ -510,7 +515,7 @@ static void considerSnaps(Rectangle frame, int endOnly, Pull *horizontal, Pull *
         // A window does not mind where the menus are, which come and go, or the dock.
         if (other->isMarked || !isPresent(other) || isBare(other) || (isMenu(other) && !isMenu(actedOn))) continue;
         int rows = overlap(frame.y, frame.height, other->y, other->height), columns = overlap(frame.x, frame.width, other->x, other->width);
-        int besideRows = rows >= -SNAP_REACH, besideColumns = columns >= -SNAP_REACH;
+        int besideRows = rows >= -systemSettings.snapReach, besideColumns = columns >= -systemSettings.snapReach;
         int stacked = besideColumns && (isNear(other->y + other->height - frame.y) || isNear(other->y - frame.y - frame.height));
         int abreast = besideRows && (isNear(other->x + other->width - frame.x) || isNear(other->x - frame.x - frame.width));
         considerEdges(horizontal, frame.x, frame.width, other->x, other->width, besideRows, stacked, endOnly);
@@ -563,7 +568,7 @@ static void continueDrag(void) {
     }
     // A title always stays within reach.
     int x = limited(pointerX - grabX, 60 - actedOn->width, glass.width - 60), y = limited(pointerY - grabY, 0, glass.height - TITLE_HEIGHT);
-    Pull horizontal = { SNAP_REACH + 1 }, vertical = { SNAP_REACH + 1 };
+    Pull horizontal = { systemSettings.snapReach + 1 }, vertical = { systemSettings.snapReach + 1 };
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
         if (window->isMarked) considerSnaps((Rectangle){ x + window->dragX, y + window->dragY, window->width, window->height }, 0, &horizontal, &vertical);
@@ -577,8 +582,8 @@ static void continueDrag(void) {
         DeskWindow *window = windows[index];
         if (!window->isMarked) continue;
         damageWindow(window);
-        if (jumpsX) window->lagX += changeX;
-        if (jumpsY) window->lagY += changeY;
+        if (jumpsX && systemSettings.hasMovement) window->lagX += changeX;
+        if (jumpsY && systemSettings.hasMovement) window->lagY += changeY;
     }
     snapX = newSnapX;
     snapY = newSnapY;
@@ -618,7 +623,7 @@ static void askForSize(DeskWindow *window) {
 static void continueResize(void) {
     DeskWindow *window = actedOn;
     int width = pointerX + grabX - window->x, height = pointerY + grabY - window->y;
-    Pull horizontal = { SNAP_REACH + 1 }, vertical = { SNAP_REACH + 1 };
+    Pull horizontal = { systemSettings.snapReach + 1 }, vertical = { systemSettings.snapReach + 1 };
     for (int index = 0; index < windowCount; index++) windows[index]->isMarked = windows[index] == window;
     considerSnaps((Rectangle){ window->x, window->y, width, height }, 1, &horizontal, &vertical);
     window->wantedWidth = limited(width + distanceOf(horizontal), 160, WINDOW_LARGEST);
@@ -640,8 +645,10 @@ static void detachWindow(DeskWindow *window) {
     int newX = limited(window->x + (pushX > 0) * 24 - (pushX < 0) * 24, 60 - window->width, glass.width - 60);
     int newY = limited(window->y + (pushY > 0) * 24 - (pushY < 0) * 24, 0, glass.height - TITLE_HEIGHT);
     damageWindow(window);
-    window->lagX += window->x - newX;
-    window->lagY += window->y - newY;
+    if (systemSettings.hasMovement) {
+        window->lagX += window->x - newX;
+        window->lagY += window->y - newY;
+    }
     window->x = newX;
     window->y = newY;
     damageWindow(window);
@@ -816,6 +823,12 @@ static void handleInput(const struct X51InputEvent *event) {
     }
 }
 
+static void prepareBackdrop(void) {
+    drawBackdrop(&backdrop, systemSettings.backdrop);
+    drawText(&textFont, &backdrop, 24, backdrop.height - 40, "Mach5  PowerPC 750", 0xFFFFFFFF);
+    damage((Rectangle){ 0, 0, glass.width, glass.height });
+}
+
 // MARK: - What programs ask for
 
 static DeskWindow *findWindow(const Client *client, uint32_t number) {
@@ -848,7 +861,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     window->style = message->detail & 0xFFFF;
     strlcpy(window->title, message->text, sizeof window->title);
     window->phaseStart = x51Milliseconds();
-    if (isBare(window)) window->phase = PhaseSteady;   // it makes its own entrance
+    if (isBare(window) || !systemSettings.hasMovement) window->phase = PhaseSteady;   // it makes its own entrance
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
         releaseSurface(&window->contents);
@@ -899,6 +912,15 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowOpen) return window ? -X51ErrorExists : openWindowFor(client, message);
     if (message->kind == WindowList) { listWindows(client, message->value == 1); return 0; }
     if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
+    if (message->kind == WindowSettingsChanged) {
+        int backdropBefore = systemSettings.backdrop;
+        loadSystemSettings();
+        if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
+        for (int index = 0; index < CLIENT_LIMIT; index++) {
+            if (clients[index].channel >= 0 && (clients[index].name[0] || &clients[index] == programWatcher)) write(clients[index].channel, message, sizeof *message);
+        }
+        return 0;
+    }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
     if (message->kind == WindowWatchPrograms) {
         programWatcher = client;
@@ -909,6 +931,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     int status = 0;
     switch (message->kind) {
     case WindowClose: beginClosing(window); break;
+    case WindowRaise: bringForward(window); break;
     case WindowCarry: status = beginCarrying(window, message); break;
     case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); break;
     case WindowContents:
@@ -948,18 +971,6 @@ static void acceptClient(int port) {
 }
 
 // MARK: - The picture
-
-static void drawBackdrop(void) {
-    int width = backdrop.width, height = backdrop.height;
-    drawGradient(&backdrop, 0, 0, width, height, 0xFF1C5D78, 0xFF2B2350);
-    // Rings of light rising from below the edge.
-    for (int size = 1500; size >= 500; size -= 200) {
-        struct X51DrawCommand *disc = fill(&backdrop, width - size * 2 / 3, height - size / 2, size, size, 0xFFFFFFFF);
-        disc->opacity = 9;
-        disc->cornerRadius = (uint32_t)size / 2;
-    }
-    drawText(&textFont, &backdrop, 24, height - 40, "Mach5  PowerPC 750", 0xFFFFFFFF);
-}
 
 // Only the ring around the window: it covers the rest of its shadow itself.
 static void drawShadow(Rectangle frame, uint32_t opacity) {
@@ -1107,8 +1118,8 @@ static void prepareDisplay(void) {
     composed = createSurface((int)display.width, (int)display.height, 4);
     backdrop = createSurface((int)display.width, (int)display.height, 4);
     if (!glass.memory || !composed.memory || !backdrop.memory) stopWith("display", -X51ErrorOutOfMemory);
-    drawBackdrop();
-    damage((Rectangle){ 0, 0, glass.width, glass.height });
+    loadSystemSettings();
+    prepareBackdrop();
     showStale();
     struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow };
     status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
@@ -1131,6 +1142,7 @@ int main(void) {
     int port = x51PublishPort(WINDOW_PORT);
     if (port < 0) stopWith("port", port);
     startDock();
+    snprintf(firstPrograms, sizeof firstPrograms, DESKTOP_PROGRAM_NAME " %.100s", systemSettings.startPrograms);
     startNextProgram();
 
     for (;;) {

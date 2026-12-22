@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include "Toolkit.h"
 
-static void copyAttributes(const char *from, const char *to) {
+void copyFileAttributes(const char *from, const char *to) {
     static char names[4096], value[4096];
     int length = x51ListAttributes(from, names, sizeof names);
     for (int position = 0; position < length; position += (int)strlen(names + position) + 1) {
@@ -95,7 +95,7 @@ int copyTree(const char *from, const char *to) {
         return -X51ErrorNotSupported;
     }
     if (status < 0) return status;
-    copyAttributes(from, to);
+    copyFileAttributes(from, to);
     x51SetModifiedTime(to, source.modifiedTime);
     chmod(to, (int)source.permissions);
     return 0;

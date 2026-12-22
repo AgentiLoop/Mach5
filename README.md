@@ -6,7 +6,7 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use, and the files in `/Home` are icons on the desktop. Still to come: a text editor and a settings panel.
+The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use, and the files in `/Home` are icons on the desktop. Text is written in the Editor, and Settings changes how it all looks and behaves.
 
 ![X51 on the Mach5](Docs/desktop.png)
 
@@ -45,7 +45,7 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
-* **Apps** (`X51/Apps`): Files, Terminal, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
+* **Apps** (`X51/Apps`): Files, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ### Windows
@@ -76,6 +76,13 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
 * Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
 * `open` opens a file or folder from any shell.
+
+### Editor and Settings
+
+* A text file opened on the desktop comes up in the Editor. It has undo and redo, find, a clipboard shared with the Terminal, and wraps long lines. Files dropped on it are opened.
+* Unsaved text is kept as a draft every second. After quitting, a crash or a power cut it is back the next time the Editor starts. Saving replaces the file in one step.
+* If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
+* Settings: the backdrop, how far windows snap, the dock in the order of use or of names, large text, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 
 ## Tests
 

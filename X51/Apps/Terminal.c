@@ -242,24 +242,36 @@ static void useLargeText(int isLarge) {
     redrawWindow(window);
 }
 
-static void switchTextSize(MenuItem *item) {
-    item->isChecked = !item->isChecked;
-    redrawMenu(item->menu);
-    useLargeText(item->isChecked);
-    saveSetting("Terminal", "largeText", item->isChecked ? "yes" : "no");
+static MenuItem *largeText;
+
+static void switchTextSize(MenuItem *item) { changeSystemSetting("hasLargeText", systemSettings.hasLargeText ? "0" : "1"); }
+
+static void takeSettings(void) {
+    if (largeText->isChecked == systemSettings.hasLargeText) return;
+    largeText->isChecked = systemSettings.hasLargeText;
+    redrawMenu(largeText->menu);
+    useLargeText(largeText->isChecked);
+}
+
+static void pasteText(MenuItem *item) {
+    int length;
+    char *text = readClipboard(&length);
+    if (text) write(controller, text, (size_t)length);
+    free(text);
 }
 
 static void prepareMenu(void) {
-    char setting[8];
     Menu *menu = createMainMenu("Terminal", "A shell in a window.");
     Menu *shell = addSubmenu(menu, "Shell"), *view = addSubmenu(menu, "View");
     addMenuItem(shell, "New Terminal", 'n', openAnother);
     addMenuItem(shell, "Interrupt", 0, interruptProgram);
     addMenuItem(shell, "Close", 'w', closeTerminal);
+    addMenuItem(shell, "Paste", 'v', pasteText);
     addMenuItem(view, "Clear", 'k', clearScreen);
-    MenuItem *large = addMenuItem(view, "Large Text", 't', switchTextSize);
+    largeText = addMenuItem(view, "Large Text", 't', switchTextSize);
     addMenuItem(menu, "Quit", 0, quitProgram);
-    if (loadSetting("Terminal", "largeText", setting, sizeof setting) > 0 && strcmp(setting, "yes") == 0) { large->isChecked = 1; useLargeText(1); }
+    takeSettings();
+    watchSystemSettings(takeSettings);
     showMainMenu(menu);
 }
 

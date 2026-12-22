@@ -86,18 +86,73 @@ class DesktopTestCase: XCTestCase {
         (y..<y + height).flatMap { row in picture[(row * 1280 + x) * 4 ..< (row * 1280 + x + width) * 4] }
     }
 
-    // The dock: Clock, Files, Monitor and Terminal in the order of use, then the power switch.
+    // The dock: Clock, Editor, Files, Monitor, Settings and Terminal, then the power switch.
+    // The order changes with use.
 
-    static let dockSlots = [489, 561, 633, 705, 791].map { (x: $0, y: 745) }
+    static let dockSlots = [417, 489, 561, 633, 705, 777, 863].map { (x: $0, y: 745) }
 
     func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
 
-    /// The windows the dock's places lead to, found by clicking each; every program must be
-    /// running. Files answers with the folder Home.
-    func dockOrder(_ computer: Mach5Computer) throws -> [String] {
-        try Self.dockSlots.prefix(4).map { slot in
-            try click(slot, computer)
+    /// The windows that places of the dock lead to, found by clicking each; their programs must
+    /// be running, as four are from the start. Files answers with the folder Home.
+    func dockOrder(_ places: [Int], _ computer: Mach5Computer) throws -> [String] {
+        try places.map { place in
+            try click(Self.dockSlots[place], computer)
             return try XCTUnwrap(try title(inFront: computer))
         }
+    }
+
+    /// A desktop with only its icons, after `command` has made some files.
+    func clearedComputer(_ command: String = "true") throws -> Mach5Computer {
+        let computer = try startedComputer()
+        for title in ["Monitor", "Clock", "Terminal"] {
+            let window = try window(title, computer)
+            try click((window.x + 18, window.y + 16), computer)
+        }
+        // The console is not the desktop's user; what it makes has to be opened up.
+        _ = try output(of: "cd /Home; \(command)", computer)
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        return computer
+    }
+
+    func place(of name: String, _ computer: Mach5Computer) throws -> (x: Int, y: Int) {
+        let numbers = try output(of: "attr /Home/\(name) position", computer).split(separator: "\n").last.map { $0.split(separator: " ").compactMap { Int($0) } } ?? []
+        guard numbers.count == 2 else { throw EmulationError.configuration("\(name) has no place on the desktop") }
+        return (numbers[0], numbers[1])
+    }
+
+    /// The middle of the picture of an icon whose tile is at `place`.
+    func icon(_ place: (x: Int, y: Int)) -> (x: Int, y: Int) { (place.x + 48, place.y + 32) }
+
+    /// The middle of icon number `index` in a folder window.
+    func icon(_ index: Int, in window: ListedWindow) -> (x: Int, y: Int) {
+        let columns = (window.width - 28) / 96
+        return (window.x + 10 + index % columns * 96 + 48, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
+    }
+
+    func drag(_ start: (x: Int, y: Int), _ end: (x: Int, y: Int), _ computer: Mach5Computer) throws {
+        try computer.dragPointer(from: start, to: end)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+    }
+
+    func doubleClick(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
+        for _ in 0..<2 {
+            computer.input.movePointer(x: place.x, y: place.y)
+            computer.input.button(0, down: true)
+            try computer.run(Mach5Computer.coreFrequency / 50)
+            computer.input.button(0, down: false)
+            try computer.run(Mach5Computer.coreFrequency / 50)
+        }
+        try computer.run(Mach5Computer.coreFrequency)
+    }
+
+    func press(_ usage: UInt32, command: Bool = false, _ computer: Mach5Computer) throws {
+        computer.input.key(usage: usage, down: true, modifiers: command ? 8 : 0)
+        computer.input.key(usage: usage, down: false, modifiers: command ? 8 : 0)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+    }
+
+    func contents(_ path: String, _ computer: Mach5Computer) throws -> String {
+        try output(of: "echo \"[$(cat \(path) 2>&1)]\"", computer).split(separator: "\n").dropFirst().joined(separator: "\n")
     }
 }

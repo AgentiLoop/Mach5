@@ -3,60 +3,6 @@ import XCTest
 
 /// Files on the desktop and in folder windows, by the mouse and the keyboard.
 final class FilesTests: DesktopTestCase {
-    /// A desktop with only its icons, after `command` has made some files.
-    private func clearedComputer(_ command: String = "true") throws -> Mach5Computer {
-        let computer = try startedComputer()
-        for title in ["Monitor", "Clock", "Terminal"] {
-            let window = try window(title, computer)
-            try click((window.x + 18, window.y + 16), computer)
-        }
-        // The console is not the desktop's user; what it makes has to be opened up.
-        _ = try output(of: "cd /Home; \(command)", computer)
-        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
-        return computer
-    }
-
-    private func place(of name: String, _ computer: Mach5Computer) throws -> (x: Int, y: Int) {
-        let numbers = try output(of: "attr /Home/\(name) position", computer).split(separator: "\n").last.map { $0.split(separator: " ").compactMap { Int($0) } } ?? []
-        guard numbers.count == 2 else { throw EmulationError.configuration("\(name) has no place on the desktop") }
-        return (numbers[0], numbers[1])
-    }
-
-    /// The middle of the picture of an icon whose tile is at `place`.
-    private func icon(_ place: (x: Int, y: Int)) -> (x: Int, y: Int) { (place.x + 48, place.y + 32) }
-
-    /// The middle of icon number `index` in a folder window.
-    private func icon(_ index: Int, in window: ListedWindow) -> (x: Int, y: Int) {
-        let columns = (window.width - 28) / 96
-        return (window.x + 10 + index % columns * 96 + 48, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
-    }
-
-    private func drag(_ start: (x: Int, y: Int), _ end: (x: Int, y: Int), _ computer: Mach5Computer) throws {
-        try computer.dragPointer(from: start, to: end)
-        try computer.run(Mach5Computer.coreFrequency / 2)
-    }
-
-    private func doubleClick(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
-        for _ in 0..<2 {
-            computer.input.movePointer(x: place.x, y: place.y)
-            computer.input.button(0, down: true)
-            try computer.run(Mach5Computer.coreFrequency / 50)
-            computer.input.button(0, down: false)
-            try computer.run(Mach5Computer.coreFrequency / 50)
-        }
-        try computer.run(Mach5Computer.coreFrequency)
-    }
-
-    private func press(_ usage: UInt32, command: Bool = false, _ computer: Mach5Computer) throws {
-        computer.input.key(usage: usage, down: true, modifiers: command ? 8 : 0)
-        computer.input.key(usage: usage, down: false, modifiers: command ? 8 : 0)
-        try computer.run(Mach5Computer.coreFrequency / 2)
-    }
-
-    private func contents(_ path: String, _ computer: Mach5Computer) throws -> String {
-        try output(of: "echo \"[$(cat \(path) 2>&1)]\"", computer).split(separator: "\n").dropFirst().joined(separator: "\n")
-    }
-
     func testIconsStayWhereTheyArePut() throws {
         let computer = try clearedComputer()
         let start = try place(of: "Welcome.txt", computer)
@@ -191,7 +137,7 @@ final class FilesTests: DesktopTestCase {
 
     func testAFileLetGoOverTheTerminalIsTyped() throws {
         let computer = try clearedComputer("mv Welcome.txt 'it is.txt'")
-        try click(Self.dockSlots[3], computer)
+        try click(Self.dockSlots[5], computer)
         try computer.run(Mach5Computer.coreFrequency)
         let terminal = try window("Terminal", computer)
         try move("Terminal", toX: 200, y: 150, computer)

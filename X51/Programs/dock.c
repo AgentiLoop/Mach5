@@ -80,9 +80,15 @@ static void saveUse(void) {
 static int compareNames(const void *left, const void *right) { return strcmp(((const Item *)left)->name, ((const Item *)right)->name); }
 
 static void moveItem(int position, int isRising, uint32_t now) {
+    if (!systemSettings.hasMovement) { items[position].moveStart = 0; return; }
     items[position].startX = items[position].x;
     items[position].moveStart = now ? now : 1;
     items[position].isRising = isRising;
+}
+
+static int belongsBefore(const Item *item, const Item *other) {
+    if (systemSettings.dockIsByName) return strcmp(item->name, other->name) < 0;
+    return item->points > other->points * 1.05 + 2;
 }
 
 // Puts programs before those they have clearly overtaken. Not while the pointer is on the
@@ -92,7 +98,7 @@ static void settleOrder(void) {
     uint32_t now = x51Milliseconds();
     for (int index = 1; index < appCount; index++) {
         int place = index;
-        while (place > 0 && items[index].points > items[place - 1].points * 1.05 + 2) place--;
+        while (place > 0 && belongsBefore(&items[index], &items[place - 1])) place--;
         if (place == index) continue;
         Item overtaking = items[index];
         memmove(items + place + 1, items + place, (size_t)(index - place) * sizeof items[0]);
@@ -164,7 +170,7 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
     item->x = target;
     double wantedLift = item == underPointer ? HOVER_LIFT : 0;
     item->lift += (wantedLift - item->lift) * 0.35;
-    if (fabs(wantedLift - item->lift) < 0.3) item->lift = wantedLift; else isMoving = 1;
+    if (fabs(wantedLift - item->lift) < 0.3 || !systemSettings.hasMovement) item->lift = wantedLift; else isMoving = 1;
 
     int isPower = position == appCount, isSunk = item == pressed && item == underPointer;
     double grown = item->lift + rise / 5 - (isSunk ? 4 : 0);
@@ -199,7 +205,7 @@ static void drawDock(Window *window) {
     const Surface *surface = &window->surface;
     uint32_t now = x51Milliseconds();
     if (!entranceStart) entranceStart = now ? now : 1;
-    double entrance = eased((now - entranceStart) / (double)ENTRANCE_MILLISECONDS), mostPoints = 0;
+    double entrance = systemSettings.hasMovement ? eased((now - entranceStart) / (double)ENTRANCE_MILLISECONDS) : 1, mostPoints = 0;
     int down = (int)((1 - entrance) * (SHELF_HEIGHT + SHELF_MARGIN + 30)), isMoving = entrance < 1;
     if (!window->needsEverything) window->changed = (Rectangle){ shelfLeft - 90, 0, shelfWidth + 180, window->height };
     fill(surface, 0, 0, window->width, window->height, 0);
@@ -224,7 +230,7 @@ static void drawPower(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
     placeSurface(X51DrawBlend, &items[appCount].icon, &window->surface, 18, 16);
     drawText(&textFont, &window->surface, 98, 20, "Leave X51?", COLOR_INK);
-    drawText(&smallFont, &window->surface, 98, 48, "Your files are saved first.", COLOR_INK_QUIET);
+    drawText(&smallFont, &window->surface, 98, 48, "Files and unsaved text are kept.", COLOR_INK_QUIET);
 }
 
 static void askAboutPower(void) {
@@ -295,6 +301,8 @@ static void findPrograms(void) {
     }
 }
 
+static void takeSettings(void) { settleOrder(); redrawWindow(shelf); }
+
 int main(void) {
     struct X51DisplayInformation display;
     startApplication(NULL);
@@ -309,6 +317,7 @@ int main(void) {
     shelf->draw = drawDock;
     shelf->pointerEvent = followPointer;
     watchPrograms(hearOfProgram);
+    watchSystemSettings(takeSettings);
     repeatEvery(5000, saveUse);
     runApplication();
     return 0;

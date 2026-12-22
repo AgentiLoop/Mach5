@@ -171,7 +171,32 @@ static void drawBasket(int isFull) {
 static void drawWastebasket(void) { drawBasket(0); }
 static void drawFullWastebasket(void) { drawBasket(1); }
 
+static void drawEditor(void) {
+    tile(0xE8685F, 0x7E2530);
+    box(12, 9, 34, 45, 4, paint(0x2A0A0E, 0.4), paint(0x2A0A0E, 0.4));
+    box(11, 8, 34, 45, 4, paint(0xFFFFFF, 1), paint(0xDDE4EE, 1));
+    for (int row = 0; row < 6; row++) line(17, 17 + row * 5.6, row == 5 ? 25 : row % 2 ? 35 : 39, 17 + row * 5.6, 2, paint(0x8A99AE, 1));
+    line(51.5, 18.5, 33.5, 43.5, 7.6, paint(0x3A1206, 0.55));
+    line(51, 17, 34.5, 40, 6.4, paint(0xF2B95A, 1));
+    line(51, 17, 49.4, 19.2, 6.4, paint(0x4F9BE8, 1));
+    polygon(paint(0xFFE9CC, 1), paint(0xFFE9CC, 1), 3, 31.6, 38.4, 37.2, 42.4, 30.2, 46);
+    line(31, 44.8, 31.4, 44.2, 1.8, paint(0x1B2433, 1));
+}
+
+static void drawSettings(void) {
+    static const double places[] = { 41, 22, 34 };
+    tile(0x7C8CA3, 0x2C3646);
+    for (int row = 0; row < 3; row++) {
+        double y = 18 + row * 13.5;
+        line(14, y, 50, y, 4.6, paint(0x131A26, 0.8));
+        line(14, y, places[row], y, 3.2, paint(row == 1 ? 0x7CC0FF : 0xF2B95A, 1));
+        box(places[row] - 5.5, y - 5, 11, 11.5, 5, paint(0x000000, 0.4), paint(0x000000, 0.4));
+        box(places[row] - 5, y - 5.4, 10, 10.6, 5, paint(0xFFFFFF, 1), paint(0xD5DEEA, 1));
+    }
+}
+
 static const struct { const char *name; void (*draw)(void); } icons[] = {
+    { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Wastebasket", drawWastebasket }, { "FullWastebasket", drawFullWastebasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }

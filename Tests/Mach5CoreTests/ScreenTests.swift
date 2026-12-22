@@ -104,8 +104,8 @@ final class ScreenTests: DesktopTestCase {
 
     func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
-        XCTAssertEqual(try dockOrder(computer), ["Clock", "Home", "Monitor", "Terminal"])
-        try click(Self.dockSlots[1], computer)
+        XCTAssertEqual(try dockOrder([0, 2, 3, 5], computer), ["Clock", "Home", "Monitor", "Terminal"])
+        try click(Self.dockSlots[2], computer)
         try click((try window("Home", computer).x + 18, try window("Home", computer).y + 16), computer)
         // One that is not running starts, and only once however often it is clicked.
         let clock = try window("Clock", computer)
@@ -117,11 +117,11 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).filter { $0.title == "Clock" }.count, 1)
         XCTAssertEqual(try title(inFront: computer), "Clock")
         // The other button starts one more; clicks then go from one to the next.
-        try computer.dragPointer(from: Self.dockSlots[3], to: Self.dockSlots[3], button: 1)
+        try computer.dragPointer(from: Self.dockSlots[5], to: Self.dockSlots[5], button: 1)
         try computer.run(Mach5Computer.coreFrequency)
         let first = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
-        try click(Self.dockSlots[3], computer)
+        try click(Self.dockSlots[5], computer)
         let second = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(second.title, "Terminal")
         XCTAssertNotEqual(first.number, second.number)
@@ -129,15 +129,15 @@ final class ScreenTests: DesktopTestCase {
 
     func testTheDockPutsWhatIsUsedMostFirst() throws {
         let computer = try startedComputer()
-        XCTAssertEqual(try dockOrder(computer), ["Clock", "Home", "Monitor", "Terminal"])
-        func dock() -> [UInt8] { part(picture(computer), x: 450, y: 716, width: 294, height: 60) }
+        XCTAssertEqual(try dockOrder([0, 2, 3, 5], computer), ["Clock", "Home", "Monitor", "Terminal"])
+        func dock() -> [UInt8] { part(picture(computer), x: 381, y: 716, width: 432, height: 60) }
         // Work in the Terminal, with the pointer away from the dock.
         computer.input.movePointer(x: 640, y: 300)
         try computer.run(Mach5Computer.coreFrequency)
         let before = dock()
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertNotEqual(dock(), before)
-        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([0, 1, 3, 4], computer), ["Terminal", "Clock", "Home", "Monitor"])
         computer.input.movePointer(x: 640, y: 300)
 
         // It is remembered from one start to the next.
@@ -146,7 +146,7 @@ final class ScreenTests: DesktopTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([0, 1, 3, 4], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {
@@ -160,11 +160,11 @@ final class ScreenTests: DesktopTestCase {
 
     func testThePowerSwitchAsksAndSwitchesOff() throws {
         let computer = try startedComputer()
-        try click(Self.dockSlots[4], computer)
+        try click(Self.dockSlots[6], computer)
         let question = try window("Power", computer)
         try click((question.x + 64, question.y + 32 + 111), computer)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
-        try click(Self.dockSlots[4], computer)
+        try click(Self.dockSlots[6], computer)
         try click((question.x + 266, question.y + 32 + 111), computer)
         XCTAssertTrue(computer.isPoweredOff)
     }
@@ -184,7 +184,7 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
         try computer.run(Mach5Computer.coreFrequency * 2)
         try kill("dock")
-        try click(Self.dockSlots[3], computer)
+        try click(Self.dockSlots[5], computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
     }

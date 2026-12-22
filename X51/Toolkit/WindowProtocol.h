@@ -26,6 +26,8 @@ enum WindowMessageKind {
     WindowCarry,            // while the button is held in `window`: a picture goes with the pointer and can be dropped on
                             // any window. value: the picture's share; width, height; x, y: the pointer's place in it;
                             // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
+    WindowRaise,            // brings the window to the front
+    WindowSettingsChanged,  // from the program that changed the system's settings, and then from the server to all
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y

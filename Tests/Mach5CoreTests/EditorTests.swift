@@ -1,0 +1,251 @@
+import XCTest
+@testable import Mach5Core
+
+/// The Editor and Settings, by the mouse and the keyboard.
+final class EditorTests: DesktopTestCase {
+    private let commandN: UInt32 = 0x11, commandS: UInt32 = 0x16, commandZ: UInt32 = 0x1D, commandY: UInt32 = 0x1C, commandA: UInt32 = 0x04
+    private let commandX: UInt32 = 0x1B, commandC: UInt32 = 0x06, commandV: UInt32 = 0x19, commandF: UInt32 = 0x09, commandW: UInt32 = 0x1A
+
+    /// The desktop with `text` in the file note, open in the Editor.
+    private func computerEditing(_ text: String) throws -> Mach5Computer {
+        let computer = try clearedComputer("echo '\(text)' > note; chmod 666 note")
+        try doubleClick(icon(try place(of: "note", computer)), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["note"])
+        return computer
+    }
+
+    private func press(_ usage: UInt32, modifiers: UInt32, times: Int = 1, _ computer: Mach5Computer) throws {
+        for _ in 0..<times {
+            computer.input.key(usage: usage, down: true, modifiers: modifiers)
+            computer.input.key(usage: usage, down: false, modifiers: modifiers)
+            try computer.run(Mach5Computer.coreFrequency / 50)
+        }
+        try computer.run(Mach5Computer.coreFrequency / 3)
+    }
+
+    /// Clicks a button of the open question, counted from the right.
+    private func answer(_ fromRight: Int, _ computer: Mach5Computer) throws {
+        let question = try window("Editor", computer)
+        try click((question.right - 18 - 50 - 110 * fromRight, question.bottom - 29), computer)
+    }
+
+    private func restart(_ computer: Mach5Computer) throws {
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+    }
+
+    func testTextIsChangedUndoneAndSaved() throws {
+        let computer = try computerEditing("one\ntwo\nthree")
+        let place = try place(of: "note", computer)
+        try computer.typeOnKeyboard("zero\n")
+        XCTAssertEqual(try windows(computer).map(\.title), ["note (edited)"])
+        XCTAssertEqual(try contents("/Home/note", computer), "[one\ntwo\nthree]")
+        try press(0x51, modifiers: 0, computer)             // down, to two
+        try press(0x4F, modifiers: 1, times: 3, computer)   // shift and right: selects it
+        try computer.typeOnKeyboard("2 and a half")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[zero\none\n2 and a half\nthree]")
+        XCTAssertEqual(try windows(computer).map(\.title), ["note"])
+        // Typing is undone in one step, and done again.
+        try press(commandZ, modifiers: 8, computer)
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[zero\none\ntwo\nthree]")
+        try press(commandY, modifiers: 8, computer)
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[zero\none\n2 and a half\nthree]")
+        let after = try self.place(of: "note", computer)
+        XCTAssertEqual([after.x, after.y], [place.x, place.y], "saving moved the icon")
+        XCTAssertTrue(try output(of: "stat /Home/note", computer).contains("666"), "saving changed the permissions")
+        XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad"))
+    }
+
+    func testLongTextWrapsAndStaysWhole() throws {
+        // Changes at random places, by position, against the same changes made here.
+        let computer = try computerEditing("start")
+        var expected = Array("start\n"), state: UInt32 = 7
+        func random(_ limit: Int) -> Int { state = state &* 1_664_525 &+ 1_013_904_223; return Int(state >> 8) % limit }
+        for round in 0..<14 {
+            let position = random(expected.count + 1)
+            try press(0x52, modifiers: 8, computer)                 // to the start
+            try press(0x4F, modifiers: 0, times: position, computer)
+            if round % 4 == 3 {
+                let count = min(random(60), position)
+                try press(0x2A, modifiers: 0, times: count, computer)
+                expected.removeSubrange(position - count..<position)
+            } else {
+                let words = (0..<random(14) + 1).map { _ in String(repeating: "abcdefg".randomLetter(random(7)), count: random(11) + 1) }.joined(separator: random(5) == 0 ? "\n" : " ")
+                try computer.typeOnKeyboard(words)
+                expected.insert(contentsOf: words, at: position)
+            }
+        }
+        // Down through the lines as they are shown and up again leads back to the start.
+        try press(0x52, modifiers: 8, computer)
+        try press(0x51, modifiers: 0, times: 60, computer)
+        try computer.typeOnKeyboard("END")
+        try press(0x52, modifiers: 0, times: 60, computer)
+        try computer.typeOnKeyboard("START")
+        try press(commandS, modifiers: 8, computer)
+        let text = try contents("/Home/note", computer)
+        XCTAssertEqual(text, "[START" + String(expected) + "END]")
+    }
+
+    func testCopyingGoesFromDocumentToDocumentAndToTheTerminal() throws {
+        let computer = try computerEditing("echo pasted here > /Home/result")
+        try press(commandA, modifiers: 8, computer)
+        try press(commandC, modifiers: 8, computer)
+        try press(commandN, modifiers: 8, computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["note", "Untitled"])
+        try press(commandV, modifiers: 8, computer)
+        try press(commandV, modifiers: 8, computer)
+        try press(commandS, modifiers: 8, computer)
+        // It has no name yet: /Home/Untitled.txt is offered.
+        for _ in 0..<12 { try press(0x2A, modifiers: 0, computer) }
+        try computer.typeOnKeyboard("twice\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try contents("/Home/twice", computer), "[echo pasted here > /Home/result\necho pasted here > /Home/result]")
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["note", "twice"])
+        try press(commandA, modifiers: 8, computer)
+        try press(commandX, modifiers: 8, computer)
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/twice", computer), "[]")
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        try press(commandV, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/result", computer), "[pasted here]")
+    }
+
+    func testFindingAndSelectingWithTheMouse() throws {
+        let computer = try computerEditing("alpha beta\ngamma Beta delta")
+        try press(commandF, modifiers: 8, computer)
+        try computer.typeOnKeyboard("beta\n\n")      // found while typing, the next, and round to the first
+        try computer.typeOnKeyboard("\n")            // the second again
+        try press(0x29, modifiers: 0, computer)
+        try computer.typeOnKeyboard("found")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[alpha beta\ngamma found delta]")
+        // A double click takes a word: the first letters are 12 from the left, 8 from the top.
+        let note = try window("note", computer)
+        try doubleClick((note.x + 12 + 9 * 8, note.y + 32 + 8 + 9), computer)
+        try computer.typeOnKeyboard("B")
+        // Dragging selects from letter to letter: "gamma" in the second line.
+        try computer.dragPointer(from: (note.x + 13, note.y + 32 + 8 + 27), to: (note.x + 13 + 9 * 5, note.y + 32 + 8 + 27))
+        try computer.typeOnKeyboard("G")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[alpha B\nG found delta]")
+    }
+
+    func testClosingAsksAndAChangedFileIsNotWrittenOver() throws {
+        let computer = try computerEditing("first")
+        // Changed by someone else while nobody has typed: the Editor follows.
+        _ = try output(of: "echo second > /Home/note", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        try computer.typeOnKeyboard("the ")
+        _ = try output(of: "echo third one > /Home/note", computer)
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[third one]")
+        try answer(0, computer) // Cancel
+        XCTAssertEqual(try contents("/Home/note", computer), "[third one]")
+        try press(commandS, modifiers: 8, computer)
+        try answer(1, computer) // Save Anyway
+        XCTAssertEqual(try contents("/Home/note", computer), "[the second]")
+        // Closing: Cancel, then Discard.
+        try computer.typeOnKeyboard("not kept")
+        try press(commandW, modifiers: 8, computer)
+        try answer(0, computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["note (edited)"])
+        try press(commandW, modifiers: 8, computer)
+        try answer(1, computer)
+        XCTAssertEqual(try windows(computer).map(\.title), [])
+        XCTAssertEqual(try contents("/Home/note", computer), "[the second]")
+        XCTAssertFalse(try output(of: "ls /Home/.desktop/Drafts; echo", computer).split(separator: "\n").dropFirst().contains { Int($0) != nil }, "a draft was left behind")
+    }
+
+    func testWhatWasNotSavedIsBackAfterThePowerWasCut() throws {
+        let computer = try computerEditing("saved")
+        try computer.typeOnKeyboard("unsaved and ")
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        computer.reset()        // no warning at all
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(try contents("/Home/note", computer), "[saved]")
+        try click(Self.dockSlots[1], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "note (edited)")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[unsaved and saved]")
+    }
+
+    func testAFileThatMayNotBeChangedIsSavedElsewhere() throws {
+        let computer = try clearedComputer("echo locked > note; chmod 644 note")
+        try doubleClick(icon((20, 160)), computer) // the first icon: it could not be given a place of its own
+        if try windows(computer).map(\.title) != ["note"] { _ = try output(of: "open /Home/note", computer); try computer.run(Mach5Computer.coreFrequency) }
+        try computer.typeOnKeyboard("un")
+        try press(commandS, modifiers: 8, computer)
+        try answer(0, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[locked]")
+        XCTAssertTrue(try windows(computer).contains { $0.title == "note (edited)" })
+    }
+
+    // Settings: backdrops from (20, 36), then the snap and order buttons, two switches, and the programs.
+
+    private func openSettings(_ computer: Mach5Computer) throws -> ListedWindow {
+        try click(Self.dockSlots[4], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        return try window("Settings", computer)
+    }
+
+    func testSettingsTakeEffectAtOnceAndStay() throws {
+        let computer = try startedComputer()
+        let settings = try openSettings(computer)
+        func press(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
+        func corner() -> [UInt8] { part(picture(computer), x: 1240, y: 300, width: 20, height: 20) }
+        let harbour = corner()
+        try press(20 + 78 * 2 + 30, 50) // Moss
+        let moss = corner()
+        XCTAssertNotEqual(moss, harbour)
+
+        try press(219, 134)             // windows never snap
+        try move("Monitor", toX: 9, y: 300, computer)
+        XCTAssertEqual(try window("Monitor", computer).x, 9)
+        try click(window("Settings", computer).handle, computer)
+        try press(219 + 208, 134)       // from far away
+        try move("Monitor", toX: 25, y: 300, computer)
+        XCTAssertEqual(try window("Monitor", computer).x, 0)
+
+        // Large text: the same 80 columns no longer fit, and the shell is told.
+        let terminal = try window("Terminal", computer)
+        try click(window("Settings", computer).handle, computer)
+        try press(40, 214)
+        try press(40 + 160, 214)        // nothing glides
+        // Programs in rows of three: Clock, Editor, Monitor; Settings, Terminal. Without Clock and Monitor, with the Editor.
+        try press(40, 282)
+        try press(200, 282)
+        try press(360, 282)
+        XCTAssertEqual(terminal.width, try window("Terminal", computer).width)
+
+        try restart(computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Untitled", "Terminal"])
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        XCTAssertEqual(corner(), moss)
+        let set = try output(of: "attr /Home/.desktop/System", computer)
+        for line in ["backdrop: 2", "snapReach: 32", "hasLargeText: 1", "hasMovement: 0", "startPrograms: Editor Terminal"] { XCTAssertTrue(set.contains(line), set) }
+        // With things standing still, a window that closes is gone in the next frame, and all still works.
+        try computer.typeOnKeyboard("exit\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Untitled"])
+    }
+
+    func testTheDockCanStayInTheOrderOfNames() throws {
+        let computer = try startedComputer()
+        let settings = try openSettings(computer)
+        try click((settings.x + 219 + 104, settings.y + 32 + 170), computer)
+        try click(window("Terminal", computer).handle, computer)
+        for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
+        XCTAssertEqual(try dockOrder([0, 2, 3, 4, 5], computer), ["Clock", "Home", "Monitor", "Settings", "Terminal"])
+    }
+}
+
+private extension String {
+    func randomLetter(_ index: Int) -> Character { self[self.index(startIndex, offsetBy: index)] }
+}

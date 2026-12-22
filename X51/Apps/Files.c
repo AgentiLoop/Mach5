@@ -158,51 +158,7 @@ static void describeTime(char *text, size_t capacity, uint32_t seconds) {
     strftime(text, capacity, "%e %b %Y %H:%M", localtime(&moment));
 }
 
-// MARK: - Questions and notices
-
-static Window *questionWindow;
-static char questionTitle[96], questionDetail[128];
-static void (*questionAnswered)(int choice);
-
-static void drawQuestion(Window *window) {
-    fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
-    drawText(&boldFont, &window->surface, 18, 18, questionTitle, COLOR_INK);
-    drawText(&smallFont, &window->surface, 18, 42, questionDetail, COLOR_INK_QUIET);
-}
-
-static void closeQuestion(Window *window) { questionWindow = NULL; closeWindow(window); }
-
-static void answerQuestion(Window *window, Button *button) {
-    int choice = button->tag;
-    void (*answered)(int choice) = questionAnswered;
-    closeQuestion(window);
-    if (answered) answered(choice);
-}
-
-// Buttons from the left; the last of them, and closing the window, mean no.
-static void ask(const char *title, const char *detail, const char *const *labels, int labelCount, void (*answered)(int choice)) {
-    if (questionWindow) closeQuestion(questionWindow);
-    strlcpy(questionTitle, title, sizeof questionTitle);
-    strlcpy(questionDetail, detail, sizeof questionDetail);
-    questionAnswered = answered;
-    int width = 36 + textWidth(&boldFont, questionTitle), detailWidth = 36 + textWidth(&smallFont, questionDetail), buttonsWidth = 26 + labelCount * 110;
-    if (detailWidth > width) width = detailWidth;
-    if (buttonsWidth > width) width = buttonsWidth;
-    questionWindow = createWindow("Files", width, 116, 0);
-    questionWindow->isAuxiliary = 1;
-    questionWindow->x = (desktop->window->width - width) / 2;
-    questionWindow->y = 250;
-    questionWindow->draw = drawQuestion;
-    questionWindow->closeWanted = closeQuestion;
-    for (int index = 0; index < labelCount; index++) {
-        addButton(questionWindow, width - 18 - (labelCount - index) * 110 + 10, 72, 100, 30, labels[index], answerQuestion)->tag = index;
-    }
-}
-
-static void showNotice(const char *title, const char *detail) {
-    static const char *const labels[] = { "OK" };
-    ask(title, detail, labels, 1, NULL);
-}
+// MARK: - Notices
 
 static void showFailure(const char *path, int status) {
     char title[96];
@@ -594,7 +550,7 @@ static void runTransfer(int choice) {
         char title[96];
         if (takenCount == 1) snprintf(title, sizeof title, "There is already a \"%.50s\" there.", nameIn(taken));
         else snprintf(title, sizeof title, "%d of these names are already there.", takenCount);
-        ask(title, "What is replaced goes to the wastebasket.", labels, 3, runTransfer);
+        askQuestion(title, "What is replaced goes to the wastebasket.", labels, 3, runTransfer);
         return;
     }
     const char *failed = NULL;
@@ -677,7 +633,7 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
 // Moves an icon on towards its place; whether it is still on its way.
 static int advance(double *shown, int target) {
     double distance = target - *shown;
-    if (fabs(distance) <= 1) { *shown = target; return 0; }
+    if (fabs(distance) <= 1 || !systemSettings.hasMovement) { *shown = target; return 0; }
     double step = distance * 0.34;
     if (fabs(step) < 1) step = distance < 0 ? -1 : 1;
     *shown += step;
@@ -687,7 +643,7 @@ static int advance(double *shown, int target) {
 static int scaleOf(Entry *entry, uint32_t now, int *isMoving) {
     if (!entry->appearStart) return 256;
     uint32_t elapsed = now - entry->appearStart;
-    if (elapsed >= APPEAR_MILLISECONDS) { entry->appearStart = 0; return 256; }
+    if (elapsed >= APPEAR_MILLISECONDS || !systemSettings.hasMovement) { entry->appearStart = 0; return 256; }
     *isMoving = 1;
     int remaining = 256 - (int)(elapsed * 256 / APPEAR_MILLISECONDS);
     return 256 - remaining * remaining / 256;
@@ -884,6 +840,7 @@ static void drawFolder(Window *window) {
 
 static void openFolder(const char *whole);
 static void openLook(const char *path);
+static void openFile(const char *path);
 
 static void closeView(Window *window) {
     View *view = window->context;
@@ -943,7 +900,7 @@ static void openEntry(View *view, const Entry *entry) {
         int status = launchProgram(path);
         if (status < 0) showFailure(path, status);
     } else {
-        openLook(path);
+        openFile(path);
     }
 }
 
@@ -1473,6 +1430,22 @@ static void openLook(const char *path) {
     allLooks = look;
 }
 
+// Text of today goes to the Editor. The rest is only looked at, and so is the past.
+static void openFile(const char *path) {
+    char start[4096];
+    struct X51FileInformation information;
+    int isForEditor = 0, descriptor = isWithin(path, LAYERS_PATH) || x51FileInformation(path, &information, 1) < 0 || information.kind != X51KindFile
+        || information.size > 2 * 1024 * 1024 ? -1 : open(path, O_RDONLY);
+    if (descriptor >= 0) {
+        ssize_t count = read(descriptor, start, sizeof start);
+        isForEditor = count >= 0 && isText(start, (int)count);
+        close(descriptor);
+    }
+    if (!isForEditor) { openLook(path); return; }
+    int status = launchProgramWith("/Apps/Editor", path);
+    if (status < 0) showFailure(path, status);
+}
+
 // MARK: - The menu
 
 static View *frontView(void) {
@@ -1554,7 +1527,7 @@ static void removeForGood(int choice) {
 
 static void askToRemove(const char *title, const char *detail) {
     static const char *const labels[] = { "Remove", "Cancel" };
-    if (transfer.count) ask(title, detail, labels, 2, removeForGood);
+    if (transfer.count) askQuestion(title, detail, labels, 2, removeForGood);
 }
 
 static void removeSelected(void) {
@@ -1712,7 +1685,7 @@ static void openPath(const char *path) {
     int status = x51FileInformation(path, &information, 1);
     if (status < 0) showFailure(path, status);
     else if (information.kind == X51KindDirectory) openFolder(path);
-    else openLook(path);
+    else openFile(path);
 }
 
 static void hearFromOthers(int port) { // the program open, and Files started a second time
