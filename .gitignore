@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+.agent/
+.DS_Store
+X51/Build/
+*.img

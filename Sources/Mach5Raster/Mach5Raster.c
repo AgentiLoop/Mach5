@@ -1,0 +1,208 @@
+#include "Mach5Raster.h"
+#include <math.h>
+#include <string.h>
+
+static inline uint32_t loadPixel(const uint8_t *address) {
+    uint32_t value;
+    memcpy(&value, address, 4);
+    return __builtin_bswap32(value);
+}
+
+static inline void storePixel(uint8_t *address, uint32_t pixel) {
+    pixel = __builtin_bswap32(pixel);
+    memcpy(address, &pixel, 4);
+}
+
+// Every channel of `pixel` times scale/255, rounded.
+static inline uint32_t scalePixel(uint32_t pixel, uint32_t scale) {
+    uint32_t redBlue = (pixel & 0x00FF00FF) * scale + 0x00800080;
+    uint32_t alphaGreen = ((pixel >> 8) & 0x00FF00FF) * scale + 0x00800080;
+    redBlue = ((redBlue + ((redBlue >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
+    alphaGreen = (alphaGreen + ((alphaGreen >> 8) & 0x00FF00FF)) & 0xFF00FF00;
+    return redBlue | alphaGreen;
+}
+
+static inline uint32_t blendOver(uint32_t source, uint32_t destination) {
+    uint32_t alpha = source >> 24;
+    if (alpha == 255) return source;
+    if (source == 0) return destination;
+    return source + scalePixel(destination, 255 - alpha);
+}
+
+static uint32_t mixColors(uint32_t first, uint32_t second, uint32_t portion) {
+    return scalePixel(first, 255 - portion) + scalePixel(second, portion);
+}
+
+// How much of the pixel at (column, row) a rounded rectangle covers, 0 ... 255.
+static inline uint32_t cornerCoverage(int column, int row, int width, int height, int radius) {
+    int insideColumn = column < radius ? radius - 1 - column : (column >= width - radius ? column - (width - radius) : -1);
+    int insideRow = row < radius ? radius - 1 - row : (row >= height - radius ? row - (height - radius) : -1);
+    if (insideColumn < 0 || insideRow < 0) return 255;
+    float distance = sqrtf((insideColumn + 0.5f) * (insideColumn + 0.5f) + (insideRow + 0.5f) * (insideRow + 0.5f));
+    float coverage = (float)radius - distance + 0.5f;
+    return coverage <= 0 ? 0 : coverage >= 1 ? 255 : (uint32_t)(coverage * 255.0f + 0.5f);
+}
+
+// The shadow's strength: full well inside the rectangle, fading to nothing at its edge.
+static inline uint32_t shadowCoverage(int column, int row, int width, int height, int softness) {
+    float horizontal = fminf(column + 0.5f, width - column - 0.5f);
+    float vertical = fminf(row + 0.5f, height - row - 0.5f);
+    float missingX = fmaxf(0, softness - horizontal), missingY = fmaxf(0, softness - vertical);
+    float strength = 1.0f - sqrtf(missingX * missingX + missingY * missingY) / (float)softness;
+    if (strength <= 0) return 0;
+    strength = strength * strength * (3.0f - 2.0f * strength);
+    return (uint32_t)(strength * 255.0f + 0.5f);
+}
+
+// Whether rows [firstRow, firstRow + rowCount) of a surface, up to `lastByteInRow`, are in memory.
+static int surfaceFits(size_t memorySize, uint32_t address, uint32_t bytesPerRow,
+                       int32_t firstRow, int32_t rowCount, uint64_t lastByteInRow) {
+    if (firstRow < 0 || rowCount <= 0 || lastByteInRow > bytesPerRow) return 0;
+    uint64_t end = (uint64_t)address + (uint64_t)bytesPerRow * (uint64_t)(firstRow + rowCount - 1) + lastByteInRow;
+    return end <= memorySize;
+}
+
+int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command,
+                 size_t *firstChangedByte, size_t *changedByteCount) {
+    *firstChangedByte = 0;
+    *changedByteCount = 0;
+    const uint32_t operation = command->operation;
+    if (operation < PrismOperationFill || operation > PrismOperationSoftShadow) return 0;
+    const int width = command->destinationWidth, height = command->destinationHeight;
+    if (width <= 0 || height <= 0 || command->clipWidth <= 0 || command->clipHeight <= 0) return 1;
+
+    // The visible part, in destination coordinates.
+    int left = command->destinationX > command->clipX ? command->destinationX : command->clipX;
+    int top = command->destinationY > command->clipY ? command->destinationY : command->clipY;
+    int right = command->destinationX + width, bottom = command->destinationY + height;
+    if (right > command->clipX + command->clipWidth) right = command->clipX + command->clipWidth;
+    if (bottom > command->clipY + command->clipHeight) bottom = command->clipY + command->clipHeight;
+    if (left >= right || top >= bottom) return 1;
+    if (left < 0 || !surfaceFits(memorySize, command->destinationAddress, command->destinationBytesPerRow,
+                                 top, bottom - top, (uint64_t)right * 4)) return 0;
+
+    const int usesSource = operation == PrismOperationCopy || operation == PrismOperationBlend
+        || operation == PrismOperationScaleBlend || operation == PrismOperationTintCoverage;
+    const int sourcePixelBytes = operation == PrismOperationTintCoverage ? 1 : 4;
+    const int scales = operation == PrismOperationScaleBlend;
+    const int skippedColumns = left - command->destinationX, skippedRows = top - command->destinationY;
+    if (usesSource) {
+        int firstColumn = command->sourceX, firstRow = command->sourceY, rows = command->sourceHeight, columns = command->sourceWidth;
+        if (!scales) { firstColumn += skippedColumns; firstRow += skippedRows; rows = bottom - top; columns = right - left; }
+        if (firstColumn < 0 || columns <= 0 || !surfaceFits(memorySize, command->sourceAddress, command->sourceBytesPerRow,
+                                            firstRow, rows, (uint64_t)(firstColumn + columns) * sourcePixelBytes)) return 0;
+    }
+
+    int radius = (int)(command->cornerRadius > 4096 ? 4096 : command->cornerRadius);
+    int largestRadius = (width < height ? width : height) / 2;
+    if (radius > largestRadius) radius = largestRadius;
+    if (operation == PrismOperationSoftShadow && radius < 1) radius = 1;
+    const uint32_t opacity = command->opacity > 255 ? 255 : command->opacity;
+    const uint32_t bytesPerRow = command->destinationBytesPerRow;
+    uint8_t *destinationSurface = memory + command->destinationAddress;
+    const uint8_t *sourceSurface = memory + command->sourceAddress;
+    *firstChangedByte = command->destinationAddress + (size_t)top * bytesPerRow + (size_t)left * 4;
+    *changedByteCount = (size_t)(bottom - top - 1) * bytesPerRow + (size_t)(right - left) * 4;
+
+    if (operation == PrismOperationCopy) {
+        size_t rowBytes = (size_t)(right - left) * 4;
+        int rows = bottom - top;
+        const uint8_t *source = sourceSurface + (size_t)(command->sourceY + skippedRows) * command->sourceBytesPerRow
+            + (size_t)(command->sourceX + skippedColumns) * 4;
+        uint8_t *destination = destinationSurface + (size_t)top * bytesPerRow + (size_t)left * 4;
+        int backwards = source < destination;
+        for (int step = 0; step < rows; step++) {
+            size_t row = (size_t)(backwards ? rows - 1 - step : step);
+            memmove(destination + row * bytesPerRow, source + row * command->sourceBytesPerRow, rowBytes);
+        }
+        return 1;
+    }
+
+    const uint32_t fillColor = scalePixel(command->firstColor, opacity);
+    // 16.16 steps through the source, sampled at pixel centres.
+    const int64_t stepX = scales ? ((int64_t)command->sourceWidth << 16) / width : 0;
+    const int64_t stepY = scales ? ((int64_t)command->sourceHeight << 16) / height : 0;
+
+    for (int y = top; y < bottom; y++) {
+        uint8_t *destination = destinationSurface + (size_t)y * bytesPerRow + (size_t)left * 4;
+        const int row = y - command->destinationY;
+        const int rowIsRounded = radius > 0 && (row < radius || row >= height - radius);
+        switch (operation) {
+        case PrismOperationFill:
+        case PrismOperationGradientBlend: {
+            uint32_t color = fillColor;
+            if (operation == PrismOperationGradientBlend) {
+                uint32_t portion = height > 1 ? (uint32_t)((uint32_t)row * 255u / (uint32_t)(height - 1)) : 0;
+                color = scalePixel(mixColors(command->firstColor, command->secondColor, portion), opacity);
+            }
+            const int replaces = operation == PrismOperationFill && opacity == 255;
+            if (!rowIsRounded && (replaces || color >> 24 == 255)) {
+                uint32_t stored = __builtin_bswap32(color);
+                uint32_t *pixels = (uint32_t *)destination;
+                for (int x = 0; x < right - left; x++) pixels[x] = stored;
+            } else {
+                for (int x = left; x < right; x++, destination += 4) {
+                    uint32_t coverage = rowIsRounded ? cornerCoverage(x - command->destinationX, row, width, height, radius) : 255;
+                    if (coverage == 0) continue;
+                    uint32_t pixel = coverage == 255 ? color : scalePixel(color, coverage);
+                    storePixel(destination, blendOver(pixel, loadPixel(destination)));
+                }
+            }
+            break;
+        }
+        case PrismOperationBlend: {
+            const uint8_t *source = sourceSurface + (size_t)(command->sourceY + row) * command->sourceBytesPerRow
+                + (size_t)(command->sourceX + skippedColumns) * 4;
+            for (int x = left; x < right; x++, destination += 4, source += 4) {
+                uint32_t pixel = loadPixel(source);
+                if (pixel == 0) continue;
+                uint32_t strength = opacity;
+                if (rowIsRounded) strength = strength * cornerCoverage(x - command->destinationX, row, width, height, radius) / 255;
+                if (strength != 255) pixel = scalePixel(pixel, strength);
+                storePixel(destination, blendOver(pixel, loadPixel(destination)));
+            }
+            break;
+        }
+        case PrismOperationScaleBlend: {
+            int64_t positionY = stepY * row + stepY / 2 - 0x8000;
+            if (positionY < 0) positionY = 0;
+            int upperRow = (int)(positionY >> 16), lowerRow = upperRow + 1;
+            uint32_t portionY = (uint32_t)(positionY >> 8) & 255;
+            if (upperRow >= command->sourceHeight) upperRow = command->sourceHeight - 1;
+            if (lowerRow >= command->sourceHeight) lowerRow = command->sourceHeight - 1;
+            const uint8_t *upper = sourceSurface + (size_t)(command->sourceY + upperRow) * command->sourceBytesPerRow + (size_t)command->sourceX * 4;
+            const uint8_t *lower = sourceSurface + (size_t)(command->sourceY + lowerRow) * command->sourceBytesPerRow + (size_t)command->sourceX * 4;
+            for (int x = left; x < right; x++, destination += 4) {
+                int64_t positionX = stepX * (x - command->destinationX) + stepX / 2 - 0x8000;
+                if (positionX < 0) positionX = 0;
+                int leftColumn = (int)(positionX >> 16), rightColumn = leftColumn + 1;
+                uint32_t portionX = (uint32_t)(positionX >> 8) & 255;
+                if (leftColumn >= command->sourceWidth) leftColumn = command->sourceWidth - 1;
+                if (rightColumn >= command->sourceWidth) rightColumn = command->sourceWidth - 1;
+                uint32_t above = mixColors(loadPixel(upper + leftColumn * 4), loadPixel(upper + rightColumn * 4), portionX);
+                uint32_t below = mixColors(loadPixel(lower + leftColumn * 4), loadPixel(lower + rightColumn * 4), portionX);
+                uint32_t pixel = scalePixel(mixColors(above, below, portionY), opacity);
+                storePixel(destination, blendOver(pixel, loadPixel(destination)));
+            }
+            break;
+        }
+        case PrismOperationTintCoverage: {
+            const uint8_t *source = sourceSurface + (size_t)(command->sourceY + row) * command->sourceBytesPerRow
+                + (size_t)(command->sourceX + skippedColumns);
+            for (int x = left; x < right; x++, destination += 4, source++) {
+                if (*source == 0) continue;
+                storePixel(destination, blendOver(scalePixel(fillColor, *source), loadPixel(destination)));
+            }
+            break;
+        }
+        default: // PrismOperationSoftShadow
+            for (int x = left; x < right; x++, destination += 4) {
+                uint32_t coverage = shadowCoverage(x - command->destinationX, row, width, height, radius);
+                if (coverage == 0) continue;
+                storePixel(destination, blendOver(scalePixel(fillColor, coverage), loadPixel(destination)));
+            }
+            break;
+        }
+    }
+    return 1;
+}

@@ -1,0 +1,153 @@
+import Foundation
+import Mach5Raster
+
+/// Prism: scans a picture out of main memory, carries a hardware pointer image above it, and
+/// draws. The guest builds a list of 80-byte commands in memory and names it; the engine
+/// runs the list at once (Mach5Raster.c).
+public final class PrismDisplay: RegisterDevice {
+    public static let framesPerSecond = 60
+    static let pointerImageSize = 32
+    static let commandSize = 80
+    static let largestDrawList = 65536
+    struct InterruptCause {
+        static let frameStart: UInt32 = 1, drawingFinished: UInt32 = 2
+    }
+
+    private let bus: MemoryBus
+    public let width: Int, height: Int
+    private var bytesPerRow: UInt32 = 0, frameBufferAddress: UInt32 = 0, isEnabled = false
+    /// The picture being shown: the guest's address and row length, taken up at each frame.
+    private var shownAddress: UInt32 = 0, shownBytesPerRow: UInt32 = 0, shownEnabled = false
+    private var interruptCauses: UInt32 = 0, enabledCauses: UInt32 = 0
+    public private(set) var frameCount: UInt32 = 0
+    private var cyclesIntoFrame = 0
+    private var pointerX: UInt32 = 0, pointerY: UInt32 = 0, pointerHotSpot: UInt32 = 0
+    private var pointerImageAddress: UInt32 = 0, pointerEnabled = false
+    private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
+    public private(set) var commandsDrawn: UInt64 = 0
+
+    init(bus: MemoryBus, width: Int, height: Int) {
+        self.bus = bus; self.width = width; self.height = height
+    }
+
+    var raisesInterrupt: Bool { interruptCauses & enabledCauses != 0 }
+
+    func reset() {
+        bytesPerRow = 0; frameBufferAddress = 0; isEnabled = false
+        shownAddress = 0; shownBytesPerRow = 0; shownEnabled = false
+        interruptCauses = 0; enabledCauses = 0; cyclesIntoFrame = 0; frameCount = 0
+        pointerEnabled = false; pointerImageAddress = 0; pointerHotSpot = 0; pointerX = 0; pointerY = 0
+        drawListAddress = 0; drawFailures = 0
+    }
+
+    override func readRegister(_ offset: UInt32) -> UInt32 {
+        switch offset {
+        case 0x00: return UInt32(width)
+        case 0x04: return UInt32(height)
+        case 0x08: return bytesPerRow
+        case 0x0C: return frameBufferAddress
+        case 0x10: return isEnabled ? 1 : 0
+        case 0x14: return interruptCauses
+        case 0x18: return enabledCauses
+        case 0x1C: return frameCount
+        case 0x20: return pointerX
+        case 0x24: return pointerY
+        case 0x28: return pointerHotSpot
+        case 0x2C: return pointerImageAddress
+        case 0x30: return pointerEnabled ? 1 : 0
+        case 0x40: return drawListAddress
+        case 0x48: return drawFailures
+        default: return 0
+        }
+    }
+
+    override func writeRegister(_ offset: UInt32, _ value: UInt32) {
+        switch offset {
+        case 0x08: bytesPerRow = value
+        case 0x0C: frameBufferAddress = value
+        case 0x10: isEnabled = value & 1 != 0
+        case 0x14: interruptCauses &= ~value
+        case 0x18: enabledCauses = value
+        case 0x20: pointerX = value
+        case 0x24: pointerY = value
+        case 0x28: pointerHotSpot = value
+        case 0x2C: pointerImageAddress = value
+        case 0x30: pointerEnabled = value & 1 != 0
+        case 0x40: drawListAddress = value
+        case 0x44: draw(commandCount: Int(value))
+        default: break
+        }
+    }
+
+    @inline(__always) func advance(_ cycles: Int) {
+        cyclesIntoFrame += cycles
+        let cyclesPerFrame = Mach5Computer.coreFrequency / Self.framesPerSecond
+        guard cyclesIntoFrame >= cyclesPerFrame else { return }
+        let frames = cyclesIntoFrame / cyclesPerFrame
+        cyclesIntoFrame -= frames * cyclesPerFrame
+        frameCount &+= UInt32(truncatingIfNeeded: frames)
+        shownAddress = frameBufferAddress; shownBytesPerRow = bytesPerRow; shownEnabled = isEnabled
+        interruptCauses |= InterruptCause.frameStart
+    }
+
+    private func draw(commandCount: Int) {
+        defer { interruptCauses |= InterruptCause.drawingFinished }
+        guard commandCount > 0 else { return }
+        guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
+              Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
+        for index in 0..<commandCount {
+            let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
+            func word(_ number: Int) -> UInt32 { UInt32(bigEndian: words.loadUnaligned(fromByteOffset: number * 4, as: UInt32.self)) }
+            /// Two signed 16-bit halves of one word.
+            func pair(_ number: Int) -> (Int32, Int32) {
+                let value = Int32(bitPattern: word(number))
+                return (value >> 16, Int32(Int16(truncatingIfNeeded: value)))
+            }
+            var command = PrismCommand()
+            command.operation = word(0)
+            command.destinationAddress = word(1); command.destinationBytesPerRow = word(2)
+            (command.destinationX, command.destinationY) = pair(3)
+            (command.destinationWidth, command.destinationHeight) = pair(4)
+            command.sourceAddress = word(5); command.sourceBytesPerRow = word(6)
+            (command.sourceX, command.sourceY) = pair(7)
+            (command.sourceWidth, command.sourceHeight) = pair(8)
+            command.firstColor = word(9); command.secondColor = word(10)
+            command.opacity = word(11); command.cornerRadius = word(12)
+            (command.clipX, command.clipY) = pair(13)
+            (command.clipWidth, command.clipHeight) = pair(14)
+            var firstChangedByte = 0, changedByteCount = 0
+            if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
+            bus.touched(firstChangedByte, changedByteCount)
+        }
+        commandsDrawn &+= UInt64(commandCount)
+    }
+
+    /// Copies the picture on the glass, pointer included, as rows of width × 4 bytes in
+    /// x, red, green, blue order. Black when the display is off or points outside memory.
+    public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
+        let rowBytes = width * 4
+        guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,
+              Int(shownAddress) + Int(shownBytesPerRow) * (height - 1) + rowBytes <= bus.ramSize else {
+            picture.update(repeating: 0, count: rowBytes * height)
+            return
+        }
+        for row in 0..<height {
+            (picture + row * rowBytes).update(from: bus.ramPointer + Int(shownAddress) + row * Int(shownBytesPerRow), count: rowBytes)
+        }
+        let size = Self.pointerImageSize
+        guard pointerEnabled, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
+        let left = Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16)
+        let top = Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF)
+        for row in 0..<size where top + row >= 0 && top + row < height {
+            for column in 0..<size where left + column >= 0 && left + column < width {
+                let source = bus.ramPointer + Int(pointerImageAddress) + (row * size + column) * 4
+                let remaining = 255 - Int(source[0])
+                if remaining == 255 { continue }
+                let destination = picture + (top + row) * rowBytes + (left + column) * 4
+                for channel in 1...3 {
+                    destination[channel] = UInt8(clamping: Int(source[channel]) + Int(destination[channel]) * remaining / 255)
+                }
+            }
+        }
+    }
+}
