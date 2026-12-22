@@ -87,7 +87,7 @@ static char dialogTitle[96], dialogDetail[128];
 static void (*questionAnswered)(int choice);
 static void (*textAnswered)(const char *text);
 static TextField dialogField;
-static int hasField;
+static int hasField, noChoice;
 
 static void drawDialog(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
@@ -97,6 +97,12 @@ static void drawDialog(Window *window) {
 }
 
 static void closeDialog(Window *window) { dialog = NULL; closeWindow(window); }
+
+static void declineDialog(Window *window) {
+    void (*answered)(int choice) = hasField ? NULL : questionAnswered;
+    closeDialog(window);
+    if (answered) answered(noChoice);
+}
 
 static void answerDialog(Window *window, Button *button) {
     int choice = button->tag;
@@ -108,7 +114,7 @@ static void answerDialog(Window *window, Button *button) {
 }
 
 static void pressDialogKey(Window *window, uint32_t usage, uint32_t modifiers) {
-    if (usage == 0x29) { closeDialog(window); return; }
+    if (usage == 0x29) { declineDialog(window); return; }
     if (!hasField) return;
     if (usage == 0x28 || usage == 0x58) {
         void (*named)(const char *text) = textAnswered;
@@ -134,7 +140,8 @@ static void openDialog(const char *title, const char *detail, const char *const 
     dialog->x = ((int)display.width - width) / 2;
     dialog->y = 250;
     dialog->draw = drawDialog;
-    dialog->closeWanted = closeDialog;
+    dialog->closeWanted = declineDialog;
+    noChoice = labelCount - 1;
     dialog->keyPressed = pressDialogKey;
     dialog->focusChanged = redrawWindow;
     for (int index = 0; index < labelCount; index++) {
@@ -155,6 +162,14 @@ void askForText(const char *title, const char *detail, const char *text, const c
     textAnswered = answered;
     openDialog(title, detail, labels, 2, 440);
 }
+
+void updateQuestion(const char *detail) {
+    if (!dialog || strcmp(dialogDetail, detail) == 0) return;
+    strlcpy(dialogDetail, detail, sizeof dialogDetail);
+    redrawWindow(dialog);
+}
+
+void closeQuestion(void) { if (dialog) closeDialog(dialog); }
 
 void showNotice(const char *title, const char *detail) {
     static const char *const labels[] = { "OK" };

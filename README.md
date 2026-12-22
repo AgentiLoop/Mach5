@@ -33,7 +33,7 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 | Keystone | identity, wall clock, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |
-| Prism | 1280 × 800 display with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
+| Prism | display of 1024 × 640 to 1920 × 1200 (1280 × 800 at power-on) with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
 | Touch | keyboard and pointer events |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
@@ -82,7 +82,8 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * A text file opened on the desktop comes up in the Editor. It has undo and redo, find, a clipboard shared with the Terminal, and wraps long lines. Files dropped on it are opened.
 * Unsaved text is kept as a draft every second. After quitting, a crash or a power cut it is back the next time the Editor starts. Saving replaces the file in one step.
 * If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
-* Settings: the backdrop, how far windows snap, the dock in the order of use or of names, large text, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
+* Settings > Screen size changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
+* Settings also has the backdrop, how far windows snap, the dock in the order of use or of names, large text, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 
 ## Tests
 

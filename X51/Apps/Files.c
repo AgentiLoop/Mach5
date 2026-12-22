@@ -250,16 +250,22 @@ static int areJoined(const Entry *a, const Entry *b) {
     return (a->y == b->y && abs(a->x - b->x) == TILE_WIDTH) || (a->x == b->x && abs(a->y - b->y) == TILE_HEIGHT);
 }
 
+static Place basketCorner(void) { return (Place){ areaWidth() - 16, areaHeight() - 16 }; }
+
 static void savePlace(const Entry *entry) {
     char text[32], path[PATH_SIZE];
     snprintf(text, sizeof text, "%d %d", entry->x, entry->y);
-    if (entry->isBasket) { saveSetting("Files", "wastebasket", text); return; }
+    if (entry->isBasket) {
+        Place corner = basketCorner();
+        if (entry->x == corner.x && entry->y == corner.y) forgetSetting("Files", "wastebasket"); else saveSetting("Files", "wastebasket", text);
+        return;
+    }
     joinPath(path, home, entry->name);
     x51SetAttribute(path, "position", text, strlen(text)); // a file that may not be changed is placed anew each time
 }
 
-// Gives an icon that has just come its place: where it was, or the first gap at the left.
-static void placeEntry(Entry *entry) {
+// The place an icon was given, which may lie outside a screen that is smaller now.
+static int loadPlace(const Entry *entry, Place *place) {
     char text[32] = "", path[PATH_SIZE], *end;
     int length;
     if (entry->isBasket) length = loadSetting("Files", "wastebasket", text, sizeof text);
@@ -268,26 +274,58 @@ static void placeEntry(Entry *entry) {
         length = x51GetAttribute(path, "position", text, sizeof text - 1);
         text[length < 0 ? 0 : limited(length, 0, sizeof text - 1)] = 0;
     }
-    if (length > 0) {
-        Place place = { (int)strtol(text, &end, 10), 0 };
-        place.y = (int)strtol(end, NULL, 10);
+    if (length <= 0) return 0;
+    place->x = (int)strtol(text, &end, 10);
+    place->y = (int)strtol(end, NULL, 10);
+    return 1;
+}
+
+static int isInArea(Place place) { return place.x >= 0 && place.y >= 0 && place.x <= areaWidth() && place.y <= areaHeight(); }
+
+// Gives an icon its place: where it was put, or the first gap at the left. One put where the
+// screen does not reach is shown in it for now and keeps its place for a larger one.
+static void placeEntry(Entry *entry) {
+    Place place;
+    if (loadPlace(entry, &place)) {
         Place found = nearestFree(place, entry, NULL, 0);
         entry->x = found.x;
         entry->y = found.y;
-        if (found.x != place.x || found.y != place.y) savePlace(entry);
+        if (isInArea(place) && (found.x != place.x || found.y != place.y)) savePlace(entry);
         return;
     }
-    entry->x = entry->isBasket ? areaWidth() - 16 : 20;
-    entry->y = entry->isBasket ? areaHeight() - 16 : 160;
-    for (int column = 0; !entry->isBasket && column < 11; column++) {
-        int isPlaced = 0;
+    if (entry->isBasket) { // in the corner, until it is put elsewhere
+        Place corner = nearestFree(basketCorner(), entry, NULL, 0);
+        entry->x = corner.x;
+        entry->y = corner.y;
+        return;
+    }
+    entry->x = 20;
+    entry->y = 160;
+    for (int column = 0, isPlaced = 0; column < 11 && !isPlaced; column++) {
         for (int y = 160; y <= areaHeight() - 20 && !isPlaced; y += TILE_HEIGHT + AUTOMATIC_GAP) {
             int x = 20 + column * (TILE_WIDTH + AUTOMATIC_GAP);
             if (isFree(x, y, entry, NULL, 0)) { entry->x = x; entry->y = y; isPlaced = 1; }
         }
-        if (isPlaced) break;
     }
     savePlace(entry);
+}
+
+// Places the icons that have shownX below 0: first those whose place is on the screen, so
+// that the others go around them.
+static void placeNewEntries(View *view) {
+    for (int index = 0; index < view->count; index++) if (view->entries[index].shownX < 0) view->entries[index].x = view->entries[index].y = -4 * TILE_WIDTH;
+    for (int isSecondTime = 0; isSecondTime < 2; isSecondTime++) for (int index = 0; index < view->count; index++) {
+        Entry *entry = &view->entries[index];
+        Place place;
+        if (entry->shownX < 0 && entry->x < 0 && (isSecondTime || (loadPlace(entry, &place) && isInArea(place)))) placeEntry(entry);
+    }
+}
+
+// The screen has another size: every icon goes where it belongs on it, from where it is.
+static void placeAgain(Window *window) {
+    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX -= 100000;
+    placeNewEntries(desktop);
+    for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX += 100000;
 }
 
 // MARK: - Reading folders
@@ -394,10 +432,7 @@ static void scan(View *view) {
     free(view->entries);
     view->entries = found;
     view->count = count;
-    for (int index = 0; view->isDesktop && index < count; index++) { // out of the way until they have a place
-        if (found[index].shownX < 0) found[index].x = found[index].y = -4 * TILE_WIDTH;
-    }
-    for (int index = 0; view->isDesktop && index < count; index++) if (found[index].shownX < 0) placeEntry(&found[index]);
+    if (view->isDesktop) placeNewEntries(view);
     layOut(view);
     for (int index = 0; index < count; index++) if (found[index].shownX < 0) { found[index].shownX = found[index].x; found[index].shownY = found[index].y; }
     if (hasChanged) redrawWindow(view->window);
@@ -1697,6 +1732,8 @@ static void hearFromOthers(int port) { // the program open, and Files started a 
     close(channel);
 }
 
+static void takeDisplay(int width, int height) { resizeWindow(desktop->window, width, height); }
+
 static void openHome(Window *window) { openFolder(home); }
 
 int main(int count, char **arguments) {
@@ -1717,6 +1754,8 @@ int main(int count, char **arguments) {
     window->x = window->y = 0;
     window->draw = drawDesktop;
     window->reopenWanted = openHome;
+    window->resized = placeAgain;
+    watchDisplay(takeDisplay);
     desktop = createView(window);
     desktop->isDesktop = 1;
     strlcpy(desktop->path, home, sizeof desktop->path);

@@ -125,10 +125,13 @@ enum X51DisplayOperation {
     X51DisplayShow = 3,             // X51DisplaySurface: what to scan out from the next frame
     X51DisplayWaitForFrame = 4,     // returns the frame count
     X51DisplaySetPointerImage = 5,  // X51PointerImage
-    X51DisplayMovePointer = 6       // x << 16 | y
+    X51DisplayMovePointer = 6,      // x << 16 | y
+    X51DisplayGetSizes = 7          // X51DisplaySizes: those the display can have
 };
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond; };
-struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow; };
+struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height; };  // the display takes that size
+#define X51_DISPLAY_SIZE_LIMIT 16
+struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
 struct X51PointerImage { uint32_t hotSpotX, hotSpotY; uint32_t pixels[32 * 32]; };
 
 enum X51DrawOperation {

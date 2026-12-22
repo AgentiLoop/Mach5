@@ -1,0 +1,148 @@
+import XCTest
+@testable import Mach5Core
+
+/// The size of the screen, changed in Settings with the mouse.
+final class DisplayTests: DesktopTestCase {
+    private static let sizes = [[1024, 640], [1280, 800], [1440, 900], [1680, 1050], [1920, 1200]]
+
+    private func size(_ computer: Mach5Computer) -> [Int] { [computer.display.width, computer.display.height] }
+
+    private func dockSlot(_ place: Int, _ computer: Mach5Computer) -> (x: Int, y: Int) {
+        (Self.dockSlots[place].x + (computer.display.width - 1280) / 2, Self.dockSlots[place].y + computer.display.height - 800)
+    }
+
+    private func openSettings(_ computer: Mach5Computer) throws {
+        try click(dockSlot(4, computer), computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try click((settings.x + 219 + 104, settings.y + 32 + 170), computer) // the dock by name: its places stay the same
+    }
+
+    private func choose(_ number: Int, _ computer: Mach5Computer) throws {
+        let settings = try XCTUnwrap(try windows(computer).last { $0.title == "Settings" && $0.height > 300 })
+        try click((settings.x + 20 + number * 93 + 44, settings.y + 32 + 344 + 24 + 14), computer)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+    }
+
+    private func question(_ computer: Mach5Computer) throws -> ListedWindow? { try windows(computer).first { $0.title == "Settings" && $0.height < 200 } }
+
+    /// 0: Go Back, 1: Keep.
+    private func answer(_ fromRight: Int, _ computer: Mach5Computer) throws {
+        let question = try XCTUnwrap(try question(computer), "nothing was asked")
+        try click((question.right - 18 - 50 - 110 * fromRight, question.bottom - 29), computer)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+    }
+
+    /// The colours along the edges of the picture: none of them black, which nothing on the desktop is.
+    private func assertPictureReachesTheEdges(_ computer: Mach5Computer, line: UInt = #line) {
+        let (width, height) = (computer.display.width, computer.display.height), pixels = picture(computer)
+        for (x, y) in [(width - 1, 2), (width - 2, height - 1), (2, height - 1), (width - 1, height / 2)] {
+            let start = (y * width + x) * 4
+            XCTAssertGreaterThan(pixels[start + 1...start + 3].reduce(0) { $0 + Int($1) }, 20, "black at \(x), \(y)", line: line)
+        }
+    }
+
+    func testEverySizeCanBeUsedAndIsKept() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        for number in [4, 0, 3, 2, 1, 2] {
+            try choose(number, computer)
+            XCTAssertEqual(size(computer), Self.sizes[number])
+            assertPictureReachesTheEdges(computer)
+            try answer(1, computer)
+            XCTAssertNil(try question(computer))
+            for window in try windows(computer) {
+                XCTAssertTrue(window.x >= 0 && window.y >= 0 && window.right <= Self.sizes[number][0] && window.bottom <= Self.sizes[number][1], "\(window) at \(Self.sizes[number])")
+            }
+            // The dock went along.
+            try click(dockSlot(5, computer), computer)
+            XCTAssertEqual(try title(inFront: computer), "Terminal")
+            try click(dockSlot(4, computer), computer)
+            XCTAssertEqual(try title(inFront: computer), "Settings")
+        }
+        // Long past the time to go back it is still there, and after a restart as well.
+        try computer.run(Mach5Computer.coreFrequency * 16)
+        XCTAssertEqual(size(computer), [1440, 900])
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        XCTAssertEqual(size(computer), [1440, 900], "the window on the Mac would jump")
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(size(computer), [1440, 900])
+        assertPictureReachesTheEdges(computer)
+        // Windows snap to the edge where it is now.
+        let monitor = try window("Monitor", computer)
+        try move("Monitor", toX: 1440 - monitor.width - 9, y: 200, computer)
+        XCTAssertEqual(try window("Monitor", computer).right, 1440)
+        XCTAssertFalse(try output(of: "true", computer).contains("panic"))
+    }
+
+    func testWithoutAnAnswerTheOldSizeComesBackAndTheWindowsToo() throws {
+        let computer = try startedComputer()
+        try move("Clock", toX: 1040, y: 500, computer)
+        try openSettings(computer)
+        let before = try windows(computer)
+        try choose(0, computer)
+        XCTAssertEqual(size(computer), [1024, 640])
+        XCTAssertLessThanOrEqual(try window("Clock", computer).right, 1024)
+        try computer.run(Mach5Computer.coreFrequency * 12)
+        XCTAssertEqual(size(computer), [1024, 640], "it did not wait")
+        try computer.run(Mach5Computer.coreFrequency * 4)
+        XCTAssertEqual(size(computer), [1280, 800])
+        XCTAssertEqual(try windows(computer), before)
+        assertPictureReachesTheEdges(computer)
+
+        // Said outright, and by trying one after another.
+        try choose(4, computer)
+        try answer(0, computer)
+        XCTAssertEqual(size(computer), [1280, 800])
+        try choose(3, computer)
+        try choose(2, computer)
+        XCTAssertEqual(size(computer), [1440, 900])
+        try answer(0, computer)
+        XCTAssertEqual(size(computer), [1280, 800])
+        XCTAssertEqual(try windows(computer), before)
+        XCTAssertFalse(try output(of: "attr /Home/.desktop/System", computer).contains("displaySize: 1440"))
+    }
+
+    func testTheOldSizeComesBackEvenIfSettingsIsGone() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        try choose(4, computer)
+        let line = try output(of: "ps | grep Settings", computer).split(separator: "\n").first { $0.contains("asleep") }
+        _ = try output(of: "kill -9 \(try XCTUnwrap(line?.split(separator: " ").first))", computer)
+        XCTAssertEqual(size(computer), [1920, 1200])
+        try computer.run(Mach5Computer.coreFrequency * 16)
+        XCTAssertEqual(size(computer), [1280, 800])
+        try click(dockSlot(5, computer), computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+    }
+
+    func testIconsComeIntoViewAndGoBackToTheirPlaces() throws {
+        let computer = try clearedComputer("echo far > far; chmod 666 far")
+        try computer.dragPointer(from: icon(try place(of: "far", computer)), to: icon((1100, 400)))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let put = try place(of: "far", computer)
+        XCTAssertEqual([put.x, put.y], [1100, 400])
+        try openSettings(computer)
+        try choose(0, computer)
+        try answer(1, computer)
+        let settings = try window("Settings", computer)
+        try click((settings.x + 18, settings.y + 16), computer)
+        let there = try place(of: "far", computer)
+        XCTAssertEqual([there.x, there.y], [1100, 400], "its place was forgotten")
+        // It is at the right edge now, and opens from there; the wastebasket is in its corner.
+        try doubleClick(icon((928, 400)), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["far"])
+        let far = try window("far", computer)
+        try click((far.x + 18, far.y + 16), computer)
+        try doubleClick(icon((1024 - 112, 640 - 116)), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Wastebasket"])
+
+        try openSettings(computer)
+        try choose(1, computer)
+        try answer(1, computer)
+        for title in ["Settings", "Wastebasket"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
+        try doubleClick(icon((1100, 400)), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["far"])
+    }
+}

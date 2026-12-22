@@ -136,9 +136,23 @@ static struct X51DrawCommand *drawList;     // where Prism reads commands
 static struct X51PointerImage *pointerImage;
 #define DRAW_LIST_ORDER 4u
 
-static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow) {
+static void readDisplaySizes(struct X51DisplaySizes *result) {
+    memset(result, 0, sizeof *result);
+    result->count = readBoardRegister(PRISM_BASE, PRISM_SIZE_COUNT);
+    if (result->count > X51_DISPLAY_SIZE_LIMIT) result->count = X51_DISPLAY_SIZE_LIMIT;
+    for (uint32_t number = 0; number < result->count; number++) {
+        uint32_t size = readBoardRegister(PRISM_BASE, PRISM_SIZES + number * 4);
+        result->sizes[number].width = size >> 16;
+        result->sizes[number].height = size & 0xFFFF;
+    }
+}
+
+static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t sizeNumber) {
     if (share) {
         holdShare(share);       // what is on the glass stays in memory
+        // Off while the parts change: a frame may start between any two of them.
+        if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
+        writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
         writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
         writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, physicalAddress(share->memory) + byteOffset);
     }
@@ -149,7 +163,7 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow) {
 
 void releaseDisplay(Process *process) {
     if (displayOwner != process) return;
-    showShare(NULL, 0, 0);
+    showShare(NULL, 0, 0, 0);
     writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 0);
     displayOwner = NULL;
 }
@@ -160,6 +174,11 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
     case X51DisplayGetInformation: {
         struct X51DisplayInformation information = { readBoardRegister(PRISM_BASE, PRISM_WIDTH), readBoardRegister(PRISM_BASE, PRISM_HEIGHT), 60 };
         return copyToUser(argument, &information, sizeof information);
+    }
+    case X51DisplayGetSizes: {
+        struct X51DisplaySizes sizes;
+        readDisplaySizes(&sizes);
+        return copyToUser(argument, &sizes, sizeof sizes);
     }
     case X51DisplayWaitForFrame:
         status = sleepOn(&displayOwner, 1, 0);
@@ -177,10 +196,13 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
         status = copyFromUser(&surface, argument, sizeof surface);
         if (status < 0) return status;
         Share *share = findShare(surface.share);
-        uint32_t height = readBoardRegister(PRISM_BASE, PRISM_HEIGHT), width = readBoardRegister(PRISM_BASE, PRISM_WIDTH);
-        if (!share || surface.bytesPerRow < width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
-            || surface.bytesPerRow * height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
-        showShare(share, surface.byteOffset, surface.bytesPerRow);
+        struct X51DisplaySizes sizes;
+        uint32_t number = 0;
+        readDisplaySizes(&sizes);
+        while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height)) number++;
+        if (number == sizes.count || !share || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
+            || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
+        showShare(share, surface.byteOffset, surface.bytesPerRow, number);
         return 0;
     }
     case X51DisplaySetPointerImage:

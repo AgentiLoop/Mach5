@@ -28,6 +28,9 @@ enum WindowMessageKind {
                             // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
     WindowRaise,            // brings the window to the front
     WindowSettingsChanged,  // from the program that changed the system's settings, and then from the server to all
+    WindowSetDisplay,       // width, height: the display's size from now on; value: milliseconds after which the
+                            // old one comes back unless the new one is set again with 0, which also keeps it
+    WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y

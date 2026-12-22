@@ -78,6 +78,7 @@ Window *createWindow(const char *title, int width, int height, unsigned style);
 void closeWindow(Window *window);
 void redrawWindow(Window *window);
 void raiseWindow(Window *window);
+void resizeWindow(Window *window, int width, int height);
 void retitleWindow(Window *window, const char *title);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
@@ -171,6 +172,8 @@ void drawField(const Surface *surface, Rectangle frame, const TextField *field, 
 void askQuestion(const char *title, const char *detail, const char *const *labels, int labelCount, void (*answered)(int choice));
 void askForText(const char *title, const char *detail, const char *text, const char *label, void (*answered)(const char *text));
 void showNotice(const char *title, const char *detail);
+void updateQuestion(const char *detail);    // the one that is open, if there is one
+void closeQuestion(void);                   // without an answer
 
 // MARK: Settings of the whole system (System.c), changed in the program Settings
 
@@ -188,6 +191,12 @@ void loadSystemSettings(void);
 // Keeps a setting under its name in SystemSettings and tells every program.
 void changeSystemSetting(const char *name, const char *value);
 void watchSystemSettings(void (*changed)(void));
+
+// MARK: The display's size
+
+// For `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
+void requestDisplaySize(int width, int height, int trialMilliseconds);
+void watchDisplay(void (*changed)(int width, int height));
 
 #define BACKDROP_COUNT 6
 const char *backdropName(int backdrop);

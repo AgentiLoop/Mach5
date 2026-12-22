@@ -42,12 +42,13 @@ typedef struct DeskWindow {
     int dragX, dragY;               // from the dragged window's corner
     int isMarked;
     int isHidden;                   // a menu whose program does not have the focus
+    int hasFrameBefore;             // where it was before a size of the display was tried,
+    Rectangle frameBefore, frameAfter;  // and where that put it
 } DeskWindow;
 
 typedef struct { DeskWindow *first, *second; } Link;
 typedef struct { Rectangle seam; uint32_t start; } Glow;
 
-static struct X51DisplayInformation display;
 static Surface glass, composed, backdrop;
 static Rectangle stale;                     // what of the glass is out of date
 static Client clients[CLIENT_LIMIT];
@@ -339,6 +340,23 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
 
 static int indexOf(const DeskWindow *window) { int index = 0; while (index < windowCount && windows[index] != window) index++; return index; }
 
+// Moves a window with everything joined to it, which is marked afterwards.
+static void shiftGroup(DeskWindow *window, int moveX, int moveY) {
+    markGroup(window);
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *moved = windows[index];
+        if (!moved->isMarked) continue;
+        damageWindow(moved);
+        moved->x += moveX;
+        moved->y += moveY;
+        damageWindow(moved);
+    }
+}
+
+static void putMainMenuInPlace(DeskWindow *menu) {
+    if (menu->x != mainMenuX || menu->y != mainMenuY) shiftGroup(menu, mainMenuX - menu->x, mainMenuY - menu->y);
+}
+
 // Shows the menus of the program that has the focus and no others.
 static void updateMenus(void) {
     const Client *active = focused ? focused->client : NULL;
@@ -348,17 +366,7 @@ static void updateMenus(void) {
         damageWindow(window);
         window->isHidden = !window->isHidden;
         damageWindow(window);
-        if (window->isHidden || !isMainMenu(window)) continue;
-        int moveX = mainMenuX - window->x, moveY = mainMenuY - window->y;
-        if (!moveX && !moveY) continue;
-        markGroup(window);
-        for (int other = 0; other < windowCount; other++) {
-            if (!windows[other]->isMarked) continue;
-            damageWindow(windows[other]);
-            windows[other]->x += moveX;
-            windows[other]->y += moveY;
-            damageWindow(windows[other]);
-        }
+        if (!window->isHidden && isMainMenu(window)) putMainMenuInPlace(window);
     }
     if (actedOn) markGroup(actedOn);
 }
@@ -823,6 +831,14 @@ static void handleInput(const struct X51InputEvent *event) {
     }
 }
 
+static void requestDisplay(int width, int height, uint32_t trialMilliseconds);
+
+static void tellEveryone(const struct WindowMessage *message) {
+    for (int index = 0; index < CLIENT_LIMIT; index++) {
+        if (clients[index].channel >= 0 && (clients[index].name[0] || &clients[index] == programWatcher)) write(clients[index].channel, message, sizeof *message);
+    }
+}
+
 static void prepareBackdrop(void) {
     drawBackdrop(&backdrop, systemSettings.backdrop);
     drawText(&textFont, &backdrop, 24, backdrop.height - 40, "Mach5  PowerPC 750", 0xFFFFFFFF);
@@ -879,6 +895,10 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     if (isMenu(window)) placeMenu(window, hangsFrom, message->y);
     window->x = limited(window->x, 60 - window->width, glass.width - 60);
     window->y = limited(window->y, 0, glass.height - TITLE_HEIGHT);
+    if (layerOf(window) == 0) { // whole if there is room
+        if (window->x + window->width > glass.width) window->x = limited(glass.width - window->width, 0, window->x);
+        if (window->y + window->height > glass.height) window->y = limited(glass.height - window->height, 0, window->y);
+    }
     int position = windowCount++;
     for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
     windows[position] = window;
@@ -916,11 +936,10 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         int backdropBefore = systemSettings.backdrop;
         loadSystemSettings();
         if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
-        for (int index = 0; index < CLIENT_LIMIT; index++) {
-            if (clients[index].channel >= 0 && (clients[index].name[0] || &clients[index] == programWatcher)) write(clients[index].channel, message, sizeof *message);
-        }
+        tellEveryone(message);
         return 0;
     }
+    if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, message->value); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
     if (message->kind == WindowWatchPrograms) {
         programWatcher = client;
@@ -1106,26 +1125,178 @@ static void setPointerImage(void) {
     if (status < 0) stopWith("pointer", status);
 }
 
+// MARK: - The display's size
+
+static struct { int isActive, width, height; uint32_t deadline; } trial;    // the size to go back to, and when
+
+static int isDisplaySize(int width, int height) {
+    struct X51DisplaySizes sizes;
+    if (x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes) < 0) return 0;
+    for (uint32_t number = 0; number < sizes.count; number++) if ((int)sizes.sizes[number].width == width && (int)sizes.sizes[number].height == height) return 1;
+    return 0;
+}
+
+static void loadMainMenuPlace(void) {
+    char place[32], *end;
+    if (loadSetting("windowserver", "mainMenu", place, sizeof place) <= 0) return;
+    mainMenuX = limited((int)strtol(place, &end, 10), 0, glass.width - 60);
+    mainMenuY = limited((int)strtol(end, NULL, 10), 0, glass.height - TITLE_HEIGHT);
+}
+
+// How far a group must move back to end within a screen that has become smaller.
+static int moveIntoView(int start, int end, int length, int lengthBefore) {
+    if (length >= lengthBefore || end <= length || start <= 0) return 0;
+    return end - length < start ? length - end : -start;
+}
+
+// Brings the windows into a screen of another size. Those joined stay together.
+static void arrangeWindows(int widthBefore, int heightBefore) {
+    int isArranged[WINDOW_LIMIT] = { 0 };
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (isPanel(window)) window->y += glass.height - heightBefore;  // it hangs on the bottom edge
+        if (isArranged[index] || isBare(window) || window->phase == PhaseClosing) continue;
+        Rectangle bounds = { 0, 0, 0, 0 };
+        markGroup(window);
+        for (int other = 0; other < windowCount; other++) if (windows[other]->isMarked) bounds = unionOf(bounds, (Rectangle){ windows[other]->x, windows[other]->y, windows[other]->width, windows[other]->height });
+        shiftGroup(window, moveIntoView(bounds.x, bounds.x + bounds.width, glass.width, widthBefore), moveIntoView(bounds.y, bounds.y + bounds.height, glass.height, heightBefore));
+        for (int other = 0; other < windowCount; other++) {
+            DeskWindow *moved = windows[other];
+            if (!moved->isMarked) continue;
+            isArranged[other] = 1;
+            moved->x = limited(moved->x, 60 - moved->width, glass.width - 60);  // a title always stays within reach
+            moved->y = limited(moved->y, 0, glass.height - TITLE_HEIGHT);
+            if (!(moved->style & WindowStyleResizable) || (moved->width <= glass.width && moved->height <= glass.height)) continue;
+            moved->askedWidth = moved->width;
+            moved->askedHeight = moved->height - titleHeight(moved);
+            moved->wantedWidth = moved->width < glass.width ? moved->width : glass.width;
+            moved->wantedHeight = (moved->height < glass.height ? moved->height : glass.height) - titleHeight(moved);
+            askForSize(moved);
+        }
+    }
+    loadMainMenuPlace();
+    for (int index = 0; index < windowCount; index++) if (isMainMenu(windows[index]) && windows[index]->phase != PhaseClosing) putMainMenuInPlace(windows[index]);
+    dropBrokenLinks();
+    if (actedOn) markGroup(actedOn);
+}
+
+// Draws everything at the new size before the glass changes over to it. 0, or an error; then
+// all is as it was.
+static int changeDisplay(int width, int height) {
+    Surface newGlass = createSurface(width, height, 4), newComposed = createSurface(width, height, 4), newBackdrop = createSurface(width, height, 4);
+    if (!newGlass.memory || !newComposed.memory || !newBackdrop.memory) {
+        releaseSurface(&newGlass);
+        releaseSurface(&newComposed);
+        releaseSurface(&newBackdrop);
+        return -X51ErrorOutOfMemory;
+    }
+    int widthBefore = glass.width, heightBefore = glass.height;
+    finishDrawing();
+    releaseSurface(&glass);
+    releaseSurface(&composed);
+    releaseSurface(&backdrop);
+    glass = newGlass;
+    composed = newComposed;
+    backdrop = newBackdrop;
+    stale = (Rectangle){ 0, 0, 0, 0 };
+    if (widthBefore) arrangeWindows(widthBefore, heightBefore);
+    prepareBackdrop();
+    showStale();
+    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)width, (uint32_t)height };
+    int status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
+    if (status < 0) stopWith("display", status);
+    if (pointerX >= width || pointerY >= height) movePointer((uint32_t)limited(pointerX, 0, width - 1) << 16 | (uint32_t)limited(pointerY, 0, height - 1));
+    return 0;
+}
+
+static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, window->height }; }
+
+static int beginTrial(int width, int height, uint32_t milliseconds) {
+    int widthBefore = glass.width, heightBefore = glass.height;
+    for (int index = 0; index < windowCount; index++) { windows[index]->frameBefore = frameOf(windows[index]); windows[index]->hasFrameBefore = !isBare(windows[index]); }
+    int status = changeDisplay(width, height);
+    if (status < 0) return status;
+    for (int index = 0; index < windowCount; index++) windows[index]->frameAfter = frameOf(windows[index]);
+    trial.isActive = 1;
+    trial.width = widthBefore;
+    trial.height = heightBefore;
+    trial.deadline = x51Milliseconds() + milliseconds;
+    return 0;
+}
+
+// The old size again, and every window that nobody has moved since where it was.
+static void endTrial(void) {
+    trial.isActive = 0;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        window->hasFrameBefore = window->hasFrameBefore && window->x == window->frameAfter.x && window->y == window->frameAfter.y;
+    }
+    if (changeDisplay(trial.width, trial.height) < 0) return;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!window->hasFrameBefore || window->phase == PhaseClosing) continue;
+        damageWindow(window);
+        window->x = window->frameBefore.x;
+        window->y = window->frameBefore.y;
+        damageWindow(window);
+        if (!(window->style & WindowStyleResizable) || (window->width == window->frameBefore.width && window->height == window->frameBefore.height)) continue;
+        window->askedWidth = window->width;
+        window->askedHeight = window->height - titleHeight(window);
+        window->wantedWidth = window->frameBefore.width;
+        window->wantedHeight = window->frameBefore.height - titleHeight(window);
+        askForSize(window);
+    }
+    dropBrokenLinks();
+}
+
+static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = WindowDisplayChanged, .width = glass.width, .height = glass.height }); }
+
+static void requestDisplay(int width, int height, uint32_t trialMilliseconds) {
+    if (isDisplaySize(width, height)) {
+        int status = 0;
+        if (trial.isActive && (width != glass.width || height != glass.height)) endTrial();
+        if (width != glass.width || height != glass.height) status = trialMilliseconds ? beginTrial(width, height, trialMilliseconds) : changeDisplay(width, height);
+        if (status == 0 && !trialMilliseconds) {
+            char size[32];
+            trial.isActive = 0;
+            snprintf(size, sizeof size, "%d %d", width, height);
+            saveSetting("System", "displaySize", size);
+        }
+        if (status < 0) fprintf(stderr, "windowserver: display: %s\n", strerror(-status));
+    }
+    tellDisplay();
+}
+
 // MARK: - Start
 
 static void prepareDisplay(void) {
+    struct X51DisplayInformation display;
     int status = x51ControlDisplay(X51DisplayClaim, 0);
     if (status == 0) status = x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
     if (status == 0) status = loadFont(&textFont, "/System/Fonts/Meridian");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("display", status);
-    glass = createSurface((int)display.width, (int)display.height, 4);
-    composed = createSurface((int)display.width, (int)display.height, 4);
-    backdrop = createSurface((int)display.width, (int)display.height, 4);
-    if (!glass.memory || !composed.memory || !backdrop.memory) stopWith("display", -X51ErrorOutOfMemory);
     loadSystemSettings();
-    prepareBackdrop();
-    showStale();
-    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow };
-    status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
+    char size[32], *end;
+    int width = (int)display.width, height = (int)display.height;
+    if (loadSetting("System", "displaySize", size, sizeof size) > 0) {
+        int keptWidth = (int)strtol(size, &end, 10), keptHeight = (int)strtol(end, NULL, 10);
+        if (isDisplaySize(keptWidth, keptHeight)) { width = keptWidth; height = keptHeight; }
+    }
+    status = changeDisplay(width, height);
     if (status < 0) stopWith("display", status);
-    movePointer(display.width / 2 << 16 | display.height / 2);
+    movePointer((uint32_t)width / 2 << 16 | (uint32_t)height / 2);
     setPointerImage();
+    loadMainMenuPlace();
+}
+
+// How long the loop may wait for something to happen; -1: for ever.
+static int patience(int isAnimating) {
+    if (isAnimating || !isEmpty(stale)) return 0;
+    int longest = isStillStarting() ? FIRST_PROGRAM_PATIENCE : -1;
+    if (!trial.isActive) return longest;
+    int remaining = limited((int)(trial.deadline - x51Milliseconds()), 1, 60000);
+    return longest < 0 || remaining < longest ? remaining : longest;
 }
 
 int main(void) {
@@ -1134,11 +1305,6 @@ int main(void) {
     int input = open("/dev/input", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (input < 0) stopWith("/dev/input", -errno);
     prepareDisplay();
-    char place[32], *end;
-    if (loadSetting("windowserver", "mainMenu", place, sizeof place) > 0) {
-        mainMenuX = limited((int)strtol(place, &end, 10), 0, glass.width - 60);
-        mainMenuY = limited((int)strtol(end, NULL, 10), 0, glass.height - TITLE_HEIGHT);
-    }
     int port = x51PublishPort(WINDOW_PORT);
     if (port < 0) stopWith("port", port);
     startDock();
@@ -1149,7 +1315,7 @@ int main(void) {
         struct X51PollEntry entries[2 + CLIENT_LIMIT] = { { input, X51_POLL_READ, 0 }, { port, X51_POLL_READ, 0 } };
         for (int index = 0; index < CLIENT_LIMIT; index++) entries[2 + index] = (struct X51PollEntry){ clients[index].channel, X51_POLL_READ, 0 };
         int isAnimating = animate();
-        int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, isAnimating || !isEmpty(stale) ? 0 : isStillStarting() ? FIRST_PROGRAM_PATIENCE : -1);
+        int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, patience(isAnimating));
         if (readyCount < 0 && readyCount != -X51ErrorInterrupted) stopWith("waiting", readyCount);
         if (readyCount == 0 && !isAnimating && isEmpty(stale)) startNextProgram();
         if (readyCount > 0 && entries[0].ready) {
@@ -1159,6 +1325,7 @@ int main(void) {
         }
         if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
         if (readyCount > 0 && entries[1].ready) acceptClient(port);
+        if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
         int hasNewPicture = !isEmpty(stale);
         showStale();
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;

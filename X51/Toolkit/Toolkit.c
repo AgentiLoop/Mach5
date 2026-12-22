@@ -186,6 +186,10 @@ static void takeSize(Window *window, int width, int height) {
     sendMessage(&(struct WindowMessage){ .kind = WindowContents, .window = window->number, .value = window->surface.share, .width = width, .height = height });
 }
 
+void resizeWindow(Window *window, int width, int height) {
+    if (window->isOpen) takeSize(window, width, height); else { window->width = width; window->height = height; }
+}
+
 // MARK: - Events
 
 static int contains(Rectangle rectangle, int x, int y) {
@@ -249,7 +253,14 @@ static void passCarried(Window *window, const struct WindowMessage *message, voi
 static void (*settingsHeard)(void);
 void watchSystemSettings(void (*changed)(void)) { settingsHeard = changed; }
 
+static void (*displayHeard)(int width, int height);
+void watchDisplay(void (*changed)(int width, int height)) { displayHeard = changed; }
+void requestDisplaySize(int width, int height, int trialMilliseconds) {
+    sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay, .value = (uint32_t)trialMilliseconds, .width = width, .height = height });
+}
+
 static void handleMessage(const struct WindowMessage *message) {
+    if (message->kind == WindowDisplayChanged) { if (displayHeard) displayHeard(message->width, message->height); return; }
     if (message->kind == WindowSettingsChanged) { loadSystemSettings(); if (settingsHeard) settingsHeard(); return; }
     if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;

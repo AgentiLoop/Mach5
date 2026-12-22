@@ -22,12 +22,12 @@ public final class Mach5Computer {
     /// Cycles between looks at the devices.
     private static let sliceLength = 256
 
-    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, displayWidth: Int = 1280, displayHeight: Int = 800) throws {
+    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize) throws {
         bus = try MemoryBus(ramSize: ramSize, rom: rom)
         cpu = PowerPC750(bus: bus)
         cpu.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
-        display = PrismDisplay(bus: bus, width: displayWidth, height: displayHeight)
+        display = PrismDisplay(bus: bus)
         keystone = Keystone(memorySize: ramSize)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),

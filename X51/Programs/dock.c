@@ -301,6 +301,17 @@ static void findPrograms(void) {
     }
 }
 
+static void takePlace(int screenWidth) {
+    shelfLeft = (screenWidth - shelfWidth) / 2;
+    for (int index = 0; index <= appCount; index++) { items[index].x = slotLeft(index); items[index].moveStart = 0; }
+}
+
+static void takeDisplay(int width, int height) { // the server keeps the dock at the bottom
+    if (width == shelf->width) return;
+    takePlace(width);
+    resizeWindow(shelf, width, WINDOW_HEIGHT);
+}
+
 static void takeSettings(void) { settleOrder(); redrawWindow(shelf); }
 
 int main(void) {
@@ -309,8 +320,7 @@ int main(void) {
     x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
     findPrograms();
     shelfWidth = 2 * SHELF_PADDING + (appCount + 1) * SLOT_WIDTH + DIVIDER_WIDTH;
-    shelfLeft = ((int)display.width - shelfWidth) / 2;
-    for (int index = 0; index <= appCount; index++) { items[index].x = slotLeft(index); items[index].moveStart = 0; }
+    takePlace((int)display.width);
     shelf = createWindow("Dock", (int)display.width, WINDOW_HEIGHT, WindowStylePanel | WindowStyleStays);
     shelf->x = 0;
     shelf->y = (int)display.height - WINDOW_HEIGHT;
@@ -318,6 +328,7 @@ int main(void) {
     shelf->pointerEvent = followPointer;
     watchPrograms(hearOfProgram);
     watchSystemSettings(takeSettings);
+    watchDisplay(takeDisplay);
     repeatEvery(5000, saveUse);
     runApplication();
     return 0;

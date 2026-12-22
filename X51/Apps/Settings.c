@@ -16,7 +16,15 @@ static Window *window;
 static Surface swatches[BACKDROP_COUNT];
 static Button *snapButtons[3], *orderButtons[2], *largeText, *movement, *startSwitches[APP_LIMIT];
 static const int snapReaches[] = { 0, 14, 32 };
-static int startCount, bottom;
+static int startCount, screenTop, bottom;
+
+#define TRIAL_MILLISECONDS 15000
+static struct X51DisplaySizes sizes;
+static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT];
+typedef struct { int width, height; } DisplaySize;
+static DisplaySize shownSize, sizeBefore, triedSize;
+static enum { TrialNone, TrialRequested, TrialAsking } trialState;
+static uint32_t trialEnd;
 static struct X51SystemInformation machine;
 static struct X51VolumeInformation volume;
 
@@ -40,6 +48,7 @@ static void showSettings(void) {
     for (int index = 0; index < 2; index++) orderButtons[index]->isOn = systemSettings.dockIsByName == index;
     largeText->isOn = systemSettings.hasLargeText;
     movement->isOn = systemSettings.hasMovement;
+    for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = (int)sizes.sizes[index].width == shownSize.width && (int)sizes.sizes[index].height == shownSize.height;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
 }
@@ -61,6 +70,7 @@ static void drawSettings(Window *shown) {
     drawHeading(126, "Windows snap");
     drawHeading(162, "Dock order");
     drawHeading(244, "Start with the desktop");
+    drawHeading(screenTop, "Screen size");
     fill(surface, MARGIN, bottom, shown->width - 2 * MARGIN, 1, COLOR_EDGE);
     snprintf(text, sizeof text, "%s %s on %s at %u MHz, %u MB of memory", machine.systemName, machine.release, machine.machine, machine.processorHertz / 1000000, machine.memoryBytes >> 20);
     drawText(&smallFont, surface, MARGIN, bottom + 10, text, COLOR_INK_QUIET);
@@ -92,6 +102,52 @@ static void switchStart(Window *shown, Button *button) {
         strlcat(names, startSwitches[index]->label, sizeof names);
     }
     changeSystemSetting("startPrograms", names);
+}
+
+// MARK: - The size of the screen. One that cannot be used comes back by itself.
+
+static int isSameSize(DisplaySize left, DisplaySize right) { return left.width == right.width && left.height == right.height; }
+
+static void chooseSize(Window *shown, Button *button) {
+    DisplaySize chosen = { (int)sizes.sizes[button->tag].width, (int)sizes.sizes[button->tag].height };
+    if (isSameSize(chosen, shownSize)) return;
+    if (trialState == TrialNone) sizeBefore = shownSize;
+    closeQuestion();
+    triedSize = chosen;
+    trialState = isSameSize(chosen, sizeBefore) ? TrialNone : TrialRequested;
+    requestDisplaySize(chosen.width, chosen.height, trialState == TrialNone ? 0 : TRIAL_MILLISECONDS);
+}
+
+static void answerSize(int choice) {
+    DisplaySize wanted = choice == 0 ? triedSize : sizeBefore;
+    trialState = TrialNone;
+    requestDisplaySize(wanted.width, wanted.height, 0);
+}
+
+static void countDown(void) {
+    char text[96];
+    if (trialState != TrialAsking) return;
+    int remaining = (int)(trialEnd - x51Milliseconds() + 999) / 1000;
+    snprintf(text, sizeof text, "%d x %d comes back in %d second%s.", sizeBefore.width, sizeBefore.height, remaining > 0 ? remaining : 0, remaining == 1 ? "" : "s");
+    updateQuestion(text);
+}
+
+static void takeDisplay(int width, int height) {
+    static const char *const labels[] = { "Keep", "Go Back" };
+    char text[96];
+    shownSize = (DisplaySize){ width, height };
+    showSettings();
+    if (trialState == TrialNone) return;
+    if (isSameSize(shownSize, triedSize)) {
+        trialState = TrialAsking;
+        trialEnd = x51Milliseconds() + TRIAL_MILLISECONDS;
+        snprintf(text, sizeof text, "%d x %d comes back in %d seconds.", sizeBefore.width, sizeBefore.height, TRIAL_MILLISECONDS / 1000);
+        askQuestion("Keep this screen size?", text, labels, 2, answerSize);
+        return;
+    }
+    closeQuestion();
+    if (trialState == TrialRequested) showNotice("The screen keeps its size", "There is not enough memory for the other one.");
+    trialState = TrialNone;
 }
 
 static void readMachine(void) {
@@ -128,7 +184,8 @@ int main(void) {
         drawBackdrop(&swatches[index], index);
     }
     finishDrawing();
-    bottom = 268 + (startCount + 2) / 3 * 32 + 8;
+    screenTop = 268 + (startCount + 2) / 3 * 32 + 12;
+    bottom = screenTop + 64;
     window = createWindow("Settings", 2 * MARGIN + BACKDROP_COUNT * SWATCH_SPACING - (SWATCH_SPACING - SWATCH_WIDTH), bottom + 58, 0);
     window->x = 380;
     window->y = 90;
@@ -139,6 +196,16 @@ int main(void) {
     largeText = addControl(ButtonSwitch, MARGIN, 200, 160, "Large text", 0, switchLargeText);
     movement = addControl(ButtonSwitch, MARGIN + 160, 200, 200, "Things glide into place", 0, switchMovement);
     for (int index = 0; index < startCount; index++) startSwitches[index] = addControl(ButtonSwitch, MARGIN + index % 3 * 160, 268 + index / 3 * 32, 150, names[index], index, switchStart);
+    struct X51DisplayInformation display;
+    x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes);
+    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    shownSize = (DisplaySize){ (int)display.width, (int)display.height };
+    for (uint32_t index = 0; index < sizes.count; index++) {
+        char label[32];
+        snprintf(label, sizeof label, "%u x %u", sizes.sizes[index].width, sizes.sizes[index].height);
+        sizeButtons[index] = addControl(ButtonChoice, MARGIN + (int)index * 93, screenTop + 24, 88, label, (int)index, chooseSize);
+    }
+    watchDisplay(takeDisplay);
     readMachine();
     showSettings();
     watchSystemSettings(showSettings);
@@ -146,6 +213,7 @@ int main(void) {
     addMenuItem(menu, "Quit", 0, quitProgram);
     showMainMenu(menu);
     repeatEvery(3000, readMachineAgain);
+    repeatEvery(250, countDown);
     runApplication();
     return 0;
 }

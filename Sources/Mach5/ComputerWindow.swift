@@ -82,7 +82,7 @@ final class ComputerRunner {
 /// The glass: shows the picture and passes on the keyboard and the mouse.
 final class ComputerView: NSView {
     private let input: TouchInput
-    private let pictureSize: NSSize
+    private(set) var pictureSize: NSSize
     private var scrollRemainder = 0.0
 
     init(computer: Mach5Computer) {
@@ -98,6 +98,7 @@ final class ComputerView: NSView {
     required init?(coder: NSCoder) { fatalError("ComputerView is made in code") }
 
     func show(_ image: CGImage) {
+        pictureSize = NSSize(width: image.width, height: image.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.contents = image
@@ -187,7 +188,11 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.makeFirstResponder(view)
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
-        runner.onPicture = { view.show($0) }
+        runner.onPicture = { [self] image in
+            let sizeBefore = view.pictureSize
+            view.show(image)
+            if view.pictureSize != sizeBefore { fitWindow(to: view.pictureSize, before: sizeBefore) }
+        }
         runner.onStop = { [self] problem in
             hasStopped = true
             if let problem {
@@ -199,6 +204,20 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
             if isQuitting { NSApp.reply(toApplicationShouldTerminate: true) } else { NSApp.terminate(nil) }
         }
         runner.start()
+    }
+
+    /// The display has another size: the window takes it at the scale it had, as far as this
+    /// Mac's screen has room, and stays around the same middle.
+    private func fitWindow(to size: NSSize, before: NSSize) {
+        guard let window, let view = window.contentView else { return }
+        window.contentAspectRatio = size
+        guard !window.styleMask.contains(.fullScreen), let room = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let borders = window.frame.height - view.frame.height
+        let scale = min(view.frame.width / before.width, room.width / size.width, (room.height - borders) / size.height)
+        let frameSize = NSSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded() + borders)
+        let x = min(max(room.minX, window.frame.midX - frameSize.width / 2), room.maxX - frameSize.width)
+        let y = min(max(room.minY, window.frame.midY - frameSize.height / 2), room.maxY - frameSize.height)
+        window.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: frameSize), display: true, animate: true)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
