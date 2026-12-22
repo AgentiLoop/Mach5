@@ -187,7 +187,7 @@ final class EditorTests: DesktopTestCase {
         XCTAssertTrue(try windows(computer).contains { $0.title == "note (edited)" })
     }
 
-    // Settings: backdrops from (20, 36), then the snap and order buttons, two switches, and the programs.
+    // Settings
 
     private func openSettings(_ computer: Mach5Computer) throws -> ListedWindow {
         try click(Self.dockSlots[4], computer)
@@ -201,27 +201,28 @@ final class EditorTests: DesktopTestCase {
         func press(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         func corner() -> [UInt8] { part(picture(computer), x: 1240, y: 300, width: 20, height: 20) }
         let harbour = corner()
-        try press(20 + 78 * 2 + 30, 50) // Moss
+        try press(20 + 164 * 2 + 70, 120) // Moss
         let moss = corner()
         XCTAssertNotEqual(moss, harbour)
 
-        try press(219, 134)             // windows never snap
+        try showPage(.windows, of: settings, computer)
+        try press(190 + 49, 74)         // windows never snap
         try move("Monitor", toX: 9, y: 300, computer)
         XCTAssertEqual(try window("Monitor", computer).x, 9)
         try click(window("Settings", computer).handle, computer)
-        try press(219 + 208, 134)       // from far away
+        try press(190 + 208 + 49, 74)   // from far away
         try move("Monitor", toX: 25, y: 300, computer)
         XCTAssertEqual(try window("Monitor", computer).x, 0)
 
         // Large text: the same 80 columns no longer fit, and the shell is told.
         let terminal = try window("Terminal", computer)
         try click(window("Settings", computer).handle, computer)
-        try press(40, 214)
-        try press(40 + 160, 214)        // nothing glides
+        try press(40, 236)              // nothing glides
+        try showPage(.look, of: settings, computer)
+        try press(40, 312)
         // Programs in rows of three: Clock, Editor, Monitor; Settings, Terminal. Without Clock and Monitor, with the Editor.
-        try press(40, 282)
-        try press(200, 282)
-        try press(360, 282)
+        try showPage(.startup, of: settings, computer)
+        for program in 0..<3 { try click(gridPlace(program, of: settings), computer) }
         XCTAssertEqual(terminal.width, try window("Terminal", computer).width)
 
         try restart(computer)
@@ -236,10 +237,30 @@ final class EditorTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Untitled"])
     }
 
+    func testOnlyThePageInSightTakesClicksAndKeysTurnIt() throws {
+        let computer = try startedComputer()
+        let settings = try openSettings(computer)
+        func page() -> [UInt8] { part(picture(computer), x: settings.x + 4, y: settings.y + 32, width: settings.width - 8, height: settings.height - 40) }
+        computer.input.movePointer(x: settings.x + 200, y: settings.y + 10)
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        let look = page()
+        try press(0x4F, modifiers: 0, times: 4, computer)   // to About, where there is nothing to click
+        let about = page()
+        XCTAssertNotEqual(about, look)
+        for (x, y) in [(400, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (204, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
+        XCTAssertFalse(try output(of: "attr /Home/.desktop/System 2>&1", computer).contains(": 1"), "a control out of sight was used")
+        XCTAssertEqual([computer.display.width, computer.display.height], [1280, 800])
+        try press(0x50, modifiers: 0, times: 6, computer)   // back, and no further than the first
+        computer.input.movePointer(x: settings.x + 200, y: settings.y + 10)
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertEqual(page(), look)
+    }
+
     func testTheDockCanStayInTheOrderOfNames() throws {
         let computer = try startedComputer()
         let settings = try openSettings(computer)
-        try click((settings.x + 219 + 104, settings.y + 32 + 170), computer)
+        try showPage(.windows, of: settings, computer)
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)
         try click(window("Terminal", computer).handle, computer)
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertEqual(try dockOrder([0, 2, 3, 4, 5], computer), ["Clock", "Home", "Monitor", "Settings", "Terminal"])

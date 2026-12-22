@@ -17,12 +17,13 @@ extern Font textFont, smallFont, boldFont;
 
 typedef struct Window Window;
 
-// A push button, an on-off switch with its label beside it, or one of several choices.
-enum ButtonKind { ButtonPush, ButtonSwitch, ButtonChoice };
+// A push button, an on-off switch with its label beside it, one of several choices, or a tab.
+enum ButtonKind { ButtonPush, ButtonSwitch, ButtonChoice, ButtonTab };
 
 typedef struct Button {
     Rectangle frame;
     enum ButtonKind kind;
+    int page;                           // the page of the window it is on; 0: every one
     int isOn;                           // switches and choices; the action changes it
     char label[32];
     void (*action)(Window *window, struct Button *button);
@@ -64,6 +65,7 @@ struct Window {
     void (*carryEnded)(Window *window);
     void (*reopenWanted)(Window *window);
 
+    int page, pageCount;                // the page in sight, from 1; 0: a window without tabs
     Button *buttons, *trackedButton;
     int isAnimating;                    // draw is called again for the next frame
     int isOpen, isStale, awaitsShown;
@@ -81,6 +83,12 @@ void raiseWindow(Window *window);
 void resizeWindow(Window *window, int width, int height);
 void retitleWindow(Window *window, const char *title);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
+
+// Puts tabs along the top of the window, one for each page, and shows the first. Contents
+// begin below TAB_STRIP_HEIGHT; the strip is drawn over whatever `draw` puts there.
+#define TAB_STRIP_HEIGHT 42
+void addTabs(Window *window, const char *const *labels, int count);
+void showPage(Window *window, int page);
 
 // Calls `ready` when there is something to read; a NULL one stops that.
 void watchDescriptor(int descriptor, void (*ready)(int descriptor));

@@ -112,6 +112,25 @@ Button *addButton(Window *window, int x, int y, int width, int height, const cha
     return button;
 }
 
+void showPage(Window *window, int page) {
+    if (page < 1 || page > window->pageCount || page == window->page) return;
+    window->page = page;
+    redrawWindow(window);
+}
+
+static void pressTab(Window *window, Button *button) { showPage(window, button->tag); }
+
+void addTabs(Window *window, const char *const *labels, int count) {
+    int width = (window->width - 24) / count;
+    for (int index = 0; index < count; index++) {
+        Button *tab = addButton(window, 12 + index * width, 6, width, TAB_STRIP_HEIGHT - 6, labels[index], pressTab);
+        tab->kind = ButtonTab;
+        tab->tag = index + 1;
+    }
+    window->pageCount = count;
+    window->page = 1;
+}
+
 static void drawSwitch(const Surface *surface, const Button *button) {
     int left = button->frame.x, top = button->frame.y + (button->frame.height - 20) / 2;
     fill(surface, left, top, 38, 20, COLOR_EDGE)->cornerRadius = 10;
@@ -122,7 +141,28 @@ static void drawSwitch(const Surface *surface, const Button *button) {
     drawText(&smallFont, surface, left + 48, button->frame.y + (button->frame.height - smallFont.cellHeight) / 2, button->label, COLOR_INK);
 }
 
+static int isInSight(const Window *window, const Button *button) { return button->page == 0 || button->page == window->page; }
+
+// The tab of the page in sight is open towards the page.
+static void drawTab(const Window *window, const Button *button) {
+    const Surface *surface = &window->surface;
+    Rectangle frame = button->frame;
+    int isOpen = button->tag == window->page;
+    setClip((Rectangle){ frame.x, 0, frame.width, TAB_STRIP_HEIGHT });
+    if (isOpen) {
+        fill(surface, frame.x, frame.y, frame.width, frame.height + 20, COLOR_EDGE)->cornerRadius = 9;
+        fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height + 20, COLOR_PAPER)->cornerRadius = 8;
+        fill(surface, frame.x + 14, frame.y + 3, frame.width - 28, 3, COLOR_ACCENT_WARM)->cornerRadius = 1;
+    } else if (button->isUnderPointer) {
+        fill(surface, frame.x + 3, frame.y + 3, frame.width - 6, frame.height - 8, COLOR_PAPER_RAISED)->cornerRadius = 7;
+    }
+    drawText(&boldFont, surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2, button->label,
+             isOpen || button->isUnderPointer ? COLOR_INK : COLOR_INK_QUIET);
+    clearClip();
+}
+
 static void drawButton(const Window *window, const Button *button) {
+    if (button->kind == ButtonTab) { drawTab(window, button); return; }
     if (button->kind == ButtonSwitch) { drawSwitch(&window->surface, button); return; }
     Rectangle frame = button->frame;
     int sunk = (button->isPressed && button->isUnderPointer) || (button->kind == ButtonChoice && button->isOn);
@@ -130,13 +170,19 @@ static void drawButton(const Window *window, const Button *button) {
     fill(&window->surface, frame.x, frame.y, frame.width, frame.height, COLOR_EDGE)->cornerRadius = 7;
     drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
     if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, 0x40404040);
+    setClip((Rectangle){ frame.x + 2, frame.y, frame.width - 4, frame.height });   // a label never runs into the next button
     drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, button->label, COLOR_INK);
+    clearClip();
 }
 
 static void drawWindow(Window *window) {
     window->changed = (Rectangle){ 0, 0, window->width, window->height };
     if (window->draw) window->draw(window);
-    for (Button *button = window->buttons; button; button = button->next) drawButton(window, button);
+    if (window->page) {
+        fill(&window->surface, 0, 0, window->width, TAB_STRIP_HEIGHT, 0xFF131B27);
+        fill(&window->surface, 0, TAB_STRIP_HEIGHT - 1, window->width, 1, COLOR_EDGE);
+    }
+    for (Button *button = window->buttons; button; button = button->next) if (isInSight(window, button)) drawButton(window, button);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
     window->isStale = window->isAnimating;
@@ -200,7 +246,7 @@ static void handlePointer(Window *window, const struct WindowMessage *message) {
     int x = message->x, y = message->y;
     Button *pressed = window->trackedButton;
     for (Button *button = window->buttons; button; button = button->next) {
-        int isUnder = message->kind != WindowPointerLeft && contains(button->frame, x, y) && (!pressed || pressed == button);
+        int isUnder = message->kind != WindowPointerLeft && isInSight(window, button) && contains(button->frame, x, y) && (!pressed || pressed == button);
         if (isUnder != button->isUnderPointer) { button->isUnderPointer = isUnder; redrawWindow(window); }
         if (isUnder && message->kind == WindowButtonDown && message->value == 0) {
             button->isPressed = 1;

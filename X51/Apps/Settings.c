@@ -6,17 +6,28 @@
 #include "Toolkit.h"
 
 #define MARGIN 20
-#define SWATCH_WIDTH 70
-#define SWATCH_HEIGHT 44
-#define SWATCH_SPACING 78
-#define SWATCH_TOP 36
+#define WINDOW_WIDTH 520
+#define WINDOW_HEIGHT 336
+#define COLUMN_WIDTH 152        // three of them with a gap between fill the window
+#define COLUMN_SPACING 164
+#define HEADING_TOP 58
+#define NOTE_TOP 80
+#define SWATCH_HEIGHT 72
+#define SWATCH_TOP 88
+#define SWATCH_SPACING 104
+#define CHOICES_LEFT 190
+#define CHOICE_SPACING 104
+#define GRID_TOP 112
 #define APP_LIMIT 12
+
+enum { PageLook = 1, PageWindows, PageScreen, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Screen", "Startup", "About" };
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
 static Button *snapButtons[3], *orderButtons[2], *largeText, *movement, *startSwitches[APP_LIMIT];
 static const int snapReaches[] = { 0, 14, 32 };
-static int startCount, screenTop, bottom;
+static int startCount;
 
 #define TRIAL_MILLISECONDS 15000
 static struct X51DisplaySizes sizes;
@@ -54,38 +65,83 @@ static void showSettings(void) {
 }
 
 static void drawHeading(int y, const char *text) { drawText(&boldFont, &window->surface, MARGIN, y, text, COLOR_INK); }
+static void drawNote(int y, const char *text) { drawText(&smallFont, &window->surface, MARGIN, y, text, COLOR_INK_QUIET); }
+
+static Rectangle swatchFrame(int index) {
+    return (Rectangle){ MARGIN + index % 3 * COLUMN_SPACING, SWATCH_TOP + index / 3 * SWATCH_SPACING, COLUMN_WIDTH, SWATCH_HEIGHT };
+}
+
+static void drawLook(const Surface *surface) {
+    drawHeading(HEADING_TOP, "Backdrop");
+    for (int index = 0; index < BACKDROP_COUNT; index++) {
+        Rectangle frame = swatchFrame(index);
+        int isChosen = index == systemSettings.backdrop;
+        fill(surface, frame.x - 3, frame.y - 3, frame.width + 6, frame.height + 6, isChosen ? COLOR_ACCENT_WARM : COLOR_EDGE)->cornerRadius = 11;
+        placeSurface(X51DrawBlend, &swatches[index], surface, frame.x, frame.y)->cornerRadius = 8;
+        const char *name = backdropName(index);
+        drawText(&smallFont, surface, frame.x + (frame.width - textWidth(&smallFont, name)) / 2, frame.y + frame.height + 6, name, isChosen ? COLOR_INK : COLOR_INK_QUIET);
+    }
+}
+
+static void drawFact(int row, const char *label, const char *value) {
+    int y = HEADING_TOP + 6 + row * 34;
+    if (row) fill(&window->surface, MARGIN, y - 9, WINDOW_WIDTH - 2 * MARGIN, 1, COLOR_PAPER_RAISED);
+    drawText(&boldFont, &window->surface, MARGIN, y, label, COLOR_INK);
+    drawText(&smallFont, &window->surface, 150, y, value, COLOR_INK_QUIET);
+}
+
+static void drawAbout(void) {
+    char text[96];
+    uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
+    snprintf(text, sizeof text, "%s %s", machine.systemName, machine.release);
+    drawFact(0, "System", text);
+    drawFact(1, "Computer", machine.machine);
+    snprintf(text, sizeof text, "%u MHz", machine.processorHertz / 1000000);
+    drawFact(2, "Speed", text);
+    snprintf(text, sizeof text, "%u of %u MB free", machine.freeMemoryBytes >> 20, machine.memoryBytes >> 20);
+    drawFact(3, "Memory", text);
+    drawFact(4, "Volume", volume.volumeName);
+    snprintf(text, sizeof text, "%u of %u MB free", volume.freeBlockCount / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte);
+    drawFact(5, "Space", text);
+    snprintf(text, sizeof text, "%u of 10 kept", volume.layerCount);
+    drawFact(6, "Layers", text);
+}
 
 static void drawSettings(Window *shown) {
-    const Surface *surface = &shown->surface;
-    char text[128];
-    fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
-    drawHeading(12, "Backdrop");
-    for (int index = 0; index < BACKDROP_COUNT; index++) {
-        int x = MARGIN + index * SWATCH_SPACING, isChosen = index == systemSettings.backdrop;
-        fill(surface, x - 3, SWATCH_TOP - 3, SWATCH_WIDTH + 6, SWATCH_HEIGHT + 6, isChosen ? COLOR_ACCENT_WARM : COLOR_EDGE)->cornerRadius = 10;
-        placeSurface(X51DrawBlend, &swatches[index], surface, x, SWATCH_TOP)->cornerRadius = 7;
-        const char *name = backdropName(index);
-        drawText(&smallFont, surface, x + (SWATCH_WIDTH - textWidth(&smallFont, name)) / 2, SWATCH_TOP + SWATCH_HEIGHT + 5, name, isChosen ? COLOR_INK : COLOR_INK_QUIET);
+    fill(&shown->surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
+    switch (shown->page) {
+    case PageLook: drawLook(&shown->surface); break;
+    case PageWindows:
+        drawHeading(66, "Windows snap");
+        drawNote(94, "From how far a window jumps to an edge.");
+        drawHeading(146, "Dock order");
+        drawNote(174, "By use puts what you use most first.");
+        drawNote(254, "Off, everything is in its place at once.");
+        break;
+    case PageScreen:
+        drawHeading(HEADING_TOP, "Screen size");
+        drawNote(NOTE_TOP, "You are asked to keep it, or it goes back.");
+        break;
+    case PageStartup:
+        drawHeading(HEADING_TOP, "Start with the desktop");
+        drawNote(NOTE_TOP, "These open by themselves when X51 starts.");
+        break;
+    default: drawAbout();
     }
-    drawHeading(126, "Windows snap");
-    drawHeading(162, "Dock order");
-    drawHeading(244, "Start with the desktop");
-    drawHeading(screenTop, "Screen size");
-    fill(surface, MARGIN, bottom, shown->width - 2 * MARGIN, 1, COLOR_EDGE);
-    snprintf(text, sizeof text, "%s %s on %s at %u MHz, %u MB of memory", machine.systemName, machine.release, machine.machine, machine.processorHertz / 1000000, machine.memoryBytes >> 20);
-    drawText(&smallFont, surface, MARGIN, bottom + 10, text, COLOR_INK_QUIET);
-    uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
-    snprintf(text, sizeof text, "Volume %.40s: %u of %u MB free, %u layer%s", volume.volumeName, volume.freeBlockCount / blocksPerMegabyte,
-             volume.blockCount / blocksPerMegabyte, volume.layerCount, volume.layerCount == 1 ? "" : "s");
-    drawText(&smallFont, surface, MARGIN, bottom + 30, text, COLOR_INK_QUIET);
 }
 
 // MARK: - Changing it
 
 static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
-    int index = (x - MARGIN) / SWATCH_SPACING;
-    if (kind != WindowButtonDown || button != 0 || x < MARGIN || index >= BACKDROP_COUNT || y < SWATCH_TOP || y >= SWATCH_TOP + SWATCH_HEIGHT) return;
-    changeNumber("backdrop", index);
+    if (kind != WindowButtonDown || button != 0 || shown->page != PageLook) return;
+    for (int index = 0; index < BACKDROP_COUNT; index++) {
+        if (!isEmpty(intersection(swatchFrame(index), (Rectangle){ x, y, 1, 1 }))) changeNumber("backdrop", index);
+    }
+}
+
+static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
+    if (usage == 0x4F) showPage(shown, shown->page + 1);
+    if (usage == 0x50) showPage(shown, shown->page - 1);
 }
 
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
@@ -160,8 +216,9 @@ static void readMachineAgain(void) { readMachine(); redrawWindow(window); }
 
 static int compareNames(const void *left, const void *right) { return strcmp(left, right); }
 
-static Button *addControl(enum ButtonKind kind, int x, int y, int width, const char *label, int tag, void (*action)(Window *shown, Button *button)) {
+static Button *addControl(int page, enum ButtonKind kind, int x, int y, int width, const char *label, int tag, void (*action)(Window *shown, Button *button)) {
     Button *button = addButton(window, x, y, width, 28, label, action);
+    button->page = page;
     button->kind = kind;
     button->tag = tag;
     return button;
@@ -179,23 +236,25 @@ int main(void) {
     if (directory) closedir(directory);
     if (startCount) qsort(names, (size_t)startCount, sizeof names[0], compareNames);
     for (int index = 0; index < BACKDROP_COUNT; index++) {
-        swatches[index] = createSurface(SWATCH_WIDTH, SWATCH_HEIGHT, 4);
+        swatches[index] = createSurface(COLUMN_WIDTH, SWATCH_HEIGHT, 4);
         if (!swatches[index].memory) { fprintf(stderr, "Settings: out of memory\n"); return 1; }
         drawBackdrop(&swatches[index], index);
     }
     finishDrawing();
-    screenTop = 268 + (startCount + 2) / 3 * 32 + 12;
-    bottom = screenTop + 64;
-    window = createWindow("Settings", 2 * MARGIN + BACKDROP_COUNT * SWATCH_SPACING - (SWATCH_SPACING - SWATCH_WIDTH), bottom + 58, 0);
-    window->x = 380;
+    window = createWindow("Settings", WINDOW_WIDTH, WINDOW_HEIGHT, 0);
+    window->x = 360;
     window->y = 90;
     window->draw = drawSettings;
     window->pointerEvent = chooseBackdrop;
-    for (int index = 0; index < 3; index++) snapButtons[index] = addControl(ButtonChoice, 170 + index * 104, 120, 98, snapLabels[index], index, chooseSnap);
-    for (int index = 0; index < 2; index++) orderButtons[index] = addControl(ButtonChoice, 170 + index * 104, 156, 98, orderLabels[index], index, chooseOrder);
-    largeText = addControl(ButtonSwitch, MARGIN, 200, 160, "Large text", 0, switchLargeText);
-    movement = addControl(ButtonSwitch, MARGIN + 160, 200, 200, "Things glide into place", 0, switchMovement);
-    for (int index = 0; index < startCount; index++) startSwitches[index] = addControl(ButtonSwitch, MARGIN + index % 3 * 160, 268 + index / 3 * 32, 150, names[index], index, switchStart);
+    window->keyPressed = turnPage;
+    addTabs(window, pageNames, PageAbout);
+    largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
+    for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
+    for (int index = 0; index < 2; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
+    movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
+    for (int index = 0; index < startCount; index++) {
+        startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
+    }
     struct X51DisplayInformation display;
     x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes);
     x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
@@ -203,7 +262,7 @@ int main(void) {
     for (uint32_t index = 0; index < sizes.count; index++) {
         char label[32];
         snprintf(label, sizeof label, "%u x %u", sizes.sizes[index].width, sizes.sizes[index].height);
-        sizeButtons[index] = addControl(ButtonChoice, MARGIN + (int)index * 93, screenTop + 24, 88, label, (int)index, chooseSize);
+        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * COLUMN_SPACING, GRID_TOP + (int)index / 3 * 38, COLUMN_WIDTH, label, (int)index, chooseSize);
     }
     watchDisplay(takeDisplay);
     readMachine();

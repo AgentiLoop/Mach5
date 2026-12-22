@@ -15,12 +15,14 @@ final class DisplayTests: DesktopTestCase {
         try click(dockSlot(4, computer), computer)
         try computer.run(Mach5Computer.coreFrequency)
         let settings = try window("Settings", computer)
-        try click((settings.x + 219 + 104, settings.y + 32 + 170), computer) // the dock by name: its places stay the same
+        try showPage(.windows, of: settings, computer)
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer) // the dock by name: its places stay the same
+        try showPage(.screen, of: settings, computer)
     }
 
     private func choose(_ number: Int, _ computer: Mach5Computer) throws {
         let settings = try XCTUnwrap(try windows(computer).last { $0.title == "Settings" && $0.height > 300 })
-        try click((settings.x + 20 + number * 93 + 44, settings.y + 32 + 344 + 24 + 14), computer)
+        try click(gridPlace(number, of: settings), computer)
         try computer.run(Mach5Computer.coreFrequency / 2)
     }
 
