@@ -11,15 +11,16 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "Mach5Core", targets: ["Mach5Core"]),
-        .executable(name: "Mach5", targets: ["Mach5"]),
-        .executable(name: "MeridianFontBuilder", targets: ["MeridianFontBuilder"])
+        .executable(name: "Mach5", targets: ["Mach5"])
     ],
     targets: [
         // The Prism drawing engine's pixel loops, in C so the compiler can vectorise them.
         .target(name: "Mach5Raster", cSettings: [.unsafeFlags(["-O3"])]),
-        .target(name: "Mach5Core", dependencies: ["Mach5Raster"], swiftSettings: releaseSpeedFlags),
+        // The X51 file system, compiled for this Mac: the image tool and the tests run the
+        // same source the kernel does.
+        .target(name: "Strata", path: "X51/Strata", cSettings: [.unsafeFlags(["-O2"])]),
+        .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Strata"], swiftSettings: releaseSpeedFlags),
         .executableTarget(name: "Mach5", dependencies: ["Mach5Core"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "MeridianFontBuilder", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "Mach5CoreTests", dependencies: ["Mach5Core"], swiftSettings: [.swiftLanguageMode(.v5)])
+        .testTarget(name: "Mach5CoreTests", dependencies: ["Mach5Core", "Strata"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )
