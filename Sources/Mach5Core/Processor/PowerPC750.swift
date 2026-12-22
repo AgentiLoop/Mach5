@@ -133,7 +133,10 @@ public final class PowerPC750 {
     var reservation: UInt32? = nil
     var reservationGeneration: UInt64 = 0
 
-    // Software TLB: direct-mapped, tag = page | PR<<20 | valid<<21.
+    // Software TLB: direct-mapped, tag = page | PR<<20 | valid<<21 | epoch<<22. Emptying it
+    // moves the epoch on, so that no older tag matches; the tags themselves are only cleared
+    // when the ten epoch bits come round again.
+    var tlbEpoch: UInt32 = 0x20_0000
     static let tlbSize = 1024
     let iTag = RegisterFile<UInt32>(count: tlbSize), iPhys = RegisterFile<UInt32>(count: tlbSize)
     let rTag = RegisterFile<UInt32>(count: tlbSize), rPhys = RegisterFile<UInt32>(count: tlbSize)
@@ -229,7 +232,8 @@ public final class PowerPC750 {
 
     func flushTLB() {
         fetchPage = 1; fetchBase = nil
-        for i in 0..<Self.tlbSize { iTag[i] = 0; rTag[i] = 0; wTag[i] = 0 }
+        tlbEpoch &+= 0x40_0000
+        if tlbEpoch >> 22 == 0 { iTag.clear(); rTag.clear(); wTag.clear() }
     }
 
     /// Executes one instruction or takes one pending interrupt.

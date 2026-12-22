@@ -1,0 +1,45 @@
+# Mach5 and X51
+
+**Mach5** is a computer of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
+
+The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [BeigeBox](https://github.com/AgentiLoop/BeigeBox). Nothing of the Macintosh hardware it emulates was taken along.
+
+## Status
+
+The computer starts X51 from its own volume to a shell on the serial console. The desktop is the next piece of work.
+
+## Build and run
+
+Needs Swift 6 and LLVM 18 with `lld` (`brew install llvm@18`).
+
+```sh
+./build.sh                      # the emulator, the boot ROM, X51 and its volume
+swift test -c release           # after ./build.sh
+.build/release/Mach5 run --rom X51/Build/BootROM.bin --disk X51/Build/X51.img \
+    --type 'uname -a\nls -l /\nshutdown\n'
+```
+
+## The computer
+
+| Part | What it is |
+| --- | --- |
+| Processor | PowerPC 750, 200 MHz, 25 MHz time base |
+| Memory | 256 MB at address 0; 1 MB boot ROM at `0xFFF00000` |
+| Keystone | identity, wall clock, power switch |
+| Signal router | the devices' interrupt lines |
+| Vault | storage in 4 KB blocks, moved by the controller |
+| Prism | 1280 × 800 display with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
+| Touch | keyboard and pointer events |
+
+Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
+
+## X51
+
+* **Kernel** (`X51/Kernel`): protected address spaces with copy-on-write `fork`, preemptive processes, signals, pipes, terminals, named ports, shared memory, `poll`. The kernel itself is not preempted.
+* **Strata** (`X51/Strata`): the file system. A volume is a tree of checksummed blocks and nothing in it is overwritten; a change becomes real in one step, when a new volume header is written. So a power cut leaves the last complete state, and keeping an old root keeps the whole volume as it was: a *layer*, readable under `/Layers`. Files have attributes.
+* **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
+* **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
+
+## Tests
+
+The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.

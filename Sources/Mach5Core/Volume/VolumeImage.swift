@@ -74,7 +74,7 @@ public final class VolumeImage {
     }
     private let context: Unmanaged<Context>
 
-    public static let hostTime: () -> UInt32 = { UInt32(Date().timeIntervalSince1970) }
+    public static let hostTime: () -> UInt32 = { Keystone.localSeconds() }
 
     public static func format(_ medium: any VolumeStorageMedium, name: String, time: @escaping () -> UInt32 = hostTime) throws {
         var (device, context) = device(for: medium, time: time)

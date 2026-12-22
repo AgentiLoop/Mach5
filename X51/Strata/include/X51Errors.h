@@ -16,6 +16,7 @@ enum X51Error {
     X51ErrorOutOfMemory = 12,
     X51ErrorAccessDenied = 13,
     X51ErrorBadAddress = 14,
+    X51ErrorBusy = 16,
     X51ErrorExists = 17,
     X51ErrorNotDirectory = 20,
     X51ErrorIsDirectory = 21,

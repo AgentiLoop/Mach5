@@ -1,0 +1,14 @@
+#ifndef X51_FCNTL_H
+#define X51_FCNTL_H
+#include "X51System.h"
+#define O_RDONLY X51_OPEN_READ
+#define O_WRONLY X51_OPEN_WRITE
+#define O_RDWR (X51_OPEN_READ | X51_OPEN_WRITE)
+#define O_APPEND X51_OPEN_APPEND
+#define O_CREAT X51_OPEN_CREATE
+#define O_TRUNC X51_OPEN_TRUNCATE
+#define O_EXCL X51_OPEN_EXCLUSIVE
+#define O_NONBLOCK X51_OPEN_NONBLOCKING
+#define O_CLOEXEC X51_OPEN_CLOSE_ON_EXECUTE
+int open(const char *path, int flags, ...);
+#endif

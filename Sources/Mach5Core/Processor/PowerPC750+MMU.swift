@@ -72,7 +72,7 @@ extension PowerPC750 {
         let enabled = kind == .fetch ? msr & Self.msrIR != 0 : msr & Self.msrDR != 0
         guard enabled else { return ea }
         let page = ea >> 12
-        let tag = page | (msr & Self.msrPR != 0 ? 0x10_0000 : 0) | 0x20_0000
+        let tag = page | (msr & Self.msrPR != 0 ? 0x10_0000 : 0) | tlbEpoch
         let index = Int(page) & (Self.tlbSize - 1)
         switch kind {
         case .fetch: if iTag[index] == tag { return iPhys[index] | (ea & 0xFFF) }

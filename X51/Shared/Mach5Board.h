@@ -1,0 +1,90 @@
+// The Mach5 board, as software sees it. Every register is a 32-bit word; the machine's side
+// of these numbers is in Sources/Mach5Core/Board.
+#ifndef MACH5_BOARD_H
+#define MACH5_BOARD_H
+
+#include <stdint.h>
+
+#define KEYSTONE_BASE       0xF0000000u
+#define KEYSTONE_IDENTIFIER         0x00    // 'MCH5'
+#define KEYSTONE_REVISION           0x04
+#define KEYSTONE_MEMORY_SIZE        0x08
+#define KEYSTONE_TIME_BASE_HERTZ    0x0C
+#define KEYSTONE_CORE_HERTZ         0x10
+#define KEYSTONE_WALL_CLOCK         0x14    // seconds since 1970
+#define KEYSTONE_POWER              0x1C
+#define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
+#define KEYSTONE_POWER_OFF          0x4F464621u
+#define KEYSTONE_RESTART            0x52534554u
+
+#define SIGNAL_ROUTER_BASE  0xF0001000u
+#define SIGNAL_PENDING              0x00
+#define SIGNAL_ENABLED              0x04
+#define SIGNAL_ACTIVE               0x08
+#define SIGNAL_CONSOLE              0x1
+#define SIGNAL_STORAGE              0x2
+#define SIGNAL_DISPLAY              0x4
+#define SIGNAL_INPUT                0x8
+
+#define CONSOLE_BASE        0xF0002000u
+#define CONSOLE_TRANSMIT            0x00
+#define CONSOLE_RECEIVE             0x04    // reading takes the byte
+#define CONSOLE_STATUS              0x08    // 1: a byte is waiting
+#define CONSOLE_INTERRUPT_ENABLE    0x0C
+
+#define VAULT_BASE          0xF0003000u
+#define VAULT_PRESENT               0x00
+#define VAULT_BLOCK_SIZE            0x04
+#define VAULT_BLOCK_COUNT           0x08
+#define VAULT_BLOCK_NUMBER          0x0C
+#define VAULT_TRANSFER_COUNT        0x10
+#define VAULT_MEMORY_ADDRESS        0x14
+#define VAULT_COMMAND               0x18
+#define VAULT_STATUS                0x1C
+#define VAULT_INTERRUPT_ENABLE      0x20
+#define VAULT_READ_ONLY             0x24
+#define VAULT_COMMAND_READ          1
+#define VAULT_COMMAND_WRITE         2
+#define VAULT_COMMAND_FLUSH         3
+#define VAULT_STATUS_BUSY           1
+#define VAULT_STATUS_FINISHED       2       // writing 1 clears it, and so for failed
+#define VAULT_STATUS_FAILED         4
+
+#define PRISM_BASE          0xF0004000u
+#define PRISM_WIDTH                 0x00
+#define PRISM_HEIGHT                0x04
+#define PRISM_BYTES_PER_ROW         0x08
+#define PRISM_FRAME_ADDRESS         0x0C    // taken up at the next frame
+#define PRISM_ENABLE                0x10
+#define PRISM_INTERRUPT_CAUSES      0x14    // writing 1 clears
+#define PRISM_INTERRUPT_ENABLE      0x18
+#define PRISM_FRAME_COUNT           0x1C
+#define PRISM_POINTER_X             0x20
+#define PRISM_POINTER_Y             0x24
+#define PRISM_POINTER_HOT_SPOT      0x28    // x in the high half, y in the low
+#define PRISM_POINTER_IMAGE         0x2C    // 32 x 32 pixels
+#define PRISM_POINTER_ENABLE        0x30
+#define PRISM_DRAW_LIST             0x40
+#define PRISM_DRAW_COUNT            0x44    // writing draws that many commands
+#define PRISM_DRAW_FAILURES         0x48
+#define PRISM_CAUSE_FRAME_START     1
+#define PRISM_CAUSE_DRAWING_DONE    2
+
+#define TOUCH_BASE          0xF0005000u
+#define TOUCH_EVENT_COUNT           0x00
+#define TOUCH_EVENT_KIND_AND_CODE   0x04
+#define TOUCH_EVENT_VALUE           0x08
+#define TOUCH_NEXT_EVENT            0x0C    // writing drops the first event
+#define TOUCH_INTERRUPT_ENABLE      0x10
+
+static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
+    uint32_t value = *(volatile uint32_t *)(base + offset);
+    __asm__ volatile("eieio" ::: "memory");
+    return value;
+}
+static inline void writeBoardRegister(uint32_t base, uint32_t offset, uint32_t value) {
+    *(volatile uint32_t *)(base + offset) = value;
+    __asm__ volatile("eieio" ::: "memory");
+}
+
+#endif

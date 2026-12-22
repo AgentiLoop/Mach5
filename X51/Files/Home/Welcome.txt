@@ -1,0 +1,14 @@
+Welcome to X51.
+
+This is the Mach5, a PowerPC 750 computer of its own design, and X51 is
+the system written for it. Nothing here came from anywhere else.
+
+Your files live on a Strata volume. It never writes over what is there:
+each change makes new blocks and then moves to them in one step, so the
+power can go at any moment. Keep a layer and the whole volume, as it is
+now, stays under /Layers:
+
+    layer keep "before the change"
+    ls /Layers
+
+Type help for the commands there are.

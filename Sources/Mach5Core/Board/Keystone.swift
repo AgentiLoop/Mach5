@@ -8,8 +8,14 @@ final class Keystone: RegisterDevice {
     static let restartRequest: UInt32 = 0x5253_4554      // 'RSET'
 
     private let memorySize: UInt32
-    /// Seconds since 1970, asked for each time the guest reads the clock.
-    var wallClockSeconds: () -> UInt32 = { UInt32(truncatingIfNeeded: Int(Date().timeIntervalSince1970)) }
+    /// The clock on the wall, as seconds since the start of 1970 read off the same wall: the
+    /// machine knows no time zones.
+    public static func localSeconds() -> UInt32 {
+        let now = Date()
+        return UInt32(truncatingIfNeeded: Int(now.timeIntervalSince1970) + TimeZone.current.secondsFromGMT(for: now))
+    }
+    /// Asked for each time the guest reads the clock.
+    var wallClockSeconds: () -> UInt32 = Keystone.localSeconds
     private(set) var powerOffRequested = false
     var restartRequested = false
 

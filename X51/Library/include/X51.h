@@ -1,0 +1,41 @@
+// X51's own calls, beyond the Unix ones: attributes, layers, shares, ports, the display.
+// Each returns a negated X51Error when it fails.
+#ifndef X51_NATIVE_H
+#define X51_NATIVE_H
+#include <stddef.h>
+#include "X51System.h"
+
+int x51Call(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+
+int x51FileInformation(const char *path, struct X51FileInformation *information, int followsLinks);
+int x51DescriptorInformation(int descriptor, struct X51FileInformation *information);
+int x51SetModifiedTime(const char *path, uint32_t seconds);
+int x51GetAttribute(const char *path, const char *name, void *value, size_t capacity);  // the value's length
+int x51SetAttribute(const char *path, const char *name, const void *value, size_t byteCount);
+int x51RemoveAttribute(const char *path, const char *name);
+int x51ListAttributes(const char *path, char *names, size_t capacity);
+int x51CreateLayer(const char *name);
+int x51DeleteLayer(const char *name);
+int x51LayerAt(uint32_t index, struct X51LayerInformation *information);                // 1, or 0 past the last
+int x51VolumeInformation(struct X51VolumeInformation *information);
+int x51VerifyVolume(struct X51VolumeVerification *verification);
+int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity);
+int x51SystemInformation(struct X51SystemInformation *information);
+void x51ReadClock(struct X51Clock *clock);
+uint32_t x51Milliseconds(void);                 // since the machine started
+int x51Sleep(uint32_t milliseconds);
+int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds);
+int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings);
+int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings);
+int x51TakeTerminal(int descriptor);
+int x51OpenTerminalPair(int descriptors[2]);    // the controller, then the programs' side
+void *x51CreateShare(uint32_t byteCount, uint32_t *share);
+void *x51MapShare(uint32_t share);
+int x51UnmapShare(void *memory);
+int x51PublishPort(const char *name);
+int x51ConnectPort(const char *name);
+int x51AcceptPort(int descriptor);
+int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
+int x51ControlDisplay(enum X51DisplayOperation operation, uint32_t argument);
+int x51SwitchPower(enum X51PowerAction action);
+#endif

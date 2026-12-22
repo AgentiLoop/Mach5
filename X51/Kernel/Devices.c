@@ -1,0 +1,291 @@
+// The board: time, the storage controller, input, the display and the power switch.
+#include "Kernel.h"
+
+uint32_t timeBaseHertz;
+static uint32_t ticksPerTimerInterrupt;
+static uint64_t nextTimerInterrupt;
+static uint32_t timerInterruptCount;
+
+#define TIMER_HERTZ 100u
+#define TIMER_INTERRUPTS_PER_TURN 2u
+
+uint64_t readTimeBase(void) {
+    uint32_t upper, lower, upperAgain;
+    // Spelled out: LLVM assembles mftb as an mfspr the 750 does not have.
+    do __asm__ volatile(".long 0x7C0D42E6 | %0 << 21; .long 0x7C0C42E6 | %1 << 21; .long 0x7C0D42E6 | %2 << 21" : "=r"(upper), "=r"(lower), "=r"(upperAgain)); while (upper != upperAgain);
+    return (uint64_t)upper << 32 | lower;
+}
+
+uint64_t ticksFromMilliseconds(uint32_t milliseconds) { return (uint64_t)milliseconds * (timeBaseHertz / 1000); }
+uint32_t uptimeMilliseconds(void) { return (uint32_t)(readTimeBase() / (timeBaseHertz / 1000)); }
+
+static void startNextTimerPeriod(void) {
+    uint64_t now = readTimeBase();
+    nextTimerInterrupt += ticksPerTimerInterrupt;
+    if (nextTimerInterrupt <= now) nextTimerInterrupt = now + ticksPerTimerInterrupt;
+    __asm__ volatile("mtdec %0" :: "r"((uint32_t)(nextTimerInterrupt - now)));
+}
+
+void handleTimerInterrupt(void) {
+    startNextTimerPeriod();
+    wakeExpiredSleepers(readTimeBase());
+    if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
+}
+
+uint32_t nextRandomNumber(void) {
+    static uint32_t state;
+    state = (state ^ (uint32_t)readTimeBase()) * 0x9E3779B1u + 0x7F4A7C15u;
+    uint32_t mixed = state ^ state >> 15;
+    mixed *= 0x85EBCA6Bu;
+    return mixed ^ mixed >> 13;
+}
+
+// MARK: - Storage
+
+static int vaultIsBusy;
+static volatile uint32_t vaultResult;
+
+static int runVaultCommand(uint32_t command, uint32_t firstBlock, uint32_t blockCount, const void *memory) {
+    while (vaultIsBusy) sleepOn(&vaultIsBusy, 0, 0);
+    vaultIsBusy = 1;
+    vaultResult = 0;
+    writeBoardRegister(VAULT_BASE, VAULT_BLOCK_NUMBER, firstBlock);
+    writeBoardRegister(VAULT_BASE, VAULT_TRANSFER_COUNT, blockCount);
+    writeBoardRegister(VAULT_BASE, VAULT_MEMORY_ADDRESS, memory ? physicalAddress(memory) : 0);
+    writeBoardRegister(VAULT_BASE, VAULT_COMMAND, command);
+    while (!vaultResult) sleepOn((const void *)&vaultResult, 0, 0);
+    int status = vaultResult & VAULT_STATUS_FAILED ? -X51ErrorDevice : 0;
+    vaultIsBusy = 0;
+    wakeSleepers(&vaultIsBusy);
+    return status;
+}
+
+static void handleVaultInterrupt(void) {
+    vaultResult = readBoardRegister(VAULT_BASE, VAULT_STATUS);
+    writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
+    wakeSleepers((const void *)&vaultResult);
+}
+
+static int readVaultBlocks(void *context, uint32_t firstBlock, uint32_t blockCount, void *memory) {
+    (void)context;
+    return runVaultCommand(VAULT_COMMAND_READ, firstBlock, blockCount, memory);
+}
+static int writeVaultBlocks(void *context, uint32_t firstBlock, uint32_t blockCount, const void *memory) {
+    (void)context;
+    return runVaultCommand(VAULT_COMMAND_WRITE, firstBlock, blockCount, memory);
+}
+static int flushVault(void *context) { (void)context; return runVaultCommand(VAULT_COMMAND_FLUSH, 0, 0, NULL); }
+static uint32_t wallClockSeconds(void *context) { (void)context; return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
+static void *allocateForVolume(void *context, size_t byteCount) {
+    (void)context;
+    return kernelAllocate(byteCount < PAGE_SIZE ? PAGE_SIZE : byteCount); // whole pages lie on block boundaries
+}
+static void releaseForVolume(void *context, void *memory, size_t byteCount) {
+    (void)context;
+    kernelRelease(memory, byteCount < PAGE_SIZE ? PAGE_SIZE : byteCount);
+}
+
+StrataDevice vaultDevice = { NULL, 0, readVaultBlocks, writeVaultBlocks, flushVault, wallClockSeconds, allocateForVolume, releaseForVolume };
+
+// MARK: - Input
+
+#define INPUT_QUEUE_LENGTH 512u
+static struct X51InputEvent inputEvents[INPUT_QUEUE_LENGTH];
+static uint32_t inputStart, inputCount;
+
+static void handleTouchInterrupt(void) {
+    uint32_t now = uptimeMilliseconds();
+    while (readBoardRegister(TOUCH_BASE, TOUCH_EVENT_COUNT)) {
+        uint32_t kindAndCode = readBoardRegister(TOUCH_BASE, TOUCH_EVENT_KIND_AND_CODE);
+        struct X51InputEvent event = { kindAndCode >> 16, kindAndCode & 0xFFFF, readBoardRegister(TOUCH_BASE, TOUCH_EVENT_VALUE), now };
+        writeBoardRegister(TOUCH_BASE, TOUCH_NEXT_EVENT, 1);
+        if (inputCount < INPUT_QUEUE_LENGTH) inputEvents[(inputStart + inputCount++) % INPUT_QUEUE_LENGTH] = event;
+    }
+    notifyStream(inputEvents);
+}
+
+int inputIsWaiting(void) { return inputCount != 0; }
+
+int readInputEvents(uint32_t address, uint32_t byteCount, int isNonblocking) {
+    uint32_t capacity = byteCount / sizeof(struct X51InputEvent), copied = 0;
+    if (capacity == 0) return -X51ErrorInvalid;
+    while (inputCount == 0) {
+        if (isNonblocking) return -X51ErrorWouldBlock;
+        int status = sleepOn(inputEvents, 1, 0);
+        if (status < 0) return status;
+    }
+    while (copied < capacity && inputCount) {
+        int status = copyToUser(address + copied * sizeof(struct X51InputEvent), &inputEvents[inputStart], sizeof(struct X51InputEvent));
+        if (status < 0) return status;
+        inputStart = (inputStart + 1) % INPUT_QUEUE_LENGTH;
+        inputCount--;
+        copied++;
+    }
+    return (int)(copied * sizeof(struct X51InputEvent));
+}
+
+// MARK: - Display
+
+static Process *displayOwner;
+static Share *shownShare;
+static struct X51DrawCommand *drawList;     // where Prism reads commands
+static struct X51PointerImage *pointerImage;
+#define DRAW_LIST_ORDER 4u
+
+static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow) {
+    if (share) {
+        holdShare(share);       // what is on the glass stays in memory
+        writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
+        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, physicalAddress(share->memory) + byteOffset);
+    }
+    writeBoardRegister(PRISM_BASE, PRISM_ENABLE, share != NULL);
+    if (shownShare) releaseShare(shownShare);
+    shownShare = share;
+}
+
+void releaseDisplay(Process *process) {
+    if (displayOwner != process) return;
+    showShare(NULL, 0, 0);
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 0);
+    displayOwner = NULL;
+}
+
+int controlDisplay(uint32_t operation, uint32_t argument) {
+    int status;
+    switch (operation) {
+    case X51DisplayGetInformation: {
+        struct X51DisplayInformation information = { readBoardRegister(PRISM_BASE, PRISM_WIDTH), readBoardRegister(PRISM_BASE, PRISM_HEIGHT), 60 };
+        return copyToUser(argument, &information, sizeof information);
+    }
+    case X51DisplayWaitForFrame:
+        status = sleepOn(&displayOwner, 1, 0);
+        return status < 0 ? status : (int)(readBoardRegister(PRISM_BASE, PRISM_FRAME_COUNT) & 0x7FFFFFFF);
+    case X51DisplayClaim:
+        if (displayOwner && displayOwner != currentProcess) return -X51ErrorNotPermitted;
+        displayOwner = currentProcess;
+        return 0;
+    default: break;
+    }
+    if (displayOwner != currentProcess) return -X51ErrorNotPermitted;
+    switch (operation) {
+    case X51DisplayShow: {
+        struct X51DisplaySurface surface;
+        status = copyFromUser(&surface, argument, sizeof surface);
+        if (status < 0) return status;
+        Share *share = findShare(surface.share);
+        uint32_t height = readBoardRegister(PRISM_BASE, PRISM_HEIGHT), width = readBoardRegister(PRISM_BASE, PRISM_WIDTH);
+        if (!share || surface.bytesPerRow < width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
+            || surface.bytesPerRow * height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
+        showShare(share, surface.byteOffset, surface.bytesPerRow);
+        return 0;
+    }
+    case X51DisplaySetPointerImage:
+        status = copyFromUser(pointerImage, argument, sizeof *pointerImage);
+        if (status < 0) return status;
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, (pointerImage->hotSpotX & 31) << 16 | (pointerImage->hotSpotY & 31));
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, physicalAddress(pointerImage->pixels));
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 1);
+        return 0;
+    case X51DisplayMovePointer:
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_X, argument >> 16);
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_Y, argument & 0xFFFF);
+        return 0;
+    default: return -X51ErrorInvalid;
+    }
+}
+
+// How many whole rows of a surface lie inside a share this program has mapped; -1: not its.
+static int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t *address) {
+    const AddressSpace *space = currentProcess->addressSpace;
+    for (uint32_t index = 0; index < REGION_LIMIT; index++) {
+        const Region *region = &space->regions[index];
+        if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
+        if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
+        *address = physicalAddress(region->share->memory) + byteOffset;
+        uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
+        return rows > 32767 ? 32767 : (int32_t)rows;
+    }
+    return -1;
+}
+
+static int prepareDrawCommand(struct X51DrawCommand *command) {
+    uint32_t address = 0, rowPixels = command->destinationBytesPerRow / 4;
+    int32_t rows = surfaceRows(command->destinationShare, command->destinationByteOffset, command->destinationBytesPerRow, &address);
+    if (rows < 0 || (command->destinationBytesPerRow & 3)) return -X51ErrorInvalid;
+    command->destinationShare = address;
+    // The clip never reaches outside the surface.
+    int32_t left = command->clipX, top = command->clipY, right = left + command->clipWidth, bottom = top + command->clipHeight;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > (int32_t)rowPixels) right = (int32_t)rowPixels;
+    if (bottom > rows) bottom = rows;
+    if (left >= right || top >= bottom) { left = top = right = bottom = 0; }
+    command->clipX = (int16_t)left; command->clipY = (int16_t)top;
+    command->clipWidth = (int16_t)(right - left); command->clipHeight = (int16_t)(bottom - top);
+
+    uint32_t operation = command->operation;
+    if (operation < X51DrawFill || operation > X51DrawShadow) return -X51ErrorInvalid;
+    if (operation == X51DrawFill || operation == X51DrawGradient || operation == X51DrawShadow) return 0;
+    rows = surfaceRows(command->sourceShare, command->sourceByteOffset, command->sourceBytesPerRow, &address);
+    if (rows < 0) return -X51ErrorInvalid;
+    command->sourceShare = address;
+    if (operation != X51DrawScaleBlend) { command->sourceWidth = command->destinationWidth; command->sourceHeight = command->destinationHeight; }
+    uint32_t pixelBytes = operation == X51DrawTintCoverage ? 1 : 4;
+    if (command->sourceX < 0 || command->sourceY < 0 || command->sourceWidth < 0 || command->sourceHeight < 0
+        || (uint32_t)(command->sourceX + command->sourceWidth) * pixelBytes > command->sourceBytesPerRow
+        || command->sourceY + command->sourceHeight > rows) return -X51ErrorInvalid;
+    return 0;
+}
+
+int drawCommands(uint32_t address, uint32_t commandCount) {
+    if (commandCount == 0) return 0;
+    if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;
+    int status = copyFromUser(drawList, address, commandCount * sizeof *drawList);
+    for (uint32_t index = 0; index < commandCount && status == 0; index++) status = prepareDrawCommand(&drawList[index]);
+    if (status < 0) return status;
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, physicalAddress(drawList));
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
+    return 0;
+}
+
+static void handlePrismInterrupt(void) {
+    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_CAUSES, PRISM_CAUSE_FRAME_START | PRISM_CAUSE_DRAWING_DONE);
+    wakeSleepers(&displayOwner);
+}
+
+// MARK: - Interrupts, power, start
+
+void handleDeviceInterrupt(void) {
+    uint32_t active = readBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ACTIVE);
+    if (active & SIGNAL_STORAGE) handleVaultInterrupt();
+    if (active & SIGNAL_DISPLAY) handlePrismInterrupt();
+    if (active & SIGNAL_INPUT) handleTouchInterrupt();
+    if (active & SIGNAL_CONSOLE) {
+        while (readBoardRegister(CONSOLE_BASE, CONSOLE_STATUS) & 1) {
+            uint8_t byte = (uint8_t)readBoardRegister(CONSOLE_BASE, CONSOLE_RECEIVE);
+            typeAtTerminal(&consoleTerminal, &byte, 1);
+        }
+    }
+}
+
+void switchPower(uint32_t action) {
+    writeBoardRegister(KEYSTONE_BASE, KEYSTONE_POWER, action == X51PowerRestart ? KEYSTONE_RESTART : KEYSTONE_POWER_OFF);
+    for (;;) {}
+}
+
+void initializeDevices(void) {
+    timeBaseHertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_TIME_BASE_HERTZ);
+    ticksPerTimerInterrupt = timeBaseHertz / TIMER_HERTZ;
+    nextTimerInterrupt = readTimeBase();
+    startNextTimerPeriod();
+    vaultDevice.blockCount = readBoardRegister(VAULT_BASE, VAULT_BLOCK_COUNT);
+    drawList = allocatePages(DRAW_LIST_ORDER);
+    pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
+    if (!drawList || !pointerImage) panic("no memory for the display");
+    writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
+    writeBoardRegister(VAULT_BASE, VAULT_INTERRUPT_ENABLE, 1);
+    writeBoardRegister(CONSOLE_BASE, CONSOLE_INTERRUPT_ENABLE, 1);
+    writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
+    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
+    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT);
+}

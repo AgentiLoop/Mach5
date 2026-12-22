@@ -1,0 +1,123 @@
+// The few library routines the kernel needs, and printing to the serial console.
+#include "Kernel.h"
+
+void *memcpy(void *destination, const void *source, size_t count) {
+    uint8_t *to = destination;
+    const uint8_t *from = source;
+    if (count >= 32) {
+        while ((uint32_t)to & 3) { *to++ = *from++; count--; }
+        uint32_t *toWords = (uint32_t *)to;
+        const uint32_t *fromWords = (const uint32_t *)from; // the 750 loads misaligned words
+        for (; count >= 32; count -= 32, toWords += 8, fromWords += 8) {
+            toWords[0] = fromWords[0]; toWords[1] = fromWords[1]; toWords[2] = fromWords[2]; toWords[3] = fromWords[3];
+            toWords[4] = fromWords[4]; toWords[5] = fromWords[5]; toWords[6] = fromWords[6]; toWords[7] = fromWords[7];
+        }
+        to = (uint8_t *)toWords; from = (const uint8_t *)fromWords;
+    }
+    while (count--) *to++ = *from++;
+    return destination;
+}
+
+void *memmove(void *destination, const void *source, size_t count) {
+    if ((uint32_t)destination - (uint32_t)source >= count) return memcpy(destination, source, count);
+    uint8_t *to = (uint8_t *)destination + count;
+    const uint8_t *from = (const uint8_t *)source + count;
+    while (count--) *--to = *--from;
+    return destination;
+}
+
+void *memset(void *destination, int value, size_t count) {
+    uint8_t *to = destination;
+    uint32_t pattern = (uint8_t)value * 0x01010101u;
+    while (count && (uint32_t)to & 3) { *to++ = (uint8_t)value; count--; }
+    uint32_t *words = (uint32_t *)to;
+    for (; count >= 16; count -= 16, words += 4) { words[0] = pattern; words[1] = pattern; words[2] = pattern; words[3] = pattern; }
+    to = (uint8_t *)words;
+    while (count--) *to++ = (uint8_t)value;
+    return destination;
+}
+
+int memcmp(const void *left, const void *right, size_t count) {
+    const uint8_t *leftBytes = left, *rightBytes = right;
+    for (; count--; leftBytes++, rightBytes++) if (*leftBytes != *rightBytes) return *leftBytes - *rightBytes;
+    return 0;
+}
+
+size_t strlen(const char *text) { size_t length = 0; while (text[length]) length++; return length; }
+int strcmp(const char *left, const char *right) {
+    while (*left && *left == *right) { left++; right++; }
+    return (uint8_t)*left - (uint8_t)*right;
+}
+void copyText(char *destination, const char *source, size_t capacity) {
+    size_t length = 0;
+    while (length + 1 < capacity && source[length]) { destination[length] = source[length]; length++; }
+    destination[length] = 0;
+}
+
+// 64-bit division, which the compiler calls for by these names.
+static uint64_t divide(uint64_t dividend, uint64_t divisor, uint64_t *remainder) {
+    uint64_t quotient = 0, partial = 0;
+    if (dividend >> 32 == 0 && divisor >> 32 == 0) {
+        *remainder = (uint32_t)dividend % (uint32_t)divisor;
+        return (uint32_t)dividend / (uint32_t)divisor;
+    }
+    for (int bit = 63; bit >= 0; bit--) {
+        partial = partial << 1 | (dividend >> bit & 1);
+        if (partial >= divisor) { partial -= divisor; quotient |= 1ull << bit; }
+    }
+    *remainder = partial;
+    return quotient;
+}
+uint64_t __udivdi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; return divide(dividend, divisor, &remainder); }
+uint64_t __umoddi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; divide(dividend, divisor, &remainder); return remainder; }
+
+static void printCharacter(char character) { writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, (uint8_t)character); }
+
+static void printNumber(uint32_t number, uint32_t base, int minimumDigits) {
+    char digits[12];
+    int count = 0;
+    do { digits[count++] = "0123456789abcdef"[number % base]; number /= base; } while (number);
+    while (count < minimumDigits) digits[count++] = '0';
+    while (count) printCharacter(digits[--count]);
+}
+
+static void printWithArguments(const char *format, va_list arguments) {
+    for (; *format; format++) {
+        if (*format != '%') { printCharacter(*format); continue; }
+        switch (*++format) {
+        case 's': { const char *text = va_arg(arguments, const char *); while (*text) printCharacter(*text++); break; }
+        case 'd': {
+            int number = va_arg(arguments, int);
+            if (number < 0) printCharacter('-');
+            printNumber(number < 0 ? 0u - (uint32_t)number : (uint32_t)number, 10, 1);
+            break;
+        }
+        case 'u': printNumber(va_arg(arguments, uint32_t), 10, 1); break;
+        case 'x': printNumber(va_arg(arguments, uint32_t), 16, 8); break;
+        default: printCharacter(*format);
+        }
+    }
+}
+
+void kernelPrint(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    printWithArguments(format, arguments);
+    va_end(arguments);
+}
+
+void panic(const char *format, ...) {
+    va_list arguments;
+    kernelPrint("\nX51 kernel panic: ");
+    va_start(arguments, format);
+    printWithArguments(format, arguments);
+    va_end(arguments);
+    if (currentProcess) kernelPrint("\nwhile running %s (%d)", currentProcess->name, (int)currentProcess->identifier);
+    kernelPrint("\n");
+    uint32_t *frame = __builtin_frame_address(0);
+    for (int depth = 0; depth < 12 && (uint32_t)frame > KERNEL_BASE && ((uint32_t)frame & 3) == 0; depth++) {
+        kernelPrint("  %x\n", (unsigned)frame[1]);
+        frame = (uint32_t *)frame[0];
+    }
+    for (;;) {}
+}

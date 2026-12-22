@@ -1,0 +1,319 @@
+// The X51 kernel's own declarations.
+//
+// The kernel runs with interrupts off and gives up the processor only where it sleeps, so
+// code between two sleeps has the machine to itself.
+#ifndef X51_KERNEL_H
+#define X51_KERNEL_H
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "Mach5Board.h"
+#include "Strata.h"
+#include "X51System.h"
+
+#define KERNEL_BASE 0xC0000000u
+#define PAGE_SIZE 4096u
+#define PAGE_MASK (PAGE_SIZE - 1)
+#define ROUND_UP_TO_PAGE(value) (((value) + PAGE_MASK) & ~PAGE_MASK)
+
+static inline uint32_t physicalAddress(const void *memory) { return (uint32_t)memory - KERNEL_BASE; }
+static inline void *kernelAddress(uint32_t physical) { return (void *)(physical + KERNEL_BASE); }
+
+// MARK: Support.c
+
+void *memcpy(void *destination, const void *source, size_t count);
+void *memmove(void *destination, const void *source, size_t count);
+void *memset(void *destination, int value, size_t count);
+int memcmp(const void *left, const void *right, size_t count);
+size_t strlen(const char *text);
+int strcmp(const char *left, const char *right);
+void copyText(char *destination, const char *source, size_t capacity);
+void kernelPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
+// MARK: Memory.c
+
+extern uint32_t memorySize;
+void initializeMemory(void);
+uint32_t freePageCount(void);
+// 2^order pages in a row, cleared, held once; NULL when there are none.
+void *allocatePages(uint32_t order);
+void *allocatePage(void);
+void holdPage(void *page);
+// Gives up one hold; the pages are free when none is left.
+void releasePages(void *pages, uint32_t order);
+void releasePage(void *page);
+uint32_t pageHoldCount(void *page);
+uint32_t orderForBytes(uint32_t byteCount);
+void *kernelAllocate(size_t byteCount);         // cleared
+void kernelRelease(void *memory, size_t byteCount);
+
+// MARK: AddressSpace.c
+
+#define USER_IMAGE_START    0x10000000u
+#define USER_SHARE_START    0x60000000u
+#define USER_SHARE_END      0x80000000u  // an address is never mistaken for an error
+#define USER_STACK_TOP      0xB0000000u
+#define USER_STACK_LIMIT    (8u << 20)
+#define USER_ADDRESS_LIMIT  0xB0000000u
+#define REGION_LIMIT 48
+
+typedef struct Share {
+    uint32_t identifier, byteCount, order, holdCount;
+    void *memory;
+    struct Share *next;
+} Share;
+
+typedef enum { RegionFree = 0, RegionPrivate, RegionShared } RegionKind;
+typedef struct { RegionKind kind; uint32_t start, end; Share *share; } Region;
+
+typedef struct AddressSpace {
+    uint32_t identifier;        // picks the segments; a new one makes every old translation dead
+    uint32_t *tables[768];      // one page of entries for each 4 MiB
+    Region regions[REGION_LIMIT];
+    uint32_t heapStart, heapEnd;
+    uint32_t privatePageCount;
+} AddressSpace;
+
+void initializeTranslation(void);
+AddressSpace *createAddressSpace(void);
+AddressSpace *copyAddressSpace(AddressSpace *original);  // pages are shared until written to
+void destroyAddressSpace(AddressSpace *space);
+void useAddressSpace(AddressSpace *space);
+int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end, Share *share);
+// The page at a user address, made if the region allows it; NULL if nothing may be there.
+void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting);
+int handlePageFault(AddressSpace *space, uint32_t address, int isWrite);
+int growHeap(AddressSpace *space, int32_t difference, uint32_t *oldEnd);
+int createShare(uint32_t byteCount, Share **share);
+Share *findShare(uint32_t identifier);
+void holdShare(Share *share);
+void releaseShare(Share *share);        // the memory goes with the last hold
+int mapShare(AddressSpace *space, Share *share, uint32_t *address);
+int unmapShare(AddressSpace *space, uint32_t address);
+
+// Checks that a program may use these bytes and makes them present, so that the kernel can
+// then use the address itself. 0 or -X51ErrorBadAddress.
+int prepareUserMemory(uint32_t address, uint32_t byteCount, int forWriting);
+int copyToUser(uint32_t address, const void *source, uint32_t byteCount);
+int copyFromUser(void *destination, uint32_t address, uint32_t byteCount);
+int copyTextFromUser(char *destination, uint32_t address, uint32_t capacity); // the length
+
+// MARK: Process.c
+
+typedef struct TrapFrame {
+    uint32_t header[4];
+    uint32_t gpr[32];
+    uint32_t programCounter, machineState, cr, xer, lr, ctr;
+    uint32_t vector, dataAddress, dataStatus;
+    uint32_t unused[3];
+} TrapFrame;
+_Static_assert(sizeof(TrapFrame) == 192, "Entry.S knows this layout");
+
+struct OpenFile;
+typedef struct { StrataView view; uint32_t node; } Location;
+
+typedef struct Process {
+    int32_t identifier;
+    struct Process *parent;
+    int32_t processGroup;
+    uint32_t user, group;
+    enum X51ProcessState state;
+    char name[32];
+    uint8_t *kernelStack;
+    uint32_t savedStackPointer;
+    TrapFrame *trapFrame;
+    AddressSpace *addressSpace;
+    double floatingPoint[33];
+    int usesFloatingPoint;
+    struct OpenFile *files[X51_OPEN_FILE_LIMIT];
+    uint8_t closesOnExecute[X51_OPEN_FILE_LIMIT];
+    Location workingDirectory;
+    struct Terminal *terminal;
+    const void *waitChannel;
+    int sleepIsInterruptible, wokenByTimeout;
+    uint64_t wakeTime;          // time-base ticks; 0: no limit
+    uint32_t pendingSignals;
+    uint32_t signalHandlers[X51SignalLimit];
+    uint32_t signalTrampoline;
+    int32_t waitStatus;
+    uint64_t processorTime, startedRunning;
+    struct Process *nextProcess;    // all of them
+    struct Process *nextReady;
+} Process;
+
+#define KERNEL_STACK_ORDER 2u
+#define KERNEL_STACK_SIZE (PAGE_SIZE << KERNEL_STACK_ORDER)
+
+extern Process *currentProcess;
+extern Process *allProcesses;
+
+void initializeProcesses(void);
+void startFirstProcess(const char *path);
+void startKernelProcess(const char *name, void (*body)(void));
+void runIdleLoop(void) __attribute__((noreturn));
+// Sleeps until `channel` is woken. 0; -X51ErrorInterrupted when a signal came first and the
+// sleep may be interrupted; 1 when `wakeTime` (0: none) came first.
+int sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime);
+void wakeSleepers(const void *channel);
+void wakeExpiredSleepers(uint64_t now);
+void yieldProcessor(void);
+void requestReschedule(void);
+int rescheduleIsRequested(void);
+int forkProcess(void);
+int executeProgram(const char *path, uint32_t arguments, uint32_t environment);
+void exitProcess(int32_t waitStatus) __attribute__((noreturn));
+int waitForChild(int32_t identifier, uint32_t statusAddress, uint32_t options);
+int sendSignal(int32_t identifier, uint32_t signalNumber);
+void signalProcess(Process *process, uint32_t signalNumber);
+void signalProcessGroup(int32_t processGroup, uint32_t signalNumber);
+void deliverSignals(TrapFrame *frame);
+int returnFromSignal(TrapFrame *frame);
+int listProcesses(uint32_t address, uint32_t capacity);
+
+// MARK: Time and devices (Devices.c)
+
+extern uint32_t timeBaseHertz;
+uint64_t readTimeBase(void);
+uint64_t ticksFromMilliseconds(uint32_t milliseconds);
+uint32_t uptimeMilliseconds(void);
+void initializeDevices(void);
+void handleDeviceInterrupt(void);
+void handleTimerInterrupt(void);
+extern StrataDevice vaultDevice;
+int readInputEvents(uint32_t address, uint32_t byteCount, int isNonblocking);
+int inputIsWaiting(void);
+int drawCommands(uint32_t address, uint32_t commandCount);
+int controlDisplay(uint32_t operation, uint32_t argument);
+void releaseDisplay(Process *process);
+uint32_t nextRandomNumber(void);
+void switchPower(uint32_t action) __attribute__((noreturn));
+
+// MARK: Streams.c
+
+#define BYTE_QUEUE_CAPACITY 16384u
+typedef struct { uint8_t *bytes; uint32_t start, count; } ByteQueue;
+int initializeQueue(ByteQueue *queue);
+void destroyQueue(ByteQueue *queue);
+uint32_t queueSpace(const ByteQueue *queue);
+uint32_t putInQueue(ByteQueue *queue, const uint8_t *bytes, uint32_t count);
+uint32_t takeFromQueue(ByteQueue *queue, uint8_t *bytes, uint32_t capacity);
+
+typedef struct Pipe { ByteQueue queue; uint32_t readerCount, writerCount; } Pipe;
+int createPipe(Pipe **pipe);
+int readPipe(Pipe *pipe, uint8_t *bytes, uint32_t capacity, int isNonblocking);
+int writePipe(Pipe *pipe, const uint8_t *bytes, uint32_t count, int isNonblocking);
+void closePipeEnd(Pipe *pipe, int isWriter);
+
+// Something a poller may be waiting for has changed: wake `channel` and every poller.
+void notifyStream(const void *channel);
+int pollDescriptors(uint32_t address, uint32_t entryCount, int32_t timeoutMilliseconds);
+
+// MARK: Terminal.c
+
+typedef struct Terminal {
+    struct X51TerminalSettings settings;
+    ByteQueue input;                // ready to be read
+    uint8_t line[1024];             // being typed
+    uint32_t lineLength;
+    uint32_t endOfFileCount;        // control-D with nothing typed
+    Pipe *output;                   // to the program holding the other end; NULL: the console
+    uint32_t holdCount;
+    int isHungUp;
+} Terminal;
+
+extern Terminal consoleTerminal;
+void initializeTerminals(void);
+int createTerminal(Terminal **terminal);
+void releaseTerminal(Terminal *terminal);
+void hangUpTerminal(Terminal *terminal);
+void typeAtTerminal(Terminal *terminal, const uint8_t *bytes, uint32_t count);
+int readTerminal(Terminal *terminal, uint8_t *bytes, uint32_t capacity, int isNonblocking);
+int writeTerminal(Terminal *terminal, const uint8_t *bytes, uint32_t count, int isNonblocking);
+int controlTerminal(Terminal *terminal, uint32_t operation, uint32_t argument);
+
+// MARK: Files.c
+
+typedef enum { FileVolumeNode, FileDevice, FilePipe, FileTerminal, FileTerminalController, FilePort, FileChannel } OpenFileKind;
+
+typedef struct Port {
+    char name[48];
+    struct Channel *waiting[16];    // connected but not yet accepted
+    uint32_t waitingCount;
+    struct Port *next;
+} Port;
+// Two pipes between a pair of programs; end 0 reads pipes[0] and writes pipes[1].
+typedef struct Channel { Pipe *pipes[2]; uint32_t endCount; } Channel;
+
+typedef struct OpenFile {
+    OpenFileKind kind;
+    uint32_t holdCount, flags, offset;
+    Location location;
+    uint32_t deviceNumber;
+    Pipe *pipe;
+    Terminal *terminal;
+    Port *port;
+    Channel *channel;
+    uint32_t channelEnd;
+} OpenFile;
+
+void initializeFiles(void);
+int fileFromDescriptor(int32_t descriptor, OpenFile **file);
+void releaseFile(OpenFile *file);
+int fileReadiness(OpenFile *file);
+void closeAllFiles(Process *process);
+int openVolumeNode(const char *path, Location *location, StrataNodeInformation *information);
+int readVolumeNode(Location location, uint32_t offset, void *memory, uint32_t byteCount);
+void holdNode(Location location);
+void releaseNode(Location location);
+int mayAccess(const StrataNodeInformation *information, uint32_t wantedPermissions);
+void synchronizeVolume(void);
+
+int openFile(uint32_t path, uint32_t flags, uint32_t permissions);
+int closeDescriptor(int32_t descriptor);
+int readDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount);
+int writeDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount);
+int seekDescriptor(int32_t descriptor, int32_t offset, uint32_t origin);
+int duplicateDescriptor(int32_t descriptor, int32_t wantedDescriptor);
+int openPipe(uint32_t descriptorsAddress);
+int openTerminalPair(uint32_t descriptorsAddress);
+int terminalControl(int32_t descriptor, uint32_t operation, uint32_t argument);
+int publishPort(uint32_t name);
+int connectPort(uint32_t name);
+int acceptPort(int32_t descriptor);
+int fileInformation(uint32_t path, uint32_t address, uint32_t followsLinks);
+int descriptorInformation(int32_t descriptor, uint32_t address);
+int readDirectory(int32_t descriptor, uint32_t address, uint32_t capacity);
+int makeDirectory(uint32_t path, uint32_t permissions);
+int removeName(uint32_t path, uint32_t expectsDirectory);
+int renameFile(uint32_t fromPath, uint32_t toPath);
+int linkFile(uint32_t existingPath, uint32_t newPath);
+int makeSymbolicLink(uint32_t target, uint32_t path);
+int readSymbolicLink(uint32_t path, uint32_t address, uint32_t capacity);
+int setWorkingDirectory(uint32_t path);
+int workingDirectory(uint32_t address, uint32_t capacity);
+int resizeFile(int32_t descriptor, uint32_t size);
+int setFilePermissions(uint32_t path, uint32_t permissions);
+int setFileOwner(uint32_t path, uint32_t owner, uint32_t group);
+int setFileModifiedTime(uint32_t path, uint32_t modifiedTime);
+int getFileAttribute(uint32_t path, uint32_t name, uint32_t address, uint32_t capacity);
+int setFileAttribute(uint32_t path, uint32_t name, uint32_t address, uint32_t byteCount);
+int removeFileAttribute(uint32_t path, uint32_t name);
+int listFileAttributes(uint32_t path, uint32_t address, uint32_t capacity);
+int changeLayer(uint32_t operation, uint32_t name);
+int layerAt(uint32_t index, uint32_t address);
+int volumeInformation(uint32_t address);
+int synchronize(void);
+int verifyVolume(uint32_t address);
+
+// MARK: SystemCalls.c, Entry.S
+
+void handleSystemCall(TrapFrame *frame);
+void returnFromTrap(void);
+void switchStacks(uint32_t *savedStackPointer, uint32_t newStackPointer);
+void waitForInterrupt(void);
+void saveFloatingPoint(double registers[33]);
+void loadFloatingPoint(const double registers[33]);
+
+#endif

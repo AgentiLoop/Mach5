@@ -1,0 +1,173 @@
+// What programs and the X51 kernel agree on: call numbers, and the structures and flags
+// the calls take. A call's number goes in r0 and its arguments in r3 ... r8; the result
+// comes back in r3, negative for an error (X51Errors.h).
+#ifndef X51_SYSTEM_H
+#define X51_SYSTEM_H
+
+#include <stdint.h>
+#include "X51Errors.h"
+
+enum X51Call {
+    X51CallExit = 1, X51CallFork, X51CallExecute, X51CallWait, X51CallProcessIdentity,
+    X51CallSendSignal, X51CallSetSignalAction, X51CallReturnFromSignal,
+    X51CallSetIdentity, X51CallSetProcessGroup, X51CallListProcesses,
+    X51CallOpen, X51CallClose, X51CallRead, X51CallWrite, X51CallSeek, X51CallDuplicate, X51CallPipe,
+    X51CallFileInformation, X51CallDescriptorInformation, X51CallReadDirectory,
+    X51CallMakeDirectory, X51CallRemove, X51CallRename, X51CallLink, X51CallMakeSymbolicLink, X51CallReadSymbolicLink,
+    X51CallSetWorkingDirectory, X51CallWorkingDirectory, X51CallResizeFile,
+    X51CallSetPermissions, X51CallSetOwner, X51CallSetModifiedTime,
+    X51CallGetAttribute, X51CallSetAttribute, X51CallRemoveAttribute, X51CallListAttributes,
+    X51CallChangeLayer, X51CallLayerAt, X51CallVolumeInformation, X51CallSynchronize, X51CallVerifyVolume,
+    X51CallGrowHeap, X51CallCreateShare, X51CallMapShare, X51CallUnmapShare,
+    X51CallClock, X51CallSleep, X51CallPoll, X51CallTerminalControl, X51CallOpenTerminalPair,
+    X51CallPublishPort, X51CallConnectPort, X51CallAcceptPort,
+    X51CallDraw, X51CallDisplayControl, X51CallPower, X51CallSystemInformation,
+    X51CallCount
+};
+
+#define X51_LONGEST_PATH 1024
+#define X51_OPEN_FILE_LIMIT 64
+
+// Opening files.
+#define X51_OPEN_READ           0x01
+#define X51_OPEN_WRITE          0x02
+#define X51_OPEN_APPEND         0x04
+#define X51_OPEN_CREATE         0x08
+#define X51_OPEN_TRUNCATE       0x10
+#define X51_OPEN_EXCLUSIVE      0x20    // with create: the name must be new
+#define X51_OPEN_NONBLOCKING    0x40
+#define X51_OPEN_CLOSE_ON_EXECUTE 0x80
+
+enum X51SeekOrigin { X51SeekFromStart = 0, X51SeekFromPosition = 1, X51SeekFromEnd = 2 };
+
+enum X51FileKind {
+    X51KindFile = 1, X51KindDirectory = 2, X51KindSymbolicLink = 3, X51KindDevice = 4,
+    X51KindPipe = 5, X51KindTerminal = 6, X51KindPort = 7
+};
+
+struct X51FileInformation {
+    uint32_t node, layer;       // layer 0 is the volume as it is now
+    uint32_t kind, permissions;
+    uint32_t linkCount, owner, group, size, deviceNumber;
+    uint32_t createdTime, modifiedTime, changedTime;
+    uint32_t dataBlockCount, attributeBytes;
+};
+
+struct X51DirectoryEntry { uint32_t node, kind; char name[116]; };
+
+struct X51LayerInformation { char name[48]; uint32_t generation, createdTime; };
+
+struct X51VolumeInformation {
+    char volumeName[64];
+    uint32_t blockSize, blockCount, freeBlockCount, generation, committedTime, layerCount;
+    uint32_t changeCount;       // moves whenever anything in the volume changes
+};
+
+struct X51VolumeVerification { uint32_t nodesChecked, blocksChecked, damagedBlocks, wrongLinkCounts, badDirectoryEntries; };
+
+enum X51LayerChange { X51LayerCreate = 1, X51LayerDelete = 2 };
+#define X51_LAYERS_DIRECTORY "Layers"   // in the root: every layer, read-only
+
+// Processes and signals.
+enum X51Identity { X51IdentityProcess, X51IdentityParent, X51IdentityUser, X51IdentityGroup, X51IdentityProcessGroup };
+
+enum X51Signal {
+    X51SignalHangUp = 1, X51SignalInterrupt = 2, X51SignalQuit = 3, X51SignalIllegalInstruction = 4,
+    X51SignalTrap = 5, X51SignalAbort = 6, X51SignalArithmetic = 8, X51SignalKill = 9,
+    X51SignalBadAddress = 11, X51SignalBrokenPipe = 13, X51SignalAlarm = 14, X51SignalTerminate = 15,
+    X51SignalChildChanged = 20, X51SignalWindowChanged = 28,
+    X51SignalLimit = 32
+};
+#define X51_SIGNAL_DEFAULT 0u
+#define X51_SIGNAL_IGNORE  1u
+
+#define X51_WAIT_WITHOUT_BLOCKING 1
+// A wait status is the exit status in bits 8-15, or the signal that ended the process in 0-6.
+
+enum X51ProcessState { X51ProcessReady = 1, X51ProcessSleeping = 2, X51ProcessFinished = 3 };
+struct X51ProcessInformation {
+    int32_t process, parent, group;
+    uint32_t user, state, memoryPages, processorMilliseconds;
+    char name[32];
+};
+
+struct X51Clock {
+    uint32_t wallSeconds;       // since 1970
+    uint32_t uptimeSeconds, uptimeMicroseconds;
+};
+
+struct X51SystemInformation {
+    char systemName[16], release[16], machine[32], hostName[32];
+    uint32_t memoryBytes, freeMemoryBytes, processorHertz, processCount;
+};
+
+enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
+
+// Waiting on descriptors.
+#define X51_POLL_READ   1
+#define X51_POLL_WRITE  2
+#define X51_POLL_HANGUP 4
+struct X51PollEntry { int32_t descriptor; uint32_t wanted, ready; };
+
+// Terminals.
+#define X51_TERMINAL_LINES      1   // gather whole lines, with erasing
+#define X51_TERMINAL_ECHO       2
+#define X51_TERMINAL_SIGNALS    4   // control-C and control-\ send signals
+struct X51TerminalSettings { uint32_t flags, columns, rows; int32_t foregroundGroup; };
+enum X51TerminalOperation {
+    X51TerminalGetSettings = 1, X51TerminalSetSettings = 2, X51TerminalTakeControl = 3 // make it the caller's own
+};
+
+// The display. Shares are memory several programs can map; surfaces to draw on are shares.
+enum X51DisplayOperation {
+    X51DisplayGetInformation = 1,   // X51DisplayInformation
+    X51DisplayClaim = 2,            // the caller becomes the one program that runs the display
+    X51DisplayShow = 3,             // X51DisplaySurface: what to scan out from the next frame
+    X51DisplayWaitForFrame = 4,     // returns the frame count
+    X51DisplaySetPointerImage = 5,  // X51PointerImage
+    X51DisplayMovePointer = 6       // x << 16 | y
+};
+struct X51DisplayInformation { uint32_t width, height, framesPerSecond; };
+struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow; };
+struct X51PointerImage { uint32_t hotSpotX, hotSpotY; uint32_t pixels[32 * 32]; };
+
+enum X51DrawOperation {
+    X51DrawFill = 1, X51DrawCopy = 2, X51DrawBlend = 3, X51DrawScaleBlend = 4,
+    X51DrawGradient = 5, X51DrawTintCoverage = 6, X51DrawShadow = 7
+};
+// One drawing command. The kernel turns shares into addresses and hands these to Prism;
+// the layout is the engine's own. Colours are 0xAARRGGBB, premultiplied.
+struct X51DrawCommand {
+    uint32_t operation;
+    uint32_t destinationShare, destinationBytesPerRow;
+    int16_t destinationX, destinationY, destinationWidth, destinationHeight;
+    uint32_t sourceShare, sourceBytesPerRow;
+    int16_t sourceX, sourceY, sourceWidth, sourceHeight;
+    uint32_t firstColor, secondColor, opacity, cornerRadius;
+    int16_t clipX, clipY, clipWidth, clipHeight;
+    uint32_t destinationByteOffset, sourceByteOffset;
+    uint32_t unused[3];
+};
+#define X51_LONGEST_DRAW_LIST 800
+
+// Input events, as /dev/input gives them.
+enum X51InputKind {
+    X51InputKeyDown = 1, X51InputKeyUp = 2, X51InputPointerMoved = 3,
+    X51InputButtonDown = 4, X51InputButtonUp = 5, X51InputScrolled = 6
+};
+struct X51InputEvent {
+    uint32_t kind;
+    uint32_t code;              // key: USB HID usage; button: its number
+    uint32_t value;             // key: modifiers; pointer and button: x << 16 | y; scroll: lines
+    uint32_t milliseconds;      // since the machine started
+};
+#define X51_MODIFIER_SHIFT      1
+#define X51_MODIFIER_CONTROL    2
+#define X51_MODIFIER_OPTION     4
+#define X51_MODIFIER_COMMAND    8
+#define X51_MODIFIER_CAPS_LOCK  16
+
+// Device numbers of the nodes in /dev.
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6 };
+
+#endif
