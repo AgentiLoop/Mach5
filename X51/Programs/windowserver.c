@@ -34,7 +34,8 @@ typedef struct DeskWindow {
     unsigned style;
     int x, y, width, height;        // of the whole frame, title included
     int lagX, lagY;                 // how far what is shown still is from there
-    Surface contents, frame;        // the program's picture; the title and the contents as last shown
+    Surface contents, frame;        // the program's picture; the title and the contents as last shown.
+                                    // A bare window has no frame: its contents are shown as they are
     Phase phase;
     uint32_t phaseStart;
     int owesShown;
@@ -49,7 +50,7 @@ typedef struct DeskWindow {
 typedef struct { DeskWindow *first, *second; } Link;
 typedef struct { Rectangle seam; uint32_t start; } Glow;
 
-static Surface glass, composed, backdrop;
+static Surface glass, backdrop;
 static Rectangle stale;                     // what of the glass is out of date
 static Client clients[CLIENT_LIMIT];
 static DeskWindow *windows[WINDOW_LIMIT];   // back to front
@@ -298,6 +299,16 @@ static void drawTitle(DeskWindow *window) {
 // Takes over what the program has drawn. Fails if its share is smaller than it said.
 static int takeContents(DeskWindow *window, Rectangle changed) {
     finishDrawing();
+    if (isBare(window)) {
+        // Drawn nowhere, which still finds out whether the share is as large as it should be.
+        setClip((Rectangle){ 0, 0, 0, 0 });
+        placeSurface(X51DrawBlend, &window->contents, &glass, 0, 0);
+        clearClip();
+        changed.x += window->x;
+        changed.y += window->y;
+        damage(changed);
+        return finishDrawing();
+    }
     int top = titleHeight(window);
     changed.y += top;
     setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->height - top }));
@@ -318,8 +329,9 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
 // Gives the window contents of a new size. 0, or an error that ends the program's connection.
 static int adoptContents(DeskWindow *window, uint32_t share, int width, int height) {
     if (width < WINDOW_LEAST || height < WINDOW_LEAST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
-    Surface contents = mapSurface(share, width, height), frame = createSurface(width, height + titleHeight(window), 4);
-    if (!contents.memory || !frame.memory) {
+    Surface contents = mapSurface(share, width, height), frame = { 0 };
+    if (!isBare(window)) frame = createSurface(width, height + titleHeight(window), 4);
+    if (!contents.memory || (!isBare(window) && !frame.memory)) {
         releaseSurface(&contents);
         releaseSurface(&frame);
         return -X51ErrorInvalid;
@@ -667,7 +679,7 @@ static void detachWindow(DeskWindow *window) {
 static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
 
 static int isSolidAt(const DeskWindow *window, int x, int y) {
-    return !isPanel(window) || ((const uint32_t *)window->frame.memory)[(y - window->y) * window->width + x - window->x] >> 24 >= WINDOW_SOLID;
+    return !isPanel(window) || ((const uint32_t *)window->contents.memory)[(y - window->y) * window->width + x - window->x] >> 24 >= WINDOW_SOLID;
 }
 
 static DeskWindow *windowAt(int x, int y) {
@@ -718,7 +730,7 @@ static int beginCarrying(DeskWindow *window, const struct WindowMessage *message
     if (!carry.picture.memory || !carry.payload) return -X51ErrorInvalid;
     // Drawn nowhere, which still finds out whether the share is as large as it should be.
     setClip((Rectangle){ 0, 0, 0, 0 });
-    placeSurface(X51DrawBlend, &carry.picture, &composed, 0, 0);
+    placeSurface(X51DrawBlend, &carry.picture, &glass, 0, 0);
     clearClip();
     int status = finishDrawing();
     if (status < 0) return status;
@@ -1005,7 +1017,7 @@ static void drawShadow(Rectangle frame, uint32_t opacity) {
         Rectangle visible = intersection(parts[index], stale);
         if (isEmpty(visible)) continue;
         setClip(visible);
-        struct X51DrawCommand *shadow = addCommand(X51DrawShadow, &composed, outside.x, outside.y, outside.width, outside.height);
+        struct X51DrawCommand *shadow = addCommand(X51DrawShadow, &glass, outside.x, outside.y, outside.width, outside.height);
         shadow->firstColor = 0xFF000000;
         shadow->opacity = opacity;
         shadow->cornerRadius = 2 * SHADOW_REACH;
@@ -1026,14 +1038,17 @@ static void drawDeskWindow(const DeskWindow *window) {
     Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, window->height };
     Rectangle reach = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP };
     if (isEmpty(intersection(reach, stale))) return;
-    if (isBare(window)) { placeSurface(X51DrawBlend, &window->frame, &composed, frame.x, frame.y); return; }
+    if (isBare(window)) {
+        if (window->contents.memory) placeSurface(X51DrawBlend, &window->contents, &glass, frame.x, frame.y);
+        return;
+    }
     int presence = 256;
     if (window->phase == PhaseOpening) presence = progressOf(window->phaseStart, OPENING_MILLISECONDS);
     if (window->phase == PhaseClosing) presence = 256 - progressOf(window->phaseStart, CLOSING_MILLISECONDS);
     uint32_t shadowOpacity = window == focused ? 165 : isMenu(window) ? 125 : 95;
     if (presence == 256) {
         drawShadow(frame, shadowOpacity);
-        placeSurface(X51DrawBlend, &window->frame, &composed, frame.x, frame.y)->cornerRadius = CORNER_RADIUS;
+        placeSurface(X51DrawBlend, &window->frame, &glass, frame.x, frame.y)->cornerRadius = CORNER_RADIUS;
         return;
     }
     if (presence <= 0) return;
@@ -1041,7 +1056,7 @@ static void drawDeskWindow(const DeskWindow *window) {
     int shrinkX = frame.width * (256 - presence) / 2048, shrinkY = frame.height * (256 - presence) / 2048;
     Rectangle smaller = { frame.x + shrinkX, frame.y + shrinkY, frame.width - 2 * shrinkX, frame.height - 2 * shrinkY };
     drawShadow(smaller, shadowOpacity * (uint32_t)presence / 256);
-    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, &window->frame, &composed, smaller.x, smaller.y);
+    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, &window->frame, &glass, smaller.x, smaller.y);
     picture->destinationWidth = (int16_t)smaller.width;
     picture->destinationHeight = (int16_t)smaller.height;
     picture->opacity = (uint32_t)presence * 255 / 256;
@@ -1078,22 +1093,24 @@ static int animate(void) {
     return isMoving;
 }
 
+// Puts the stale part of the picture together on the glass itself. That is one list, so it
+// goes from the old picture to the new in one step.
 static void showStale(void) {
     if (isEmpty(stale)) return;
+    if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
     setClip(stale);
-    placeSurface(X51DrawCopy, &backdrop, &composed, 0, 0);
+    placeSurface(X51DrawCopy, &backdrop, &glass, 0, 0);
     for (int index = 0; index < windowCount; index++) drawDeskWindow(windows[index]);
     for (int index = 0; index < glowCount; index++) {
         Rectangle seam = glows[index].seam;
         uint32_t strength = (uint32_t)(256 - progressOf(glows[index].start, GLOW_MILLISECONDS));
         for (int spread = 4; spread >= 0; spread -= 2) {
-            struct X51DrawCommand *light = fill(&composed, seam.x - spread, seam.y - spread, seam.width + 2 * spread, seam.height + 2 * spread, spread ? COLOR_ACCENT_WARM : 0xFFFFF2D8);
+            struct X51DrawCommand *light = fill(&glass, seam.x - spread, seam.y - spread, seam.width + 2 * spread, seam.height + 2 * spread, spread ? COLOR_ACCENT_WARM : 0xFFFFF2D8);
             light->cornerRadius = (uint32_t)spread + 2;
             light->opacity = strength * (spread ? 70 : 230) / 256;
         }
     }
-    if (carry.isActive) placeSurface(X51DrawBlend, &carry.picture, &composed, pointerX - carry.hotX, pointerY - carry.hotY)->opacity = 225;
-    placeSurface(X51DrawCopy, &composed, &glass, 0, 0);
+    if (carry.isActive) placeSurface(X51DrawBlend, &carry.picture, &glass, pointerX - carry.hotX, pointerY - carry.hotY)->opacity = 225;
     clearClip();
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
@@ -1183,20 +1200,17 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
 // Draws everything at the new size before the glass changes over to it. 0, or an error; then
 // all is as it was.
 static int changeDisplay(int width, int height) {
-    Surface newGlass = createSurface(width, height, 4), newComposed = createSurface(width, height, 4), newBackdrop = createSurface(width, height, 4);
-    if (!newGlass.memory || !newComposed.memory || !newBackdrop.memory) {
+    Surface newGlass = createSurface(width, height, 4), newBackdrop = createSurface(width, height, 4);
+    if (!newGlass.memory || !newBackdrop.memory) {
         releaseSurface(&newGlass);
-        releaseSurface(&newComposed);
         releaseSurface(&newBackdrop);
         return -X51ErrorOutOfMemory;
     }
     int widthBefore = glass.width, heightBefore = glass.height;
     finishDrawing();
     releaseSurface(&glass);
-    releaseSurface(&composed);
     releaseSurface(&backdrop);
     glass = newGlass;
-    composed = newComposed;
     backdrop = newBackdrop;
     stale = (Rectangle){ 0, 0, 0, 0 };
     if (widthBefore) arrangeWindows(widthBefore, heightBefore);

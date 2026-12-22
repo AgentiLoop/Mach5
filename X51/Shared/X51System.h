@@ -87,7 +87,9 @@ enum X51Signal {
 enum X51ProcessState { X51ProcessReady = 1, X51ProcessSleeping = 2, X51ProcessFinished = 3 };
 struct X51ProcessInformation {
     int32_t process, parent, group;
-    uint32_t user, state, memoryPages, processorMilliseconds;
+    uint32_t user, state, processorMilliseconds;
+    uint32_t memoryPages;       // its own
+    uint32_t sharePages;        // in shares it made, which others may use too: pictures, mostly
     char name[32];
 };
 
@@ -151,7 +153,8 @@ struct X51DrawCommand {
     uint32_t destinationByteOffset, sourceByteOffset;
     uint32_t unused[3];
 };
-#define X51_LONGEST_DRAW_LIST 800
+// A list is drawn at once: nobody sees it half done.
+#define X51_LONGEST_DRAW_LIST 3276
 
 // Input events, as /dev/input gives them.
 enum X51InputKind {

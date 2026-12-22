@@ -27,16 +27,18 @@ func savePicture(_ display: PrismDisplay, to url: URL) throws {
 }
 
 /// Runs the computer on a thread of its own at the speed of the clock on the wall, and hands
-/// each new picture to the main thread.
+/// each new picture to the glass.
 final class ComputerRunner {
     let computer: Mach5Computer
-    var onPicture: ((CGImage) -> Void)?
+    private let glass: MetalGlass
+    /// The picture has another size than before.
+    var onSize: ((NSSize) -> Void)?
     /// The machine went off, or the emulator could not go on: then with the reason.
     var onStop: ((String?) -> Void)?
     private let lock = NSLock()
     private var isStopping = false
 
-    init(_ computer: Mach5Computer) { self.computer = computer }
+    init(_ computer: Mach5Computer, glass: MetalGlass) { self.computer = computer; self.glass = glass }
 
     func start() {
         let thread = Thread { [self] in
@@ -54,7 +56,7 @@ final class ComputerRunner {
     private func runUntilStopped() throws {
         let slice = Mach5Computer.coreFrequency / 240, rate = Double(Mach5Computer.coreFrequency)
         var pacing = HostClockPacing(hostTime: ProcessInfo.processInfo.systemUptime)
-        var shownFrame: UInt32 = .max, shownPixels = Data()
+        var shownFrame: UInt32 = .max, shownState: PrismDisplay.PictureState?, shownSize = NSSize.zero
         while !computer.isPoweredOff {
             if lock.withLock({ isStopping }) {
                 // X51 saves its volume every three seconds; let it do that once more.
@@ -65,10 +67,12 @@ final class ComputerRunner {
             try computer.run(slice)
             if computer.display.frameCount != shownFrame {
                 shownFrame = computer.display.frameCount
-                let pixels = currentPicture(computer.display)
-                if pixels != shownPixels, let image = makeImage(pixels, width: computer.display.width, height: computer.display.height) {
-                    shownPixels = pixels
-                    DispatchQueue.main.async { self.onPicture?(image) }
+                let state = computer.display.pictureState
+                let wasMissed = glass.takeMissedFrame()
+                if state != shownState || wasMissed {
+                    shownState = glass.show(computer.display) ? state : nil
+                    let size = NSSize(width: computer.display.width, height: computer.display.height)
+                    if size != shownSize { shownSize = size; DispatchQueue.main.async { self.onSize?(size) } }
                 }
             }
             let now = ProcessInfo.processInfo.systemUptime
@@ -82,28 +86,22 @@ final class ComputerRunner {
 /// The glass: shows the picture and passes on the keyboard and the mouse.
 final class ComputerView: NSView {
     private let input: TouchInput
-    private(set) var pictureSize: NSSize
+    var pictureSize: NSSize
+    private let glass: MetalGlass
     private var scrollRemainder = 0.0
 
-    init(computer: Mach5Computer) {
+    init(computer: Mach5Computer, glass: MetalGlass) {
+        self.glass = glass
         input = computer.input
         pictureSize = NSSize(width: computer.display.width, height: computer.display.height)
         super.init(frame: NSRect(origin: .zero, size: pictureSize))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        layer?.backgroundColor = NSColor.black.cgColor
-        layer?.contentsGravity = .resize
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError("ComputerView is made in code") }
 
-    func show(_ image: CGImage) {
-        pictureSize = NSSize(width: image.width, height: image.height)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.contents = image
-        CATransaction.commit()
-    }
+    override func makeBackingLayer() -> CALayer { glass.layer }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -168,14 +166,14 @@ final class ComputerView: NSView {
 }
 
 private final class ApplicationController: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let runner: ComputerRunner
+    let runner: ComputerRunner, glass: MetalGlass
     private var window: NSWindow?
     private var hasStopped = false, isQuitting = false
 
-    init(runner: ComputerRunner) { self.runner = runner }
+    init(runner: ComputerRunner, glass: MetalGlass) { self.runner = runner; self.glass = glass }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let view = ComputerView(computer: runner.computer)
+        let view = ComputerView(computer: runner.computer, glass: glass)
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Mach5"
         window.contentView = view
@@ -188,10 +186,10 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.makeFirstResponder(view)
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
-        runner.onPicture = { [self] image in
+        runner.onSize = { [self] size in
             let sizeBefore = view.pictureSize
-            view.show(image)
-            if view.pictureSize != sizeBefore { fitWindow(to: view.pictureSize, before: sizeBefore) }
+            view.pictureSize = size
+            if size != sizeBefore { fitWindow(to: size, before: sizeBefore) }
         }
         runner.onStop = { [self] problem in
             hasStopped = true
@@ -264,7 +262,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     applicationItem.submenu = applicationMenu
     menuBar.addItem(applicationItem)
     application.mainMenu = menuBar
-    let controller = ApplicationController(runner: ComputerRunner(computer))
+    let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass)
     application.delegate = controller
     withExtendedLifetime(controller) { application.run() }
 }

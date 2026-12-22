@@ -135,6 +135,25 @@ public final class PrismDisplay: RegisterDevice {
         commandsDrawn &+= UInt64(commandCount)
     }
 
+    /// Everything the picture on the glass depends on: while this stays the same, so does it.
+    public struct PictureState: Equatable {
+        fileprivate var registers: [UInt32]
+        /// All the writes there have been to the memory it is in.
+        fileprivate var writeCount: UInt64
+    }
+
+    public var pictureState: PictureState {
+        var writeCount: UInt64 = 0
+        func countWrites(from address: UInt32, byteCount: Int) {
+            guard byteCount > 0, Int(address) + byteCount <= bus.ramSize else { return }
+            for page in Int(address) >> 12...(Int(address) + byteCount - 1) >> 12 { writeCount &+= UInt64(bus.pageVersions[page]) }
+        }
+        if shownEnabled { countWrites(from: shownAddress, byteCount: Int(shownBytesPerRow) * height) }
+        if pointerEnabled { countWrites(from: pointerImageAddress, byteCount: Self.pointerImageSize * Self.pointerImageSize * 4) }
+        return PictureState(registers: [shownAddress, shownBytesPerRow, shownEnabled ? 1 : 0, UInt32(width), UInt32(height), pointerEnabled ? 1 : 0,
+                                        pointerX, pointerY, pointerHotSpot, pointerImageAddress], writeCount: writeCount)
+    }
+
     /// Copies the picture on the glass, pointer included, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {

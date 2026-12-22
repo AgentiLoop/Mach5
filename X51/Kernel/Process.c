@@ -529,6 +529,10 @@ int listProcesses(uint32_t address, uint32_t capacity) {
         information.user = process->user;
         information.state = process->state;
         information.memoryPages = process->addressSpace ? process->addressSpace->privatePageCount : 0;
+        for (uint32_t index = 0; process->addressSpace && index < REGION_LIMIT; index++) {
+            const Region *region = &process->addressSpace->regions[index];
+            if (region->kind == RegionShared && region->share->creator == process->identifier) information.sharePages += region->share->byteCount / PAGE_SIZE;
+        }
         uint64_t time = process->processorTime;
         if (process == currentProcess) time += readTimeBase() - process->startedRunning;
         information.processorMilliseconds = (uint32_t)(time / (timeBaseHertz / 1000));

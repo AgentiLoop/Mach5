@@ -54,6 +54,35 @@ static inline uint32_t shadowCoverage(int column, int row, int width, int height
     return (uint32_t)(strength * 255.0f + 0.5f);
 }
 
+// The same premultiplied colour, 0 ... 255 of it, over a run of pixels. No pixel depends on
+// another, so the compiler does several at a time.
+static void blendColorOver(uint8_t *destination, int count, uint32_t color) {
+    uint32_t *pixels = (uint32_t *)destination;
+    const uint32_t remaining = 255 - (color >> 24);
+    for (int x = 0; x < count; x++) pixels[x] = __builtin_bswap32(color + scalePixel(__builtin_bswap32(pixels[x]), remaining));
+}
+
+// Premultiplied pixels over others. Runs that are wholly clear or wholly solid, which most of
+// a window or of the desktop's layer is, are passed over or copied.
+static void blendRowOver(uint8_t *restrict destination, const uint8_t *restrict source, int count) {
+    enum { RunLength = 16 };
+    const uint32_t solid = __builtin_bswap32(0xFF000000u);
+    int x = 0;
+    for (; x + RunLength <= count; x += RunLength) {
+        const uint32_t *from = (const uint32_t *)(source + (size_t)x * 4);
+        uint32_t *to = (uint32_t *)(destination + (size_t)x * 4);
+        uint32_t any = 0, all = 0xFFFFFFFFu;
+        for (int index = 0; index < RunLength; index++) { any |= from[index]; all &= from[index]; }
+        if (any == 0) continue;
+        if ((all & solid) == solid) { memcpy(to, from, RunLength * 4); continue; }
+        for (int index = 0; index < RunLength; index++) {
+            uint32_t pixel = __builtin_bswap32(from[index]);
+            to[index] = __builtin_bswap32(pixel + scalePixel(__builtin_bswap32(to[index]), 255 - (pixel >> 24)));
+        }
+    }
+    for (; x < count; x++) storePixel(destination + (size_t)x * 4, blendOver(loadPixel(source + (size_t)x * 4), loadPixel(destination + (size_t)x * 4)));
+}
+
 // Whether rows [firstRow, firstRow + rowCount) of a surface, up to `lastByteInRow`, are in memory.
 static int surfaceFits(size_t memorySize, uint32_t address, uint32_t bytesPerRow,
                        int32_t firstRow, int32_t rowCount, uint64_t lastByteInRow) {
@@ -153,6 +182,12 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
         case PrismOperationBlend: {
             const uint8_t *source = sourceSurface + (size_t)(command->sourceY + row) * command->sourceBytesPerRow
                 + (size_t)(command->sourceX + skippedColumns) * 4;
+            // Within one surface a pixel may be read after it was written: one at a time then.
+            const size_t rowBytes = (size_t)(right - left) * 4;
+            if (opacity == 255 && !rowIsRounded && (source + rowBytes <= destination || destination + rowBytes <= source)) {
+                blendRowOver(destination, source, right - left);
+                break;
+            }
             for (int x = left; x < right; x++, destination += 4, source += 4) {
                 uint32_t pixel = loadPixel(source);
                 if (pixel == 0) continue;
@@ -197,13 +232,26 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
             }
             break;
         }
-        default: // PrismOperationSoftShadow
+        default: { // PrismOperationSoftShadow
+            // Away from the two ends a row is of one strength.
+            const int evenStart = command->destinationX + radius, evenEnd = command->destinationX + width - radius;
+            const uint32_t evenColor = evenEnd > evenStart ? scalePixel(fillColor, shadowCoverage(radius, row, width, height, radius)) : 0;
             for (int x = left; x < right; x++, destination += 4) {
+                if (x == evenStart || (x == left && x > evenStart)) {
+                    int count = (evenEnd < right ? evenEnd : right) - x;
+                    if (count > 0) {
+                        if (evenColor) blendColorOver(destination, count, evenColor);
+                        x += count - 1;
+                        destination += (size_t)(count - 1) * 4;
+                        continue;
+                    }
+                }
                 uint32_t coverage = shadowCoverage(x - command->destinationX, row, width, height, radius);
                 if (coverage == 0) continue;
                 storePixel(destination, blendOver(scalePixel(fillColor, coverage), loadPixel(destination)));
             }
             break;
+        }
         }
     }
     return 1;

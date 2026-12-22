@@ -41,6 +41,17 @@ static void freeRun(uint32_t number, uint32_t order) {
     addFreeRun(number, order);
 }
 
+// Gives back pages in a row as the largest runs they are made of.
+static void freePagesInRow(uint32_t number, uint32_t count) {
+    while (count) {
+        uint32_t order = 0;
+        while (order < LARGEST_ORDER && !(number & 1u << order) && 2u << order <= count) order++;
+        freeRun(number, order);
+        number += 1u << order;
+        count -= 1u << order;
+    }
+}
+
 void initializeMemory(void) {
     memorySize = readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE);
     if (memorySize > 256u << 20) memorySize = 256u << 20; // what the kernel's mapping reaches
@@ -49,15 +60,16 @@ void initializeMemory(void) {
     uint32_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
     for (uint32_t number = 0; number < pageCount; number++) { pageRecords[number].holdCount = 1; pageRecords[number].freeOrder = NOT_FREE; }
     for (uint32_t order = 0; order <= LARGEST_ORDER; order++) freeRuns[order].next = freeRuns[order].previous = &freeRuns[order];
-    for (uint32_t number = pageNumber(kernelImageEnd + recordBytes); number < pageCount; number++) {
-        pageRecords[number].holdCount = 0;
-        freeRun(number, 0);
-    }
+    // In large runs: a free page that is not the first of one is never written to.
+    uint32_t firstFree = pageNumber(kernelImageEnd + recordBytes);
+    for (uint32_t number = firstFree; number < pageCount; number++) pageRecords[number].holdCount = 0;
+    freePagesInRow(firstFree, pageCount - firstFree);
 }
 
 uint32_t freePageCount(void) { return freePages; }
 
-void *allocatePages(uint32_t order) {
+// 2^order pages in a row with whatever is in them.
+static void *takePages(uint32_t order) {
     uint32_t available = order;
     while (available <= LARGEST_ORDER && freeRuns[available].next == &freeRuns[available]) available++;
     if (available > LARGEST_ORDER) return NULL;
@@ -66,9 +78,29 @@ void *allocatePages(uint32_t order) {
     while (available > order) { available--; addFreeRun(number + (1u << available), available); }
     freePages -= 1u << order;
     pageRecords[number].holdCount = 1;
-    uint8_t *memory = pageAt(number);
-    for (uint32_t offset = 0; offset < PAGE_SIZE << order; offset += 32) __asm__ volatile("dcbz 0, %0" :: "r"(memory + offset) : "memory");
+    return pageAt(number);
+}
+
+static void *clearPages(void *pages, uint32_t count) {
+    uint8_t *memory = pages;
+    for (uint32_t offset = 0; memory && offset < count * PAGE_SIZE; offset += 32) __asm__ volatile("dcbz 0, %0" :: "r"(memory + offset) : "memory");
     return memory;
+}
+
+void *allocatePages(uint32_t order) { return clearPages(takePages(order), 1u << order); }
+
+void *allocatePageRow(uint32_t count) {
+    uint32_t order = orderForBytes(count * PAGE_SIZE);
+    void *pages = takePages(order);
+    if (pages) freePagesInRow(pageNumber(pages) + count, (1u << order) - count); // what was not asked for
+    return clearPages(pages, count);
+}
+
+void releasePageRow(void *pages, uint32_t count) {
+    uint32_t number = pageNumber(pages);
+    if (pageRecords[number].holdCount != 1) panic("pages %x released twice", physicalAddress(pages));
+    pageRecords[number].holdCount = 0;
+    freePagesInRow(number, count);
 }
 
 void *allocatePage(void) { return allocatePages(0); }
@@ -99,7 +131,7 @@ static uint32_t sizeClass(size_t byteCount) {
 }
 
 void *kernelAllocate(size_t byteCount) {
-    if (byteCount > 2048) return allocatePages(orderForBytes(byteCount));
+    if (byteCount > 2048) return allocatePageRow(ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE);
     uint32_t class = sizeClass(byteCount), pieceSize = 32u << class;
     if (!freePieces[class]) {
         uint8_t *page = allocatePage();
@@ -116,7 +148,7 @@ void *kernelAllocate(size_t byteCount) {
 }
 
 void kernelRelease(void *memory, size_t byteCount) {
-    if (byteCount > 2048) { releasePages(memory, orderForBytes(byteCount)); return; }
+    if (byteCount > 2048) { releasePageRow(memory, ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE); return; }
     uint32_t class = sizeClass(byteCount);
     FreePiece *piece = memory;
     piece->next = freePieces[class];

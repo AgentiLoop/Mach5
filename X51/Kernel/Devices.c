@@ -134,7 +134,8 @@ static Process *displayOwner;
 static Share *shownShare;
 static struct X51DrawCommand *drawList;     // where Prism reads commands
 static struct X51PointerImage *pointerImage;
-#define DRAW_LIST_ORDER 4u
+#define DRAW_LIST_ORDER 6u
+_Static_assert(X51_LONGEST_DRAW_LIST * sizeof(struct X51DrawCommand) <= PAGE_SIZE << DRAW_LIST_ORDER, "the list has room");
 
 static void readDisplaySizes(struct X51DisplaySizes *result) {
     memset(result, 0, sizeof *result);

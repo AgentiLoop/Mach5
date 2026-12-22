@@ -197,7 +197,7 @@ void releaseShare(Share *share) {
     Share **link = &allShares;
     while (*link != share) link = &(*link)->next;
     *link = share->next;
-    releasePages(share->memory, share->order);
+    releasePageRow(share->memory, share->byteCount / PAGE_SIZE);
     kernelRelease(share, sizeof *share);
 }
 
@@ -244,8 +244,8 @@ int createShare(uint32_t byteCount, Share **result) {
     Share *share = kernelAllocate(sizeof *share);
     if (!share) return -X51ErrorOutOfMemory;
     share->byteCount = ROUND_UP_TO_PAGE(byteCount);
-    share->order = orderForBytes(byteCount);
-    share->memory = allocatePages(share->order);
+    share->creator = currentProcess->identifier;
+    share->memory = allocatePageRow(share->byteCount / PAGE_SIZE);
     if (!share->memory) { kernelRelease(share, sizeof *share); return -X51ErrorOutOfMemory; }
     share->identifier = nextShareIdentifier++;
     share->next = allShares;

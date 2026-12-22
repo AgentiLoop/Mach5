@@ -38,6 +38,10 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 
+### How the picture gets to the Mac
+
+Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, as long as one round trip to the GPU, and X51 needs every list finished at once. The finished frame then goes to the Mac's screen through Metal (`Sources/Mach5/MetalGlass.swift`), and only when something on it has changed.
+
 ## X51
 
 * **Kernel** (`X51/Kernel`): protected address spaces with copy-on-write `fork`, preemptive processes, signals, pipes, terminals, named ports, shared memory, `poll`. The kernel itself is not preempted.

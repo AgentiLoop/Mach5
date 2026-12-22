@@ -147,4 +147,47 @@ final class DisplayTests: DesktopTestCase {
         try doubleClick(icon((1100, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
     }
+
+    private func freeMegabytes(_ computer: Mach5Computer) throws -> Int {
+        let words = try output(of: "uname -a", computer).split(separator: " ").map(String.init)
+        return try XCTUnwrap(words.firstIndex(of: "of").flatMap { Int(words[$0 - 1]) })
+    }
+
+    /// Pictures take the room they need and no more, and give all of it back.
+    func testMemoryFollowsTheSizeOfTheScreen() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        try choose(0, computer)
+        try answer(1, computer)
+        let atFirst = try freeMegabytes(computer)
+        for number in [4, 2, 4, 3, 1, 4] {
+            try choose(number, computer)
+            try answer(1, computer)
+        }
+        XCTAssertGreaterThan(try freeMegabytes(computer), 256 - 56, "at 1920 x 1200")
+        try choose(0, computer)
+        try answer(1, computer)
+        XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 1)
+        // What the programs have, with their pictures, is most of what is used.
+        let lines = try output(of: "ps", computer).split(separator: "\n").filter { $0.contains("KB") }
+        let shares = lines.reduce(0) { sum, line in sum + (line.split(separator: " ").compactMap { $0.hasSuffix("KB") ? Int($0.dropLast(2)) : nil }.last ?? 0) }
+        XCTAssertGreaterThan(shares, 7 * 1024)
+    }
+
+    /// The Mac's window copies the picture only when its state is another.
+    func testThePictureChangesOnlyWithItsState() throws {
+        let computer = try startedComputer()
+        var state = computer.display.pictureState, shown = picture(computer), sameCount = 0
+        for frame in 0..<240 {
+            if frame == 60 { computer.input.movePointer(x: 300, y: 300) }
+            if frame == 120 { computer.console.type("open /Home\n") }
+            if frame % 17 == 0 { computer.input.key(usage: 0x04, down: true, modifiers: 0) }
+            try computer.run(Mach5Computer.coreFrequency / 60)
+            let newState = computer.display.pictureState, newShown = picture(computer)
+            if newState == state { sameCount += 1; XCTAssertEqual(newShown, shown, "frame \(frame)") }
+            (state, shown) = (newState, newShown)
+        }
+        XCTAssertGreaterThan(sameCount, 100)
+        XCTAssertLessThan(sameCount, 235)
+    }
 }

@@ -15,6 +15,7 @@ static struct { int32_t process; uint32_t milliseconds; } before[PROCESS_LIMIT];
 static int beforeCount;
 static struct { char name[32]; int percent; uint32_t kilobytes; } busiest[PROCESS_LIMIT];
 static int busiestCount;
+static uint32_t systemKilobytes;        // what no program has: the kernel, the volume's cache, tables
 static uint32_t lastSampleTime;
 static struct X51SystemInformation machine;
 static struct X51VolumeInformation volume;
@@ -31,6 +32,7 @@ static void takeSample(void) {
     uint32_t now = x51Milliseconds(), elapsed = now - lastSampleTime ? now - lastSampleTime : 1;
     lastSampleTime = now;
     busiestCount = 0;
+    uint32_t programKilobytes = 0;
     for (int index = 0; index < count; index++) {
         uint32_t earlier = processes[index].processorMilliseconds;
         for (int old = 0; old < beforeCount; old++) if (before[old].process == processes[index].process) earlier = before[old].milliseconds;
@@ -39,7 +41,8 @@ static void takeSample(void) {
         if (processes[index].state == X51ProcessFinished) continue;
         strlcpy(busiest[busiestCount].name, processes[index].name, sizeof busiest[0].name);
         busiest[busiestCount].percent = (int)((uint32_t)used * 100 / elapsed);
-        busiest[busiestCount++].kilobytes = processes[index].memoryPages * 4;
+        busiest[busiestCount].kilobytes = (processes[index].memoryPages + processes[index].sharePages) * 4;
+        programKilobytes += busiest[busiestCount++].kilobytes;
     }
     beforeCount = count > 0 ? count : 0;
     for (int index = 0; index < beforeCount; index++) { before[index].process = processes[index].process; before[index].milliseconds = processes[index].processorMilliseconds; }
@@ -48,6 +51,8 @@ static void takeSample(void) {
     int percent = (int)((uint32_t)total * 100 / elapsed);
     history[HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
     x51SystemInformation(&machine);
+    uint32_t usedKilobytes = (machine.memoryBytes - machine.freeMemoryBytes) / 1024;
+    systemKilobytes = usedKilobytes > programKilobytes ? usedKilobytes - programKilobytes : 0;
     x51VolumeInformation(&volume);
     if (window) redrawWindow(window);
 }
@@ -60,6 +65,17 @@ static void drawBar(const Surface *surface, int y, const char *label, uint32_t u
     drawText(&smallFont, surface, surface->width - MARGIN - textWidth(&smallFont, text), y, text, COLOR_INK_QUIET);
     fill(surface, MARGIN, y + 20, width, 10, COLOR_EDGE)->cornerRadius = 5;
     if (filled > 0) fill(surface, MARGIN + 1, y + 21, filled < 8 ? 8 : filled, 8, color)->cornerRadius = 4;
+}
+
+static void drawRow(const Surface *surface, int y, const char *name, uint32_t kilobytes, int percent) {
+    char text[24];
+    drawText(&smallFont, surface, MARGIN, y, name, COLOR_INK);
+    if (kilobytes >= 1024) snprintf(text, sizeof text, "%u.%u MB", kilobytes / 1024, kilobytes % 1024 * 10 / 1024);
+    else snprintf(text, sizeof text, "%u KB", kilobytes);
+    drawText(&smallFont, surface, surface->width - MARGIN - 50 - textWidth(&smallFont, text), y, text, COLOR_INK_QUIET);
+    if (percent < 0) return;
+    snprintf(text, sizeof text, "%d%%", percent);
+    drawText(&smallFont, surface, surface->width - MARGIN - textWidth(&smallFont, text), y, text, COLOR_INK);
 }
 
 static void drawMonitor(Window *shown) {
@@ -81,13 +97,10 @@ static void drawMonitor(Window *shown) {
     drawBar(surface, 152, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
     int y = 194;
     fill(surface, MARGIN, y, graphWidth, 1, COLOR_EDGE);
-    for (int index = 0; index < busiestCount && y + 26 < shown->height; index++) {
-        drawText(&smallFont, surface, MARGIN, y + 6, busiest[index].name, COLOR_INK);
-        snprintf(text, sizeof text, "%u KB", busiest[index].kilobytes);
-        drawText(&smallFont, surface, shown->width - MARGIN - 50 - textWidth(&smallFont, text), y + 6, text, COLOR_INK_QUIET);
-        snprintf(text, sizeof text, "%d%%", busiest[index].percent);
-        drawText(&smallFont, surface, shown->width - MARGIN - textWidth(&smallFont, text), y + 6, text, COLOR_INK);
+    drawRow(surface, y + 6, "X51, disk cache", systemKilobytes, -1);
+    for (int index = 0; index < busiestCount && y + 46 < shown->height; index++) {
         y += 20;
+        drawRow(surface, y + 6, busiest[index].name, busiest[index].kilobytes, busiest[index].percent);
     }
 }
 

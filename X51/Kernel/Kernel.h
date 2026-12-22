@@ -40,6 +40,9 @@ uint32_t freePageCount(void);
 // 2^order pages in a row, cleared, held once; NULL when there are none.
 void *allocatePages(uint32_t order);
 void *allocatePage(void);
+// Exactly `count` pages in a row, cleared; given back all at once with the same count.
+void *allocatePageRow(uint32_t count);
+void releasePageRow(void *pages, uint32_t count);
 void holdPage(void *page);
 // Gives up one hold; the pages are free when none is left.
 void releasePages(void *pages, uint32_t order);
@@ -60,7 +63,8 @@ void kernelRelease(void *memory, size_t byteCount);
 #define REGION_LIMIT 160
 
 typedef struct Share {
-    uint32_t identifier, byteCount, order, holdCount;
+    uint32_t identifier, byteCount, holdCount;
+    int32_t creator;            // the process it counts for
     void *memory;
     struct Share *next;
 } Share;
