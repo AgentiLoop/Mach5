@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -194,4 +195,27 @@ int textWidth(const Font *font, const char *text) {
     int width = 0;
     for (; *text; text++) { int character = shownCharacter(font, (unsigned char)*text); if (character) width += font->advance[character]; }
     return width;
+}
+
+// MARK: - Icons
+
+static Surface readIcon(const char *name) {
+    uint32_t header[3];
+    char path[96];
+    Surface icon = { 0 };
+    snprintf(path, sizeof path, "/System/Icons/%s", name);
+    int descriptor = open(path, O_RDONLY);
+    if (descriptor < 0) return icon;
+    if (read(descriptor, header, sizeof header) == sizeof header && header[0] == 0x49434F4E && header[1] && header[1] <= 256 && header[2] && header[2] <= 256) {
+        icon = createSurface((int)header[1], (int)header[2], 4);
+        int byteCount = icon.width * icon.height * 4;
+        if (icon.memory && read(descriptor, icon.memory, (size_t)byteCount) != byteCount) releaseSurface(&icon);
+    }
+    close(descriptor);
+    return icon;
+}
+
+Surface loadIcon(const char *name) {
+    Surface icon = readIcon(name);
+    return icon.memory ? icon : readIcon("Program");
 }

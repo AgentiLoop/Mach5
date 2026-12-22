@@ -51,7 +51,7 @@ static MenuItem *addSwitch(Menu *menu, const char *title, char key) {
 
 int main(void) {
     struct X51DisplayInformation display;
-    startApplication();
+    startApplication("Clock");
     x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
     window = createWindow("Clock", 230, 250, WindowStyleResizable);
     window->smallestWidth = 160;

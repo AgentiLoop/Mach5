@@ -16,12 +16,18 @@ FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
-all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS)
+all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
+$(BUILD)/buildicons: Tools/buildicons.c
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
+$(BUILD)/Icons/Program: $(BUILD)/buildicons
+	@rm -rf $(@D) && mkdir -p $(@D)
+	$< $(@D)
 $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7
 $(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4
 $(BUILD)/Fonts/MeridianBold: FONT_SHAPE := 0.8 2.0

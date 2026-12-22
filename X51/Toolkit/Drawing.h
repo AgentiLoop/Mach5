@@ -45,4 +45,8 @@ void drawCell(const Font *font, const Surface *target, int x, int y, unsigned ch
 int drawText(const Font *font, const Surface *target, int x, int y, const char *text, uint32_t color);
 int textWidth(const Font *font, const char *text);
 
+// An icon from /System/Icons (X51/Tools/buildicons.c); the plain program's when there is
+// none of that name. memory is NULL when neither can be read.
+Surface loadIcon(const char *name);
+
 #endif

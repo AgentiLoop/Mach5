@@ -6,7 +6,7 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. Still to come: the dock, and files on the desktop.
+The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use. Still to come: files on the desktop.
 
 ![X51 on the Mach5](Docs/desktop.png)
 
@@ -45,7 +45,7 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
-* **Apps** (`X51/Apps`): Terminal, Clock, Monitor and the Launcher that starts them.
+* **Apps** (`X51/Apps`): Terminal, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ### Windows
@@ -61,6 +61,13 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * Click an item to open its menu, or press and slide through to an item and let go.
 * Drag an open menu by its title to tear it off. It stays there, works with one click, and is back in the same place the next time the program starts. The red dot puts it away.
 * The letter beside an item performs it with Command.
+
+### Dock
+
+* The programs in `/Apps`, the most used first. Working in a program earns it points, starting it from the dock a few more, and the points fade a little every day. A program that has clearly overtaken another rises and passes over it to its new place, but never while the pointer is on the dock.
+* The line under an icon shows the program's share of the use, in amber while it runs.
+* Click to start a program or bring its windows forward; click again for the next of them. The right button starts one more.
+* The switch at the end restarts the machine or turns it off.
 
 ## Tests
 

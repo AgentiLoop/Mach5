@@ -55,12 +55,14 @@ struct Window {
     void (*moved)(Window *window, int x, int y);
 
     Button *buttons, *trackedButton;
+    int isAnimating;                    // draw is called again for the next frame
     int isOpen, isStale, awaitsShown;
     Window *next;
 };
 
-// Connects to the window server and loads the typefaces. Ends the program if it cannot.
-void startApplication(void);
+// Connects to the window server under the program's name in /Apps (NULL: it stays unnamed)
+// and loads the typefaces. Ends the program if it cannot.
+void startApplication(const char *programName);
 // Opens once the loop runs, so that the functions can be set first.
 Window *createWindow(const char *title, int width, int height, unsigned style);
 void closeWindow(Window *window);
@@ -117,6 +119,10 @@ void forgetSetting(const char *owner, const char *name);
 
 // The bytes a key sends to a program on a terminal; how many, up to 7.
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
+// Tells the window server something that is about no window.
+void tellServer(enum WindowMessageKind kind, const char *text);
+// Calls `heard` with each WindowProgram and WindowProgramUsed, once WindowWatchPrograms has been told.
+void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
 int launchProgram(const char *path);
 

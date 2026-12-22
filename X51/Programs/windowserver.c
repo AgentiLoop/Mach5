@@ -25,7 +25,7 @@
 #define CLOSING_MILLISECONDS 130
 #define GLOW_MILLISECONDS 420
 
-typedef struct { int channel; } Client;     // channel -1: free
+typedef struct { int channel; char name[WINDOW_LONGEST_TITLE + 1]; } Client;     // channel -1: free
 
 typedef enum { PhaseOpening, PhaseSteady, PhaseClosing } Phase;
 typedef struct DeskWindow {
@@ -75,8 +75,11 @@ static void stopWith(const char *what, int status) {
 }
 
 static int isMenu(const DeskWindow *window) { return (window->style & WindowStyleMenu) != 0; }
+static int isPanel(const DeskWindow *window) { return (window->style & WindowStylePanel) != 0; }
+// Windows are below panels, and panels below menus.
+static int layerOf(const DeskWindow *window) { return isMenu(window) ? 2 : isPanel(window) ? 1 : 0; }
 static int isMainMenu(const DeskWindow *window) { return isMenu(window) && window->style & WindowStyleStays && !(window->style & WindowStyleAttached); }
-static int titleHeight(const DeskWindow *window) { return isMenu(window) ? MENU_TITLE_HEIGHT : TITLE_HEIGHT; }
+static int titleHeight(const DeskWindow *window) { return isPanel(window) ? 0 : isMenu(window) ? MENU_TITLE_HEIGHT : TITLE_HEIGHT; }
 // Whether it is there to be pointed at, snapped to and joined.
 static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden; }
 
@@ -90,6 +93,46 @@ static int sendTo(DeskWindow *window, struct WindowMessage message) {
     message.window = window->number;
     return write(window->client->channel, &message, sizeof message) == sizeof message;
 }
+
+// MARK: - Programs, for the dock
+
+#define DOCK_PROGRAM "/System/Programs/dock"
+static Client *programWatcher;
+static uint32_t dockStart, lastUseTold;
+static const Client *lastUsed;
+
+static void startDock(void) { dockStart = x51Milliseconds(); launchProgram(DOCK_PROGRAM); }
+
+static void tellAbout(const char *name) {
+    struct WindowMessage message = { .kind = WindowProgram };
+    if (!programWatcher || !name[0]) return;
+    for (int index = 0; index < CLIENT_LIMIT; index++) message.value += clients[index].channel >= 0 && strcmp(clients[index].name, name) == 0;
+    message.detail = focused && focused->client && strcmp(focused->client->name, name) == 0;
+    strlcpy(message.text, name, sizeof message.text);
+    write(programWatcher->channel, &message, sizeof message);
+}
+
+// Someone is at work with the program whose window this is.
+static void noteUse(const DeskWindow *window) {
+    if (!programWatcher || !window || !window->client || !window->client->name[0]) return;
+    uint32_t now = x51Milliseconds();
+    if (window->client == lastUsed && now - lastUseTold < WINDOW_USE_MILLISECONDS) return;
+    lastUsed = window->client;
+    lastUseTold = now;
+    struct WindowMessage message = { .kind = WindowProgramUsed };
+    strlcpy(message.text, window->client->name, sizeof message.text);
+    write(programWatcher->channel, &message, sizeof message);
+}
+
+// The programs a fresh desktop starts with, each once the one before has its window, so that
+// the last always ends up in front.
+static const char *const firstPrograms[] = { "/Apps/Monitor", "/Apps/Clock", "/Apps/Terminal" };
+#define FIRST_PROGRAM_COUNT 3
+#define FIRST_PROGRAM_PATIENCE 3000     // milliseconds without any event, then the next one starts regardless
+static int firstProgramsStarted;
+
+static int isStillStarting(void) { return firstProgramsStarted < FIRST_PROGRAM_COUNT; }
+static void startNextProgram(void) { if (isStillStarting()) launchProgram(firstPrograms[firstProgramsStarted++]); }
 
 // MARK: - What has to be drawn again
 
@@ -159,7 +202,7 @@ static int areLinked(const DeskWindow *window, const DeskWindow *other) {
 
 // Windows join windows, and a program's menus its other menus.
 static int mayJoin(const DeskWindow *window, const DeskWindow *other) {
-    return window != other && isPresent(other) && isMenu(window) == isMenu(other) && (!isMenu(window) || window->client == other->client);
+    return window != other && isPresent(other) && !isPanel(window) && layerOf(window) == layerOf(other) && (!isMenu(window) || window->client == other->client);
 }
 
 static void joinTouching(DeskWindow *window) {
@@ -208,6 +251,7 @@ static void drawMenuTitle(DeskWindow *window) {
 
 // The title is a button: it stands up from the frame, and goes in while it is held.
 static void drawTitle(DeskWindow *window) {
+    if (isPanel(window)) { damageWindow(window); return; }
     if (isMenu(window)) { drawMenuTitle(window); return; }
     int isHeld = actedOn == window && action == ActionDrag, isFocused = window == focused;
     const Surface *frame = &window->frame;
@@ -316,24 +360,26 @@ static void focusOn(DeskWindow *window) {
     if (previous) { drawTitle(previous); sendTo(previous, (struct WindowMessage){ .kind = WindowFocusChanged, .value = 0 }); }
     if (window) { drawTitle(window); sendTo(window, (struct WindowMessage){ .kind = WindowFocusChanged, .value = 1 }); }
     updateMenus();
+    if (previous && previous->client) tellAbout(previous->client->name);
+    if (window && window->client) tellAbout(window->client->name);
 }
 
 // Brings the window forward with everything joined to it, itself in front of them all.
-// Menus stay above the windows.
+// Panels and menus stay above the windows.
 static void bringForward(DeskWindow *window) {
     DeskWindow *ordered[WINDOW_LIMIT];
     int count = 0;
     markGroup(window);
-    for (int menus = 0; menus < 2; menus++) {
-        for (int index = 0; index < windowCount; index++) if (isMenu(windows[index]) == menus && !windows[index]->isMarked) ordered[count++] = windows[index];
-        for (int index = 0; index < windowCount; index++) if (isMenu(windows[index]) == menus && windows[index]->isMarked && windows[index] != window) ordered[count++] = windows[index];
-        if (isMenu(window) == menus) ordered[count++] = window;
+    for (int layer = 0; layer < 3; layer++) {
+        for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && !windows[index]->isMarked) ordered[count++] = windows[index];
+        for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && windows[index]->isMarked && windows[index] != window) ordered[count++] = windows[index];
+        if (layerOf(window) == layer) ordered[count++] = window;
     }
     for (int index = 0; index < windowCount; index++) {
         if (windows[index] != ordered[index]) damageWindow(ordered[index]);
         windows[index] = ordered[index];
     }
-    if (!isMenu(window)) focusOn(window);
+    if (layerOf(window) == 0) focusOn(window);
 }
 
 static void beginClosing(DeskWindow *window) {
@@ -355,7 +401,7 @@ static void beginClosing(DeskWindow *window) {
     damageWindow(window);
     if (focused != window) return;
     focused = NULL;
-    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !isMenu(windows[index])) { focusOn(windows[index]); break; }
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && layerOf(windows[index]) == 0) { focusOn(windows[index]); break; }
     updateMenus();
 }
 
@@ -373,6 +419,25 @@ static void endClient(Client *client) {
     for (int index = 0; index < windowCount; index++) if (windows[index]->client == client) beginClosing(windows[index]);
     close(client->channel);
     client->channel = -1;
+    if (lastUsed == client) lastUsed = NULL;
+    if (programWatcher == client) {
+        programWatcher = NULL;
+        if (x51Milliseconds() - dockStart > 3000) startDock();  // unless it cannot even start
+    }
+    tellAbout(client->name);
+}
+
+// Brings the windows of every program with this name forward in the order they are in. If
+// one has the focus already, the one furthest back comes to the front instead.
+static void activateProgram(const char *name) {
+    DeskWindow *found[WINDOW_LIMIT];
+    int count = 0, isInFront = focused && focused->client && strcmp(focused->client->name, name) == 0;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (window->client && layerOf(window) == 0 && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0) found[count++] = window;
+    }
+    if (isInFront && count > 1) count = 1;
+    for (int index = 0; index < count; index++) bringForward(found[index]);
 }
 
 // MARK: - Snapping
@@ -404,8 +469,8 @@ static void considerSnaps(Rectangle frame, int endOnly, Pull *horizontal, Pull *
     considerEdges(vertical, frame.y, frame.height, 0, glass.height, 0, 1, endOnly);
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *other = windows[index];
-        // A window does not mind where the menus are; they come and go.
-        if (other->isMarked || !isPresent(other) || (isMenu(other) && !isMenu(actedOn))) continue;
+        // A window does not mind where the menus are, which come and go, or the dock.
+        if (other->isMarked || !isPresent(other) || isPanel(other) || (isMenu(other) && !isMenu(actedOn))) continue;
         int rows = overlap(frame.y, frame.height, other->y, other->height), columns = overlap(frame.x, frame.width, other->x, other->width);
         int besideRows = rows >= -SNAP_REACH, besideColumns = columns >= -SNAP_REACH;
         int stacked = besideColumns && (isNear(other->y + other->height - frame.y) || isNear(other->y - frame.y - frame.height));
@@ -548,8 +613,12 @@ static void detachWindow(DeskWindow *window) {
 
 static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
 
+static int isSolidAt(const DeskWindow *window, int x, int y) {
+    return !isPanel(window) || ((const uint32_t *)window->frame.memory)[(y - window->y) * window->width + x - window->x] >> 24 >= WINDOW_SOLID;
+}
+
 static DeskWindow *windowAt(int x, int y) {
-    for (int index = windowCount - 1; index >= 0; index--) if (isPresent(windows[index]) && isInside(windows[index], x, y)) return windows[index];
+    for (int index = windowCount - 1; index >= 0; index--) if (isPresent(windows[index]) && isInside(windows[index], x, y) && isSolidAt(windows[index], x, y)) return windows[index];
     return NULL;
 }
 
@@ -599,6 +668,7 @@ static void pressButton(uint32_t button) {
     }
     if (!window) return;
     bringForward(window);
+    noteUse(window);
     actionButton = button;
     int fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
     if (pointerY < window->y + titleHeight(window)) {
@@ -645,12 +715,13 @@ static void releaseButton(uint32_t button) {
 
 static void handleInput(const struct X51InputEvent *event) {
     switch (event->kind) {
-    case X51InputKeyDown: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
+    case X51InputKeyDown: noteUse(focused); sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
     case X51InputPointerMoved: movePointer(event->value); break;
     case X51InputButtonDown: movePointer(event->value); pressButton(event->code); break;
     case X51InputButtonUp: movePointer(event->value); releaseButton(event->code); break;
     case X51InputScrolled: {
         DeskWindow *window = windowAt(pointerX, pointerY);
+        noteUse(window);
         sendTo(window, (struct WindowMessage){ .kind = WindowScrolled, .value = event->value });
         break;
     }
@@ -690,6 +761,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     window->style = message->detail & 0xFFFF;
     strlcpy(window->title, message->text, sizeof window->title);
     window->phaseStart = x51Milliseconds();
+    if (isPanel(window)) window->phase = PhaseSteady;   // it makes its own entrance
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
         releaseSurface(&window->contents);
@@ -702,16 +774,17 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
         window->x = 140 + cascade % 8 * 36;
         window->y = 40 + cascade % 8 * 34;
-        cascade += !isMenu(window);
+        cascade += layerOf(window) == 0;
     }
     if (isMenu(window)) placeMenu(window, hangsFrom, message->y);
     window->x = limited(window->x, 60 - window->width, glass.width - 60);
     window->y = limited(window->y, 0, glass.height - TITLE_HEIGHT);
     int position = windowCount++;
-    for (; position > 0 && isMenu(windows[position - 1]) && !isMenu(window); position--) windows[position] = windows[position - 1];
+    for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
     windows[position] = window;
     damageWindow(window);
-    if (!isMenu(window) && action == ActionNone && !captured) focusOn(window);
+    if (layerOf(window) == 0 && action == ActionNone && !captured) focusOn(window);
+    if (layerOf(window) == 0) startNextProgram();
     return 0;
 }
 
@@ -719,7 +792,7 @@ static void listWindows(const Client *client, int wantsMenus) {
     struct WindowMessage answer = { .kind = WindowListed };
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
-        if (!isPresent(window) || isMenu(window) != wantsMenus) continue;
+        if (!isPresent(window) || isPanel(window) || isMenu(window) != wantsMenus) continue;
         markGroup(windows[index]);
         answer.window = answer.value = window->serial;
         for (int other = 0; other < windowCount; other++) if (windows[other]->isMarked && windows[other]->serial < answer.value) answer.value = windows[other]->serial;
@@ -738,6 +811,13 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     DeskWindow *window = findWindow(client, message->window);
     if (message->kind == WindowOpen) return window ? -X51ErrorExists : openWindowFor(client, message);
     if (message->kind == WindowList) { listWindows(client, message->value == 1); return 0; }
+    if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
+    if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
+    if (message->kind == WindowWatchPrograms) {
+        programWatcher = client;
+        for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel >= 0) tellAbout(clients[index].name);
+        return 0;
+    }
     if (!window) return -X51ErrorNotFound;
     int status = 0;
     switch (message->kind) {
@@ -775,7 +855,7 @@ static void readClient(Client *client) {
 static void acceptClient(int port) {
     int channel = x51AcceptPort(port, X51_OPEN_NONBLOCKING);
     if (channel < 0) return;
-    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; return; }
+    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; clients[index].name[0] = 0; return; }
     close(channel);
 }
 
@@ -828,6 +908,7 @@ static void drawDeskWindow(const DeskWindow *window) {
     Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, window->height };
     Rectangle reach = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP };
     if (isEmpty(intersection(reach, stale))) return;
+    if (isPanel(window)) { placeSurface(X51DrawBlend, &window->frame, &composed, frame.x, frame.y); return; }
     int presence = 256;
     if (window->phase == PhaseOpening) presence = progressOf(window->phaseStart, OPENING_MILLISECONDS);
     if (window->phase == PhaseClosing) presence = 256 - progressOf(window->phaseStart, CLOSING_MILLISECONDS);
@@ -948,7 +1029,6 @@ static void prepareDisplay(void) {
 }
 
 int main(void) {
-    static const char *const firstPrograms[] = { "/Apps/Launcher", "/Apps/Monitor", "/Apps/Clock", "/Apps/Terminal" };
     for (int index = 0; index < CLIENT_LIMIT; index++) clients[index].channel = -1;
     signal(SIGPIPE, SIG_IGN);
     int input = open("/dev/input", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -961,14 +1041,16 @@ int main(void) {
     }
     int port = x51PublishPort(WINDOW_PORT);
     if (port < 0) stopWith("port", port);
-    for (size_t index = 0; index < sizeof firstPrograms / sizeof firstPrograms[0]; index++) launchProgram(firstPrograms[index]);
+    startDock();
+    startNextProgram();
 
     for (;;) {
         struct X51PollEntry entries[2 + CLIENT_LIMIT] = { { input, X51_POLL_READ, 0 }, { port, X51_POLL_READ, 0 } };
         for (int index = 0; index < CLIENT_LIMIT; index++) entries[2 + index] = (struct X51PollEntry){ clients[index].channel, X51_POLL_READ, 0 };
         int isAnimating = animate();
-        int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, isAnimating || !isEmpty(stale) ? 0 : -1);
+        int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, isAnimating || !isEmpty(stale) ? 0 : isStillStarting() ? FIRST_PROGRAM_PATIENCE : -1);
         if (readyCount < 0 && readyCount != -X51ErrorInterrupted) stopWith("waiting", readyCount);
+        if (readyCount == 0 && !isAnimating && isEmpty(stale)) startNextProgram();
         if (readyCount > 0 && entries[0].ready) {
             struct X51InputEvent events[64];
             ssize_t byteCount = read(input, events, sizeof events);

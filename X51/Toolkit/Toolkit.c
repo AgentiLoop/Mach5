@@ -25,7 +25,9 @@ static void stopWith(const char *what, int status) {
     exit(1);
 }
 
-void startApplication(void) {
+static void sendMessage(const struct WindowMessage *message);
+
+void startApplication(const char *programName) {
     signal(SIGPIPE, SIG_IGN);
     // The server may only just be starting.
     for (int attempt = 0; (server = x51ConnectPort(WINDOW_PORT)) < 0; attempt++) {
@@ -36,10 +38,24 @@ void startApplication(void) {
     if (status == 0) status = loadFont(&smallFont, "/System/Fonts/MeridianSmall");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("fonts", status);
+    if (programName) tellServer(WindowIntroduce, programName);
 }
 
 static void sendMessage(const struct WindowMessage *message) {
     if (write(server, message, sizeof *message) != sizeof *message) exit(0); // the desktop has gone
+}
+
+void tellServer(enum WindowMessageKind kind, const char *text) {
+    struct WindowMessage message = { .kind = kind };
+    strlcpy(message.text, text, sizeof message.text);
+    sendMessage(&message);
+}
+
+static void (*programsHeard)(const struct WindowMessage *message);
+
+void watchPrograms(void (*heard)(const struct WindowMessage *message)) {
+    programsHeard = heard;
+    tellServer(WindowWatchPrograms, "");
 }
 
 // MARK: - Windows
@@ -107,7 +123,8 @@ static void drawWindow(Window *window) {
     for (Button *button = window->buttons; button; button = button->next) drawButton(window, button);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
-    window->isStale = window->needsEverything = 0;
+    window->isStale = window->isAnimating;
+    window->needsEverything = 0;
 }
 
 static void replaceSurface(Window *window) {
@@ -180,6 +197,7 @@ static void handlePointer(Window *window, const struct WindowMessage *message) {
 }
 
 static void handleMessage(const struct WindowMessage *message) {
+    if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;
     while (window && window->number != message->window) window = window->next;
     if (!window) return;

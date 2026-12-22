@@ -99,7 +99,7 @@ static void switchOrder(MenuItem *item) {
 
 int main(void) {
     struct X51DisplayInformation display;
-    startApplication();
+    startApplication("Monitor");
     x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
     window = createWindow("Monitor", 300, 340, WindowStyleResizable);
     window->smallestWidth = 240;

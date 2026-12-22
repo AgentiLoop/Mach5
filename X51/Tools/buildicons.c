@@ -1,0 +1,132 @@
+// Runs on the Mac at build time: draws X51's own icons from simple shapes and writes one
+// file for each, for /System/Icons: 'ICON', width, height, then premultiplied 0xAARRGGBB
+// pixels, all big-endian words.
+//
+//   buildicons DIRECTORY
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SIZE 64
+#define SAMPLES 5
+
+typedef struct { double red, green, blue, alpha; } Paint;   // not premultiplied, 0 ... 1
+typedef double (*Distance)(const double *shape, double x, double y);    // negative inside
+
+static double picture[SIZE][SIZE][4];                       // premultiplied
+
+static Paint paint(uint32_t color, double alpha) { return (Paint){ (color >> 16 & 255) / 255.0, (color >> 8 & 255) / 255.0, (color & 255) / 255.0, alpha }; }
+
+// x, y, width, height, corner radius
+static double boxDistance(const double *shape, double x, double y) {
+    double dx = fabs(x - shape[0] - shape[2] / 2) - shape[2] / 2 + shape[4], dy = fabs(y - shape[1] - shape[3] / 2) - shape[3] / 2 + shape[4];
+    return hypot(fmax(dx, 0), fmax(dy, 0)) + fmin(fmax(dx, dy), 0) - shape[4];
+}
+// from x, y, to x, y, width
+static double lineDistance(const double *shape, double x, double y) {
+    double dx = shape[2] - shape[0], dy = shape[3] - shape[1], length = dx * dx + dy * dy;
+    double along = length > 0 ? fmin(fmax(((x - shape[0]) * dx + (y - shape[1]) * dy) / length, 0), 1) : 0;
+    return hypot(x - shape[0] - along * dx, y - shape[1] - along * dy) - shape[4] / 2;
+}
+// center x, y, radius, width, half the angle left open at the top
+static double ringDistance(const double *shape, double x, double y) {
+    double dx = x - shape[0], dy = y - shape[1];
+    if (fabs(atan2(dx, -dy)) < shape[4]) {
+        double endX = sin(shape[4]) * shape[2], endY = -cos(shape[4]) * shape[2];
+        return hypot(fabs(dx) - endX, dy - endY) - shape[3] / 2;
+    }
+    return fabs(hypot(dx, dy) - shape[2]) - shape[3] / 2;
+}
+
+static void draw(Distance distance, const double *shape, Paint top, Paint bottom) {
+    for (int row = 0; row < SIZE; row++) for (int column = 0; column < SIZE; column++) {
+        int inside = 0;
+        for (int sample = 0; sample < SAMPLES * SAMPLES; sample++)
+            inside += distance(shape, column + (sample % SAMPLES + 0.5) / SAMPLES, row + (sample / SAMPLES + 0.5) / SAMPLES) <= 0;
+        double portion = row / (SIZE - 1.0), coverage = inside / (double)(SAMPLES * SAMPLES);
+        double alpha = (top.alpha + (bottom.alpha - top.alpha) * portion) * coverage;
+        double color[4] = { top.red + (bottom.red - top.red) * portion, top.green + (bottom.green - top.green) * portion, top.blue + (bottom.blue - top.blue) * portion, 1 };
+        for (int channel = 0; channel < 4; channel++) picture[row][column][channel] = color[channel] * alpha + picture[row][column][channel] * (1 - alpha);
+    }
+}
+
+static void box(double x, double y, double width, double height, double radius, Paint top, Paint bottom) { draw(boxDistance, (double[]){ x, y, width, height, radius }, top, bottom); }
+static void line(double fromX, double fromY, double toX, double toY, double width, Paint color) { draw(lineDistance, (double[]){ fromX, fromY, toX, toY, width }, color, color); }
+static void ring(double x, double y, double radius, double width, double opening, Paint color) { draw(ringDistance, (double[]){ x, y, radius, width, opening }, color, color); }
+
+// The tile every program's icon stands on.
+static void tile(uint32_t top, uint32_t bottom) {
+    memset(picture, 0, sizeof picture);
+    box(2, 3, 60, 60, 16, paint(0x000000, 0.45), paint(0x000000, 0.6));
+    box(2, 1, 60, 60, 16, paint(0xFFFFFF, 0.55), paint(0x000000, 0.5));
+    box(3, 2, 58, 58, 15, paint(top, 1), paint(bottom, 1));
+    box(6, 4, 52, 24, 12, paint(0xFFFFFF, 0.22), paint(0xFFFFFF, 0.0));
+}
+
+static void drawTerminal(void) {
+    tile(0x3C4A60, 0x10161F);
+    box(9, 11, 46, 40, 6, paint(0x0A1018, 1), paint(0x131C28, 1));
+    line(17, 22, 26, 30.5, 4, paint(0x7EE0A1, 1));
+    line(26, 30.5, 17, 39, 4, paint(0x7EE0A1, 1));
+    line(31, 40, 43, 40, 4, paint(0xE8EDF4, 1));
+}
+
+static void drawClock(void) {
+    tile(0x5FA8EE, 0x1F4E8C);
+    ring(32, 31, 11, 23, 0, paint(0x0B111A, 0.55));
+    ring(32, 31, 10.5, 21, 0, paint(0xF6F8FB, 1));
+    for (int hour = 0; hour < 12; hour++) {
+        double x = sin(hour * M_PI / 6), y = -cos(hour * M_PI / 6), inner = hour % 3 ? 17.5 : 15.5;
+        line(32 + x * inner, 31 + y * inner, 32 + x * 19, 31 + y * 19, hour % 3 ? 1.2 : 2.2, paint(0x44536A, 1));
+    }
+    line(32, 31, 24.5, 26, 3.6, paint(0x1B2433, 1));
+    line(32, 31, 40.5, 19.5, 2.6, paint(0x1B2433, 1));
+    line(32, 31, 32, 31, 6, paint(0xF2A03A, 1));
+}
+
+static void drawMonitor(void) {
+    static const int heights[] = { 9, 15, 12, 22, 30, 19, 26 };
+    tile(0x2FA58F, 0x10453F);
+    box(9, 11, 46, 40, 6, paint(0x08201D, 1), paint(0x0D2B27, 1));
+    for (int bar = 0; bar < 7; bar++) box(12.5 + bar * 5.7, 47 - heights[bar], 4.4, heights[bar], 1.6, paint(bar == 4 ? 0xFFD98A : 0xA8FFE9, 1), paint(bar == 4 ? 0xF2A03A : 0x35C9A9, 1));
+}
+
+static void drawPower(void) {
+    tile(0x8B5560, 0x3A1C26);
+    ring(32, 32, 14, 4.6, 0.62, paint(0xFFE9E4, 1));
+    line(32, 14.5, 32, 29, 4.6, paint(0xFFE9E4, 1));
+}
+
+static void drawProgram(void) {
+    tile(0x8E7BD8, 0x3A2C74);
+    for (int side = 0; side < 4; side++) {
+        double x = side % 2 ? 33.5 : 16.5, y = side / 2 ? 32.5 : 15.5;
+        box(x, y, 14, 14, 4, paint(0xFFFFFF, side == 1 ? 1 : 0.62), paint(0xFFFFFF, side == 1 ? 1 : 0.62));
+    }
+}
+
+static const struct { const char *name; void (*draw)(void); } icons[] = {
+    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }
+};
+
+static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
+
+int main(int count, char **arguments) {
+    if (count != 2) { fprintf(stderr, "usage: buildicons DIRECTORY\n"); return 1; }
+    for (size_t index = 0; index < sizeof icons / sizeof icons[0]; index++) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s", arguments[1], icons[index].name);
+        FILE *file = fopen(path, "wb");
+        if (!file) { perror(path); return 1; }
+        icons[index].draw();
+        putWord(file, 0x49434F4E);
+        putWord(file, SIZE); putWord(file, SIZE);
+        for (int row = 0; row < SIZE; row++) for (int column = 0; column < SIZE; column++) {
+            const double *pixel = picture[row][column];
+            putWord(file, (uint32_t)lround(pixel[3] * 255) << 24 | (uint32_t)lround(pixel[0] * 255) << 16 | (uint32_t)lround(pixel[1] * 255) << 8 | (uint32_t)lround(pixel[2] * 255));
+        }
+        if (fclose(file) != 0) { perror(path); return 1; }
+    }
+    return 0;
+}

@@ -9,9 +9,10 @@ swift build -c release
 make -C X51 -j8
 build=X51/Build root=X51/Build/Root
 rm -rf $root
-mkdir -p $root/{System/Programs,System/Fonts,Apps,Home,Temporary}
+mkdir -p $root/{System/Programs,System/Fonts,System/Icons,Apps,Home,Temporary}
 cp -R X51/Files/. $root/
 cp $build/Fonts/* $root/System/Fonts/
+cp $build/Icons/* $root/System/Icons/
 cp $build/Kernel.elf $root/System/Kernel
 for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
 for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done

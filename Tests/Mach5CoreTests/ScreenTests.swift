@@ -25,7 +25,7 @@ final class ScreenTests: XCTestCase {
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
         try computer.run(Mach5Computer.coreFrequency * 3 / 2)
-        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Apps", "Clock", "Monitor", "Terminal"])
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
         return computer
     }
 
@@ -185,25 +185,103 @@ final class ScreenTests: XCTestCase {
         XCTAssertGreaterThan(try window("Terminal", computer).width, 180)
     }
 
-    func testProgramsStartFromTheLauncherAndEndWithTheirWindows() throws {
+    // The dock: Clock, Monitor and Terminal in the order of use, then the power switch.
+
+    private static let dockSlots = [540, 612, 684, 770].map { (x: $0, y: 745) }
+
+    private func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
+
+    /// The programs by the dock's places, found by clicking each; every one must be running.
+    private func dockOrder(_ computer: Mach5Computer) throws -> [String] {
+        try Self.dockSlots.prefix(3).map { slot in
+            try click(slot, computer)
+            return try XCTUnwrap(try title(inFront: computer))
+        }
+    }
+
+    func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
-        let launcher = try window("Apps", computer)
-        // Clock, Monitor, Terminal: the third button.
-        try computer.click(x: launcher.x + 60, y: launcher.y + 32 + 8 + 2 * 42 + 17)
+        XCTAssertEqual(try dockOrder(computer), ["Clock", "Monitor", "Terminal"])
+        // One that is not running starts, and only once however often it is clicked.
+        let clock = try window("Clock", computer)
+        try click((clock.x + 18, clock.y + 16), computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Monitor", "Terminal"])
+        try computer.click(x: Self.dockSlots[0].x, y: Self.dockSlots[0].y)
+        try computer.click(x: Self.dockSlots[0].x, y: Self.dockSlots[0].y)
         try computer.run(Mach5Computer.coreFrequency)
-        let opened = try windows(computer).filter { $0.title == "Terminal" }
-        XCTAssertEqual(opened.count, 2)
-        XCTAssertEqual(opened.filter(\.isFocused).count, 1)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Clock" }.count, 1)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+        // The other button starts one more; clicks then go from one to the next.
+        try computer.dragPointer(from: Self.dockSlots[2], to: Self.dockSlots[2], button: 1)
+        try computer.run(Mach5Computer.coreFrequency)
+        let first = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
+        try click(Self.dockSlots[2], computer)
+        let second = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
+        XCTAssertEqual(second.title, "Terminal")
+        XCTAssertNotEqual(first.number, second.number)
+    }
+
+    func testTheDockPutsWhatIsUsedMostFirst() throws {
+        let computer = try startedComputer()
+        XCTAssertEqual(try dockOrder(computer), ["Clock", "Monitor", "Terminal"])
+        func dock() -> [UInt8] { part(picture(computer), x: 500, y: 716, width: 224, height: 60) }
+        // Work in the Terminal, with the pointer away from the dock.
+        computer.input.movePointer(x: 640, y: 300)
+        try computer.run(Mach5Computer.coreFrequency)
+        let before = dock()
+        for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
+        XCTAssertNotEqual(dock(), before)
+        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Monitor"])
+        computer.input.movePointer(x: 640, y: 300)
+
+        // It is remembered from one start to the next.
+        try computer.run(Mach5Computer.coreFrequency * 6)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Dock", computer).contains("Terminal: "))
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Monitor"])
+    }
+
+    func testTheDockLetsThePointerThroughWhereItIsClear() throws {
+        let computer = try startedComputer()
+        // The Monitor goes behind the dock's window but beside its shelf.
+        try move("Monitor", toX: 860, y: 420, computer)
+        try click(window("Terminal", computer).handle, computer)
+        try click((1000, 700), computer)
+        XCTAssertEqual(try title(inFront: computer), "Monitor")
+    }
+
+    func testThePowerSwitchAsksAndSwitchesOff() throws {
+        let computer = try startedComputer()
+        try click(Self.dockSlots[3], computer)
+        let question = try window("Power", computer)
+        try click((question.x + 64, question.y + 32 + 111), computer)
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
+        try click(Self.dockSlots[3], computer)
+        try click((question.x + 266, question.y + 32 + 111), computer)
+        XCTAssertTrue(computer.isPoweredOff)
+    }
+
+    func testTheDesktopOutlivesItsPrograms() throws {
+        let computer = try startedComputer()
         try computer.typeOnKeyboard("exit\n")
         try computer.run(Mach5Computer.coreFrequency)
-        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 1)
-
-        // A program that is killed takes its window with it, and the desktop goes on.
-        let monitor = try output(of: "ps | grep Monitor", computer).split(separator: "\n").first { $0.contains("asleep") }
-        let process = try XCTUnwrap(monitor?.split(separator: " ").first)
-        _ = try output(of: "kill -9 \(process)", computer)
-        try computer.run(Mach5Computer.coreFrequency / 2)
-        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Apps", "Clock", "Terminal"])
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Terminal" })
+        func kill(_ name: String) throws {
+            let line = try output(of: "ps | grep \(name)", computer).split(separator: "\n").first { $0.contains("asleep") }
+            _ = try output(of: "kill -9 \(try XCTUnwrap(line?.split(separator: " ").first))", computer)
+            try computer.run(Mach5Computer.coreFrequency * 2)
+        }
+        // A program that is killed takes its window with it; the dock comes back by itself.
+        try kill("Monitor")
+        XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try kill("dock")
+        try click(Self.dockSlots[2], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
     }
 
     func testTheWheelShowsWhatHasScrolledAway() throws {
@@ -246,7 +324,7 @@ final class ScreenTests: XCTestCase {
         // An open menu goes away when something else is clicked.
         try click(item(1, of: main), computer)
         XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell"])
-        try click((640, 790), computer)
+        try click((1270, 790), computer)
         XCTAssertEqual(try menuTitles(computer), ["Terminal"])
         try click(item(0, of: main), computer)
         try click(item(0, of: menu("Info", computer)), computer)
