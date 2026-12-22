@@ -1,7 +1,7 @@
 import Foundation
 import Mach5Core
 
-/// `Mach5` from a terminal: makes volumes and runs the computer without a window.
+/// `Mach5`: makes volumes, and runs the computer with a window or without one.
 struct CommandLineOptions {
     private var remaining: [String]
     init(_ arguments: [String]) { remaining = arguments }
@@ -23,9 +23,14 @@ struct CommandLineOptions {
 let usage = """
 Mach5 create-volume --from FOLDER --image FILE [--name NAME] [--megabytes N]
 Mach5 verify-volume --image FILE
+Mach5 window --rom FILE --disk FILE
+    Runs in a window, with this Mac's keyboard and mouse.
 Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--interpret]
+          [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE]
     Runs without a window; the serial console is this terminal. --type types TEXT at the
     console once it asks for something, --until stops when TEXT has been printed.
+    One second in, --keys types TEXT on the keyboard and --drag then drags the pointer;
+    --screenshot saves what the display shows at the end as a PNG.
 """
 
 func createVolume(_ options: inout CommandLineOptions) throws {
@@ -47,6 +52,9 @@ func verifyVolume(_ options: inout CommandLineOptions) throws -> Bool {
 func runComputer(_ options: inout CommandLineOptions) throws {
     guard let rom = options.value("--rom"), let disk = options.value("--disk") else { throw EmulationError.configuration(usage) }
     let typed = options.value("--type"), seconds = options.value("--seconds").flatMap(Double.init) ?? .infinity
+    let keys = options.value("--keys")?.replacingOccurrences(of: "\\n", with: "\n"), screenshot = options.value("--screenshot")
+    let drag = options.value("--drag").map { $0.split(separator: ",").compactMap { Int($0) } }
+    if let drag, drag.count != 4 { throw EmulationError.configuration("--drag takes four numbers: from x,y to x,y") }
     let stopText = options.value("--until"), interprets = options.flag("--interpret")
     try options.finish()
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: URL(fileURLWithPath: rom))))
@@ -57,13 +65,26 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     let started = ProcessInfo.processInfo.systemUptime
     let slice = Mach5Computer.coreFrequency / 100
     var guestSeconds = 0.0
+    if keys != nil || drag != nil {
+        try computer.run(Mach5Computer.coreFrequency)
+        guestSeconds = 1
+        if let keys { try computer.typeOnKeyboard(keys) }
+        if let drag { try computer.dragPointer(from: (drag[0], drag[1]), to: (drag[2], drag[3])) }
+    }
     while !computer.isPoweredOff && guestSeconds < seconds {
         try computer.run(slice)
         guestSeconds += 0.01
         if let stopText, computer.console.transcriptText.contains(stopText) { break }
     }
+    if let screenshot { try savePicture(computer.display, to: URL(fileURLWithPath: screenshot)) }
     let elapsed = ProcessInfo.processInfo.systemUptime - started
     FileHandle.standardError.write(Data("\n\(computer.processorSummary)\n\(String(format: "%.2f guest seconds in %.2f, %.0f million instructions a second", guestSeconds, elapsed, Double(computer.cpu.retired) / elapsed / 1e6))\n".utf8))
+}
+
+func runInWindow(_ options: inout CommandLineOptions) throws {
+    guard let rom = options.value("--rom"), let disk = options.value("--disk") else { throw EmulationError.configuration(usage) }
+    try options.finish()
+    try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk))
 }
 
 var options = CommandLineOptions(Array(CommandLine.arguments.dropFirst()))
@@ -72,6 +93,12 @@ do {
     case "create-volume": try createVolume(&options)
     case "verify-volume": if !(try verifyVolume(&options)) { exit(1) }
     case "run": try runComputer(&options)
+    case "window": try runInWindow(&options)
+    case nil:
+        // Opened as an application: build.sh wrote down where its parts are.
+        guard let rom = Bundle.main.object(forInfoDictionaryKey: "Mach5ROM") as? String,
+              let disk = Bundle.main.object(forInfoDictionaryKey: "Mach5Disk") as? String else { print(usage); break }
+        try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk))
     default: print(usage)
     }
 } catch {

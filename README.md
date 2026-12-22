@@ -6,7 +6,9 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume to a shell on the serial console. The desktop is the next piece of work.
+The computer starts X51 from its own volume and shows a shell in a window that the mouse moves by its title. The display, keyboard and mouse work; the desktop is the next piece of work.
+
+![X51 on the Mach5](Docs/first-screen.png)
 
 ## Build and run
 
@@ -14,10 +16,13 @@ Needs Swift 6 and LLVM 18 with `lld` (`brew install llvm@18`).
 
 ```sh
 ./build.sh                      # the emulator, the boot ROM, X51 and its volume
+open .build/Mach5.app           # start it in a window
 swift test -c release           # after ./build.sh
 .build/release/Mach5 run --rom X51/Build/BootROM.bin --disk X51/Build/X51.img \
-    --type 'uname -a\nls -l /\nshutdown\n'
+    --type 'uname -a\nls -l /\nshutdown\n'      # without a window, on the serial console
 ```
+
+The app's volume is `X51/Build/Desktop.img`. Every `./build.sh` makes it new, so files saved in X51 last until the next build. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
 
 ## The computer
 
@@ -38,8 +43,9 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Kernel** (`X51/Kernel`): protected address spaces with copy-on-write `fork`, preemptive processes, signals, pipes, terminals, named ports, shared memory, `poll`. The kernel itself is not preempted.
 * **Strata** (`X51/Strata`): the file system. A volume is a tree of checksummed blocks and nothing in it is overwritten; a change becomes real in one step, when a new volume header is written. So a power cut leaves the last complete state, and keeping an old root keeps the whole volume as it was: a *layer*, readable under `/Layers`. Files have attributes.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
+* **Screen** (`X51/Programs/screen.c`): the display, pointer and keyboard, with a terminal in a window. Its typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ## Tests
 
-The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
+The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.

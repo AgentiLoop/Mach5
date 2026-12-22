@@ -13,7 +13,15 @@ KERNEL_OBJECTS := $(BUILD)/Kernel/Entry.o $(patsubst Kernel/%.c,$(BUILD)/Kernel/
 LIBRARY_OBJECTS := $(BUILD)/Library/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
-all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS)
+all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(BUILD)/Fonts/Meridian
+
+# Drawn by a tool that runs on this Mac.
+$(BUILD)/buildfont: Tools/buildfont.c
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
+$(BUILD)/Fonts/Meridian: $(BUILD)/buildfont
+	@mkdir -p $(@D)
+	$< $@
 
 $(BUILD)/BootROM.elf: $(BUILD)/BootROM/Reset.o $(BUILD)/BootROM/Boot.o BootROM/BootROM.ld
 	$(LINK) -T BootROM/BootROM.ld -o $@ $(filter %.o,$^)

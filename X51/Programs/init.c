@@ -1,4 +1,5 @@
-// The first process: gives the console a shell, and takes in processes whose parents ended.
+// The first process: gives the console a shell and the display its program, and takes in
+// processes whose parents ended.
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,27 +8,34 @@
 #include <unistd.h>
 #include "X51.h"
 
-static int startShell(void) {
+#define DESKTOP_USER 100        // SystemVolume.swift gives /Home to them
+
+static int start(const char *path, char *name, int user, int takesConsole) {
     int process = fork();
     if (process != 0) return process;
     setpgid(0, 0);
-    x51TakeTerminal(0);
+    if (takesConsole) x51TakeTerminal(0);
     setenv("HOME", "/Home", 1);
     setenv("PATH", "/System/Programs:/Apps", 1);
     chdir("/Home");
-    execve("/System/Programs/sh", (char *[]){ "sh", NULL }, environ);
-    perror("/System/Programs/sh");
+    if (user) setuid(user);
+    execve(path, (char *[]){ name, NULL }, environ);
+    perror(path);
     _exit(1);
 }
+
+static int startShell(void) { return start("/System/Programs/sh", "sh", 0, 1); }
+static int startScreen(void) { return start("/System/Programs/screen", "screen", DESKTOP_USER, 0); }
 
 int main(void) {
     open("/dev/console", O_RDWR);
     dup2(0, 1);
     dup2(0, 2);
-    int shell = startShell();
+    int shell = startShell(), screen = startScreen();
     for (;;) {
         int status, process = wait(&status);
         if (process == shell) shell = startShell();
+        else if (process == screen) { sleep(1); screen = startScreen(); }
         else if (process < 0) sleep(1);
     }
 }
