@@ -57,7 +57,7 @@ void kernelRelease(void *memory, size_t byteCount);
 #define USER_STACK_TOP      0xB0000000u
 #define USER_STACK_LIMIT    (8u << 20)
 #define USER_ADDRESS_LIMIT  0xB0000000u
-#define REGION_LIMIT 128
+#define REGION_LIMIT 160
 
 typedef struct Share {
     uint32_t identifier, byteCount, order, holdCount;

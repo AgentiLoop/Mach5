@@ -42,17 +42,31 @@ final class ScreenTests: XCTestCase {
         return ""
     }
 
-    private func windows(_ computer: Mach5Computer) throws -> [ListedWindow] {
-        try output(of: "windows", computer).split(separator: "\n").compactMap { line in
+    private func windows(_ computer: Mach5Computer, menus: Bool = false) throws -> [ListedWindow] {
+        try output(of: menus ? "windows -m" : "windows", computer).split(separator: "\n").compactMap { line in
             let fields = line.dropFirst().split(whereSeparator: { " ,x".contains($0) }).map(String.init)
             let numbers = fields.prefix(6).compactMap(Int.init)
-            guard numbers.count == 6, fields.count == 7 else { return nil }
-            return ListedWindow(isFocused: line.hasPrefix("*"), number: numbers[0], group: numbers[1], x: numbers[2], y: numbers[3], width: numbers[4], height: numbers[5], title: fields[6])
+            guard numbers.count == 6, fields.count >= 7 else { return nil }
+            return ListedWindow(isFocused: line.hasPrefix("*"), number: numbers[0], group: numbers[1], x: numbers[2], y: numbers[3], width: numbers[4], height: numbers[5], title: fields[6...].joined(separator: " "))
         }
     }
 
     private func window(_ title: String, _ computer: Mach5Computer) throws -> ListedWindow {
         try XCTUnwrap(try windows(computer).first { $0.title == title }, "there is no window \(title)")
+    }
+
+    private func menu(_ title: String, _ computer: Mach5Computer) throws -> ListedWindow {
+        try XCTUnwrap(try windows(computer, menus: true).first { $0.title == title }, "there is no menu \(title)")
+    }
+
+    private func menuTitles(_ computer: Mach5Computer) throws -> Set<String> { Set(try windows(computer, menus: true).map(\.title)) }
+
+    /// The middle of a menu's item, counted from 0.
+    private func item(_ row: Int, of menu: ListedWindow) -> (x: Int, y: Int) { (menu.x + 40, menu.y + 26 + row * 24 + 12) }
+
+    private func click(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
+        try computer.click(x: place.x, y: place.y)
+        try computer.run(Mach5Computer.coreFrequency / 2)
     }
 
     /// Drags a window by its title so that its corner comes to (x, y), or where that snaps to.
@@ -122,7 +136,7 @@ final class ScreenTests: XCTestCase {
         try computer.click(x: try window("Monitor", computer).x + 18, y: try window("Monitor", computer).y + 16)
         try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Monitor" }, "the close button did not close")
-        try move("Terminal", toX: 200, y: 150, computer)
+        try move("Terminal", toX: 290, y: 150, computer)
         let terminal = try window("Terminal", computer)
         let size = try window("Clock", computer)
 
@@ -137,12 +151,12 @@ final class ScreenTests: XCTestCase {
         }
 
         // Either takes the other along.
-        try move("Terminal", toX: 260, y: 61, computer)
-        XCTAssertEqual(try window("Terminal", computer).x, 260)
-        XCTAssertEqual(try window("Clock", computer).x, 360)
+        try move("Terminal", toX: 360, y: 61, computer)
+        XCTAssertEqual(try window("Terminal", computer).x, 360)
+        XCTAssertEqual(try window("Clock", computer).x, 460)
         XCTAssertEqual(try window("Clock", computer).y, try window("Terminal", computer).bottom)
-        try move("Clock", toX: 400, y: try window("Clock", computer).y + 30, computer)
-        XCTAssertEqual(try window("Terminal", computer).x, 300)
+        try move("Clock", toX: 470, y: try window("Clock", computer).y + 30, computer)
+        XCTAssertEqual(try window("Terminal", computer).x, 370)
 
         // The rings at the end of the title part them.
         let joined = try window("Clock", computer)
@@ -152,7 +166,7 @@ final class ScreenTests: XCTestCase {
         XCTAssertNotEqual(parted.group, try window("Terminal", computer).group)
         XCTAssertGreaterThan(parted.y, joined.y)
         try move("Clock", toX: 40, y: 500, computer)
-        XCTAssertEqual(try window("Terminal", computer).x, 300)
+        XCTAssertEqual(try window("Terminal", computer).x, 370)
     }
 
     func testAWindowIsResizedByItsCorner() throws {
@@ -207,5 +221,99 @@ final class ScreenTests: XCTestCase {
         computer.input.scroll(lines: 40)
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertEqual(text(), atEnd)
+    }
+
+    // Terminal's main menu: Info, Shell (New Terminal, Interrupt, Close), View (Clear, Large Text), Quit.
+
+    func testMenusOpenAndTheirItemsWork() throws {
+        let computer = try startedComputer()
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        let main = try menu("Terminal", computer)
+        try click(item(1, of: main), computer)
+        let shell = try menu("Shell", computer)
+        XCTAssertEqual([shell.x, shell.y], [main.right, main.y + 24])
+        XCTAssertTrue(try window("Terminal", computer).isFocused, "a menu took the keys away")
+        // Another menu takes its place; the same item again closes it.
+        try click(item(2, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "View"])
+        try click(item(2, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        // Press, through to an item of the next menu, and let go.
+        try computer.dragPointer(from: item(1, of: main), to: item(0, of: shell))
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        // An open menu goes away when something else is clicked.
+        try click(item(1, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell"])
+        try click((640, 790), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        try click(item(0, of: main), computer)
+        try click(item(0, of: menu("Info", computer)), computer)
+        XCTAssertTrue(try window("About Terminal", computer).isFocused)
+    }
+
+    func testKeysWithCommandPerformMenuItems() throws {
+        let computer = try startedComputer()
+        func press(_ usage: UInt32) throws {
+            computer.input.key(usage: usage, down: true, modifiers: 8)
+            computer.input.key(usage: usage, down: false, modifiers: 8)
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        try press(0x11) // n
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
+        try press(0x1A) // w
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 1)
+        try press(0x1D) // z: no item, and no letter for the shell either
+        try computer.typeOnKeyboard("echo fine > keys\n")
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertTrue(try output(of: "cat /Home/keys", computer).contains("fine\n"))
+    }
+
+    func testATornOffMenuStaysAndComesBack() throws {
+        let computer = try startedComputer()
+        let main = try menu("Terminal", computer)
+        try click(item(1, of: main), computer)
+        let attached = try menu("Shell", computer)
+        // Pressing its title without moving leaves it hanging.
+        try click((attached.x + 30, attached.y + 13), computer)
+        try click(item(1, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+
+        try click(item(1, of: main), computer)
+        try computer.dragPointer(from: (attached.x + 30, attached.y + 13), to: (430, 653))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let torn = try menu("Shell", computer)
+        XCTAssertEqual([torn.x, torn.y], [400, 640])
+        // It stays while the main menu shows others, and its items work without closing it.
+        try click(item(2, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell", "View"])
+        try click(item(0, of: torn), computer)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
+        // The new Terminal remembers where the menu was put. Menus belong to the program in front.
+        XCTAssertEqual(try windows(computer, menus: true).filter { $0.title == "Shell" }.map { [$0.x, $0.y] }, [[400, 640]])
+        try click(window("Clock", computer).handle, computer)
+        XCTAssertEqual(try menuTitles(computer), ["Clock"])
+        try click((800, 530), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell"])
+        // Its dot puts it away for good.
+        try click((torn.right - 15, torn.y + 13), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        XCTAssertFalse(try output(of: "attr /Home/.desktop/Terminal", computer).contains("menu.Shell"))
+    }
+
+    func testTheMainMenuGoesWhereItIsPutForEveryProgram() throws {
+        let computer = try startedComputer()
+        let main = try menu("Terminal", computer)
+        try click(item(1, of: main), computer)
+        try computer.dragPointer(from: (main.x + 30, main.y + 13), to: (80, 613))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let moved = try menu("Terminal", computer), shell = try menu("Shell", computer)
+        XCTAssertEqual([moved.x, moved.y], [50, 600])
+        XCTAssertEqual([shell.x, shell.y], [moved.right, moved.y + 24], "the open menu was left behind")
+        try click(window("Clock", computer).handle, computer)
+        let other = try menu("Clock", computer)
+        XCTAssertEqual([other.x, other.y], [50, 600])
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/windowserver mainMenu", computer).contains("50 600"))
     }
 }

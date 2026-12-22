@@ -13,11 +13,13 @@
 enum WindowMessageKind {
     // From a program. `window` is a number of the program's own choosing.
     WindowOpen = 1,         // value: share; detail: style; x, y (WINDOW_ANYWHERE); width, height; text: title
+                            // attached menus: the menu they hang from in the high half of detail; y: how far down it
     WindowClose,
     WindowRetitle,          // text
     WindowContents,         // value: a new share; width, height
     WindowChanged,          // x, y, width, height
-    WindowList,             // answered with a WindowListed for each window and one with window 0
+    WindowList,             // value: 1 for the menus in sight instead of the windows; answered with a
+                            // WindowListed for each and one with window 0
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
@@ -29,13 +31,22 @@ enum WindowMessageKind {
     WindowCloseWanted,
     WindowSizeWanted,       // width, height; answered with WindowContents of any size
     WindowShown,
+    WindowTornOff,          // an attached menu was pulled away and now stands by itself
+    WindowMoved,            // a menu was put down at x, y
     WindowListed            // window: its serial number; value: its group; detail: focused; x, y, width, height; text
 };
 
-enum WindowStyle { WindowStyleResizable = 1, WindowStyleStays = 2 /* has no close button */ };
+enum WindowStyle {
+    WindowStyleResizable = 1,
+    WindowStyleStays = 2,       // has no close button
+    WindowStyleMenu = 4,        // floats above the windows while its program has the focus, and never takes it
+    WindowStyleAttached = 8     // a menu hanging from another one until it is torn off
+};
+// A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.
 
 #define WINDOW_ANYWHERE (-32768)
-#define WINDOW_SMALLEST 48
+#define WINDOW_SMALLEST 48     // for a window that can be resized
+#define WINDOW_LEAST 16
 #define WINDOW_LARGEST 2048
 
 struct WindowMessage {

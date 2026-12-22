@@ -126,7 +126,7 @@ static void showWindow(Window *window) {
         drawWindow(window);
         message.kind = WindowOpen;
         message.value = window->surface.share;
-        message.detail = window->style;
+        message.detail = window->style | window->hangsFrom << 16;
         message.x = window->x; message.y = window->y; message.width = window->width; message.height = window->height;
         strlcpy(message.text, window->title, sizeof message.text);
         window->isOpen = 1;
@@ -184,7 +184,9 @@ static void handleMessage(const struct WindowMessage *message) {
     while (window && window->number != message->window) window = window->next;
     if (!window) return;
     switch (message->kind) {
-    case WindowKeyDown: if (window->keyPressed) window->keyPressed(window, message->value, message->detail); break;
+    case WindowKeyDown:
+        if (message->detail & X51_MODIFIER_COMMAND && performMenuKey(message->value)) break;
+        if (window->keyPressed) window->keyPressed(window, message->value, message->detail); break;
     case WindowPointerMoved: case WindowPointerLeft: case WindowButtonDown: case WindowButtonUp: handlePointer(window, message); break;
     case WindowScrolled: if (window->scrolled) window->scrolled(window, (int)message->value); break;
     case WindowFocusChanged:
@@ -194,6 +196,8 @@ static void handleMessage(const struct WindowMessage *message) {
     case WindowCloseWanted: if (window->closeWanted) window->closeWanted(window); else closeWindow(window); break;
     case WindowSizeWanted: takeSize(window, message->width, message->height); break;
     case WindowShown: window->awaitsShown = 0; break;
+    case WindowTornOff: if (window->tornOff) window->tornOff(window); break;
+    case WindowMoved: if (window->moved) window->moved(window, message->x, message->y); break;
     default: break;
     }
 }
@@ -245,8 +249,13 @@ static int runTimers(void) {
     return shortest;
 }
 
+static int hasWindowsOfItsOwn(void) {
+    for (Window *window = allWindows; window; window = window->next) if (!window->isAuxiliary) return 1;
+    return 0;
+}
+
 void runApplication(void) {
-    while (allWindows) {
+    while (hasWindowsOfItsOwn()) {
         int timeout = runTimers();
         for (Window *window = allWindows; window; window = window->next) if (window->isStale && !window->awaitsShown) showWindow(window);
         struct X51PollEntry entries[1 + WATCH_LIMIT] = { { server, X51_POLL_READ, 0 } };
@@ -269,6 +278,7 @@ int textForKey(uint32_t usage, uint32_t modifiers, char text[8]) {
     static const char keypad[] = "/*-+\r1234567890.";                            // usages 54 ... 63
     int isShifted = (modifiers & X51_MODIFIER_SHIFT) != 0;
     const char *sequence = NULL;
+    if (modifiers & X51_MODIFIER_COMMAND) return 0;
     if (usage >= 0x04 && usage <= 0x1D) {
         text[0] = (char)('a' + usage - 0x04);
         if (modifiers & X51_MODIFIER_CONTROL) text[0] -= 'a' - 1;

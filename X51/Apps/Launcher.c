@@ -23,6 +23,9 @@ static void launch(Window *window, Button *button) {
     if (status < 0) fprintf(stderr, "Launcher: %s: %s\n", path, strerror(-status));
 }
 
+static void restartMachine(MenuItem *item) { x51SwitchPower(X51PowerRestart); }
+static void switchOff(MenuItem *item) { x51SwitchPower(X51PowerOff); }
+
 static int compareNames(const void *left, const void *right) { return strcmp(left, right); }
 
 int main(void) {
@@ -43,6 +46,10 @@ int main(void) {
     window->y = 0;
     window->draw = drawPanel;
     for (int index = 0; index < nameCount; index++) addButton(window, GAP, GAP + index * (BUTTON_HEIGHT + GAP), BUTTON_WIDTH, BUTTON_HEIGHT, names[index], launch)->tag = index;
+    Menu *menu = createMainMenu("Apps", "Starts the programs in /Apps."), *machine = addSubmenu(menu, "Machine");
+    addMenuItem(machine, "Restart", 0, restartMachine);
+    addMenuItem(machine, "Switch Off", 0, switchOff);
+    showMainMenu(menu);
     runApplication();
     return 0;
 }

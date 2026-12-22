@@ -6,7 +6,7 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Still to come: tear-off menus, the dock, and files on the desktop.
+The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. Still to come: the dock, and files on the desktop.
 
 ![X51 on the Mach5](Docs/desktop.png)
 
@@ -44,7 +44,7 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Strata** (`X51/Strata`): the file system. A volume is a tree of checksummed blocks and nothing in it is overwritten; a change becomes real in one step, when a new volume header is written. So a power cut leaves the last complete state, and keeping an old root keeps the whole volume as it was: a *layer*, readable under `/Layers`. Files have attributes.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
-* **Toolkit** (`X51/Toolkit`): windows, buttons, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
+* **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
 * **Apps** (`X51/Apps`): Terminal, Clock, Monitor and the Launcher that starts them.
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
@@ -53,7 +53,14 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * The title is a button: hold it and drag. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
 * The bottom right corner resizes; the red dot closes.
-* `windows` lists them from any shell.
+* `windows` lists them from any shell; `windows -m` lists the menus in sight.
+
+### Menus
+
+* The program in front has its main menu on the screen, at the top left until it is dragged elsewhere; every program's main menu then goes there.
+* Click an item to open its menu, or press and slide through to an item and let go.
+* Drag an open menu by its title to tear it off. It stays there, works with one click, and is back in the same place the next time the program starts. The red dot puts it away.
+* The letter beside an item performs it with Command.
 
 ## Tests
 

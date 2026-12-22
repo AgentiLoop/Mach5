@@ -10,6 +10,7 @@
 #define TEXT_MARGIN 10
 
 static Window *window;
+static const Font *cellFont = &smallFont;
 
 // MARK: - The terminal's text
 
@@ -122,18 +123,18 @@ static void drawTerminal(Window *shown) {
             lastRow = row;
             uint32_t ink = palette[cell >> CELL_COLOR_SHIFT & 7], paper = PAPER;
             if (cell & CELL_REVERSED) { paper = shown->isFocused ? ink : 0xFF6B7789; ink = PAPER; }
-            int x = TEXT_MARGIN + column * smallFont.cellWidth, y = TEXT_MARGIN + row * smallFont.cellHeight;
-            fill(&shown->surface, x, y, smallFont.cellWidth, smallFont.cellHeight, paper);
-            drawCell(&smallFont, &shown->surface, x, y, cell & 0xFF, ink);
+            int x = TEXT_MARGIN + column * cellFont->cellWidth, y = TEXT_MARGIN + row * cellFont->cellHeight;
+            fill(&shown->surface, x, y, cellFont->cellWidth, cellFont->cellHeight, paper);
+            drawCell(cellFont, &shown->surface, x, y, cell & 0xFF, ink);
         }
     }
-    if (!shown->needsEverything) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * smallFont.cellHeight, shown->width, (lastRow - firstRow + 1) * smallFont.cellHeight };
+    if (!shown->needsEverything) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * cellFont->cellHeight, shown->width, (lastRow - firstRow + 1) * cellFont->cellHeight };
 }
 
 static void fitCells(Window *shown, int *width, int *height) {
     // The glass between the last whole cell and the edge stays empty: a snapped edge fits exactly.
-    if (*width > 2 * TEXT_MARGIN + MOST_COLUMNS * smallFont.cellWidth) *width = 2 * TEXT_MARGIN + MOST_COLUMNS * smallFont.cellWidth;
-    if (*height > 2 * TEXT_MARGIN + MOST_ROWS * smallFont.cellHeight) *height = 2 * TEXT_MARGIN + MOST_ROWS * smallFont.cellHeight;
+    if (*width > 2 * TEXT_MARGIN + MOST_COLUMNS * cellFont->cellWidth) *width = 2 * TEXT_MARGIN + MOST_COLUMNS * cellFont->cellWidth;
+    if (*height > 2 * TEXT_MARGIN + MOST_ROWS * cellFont->cellHeight) *height = 2 * TEXT_MARGIN + MOST_ROWS * cellFont->cellHeight;
 }
 
 static int controller = -1, shellProcess;
@@ -147,8 +148,8 @@ static void tellShellTheSize(void) {
 }
 
 static void takeNewSize(Window *shown) {
-    int newRows = (shown->height - 2 * TEXT_MARGIN) / smallFont.cellHeight;
-    columnCount = (shown->width - 2 * TEXT_MARGIN) / smallFont.cellWidth;
+    int newRows = (shown->height - 2 * TEXT_MARGIN) / cellFont->cellHeight;
+    columnCount = (shown->width - 2 * TEXT_MARGIN) / cellFont->cellWidth;
     // The line being typed on stays in sight; a taller window shows lines from before.
     if (cursorRow >= newRows) { firstLine += cursorRow - newRows + 1; cursorRow = newRows - 1; }
     for (int row = rowCount; row < newRows; row++) {
@@ -213,6 +214,42 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
 
 static void blinkCaret(void) { caretIsOn = !caretIsOn; if (window->isFocused) redrawWindow(window); }
 
+// MARK: - The menu
+
+static void openAnother(MenuItem *item) { launchProgram("/Apps/Terminal"); }
+static void clearScreen(MenuItem *item) { write(controller, "\f", 1); }
+static void interruptProgram(MenuItem *item) { write(controller, "\x03", 1); }
+static void closeTerminal(MenuItem *item) { closeWindow(window); }
+
+static void useLargeText(int isLarge) {
+    cellFont = isLarge ? &textFont : &smallFont;
+    if (!window->isOpen) return;
+    takeNewSize(window);
+    window->needsEverything = 1;
+    redrawWindow(window);
+}
+
+static void switchTextSize(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    redrawMenu(item->menu);
+    useLargeText(item->isChecked);
+    saveSetting("Terminal", "largeText", item->isChecked ? "yes" : "no");
+}
+
+static void prepareMenu(void) {
+    char setting[8];
+    Menu *menu = createMainMenu("Terminal", "A shell in a window.");
+    Menu *shell = addSubmenu(menu, "Shell"), *view = addSubmenu(menu, "View");
+    addMenuItem(shell, "New Terminal", 'n', openAnother);
+    addMenuItem(shell, "Interrupt", 0, interruptProgram);
+    addMenuItem(shell, "Close", 'w', closeTerminal);
+    addMenuItem(view, "Clear", 'k', clearScreen);
+    MenuItem *large = addMenuItem(view, "Large Text", 't', switchTextSize);
+    addMenuItem(menu, "Quit", 0, quitProgram);
+    if (loadSetting("Terminal", "largeText", setting, sizeof setting) > 0 && strcmp(setting, "yes") == 0) { large->isChecked = 1; useLargeText(1); }
+    showMainMenu(menu);
+}
+
 int main(void) {
     startApplication();
     for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
@@ -225,6 +262,7 @@ int main(void) {
     window->keyPressed = pressKey;
     window->scrolled = scrollBy;
     window->focusChanged = redrawWindow;
+    prepareMenu();
     startShell();
     watchDescriptor(controller, readShell);
     repeatEvery(500, blinkCaret);

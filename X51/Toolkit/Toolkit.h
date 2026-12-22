@@ -36,6 +36,8 @@ struct Window {
     int smallestWidth, smallestHeight;
     Surface surface;
     int isFocused;
+    int isAuxiliary;                    // does not keep the program running
+    uint32_t hangsFrom;                 // attached menus: the number of the other menu
     int needsEverything;                // draw must draw it all: the surface is new
     void *context;
 
@@ -49,6 +51,8 @@ struct Window {
     void (*resized)(Window *window);    // before the first drawing at a new size
     void (*focusChanged)(Window *window);
     void (*closeWanted)(Window *window);    // NULL: it closes
+    void (*tornOff)(Window *window);
+    void (*moved)(Window *window, int x, int y);
 
     Button *buttons, *trackedButton;
     int isOpen, isStale, awaitsShown;
@@ -68,8 +72,48 @@ Button *addButton(Window *window, int x, int y, int width, int height, const cha
 void watchDescriptor(int descriptor, void (*ready)(int descriptor));
 // Calls `action` every so many milliseconds.
 void repeatEvery(uint32_t milliseconds, void (*action)(void));
-// Until the last window has closed.
+// Until the last window that is not auxiliary has closed.
 void runApplication(void);
+
+// MARK: Menus (Menu.c)
+//
+// A program has one main menu; its items lead to further menus, which can be torn off and
+// left anywhere. They come back there when the program is started again.
+
+typedef struct Menu Menu;
+typedef struct MenuItem {
+    char title[32];
+    char key;                           // with Command; 0: none
+    void (*action)(struct MenuItem *item);
+    Menu *menu, *submenu;               // the menu it is in; the one it leads to
+    int isChecked, isDisabled;
+    int tag;                            // for the program's own use
+    struct MenuItem *next;
+} MenuItem;
+struct Menu {
+    char title[WINDOW_LONGEST_TITLE + 1];
+    MenuItem *items;
+    Menu *parent;
+    Window *attached, *standing;        // hanging from its parent; the main menu, or torn off
+};
+
+// The main menu, with an Info menu in it that tells about the program.
+Menu *createMainMenu(const char *programName, const char *description);
+Menu *addSubmenu(Menu *menu, const char *title);
+MenuItem *addMenuItem(Menu *menu, const char *title, char key, void (*action)(MenuItem *item));
+void redrawMenu(Menu *menu);            // after changing an item
+// Once every item is there: shows the menu, and those that were torn off last time.
+void showMainMenu(Menu *menu);
+void quitProgram(MenuItem *item);       // for a Quit item
+// Performs the item with that key, if there is one. The toolkit's loop calls this.
+int performMenuKey(uint32_t usage);
+
+// MARK: Settings: attributes of the file .desktop/OWNER in the user's home
+
+// The value's length, or a negated X51Error. The text ends with a zero byte.
+int loadSetting(const char *owner, const char *name, char *value, int capacity);
+void saveSetting(const char *owner, const char *name, const char *value);
+void forgetSetting(const char *owner, const char *name);
 
 // The bytes a key sends to a program on a terminal; how many, up to 7.
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);

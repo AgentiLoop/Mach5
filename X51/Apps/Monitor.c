@@ -9,6 +9,7 @@
 #define PROCESS_LIMIT 128
 
 static Window *window;
+static int sortsByMemory;
 static int history[HISTORY_LENGTH];     // percent, newest last
 static struct { int32_t process; uint32_t milliseconds; } before[PROCESS_LIMIT];
 static int beforeCount;
@@ -18,6 +19,10 @@ static uint32_t lastSampleTime;
 static struct X51SystemInformation machine;
 static struct X51VolumeInformation volume;
 
+static int compareMemory(const void *left, const void *right) {
+    uint32_t leftSize = *(const uint32_t *)((const char *)left + 36), rightSize = *(const uint32_t *)((const char *)right + 36);
+    return leftSize < rightSize ? 1 : leftSize > rightSize ? -1 : 0;
+}
 static int comparePercent(const void *left, const void *right) { return *(const int *)((const char *)right + 32) - *(const int *)((const char *)left + 32); }
 
 static void takeSample(void) {
@@ -38,7 +43,7 @@ static void takeSample(void) {
     }
     beforeCount = count > 0 ? count : 0;
     for (int index = 0; index < beforeCount; index++) { before[index].process = processes[index].process; before[index].milliseconds = processes[index].processorMilliseconds; }
-    if (busiestCount) qsort(busiest, (size_t)busiestCount, sizeof busiest[0], comparePercent);
+    if (busiestCount) qsort(busiest, (size_t)busiestCount, sizeof busiest[0], sortsByMemory ? compareMemory : comparePercent);
     memmove(history, history + 1, sizeof history - sizeof history[0]);
     int percent = (int)((uint32_t)total * 100 / elapsed);
     history[HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
@@ -86,6 +91,12 @@ static void drawMonitor(Window *shown) {
     }
 }
 
+static void switchOrder(MenuItem *item) {
+    item->isChecked = sortsByMemory = !sortsByMemory;
+    redrawMenu(item->menu);
+    takeSample();
+}
+
 int main(void) {
     struct X51DisplayInformation display;
     startApplication();
@@ -93,9 +104,13 @@ int main(void) {
     window = createWindow("Monitor", 300, 340, WindowStyleResizable);
     window->smallestWidth = 240;
     window->smallestHeight = 200;
-    window->x = (int)display.width - 460;
+    window->x = (int)display.width - 380;
     window->y = 360;
     window->draw = drawMonitor;
+    Menu *menu = createMainMenu("Monitor", "What the machine is doing."), *view = addSubmenu(menu, "View");
+    addMenuItem(view, "Largest First", 'l', switchOrder);
+    addMenuItem(menu, "Quit", 0, quitProgram);
+    showMainMenu(menu);
     takeSample();
     repeatEvery(1000, takeSample);
     runApplication();
