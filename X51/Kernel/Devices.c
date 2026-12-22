@@ -61,7 +61,11 @@ static int runVaultCommand(uint32_t command, uint32_t firstBlock, uint32_t block
 }
 
 static void handleVaultInterrupt(void) {
-    vaultResult = readBoardRegister(VAULT_BASE, VAULT_STATUS);
+    // The line falls a moment after the answer is taken, so the same interrupt can come twice.
+    // The second time there is no answer, or a new command is still running.
+    uint32_t status = readBoardRegister(VAULT_BASE, VAULT_STATUS);
+    if (!(status & (VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED))) return;
+    vaultResult = status;
     writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
     wakeSleepers((const void *)&vaultResult);
 }

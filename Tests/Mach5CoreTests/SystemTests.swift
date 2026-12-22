@@ -65,6 +65,15 @@ final class SystemTests: XCTestCase {
         try run(computer, until: "[kept words] [here]")
     }
 
+    /// The drive answers at another moment every time; no answer may be missed.
+    func testStartingAtManyDifferentMoments() throws {
+        for delay in 0..<60 {
+            let computer = try computer(disk: try copyOfDisk())
+            computer.console.type(String(repeating: "true;", count: delay % 12) + "sleep 0.\(100 + delay * 7); cat /System/Programs/sh | wc -c; ls /System/Programs | wc -l; echo rea''dy\n")
+            try run(computer, until: "ready\n", seconds: 4)
+        }
+    }
+
     /// The machine is stopped dead while programs are busy with files. The volume is sound
     /// every time, and X51 starts from it.
     func testPowerCutsWhileFilesAreChanging() throws {

@@ -1,91 +1,8 @@
 import XCTest
 @testable import Mach5Core
 
-/// X51's desktop used as a person would: by the display, the keyboard and the mouse. The
-/// `windows` command, run on the serial console, tells where the windows are.
-final class ScreenTests: XCTestCase {
-    private struct ListedWindow: Equatable {
-        var isFocused: Bool, number: Int, group: Int, x: Int, y: Int, width: Int, height: Int, title: String
-        var right: Int { x + width }
-        var bottom: Int { y + height }
-        /// A place on the title button.
-        var handle: (x: Int, y: Int) { (x + width / 2, y + 16) }
-    }
-
-    private var disk: URL?
-
-    override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
-
-    private func startedComputer() throws -> Mach5Computer {
-        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
-        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
-        try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
-        disk = copy
-        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
-        try computer.storage.attach(image: copy)
-        computer.compilesBlocks = true
-        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
-        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
-        return computer
-    }
-
-    /// What a command prints on the serial console.
-    private func output(of command: String, _ computer: Mach5Computer) throws -> String {
-        let start = computer.console.transcript.count
-        computer.console.type(command + "; echo fin''ished\n")
-        for _ in 0..<500 {
-            try computer.run(Mach5Computer.coreFrequency / 100)
-            let text = String(decoding: computer.console.transcript[start...], as: UTF8.self)
-            if let end = text.range(of: "finished\n") { return String(text[..<end.lowerBound]) }
-        }
-        XCTFail("\(command) did not finish:\n\(computer.console.transcriptText.suffix(2000))")
-        return ""
-    }
-
-    private func windows(_ computer: Mach5Computer, menus: Bool = false) throws -> [ListedWindow] {
-        try output(of: menus ? "windows -m" : "windows", computer).split(separator: "\n").compactMap { line in
-            let fields = line.dropFirst().split(whereSeparator: { " ,x".contains($0) }).map(String.init)
-            let numbers = fields.prefix(6).compactMap(Int.init)
-            guard numbers.count == 6, fields.count >= 7 else { return nil }
-            return ListedWindow(isFocused: line.hasPrefix("*"), number: numbers[0], group: numbers[1], x: numbers[2], y: numbers[3], width: numbers[4], height: numbers[5], title: fields[6...].joined(separator: " "))
-        }
-    }
-
-    private func window(_ title: String, _ computer: Mach5Computer) throws -> ListedWindow {
-        try XCTUnwrap(try windows(computer).first { $0.title == title }, "there is no window \(title)")
-    }
-
-    private func menu(_ title: String, _ computer: Mach5Computer) throws -> ListedWindow {
-        try XCTUnwrap(try windows(computer, menus: true).first { $0.title == title }, "there is no menu \(title)")
-    }
-
-    private func menuTitles(_ computer: Mach5Computer) throws -> Set<String> { Set(try windows(computer, menus: true).map(\.title)) }
-
-    /// The middle of a menu's item, counted from 0.
-    private func item(_ row: Int, of menu: ListedWindow) -> (x: Int, y: Int) { (menu.x + 40, menu.y + 26 + row * 24 + 12) }
-
-    private func click(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
-        try computer.click(x: place.x, y: place.y)
-        try computer.run(Mach5Computer.coreFrequency / 2)
-    }
-
-    /// Drags a window by its title so that its corner comes to (x, y), or where that snaps to.
-    private func move(_ title: String, toX x: Int, y: Int, button: UInt32 = 0, _ computer: Mach5Computer) throws {
-        let window = try window(title, computer), handle = window.handle
-        try computer.dragPointer(from: handle, to: (handle.x + x - window.x, handle.y + y - window.y), button: button)
-        try computer.run(Mach5Computer.coreFrequency / 2)
-    }
-
-    private func picture(_ computer: Mach5Computer) -> [UInt8] {
-        var pixels = [UInt8](repeating: 0, count: computer.display.width * computer.display.height * 4)
-        computer.display.copyPicture(into: &pixels)
-        return pixels
-    }
-
-    private func part(_ picture: [UInt8], x: Int, y: Int, width: Int, height: Int) -> [UInt8] {
-        (y..<y + height).flatMap { row in picture[(row * 1280 + x) * 4 ..< (row * 1280 + x + width) * 4] }
-    }
-
+/// Windows, menus and the dock.
+final class ScreenTests: DesktopTestCase {
     func testKeysReachTheShellInTheWindow() throws {
         let computer = try startedComputer()
         XCTAssertGreaterThan(Set(picture(computer)).count, 50, "the display is blank")
@@ -185,23 +102,11 @@ final class ScreenTests: XCTestCase {
         XCTAssertGreaterThan(try window("Terminal", computer).width, 180)
     }
 
-    // The dock: Clock, Monitor and Terminal in the order of use, then the power switch.
-
-    private static let dockSlots = [540, 612, 684, 770].map { (x: $0, y: 745) }
-
-    private func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
-
-    /// The programs by the dock's places, found by clicking each; every one must be running.
-    private func dockOrder(_ computer: Mach5Computer) throws -> [String] {
-        try Self.dockSlots.prefix(3).map { slot in
-            try click(slot, computer)
-            return try XCTUnwrap(try title(inFront: computer))
-        }
-    }
-
     func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
-        XCTAssertEqual(try dockOrder(computer), ["Clock", "Monitor", "Terminal"])
+        XCTAssertEqual(try dockOrder(computer), ["Clock", "Home", "Monitor", "Terminal"])
+        try click(Self.dockSlots[1], computer)
+        try click((try window("Home", computer).x + 18, try window("Home", computer).y + 16), computer)
         // One that is not running starts, and only once however often it is clicked.
         let clock = try window("Clock", computer)
         try click((clock.x + 18, clock.y + 16), computer)
@@ -212,11 +117,11 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(try windows(computer).filter { $0.title == "Clock" }.count, 1)
         XCTAssertEqual(try title(inFront: computer), "Clock")
         // The other button starts one more; clicks then go from one to the next.
-        try computer.dragPointer(from: Self.dockSlots[2], to: Self.dockSlots[2], button: 1)
+        try computer.dragPointer(from: Self.dockSlots[3], to: Self.dockSlots[3], button: 1)
         try computer.run(Mach5Computer.coreFrequency)
         let first = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
-        try click(Self.dockSlots[2], computer)
+        try click(Self.dockSlots[3], computer)
         let second = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(second.title, "Terminal")
         XCTAssertNotEqual(first.number, second.number)
@@ -224,15 +129,15 @@ final class ScreenTests: XCTestCase {
 
     func testTheDockPutsWhatIsUsedMostFirst() throws {
         let computer = try startedComputer()
-        XCTAssertEqual(try dockOrder(computer), ["Clock", "Monitor", "Terminal"])
-        func dock() -> [UInt8] { part(picture(computer), x: 500, y: 716, width: 224, height: 60) }
+        XCTAssertEqual(try dockOrder(computer), ["Clock", "Home", "Monitor", "Terminal"])
+        func dock() -> [UInt8] { part(picture(computer), x: 450, y: 716, width: 294, height: 60) }
         // Work in the Terminal, with the pointer away from the dock.
         computer.input.movePointer(x: 640, y: 300)
         try computer.run(Mach5Computer.coreFrequency)
         let before = dock()
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertNotEqual(dock(), before)
-        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Monitor"])
+        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Home", "Monitor"])
         computer.input.movePointer(x: 640, y: 300)
 
         // It is remembered from one start to the next.
@@ -241,7 +146,7 @@ final class ScreenTests: XCTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Monitor"])
+        XCTAssertEqual(try dockOrder(computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {
@@ -255,11 +160,11 @@ final class ScreenTests: XCTestCase {
 
     func testThePowerSwitchAsksAndSwitchesOff() throws {
         let computer = try startedComputer()
-        try click(Self.dockSlots[3], computer)
+        try click(Self.dockSlots[4], computer)
         let question = try window("Power", computer)
         try click((question.x + 64, question.y + 32 + 111), computer)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
-        try click(Self.dockSlots[3], computer)
+        try click(Self.dockSlots[4], computer)
         try click((question.x + 266, question.y + 32 + 111), computer)
         XCTAssertTrue(computer.isPoweredOff)
     }
@@ -279,7 +184,7 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
         try computer.run(Mach5Computer.coreFrequency * 2)
         try kill("dock")
-        try click(Self.dockSlots[2], computer)
+        try click(Self.dockSlots[3], computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
     }
@@ -324,7 +229,7 @@ final class ScreenTests: XCTestCase {
         // An open menu goes away when something else is clicked.
         try click(item(1, of: main), computer)
         XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell"])
-        try click((1270, 790), computer)
+        try click(try XCTUnwrap(try windows(computer).first(where: \.isFocused)).handle, computer)
         XCTAssertEqual(try menuTitles(computer), ["Terminal"])
         try click(item(0, of: main), computer)
         try click(item(0, of: menu("Info", computer)), computer)

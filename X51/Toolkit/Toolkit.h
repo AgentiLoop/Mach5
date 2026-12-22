@@ -53,6 +53,11 @@ struct Window {
     void (*closeWanted)(Window *window);    // NULL: it closes
     void (*tornOff)(Window *window);
     void (*moved)(Window *window, int x, int y);
+    void (*carriedOver)(Window *window, int x, int y, const char *payload);
+    void (*carriedAway)(Window *window);
+    void (*dropped)(Window *window, int x, int y, const char *payload);
+    void (*carryEnded)(Window *window);
+    void (*reopenWanted)(Window *window);
 
     Button *buttons, *trackedButton;
     int isAnimating;                    // draw is called again for the next frame
@@ -125,5 +130,19 @@ void tellServer(enum WindowMessageKind kind, const char *text);
 void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
 int launchProgram(const char *path);
+
+// MARK: Carrying files from window to window
+
+// Hands what the pointer has hold of to the server: the picture, which is given up, the
+// pointer's place in it, and a payload as WindowProtocol.h describes. 0 or a negated X51Error.
+int beginCarry(Window *window, Surface picture, int x, int y, const char *payload);
+// Reads one line of a payload; where the next begins, or NULL when there is none left.
+const char *nextCarried(const char *payload, int *x, int *y, char path[X51_LONGEST_PATH]);
+
+// MARK: Files and directories (FileTree.c). 0, or a negated X51Error.
+
+// With everything inside, attributes and times. `to` must not exist.
+int copyTree(const char *from, const char *to);
+int removeTree(const char *path);
 
 #endif

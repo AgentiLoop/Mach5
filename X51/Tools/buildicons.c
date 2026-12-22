@@ -29,6 +29,15 @@ static double lineDistance(const double *shape, double x, double y) {
     double along = length > 0 ? fmin(fmax(((x - shape[0]) * dx + (y - shape[1]) * dy) / length, 0), 1) : 0;
     return hypot(x - shape[0] - along * dx, y - shape[1] - along * dy) - shape[4] / 2;
 }
+// number of corners, then x, y of each
+static double polygonDistance(const double *shape, double x, double y) {
+    int corners = (int)shape[0], isInside = 0;
+    for (int index = 0, last = corners - 1; index < corners; last = index++) {
+        const double *a = shape + 1 + index * 2, *b = shape + 1 + last * 2;
+        if ((a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) isInside = !isInside;
+    }
+    return isInside ? -1 : 1;
+}
 // center x, y, radius, width, half the angle left open at the top
 static double ringDistance(const double *shape, double x, double y) {
     double dx = x - shape[0], dy = y - shape[1];
@@ -54,6 +63,8 @@ static void draw(Distance distance, const double *shape, Paint top, Paint bottom
 static void box(double x, double y, double width, double height, double radius, Paint top, Paint bottom) { draw(boxDistance, (double[]){ x, y, width, height, radius }, top, bottom); }
 static void line(double fromX, double fromY, double toX, double toY, double width, Paint color) { draw(lineDistance, (double[]){ fromX, fromY, toX, toY, width }, color, color); }
 static void ring(double x, double y, double radius, double width, double opening, Paint color) { draw(ringDistance, (double[]){ x, y, radius, width, opening }, color, color); }
+
+#define polygon(top, bottom, corners, ...) draw(polygonDistance, (double[]){ corners, __VA_ARGS__ }, top, bottom)
 
 // The tile every program's icon stands on.
 static void tile(uint32_t top, uint32_t bottom) {
@@ -106,7 +117,63 @@ static void drawProgram(void) {
     }
 }
 
+static void drawFiles(void) {
+    tile(0xF0B45C, 0x8A4B1C);
+    box(11, 11, 42, 41, 6, paint(0x2A1606, 0.75), paint(0x2A1606, 0.75));
+    for (int drawer = 0; drawer < 3; drawer++) {
+        double y = 13.5 + drawer * 12.6;
+        box(13.5, y, 37, 10.6, 3, paint(0xFFF3DC, 1), paint(0xE8C48C, 1));
+        box(26, y + 3.6, 12, 3.4, 1.7, paint(0x7A451C, 1), paint(0x7A451C, 1));
+    }
+}
+
+static void drawFolder(void) {
+    memset(picture, 0, sizeof picture);
+    box(5, 13, 54, 43, 7, paint(0x000000, 0.35), paint(0x000000, 0.45));
+    box(5, 9, 25, 20, 6, paint(0xF2B95A, 1), paint(0xC9822C, 1));       // the tab
+    box(5, 14, 54, 40, 6, paint(0x2F6E92, 1), paint(0x1D4A68, 1));
+    box(9, 17, 46, 26, 3, paint(0xF6F8FB, 1), paint(0xCBD5E2, 1));      // a sheet inside
+    box(5, 22, 54, 32, 6, paint(0x7CC3E6, 1), paint(0x2B7199, 1));
+    box(8, 23, 48, 1.4, 0.7, paint(0xFFFFFF, 0.6), paint(0xFFFFFF, 0.6));
+}
+
+static void drawLayer(void) { // slabs, one on another
+    static const uint32_t tops[] = { 0x3B6FA8, 0x4FA59A, 0xF2B95A }, bottoms[] = { 0x244A75, 0x2F6F68, 0xC07F2A };
+    memset(picture, 0, sizeof picture);
+    for (int slab = 0; slab < 3; slab++) {
+        double y = 43 - slab * 13;
+        polygon(paint(0x000000, 0.35), paint(0x000000, 0.35), 6, 32, y - 12, 61, y + 2, 61, y + 7, 32, y + 21, 3, y + 7, 3, y + 2);
+        polygon(paint(bottoms[slab], 1), paint(bottoms[slab], 1), 6, 32, y - 13, 60, y, 60, y + 5, 32, y + 18, 4, y + 5, 4, y);
+        polygon(paint(tops[slab], 1), paint(tops[slab], 1), 4, 32, y - 13, 60, y, 32, y + 13, 4, y);
+    }
+}
+
+static void drawDocument(void) {
+    memset(picture, 0, sizeof picture);
+    box(11, 4, 42, 57, 5, paint(0x000000, 0.35), paint(0x000000, 0.45));
+    polygon(paint(0xFFFFFF, 1), paint(0xD5DDE8, 1), 5, 12, 3, 39, 3, 52, 16, 52, 58, 12, 58);
+    polygon(paint(0x9FB0C6, 1), paint(0xB9C7D9, 1), 3, 39, 3, 52, 16, 39, 16);
+    for (int row = 0; row < 6; row++) line(19, 24 + row * 5.4, row == 5 ? 33 : row % 2 ? 42 : 45, 24 + row * 5.4, 2, paint(0x7B8CA4, 1));
+    line(19, 14, 31, 14, 3, paint(0x4F9BE8, 1));
+}
+
+static void drawBasket(int isFull) {
+    memset(picture, 0, sizeof picture);
+    box(12, 54, 40, 7, 3.5, paint(0x000000, 0.4), paint(0x000000, 0.4));
+    if (isFull) {
+        polygon(paint(0xFFFFFF, 1), paint(0xDCE4EE, 1), 5, 16, 20, 20, 6, 33, 3, 38, 12, 34, 22);
+        polygon(paint(0xFFE3A8, 1), paint(0xE9B75B, 1), 4, 31, 22, 35, 7, 49, 9, 47, 22);
+    }
+    polygon(paint(0x9DB0C9, 1), paint(0x4A5C78, 1), 4, 10, 18, 54, 18, 48, 58, 16, 58);
+    for (int rib = 0; rib < 4; rib++) line(18 + rib * 9.4, 24, 20.5 + rib * 7.7, 53, 2.4, paint(0x2F3D54, 0.75));
+    box(7, 15, 50, 7, 3.5, paint(0xDCE6F3, 1), paint(0x8FA3BE, 1));
+}
+static void drawWastebasket(void) { drawBasket(0); }
+static void drawFullWastebasket(void) { drawBasket(1); }
+
 static const struct { const char *name; void (*draw)(void); } icons[] = {
+    { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
+    { "Wastebasket", drawWastebasket }, { "FullWastebasket", drawFullWastebasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }
 };
 

@@ -212,6 +212,19 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     write(controller, text, (size_t)count);
 }
 
+// Files let go over the window: their paths are typed.
+static void takeFiles(Window *shown, int x, int y, const char *payload) {
+    char path[X51_LONGEST_PATH];
+    while ((payload = nextCarried(payload, &x, &y, path))) {
+        int isPlain = strcspn(path, " \t'\"\\$&|;<>()*?[#`") == strlen(path);
+        if (!isPlain) write(controller, "'", 1);
+        for (const char *character = path; *character; character++) {
+            if (*character == '\'') write(controller, "'\\''", 4); else write(controller, character, 1);
+        }
+        write(controller, isPlain ? " " : "' ", isPlain ? 1 : 2);
+    }
+}
+
 static void blinkCaret(void) { caretIsOn = !caretIsOn; if (window->isFocused) redrawWindow(window); }
 
 // MARK: - The menu
@@ -262,6 +275,7 @@ int main(void) {
     window->keyPressed = pressKey;
     window->scrolled = scrollBy;
     window->focusChanged = redrawWindow;
+    window->dropped = takeFiles;
     prepareMenu();
     startShell();
     watchDescriptor(controller, readShell);

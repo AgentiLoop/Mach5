@@ -196,6 +196,40 @@ static void handlePointer(Window *window, const struct WindowMessage *message) {
     if (pressed->isUnderPointer && pressed->action) pressed->action(window, pressed);
 }
 
+static Surface carriedPicture, carriedPayload;     // kept until the next: those they are dropped on may still read them
+
+int beginCarry(Window *window, Surface picture, int x, int y, const char *payload) {
+    releaseSurface(&carriedPicture);
+    releaseSurface(&carriedPayload);
+    carriedPicture = picture;
+    if (strlen(payload) >= WINDOW_PAYLOAD_BYTES) return -X51ErrorArgumentsTooLong;
+    carriedPayload.memory = x51CreateShare(WINDOW_PAYLOAD_BYTES, &carriedPayload.share);
+    if (!carriedPayload.memory) return -X51ErrorOutOfMemory;
+    strcpy(carriedPayload.memory, payload);
+    sendMessage(&(struct WindowMessage){ .kind = WindowCarry, .window = window->number, .value = picture.share, .detail = carriedPayload.share,
+                                         .x = x, .y = y, .width = picture.width, .height = picture.height });
+    return 0;
+}
+
+const char *nextCarried(const char *payload, int *x, int *y, char path[X51_LONGEST_PATH]) {
+    char *end;
+    if (!*payload) return NULL;
+    *x = (int)strtol(payload, &end, 10);
+    *y = (int)strtol(end, &end, 10);
+    if (*end == ' ') end++;
+    size_t length = strcspn(end, "\n");
+    strlcpy(path, end, length < X51_LONGEST_PATH ? length + 1 : X51_LONGEST_PATH);
+    return end + length + (end[length] == '\n');
+}
+
+static void passCarried(Window *window, const struct WindowMessage *message, void (*receive)(Window *window, int x, int y, const char *payload)) {
+    if (!receive) return;
+    char *payload = x51MapShare(message->value);
+    if (!payload) return;
+    if (!payload[WINDOW_PAYLOAD_BYTES - 1]) receive(window, message->x, message->y, payload);
+    x51UnmapShare(payload);
+}
+
 static void handleMessage(const struct WindowMessage *message) {
     if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;
@@ -214,6 +248,11 @@ static void handleMessage(const struct WindowMessage *message) {
     case WindowCloseWanted: if (window->closeWanted) window->closeWanted(window); else closeWindow(window); break;
     case WindowSizeWanted: takeSize(window, message->width, message->height); break;
     case WindowShown: window->awaitsShown = 0; break;
+    case WindowCarriedOver: passCarried(window, message, window->carriedOver); break;
+    case WindowCarriedAway: if (window->carriedAway) window->carriedAway(window); break;
+    case WindowDropped: passCarried(window, message, window->dropped); break;
+    case WindowCarryEnded: if (window->carryEnded) window->carryEnded(window); break;
+    case WindowReopenWanted: if (window->reopenWanted) window->reopenWanted(window); break;
     case WindowTornOff: if (window->tornOff) window->tornOff(window); break;
     case WindowMoved: if (window->moved) window->moved(window, message->x, message->y); break;
     default: break;
@@ -227,7 +266,7 @@ static void readServer(void) {
     int count = (int)(byteCount / (ssize_t)sizeof messages[0]);
     for (int index = 0; index < count; index++) {
         // Of several moves in a row only the last matters.
-        if (messages[index].kind == WindowPointerMoved && index + 1 < count && messages[index + 1].kind == WindowPointerMoved
+        if ((messages[index].kind == WindowPointerMoved || messages[index].kind == WindowCarriedOver) && index + 1 < count && messages[index + 1].kind == messages[index].kind
             && messages[index + 1].window == messages[index].window) continue;
         handleMessage(&messages[index]);
     }

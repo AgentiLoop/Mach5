@@ -6,7 +6,7 @@ The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [
 
 ## Status
 
-The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use. Still to come: files on the desktop.
+The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use, and the files in `/Home` are icons on the desktop. Still to come: a text editor and a settings panel.
 
 ![X51 on the Mach5](Docs/desktop.png)
 
@@ -45,7 +45,7 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
-* **Apps** (`X51/Apps`): Terminal, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
+* **Apps** (`X51/Apps`): Files, Terminal, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ### Windows
@@ -68,6 +68,14 @@ Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 * The line under an icon shows the program's share of the use, in amber while it runs.
 * Click to start a program or bring its windows forward; click again for the next of them. The right button starts one more.
 * The switch at the end restarts the machine or turns it off.
+
+### Files
+
+* The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it, and dragging the clasp between two takes the whole group along. The icon itself always comes away alone.
+* Drop things on folders, folder windows and the wastebasket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the wastebasket.
+* The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
+* Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
+* `open` opens a file or folder from any shell.
 
 ## Tests
 

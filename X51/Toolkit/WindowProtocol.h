@@ -23,6 +23,9 @@ enum WindowMessageKind {
     WindowIntroduce,        // text: the program's name
     WindowWatchPrograms,    // from the dock: be told about programs from now on, first about those there are
     WindowActivate,         // text: a program; brings its windows forward, or the next of them if it is in front
+    WindowCarry,            // while the button is held in `window`: a picture goes with the pointer and can be dropped on
+                            // any window. value: the picture's share; width, height; x, y: the pointer's place in it;
+                            // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
@@ -38,6 +41,11 @@ enum WindowMessageKind {
     WindowMoved,            // a menu was put down at x, y
     WindowProgram,          // text: a name; value: how many programs have it; detail: 1 when keys go to one
     WindowProgramUsed,      // text: a name; keys or buttons went to it in the last two seconds
+    WindowCarriedOver,      // value: the payload's share; x, y
+    WindowCarriedAway,
+    WindowDropped,          // value: the payload's share; x, y
+    WindowCarryEnded,       // to the window it began in, after the drop
+    WindowReopenWanted,     // to a desktop: the dock was clicked and the program has no other window
     WindowListed            // window: its serial number; value: its group; detail: focused; x, y, width, height; text
 };
 
@@ -46,13 +54,17 @@ enum WindowStyle {
     WindowStyleStays = 2,       // has no close button
     WindowStyleMenu = 4,        // floats above the windows while its program has the focus, and never takes it
     WindowStyleAttached = 8,    // a menu hanging from another one until it is torn off
-    WindowStylePanel = 16       // bare contents above the windows, never with the focus; what is clear in them
+    WindowStylePanel = 16,      // bare contents above the windows, never with the focus; what is clear in them
                                 // (alpha under WINDOW_SOLID) lets the pointer through
+    WindowStyleDesktop = 32     // bare contents over the whole screen, below every window; can have the focus
 };
 // A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.
 
 #define WINDOW_ANYWHERE (-32768)
 #define WINDOW_SOLID 128
+// A payload is text ended by a zero byte, a line for each file: how far right and down of the
+// pointer its picture's corner is, and its path ("-20 -31 /Home/note").
+#define WINDOW_PAYLOAD_BYTES 65536
 #define WINDOW_USE_MILLISECONDS 2000
 #define WINDOW_SMALLEST 48     // for a window that can be resized
 #define WINDOW_LEAST 16
