@@ -26,6 +26,7 @@ public final class Mach5Computer {
     public let porthole: Porthole
     public let chime: Chime
     public let causeway: Causeway
+    public let satchel: Satchel
     let keystone: Keystone
     let signalRouter = SignalRouter()
 
@@ -46,6 +47,7 @@ public final class Mach5Computer {
         porthole = Porthole(bus: bus)
         chime = Chime(bus: bus)
         causeway = Causeway(bus: bus)
+        satchel = Satchel(bus: bus)
         #if arch(arm64)
         let timeBaseFrequency = processorKind == .powerPC ? Self.timeBaseFrequency : Arm64Processor.ticksPerSecond
         #else
@@ -56,7 +58,8 @@ public final class Mach5Computer {
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
-            (BoardAddress.porthole, porthole), (BoardAddress.chime, chime), (BoardAddress.causeway, causeway)
+            (BoardAddress.porthole, porthole), (BoardAddress.chime, chime), (BoardAddress.causeway, causeway),
+            (BoardAddress.satchel, satchel)
         ]
         for (base, device) in devices { try bus.map(base: base, size: BoardAddress.pageSize, device: device) }
         #if arch(arm64)
@@ -91,7 +94,7 @@ public final class Mach5Computer {
         #if arch(arm64)
         arm64?.reset()
         #endif
-        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset(); causeway.reset()
+        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset(); causeway.reset(); satchel.reset()
     }
 
     /// The computer will not run again. An Arm64 one gives its virtual machine back, of which this

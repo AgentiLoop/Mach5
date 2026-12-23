@@ -28,6 +28,8 @@ typedef struct { const uint8_t *bytes; int width, height, rowBytes; } Plane;
 // Row `y` of it, stretched to the picture's width by `across` / `acrossOf`, and likewise down.
 void stretchRow(const Plane *plane, int y, int width, int across, int acrossOf, int down, int downOf, uint8_t *row);
 
+size_t unpackBytes(const uint8_t *bytes, size_t length, uint8_t *to, size_t room);     // packed as in PNG; how many there are
+
 static inline uint8_t toByte(int value) { return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value); }
 static inline uint32_t bigWord(const uint8_t *bytes) { return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 | bytes[3]; }
 

@@ -7,9 +7,10 @@
 #include <unistd.h>
 #include "Toolkit.h"
 
-// MARK: - The clipboard: a file of its own, so that it outlives the program
+// MARK: - The clipboard: that of the computer underneath, or else a file, so that it outlives the program
 
-#define CLIPBOARD_LIMIT (4 * 1024 * 1024)
+#define CLIPBOARD_DEVICE "/dev/clipboard"
+#define CLIPBOARD_LIMIT X51_LONGEST_CLIPBOARD
 
 static void clipboardPath(char path[128]) {
     const char *home = getenv("HOME");
@@ -20,6 +21,8 @@ static void clipboardPath(char path[128]) {
 
 int copyToClipboard(const char *text, int length) {
     char path[128];
+    int device = length ? open(CLIPBOARD_DEVICE, O_WRONLY) : -1;
+    if (device >= 0) { write(device, text, (size_t)length); close(device); }     // an error: there is only the file
     clipboardPath(path);
     int descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (descriptor < 0) return -X51ErrorAccessDenied;
@@ -28,8 +31,31 @@ int copyToClipboard(const char *text, int length) {
     return written == length ? 0 : -X51ErrorNoSpace;
 }
 
+// Whether there is such a clipboard; it may have no text.
+static int readSharedClipboard(char **text, int *length) {
+    int device = open(CLIPBOARD_DEVICE, O_RDONLY), capacity = 0;
+    ssize_t count = -1;
+    *text = NULL;
+    *length = 0;
+    if (device < 0) return 0;
+    for (;;) {
+        if (*length == capacity) {
+            char *longer = realloc(*text, (size_t)(capacity = capacity ? capacity * 2 : 16384));
+            if (!longer) { *length = 0; break; }
+            *text = longer;
+        }
+        count = read(device, *text + *length, (size_t)(capacity - *length));
+        if (count <= 0) break;
+        *length += (int)count;
+    }
+    close(device);
+    if (!*length) { free(*text); *text = NULL; }
+    return count >= 0;
+}
+
 char *readClipboard(int *length) {
-    char path[128], *text = NULL;
+    char path[128], *text;
+    if (readSharedClipboard(&text, length)) return text;
     struct X51FileInformation information;
     clipboardPath(path);
     int descriptor = open(path, O_RDONLY);

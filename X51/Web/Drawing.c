@@ -864,28 +864,34 @@ static void drawText(const Scene *scene, Node *node, const Style *style, double 
             y += piece->dy;
             if (part > index) x += piece->dx * wider;
             for (const char *text = piece->text, *last = text + piece->length; text < last;) {
-                static double lines[256][4];
+                LetterLines lines = { NULL, 0 };
                 Painter painter;
-                unsigned character = nextCharacter(&text);
-                double pen;
-                int count = less > 0 && !piece->style->isHidden && ++elementCount < ELEMENT_LIMIT ? linesOfLetter(&font, character, lines, 256, &pen) : 0;
+                Letter one;
+                double pen = 0;
+                nextLetter(&font, piece->text, &text, last, &one);
+                int count = less > 0 && !piece->style->isHidden && ++elementCount < ELEMENT_LIMIT ? linesOfLetter(&font, &one, &lines, &pen) : 0;
                 if (count) {
                     Scene letter = *scene;
                     Shape room = { .scale = 1 };
                     const Ink *own = piece->style->ink ? piece->style->ink : &usualInk;
                     const Paint *paint = own->fill.kind == PaintNone && !scene->isCut ? &own->stroke : &own->fill;
-                    Matrix matrix = scaled(moved(scene->matrix, x, y), less * wider, less);
+                    Matrix matrix = scaled(moved(scene->matrix, x + one.shift * less * wider, y), less * wider, less);
                     addBox(&room, start, y - font.size * less, width * wider + 1e-3, font.size * less * 1.3, 0, 0);     // what a gradient goes over
                     if (makePainter(&letter, piece->style, paint, own->fillOpacity * opacity, &room, &painter)) {
                         Pen line = { &matrix, pen / 2, 4, EndRound, JoinRound, scene->canvas->height, scaleOf(&matrix) };
                         beginSides(scene->canvas);
-                        for (int one = 0; one < count; one++) { Dot ends[2] = { { lines[one][0], lines[one][1] }, { lines[one][2], lines[one][3] } }; strokeRun(&line, ends, 2, 0); }
+                        for (int part_ = 0; part_ < count; part_++) {
+                            const LetterLine *side = &lines.list[part_];
+                            Dot ends[2] = { { side->fromX, side->fromY }, { side->toX, side->toY } };
+                            if (pen > 0) strokeRun(&line, ends, 2, 0); else addSide(placed(&matrix, ends[0]), placed(&matrix, ends[1]), scene->canvas->height);
+                        }
                         fillSides(scene->canvas, &painter, 0);
                         free(painter.tile.pixels);
                     }
                     freeShape(&room);
                 }
-                x += (advanceOf(&font, character) * less + piece->style->letterSpacing) * wider;
+                free(lines.list);
+                x += (one.advance * less + piece->style->letterSpacing) * wider;
             }
         }
         index = end;
@@ -1285,7 +1291,7 @@ static void drawElement(const Scene *scene, Node *node) {
     if (style->turn) inner.matrix = joined(scene->matrix, readTurn(style->turn));
     inner.canvas = &canvas;
     if (style->cut && (clips[0] = cutFor(&inner, node, style->cut, 0))) canvas.clip = clips[0];
-    if (style->mask && style->mask->picture && style->mask->picture[0] == '#' && !scene->isCut && (clips[1] = cutFor(&inner, node, style->mask->picture + 1, 1))) canvas.clip = clips[1];
+    if (style->mask.count && style->mask.list[0].picture && style->mask.list[0].picture[0] == '#' && !scene->isCut && (clips[1] = cutFor(&inner, node, style->mask.list[0].picture + 1, 1))) canvas.clip = clips[1];
     Node *filter = style->filter && !scene->isCut && scene->depth < NESTED_LIMIT ? nodeWithIdentity(scene->document, style->filter) : NULL;
     if (filter && strcmp(filter->name, "filter") != 0) filter = NULL;
     if ((filter || (isGroup && opacity < 1)) && !scene->isCut && scene->depth < NESTED_LIMIT && canUse(canvas.width * (double)canvas.height)) { // it is made on its own first, and then seen through as one

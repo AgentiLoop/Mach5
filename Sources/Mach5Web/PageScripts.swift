@@ -3,7 +3,7 @@ enum PageScripts {
     /// A drag of this Mac's would take the mouse away from X51 with its button still down.
     static let noDrags = "addEventListener('dragstart', event => event.preventDefault(), true)"
 
-    /// What a page copies goes to X51's clipboard, not to this Mac's. That one holds text only.
+    /// What a page copies goes to X51's clipboard, not straight to this Mac's. That one holds text only.
     /// As in WebKit itself, a page may only copy when it has just been clicked or typed in.
     static let copying = """
         (() => {

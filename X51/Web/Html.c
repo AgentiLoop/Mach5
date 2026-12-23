@@ -792,6 +792,8 @@ static void setTemplatesAside(Document *document, Node *root) {
 }
 
 static Document *readInto(Document *document, const char *bytes, size_t length, const char *charset) {
+    document->isOld = !document->isDrawing;
+    for (size_t at = 0; at + 9 < length && at < 2000; at++) if (bytes[at] == '<' && bytes[at + 1] == '!' && (bytes[at + 2] | 32) == 'd' && (bytes[at + 5] | 32) == 't') { document->isOld = 0; break; }
     Builder builder = { document, document->head, NULL, 0, 0 };
     Buffer text = inUtf8(bytes, length, charset);
     readTags(&builder, text.bytes, text.bytes + text.length);
@@ -865,6 +867,7 @@ void freeDocument(Document *document) {
     forgetStyles(document);
     emptyPool(&document->sheetPool);
     freeImages(document);
+    freeFonts(document);
     freeControls(document);
     emptyPool(&document->layoutPool);
     emptyPool(&document->stylePool);

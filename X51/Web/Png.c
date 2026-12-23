@@ -82,6 +82,23 @@ static void unpack(const uint8_t *bytes, size_t length, Unpacking *out) {
     if (out->place) out->take(out->context, out->window, out->place);
 }
 
+typedef struct { uint8_t *to; size_t room, done; } Taken;
+static void takeBytes(void *context, const uint8_t *bytes, int count) {
+    Taken *taken = context;
+    size_t part = (size_t)count < taken->room - taken->done ? (size_t)count : taken->room - taken->done;
+    memcpy(taken->to + taken->done, bytes, part);
+    taken->done += part;
+}
+size_t unpackBytes(const uint8_t *bytes, size_t length, uint8_t *to, size_t room) {
+    static Unpacking out;       // too large for a small stack
+    Taken taken = { to, room, 0 };
+    out.place = 0;
+    out.take = takeBytes;
+    out.context = &taken;
+    unpack(bytes, length, &out);
+    return taken.done;
+}
+
 // MARK: - PNG
 
 enum PngColors { ColorsGray = 0, ColorsRGB = 2, ColorsPalette = 3, ColorsGrayAlpha = 4, ColorsRGBAlpha = 6 };

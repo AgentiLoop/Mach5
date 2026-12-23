@@ -221,7 +221,7 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9 };
 #define X51_FIRST_DRIVER_DEVICE 1000    // from here on those of loaded drivers, other ones at every start
 
 // Drivers that are loaded into the kernel (Driver.h, the command driver).
@@ -233,6 +233,10 @@ enum X51DriverOperation {
 #define X51_LONGEST_DRIVER_NAME 31
 struct X51DriverInformation { char name[X51_LONGEST_DRIVER_NAME + 1]; uint32_t memoryBytes, deviceCount, taskCount, openCount; };
 #define X51_OWNER 100       // the user whose computer it is, who may load drivers as user 0 may
+
+// /dev/clipboard is the text on the clipboard of the computer underneath, in UTF-8. Reading from its
+// start takes what is there then; what was written takes its place when the file is closed.
+#define X51_LONGEST_CLIPBOARD (4 * 1024 * 1024)     // bytes
 
 // Each write to /dev/sound is one sound, played in place of the one before: 16-bit samples, one
 // channel, 22050 a second. The writer does not wait for it to end.
