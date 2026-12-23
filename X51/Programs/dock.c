@@ -378,7 +378,7 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
     if (position >= appCount) return isMoving;
     int length = scaled(6 + (mostPoints > 0 ? (int)(item->points / mostPoints * 34) : 0));
     fill(surface, centerX - scaled(20), lineTop, 2 * scaled(20), lineHeight, 0x80060A10)->cornerRadius = (uint32_t)lineHeight / 2;
-    fill(surface, centerX - length / 2, lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
+    fill(surface, centerX - scaled(20), lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
     return isMoving;
 }
 
