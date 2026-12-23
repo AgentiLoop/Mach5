@@ -47,6 +47,14 @@ if (!gl) console.log("there is no WebGL here"); else {
     show("switch", "void main() { float x = 0.0; switch (int(v.x * 4.0)) { case 0: x = 0.1; break; case 1: x += 0.2; case 2: x += 0.4; break; default: x = 1.0; } o = vec4(x, 0.0, 0.0, 1.0); }", [102, 0, 0, 255], 1);
     show("mathematics", "void main() { o = vec4(sin(0.5), pow(0.5, 1.5), log2(1.5), exp(-1.0)); }", [122, 90, 149, 94], 1);
     show("how fast things change", "void main() { o = vec4(dFdx(v.x) * 8.0, dFdy(v.y) * 8.0, fwidth(v.x) * 4.0, 1.0); }", [128, 128, 64, 255], 1);
+    { // Two triangles that share corners, each with a slope of its own: no pixel may have a mixture of both.
+        const both = gl.createBuffer(), all = new Uint8Array(1024), made = program("#version 300 es\nin vec3 place; out float v; void main() { v = place.z; gl_Position = vec4(place.xy, 0.0, 1.0); }", "#version 300 es\nprecision highp float; in float v; out vec4 o;\nvoid main() { o = vec4(vec3(dFdx(v) * 16.0), 1.0); }");
+        gl.bindBuffer(gl.ARRAY_BUFFER, both); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 1.3, -1, 0, -1, 1.3, 0, 1.3, 1.3, 1]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 1, 3, 2]), gl.STATIC_DRAW); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+        gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, all); let odd = 0; const whole = 255 / 1.15;
+        for (let index = 0; index < 1024; index += 4) { const parts = all[index] / whole * 4; if (Math.abs(parts - Math.round(parts)) > 0.1) odd++; } // only samples of the two
+        isSo("slopes where triangles meet: " + odd, odd === 0); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    }
     show("matrices", "void main() { mat3 m = mat3(2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 1.0, 0.0, 1.0); vec3 p = inverse(m) * vec3(1.0, 1.0, 0.5); o = vec4(p.xy, transpose(m)[0][2], 1.0); }", [64, 64, 255, 255], 1);
     show("macros", "#define TWICE(a) ((a) * 2.0)\n#if defined(TWICE) && __VERSION__ == 300\n#define SHARE TWICE(0.2)\n#else\n#define SHARE 0.0\n#endif\nvoid main() { o = vec4(SHARE); }", [102, 102, 102, 102], 1);
     // Uniforms, also in a block.

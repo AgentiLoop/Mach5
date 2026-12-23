@@ -363,14 +363,15 @@ final class FacetProgram {
         if let known = fragmentSources[key] { return known }
         let hasResult = deep || kinds.contains { $0 != nil }
         // Where triangles meet, Apple's GPUs calculate the pixels of both in one square, and how fast something
-        // changes is then a mixture. Not if the program depends on which triangle it is, so it does, a little.
-        let dependsOnTriangle = pixel.body.contains("dfdx(") || pixel.body.contains("dfdy(")
+        // changes is then a mixture. Not if the program may leave out pixels: so it says that it might, but
+        // never does. (With early_fragment_tests they would do it again where a pixel has one sample.)
+        let hasSlopes = pixel.body.contains("dfdx(") || pixel.body.contains("dfdy("), staysApart = hasSlopes && shader.discarded < 0
         var text = ShaderSteps.helpers + linkFields + "};\nstruct Made {\n"
         for (index, kind) in kinds.enumerated() { if let kind { text += "\(kind ? "int4" : "float4") color\(index) [[color(\(index))]];\n" } }
         if deep { text += "float depth [[depth(any)]];\n" }
-        text += "};\nfragment \(hasResult ? "Made" : "void") go(Link link [[stage_in]]\(shader.isFront >= 0 ? ", bool isFront [[front_facing]]" : "")\(dependsOnTriangle ? ", uint triangle [[primitive_id]]" : "")\(isPoints ? ", float2 inPoint [[point_coord]]" : ""), constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]]"
+        text += "};\nfragment \(hasResult ? "Made" : "void") go(Link link [[stage_in]]\(shader.isFront >= 0 ? ", bool isFront [[front_facing]]" : "")\(staysApart ? ", uint triangle [[primitive_id]]" : "")\(isPoints ? ", float2 inPoint [[point_coord]]" : ""), constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]]"
         text += Self.textures(units[1]) + ") {\n" + Self.registers(pixel)
-        for (index, register) in pixel.links.enumerated() where register >= 0 { text += "r\(register) = \(isFlat[index] ? "link.flat\(index / 4)[\(index % 4)]" : "U(link.link\(index / 4)[\(index % 4)])")\(dependsOnTriangle ? " ^ T(triangle == 0xFFFFFFFFu)" : "");\n" }
+        for (index, register) in pixel.links.enumerated() where register >= 0 { text += "r\(register) = \(isFlat[index] ? "link.flat\(index / 4)[\(index % 4)]" : "U(link.link\(index / 4)[\(index % 4)])");\n" }
         for (register, axis) in zip([shader.fragPlace.0, shader.fragPlace.1, shader.fragPlace.2, shader.fragPlace.3], ["x", "y", "z", "w"]) where register >= 0 { text += "r\(register) = U(link.place.\(axis));\n" }
         if shader.isFront >= 0 { text += "r\(shader.isFront) = T(isFront);\n" }
         if isPoints {
@@ -378,6 +379,7 @@ final class FacetProgram {
             if shader.pointPlace.1 >= 0 { text += "r\(shader.pointPlace.1) = U(1.0f - inPoint.y);\n" }
         }
         text += pixel.body
+        if staysApart { text += "if (triangle == 0xFFFFFFFFu) discard_fragment();\n" }
         if shader.discarded >= 0 { text += "if (r\(shader.discarded)) discard_fragment();\n" }
         if hasResult {
             text += "Made made;\n"

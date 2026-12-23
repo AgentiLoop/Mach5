@@ -29,6 +29,8 @@ let package = Package(
         // What is at the other end of the Ethernet cable: a gateway to the Mac's network.
         .target(name: "Mach5Network", dependencies: ["Mach5Core"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Network", "Mach5Web"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "Mach5CoreTests", dependencies: ["Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
+        // The web engine's shaders, for FacetTests.
+        .target(name: "ShaderBridge", dependencies: ["WebEngine"], path: "Tests/ShaderBridge", cSettings: [.headerSearchPath("../../X51/Web")]),
+        .testTarget(name: "Mach5CoreTests", dependencies: ["ShaderBridge", "Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )
