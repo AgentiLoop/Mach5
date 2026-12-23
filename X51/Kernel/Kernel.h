@@ -178,6 +178,8 @@ void runIdleLoop(void) __attribute__((noreturn));
 int sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime);
 void wakeSleepers(const void *channel);
 void wakeExpiredSleepers(uint64_t now);
+uint64_t nextWakeTime(void);    // of all who sleep; 0: nobody wants to be woken
+void wakeAt(uint64_t time);     // somebody does, then
 void yieldProcessor(void);
 void requestReschedule(void);
 int rescheduleIsRequested(void);

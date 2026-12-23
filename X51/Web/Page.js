@@ -835,10 +835,11 @@ const cloned = (value, seen) => {
     if (value instanceof Map) for (const [key, one] of value) made.set(cloned(key, seen), cloned(one, seen)); else if (value instanceof Set) for (const one of value) made.add(cloned(one, seen)); else for (const key of Object.keys(value)) made[key] = cloned(value[key], seen);
     return made;
 };
+const frameLength = 1000 / 60;      // milliseconds
 let lastFrame = 0;
 native.setClock(() => { // does one thing that is due; how long until the next, or -1
     const now = performance.now();
-    if (frames.length && now - lastFrame >= 16) { lastFrame = now; const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
+    if (frames.length && now - lastFrame >= frameLength - 0.5) { lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
     let next = null, nextNumber = 0;
     for (const [number, one] of timers) if (!next || one.moment < next.moment) { next = one; nextNumber = number; }
     if (next && next.moment <= now) {
@@ -846,7 +847,7 @@ native.setClock(() => { // does one thing that is due; how long until the next, 
         try { if (typeof next.call === "function") next.call.apply(window, next.values); else (0, eval)(String(next.call)); } catch (problem) { report(problem); }
         return 0;
     }
-    return Math.min(next ? Math.ceil(next.moment - now) : Infinity, frames.length ? Math.ceil(16 - (now - lastFrame)) : Infinity);
+    return Math.min(next ? Math.ceil(next.moment - now) : Infinity, frames.length ? Math.max(0, Math.ceil(frameLength - 0.5 - (now - lastFrame))) : Infinity);
 });
 
 // MARK: Requests

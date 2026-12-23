@@ -12,17 +12,30 @@ static uint32_t timerInterruptCount;
 uint64_t ticksFromMilliseconds(uint32_t milliseconds) { return (uint64_t)milliseconds * (timeBaseHertz / 1000); }
 uint32_t uptimeMilliseconds(void) { return (uint32_t)(readTimeBase() / (timeBaseHertz / 1000)); }
 
-static void startNextTimerPeriod(void) {
-    uint64_t now = readTimeBase();
+static uint64_t timerIsSetFor;
+
+// For the next turn, or for whoever wants to be woken before that.
+static void setTimer(uint64_t now) {
+    uint64_t wakeTime = nextWakeTime();
+    timerIsSetFor = wakeTime && wakeTime < nextTimerInterrupt ? wakeTime : nextTimerInterrupt;
+    startTimer(timerIsSetFor > now ? (uint32_t)(timerIsSetFor - now) : 1);
+}
+
+void wakeAt(uint64_t time) { if (timerIsSetFor && time < timerIsSetFor) setTimer(readTimeBase()); }
+
+static void startNextTimerPeriod(uint64_t now) {
     nextTimerInterrupt += ticksPerTimerInterrupt;
     if (nextTimerInterrupt <= now) nextTimerInterrupt = now + ticksPerTimerInterrupt;
-    startTimer((uint32_t)(nextTimerInterrupt - now));
 }
 
 void handleTimerInterrupt(void) {
-    startNextTimerPeriod();
-    wakeExpiredSleepers(readTimeBase());
-    if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
+    uint64_t now = readTimeBase();
+    wakeExpiredSleepers(now);
+    if (now >= nextTimerInterrupt) {
+        startNextTimerPeriod(now);
+        if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
+    }
+    setTimer(now);
 }
 
 // Fit for keys, or an error: then the computer has nothing to make them with.
@@ -110,5 +123,7 @@ void initializeDevices(void) {
     nextTimerInterrupt = readTimeBase();
     initializeDisplay();
     initializeBoard();
-    startNextTimerPeriod();
+    uint64_t now = readTimeBase();
+    startNextTimerPeriod(now);
+    setTimer(now);
 }

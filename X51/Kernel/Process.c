@@ -80,6 +80,7 @@ int sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime) {
     currentProcess->sleepIsInterruptible = isInterruptible;
     currentProcess->wokenByTimeout = 0;
     currentProcess->wakeTime = wakeTime;
+    if (wakeTime) wakeAt(wakeTime);
     switchToNext();
     currentProcess->waitChannel = NULL;
     if (currentProcess->wokenByTimeout) return 1;
@@ -105,6 +106,14 @@ void wakeExpiredSleepers(uint64_t now) {
             wakeProcess(process);
         }
     }
+}
+
+uint64_t nextWakeTime(void) {
+    uint64_t next = 0;
+    for (const Process *process = allProcesses; process; process = process->nextProcess) {
+        if (process->state == X51ProcessSleeping && process->wakeTime && (!next || process->wakeTime < next)) next = process->wakeTime;
+    }
+    return next;
 }
 
 // MARK: - Making processes

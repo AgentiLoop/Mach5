@@ -110,6 +110,7 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     let elapsed = ProcessInfo.processInfo.systemUptime - started
     let instructions = computer.powerPC.map { String(format: ", %.0f million instructions a second", Double($0.retired) / elapsed / 1e6) } ?? ""
     FileHandle.standardError.write(Data("\n\(computer.processorSummary)\n\(String(format: "%.2f guest seconds in %.2f", guestSeconds, elapsed))\(instructions)\n".utf8))
+    if computer.facet.drawCount + computer.facet.failureCount > 0 { print("\(computer.facet.drawCount) draws in space, \(computer.facet.failureCount) commands not done") }
 }
 
 func runInWindow(_ options: inout CommandLineOptions) throws {
