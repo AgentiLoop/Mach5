@@ -17,6 +17,10 @@ int x51ListAttributes(const char *path, char *names, size_t capacity);
 int x51CreateLayer(const char *name);
 int x51DeleteLayer(const char *name);
 int x51LayerAt(uint32_t index, struct X51LayerInformation *information);                // 1, or 0 past the last
+// The older versions of a file, which may be gone itself, the oldest first; how many (Versions.c).
+#define X51_MOST_VERSIONS 42        // 32 that were kept when it changed, and one from each layer
+struct X51FileVersion { char path[X51_LONGEST_PATH], layer[48]; uint32_t modifiedTime, size; };  // layer: empty, or the one it is from
+int x51ListVersions(const char *path, struct X51FileVersion *versions, int capacity);
 int x51VolumeInformation(struct X51VolumeInformation *information);
 int x51VerifyVolume(struct X51VolumeVerification *verification);
 int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity);
@@ -43,6 +47,8 @@ int x51RemoveDriver(const char *name);
 int x51DriverAt(uint32_t index, struct X51DriverInformation *information);  // 1, or 0 past the last
 int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags);   // flags: X51_OPEN_NONBLOCKING or 0
 int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument);
+
+int x51Random(void *memory, size_t byteCount);      // bytes nobody can guess, from /dev/random: 0 or an error
 
 // Internet addresses and names (Network.c).
 #define X51_ADDRESS_TEXT 16

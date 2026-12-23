@@ -188,6 +188,26 @@ public final class VolumeImage {
         return names.prefix(Int(length)).split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
     }
 
+    /// Keeps what a file holds, as the kernel does before a change. Whether there was a need.
+    @discardableResult
+    public func keepVersion(of name: String, in directory: UInt32, _ keeping: StrataKeeping) throws -> Bool {
+        var orphan: UInt32 = 0
+        let status = strataKeepVersion(volume, directory, name, try lookup(name, in: directory), keeping, &orphan)
+        if orphan != 0 { try Self.check(strataFreeNode(volume, orphan), "free a version") }
+        return try Self.check(status, "keep \(name)") == 1
+    }
+    public func moveVersions(of name: String, in directory: UInt32, to newName: String, in newDirectory: UInt32) throws {
+        try Self.check(strataMoveVersions(volume, directory, name, newDirectory, newName), "move the versions of \(name)")
+    }
+    public var isShortOfSpace: Bool { strataIsShortOfSpace(volume) != 0 }
+    /// How many files and directories went.
+    public func dropOldVersions() throws -> Int {
+        var orphans = [UInt32](repeating: 0, count: Int(STRATA_NODES_DROPPED_AT_ONCE))
+        let count = Int(try Self.check(strataDropOldVersions(volume, &orphans), "drop old versions"))
+        for orphan in orphans.prefix(count) { try Self.check(strataFreeNode(volume, orphan), "free a version") }
+        return count
+    }
+
     public func createLayer(_ name: String) throws { try Self.check(strataCreateLayer(volume, name), "create layer \(name)") }
     public func deleteLayer(_ name: String) throws { try Self.check(strataDeleteLayer(volume, name), "delete layer \(name)") }
     /// The layers' names and the views their trees are read through, oldest first.

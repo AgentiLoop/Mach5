@@ -11,4 +11,8 @@ now, stays under /Layers:
     layer keep "before the change"
     ls /Layers
 
+What a file here held before is kept each time it changes:
+
+    versions Welcome.txt
+
 Type help for the commands there are.

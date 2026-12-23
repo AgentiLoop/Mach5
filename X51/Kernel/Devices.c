@@ -25,8 +25,11 @@ void handleTimerInterrupt(void) {
     if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
 }
 
+// Good enough for port numbers; for keys only where the board has a source.
 uint32_t nextRandomNumber(void) {
     static uint32_t state;
+    uint32_t word;
+    if (readRandomWord(&word)) return word;
     state = (state ^ (uint32_t)readTimeBase()) * 0x9E3779B1u + 0x7F4A7C15u;
     uint32_t mixed = state ^ state >> 15;
     mixed *= 0x85EBCA6Bu;

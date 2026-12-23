@@ -18,6 +18,7 @@
 #include "X51.h"
 #include "X51Http.h"
 #include "X51Json.h"
+#include "X51Secure.h"
 
 #define TURN_LIMIT 50               // answers of the model to one request
 #define RETRY_LIMIT 3
@@ -684,7 +685,7 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
         if (wasInterrupted || (status == 200 && !answer->problem.length)) break;
         int mayPass = status < 0 ? status == -X51ErrorTimedOut || status == -X51ErrorConnectionLost : isPassing(status);
         if (status == 200) mayPass = strstr(x51TextOf(&answer->problem), "overloaded") != NULL;
-        else if (status < 0) x51AddFormat(&answer->problem, "%s: %s", service.address, status == -X51ErrorNotFound ? "there is no such computer" : strerror(-status));
+        else if (status < 0) x51AddFormat(&answer->problem, "%s: %s", service.address, status == -X51ErrorNotFound ? "there is no such computer" : status == -X51ErrorNotSecure ? x51SecureProblem() : strerror(-status));
         else {
             X51Json *said = answer->other.length ? x51ReadJson(answer->other.bytes, answer->other.length) : NULL;
             const X51Json *error = x51JsonMember(said, "error");

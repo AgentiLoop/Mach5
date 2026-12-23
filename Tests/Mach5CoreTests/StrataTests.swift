@@ -298,4 +298,165 @@ final class StrataTests: XCTestCase {
         XCTAssertEqual(try volume.contents(of: file).suffix(8), [1, 2, 0, 0, 0, 0, 0, 0])
         try assertSound(volume)
     }
+
+    // MARK: Older versions
+
+    private func versions(_ volume: VolumeImage, of path: String) throws -> [(name: String, contents: String)] {
+        guard let node = try? volume.node(at: "Versions/Home/" + path) else { return [] }
+        return try volume.entries(of: node).sorted { $0.key < $1.key }.map { ($0.key, String(decoding: try volume.contents(of: $0.value), as: UTF8.self)) }
+    }
+
+    /// The three ways a file loses what it held, and what is not kept.
+    func testVersionsAreKeptBeforeEveryKindOfChange() throws {
+        var time: UInt32 = 1_798_022_465 // 2026-12-23 10:41:05
+        let medium = RecordingMedium(blocks: 4096)
+        try VolumeImage.format(medium, name: "Versions") { time }
+        let volume = try VolumeImage(mounting: medium) { time }
+        let home = try volume.create("Home", in: VolumeImage.rootNode, kind: VolumeImage.kindDirectory, permissions: 0o750, owner: 100)
+        func make(_ name: String, _ contents: [UInt8], in directory: UInt32) throws -> UInt32 {
+            let node = try volume.create(name, in: directory, kind: VolumeImage.kindFile, permissions: 0o640, owner: 100)
+            try volume.write(contents, to: node)
+            return node
+        }
+        let plan = try make("plan", Array("one".utf8), in: home)
+        XCTAssertTrue(try volume.keepVersion(of: "plan", in: home, StrataKeepContents))
+        XCTAssertEqual(try volume.contents(of: plan), [])
+        time += 100
+        let long = (0..<1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 5) }
+        try volume.write(long, to: plan)
+        let free = volume.volumeInformation.freeBlockCount
+        XCTAssertTrue(try volume.keepVersion(of: "plan", in: home, StrataKeepContents))
+        XCTAssertGreaterThan(volume.volumeInformation.freeBlockCount + 20, free, "the blocks were copied")
+        time += 100
+        try volume.write(Array("three".utf8), to: plan)
+        XCTAssertFalse(try volume.keepVersion(of: "plan", in: home, StrataKeepCopy), "one change was taken for two")
+        time += 100
+        XCTAssertTrue(try volume.keepVersion(of: "plan", in: home, StrataKeepCopy))
+        XCTAssertFalse(try volume.keepVersion(of: "plan", in: home, StrataKeepFile), "the same was kept twice")
+        try volume.write(Array("fours".utf8), to: plan)
+        XCTAssertTrue(try volume.keepVersion(of: "plan", in: home, StrataKeepFile))
+        try volume.remove("plan", from: home)
+
+        let kept = try versions(volume, of: "plan")
+        XCTAssertEqual(kept.map(\.name), ["2026-12-23 10.41.05", "2026-12-23 10.42.45", "2026-12-23 10.44.25", "2026-12-23 10.46.05"])
+        XCTAssertEqual([kept[0], kept[2], kept[3]].map(\.contents), ["one", "three", "fours"])
+        let second = try volume.node(at: "Versions/Home/plan/2026-12-23 10.42.45")
+        XCTAssertEqual(try volume.contents(of: second), long)
+        // They are for the same people as the file and its folder.
+        let information = try volume.information(of: second), folder = try volume.information(of: volume.node(at: "Versions/Home/plan"))
+        XCTAssertEqual([information.mode & 0o777, information.owner, folder.mode & 0o777, folder.owner], [0o640, 100, 0o750, 100])
+
+        // The same second twice; hidden files, files elsewhere, empty ones and those with another name.
+        let quick = try make("quick", Array("a".utf8), in: home)
+        try volume.keepVersion(of: "quick", in: home, StrataKeepContents)
+        try volume.write(Array("b".utf8), to: quick)
+        try volume.keepVersion(of: "quick", in: home, StrataKeepContents)
+        XCTAssertEqual(try versions(volume, of: "quick").map(\.name), ["2026-12-23 10.46.05", "2026-12-23 10.46.05 2"])
+        XCTAssertFalse(try volume.keepVersion(of: "quick", in: home, StrataKeepFile))
+        _ = try make(".hidden", [1], in: home)
+        XCTAssertFalse(try volume.keepVersion(of: ".hidden", in: home, StrataKeepFile))
+        let hidden = try volume.create(".folder", in: home, kind: VolumeImage.kindDirectory, permissions: 0o755)
+        _ = try make("inside", [1], in: hidden)
+        XCTAssertFalse(try volume.keepVersion(of: "inside", in: hidden, StrataKeepFile))
+        _ = try make("elsewhere", [1], in: VolumeImage.rootNode)
+        XCTAssertFalse(try volume.keepVersion(of: "elsewhere", in: VolumeImage.rootNode, StrataKeepFile))
+        try volume.link("same", in: home, to: make("double", [1], in: home))
+        XCTAssertFalse(try volume.keepVersion(of: "double", in: home, StrataKeepFile))
+
+        // They follow a folder that is renamed.
+        let work = try volume.create("Work", in: home, kind: VolumeImage.kindDirectory, permissions: 0o755)
+        _ = try make("list", Array("old".utf8), in: work)
+        try volume.keepVersion(of: "list", in: work, StrataKeepContents)
+        try volume.rename("Work", in: home, to: "Play", in: home)
+        try volume.moveVersions(of: "Work", in: home, to: "Play", in: home)
+        XCTAssertEqual(try versions(volume, of: "Play/list").map(\.contents), ["old"])
+        XCTAssertTrue(try versions(volume, of: "Work/list").isEmpty)
+        try assertSound(volume)
+    }
+
+    /// A file saved every ten minutes for a month: the last hours are dense, the old days few.
+    func testManyVersionsAreThinnedByAge() throws {
+        var time: UInt32 = 1_798_022_465
+        let medium = RecordingMedium(blocks: 4096), start = time, step: UInt32 = 600
+        try VolumeImage.format(medium, name: "Versions") { time }
+        let volume = try VolumeImage(mounting: medium) { time }
+        let home = try volume.create("Home", in: VolumeImage.rootNode, kind: VolumeImage.kindDirectory, permissions: 0o755)
+        let file = try volume.create("diary", in: home, kind: VolumeImage.kindFile, permissions: 0o644)
+        for round in 0..<4320 {
+            time = start + UInt32(round) * step
+            try volume.write(Array("\(round)".utf8), to: file)
+            try volume.keepVersion(of: "diary", in: home, StrataKeepContents)
+        }
+        let rounds = try versions(volume, of: "diary").map { Int($0.contents)! }
+        XCTAssertEqual(rounds.count, Int(STRATA_VERSIONS_PER_FILE))
+        XCTAssertEqual([rounds.first, rounds.last], [0, 4319])
+        XCTAssertGreaterThanOrEqual(rounds.filter { $0 >= 4320 - 6 }.count, 4, "the last hour: \(rounds)")
+        XCTAssertGreaterThanOrEqual(rounds.filter { $0 >= 4320 - 144 }.count, 12, "the last day: \(rounds)")
+        XCTAssertGreaterThanOrEqual(rounds.filter { $0 < 4320 - 7 * 144 }.count, 4, "older than a week: \(rounds)")
+        try assertSound(volume)
+    }
+
+    func testTheOldestVersionsMakeRoom() throws {
+        var time: UInt32 = 1_798_022_465
+        let medium = RecordingMedium(blocks: 2048)
+        try VolumeImage.format(medium, name: "Versions") { time }
+        let volume = try VolumeImage(mounting: medium) { time }
+        let home = try volume.create("Home", in: VolumeImage.rootNode, kind: VolumeImage.kindDirectory, permissions: 0o755)
+        var round = 0
+        while !volume.isShortOfSpace {
+            let file = try volume.create("file \(round)", in: home, kind: VolumeImage.kindFile, permissions: 0o644)
+            try volume.write([UInt8](repeating: UInt8(truncatingIfNeeded: round), count: 100_000), to: file)
+            XCTAssertTrue(try volume.keepVersion(of: "file \(round)", in: home, StrataKeepFile))
+            try volume.remove("file \(round)", from: home)
+            time += 1
+            round += 1
+        }
+        XCTAssertGreaterThan(try volume.dropOldVersions(), 0)
+        XCTAssertFalse(volume.isShortOfSpace)
+        XCTAssertTrue(try versions(volume, of: "file 0").isEmpty)
+        XCTAssertThrowsError(try volume.node(at: "Versions/Home/file 0"))
+        XCTAssertEqual(try versions(volume, of: "file \(round - 1)").count, 1)
+        try assertSound(volume)
+        // What a layer holds would give no room.
+        try volume.createLayer("now")
+        XCTAssertEqual(try volume.dropOldVersions(), 0)
+    }
+
+    /// The power goes at any write while files are replaced: the old text is in the file or with its versions.
+    func testPowerFailureNeverLosesBothTheFileAndItsVersion() throws {
+        var random = Random(state: 5), time: UInt32 = 1_798_022_465
+        let medium = RecordingMedium(blocks: 4096)
+        try VolumeImage.format(medium, name: "Versions") { time }
+        let volume = try VolumeImage(mounting: medium, cacheBlocks: 256) { time }
+        let home = try volume.create("Home", in: VolumeImage.rootNode, kind: VolumeImage.kindDirectory, permissions: 0o755)
+        let file = try volume.create("text", in: home, kind: VolumeImage.kindFile, permissions: 0o644)
+        try volume.write(Array("round 0".utf8), to: file)
+        try volume.commit()
+        for round in 1..<25 {
+            let startingBytes = medium.bytes
+            medium.steps = []; medium.records = true
+            time += 100
+            if round % 2 == 0 {
+                try volume.keepVersion(of: "text", in: home, StrataKeepContents)
+                try volume.write(Array("round \(round)".utf8), to: volume.lookup("text", in: home))
+            } else {
+                let new = try volume.create("new", in: home, kind: VolumeImage.kindFile, permissions: 0o644)
+                try volume.write(Array("round \(round)".utf8), to: new)
+                try volume.keepVersion(of: "text", in: home, StrataKeepFile)
+                try volume.rename("new", in: home, to: "text", in: home)
+            }
+            for _ in 0..<random.below(30) { let other = try volume.create("filler", in: home, kind: VolumeImage.kindFile, permissions: 0o644); try volume.write(random.bytes(9000), to: other); try volume.remove("filler", from: home) }
+            try volume.commit()
+            medium.records = false
+            for cut in 0...medium.steps.count {
+                let crashed = RecordingMedium(bytes: startingBytes)
+                for case .write(let block, let bytes) in medium.steps[..<cut] { crashed.put(block, bytes) }
+                let recovered = try VolumeImage(mounting: crashed) { time }
+                let found = String(decoding: try recovered.contents(of: recovered.node(at: "Home/text")), as: UTF8.self)
+                let kept = try versions(recovered, of: "text").map(\.contents)
+                XCTAssertTrue(found == "round \(round - 1)" || kept.contains("round \(round - 1)"), "round \(round) cut \(cut): \(found), \(kept)")
+                try assertSound(recovered, "round \(round) cut \(cut)")
+            }
+        }
+    }
 }

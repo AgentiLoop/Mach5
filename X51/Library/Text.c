@@ -143,6 +143,7 @@ char *strerror(int error) {
     case X51ErrorDamaged: return "The volume is damaged here";
     case X51ErrorMessageTooLong: return "Message too long";
     case X51ErrorNoNetwork: return "No network";
+    case X51ErrorNotSecure: return "No secure connection";
     case X51ErrorConnectionLost: return "The other side broke the connection";
     case X51ErrorNotConnected: return "Not connected";
     case X51ErrorTimedOut: return "No answer in time";

@@ -14,10 +14,11 @@ for processor in PowerPC Arm64; do
     [[ $processor = PowerPC ]] || build=X51/Build/$processor
     root=$build/Root
     rm -rf $root
-    mkdir -p $root/{System/Programs,System/Fonts,System/Icons,Apps,Home,Temporary}
+    mkdir -p $root/{System/Programs,System/Fonts,System/Icons,System/Certificates,Apps,Home,Temporary}
     cp -R X51/Files/. $root/
     cp $build/Fonts/* $root/System/Fonts/
     cp $build/Icons/* $root/System/Icons/
+    cp $build/Certificates/Roots $root/System/Certificates/
     cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done

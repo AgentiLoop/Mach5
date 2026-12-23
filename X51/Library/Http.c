@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "Wire.h"
 #include "X51.h"
 #include "X51Http.h"
+#include "X51Secure.h"
 
 #define USUAL_PATIENCE 60000
 
@@ -38,41 +40,20 @@ int x51ReadHttpAddress(const char *text, X51HttpAddress *address) {
 
 typedef struct {
     int connection, patience;
+    X51Secure *secure;          // NULL: it goes as it is
     char bytes[8192];
     size_t start, count;        // what has come but not been used
 } Exchange;
 
-static int waitFor(const Exchange *exchange, uint32_t wanted) {
-    struct X51PollEntry entry = { exchange->connection, wanted, 0 };
-    int ready = x51Poll(&entry, 1, exchange->patience);
-    if (ready <= 0) return ready ? ready : -X51ErrorTimedOut;
-    if (!(entry.ready & X51_POLL_HANGUP) || wanted == X51_POLL_READ) return 0;
-    char byte;      // a broken connection reads as what broke it, after what it has left
-    int status = (int)x51Call(X51CallRead, (uintptr_t)exchange->connection, (uintptr_t)&byte, 1, 0);
-    return status < 0 ? status : -X51ErrorConnectionLost;
-}
-
 static int sendAll(Exchange *exchange, const void *memory, size_t count) {
-    const char *bytes = memory;
-    while (count) {
-        int status = waitFor(exchange, X51_POLL_WRITE);
-        if (status < 0) return status;
-        int written = (int)x51Call(X51CallWrite, (uintptr_t)exchange->connection, (uintptr_t)bytes, count, 0);
-        if (written == -X51ErrorWouldBlock) continue;
-        if (written < 0) return written;
-        bytes += written;
-        count -= (size_t)written;
-    }
-    return 0;
+    return exchange->secure ? x51WriteSecure(exchange->secure, memory, count) : sendToConnection(exchange->connection, memory, count, exchange->patience);
 }
 
 // Has something to use, unless the other side is done. How much, or an error.
 static int fill(Exchange *exchange) {
     while (exchange->start == exchange->count) {
-        int status = waitFor(exchange, X51_POLL_READ);
-        if (status < 0) return status;
-        int count = (int)x51Call(X51CallRead, (uintptr_t)exchange->connection, (uintptr_t)exchange->bytes, sizeof exchange->bytes, 0);
-        if (count == -X51ErrorWouldBlock) continue;
+        int count = exchange->secure ? x51ReadSecure(exchange->secure, exchange->bytes, sizeof exchange->bytes)
+            : receiveFromConnection(exchange->connection, exchange->bytes, sizeof exchange->bytes, exchange->patience);
         if (count <= 0) return count;
         exchange->start = 0;
         exchange->count = (size_t)count;
@@ -192,24 +173,26 @@ int x51RequestHttp(const X51HttpRequest *request) {
     uint32_t places[8];
     int status = x51ReadHttpAddress(request->address, &address);
     if (status < 0) return status;
-    if (address.isSecure) return -X51ErrorNotSupported;
     int placeCount = x51LookUpName(address.host, places, 8);
     if (placeCount < 0) return placeCount;
     Exchange *exchange = malloc(sizeof *exchange);
     if (!exchange) return -X51ErrorOutOfMemory;
     exchange->start = exchange->count = 0;
+    exchange->secure = NULL;
     exchange->patience = request->patience > 0 ? request->patience : USUAL_PATIENCE;
     status = -X51ErrorUnreachable;
     for (int index = 0; index < placeCount; index++) { // the first that answers
         status = exchange->connection = x51OpenConnection(X51ConnectionStream, places[index], (uint32_t)address.port, X51_OPEN_NONBLOCKING);
         if (status < 0) continue;
-        status = waitFor(exchange, X51_POLL_WRITE);
+        status = waitForConnection(exchange->connection, X51_POLL_WRITE, exchange->patience);
         if (status == 0) break;
         close(exchange->connection);
     }
     if (status == 0) {
-        status = sendRequest(exchange, request, &address);
+        if (address.isSecure) exchange->secure = x51OpenSecure(exchange->connection, address.host, exchange->patience, &status);
+        if (status == 0) status = sendRequest(exchange, request, &address);
         if (status == 0) status = readAnswer(exchange, request);
+        if (exchange->secure) x51CloseSecure(exchange->secure);
         close(exchange->connection);
     }
     free(exchange);

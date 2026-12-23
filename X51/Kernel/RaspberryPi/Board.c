@@ -139,6 +139,8 @@ int flushBlocks(void) { return 0; }     // a write is over when the card has it
 static uint32_t secondsAtStart;
 
 uint32_t wallClockSeconds(void) { return secondsAtStart + uptimeMilliseconds() / 1000; }
+int32_t clockOffset(void) { return 0; }
+int readRandomWord(uint32_t *word) { (void)word; return 0; }     // there is a generator, but no driver for it yet
 void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
 
 void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }

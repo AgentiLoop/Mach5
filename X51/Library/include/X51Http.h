@@ -11,7 +11,7 @@ int x51ReadHttpAddress(const char *text, X51HttpAddress *address);    // 0 or an
 
 typedef struct {
     const char *method;         // NULL: GET, or POST with a body
-    const char *address;        // http://...
+    const char *address;        // http://... or https://...
     const char *headers;        // more of them, each a line ended by \r\n; NULL: none
     const void *body;
     size_t bodyLength;
@@ -24,5 +24,6 @@ typedef struct {
 
 // The status the server gave, such as 200, or a negated X51Error. It returns when the answer has
 // come to its end; one that breaks off before that is -X51ErrorConnectionLost.
+// -X51ErrorNotSecure: x51SecureProblem (X51Secure.h) says why.
 int x51RequestHttp(const X51HttpRequest *request);
 #endif

@@ -523,6 +523,7 @@ int controlNetwork(uint32_t operation, UserAddress address) {
     if (operation == X51NetworkGetInformation) {
         uint64_t remaining = leaseEnd ? leaseEnd - readTimeBase() : 0;
         network.leaseSeconds = leaseEnd ? (uint32_t)(remaining / timeBaseHertz) : 0;
+        network.clockOffset = clockOffset();
         return copyToUser(address, &network, sizeof network);
     }
     if (!network.isPresent) return -X51ErrorNoNetwork;
