@@ -346,7 +346,7 @@ final class AgentTests: DesktopTestCase {
             Self.calls([("task", ["prompt": "Count the files.", "description": "counting"]), ("todo_write", ["todos": [["content": "Count", "status": "completed"], ["content": "Tell", "status": "in_progress"]]]), ("todo_write", ["todos": [["content": "x", "status": "maybe"]]])]),
             Self.calls([("list_dir", [:]), ("task", ["prompt": "again"])]), Self.says("There are none."), Self.says("None, it says.")
         ])
-        XCTAssertTrue(shown.contains("None, it says.") && !shown.contains("There are none."), shown)
+        XCTAssertTrue(shown.contains("None, it says.") && shown.contains("There are none.\r\n  \r\n  [sub-agent") || shown.contains("There are none.\n  \n  [sub-agent"), shown)
         let own = try XCTUnwrap(server.requests[1]["messages"] as? [JSON])
         XCTAssertEqual(own.count, 2)
         XCTAssertEqual(own[1]["content"] as? String, "Count the files.")
@@ -534,5 +534,54 @@ final class AgentTests: DesktopTestCase {
         XCTAssertFalse(try outputInTime(of: "ls /Home/w", computer).contains("a\n"))
         XCTAssertEqual(try outputInTime(of: "cat /Home/.desktop/Clipboard", computer).contains("Written."), true)
         XCTAssertTrue(try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer).contains("\nback\n"))
+    }
+
+    /// Answers in Markdown, files beside them, links and copying: read as a user would, by dragging over it.
+    func testMarkdownAndChangedFilesOnTheWholeScreen() throws {
+        let answer = "# Report\n\nSome **bold** words, `code` and [a link](http://10.0.51.1:1/x).\n\n1. one\n2. two\n   - inner\n\n| Name | Size |\n|---|---|\n| a.c | 12 |\n\n```c\nint x = 1; // one\n```\n"
+        let server = try ModelServer([Self.calls([("write_file", ["path": "/Home/w/new.c", "content": "int a;\nint b;\n"]), ("read_file", ["path": "/Home/w/new.c"])]), Self.says(answer), Self.says("Short.")])
+        let computer = try start()
+        _ = try outputInTime(of: "chmod 777 /Home/w", computer)
+        func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<80 { try step(computer) } }
+        try move("Terminal", toX: 170, y: 60, computer)       // clear of the menu
+        var window = try window("Terminal", computer)
+        try drag((window.right - 6, window.bottom - 6), (window.x + 20 + 9 * 116, window.y + 32 + 20 + 18 * 34), computer)
+        window = try self.window("Terminal", computer)
+        try type("agent --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
+        for _ in 0..<200 { try step(computer) }
+        try type("go\n")
+        try wait(until: { server.requests.count == 2 }, computer)
+        for _ in 0..<150 { try step(computer) }
+        func place(_ row: Int, _ column: Int) -> (Int, Int) { (window.x + 10 + 9 * column + 4, window.y + 32 + 10 + 18 * row + 9) }
+        func copied(_ from: (Int, Int), _ to: (Int, Int)) throws -> [String] {
+            try drag(place(from.0, from.1), place(to.0, to.1), computer)
+            for _ in 0..<40 { try step(computer) }
+            return try outputInTime(of: "cat /Home/.desktop/Clipboard; echo", computer).components(separatedBy: "\n").dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        let rows = (window.bottom - window.y - 32 - 20) / 18, columns = (window.right - window.x - 20) / 9
+        XCTAssertGreaterThanOrEqual(columns, 100)
+        let shown = try copied((0, 1), (rows - 5, 60)), text = shown.joined(separator: "\n")
+        for wanted in ["> go", "✓ wrote 14 bytes to /Home/w/new.c", "⎿ w/new.c: Added 2 lines", "1 + int a;", "✓     1|int a;", "Report\n\nSome bold words, `code` and a link.\n\n1. one\n2. two\n• inner\n\n┌──────┬──────┐\n│ Name │ Size │\n├──────┼──────┤\n│ a.c  │ 12   │\n└──────┴──────┘\n\n▎c\n▎ int x = 1; // one"] {
+            XCTAssertTrue(text.contains(wanted), "\(wanted) is not in:\n\(text)")
+        }
+        let beside = columns - columns * 2 / 5
+        let files = try copied((0, beside + 1), (rows - 5, columns - 1)).joined(separator: "\n")
+        XCTAssertTrue(files.contains("1 file changed +2 -0") && files.contains("2 + int b;"), files)
+        // A click on the link starts a browser with it.
+        let line = try XCTUnwrap(shown.firstIndex { $0.hasPrefix("Some bold") })
+        let column = 1 + "Some bold words, `code` and ".count + 2
+        try click(place(line, column), computer)
+        try wait(until: { (try? self.windows(computer).contains { !["Monitor", "Clock", "Terminal"].contains($0.title) }) == true }, computer)
+        try click(place(rows / 2, columns - 2), computer)      // the browser covers the rest
+        // Undone, the file is no longer in the list.
+        try type("/undo\n")
+        let after = try copied((0, beside + 1), (3, columns - 2)).joined(separator: "\n")
+        XCTAssertFalse(after.contains("file changed"), after)
+        computer.input.key(usage: 0x06, down: true, modifiers: 2)       // control-C
+        computer.input.key(usage: 0x06, down: false, modifiers: 2)
+        for _ in 0..<60 { try step(computer) }
+        try type("echo out\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertTrue(try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer).contains("\nout\n"))
     }
 }

@@ -172,7 +172,7 @@ A folder's hooks and MCP servers are programs that run as soon as `agent` works 
 
 Left out: signing in with a Claude or ChatGPT subscription.
 
-In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
+In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. Answers are shown as the Markdown they are, with tables and the colours of code; a click opens a link, and dragging copies text. What the tools have changed is shown line by line, and in a window of 100 columns or more all changed files are listed beside the conversation (control-F hides them). Control-C ends. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 
 ### Windows
 

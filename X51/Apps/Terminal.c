@@ -33,6 +33,7 @@ typedef struct { uint32_t letter, ink, paper; } Cell;
 #define MARK_REVERSED 0x08000000u
 #define MARK_STRUCK 0x10000000u
 #define MARK_HIDDEN 0x20000000u
+#define MARK_ITALIC 0x80000000u
 #define MARK_AWAY 0x40000000u       // the caret of a window without the focus
 #define FROM_PALETTE 0x01000000u
 #define FROM_RGB 0x02000000u
@@ -152,11 +153,13 @@ static void setStyle(void) {
         if (value == 0) style = (Cell){ 0, 0, 0 };
         else if (value == 1) style.letter |= MARK_BOLD;
         else if (value == 2) style.letter |= MARK_DIM;
+        else if (value == 3) style.letter |= MARK_ITALIC;
         else if (value == 4 || value == 21) { if (value == 4 && index < escapeCount && escapeIsPart[index + 1] && !escapeValues[index + 1]) style.letter &= ~MARK_UNDERLINED; else style.letter |= MARK_UNDERLINED; }
         else if (value == 7) style.letter |= MARK_REVERSED;
         else if (value == 8) style.letter |= MARK_HIDDEN;
         else if (value == 9) style.letter |= MARK_STRUCK;
         else if (value == 22) style.letter &= ~(MARK_BOLD | MARK_DIM);
+        else if (value == 23) style.letter &= ~MARK_ITALIC;
         else if (value == 24) style.letter &= ~MARK_UNDERLINED;
         else if (value == 27) style.letter &= ~MARK_REVERSED;
         else if (value == 28) style.letter &= ~MARK_HIDDEN;
@@ -413,7 +416,7 @@ static void writeColor(FILE *file, uint32_t color, int kind) {      // kind 3: i
 }
 
 static void writeStyle(FILE *file, const Cell *cell) {
-    static const struct { uint32_t mark; int number; } marks[] = { { MARK_BOLD, 1 }, { MARK_DIM, 2 }, { MARK_UNDERLINED, 4 }, { MARK_REVERSED, 7 }, { MARK_HIDDEN, 8 }, { MARK_STRUCK, 9 } };
+    static const struct { uint32_t mark; int number; } marks[] = { { MARK_BOLD, 1 }, { MARK_DIM, 2 }, { MARK_ITALIC, 3 }, { MARK_UNDERLINED, 4 }, { MARK_REVERSED, 7 }, { MARK_HIDDEN, 8 }, { MARK_STRUCK, 9 } };
     fputs("\x1b[0", file);
     for (size_t index = 0; index < sizeof marks / sizeof marks[0]; index++) if (cell->letter & marks[index].mark) fprintf(file, ";%d", marks[index].number);
     writeColor(file, cell->ink, 3);
@@ -549,8 +552,16 @@ static void drawLetter(const Surface *surface, int x, int y, const Cell *cell, i
     if (!letter || letter == SECOND_HALF || cell->letter & MARK_HIDDEN) return;
     if (letter < 127) {
         const Font *font = cell->letter & MARK_BOLD && cellFont == &smallFont ? &boldFont : cellFont;
-        drawCell(font, surface, x, y, letter, ink);
-        if (cell->letter & MARK_BOLD && font == cellFont) { setClip((Rectangle){ x, y, width, height }); drawCell(font, surface, x + 1, y, letter, ink); clearClip(); }
+        int isBolder = cell->letter & MARK_BOLD && font == cellFont;
+        if (!(cell->letter & MARK_ITALIC)) drawCell(font, surface, x, y, letter, ink);
+        else for (int part = 0; part < 3; part++) {         // there is no slanted typeface: the upper part goes to the right, the lower to the left
+            int top = height * part / 3, bottom = height * (part + 1) / 3;
+            setClip((Rectangle){ x, y + top, width, bottom - top });
+            drawCell(font, surface, x + 1 - part, y, letter, ink);
+            if (isBolder) drawCell(font, surface, x + 2 - part, y, letter, ink);
+            clearClip();
+        }
+        if (isBolder && !(cell->letter & MARK_ITALIC)) { setClip((Rectangle){ x, y, width, height }); drawCell(font, surface, x + 1, y, letter, ink); clearClip(); }
     } else if (isWide || !drawSymbol(cellFont, surface, x, y, letter, ink, paper)) {
         if (!isWide) { drawCell(cellFont, surface, x, y, '?', ink); return; }
         fill(surface, x + 2, y + 3, width - 4, height - 6, ink);        // a letter Meridian does not have
