@@ -139,6 +139,12 @@ Secure connections (`X51Secure.h`, `X51/Library/Secure.c`) are X51's own TLS 1.3
 
 The Raspberry Pi has no Ethernet driver yet; it has a generator of random numbers, whose driver has not run on a real one.
 
+### Programs with the whole screen
+
+The Terminal knows xterm's codes: a second screen for programs that want all of it, rows that scroll by themselves, 256 and 24-bit colours, the function keys, the mouse, marked pastes. Beyond ASCII it shows box drawings, blocks, Braille dots, many signs and letters with accents (`X51/Toolkit/Symbols.c`); of Chinese, emoji and the like only an empty box as wide as they are.
+
+`X51Screen.h` is the library for such programs: they put text in cells and hear of keys, clicks, pastes and new sizes, and only what has changed is sent. `keys` is an example, and shows what every key sends. For programs from Unix there are `termios.h` and `sys/ioctl.h`, without timeouts for reads (`VMIN`, `VTIME`).
+
 ### The agent
 
 `agent` is AgentiLoop, an AI agent for the Terminal, written anew in C (`X51/Programs/agent.c`). You say what you want; a language model reads and changes X51's files and runs commands with X51's shell to get it done. It asks before it changes anything or runs a command.
@@ -152,7 +158,9 @@ agent --yes -p "count the lines of my notes"    # one request, without questions
 
 A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted.
 
-It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks, sub-agents and the full-screen interface.
+It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks and sub-agents.
+
+In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. `--plain`, and the serial console, have it line by line.
 
 ### Windows
 
