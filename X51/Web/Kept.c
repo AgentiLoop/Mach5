@@ -28,6 +28,7 @@ static void dropPixels(Kept *kept) {
     pixelCount -= (double)(kept->area.right - kept->area.left) * (kept->area.bottom - kept->area.top);
     freePart(&kept->picture, kept->area);
     kept->picture.pixels = NULL;
+    forgetCardPicture(&kept->card);
 }
 
 void forgetKept(void) {
@@ -196,13 +197,18 @@ void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, 
     }
 }
 
+int isStraight(const Flat *look) {
+    const double *v = look->v;
+    return v[6] == 0 && v[7] == 0 && fabs(v[0] / v[8] - 1) < 1e-7 && fabs(v[4] / v[8] - 1) < 1e-7 && fabs(v[1] / v[8]) < 1e-7 && fabs(v[3] / v[8]) < 1e-7;
+}
+
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture) {
     const Area from = { kept->area.left + right, kept->area.top + down, kept->area.right + right, kept->area.bottom + down };
     const double *v = look->v;
     int wide = from.right - from.left, high = from.bottom - from.top, isFlat = v[6] == 0 && v[7] == 0;
     size_t rowLength = (size_t)wide;
     const uint32_t *pixels = rowAt(&kept->picture, kept->area.top) + kept->area.left;
-    if (isFlat && fabs(v[0] / v[8] - 1) < 1e-7 && fabs(v[4] / v[8] - 1) < 1e-7 && fabs(v[1] / v[8]) < 1e-7 && fabs(v[3] / v[8]) < 1e-7) { // only moved: as sharp as it is
+    if (isStraight(look)) { // only moved: as sharp as it is
         int left = (int)floor(v[2] / v[8] + 0.5) - from.left, top = (int)floor(v[5] / v[8] + 0.5) - from.top;
         if (area.left < -left) area.left = -left;
         if (area.top < -top) area.top = -top;

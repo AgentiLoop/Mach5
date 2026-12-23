@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Mach5Core
 @testable import Mach5Network
+import Mach5Raster
 import WebEngine
 
 /// X51's own web engine: alone, compiled for this Mac, and as the program behind StrataSphere.
@@ -893,6 +894,59 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(hasTransitions(page.document), 0)
     }
 
+    private static var facetContext: FacetContext?
+    private static let facetMemory = UnsafeMutableRawPointer.allocate(byteCount: Int(FACET_LONGEST_WORK), alignment: 4096)
+    private static var facetRuns = 0, facetFailures = 0
+
+    /// What Facet puts together of something that moves is what the processor makes of it.
+    func testFacetShowsWhatMovesAsTheProcessorDoes() throws {
+        Self.facetContext = FacetRenderer().map(FacetContext.init)
+        guard Self.facetContext != nil else { throw XCTSkip("no GPU") }
+        var host = CardHost(memory: Self.facetMemory.assumingMemoryBound(to: UInt8.self), size: Int(FACET_LONGEST_WORK), open: { 1 }, run: { bytes, commands in
+            let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: WebEngineTests.facetMemory, count: Int(bytes)), commandBytes: Int(commands), ram: nil, ramPlace: 0)
+            WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
+            return result.failed == 0 ? 1 : 0
+        })
+        let width = 1600, height = 1200
+        /// Every picture of a page that moves, and what of it is new.
+        func pictures(_ body: String, times: [Double]) throws -> [[UInt32]] {
+            let page = LaidOut(body)
+            page.document.pointee.hasMovement = 1
+            page.document.pointee.scale = 2
+            styleDocument(page.document, 800, 600)
+            layOutDocument(page.document, 800, 600, &page.page)
+            var pixels = [UInt32](repeating: 0, count: width * height), patches = Patches(), made: [[UInt32]] = []
+            func draw(_ body: (UnsafePointer<WebEngine.Picture>) -> Void) { pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 2); body(&picture) } }
+            draw { paintPage(&page.page, 0, $0) }
+            for time in times {
+                _ = moveThings(page.document, &page.page, time, 0, 600, &patches, nil)
+                draw { paintPatches(&page.page, 0, $0, &patches) }
+                patches.count = 0
+                made.append(pixels)
+            }
+            return made
+        }
+        let times = stride(from: 1000.0, through: 1900, by: 100).map { $0 }
+        let start = "<body style='margin:0;height:600px;background:linear-gradient(#fff,#88f)'><style>#thing{position:absolute;left:150px;top:100px;width:500px;height:400px;border-radius:30px 5px 60px 0;background:linear-gradient(90deg,#f00,rgba(0,255,0,.5));animation:go 2s linear infinite}#over{position:absolute;left:0;top:0;width:800px;height:140px;background:rgba(255,255,255,.5);backdrop-filter:blur(8px)}"
+        let end = "</style><h1>What is behind it</h1><div id=thing>Some words</div><div id=over>Above</div>"
+        for frames in ["to{transform:rotate(90deg)}", "from{transform:perspective(900px) rotateX(30deg)}to{transform:none}", "to{transform:translate(103px,57px);opacity:.3}",
+                       "from{transform:perspective(900px) rotateY(20deg);box-shadow:0 30px 60px #f0f,0 5px 20px #000}to{transform:scale(1.1);box-shadow:0 50px 90px #00f,0 20px 30px #000}"] {
+            let text = start + "@keyframes go{\(frames)}" + end
+            cardHost = nil
+            let expected = try pictures(text, times: times)
+            let runs = Self.facetRuns
+            let made = try withUnsafePointer(to: &host) { cardHost = $0; defer { cardHost = nil }; return try pictures(text, times: times) }
+            XCTAssertGreaterThan(Self.facetRuns, runs + 5, frames)
+            for (index, (one, other)) in zip(expected, made).enumerated() {
+                var most = 0
+                for place in 0..<one.count where one[place] != other[place] { for shift in [8, 16, 24] as [UInt32] { most = max(most, abs(Int(one[place] >> shift & 255) - Int(other[place] >> shift & 255))) } }
+                XCTAssertLessThan(most, 5, "\(frames), picture \(index)")
+            }
+            XCTAssertNotEqual(made[3] == made[6], true, "it did not move")
+        }
+        XCTAssertEqual(Self.facetFailures, 0)
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.
@@ -1278,6 +1332,19 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertGreaterThan(computer.facet.drawCount, 0)
             XCTAssertEqual(computer.facet.failureCount, 0)
         } else { XCTAssertEqual(computer.facet.drawCount, 0) }
+    }
+
+    /// Something large that turns, in X51: Facet has a part in it where there is one.
+    func testSomethingLargeTurns() throws {
+        let text = "<title>Turning</title><style>body{margin:0;background:#0f0}div{position:absolute;left:0;top:0;width:940px;height:550px;background:#f00;animation:go 2s linear infinite}@keyframes go{to{transform:rotate(360deg)}}</style><div></div>"
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Turning", computer)
+        for _ in 0..<200 { try step(computer) }
+        XCTAssertEqual(color(window, x: 470, y: 275, computer), [0xFF, 0, 0])
+        XCTAssertEqual(computer.facet.failureCount, 0)
+        if computer.processorKind == .arm64 && computer.facet.isEnabled { XCTAssertGreaterThan(computer.facet.runCount, 10) } else { XCTAssertEqual(computer.facet.runCount, 0) }
     }
 
     /// A board without Facet: X51 draws in space by itself.

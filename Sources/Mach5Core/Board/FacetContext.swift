@@ -74,7 +74,7 @@ final class FacetContext {
         while place + 8 <= commandBytes {
             let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
             guard size >= 8, place + size <= commandBytes else { break }
-            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetShowLayers.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             place += size
         }
         return max(end, commandBytes)
@@ -94,6 +94,7 @@ final class FacetContext {
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
         case FacetDraw: return command(FacetDrawCommand.self).map(draw) ?? false
         case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
+        case FacetShowLayers: return command(FacetLayersCommand.self).map(showLayers) ?? false
         default: return false
         }
     }
@@ -257,6 +258,26 @@ final class FacetContext {
         compute.setBytes(&how, length: how.count * 4, index: 0)
         compute.setBuffer(result.buffer, offset: result.offset, index: 1)
         compute.dispatchThreads(MTLSize(width: width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        compute.endEncoding()
+        return true
+    }
+
+    private func showLayers(_ command: FacetLayersCommand) -> Bool {
+        func picture(_ name: UInt32) -> MTLTexture? { textures[name].flatMap { $0.shape == 0 && $0.samples == 1 && $0.format == FacetBytes.rawValue ? $0.texture : nil } }
+        let (width, height) = (Int(command.width), Int(command.height)), bytes = width * height * 4
+        guard let ground = picture(command.ground), let kept = picture(command.kept), let shadow = command.shadow == 0 ? kept : picture(command.shadow), (1...8192).contains(width), (1...8192).contains(height),
+              command.groundPlace.0 >= 0, command.groundPlace.1 >= 0, Int(command.groundPlace.0) + width <= ground.width, Int(command.groundPlace.1) + height <= ground.height,
+              command.place & 15 == 0, isInside(command.place, bytes, isTaken: true), let kernel = renderer.kernel("showLayers") else { return false }
+        guard let result = result(command.place, bytes) else { return false }
+        for name in [command.ground, command.kept, command.shadow] { applyClears(of: name) }
+        endPass()
+        guard let compute = commandBuffer()?.makeComputeCommandEncoder() else { return false }
+        var own = command
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(ground, index: 0); compute.setTexture(shadow, index: 1); compute.setTexture(kept, index: 2)
+        compute.setBytes(&own, length: MemoryLayout<FacetLayersCommand>.size, index: 0)
+        compute.setBuffer(result.buffer, offset: result.offset, index: 1)
+        compute.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
         compute.endEncoding()
         return true
     }

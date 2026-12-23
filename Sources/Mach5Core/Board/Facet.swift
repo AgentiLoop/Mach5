@@ -16,14 +16,15 @@ public final class Facet: RegisterDevice {
     public private(set) var runCount = 0, secondsWaited = 0.0
 
     private let bus: MemoryBus
-    private lazy var renderer: FacetRenderer? = FacetRenderer()
+    private static let sharedRenderer = FacetRenderer()
+    private var renderer: FacetRenderer? { Self.sharedRenderer }
     /// The guest's memory as the GPU sees it: the same bytes, nothing is copied.
     private lazy var ram: MTLBuffer? = renderer?.device.makeBuffer(bytesNoCopy: bus.ramPointer, length: bus.ramSize, options: .storageModeShared, deallocator: nil)
     private var contexts: [UInt32: FacetContext] = [:]
     private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0
 
-    /// The work is done on a thread of its own while the guest sleeps; whatever contexts have is only touched there.
-    private let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
+    /// The work is done on a thread of its own while the guest sleeps; whatever contexts and the renderer have is only touched there.
+    private static let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
     private struct Outcome { let failed: Int, draws: Int, hasWritten: Bool }
     private let lock = NSLock(), done = DispatchSemaphore(value: 0)
     private var outcome: Outcome?       // under the lock, until the computer's thread has taken it
@@ -33,8 +34,11 @@ public final class Facet: RegisterDevice {
 
     init(bus: MemoryBus) { self.bus = bus }
 
+    /// The GPU's programs may have to be compiled, which takes half a second; so that nobody waits for it later.
+    public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
+
     func reset() {
-        queue.sync { contexts = [:] }
+        Self.queue.sync { contexts = [:] }
         settle()
         address = 0; byteCount = 0; commandBytes = 0; failed = 0; raisesInterrupt = false
     }
@@ -54,7 +58,7 @@ public final class Facet: RegisterDevice {
         case 0x08: byteCount = Int(value)
         case 0x0C: commandBytes = Int(value)
         case 0x10: run(value)
-        case 0x18: queue.async { self.contexts[value] = nil }
+        case 0x18: Self.queue.async { self.contexts[value] = nil }
         case 0x1C: raisesInterrupt = false
         default: break
         }
@@ -67,7 +71,7 @@ public final class Facet: RegisterDevice {
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
         let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes = commandBytes, address = address, ram = ram
-        queue.async { [self] in
+        Self.queue.async { [self] in
             let context = contexts[number] ?? FacetContext(renderer)
             contexts[number] = context
             let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address) }

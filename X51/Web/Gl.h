@@ -170,7 +170,6 @@ static inline size_t placeIn(const Plane *plane, int x, int y, int layer) { retu
 typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady; } Bound;      // of one look into a texture; last: the smallest level
 
 // Facet, where the computer has it (GlCard.c). Those that are not void: 0: it has to be done here.
-int hasCard(void);
 void useHere(Plane *plane, int isChanged);          // before a picture is read, or changed, by the processor
 void useTextureHere(GlTexture *texture, int isChanged);
 void forgetOnCard(uint32_t name, int isBuffer);

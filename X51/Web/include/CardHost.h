@@ -14,4 +14,10 @@ typedef struct {
 } CardHost;
 extern const CardHost *cardHost;
 
+// A picture that is on Facet too.
+typedef struct { uint32_t name; int width, height; } CardPicture;      // name 0: it is not
+int hasCard(void);
+int sendToCard(CardPicture *there, const uint32_t *pixels, size_t rowPixels, int width, int height, int first, int end);     // these rows of it, or all if it was not there; 0: it cannot be there
+void forgetCardPicture(CardPicture *there);
+
 #endif

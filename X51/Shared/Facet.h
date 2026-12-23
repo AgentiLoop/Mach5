@@ -24,7 +24,7 @@ enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as Sa
 enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
-    FacetClear, FacetDraw, FacetTakePicture
+    FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples; } FacetTextureCommand;
@@ -73,5 +73,21 @@ typedef struct {
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.
 typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, place; } FacetPictureCommand;
+
+// Something that moves on a page: a part of what is behind it, on that its shadow, and on that itself.
+// `ground` has the pixels of a window (alpha, red, green, blue in memory), and so has the result; the other
+// two are words 0xAARRGGBB, weakened by alpha. A look goes from the middles of the result's pixels to
+// those of a texture, or for the shadow to the shape it is of, inside of which it is not drawn.
+typedef struct {
+    uint32_t command, wordCount, ground, shadow, kept;      // shadow 0: it has none
+    int32_t groundPlace[2];
+    uint32_t width, height;
+    int32_t keptArea[4], shadowArea[4];                     // of the result; nothing of them is seen outside of these
+    float keptLook[9], shadowLook[9];
+    float shape[2], across[4], down[4];                     // its size and corners; it begins at 0, 0
+    float shadowPlace[2], shadowPart;                       // where that is in the shadow's texture, and how much of a pixel there is one of the shape's
+    float strength;
+    uint32_t place;
+} FacetLayersCommand;
 
 #endif
