@@ -391,7 +391,8 @@ static Patch seenPart(const Page *page, const Node *node, double scroll) {
     return patch;
 }
 
-static void addPatch(Patches *patches, Patch patch, double scroll, double height) {
+static void addPatch(Patches *patches, const Node *node, Patch patch, double scroll, double height) {
+    forgetBehindAt(node, patch.left, patch.top, patch.right, patch.bottom);
     forgetAheadAt(patch.left, patch.top + scroll, patch.right, patch.bottom + scroll);
     if (patch.left >= patch.right || patch.bottom <= 0 || patch.top >= height) return;
     // With the one that becomes the least larger by it, if both together are hardly more to draw.
@@ -478,7 +479,7 @@ void showLooks(Document *document, Page *page, double scroll, double height, Pat
         Node *node = document->looks[index].node;
         if (!node->style || !isInDocument(document, node)) continue;
         findInside(page, node);
-        addPatch(patches, seenPart(page, node, scroll), scroll, height);
+        addPatch(patches, node, seenPart(page, node, scroll), scroll, height);
         const Item *own = NULL;
         for (int part = 0; part < insideCount && !own; part++) if (page->items[inside[part]].node == node || page->items[inside[part]].node->parent == node) own = &page->items[inside[part]];
         const Style before = own ? *own->style : *document->looks[index].old;
@@ -487,7 +488,7 @@ void showLooks(Document *document, Page *page, double scroll, double height, Pat
         if (movingOf(document, node, 0)) order.hasOther = 1;     // its style was made anew in its old place
     }
     finishOrder(document, page, &order);
-    for (int index = 0; index < document->looksCount; index++) if (document->looks[index].node->style) { findInside(page, document->looks[index].node); addPatch(patches, seenPart(page, document->looks[index].node, scroll), scroll, height); }
+    for (int index = 0; index < document->looksCount; index++) if (document->looks[index].node->style) { findInside(page, document->looks[index].node); addPatch(patches, document->looks[index].node, seenPart(page, document->looks[index].node, scroll), scroll, height); }
     forgetLooks(document);
 }
 
@@ -500,7 +501,7 @@ void showCanvases(Document *document, const Page *page, double scroll, double he
         image->shown = NULL;
         if (!isInDocument(document, image->canvas)) continue;
         findInside(page, image->canvas);
-        addPatch(patches, seenPart(page, image->canvas, scroll), scroll, height);
+        addPatch(patches, image->canvas, seenPart(page, image->canvas, scroll), scroll, height);
     }
 }
 
@@ -539,11 +540,11 @@ int moveThings(Document *document, Page *page, double now, double scroll, double
         if (node->turned) node->turned->isMoving = isMoving;
         moving->isOutOfSight = before.bottom <= 0 || before.top >= height || before.left >= before.right;
         if (moving->isOutOfSight) moving->nextLook = now + 250; else isSeen = 1;
-        addPatch(patches, before, scroll, height);
+        addPatch(patches, node, before, scroll, height);
         if (movedCount < 256) moved[movedCount++] = node;
     }
     finishOrder(document, page, &order);
-    for (int index = 0; index < movedCount; index++) { findInside(page, moved[index]); addPatch(patches, seenPart(page, moved[index], scroll), scroll, height); }
+    for (int index = 0; index < movedCount; index++) { findInside(page, moved[index]); addPatch(patches, moved[index], seenPart(page, moved[index], scroll), scroll, height); }
     // What has arrived has an ordinary style again.
     for (Moving **place = &document->moving; *place;) {
         Moving *moving = *place;

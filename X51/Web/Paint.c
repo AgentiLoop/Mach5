@@ -817,17 +817,79 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
 }
 
 // All of the page that is in one part of the picture.
-static void paintPart(const Page *page, double scroll, const Picture *picture, Area area) {
-    double height = (double)picture->height / picture->scale;
+// Everything below the first thing whose picture is kept: it stays the same while that moves, but for what is `old` in it.
+static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; } behind;     // pixels NULL: there is none
+static int isAgain;                 // the same page is drawn as before, but for what moves
+
+static int isWithin(Area area, Area other) { return area.left >= other.left && area.top >= other.top && area.right <= other.right && area.bottom <= other.bottom; }
+
+void forgetBehind(void) { if (behind.picture.pixels) freePart(&behind.picture, behind.area); behind.picture.pixels = NULL; }
+
+void forgetBehindAt(const Node *node, double left, double top, double right, double bottom) {
+    if (!behind.picture.pixels || left >= right || top >= bottom) return;
+    for (const Node *around = node; around; around = around->parent) if (around == behind.node) return;
+    int scale = behind.picture.scale;
+    Area area = { (int)fmax(behind.area.left, floor(left * scale) - 2), (int)fmax(behind.area.top, floor(top * scale) - 2), (int)fmin(behind.area.right, ceil(right * scale) + 2), (int)fmin(behind.area.bottom, ceil(bottom * scale) + 2) }, *old = &behind.old;
+    if (area.left >= area.right || area.top >= area.bottom) return;
+    *old = old->left >= old->right ? area : (Area){ old->left < area.left ? old->left : area.left, old->top < area.top ? old->top : area.top, old->right > area.right ? old->right : area.right, old->bottom > area.bottom ? old->bottom : area.bottom };
+}
+
+// The first veil of something that is kept and in nothing else that is drawn apart, if it is seen in `bounds`; or -1.
+static int movingVeil(const Page *page, double scroll, const Picture *picture) {
+    for (int veil = 0, end = 0; veil < page->veilCount; veil++) {
+        const Veil *one = &page->veils[veil];
+        if (one->first < end) continue;
+        end = one->end;
+        if (!one->node || !one->node->style->isKept) continue;
+        for (int index = one->first; index < one->end; index++) if (isSeen(&page->items[index], scroll, picture)) return veil;
+        return -1;
+    }
+    return -1;
+}
+
+static void paintGround(const Page *page, double scroll, const Picture *picture, int end) { // and the first items
     int scale = picture->scale;
-    paintedPage = page;
-    if (page->document) useFonts(page->document);
-    bounds = area;
+    double height = (double)picture->height / scale;
     openWindow();
     if (page->background >> 24 < 255) fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
     if (page->backdrop) paintBackdrop(page->backdrop, 0, -scroll, (double)picture->width / scale, page->height > height ? page->height : height, scroll, picture);
-    paintItems(page, 0, page->count, 0, 0, scroll, picture);
+    paintItems(page, 0, end, 0, 0, scroll, picture);
+}
+
+#define BEHIND_AROUND 48            // pixels more than are wanted now, as it may move there
+
+// Has what is below that veil ready for `bounds`. 0: there is no memory for it.
+static int findBehind(const Page *page, int veil, double scroll, const Picture *picture) {
+    const Veil *one = &page->veils[veil];
+    Area bounds_ = bounds, *old = &behind.old;
+    if (!behind.picture.pixels || behind.scroll != scroll || behind.node != one->node || behind.first != one->first || behind.picture.scale != picture->scale || behind.picture.width != picture->width || behind.picture.height != picture->height || !isWithin(bounds, behind.area)) {
+        forgetBehind();
+        behind.area = (Area){ bounds.left > BEHIND_AROUND ? bounds.left - BEHIND_AROUND : 0, bounds.top > BEHIND_AROUND ? bounds.top - BEHIND_AROUND : 0, bounds.right + BEHIND_AROUND < picture->width ? bounds.right + BEHIND_AROUND : picture->width, bounds.bottom + BEHIND_AROUND < picture->height ? bounds.bottom + BEHIND_AROUND : picture->height };
+        behind.picture = partOf(picture, behind.area);
+        if (!behind.picture.pixels) return 0;
+        behind.scroll = scroll; behind.node = one->node; behind.first = one->first;
+        *old = behind.area;
+    }
+    if (old->left < old->right) {
+        for (int index = 0; index < one->first; index++) if (page->items[index].kind <= ItemImage && (page->items[index].style->filters[0] || page->items[index].style->filters[1])) *old = behind.area;   // what is blurred reaches farther
+        bounds = *old;
+        paintGround(page, scroll, &behind.picture, one->first);
+        bounds = bounds_;
+        *old = (Area){ 0, 0, 0, 0 };
+    }
+    return 1;
+}
+
+static void paintPart(const Page *page, double scroll, const Picture *picture, Area area) {
+    paintedPage = page;
+    if (page->document) useFonts(page->document);
+    bounds = area;
+    int veil = isAgain ? movingVeil(page, scroll, picture) : -1;
+    if (veil >= 0 && findBehind(page, veil, scroll, picture)) {
+        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&behind.picture, row) + area.left, (size_t)(area.right - area.left) * 4);
+        paintItems(page, page->veils[veil].first, page->count, veil, 0, scroll, picture);
+    } else paintGround(page, scroll, picture, page->count);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 
@@ -845,6 +907,7 @@ static int paintAside(const Page *page, double scroll, const Picture *picture, A
 void paintPage(const Page *page, double scroll, const Picture *picture) {
     Area all = { 0, 0, picture->width, picture->height };
     beginKeeping();
+    forgetBehind();
     if (!paintAside(page, scroll, picture, all, all)) paintPart(page, scroll, picture, all);
 }
 
@@ -1116,7 +1179,9 @@ Patch paintPatches(const Page *page, double scroll, const Picture *picture, cons
         Regions one = { .list = { largerBy(regions.list[index], reach, picture) }, .count = 1 };
         const Area *area = &one.list[0];
         all = (Patch){ fmin(all.left, area->left), fmin(all.top, area->top), fmax(all.right, area->right), fmax(all.bottom, area->bottom) };
+        isAgain = 1;
         paintRegions(page, scroll, picture, &one, reach);
+        isAgain = 0;
     }
     return all;
 }

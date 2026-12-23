@@ -765,6 +765,8 @@ Patch paintPatches(const Page *page, double scroll, const Picture *picture, cons
 // Rows of the page that are drawn before they are in sight, for paintScrolled.
 int paintAhead(const Page *page, double before, double scroll, const Picture *like);       // one part more, for a picture of that size, first where it was scrolled to; 0: there is no more to do
 void forgetAhead(void);                                                     // after anything about the page has changed,
+void forgetBehind(void);                                                    // what is drawn of all that is below them,
+void forgetBehindAt(const Node *node, double left, double top, double right, double bottom);        // or only there, in points of the window, as this one is another now
 void forgetKept(void);                                                      // what is drawn of things on their way,
 void forgetKeptAround(const Node *node, int isItself);                      // or only of what this one is in, and of itself
 void forgetAheadAt(double left, double top, double right, double bottom);   // or only there, in points of the page

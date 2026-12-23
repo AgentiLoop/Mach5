@@ -1179,6 +1179,7 @@ static int compareVeils(const void *left, const void *right) {
 // Puts the items in the order they are drawn, and notes what is seen through as a whole. Again after
 // that is another for some of them.
 void orderItems(Document *document, Page *page) {
+    forgetBehind();
     if (page->isOrdered) {
         Item *before = malloc((size_t)(page->count + 1) * sizeof *before);
         if (!before) return;
@@ -1469,7 +1470,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     turn--;
 }
 
-void freePage(Page *result) { forgetKept(); free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
+void freePage(Page *result) { forgetBehind(); forgetKept(); free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
 
 // From a place on the page to where that is in something turned. 0: it cannot be seen there.
 int placeInTurned(const Turned *turned, double *x, double *y) {
