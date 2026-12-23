@@ -242,6 +242,7 @@ static void drawWindow(Window *window) {
     for (Button *button = window->buttons; button; button = button->next) if (button->kind != ButtonTab && isInSight(window, button)) drawButton(window, button);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
+    releaseSurface(&window->before);
     window->isStale = window->isAnimating;
     window->needsEverything = 0;
 }
@@ -249,7 +250,7 @@ static void drawWindow(Window *window) {
 static void replaceSurface(Window *window) {
     Surface surface = createSurface(window->width, window->height, 4);
     if (!surface.memory) stopWith("window", -X51ErrorOutOfMemory);
-    releaseSurface(&window->surface);
+    window->before = window->surface;
     window->surface = surface;
     window->needsEverything = 1;
     if (window->resized) window->resized(window);

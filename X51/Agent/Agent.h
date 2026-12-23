@@ -37,7 +37,6 @@ int countUndoPrompts(unsigned epoch);
 UndoPrompt undoPromptAt(unsigned epoch, int number);                        // from 0, the oldest
 void rewindTo(unsigned epoch, int number, X51Text *output);
 void clearUndo(void);
-void addDifference(const char *old, const char *new, X51Text *output);      // the lines that are not the same
 void addChanges(X51Text *output);           // what the files that were recorded are now, against what they were first
 
 // The conversation (agent.c).

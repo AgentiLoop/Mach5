@@ -156,9 +156,9 @@ agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
 agent --yes "count the lines of my notes"       # one request, without questions
 ```
 
-A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted.
+A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted. The setup tries whether it works first. The model, the kind of server, the limits and whether it has the whole screen are remembered for the next time (`~/.agentiloop/settings.json`); `agent --reset` deletes all of that folder.
 
-It talks to Anthropic's Messages API, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
+It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
 
 * **Tools:** `read_file`, `write_file`, `edit_file`, `list_dir`, `change_dir`, `glob`, `grep`, `bash`, `web_fetch`, `todo_write`, and `task`, which gives a piece of work to a sub-agent with a conversation of its own. GPT models also have `apply_patch`.
 * **Sessions:** every conversation is kept in `~/.agentiloop/sessions`. `agent` goes on with the last one of the folder it is started in, `agent --new` begins another; `/sessions`, `/resume`, `/export`.
@@ -172,7 +172,7 @@ A folder's hooks and MCP servers are programs that run as soon as `agent` works 
 
 Left out: signing in with a Claude or ChatGPT subscription.
 
-In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
+In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. Answers are shown as the Markdown they are, with tables and the colours of code; a click opens a link, and dragging copies text. What the tools have changed is shown line by line, and in a window of 100 columns or more all changed files are listed beside the conversation (control-F hides them). Control-C ends. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 
 ### Windows
 
@@ -206,7 +206,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 ### Files
 
 * The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it, and dragging the clasp between two takes the whole group along. The icon itself always comes away alone.
-* Names are always shown whole, on as many lines as they need. Settings has four sizes for their letters, down to Tiny, and three widths for the lines under icons.
+* Under icons a name has up to three lines, and a longer one is cut in its middle, so that its end stays in sight; lists and columns always show it whole. Settings has four sizes for their letters, down to Tiny, and three widths for the lines under icons.
 * The three signs at the top of a folder window, or Command-1, 2 and 3, show it as icons, as a list or as columns. The list has the time of the last change, the size and the kind; click its head for the order, and again for the other way round. Columns have the folders above beside the one in sight: a click opens a folder in the next column, and the arrow keys go in and out. New windows are like the last one.
 * Drop things on folders, folder windows and the basket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the basket.
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.

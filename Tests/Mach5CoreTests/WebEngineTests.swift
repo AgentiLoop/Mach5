@@ -959,6 +959,46 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(color(window, x: 100, y: 60, computer), [0xFF, 0, 0])
     }
 
+    /// While its window changes size the page is there all the time, never the bare paper under it.
+    func testThePageStaysWhileTheWindowChangesSize() throws {
+        let server = try WebServer { _, _, send in
+            let text = "<title>Dark</title><body style='margin:0;background:#143c78;color:#a0a0a0'>" + String(repeating: "<p>Some words of a page that has a few lines.</p>", count: 200)
+            send(WebServer.head("200 OK", "Content-Type: text/html", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let before = try waitForWindow("Dark", computer)
+        for _ in 0..<40 { try step(computer) }
+        func barePaper() -> Int {
+            let pixels = picture(computer)
+            return stride(from: 0, to: pixels.count, by: 4).count { pixels[$0 + 1] == 0xF6 && pixels[$0 + 2] == 0xF8 && pixels[$0 + 3] == 0xFB }
+        }
+        let usual = barePaper()
+        for change in [-20, 20] {
+            let shown = try window("Dark", computer)
+            var corner = (x: shown.right - 6, y: shown.bottom - 6), worst = 0, flashes = 0
+            computer.input.movePointer(x: corner.x, y: corner.y)
+            computer.input.button(0, down: true)
+            for turn in 0..<160 {
+                if turn % 8 == 0, turn < 96 {
+                    corner = (corner.x + change, corner.y + change / 2)
+                    computer.input.movePointer(x: corner.x, y: corner.y)
+                }
+                try computer.run(Mach5Computer.coreFrequency / 250)
+                let bare = barePaper() - usual
+                worst = max(worst, bare)
+                if bare > 20 { flashes += 1 }
+            }
+            computer.input.button(0, down: false)
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertEqual(flashes, 0, "looks with bare paper of 160, by \(change); at most \(worst) pixels")
+            let after = try window("Dark", computer)
+            XCTAssertEqual((after.width - shown.width).signum(), change.signum(), "the window has its old size")
+            XCTAssertEqual(color(after, x: after.width - 40, y: after.height - 120, computer), [0x14, 0x3C, 0x78])
+        }
+        XCTAssertEqual(try window("Dark", computer).x, before.x)
+    }
+
     /// Signing in: typing, Tab, Return, a cookie that comes with being sent on, and going back to a page that wanted a form.
     func testAFormIsFilledInAndSent() throws {
         let form = """

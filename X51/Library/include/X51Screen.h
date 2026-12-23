@@ -9,7 +9,7 @@
 // Colours: 0 is the terminal's own.
 #define X51_PALETTE(number) (0x01000000u | (uint32_t)(number))      // 0 ... 255, as xterm has them
 #define X51_COLOR(rgb) (0x02000000u | (uint32_t)(rgb))              // 0xRRGGBB
-enum { X51_MARK_BOLD = 1, X51_MARK_DIM = 2, X51_MARK_UNDERLINED = 4, X51_MARK_REVERSED = 8 };
+enum { X51_MARK_BOLD = 1, X51_MARK_DIM = 2, X51_MARK_UNDERLINED = 4, X51_MARK_REVERSED = 8, X51_MARK_ITALIC = 16, X51_MARK_STRUCK = 32 };
 typedef struct { uint32_t ink, paper, marks; } X51ScreenStyle;
 
 enum { X51_SCREEN_MOUSE = 1, X51_SCREEN_SIGNALS = 2 };      // hear of the mouse; control-C is still a signal
@@ -27,6 +27,8 @@ int x51PutText(int row, int column, int limit, const char *text, X51ScreenStyle 
 void x51PutFrame(int row, int column, int rows, int columns, X51ScreenStyle style);     // with round corners
 void x51PlaceCaret(int row, int column);        // row -1: none is seen
 void x51ShowScreen(void);
+uint32_t x51LetterOnScreen(int row, int column);        // a space where there is none, 0 for the second half of a wide one
+void x51ReverseOnScreen(int row, int column, int columns);      // as what is selected looks
 
 enum X51ScreenEventKind { X51EventKey = 1, X51EventMouse, X51EventPaste, X51EventResized, X51EventEnd };
 enum X51ScreenKey {         // beyond all letters

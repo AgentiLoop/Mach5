@@ -165,6 +165,17 @@ int x51PutText(int row, int column, int limit, const char *text, X51ScreenStyle 
     return used;
 }
 
+uint32_t x51LetterOnScreen(int row, int column) {
+    if (row < 0 || row >= rowCount || column < 0 || column >= columnCount) return ' ';
+    uint32_t letter = cells[row * columnCount + column].letter;
+    return letter == SECOND_HALF ? 0 : letter ? letter : ' ';
+}
+
+void x51ReverseOnScreen(int row, int column, int columns) {
+    if (row < 0 || row >= rowCount) return;
+    for (int x = column < 0 ? 0 : column; x < column + columns && x < columnCount; x++) cells[row * columnCount + x].style.marks ^= X51_MARK_REVERSED;
+}
+
 void x51PutFrame(int row, int column, int rows, int columns, X51ScreenStyle style) {
     int bottom = row + rows - 1, right = column + columns - 1;
     if (rows < 2 || columns < 2) return;
@@ -194,8 +205,10 @@ static void addStyle(const X51ScreenStyle *style) {
     x51AddText(&output, "\x1b[0");
     if (style->marks & X51_MARK_BOLD) x51AddText(&output, ";1");
     if (style->marks & X51_MARK_DIM) x51AddText(&output, ";2");
+    if (style->marks & X51_MARK_ITALIC) x51AddText(&output, ";3");
     if (style->marks & X51_MARK_UNDERLINED) x51AddText(&output, ";4");
     if (style->marks & X51_MARK_REVERSED) x51AddText(&output, ";7");
+    if (style->marks & X51_MARK_STRUCK) x51AddText(&output, ";9");
     addColor(style->ink, 3);
     addColor(style->paper, 4);
     x51AddText(&output, "m");
