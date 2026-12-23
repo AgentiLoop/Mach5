@@ -29,6 +29,8 @@ typedef struct Button {
     char label[32];
     void (*action)(Window *window, struct Button *button);
     int tag;                            // for the program's own use
+    // Draws a push button's sign around its middle, in place of the label; NULL: the label.
+    void (*drawSign)(const Surface *surface, const struct Button *button, double centerX, double centerY);
     int isPressed, isUnderPointer;
     struct Button *next;
 } Button;

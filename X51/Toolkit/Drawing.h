@@ -45,6 +45,9 @@ int finishDrawing(void);
 
 // A line drawn by the processor, with round ends and smooth edges.
 void drawLine(const Surface *target, double fromX, double fromY, double toX, double toY, double width, uint32_t color);
+// The same for a part of a circle, clockwise from one angle to a larger one, at most a whole turn
+// on. Angles are in radians from the right, 0 to 2 pi for the first.
+void drawArc(const Surface *target, double centerX, double centerY, double radius, double fromAngle, double toAngle, double width, uint32_t color);
 
 typedef struct {
     int cellWidth, cellHeight, firstCharacter, characterCount;
