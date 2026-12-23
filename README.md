@@ -101,6 +101,7 @@ There are drivers for the display, USB keyboards, mice and hubs, the serial cons
 | Prism | display of 1024 × 640 to 5120 × 2880, every pixel of the Mac's own screen among them (1280 × 800 at power-on); 5K and Retina screens are 2x, with two pixels to a point each way with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
 | Touch | keyboard and pointer events |
 | Chime | short sounds, one at a time: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
+| Causeway | Ethernet: whole frames in and out of memory |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 
@@ -117,6 +118,33 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
 * **Apps** (`X51/Apps`): Files, Browser, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`), and so is the emblem of the Mach5 and X51 (`X51/Tools/buildemblem.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
+* **Network** (`X51/Kernel/Network.c`): Ethernet, ARP, IP, ICMP, UDP, TCP (`Transmission.c`) and DHCP. X51 opens streams to others; nobody can open one to it.
+
+### Network
+
+The Ethernet cable leads to a small gateway inside the Mach5 (`Sources/Mach5Network`), which needs no administrator rights and changes nothing on the Mac. It gives X51 the address 10.0.51.2 by DHCP, answers questions for names with the Mac's own resolver, and passes streams, datagrams and pings on through ordinary sockets. 10.0.51.1 is the gateway and also the Mac itself: servers that listen only on the Mac's own address (127.0.0.1) can be reached there from X51. Nothing outside can reach X51.
+
+```sh
+network                 # the address, and who gave it; `network wait` waits for one
+ping example.com
+lookup example.com
+fetch http://example.com/   # -o FILE keeps it, -d TEXT sends something
+```
+
+Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). There is no https yet. The Raspberry Pi has no Ethernet driver yet.
+
+### The agent
+
+`agent` is AgentiLoop, an AI agent for the Terminal, written anew in C (`X51/Programs/agent.c`). You say what you want; a language model reads and changes X51's files and runs commands with X51's shell to get it done. It asks before it changes anything or runs a command.
+
+```sh
+agent --setup                                   # where the model is; kept in ~/.agentiloop/env
+agent                                           # a conversation; /help tells more
+agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
+agent --yes -p "count the lines of my notes"    # one request, without questions
+```
+
+It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks, sub-agents and the full-screen interface.
 
 ### Windows
 
@@ -155,7 +183,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 ### Browser
 
 * Web pages in an X51 window: an address field that also searches, Back, Forward, Reload, links, forms, copy and paste. Files are saved in `/Home/Downloads` (up to 64 MB).
-* X51 has no web engine and no network of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
+* X51 has no web engine of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
 * Only web addresses open; the Mac's files are out of reach. There are no tabs, a link that wants a new window opens in the same one, and files cannot be uploaded.
 * The pop-up menus inside pages (`PageScripts.swift`) come from MacXT's GuestBrowserHost, under the MIT licence in `Sources/Mach5Web/LICENSE-GuestBrowserHost`.
 
@@ -171,7 +199,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 
 ## Tests
 
-The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
+The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `AgentTests` has the agent with a model server that says what the test wants. `NetworkTests` has X51 on its cable with the gateway, with nobody there, and with damaged frames. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
 
 ## License
 

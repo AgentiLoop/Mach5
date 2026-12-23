@@ -1,5 +1,5 @@
-// The Mach5's own devices: the storage controller, input, the display, web pages, sound and
-// the power switch. The same for both of its processors.
+// The Mach5's own devices: the storage controller, input, the display, web pages, sound,
+// Ethernet and the power switch. The same for both of its processors.
 #include "Kernel.h"
 
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
@@ -183,6 +183,37 @@ int playSound(UserAddress address, uint32_t byteCount) {
     return (int)byteCount;
 }
 
+// MARK: - Ethernet: Causeway
+
+#define FRAME_BYTES 2048u
+static uint8_t *frameBuffers;   // one to send from, one to receive in
+
+int readEthernetAddress(uint8_t address[6]) {
+    if (!readBoardRegister(CAUSEWAY_BASE, CAUSEWAY_PRESENT)) return 0;
+    uint32_t high = readBoardRegister(CAUSEWAY_BASE, CAUSEWAY_ADDRESS_HIGH), low = readBoardRegister(CAUSEWAY_BASE, CAUSEWAY_ADDRESS_LOW);
+    for (int index = 0; index < 6; index++) address[index] = (uint8_t)(index < 2 ? high >> (8 - 8 * index) : low >> (40 - 8 * index));
+    return 1;
+}
+
+void sendFrame(const uint8_t *frame, uint32_t length) {
+    memcpy(frameBuffers, frame, length);
+    writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_TRANSMIT_LENGTH, length);
+}
+
+uint32_t receiveFrame(uint8_t *frame) {
+    writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_RECEIVE, 1);
+    uint32_t length = readBoardRegister(CAUSEWAY_BASE, CAUSEWAY_RECEIVE);
+    memcpy(frame, frameBuffers + FRAME_BYTES, length);
+    return length;
+}
+
+void listenForFrames(void) { writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 1); }
+
+static void handleCausewayInterrupt(void) {
+    writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 0);    // until they have been taken
+    framesHaveArrived();
+}
+
 // MARK: - Interrupts, power, start
 
 void handleDeviceInterrupt(void) {
@@ -192,6 +223,7 @@ void handleDeviceInterrupt(void) {
     if (active & SIGNAL_DISPLAY) handlePrismInterrupt();
     if (active & SIGNAL_INPUT) handleTouchInterrupt();
     if (active & SIGNAL_PORTHOLE) handlePortholeInterrupt();
+    if (active & SIGNAL_ETHERNET) handleCausewayInterrupt();
     if (active & SIGNAL_CONSOLE) {
         while (readBoardRegister(CONSOLE_BASE, CONSOLE_STATUS) & 1) {
             uint8_t byte = (uint8_t)readBoardRegister(CONSOLE_BASE, CONSOLE_RECEIVE);
@@ -208,8 +240,11 @@ void switchPower(uint32_t action) {
 void initializeBoard(void) {
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
-    if (!webMessage || !soundSamples) panic("no memory for the devices");
+    frameBuffers = allocatePage();
+    if (!webMessage || !soundSamples || !frameBuffers) panic("no memory for the devices");
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
+    writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_TRANSMIT_ADDRESS, boardAddress(frameBuffers));
+    writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_RECEIVE_ADDRESS, boardAddress(frameBuffers + FRAME_BYTES));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, boardAddress(webMessage));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
@@ -217,5 +252,5 @@ void initializeBoard(void) {
     writeBoardRegister(CONSOLE_BASE, CONSOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
     writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
-    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE);
+    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE | SIGNAL_ETHERNET);
 }

@@ -41,4 +41,13 @@ int x51SwitchPower(enum X51PowerAction action);
 int x51LoadDriver(const char *path);
 int x51RemoveDriver(const char *name);
 int x51DriverAt(uint32_t index, struct X51DriverInformation *information);  // 1, or 0 past the last
+int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags);   // flags: X51_OPEN_NONBLOCKING or 0
+int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument);
+
+// Internet addresses and names (Network.c).
+#define X51_ADDRESS_TEXT 16
+char *x51AddressText(uint32_t address, char text[X51_ADDRESS_TEXT]);
+int x51ReadAddress(const char *text, uint32_t *address);            // whether it is one, like 10.0.51.1
+// The addresses of a computer, up to `capacity`; how many. A name server is asked if it is a name.
+int x51LookUpName(const char *name, uint32_t *addresses, int capacity);
 #endif

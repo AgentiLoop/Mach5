@@ -42,7 +42,14 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount);     
 uint64_t nextFrameTime(void);       // 0: the board calls frameHasStarted
 uint32_t frameCount(void);
 
-// What boards hand to the rest (Devices.c, Display.c).
+// Ethernet: whole frames without their checksums, up to 1514 bytes.
+int readEthernetAddress(uint8_t address[6]);        // 0: there is no Ethernet, and nothing below is called
+void sendFrame(const uint8_t *frame, uint32_t length);  // which is the caller's again on return
+uint32_t receiveFrame(uint8_t *frame);              // its length, 0: none is waiting. There is room for 2048 bytes
+void listenForFrames(void);         // framesHaveArrived is called once there are any, at once if there are
+
+// What boards hand to the rest (Devices.c, Display.c, Network.c).
+void framesHaveArrived(void);
 void frameHasStarted(void);
 struct X51InputEvent;
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value);

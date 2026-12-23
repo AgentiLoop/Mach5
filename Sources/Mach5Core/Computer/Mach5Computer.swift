@@ -25,6 +25,7 @@ public final class Mach5Computer {
     public let input = TouchInput()
     public let porthole: Porthole
     public let chime: Chime
+    public let causeway: Causeway
     let keystone: Keystone
     let signalRouter = SignalRouter()
 
@@ -44,6 +45,7 @@ public final class Mach5Computer {
         display = PrismDisplay(bus: bus, videoMemory: ramSize..<ramSize + videoMemorySize)
         porthole = Porthole(bus: bus)
         chime = Chime(bus: bus)
+        causeway = Causeway(bus: bus)
         #if arch(arm64)
         let timeBaseFrequency = processorKind == .powerPC ? Self.timeBaseFrequency : Arm64Processor.ticksPerSecond
         #else
@@ -54,14 +56,14 @@ public final class Mach5Computer {
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
-            (BoardAddress.porthole, porthole), (BoardAddress.chime, chime)
+            (BoardAddress.porthole, porthole), (BoardAddress.chime, chime), (BoardAddress.causeway, causeway)
         ]
         for (base, device) in devices { try bus.map(base: base, size: BoardAddress.pageSize, device: device) }
         #if arch(arm64)
         if processorKind == .arm64 {
             arm64 = try Arm64Processor(bus: bus, board: .init(
                 advance: { [unowned self] in advanceDevices($0) },
-                cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent) },
+                cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent, causeway.cyclesUntilEvent) },
                 raisesInterrupt: { [unowned self] in signalRouter.interruptsProcessor },
                 isStopped: { [unowned self] in isPoweredOff },
                 setTimerIsDue: { [unowned self] in signalRouter.timerIsDue = $0 }))
@@ -89,7 +91,7 @@ public final class Mach5Computer {
         #if arch(arm64)
         arm64?.reset()
         #endif
-        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset()
+        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset(); causeway.reset()
     }
 
     /// The computer will not run again. An Arm64 one gives its virtual machine back, of which this
@@ -151,11 +153,13 @@ public final class Mach5Computer {
     private func advanceDevices(_ cycles: Int) {
         storage.advance(cycles)
         display.advance(cycles)
+        causeway.advance(cycles)
         signalRouter.setLine(.console, console.raisesInterrupt)
         signalRouter.setLine(.storage, storage.raisesInterrupt)
         signalRouter.setLine(.display, display.raisesInterrupt)
         signalRouter.setLine(.input, input.raisesInterrupt)
         signalRouter.setLine(.porthole, porthole.raisesInterrupt)
+        signalRouter.setLine(.ethernet, causeway.raisesInterrupt)
         powerPC?.externalInterrupt = signalRouter.interruptsProcessor
         if keystone.restartRequested { restartCount += 1; reset() }
     }

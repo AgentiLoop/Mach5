@@ -175,6 +175,11 @@ int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int is
 int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
 int playSound(UserAddress address, uint32_t byteCount) { (void)address; (void)byteCount; return -X51ErrorDevice; }
 
+int readEthernetAddress(uint8_t address[6]) { (void)address; return 0; }
+void sendFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
+uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
+void listenForFrames(void) {}
+
 // MARK: - Start
 
 void initializeBoard(void) {

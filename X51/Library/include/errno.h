@@ -27,4 +27,11 @@ extern int errno;
 #define ENOSYS X51ErrorNotSupported
 #define ENOTEMPTY X51ErrorNotEmpty
 #define ELOOP X51ErrorTooManySymbolicLinks
+#define EMSGSIZE X51ErrorMessageTooLong
+#define ENETDOWN X51ErrorNoNetwork
+#define ECONNRESET X51ErrorConnectionLost
+#define ENOTCONN X51ErrorNotConnected
+#define ETIMEDOUT X51ErrorTimedOut
+#define ECONNREFUSED X51ErrorRefused
+#define EHOSTUNREACH X51ErrorUnreachable
 #endif

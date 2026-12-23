@@ -246,6 +246,17 @@ void closePipeEnd(Pipe *pipe, int isWriter);
 void notifyStream(const void *channel);
 int pollDescriptors(UserAddress address, uint32_t entryCount, int32_t timeoutMilliseconds);
 
+// MARK: Network.c
+
+typedef struct Connection Connection;
+void startNetwork(void);
+int openConnection(uint32_t kind, uint32_t address, uint32_t port, int isNonblocking, Connection **connection);
+void closeConnection(Connection *connection);
+int readConnection(Connection *connection, uint8_t *bytes, uint32_t capacity, int isNonblocking);
+int writeConnection(Connection *connection, const uint8_t *bytes, uint32_t count, int isNonblocking);
+int connectionReadiness(const Connection *connection);
+int controlNetwork(uint32_t operation, UserAddress argument);
+
 // MARK: Terminal.c
 
 typedef struct Terminal {
@@ -271,7 +282,7 @@ int controlTerminal(Terminal *terminal, uint32_t operation, UserAddress argument
 
 // MARK: Files.c
 
-typedef enum { FileVolumeNode, FileDevice, FilePipe, FileTerminal, FileTerminalController, FilePort, FileChannel } OpenFileKind;
+typedef enum { FileVolumeNode, FileDevice, FilePipe, FileTerminal, FileTerminalController, FilePort, FileChannel, FileConnection } OpenFileKind;
 
 typedef struct Port {
     char name[48];
@@ -293,6 +304,7 @@ typedef struct OpenFile {
     Channel *channel;
     uint32_t channelEnd;
     struct DriverDevice *driverDevice;
+    Connection *connection;
 } OpenFile;
 
 void initializeFiles(void);
@@ -319,6 +331,7 @@ int terminalControl(int32_t descriptor, uint32_t operation, UserAddress argument
 int publishPort(UserAddress name);
 int connectPort(UserAddress name);
 int acceptPort(int32_t descriptor, uint32_t flags);
+int openConnectionFile(uint32_t kind, uint32_t address, uint32_t port, uint32_t flags);
 int fileInformation(UserAddress path, UserAddress address, uint32_t followsLinks);
 int descriptorInformation(int32_t descriptor, UserAddress address);
 int readDirectory(int32_t descriptor, UserAddress address, uint32_t capacity);

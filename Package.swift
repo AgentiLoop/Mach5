@@ -22,7 +22,9 @@ let package = Package(
         .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Strata"], swiftSettings: releaseSpeedFlags),
         // Web pages for the Porthole: WebKit views in the Mach5's window, or hidden ones.
         .target(name: "Mach5Web", dependencies: ["Mach5Core"], exclude: ["LICENSE-GuestBrowserHost"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Web"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "Mach5CoreTests", dependencies: ["Mach5Core", "Mach5Raster", "Mach5Web", "Strata"], swiftSettings: [.swiftLanguageMode(.v5)])
+        // What is at the other end of the Ethernet cable: a gateway to the Mac's network.
+        .target(name: "Mach5Network", dependencies: ["Mach5Core"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Network", "Mach5Web"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "Mach5CoreTests", dependencies: ["Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

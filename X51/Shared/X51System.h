@@ -33,6 +33,7 @@ enum X51Call {
     X51CallPublishPort, X51CallConnectPort, X51CallAcceptPort,
     X51CallDraw, X51CallDisplayControl, X51CallPower, X51CallSystemInformation,
     X51CallControlDriver,
+    X51CallOpenConnection, X51CallControlNetwork,
     X51CallCount
 };
 
@@ -53,7 +54,7 @@ enum X51SeekOrigin { X51SeekFromStart = 0, X51SeekFromPosition = 1, X51SeekFromE
 
 enum X51FileKind {
     X51KindFile = 1, X51KindDirectory = 2, X51KindSymbolicLink = 3, X51KindDevice = 4,
-    X51KindPipe = 5, X51KindTerminal = 6, X51KindPort = 7
+    X51KindPipe = 5, X51KindTerminal = 6, X51KindPort = 7, X51KindConnection = 8
 };
 
 struct X51FileInformation {
@@ -123,6 +124,29 @@ enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
 #define X51_POLL_WRITE  2
 #define X51_POLL_HANGUP 4
 struct X51PollEntry { int32_t descriptor; uint32_t wanted, ready; };
+
+// The network. An Internet address is a number, 10.0.51.2 is 0x0A003302. A connection is a
+// descriptor that is read and written: a stream like a pipe, the others in whole messages.
+enum X51ConnectionKind {
+    X51ConnectionDatagrams = 1,     // UDP, with one port of one computer
+    X51ConnectionEcho = 2,          // what is written comes back from the other computer, if it answers pings
+    X51ConnectionStream = 3         // TCP. Opening it waits until the other side has answered; one that is opened
+                                    // nonblocking can be written once it has, or then reads as the error
+};
+#define X51_LONGEST_DATAGRAM 1472
+enum X51NetworkState { X51NetworkSearching = 1, X51NetworkReady = 2 };
+struct X51NetworkInformation {
+    uint32_t isPresent, state;
+    uint32_t address, mask, router, nameServer, server;     // 0: none; server: the one that gave the address
+    uint32_t leaseSeconds;          // how long the address is still good; 0: for ever
+    uint32_t framesReceived, framesSent;
+    uint8_t hardwareAddress[6], unused[2];
+};
+enum X51NetworkOperation {
+    X51NetworkGetInformation = 1,   // X51NetworkInformation
+    X51NetworkWait = 2,             // until there is an address, so many milliseconds at most
+    X51NetworkRenew = 3             // gives the address up and asks for one anew
+};
 
 // Terminals.
 #define X51_TERMINAL_LINES      1   // gather whole lines, with erasing
