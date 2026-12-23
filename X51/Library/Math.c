@@ -20,6 +20,10 @@ static inline double fused(double x, double y, double z) {
 }
 
 #undef fabs
+#undef floor
+#undef ceil
+#undef fmin
+#undef fmax
 double fabs(double x) { return __builtin_fabs(x); }
 double copysign(double x, double sign) {
     DoubleBits number = { x }, other = { sign };
