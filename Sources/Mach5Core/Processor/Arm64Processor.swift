@@ -17,6 +17,8 @@ final class Arm64Processor {
         var cyclesUntilEvent: () -> Int
         var raisesInterrupt: () -> Bool
         var isStopped: () -> Bool
+        /// A device works for the guest on this Mac's time: waits for it, but not longer than so many seconds. False: none does.
+        var waitForWork: (Double) -> Bool
         var setTimerIsDue: (Bool) -> Void
     }
 
@@ -227,7 +229,10 @@ private final class Machine {
         var next = min(endTicks, ticks + Self.ticks(in: board.cyclesUntilEvent()) + 1)
         let control = systemRegister(HV_SYS_REG_CNTV_CTL_EL0)
         if control & 3 == 1 { next = min(next, systemRegister(HV_SYS_REG_CNTV_CVAL_EL0)) }
-        if next > ticks { ticks = next; startClock() }
+        guard next > ticks else { return }
+        if board.waitForWork(Double(next - ticks) / Double(Arm64Processor.ticksPerSecond)) { passTime(); return }
+        ticks = next
+        startClock()
     }
 
     // MARK: Reports

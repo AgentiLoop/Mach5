@@ -31,6 +31,7 @@
 #define SIGNAL_PORTHOLE             0x10
 #define SIGNAL_TIMER                0x20    // Arm64: the processor's own timer, always enabled
 #define SIGNAL_ETHERNET             0x40
+#define SIGNAL_FACET                0x80
 
 #define CONSOLE_BASE        0xF0002000u
 #define CONSOLE_TRANSMIT            0x00
@@ -135,6 +136,7 @@
 #define FACET_RUN                   0x10    // writing the number of a context does them
 #define FACET_FAILED                0x14    // how many of them could not be done
 #define FACET_CLOSE                 0x18    // writing the number of a context forgets all it had
+#define FACET_BUSY                  0x1C    // 1: it still does them, and its line goes up when they are done; writing takes it down
 #define FACET_CONTEXT_COUNT 32u
 
 // Where software finds the registers, if that is not at their own addresses.

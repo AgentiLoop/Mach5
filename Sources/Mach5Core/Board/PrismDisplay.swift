@@ -233,8 +233,12 @@ public final class PrismDisplay: RegisterDevice {
         }
         let firstPage = address >> 12, pageCount = (byteCount + 4095) >> 12, isKnown = copied.address == address && copied.byteCount == byteCount
         if !isKnown { copied.address = address; copied.byteCount = byteCount; copied.versions = [UInt32](repeating: 0, count: pageCount) }
-        let source = bus.ramPointer + address, versions = bus.pageVersions + firstPage, bandCount = byteCount > 16 << 20 ? 8 : 1
+        let source = bus.ramPointer + address, versions = bus.pageVersions + firstPage
         copied.versions.withUnsafeMutableBufferPointer { buffer in
+            var changedCount = isKnown ? 0 : pageCount
+            if isKnown { for page in 0..<pageCount where buffer[page] != versions[page] { changedCount += 1 } }
+            if changedCount == 0 { return }
+            let bandCount = changedCount > 16 << 8 ? 8 : 1      // to wake others takes longer than to copy a few MB
             nonisolated(unsafe) let known = buffer.baseAddress!, picture = picture
             DispatchQueue.concurrentPerform(iterations: bandCount) { band in
                 var page = pageCount * band / bandCount

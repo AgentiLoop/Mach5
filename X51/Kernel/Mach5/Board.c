@@ -178,6 +178,13 @@ static void handlePortholeInterrupt(void) {
 // MARK: - Drawing in space: Facet
 
 static uint32_t openFacets;         // a bit for each context
+static int facetIsBusy;
+static const char facetWork;        // whoever waits for it sleeps on this
+
+static void handleFacetInterrupt(void) {
+    writeBoardRegister(FACET_BASE, FACET_BUSY, 0);
+    wakeSleepers(&facetWork);
+}
 
 int openFacet(void) {
     if (!readBoardRegister(FACET_BASE, FACET_PRESENT)) return -X51ErrorDevice;
@@ -198,6 +205,7 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     FacetWork work;
     uint32_t place = 0;
     if (byteCount != sizeof work) return -X51ErrorInvalid;
+    while (facetIsBusy) sleepOn(&facetIsBusy, 0, 0);
     int status = copyFromUser(&work, address, sizeof work);
     if (status < 0) return status;
     const Share *share = findShare(work.share);
@@ -207,6 +215,11 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     writeBoardRegister(FACET_BASE, FACET_WORK_BYTES, work.byteCount);
     writeBoardRegister(FACET_BASE, FACET_COMMAND_BYTES, work.commandBytes);
     writeBoardRegister(FACET_BASE, FACET_RUN, number);
+    // No signal ends this: the results come straight into the program's memory.
+    facetIsBusy = 1;
+    while (readBoardRegister(FACET_BASE, FACET_BUSY)) sleepOn(&facetWork, 0, 0);
+    facetIsBusy = 0;
+    wakeSleepers(&facetIsBusy);
     work.failed = readBoardRegister(FACET_BASE, FACET_FAILED);
     status = copyToUser(address, &work, sizeof work);
     return status < 0 ? status : (int)byteCount;
@@ -292,6 +305,7 @@ void handleDeviceInterrupt(void) {
     if (active & SIGNAL_INPUT) handleTouchInterrupt();
     if (active & SIGNAL_PORTHOLE) handlePortholeInterrupt();
     if (active & SIGNAL_ETHERNET) handleCausewayInterrupt();
+    if (active & SIGNAL_FACET) handleFacetInterrupt();
     if (active & SIGNAL_CONSOLE) {
         while (readBoardRegister(CONSOLE_BASE, CONSOLE_STATUS) & 1) {
             uint8_t byte = (uint8_t)readBoardRegister(CONSOLE_BASE, CONSOLE_RECEIVE);
@@ -322,5 +336,5 @@ void initializeBoard(void) {
     writeBoardRegister(CONSOLE_BASE, CONSOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
     writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
-    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE | SIGNAL_ETHERNET);
+    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE | SIGNAL_ETHERNET | SIGNAL_FACET);
 }

@@ -17,7 +17,7 @@ public enum BoardAddress {
 
 /// The lines into the signal router, by bit number.
 public enum SignalSource: Int, CaseIterable, Sendable {
-    case console = 0, storage = 1, display = 2, input = 3, porthole = 4, ethernet = 6     // 5 is the Arm64 timer's
+    case console = 0, storage = 1, display = 2, input = 3, porthole = 4, ethernet = 6, facet = 7     // 5 is the Arm64 timer's
 }
 
 /// A device made of 32-bit registers. Narrower accesses are a guest bug and stop the machine.

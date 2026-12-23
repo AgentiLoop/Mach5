@@ -71,6 +71,7 @@ public final class Mach5Computer {
                 cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent, causeway.cyclesUntilEvent) },
                 raisesInterrupt: { [unowned self] in signalRouter.interruptsProcessor },
                 isStopped: { [unowned self] in isPoweredOff },
+                waitForWork: { [unowned self] in guard facet.isBusy else { return false }; facet.wait(atMost: $0); return true },
                 setTimerIsDue: { [unowned self] in signalRouter.timerIsDue = $0 }))
         }
         #endif
@@ -159,12 +160,14 @@ public final class Mach5Computer {
         storage.advance(cycles)
         display.advance(cycles)
         causeway.advance(cycles)
+        facet.settle()
         signalRouter.setLine(.console, console.raisesInterrupt)
         signalRouter.setLine(.storage, storage.raisesInterrupt)
         signalRouter.setLine(.display, display.raisesInterrupt)
         signalRouter.setLine(.input, input.raisesInterrupt)
         signalRouter.setLine(.porthole, porthole.raisesInterrupt)
         signalRouter.setLine(.ethernet, causeway.raisesInterrupt)
+        signalRouter.setLine(.facet, facet.raisesInterrupt)
         powerPC?.externalInterrupt = signalRouter.interruptsProcessor
         if keystone.restartRequested { restartCount += 1; reset() }
     }

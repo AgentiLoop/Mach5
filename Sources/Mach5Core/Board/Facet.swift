@@ -22,14 +22,28 @@ public final class Facet: RegisterDevice {
     private var contexts: [UInt32: FacetContext] = [:]
     private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0
 
+    /// The work is done on a thread of its own while the guest sleeps; whatever contexts have is only touched there.
+    private let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
+    private struct Outcome { let failed: Int, draws: Int, hasWritten: Bool }
+    private let lock = NSLock(), done = DispatchSemaphore(value: 0)
+    private var outcome: Outcome?       // under the lock, until the computer's thread has taken it
+    private(set) var isBusy = false
+    private(set) var raisesInterrupt = false
+    private var started = 0.0
+
     init(bus: MemoryBus) { self.bus = bus }
 
-    func reset() { contexts = [:]; address = 0; byteCount = 0; commandBytes = 0; failed = 0 }
+    func reset() {
+        queue.sync { contexts = [:] }
+        settle()
+        address = 0; byteCount = 0; commandBytes = 0; failed = 0; raisesInterrupt = false
+    }
 
     override func readRegister(_ offset: UInt32) -> UInt32 {
         switch offset {
         case 0x00: return isEnabled && bus.isLittleEndian && renderer != nil ? 1 : 0
         case 0x14: return failed
+        case 0x1C: settle(); return isBusy ? 1 : 0
         default: return 0
         }
     }
@@ -40,23 +54,43 @@ public final class Facet: RegisterDevice {
         case 0x08: byteCount = Int(value)
         case 0x0C: commandBytes = Int(value)
         case 0x10: run(value)
-        case 0x18: contexts[value] = nil
+        case 0x18: queue.async { self.contexts[value] = nil }
+        case 0x1C: raisesInterrupt = false
         default: break
         }
     }
 
     private func run(_ number: UInt32) {
         failed = 1
-        let started = ProcessInfo.processInfo.systemUptime
-        defer { runCount += 1; secondsWaited += ProcessInfo.processInfo.systemUptime - started }
-        guard number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
+        guard !isBusy, number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
               commandBytes <= byteCount, address + byteCount <= bus.ramSize else { failureCount += 1; return }
-        let context = contexts[number] ?? FacetContext(renderer)
-        contexts[number] = context
-        let result = autoreleasepool { context.run(UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes: commandBytes, ram: ram, ramPlace: address) }
+        isBusy = true
+        started = ProcessInfo.processInfo.systemUptime
+        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes = commandBytes, address = address, ram = ram
+        queue.async { [self] in
+            let context = contexts[number] ?? FacetContext(renderer)
+            contexts[number] = context
+            let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address) }
+            lock.withLock { outcome = Outcome(failed: result.failed, draws: result.draws, hasWritten: result.hasWritten) }
+            done.signal()
+        }
+    }
+
+    /// On the computer's thread, as often as the devices are looked at: takes note of work that is done.
+    func settle() {
+        guard isBusy, let result = lock.withLock({ () -> Outcome? in defer { outcome = nil }; return outcome }) else { return }
+        isBusy = false
+        raisesInterrupt = true
         failed = UInt32(result.failed)
         failureCount += result.failed
         drawCount += result.draws
+        runCount += 1
+        secondsWaited += ProcessInfo.processInfo.systemUptime - started
         if result.hasWritten { bus.touched(address, byteCount) }
+    }
+
+    /// The processor has nothing to do: until the work is done, or so many seconds.
+    func wait(atMost seconds: Double) {
+        while done.wait(timeout: .now() + seconds) == .success { if lock.withLock({ outcome != nil }) { return } }     // the others were for work that is settled
     }
 }

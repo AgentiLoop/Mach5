@@ -8,7 +8,8 @@ final class FacetRenderer {
     private let ownLibrary: MTLLibrary
     private var ownPipelines: [String: MTLRenderPipelineState] = [:], ownKernels: [String: MTLComputePipelineState] = [:]
     private var functions: [String: MTLFunction] = [:]
-    private var samplers: [String: MTLSamplerState] = [:], depthStates: [String: MTLDepthStencilState] = [:]
+    private struct SamplerKey: Hashable { let minimum, magnified, across, down, deep, least, most, compared: UInt32 }
+    private var samplers: [SamplerKey: MTLSamplerState] = [:], depthStates: [String: MTLDepthStencilState] = [:]
     /// So many blocks of work may be waiting for the GPU.
     let room = DispatchSemaphore(value: 8)
 
@@ -135,7 +136,7 @@ final class FacetRenderer {
     }
 
     func sampler(_ texture: FacetTexture, isCompared: Bool) -> MTLSamplerState? {
-        let key = "\(texture.minimum) \(texture.magnified) \(texture.wrap) \(texture.leastLevel) \(texture.mostLevel) \(isCompared ? texture.compareFunction : 0)"
+        let key = SamplerKey(minimum: texture.minimum, magnified: texture.magnified, across: texture.wrap.0, down: texture.wrap.1, deep: texture.wrap.2, least: texture.leastLevel.bitPattern, most: texture.mostLevel.bitPattern, compared: isCompared ? texture.compareFunction : 0)
         if let known = samplers[key] { return known }
         let description = MTLSamplerDescriptor()
         func way(_ wrap: UInt32) -> MTLSamplerAddressMode { wrap == 0x812F ? .clampToEdge : wrap == 0x8370 ? .mirrorRepeat : .repeat }

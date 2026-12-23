@@ -50,13 +50,16 @@ static int fieldIsActive, replacesAll;  // the next letter takes the place of th
 static int progress = 100;
 static double shownProgress = 100;      // where the bar is: it glides to `progress`, and is gone at 100
 
-static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawWindow(window); }
-static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawWindow(window); }
+static int isPictureOnly;               // nothing but `arrived` is to be drawn
+static void redrawBar(Window *shown) { isPictureOnly = 0; redrawWindow(shown); }
+
+static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawBar(window); }
+static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawBar(window); }
 
 static void goToField(void) {
     tellPageText(X51WebGo, field.text, strlen(field.text));
     fieldIsActive = replacesAll = 0;
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 static void typeInField(uint32_t usage, uint32_t modifiers) {
@@ -66,7 +69,7 @@ static void typeInField(uint32_t usage, uint32_t modifiers) {
     if (replacesAll && (usage == 0x2A || usage == 0x4C || (textForKey(usage, modifiers, typed) == 1 && typed[0] >= ' '))) setField(&field, "");
     replacesAll = 0;
     editField(&field, usage, modifiers);
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 // MARK: - Showing it
@@ -107,10 +110,16 @@ static void drawBrowser(Window *shown) {
         finishDrawing();        // the picture comes at once, over this
         takePicture(1);
         if (keepsPicture) awaitPicture();
+    } else if (isPictureOnly) {
+        shown->changed = arrived;
+        arrived = (Rectangle){ 0, 0, 0, 0 };
+        isPictureOnly = 0;
+        return;
     } else {
         shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
     }
     arrived = (Rectangle){ 0, 0, 0, 0 };
+    isPictureOnly = 0;
     drawGradient(&shown->surface, 0, 0, shown->width, TOOLBAR_HEIGHT, COLOR_PAPER_RAISED, COLOR_PAPER);
     fill(&shown->surface, 0, TOOLBAR_HEIGHT - 1, shown->width, 1, COLOR_EDGE);
     drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused, replacesAll);
@@ -161,7 +170,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         lastPress = now; pressX = x; pressY = y;
         if (y < TOOLBAR_HEIGHT) {       // one click more puts the caret there, a double click takes the whole address
             if (x < FIELD_LEFT) return;
-            if (fieldIsActive) { replacesAll = isRepeated; redrawWindow(shown); } else enterField();
+            if (fieldIsActive) { replacesAll = isRepeated; redrawBar(shown); } else enterField();
             return;
         }
         if (fieldIsActive) leaveField();
@@ -256,7 +265,7 @@ static void glideProgress(void) {
         isGliding = 0;
         stopRepeating(glideProgress);
     }
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 static void setProgress(int percent) {
@@ -267,7 +276,7 @@ static void setProgress(int percent) {
         lastGlide = x51Milliseconds();
         repeatEvery(PROGRESS_STEP, glideProgress);
     }
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 static void hearPage(const struct X51WebMessage *message) {
@@ -280,7 +289,7 @@ static void hearPage(const struct X51WebMessage *message) {
         strlcpy(address, strcmp(text, "about:blank") ? text : "", sizeof address);
         if (address[0]) rememberWindow(window, address);
         if (!fieldIsActive) setField(&field, address);
-        redrawWindow(window);
+        redrawBar(window);
         break;
     case X51WebProgress: setProgress((int)message->value); break;
     case X51WebHistory:
@@ -295,6 +304,7 @@ static void hearPage(const struct X51WebMessage *message) {
             int scale = window->surface.scale, left = message->x / scale, top = message->y / scale;
             int right = (message->x + message->width + scale - 1) / scale, bottom = (message->y + message->height + scale - 1) / scale;
             arrived = unionOf(arrived, (Rectangle){ left, top + TOOLBAR_HEIGHT, right - left, bottom - top });
+            if (!window->isStale) isPictureOnly = 1;
             redrawWindow(window);
         }
         break;
@@ -360,7 +370,7 @@ static void loadAgain(MenuItem *item) {
     if (page >= 0) { tellPage((struct X51WebMessage){ .kind = X51WebReload }); return; }
     openPage(address);
     window->needsEverything = 1;
-    redrawWindow(window);
+    redrawBar(window);
 }
 static void stopLoading(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebStop }); }
 static void pressBack(Window *shown, Button *button) { goBack(NULL); }
@@ -405,7 +415,7 @@ static void changeScripts(MenuItem *item) {
     back->isDisabled = forward->isDisabled = 1;
     redrawMenu(item->menu);
     window->needsEverything = 1;
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 // And what else sites keep. What WebKit has is the Mac's.
@@ -432,7 +442,7 @@ static void edit(MenuItem *item) {
     if (item->tag == X51WebCut) setField(&field, "");
     if (item->tag == X51WebUndo) setField(&field, address);
     replacesAll = item->tag == X51WebSelectAll || item->tag == X51WebCopy;
-    redrawWindow(window);
+    redrawBar(window);
 }
 
 static void paste(MenuItem *item) {
@@ -450,7 +460,7 @@ static void paste(MenuItem *item) {
             field.text[field.caret++] = *from;
         }
         replacesAll = 0;
-        redrawWindow(window);
+        redrawBar(window);
     } else for (int start = 0; start < length;) {
         int part = length - start;
         if (part > (int)sizeof incoming.text) {
@@ -505,7 +515,7 @@ int main(int count, char **arguments) {
     window->pointerEvent = usePointer;
     window->keyPressed = pressKey;
     if (IS_OWN_ENGINE) window->scrolledFinely = scrollFinely; else window->scrolled = scrollPage;
-    window->focusChanged = redrawWindow;
+    window->focusChanged = redrawBar;
     window->sightChanged = takeSight;
     addButton(window, 10, 8, 32, 28, "Back", pressBack)->drawSign = drawBackSign;
     addButton(window, 46, 8, 32, 28, "Forward", pressForward)->drawSign = drawForwardSign;
