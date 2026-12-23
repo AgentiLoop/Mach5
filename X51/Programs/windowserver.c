@@ -1117,7 +1117,7 @@ static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown)
 
 static void beginOpening(DeskWindow *window) {
     window->phaseStart = x51Milliseconds();
-    window->phase = isBare(window) || window->style & WindowStyleAtOnce || !systemSettings.hasMovement ? PhaseSteady : PhaseOpening;    // or it makes its own entrance
+    window->phase = isBare(window) || !systemSettings.hasMovement ? PhaseSteady : PhaseOpening;    // or it makes its own entrance
 }
 
 static int openWindowFor(Client *client, const struct WindowMessage *message) {

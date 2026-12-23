@@ -73,7 +73,6 @@ enum WindowStyle {
     WindowStylePanel = 16,      // bare contents above the windows, never with the focus; what is clear in them
                                 // (alpha under WINDOW_SOLID) lets the pointer through
     WindowStyleDesktop = 32,    // bare contents over the whole screen, below every window; can have the focus
-    WindowStyleAtOnce = 64,     // opens in one step instead of growing, which takes long for a large picture
     WindowStyleRemembered = 128 // comes back with the desktop the next time, where and as large as it was
 };
 // A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.

@@ -322,7 +322,7 @@ int main(int count, char **arguments) {
     startApplication("Browser");
     struct X51DisplayInformation display = readDisplay();
     int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
-    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable | WindowStyleAtOnce);
+    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
     rememberWindow(window, count > 1 ? arguments[1] : "");
     window->smallestWidth = 360;
     window->smallestHeight = 240;
