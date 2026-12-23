@@ -95,10 +95,10 @@ class DesktopTestCase: XCTestCase {
         (y..<y + height).flatMap { row in picture[(row * 1280 + x) * 4 ..< (row * 1280 + x + width) * 4] }
     }
 
-    // The dock: Browser, Clock, Editor, Files, Monitor, Settings and Terminal, then the power
-    // switch. The order changes with use.
+    // The dock: Browser, Clock, Editor, Files, Monitor, Settings and, after StrataSphere,
+    // Terminal, then the power switch. The order changes with use.
 
-    static let dockSlots = [381, 453, 525, 597, 669, 741, 813, 899].map { (x: $0, y: 745) }
+    static let dockSlots = [345, 417, 489, 561, 633, 705, 849, 935].map { (x: $0, y: 745) }
 
     // The tabs of Settings, and places on their pages, from the window's corner.
     enum SettingsPage: Int { case look, windows, sound, screen, network, startup, about }

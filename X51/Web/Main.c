@@ -1,11 +1,10 @@
-// webpage: a web page drawn by X51 itself. The Browser starts one for every window when the
-// computer underneath has no /dev/web, or when it is told to, and talks to it as it does to that
-// device: in struct X51WebMessage, over a port whose name is the argument.
+// webpage: a web page drawn by X51 itself. StrataSphere starts one for every window and talks
+// to it as the Browser does to /dev/web: in struct X51WebMessage, over a port whose name is the argument.
 //
 //   webpage PORT
 //   webpage -t ADDRESS [WIDTH]     prints the text of a page
 //
-// It never waits for the Browser or for a server. What comes from the web is fetched by programs
+// It never waits for StrataSphere or for a server. What comes from the web is fetched by programs
 // of its own (Fetch.h), which are simply ended when nobody wants it any more.
 #include <ctype.h>
 #include <fcntl.h>
@@ -34,7 +33,7 @@
 #define LOAD_PATIENCE 5000          // milliseconds a page waits for its pictures before scripts hear that it is complete
 #define SELF_MOVE_LIMIT 5           // pages that lead on by themselves, one after another
 
-// MARK: - Telling the Browser
+// MARK: - Telling StrataSphere
 
 typedef struct Said { struct X51WebMessage message; struct Said *next; } Said;
 static Said *firstSaid, **lastSaid = &firstSaid;
@@ -246,7 +245,7 @@ static int continueLoad(Load *load) {
 static const char startPage[] =
     "<!DOCTYPE html><title>Start</title><style>body{max-width:560px;margin:60px auto;padding:0 20px;line-height:1.5;color:#1b2433;background:#f6f8fb}"
     "h1{margin-bottom:0}.quiet{color:#67758a}.card{background:#fff;border:1px solid #d5dbe5;border-radius:8px;padding:2px 20px;margin:24px 0}</style>"
-    "<h1>X51 Browser</h1><p class=quiet>This page was laid out and drawn by X51 itself.</p>"
+    "<h1>StrataSphere</h1><p class=quiet>This page was laid out and drawn by X51 itself.</p>"
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
     "<ul><li><a href=\"https://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
     "<li><a href=\"https://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
@@ -259,7 +258,7 @@ static Document *document, *arriving;   // the one in sight; the one whose style
 static Page page;
 static double scroll;
 static int width = 640, height = 480, scale = 1;
-static int isStale = 1, isAnnounced;    // the picture; whether the Browser knows
+static int isStale = 1, isAnnounced;    // the picture; whether StrataSphere knows
 static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
 static enum Going going;
@@ -567,7 +566,7 @@ static void navigate(const char *address, enum Going how, int isGuess, const cha
     else if (!startLoad(&(Wish){ .address = wanted, .from = arrivingFrom, .isGuess = isGuess, .form = form ? &arrivingForm : NULL })) showFailure(-X51ErrorOutOfMemory, "");
 }
 
-// MARK: - Questions, which the Browser asks
+// MARK: - Questions, which StrataSphere asks
 
 static enum { AskNothing, AskUnsafe, AskAgain } asked;
 static Submission waitingForm;          // until there is an answer
@@ -732,7 +731,7 @@ static void finishLoad(Load *load) {
     takeDocument(taken);
 }
 
-// MARK: - What the Browser says
+// MARK: - What StrataSphere says
 
 // What was typed as an address: as it is, with https before it, a file, or words to search for.
 static void goTo(const char *typed) {
@@ -1283,7 +1282,7 @@ static int tellKey(uint32_t usage, int modifiers, const char *text) {
     Node *node = page.focus ? (Node *)page.focus : document->body;
     int isTaken = tellScripts(scripts, node, "keydown", &event);
     if (!isTaken && (letter[0] >= ' ' || usage == KeyReturn || usage == KeyEnter) && usage != KeyDelete) { if (usage == KeyReturn || usage == KeyEnter) event.key = "Enter"; isTaken = tellScripts(scripts, node, "keypress", &event); }
-    keyUp = event;          // the Browser only says when one goes down
+    keyUp = event;          // StrataSphere only says when one goes down
     snprintf(keyUpKey, sizeof keyUpKey, "%s", event.key);
     snprintf(keyUpCode, sizeof keyUpCode, "%s", event.code);
     keyUp.key = keyUpKey;
@@ -1396,7 +1395,7 @@ static Heard *keepHeard(int pause) {
     if (!(entry.ready & (X51_POLL_READ | X51_POLL_HANGUP))) return NULL;
     Heard *heard = calloc(1, sizeof *heard);
     if (!heard) exit(1);
-    if (read(browser, &heard->message, sizeof heard->message) != sizeof heard->message) exit(0);   // the Browser has gone
+    if (read(browser, &heard->message, sizeof heard->message) != sizeof heard->message) exit(0);   // StrataSphere has gone
     *lastHeard = heard;
     lastHeard = &heard->next;
     return heard;
@@ -1645,8 +1644,8 @@ static int isIdle(void) {
     return !arriving && document && !requests && areScriptsDone(scripts);
 }
 
-// One thing after another: what comes from the Browser and from the web, and what scripts have to do.
-// Without a Browser it ends when the page is there, or after so many milliseconds.
+// One thing after another: what comes from StrataSphere and from the web, and what scripts have to do.
+// Without StrataSphere it ends when the page is there, or after so many milliseconds.
 static void run(uint32_t limit) {
     static struct X51WebMessage message;
     uint32_t start = x51Milliseconds(), quiet = 0;
@@ -1686,7 +1685,7 @@ static void run(uint32_t limit) {
         if (x51Poll(entries, 1 + TOGETHER, pause) < 0) continue;
         if (entries[0].ready & X51_POLL_WRITE) sendOne();
         if (entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) {
-            if (read(browser, &message, sizeof message) != sizeof message) { writeStore(); return; }    // the Browser has gone
+            if (read(browser, &message, sizeof message) != sizeof message) { writeStore(); return; }    // StrataSphere has gone
             hear(&message);
             continue;       // that may have ended what was being fetched
         }
@@ -1718,11 +1717,11 @@ static int printPage(const char *address, int columns) {
     return 0;
 }
 
-// The Browser's menu can turn them off.
+// StrataSphere's menu can turn them off.
 static void readSetting(void) {
     char path[X51_LONGEST_PATH], value[16] = "";
     const char *home = getenv("HOME");
-    snprintf(path, sizeof path, "%.900s/.desktop/Browser", home ? home : "/Home");
+    snprintf(path, sizeof path, "%.900s/.desktop/StrataSphere", home ? home : "/Home");
     runsScripts = !(x51GetAttribute(path, "scripts", value, sizeof value - 1) > 0 && strncmp(value, "off", 3) == 0);
     pagesHaveScripts = runsScripts;
 }

@@ -5,7 +5,7 @@ import XCTest
 @testable import Mach5Network
 import WebEngine
 
-/// X51's own web engine: alone, compiled for this Mac, and as the program behind the Browser.
+/// X51's own web engine: alone, compiled for this Mac, and as the program behind StrataSphere.
 final class WebEngineTests: DesktopTestCase {
     // MARK: The engine alone
 
@@ -611,10 +611,10 @@ final class WebEngineTests: DesktopTestCase {
 
     // MARK: In X51
 
-    /// X51 with the gateway, whose Browser uses X51's own engine.
+    /// X51 with the gateway, for StrataSphere.
     private func browsingComputer() throws -> Mach5Computer {
         let computer = try startedComputer { $0.causeway.cable = Gateway() }
-        _ = try output(of: "network wait; mkdir -p /Home/.desktop; touch /Home/.desktop/Browser; chmod 777 /Home/.desktop; chmod 666 /Home/.desktop/Browser; attr /Home/.desktop/Browser engine own", computer)
+        _ = try output(of: "network wait", computer)
         return computer
     }
 
@@ -646,7 +646,7 @@ final class WebEngineTests: DesktopTestCase {
             }
         }
         let computer = try browsingComputer(), address = "http://10.0.51.1:\(server.port)/"
-        try computer.typeOnKeyboard("/Apps/Browser \(address) &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere \(address) &\n")
         let window = try waitForWindow("First", computer)
         for _ in 0..<40 { try step(computer) }
         XCTAssertEqual(color(window, x: 300, y: 50, computer), [0xFF, 0x80, 0], "the style sheet is not there")
@@ -679,7 +679,7 @@ final class WebEngineTests: DesktopTestCase {
         _ = try waitForWindow("Not found", computer)
         try press(0x0F, command: true, computer)
         try computer.typeOnKeyboard(address + "data.bin\n")
-        _ = try waitForWindow("Browser", computer)
+        _ = try waitForWindow("StrataSphere", computer)
         XCTAssertEqual(try output(of: "wc -c /Home/Downloads/data.bin", computer).split(separator: "\n").last?.split(separator: " ").first, "20000")
         try press(0x29, computer)
 
@@ -715,7 +715,7 @@ final class WebEngineTests: DesktopTestCase {
             }
         }
         let computer = try browsingComputer()
-        try computer.typeOnKeyboard("/Apps/Browser http://10.0.51.1:\(server.port)/ &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
         let window = try waitForWindow("Sign in", computer), top = window.y + 32 + 44
         for _ in 0..<60 { try step(computer) }
         /// Without the password it is not sent, and the field that lacks it gets the keys.
@@ -775,8 +775,8 @@ final class WebEngineTests: DesktopTestCase {
 
         // Until the user has them cleared.
         for _ in 0..<60 { try step(computer) }
-        try click(item(1, of: try menu("Browser", computer)), computer)
-        try click(item(9, of: try menu("Page", computer)), computer)
+        try click(item(1, of: try menu("StrataSphere", computer)), computer)
+        try click(item(8, of: try menu("Page", computer)), computer)
         XCTAssertTrue(try output(of: "cat /Home/.desktop/Cookies", computer).contains("No such file"))
     }
 
@@ -813,7 +813,7 @@ final class WebEngineTests: DesktopTestCase {
             }
         }
         let computer = try browsingComputer(), address = "http://10.0.51.1:\(server.port)/"
-        try computer.typeOnKeyboard("/Apps/Browser \(address) &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere \(address) &\n")
         let window = try waitForWindow("Pictures", computer)
         func isShown(_ x: Int, _ y: Int, _ wanted: [Int]) -> Bool { zip(color(window, x: x, y: y, computer), wanted).allSatisfy { abs(Int($0) - $1) < 12 } }
         for _ in 0..<600 where !(isShown(300, 50, [0, 255, 0]) && isShown(300, 180, [0, 0, 255]) && isShown(300, 230, [255, 0, 255])) { try step(computer) }
@@ -845,7 +845,7 @@ final class WebEngineTests: DesktopTestCase {
             }
         }
         let computer = try browsingComputer(), address = "http://10.0.51.1:\(server.port)/"
-        try computer.typeOnKeyboard("/Apps/Browser \(address) &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere \(address) &\n")
         let window = try waitForWindow("svg svg", computer)
         let wanted: [(Int, Int, [Int])] = [(25, 25, [255, 0, 0]), (75, 25, [255, 255, 255]), (25, 75, [255, 0, 0]), (75, 75, [255, 255, 255]), (25, 125, [0, 255, 0]), (75, 125, [255, 255, 255]), (25, 175, [255, 0, 255]), (75, 175, [255, 255, 255]), (25, 225, [0, 0, 255]), (75, 225, [255, 0, 0])]
         func isShown(_ place: (Int, Int, [Int])) -> Bool { zip(color(window, x: place.0, y: place.1, computer), place.2).allSatisfy { abs(Int($0) - $1) < 12 } }
@@ -863,7 +863,7 @@ final class WebEngineTests: DesktopTestCase {
     func testAPageThatFailsLeavesTheBrowser() throws {
         let computer = try browsingComputer()
         _ = try output(of: "echo '<title>A file</title><body style=\"margin:0;background:#00ff00\">' > /Home/a.html; chmod 644 /Home/a.html", computer)
-        try computer.typeOnKeyboard("/Apps/Browser /Home/a.html &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere /Home/a.html &\n")
         let window = try waitForWindow("A file", computer)
         for _ in 0..<60 { try step(computer) }     // it has finished opening
         XCTAssertEqual(color(window, x: 300, y: 300, computer), [0, 0xFF, 0])
@@ -946,7 +946,7 @@ final class WebEngineTests: DesktopTestCase {
             send(page(path == "/" ? html : path == "/busy" ? "<title>Busy</title><p>x<script>setTimeout(() => { for (;;); }, 50)</script>" : "<title>Elsewhere</title>"))
         }
         let computer = try browsingComputer()
-        try computer.typeOnKeyboard("/Apps/Browser http://10.0.51.1:\(server.port)/ &\n")
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
         // Another site's answers are only for a script if that site says so, and what is more than a form could ask is asked about first.
         let window = try waitForWindow("cors200open TypeError cors200open TypeError opaque0", computer), top = window.y + 32 + 44
         XCTAssertEqual(asked.map { $0.components(separatedBy: " HTTP")[0] }, ["GET /open", "GET /closed", "OPTIONS /asked", "PUT /asked", "OPTIONS /refused", "GET /closed"])
@@ -979,8 +979,8 @@ final class WebEngineTests: DesktopTestCase {
         _ = try waitForWindow("Clicked 2 at 60", computer)
 
         // Without scripts it is only what it says.
-        try click(item(1, of: try menu("Browser", computer)), computer)
-        try click(item(8, of: try menu("Page", computer)), computer)
+        try click(item(1, of: try menu("StrataSphere", computer)), computer)
+        try click(item(7, of: try menu("Page", computer)), computer)
         _ = try waitForWindow("Ready", computer)
     }
 

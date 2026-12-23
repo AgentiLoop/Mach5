@@ -163,6 +163,7 @@ $(BUILD)/Apps/%: $(BUILD)/Apps/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library
 $(BUILD)/Apps/%.o: Apps/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Apps/StrataSphere.o: Apps/Browser.c
 $(BUILD)/Toolkit/%.o: Toolkit/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@

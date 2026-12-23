@@ -169,12 +169,17 @@ final class BrowserTests: DesktopTestCase {
         }
     }
 
-    func testABoardWithoutAPortholeHasX51sOwnPages() throws {
+    func testABoardWithoutAPortholeHasStrataSphere() throws {
         let computer = try startedComputer()
         let said = try output(of: "cat /dev/web", computer)
         XCTAssertTrue(said.contains("/dev/web: Device error"), said)
-        try startBrowser("", computer)
-        XCTAssertEqual(try browser(computer).title, "Start")
+        _ = try output(of: "echo '<title>Mine</title>x' > /Home/a.html; chmod 644 /Home/a.html", computer)
+        try startBrowser("/Home/a.html", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try browser(computer).title, "Mine")
+        XCTAssertTrue(try menuTitles(computer).contains("StrataSphere"))
+        let running = try output(of: "ps", computer)
+        XCTAssertFalse(running.split(separator: "\n").contains { $0.contains("Browser") && !$0.contains(" ended ") }, running)
     }
 
     func testAddresses() {

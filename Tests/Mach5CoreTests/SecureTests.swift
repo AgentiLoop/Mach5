@@ -106,7 +106,7 @@ final class SecureTests: DesktopTestCase {
         XCTAssertTrue(try outputInTime(of: "fetch https://10.0.51.1:\(relay.port)/page.txt | wc -c", computer, seconds: 30).contains("broke the connection"))
     }
 
-    func testTheBrowserOpensSecurePages() throws {
+    func testStrataSphereOpensSecurePages() throws {
         try makeCertificate("mine")
         try makeCertificate("good", signedBy: "mine")
         try makeCertificate("other", for: "DNS:elsewhere.test", signedBy: "mine")
@@ -115,7 +115,6 @@ final class SecureTests: DesktopTestCase {
         let port = try startServer("good"), wrong = try startServer("other")
         let plain = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Type: text/html") + Data("<title>Plain</title>x".utf8)) }
         let computer = try trustingComputer()
-        _ = try output(of: "mkdir -p /Home/.desktop; touch /Home/.desktop/Browser; chmod 777 /Home/.desktop; chmod 666 /Home/.desktop/Browser; attr /Home/.desktop/Browser engine own", computer)
         func wait(for title: String) throws -> ListedWindow {
             for _ in 0..<150 {
                 for _ in 0..<10 { try step(computer) }
@@ -128,7 +127,7 @@ final class SecureTests: DesktopTestCase {
             try computer.typeOnKeyboard(typed + "\n")
         }
         // Without https in front of it that is tried first.
-        try computer.typeOnKeyboard("export X51_CERTIFICATES=/Home/root; /Apps/Browser 10.0.51.1:\(port)/page.html &\n")
+        try computer.typeOnKeyboard("export X51_CERTIFICATES=/Home/root; /Apps/StrataSphere 10.0.51.1:\(port)/page.html &\n")
         let window = try wait(for: "Secure")
         for _ in 0..<60 { try step(computer) }
         XCTAssertEqual(Array(part(picture(computer), x: window.x + 300, y: window.y + 376, width: 1, height: 1)[1...]), [0, 0xFF, 0], "no style sheet")

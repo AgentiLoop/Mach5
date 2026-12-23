@@ -212,8 +212,30 @@ static void drawBrowser(void) { // a globe seen through a ship's window
     ring(32, 31, 20.5, 4, 0, paint(0xF2B95A, 1));
 }
 
+static void drawStrataSphere(void) { // a globe made of layers, with one more around it
+    static const struct { double top, bottom; uint32_t color; } strata[] = {
+        { -19, -11, 0xFFF1D6 }, { -11, -4, 0xF7C873 }, { -4, 4, 0xEE8E4A }, { 4, 11, 0xC9506B }, { 11, 19, 0x7A3E8E }
+    };
+    tile(0x6B5BC8, 0x1D1747);
+    ring(32, 32, 10, 20, 0, paint(0x0B0826, 0.55));
+    for (int layer = 0; layer < 5; layer++) { // across on the right side, down it, and back up on the left
+        double shape[1 + 2 * 26] = { 26 };
+        for (int step = 0; step < 13; step++) {
+            double y = strata[layer].top + (strata[layer].bottom - strata[layer].top) * step / 12, x = sqrt(fmax(0, 19 * 19 - y * y));
+            shape[1 + step * 2] = 32 + x; shape[2 + step * 2] = 31 + y;
+            shape[1 + (25 - step) * 2] = 32 - x; shape[2 + (25 - step) * 2] = 31 + y;
+        }
+        draw(polygonDistance, shape, paint(strata[layer].color, 1), paint(strata[layer].color, 1));
+    }
+    ring(25, 24, 3.2, 6.4, 0, paint(0xFFFFFF, 0.3));
+    for (int step = 0; step < 40; step++) { // the part of it behind the globe is not seen
+        double from = -0.35 + step * (M_PI + 0.7) / 40, to = from + (M_PI + 0.7) / 40;
+        line(32 + 26 * cos(from), 31 + 7 * sin(from) - 5 * cos(from), 32 + 26 * cos(to), 31 + 7 * sin(to) - 5 * cos(to), 2.4, paint(0xDFF6FF, 1));
+    }
+}
+
 static const struct { const char *name; void (*draw)(void); } icons[] = {
-    { "Browser", drawBrowser }, { "Editor", drawEditor }, { "Settings", drawSettings },
+    { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }

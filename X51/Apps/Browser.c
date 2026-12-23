@@ -1,6 +1,6 @@
 // Browser: web pages in a window. The page itself is /dev/web, which the computer underneath
-// draws, or a program of X51's own that is talked to in the same way (X51/Web); this is the
-// window around it.
+// draws; this is the window around it. StrataSphere.c makes another app of it, whose pages come
+// from a program of X51's own that is talked to in the same way (X51/Web).
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -12,6 +12,11 @@
 #include <unistd.h>
 #include "Toolkit.h"
 
+#ifndef APP_NAME
+#define APP_NAME "Browser"
+#define IS_OWN_ENGINE 0
+#endif
+
 #define TOOLBAR_HEIGHT 44
 #define FIELD_LEFT 124
 #define GRIP_SIZE 17                    // the marks in the corner that resizes the window
@@ -19,7 +24,6 @@
 
 static Window *window;
 static int page = -1;                   // /dev/web, or the port of X51's own program
-static int isOwnEngine;
 static const char *trouble = "No more pages can be opened on this computer.";     // why there is no page
 static struct X51WebMessage incoming;
 
@@ -195,7 +199,7 @@ static void continueDownload(const struct X51WebMessage *message) {
 
 // MARK: - What the page says
 
-static MenuItem *back, *forward, *ownEngine, *scripts, *cookies;
+static MenuItem *back, *forward, *scripts;
 
 static void keepCopiedText(const struct X51WebMessage *message) {
     static char *text;
@@ -221,7 +225,7 @@ static void hearPage(const struct X51WebMessage *message) {
     char text[X51_LONGEST_PATH];
     snprintf(text, sizeof text, "%.*s", (int)message->textLength, message->text);
     switch (message->kind) {
-    case X51WebTitle: retitleWindow(window, text[0] ? text : "Browser"); break;
+    case X51WebTitle: retitleWindow(window, text[0] ? text : APP_NAME); break;
     case X51WebAddress:
         strlcpy(address, strcmp(text, "about:blank") ? text : "", sizeof address);
         if (address[0]) rememberWindow(window, address);
@@ -257,7 +261,7 @@ static void readPage(int descriptor) {
         struct X51PollEntry entry = { descriptor, X51_POLL_READ, 0 };   // reading X51's own program would wait
         if (x51Poll(&entry, 1, 0) <= 0) return;
         if (read(descriptor, &incoming, sizeof incoming) == sizeof incoming) { hearPage(&incoming); continue; }
-        if (!isOwnEngine) return;
+        if (!IS_OWN_ENGINE) return;
         watchDescriptor(page, NULL);
         close(page);
         page = -1;
@@ -282,18 +286,20 @@ static int startOwnEngine(void) {
     return connected;
 }
 
-static void openPage(const char *wanted) {
-    char engine[16] = "";
-    if (page >= 0) { watchDescriptor(page, NULL); close(page); }
-    loadSetting("Browser", "engine", engine, sizeof engine);
-    isOwnEngine = strcmp(engine, "own") == 0;
-    page = isOwnEngine ? -1 : open("/dev/web", O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    if (page < 0) { isOwnEngine = 1; page = startOwnEngine(); }
-    hasPicture = isOwnEngine;
+static int openEngine(void) { return IS_OWN_ENGINE ? startOwnEngine() : open("/dev/web", O_RDWR | O_NONBLOCK | O_CLOEXEC); }
+
+static void beginPage(const char *wanted) {
+    hasPicture = IS_OWN_ENGINE;
     if (page < 0) return;
     takeNewSize(window);
     tellPageText(X51WebGo, wanted, strlen(wanted));
     watchDescriptor(page, readPage);
+}
+
+static void openPage(const char *wanted) {
+    if (page >= 0) { watchDescriptor(page, NULL); close(page); }
+    page = openEngine();
+    beginPage(wanted);
 }
 
 // MARK: - The menu and the buttons
@@ -337,23 +343,13 @@ static void drawReloadSign(const Surface *surface, const Button *button, double 
     drawLine(surface, x + 7, y - 1.5, x + 2.5, y - 1.5, SIGN_WIDTH, COLOR_INK);
 }
 
-static void openAnother(MenuItem *item) { launchProgram("/Apps/Browser"); }
+static void openAnother(MenuItem *item) { launchProgram("/Apps/" APP_NAME); }
 static void chooseAddress(MenuItem *item) { enterField(); }
 static void closeBrowser(MenuItem *item) { closeWindow(window); }
-static void changeEngine(MenuItem *item) {
-    if (isOwnEngine) forgetSetting("Browser", "engine"); else saveSetting("Browser", "engine", "own");
-    openPage(address);
-    item->isChecked = isOwnEngine;  // it stays so where there is no other
-    cookies->isDisabled = scripts->isDisabled = !isOwnEngine;
-    back->isDisabled = forward->isDisabled = 1;
-    redrawMenu(item->menu);
-    window->needsEverything = 1;
-    redrawWindow(window);
-}
 
-// Whether X51's own pages run theirs.
+// Whether pages run theirs.
 static void changeScripts(MenuItem *item) {
-    if (item->isChecked) saveSetting("Browser", "scripts", "off"); else forgetSetting("Browser", "scripts");
+    if (item->isChecked) saveSetting(APP_NAME, "scripts", "off"); else forgetSetting(APP_NAME, "scripts");
     item->isChecked = !item->isChecked;
     openPage(address);
     back->isDisabled = forward->isDisabled = 1;
@@ -362,7 +358,7 @@ static void changeScripts(MenuItem *item) {
     redrawWindow(window);
 }
 
-// Those of X51's own pages, which keep them here, and what else sites keep; what WebKit has is the Mac's.
+// And what else sites keep. What WebKit has is the Mac's.
 static void clearCookies(MenuItem *item) {
     char path[256], file[600];
     const char *home = getenv("HOME");
@@ -421,7 +417,7 @@ static void prepareMenu(void) {
     static const struct { const char *title; char key; enum X51WebEditAction action; } edits[] = {
         { "Undo", 'z', X51WebUndo }, { "Cut", 'x', X51WebCut }, { "Copy", 'c', X51WebCopy }, { "Select All", 'a', X51WebSelectAll }
     };
-    Menu *menu = createMainMenu("Browser", "Pages of the web."), *pages = addSubmenu(menu, "Page"), *editing = addSubmenu(menu, "Edit");
+    Menu *menu = createMainMenu(APP_NAME, IS_OWN_ENGINE ? "Pages of the web, drawn by X51." : "Pages of the web."), *pages = addSubmenu(menu, "Page"), *editing = addSubmenu(menu, "Edit");
     addMenuItem(pages, "New Window", 'n', openAnother);
     addMenuItem(pages, "Address", 'l', chooseAddress);
     back = addMenuItem(pages, "Back", '[', goBack);
@@ -430,9 +426,13 @@ static void prepareMenu(void) {
     addMenuItem(pages, "Reload", 'r', loadAgain);
     addMenuItem(pages, "Stop", '.', stopLoading);
     addMenuItem(pages, "Close", 'w', closeBrowser);
-    ownEngine = addMenuItem(pages, "Drawn by X51", 0, changeEngine);
-    scripts = addMenuItem(pages, "Run Scripts", 0, changeScripts);
-    cookies = addMenuItem(pages, "Clear Cookies", 0, clearCookies);
+    if (IS_OWN_ENGINE) {
+        char setting[16] = "";
+        loadSetting(APP_NAME, "scripts", setting, sizeof setting);
+        scripts = addMenuItem(pages, "Run Scripts", 0, changeScripts);
+        scripts->isChecked = strcmp(setting, "off") != 0;
+        addMenuItem(pages, "Clear Cookies", 0, clearCookies);
+    }
     for (int index = 0; index < 4; index++) addMenuItem(editing, edits[index].title, edits[index].key, edit)->tag = (int)edits[index].action;
     addMenuItem(editing, "Paste", 'v', paste);
     addMenuItem(menu, "Quit", 'q', quitProgram);
@@ -440,10 +440,13 @@ static void prepareMenu(void) {
 }
 
 int main(int count, char **arguments) {
-    startApplication("Browser");
+    page = openEngine();
+    // Where nothing underneath draws pages the other app shows them.
+    if (!IS_OWN_ENGINE && page < 0 && errno == EIO) return launchProgramWith("/Apps/StrataSphere", count > 1 ? arguments[1] : NULL) < 0;
+    startApplication(APP_NAME);
     struct X51DisplayInformation display = readDisplay();
     int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
-    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
+    window = createWindow(APP_NAME, width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
     rememberWindow(window, count > 1 ? arguments[1] : "");
     window->smallestWidth = 360;
     window->smallestHeight = 240;
@@ -458,13 +461,7 @@ int main(int count, char **arguments) {
     addButton(window, 46, 8, 32, 28, "Forward", pressForward)->drawSign = drawForwardSign;
     addButton(window, 82, 8, 32, 28, "Reload", pressReload)->drawSign = drawReloadSign;
     prepareMenu();
-    openPage(count > 1 ? arguments[1] : "");
-    ownEngine->isChecked = isOwnEngine;
-    char setting[16] = "";
-    loadSetting("Browser", "scripts", setting, sizeof setting);
-    scripts->isChecked = strcmp(setting, "off") != 0;
-    cookies->isDisabled = scripts->isDisabled = !isOwnEngine;
-    redrawMenu(ownEngine->menu);
+    beginPage(count > 1 ? arguments[1] : "");
     runApplication();
     return 0;
 }
