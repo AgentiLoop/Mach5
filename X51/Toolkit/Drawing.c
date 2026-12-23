@@ -134,6 +134,12 @@ struct X51DrawCommand *placeSurface(enum X51DrawOperation operation, const Surfa
     return command;
 }
 
+static void tintPixel(uint32_t *pixel, double coverage, uint32_t color) {
+    uint32_t strength = coverage >= 1 ? 255 : (uint32_t)(coverage * 255), kept = 255 - (color >> 24) * strength / 255, under = bigEndian(*pixel), mixed = 0;
+    for (int shift = 0; shift < 32; shift += 8) mixed |= ((color >> shift & 255) * strength / 255 + (under >> shift & 255) * kept / 255) << shift;
+    *pixel = bigEndian(mixed);
+}
+
 void drawLine(const Surface *target, double fromX, double fromY, double toX, double toY, double width, uint32_t color) {
     sendCommands();
     double scale = target->scale;
@@ -150,10 +156,30 @@ void drawLine(const Surface *target, double fromX, double fromY, double toX, dou
             double awayX = px - along * dx, awayY = py - along * dy, squared = awayX * awayX + awayY * awayY;
             if (squared >= reach * reach) continue;
             double coverage = width / 2 + 0.5 - sqrt(squared);
-            if (coverage <= 0) continue;
-            uint32_t strength = coverage >= 1 ? 255 : (uint32_t)(coverage * 255), kept = 255 - (color >> 24) * strength / 255, under = bigEndian(*pixel), mixed = 0;
-            for (int shift = 0; shift < 32; shift += 8) mixed |= ((color >> shift & 255) * strength / 255 + (under >> shift & 255) * kept / 255) << shift;
-            *pixel = bigEndian(mixed);
+            if (coverage > 0) tintPixel(pixel, coverage, color);
+        }
+    }
+}
+
+void drawArc(const Surface *target, double centerX, double centerY, double radius, double fromAngle, double toAngle, double width, uint32_t color) {
+    sendCommands();
+    double scale = target->scale;
+    centerX *= scale; centerY *= scale; radius *= scale; width *= scale;
+    double startX = radius * cos(fromAngle), startY = radius * sin(fromAngle), endX = radius * cos(toAngle), endY = radius * sin(toAngle), reach = radius + width / 2 + 1;
+    int left = larger(0, (int)floor(centerX - reach)), right = smaller(target->width * target->scale - 1, (int)ceil(centerX + reach));
+    int top = larger(0, (int)floor(centerY - reach)), bottom = smaller(target->height * target->scale - 1, (int)ceil(centerY + reach));
+    for (int y = top; y <= bottom; y++) {
+        uint32_t *pixel = (uint32_t *)((char *)target->memory + (uint32_t)y * target->bytesPerRow) + left;
+        for (int x = left; x <= right; x++, pixel++) {
+            double px = x + 0.5 - centerX, py = y + 0.5 - centerY, angle = atan2(py, px), away;
+            while (angle < fromAngle) angle += 2 * M_PI;
+            if (angle <= toAngle) away = fabs(sqrt(px * px + py * py) - radius);
+            else {
+                double fromStart = (px - startX) * (px - startX) + (py - startY) * (py - startY), fromEnd = (px - endX) * (px - endX) + (py - endY) * (py - endY);
+                away = sqrt(fromStart < fromEnd ? fromStart : fromEnd);
+            }
+            double coverage = width / 2 + 0.5 - away;
+            if (coverage > 0) tintPixel(pixel, coverage, color);
         }
     }
 }

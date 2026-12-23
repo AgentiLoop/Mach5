@@ -1,8 +1,10 @@
-// Terminal: a shell in a window.
+// Terminal: a shell in a window. What it shows, and the shell's directory, are there again the next time.
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "Toolkit.h"
@@ -105,6 +107,130 @@ static void printByte(unsigned char byte) {
     if (cursorColumn == columnCount - 1) wrapsNext = 1; else cursorColumn++;
 }
 
+// MARK: - What is kept for the next time
+//
+// Every Terminal has a number, the lowest that is free, and in .desktop/Terminals in the
+// user's home the files NUMBER, its text with escape sequences for the colours, and
+// NUMBER.directory, which the shell writes. They go when the Terminal is closed, so whatever
+// is there when one starts was on the screen when the computer stopped.
+
+#define KEEP_MILLISECONDS 250       // looked at so often; kept once nothing has come since the last look
+#define KEEP_LOOKS 8                // or after so many, if something always comes
+
+static int controller = -1, shellProcess;
+static int terminalNumber;
+static int isTextStale, hasJustChanged, looksWaited;
+
+static void keptPath(char path[X51_LONGEST_PATH], const char *ending) {
+    const char *home = getenv("HOME");
+    snprintf(path, X51_LONGEST_PATH, "%.200s/.desktop/Terminals/%d%s", home ? home : "/Home", terminalNumber, ending);
+}
+
+// The port says that the number is taken, for as long as this program runs.
+static int takeNumber(int number) {
+    char name[32];
+    snprintf(name, sizeof name, "terminal %d", number);
+    terminalNumber = number;
+    return x51PublishPort(name) != -X51ErrorExists;
+}
+
+static void forgetText(void) {
+    char path[X51_LONGEST_PATH];
+    keptPath(path, "");
+    unlink(path);
+    keptPath(path, ".directory");
+    unlink(path);
+}
+
+static void noteChange(void) { isTextStale = hasJustChanged = 1; }
+
+static void writeLine(FILE *file, const uint16_t *line) {
+    const unsigned usual = 7u << CELL_COLOR_SHIFT;
+    unsigned written = usual;
+    int length = MOST_COLUMNS;
+    while (length && line[length - 1] == (usual | ' ')) length--;
+    for (int column = 0; column < length; column++) {
+        unsigned cellStyle = line[column] & ~0xFFu;
+        if (cellStyle != written) fprintf(file, "\x1b[0;%s3%um", cellStyle & CELL_REVERSED ? "7;" : "", cellStyle >> CELL_COLOR_SHIFT & 7);
+        written = cellStyle;
+        fputc(line[column] & 0xFF ? line[column] & 0xFF : ' ', file);
+    }
+    fputs(written == usual ? "\n" : "\x1b[0m\n", file);
+}
+
+// Written beside the old one and moved over it, so that there is always a whole one.
+static void keepText(void) {
+    char path[X51_LONGEST_PATH], newPath[X51_LONGEST_PATH], shape[48];
+    if (!isTextStale) return;
+    if (hasJustChanged && ++looksWaited < KEEP_LOOKS) { hasJustChanged = 0; return; }
+    isTextStale = hasJustChanged = looksWaited = 0;
+    if (!systemSettings.remembersDesktop) return;
+    keptPath(path, "");
+    keptPath(newPath, ".new");
+    int descriptor = open(newPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *file = descriptor < 0 ? NULL : fdopen(descriptor, "w");
+    if (!file) { fprintf(stderr, "Terminal: the text is not kept: %s\n", strerror(errno)); if (descriptor >= 0) close(descriptor); return; }
+    // The next shell writes a prompt of its own: one that waits for a command is left out.
+    struct X51TerminalSettings settings;
+    int isAtPrompt = x51GetTerminalSettings(controller, &settings) == 0 && settings.flags == 0 && settings.foregroundGroup == shellProcess;
+    int end = cursorRow + (!isAtPrompt && cursorColumn > 0), before = limited(firstLine, KEPT_LINES - rowCount);
+    for (int row = -before; row < end; row++) writeLine(file, lineAt(row));
+    int hasFailed = ferror(file);
+    if (fclose(file) != 0) hasFailed = 1;
+    snprintf(shape, sizeof shape, "%d %d %d", columnCount, rowCount, limited(end, rowCount - 1));
+    if (hasFailed || x51SetAttribute(newPath, "shape", shape, strlen(shape)) < 0 || rename(newPath, path) < 0) {
+        fprintf(stderr, "Terminal: the text is not kept\n");
+        unlink(newPath);
+    }
+}
+
+// Whether there was something to bring back; columnCount and rowCount are then as they were.
+static int bringTextBack(void) {
+    char path[X51_LONGEST_PATH], shape[48], *rest = shape;
+    keptPath(path, "");
+    int length = x51GetAttribute(path, "shape", shape, sizeof shape - 1);
+    FILE *file = length > 0 && length < (int)sizeof shape ? fopen(path, "r") : NULL;
+    if (!file) return 0;
+    shape[length] = 0;
+    int columns = (int)strtol(rest, &rest, 10), rows = (int)strtol(rest, &rest, 10), lastRow = (int)strtol(rest, &rest, 10);
+    rowCount = rows < 4 ? 4 : limited(rows, MOST_ROWS);
+    for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
+    columnCount = MOST_COLUMNS;     // no line is broken anew
+    for (int character; (character = fgetc(file)) != EOF;) printByte((unsigned char)character);
+    fclose(file);
+    columnCount = columns < 20 ? 20 : limited(columns, MOST_COLUMNS);
+    // What had left the screen stays off it, as after Clear.
+    lastRow = limited(lastRow, rowCount - 1);
+    if (cursorRow > lastRow) { firstLine += cursorRow - lastRow; cursorRow = lastRow; }
+    for (int row = cursorRow; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
+    return 1;
+}
+
+static void goToLastDirectory(void) {
+    char path[X51_LONGEST_PATH], directory[X51_LONGEST_PATH];
+    keptPath(path, ".directory");
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t length = file < 0 ? 0 : read(file, directory, sizeof directory - 1);
+    if (file >= 0) close(file);
+    if (length <= 0) return;
+    directory[length] = 0;
+    chdir(directory);               // one that is gone: the shell starts where it always does
+}
+
+static void prepareKeeping(const char *wantedNumber) {
+    char path[X51_LONGEST_PATH];
+    int number = wantedNumber ? atoi(wantedNumber) : 0;
+    if (number < 1 || !takeNumber(number)) for (number = 1; !takeNumber(number); number++) {}
+    keptPath(path, "");
+    *strrchr(path, '/') = 0;
+    char *slash = strrchr(path, '/');
+    *slash = 0;
+    mkdir(path, 0755);
+    *slash = '/';
+    mkdir(path, 0700);
+    if (!systemSettings.remembersDesktop) forgetText();
+}
+
 // MARK: - Showing it
 
 static int caretIsOn = 1;
@@ -140,8 +266,6 @@ static void fitCells(Window *shown, int *width, int *height) {
     if (*height > 2 * TEXT_MARGIN + MOST_ROWS * cellFont->cellHeight) *height = 2 * TEXT_MARGIN + MOST_ROWS * cellFont->cellHeight;
 }
 
-static int controller = -1, shellProcess;
-
 static void tellShellTheSize(void) {
     struct X51TerminalSettings settings;
     if (controller < 0 || x51GetTerminalSettings(controller, &settings) < 0) return;
@@ -162,6 +286,7 @@ static void takeNewSize(Window *shown) {
     cursorColumn = limited(cursorColumn, columnCount - 1);
     wrapsNext = scrolledBack = 0;
     tellShellTheSize();
+    noteChange();
 }
 
 // MARK: - The shell
@@ -177,6 +302,10 @@ static void startShell(void) {
         x51TakeTerminal(descriptors[1]);
         for (int descriptor = 0; descriptor < 3; descriptor++) dup2(descriptors[1], descriptor);
         close(descriptors[1]);
+        char path[X51_LONGEST_PATH];
+        goToLastDirectory();
+        keptPath(path, ".directory");
+        setenv("X51_DIRECTORY_FILE", path, 1);
         execve("/System/Programs/sh", (char *[]){ "sh", NULL }, environ);
         perror("/System/Programs/sh");
         _exit(1);
@@ -191,9 +320,11 @@ static void readShell(int descriptor) {
     if (count < 0 && errno == EINTR) return;
     if (count <= 0) { // the shell has ended, and everything it started
         waitpid(shellProcess, NULL, 0);
+        forgetText();
         exit(0);
     }
     for (ssize_t index = 0; index < count; index++) printByte((unsigned char)bytes[index]);
+    noteChange();
     if (wantsBeep) { beep(); wantsBeep = 0; }       // once for all of them
     caretIsOn = 1;
     redrawWindow(window);
@@ -237,6 +368,7 @@ static void openAnother(MenuItem *item) { launchProgram("/Apps/Terminal"); }
 static void clearScreen(MenuItem *item) { write(controller, "\f", 1); }
 static void interruptProgram(MenuItem *item) { write(controller, "\x03", 1); }
 static void closeTerminal(MenuItem *item) { closeWindow(window); }
+static void quitTerminal(MenuItem *item) { forgetText(); quitProgram(item); }
 
 static void useLargeText(int isLarge) {
     cellFont = isLarge ? &textFont : &smallFont;
@@ -273,17 +405,21 @@ static void prepareMenu(void) {
     addMenuItem(shell, "Paste", 'v', pasteText);
     addMenuItem(view, "Clear", 'k', clearScreen);
     largeText = addMenuItem(view, "Large Text", 't', switchTextSize);
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 0, quitTerminal);
     takeSettings();
     watchSystemSettings(takeSettings);
     showMainMenu(menu);
 }
 
-int main(void) {
+int main(int count, char **arguments) {
     startApplication("Terminal");
+    prepareKeeping(count > 1 ? arguments[1] : NULL);
     for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
-    window = createWindow("Terminal", 2 * TEXT_MARGIN + columnCount * smallFont.cellWidth, 2 * TEXT_MARGIN + rowCount * smallFont.cellHeight, WindowStyleResizable);
-    rememberWindow(window, "");
+    const Font *font = bringTextBack() && systemSettings.hasLargeText ? &textFont : &smallFont;
+    window = createWindow("Terminal", 2 * TEXT_MARGIN + columnCount * font->cellWidth, 2 * TEXT_MARGIN + rowCount * font->cellHeight, WindowStyleResizable);
+    char argument[16] = "";         // the first is started without one, as from the dock
+    if (terminalNumber > 1) snprintf(argument, sizeof argument, "%d", terminalNumber);
+    rememberWindow(window, argument);
     window->smallestWidth = 2 * TEXT_MARGIN + 20 * smallFont.cellWidth;
     window->smallestHeight = 2 * TEXT_MARGIN + 4 * smallFont.cellHeight;
     window->draw = drawTerminal;
@@ -297,6 +433,8 @@ int main(void) {
     startShell();
     watchDescriptor(controller, readShell);
     repeatEvery(500, blinkCaret);
+    repeatEvery(KEEP_MILLISECONDS, keepText);
     runApplication();
+    forgetText();
     return 0;
 }

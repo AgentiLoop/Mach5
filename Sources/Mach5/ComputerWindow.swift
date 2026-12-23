@@ -331,6 +331,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()
     applicationMenu.addItem(withTitle: "Hide Mach5", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    applicationMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
     applicationMenu.addItem(withTitle: "Quit Mach5", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     applicationItem.submenu = applicationMenu
     menuBar.addItem(applicationItem)

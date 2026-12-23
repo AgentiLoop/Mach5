@@ -196,6 +196,7 @@ static void drawButton(const Window *window, const Button *button) {
     fill(&window->surface, frame.x, frame.y, frame.width, frame.height, COLOR_EDGE)->cornerRadius = 7;
     drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
     if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, 0x40404040);
+    if (button->drawSign) { button->drawSign(&window->surface, button, frame.x + frame.width / 2.0, frame.y + frame.height / 2.0 + sunk); return; }
     setClip((Rectangle){ frame.x + 2, frame.y, frame.width - 4, frame.height });   // a label never runs into the next button
     drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, button->label, COLOR_INK);
     clearClip();
