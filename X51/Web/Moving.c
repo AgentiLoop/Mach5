@@ -462,7 +462,7 @@ void showCanvases(Document *document, const Page *page, double scroll, double he
         image->shown = NULL;
         if (!isInDocument(document, image->canvas)) continue;
         findInside(page, image->canvas);
-        addPatch(patches, seenPart(page, image->canvas, scroll), height);
+        addPatch(patches, seenPart(page, image->canvas, scroll), scroll, height);
     }
 }
 
