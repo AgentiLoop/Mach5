@@ -21,7 +21,7 @@ final class AgentTests: DesktopTestCase {
             server = try WebServer { [unowned self] path, body, send in
                 func answer(_ status: String, _ text: String) { send(WebServer.head(status, "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
                 if path.contains("/models") { answer("200 OK", models); return }
-                guard path.hasSuffix("/chat/completions") || path.hasSuffix("/messages") else { answer("404 Not Found", ""); return }
+                guard path.hasSuffix("/chat/completions") || path.hasSuffix("/messages") || path.hasSuffix("/responses") else { answer("404 Not Found", ""); return }
                 let reply: Reply? = lock.withLock {
                     asked.append((try? JSONSerialization.jsonObject(with: body)) as? JSON ?? ["broken": String(decoding: body, as: UTF8.self)])
                     return self.replies.isEmpty ? nil : self.replies.removeFirst()
@@ -478,10 +478,14 @@ final class AgentTests: DesktopTestCase {
         try answer("Choice [1]: ", "1")
         try answer("Address [", "http://10.0.51.1:\(server.server.port)/v1")
         try answer("does not show): ", "secret")
-        try answer("Model [small]: ", "2")
-        try wait(for: "Kept in", computer)
+        try answer("Model [large]: ", "2")
+        // And then it is there.
+        try wait(for: "\n> ", computer)
+        computer.console.type("/model\n")
+        try answer("select [1-2]", "")
+        computer.console.type("/quit\n")
         XCTAssertTrue(try outputInTime(of: "agent hello there", computer).contains("Hello."))
-        XCTAssertEqual(server.requests[0]["model"] as? String, "large")
+        XCTAssertEqual(server.requests[0]["model"] as? String, "small")
         XCTAssertEqual((server.requests[0]["messages"] as? [JSON])?.last?["content"] as? String, "hello there")
         XCTAssertTrue(try outputInTime(of: "agent --reset --yes; ls -a $HOME", computer).contains("as new"))
         XCTAssertFalse(try outputInTime(of: "ls -a $HOME", computer).contains(".agentiloop"))
@@ -528,6 +532,7 @@ final class AgentTests: DesktopTestCase {
         for command in ["/diff", "/status", "/context", "/help", "/copy", "/plan", "/rewind 1"] { try type(command + "\n") }
         try type("/setup\n")
         try type("9\n")
+        try press(0x29, computer)       // Escape: not after all
         try type("/quit\n")
         try type("echo back\n")
         try computer.run(Mach5Computer.coreFrequency)
@@ -583,5 +588,130 @@ final class AgentTests: DesktopTestCase {
         try type("echo out\n")
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertTrue(try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer).contains("\nout\n"))
+    }
+
+    func testItRemembersWhatItWasStartedWith() throws {
+        let server = try ModelServer(models: #"{"data":[{"id":"old","created":1},{"id":"new","created":2}]}"#, [Self.calls([("list_dir", [:])]), Self.calls([("list_dir", [:])]), Self.says("Alone."), Self.calls([("write_file", ["path": "no", "content": ""])]), Self.says("Planned.")])
+        let computer = try start(), address = "http://10.0.51.1:\(server.server.port)"
+        _ = try outputInTime(of: "mkdir $HOME/.agentiloop; echo ANTHROPIC_API_KEY=sk-none > $HOME/.agentiloop/env; echo ANTHROPIC_BASE_URL=http://10.0.51.1:1 >> $HOME/.agentiloop/env; echo OMLX_BASE_URL=\(address)/v1 >> $HOME/.agentiloop/env", computer)
+        func converse(_ options: String, _ words: [(String, String)]) throws {
+            computer.console.type("agent \(options)\n")
+            try wait(for: "\n> ", computer)
+            for (line, wanted) in words { computer.console.type(line + "\n"); try wait(for: wanted, computer) }
+            computer.console.type("/quit\n")
+        }
+        try converse("--provider=omlx --max-turns 1 --compact-at=70000", [("go", "stopped after 1 turns"), ("/model old", "Using old.")])
+        // Without any of that it is the same again: the server, the model, the limit, and the conversation.
+        try converse("", [("on", "stopped after 1 turns")])
+        XCTAssertEqual(server.requests.map { $0["model"] as? String }, ["new", "old"])
+        XCTAssertEqual((server.requests[1]["messages"] as? [JSON])?.filter { $0["role"] as? String == "user" }.count, 2)
+        let kept = try outputInTime(of: "cat $HOME/.agentiloop/settings.json; echo", computer)
+        let line = try XCTUnwrap(kept.components(separatedBy: "\n").first { $0.hasPrefix("{") }), settings = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON), last = try XCTUnwrap(settings["last"] as? JSON)
+        XCTAssertEqual(last["provider"] as? String, "omlx")
+        XCTAssertEqual(last["max_turns"] as? Int, 1)
+        XCTAssertEqual(last["compact_at"] as? Int, 70000)
+        XCTAssertEqual((settings["models"] as? JSON)?["omlx"] as? String, "old")
+        // What the environment says counts more. With another kind of server the conversation is another one.
+        try converse("--provider anthropic", [("/model 99", "out of range [1-12]")])
+        let alone = try outputInTime(of: "AGENTILOOP_PROVIDER=omlx AGENTILOOP_MODEL=new AGENTILOOP_APPEND_SYSTEM_PROMPT='Say little.' agent hello", computer)
+        XCTAssertTrue(alone.contains("Alone."), alone)
+        XCTAssertEqual(server.requests[2]["model"] as? String, "new")
+        XCTAssertTrue(((server.requests[2]["messages"] as? [JSON])?.first?["content"] as? String)?.contains("Say little.") == true)
+        let planned = try outputInTime(of: "echo plan it | AGENTILOOP_PLAN=1 AGENTILOOP_YES=1 agent --max-turns 2 -p omlx -", computer)
+        XCTAssertTrue(planned.contains("Planned.") && toolResults(server.requests[4])[0].contains("plan mode is on"), planned)
+        XCTAssertEqual((server.requests[3]["messages"] as? [JSON])?.last?["content"] as? String, "plan it")
+        XCTAssertTrue(try outputInTime(of: "AGENTILOOP_MAX_RETRIES=x agent hello", computer).contains("usage:"))
+        XCTAssertTrue(try outputInTime(of: "agent --provider codex hello", computer).contains("is not here"))
+    }
+
+    func testOpenAIsResponses() throws {
+        func item(_ index: Int, _ value: JSON) -> String { Self.json(["type": "response.output_item.done", "output_index": index, "item": value]) }
+        let server = try ModelServer(models: #"{"data":[{"id":"gpt-9-2027-01-02"}]}"#, [
+            .events([item(0, ["type": "reasoning", "id": "r"]), Self.json(["type": "response.output_text.delta", "output_index": 1, "delta": "Let me"]), Self.json(["type": "response.output_text.delta", "output_index": 1, "delta": " look."]),
+                     item(1, ["type": "message", "content": [["type": "output_text", "text": "Let me look."]]]), item(2, ["type": "function_call", "id": "f", "call_id": "call_9", "name": "list_dir", "arguments": "{}"]),
+                     Self.json(["type": "response.completed", "response": ["usage": ["input_tokens": 50, "output_tokens": 6, "input_tokens_details": ["cached_tokens": 40]]]])]),
+            .events([item(0, ["type": "message", "content": [["type": "output_text", "text": "Nothing here."]]]), Self.json(["type": "response.completed", "response": ["usage": ["input_tokens": 60, "output_tokens": 3]]])]),
+            .events([Self.json(["type": "response.failed", "response": ["error": ["message": "it broke"]]])])
+        ])
+        // How much it takes is on the page of its family.
+        let pages = try WebServer { path, _, send in
+            let text = path == "/gpt-9.md" ? "# GPT-9\n\n- 400,000 context window\n- Maximum input tokens: 272,000\n- 12,345 max output tokens\n" : "none"
+            send(WebServer.head(path == "/gpt-9.md" ? "200 OK" : "404 Not Found", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try start(), agent = "AGENTILOOP_RESPONSES=1 AGENTILOOP_MODEL_DOCS=http://10.0.51.1:\(pages.port) agent --json -a http://10.0.51.1:\(server.server.port)/v1 look"
+        let shown = try outputInTime(of: agent, computer)
+        let line = try XCTUnwrap(shown.components(separatedBy: "\n").first { $0.hasPrefix("{") }), result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON)
+        XCTAssertEqual(result["result"] as? String, "Nothing here.")
+        XCTAssertEqual((result["usage"] as? JSON)?["cache_read_tokens"] as? Int, 40)
+        let request = server.requests[1], input = try XCTUnwrap(request["input"] as? [JSON])
+        XCTAssertEqual(request["max_output_tokens"] as? Int, 12345)
+        XCTAssertEqual(request["store"] as? Bool, false)
+        XCTAssertTrue((request["instructions"] as? String)?.contains("AgentiLoop") == true)
+        XCTAssertEqual((request["tools"] as? [JSON])?.first?["name"] as? String, "read_file")
+        XCTAssertEqual(input.map { $0["type"] as? String }, ["message", "message", "function_call", "function_call_output"])
+        XCTAssertEqual(((input[1]["content"] as? [JSON])?.first)?["type"] as? String, "output_text")
+        XCTAssertEqual(input[2]["call_id"] as? String, "call_9")
+        XCTAssertEqual(input[3]["output"] as? String, "(the folder is empty)")
+        XCTAssertTrue(try outputInTime(of: agent, computer).contains("it broke"))
+    }
+
+    /// The first time, in a window: the questions are asked on the whole screen, and the key is not to be seen.
+    func testItsSetupOnTheWholeScreen() throws {
+        let server = try ModelServer([Self.says("Hello.")])
+        let computer = try start()
+        func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<80 { try step(computer) } }
+        try move("Terminal", toX: 170, y: 60, computer)
+        let window = try window("Terminal", computer)
+        try type("agent\n")
+        for _ in 0..<100 { try step(computer) }
+        try type("1\n")
+        try type("http://10.0.51.1:\(server.server.port)/v1\n")
+        try type("hidden")
+        func shown() throws -> String {
+            try drag((window.x + 10 + 9 + 4, window.y + 32 + 10 + 9), (window.right - 40, window.bottom - 20 - 18), computer)
+            for _ in 0..<40 { try step(computer) }
+            return try outputInTime(of: "cat /Home/.desktop/Clipboard; echo", computer)
+        }
+        let before = try shown()
+        XCTAssertTrue(before.contains("Key, if it wants one") && !before.contains("hidden"), before)
+        try type("\n")
+        for _ in 0..<150 { try step(computer) }
+        try type("\n")              // the model it proposes
+        for _ in 0..<150 { try step(computer) }
+        let after = try shown()
+        XCTAssertTrue(after.contains("All set: openai / small") && !after.contains("hidden"), after)
+        try type("hello\n")
+        try wait(until: { server.requests.count == 1 }, computer)
+        for _ in 0..<80 { try step(computer) }
+        try type("/quit\n")
+        let kept = try outputInTime(of: "cat /Home/.agentiloop/env /Home/.agentiloop/settings.json /Home/.agentiloop/history.txt", computer)
+        XCTAssertTrue(kept.contains("OPENAI_API_KEY=hidden") && kept.contains(#""tui":true"#) && kept.contains("\nhello"), kept)
+        XCTAssertEqual(kept.components(separatedBy: "hidden").count, 2, "the key is kept somewhere else too: \(kept)")
+    }
+
+    /// All of them start at once; a slow one is waited for only once.
+    func testServersStartTogether() throws {
+        let web = try WebServer { path, body, send in
+            let asked = (try? JSONSerialization.jsonObject(with: body)) as? JSON ?? [:], method = asked["method"] as? String ?? ""
+            let results: [String: JSON] = ["initialize": ["capabilities": ["tools": [:] as JSON, "prompts": [:] as JSON]], "tools/list": ["tools": [["name": "far"]]], "prompts/list": ["prompts": [["name": "ask"]]],
+                                           "prompts/get": ["messages": [["role": "user", "content": ["type": "text", "text": "From afar."]]]]]
+            guard let identifier = asked["id"], let result = results[method] else { send(WebServer.head("202 Accepted", "Content-Length: 0")); return }
+            if method == "initialize" { usleep(300_000) }
+            let text = Self.json(["jsonrpc": "2.0", "id": identifier, "result": result])
+            send(WebServer.head("200 OK", "Content-Type: application/json", "Mcp-Session-Id: s7", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let script = "echo begun >> log; sleep 1; echo ready >> log; read line; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"tools\":{}}}}'; read line; read line; echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"near\"}]}}'; read line"
+        let settings = Self.json(["mcpServers": ["a": ["command": "sh", "args": ["slow.sh"]] as JSON, "b": ["command": "sh", "args": ["slow.sh"]] as JSON, "c": ["url": "http://10.0.51.1:\(web.port)/mcp"], "d": ["url": "http://10.0.51.1:1/mcp"], "e": ["command": "no-such-program"]]])
+        let computer = try start()
+        _ = try run(computer, [Self.calls([("write_file", ["path": "slow.sh", "content": script]), ("write_file", ["path": ".mcp.json", "content": settings])]), Self.says("Ready.")])
+        let server = try ModelServer([Self.says("Used.")])
+        computer.console.type("agent --new --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
+        try wait(for: "\n> ", computer)
+        XCTAssertTrue(computer.console.transcriptText.contains("mcp: 3 server(s) connected, 3 tool(s)"))
+        computer.console.type("/mcp__c__ask\n")
+        try wait(for: "Used.", computer)
+        computer.console.type("/quit\n")
+        XCTAssertEqual((server.requests.first?["messages"] as? [JSON])?.last?["content"] as? String, "From afar.")
+        XCTAssertTrue(try outputInTime(of: "cat log", computer).contains("begun\nbegun\nready\nready"))
     }
 }

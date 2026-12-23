@@ -33,8 +33,10 @@ typedef struct {
     char address[2048], sessionName[256];
     X51Text headers;
     X51Json *resources, *prompts;       // the answers with their lists
+    int asked;                          // the question that is still open while it starts
 } Server;
 static Server *servers;
+static int isHelper;                    // this is the process that asks one server, and has nothing to do with keys and the screen
 static int serverCount;
 static ServerTool *serverTools;
 static int serverToolCount;
@@ -114,7 +116,7 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     if (reply->body.length + count > LONGEST_LINE) return 1;
     x51AddBytes(&reply->body, bytes, count);
     if (reply->isStream && reply->status >= 200 && reply->status < 300) readEvents(reply, 0);
-    return tend() || reply->answer;
+    return (!isHelper && tend()) || reply->answer;
 }
 
 // Sends a message to a server on the network. Whether that worked; the answer, if it came with it.
@@ -176,22 +178,25 @@ static int writeAll(int descriptor, const char *bytes, size_t length) {
     return 1;
 }
 
-// Asks, and waits for the answer. NULL: there is none, and why.
-static X51Json *ask(Server *server, const char *method, const char *parameters, uint32_t patience, X51Text *problem) {
+// Asks. The number of the question, 0: that failed, and why. A server on the network answers at once.
+static int sendQuestion(Server *server, const char *method, const char *parameters, X51Json **answer, X51Text *problem) {
     X51Text body = { 0 };
-    X51Json *answer = NULL;
     int identifier = ++server->nextIdentifier, isSent;
-    if (!server->isAlive) { x51AddFormat(problem, "MCP server `%s` is no longer running", server->name); return NULL; }
+    *answer = NULL;
+    if (!server->isAlive) { x51AddFormat(problem, "MCP server `%s` is no longer running", server->name); return 0; }
     beginMessage(&body, method);
     x51AddFormat(&body, ",\"id\":%d", identifier);
     if (parameters) x51AddFormat(&body, ",\"params\":%s", parameters);
     x51AddText(&body, "}");
     if (server->kind == ServerProgram) { x51AddText(&body, "\n"); isSent = writeAll(server->input, body.bytes, body.length); if (!isSent) { server->isAlive = 0; x51AddText(problem, "it reads no more"); } }
-    else isSent = post(server, body.bytes, body.length, identifier, &answer, problem);
+    else isSent = post(server, body.bytes, body.length, identifier, answer, problem);
     x51FreeText(&body);
-    if (!isSent || answer) return answer;
-    if (server->kind == ServerWeb) { x51AddText(problem, "it sent no answer"); return NULL; }
+    return isSent ? identifier : 0;
+}
+
+static X51Json *awaitAnswer(Server *server, int identifier, uint32_t patience, X51Text *problem) {
     uint32_t begun = x51Milliseconds();
+    if (server->kind == ServerWeb) { x51AddText(problem, "it sent no answer"); return NULL; }
     for (char *line; (line = readLine(server, begun, patience)); free(line)) {
         const char *text = server->kind == ServerProgram ? line : strncmp(line, "data:", 5) == 0 ? line + 5 : "";
         X51Json *message = *text ? x51ReadJson(text, strlen(text)) : NULL;
@@ -200,6 +205,13 @@ static X51Json *ask(Server *server, const char *method, const char *parameters, 
     }
     x51AddText(problem, wasInterrupted ? "interrupted" : server->isAlive ? "it did not answer in time" : "it ended before it answered");
     return NULL;
+}
+
+// Asks, and waits for the answer. NULL: there is none, and why.
+static X51Json *ask(Server *server, const char *method, const char *parameters, uint32_t patience, X51Text *problem) {
+    X51Json *answer;
+    int identifier = sendQuestion(server, method, parameters, &answer, problem);
+    return !identifier || answer ? answer : awaitAnswer(server, identifier, patience, problem);
 }
 
 static void tell(Server *server, const char *method) {
@@ -271,9 +283,13 @@ static int startStream(Server *server, X51Text *problem) {
     server->process = child;
     if (child < 0) { close(out[0]); x51AddText(problem, strerror(errno)); return 0; }
     setpgid(child, child);
+    return 1;
+}
+
+// Its first event says where the questions go.
+static int awaitEndpoint(Server *server, X51Text *problem) {
     int isNext = 0;
     uint32_t begun = x51Milliseconds();
-    server->isAlive = 1;
     for (char *line; (line = readLine(server, begun, 30000)); free(line)) {
         if (strncmp(line, "event:", 6) == 0) isNext = strcmp(line + 6 + strspn(line + 6, " "), "endpoint") == 0;
         if (!isNext || strncmp(line, "data:", 5) != 0) continue;
@@ -341,8 +357,7 @@ static void addTool(int number, const char *tool, const char *description, const
     serverTools[serverToolCount++] = added;
 }
 
-static void readTools(int number) {
-    X51Json *list = readList(&servers[number], "tools/list", "tools");
+static void readTools(int number, const X51Json *list) {
     for (const X51Json *tool = list ? list->first : NULL; tool; tool = tool->next) {
         const char *name = x51JsonTextOf(tool, "name"), *words = x51JsonTextOf(tool, "description");
         const X51Json *schema = x51JsonMember(tool, "inputSchema"), *properties = x51JsonMember(schema, "properties");
@@ -362,10 +377,78 @@ static void readTools(int number) {
         x51FreeText(&about);
         x51FreeText(&written);
     }
-    x51FreeJson(list);
 }
 
-static void connectServer(int number, const X51Json *settings) {
+// What a server says about itself at the start.
+typedef struct { X51Json *answer, *tools, *resources, *prompts; } Found;
+static const char greeting[] = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"AgentiLoop\",\"version\":\"0.0.10\"}}";
+
+static void readLists(Server *server, Found *found) {      // once it has answered the greeting
+    const X51Json *able = x51JsonMember(x51JsonMember(found->answer, "result"), "capabilities");
+    if (!x51JsonMember(found->answer, "result")) return;
+    tell(server, "notifications/initialized");
+    if (x51JsonMember(able, "tools")) found->tools = readList(server, "tools/list", "tools");
+    if (x51JsonMember(able, "resources")) found->resources = readList(server, "resources/list", "resources");
+    if (x51JsonMember(able, "prompts")) found->prompts = readList(server, "prompts/list", "prompts");
+}
+
+static void addMember(X51Text *text, const char *name, const X51Json *value) { if (value) { x51AddFormat(text, ",\"%s\":", name); x51AddJson(text, value); } }
+
+// A server on the network is asked by a process of its own, so that a slow one holds up no other.
+static int startHelper(Server *server, X51Text *problem) {
+    int out[2];
+    if (pipe(out) < 0) { x51AddText(problem, strerror(errno)); return 0; }
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        Found found = { NULL, NULL, NULL, NULL };
+        X51Text text = { 0 }, trouble = { 0 };
+        close(out[0]);
+        setpgid(0, 0);
+        signal(SIGINT, SIG_DFL);
+        x51WhileWaiting = NULL;
+        isHelper = 1;
+        server->isAlive = 1;
+        found.answer = ask(server, "initialize", greeting, START_MILLISECONDS, &trouble);
+        readLists(server, &found);
+        x51AddText(&text, "{\"session\":"); x51AddJsonText(&text, server->sessionName);
+        x51AddText(&text, ",\"problem\":"); x51AddJsonText(&text, x51TextOf(&trouble));
+        addMember(&text, "answer", found.answer); addMember(&text, "tools", found.tools); addMember(&text, "resources", found.resources); addMember(&text, "prompts", found.prompts);
+        x51AddText(&text, "}\n");
+        writeAll(out[1], x51TextOf(&text), text.length);
+        _exit(0);
+    }
+    close(out[1]);
+    server->output = out[0];
+    server->process = child;
+    if (child < 0) { close(out[0]); x51AddText(problem, strerror(errno)); return 0; }
+    setpgid(child, child);
+    server->nextIdentifier = 100;       // the numbers before are the helper's
+    return 1;
+}
+
+static void readHelper(Server *server, Found *found, X51Text *problem) {
+    char *line = readLine(server, x51Milliseconds(), START_MILLISECONDS);
+    X51Json *all = line ? x51ReadJson(line, strlen(line)) : NULL;       // stays: the lists are parts of it
+    const char *trouble = x51JsonTextOf(all, "problem");
+    if (all) *found = (Found){ (X51Json *)x51JsonMember(all, "answer"), (X51Json *)x51JsonMember(all, "tools"), (X51Json *)x51JsonMember(all, "resources"), (X51Json *)x51JsonMember(all, "prompts") };
+    if (x51JsonTextOf(all, "session")) strlcpy(server->sessionName, x51JsonTextOf(all, "session"), sizeof server->sessionName);
+    x51AddText(problem, all ? trouble ? trouble : "" : wasInterrupted ? "interrupted" : "initialization timed out after 90 seconds");
+    free(line);
+    close(server->output);
+    if (server->process > 0) { kill(-server->process, SIGKILL); waitpid(server->process, NULL, 0); }
+    server->process = 0;
+    server->isAlive = found->answer != NULL;
+}
+
+static void failServer(Server *server, const X51Text *problem) {
+    server->problem = copyOf(x51TextOf(problem));
+    server->isAlive = 0;
+    if (server->process > 0) { kill(-server->process, SIGKILL); waitpid(server->process, NULL, 0); server->process = 0; }
+}
+
+// Starts it, without waiting for anything.
+static void startServer(int number, const X51Json *settings) {
     Server *server = &servers[number];
     const char *transport = x51JsonTextOf(settings, "transport") ? x51JsonTextOf(settings, "transport") : x51JsonTextOf(settings, "type"), *address = x51JsonTextOf(settings, "url"), *command = x51JsonTextOf(settings, "command");
     X51Text problem = { 0 };
@@ -382,30 +465,40 @@ static void connectServer(int number, const X51Json *settings) {
             while (length && server->address[length - 1] == '/') length--;
             int isOld = (transport && strcmp(transport, "sse") == 0) || x51JsonTextOf(settings, "sseEndpoint") || (length > 4 && strncmp(server->address + length - 4, "/sse", 4) == 0);
             server->kind = isOld ? ServerStream : ServerWeb;
-            isStarted = !isOld || startStream(server, &problem);
+            isStarted = isOld ? startStream(server, &problem) : startHelper(server, &problem);
         }
     } else if (command && *command) { isStarted = startProgram(server, settings); if (!isStarted) x51AddFormat(&problem, "failed to launch `%s`: %s", command, strerror(errno)); }
     else x51AddText(&problem, "no `command` or `url` configured");
     server->isAlive = isStarted;
-    X51Json *answer = isStarted ? ask(server, "initialize", "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"AgentiLoop\",\"version\":\"0.0.10\"}}", START_MILLISECONDS, &problem) : NULL;
-    const X51Json *result = x51JsonMember(answer, "result"), *able = x51JsonMember(result, "capabilities"), *about = x51JsonMember(result, "serverInfo");
-    if (answer && !result) x51AddFormat(&problem, "initialize failed: %s", x51JsonTextOf(x51JsonMember(answer, "error"), "message") ? x51JsonTextOf(x51JsonMember(answer, "error"), "message") : "no reason given");
+    X51Json *none;
+    if (isStarted && server->kind == ServerProgram && !(server->asked = sendQuestion(server, "initialize", greeting, &none, &problem))) isStarted = 0;
+    if (!isStarted) failServer(server, &problem);
+    x51FreeText(&problem);
+}
+
+static void finishServer(int number) {
+    Server *server = &servers[number];
+    Found found = { NULL, NULL, NULL, NULL };
+    X51Text problem = { 0 };
+    if (server->problem) return;
+    if (server->kind == ServerWeb) readHelper(server, &found, &problem);
+    else {
+        if (server->kind == ServerProgram) found.answer = awaitAnswer(server, server->asked, START_MILLISECONDS, &problem);
+        else if (awaitEndpoint(server, &problem)) found.answer = ask(server, "initialize", greeting, START_MILLISECONDS, &problem);
+        readLists(server, &found);
+    }
+    const X51Json *result = x51JsonMember(found.answer, "result"), *about = x51JsonMember(result, "serverInfo");
+    if (found.answer && !result) x51AddFormat(&problem, "initialize failed: %s", x51JsonTextOf(x51JsonMember(found.answer, "error"), "message") ? x51JsonTextOf(x51JsonMember(found.answer, "error"), "message") : "no reason given");
     if (result) {
         X51Text title = { 0 };
         x51AddFormat(&title, "%s%s%s", x51JsonTextOf(about, "name") ? x51JsonTextOf(about, "name") : server->name, x51JsonTextOf(about, "version") ? " " : "", x51JsonTextOf(about, "version") ? x51JsonTextOf(about, "version") : "");
         server->title = copyOf(x51TextOf(&title));
         x51FreeText(&title);
-        tell(server, "notifications/initialized");
-        if (x51JsonMember(able, "tools")) readTools(number);
-        if (x51JsonMember(able, "resources")) server->resources = readList(server, "resources/list", "resources");
-        if (x51JsonMember(able, "prompts")) server->prompts = readList(server, "prompts/list", "prompts");
+        readTools(number, found.tools);
+        server->resources = found.resources;
+        server->prompts = found.prompts;
         for (const X51Json *one = server->resources ? server->resources->first : NULL; one; one = one->next) server->resourceCount++;
-    } else {
-        server->problem = copyOf(x51TextOf(&problem));
-        server->isAlive = 0;
-        if (server->process > 0) { kill(-server->process, SIGKILL); waitpid(server->process, NULL, 0); server->process = 0; }
-    }
-    x51FreeJson(answer);
+    } else failServer(server, &problem);
     x51FreeText(&problem);
 }
 
@@ -431,9 +524,10 @@ void startServers(void) {
             if ((enabled && enabled->kind == X51JsonFalse) || (starts && starts->kind == X51JsonFalse) || x51JsonIsTrue(member, "disabled")) continue;
             servers = mustHave(realloc(servers, (size_t)(serverCount + 1) * sizeof *servers));
             servers[serverCount] = (Server){ .name = copyOf(member->name) };
-            connectServer(serverCount++, member);
+            startServer(serverCount++, member);
         }
     }
+    for (int index = 0; index < serverCount; index++) finishServer(index);
     x51FreeJson(files[0]);
     x51FreeJson(files[1]);
     X51Text about = { 0 };
