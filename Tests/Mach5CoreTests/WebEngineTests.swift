@@ -700,6 +700,18 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(page.picture(height: 100).contains(0xFF00FF00)); XCTAssertFalse(page.picture(height: 100).contains(0xFFFF0000))
     }
 
+    /// A word right in a flexible button is above the background of the bar the button is in.
+    func testTheWordOnAButtonInABarIsSeen() {
+        for bar in ["position:relative;z-index:1", "position:sticky;top:0;z-index:9", "opacity:.99", "backdrop-filter:blur(16px)"] {
+            let page = LaidOut("""
+                <body style='margin:0;background:#fff'><style>button{display:inline-flex;align-items:center;gap:7px;border:0;padding:0;background:transparent;color:#00f;font-size:40px;line-height:60px}
+                button::before{content:"";width:10px;height:10px;background:#f00}</style><div style='background:#eee;\(bar)'><button>\u{25A0}</button></div>
+                """)
+            let blue = page.picture(height: 60).filter { $0 & 255 > 200 && $0 >> 8 & 255 < 60 && $0 >> 16 & 255 < 60 }.count
+            XCTAssertGreaterThan(blue, 50, bar)
+        }
+    }
+
     func testThingsAreTurnedAndCanBeClickedThere() throws {
         let page = LaidOut("""
             <body style='margin:0;background:#fff'><style>a{position:absolute;display:block;width:100px;height:40px;background:#00f}</style>
