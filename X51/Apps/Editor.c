@@ -77,6 +77,8 @@ static void updateTitle(Document *document) {
     const char *name = document->path[0] ? nameIn(document->path) : document->untitledName;
     snprintf(title, sizeof title, isEdited(document) ? "%.20s (edited)" : "%s", name);
     retitleWindow(document->window, title);
+    snprintf(title, sizeof title, document->path[0] ? "%s" : "-%s", document->path[0] ? document->path : document->untitledName);
+    rememberWindow(document->window, title);
 }
 
 // MARK: - Lines as they are shown
@@ -384,6 +386,7 @@ static void keepDrafts(void) {
         snprintf(origin, sizeof origin, "%u %u %u", document->onDisk.node, document->onDisk.size, document->onDisk.modifiedTime);
         x51SetAttribute(path, "origin", origin, strlen(origin));
         x51SetAttribute(path, "path", document->path, strlen(document->path));
+        x51SetAttribute(path, "untitledName", document->untitledName, strlen(document->untitledName));
     }
     if (hasWritten) sync();
 }
@@ -443,8 +446,21 @@ static void loadFile(Document *document) {
     updateTitle(document);
 }
 
+// Gives text without a file the name it had, unless that is taken.
+static void renameUntitled(Document *document, const char *name) {
+    for (const Document *other = allDocuments; other; other = other->next) if (!other->path[0] && strcmp(other->untitledName, name) == 0) return;
+    strlcpy(document->untitledName, name, sizeof document->untitledName);
+    updateTitle(document);
+}
+
+// A "-" is followed by the name of text without a file.
 static void openPath(const char *path) {
     int length, status;
+    if (path[0] == '-') {
+        for (Document *document = allDocuments; document; document = document->next) if (!document->path[0] && strcmp(document->untitledName, path + 1) == 0) { raiseWindow(document->window); return; }
+        renameUntitled(createDocument(""), path + 1);
+        return;
+    }
     if (!path[0]) { createDocument(""); return; }
     for (Document *document = allDocuments; document; document = document->next) if (strcmp(document->path, path) == 0) { raiseWindow(document->window); return; }
     char *text = readFile(path, &length, &status);
@@ -478,6 +494,9 @@ static void restoreDrafts(void) {
         document->onDisk.size = (uint32_t)strtoul(end, &end, 10);
         document->onDisk.modifiedTime = (uint32_t)strtoul(end, NULL, 10);
         document->savedCount = -1;
+        int nameLength = x51GetAttribute(path, "untitledName", origin, sizeof document->untitledName - 1);
+        origin[nameLength < 0 ? 0 : limited(nameLength, 0, sizeof document->untitledName - 1)] = 0;
+        if (!original[0] && origin[0]) renameUntitled(document, origin);
         document->draftNumber = number;
         if (number > lastDraftNumber) lastDraftNumber = number;
         updateTitle(document);
@@ -982,7 +1001,7 @@ int main(int count, char **arguments) {
     static char wanted[PATH_SIZE];
     const char *homeVariable = getenv("HOME");
     strlcpy(home, homeVariable ? homeVariable : "/Home", sizeof home);
-    if (count > 1 && arguments[1][0] != '/' && getcwd(wanted, sizeof wanted)) strlcat(wanted, "/", sizeof wanted);
+    if (count > 1 && arguments[1][0] != '/' && arguments[1][0] != '-' && getcwd(wanted, sizeof wanted)) strlcat(wanted, "/", sizeof wanted);
     if (count > 1) strlcat(wanted, arguments[1], sizeof wanted);
     int port = x51PublishPort(EDITOR_PORT);
     if (port == -X51ErrorExists) {

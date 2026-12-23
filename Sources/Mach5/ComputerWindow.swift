@@ -203,6 +203,8 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     let runner: ComputerRunner, glass: MetalGlass
     private var window: NSWindow?
     private var hasStopped = false, isQuitting = false
+    /// The size of the display in points, which the window's shape follows.
+    private var pictureSize = NSSize.zero
 
     init(runner: ComputerRunner, glass: MetalGlass) { self.runner = runner; self.glass = glass }
 
@@ -220,10 +222,20 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.makeFirstResponder(view)
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
-        var pointsBefore = view.pictureSize
+        pictureSize = view.pictureSize
+        var kept = keptWindow()
+        func putBack() {    // X51 starts at the power-on size and then takes its own
+            guard let place = kept, place.picture == pictureSize else { return }
+            window.setFrame(place.frame, display: true)
+            kept = nil
+        }
+        putBack()
         runner.onSize = { [self] size, points in
             view.pictureSize = size
-            if points != pointsBefore { fitWindow(to: points, before: pointsBefore); pointsBefore = points }
+            guard points != pictureSize else { return }
+            let before = pictureSize
+            pictureSize = points
+            if kept?.picture == points { window.contentAspectRatio = points; putBack() } else { fitWindow(to: points, before: before) }
         }
         runner.onPointer = { view.showPointer($0, image: $1) }
         WebPages.attach(to: runner.computer.porthole, glass: view)
@@ -238,6 +250,22 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
             if isQuitting { NSApp.reply(toApplicationShouldTerminate: true) } else { NSApp.terminate(nil) }
         }
         runner.start()
+    }
+
+    // Where the window was the last time, and the display's size it had that place for.
+    private static let frameKey = "windowFrame", pictureKey = "windowPicture"
+
+    private func keptWindow() -> (frame: NSRect, picture: NSSize)? {
+        guard let frame = UserDefaults.standard.string(forKey: Self.frameKey).map(NSRectFromString),
+              let picture = UserDefaults.standard.string(forKey: Self.pictureKey).map(NSSizeFromString), !frame.isEmpty,
+              NSScreen.screens.contains(where: { $0.visibleFrame.contains(NSPoint(x: frame.midX, y: frame.maxY - 10)) }) else { return nil }  // its title is within reach
+        return (frame, picture)
+    }
+
+    private func keepWindow() {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
+        UserDefaults.standard.set(NSStringFromSize(pictureSize), forKey: Self.pictureKey)
     }
 
     /// The display has another size: the window takes it at the scale it had, as far as this
@@ -257,6 +285,7 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        keepWindow()
         if hasStopped { return .terminateNow }
         isQuitting = true
         runner.stop()

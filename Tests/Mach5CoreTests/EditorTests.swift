@@ -223,6 +223,7 @@ final class EditorTests: DesktopTestCase {
         // Programs in rows of three: Browser, Clock, Editor; Monitor, Settings, Terminal. Without Clock and Monitor, with the Editor.
         try showPage(.startup, of: settings, computer)
         for program in 1..<4 { try click(gridPlace(program, of: settings), computer) }
+        try press(40, 294)              // and not the windows of the last time
         XCTAssertEqual(terminal.width, try window("Terminal", computer).width)
 
         try restart(computer)

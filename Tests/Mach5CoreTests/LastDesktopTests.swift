@@ -1,0 +1,125 @@
+import XCTest
+@testable import Mach5Core
+
+/// The desktop as it was left: its windows, where and as large as they were, with what they showed.
+final class LastDesktopTests: DesktopTestCase {
+    /// As when the Mac's app is quit: the computer runs on for a moment and is gone. Another one starts from its volume.
+    private func quitAndStart(_ computer: Mach5Computer, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
+        try computer.run(Mach5Computer.coreFrequency * 7 / 2)
+        let left = try XCTUnwrap(disk), copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
+        try FileManager.default.copyItem(at: left, to: copy)
+        try FileManager.default.removeItem(at: left)
+        disk = copy
+        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
+        let next = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
+        try next.storage.attach(image: copy)
+        next.compilesBlocks = true
+        prepare(next)
+        try next.run(Mach5Computer.coreFrequency * 4)
+        return next
+    }
+
+    /// Everything but the numbers, which every start gives anew; from back to front.
+    private func places(_ computer: Mach5Computer) throws -> [String] {
+        try windows(computer).map { "\($0.title) \($0.x),\($0.y) \($0.width)x\($0.height)\($0.isFocused ? " in front" : "")" }
+    }
+
+    func testWindowsComeBackWhereAndAsLargeAsTheyWere() throws {
+        var computer = try startedComputer()
+        let clock = try window("Clock", computer)
+        try click((clock.x + 18, clock.y + 16), computer)
+        try move("Terminal", toX: 300, y: 200, computer)
+        let terminal = try window("Terminal", computer)
+        try drag((terminal.right - 6, terminal.bottom - 6), (terminal.right - 150, terminal.bottom - 90), computer)
+        XCTAssertLessThan(try window("Terminal", computer).width, terminal.width - 100)
+        try computer.typeOnKeyboard("/Apps/Editor /Home/Welcome.txt &\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        try move("Welcome.txt", toX: 90, y: 60, computer)
+        // Text without a file, two folders, a window rolled up, and one that cannot be resized.
+        try press(0x11, command: true, computer)
+        try computer.typeOnKeyboard("words")
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try move("Untitled (edited)", toX: 200, y: 330, computer)
+        try click(Self.dockSlots[3], computer)
+        try move("Home", toX: 500, y: 420, computer)
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        try move("Settings", toX: 340, y: 0, computer)
+        try doubleClick(window("Monitor", computer).handle, computer)
+        XCTAssertEqual(try window("Monitor", computer).height, 32)
+        try click(window("Home", computer).handle, computer)
+        let before = try places(computer)
+        XCTAssertEqual(before.count, 6, "\(before)")
+
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), before)
+        // It goes on being kept, and rolls down to its old size.
+        try doubleClick(window("Monitor", computer).handle, computer)
+        XCTAssertEqual(try window("Monitor", computer).height, 372)
+        let again = try places(computer)
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), again)
+    }
+
+    func testJoinedWindowsStayJoinedAndAnEmptyDesktopEmpty() throws {
+        var computer = try startedComputer()
+        let monitor = try window("Monitor", computer)
+        try move("Terminal", toX: monitor.x - (try window("Terminal", computer)).width - 5, y: monitor.y, computer)
+        XCTAssertEqual(try window("Terminal", computer).group, try window("Monitor", computer).group)
+        let before = try places(computer)
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), before)
+        XCTAssertEqual(try window("Terminal", computer).group, try window("Monitor", computer).group)
+        for window in try windows(computer) { try click((window.x + 18, window.y + 16), computer) }
+        XCTAssertEqual(try places(computer), [])
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), [])
+    }
+
+    func testTheBrowserComesBackToItsPage() throws {
+        let address = "https://example.org/" + String(repeating: "a long way/", count: 20) + "end"
+        var views: [PortholeView] = [], asked: [String] = []
+        func attach(_ computer: Mach5Computer) {
+            computer.porthole.onOpen = { view in
+                views.append(view)
+                view.onMessage = { if $0.kind == .go { asked.append($0.text) } }
+            }
+        }
+        var computer = try startedComputer()
+        attach(computer)
+        try computer.typeOnKeyboard("/Apps/Browser example.org &\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        views[0].post(PortholeMessage(.address, body: Data(address.utf8)))
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        let shown = try window("Browser", computer)
+        try drag((shown.right - 6, shown.bottom - 6), (shown.right - 206, shown.bottom - 106), computer)
+        try move("Browser", toX: 222, y: 99, computer)
+        let before = try places(computer)
+        computer = try quitAndStart(computer, attach)
+        XCTAssertEqual(asked, ["example.org", address])
+        XCTAssertEqual(try places(computer), before)
+    }
+
+    /// Nothing that is gone holds up the rest, and with the setting off the chosen programs start.
+    func testWhatIsGoneIsLeftOutAndTheSettingTurnsItOff() throws {
+        var computer = try startedComputer()
+        _ = try output(of: "mkdir /Home/Work; chmod 777 /Home/Work", computer)
+        try computer.typeOnKeyboard("open /Home/Work\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        let clock = try window("Clock", computer)
+        try click((clock.x + 18, clock.y + 16), computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Monitor", "Terminal", "Work"])
+        _ = try output(of: "rmdir /Home/Work; mkdir /Home/Other", computer)
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Monitor", "Terminal"])
+
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.startup, of: settings, computer)
+        try click((settings.x + 40, settings.y + 32 + 294), computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("remembersDesktop: 0"))
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
+    }
+}

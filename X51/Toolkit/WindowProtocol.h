@@ -36,6 +36,9 @@ enum WindowMessageKind {
                             // old one comes back unless the new one is set again with 0, which also keeps it
     WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height; value: its scale
     WindowWatchSight,       // be told with WindowSight where the window's contents are in sight, now and after every change
+    WindowRemember,         // for a WindowStyleRemembered window, before it opens and whenever it changes: the argument its
+                            // program is started with to get it back. text: up to WINDOW_ARGUMENT_PART bytes of it;
+                            // value: how many came before them; detail: how many there are in all
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
@@ -70,7 +73,8 @@ enum WindowStyle {
     WindowStylePanel = 16,      // bare contents above the windows, never with the focus; what is clear in them
                                 // (alpha under WINDOW_SOLID) lets the pointer through
     WindowStyleDesktop = 32,    // bare contents over the whole screen, below every window; can have the focus
-    WindowStyleAtOnce = 64      // opens in one step instead of growing, which takes long for a large picture
+    WindowStyleAtOnce = 64,     // opens in one step instead of growing, which takes long for a large picture
+    WindowStyleRemembered = 128 // comes back with the desktop the next time, where and as large as it was
 };
 // A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.
 
@@ -80,6 +84,7 @@ enum WindowStyle {
 // pointer its picture's corner is, and its path ("-20 -31 /Home/note").
 #define WINDOW_PAYLOAD_BYTES 65536
 #define WINDOW_USE_MILLISECONDS 2000
+#define WINDOW_ARGUMENT_PART WINDOW_LONGEST_TITLE
 #define WINDOW_SMALLEST 48     // for a window that can be resized
 #define WINDOW_LEAST 16
 #define WINDOW_LARGEST 5120

@@ -448,6 +448,8 @@ static void updateTitle(View *view) {
     const char *name = strcmp(view->path, "/") == 0 ? "Volume" : strcmp(view->path, basket) == 0 ? "Basket" : nameIn(view->path);
     if (view->layer[0]) snprintf(title, sizeof title, "%.16s, %s", name, view->layer); else strlcpy(title, name, sizeof title);
     retitleWindow(view->window, title);
+    directoryPath(view, title);
+    rememberWindow(view->window, title);
 }
 
 static void readLayers(void) {
@@ -1454,6 +1456,9 @@ static void openLook(const char *path) {
     if (look->length && !isText(look->text, look->length)) describeBytes(look);
     strlcpy(look->path, path, sizeof look->path);
     Window *window = createWindow(nameIn(path), 24 + 76 * smallFont.cellWidth, look->length ? 400 : LOOK_HEADER + 10, look->length ? WindowStyleResizable : 0);
+    char argument[PATH_SIZE + 1];
+    snprintf(argument, sizeof argument, "-%s", path);
+    rememberWindow(window, argument);
     window->smallestWidth = 300;
     window->smallestHeight = LOOK_HEADER + 60;
     window->context = look;
@@ -1720,8 +1725,10 @@ static void prepareMenu(void) {
 
 // MARK: - Start
 
+// With a "-" before it the path is only looked at, as before the desktop was left.
 static void openPath(const char *path) {
     struct X51FileInformation information;
+    if (path[0] == '-') { openLook(path + 1); return; }
     int status = x51FileInformation(path, &information, 1);
     if (status < 0) showFailure(path, status);
     else if (information.kind == X51KindDirectory) openFolder(path);

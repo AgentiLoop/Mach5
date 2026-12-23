@@ -21,6 +21,7 @@ void loadSystemSettings(void) {
     systemSettings.iconTextSize = settingNumber("iconTextSize", 0, 0, 2);
     systemSettings.hasMovement = settingNumber("hasMovement", 1, 0, 1);
     systemSettings.dockIsByName = settingNumber("dockIsByName", 0, 0, 1);
+    systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     if (loadSetting(OWNER, "startPrograms", systemSettings.startPrograms, sizeof systemSettings.startPrograms) < 0) {
         strcpy(systemSettings.startPrograms, "Monitor Clock Terminal");
     }

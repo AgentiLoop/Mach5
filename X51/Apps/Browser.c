@@ -217,6 +217,7 @@ static void hearPage(const struct X51WebMessage *message) {
     case X51WebTitle: retitleWindow(window, text[0] ? text : "Browser"); break;
     case X51WebAddress:
         strlcpy(address, strcmp(text, "about:blank") ? text : "", sizeof address);
+        if (address[0]) rememberWindow(window, address);
         if (!fieldIsActive) setField(&field, address);
         redrawWindow(window);
         break;
@@ -322,6 +323,7 @@ int main(int count, char **arguments) {
     struct X51DisplayInformation display = readDisplay();
     int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
     window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable | WindowStyleAtOnce);
+    rememberWindow(window, count > 1 ? arguments[1] : "");
     window->smallestWidth = 360;
     window->smallestHeight = 240;
     window->draw = drawBrowser;

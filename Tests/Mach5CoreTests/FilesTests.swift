@@ -20,7 +20,7 @@ final class FilesTests: DesktopTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        for title in ["Monitor", "Clock", "Terminal"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
+        XCTAssertEqual(try windows(computer).map(\.title), [], "closed windows came back")
         try doubleClick((548, 332), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }

@@ -97,6 +97,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
 * The other tabs have the backdrop, how far windows snap, the dock in the order of use or of names, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
+* The desktop is remembered: the windows open at the end come back at the next start, in the same places, sizes and order, with their folders, texts and web pages. A Terminal comes back with a new shell. "Remember the desktop" on the Startup tab turns this off; then the programs chosen there start instead. The list is `/Home/.desktop/Desktop`. The Mach5's own window on the Mac comes back where it was too.
 
 ## Tests
 

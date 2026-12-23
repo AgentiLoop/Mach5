@@ -279,6 +279,7 @@ int main(void) {
     startApplication("Terminal");
     for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
     window = createWindow("Terminal", 2 * TEXT_MARGIN + columnCount * smallFont.cellWidth, 2 * TEXT_MARGIN + rowCount * smallFont.cellHeight, WindowStyleResizable);
+    rememberWindow(window, "");
     window->smallestWidth = 2 * TEXT_MARGIN + 20 * smallFont.cellWidth;
     window->smallestHeight = 2 * TEXT_MARGIN + 4 * smallFont.cellHeight;
     window->draw = drawTerminal;

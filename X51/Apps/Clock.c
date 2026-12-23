@@ -53,6 +53,7 @@ int main(void) {
     startApplication("Clock");
     struct X51DisplayInformation display = readDisplay();
     window = createWindow("Clock", 230, 250, WindowStyleResizable);
+    rememberWindow(window, "");
     window->smallestWidth = 160;
     window->smallestHeight = 180;
     window->x = (int)display.width - 380;

@@ -85,6 +85,7 @@ void closeWindow(Window *window) {
     for (Window **link = &allWindows; *link; link = &(*link)->next) if (*link == window) { *link = window->next; break; }
     while (window->buttons) { Button *button = window->buttons; window->buttons = button->next; free(button); }
     releaseSurface(&window->surface);
+    free(window->argument);
     free(window);
 }
 
@@ -99,6 +100,25 @@ void retitleWindow(Window *window, const char *title) {
     struct WindowMessage message = { .kind = WindowRetitle, .window = window->number };
     strlcpy(message.text, title, sizeof message.text);
     sendMessage(&message);
+}
+
+static void sendArgument(const Window *window) {
+    size_t length = strlen(window->argument), sent = 0;
+    do {
+        struct WindowMessage message = { .kind = WindowRemember, .window = window->number, .value = (uint32_t)sent, .detail = (uint32_t)length };
+        strlcpy(message.text, window->argument + sent, WINDOW_ARGUMENT_PART + 1);
+        sendMessage(&message);
+        sent += WINDOW_ARGUMENT_PART;
+    } while (sent < length);
+}
+
+void rememberWindow(Window *window, const char *argument) {
+    if (window->argument && strcmp(window->argument, argument) == 0) return;
+    free(window->argument);
+    window->argument = strdup(argument);
+    if (!window->argument) stopWith("window", -X51ErrorOutOfMemory);
+    window->style |= WindowStyleRemembered;
+    if (window->isOpen) sendArgument(window);
 }
 
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button)) {
@@ -204,6 +224,7 @@ static void showWindow(Window *window) {
     if (!window->isOpen) {
         replaceSurface(window);
         drawWindow(window);
+        if (window->argument) sendArgument(window);
         message.kind = WindowOpen;
         message.value = window->surface.share;
         message.detail = window->style | window->hangsFrom << 16;

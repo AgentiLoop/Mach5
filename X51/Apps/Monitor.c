@@ -115,6 +115,7 @@ int main(void) {
     startApplication("Monitor");
     struct X51DisplayInformation display = readDisplay();
     window = createWindow("Monitor", 300, 340, WindowStyleResizable);
+    rememberWindow(window, "");
     window->smallestWidth = 240;
     window->smallestHeight = 200;
     window->x = (int)display.width - 380;

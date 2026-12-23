@@ -71,7 +71,8 @@ final class DisplayTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(size(computer), [1440, 900])
         assertPictureReachesTheEdges(computer)
-        // Windows snap to the edge where it is now.
+        // Windows snap to the edge where it is now. Settings came back too, in front of this one.
+        try click(dockSlot(4, computer), computer)
         let monitor = try window("Monitor", computer)
         try move("Monitor", toX: 1440 - monitor.width - 9, y: 200, computer)
         XCTAssertEqual(try window("Monitor", computer).right, 1440)
@@ -266,10 +267,16 @@ final class DisplayTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency * 3)
         XCTAssertEqual(size(computer), [5120, 2880])
         assertPictureReachesTheEdges(computer)
+        let back = try window("Terminal", computer)
+        XCTAssertEqual([back.width, back.height], [grown.width, grown.height])
         try openSettings(computer)
         try choose(0, computer)
         try answer(1, computer)
-        XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 2)
+        // The Terminal is still larger than it was then, in its own picture and the server's, and
+        // Settings, which came back at two pixels to a point, has its six backdrops that fine.
+        let large = try window("Terminal", computer), backdrops = 6 * 152 * 72 * 4 * 3
+        let growth = ((large.width * large.height - terminal.width * terminal.height) * 4 * 2 + backdrops) >> 20
+        XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) + growth - atFirst), 2)
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 

@@ -70,6 +70,7 @@ struct Window {
     Button *buttons, *trackedButton;
     int isAnimating;                    // draw is called again for the next frame
     int isOpen, isStale, awaitsShown;
+    char *argument;                     // as rememberWindow was given it
     Window *next;
 };
 
@@ -83,6 +84,9 @@ void redrawWindow(Window *window);
 void raiseWindow(Window *window);
 void resizeWindow(Window *window, int width, int height);
 void retitleWindow(Window *window, const char *title);
+// Has the window come back with the desktop the next time, by starting the program with this
+// argument (empty: none). First before it opens; again when what it shows is another thing.
+void rememberWindow(Window *window, const char *argument);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
 // Puts tabs along the top of the window, one for each page, and shows the first. Contents
@@ -193,6 +197,7 @@ typedef struct {
     int iconTextSize;           // of the names under icons: 0 small, 1 medium, 2 large
     int hasMovement;            // whether things glide to their places
     int dockIsByName;           // rather than by use
+    int remembersDesktop;       // whether the windows of the last time come back
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
 } SystemSettings;
 extern SystemSettings systemSettings;

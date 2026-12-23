@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "Toolkit.h"
 
@@ -26,7 +27,11 @@
 #define DOUBLE_CLICK_MILLISECONDS 500
 #define DOUBLE_CLICK_REACH 5    // how far apart its two clicks may be
 
-typedef struct { int channel; char name[WINDOW_LONGEST_TITLE + 1]; } Client;     // channel -1: free
+typedef struct {
+    int channel;                    // -1: free
+    char name[WINDOW_LONGEST_TITLE + 1];
+    char *argument;                 // from WindowRemember, for the window it opens next
+} Client;
 
 typedef enum { PhaseOpening, PhaseSteady, PhaseClosing } Phase;
 typedef struct DeskWindow {
@@ -45,11 +50,12 @@ typedef struct DeskWindow {
     int wantedWidth, wantedHeight, askedWidth, askedHeight, awaitsSize; // of the contents
     int dragX, dragY;               // from the dragged window's corner
     int isMarked;
-    int isHidden;                   // a menu whose program does not have the focus
+    int isHidden;                   // a menu whose program does not have the focus, or a window that is to come back in another size
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
     int watchesSight;
     struct WindowMessage sightTold;     // the last WindowSight
+    char *argument;                 // brings it back the next time; NULL: it does not come back
 } DeskWindow;
 
 typedef struct { DeskWindow *first, *second; } Link;
@@ -141,12 +147,44 @@ static void noteUse(const DeskWindow *window) {
 // The desktop and then the programs the settings name, each once the one before has its window, so that
 // the last always ends up in front.
 static char firstPrograms[128];                 // the names of those still to be started
-#define FIRST_PROGRAM_PATIENCE 3000     // milliseconds without any event, then the next one starts regardless
+#define FIRST_PROGRAM_PATIENCE 3000     // milliseconds, then the next one starts regardless
 
-static int isStillStarting(void) { return firstPrograms[strspn(firstPrograms, " ")] != 0; }
+static uint32_t firstProgramStart;
+
+// The windows of the last time, back to front. Until they are all there nothing is kept.
+typedef struct { char name[WINDOW_LONGEST_TITLE + 1]; int x, y, width, height, isShaded; char *argument; DeskWindow *window; int isBack; } LastWindow;
+static LastWindow *lastWindows;
+static int lastWindowCount, nextLastWindow, isComingBack;
+static void finishComingBack(void);
+
+// Whether there is still something to start it with. An argument may have a "-" before the path.
+static int canComeBack(const LastWindow *last) {
+    char path[64];
+    struct X51FileInformation information;
+    const char *file = last->argument + (last->argument[0] == '-');
+    snprintf(path, sizeof path, "/Apps/%s", last->name);
+    return x51FileInformation(path, &information, 1) == 0 && (file[0] != '/' || x51FileInformation(file, &information, 1) == 0);
+}
+
+static void startNextWindow(void) {
+    for (; nextLastWindow < lastWindowCount; nextLastWindow++) {
+        const LastWindow *last = &lastWindows[nextLastWindow];
+        char path[64];
+        if (last->isBack || !canComeBack(last)) continue;   // a program may bring several at once
+        snprintf(path, sizeof path, "/Apps/%s", last->name);
+        nextLastWindow++;
+        launchProgramWith(path, last->argument[0] ? last->argument : NULL);
+        return;
+    }
+    finishComingBack();
+}
+
+static int isStillStarting(void) { return isComingBack || firstPrograms[strspn(firstPrograms, " ")] != 0; }
 static void startNextProgram(void) {
     char path[160];
     if (!isStillStarting()) return;
+    firstProgramStart = x51Milliseconds();
+    if (!firstPrograms[strspn(firstPrograms, " ")]) { startNextWindow(); return; }
     const char *name = firstPrograms + strspn(firstPrograms, " ");
     size_t length = strcspn(name, " ");
     snprintf(path, sizeof path, "/Apps/%.*s", (int)length, name);
@@ -331,16 +369,18 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     return status;
 }
 
-// Gives the window contents of a new size. 0, or an error that ends the program's connection.
+// Gives the window contents of a new size. 0, or an error that ends the program's connection;
+// -X51ErrorNotFound if the share is gone, and then all is as it was.
 static int adoptContents(DeskWindow *window, uint32_t share, int width, int heightAndScale) {
     int height = heightAndScale & 0xFFFF, scale = heightAndScale >> 16;
     if (scale < 1 || scale > 2 || width < WINDOW_LEAST || height < WINDOW_LEAST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
     Surface contents = mapSurface(share, width, height, scale), frame = { 0 };
+    if (!contents.memory) return -X51ErrorNotFound;
     finishDrawing();
     releaseSurface(&window->contents);      // first, to have room for the new ones
     releaseSurface(&window->frame);
     if (!isBare(window)) frame = createSurfaceAt(width, height + titleHeight(window), 4, scale);
-    if (!contents.memory || (!isBare(window) && !frame.memory)) {
+    if (!isBare(window) && !frame.memory) {
         releaseSurface(&contents);
         releaseSurface(&frame);
         return -X51ErrorOutOfMemory;
@@ -459,6 +499,7 @@ static void beginClosing(DeskWindow *window) {
     }
     if (underPointer == window) underPointer = NULL;
     damageWindow(window);
+    for (int index = 0; index < lastWindowCount; index++) if (lastWindows[index].window == window) lastWindows[index].window = NULL;
     if (focused != window) return;
     focused = NULL;
     for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && layerOf(windows[index]) <= 0) { focusOn(windows[index]); break; }
@@ -469,6 +510,7 @@ static void discardWindow(DeskWindow *window) {
     damageWindow(window);
     finishDrawing();
     releaseSurface(&window->frame);
+    free(window->argument);
     int index = indexOf(window);
     windowCount--;
     memmove(windows + index, windows + index + 1, (size_t)(windowCount - index) * sizeof windows[0]);
@@ -479,6 +521,8 @@ static void endClient(Client *client) {
     for (int index = 0; index < windowCount; index++) if (windows[index]->client == client) beginClosing(windows[index]);
     close(client->channel);
     client->channel = -1;
+    free(client->argument);
+    client->argument = NULL;
     if (lastUsed == client) lastUsed = NULL;
     if (programWatcher == client) {
         programWatcher = NULL;
@@ -507,6 +551,135 @@ static void activateProgram(const char *name) {
     }
     if (isInFront && count > 1) count = 1;
     for (int index = 0; index < count; index++) bringForward(found[index]);
+}
+
+// MARK: - The desktop of the last time
+//
+// .desktop/Desktop in the user's home has a line for each window that can come back, back to
+// front: its program, where it is, how large its contents are, whether it is rolled up, and
+// the program's argument, which goes to the end of the line.
+
+#define KEEP_MILLISECONDS 300       // after something has happened; the computer runs on longer than that when it is told to stop
+static int keepsDesktopSoon;
+static uint32_t keepTime;
+static char *keptDesktop;           // what the file says
+
+static int desktopPath(char path[128], const char *ending) {
+    const char *home = getenv("HOME");
+    return home && snprintf(path, 128, "%s/.desktop/Desktop%s", home, ending) < 128;
+}
+
+static char *describeDesktop(void) {
+    size_t capacity = 1, length = 0;
+    for (int index = 0; index < windowCount; index++) if (windows[index]->argument) capacity += strlen(windows[index]->argument) + 128;
+    char *text = malloc(capacity);
+    if (!text) return NULL;
+    text[0] = 0;
+    for (int index = 0; index < windowCount; index++) {
+        const DeskWindow *window = windows[index];
+        if (!window->client || !window->argument || !window->client->name[0] || window->client->name[strcspn(window->client->name, " /")] || strchr(window->argument, '\n')) continue;
+        length += (size_t)snprintf(text + length, capacity - length, "%s %d %d %d %d %d %s\n", window->client->name, window->x, window->y, window->width, window->contents.height, window->isShaded, window->argument);
+    }
+    return text;
+}
+
+// Written beside the old one and moved over it, so that there is always a whole one.
+static void keepDesktop(void) {
+    char path[128], newPath[128];
+    if (action != ActionNone) { keepTime = x51Milliseconds() + KEEP_MILLISECONDS; return; }     // where it ends counts
+    keepsDesktopSoon = 0;
+    if (isStillStarting() || !systemSettings.remembersDesktop || !desktopPath(path, "") || !desktopPath(newPath, ".new")) return;
+    char *text = describeDesktop();
+    if (!text || (keptDesktop && strcmp(text, keptDesktop) == 0)) { free(text); return; }
+    int file = open(newPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (file < 0 && errno == ENOENT) { // the first that is kept there
+        *strrchr(newPath, '/') = 0;
+        mkdir(newPath, 0755);
+        desktopPath(newPath, ".new");
+        file = open(newPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    }
+    size_t length = strlen(text);
+    int isWritten = file >= 0 && write(file, text, length) == (ssize_t)length;
+    if (file >= 0) close(file);
+    if (!isWritten || rename(newPath, path) < 0) fprintf(stderr, "windowserver: the desktop is not kept: %s\n", strerror(errno));
+    free(keptDesktop);
+    keptDesktop = text;     // failed or not: tried again after the next change
+}
+
+// Whether there is a desktop to go back to, which may be one without windows.
+static int loadLastWindows(void) {
+    char path[128];
+    struct X51FileInformation information;
+    int file = desktopPath(path, "") && x51FileInformation(path, &information, 1) == 0 ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    if (file < 0) return 0;
+    char *text = malloc((size_t)information.size + 1);
+    ssize_t length = text ? read(file, text, (size_t)information.size) : -1;
+    close(file);
+    lastWindows = calloc(WINDOW_LIMIT, sizeof *lastWindows);
+    if (length < 0 || !lastWindows) { free(text); return 0; }
+    text[length] = 0;
+    for (char *line = text, *end; lastWindowCount < WINDOW_LIMIT && (end = strchr(line, '\n')); line = end + 1) {
+        LastWindow *last = &lastWindows[lastWindowCount];
+        int *const numbers[] = { &last->x, &last->y, &last->width, &last->height, &last->isShaded };
+        *end = 0;
+        size_t nameLength = strcspn(line, " ");
+        if (nameLength == 0 || nameLength >= sizeof last->name || memchr(line, '/', nameLength)) continue;
+        snprintf(last->name, sizeof last->name, "%.*s", (int)nameLength, line);
+        char *rest = line + nameLength;
+        for (int index = 0; index < 5; index++) *numbers[index] = (int)strtol(rest, &rest, 10);
+        if (*rest != ' ' || !(last->argument = strdup(rest + 1))) continue;
+        lastWindowCount++;
+    }
+    free(text);
+    return 1;
+}
+
+// The one that this new window was, if any.
+static LastWindow *findLastWindow(const DeskWindow *window) {
+    for (int index = 0; isComingBack && window->argument && index < lastWindowCount; index++) {
+        LastWindow *last = &lastWindows[index];
+        if (!last->isBack && strcmp(last->name, window->client->name) == 0 && strcmp(last->argument, window->argument) == 0) return last;
+    }
+    return NULL;
+}
+
+static void askForSize(DeskWindow *window);
+
+// Gives a window that has just opened its old size, and shows it once it has that.
+static void bringBack(DeskWindow *window, LastWindow *last) {
+    last->isBack = 1;
+    last->window = window;
+    window->askedWidth = window->width;
+    window->askedHeight = window->contents.height;
+    window->wantedWidth = window->style & WindowStyleResizable ? limited(last->width, WINDOW_SMALLEST, WINDOW_LARGEST) : window->askedWidth;
+    window->wantedHeight = window->style & WindowStyleResizable ? limited(last->height, WINDOW_SMALLEST, WINDOW_LARGEST) : window->askedHeight;
+    askForSize(window);
+    window->isHidden = window->awaitsSize;
+    if (!window->isHidden) joinTouching(window);
+}
+
+// All are there that can be: in the order they were in, whichever came first. Joined ones
+// need not have been next to each other in it.
+static void finishComingBack(void) {
+    DeskWindow *front = NULL;
+    isComingBack = 0;
+    for (int index = 0; index < lastWindowCount; index++) {
+        DeskWindow *window = lastWindows[index].window;
+        free(lastWindows[index].argument);
+        if (!window) continue;
+        front = window;
+        for (int place = indexOf(window); place + 1 < windowCount && layerOf(windows[place + 1]) <= layerOf(window); place++) {
+            windows[place] = windows[place + 1];
+            windows[place + 1] = window;
+        }
+        damageWindow(window);
+    }
+    if (front) focusOn(front);
+    free(lastWindows);
+    lastWindows = NULL;
+    lastWindowCount = 0;
+    keepsDesktopSoon = 1;
+    keepTime = x51Milliseconds() + KEEP_MILLISECONDS;
 }
 
 // MARK: - Snapping
@@ -942,6 +1115,11 @@ static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown)
     menu->isHidden = !focused || focused->client != menu->client;
 }
 
+static void beginOpening(DeskWindow *window) {
+    window->phaseStart = x51Milliseconds();
+    window->phase = isBare(window) || window->style & WindowStyleAtOnce || !systemSettings.hasMovement ? PhaseSteady : PhaseOpening;    // or it makes its own entrance
+}
+
 static int openWindowFor(Client *client, const struct WindowMessage *message) {
     DeskWindow *hangsFrom = message->detail & WindowStyleAttached ? findWindow(client, message->detail >> 16) : NULL;
     if (message->detail & WindowStyleAttached && !(hangsFrom && isMenu(hangsFrom) && message->detail & WindowStyleMenu)) return -X51ErrorInvalid;
@@ -953,17 +1131,20 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     window->serial = nextSerial++;
     window->style = message->detail & 0xFFFF;
     strlcpy(window->title, message->text, sizeof window->title);
-    window->phaseStart = x51Milliseconds();
-    if (isBare(window) || window->style & WindowStyleAtOnce || !systemSettings.hasMovement) window->phase = PhaseSteady;   // it makes its own entrance
+    if (window->style & WindowStyleRemembered) { window->argument = client->argument; client->argument = NULL; }
+    LastWindow *last = findLastWindow(window);
+    window->isShaded = last && last->isShaded;
+    beginOpening(window);
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
         releaseSurface(&window->contents);
         releaseSurface(&window->frame);
+        free(window->argument);
         free(window);
         return status;
     }
-    window->x = message->x;
-    window->y = message->y;
+    window->x = last ? last->x : message->x;
+    window->y = last ? last->y : message->y;
     if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
         window->x = 140 + cascade % 8 * 36;
         window->y = 40 + cascade % 8 * 34;
@@ -972,16 +1153,18 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     if (isMenu(window)) placeMenu(window, hangsFrom, message->y);
     window->x = limited(window->x, 60 - window->width, glass.width - 60);
     window->y = limited(window->y, 0, glass.height - TITLE_HEIGHT);
-    if (layerOf(window) == 0) { // whole if there is room
+    if (layerOf(window) == 0 && !last) { // whole if there is room
         if (window->x + window->width > glass.width) window->x = limited(glass.width - window->width, 0, window->x);
         if (window->y + window->height > glass.height) window->y = limited(glass.height - window->height, 0, window->y);
     }
     int position = windowCount++;
     for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
     windows[position] = window;
+    if (last) bringBack(window, last);
     damageWindow(window);
     if (layerOf(window) == 0 && action == ActionNone && !captured) focusOn(window);
-    if (layerOf(window) <= 0) startNextProgram();
+    // One program may open several; the next is started after the one that was waited for.
+    if (layerOf(window) <= 0 && (!isComingBack || nextLastWindow == 0 || lastWindows[nextLastWindow - 1].isBack)) startNextProgram();
     return 0;
 }
 
@@ -1002,6 +1185,21 @@ static void listWindows(const Client *client, int wantsMenus) {
     write(client->channel, &(struct WindowMessage){ .kind = WindowListed }, sizeof answer);
 }
 
+// Puts an argument together from its parts, which come one right after another.
+static int takeArgument(Client *client, DeskWindow *window, const struct WindowMessage *message) {
+    size_t before = client->argument && message->value ? strlen(client->argument) : 0, part = strlen(message->text);
+    if (message->detail >= X51_LONGEST_PATH + 2 || message->value != before || before + part > message->detail) return -X51ErrorInvalid;
+    char *longer = realloc(client->argument, message->detail + 1);
+    if (!longer) return -X51ErrorOutOfMemory;
+    client->argument = longer;
+    memcpy(longer + before, message->text, part + 1);
+    if (!window || before + part < message->detail) return 0;
+    free(window->argument);
+    window->argument = longer;
+    client->argument = NULL;
+    return 0;
+}
+
 // 0, or an error: the program does not keep to the protocol.
 static int handleRequest(Client *client, struct WindowMessage *message) {
     message->text[WINDOW_LONGEST_TITLE] = 0;
@@ -1016,6 +1214,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         tellEveryone(message);
         return 0;
     }
+    if (message->kind == WindowRemember) return takeArgument(client, window, message);
     if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, message->value); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
     if (message->kind == WindowWatchPrograms) {
@@ -1033,7 +1232,15 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); break;
     case WindowContents:
         status = adoptContents(window, message->value, message->width, message->height);
+        // The program has given it up already for one of another scale, which comes next.
+        if (status == -X51ErrorNotFound) return 0;
         window->awaitsSize = 0;
+        if (status == 0 && window->isHidden && !isMenu(window)) { // as large as it was the last time
+            window->isHidden = 0;
+            beginOpening(window);
+            damageWindow(window);
+            joinTouching(window);
+        }
         if (status == 0) { dropBrokenLinks(); askForSize(window); }
         break;
     case WindowChanged:
@@ -1208,7 +1415,7 @@ static void tellSight(DeskWindow *window) {
     Rectangle contents = { window->x, window->y + top, window->width, window->height - top };
     struct WindowCover covers[WINDOW_COVER_LIMIT];
     struct WindowMessage message = { .kind = WindowSight, .x = contents.x, .y = contents.y, .height = CORNER_RADIUS };
-    message.value = window->phase == PhaseSteady && !window->isShaded && !window->lagX && !window->lagY && !window->lagHeight && action != ActionDrag && action != ActionResize && !carry.isActive && !glowCount;
+    message.value = window->phase == PhaseSteady && !window->isHidden && !window->isShaded && !window->lagX && !window->lagY && !window->lagHeight && action != ActionDrag && action != ActionResize && !carry.isActive && !glowCount;
     for (int index = indexOf(window) + 1; message.value && index < windowCount; index++) {
         const DeskWindow *other = windows[index];
         Rectangle frame = { other->x + other->lagX, other->y + other->lagY, other->width, shownHeight(other) };
@@ -1431,10 +1638,12 @@ static void prepareDisplay(void) {
 // How long the loop may wait for something to happen; -1: for ever.
 static int patience(int isAnimating) {
     if (isAnimating || !isEmpty(stale)) return 0;
-    int longest = isStillStarting() ? FIRST_PROGRAM_PATIENCE : -1;
-    if (!trial.isActive) return longest;
-    int remaining = limited((int)(trial.deadline - x51Milliseconds()), 1, 60000);
-    return longest < 0 || remaining < longest ? remaining : longest;
+    uint32_t now = x51Milliseconds();
+    int shortest = 60001;
+    if (isStillStarting()) shortest = limited((int)(firstProgramStart + FIRST_PROGRAM_PATIENCE - now), 1, shortest);
+    if (keepsDesktopSoon) shortest = limited((int)(keepTime - now), 1, shortest);
+    if (trial.isActive) shortest = limited((int)(trial.deadline - now), 1, shortest);
+    return shortest > 60000 ? -1 : shortest;
 }
 
 int main(void) {
@@ -1447,7 +1656,8 @@ int main(void) {
     int port = x51PublishPort(WINDOW_PORT);
     if (port < 0) stopWith("port", port);
     startDock();
-    snprintf(firstPrograms, sizeof firstPrograms, DESKTOP_PROGRAM_NAME " %.100s", systemSettings.startPrograms);
+    isComingBack = systemSettings.remembersDesktop && loadLastWindows();
+    snprintf(firstPrograms, sizeof firstPrograms, DESKTOP_PROGRAM_NAME " %.100s", isComingBack ? "" : systemSettings.startPrograms);
     startNextProgram();
 
     for (;;) {
@@ -1456,7 +1666,9 @@ int main(void) {
         int isAnimating = animate();
         int readyCount = x51Poll(entries, 2 + CLIENT_LIMIT, patience(isAnimating));
         if (readyCount < 0 && readyCount != -X51ErrorInterrupted) stopWith("waiting", readyCount);
-        if (readyCount == 0 && !isAnimating && isEmpty(stale)) startNextProgram();
+        if (isStillStarting() && x51Milliseconds() - firstProgramStart >= FIRST_PROGRAM_PATIENCE) startNextProgram();
+        if (keepsDesktopSoon && (int)(x51Milliseconds() - keepTime) >= 0) keepDesktop();
+        if (readyCount > 0 && !keepsDesktopSoon) { keepsDesktopSoon = 1; keepTime = x51Milliseconds() + KEEP_MILLISECONDS; }
         if (readyCount > 0 && entries[0].ready) {
             struct X51InputEvent events[64];
             ssize_t byteCount = read(input, events, sizeof events);

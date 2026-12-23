@@ -19,13 +19,14 @@
 #define CHOICE_SPACING 104
 #define GRID_TOP 112
 #define APP_LIMIT 12
+#define REMEMBER_TOP 280
 
 enum { PageLook = 1, PageWindows, PageScreen, PageStartup, PageAbout };
 static const char *const pageNames[] = { "Look", "Windows", "Screen", "Startup", "About" };
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[2], *nameButtons[3], *largeText, *movement, *startSwitches[APP_LIMIT];
+static Button *snapButtons[3], *orderButtons[2], *nameButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT];
 static const int snapReaches[] = { 0, 14, 32 };
 static int startCount;
 
@@ -60,6 +61,7 @@ static void showSettings(void) {
     for (int index = 0; index < 3; index++) nameButtons[index]->isOn = systemSettings.iconTextSize == index;
     largeText->isOn = systemSettings.hasLargeText;
     movement->isOn = systemSettings.hasMovement;
+    remembering->isOn = systemSettings.remembersDesktop;
     for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = (int)sizes.sizes[index].width == shownSize.width && (int)sizes.sizes[index].height == shownSize.height;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
@@ -129,6 +131,8 @@ static void drawSettings(Window *shown) {
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
         drawNote(NOTE_TOP, "These open by themselves when X51 starts.");
+        drawNote(REMEMBER_TOP + 34, "The windows you left open come back as they were,");
+        drawNote(REMEMBER_TOP + 52, "instead of the programs above.");
         break;
     default: drawAbout();
     }
@@ -153,6 +157,8 @@ static void chooseOrder(Window *shown, Button *button) { changeNumber("dockIsByN
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
 static void switchLargeText(Window *shown, Button *button) { changeNumber("hasLargeText", !button->isOn); }
 static void switchMovement(Window *shown, Button *button) { changeNumber("hasMovement", !button->isOn); }
+
+static void switchRemembering(Window *shown, Button *button) { changeNumber("remembersDesktop", !button->isOn); }
 
 static void switchStart(Window *shown, Button *button) {
     char names[128] = "";
@@ -247,6 +253,7 @@ int main(void) {
     }
     finishDrawing();
     window = createWindow("Settings", WINDOW_WIDTH, WINDOW_HEIGHT, 0);
+    rememberWindow(window, "");
     window->x = 360;
     window->y = 90;
     window->draw = drawSettings;
@@ -258,6 +265,7 @@ int main(void) {
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 2; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
+    remembering = addControl(PageStartup, ButtonSwitch, MARGIN, REMEMBER_TOP, 400, "Remember the desktop", 0, switchRemembering);
     for (int index = 0; index < startCount; index++) {
         startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
     }
