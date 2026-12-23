@@ -7,6 +7,9 @@ import WebEngine
 
 /// X51's own web engine: alone, compiled for this Mac, and as the program behind StrataSphere.
 final class WebEngineTests: DesktopTestCase {
+    /// Without fonts, whatever is set outside, but where a test asks for them.
+    override class func setUp() { super.setUp(); useFontFolder("/none") }
+
     // MARK: The engine alone
 
     /// A page laid out at a width, with what is in it by name and place.
