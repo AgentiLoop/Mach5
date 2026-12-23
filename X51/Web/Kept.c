@@ -148,6 +148,54 @@ static void limitTo(double start, double step, double most, int *first, int *end
     if (last < *end) *end = last < *first ? *first : (int)ceil(last);
 }
 
+// Where a row goes through a rectangle that is seen as `look` says; from there back it is straight, so that is one piece.
+static void crossing(const Flat *look, double y, double left, double top, double right, double bottom, double *first, double *end) {
+    const double *v = look->v;
+    double across = v[1] * y + v[2], down = v[4] * y + v[5], far = v[7] * y + v[8];
+    // Each of these is to be more than nothing: how much more in every place, and at the first.
+    double limits[5][2] = { { v[6], far - 1e-9 }, { v[0] - left * v[6], across - left * far }, { right * v[6] - v[0], right * far - across }, { v[3] - top * v[6], down - top * far }, { bottom * v[6] - v[3], bottom * far - down } };
+    if (left >= right || top >= bottom) { *end = *first; return; }
+    for (int limit = 0; limit < 5; limit++) {
+        double more = limits[limit][0], start = limits[limit][1];
+        if (fabs(more) < 1e-12) { if (start < 0) *end = *first; continue; }
+        if (more > 0) *first = fmax(*first, -start / more); else *end = fmin(*end, -start / more);
+    }
+    if (*end < *first) *end = *first;
+}
+
+void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
+    const double *v = look->v;
+    int wide = from.right - from.left, high = from.bottom - from.top;
+    size_t rowLength = (size_t)wide;
+    const uint32_t *pixels = rowAt(shadow, from.top) + from.left;
+    double across = 0, down = 0, part = 1.0 / step;
+    for (int corner = 0; corner < 4; corner++) { across = fmax(across, shape->across[corner]); down = fmax(down, shape->down[corner]); }
+    for (int row = area.top; row < area.bottom; row++) {
+        uint32_t *to = rowAt(picture, row);
+        double y = row + 0.5, first = area.left, end = area.right, near = first, nearEnd = end, whole = first, wholeEnd = end, other = first, otherEnd = end;
+        crossing(look, y, (from.left + 0.5) * step, (from.top + 0.5) * step, (from.right - 0.51) * step, (from.bottom - 0.51) * step, &first, &end);
+        crossing(look, y, shape->left - 1, shape->top - 1, shape->right + 1, shape->bottom + 1, &near, &nearEnd);
+        // All of a pixel is in the shape in one of these, and so it is between them.
+        crossing(look, y, shape->left + across + 1, shape->top + 1, shape->right - across - 1, shape->bottom - 1, &whole, &wholeEnd);
+        crossing(look, y, shape->left + 1, shape->top + down + 1, shape->right - 1, shape->bottom - down - 1, &other, &otherEnd);
+        if (wholeEnd <= whole) { whole = other; wholeEnd = otherEnd; } else if (otherEnd > other) { whole = fmin(whole, other); wholeEnd = fmax(wholeEnd, otherEnd); }
+        int skip = (int)ceil(whole), skipEnd = (int)floor(wholeEnd) - 1, last = (int)floor(end), isLevel = v[6] == 0;
+        double level = 1 / (v[7] * y + v[8]);
+        for (int place = (int)ceil(first); place < last; place++) {
+            if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
+            double x = place + 0.5, w = v[6] * x + v[7] * y + v[8];
+            if (!(w > 1e-9)) continue;
+            double back = isLevel ? level : 1 / w, inX = (v[0] * x + v[1] * y + v[2]) * back, inY = (v[3] * x + v[4] * y + v[5]) * back, atX = inX * part - 0.5 - from.left, atY = inY * part - 0.5 - from.top;
+            if (!(atX >= 0) || !(atY >= 0) || atX >= wide - 1 || atY >= high - 1) continue;
+            uint32_t seen = strength;
+            if (x > near && x < nearEnd) { seen = (uint32_t)(strength * (1 - coverOf(shape, inX, inY)) + 0.5); if (!seen) continue; }
+            int column = (int)atX, line = (int)atY;
+            const uint32_t *one = pixels + (size_t)line * rowLength + column, *below = one + rowLength;
+            if (one[0] | one[1] | below[0] | below[1]) putBetween(&to[place], one, below, (uint32_t)((atX - column) * 256), (uint32_t)((atY - line) * 256), seen);
+        }
+    }
+}
+
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture) {
     const Area from = { kept->area.left + right, kept->area.top + down, kept->area.right + right, kept->area.bottom + down };
     const double *v = look->v;
@@ -170,8 +218,10 @@ void showKept(const Kept *kept, const Flat *look, int right, int down, Area area
     for (int row = area.top; row < area.bottom; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5;
-        if (isFlat) {
-            double stepX = v[0] / v[8], stepY = v[3] / v[8], startX = (v[0] * 0.5 + v[1] * y + v[2]) / v[8] - 0.5 - from.left, startY = (v[3] * 0.5 + v[4] * y + v[5]) / v[8] - 0.5 - from.top;
+        if (v[6] == 0) { // all of the row is as far away, as in whatever is not turned to a side
+            double far = v[7] * y + v[8];
+            if (!(far > 1e-9)) continue;
+            double stepX = v[0] / far, stepY = v[3] / far, startX = (v[0] * 0.5 + v[1] * y + v[2]) / far - 0.5 - from.left, startY = (v[3] * 0.5 + v[4] * y + v[5]) / far - 0.5 - from.top;
             int first = area.left, end = area.right;
             limitTo(startX, stepX, wide - 1.001, &first, &end);
             limitTo(startY, stepY, high - 1.001, &first, &end);

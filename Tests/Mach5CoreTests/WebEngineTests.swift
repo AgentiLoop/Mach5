@@ -850,6 +850,49 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// A tilted thing that lands flat, with a shadow that changes, on a card that rises: only its shadow is drawn for every picture, and that must look as if all of it were.
+    func testAThingLandsWithItsShadow() throws {
+        let page = LaidOut("""
+            <body style='margin:0;background:linear-gradient(#fff,#ccf)'><style>#card{position:absolute;left:40px;top:40px;width:400px;height:300px;background:#224;border-radius:20px;transform:translateY(0);transition:transform .1s}
+            #card:hover{transform:translateY(-3px)}#room{perspective:900px;padding:60px}#thing{height:180px;background:#fa0;border-radius:14px;transform:rotateX(20deg) scale(.95);transform-origin:50% 100%;
+            box-shadow:0 20px 40px #f00,0 5px 20px #000;transition:transform .5s,box-shadow .5s}#card:hover #thing{transform:rotateX(0) scale(1.01);box-shadow:0 30px 60px #00f,0 9px 30px #000}</style>
+            <div id=card><div id=room><div id=thing>Some words</div></div></div>
+            """)
+        page.document.pointee.hasMovement = 1
+        styleDocument(page.document, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        let width = 500, height = 400, thing = try XCTUnwrap(nodeWithIdentity(page.document, "thing"))
+        var pixels = [UInt32](repeating: 0, count: width * height), patches = Patches()
+        func draw(_ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        draw { paintPage(&page.page, 0, $0) }
+        noteState(page.document, ":hover", nil, thing)
+        page.document.pointee.hovered = UnsafePointer(thing)
+        XCTAssertEqual(updateLooks(page.document, 600, 600), 1)
+        showLooks(page.document, &page.page, 0, Double(height), &patches)
+        XCTAssertEqual(hasTransitions(page.document), 1)
+        for time in stride(from: 1000.0, through: 1480, by: 40) {
+            XCTAssertEqual(moveThings(page.document, &page.page, time, 0, Double(height), &patches, nil), 0)
+            draw { paintPatches(&page.page, 0, $0, &patches) }
+            patches.count = 0
+            XCTAssertEqual(thing.pointee.style.pointee.isKept, 1)
+            XCTAssertEqual(thing.pointee.style.pointee.hasOtherShadow, 1)
+            let shown = pixels
+            draw { paintPage(&page.page, 0, $0) }
+            XCTAssertTrue(shown == pixels, "nothing is left of the picture before, at \(time)")
+            if time > 1000 && time < 1140 { continue }     // the card is between two pixels, where what is drawn anew has other edges
+            thing.pointee.style.pointee.isKept = 0
+            draw { paintPage(&page.page, 0, $0) }
+            thing.pointee.style.pointee.isKept = 1
+            var most = 0
+            for (one, other) in zip(shown, pixels) where one != other { for shift in [8, 16, 24] { most = max(most, abs(Int(one >> UInt32(shift) & 255) - Int(other >> UInt32(shift) & 255))) } }
+            XCTAssertLessThan(most, 32, "at \(time)")
+        }
+        _ = moveThings(page.document, &page.page, 1600, 0, Double(height), &patches, nil)
+        XCTAssertEqual(hasTransitions(page.document), 0)
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.
