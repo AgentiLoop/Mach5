@@ -84,7 +84,7 @@ void drawField(const Surface *surface, Rectangle frame, const TextField *field, 
 // MARK: - Questions
 
 static Window *dialog;
-static char dialogTitle[96], dialogDetail[128];
+static char dialogTitle[320], dialogDetail[128];
 static void (*questionAnswered)(int choice);
 static void (*textAnswered)(const char *text);
 static TextField dialogField;
@@ -92,7 +92,7 @@ static int hasField, noChoice;
 
 static void drawDialog(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
-    drawText(&boldFont, &window->surface, 18, 18, dialogTitle, COLOR_INK);
+    drawText(&boldFont, &window->surface, 18, 18, fittedText(&boldFont, dialogTitle, window->width - 36), COLOR_INK);
     drawText(&smallFont, &window->surface, 18, 42, dialogDetail, COLOR_INK_QUIET);
     if (hasField) drawField(&window->surface, (Rectangle){ 18, 68, window->width - 36, 28 }, &dialogField, window->isFocused, 0);
 }
@@ -135,6 +135,7 @@ static void openDialog(const char *title, const char *detail, const char *const 
     if (buttonsWidth > width) width = buttonsWidth;
     int height = hasField ? 152 : 116;
     struct X51DisplayInformation display = readDisplay();
+    if (width > (int)display.width - 40) width = (int)display.width - 40;
     dialog = createWindow(applicationName ? applicationName : "X51", width, height, 0);
     dialog->isAuxiliary = 1;
     dialog->x = ((int)display.width - width) / 2;

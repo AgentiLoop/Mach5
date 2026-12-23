@@ -62,7 +62,7 @@ int main(void) {
     Menu *menu = createMainMenu("Clock", "The time on a dial."), *view = addSubmenu(menu, "View");
     seconds = addSwitch(view, "Seconds", 's');
     date = addSwitch(view, "Date", 'd');
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     repeatEvery(1000, tick);
     runApplication();

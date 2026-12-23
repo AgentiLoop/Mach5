@@ -61,6 +61,9 @@ void drawCell(const Font *font, const Surface *target, int x, int y, unsigned ch
 // Each letter as wide as it is; the width used.
 int drawText(const Font *font, const Surface *target, int x, int y, const char *text, uint32_t color);
 int textWidth(const Font *font, const char *text);
+// The text itself if it is no wider than that, or as much of it as fits with "..." after it,
+// which is there until the next call.
+const char *fittedText(const Font *font, const char *text, int width);
 
 // An icon from /System/Icons (X51/Tools/buildicons.c); the plain program's when there is
 // none of that name. memory is NULL when neither can be read.

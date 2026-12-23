@@ -286,6 +286,21 @@ int textWidth(const Font *font, const char *text) {
     return width;
 }
 
+const char *fittedText(const Font *font, const char *text, int width) {
+    static char fitted[1024];
+    if (textWidth(font, text) <= width) return text;
+    size_t length = 0;
+    for (int used = textWidth(font, "..."); text[length] && length < sizeof fitted - 4; length++) {
+        int character = shownCharacter(font, (unsigned char)text[length]);
+        if (character) used += font->advance[character];
+        if (used > width) break;
+    }
+    while (length && text[length - 1] == ' ') length--;
+    memcpy(fitted, text, length);
+    strcpy(fitted + length, "...");
+    return fitted;
+}
+
 // MARK: - Icons
 
 static Surface readIcon(const char *name, int scale) {

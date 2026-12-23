@@ -77,7 +77,7 @@ static void sendOne(void) {
 // MARK: - Fetching
 
 // What a fetching program writes first; the contents follow.
-typedef struct { int status; char address[ADDRESS_LIMIT], kind[128]; } Answer;
+typedef struct { int status; char address[ADDRESS_LIMIT], kind[128], problem[128]; } Answer;
 typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer bytes; SheetSource *sheet; } Load;
 static Load loads[TOGETHER];        // pipe 0: not in use
 static struct { int output, isAnswered, isFile; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
@@ -95,6 +95,7 @@ static void answerWith(int status) {
     if (fetching.isAnswered) return;
     fetching.isAnswered = 1;
     fetching.answer.status = status;
+    if (status == -X51ErrorNotSecure) strlcpy(fetching.answer.problem, x51SecureProblem(), sizeof fetching.answer.problem);
     writeAll(&fetching.answer, sizeof fetching.answer);
 }
 
@@ -167,7 +168,6 @@ static Load *startLoad(const char *address, SheetSource *sheet, int isGuess) {
     while (index < TOGETHER && loads[index].pipe) index++;
     if (index == TOGETHER || pipe(ends) < 0) return NULL;
     Load *load = &loads[index];
-    if (strncmp(address, "https:", 6) == 0) x51PrepareSecure();     // once for all of them
     int process = fork();
     if (process == 0) {
         if (browser >= 0) close(browser);
@@ -346,9 +346,9 @@ static void addEscaped(Buffer *text, const char *added) {
     }
 }
 
-static void showFailure(int status) {
+static void showFailure(int status, const char *problem) {
     Buffer text = { 0 };
-    const char *reason = status == -X51ErrorNotFound ? "There is nothing of that name." : status < 0 ? strerror(-status) : "The server sent nothing.";
+    const char *reason = problem[0] ? problem : status == -X51ErrorNotFound ? "There is nothing of that name." : status < 0 ? strerror(-status) : "The server sent nothing.";
     static const char head[] = "<!DOCTYPE html><title>Not found</title><body style=\"margin:80px;color:#1b2433;background:#f6f8fb\"><h2>This page did not open</h2><p>";
     addToBuffer(&text, head, strlen(head));
     addEscaped(&text, reason);
@@ -376,7 +376,7 @@ static void navigate(const char *address, enum Going how, int isGuess) {
     strcpy(arrivingAddress, wanted);
     say(X51WebProgress, 10, "");
     if (strncmp(wanted, "about:", 6) == 0) takeDocument(readDocument(startPage, strlen(startPage), "utf-8"));
-    else if (!startLoad(wanted, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory);
+    else if (!startLoad(wanted, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory, "");
 }
 
 static void saveFile(Load *load) {
@@ -423,8 +423,10 @@ static void finishLoad(Load *load) {
             return;
         }
     }
+    char problem[sizeof load->answer.problem];
+    strcpy(problem, load->answer.problem);
     endLoad(load);
-    if (!taken) { showFailure(status); return; }
+    if (!taken) { showFailure(status, problem); return; }
     say(X51WebProgress, 50, "");
     takeDocument(taken);
 }

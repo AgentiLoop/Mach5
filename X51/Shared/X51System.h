@@ -79,6 +79,9 @@ struct X51VolumeVerification { uint32_t nodesChecked, blocksChecked, damagedBloc
 
 enum X51LayerChange { X51LayerCreate = 1, X51LayerDelete = 2 };
 #define X51_LAYERS_DIRECTORY "Layers"   // in the root: every layer, read-only
+// In the root: what the files in /Home held before. Those of /Home/note are the files in
+// /Versions/Home/note, named after the moment they were saved. They can only be removed.
+#define X51_VERSIONS_DIRECTORY "Versions"
 
 // Processes and signals.
 enum X51Identity { X51IdentityProcess, X51IdentityParent, X51IdentityUser, X51IdentityGroup, X51IdentityProcessGroup };
@@ -113,7 +116,7 @@ struct X51Clock {
 
 struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
-    uint32_t memoryBytes, freeMemoryBytes, processorHertz, processCount;    // 0 Hz: not known
+    uint32_t memoryBytes, freeMemoryBytes, processorMegahertz, processCount;    // 0 MHz: not known
     uint32_t videoBytes, freeVideoBytes;
 };
 
@@ -141,6 +144,7 @@ struct X51NetworkInformation {
     uint32_t leaseSeconds;          // how long the address is still good; 0: for ever
     uint32_t framesReceived, framesSent;
     uint8_t hardwareAddress[6], unused[2];
+    int32_t clockOffset;            // how many seconds the wall clock is ahead of universal time
 };
 enum X51NetworkOperation {
     X51NetworkGetInformation = 1,   // X51NetworkInformation

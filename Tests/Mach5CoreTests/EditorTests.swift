@@ -35,6 +35,59 @@ final class EditorTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency * 2)
     }
 
+    /// From a text to what it was: File > Older Versions, and the Editor follows when one is brought back.
+    func testATextsOlderVersionsAreAMenuAway() throws {
+        let computer = try computerEditing("before")
+        try press(commandA, modifiers: 8, computer)
+        try computer.typeOnKeyboard("after")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[after]")
+        try click(item(1, of: try menu("Editor", computer)), computer)
+        try click(item(5, of: try menu("File", computer)), computer)
+        let versions = try window("note, versions", computer)
+        try click(versions.handle, computer)
+        try press(0x50, modifiers: 0, computer)
+        try click((versions.x + 612, versions.y + 32 + 31), computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[before]")
+        try computer.run(Mach5Computer.coreFrequency)
+        try click(try window("note", computer).handle, computer)
+        try press(0x51, modifiers: 8, computer)
+        try computer.typeOnKeyboard("more")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertTrue(try contents("/Home/note", computer).contains("before"), "the Editor still had the other text")
+        XCTAssertEqual(try output(of: "versions /Home/note", computer).split(separator: "\n").filter { $0.contains("bytes") }.count, 3)
+    }
+
+    /// A title is whole as long as there is room for it, and then ends in three dots.
+    func testALongTitleIsOnlyCutWhereThereIsNoRoom() throws {
+        let name = "half filled black hills behind the tall dark hall at half"
+        let computer = try clearedComputer("echo text > '\(name)'; chmod 666 '\(name)'")
+        _ = try output(of: "open '/Home/\(name)'", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let window = try window(name, computer)
+        /// The columns with ink in the title, in all its rows and in the upper ones, where dots have none.
+        func ink() -> (all: [Int], upper: [Int]) {
+            let row = computer.display.width, pixels = picture(computer)
+            func columns(_ rows: Range<Int>) -> [Int] {
+                (30..<window.width - 30).filter { x in rows.contains { y in (1...3).allSatisfy { pixels[((window.y + y) * row + window.x + x) * 4 + $0] > 235 } } }
+            }
+            return (columns(6..<26), columns(6..<16))
+        }
+        let whole = ink()
+        XCTAssertGreaterThan(try XCTUnwrap(whole.upper.last), try XCTUnwrap(whole.all.last) - 4, "the title is cut though there is room")
+        try drag((window.right - 6, window.bottom - 6), (window.x + 300, window.bottom - 6), computer)
+        let narrow = try self.window(name, computer)
+        XCTAssertLessThan(narrow.width, window.width) // as narrow as the Editor goes
+        let row = computer.display.width, pixels = picture(computer)
+        func isInk(_ x: Int, _ y: Int) -> Bool { (1...3).allSatisfy { pixels[((narrow.y + y) * row + narrow.x + x) * 4 + $0] > 200 } }
+        let columns = (34..<narrow.width - 28).filter { x in (6..<26).contains { isInk(x, $0) } }
+        let last = try XCTUnwrap(columns.last), end = columns.filter { $0 > last - 9 }
+        XCTAssertLessThan(last, narrow.width - 34, "the title runs into the button")
+        XCTAssertGreaterThan(last, narrow.width - 60, "there was room for more")
+        XCTAssertFalse(end.contains { x in (6..<16).contains { isInk(x, $0) } }, "no dots")
+        XCTAssertGreaterThan(zip(end, end.dropFirst()).filter { $1 - $0 > 1 }.count, 0, "no dots")
+    }
+
     func testTextIsChangedUndoneAndSaved() throws {
         let computer = try computerEditing("one\ntwo\nthree")
         let place = try place(of: "note", computer)
@@ -201,7 +254,7 @@ final class EditorTests: DesktopTestCase {
         func press(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         func corner() -> [UInt8] { part(picture(computer), x: 1240, y: 300, width: 20, height: 20) }
         let harbour = corner()
-        try press(20 + 164 * 2 + 70, 120) // Moss
+        try press(20 + 191 * 2 + 70, 120) // Moss
         let moss = corner()
         XCTAssertNotEqual(moss, harbour)
 
@@ -248,7 +301,7 @@ final class EditorTests: DesktopTestCase {
         try press(0x4F, modifiers: 0, times: 4, computer)   // to About, where there is nothing to click
         let about = page()
         XCTAssertNotEqual(about, look)
-        for (x, y) in [(400, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (204, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
+        for (x, y) in [(440, 120), (40, 312), (239, 74), (343, 154), (40, 236), (40, 126), (231, 126)] { try click((settings.x + x, settings.y + 32 + y), computer) }
         XCTAssertFalse(try output(of: "attr /Home/.desktop/System 2>&1", computer).contains(": 1"), "a control out of sight was used")
         XCTAssertEqual([computer.display.width, computer.display.height], [1280, 800])
         try press(0x50, modifiers: 0, times: 6, computer)   // back, and no further than the first

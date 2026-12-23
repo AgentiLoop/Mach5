@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "Toolkit.h"
 
@@ -113,4 +114,22 @@ int removeTree(const char *path) {
         return rmdir(path) < 0 ? -errno : 0;
     }
     return unlink(path) < 0 ? -errno : 0;
+}
+
+int bringVersionBack(const char *version, const char *path) {
+    static char unfinished[X51_LONGEST_PATH];
+    struct X51FileInformation now;
+    snprintf(unfinished, sizeof unfinished, "%s", path);
+    for (char *slash = strchr(unfinished + 1, '/'); slash; slash = strchr(slash + 1, '/')) { *slash = 0; mkdir(unfinished, 0777); *slash = '/'; }
+    char *name = strrchr(unfinished, '/') + 1;
+    strlcpy(name, ".unfinished version", (size_t)(unfinished + sizeof unfinished - name));
+    int isThere = x51FileInformation(path, &now, 0) == 0;
+    if (isThere && now.kind != X51KindFile) return -X51ErrorExists;
+    unlink(unfinished);
+    int status = copyTree(version, unfinished);
+    if (status == 0 && isThere) { copyFileAttributes(path, unfinished); chmod(unfinished, (int)now.permissions); }
+    if (status == 0) status = x51SetModifiedTime(unfinished, (uint32_t)time(NULL));
+    if (status == 0 && rename(unfinished, path) < 0) status = -errno;
+    if (status < 0) unlink(unfinished);
+    return status;
 }

@@ -36,10 +36,10 @@ KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
-KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(BOARD_OBJECTS)
-LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c Library/BearSSL/*.c))
+KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
+LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
@@ -57,7 +57,7 @@ endif
 # X51's own web pages, for the Browser.
 WEB_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/*.c))
 
-all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
+all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c Web/Meridian.h
@@ -66,15 +66,32 @@ $(BUILD)/buildfont: Tools/buildfont.c Web/Meridian.h
 $(BUILD)/buildicons: Tools/buildicons.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
-$(BUILD)/Icons/Program: $(BUILD)/buildicons
+$(BUILD)/buildemblem: Tools/buildemblem.c
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -Wall -Wextra $< -framework ImageIO -framework CoreGraphics -framework CoreFoundation -o $@
+$(BUILD)/Icons/Program: $(BUILD)/buildicons $(BUILD)/buildemblem
 	@rm -rf $(@D) && mkdir -p $(@D)
+	$(BUILD)/buildemblem $(@D)/X51 64 47
+	$(BUILD)/buildemblem $(@D)/X512x 128 47
 	$< $(@D)
+# The Mac app's icon, in every size the Mac shows it.
+$(BUILD)/Mach5.icns: $(BUILD)/buildemblem
+	@rm -rf $(BUILD)/Mach5.iconset && mkdir -p $(BUILD)/Mach5.iconset
+	for size in 16 32 128 256 512; do $< $(BUILD)/Mach5.iconset/icon_$${size}x$$size.png $$size 98 && \
+	    $< $(BUILD)/Mach5.iconset/icon_$${size}x$$size@2x.png $$((size * 2)) 98 || exit 1; done
+	/usr/bin/iconutil -c icns $(BUILD)/Mach5.iconset -o $@
 $(BUILD)/buildsounds: Tools/buildsounds.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
 $(BUILD)/Sounds/BeepBell.snd: $(BUILD)/buildsounds
 	@rm -rf $(@D) && mkdir -p $(@D)
 	$< $(@D)
+# Whom X51 trusts to say who a server is: whom this Mac trusts. Certificates in their binary form, one after another.
+$(BUILD)/Certificates/Roots: /System/Library/Keychains/SystemRootCertificates.keychain
+	@mkdir -p $(@D)
+	/usr/bin/security find-certificate -a -p $< | sed -e '/-----BEGIN/d' -e 's/-----END.*/./' | while IFS= read -r line; do \
+	    if [ "$$line" = . ]; then printf '%s' "$$text" | base64 -D; text=; else text="$$text$$line"; fi; done > $@
+	@test -s $@
 $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7 1
 $(BUILD)/Fonts/Meridian2x: FONT_SHAPE := 1 1.7 2
 $(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4 1
@@ -116,7 +133,7 @@ $(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 $(KERNEL_BUILD)/Mach5Raster.o: $(RASTER)/Mach5Raster.c $(RASTER)/include/Mach5Raster.h
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) -O3 -fno-math-errno -fno-strict-aliasing -I$(RASTER)/include -c $< -o $@
-$(KERNEL_BUILD)/Strata.o: Strata/Strata.c $(HEADERS)
+$(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o: $(KERNEL_BUILD)/%.o: Strata/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 
@@ -143,10 +160,6 @@ $(BUILD)/Programs/%.o: Programs/%.c $(HEADERS)
 $(BUILD)/Library/%.o: Library/%.S $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) -IShared -c $< -o $@
-$(BUILD)/Library/BearSSL/%.o: Library/BearSSL/%.c $(wildcard Library/BearSSL/*.h)
-	@mkdir -p $(@D)
-	$(CC) $(PROGRAM_FLAGS) -w -c $< -o $@
-$(BUILD)/Library/Secure.o: PROGRAM_FLAGS += -ILibrary/BearSSL
 $(BUILD)/Library/%.o: Library/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@

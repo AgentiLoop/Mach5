@@ -6,7 +6,7 @@ const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 
 // The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
 uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
-uint32_t processorHertz(void) { return 0; }
+uint32_t processorMegahertz(void) { return 0; }
 void timerWasSet(void) {}           // its line falls by itself
 
 // MARK: - The serial console: a PL011 UART, 115200 bits a second
@@ -139,6 +139,7 @@ int flushBlocks(void) { return 0; }     // a write is over when the card has it
 static uint32_t secondsAtStart;
 
 uint32_t wallClockSeconds(void) { return secondsAtStart + uptimeMilliseconds() / 1000; }
+int32_t clockOffset(void) { return 0; }
 void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
 
 void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }

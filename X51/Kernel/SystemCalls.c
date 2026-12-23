@@ -12,7 +12,7 @@ static int systemInformation(UserAddress address) {
     information.freeMemoryBytes = freePageCount() * PAGE_SIZE;
     information.videoBytes = videoMemorySize();
     information.freeVideoBytes = information.videoBytes - usedVideoBytes();
-    information.processorHertz = processorHertz();
+    information.processorMegahertz = processorMegahertz();
     for (Process *process = allProcesses; process; process = process->nextProcess) information.processCount++;
     return copyToUser(address, &information, sizeof information);
 }

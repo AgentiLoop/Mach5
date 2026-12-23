@@ -99,6 +99,31 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "network renew", computer).contains("10.0.51.2"))
     }
 
+    func testSettingsShowsTheNetwork() throws {
+        var configuration = Gateway.Configuration()
+        configuration.leaseSeconds = 8
+        let cable = TappedCable(Gateway(configuration: configuration)), computer = try connectedComputer(cable)
+        _ = try output(of: "network wait", computer)
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.network, of: settings, computer)
+        /// What the first line says: connected, or asking for an address.
+        func state() throws -> [UInt8] {
+            try computer.run(Mach5Computer.coreFrequency * 4)
+            return part(picture(computer), x: settings.x + 150, y: settings.y + 32 + 60, width: 250, height: 24)
+        }
+        let connected = try state()
+        XCTAssertTrue(try state() == connected)
+        cable.isCut = true
+        try computer.run(Mach5Computer.coreFrequency * 16)
+        XCTAssertTrue(try output(of: "network", computer).contains("Asking for an address."))
+        XCTAssertFalse(try state() == connected, "still shown as connected")
+        cable.isCut = false
+        try computer.run(Mach5Computer.coreFrequency * 40)
+        XCTAssertTrue(try state() == connected, "not shown as connected again")
+    }
+
     func testComputersAnswerOrDoNot() throws {
         let cable = TappedCable(), computer = try connectedComputer(cable)
         XCTAssertTrue(try output(of: "network wait; ping -c 3 10.0.51.1", computer).contains("3 of 3 answered"))
@@ -173,6 +198,76 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(try shown("/none").contains("the server said 404"))
         XCTAssertTrue(try shown("/round").contains("the server said 302"))
         XCTAssertTrue(try outputInTime(of: "fetch http://10.0.51.1:1/", computer).contains("Connection refused"))
+    }
+
+    /// With certificates made for the occasion and the Mac's openssl as the server.
+    func testSecureServersHaveToProveWhoTheyAre() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func start(_ arguments: String) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            process.arguments = arguments.split(separator: " ").map(String.init)
+            process.currentDirectoryURL = folder
+            process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+            try process.run()
+            return process
+        }
+        func openssl(_ arguments: String) throws {
+            let process = try start(arguments)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, arguments)
+        }
+        func write(_ text: String, _ name: String) throws { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        try write("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n", "root.txt")
+        try write("subjectAltName=IP:10.0.51.1\nextendedKeyUsage=serverAuth\n", "right.txt")
+        try write("subjectAltName=DNS:elsewhere.test\nextendedKeyUsage=serverAuth\n", "wrong.txt")
+        for (name, kind) in [("root", "secp384r1"), ("right", "prime256v1"), ("wrong", "prime256v1")] {
+            try openssl("ecparam -genkey -name \(kind) -noout -out \(name).key")
+            try openssl("req -new -key \(name).key -subj /CN=\(name) -out \(name).csr")
+            try openssl("x509 -req -in \(name).csr -days 30 -sha256 -extfile \(name).txt -out \(name).pem " + (name == "root" ? "-signkey root.key" : "-CA root.pem -CAkey root.key -set_serial \(name.count)"))
+        }
+        try openssl("x509 -in root.pem -outform DER -out root.der")
+        try write("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhush-hush.\n", "page")
+        let root = try Data(contentsOf: folder.appendingPathComponent("root.der"))
+        let files = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Length: \(root.count)") + root) }
+        try write("HTTP/1.1 302 Found\r\nLocation: http://10.0.51.1:\(files.port)/\r\nContent-Length: 0\r\n\r\n", "away")
+        try write("HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n", "along")
+        var servers: [Process] = []
+        defer { servers.forEach { $0.terminate() } }
+        func serve(_ name: String) throws -> Int {
+            let port = Int.random(in: 20_000..<40_000)
+            servers.append(try start("s_server -accept \(port) -cert \(name).pem -key \(name).key -HTTP"))
+            Thread.sleep(forTimeInterval: 0.5)
+            return port
+        }
+        let right = try serve("right"), wrong = try serve("wrong")
+
+        let cable = TappedCable(), computer = try connectedComputer(cable)
+        _ = try outputInTime(of: "network wait; fetch -o /Home/root http://10.0.51.1:\(files.port)/", computer)
+        let unknown = try outputInTime(of: "fetch https://10.0.51.1:\(right)/page", computer)
+        XCTAssertTrue(unknown.contains("nobody who is trusted here vouches for it"), unknown)
+        _ = try outputInTime(of: "export X51_CERTIFICATES=/Home/root", computer)
+        let page = try outputInTime(of: "fetch https://10.0.51.1:\(right)/page; echo \"status $?\"", computer)
+        XCTAssertTrue(page.contains("hush-hush.") && page.contains("status 0"), page)
+        let other = try outputInTime(of: "fetch https://10.0.51.1:\(wrong)/page", computer)
+        XCTAssertTrue(other.contains("it is for another name"), other)
+        // It may send us on, but not to where anyone can listen.
+        let along = try outputInTime(of: "fetch https://10.0.51.1:\(right)/along", computer)
+        XCTAssertTrue(along.contains("hush-hush."), along)
+        let asked = files.receivedBodies.count
+        let away = try outputInTime(of: "fetch https://10.0.51.1:\(right)/away; echo \"status $?\"", computer)
+        XCTAssertTrue(away.contains("which is not secure") && away.contains("status 1"), away)
+        XCTAssertEqual(files.receivedBodies.count, asked)
+        // What goes over the cable cannot be read there.
+        XCTAssertFalse(cable.received.contains { String(decoding: $0, as: UTF8.self).contains("hush-hush.") })
+        let now = Date().timeIntervalSince1970
+        for (days, wanted) in [(40.0, "it has expired"), (-10.0, "it is not valid yet")] {
+            computer.setWallClock { UInt32(now + days * 86_400) }
+            let text = try outputInTime(of: "fetch https://10.0.51.1:\(right)/page", computer)
+            XCTAssertTrue(text.contains(wanted), text)
+        }
     }
 
     func testStreamsAreWholeOverABadCable() throws {

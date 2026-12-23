@@ -92,7 +92,8 @@ void retitleWindow(Window *window, const char *title);
 void rememberWindow(Window *window, const char *argument);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
-// Puts tabs along the top of the window, one for each page, and shows the first. Contents
+// Puts tabs along the top of the window, one for each page, and shows the first. The chosen one
+// comes to the front, the others are folded behind it. Contents
 // begin below TAB_STRIP_HEIGHT; the strip is drawn over whatever `draw` puts there.
 #define TAB_STRIP_HEIGHT 42
 void addTabs(Window *window, const char *const *labels, int count);
@@ -174,6 +175,9 @@ const char *nextCarried(const char *payload, int *x, int *y, char path[X51_LONGE
 int copyTree(const char *from, const char *to);
 void copyFileAttributes(const char *from, const char *to);
 int removeTree(const char *path);
+// Puts what a version holds in the file's place, in one step; its folder is made if it is gone.
+// What the file held until now becomes a version itself.
+int bringVersionBack(const char *version, const char *path);
 
 // MARK: What was cut or copied, for every program (Dialog.c)
 

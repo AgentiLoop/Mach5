@@ -24,5 +24,6 @@ typedef struct {
 
 // The status the server gave, such as 200, or a negated X51Error. It returns when the answer has
 // come to its end; one that breaks off before that is -X51ErrorConnectionLost.
+// -X51ErrorNotSecure: x51SecureProblem (X51Secure.h) says why.
 int x51RequestHttp(const X51HttpRequest *request);
 #endif

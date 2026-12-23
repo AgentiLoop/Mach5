@@ -43,6 +43,7 @@ int readRandomBytes(uint8_t *bytes, uint32_t byteCount) {
     return (int)byteCount;
 }
 
+// Good enough for port numbers; for keys only where the board has a source.
 uint32_t nextRandomNumber(void) {
     static uint32_t state;
     uint32_t word;

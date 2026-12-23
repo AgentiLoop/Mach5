@@ -14,10 +14,11 @@ for processor in PowerPC Arm64; do
     [[ $processor = PowerPC ]] || build=X51/Build/$processor
     root=$build/Root
     rm -rf $root
-    mkdir -p $root/{System/Programs,System/Fonts,System/Icons,Apps,Home,Temporary}
+    mkdir -p $root/{System/Programs,System/Fonts,System/Icons,System/Certificates,Apps,Home,Temporary}
     cp -R X51/Files/. $root/
     cp $build/Fonts/* $root/System/Fonts/
     cp $build/Icons/* $root/System/Icons/
+    cp $build/Certificates/Roots $root/System/Certificates/
     cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
@@ -40,7 +41,9 @@ build=X51/Build
 
 app=.build/Mach5.app
 rm -rf $app
-mkdir -p $app/Contents/MacOS
+mkdir -p $app/Contents/{MacOS,Resources}
+make -C X51 Build/Mach5.icns
+cp $build/Mach5.icns $app/Contents/Resources/
 cp "$mach5" $app/Contents/MacOS/Mach5
 cat > $app/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,6 +52,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>CFBundleIdentifier</key><string>ai.agentiloop.mach5</string>
 <key>CFBundleName</key><string>Mach5</string>
 <key>CFBundleExecutable</key><string>Mach5</string>
+<key>CFBundleIconFile</key><string>Mach5</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

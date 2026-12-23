@@ -13,6 +13,15 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "stat /Home/keys", computer).contains("user 100"), "the window's shell is not the desktop user's")
     }
 
+    func testCommandQQuitsTheProgramInFrontAlone() throws {
+        let computer = try startedComputer()
+        XCTAssertTrue(try window("Terminal", computer).isFocused)
+        try press(0x14, command: true, computer)
+        let left = try windows(computer).map(\.title)
+        XCTAssertFalse(left.contains("Terminal"), "Command-Q did not quit it")
+        XCTAssertTrue(left.contains("Clock") && left.contains("Monitor"), "Command-Q quit more than one program")
+    }
+
     func testAWindowMovesWithItsPictureByItsTitleAlone() throws {
         let computer = try startedComputer()
         let before = try window("Terminal", computer)
@@ -209,7 +218,7 @@ final class ScreenTests: DesktopTestCase {
         func choose(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         try showPage(.sound, of: settings, computer)
         for (number, name) in ["Bell", "Drop", "Chirp", "Knock", "Chime", "Horn"].enumerated() {
-            try choose(20 + number % 3 * 164 + 60, 132 + number / 3 * 36 + 14)
+            try choose(20 + number % 3 * 191 + 60, 132 + number / 3 * 36 + 14)
             try expect("Beep" + name)
         }
         // Half the volume is a quarter of the samples.

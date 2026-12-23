@@ -6,10 +6,10 @@
 #include "Toolkit.h"
 
 #define MARGIN 20
-#define WINDOW_WIDTH 520
+#define WINDOW_WIDTH 600
 #define WINDOW_HEIGHT 380
-#define COLUMN_WIDTH 152        // three of them with a gap between fill the window
-#define COLUMN_SPACING 164
+#define COLUMN_WIDTH 178        // three of them with a gap between fill the window
+#define COLUMN_SPACING 191
 #define HEADING_TOP 58
 #define NOTE_TOP 80
 #define SWATCH_HEIGHT 72
@@ -25,8 +25,8 @@
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
 
-enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageStartup, PageAbout };
-static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Startup", "About" };
+enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Startup", "About" };
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
@@ -52,7 +52,9 @@ static DisplaySize shownSize, sizeBefore, triedSize;
 static enum { TrialNone, TrialRequested, TrialAsking } trialState;
 static uint32_t trialEnd;
 static struct X51SystemInformation machine;
+static Surface emblem;
 static struct X51VolumeInformation volume;
+static struct X51NetworkInformation network;
 
 static void changeNumber(const char *name, int number) {
     char text[16];
@@ -106,7 +108,7 @@ static void drawLook(const Surface *surface) {
 
 static void drawFact(int row, const char *label, const char *value) {
     int y = HEADING_TOP + 6 + row * 34;
-    if (row) fill(&window->surface, MARGIN, y - 9, WINDOW_WIDTH - 2 * MARGIN, 1, COLOR_PAPER_RAISED);
+    if (row) fill(&window->surface, MARGIN, y - 9, WINDOW_WIDTH - 2 * MARGIN - (row == 1 && window->page == PageAbout ? 76 : 0), 1, COLOR_PAPER_RAISED);
     drawText(&boldFont, &window->surface, MARGIN, y, label, COLOR_INK);
     drawText(&smallFont, &window->surface, 150, y, value, COLOR_INK_QUIET);
 }
@@ -116,9 +118,11 @@ static void drawAbout(void) {
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
     snprintf(text, sizeof text, "%s %s", machine.systemName, machine.release);
     drawFact(0, "System", text);
+    if (emblem.memory) placeSurface(X51DrawBlend, &emblem, &window->surface, WINDOW_WIDTH - MARGIN - 64, HEADING_TOP - 3);     // beside the first two
     drawFact(1, "Computer", machine.machine);
-    if (machine.processorHertz) snprintf(text, sizeof text, "%u MHz", machine.processorHertz / 1000000);
-    else snprintf(text, sizeof text, "The Mac's own");
+    if (machine.processorMegahertz >= 1000) snprintf(text, sizeof text, "%u.%02u GHz", machine.processorMegahertz / 1000, machine.processorMegahertz % 1000 / 10);
+    else if (machine.processorMegahertz) snprintf(text, sizeof text, "%u MHz", machine.processorMegahertz);
+    else strcpy(text, "Not known");
     drawFact(2, "Speed", text);
     snprintf(text, sizeof text, "%u of %u MB free", machine.freeMemoryBytes >> 20, machine.memoryBytes >> 20);
     drawFact(3, "Memory", text);
@@ -129,6 +133,29 @@ static void drawAbout(void) {
     drawFact(6, "Space", text);
     snprintf(text, sizeof text, "%u of 10 kept", volume.layerCount);
     drawFact(7, "Layers", text);
+}
+
+static void drawAddress(int row, const char *label, uint32_t address) {
+    char text[X51_ADDRESS_TEXT];
+    drawFact(row, label, address ? x51AddressText(address, text) : "None");
+}
+
+static void drawNetwork(void) {
+    char text[96];
+    const uint8_t *hardware = network.hardwareAddress;
+    if (!network.isPresent) { drawFact(0, "Ethernet", "There is no network cable."); return; }
+    drawFact(0, "Ethernet", network.state == X51NetworkReady ? "Connected" : "Asking for an address");
+    drawAddress(1, "Address", network.address);
+    drawAddress(2, "Mask", network.mask);
+    drawAddress(3, "Router", network.router);
+    drawAddress(4, "Name server", network.nameServer);
+    if (network.leaseSeconds) snprintf(text, sizeof text, "By DHCP, good for %u:%02u hours", network.leaseSeconds / 3600, network.leaseSeconds / 60 % 60);
+    else strcpy(text, network.address ? "By DHCP" : "None");
+    drawFact(5, "Given", text);
+    snprintf(text, sizeof text, "%02x:%02x:%02x:%02x:%02x:%02x", hardware[0], hardware[1], hardware[2], hardware[3], hardware[4], hardware[5]);
+    drawFact(6, "Hardware", text);
+    snprintf(text, sizeof text, "%u received, %u sent", network.framesReceived, network.framesSent);
+    drawFact(7, "Frames", text);
 }
 
 static void drawSound(const Surface *surface) {
@@ -161,6 +188,7 @@ static void drawSettings(Window *shown) {
         drawHeading(HEADING_TOP, "Screen size");
         drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "2x draws everything with twice the detail, not smaller." : "You are asked to keep it, or it goes back.");
         break;
+    case PageNetwork: drawNetwork(); break;
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
         drawNote(NOTE_TOP, "These open by themselves when X51 starts.");
@@ -270,6 +298,7 @@ static void takeDisplay(int width, int height) {
 static void readMachine(void) {
     x51SystemInformation(&machine);
     x51VolumeInformation(&volume);
+    x51ControlNetwork(X51NetworkGetInformation, (uintptr_t)&network);
 }
 static void readMachineAgain(void) { readMachine(); redrawWindow(window); }
 
@@ -302,9 +331,10 @@ int main(void) {
         drawBackdrop(&swatches[index], index);
     }
     finishDrawing();
+    emblem = loadIcon("X51");
     window = createWindow("Settings", WINDOW_WIDTH, WINDOW_HEIGHT, 0);
     rememberWindow(window, "");
-    window->x = 360;
+    window->x = 280;
     window->y = 90;
     window->draw = drawSettings;
     window->pointerEvent = followPointer;
@@ -334,7 +364,7 @@ int main(void) {
     showSettings();
     watchSystemSettings(showSettings);
     Menu *menu = createMainMenu("Settings", "How the desktop looks and behaves.");
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     repeatEvery(3000, readMachineAgain);
     repeatEvery(250, countDown);

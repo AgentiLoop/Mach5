@@ -37,15 +37,12 @@ enum X51Error {
     X51ErrorDamaged = 74,        // a block does not match its checksum
     X51ErrorMessageTooLong = 90,
     X51ErrorNoNetwork = 100,
+    X51ErrorNotSecure = 103,     // the server could not prove who it is, or there is no safe way to talk to it
     X51ErrorConnectionLost = 104,
     X51ErrorNotConnected = 107,
     X51ErrorTimedOut = 110,
     X51ErrorRefused = 111,
-    X51ErrorUnreachable = 113,
-    X51ErrorNotSecure = 120,        // no keys could be agreed on
-    X51ErrorNotTrusted = 121,       // nobody known vouches for the server
-    X51ErrorOtherServer = 122,      // its certificate is for another name
-    X51ErrorNotValidNow = 123       // or for another time
+    X51ErrorUnreachable = 113
 };
 
 #endif

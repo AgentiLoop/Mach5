@@ -52,7 +52,7 @@ public final class Mach5Computer {
         guard processorKind == .powerPC else { throw EmulationError.configuration("An Arm64 Mach5 runs only on a Mac with Apple silicon") }
         let timeBaseFrequency = Self.timeBaseFrequency
         #endif
-        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreFrequency: processorKind == .powerPC ? Self.coreFrequency : 0)
+        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreMegahertz: processorKind == .powerPC ? Self.coreFrequency / 1_000_000 : HostProcessor.topMegahertz)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),

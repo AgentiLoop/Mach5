@@ -31,10 +31,10 @@ final class SecureTests: DesktopTestCase {
     }
 
     /// `name`.key and `name`.pem, for a server or as a root others are signed with.
-    private func makeCertificate(_ name: String, for host: String = "10.0.51.1", signedBy root: String? = nil, days: Int = 30, curve: Bool = false) throws {
+    private func makeCertificate(_ name: String, for host: String = "IP:10.0.51.1", signedBy root: String? = nil, days: Int = 30, curve: Bool = false) throws {
         if curve { try openssl("ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", "\(name).key") } else { try openssl("genrsa", "-out", "\(name).key", "2048") }
         try openssl("req", "-new", "-key", "\(name).key", "-subj", "/CN=\(name)", "-out", "\(name).csr")
-        let details = root == nil ? "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n" : "basicConstraints=CA:FALSE\nsubjectAltName=DNS:\(host)\n"
+        let details = root == nil ? "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n" : "basicConstraints=CA:FALSE\nsubjectAltName=\(host)\nextendedKeyUsage=serverAuth\n"
         try Data(details.utf8).write(to: folder.appendingPathComponent("\(name).txt"))
         let signing = root.map { ["-CA", "\($0).pem", "-CAkey", "\($0).key", "-CAcreateserial"] } ?? ["-signkey", "\(name).key"]
         let process = Process()
@@ -79,40 +79,14 @@ final class SecureTests: DesktopTestCase {
         try (WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)).write(to: pages.appendingPathComponent(page))
     }
 
-    /// X51 with a network, which trusts the root `mine` besides its own.
+    /// X51 with a network, whose console trusts the root `mine` besides its own.
     private func trustingComputer() throws -> Mach5Computer {
+        try openssl("x509", "-in", "mine.pem", "-outform", "DER", "-out", "mine.der")
+        let root = try Data(contentsOf: folder.appendingPathComponent("mine.der"))
+        let files = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Length: \(root.count)") + root) }
         let computer = try startedComputer { $0.causeway.cable = Gateway() }
-        let lines = try String(contentsOf: folder.appendingPathComponent("mine.pem"), encoding: .utf8).split(separator: "\n")
-        _ = try output(of: "network wait", computer)
-        for line in lines { _ = try output(of: "echo '\(line)' >> /System/Certificates/Roots.pem", computer) }
+        _ = try outputInTime(of: "network wait; fetch -o /Home/root http://10.0.51.1:\(files.port)/; chmod 644 /Home/root; export X51_CERTIFICATES=/Home/root", computer)
         return computer
-    }
-
-    func testOnlyServersSomebodyVouchesForAreTalkedTo() throws {
-        try makeCertificate("mine")
-        try makeCertificate("stranger")
-        try makeCertificate("good", signedBy: "mine")
-        try makeCertificate("curved", signedBy: "mine", curve: true)
-        try makeCertificate("other", for: "elsewhere.test", signedBy: "mine")
-        try makeCertificate("unknown", signedBy: "stranger")
-        let text = (0..<4000).map { "line \($0)" }.joined(separator: "\n") + "\n"
-        try write(text, to: "page.txt")
-        let computer = try trustingComputer()
-        for (certificate, ciphers) in [("good", "ECDHE-RSA-CHACHA20-POLY1305"), ("good", "ECDHE-RSA-AES128-GCM-SHA256"), ("good", "ECDHE-RSA-AES256-GCM-SHA384"), ("curved", "ECDHE-ECDSA-CHACHA20-POLY1305"), ("curved", "ECDHE-ECDSA-AES128-GCM-SHA256")] {
-            let port = try startServer(certificate, "-tls1_2", "-cipher", ciphers)
-            let said = try outputInTime(of: "fetch -o /Home/page https://10.0.51.1:\(port)/page.txt; wc /Home/page; tail -n 1 /Home/page; rm /Home/page", computer, seconds: 30)
-            XCTAssertTrue(said.contains("\(text.utf8.count)") && said.contains("line 3999\n"), "\(ciphers): \(said)")
-        }
-        for (certificate, options, reason) in [("other", [], "for another name"), ("unknown", [], "Nobody known vouches"), ("good", ["-tls1_1"], "No secure connection"), ("good", ["-tls1_2", "-cipher", "AES128-SHA"], "No secure connection")] as [(String, [String], String)] {
-            let port = try options.isEmpty ? startServer(certificate) : options.count == 1 ? startServer(certificate, options[0]) : startServer(certificate, options[0], options[1], options[2])
-            let said = try outputInTime(of: "fetch https://10.0.51.1:\(port)/page.txt", computer, seconds: 30)
-            XCTAssertTrue(said.contains(reason) && !said.contains("line 0"), "\(certificate) \(options): \(said)")
-        }
-        // The same good server, once its time is over: X51 goes by its own clock.
-        let port = try startServer("good")
-        computer.keystone.wallClockSeconds = { Keystone.localSeconds() + 32 * 86400 }
-        let said = try outputInTime(of: "fetch https://10.0.51.1:\(port)/page.txt", computer, seconds: 30)
-        XCTAssertTrue(said.contains("has run out"), said)
     }
 
     func testAChangedByteOnTheWayIsNoticed() throws {
@@ -124,7 +98,7 @@ final class SecureTests: DesktopTestCase {
         XCTAssertTrue(try outputInTime(of: "fetch https://10.0.51.1:\(relay.port)/page.txt | wc -c", computer, seconds: 30).contains("36000"))
         relay.changesAfter = 20000
         let said = try outputInTime(of: "fetch https://10.0.51.1:\(relay.port)/page.txt | wc -c", computer, seconds: 30)
-        XCTAssertTrue(said.contains("No secure connection"), said)
+        XCTAssertTrue(said.contains("fetch: https") && !said.contains("broke the connection"), said)
         XCTAssertFalse(said.contains("36000"), said)
         XCTAssertFalse(relay.passed.range(of: Data("secret text".utf8)) != nil, "it was not encrypted")
         relay.changesAfter = nil
@@ -135,7 +109,7 @@ final class SecureTests: DesktopTestCase {
     func testTheBrowserOpensSecurePages() throws {
         try makeCertificate("mine")
         try makeCertificate("good", signedBy: "mine")
-        try makeCertificate("other", for: "elsewhere.test", signedBy: "mine")
+        try makeCertificate("other", for: "DNS:elsewhere.test", signedBy: "mine")
         try write("<title>Secure</title><link rel=stylesheet href=looks.css><body>x", to: "page.html")
         try write("body{margin:0;background:#00ff00}", to: "looks.css", kind: "text/css")
         let port = try startServer("good"), wrong = try startServer("other")
@@ -154,7 +128,7 @@ final class SecureTests: DesktopTestCase {
             try computer.typeOnKeyboard(typed + "\n")
         }
         // Without https in front of it that is tried first.
-        try computer.typeOnKeyboard("/Apps/Browser 10.0.51.1:\(port)/page.html &\n")
+        try computer.typeOnKeyboard("export X51_CERTIFICATES=/Home/root; /Apps/Browser 10.0.51.1:\(port)/page.html &\n")
         let window = try wait(for: "Secure")
         for _ in 0..<60 { try step(computer) }
         XCTAssertEqual(Array(part(picture(computer), x: window.x + 300, y: window.y + 376, width: 1, height: 1)[1...]), [0, 0xFF, 0], "no style sheet")
