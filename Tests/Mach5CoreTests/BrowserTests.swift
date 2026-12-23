@@ -92,6 +92,20 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertEqual(heard.map(\.kind), [.go])
         XCTAssertEqual(heard.first?.text, "mach5.test/x")
 
+        // A double click takes the whole address, also while it is being typed.
+        for typedBefore in ["", "more"] {
+            heard.removeAll()
+            if !typedBefore.isEmpty {
+                try press(0x0F, command: true, computer)
+                try computer.typeOnKeyboard(typedBefore)
+                try computer.run(Mach5Computer.coreFrequency)
+            }
+            try doubleClick((window.x + 200, window.y + 32 + 20), computer)
+            try computer.typeOnKeyboard("mach5.test/y\n")
+            try computer.run(Mach5Computer.coreFrequency / 10)
+            XCTAssertEqual(heard.filter { $0.kind == .go }.map(\.text), ["mach5.test/y"])
+        }
+
         // Text both ways, longer than one message.
         let long = String(repeating: "0123456789", count: 1000)
         views[0].post(.copiedText, parts: Data(long.utf8))

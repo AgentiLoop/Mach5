@@ -21,7 +21,15 @@ void loadSystemSettings(void) {
     systemSettings.iconTextSize = settingNumber("iconTextSize", 0, 0, 2);
     systemSettings.hasMovement = settingNumber("hasMovement", 1, 0, 1);
     systemSettings.dockIsByName = settingNumber("dockIsByName", 0, 0, 1);
+    systemSettings.dockIconSize = settingNumber("dockIconSize", DOCK_USUAL_ICON, DOCK_SMALLEST_ICON, DOCK_LARGEST_ICON);
+    systemSettings.dockHides = settingNumber("dockHides", 0, 0, 1);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
+    systemSettings.volume = settingNumber("volume", 100, 0, 100);
+    systemSettings.beep = settingNumber("beep", 0, 0, BEEP_COUNT - 1);
+    systemSettings.hasBeeps = settingNumber("hasBeeps", 1, 0, 1);
+    systemSettings.hasLinkSounds = settingNumber("hasLinkSounds", 1, 0, 1);
+    systemSettings.hasMinimizeSounds = settingNumber("hasMinimizeSounds", 1, 0, 1);
+    systemSettings.hasShadeSounds = settingNumber("hasShadeSounds", 1, 0, 1);
     if (loadSetting(OWNER, "startPrograms", systemSettings.startPrograms, sizeof systemSettings.startPrograms) < 0) {
         strcpy(systemSettings.startPrograms, "Monitor Clock Terminal");
     }
@@ -30,6 +38,11 @@ void loadSystemSettings(void) {
 void changeSystemSetting(const char *name, const char *value) {
     saveSetting(OWNER, name, value);
     tellServer(WindowSettingsChanged, "");
+}
+
+const char *beepName(int beep) {
+    static const char *const names[BEEP_COUNT] = { "Bell", "Drop", "Chirp", "Knock", "Chime", "Horn" };
+    return names[beep];
 }
 
 static const struct { const char *name; uint32_t top, bottom; } backdrops[BACKDROP_COUNT] = {

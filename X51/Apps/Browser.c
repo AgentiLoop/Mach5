@@ -121,12 +121,16 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         message.kind = X51WebPointerMoved;
         message.value = (uint32_t)isHeld;
     } else if (kind == WindowButtonDown && button == 0) {
-        if (y < TOOLBAR_HEIGHT) { if (x >= FIELD_LEFT) { if (fieldIsActive) { replacesAll = 0; redrawWindow(shown); } else enterField(); } return; }
-        if (fieldIsActive) leaveField();
         uint32_t now = x51Milliseconds();
         int isRepeated = now - lastPress < DOUBLE_CLICK_MILLISECONDS && abs(x - pressX) < 5 && abs(y - pressY) < 5;
-        clickCount = isRepeated ? clickCount + 1 : 1;
         lastPress = now; pressX = x; pressY = y;
+        if (y < TOOLBAR_HEIGHT) {       // one click more puts the caret there, a double click takes the whole address
+            if (x < FIELD_LEFT) return;
+            if (fieldIsActive) { replacesAll = isRepeated; redrawWindow(shown); } else enterField();
+            return;
+        }
+        if (fieldIsActive) leaveField();
+        clickCount = isRepeated ? clickCount + 1 : 1;
         isHeld = 1;
         message.kind = X51WebButtonDown;
         message.value = (uint32_t)clickCount;

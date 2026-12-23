@@ -12,6 +12,7 @@
 #define COLOR_INK_QUIET     0xFF93A1B5u
 #define COLOR_ACCENT        0xFF4F9BE8u
 #define COLOR_ACCENT_WARM   0xFFF2B04Au
+#define COLOR_SLATE_BLUE    0xFF9FB3EAu
 
 extern Font textFont, smallFont, boldFont;
 
@@ -146,7 +147,12 @@ void forgetSetting(const char *owner, const char *name);
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
 // Tells the window server something that is about no window.
 void tellServer(enum WindowMessageKind kind, const char *text);
-// Calls `heard` with each WindowProgram and WindowProgramUsed, once WindowWatchPrograms has been told.
+// The beep chosen in Settings, unless beeps are off there; the other plays it all the same.
+void beep(void);
+void tryBeep(void);
+// Brings back a minimized window, by the number WindowMinimized gave.
+void restoreWindow(uint32_t serial);
+// Calls `heard` with each WindowProgram, WindowProgramUsed, WindowMinimized and WindowMinimizedTitle, once WindowWatchPrograms has been told.
 void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
 int launchProgram(const char *path);
@@ -197,9 +203,18 @@ typedef struct {
     int iconTextSize;           // of the names under icons: 0 small, 1 medium, 2 large
     int hasMovement;            // whether things glide to their places
     int dockIsByName;           // rather than by use
+    int dockIconSize;           // DOCK_SMALLEST_ICON to DOCK_LARGEST_ICON
+    int dockHides;              // under the screen's edge, until the pointer goes there
     int remembersDesktop;       // whether the windows of the last time come back
+    int volume;                 // of every sound, 0 to 100
+    int beep;                   // a number below BEEP_COUNT
+    int hasBeeps;               // which sounds there are at all
+    int hasLinkSounds, hasMinimizeSounds, hasShadeSounds;
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
 } SystemSettings;
+#define DOCK_SMALLEST_ICON 24
+#define DOCK_USUAL_ICON 56
+#define DOCK_LARGEST_ICON 96
 extern SystemSettings systemSettings;
 
 void loadSystemSettings(void);
@@ -212,6 +227,9 @@ void watchSystemSettings(void (*changed)(void));
 // In pixels, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
 void requestDisplaySize(int width, int height, int trialMilliseconds);
 void watchDisplay(void (*changed)(int width, int height));     // in points; displayScale is new too
+
+#define BEEP_COUNT 6
+const char *beepName(int beep);     // its file is /System/Sounds/BeepNAME.snd
 
 #define BACKDROP_COUNT 6
 const char *backdropName(int backdrop);

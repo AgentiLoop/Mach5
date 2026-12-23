@@ -39,6 +39,8 @@ enum WindowMessageKind {
     WindowRemember,         // for a WindowStyleRemembered window, before it opens and whenever it changes: the argument its
                             // program is started with to get it back. text: up to WINDOW_ARGUMENT_PART bytes of it;
                             // value: how many came before them; detail: how many there are in all
+    WindowRestore,          // from the dock: value: the serial number of a minimized window, which comes back
+    WindowBeep,             // plays the beep the settings name; value: 1 even if beeps are off, to hear what it is like
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
@@ -47,7 +49,7 @@ enum WindowMessageKind {
     WindowButtonUp,
     WindowScrolled,         // value: lines
     WindowFocusChanged,     // value: 1 when keys come here
-    WindowCloseWanted,
+    WindowCloseWanted,      // to a panel: something else was clicked, so a menu it shows should close
     WindowSizeWanted,       // width, height; answered with WindowContents of any size
     WindowShown,
     WindowTornOff,          // an attached menu was pulled away and now stands by itself
@@ -62,7 +64,10 @@ enum WindowMessageKind {
     WindowSight,            // value: 1 when the contents stand still on the screen; x, y: where; height: how round their lower
                             // corners are; detail: how many WindowCovers are in `text`, places in the contents where
                             // something else is or throws its shadow
-    WindowListed            // window: its serial number; value: its group; detail: focused; x, y, width, height; text
+    WindowListed,           // window: its serial number; value: its group; detail: focused; x, y, width, height; text
+    WindowMinimized,        // to the dock: value: a window's serial number; detail: 1 when it is minimized, 0 when no longer;
+                            // text: its program
+    WindowMinimizedTitle    // to the dock, after that and when it changes: value: the serial number; text: the title
 };
 
 enum WindowStyle {

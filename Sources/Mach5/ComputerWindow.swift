@@ -114,7 +114,7 @@ final class ComputerView: NSView, PageGlass {
         super.init(frame: NSRect(origin: .zero, size: pictureSize))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         pointerView.wantsLayer = true
         addSubview(pointerView)
     }
@@ -164,6 +164,7 @@ final class ComputerView: NSView, PageGlass {
         input.button(UInt32(event.buttonNumber), down: down)
     }
     override func mouseMoved(with event: NSEvent) { passPosition(event) }
+    override func mouseExited(with event: NSEvent) { passPosition(event) }  // to the edge it left by, where a hidden dock waits
     override func mouseDragged(with event: NSEvent) { passPosition(event) }
     override func rightMouseDragged(with event: NSEvent) { passPosition(event) }
     override func otherMouseDragged(with event: NSEvent) { passPosition(event) }

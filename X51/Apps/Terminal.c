@@ -72,6 +72,8 @@ static void finishEscape(char final) {
     }
 }
 
+static int wantsBeep;
+
 static void printByte(unsigned char byte) {
     if (escapeState == 1) {
         escapeState = byte == '[' ? 2 : 0;
@@ -89,6 +91,7 @@ static void printByte(unsigned char byte) {
     }
     switch (byte) {
     case 27: escapeState = 1; return;
+    case 7: wantsBeep = 1; return;
     case '\n': cursorColumn = 0; startNextLine(); return;
     case '\r': cursorColumn = 0; wrapsNext = 0; return;
     case '\b': if (cursorColumn) cursorColumn--; wrapsNext = 0; return;
@@ -191,6 +194,7 @@ static void readShell(int descriptor) {
         exit(0);
     }
     for (ssize_t index = 0; index < count; index++) printByte((unsigned char)bytes[index]);
+    if (wantsBeep) { beep(); wantsBeep = 0; }       // once for all of them
     caretIsOn = 1;
     redrawWindow(window);
 }

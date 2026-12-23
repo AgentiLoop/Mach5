@@ -174,4 +174,5 @@ void closeQuestion(void) { if (dialog) closeDialog(dialog); }
 void showNotice(const char *title, const char *detail) {
     static const char *const labels[] = { "OK" };
     askQuestion(title, detail, labels, 1, NULL);
+    beep();
 }

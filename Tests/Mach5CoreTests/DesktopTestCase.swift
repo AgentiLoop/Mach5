@@ -101,10 +101,10 @@ class DesktopTestCase: XCTestCase {
     static let dockSlots = [381, 453, 525, 597, 669, 741, 813, 899].map { (x: $0, y: 745) }
 
     // The tabs of Settings, and places on their pages, from the window's corner.
-    enum SettingsPage: Int { case look, windows, screen, startup, about }
+    enum SettingsPage: Int { case look, windows, sound, screen, startup, about }
 
     func showPage(_ page: SettingsPage, of settings: ListedWindow, _ computer: Mach5Computer) throws {
-        try click((settings.x + 12 + page.rawValue * 99 + 49, settings.y + 32 + 24), computer)
+        try click((settings.x + 12 + page.rawValue * 82 + 41, settings.y + 32 + 24), computer)
     }
 
     /// The middle of a control in the grid of three columns that the pages Screen and Startup have.

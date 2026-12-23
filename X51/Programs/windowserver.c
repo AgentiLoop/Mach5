@@ -33,7 +33,7 @@ typedef struct {
     char *argument;                 // from WindowRemember, for the window it opens next
 } Client;
 
-typedef enum { PhaseOpening, PhaseSteady, PhaseClosing } Phase;
+typedef enum { PhaseOpening, PhaseSteady, PhaseClosing, PhaseLeaving } Phase;    // leaving: for the dock
 typedef struct DeskWindow {
     Client *client;                 // NULL once it is closing
     uint32_t number, serial;        // the program's number; the server's
@@ -51,6 +51,7 @@ typedef struct DeskWindow {
     int dragX, dragY;               // from the dragged window's corner
     int isMarked;
     int isHidden;                   // a menu whose program does not have the focus, or a window that is to come back in another size
+    int isMinimized;                // in the dock; hidden too, once it has left
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
     int watchesSight;
@@ -75,7 +76,7 @@ static DeskWindow *focused, *underPointer, *captured;
 static int pointerX, pointerY;
 static int mainMenuX, mainMenuY;            // where every program's main menu goes
 
-typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionDetach } Action;
+typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionMinimize, ActionDetach } Action;
 static Action action;                       // what the held button is doing to a frame
 static DeskWindow *actedOn;
 static uint32_t actionButton;
@@ -98,7 +99,7 @@ static int titleHeight(const DeskWindow *window) { return isBare(window) ? 0 : i
 static int fullHeight(const DeskWindow *window) { return window->contents.height + titleHeight(window); }   // rolled up or not
 static int shownHeight(const DeskWindow *window) { return window->height + window->lagHeight; }
 // Whether it is there to be pointed at, snapped to and joined.
-static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden; }
+static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden && !window->isMinimized; }
 
 static int limited(int value, int least, int most) { return value > most ? most : value < least ? least : value; }
 
@@ -132,6 +133,18 @@ static void tellAbout(const char *name) {
     write(programWatcher->channel, &message, sizeof message);
 }
 
+// Where a window is that the dock shows, or no longer does.
+static void tellMinimized(const DeskWindow *window) {
+    struct WindowMessage message = { .kind = WindowMinimized, .value = window->serial, .detail = window->isMinimized };
+    if (!programWatcher || !window->client) return;
+    strlcpy(message.text, window->client->name, sizeof message.text);
+    write(programWatcher->channel, &message, sizeof message);
+    if (!window->isMinimized) return;
+    message.kind = WindowMinimizedTitle;
+    memcpy(message.text, window->title, sizeof message.text);
+    write(programWatcher->channel, &message, sizeof message);
+}
+
 // Someone is at work with the program whose window this is.
 static void noteUse(const DeskWindow *window) {
     if (!programWatcher || !window || !window->client || !window->client->name[0]) return;
@@ -152,7 +165,7 @@ static char firstPrograms[128];                 // the names of those still to b
 static uint32_t firstProgramStart;
 
 // The windows of the last time, back to front. Until they are all there nothing is kept.
-typedef struct { char name[WINDOW_LONGEST_TITLE + 1]; int x, y, width, height, isShaded; char *argument; DeskWindow *window; int isBack; } LastWindow;
+typedef struct { char name[WINDOW_LONGEST_TITLE + 1]; int x, y, width, height, isShaded, isMinimized; char *argument; DeskWindow *window; int isBack; } LastWindow;
 static LastWindow *lastWindows;
 static int lastWindowCount, nextLastWindow, isComingBack;
 static void finishComingBack(void);
@@ -200,6 +213,56 @@ static void damageWindow(const DeskWindow *window) {
     if (window->isHidden) return;
     damage((Rectangle){ window->x + window->lagX - SHADOW_REACH, window->y + window->lagY - SHADOW_REACH,
                         window->width + 2 * SHADOW_REACH, shownHeight(window) + 2 * SHADOW_REACH + SHADOW_DROP });
+}
+
+// MARK: - Sounds
+
+enum SoundKind { SoundRollUp, SoundRollDown, SoundLink, SoundUnlink, SoundMinimize, SoundRestore, SoundBeep, SoundKindCount };
+typedef struct { _Alignas(4) uint8_t bytes[32768]; ssize_t byteCount; } Sound;  // a .snd file as /dev/sound wants its samples
+static Sound sounds[SoundKindCount];
+static int soundDevice;
+
+// Without the file the sound is silence.
+static void loadSound(enum SoundKind kind, const char *name) {
+    char path[64];
+    snprintf(path, sizeof path, "/System/Sounds/%s.snd", name);
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    sounds[kind].byteCount = file < 0 ? 0 : read(file, sounds[kind].bytes, sizeof sounds[kind].bytes);
+    if (file >= 0) close(file);
+}
+
+static void loadBeep(void) {
+    char name[32];
+    snprintf(name, sizeof name, "Beep%s", beepName(systemSettings.beep));
+    loadSound(SoundBeep, name);
+}
+
+static void prepareSounds(void) {
+    static const char *const names[SoundBeep] = { "ShadeUp", "ShadeDown", "Link", "Unlink", "Minimize", "Restore" };
+    soundDevice = open("/dev/sound", O_WRONLY | O_CLOEXEC);
+    for (int kind = 0; kind < SoundBeep; kind++) loadSound((enum SoundKind)kind, names[kind]);
+    loadBeep();
+}
+
+// As loud as the volume says, whose square is closer to what the ear makes of it.
+static void soundOut(enum SoundKind kind) {
+    static uint8_t samples[sizeof sounds[0].bytes];
+    const Sound *sound = &sounds[kind];
+    int loudness = systemSettings.volume * systemSettings.volume;
+    ssize_t start = (ssize_t)bigEndian(((const uint32_t *)sound->bytes)[1]), length = 0;    // after the header, which says where it ends
+    if (!loudness) return;
+    for (ssize_t index = start; index + 1 < sound->byteCount; index += 2) {
+        int sample = (int16_t)(sound->bytes[index] << 8 | sound->bytes[index + 1]) * loudness / 10000;
+        samples[length++] = (uint8_t)(sample >> 8);
+        samples[length++] = (uint8_t)sample;
+    }
+    if (length) write(soundDevice, samples, (size_t)length);
+}
+
+static void playSound(enum SoundKind kind) {
+    int isOn = kind == SoundBeep ? systemSettings.hasBeeps : kind <= SoundRollDown ? systemSettings.hasShadeSounds
+        : kind <= SoundUnlink ? systemSettings.hasLinkSounds : systemSettings.hasMinimizeSounds;
+    if (isOn) soundOut(kind);
 }
 
 // MARK: - Joined windows
@@ -263,7 +326,9 @@ static int mayJoin(const DeskWindow *window, const DeskWindow *other) {
     return window != other && isPresent(other) && !isBare(window) && layerOf(window) == layerOf(other) && (!isMenu(window) || window->client == other->client);
 }
 
-static void joinTouching(DeskWindow *window) {
+// Whether it has joined any.
+static int joinTouching(DeskWindow *window) {
+    int hasJoined = 0;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *other = windows[index];
         Rectangle seam;
@@ -272,12 +337,17 @@ static void joinTouching(DeskWindow *window) {
         if (glowCount < GLOW_LIMIT) glows[glowCount++] = (Glow){ seam, x51Milliseconds() };
         drawTitle(window);
         drawTitle(other);
+        hasJoined = 1;
     }
+    return hasJoined;
 }
 
-static void dropBrokenLinks(void) {
+// Whether there were any.
+static int dropBrokenLinks(void) {
     Rectangle seam;
+    int countBefore = linkCount;
     for (int index = linkCount - 1; index >= 0; index--) if (!findSeam(links[index].first, links[index].second, &seam)) removeLink(index);
+    return linkCount != countBefore;
 }
 
 // MARK: - Frames
@@ -286,7 +356,12 @@ static void drawDisc(const Surface *target, int centerX, int centerY, int radius
     fill(target, centerX - radius, centerY - radius, radius * 2, radius * 2, color)->cornerRadius = (uint32_t)radius;
 }
 
-static int detachCenter(const DeskWindow *window) { return window->width - 19; }
+// Not on a window of the dock itself, which could not show it.
+static int hasMinimize(const DeskWindow *window) { return layerOf(window) == 0 && !(window->style & WindowStyleStays) && window->client && window->client->name[0]; }
+
+static int minimizeCenter(const DeskWindow *window) { return window->width - 18; }
+
+static int detachCenter(const DeskWindow *window) { return window->width - (hasMinimize(window) ? 46 : 19); }
 
 static int closeCenter(const DeskWindow *window) { return isMenu(window) ? window->width - 15 : 18; }
 
@@ -302,7 +377,6 @@ static void drawMenuTitle(DeskWindow *window) {
         int isSunk = actedOn == window && action == ActionClose;
         drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 7, COLOR_EDGE);
         drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 6, isSunk ? 0xFFB5413A : 0xFFE8685F);
-        drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 2, 0xFF2A3446);
     }
     damageWindow(window);
 }
@@ -318,22 +392,26 @@ static void drawTitle(DeskWindow *window) {
     drawGradient(frame, 0, 0, window->width, TITLE_HEIGHT, top, bottom);
     fill(frame, 0, TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     int inset = (width - textWidth(&boldFont, window->title)) / 2;
-    setClip((Rectangle){ left + 6, 0, width - 12, TITLE_HEIGHT });
+    setClip((Rectangle){ left + 6, 0, width - 12 - (isLinked(window) && hasMinimize(window) ? 26 : 0), TITLE_HEIGHT });
     drawText(&boldFont, frame, left + (inset < 8 ? 8 : inset), (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB);
     clearClip();
     if (!(window->style & WindowStyleStays)) {
         int isSunk = actedOn == window && action == ActionClose;
         drawDisc(frame, 18, TITLE_HEIGHT / 2, 8, COLOR_EDGE);
         drawDisc(frame, 18, TITLE_HEIGHT / 2, 7, isSunk ? 0xFFB5413A : isFocused ? 0xFFE8685F : 0xFF596579);
-        drawDisc(frame, 18, TITLE_HEIGHT / 2, 3, isSunk ? 0xFF6A1F1B : 0xFF2A3446);
+    }
+    if (hasMinimize(window)) {
+        int isSunk = actedOn == window && action == ActionMinimize;
+        drawDisc(frame, minimizeCenter(window), TITLE_HEIGHT / 2, 8, COLOR_EDGE);
+        drawDisc(frame, minimizeCenter(window), TITLE_HEIGHT / 2, 7, isSunk ? 0xFF6478B4 : isFocused ? COLOR_SLATE_BLUE : 0xFF596579);
     }
     if (isLinked(window)) { // two rings, through each other
         int center = detachCenter(window);
         for (int side = -4; side <= 4; side += 8) {
-            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 6, COLOR_ACCENT_WARM);
+            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 6, COLOR_SLATE_BLUE);
             drawDisc(frame, center + side, TITLE_HEIGHT / 2, 4, isHeld ? 0xFF2F6BAB : isFocused ? 0xFF437AB6 : 0xFF293242);
         }
-        fill(frame, center - 4, TITLE_HEIGHT / 2 - 1, 8, 2, COLOR_ACCENT_WARM);
+        fill(frame, center - 4, TITLE_HEIGHT / 2 - 1, 8, 2, COLOR_SLATE_BLUE);
     }
     damageWindow(window);
 }
@@ -440,11 +518,45 @@ static void focusOn(DeskWindow *window) {
     if (window && window->client) tellAbout(window->client->name);
 }
 
+static DeskWindow *frontWindow(void) {
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !windows[index]->isMinimized && layerOf(windows[index]) <= 0) return windows[index];
+    return NULL;
+}
+
+// Puts the window in the dock, without those joined to it.
+static void minimizeWindow(DeskWindow *window) {
+    playSound(SoundMinimize);
+    unlinkWindow(window);
+    window->isMinimized = 1;
+    window->phase = systemSettings.hasMovement ? PhaseLeaving : PhaseSteady;
+    window->phaseStart = x51Milliseconds();
+    damageWindow(window);
+    window->isHidden = !systemSettings.hasMovement;
+    if (underPointer == window) underPointer = NULL;
+    if (focused == window) focusOn(frontWindow());
+    tellMinimized(window);
+}
+
+static void beginOpening(DeskWindow *window) {
+    window->phaseStart = x51Milliseconds();
+    window->phase = isBare(window) || !systemSettings.hasMovement ? PhaseSteady : PhaseOpening;    // or it makes its own entrance
+}
+
+static void bringFromDock(DeskWindow *window) {
+    playSound(SoundRestore);
+    window->isMinimized = window->isHidden = 0;
+    beginOpening(window);
+    damageWindow(window);
+    joinTouching(window);
+    tellMinimized(window);
+}
+
 // Brings the window forward with everything joined to it, itself in front of them all.
 // Panels and menus stay above the windows.
 static void bringForward(DeskWindow *window) {
     DeskWindow *ordered[WINDOW_LIMIT];
     int count = 0;
+    if (window->isMinimized) bringFromDock(window);
     markGroup(window);
     for (int layer = -1; layer < 3; layer++) {
         for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && !windows[index]->isMarked) ordered[count++] = windows[index];
@@ -485,6 +597,12 @@ static void beginClosing(DeskWindow *window) {
     if (carry.over == window) carry.over = NULL;
     if (carry.source == window) stopCarrying();
     unlinkWindow(window);
+    if (window->isMinimized) {
+        damageWindow(window);
+        window->isHidden = 1;
+        window->isMinimized = 0;
+        tellMinimized(window);
+    }
     window->phase = PhaseClosing;
     window->phaseStart = x51Milliseconds() - (systemSettings.hasMovement ? 0 : CLOSING_MILLISECONDS);
     const Client *client = window->client;
@@ -502,7 +620,7 @@ static void beginClosing(DeskWindow *window) {
     for (int index = 0; index < lastWindowCount; index++) if (lastWindows[index].window == window) lastWindows[index].window = NULL;
     if (focused != window) return;
     focused = NULL;
-    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && layerOf(windows[index]) <= 0) { focusOn(windows[index]); break; }
+    focusOn(frontWindow());
     updateMenus();
 }
 
@@ -534,13 +652,13 @@ static void endClient(Client *client) {
 
 // Brings the windows of every program with this name forward in the order they are in. If
 // one has the focus already, the one furthest back comes to the front instead. A program with
-// only a desktop is asked for a window.
+// only a desktop is asked for a window. Minimized ones stay in the dock unless there are no others.
 static void activateProgram(const char *name) {
     DeskWindow *found[WINDOW_LIMIT];
     int count = 0, isInFront = focused && focused->client && strcmp(focused->client->name, name) == 0;
-    for (int index = 0; index < windowCount; index++) {
+    for (int minimized = 0; minimized < 2 && count == 0; minimized++) for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
-        if (window->client && layerOf(window) == 0 && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0) found[count++] = window;
+        if (window->client && layerOf(window) == 0 && window->phase != PhaseClosing && window->isMinimized == minimized && strcmp(window->client->name, name) == 0) found[count++] = window;
     }
     for (int index = 0; index < windowCount && count == 0; index++) {
         DeskWindow *window = windows[index];
@@ -549,15 +667,15 @@ static void activateProgram(const char *name) {
         sendTo(window, (struct WindowMessage){ .kind = WindowReopenWanted });
         return;
     }
-    if (isInFront && count > 1) count = 1;
+    if (isInFront && count > 1 && !found[0]->isMinimized) count = 1;
     for (int index = 0; index < count; index++) bringForward(found[index]);
 }
 
 // MARK: - The desktop of the last time
 //
 // .desktop/Desktop in the user's home has a line for each window that can come back, back to
-// front: its program, where it is, how large its contents are, whether it is rolled up, and
-// the program's argument, which goes to the end of the line.
+// front: its program, where it is, how large its contents are, whether it is rolled up (1)
+// or minimized (2) or both, and the program's argument, which goes to the end of the line.
 
 #define KEEP_MILLISECONDS 300       // after something has happened; the computer runs on longer than that when it is told to stop
 static int keepsDesktopSoon;
@@ -578,7 +696,7 @@ static char *describeDesktop(void) {
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
         if (!window->client || !window->argument || !window->client->name[0] || window->client->name[strcspn(window->client->name, " /")] || strchr(window->argument, '\n')) continue;
-        length += (size_t)snprintf(text + length, capacity - length, "%s %d %d %d %d %d %s\n", window->client->name, window->x, window->y, window->width, window->contents.height, window->isShaded, window->argument);
+        length += (size_t)snprintf(text + length, capacity - length, "%s %d %d %d %d %d %s\n", window->client->name, window->x, window->y, window->width, window->contents.height, window->isShaded | window->isMinimized << 1, window->argument);
     }
     return text;
 }
@@ -628,6 +746,8 @@ static int loadLastWindows(void) {
         char *rest = line + nameLength;
         for (int index = 0; index < 5; index++) *numbers[index] = (int)strtol(rest, &rest, 10);
         if (*rest != ' ' || !(last->argument = strdup(rest + 1))) continue;
+        last->isMinimized = last->isShaded >> 1 & 1;
+        last->isShaded &= 1;
         lastWindowCount++;
     }
     free(text);
@@ -654,7 +774,7 @@ static void bringBack(DeskWindow *window, LastWindow *last) {
     window->wantedWidth = window->style & WindowStyleResizable ? limited(last->width, WINDOW_SMALLEST, WINDOW_LARGEST) : window->askedWidth;
     window->wantedHeight = window->style & WindowStyleResizable ? limited(last->height, WINDOW_SMALLEST, WINDOW_LARGEST) : window->askedHeight;
     askForSize(window);
-    window->isHidden = window->awaitsSize;
+    window->isHidden = window->awaitsSize || window->isMinimized;
     if (!window->isHidden) joinTouching(window);
 }
 
@@ -667,7 +787,7 @@ static void finishComingBack(void) {
         DeskWindow *window = lastWindows[index].window;
         free(lastWindows[index].argument);
         if (!window) continue;
-        front = window;
+        if (!window->isMinimized) front = window;
         for (int place = indexOf(window); place + 1 < windowCount && layerOf(windows[place + 1]) <= layerOf(window); place++) {
             windows[place] = windows[place + 1];
             windows[place + 1] = window;
@@ -737,7 +857,10 @@ static void moveGroupTo(int x, int y) {
     }
 }
 
+static int partsWhenMoved;      // taken out of its group, but still where it was
+
 static void beginDrag(DeskWindow *window, int isAlone) {
+    partsWhenMoved = isAlone && isLinked(window);
     if (isAlone) unlinkWindow(window);
     markGroup(window);
     action = ActionDrag;
@@ -787,6 +910,7 @@ static void continueDrag(void) {
     }
     snapX = newSnapX;
     snapY = newSnapY;
+    if (partsWhenMoved && (x + snapX != actedOn->x || y + snapY != actedOn->y)) { partsWhenMoved = 0; playSound(SoundUnlink); }
     moveGroupTo(x + snapX, y + snapY);
 }
 
@@ -796,9 +920,10 @@ static void finishDrag(void) {
     actedOn = NULL;
     markGroup(window);
     DeskWindow *moved[WINDOW_LIMIT];
-    int count = 0;
+    int count = 0, hasJoined = 0;
     for (int index = 0; index < windowCount; index++) if (windows[index]->isMarked) moved[count++] = windows[index];
-    for (int index = 0; index < count; index++) joinTouching(moved[index]);
+    for (int index = 0; index < count; index++) hasJoined |= joinTouching(moved[index]);
+    if (hasJoined && !partsWhenMoved) playSound(SoundLink);
     for (int index = 0; index < count; index++) {
         if (isMenu(moved[index])) sendTo(moved[index], (struct WindowMessage){ .kind = WindowMoved, .x = moved[index]->x, .y = moved[index]->y });
     }
@@ -841,6 +966,7 @@ static void detachWindow(DeskWindow *window) {
         if (window->y + window->height == other->y) pushY--; else if (other->y + other->height == window->y) pushY++;
     }
     unlinkWindow(window);
+    playSound(SoundUnlink);
     if (!pushX && !pushY) pushX = pushY = 1;    // hemmed in on opposite sides
     int newX = limited(window->x + (pushX > 0) * 24 - (pushX < 0) * 24, 60 - window->width, glass.width - 60);
     int newY = limited(window->y + (pushY > 0) * 24 - (pushY < 0) * 24, 0, glass.height - TITLE_HEIGHT);
@@ -856,35 +982,12 @@ static void detachWindow(DeskWindow *window) {
 
 // MARK: - Rolling up
 
-typedef struct { _Alignas(4) char bytes[8192]; ssize_t byteCount; } Sound;     // a .snd file as /dev/sound wants its samples
-static Sound rollUpSound, rollDownSound;
-static int soundDevice;
-
-// Without the file the sound is silence.
-static void loadSound(Sound *sound, const char *path) {
-    int file = open(path, O_RDONLY | O_CLOEXEC);
-    if (file < 0) return;
-    sound->byteCount = read(file, sound->bytes, sizeof sound->bytes);
-    close(file);
-}
-
-static void playSound(const Sound *sound) {
-    uint32_t start = bigEndian(((const uint32_t *)sound->bytes)[1]);   // after the header, which says where it ends
-    if (sound->byteCount > (ssize_t)start) write(soundDevice, sound->bytes + start, (size_t)sound->byteCount - start);
-}
-
-static void prepareSounds(void) {
-    soundDevice = open("/dev/sound", O_WRONLY | O_CLOEXEC);
-    loadSound(&rollUpSound, "/System/Sounds/ShadeUp.snd");
-    loadSound(&rollDownSound, "/System/Sounds/ShadeDown.snd");
-}
-
 // Rolls the window up into its title, or down again. The program is not told: it goes on
 // drawing, and what it has drawn is there when the window comes down.
 static void toggleShade(DeskWindow *window) {
     int heightBefore = shownHeight(window);
     window->isShaded = !window->isShaded;
-    playSound(window->isShaded ? &rollUpSound : &rollDownSound);
+    playSound(window->isShaded ? SoundRollUp : SoundRollDown);
     damageWindow(window);
     window->height = window->isShaded ? titleHeight(window) : fullHeight(window);
     window->lagHeight = systemSettings.hasMovement ? heightBefore - window->height : 0;
@@ -914,8 +1017,12 @@ static int completesDoubleClick(const DeskWindow *window) {
 static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
 
 static int isSolidAt(const DeskWindow *window, int x, int y) {
-    int scale = window->contents.scale;
-    return !isPanel(window) || bigEndian(((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale]) >> 24 >= WINDOW_SOLID;
+    int scale = window->contents.scale, fromBottom = window->y + window->height - y;
+    if (!isPanel(window)) return 1;
+    uint32_t alpha = bigEndian(((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale]) >> 24;
+    // A dock that hides comes back from the screen's edge, and stays while the pointer is just under it.
+    if (systemSettings.dockHides && fromBottom <= 10) return alpha || fromBottom <= 2;
+    return alpha >= WINDOW_SOLID;
 }
 
 static DeskWindow *windowAt(int x, int y) {
@@ -1009,6 +1116,7 @@ static void pressButton(uint32_t button) {
     if (!window || !isMenu(window)) { // menus left open go away when something else is clicked
         for (int index = 0; index < windowCount; index++) if (windows[index]->style & WindowStyleAttached) sendTo(windows[index], (struct WindowMessage){ .kind = WindowCloseWanted });
     }
+    for (int index = 0; index < windowCount; index++) if (isPanel(windows[index]) && windows[index] != window) sendTo(windows[index], (struct WindowMessage){ .kind = WindowCloseWanted });
     if (!window) return;
     bringForward(window);
     noteUse(window);
@@ -1016,6 +1124,7 @@ static void pressButton(uint32_t button) {
     int fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
     if (pointerY < window->y + titleHeight(window)) {
         if (button == 0 && isOver(closeCenter(window), window) && !(window->style & WindowStyleStays)) { action = ActionClose; actedOn = window; drawTitle(window); }
+        else if (button == 0 && hasMinimize(window) && isOver(minimizeCenter(window), window)) { action = ActionMinimize; actedOn = window; drawTitle(window); }
         else if (button == 0 && !isMenu(window) && isLinked(window) && isOver(detachCenter(window), window)) { action = ActionDetach; actedOn = window; }
         else if (button == 0 && completesDoubleClick(window)) toggleShade(window);
         else if (window->style & WindowStyleAttached) beginDrag(window, 0);     // torn off once it has moved a little
@@ -1058,10 +1167,13 @@ static void releaseButton(uint32_t button) {
     if (finished == ActionClose) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(closeCenter(window), window)) sendTo(window, (struct WindowMessage){ .kind = WindowCloseWanted });
+    } else if (finished == ActionMinimize) {
+        drawTitle(window);
+        if (isInside(window, pointerX, pointerY) && isOver(minimizeCenter(window), window)) minimizeWindow(window);
     } else if (finished == ActionDetach) {
         if (isInside(window, pointerX, pointerY) && isOver(detachCenter(window), window)) detachWindow(window);
-    } else {
-        joinTouching(window);
+    } else if (joinTouching(window)) {
+        playSound(SoundLink);
     }
 }
 
@@ -1116,11 +1228,6 @@ static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown)
     menu->isHidden = !focused || focused->client != menu->client;
 }
 
-static void beginOpening(DeskWindow *window) {
-    window->phaseStart = x51Milliseconds();
-    window->phase = isBare(window) || !systemSettings.hasMovement ? PhaseSteady : PhaseOpening;    // or it makes its own entrance
-}
-
 static int openWindowFor(Client *client, const struct WindowMessage *message) {
     DeskWindow *hangsFrom = message->detail & WindowStyleAttached ? findWindow(client, message->detail >> 16) : NULL;
     if (message->detail & WindowStyleAttached && !(hangsFrom && isMenu(hangsFrom) && message->detail & WindowStyleMenu)) return -X51ErrorInvalid;
@@ -1135,6 +1242,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     if (window->style & WindowStyleRemembered) { window->argument = client->argument; client->argument = NULL; }
     LastWindow *last = findLastWindow(window);
     window->isShaded = last && last->isShaded;
+    window->isMinimized = last && last->isMinimized;
     beginOpening(window);
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
@@ -1162,8 +1270,9 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
     windows[position] = window;
     if (last) bringBack(window, last);
+    if (window->isMinimized) tellMinimized(window);
     damageWindow(window);
-    if (layerOf(window) == 0 && action == ActionNone && !captured) focusOn(window);
+    if (layerOf(window) == 0 && !window->isMinimized && action == ActionNone && !captured) focusOn(window);
     // One program may open several; the next is started after the one that was waited for.
     if (layerOf(window) <= 0 && (!isComingBack || nextLastWindow == 0 || lastWindows[nextLastWindow - 1].isBack)) startNextProgram();
     return 0;
@@ -1209,9 +1318,10 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowList) { listWindows(client, message->value == 1); return 0; }
     if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
     if (message->kind == WindowSettingsChanged) {
-        int backdropBefore = systemSettings.backdrop;
+        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep;
         loadSystemSettings();
         if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
+        if (systemSettings.beep != beepBefore) loadBeep();
         tellEveryone(message);
         return 0;
     }
@@ -1221,6 +1331,12 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowWatchPrograms) {
         programWatcher = client;
         for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel >= 0) tellAbout(clients[index].name);
+        for (int index = 0; index < windowCount; index++) if (windows[index]->isMinimized) tellMinimized(windows[index]);
+        return 0;
+    }
+    if (message->kind == WindowBeep) { if (message->value) soundOut(SoundBeep); else playSound(SoundBeep); return 0; }
+    if (message->kind == WindowRestore) {
+        for (int index = 0; index < windowCount; index++) if (windows[index]->isMinimized && windows[index]->serial == message->value) { bringForward(windows[index]); break; }
         return 0;
     }
     if (!window) return -X51ErrorNotFound;
@@ -1230,19 +1346,22 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     case WindowRaise: bringForward(window); break;
     case WindowWatchSight: window->watchesSight = 1; break;
     case WindowCarry: status = beginCarrying(window, message); break;
-    case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); break;
+    case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); if (window->isMinimized) tellMinimized(window); break;
     case WindowContents:
         status = adoptContents(window, message->value, message->width, message->height);
         // The program has given it up already for one of another scale, which comes next.
         if (status == -X51ErrorNotFound) return 0;
         window->awaitsSize = 0;
-        if (status == 0 && window->isHidden && !isMenu(window)) { // as large as it was the last time
+        if (status == 0 && window->isHidden && !window->isMinimized && !isMenu(window)) { // as large as it was the last time
             window->isHidden = 0;
             beginOpening(window);
             damageWindow(window);
             joinTouching(window);
         }
-        if (status == 0) { dropBrokenLinks(); askForSize(window); }
+        if (status == 0) {
+            if (dropBrokenLinks() && action == ActionResize) playSound(SoundUnlink);
+            askForSize(window);
+        }
         break;
     case WindowChanged:
         status = takeContents(window, (Rectangle){ limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST),
@@ -1318,7 +1437,7 @@ static void drawDeskWindow(const DeskWindow *window) {
     }
     int presence = 256;
     if (window->phase == PhaseOpening) presence = progressOf(window->phaseStart, OPENING_MILLISECONDS);
-    if (window->phase == PhaseClosing) presence = 256 - progressOf(window->phaseStart, CLOSING_MILLISECONDS);
+    if (window->phase == PhaseClosing || window->phase == PhaseLeaving) presence = 256 - progressOf(window->phaseStart, CLOSING_MILLISECONDS);
     uint32_t shadowOpacity = window == focused ? 165 : isMenu(window) ? 125 : 95;
     if (presence == 256) {
         drawShadow(frame, shadowOpacity);
@@ -1361,6 +1480,7 @@ static int animate(void) {
         damageWindow(window);
         if (window->phase == PhaseOpening && now - window->phaseStart >= OPENING_MILLISECONDS) window->phase = PhaseSteady;
         else if (window->phase == PhaseClosing && now - window->phaseStart >= CLOSING_MILLISECONDS) discardWindow(window);
+        else if (window->phase == PhaseLeaving && now - window->phaseStart >= CLOSING_MILLISECONDS) { window->phase = PhaseSteady; window->isHidden = 1; }
     }
     for (int index = glowCount - 1; index >= 0; index--) {
         Rectangle seam = glows[index].seam;

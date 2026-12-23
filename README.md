@@ -88,7 +88,8 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
 * Double-click a title to roll the window up into it, and again to roll it down. Rolled up it is moved, snapped, joined and closed like any other, and its program goes on working. Menus roll up the same way, the main menu too. Both ways make a short swish, from MacXT's Window Shade (`X51/Files/System/Sounds`).
-* The bottom right corner resizes; the red dot closes.
+* The bottom right corner resizes; the red button at the left of the title closes. The slate blue one at the right minimizes the window into the dock, without those joined to it. It is still there after a restart.
+* Joining windows and parting them, and minimizing them and bringing them back, have a short sound each. The Sound tab of Settings turns them off.
 * `windows` lists them from any shell; `windows -m` lists the menus in sight.
 
 ### Menus
@@ -101,8 +102,11 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 ### Dock
 
 * The programs in `/Apps`, the most used first. Working in a program earns it points, starting it from the dock a few more, and the points fade a little every day. A program that has clearly overtaken another rises and passes over it to its new place, but never while the pointer is on the dock.
-* The line under an icon shows the program's share of the use, in amber while it runs.
+* The line under an icon shows the program's share of the use, in slate blue while it runs.
 * Click to start a program or bring its windows forward; click again for the next of them. The right button starts one more.
+* Minimized windows stand between the divider and the power switch, each as a small window with its program's icon. Click one to bring it back; clicking the program does too when it has no other window open.
+* Drag the divider after the programs up or down to make the dock larger or smaller.
+* Click the divider with the right button for Turn Hiding On: the dock then stays under the bottom edge of the screen and comes up when the pointer goes there. Turn Hiding Off is in the same place.
 * The switch at the end restarts the machine or turns it off.
 
 ### Files
@@ -126,6 +130,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * Unsaved text is kept as a draft every second. After quitting, a crash or a power cut it is back the next time the Editor starts. Saving replaces the file in one step.
 * If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
+* Its Sound tab has the volume of all sounds, the beep, one of six, and a switch for each kind of sound: beeps, linking and unlinking, minimizing and expanding, and the window shade. Notices beep, and so does the bell character in a Terminal. Except for the window shade's the sounds are made at build time (`X51/Tools/buildsounds.c`). What a web page plays has its own volume.
 * The other tabs have the backdrop, how far windows snap, the dock in the order of use or of names, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 * The desktop is remembered: the windows open at the end come back at the next start, in the same places, sizes and order, with their folders, texts and web pages. A Terminal comes back with a new shell. "Remember the desktop" on the Startup tab turns this off; then the programs chosen there start instead. The list is `/Home/.desktop/Desktop`. The Mach5's own window on the Mac comes back where it was too.
 

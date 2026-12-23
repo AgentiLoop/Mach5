@@ -75,9 +75,9 @@ final class ScreenTests: DesktopTestCase {
         try move("Clock", toX: 470, y: try window("Clock", computer).y + 30, computer)
         XCTAssertEqual(try window("Terminal", computer).x, 370)
 
-        // The rings at the end of the title part them.
+        // The rings near the end of the title part them.
         let joined = try window("Clock", computer)
-        try computer.click(x: joined.right - 19, y: joined.y + 16)
+        try computer.click(x: joined.right - 46, y: joined.y + 16)
         try computer.run(Mach5Computer.coreFrequency / 2)
         let parted = try window("Clock", computer)
         XCTAssertNotEqual(parted.group, try window("Terminal", computer).group)
@@ -162,6 +162,90 @@ final class ScreenTests: DesktopTestCase {
         // Half a sample is refused.
         _ = try output(of: "echo ab > /dev/sound", computer)
         XCTAssertEqual(played.count, 4)
+    }
+
+    /// What is done to windows has its sounds, which Settings turns off, makes quieter and chooses.
+    func testSettingsHasTheSoundsTheirVolumeAndTheBeep() throws {
+        var played: [[Int16]] = []
+        let computer = try startedComputer { $0.chime.onPlay = { played.append($0) } }
+        func sound(_ name: String) throws -> [Int16] {
+            let file = [UInt8](try Data(contentsOf: Self.buildFolder.appendingPathComponent("Root/System/Sounds/\(name).snd")))
+            return stride(from: 28, to: file.count, by: 2).map { Int16(bitPattern: UInt16(file[$0]) << 8 | UInt16(file[$0 + 1])) }
+        }
+        func expect(_ names: String..., line: UInt = #line) throws {
+            XCTAssertTrue(try played == names.map(sound), "\(played.count) sounds, not \(names)", line: line)
+            played = []
+        }
+        let monitor = try window("Monitor", computer)
+        try click((monitor.x + 18, monitor.y + 16), computer)
+        try move("Terminal", toX: 20, y: 200, computer)
+        try expect()
+        let terminal = try window("Terminal", computer)
+        func join() throws { try move("Clock", toX: terminal.right + 5, y: terminal.y, button: 1, computer) }
+        func part() throws { let clock = try window("Clock", computer); try click((clock.right - 46, clock.y + 16), computer) }
+        func minimize() throws { let clock = try window("Clock", computer); try click((clock.right - 18, clock.y + 16), computer) }
+        func expand() throws { try click((Self.dockSlots[7].x - 36, Self.dockSlots[7].y), computer) }
+        try join()
+        try expect("Link")
+        // A press that moves nothing is silent; taken straight out it parts, and rolling up has its own sound only.
+        let joined = try window("Clock", computer).handle
+        try computer.dragPointer(from: joined, to: joined, button: 1)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        try expect()
+        try move("Clock", toX: terminal.right + 80, y: terminal.y + 60, button: 1, computer)
+        try expect("Unlink")
+        try join()
+        try part()
+        try expect("Link", "Unlink")
+        try minimize()
+        try expand()
+        try expect("Minimize", "Restore")
+
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        try move("Settings", toX: 380, y: 60, computer)
+        played = []
+        let settings = try window("Settings", computer)
+        func choose(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
+        try showPage(.sound, of: settings, computer)
+        for (number, name) in ["Bell", "Drop", "Chirp", "Knock", "Chime", "Horn"].enumerated() {
+            try choose(20 + number % 3 * 164 + 60, 132 + number / 3 * 36 + 14)
+            try expect("Beep" + name)
+        }
+        // Half the volume is a quarter of the samples.
+        try choose(190 + 120, 74)
+        XCTAssertTrue(try played == [sound("BeepHorn").map { Int16(Int($0) * 2500 / 10000) }])
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System volume", computer).contains("50"))
+        played = []
+        try choose(180, 74)
+        try expect()
+        try choose(190 + 240, 74)
+        try expect("BeepHorn")
+
+        // Each kind has its switch.
+        for row in 0..<4 { try choose(40, 238 + row * 33 + 14) }
+        let kept = try output(of: "attr /Home/.desktop/System", computer)
+        for name in ["hasBeeps", "hasLinkSounds", "hasMinimizeSounds", "hasShadeSounds"] { XCTAssertTrue(kept.contains("\(name): 0"), kept) }
+        try click((settings.x + 18, settings.y + 16), computer)
+        try join()
+        try part()
+        try minimize()
+        try expand()
+        try doubleClick(terminal.handle, computer)
+        try expect()
+    }
+
+    /// A bell character in what a program prints beeps. Any file of samples has some.
+    func testTheTerminalBeepsForTheBell() throws {
+        var played: [[Int16]] = []
+        let computer = try startedComputer { $0.chime.onPlay = { played.append($0) } }
+        try computer.typeOnKeyboard("ls /System\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(played.count, 0)
+        try computer.typeOnKeyboard("cat /System/Sounds/BeepHorn.snd\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertGreaterThan(played.count, 0)
+        XCTAssertLessThan(played.count, 40, "a beep for every bell")
     }
 
     func testJoinedWindowsPartWhenOneRollsUpAndJoinAgain() throws {
@@ -262,6 +346,100 @@ final class ScreenTests: DesktopTestCase {
         try click(window("Terminal", computer).handle, computer)
         try click((1000, 700), computer)
         XCTAssertEqual(try title(inFront: computer), "Monitor")
+    }
+
+    func testAWindowIsMinimizedIntoTheDockAndComesBack() throws {
+        let computer = try startedComputer()
+        // With one window in it the dock is a slot wider, and everything moves half a slot left.
+        let kept = (x: Self.dockSlots[7].x - 36, y: Self.dockSlots[7].y)
+        func minimize(_ title: String) throws {
+            let window = try window(title, computer)
+            try click((window.right - 18, window.y + 16), computer)
+        }
+        let terminal = try window("Terminal", computer)
+        try minimize("Terminal")
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor"])
+        XCTAssertNotNil(try title(inFront: computer))
+        try click(kept, computer)
+        let back = try window("Terminal", computer)
+        XCTAssertEqual([back.x, back.y, back.width, back.height, back.number], [terminal.x, terminal.y, terminal.width, terminal.height, terminal.number])
+        XCTAssertTrue(back.isFocused)
+        // The program's own place in the dock brings it back too.
+        try minimize("Terminal")
+        try click((Self.dockSlots[6].x - 36, Self.dockSlots[6].y), computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        // The dock is as it was, and the switch is where it was.
+        try click(Self.dockSlots[7], computer)
+        XCTAssertEqual(try title(inFront: computer), "Power")
+    }
+
+    func testTheDividerScalesTheDock() throws {
+        let computer = try startedComputer()
+        // The divider is 7 points before the power switch's place: 36 before its middle.
+        let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y)
+        try drag(divider, (divider.x, divider.y - 28), computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("84"))
+        // Half as large again, about the middle of the screen.
+        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 3 / 2, 730) }
+        try click(slot(1), computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+        try click(slot(6), computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        // Down again, further than it goes.
+        let larger = (x: 640 + (divider.x - 640) * 3 / 2, y: 730)
+        try drag(larger, (larger.x, 799), computer)
+        let size = try output(of: "attr /Home/.desktop/System dockIconSize", computer)
+        XCTAssertTrue(size.contains("24"), size)
+        try click((640 + (Self.dockSlots[1].x - 640) * 24 / 56, 775), computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+    }
+
+    func testTheDockHidesAndComesBackFromTheEdge() throws {
+        let computer = try startedComputer()
+        let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y), item = (x: divider.x, y: 686)
+        // The first icons; the pointer, which is in the picture, stays away from them.
+        func dock() -> [UInt8] { part(picture(computer), x: 345, y: 716, width: 280, height: 60) }
+        func menu() -> [UInt8] { part(picture(computer), x: 810, y: 674, width: 90, height: 24) }
+        func point(_ x: Int, _ y: Int) throws {
+            computer.input.movePointer(x: x, y: y)
+            try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        }
+        func openMenu() throws {
+            try computer.dragPointer(from: divider, to: divider, button: 1)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+        }
+        try point(640, 100)
+        let shown = dock(), withoutMenu = menu()
+        // A click elsewhere closes the menu.
+        try openMenu()
+        XCTAssertFalse(menu() == withoutMenu)
+        try click(window("Terminal", computer).handle, computer)
+        XCTAssertTrue(menu() == withoutMenu)
+
+        try openMenu()
+        try click(item, computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockHides", computer).contains("1"))
+        try point(640, 100)
+        let hidden = dock()
+        XCTAssertFalse(hidden == shown)
+        // Where it was the pointer now goes through; from the edge it comes back, and stays.
+        try point(700, 745)
+        XCTAssertTrue(dock() == hidden)
+        try point(700, 799)
+        XCTAssertFalse(dock() == hidden)
+        try point(700, 795)
+        XCTAssertFalse(dock() == hidden)
+        try click(Self.dockSlots[1], computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+        try point(640, 100)
+        XCTAssertTrue(dock() == hidden)
+
+        try point(700, 799)
+        try openMenu()
+        try click(item, computer)
+        try point(640, 100)
+        XCTAssertFalse(dock() == hidden)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockHides", computer).contains("0"))
     }
 
     func testThePowerSwitchAsksAndSwitchesOff() throws {

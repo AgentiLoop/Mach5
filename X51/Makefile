@@ -45,7 +45,7 @@ FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridia
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
-all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program
+all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
@@ -55,6 +55,12 @@ $(BUILD)/buildicons: Tools/buildicons.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
 $(BUILD)/Icons/Program: $(BUILD)/buildicons
+	@rm -rf $(@D) && mkdir -p $(@D)
+	$< $(@D)
+$(BUILD)/buildsounds: Tools/buildsounds.c
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
+$(BUILD)/Sounds/BeepBell.snd: $(BUILD)/buildsounds
 	@rm -rf $(@D) && mkdir -p $(@D)
 	$< $(@D)
 $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7 1

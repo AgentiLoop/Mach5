@@ -55,6 +55,11 @@ void tellServer(enum WindowMessageKind kind, const char *text) {
     sendMessage(&message);
 }
 
+void beep(void) { sendMessage(&(struct WindowMessage){ .kind = WindowBeep }); }
+void tryBeep(void) { sendMessage(&(struct WindowMessage){ .kind = WindowBeep, .value = 1 }); }
+
+void restoreWindow(uint32_t serial) { sendMessage(&(struct WindowMessage){ .kind = WindowRestore, .value = serial }); }
+
 static void (*programsHeard)(const struct WindowMessage *message);
 
 void watchPrograms(void (*heard)(const struct WindowMessage *message)) {
@@ -352,7 +357,7 @@ static void handleMessage(const struct WindowMessage *message) {
         return;
     }
     if (message->kind == WindowSettingsChanged) { loadSystemSettings(); if (settingsHeard) settingsHeard(); return; }
-    if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
+    if (message->kind == WindowProgram || message->kind == WindowProgramUsed || message->kind == WindowMinimized || message->kind == WindowMinimizedTitle) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;
     while (window && window->number != message->window) window = window->next;
     if (!window) return;

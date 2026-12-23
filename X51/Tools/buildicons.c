@@ -191,7 +191,7 @@ static void drawSettings(void) {
     for (int row = 0; row < 3; row++) {
         double y = 18 + row * 13.5;
         line(14, y, 50, y, 4.6, paint(0x131A26, 0.8));
-        line(14, y, places[row], y, 3.2, paint(row == 1 ? 0x7CC0FF : 0xF2B95A, 1));
+        line(14, y, places[row], y, 3.2, paint(row == 1 ? 0x7CC0FF : 0x9FB3EA, 1));
         box(places[row] - 5.5, y - 5, 11, 11.5, 5, paint(0x000000, 0.4), paint(0x000000, 0.4));
         box(places[row] - 5, y - 5.4, 10, 10.6, 5, paint(0xFFFFFF, 1), paint(0xD5DEEA, 1));
     }

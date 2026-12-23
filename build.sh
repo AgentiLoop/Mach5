@@ -18,6 +18,7 @@ for processor in PowerPC Arm64; do
     cp -R X51/Files/. $root/
     cp $build/Fonts/* $root/System/Fonts/
     cp $build/Icons/* $root/System/Icons/
+    cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
@@ -50,4 +51,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>Mach5SystemArm64</key><string>$PWD/$build/Arm64/X51.img</string>
 </dict></plist>
 PLIST
-codesign --force --entitlements Mach5.entitlements --sign - $app 2> /dev/null
+# Signed with a certificate, if there is one, macOS knows the next build as the same app and keeps
+# its permission to use the Documents folder. Ad hoc (-), every build is a new app that asks again.
+identity=$(security find-identity -v -p codesigning | awk '/"Apple Development/ && !found { print $2; found = 1 }')
+codesign --force --timestamp=none --entitlements Mach5.entitlements --sign "${identity:--}" $app 2> /dev/null

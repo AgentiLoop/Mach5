@@ -797,7 +797,7 @@ static void drawDesktop(Window *window) {
         if (!isAtRest(a) || !isAtRest(b) || !areJoined(a, b)) continue;
         Rectangle clasp = claspBetween(a, b);
         fill(surface, clasp.x - 1, clasp.y - 1, clasp.width + 2, clasp.height + 2, COLOR_EDGE)->cornerRadius = 5;
-        drawGradient(surface, clasp.x, clasp.y, clasp.width, clasp.height, 0xFFFFD28A, 0xFFC07F2A)->cornerRadius = 4;
+        drawGradient(surface, clasp.x, clasp.y, clasp.width, clasp.height, 0xFFB4C4F0, 0xFF6478B4)->cornerRadius = 4;
     }
     drawBand(surface, band);
     clearClip();

@@ -20,13 +20,27 @@
 #define GRID_TOP 112
 #define APP_LIMIT 12
 #define REMEMBER_TOP 280
+#define VOLUME_TOP 60
+#define VOLUME_WIDTH 240
+#define BEEP_TOP 132
+#define SOUNDS_TOP 238
 
-enum { PageLook = 1, PageWindows, PageScreen, PageStartup, PageAbout };
-static const char *const pageNames[] = { "Look", "Windows", "Screen", "Startup", "About" };
+enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Startup", "About" };
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[2], *nameButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT];
+static Button *snapButtons[3], *orderButtons[2], *nameButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
+static int shownVolume, isSettingVolume;
+// Which sounds there are: the name of the setting, its label, and what it is now.
+static const struct { const char *name, *label; const int *isOn; } soundKinds[] = {
+    { "hasBeeps", "Beeps", &systemSettings.hasBeeps },
+    { "hasLinkSounds", "Linking and unlinking windows", &systemSettings.hasLinkSounds },
+    { "hasMinimizeSounds", "Minimizing and expanding", &systemSettings.hasMinimizeSounds },
+    { "hasShadeSounds", "Window shade, up and down", &systemSettings.hasShadeSounds }
+};
+#define SOUND_KIND_COUNT 4
+static Button *soundSwitches[SOUND_KIND_COUNT];
 static const int snapReaches[] = { 0, 14, 32 };
 static int startCount;
 
@@ -62,6 +76,9 @@ static void showSettings(void) {
     largeText->isOn = systemSettings.hasLargeText;
     movement->isOn = systemSettings.hasMovement;
     remembering->isOn = systemSettings.remembersDesktop;
+    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index]->isOn = systemSettings.beep == index;
+    for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index]->isOn = *soundKinds[index].isOn;
+    if (!isSettingVolume) shownVolume = systemSettings.volume;
     for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = (int)sizes.sizes[index].width == shownSize.width && (int)sizes.sizes[index].height == shownSize.height;
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
@@ -114,6 +131,20 @@ static void drawAbout(void) {
     drawFact(7, "Layers", text);
 }
 
+static void drawSound(const Surface *surface) {
+    char text[16];
+    int middle = VOLUME_TOP + 14, knob = CHOICES_LEFT + shownVolume * VOLUME_WIDTH / 100;
+    drawHeading(66, "Volume");
+    fill(surface, CHOICES_LEFT - 4, middle - 4, VOLUME_WIDTH + 8, 8, COLOR_EDGE)->cornerRadius = 4;
+    fill(surface, CHOICES_LEFT - 3, middle - 3, knob - CHOICES_LEFT + 6, 6, COLOR_SLATE_BLUE)->cornerRadius = 3;
+    fill(surface, knob - 10, middle - 10, 20, 20, COLOR_EDGE)->cornerRadius = 10;
+    drawGradient(surface, knob - 9, middle - 9, 18, 18, 0xFFFFFFFF, isSettingVolume ? 0xFFFFFFFF : 0xFFC3CEDC)->cornerRadius = 9;
+    if (shownVolume) snprintf(text, sizeof text, "%d%%", shownVolume); else strcpy(text, "Off");
+    drawText(&smallFont, surface, CHOICES_LEFT + VOLUME_WIDTH + 22, middle - smallFont.cellHeight / 2, text, COLOR_INK_QUIET);
+    drawHeading(BEEP_TOP - 26, "Beep");
+    drawHeading(SOUNDS_TOP - 26, "Sounds");
+}
+
 static void drawSettings(Window *shown) {
     fill(&shown->surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
     switch (shown->page) {
@@ -125,6 +156,7 @@ static void drawSettings(Window *shown) {
         drawNote(174, "By use puts what you use most first.");
         drawNote(254, "Off, everything is in its place at once.");
         break;
+    case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
         drawHeading(HEADING_TOP, "Screen size");
         drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "2x draws everything with twice the detail, not smaller." : "You are asked to keep it, or it goes back.");
@@ -147,6 +179,23 @@ static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, in
         if (!isEmpty(intersection(swatchFrame(index), (Rectangle){ x, y, 1, 1 }))) changeNumber("backdrop", index);
     }
 }
+
+// The volume follows the held pointer, and is set and heard when that lets go.
+static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    chooseBackdrop(shown, kind, x, y, button);
+    if (kind == WindowButtonDown && button == 0 && shown->page == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
+    if (!isSettingVolume || kind == WindowPointerLeft) return;
+    int volume = ((x - CHOICES_LEFT) * 100 + VOLUME_WIDTH / 2) / VOLUME_WIDTH;
+    shownVolume = x < CHOICES_LEFT ? 0 : volume > 100 ? 100 : volume;
+    redrawWindow(shown);
+    if (kind != WindowButtonUp || button != 0) return;
+    isSettingVolume = 0;
+    changeNumber("volume", shownVolume);
+    tryBeep();
+}
+
+static void chooseBeep(Window *shown, Button *button) { changeNumber("beep", button->tag); tryBeep(); }
+static void switchSound(Window *shown, Button *button) { changeNumber(soundKinds[button->tag].name, !button->isOn); }
 
 static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (usage == 0x4F) showPage(shown, shown->page + 1);
@@ -258,7 +307,7 @@ int main(void) {
     window->x = 360;
     window->y = 90;
     window->draw = drawSettings;
-    window->pointerEvent = chooseBackdrop;
+    window->pointerEvent = followPointer;
     window->keyPressed = turnPage;
     addTabs(window, pageNames, PageAbout);
     largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
@@ -266,6 +315,8 @@ int main(void) {
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 2; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
+    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * COLUMN_SPACING, BEEP_TOP + index / 3 * 36, COLUMN_WIDTH, beepName(index), index, chooseBeep);
+    for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);
     remembering = addControl(PageStartup, ButtonSwitch, MARGIN, REMEMBER_TOP, 400, "Remember the desktop", 0, switchRemembering);
     for (int index = 0; index < startCount; index++) {
         startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
