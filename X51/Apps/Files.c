@@ -661,7 +661,7 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
         fill(surface, left + 13, top + 1, TILE_WIDTH - 26, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
         fill(surface, left + 15, top + 3, TILE_WIDTH - 30, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
     } else if (entry->isSelected) {
-        fill(surface, left + 14, top + 2, TILE_WIDTH - 28, ICON_SIZE + 7, 0x70305A86)->cornerRadius = 13;
+        fill(surface, left + 14, top + 2, TILE_WIDTH - 28, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
     }
     if (size > 0) {
         struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, entry->icon, surface, centerX - size / 2, iconTop);

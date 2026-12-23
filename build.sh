@@ -35,6 +35,7 @@ for processor in PowerPC Arm64; do
     else
         rm -r $root/System/Examples
     fi
+    find $root -name .DS_Store -delete      # Finder's
     # Made beside the old ones and moved over them: a machine that is running keeps its own.
     "$mach5" create-volume --from $root --image $build/New.img
     mv $build/New.img $build/X51.img

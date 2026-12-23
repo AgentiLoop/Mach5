@@ -574,6 +574,17 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertTrue(try window("About Terminal", computer).isFocused)
     }
 
+    /// The light along the top of menu items and buttons is a color of its own, whatever is behind.
+    func testNothingIsSeenThroughMenusAndButtons() throws {
+        let computer = try startedComputer(), slateBlue: [UInt8] = [0x9F, 0xB3, 0xEA]
+        func color(_ x: Int, _ y: Int) -> [UInt8] { Array(part(picture(computer), x: x, y: y, width: 1, height: 1)[1...]) }
+        let main = try menu("Terminal", computer)
+        for row in 0..<5 { XCTAssertEqual(color(main.x + 40, main.y + 26 + row * 24), slateBlue) }
+        try click(Self.dockSlots[7], computer)
+        let question = try window("Power", computer)
+        XCTAssertTrue((question.y + 32 + 90..<question.y + 32 + 111).contains { color(question.x + 64, $0) == slateBlue })
+    }
+
     func testKeysWithCommandPerformMenuItems() throws {
         let computer = try startedComputer()
         func press(_ usage: UInt32) throws {
