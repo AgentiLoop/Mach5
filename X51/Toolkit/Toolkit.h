@@ -134,7 +134,7 @@ Menu *addSubmenu(Menu *menu, const char *title);
 MenuItem *addMenuItem(Menu *menu, const char *title, char key, void (*action)(MenuItem *item));
 void redrawMenu(Menu *menu);            // after changing an item
 // Once every item is there: shows the menu, and those that were torn off last time.
-void showMainMenu(Menu *menu);
+void showMainMenu(Menu *menu);          // adds Hide to it
 void quitProgram(MenuItem *item);       // for a Quit item
 // Performs the item with that key, if there is one. The toolkit's loop calls this.
 int performMenuKey(uint32_t usage);

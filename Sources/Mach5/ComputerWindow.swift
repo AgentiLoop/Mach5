@@ -200,11 +200,11 @@ final class ComputerView: NSView, PageGlass {
     override func keyDown(with event: NSEvent) { passKey(event, down: true) }
     override func keyUp(with event: NSEvent) { passKey(event, down: false) }
 
-    /// Cmd-Q is X51's while the mouse is in the picture, and this Mac's anywhere else. The window
-    /// asks here before the menus. A key held down quits one program, not all of them in turn.
+    /// Cmd-Q and Cmd-H are X51's while the mouse is in the picture, and this Mac's anywhere else. The
+    /// window asks here before the menus. A key held down quits or hides one program, not all of them in turn.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard event.type == .keyDown, flags == .command, event.charactersIgnoringModifiers?.lowercased() == "q",
+        guard event.type == .keyDown, flags == .command, ["q", "h"].contains(event.charactersIgnoringModifiers?.lowercased()),
               let window, bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return super.performKeyEquivalent(with: event) }
         if !event.isARepeat { passKey(event, down: true) }
         return true

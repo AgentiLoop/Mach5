@@ -168,6 +168,7 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 * Click an item to open its menu, or press and slide through to an item and let go.
 * Drag an open menu by its title to tear it off. It stays there, works with one click, and is back in the same place the next time the program starts. The red dot puts it away.
 * The letter beside an item performs it with Command.
+* Hide, Command-H, takes all windows of the program off the screen; it goes on working. Click it in the dock to have them back. Its minimized windows stay in the dock, and hiding Files leaves the desktop. In the Mac's app Command-H and Command-Q are X51's while the mouse is in the picture, and the Mac's anywhere else.
 
 ### Dock
 

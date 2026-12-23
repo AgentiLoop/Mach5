@@ -317,7 +317,21 @@ static void restoreTornOff(Menu *menu) {
     }
 }
 
+static void hideProgram(MenuItem *item) { tellServer(WindowHide, ""); }
+
+// Every program has it, before Quit or at the end.
+static void addHide(Menu *menu) {
+    MenuItem *hide = addMenuItem(menu, "Hide", 'h', hideProgram), **link = &menu->items, *last;
+    while (*link != hide && strcmp((*link)->title, "Quit") != 0) link = &(*link)->next;
+    if (*link == hide) return;
+    for (last = *link; last->next != hide; last = last->next) {}
+    last->next = NULL;
+    hide->next = *link;
+    *link = hide;
+}
+
 void showMainMenu(Menu *menu) {
+    addHide(menu);
     menu->standing = openPanel(menu, WindowStyleStays);
     restoreTornOff(menu);
 }
