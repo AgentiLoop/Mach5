@@ -1194,6 +1194,23 @@ final class WebEngineTests: DesktopTestCase {
         let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
         XCTAssertFalse(shown.contains("DIFF"), shown)
         XCTAssertTrue(shown.contains("canvas done"), shown)
+        // On Arm64 the Mac's GPU did it, and there was nothing that it could not do.
+        if computer.processorKind == .arm64 && computer.facet.isEnabled {
+            XCTAssertGreaterThan(computer.facet.drawCount, 0)
+            XCTAssertEqual(computer.facet.failureCount, 0)
+        } else { XCTAssertEqual(computer.facet.drawCount, 0) }
+    }
+
+    /// A board without Facet: X51 draws in space by itself.
+    func testDrawingInSpaceWithoutFacet() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/canvas.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        computer.facet.isEnabled = false
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+        XCTAssertFalse(shown.contains("DIFF"), shown)
+        XCTAssertTrue(shown.contains("canvas done"), shown)
+        XCTAssertEqual(computer.facet.drawCount, 0)
     }
 
     /// What is drawn again is seen without anything else changing, and a canvas that is dragged is told where the pointer goes until the button is up.
