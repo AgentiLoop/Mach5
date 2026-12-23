@@ -66,8 +66,8 @@ static JSValue endThingOf(JSContext *context, JSValueConst this, int count, JSVa
     void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query };
     for (size_t index = 0; index < sizeof bound / sizeof bound[0]; index++) if (*bound[index] == thing) *bound[index] = NULL;
     switch (kind) {
-    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; break; }
-    case ThingTexture: for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); for (int unit = 0; unit < UNITS; unit++) { if ((Thing *)gl->units[unit].flat == thing) gl->units[unit].flat = NULL; if ((Thing *)gl->units[unit].cube == thing) gl->units[unit].cube = NULL; if ((Thing *)gl->units[unit].deep == thing) gl->units[unit].deep = NULL; if ((Thing *)gl->units[unit].layers == thing) gl->units[unit].layers = NULL; } break;
+    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; break; }
+    case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); ((GlTexture *)thing)->card = 0; for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); for (int unit = 0; unit < UNITS; unit++) { if ((Thing *)gl->units[unit].flat == thing) gl->units[unit].flat = NULL; if ((Thing *)gl->units[unit].cube == thing) gl->units[unit].cube = NULL; if ((Thing *)gl->units[unit].deep == thing) gl->units[unit].deep = NULL; if ((Thing *)gl->units[unit].layers == thing) gl->units[unit].layers = NULL; } break;
     case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
     case ThingProgram: forgetProgram((GlProgram *)thing); break;
     case ThingArrays: if ((Thing *)gl->arrays == thing) gl->arrays = gl->ownArrays; break;
@@ -218,6 +218,7 @@ GL(bufferData) {
     if (bytes) memcpy(own, bytes, length);
     free((*place)->bytes);
     (*place)->bytes = own;
+    (*place)->isSent = 0;
     (*place)->length = length;
     return JS_UNDEFINED;
 }
@@ -230,6 +231,7 @@ GL(bufferSubData) {
     if (!place) FAIL(GL_INVALID_ENUM);
     if (!*place) FAIL(GL_INVALID_OPERATION);
     if (!bytes || !(offset >= 0) || offset + (double)length > (double)(*place)->length) FAIL(GL_INVALID_VALUE);
+    (*place)->isSent = 0;
     memcpy((*place)->bytes + (size_t)(uint32_t)offset, bytes, length);
     return JS_UNDEFINED;
 }
@@ -250,6 +252,7 @@ GL(copyBufferSubData) {
     double start = realAt(context, count, values, 2), end = realAt(context, count, values, 3), size = realAt(context, count, values, 4);
     if (!from || !to || !*from || !*to) FAIL(GL_INVALID_OPERATION);
     if (!(start >= 0) || !(end >= 0) || !(size >= 0) || start + size > (double)(*from)->length || end + size > (double)(*to)->length) FAIL(GL_INVALID_VALUE);
+    (*to)->isSent = 0;
     memmove((*to)->bytes + (size_t)(uint32_t)end, (*from)->bytes + (size_t)(uint32_t)start, (size_t)(uint32_t)size);
     return JS_UNDEFINED;
 }
@@ -602,6 +605,7 @@ static Source sourceOf(JSContext *context, Gl *gl, int count, JSValueConst *valu
 #define USE_SOURCE(source) if ((source).isBad) { if ((source).isBad < 0) return JS_EXCEPTION; FAIL((source).isBad); }
 
 static int fillPart(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int depth, int format, int type, const Source *source) {
+    useHere(plane, 1);
     if (source->pixels) { readPicture(gl, plane, x, y, z, width, height, format, source->pixels, source->width); return 1; }
     return readTexels(gl, plane, x, y, z, width, height, depth, format, type, source->bytes, source->length);
 }
@@ -721,6 +725,7 @@ GL(readPixels) {
     } else bytes = (uint8_t *)partOfView(context, count, values, 6, 7, &length);
     if (!bytes) FAIL(GL_INVALID_VALUE);
     if (!isComplete(gl->read)) FAIL(GL_INVALID_FRAMEBUFFER_OPERATION);
+    if (gl->packBuffer) gl->packBuffer->isSent = 0;
     writeTexels(gl, N(0), N(1), width, height, format, type, bytes, length);
     return JS_UNDEFINED;
 }

@@ -1,6 +1,7 @@
 // The Mach5's own devices: the storage controller, input, the display, web pages, sound,
 // the clipboard, Ethernet and the power switch. The same for both of its processors.
 #include "Kernel.h"
+#include "Facet.h"
 
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
 
@@ -172,6 +173,43 @@ int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) {
 static void handlePortholeInterrupt(void) {
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_CAUSES, 1);
     notifyStream(&openWebViews);
+}
+
+// MARK: - Drawing in space: Facet
+
+static uint32_t openFacets;         // a bit for each context
+
+int openFacet(void) {
+    if (!readBoardRegister(FACET_BASE, FACET_PRESENT)) return -X51ErrorDevice;
+    for (uint32_t number = 0; number < FACET_CONTEXT_COUNT; number++) {
+        if (openFacets & 1u << number) continue;
+        openFacets |= 1u << number;
+        return (int)number;
+    }
+    return -X51ErrorTooManyFiles;
+}
+
+void closeFacet(uint32_t number) {
+    writeBoardRegister(FACET_BASE, FACET_CLOSE, number);
+    openFacets &= ~(1u << number);
+}
+
+int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
+    FacetWork work;
+    uint32_t place = 0;
+    if (byteCount != sizeof work) return -X51ErrorInvalid;
+    int status = copyFromUser(&work, address, sizeof work);
+    if (status < 0) return status;
+    const Share *share = findShare(work.share);
+    if (!share || share->kind != X51ShareMain || surfaceRows(work.share, 0, 4, &place) < 0) return -X51ErrorInvalid;      // only what the program has itself
+    if (work.byteCount > share->byteCount || work.byteCount > FACET_LONGEST_WORK || work.commandBytes > work.byteCount) return -X51ErrorInvalid;
+    writeBoardRegister(FACET_BASE, FACET_WORK_ADDRESS, place);
+    writeBoardRegister(FACET_BASE, FACET_WORK_BYTES, work.byteCount);
+    writeBoardRegister(FACET_BASE, FACET_COMMAND_BYTES, work.commandBytes);
+    writeBoardRegister(FACET_BASE, FACET_RUN, number);
+    work.failed = readBoardRegister(FACET_BASE, FACET_FAILED);
+    status = copyToUser(address, &work, sizeof work);
+    return status < 0 ? status : (int)byteCount;
 }
 
 // MARK: - Sound

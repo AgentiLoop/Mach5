@@ -359,6 +359,7 @@ void releaseFile(OpenFile *file) {
     case FileVolumeNode: releaseNode(file->location); break;
     case FileDevice:
         if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView);
+        if (file->deviceNumber == X51DeviceFacet) closeFacet(file->facet);
         if (file->deviceNumber == X51DeviceClipboard && file->flags & X51_OPEN_WRITE && file->offset) finishClipboard();
         if (file->driverDevice) closeDriverDevice(file->driverDevice);
         break;
@@ -473,6 +474,11 @@ int openFile(UserAddress pathAddress, uint32_t flags, uint32_t permissions) {
             if (status < 0) { kernelRelease(file, sizeof *file); return status; }
             file->webView = (uint32_t)status;
         }
+        if (file->deviceNumber == X51DeviceFacet) {
+            status = openFacet();
+            if (status < 0) { kernelRelease(file, sizeof *file); return status; }
+            file->facet = (uint32_t)status;
+        }
         if (file->deviceNumber >= X51_FIRST_DRIVER_DEVICE) {
             status = openDriverDevice(file->deviceNumber, &file->driverDevice);
             if (status < 0) { kernelRelease(file, sizeof *file); return status; }
@@ -584,6 +590,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
     case FileDevice:
         if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, isNonblocking, 1);
         if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
+        if (file->deviceNumber == X51DeviceFacet) return writeFacet(file->facet, address, byteCount);
         if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount);
         if (file->deviceNumber == X51DeviceClipboard) return useClipboard(file, address, byteCount, 1);
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;

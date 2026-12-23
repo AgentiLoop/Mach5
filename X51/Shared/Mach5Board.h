@@ -127,6 +127,16 @@
 #define SATCHEL_FINISH              0x14    // what was sent becomes the Mac's text
 #define SATCHEL_BLOCK_BYTES 65536u
 
+#define FACET_BASE          0xF000A000u
+#define FACET_PRESENT               0x00
+#define FACET_WORK_ADDRESS          0x04    // commands and what belongs to them (Facet.h)
+#define FACET_WORK_BYTES            0x08
+#define FACET_COMMAND_BYTES         0x0C    // of which so many are commands, at its start
+#define FACET_RUN                   0x10    // writing the number of a context does them
+#define FACET_FAILED                0x14    // how many of them could not be done
+#define FACET_CLOSE                 0x18    // writing the number of a context forgets all it had
+#define FACET_CONTEXT_COUNT 32u
+
 // Where software finds the registers, if that is not at their own addresses.
 #ifndef BOARD_ADDRESS_OFFSET
 #define BOARD_ADDRESS_OFFSET 0

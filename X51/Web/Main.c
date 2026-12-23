@@ -19,6 +19,8 @@
 #include "X51.h"
 #include "Fetch.h"
 #include "Machine.h"
+#include "CardHost.h"
+#include "Facet.h"
 
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
@@ -1880,7 +1882,29 @@ static void readSetting(void) {
     hasMovement = !(x51GetAttribute(path, "hasMovement", value, sizeof value - 1) > 0 && value[0] == '0');
 }
 
+// MARK: - Drawing in space
+
+static CardHost facet;
+static int facetFile;
+static uint32_t facetShare;
+
+static int openFacet(void) {
+    facetFile = open("/dev/facet", O_RDWR | O_CLOEXEC);
+    if (facetFile < 0) return 0;
+    facet.memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &facetShare);
+    if (facet.memory) return 1;
+    close(facetFile);
+    return 0;
+}
+
+static int runFacet(uint32_t byteCount, uint32_t commandBytes) {
+    FacetWork work = { facetShare, byteCount, commandBytes, 0 };
+    return write(facetFile, &work, sizeof work) == sizeof work && !work.failed;
+}
+
 int main(int count, char **arguments) {
+    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet };
+    if (!getenv("X51_NO_FACET")) cardHost = &facet;
     if (count == 2 && strcmp(arguments[1], "-f") == 0) serveWishes();
     signal(SIGPIPE, SIG_IGN);       // of a program that has ended writing says so
     findPace();

@@ -220,6 +220,9 @@ int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t byte
 int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory);
 int writeBlocks(uint32_t firstBlock, uint32_t blockCount, const void *memory);
 int flushBlocks(void);
+int openFacet(void);            // the number of a context that draws in space (Facet.h)
+void closeFacet(uint32_t number);
+int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount);
 int openWebView(void);          // its number
 void closeWebView(uint32_t number);
 int webViewIsWaiting(uint32_t number);
@@ -303,7 +306,7 @@ typedef struct OpenFile {
     Location location;
     uint32_t unkeptDirectory;           // a file whose version is still to be kept, before the first
     char unkeptName[STRATA_LONGEST_NAME + 1];   // change, is this one in it; 0: it needs none
-    uint32_t deviceNumber, webView;
+    uint32_t deviceNumber, webView, facet;
     Pipe *pipe;
     Terminal *terminal;
     Port *port;

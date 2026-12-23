@@ -22,7 +22,7 @@ let package = Package(
         // What runs the scripts of web pages in X51 (MIT).
         .target(name: "QuickJS", path: "X51/Web/QuickJS", exclude: ["LICENSE"], cSettings: [.define("NDEBUG"), .unsafeFlags(["-O2", "-w", "-fwrapv"])]),
         // X51's web engine, likewise for the tests; Main.c is the program around it in X51.
-        .target(name: "WebEngine", dependencies: ["QuickJS"], path: "X51/Web", exclude: ["Main.c", "Fetch.c", "Machine.c", "QuickJS"], cSettings: [.unsafeFlags(["-O2"])]),
+        .target(name: "WebEngine", dependencies: ["QuickJS"], path: "X51/Web", exclude: ["Main.c", "Fetch.c", "Machine.c", "QuickJS"], cSettings: [.headerSearchPath("../Shared"), .unsafeFlags(["-O2"])]),
         .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Strata"], swiftSettings: releaseSpeedFlags),
         // Web pages for the Porthole: WebKit views in the Mach5's window, or hidden ones.
         .target(name: "Mach5Web", dependencies: ["Mach5Core"], exclude: ["LICENSE-GuestBrowserHost"], swiftSettings: [.swiftLanguageMode(.v5)]),

@@ -1,0 +1,378 @@
+// WebGL with the computer's own part for it, Facet, where there is one. What a page has is kept
+// here as always, and there too as soon as it is drawn with. Of every picture it is known which of
+// the two is newer, so what Facet cannot do is done by GlDraw.c in between, and nobody sees it.
+#include <stdlib.h>
+#include <string.h>
+#include "Gl.h"
+#include "Facet.h"
+
+const CardHost *cardHost;           // NULL: there is none
+
+#define COMMAND_ROOM (512u << 10)   // at the start of the memory; the rest is for what belongs to them
+static struct { int isOpen, hasFailed; uint32_t names, commands, bytes; } card;
+
+int hasCard(void) {
+    if (!card.isOpen) { card.isOpen = 1; card.hasFailed = !cardHost || !cardHost->open(); card.bytes = COMMAND_ROOM; }
+    return !card.hasFailed;
+}
+
+static uint32_t roundedTo(uint32_t value, uint32_t step) { return (value + step - 1) / step * step; }
+
+static int flushCard(void) { // 0: something of it was not done
+    if (!card.commands) return 1;
+    int isDone = cardHost->run(card.bytes, card.commands);
+    card.commands = 0;
+    card.bytes = COMMAND_ROOM;
+    return isDone;
+}
+
+static int makeRoom(size_t commandBytes, size_t byteCount) {
+    if (byteCount > cardHost->size - COMMAND_ROOM) return 0;
+    if (card.commands + commandBytes > COMMAND_ROOM || card.bytes + byteCount > cardHost->size) flushCard();
+    return 1;
+}
+static uint32_t take(size_t byteCount, uint32_t step) { // room for it was made
+    uint32_t place = roundedTo(card.bytes, step);
+    card.bytes = place + (uint32_t)byteCount;
+    return place;
+}
+static void addCommand(void *command, uint32_t kind, size_t size) {
+    uint32_t head[2] = { kind, (uint32_t)(size / 4) };
+    memcpy(command, head, sizeof head);
+    memcpy(cardHost->memory + card.commands, command, size);
+    card.commands += (uint32_t)size;
+}
+#define ADD(command, kind) addCommand(&(command), kind, sizeof (command))
+
+void forgetOnCard(uint32_t name, int isBuffer) {
+    FacetForgetCommand command = { .name = name };
+    if (!name || !hasCard() || !makeRoom(sizeof command, 0)) return;
+    ADD(command, isBuffer ? FacetForgetBuffer : FacetForgetTexture);
+}
+void forgetProgramOnCard(GlProgram *program) {
+    FacetForgetCommand command = { .name = program->card };
+    if (program->card && hasCard() && makeRoom(sizeof command, 0)) ADD(command, FacetForgetProgram);
+    program->card = 0;
+    program->isRefused = 0;
+}
+
+// MARK: - Pictures
+
+static size_t texelBytes(const Plane *plane) { return plane->store == StoreFloats || plane->store == StoreWholes ? 16 : 4; }
+static uint32_t formatOf(const Plane *plane) { return plane->store == StoreFloats ? FacetFloats : plane->store == StoreWholes ? FacetWholes : plane->store == StoreDepth ? plane->stencil ? FacetDepthStencil : FacetDepth : plane->isCurved ? FacetCurvedBytes : FacetBytes; }
+
+// Moves all of a picture one way or the other, as many rows at a time as there is room for.
+static int movePlane(Plane *plane, int isTaken) {
+    size_t row = (size_t)plane->width * (size_t)plane->samples, bytes = row * (texelBytes(plane) + (plane->stencil ? 1 : 0)), room = cardHost->size - COMMAND_ROOM - 64;
+    int most = bytes ? (int)(room / bytes < 8192 ? room / bytes : 8192) : 0;
+    if (!most) return 0;
+    for (int layer = 0; layer < plane->depth; layer++) for (int first = 0; first < plane->height;) {
+        int count = plane->height - first < most ? plane->height - first : most;
+        size_t from = placeIn(plane, 0, first, layer), texels = row * (size_t)count, size = texels * texelBytes(plane);
+        FacetTexelsCommand command = { .name = plane->card, .slice = (uint32_t)(plane->slice + layer), .level = (uint32_t)plane->level, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, texels * 17 + 64 > room ? size + (plane->stencil ? texels : 0) + 16 : size + (plane->stencil ? texels : 0) + 16)) return 0;
+        command.place = take(size + (plane->stencil ? texels : 0), 16);
+        uint8_t *there = cardHost->memory + command.place, *here = (uint8_t *)plane->data + from * texelBytes(plane);
+        if (!isTaken) { memcpy(there, here, size); if (plane->stencil) memcpy(there + size, plane->stencil + from, texels); }
+        ADD(command, isTaken ? FacetTakeTexels : FacetPutTexels);
+        if (isTaken) {
+            if (!flushCard()) return 0;
+            memcpy(here, there, size);
+            if (plane->stencil) memcpy(plane->stencil + from, there + size, texels);
+        }
+        first += count;
+    }
+    return 1;
+}
+
+// Before the picture is read or changed here.
+void useHere(Plane *plane, int isChanged) {
+    if (plane->isOnCard) { plane->isOnCard = 0; movePlane(plane, 1); }
+    if (isChanged) plane->isSent = 0;
+}
+void useTextureHere(GlTexture *texture, int isChanged) { for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) if (texture->levels[face][level].data) useHere(&texture->levels[face][level], isChanged); }
+
+static int send(Plane *plane) {
+    if (plane->isSent) return 1;
+    plane->isSent = movePlane(plane, 0);
+    return plane->isSent;
+}
+
+static uint32_t makeOnCard(const Plane *plane, uint32_t shape, int levels) {
+    FacetTextureCommand command = { .name = ++card.names, .shape = shape, .format = formatOf(plane), .width = (uint32_t)plane->width, .height = (uint32_t)plane->height, .depth = (uint32_t)plane->depth, .levels = (uint32_t)levels, .samples = (uint32_t)plane->samples };
+    if (plane->width < 1 || plane->height < 1 || !makeRoom(sizeof command, 0)) return 0;
+    ADD(command, FacetMakeTexture);
+    return command.name;
+}
+
+// One that is no texture's.
+static int placePlane(Plane *plane) {
+    if (!plane->card) { plane->card = makeOnCard(plane, FacetFlat, 1); plane->isOwner = plane->card != 0; plane->isSent = 0; }
+    return plane->card != 0;
+}
+
+// How many levels, from the first, belong together on all sides.
+static int levelsOf(const GlTexture *texture) {
+    const Plane *first = &texture->levels[0][0];
+    int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, level = 0, width = first->width, height = first->height, depth = first->depth;
+    for (; level < LEVELS; level++) {
+        for (int face = 0; face < faces; face++) {
+            const Plane *plane = &texture->levels[face][level];
+            if (!plane->data || plane->width != width || plane->height != height || plane->depth != depth || plane->store != first->store || plane->isCurved != first->isCurved || plane->samples != 1 || !plane->stencil != !first->stencil) return level;
+        }
+        if (width == 1 && height == 1 && (texture->target != GL_TEXTURE_3D || depth == 1)) return level + 1;
+        if (width > 1) width /= 2;
+        if (height > 1) height /= 2;
+        if (texture->target == GL_TEXTURE_3D && depth > 1) depth /= 2;
+    }
+    return level;
+}
+
+static int placeTexture(GlTexture *texture) {
+    const Plane *first = &texture->levels[0][0];
+    int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, levels = levelsOf(texture);
+    if (!levels || (faces == 6 && first->width != first->height) || (texture->target == GL_TEXTURE_3D && first->store == StoreDepth)) return 0;
+    if (texture->card && texture->cardLevels == levels && texture->cardFormat == formatOf(first) && texture->cardSize[0] == first->width && texture->cardSize[1] == first->height && texture->cardSize[2] == first->depth) {
+        for (int face = 0; face < faces; face++) for (int level = 0; level < levels; level++) { Plane *plane = &texture->levels[face][level]; plane->card = texture->card; plane->slice = face; plane->level = level; }
+        return 1;
+    }
+    useTextureHere(texture, 1);
+    if (texture->card) forgetOnCard(texture->card, 0);
+    texture->card = makeOnCard(first, texture->target == GL_TEXTURE_CUBE_MAP ? FacetCube : texture->target == GL_TEXTURE_3D ? FacetDeep : texture->target == GL_TEXTURE_2D_ARRAY ? FacetLayers : FacetFlat, levels);
+    if (!texture->card) return 0;
+    texture->cardLevels = levels;
+    texture->cardFormat = formatOf(first);
+    texture->cardSize[0] = first->width; texture->cardSize[1] = first->height; texture->cardSize[2] = first->depth;
+    return placeTexture(texture);
+}
+
+// What a color, the depth or the stencil is drawn to. 0: it cannot be there.
+static int targetFor(Gl *gl, int which, FacetTarget *target, Plane **plane, int isSent) {
+    int layer;
+    if (!drawnPlane(gl, which, plane, &layer)) { *plane = NULL; return 1; }
+    const Attachment *one = !gl->drawn ? NULL : which == -1 ? &gl->drawn->depth : which == -2 ? &gl->drawn->stencil : &gl->drawn->colors[gl->drawn->draws[which]];
+    if (one && one->texture ? !placeTexture(one->texture) || (*plane)->card != one->texture->card : !placePlane(*plane)) return 0;
+    if (isSent && !send(*plane)) return 0;
+    *target = (FacetTarget){ (*plane)->card, (uint32_t)((*plane)->slice + layer), (uint32_t)(*plane)->level };
+    return 1;
+}
+
+// What clearOne in Gl.c does. 0: it has to be done there.
+int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what) {
+    FacetClearCommand command = { .what = (uint32_t)what, .depth = depth, .stencil = (uint32_t)stencil & 255, .stencilMask = (uint32_t)gl->stencil[0].writes & 255 };
+    Plane *plane;
+    if (!hasCard()) return 0;
+    if (!targetFor(gl, what & 1 ? which : what & 2 ? -1 : -2, &command.target, &plane, 0)) return 0;
+    if (!plane) return 1;
+    int area[4] = { 0, 0, plane->width, plane->height }, all = (1 << plane->channels) - 1;
+    if (gl->cuts) limitTo(area, gl->scissor);
+    if (area[0] >= area[2] || area[1] >= area[3]) return 1;
+    int isWhole = area[0] == 0 && area[1] == 0 && area[2] == plane->width && area[3] == plane->height && plane->depth == 1;
+    command.mask = (uint32_t)(gl->colorMask & (plane->store == StoreDepth ? 15 : all));
+    if (what & 1) {
+        if (!command.mask) return 1;
+        for (int channel = 0; channel < 4; channel++) command.color[channel] = color[channel].u;
+        if ((int)command.mask == all && all != 15) { // what is not there reads as 0 and 1
+            for (int channel = plane->channels; channel < 4; channel++) command.color[channel] = channel < 3 ? 0 : plane->store == StoreWholes ? 1 : 0x3F800000;
+            command.mask = 15;
+        }
+    }
+    if (what & 2 && !gl->writesDepth) return 1;
+    // Nobody will see what was there before.
+    if (!plane->isSent && isWhole && what & 1 && command.mask == 15) plane->isSent = 1;
+    if (!plane->isSent && isWhole && what & 2 && !plane->stencil) plane->isSent = 1;
+    if (!send(plane) || !makeRoom(sizeof command, 0)) return 0;
+    for (int side = 0; side < 4; side++) command.area[side] = (uint32_t)area[side];
+    ADD(command, FacetClear);
+    plane->isOnCard = 1;
+    return 1;
+}
+
+// The canvas for the page, from the top. 0: it is to be made here.
+int showOnCard(Gl *gl, uint32_t *pixels) {
+    Plane *plane = &gl->color;
+    size_t bytes = (size_t)plane->width * (size_t)plane->height * 4;
+    FacetPictureCommand command = { .name = plane->card, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened };
+    if (!plane->isOnCard || !hasCard() || !makeRoom(sizeof command, bytes + 16)) return 0;
+    command.place = take(bytes, 16);
+    uint32_t place = command.place;
+    ADD(command, FacetTakePicture);
+    if (!flushCard()) return 0;
+    memcpy(pixels, cardHost->memory + place, bytes);
+    return 1;
+}
+
+// MARK: - Programs
+
+static int32_t put(const void *from, size_t byteCount) { // room for it was made
+    uint32_t place = take(byteCount, 16);
+    if (byteCount) memcpy(cardHost->memory + place, from, byteCount);
+    return (int32_t)place;
+}
+
+// Which of the textures of a draw a look goes into: those of one uniform that are looked at the same way.
+static int unitOf(const Shader *shader, int index) {
+    int count = 0;
+    for (int one = 0; one <= index; one++) {
+        const TextureUse *use = &shader->textures[one];
+        int same = 0;
+        while (same < one && !(shader->textures[same].slot == use->slot && shader->textures[same].shape == use->shape && shader->textures[same].isShadow == use->isShadow && shader->textures[same].isWhole == use->isWhole)) same++;
+        if (same == one) { if (one == index) return count; count++; } else if (one == index) return unitOf(shader, same);
+    }
+    return count;
+}
+
+static int describeShader(const GlProgram *program, int side, FacetShader *to) {
+    const Shader *shader = program->shaders[side], *pixel = program->shaders[1];
+    int links = 0, tables = 0;
+    for (int index = 0; index < pixel->inputWords; index++) links += pixel->inputRegisters[index] >= 0;
+    size_t bytes = (size_t)(shader->spreadCount * 2 + links) * 4 + (size_t)shader->textureCount * sizeof(FacetLook);
+    int32_t *table = malloc(bytes + 4);
+    if (!table || links > 124) { free(table); return 0; }
+    for (int index = 0; index < shader->spreadCount; index++) { table[tables++] = shader->spread[index].same; table[tables++] = shader->spread[index].to; }
+    for (int index = 0; index < pixel->inputWords; index++) if (pixel->inputRegisters[index] >= 0) table[tables++] = side ? pixel->inputRegisters[index] : program->sources[index] >= 0 ? shader->outputRegisters[program->sources[index]] : -1;
+    for (int index = 0; index < shader->textureCount; index++) {
+        const TextureUse *use = &shader->textures[index];
+        FacetLook look = { .unit = unitOf(shader, index), .shape = (int32_t)use->shape, .kind = (int32_t)use->kind, .isShadow = use->isShadow, .hasBias = use->hasBias, .isWhole = use->isWhole, .level = use->level };
+        if (look.unit >= FACET_TEXTURES) { free(table); return 0; }
+        for (int one = 0; one < 4; one++) { look.place[one] = use->place[one]; look.to[one] = use->to[one]; }
+        for (int one = 0; one < 6; one++) look.slopes[one] = use->slopes[one];
+        for (int one = 0; one < 3; one++) look.offset[one] = use->offset[one];
+        memcpy((char *)(table + tables) + (size_t)index * sizeof look, &look, sizeof look);
+    }
+    *to = (FacetShader){ .steps = put(shader->steps, (size_t)shader->stepCount * sizeof(Step)), .stepCount = shader->stepCount, .registerCount = shader->registerCount, .uniformCount = shader->uniformWords, .sameCount = shader->sameCount,
+        .tables = put(table, bytes), .spreadCount = shader->spreadCount, .linkCount = links, .lookCount = shader->textureCount, .pointSize = shader->pointSize, .depth = side ? shader->depth : -1, .discarded = shader->discarded,
+        .isFront = shader->isFront, .pointPlace = { shader->pointPlace[0], shader->pointPlace[1] }, .number = shader->number, .instance = shader->instance };
+    for (int axis = 0; axis < 4; axis++) { to->place[axis] = shader->place[axis]; to->fragPlace[axis] = shader->fragPlace[axis]; }
+    for (int index = 0; index < FACET_COLORS * 4; index++) to->outputs[index] = side && index < shader->outputWords ? shader->outputRegisters[index] : -1;
+    free(table);
+    return 1;
+}
+
+static int placeProgram(GlProgram *program) {
+    FacetProgramCommand command = { .name = ++card.names };
+    size_t bytes = 4096;
+    if (program->card) return 1;
+    if (program->isRefused) return 0;
+    program->isRefused = 1;
+    for (int side = 0; side < 2; side++) { const Shader *shader = program->shaders[side]; bytes += (size_t)shader->stepCount * sizeof(Step) + (size_t)(shader->spreadCount * 2 + 128) * 4 + (size_t)shader->textureCount * sizeof(FacetLook); }
+    flushCard();
+    if (!makeRoom(sizeof command, bytes) || !describeShader(program, 0, &command.shaders[0]) || !describeShader(program, 1, &command.shaders[1])) return 0;
+    memset(command.inputs, -1, sizeof command.inputs);
+    const Shader *corner = program->shaders[0], *pixel = program->shaders[1];
+    for (int index = 0; index < program->inputCount; index++) {
+        const GlInput *input = &program->inputs[index];
+        int rows = 0;
+        for (const ShaderField *field = corner->inputs; field; field = field->next) if (field->slot == input->slot) rows = field->rows;
+        for (int column = 0; column < input->columns; column++) for (int row = 0; row < rows; row++) command.inputs[input->location + column][row] = corner->inputRegisters[input->slot + column * rows + row];
+    }
+    for (int index = 0, link = 0; index < pixel->inputWords; index++) if (pixel->inputRegisters[index] >= 0) { if (program->isFlat[index]) command.flat[link / 32] |= 1u << link % 32; link++; }
+    uint32_t name = command.name;
+    ADD(command, FacetMakeProgram);
+    if (!flushCard()) return 0;
+    program->card = name;
+    program->isRefused = 0;
+    return 1;
+}
+
+// MARK: - Drawing
+
+static uint32_t placeBuffer(GlBuffer *buffer) { // 0: it cannot be there
+    if (buffer->card && buffer->isSent) return buffer->card;
+    if (!buffer->length || !buffer->bytes || buffer->length > 1u << 30) return 0;
+    if (!buffer->card) buffer->card = ++card.names;
+    size_t most = (cardHost->size - COMMAND_ROOM) / 2;
+    for (size_t offset = 0; offset < buffer->length;) {
+        size_t count = buffer->length - offset < most ? buffer->length - offset : most;
+        FacetBufferCommand command = { .name = buffer->card, .size = (uint32_t)buffer->length, .offset = (uint32_t)offset, .byteCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, count + 16)) return 0;
+        command.place = (uint32_t)put(buffer->bytes + offset, count);
+        ADD(command, FacetPutBuffer);
+        offset += count;
+    }
+    buffer->isSent = 1;
+    return buffer->card;
+}
+
+static int describeTextures(Gl *gl, GlProgram *program, int side, const Bound *bounds, FacetTexture *to) {
+    const Shader *shader = program->shaders[side];
+    for (int index = 0; index < shader->textureCount; index++) {
+        const TextureUse *use = &shader->textures[index];
+        const Bound *bound = &bounds[index];
+        if (!bound->isReady) continue;      // black
+        GlTexture *texture = (GlTexture *)bound->texture;
+        const Looking *looking = bound->looking;
+        int base = texture->looking.base, isDepth = texture->levels[0][base].store == StoreDepth;
+        if (use->isShadow != (isDepth && use->isShadow) || (use->isShadow && !looking->compares) || !placeTexture(texture) || bound->last >= texture->cardLevels) return 0;
+        for (int face = 0; face < (use->shape == SamplerCube ? 6 : 1); face++) for (int level = base; level <= bound->last; level++) if (!send(&texture->levels[face][level])) return 0;
+        FacetTexture *own = &to[unitOf(shader, index)];
+        *own = (FacetTexture){ .name = texture->card, .minimum = (uint32_t)looking->minimum, .magnified = (uint32_t)looking->magnified, .wrap = { (uint32_t)looking->wrap[0], (uint32_t)looking->wrap[1], (uint32_t)looking->wrap[2] }, .compares = (uint32_t)looking->compares,
+            .compareFunction = (uint32_t)looking->compareFunction, .base = (uint32_t)base, .last = (uint32_t)bound->last, .leastLevel = looking->leastLevel, .mostLevel = looking->mostLevel };
+        if ((isDepth && !use->isShadow) || use->isWhole) own->magnified = own->minimum = GL_NEAREST;
+    }
+    (void)gl;
+    return 1;
+}
+
+// What drawGl does once it knows that there is something to draw. The numbers of the uniforms are
+// prepared, and `bounds` has the textures of both shaders. 0: it has to be done here.
+int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]) {
+    GlProgram *program = gl->program;
+    static FacetDrawCommand command;
+    Plane *planes[COLORS] = { NULL }, *depth, *stencil;
+    if (!hasCard() || gl->query || !placeProgram(program)) return 0;
+    memset(&command, 0, sizeof command);
+    for (int which = 0; which < COLORS; which++) {
+        FacetTarget target;
+        if (!targetFor(gl, which, &target, &planes[which], 1) || (planes[which] && which >= FACET_COLORS)) return 0;
+        if (!planes[which]) continue;
+        command.colors[which] = target;
+        if (which * 4 < program->shaders[1]->outputWords) command.colorMask |= (uint32_t)(gl->colorMask & ((1 << planes[which]->channels) - 1)) << which * 4;
+    }
+    if (!targetFor(gl, -1, &command.depth, &depth, 1) || !targetFor(gl, -2, &command.stencil, &stencil, 1) || (stencil && depth && stencil != depth)) return 0;
+    for (int side = 0; side < 2; side++) if (!describeTextures(gl, program, side, bounds[side], command.textures[side])) return 0;
+    for (int index = 0; index < program->inputCount; index++) {
+        const GlInput *input = &program->inputs[index];
+        int isWhole = !(input->type == GL_FLOAT || (input->type >= 0x8B50 && input->type <= 0x8B52) || input->columns > 1);
+        for (int column = 0; column < input->columns; column++) {
+            const GlArray *array = &gl->arrays->arrays[input->location + column];
+            FacetAttribute *to = &command.attributes[input->location + column];
+            memcpy(to->fixed, gl->fixed[input->location + column], sizeof to->fixed);
+            if (!array->isOn) continue;
+            int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
+            to->buffer = placeBuffer(array->buffer);
+            if (!to->buffer) return 0;
+            to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : array->size * size); to->divisor = (uint32_t)array->divisor;
+            to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = (uint32_t)array->isWhole;
+        }
+    }
+    if (elementType) { command.elements = placeBuffer(gl->arrays->elements); if (!command.elements) return 0; }
+    size_t bytes = 1024;
+    for (int side = 0; side < 2; side++) bytes += (size_t)(program->shaders[side]->uniformWords + program->shaders[side]->sameCount + 2) * 4 + 512;
+    if (!makeRoom(sizeof command, bytes)) return 0;
+    for (int side = 0; side < 2; side++) {
+        size_t uniforms = (size_t)(program->shaders[side]->uniformWords + 1) * 4, same = (size_t)(program->shaders[side]->sameCount + 1) * 4;
+        command.uniforms[side] = take(uniforms, 256);
+        memcpy(cardHost->memory + command.uniforms[side], program->uniforms[side], uniforms);
+        command.same[side] = take(same, 256);
+        memcpy(cardHost->memory + command.same[side], program->same[side], same);
+    }
+    command.program = program->card;
+    command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
+    command.elementType = (uint32_t)elementType; command.elementOffset = (uint32_t)offset;
+    for (int index = 0; index < 4; index++) { command.viewport[index] = gl->viewport[index]; command.area[index] = area[index]; command.blendColor[index] = gl->blendColor[index]; }
+    command.depthRange[0] = gl->depthRange[0]; command.depthRange[1] = gl->depthRange[1];
+    command.offsets = (uint32_t)gl->offsets; command.offsetFactor = gl->offsetFactor; command.offsetUnits = gl->offsetUnits;
+    command.culls = gl->culls ? (uint32_t)gl->culled : 0; command.front = (uint32_t)gl->front;
+    command.depthFunction = gl->tests ? (uint32_t)gl->depthFunction : 0; command.writesDepth = (uint32_t)gl->writesDepth;
+    command.blends = (uint32_t)gl->blends; command.fadesByAlpha = (uint32_t)gl->fadesByAlpha;
+    for (int part = 0; part < 2; part++) { command.blendEquation[part] = (uint32_t)gl->blendEquation[part]; command.blendFrom[part] = (uint32_t)gl->blendFrom[part]; command.blendTo[part] = (uint32_t)gl->blendTo[part]; }
+    command.hasStencil = gl->stencils && stencil;
+    for (int side = 0; side < 2; side++) { const Stencil *own = &gl->stencil[side]; command.stencils[side] = (FacetStencil){ (uint32_t)own->function, (uint32_t)own->reference & 255, (uint32_t)own->reads & 255, (uint32_t)own->writes & 255, (uint32_t)own->fails, (uint32_t)own->depthFails, (uint32_t)own->passes }; }
+    ADD(command, FacetDraw);
+    for (int which = 0; which < COLORS; which++) if (planes[which]) planes[which]->isOnCard = 1;
+    if (depth) depth->isOnCard = 1;
+    if (stencil) stencil->isOnCard = 1;
+    return 1;
+}

@@ -221,7 +221,7 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9, X51DeviceFacet = 10 };
 #define X51_FIRST_DRIVER_DEVICE 1000    // from here on those of loaded drivers, other ones at every start
 
 // Drivers that are loaded into the kernel (Driver.h, the command driver).

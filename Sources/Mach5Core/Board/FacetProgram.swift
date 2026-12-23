@@ -1,0 +1,403 @@
+import Foundation
+import Mach5Raster
+import Metal
+
+/// What all contexts share: the GPU, and the small programs that are not the guest's.
+final class FacetRenderer {
+    let device: MTLDevice, queue: MTLCommandQueue
+    private let ownLibrary: MTLLibrary
+    private var ownPipelines: [String: MTLRenderPipelineState] = [:], ownKernels: [String: MTLComputePipelineState] = [:]
+    private var functions: [String: MTLFunction] = [:]
+    private var samplers: [String: MTLSamplerState] = [:], depthStates: [String: MTLDepthStencilState] = [:]
+    /// So many blocks of work may be waiting for the GPU.
+    let room = DispatchSemaphore(value: 8)
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let library = try? device.makeLibrary(source: Self.ownSource, options: nil) else { return nil }
+        self.device = device; self.queue = queue; ownLibrary = library
+    }
+
+    private static let ownSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Part { uint width, first, samples, stencils; };
+    vertex float4 cover(uint corner [[vertex_id]], constant float &depth [[buffer(0)]]) { return float4(corner == 1 ? 3.0 : -1.0, corner == 2 ? 3.0 : -1.0, depth, 1.0); }
+    fragment float4 clearFloats(constant float4 &color [[buffer(0)]]) { return color; }
+    fragment int4 clearWholes(constant int4 &color [[buffer(0)]]) { return color; }
+    fragment void clearDepth() {}
+    static uint placeOf(float4 at, uint sample, constant Part &part) { return ((uint(at.y) - part.first) * part.width + uint(at.x)) * part.samples + sample; }
+    fragment float4 putBytes(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const uchar4 *from [[buffer(1)]]) { return float4(from[placeOf(at, sample, part)]) / 255.0; }
+    fragment float4 putCurved(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const uchar4 *from [[buffer(1)]]) {
+        float4 color = float4(from[placeOf(at, sample, part)]) / 255.0;
+        return float4(select(pow((color.rgb + 0.055) / 1.055, 2.4), color.rgb / 12.92, color.rgb <= 0.04045), color.a);
+    }
+    fragment float4 putFloats(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const float4 *from [[buffer(1)]]) { return from[placeOf(at, sample, part)]; }
+    fragment int4 putWholes(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const int4 *from [[buffer(1)]]) { return from[placeOf(at, sample, part)]; }
+    struct Deep { float depth [[depth(any)]]; };
+    struct DeepStencil { float depth [[depth(any)]]; uint stencil [[stencil]]; };
+    fragment Deep putDepths(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const float *from [[buffer(1)]]) { return { from[placeOf(at, sample, part)] }; }
+    fragment DeepStencil putStencils(float4 at [[position]], uint sample [[sample_id]], constant Part &part [[buffer(0)]], device const float *from [[buffer(1)]]) {
+        uint place = placeOf(at, sample, part);
+        return { from[place], uint(((device const uchar *)from)[part.stencils + place]) };
+    }
+    kernel void takeBytes(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], constant Part &part [[buffer(0)]], device uchar4 *to [[buffer(1)]]) {
+        for (uint sample = 0; sample < part.samples; sample++) to[(at.y * part.width + at.x) * part.samples + sample] = uchar4(from.read(uint2(at.x, at.y + part.first), sample) * 255.0 + 0.5);
+    }
+    kernel void takeFloats(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], constant Part &part [[buffer(0)]], device float4 *to [[buffer(1)]]) {
+        for (uint sample = 0; sample < part.samples; sample++) to[(at.y * part.width + at.x) * part.samples + sample] = from.read(uint2(at.x, at.y + part.first), sample);
+    }
+    kernel void takeWholes(uint2 at [[thread_position_in_grid]], texture2d_ms<int, access::read> from [[texture(0)]], constant Part &part [[buffer(0)]], device int4 *to [[buffer(1)]]) {
+        for (uint sample = 0; sample < part.samples; sample++) to[(at.y * part.width + at.x) * part.samples + sample] = from.read(uint2(at.x, at.y + part.first), sample);
+    }
+    kernel void takeDepths(uint2 at [[thread_position_in_grid]], depth2d_ms<float, access::read> from [[texture(0)]], constant Part &part [[buffer(0)]], device float *to [[buffer(1)]]) {
+        for (uint sample = 0; sample < part.samples; sample++) to[(at.y * part.width + at.x) * part.samples + sample] = from.read(uint2(at.x, at.y + part.first), sample);
+    }
+    kernel void takeStencils(uint2 at [[thread_position_in_grid]], texture2d_ms<uint, access::read> from [[texture(0)]], constant Part &part [[buffer(0)]], device uchar *to [[buffer(1)]]) {
+        for (uint sample = 0; sample < part.samples; sample++) to[part.stencils + (at.y * part.width + at.x) * part.samples + sample] = uchar(from.read(uint2(at.x, at.y + part.first), sample).x);
+    }
+    // The picture for the page: from the top, 0xAARRGGBB.
+    struct Shown { uint width, height, samples, hasAlpha, isWeakened; };
+    static uint shown(float4 color, constant Shown &how) {
+        float alpha = how.hasAlpha ? color.a : 1.0;
+        float3 own = how.isWeakened ? min(color.rgb, alpha) : color.rgb * alpha;
+        uint4 bytes = uint4(float4(own, alpha) * 255.0 + 0.5);
+        return bytes.a << 24 | bytes.r << 16 | bytes.g << 8 | bytes.b;
+    }
+    kernel void showSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
+        float4 color = 0;
+        for (uint sample = 0; sample < how.samples; sample++) color += from.read(at, sample);
+        to[(how.height - 1 - at.y) * how.width + at.x] = shown(color / float(how.samples), how);
+    }
+    kernel void showPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
+        to[(how.height - 1 - at.y) * how.width + at.x] = shown(from.read(at), how);
+    }
+    """
+
+    func kernel(_ name: String) -> MTLComputePipelineState? {
+        if let known = ownKernels[name] { return known }
+        guard let function = ownLibrary.makeFunction(name: name), let made = try? device.makeComputePipelineState(function: function) else { return nil }
+        ownKernels[name] = made
+        return made
+    }
+
+    /// One of the programs above, for a picture of this kind.
+    func pipeline(_ name: String, format: MTLPixelFormat, samples: Int, mask: MTLColorWriteMask = .all) -> MTLRenderPipelineState? {
+        let key = "\(name) \(format.rawValue) \(samples) \(mask.rawValue)"
+        if let known = ownPipelines[key] { return known }
+        let description = MTLRenderPipelineDescriptor()
+        description.vertexFunction = ownLibrary.makeFunction(name: "cover")
+        description.fragmentFunction = ownLibrary.makeFunction(name: name)
+        description.rasterSampleCount = samples
+        if format == .depth32Float || format == .depth32Float_stencil8 {
+            description.depthAttachmentPixelFormat = format
+            if format == .depth32Float_stencil8 { description.stencilAttachmentPixelFormat = format }
+        } else {
+            description.colorAttachments[0].pixelFormat = format
+            description.colorAttachments[0].writeMask = mask
+        }
+        guard let made = try? device.makeRenderPipelineState(descriptor: description) else { return nil }
+        ownPipelines[key] = made
+        return made
+    }
+
+    /// Compiles what FacetProgram wrote. The same program is often wanted again.
+    func function(_ source: String) -> MTLFunction? {
+        if let known = functions[source] { return known }
+        let options = MTLCompileOptions()
+        options.fastMathEnabled = false
+        options.preserveInvariance = true
+        guard let library = try? device.makeLibrary(source: source, options: options), let made = library.makeFunction(name: "go") else { return nil }
+        if functions.count > 1000 { functions = [:] }
+        functions[source] = made
+        return made
+    }
+
+    func sampler(_ texture: FacetTexture, isCompared: Bool) -> MTLSamplerState? {
+        let key = "\(texture.minimum) \(texture.magnified) \(texture.wrap) \(texture.leastLevel) \(texture.mostLevel) \(isCompared ? texture.compareFunction : 0)"
+        if let known = samplers[key] { return known }
+        let description = MTLSamplerDescriptor()
+        func way(_ wrap: UInt32) -> MTLSamplerAddressMode { wrap == 0x812F ? .clampToEdge : wrap == 0x8370 ? .mirrorRepeat : .repeat }
+        description.sAddressMode = way(texture.wrap.0); description.tAddressMode = way(texture.wrap.1); description.rAddressMode = way(texture.wrap.2)
+        description.magFilter = texture.magnified == 0x2600 ? .nearest : .linear
+        description.minFilter = [0x2600, 0x2700, 0x2702].contains(texture.minimum) ? .nearest : .linear
+        description.mipFilter = texture.minimum < 0x2700 ? .notMipmapped : texture.minimum < 0x2702 ? .nearest : .linear
+        description.lodMinClamp = max(0, texture.leastLevel.isFinite ? texture.leastLevel : 0)
+        description.lodMaxClamp = max(description.lodMinClamp, texture.mostLevel.isFinite ? texture.mostLevel : 1000)
+        if isCompared { description.compareFunction = Self.compare(texture.compareFunction) }
+        guard let made = device.makeSamplerState(descriptor: description) else { return nil }
+        if samplers.count > 500 { samplers = [:] }
+        samplers[key] = made
+        return made
+    }
+
+    static func compare(_ function: UInt32) -> MTLCompareFunction {
+        switch function {
+        case 0x200: return .never
+        case 0x201: return .less
+        case 0x202: return .equal
+        case 0x203: return .lessEqual
+        case 0x204: return .greater
+        case 0x205: return .notEqual
+        case 0x206: return .greaterEqual
+        default: return .always
+        }
+    }
+
+    /// function 0: no test. The faces are the guest's front and back.
+    func depthState(function: UInt32, writes: Bool, stencils: (FacetStencil, FacetStencil)?) -> MTLDepthStencilState? {
+        let key = "\(function) \(writes) \(stencils.map { "\($0.0) \($0.1)" } ?? "")"
+        if let known = depthStates[key] { return known }
+        let description = MTLDepthStencilDescriptor()
+        description.depthCompareFunction = function == 0 ? .always : Self.compare(function)
+        description.isDepthWriteEnabled = function != 0 && writes
+        func side(_ stencil: FacetStencil) -> MTLStencilDescriptor {
+            func change(_ how: UInt32) -> MTLStencilOperation {
+                switch how {
+                case 0: return .zero
+                case 0x1E01: return .replace
+                case 0x1E02: return .incrementClamp
+                case 0x1E03: return .decrementClamp
+                case 0x8507: return .incrementWrap
+                case 0x8508: return .decrementWrap
+                case 0x150A: return .invert
+                default: return .keep
+                }
+            }
+            let made = MTLStencilDescriptor()
+            made.stencilCompareFunction = Self.compare(stencil.function)
+            made.readMask = stencil.reads & 255; made.writeMask = stencil.writes & 255
+            made.stencilFailureOperation = change(stencil.fails); made.depthFailureOperation = change(stencil.depthFails); made.depthStencilPassOperation = change(stencil.passes)
+            return made
+        }
+        if let stencils { description.frontFaceStencil = side(stencils.0); description.backFaceStencil = side(stencils.1) }
+        guard let made = device.makeDepthStencilState(descriptor: description) else { return nil }
+        if depthStates.count > 500 { depthStates = [:] }
+        depthStates[key] = made
+        return made
+    }
+}
+
+/// Calls of a page's two shaders as Metal functions. What the draws differ in, such as how
+/// attributes are kept, is written into them, so there are several of one program.
+final class FacetProgram {
+    struct Side { let shader: FacetShader, body: String, spread: [(same: Int, to: Int)], links: [Int], looks: [FacetLook] }
+    /// The textures one shader has, by their number in a draw.
+    struct Unit: Equatable { let shape: Int32, isCompared: Bool, isWhole: Bool }
+
+    let corner: Side, pixel: Side
+    let units: [[Int: Unit]]
+    private let inputs: [[Int32]], isFlat: [Bool]
+    private var vertexSources: [String: MTLFunction] = [:], fragmentSources: [String: MTLFunction] = [:]
+    var pipelines: [String: MTLRenderPipelineState] = [:]
+
+    init?(_ command: FacetProgramCommand, work: UnsafeRawBufferPointer) {
+        let shaders = [command.shaders.0, command.shaders.1]
+        var sides: [Side] = [], units: [[Int: Unit]] = [], links = -1
+        for (number, shader) in shaders.enumerated() {
+            guard let steps = work.list(shader.steps, shader.stepCount, of: ShaderSteps.Step.self), shader.spreadCount >= 0, shader.linkCount >= 0, shader.linkCount <= 124, shader.lookCount >= 0,
+                  shader.sameCount >= 0, shader.uniformCount >= 0, shader.registerCount > 0, shader.registerCount <= ShaderSteps.mostRegisters,
+                  let pairs = work.list(shader.tables, shader.spreadCount * 2, of: Int32.self),
+                  let linked = work.list(shader.tables + shader.spreadCount * 8, shader.linkCount, of: Int32.self),
+                  let looks = work.list(shader.tables + shader.spreadCount * 8 + shader.linkCount * 4, shader.lookCount, of: FacetLook.self) else { return nil }
+            let registers = Int32(shader.registerCount)
+            func isRegister(_ value: Int32) -> Bool { value >= -1 && value < registers }
+            var named = linked + [shader.place.0, shader.place.1, shader.place.2, shader.place.3, shader.pointSize, shader.depth, shader.discarded, shader.fragPlace.0, shader.fragPlace.1, shader.fragPlace.2, shader.fragPlace.3,
+                                  shader.isFront, shader.pointPlace.0, shader.pointPlace.1, shader.number, shader.instance]
+            withUnsafeBytes(of: shader.outputs) { named += $0.bindMemory(to: Int32.self) }
+            for look in looks {
+                named += [look.place.0, look.place.1, look.place.2, look.place.3, look.level, look.slopes.0, look.slopes.1, look.slopes.2, look.slopes.3, look.slopes.4, look.slopes.5, look.offset.0, look.offset.1, look.offset.2, look.to.0, look.to.1, look.to.2, look.to.3]
+            }
+            var spread: [(same: Int, to: Int)] = [], own: [Int: Unit] = [:]
+            for index in 0..<Int(shader.spreadCount) {
+                guard pairs[index * 2] >= 0, pairs[index * 2] < shader.sameCount, pairs[index * 2 + 1] >= 0, pairs[index * 2 + 1] < registers else { return nil }
+                spread.append((Int(pairs[index * 2]), Int(pairs[index * 2 + 1])))
+            }
+            for look in looks {
+                let unit = Unit(shape: look.shape, isCompared: look.isShadow != 0, isWhole: look.isWhole != 0)
+                guard look.unit >= 0, look.unit < FACET_TEXTURES, (0...3).contains(look.shape), (0...4).contains(look.kind), own[Int(look.unit)] == nil || own[Int(look.unit)] == unit else { return nil }
+                own[Int(look.unit)] = unit
+            }
+            guard named.allSatisfy(isRegister), links < 0 || links == Int(shader.linkCount) else { return nil }
+            links = Int(shader.linkCount)
+            let isFragment = number == 1, numbered = ShaderSteps(steps: steps, registerCount: Int(registers), uniformCount: Int(shader.uniformCount), isFragment: isFragment)
+            guard let body = numbered.metalBody(look: { index in looks.indices.contains(index) ? Self.look(looks[index], isFragment: isFragment) : nil }) else { return nil }
+            sides.append(Side(shader: shader, body: body, spread: spread, links: linked.map(Int.init), looks: looks))
+            units.append(own)
+        }
+        var inputs: [[Int32]] = []
+        withUnsafeBytes(of: command.inputs) { bytes in
+            let all = bytes.bindMemory(to: Int32.self)
+            for index in 0..<Int(FACET_ATTRIBUTES) { inputs.append(Array(all[index * 4..<index * 4 + 4])) }
+        }
+        guard inputs.joined().allSatisfy({ $0 >= -1 && $0 < shaders[0].registerCount }) else { return nil }
+        self.inputs = inputs
+        isFlat = withUnsafeBytes(of: command.flat) { bytes in let words = bytes.bindMemory(to: UInt32.self); return (0..<max(0, links)).map { words[$0 / 32] >> UInt32($0 % 32) & 1 != 0 } }
+        corner = sides[0]; pixel = sides[1]
+        self.units = units
+    }
+
+    /// What one look into a texture does; as `look` in X51/Web/GlDraw.c.
+    private static func look(_ look: FacetLook, isFragment: Bool) -> String? {
+        func bits(_ register: Int32) -> String { register >= 0 ? "r\(register)" : "0u" }
+        func float(_ register: Int32) -> String { "F(\(bits(register)))" }
+        func whole(_ register: Int32) -> String { "int(\(bits(register)))" }
+        let texture = "t\(look.unit)", sampler = "s\(look.unit)", shape = Int(look.shape), isCompared = look.isShadow != 0
+        let to = [look.to.0, look.to.1, look.to.2, look.to.3], place = [look.place.0, look.place.1, look.place.2]
+        func give(_ values: [String]) -> String { zip(to, values).filter { $0.0 >= 0 }.map { "r\($0.0) = \($0.1);" }.joined(separator: " ") }
+        if look.kind == 4 {
+            let level = "uint(max(\(whole(look.level)), 0))"
+            return "{ uint level = \(level); \(give(["\(texture).get_width(level)", "\(texture).get_height(level)", shape == 2 ? "\(texture).get_depth(level)" : shape == 3 ? "\(texture).get_array_size()" : "1u", "0u"])) }\n"
+        }
+        let part = isCompared ? "float4 color = float4(" : look.isWhole != 0 ? "int4 color = (" : "float4 color = ("
+        let results = look.isWhole != 0 ? ["uint(color.x)", "uint(color.y)", "uint(color.z)", "uint(color.w)"] : ["U(color.x)", "U(color.y)", "U(color.z)", "U(color.w)"]
+        if look.kind == 3 {
+            guard shape != 1 else { return nil }
+            let zero = look.isWhole != 0 ? "int4(0)" : "float4(0)", offset = [look.offset.0, look.offset.1, look.offset.2]
+            func at(_ axis: Int) -> String { "\(whole(place[axis]))" + (offset[axis] >= 0 ? " + \(whole(offset[axis]))" : "") }
+            let depth = shape == 2 ? " && at.z < int(\(texture).get_depth(uint(level)))" : shape == 3 ? " && at.z < int(\(texture).get_array_size())" : ""
+            let read = shape == 2 ? "\(texture).read(uint3(at), uint(level))" : shape == 3 ? "\(texture).read(uint2(at.xy), uint(at.z), uint(level))" : "\(texture).read(uint2(at.xy), uint(level))"
+            return "{ int level = \(whole(look.level)); int3 at = int3(\(at(0)), \(at(1)), \(shape == 0 ? "0" : at(2))); \(look.isWhole != 0 ? "int4" : "float4") color = \(zero); "
+                + "if (level >= 0 && level < int(\(texture).get_num_mip_levels()) && all(at >= 0) && at.x < int(\(texture).get_width(uint(level))) && at.y < int(\(texture).get_height(uint(level)))\(depth)) color = \(isCompared ? "float4(\(read), 0, 0, 1)" : read); \(give(results)) }\n"
+        }
+        var text = "{ float3 at = float3(\(float(place[0])), \(float(place[1])), \(shape == 0 ? "0" : float(place[2]))); "
+        if look.offset.0 >= 0, shape != 1 { text += "at.xy += float2(\(whole(look.offset.0)), \(whole(look.offset.1))) / float2(\(texture).get_width(), \(texture).get_height()); " }
+        let coordinates = shape == 0 ? "at.xy" : shape == 3 ? "at.xy, uint(max(rint(at.z), 0.0f))" : "at"
+        var how = ""
+        switch look.kind {
+        case 1: how = ", level(\(float(look.level)))"
+        case 2:
+            let slopes = [look.slopes.0, look.slopes.1, look.slopes.2, look.slopes.3, look.slopes.4, look.slopes.5]
+            let name = shape == 1 ? "gradientcube" : shape == 2 ? "gradient3d" : "gradient2d"
+            func side(_ from: Int) -> String { shape == 1 || shape == 2 ? "float3(\(float(slopes[from])), \(float(slopes[from + 1])), \(float(slopes[from + 2])))" : "float2(\(float(slopes[from])), \(float(slopes[from + 1])))" }
+            how = ", \(name)(\(side(0)), \(side(3)))"
+        default: how = !isFragment ? ", level(0)" : look.hasBias != 0 ? ", bias(\(float(look.level)))" : ""
+        }
+        if isCompared {
+            guard shape != 2 else { return nil }
+            text += part + "\(texture).sample_compare(\(sampler), \(coordinates), saturate(\(float(look.place.3)))\(how)), 0, 0, 1); "
+        } else { text += part + "\(texture).sample(\(sampler), \(coordinates)\(how))); " }
+        return text + give(results) + " }\n"
+    }
+
+    private static func textures(_ units: [Int: Unit]) -> String {
+        units.sorted { $0.key < $1.key }.map { number, unit in
+            let kind = unit.isCompared ? ["depth2d<float>", "depthcube<float>", "texture3d<float>", "depth2d_array<float>"][Int(unit.shape)]
+                : ["texture2d", "texturecube", "texture3d", "texture2d_array"][Int(unit.shape)] + (unit.isWhole ? "<int>" : "<float>")
+            return ", \(kind) t\(number) [[texture(\(number))]], sampler s\(number) [[sampler(\(number))]]"
+        }.joined()
+    }
+
+    private static func registers(_ side: Side) -> String {
+        var text = ""
+        let start = Dictionary(side.spread.map { ($0.to, $0.same) }, uniquingKeysWith: { $1 })
+        for index in 0..<Int(side.shader.registerCount) { text += "uint r\(index) = \(start[index].map { "same[\($0)]" } ?? "0u");\n" }
+        return text
+    }
+
+    /// What goes from corners to pixels, four numbers together.
+    private var linkFields: String {
+        var text = "struct Link { float4 place [[position, invariant]];\n"
+        for group in 0..<(isFlat.count + 3) / 4 {
+            text += "float4 link\(group) [[user(link\(group))]];\n"
+            if isFlat[(group * 4)..<min(isFlat.count, group * 4 + 4)].contains(true) { text += "uint4 flat\(group) [[user(flat\(group)), flat]];\n" }
+        }
+        return text
+    }
+
+    /// How an attribute is kept, as far as the program depends on it.
+    static func layout(_ attribute: FacetAttribute) -> String { attribute.buffer == 0 ? "-" : "\(attribute.type).\(attribute.size).\(attribute.isNormal != 0 ? 1 : 0)\(attribute.isWhole != 0 ? 1 : 0)" }
+    static func byteCount(_ type: UInt32) -> Int? { [0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140B: 2][type] }
+
+    func usesAttribute(_ index: Int) -> Bool { inputs[index].contains { $0 >= 0 } }
+
+    func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTLFunction? {
+        let used = attributes.indices.filter(usesAttribute), key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + (isPoints ? " points" : "")
+        if let known = vertexSources[key] { return known }
+        var text = ShaderSteps.helpers + linkFields + (isPoints ? "float size [[point_size]];\n" : "") + "};\nstruct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
+        text += "vertex Link go(uint number [[vertex_id]], uint copy [[instance_id]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]]"
+        for index in used where attributes[index].buffer != 0 { text += ", device const uchar *b\(index) [[buffer(\(index + 4))]]" }
+        text += Self.textures(units[0]) + ") {\n" + Self.registers(corner)
+        for index in used {
+            let attribute = attributes[index]
+            text += "{ uint4 value = attributes[\(index)].fixed;\n"
+            if attribute.buffer != 0 {
+                guard let bytes = Self.byteCount(attribute.type), (1...4).contains(attribute.size) else { return nil }
+                let kind = [0x1400: "char", 0x1401: "uchar", 0x1402: "short", 0x1403: "ushort", 0x1404: "int", 0x1405: "uint", 0x1406: "float", 0x140B: "half"][attribute.type]!
+                let most = [0x1400: "127.0f", 0x1401: "255.0f", 0x1402: "32767.0f", 0x1403: "65535.0f", 0x1404: "2147483647.0f", 0x1405: "4294967295.0f"][attribute.type]
+                text += "constant Attribute &a = attributes[\(index)]; value = uint4(0, 0, 0, \(attribute.isWhole != 0 ? "1u" : "0x3F800000u"));\n"
+                text += "ulong at = ulong(a.offset) + ulong(a.stride) * (a.divisor ? copy / a.divisor : number);\nif (at + \(bytes * Int(attribute.size)) <= a.length) { device const \(kind) *from = (device const \(kind) *)(b\(index) + at);\n"
+                for part in 0..<Int(attribute.size) {
+                    if attribute.isWhole != 0, most != nil { text += "value[\(part)] = uint(int(from[\(part)]));\n" }
+                    else if attribute.isNormal != 0, let most { text += "value[\(part)] = U(max(float(from[\(part)]) / \(most), -1.0f));\n" }
+                    else { text += "value[\(part)] = U(float(from[\(part)]));\n" }
+                }
+                text += "}\n"
+            }
+            for (part, register) in inputs[index].enumerated() where register >= 0 { text += "r\(register) = value[\(part)];\n" }
+            text += "}\n"
+        }
+        let shader = corner.shader
+        if shader.number >= 0 { text += "r\(shader.number) = number;\n" }
+        if shader.instance >= 0 { text += "r\(shader.instance) = copy;\n" }
+        text += corner.body + "Link link;\n"
+        func value(_ register: Int32, _ other: String = "0.0f") -> String { register >= 0 ? "F(r\(register))" : other }
+        // Rows are kept from the bottom up, and Metal counts them from the top: so it is drawn upside down.
+        text += "float4 place = float4(\(value(shader.place.0)), \(value(shader.place.1)), \(value(shader.place.2)), \(value(shader.place.3)));\nlink.place = float4(place.x, -place.y, (place.z + place.w) * 0.5f, place.w);\n"
+        if isPoints { text += "link.size = clamp(\(value(shader.pointSize, "1.0f")), 0.0f, 511.0f);\n" }
+        for group in 0..<(isFlat.count + 3) / 4 {
+            func number(_ part: Int, _ wanted: Bool) -> Int32 { let index = group * 4 + part; return index < isFlat.count && isFlat[index] == wanted ? Int32(corner.links[index]) : -1 }
+            text += "link.link\(group) = float4(\((0..<4).map { value(number($0, false)) }.joined(separator: ", ")));\n"
+            if isFlat[(group * 4)..<min(isFlat.count, group * 4 + 4)].contains(true) { text += "link.flat\(group) = uint4(\((0..<4).map { let register = number($0, true); return register >= 0 ? "r\(register)" : "0u" }.joined(separator: ", ")));\n" }
+        }
+        text += "return link; }\n"
+        guard let made = renderer.function(text) else { return nil }
+        vertexSources[key] = made
+        return made
+    }
+
+    /// kinds: of each color it draws to; nil where there is none, true for whole numbers.
+    func fragmentFunction(_ kinds: [Bool?], isPoints: Bool, writesDepth: Bool, _ renderer: FacetRenderer) -> MTLFunction? {
+        let shader = pixel.shader, deep = writesDepth && shader.depth >= 0
+        let key = kinds.map { $0.map { $0 ? "w" : "f" } ?? "-" }.joined() + (isPoints ? " points" : "") + (deep ? " deep" : "")
+        if let known = fragmentSources[key] { return known }
+        let hasResult = deep || kinds.contains { $0 != nil }
+        var text = ShaderSteps.helpers + linkFields + "};\nstruct Made {\n"
+        for (index, kind) in kinds.enumerated() { if let kind { text += "\(kind ? "int4" : "float4") color\(index) [[color(\(index))]];\n" } }
+        if deep { text += "float depth [[depth(any)]];\n" }
+        text += "};\nfragment \(hasResult ? "Made" : "void") go(Link link [[stage_in]]\(shader.isFront >= 0 ? ", bool isFront [[front_facing]]" : "")\(isPoints ? ", float2 inPoint [[point_coord]]" : ""), constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]]"
+        text += Self.textures(units[1]) + ") {\n" + Self.registers(pixel)
+        for (index, register) in pixel.links.enumerated() where register >= 0 { text += "r\(register) = \(isFlat[index] ? "link.flat\(index / 4)[\(index % 4)]" : "U(link.link\(index / 4)[\(index % 4)])");\n" }
+        for (register, axis) in zip([shader.fragPlace.0, shader.fragPlace.1, shader.fragPlace.2, shader.fragPlace.3], ["x", "y", "z", "w"]) where register >= 0 { text += "r\(register) = U(link.place.\(axis));\n" }
+        if shader.isFront >= 0 { text += "r\(shader.isFront) = T(isFront);\n" }
+        if isPoints {
+            if shader.pointPlace.0 >= 0 { text += "r\(shader.pointPlace.0) = U(inPoint.x);\n" }
+            if shader.pointPlace.1 >= 0 { text += "r\(shader.pointPlace.1) = U(1.0f - inPoint.y);\n" }
+        }
+        text += pixel.body
+        if shader.discarded >= 0 { text += "if (r\(shader.discarded)) discard_fragment();\n" }
+        if hasResult {
+            text += "Made made;\n"
+            let outputs = withUnsafeBytes(of: shader.outputs) { Array($0.bindMemory(to: Int32.self)) }
+            for (index, kind) in kinds.enumerated() {
+                guard let kind else { continue }
+                text += "made.color\(index) = \(kind ? "int4" : "float4")(\((0..<4).map { let register = outputs[index * 4 + $0]; return register < 0 ? "0" : kind ? "int(r\(register))" : "F(r\(register))" }.joined(separator: ", ")));\n"
+            }
+            if deep { text += "made.depth = saturate(F(r\(shader.depth)));\n" }
+            text += "return made;\n"
+        }
+        text += "}\n"
+        guard let made = renderer.function(text) else { return nil }
+        fragmentSources[key] = made
+        return made
+    }
+}
+
+extension UnsafeRawBufferPointer {
+    /// `count` of them from a place the guest named; nil unless all of it is inside.
+    func list<Element>(_ place: Int32, _ count: Int32, of type: Element.Type) -> [Element]? {
+        guard place >= 0, count >= 0, place & 3 == 0, Int(place) + Int(count) * MemoryLayout<Element>.stride <= self.count else { return nil }
+        if count == 0 { return [] }
+        return Array(UnsafeBufferPointer(start: (baseAddress! + Int(place)).assumingMemoryBound(to: type), count: Int(count)))
+    }
+}

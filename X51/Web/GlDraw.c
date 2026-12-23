@@ -12,8 +12,6 @@
 
 // MARK: - Textures
 
-typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady; } Bound;      // last: the smallest level
-
 static int hasLevels(int filter) { return filter >= GL_NEAREST_MIPMAP_NEAREST; }
 
 static Bound boundTo(const Gl *gl, const TextureUse *use, const Word *uniforms) {
@@ -896,12 +894,19 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     emptyShown(gl);
     if (!prepareRaster(gl, outputs)) return;
     if (!gl->drawn) gl->isChanged = 1;
+    Bound *bounds[2] = { NULL, NULL };
+    loadBlocks(gl, program);
+    for (int side = 0; side < 2; side++) { bounds[side] = boundsFor(gl, program, side); if (!bounds[side]) { free(bounds[0]); glFail(gl, GL_OUT_OF_MEMORY); return; } prepareShader(program->shaders[side], program->uniforms[side], program->same[side], program->registers[side]); }
+    if (drawOnCard(gl, mode, first, count, elementType, offset, copies, raster.area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
+    for (int which = 0; which < raster.colorCount; which++) useHere(raster.colors[which].plane, 1);
+    if (raster.depth) useHere(raster.depth, 1);
+    if (raster.stencil) useHere(raster.stencil, 1);
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side]->textureCount; index++) if (bounds[side][index].isReady) useTextureHere((GlTexture *)bounds[side][index].texture, 0);
     // Every corner is only calculated once, whichever triangles share it.
     uint32_t *order = malloc((size_t)count * sizeof *order), *numbers = NULL, least = 0xFFFFFFFF, most = 0;
     int cornerCount = 0;
     int32_t *places = NULL;
     char *corners = NULL;
-    Bound *bounds[2] = { NULL, NULL };
     if (!order) goto noMemory;
     if (elementType) {
         const uint8_t *from = elements->bytes + offset;
@@ -932,8 +937,6 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     }
     corners = malloc((size_t)cornerCount * cornerSize());
     if (!corners) goto noMemory;
-    loadBlocks(gl, program);
-    for (int side = 0; side < 2; side++) { bounds[side] = boundsFor(gl, program, side); if (!bounds[side]) goto noMemory; prepareShader(program->shaders[side], program->uniforms[side], program->same[side], program->registers[side]); }
     raster.bounds = bounds[1];
     #define CORNER(index) ((const Corner *)(const void *)(corners + (size_t)order[index] * cornerSize()))
     for (int copy = 0; copy < copies; copy++) {

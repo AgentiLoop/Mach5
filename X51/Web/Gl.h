@@ -4,6 +4,7 @@
 #define GL_H
 
 #include "Shader.h"
+#include "CardHost.h"
 
 // Numbers from the WebGL specification, as far as they are used here.
 enum {
@@ -31,7 +32,7 @@ enum {
 enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace };
 typedef struct Thing { enum ThingKind kind; int isGone; void *script; struct Thing *next; } Thing;     // the start of each of these; script: the object scripts have for it, or NULL
 
-typedef struct { Thing thing; int target; uint8_t *bytes; size_t length; } GlBuffer;
+typedef struct { Thing thing; int target; uint8_t *bytes; size_t length; uint32_t card; int isSent; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there
 
 // Pixels are kept in one of a few ways, whichever format was asked for: r, g, b and a as four bytes,
 // four floats or four whole numbers; or a depth, with a byte for a stencil.
@@ -42,11 +43,14 @@ typedef struct {
     int channels, isCurved;                         // isCurved: sRGB
     union { uint32_t *bytes; float *floats; int32_t *wholes; void *data; };
     uint8_t *stencil;
+    // On Facet: its name, 0: none; which part of that it is; whether it is the same there, or newer.
+    uint32_t card;
+    int slice, level, isOwner, isSent, isOnCard;
 } Plane;
 
 #define LEVELS 15
 typedef struct { int minimum, magnified, wrap[3], compares, compareFunction, base, most; float leastLevel, mostLevel; } Looking;       // how a texture is looked at
-typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; } GlTexture;
+typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;
 typedef struct { Thing thing; Plane plane; } GlRenderbuffer;
 typedef struct { Thing thing; Looking looking; } GlSampler;
 
@@ -77,6 +81,8 @@ typedef struct {
     GlBlock *blocks; int blockCount;
     int *sources;                   // for each number that comes to a pixel: which one of a corner it is
     int *isFlat;
+    uint32_t card;
+    int isRefused;                  // Facet cannot do it
 } GlProgram;
 typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlace;
 
@@ -160,6 +166,18 @@ static inline void unpack(const Plane *plane, uint32_t bytes, float *color) {
 }
 
 static inline size_t placeIn(const Plane *plane, int x, int y, int layer) { return (((size_t)layer * (size_t)plane->height + (size_t)y) * (size_t)plane->width + (size_t)x) * (size_t)plane->samples; }
+
+typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady; } Bound;      // of one look into a texture; last: the smallest level
+
+// Facet, where the computer has it (GlCard.c). Those that are not void: 0: it has to be done here.
+int hasCard(void);
+void useHere(Plane *plane, int isChanged);          // before a picture is read, or changed, by the processor
+void useTextureHere(GlTexture *texture, int isChanged);
+void forgetOnCard(uint32_t name, int isBuffer);
+void forgetProgramOnCard(GlProgram *program);
+int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
+int showOnCard(Gl *gl, uint32_t *pixels);
+int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]);
 
 void emptyShown(Gl *gl);
 void limitTo(int area[4], const int part[4]);       // left, bottom, right, top; and x, y, width, height

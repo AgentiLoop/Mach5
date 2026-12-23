@@ -199,6 +199,9 @@ void switchPower(uint32_t action) {
 
 // MARK: - What is not there yet
 
+int openFacet(void) { return -X51ErrorDevice; }
+void closeFacet(uint32_t number) { (void)number; }
+int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
 int openWebView(void) { return -X51ErrorDevice; }
 void closeWebView(uint32_t number) { (void)number; }
 int webViewIsWaiting(uint32_t number) { (void)number; return 0; }

@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../../../X51/Shared/Facet.h"     // for Mach5Core
 
 enum PrismOperation {
     PrismOperationFill = 1,           // destination = colour

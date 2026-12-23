@@ -1,0 +1,76 @@
+// Facet, the part of the board that draws in space: what a program writes to /dev/facet, and what
+// the machine's side (Sources/Mach5Core/Board/Facet.swift) reads. Only computers with an Arm64
+// processor have it, so every word is in that processor's order.
+//
+// A program puts commands and what belongs to them into a share of main memory, and writes one
+// FacetWork that says where they are. They are done in their order. The memory may be used again
+// after the write, which only waits for the drawing if something is to be brought back.
+#ifndef FACET_H
+#define FACET_H
+
+#include <stdint.h>
+
+typedef struct { uint32_t share, byteCount, commandBytes, failed; } FacetWork;     // the commands are at its start; places in them count from there
+
+#define FACET_LONGEST_WORK (16u << 20)
+#define FACET_COLORS 4
+#define FACET_TEXTURES 16           // for each of the two shaders
+#define FACET_ATTRIBUTES 16
+
+enum FacetFormat { FacetBytes = 1, FacetCurvedBytes, FacetFloats, FacetWholes, FacetDepth, FacetDepthStencil };
+enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as SamplerShape in Shader.h
+
+// Each command begins with these two; wordCount is of all of it. Names are the program's own numbers.
+enum FacetCommand {
+    FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
+    FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
+    FacetClear, FacetDraw, FacetTakePicture
+};
+
+typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples; } FacetTextureCommand;
+typedef struct { uint32_t command, wordCount, name; } FacetForgetCommand;
+// All of one level; slice: the side of a cube, or which one of those behind each other. The rows are
+// 4 or 16 bytes a texel without gaps, all samples of a texel together; stencils come after all of them.
+typedef struct { uint32_t command, wordCount, name, slice, level, firstRow, rowCount, place; } FacetTexelsCommand;
+typedef struct { uint32_t command, wordCount, name, size, offset, byteCount, place; } FacetBufferCommand;     // another size: a new buffer
+
+// One of the two shaders: its Steps are at `steps`, and at `tables` first the pairs of numbers for
+// `spread` (which one of `same`, and its register), then for each number from corner to pixel its
+// register, or -1, and then a FacetLook for each texture.
+typedef struct {
+    int32_t steps, stepCount, registerCount, uniformCount, sameCount, tables, spreadCount, linkCount, lookCount;
+    int32_t place[4], pointSize, depth, discarded, fragPlace[4], isFront, pointPlace[2], number, instance;
+    int32_t outputs[FACET_COLORS * 4];      // of a pixel's colors
+} FacetShader;
+// unit: which of the textures of a draw it looks into; kind: as LookKind in Shader.h.
+typedef struct { int32_t unit, shape, kind, isShadow, hasBias, isWhole, place[4], level, slopes[6], offset[3], to[4]; } FacetLook;
+// inputs: for each attribute the registers of its four numbers, or -1. flat: a bit for each link
+// that does not go over from corner to corner.
+typedef struct { uint32_t command, wordCount, name; FacetShader shaders[2]; int32_t inputs[FACET_ATTRIBUTES][4]; uint32_t flat[4]; } FacetProgramCommand;
+
+typedef struct { uint32_t name, slice, level; } FacetTarget;    // name 0: none
+typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
+
+typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere
+typedef struct { uint32_t name, minimum, magnified, wrap[3], compares, compareFunction, base, last; float leastLevel, mostLevel; } FacetTexture;    // WebGL's numbers
+typedef struct { uint32_t function, reference, reads, writes, fails, depthFails, passes; } FacetStencil;
+
+typedef struct {
+    uint32_t command, wordCount, program;
+    uint32_t mode, count, first, elements, elementType, elementOffset, copies;      // elements 0: the corners in their order
+    uint32_t uniforms[2], same[2];          // places of their words
+    FacetTarget colors[FACET_COLORS], depth, stencil;
+    int32_t viewport[4], area[4];           // area: left, bottom, right, top; nothing is drawn outside of it
+    float depthRange[2], offsetFactor, offsetUnits, blendColor[4];
+    uint32_t culls, front, depthFunction, writesDepth, colorMask, blends, offsets, fadesByAlpha;    // culls 0: nothing; depthFunction 0: no test
+    uint32_t blendEquation[2], blendFrom[2], blendTo[2];
+    uint32_t hasStencil;
+    FacetStencil stencils[2];
+    FacetAttribute attributes[FACET_ATTRIBUTES];
+    FacetTexture textures[2][FACET_TEXTURES];
+} FacetDrawCommand;
+
+// The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
+typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, place; } FacetPictureCommand;
+
+#endif

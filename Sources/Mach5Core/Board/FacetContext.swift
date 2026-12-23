@@ -1,0 +1,561 @@
+import Foundation
+import Mach5Raster
+import Metal
+
+/// One of those who draw in space: what they have on the GPU, and the drawing itself.
+final class FacetContext {
+    private struct Texture { let texture: MTLTexture, format: UInt32, shape: UInt32, slices: Int, samples: Int; var views: [String: MTLTexture] = [:] }
+    private struct Target: Hashable { var name: UInt32, slice: UInt32, level: UInt32 }
+    /// What a pass draws into; another one needs another pass.
+    private struct Targets: Equatable { var colors: [Target?], depth: Target? }
+    private struct Clear { var color: MTLClearColor?, depth: Double?, stencil: UInt32? }
+
+    private let renderer: FacetRenderer
+    private var textures: [UInt32: Texture] = [:], buffers: [UInt32: MTLBuffer] = [:], programs: [UInt32: FacetProgram] = [:]
+    private var nothing: [String: MTLTexture] = [:]     // for textures that are not there
+    private var commands: MTLCommandBuffer?, pass: MTLRenderCommandEncoder?, passTargets: Targets?
+    private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
+    private var takes: [(from: MTLBuffer, place: Int, count: Int)] = []     // what goes back to the guest
+    private var work: MTLBuffer!, memory = UnsafeMutableRawBufferPointer(start: nil, count: 0)
+
+    init(_ renderer: FacetRenderer) { self.renderer = renderer }
+
+    // MARK: Work
+
+    func run(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int) -> (failed: Int, draws: Int, hasWritten: Bool) {
+        self.memory = memory
+        defer { self.memory = UnsafeMutableRawBufferPointer(start: nil, count: 0); work = nil }
+        // The guest uses its memory again at once, so the GPU has a copy: of all but the places at the
+        // end that results go to.
+        guard let copy = renderer.device.makeBuffer(bytes: memory.baseAddress!, length: Self.sentBytes(UnsafeRawBufferPointer(memory), commandBytes), options: .storageModeShared) else { return (1, 0, false) }
+        work = copy
+        var place = 0, failed = 0, draws = 0
+        while place + 8 <= commandBytes {
+            let bytes = UnsafeRawBufferPointer(start: copy.contents() + place, count: commandBytes - place)
+            let kind = bytes.load(as: UInt32.self), size = Int(bytes.load(fromByteOffset: 4, as: UInt32.self)) * 4
+            guard size >= 8, size <= bytes.count else { failed += 1; break }
+            let own = UnsafeRawBufferPointer(rebasing: bytes[0..<size])
+            if !perform(kind, own) { failed += 1 } else if kind == FacetDraw.rawValue { draws += 1 }
+            place += size
+        }
+        endPass()
+        let hasWritten = !takes.isEmpty
+        if let commands {
+            renderer.room.wait()
+            let room = renderer.room
+            commands.addCompletedHandler { _ in room.signal() }
+            commands.commit()
+            if hasWritten {
+                commands.waitUntilCompleted()
+                if commands.status != .completed { failed += 1 }
+                for take in takes { memcpy(memory.baseAddress! + take.place, take.from.contents(), take.count) }
+            }
+        }
+        commands = nil
+        takes = []
+        return (failed, draws, hasWritten)
+    }
+
+    private static func sentBytes(_ memory: UnsafeRawBufferPointer, _ commandBytes: Int) -> Int {
+        var place = 0, end = memory.count
+        while place + 8 <= commandBytes {
+            let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
+            guard size >= 8, place + size <= commandBytes else { break }
+            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            place += size
+        }
+        return max(end, commandBytes)
+    }
+
+    private func perform(_ kind: UInt32, _ bytes: UnsafeRawBufferPointer) -> Bool {
+        func command<Command>(_ type: Command.Type) -> Command? { bytes.count == MemoryLayout<Command>.size ? bytes.load(as: type) : nil }
+        switch FacetCommand(kind) {
+        case FacetMakeTexture: return command(FacetTextureCommand.self).map(makeTexture) ?? false
+        case FacetForgetTexture: return command(FacetForgetCommand.self).map { textures[$0.name] = nil; let name = $0.name; clears = clears.filter { $0.key.name != name }; return true } ?? false
+        case FacetPutTexels: return command(FacetTexelsCommand.self).map(putTexels) ?? false
+        case FacetTakeTexels: return command(FacetTexelsCommand.self).map(takeTexels) ?? false
+        case FacetPutBuffer: return command(FacetBufferCommand.self).map(putBuffer) ?? false
+        case FacetForgetBuffer: return command(FacetForgetCommand.self).map { buffers[$0.name] = nil; return true } ?? false
+        case FacetMakeProgram: return command(FacetProgramCommand.self).map { programs[$0.name] = FacetProgram($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length)); return programs[$0.name] != nil } ?? false
+        case FacetForgetProgram: return command(FacetForgetCommand.self).map { programs[$0.name] = nil; return true } ?? false
+        case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
+        case FacetDraw: return command(FacetDrawCommand.self).map(draw) ?? false
+        case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
+        default: return false
+        }
+    }
+
+    private func commandBuffer() -> MTLCommandBuffer? {
+        if commands == nil { commands = renderer.queue.makeCommandBuffer() }
+        return commands
+    }
+
+    private func isInside(_ place: UInt32, _ count: Int, isTaken: Bool = false) -> Bool { count >= 0 && Int(place) + count <= (isTaken ? memory.count : work.length) }
+
+    // MARK: Buffers
+
+    private func putBuffer(_ command: FacetBufferCommand) -> Bool {
+        let count = Int(command.byteCount)
+        guard command.name != 0, command.size > 0, command.size <= 1 << 30, isInside(command.place, count), Int(command.offset) + count <= Int(command.size) else { return false }
+        // Something may still be drawn with what was there: what comes is always a new one.
+        if command.offset == 0 || buffers[command.name]?.length != Int(command.size) { buffers[command.name] = renderer.device.makeBuffer(length: Int(command.size), options: .storageModeShared) }
+        guard let buffer = buffers[command.name] else { return false }
+        memcpy(buffer.contents() + Int(command.offset), work.contents() + Int(command.place), count)
+        return true
+    }
+
+    // MARK: Textures
+
+    private static func metalFormat(_ format: UInt32) -> MTLPixelFormat? {
+        switch FacetFormat(format) {
+        case FacetBytes: return .rgba8Unorm
+        case FacetCurvedBytes: return .rgba8Unorm_srgb
+        case FacetFloats: return .rgba32Float
+        case FacetWholes: return .rgba32Sint
+        case FacetDepth: return .depth32Float
+        case FacetDepthStencil: return .depth32Float_stencil8
+        default: return nil
+        }
+    }
+    private static func isDepth(_ format: UInt32) -> Bool { format == FacetDepth.rawValue || format == FacetDepthStencil.rawValue }
+    private static func texelBytes(_ format: UInt32) -> Int { format == FacetFloats.rawValue || format == FacetWholes.rawValue ? 16 : 4 }
+
+    private func makeTexture(_ command: FacetTextureCommand) -> Bool {
+        let (width, height, depth, levels) = (Int(command.width), Int(command.height), Int(command.depth), Int(command.levels))
+        guard command.name != 0, let format = Self.metalFormat(command.format), (0...3).contains(command.shape), (1...8192).contains(width), (1...8192).contains(height), (1...2048).contains(depth),
+              (1...15).contains(levels), 1 << (levels - 1) <= max(width, height, command.shape == 2 ? depth : 1), command.samples == 1 || (command.samples == 4 && command.shape == 0 && levels == 1),
+              command.shape != 0 || depth == 1, command.shape != 1 || (width == height && depth == 1), command.shape != 2 || !Self.isDepth(command.format) else { return false }
+        let bytes = width * height * depth * Int(command.samples) * Self.texelBytes(command.format) * (command.shape == 1 ? 6 : 1)
+        guard bytes <= 1 << 30 else { return false }
+        let description = MTLTextureDescriptor()
+        description.pixelFormat = format
+        description.textureType = command.samples > 1 ? .type2DMultisample : [.type2D, .typeCube, .type3D, .type2DArray][Int(command.shape)]
+        description.width = width; description.height = height
+        if command.shape == 2 { description.depth = depth }
+        if command.shape == 3 { description.arrayLength = depth }
+        description.mipmapLevelCount = levels
+        description.sampleCount = Int(command.samples)
+        description.storageMode = .private
+        description.usage = [.shaderRead, .renderTarget, .pixelFormatView]
+        guard let texture = renderer.device.makeTexture(descriptor: description) else { return false }
+        clears = clears.filter { $0.key.name != command.name }
+        textures[command.name] = Texture(texture: texture, format: command.format, shape: command.shape, slices: command.shape == 1 ? 6 : command.shape == 0 ? 1 : depth, samples: Int(command.samples))
+        return true
+    }
+
+    /// The rows of a level that a command is about: of all its bytes, where the stencils are.
+    private struct Rows { let texture: Texture, width: Int, first: Int, count: Int, bytes: Int, stencilPlace: Int, stencilBytes: Int }
+    private func rows(_ command: FacetTexelsCommand, isTaken: Bool = false) -> Rows? {
+        guard let texture = textures[command.name], command.level < texture.texture.mipmapLevelCount, command.place & 15 == 0 else { return nil }
+        let level = Int(command.level), width = max(1, texture.texture.width >> level), height = max(1, texture.texture.height >> level)
+        let slices = texture.shape == 2 ? max(1, texture.slices >> level) : texture.slices
+        guard command.slice < slices, command.rowCount > 0, Int(command.firstRow) + Int(command.rowCount) <= height else { return nil }
+        let texels = width * Int(command.rowCount) * texture.samples, bytes = texels * Self.texelBytes(texture.format), stencils = texture.format == FacetDepthStencil.rawValue ? texels : 0
+        guard isInside(command.place, bytes + stencils, isTaken: isTaken) else { return nil }
+        return Rows(texture: texture, width: width, first: Int(command.firstRow), count: Int(command.rowCount), bytes: bytes, stencilPlace: bytes, stencilBytes: stencils)
+    }
+
+    private struct Part { var width: UInt32, first: UInt32, samples: UInt32, stencils: UInt32 }
+
+    private func putTexels(_ command: FacetTexelsCommand) -> Bool {
+        guard let rows = rows(command) else { return false }
+        let texture = rows.texture, target = Target(name: command.name, slice: command.slice, level: command.level)
+        if texture.samples > 1 { // only a pass gets at single samples
+            guard let pass = beginPass(Self.isDepth(texture.format) ? Targets(colors: [], depth: target) : Targets(colors: [target], depth: nil)) else { return false }
+            let name = [FacetBytes.rawValue: "putBytes", FacetCurvedBytes.rawValue: "putCurved", FacetFloats.rawValue: "putFloats", FacetWholes.rawValue: "putWholes", FacetDepth.rawValue: "putDepths", FacetDepthStencil.rawValue: "putStencils"][texture.format]!
+            guard let pipeline = renderer.pipeline(name, format: texture.texture.pixelFormat, samples: texture.samples) else { return false }
+            var part = Part(width: UInt32(rows.width), first: command.firstRow, samples: UInt32(texture.samples), stencils: UInt32(rows.stencilPlace)), depth: Float = 0
+            let replace = FacetStencil(function: 0x207, reference: 0, reads: 255, writes: 255, fails: 0x1E01, depthFails: 0x1E01, passes: 0x1E01)
+            pass.setRenderPipelineState(pipeline)
+            setWhole(pass, texture, level: 0)
+            pass.setScissorRect(MTLScissorRect(x: 0, y: rows.first, width: rows.width, height: rows.count))
+            pass.setCullMode(.none); pass.setDepthBias(0, slopeScale: 0, clamp: 0)
+            if Self.isDepth(texture.format), let state = renderer.depthState(function: 0x207, writes: true, stencils: rows.stencilBytes > 0 ? (replace, replace) : nil) { pass.setDepthStencilState(state) }
+            pass.setVertexBytes(&depth, length: 4, index: 0)
+            pass.setFragmentBytes(&part, length: MemoryLayout<Part>.size, index: 0)
+            pass.setFragmentBuffer(work, offset: Int(command.place), index: 1)
+            pass.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            return true
+        }
+        applyClear(target)
+        endPass()
+        guard let blit = commandBuffer()?.makeBlitCommandEncoder() else { return false }
+        copy(rows, command, blit, buffer: work, place: Int(command.place), isTaken: false)
+        blit.endEncoding()
+        return true
+    }
+
+    private func copy(_ rows: Rows, _ command: FacetTexelsCommand, _ blit: MTLBlitCommandEncoder, buffer: MTLBuffer, place: Int, isTaken: Bool) {
+        let texture = rows.texture, isDeep = texture.shape == 2, size = MTLSize(width: rows.width, height: rows.count, depth: 1), slice = isDeep ? 0 : Int(command.slice)
+        let origin = MTLOrigin(x: 0, y: rows.first, z: isDeep ? Int(command.slice) : 0), texel = Self.texelBytes(texture.format)
+        func one(_ options: MTLBlitOption, _ place: Int, _ texel: Int) {
+            if isTaken { blit.copy(from: texture.texture, sourceSlice: slice, sourceLevel: Int(command.level), sourceOrigin: origin, sourceSize: size, to: buffer, destinationOffset: place, destinationBytesPerRow: rows.width * texel, destinationBytesPerImage: rows.width * texel * rows.count, options: options) }
+            else { blit.copy(from: buffer, sourceOffset: place, sourceBytesPerRow: rows.width * texel, sourceBytesPerImage: rows.width * texel * rows.count, sourceSize: size, to: texture.texture, destinationSlice: slice, destinationLevel: Int(command.level), destinationOrigin: origin, options: options) }
+        }
+        if rows.stencilBytes > 0 { one(.depthFromDepthStencil, place, 4); one(.stencilFromDepthStencil, place + rows.stencilPlace, 1) } else { one([], place, texel) }
+    }
+
+    private func takeTexels(_ command: FacetTexelsCommand) -> Bool {
+        guard let rows = rows(command, isTaken: true), let buffer = renderer.device.makeBuffer(length: rows.bytes + rows.stencilBytes, options: .storageModeShared) else { return false }
+        let texture = rows.texture
+        applyClear(Target(name: command.name, slice: command.slice, level: command.level))
+        endPass()
+        if texture.samples > 1 {
+            var part = Part(width: UInt32(rows.width), first: command.firstRow, samples: UInt32(texture.samples), stencils: UInt32(rows.stencilPlace))
+            func take(_ name: String, _ from: MTLTexture) -> Bool {
+                guard let kernel = renderer.kernel(name), let compute = commandBuffer()?.makeComputeCommandEncoder() else { return false }
+                compute.setComputePipelineState(kernel)
+                compute.setTexture(from, index: 0)
+                compute.setBytes(&part, length: MemoryLayout<Part>.size, index: 0)
+                compute.setBuffer(buffer, offset: 0, index: 1)
+                compute.dispatchThreads(MTLSize(width: rows.width, height: rows.count, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+                compute.endEncoding()
+                return true
+            }
+            if texture.format == FacetCurvedBytes.rawValue { guard let plain = view(command.name, "plain", { $0.makeTextureView(pixelFormat: .rgba8Unorm) }), take("takeBytes", plain) else { return false } }
+            else if !take(Self.isDepth(texture.format) ? "takeDepths" : texture.format == FacetFloats.rawValue ? "takeFloats" : texture.format == FacetWholes.rawValue ? "takeWholes" : "takeBytes", texture.texture) { return false }
+            if rows.stencilBytes > 0 { guard let stencils = view(command.name, "stencils", { $0.makeTextureView(pixelFormat: .x32_stencil8) }), take("takeStencils", stencils) else { return false } }
+        } else {
+            guard let blit = commandBuffer()?.makeBlitCommandEncoder() else { return false }
+            copy(rows, command, blit, buffer: buffer, place: 0, isTaken: true)
+            blit.endEncoding()
+        }
+        takes.append((buffer, Int(command.place), rows.bytes + rows.stencilBytes))
+        return true
+    }
+
+    private func view(_ name: UInt32, _ key: String, _ make: (MTLTexture) -> MTLTexture?) -> MTLTexture? {
+        if let known = textures[name]?.views[key] { return known }
+        guard let texture = textures[name]?.texture, let made = make(texture) else { return nil }
+        textures[name]?.views[key] = made
+        return made
+    }
+
+    private func takePicture(_ command: FacetPictureCommand) -> Bool {
+        guard let texture = textures[command.name], texture.shape == 0, texture.format == FacetBytes.rawValue, command.place & 3 == 0 else { return false }
+        let width = texture.texture.width, height = texture.texture.height, bytes = width * height * 4
+        guard isInside(command.place, bytes, isTaken: true), let buffer = renderer.device.makeBuffer(length: bytes, options: .storageModeShared), let kernel = renderer.kernel(texture.samples > 1 ? "showSamples" : "showPlain") else { return false }
+        applyClear(Target(name: command.name, slice: 0, level: 0))
+        endPass()
+        guard let compute = commandBuffer()?.makeComputeCommandEncoder() else { return false }
+        var how: [UInt32] = [UInt32(width), UInt32(height), UInt32(texture.samples), command.hasAlpha, command.isWeakened]
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(texture.texture, index: 0)
+        compute.setBytes(&how, length: how.count * 4, index: 0)
+        compute.setBuffer(buffer, offset: 0, index: 1)
+        compute.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        compute.endEncoding()
+        takes.append((buffer, Int(command.place), bytes))
+        return true
+    }
+
+    // MARK: Passes
+
+    private func endPass() { pass?.endEncoding(); pass = nil; passTargets = nil }
+
+    /// A clear that still waits is done now, by a pass that does nothing else.
+    private func applyClear(_ target: Target) {
+        guard clears[target] != nil, let texture = textures[target.name] else { return }
+        endPass()
+        _ = beginPass(Self.isDepth(texture.format) ? Targets(colors: [], depth: target) : Targets(colors: [target], depth: nil))
+        endPass()
+    }
+    private func applyClears(of name: UInt32) { for target in clears.keys where target.name == name { applyClear(target) } }
+
+    private func size(_ target: Target) -> (width: Int, height: Int)? {
+        guard let texture = textures[target.name], target.level < texture.texture.mipmapLevelCount, target.slice < (texture.shape == 2 ? max(1, texture.slices >> Int(target.level)) : texture.slices) else { return nil }
+        return (max(1, texture.texture.width >> Int(target.level)), max(1, texture.texture.height >> Int(target.level)))
+    }
+
+    private func beginPass(_ targets: Targets) -> MTLRenderCommandEncoder? {
+        if let pass, passTargets == targets { return pass }
+        endPass()
+        let all = targets.colors.compactMap { $0 } + (targets.depth.map { [$0] } ?? [])
+        guard let first = all.first, let size = size(first), let samples = textures[first.name]?.samples else { return nil }
+        for target in all { guard let own = self.size(target), own == size, textures[target.name]?.samples == samples else { return nil } }
+        let description = MTLRenderPassDescriptor()
+        func attach(_ target: Target, _ attachment: MTLRenderPassAttachmentDescriptor) {
+            let texture = textures[target.name]!
+            attachment.texture = texture.texture
+            attachment.level = Int(target.level)
+            if texture.shape == 2 { attachment.depthPlane = Int(target.slice) } else { attachment.slice = Int(target.slice) }
+            attachment.loadAction = .load
+            attachment.storeAction = .store
+        }
+        for (index, target) in targets.colors.enumerated() {
+            guard let target else { continue }
+            guard let format = textures[target.name]?.format, !Self.isDepth(format), let attachment = description.colorAttachments[index] else { return nil }
+            attach(target, attachment)
+            if let color = clears.removeValue(forKey: target)?.color { attachment.loadAction = .clear; attachment.clearColor = color }
+        }
+        if let target = targets.depth {
+            guard let format = textures[target.name]?.format, Self.isDepth(format) else { return nil }
+            let clear = clears.removeValue(forKey: target)
+            attach(target, description.depthAttachment)
+            if let depth = clear?.depth { description.depthAttachment.loadAction = .clear; description.depthAttachment.clearDepth = depth }
+            if format == FacetDepthStencil.rawValue {
+                attach(target, description.stencilAttachment)
+                if let stencil = clear?.stencil { description.stencilAttachment.loadAction = .clear; description.stencilAttachment.clearStencil = stencil }
+            }
+        }
+        pass = commandBuffer()?.makeRenderCommandEncoder(descriptor: description)
+        passTargets = pass == nil ? nil : targets
+        return pass
+    }
+
+    private func setWhole(_ pass: MTLRenderCommandEncoder, _ texture: Texture, level: Int) {
+        pass.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(max(1, texture.texture.width >> level)), height: Double(max(1, texture.texture.height >> level)), znear: 0, zfar: 1))
+    }
+
+    private func target(_ target: FacetTarget) -> Target? { target.name == 0 ? nil : Target(name: target.name, slice: target.slice, level: target.level) }
+
+    /// Left, bottom, right and top, no further than the picture; nil if nothing is left.
+    private func rectangle(_ left: Int, _ bottom: Int, _ right: Int, _ top: Int, in size: (width: Int, height: Int)) -> MTLScissorRect? {
+        let x = max(0, left), y = max(0, bottom), endX = min(size.width, right), endY = min(size.height, top)
+        return x < endX && y < endY ? MTLScissorRect(x: x, y: y, width: endX - x, height: endY - y) : nil
+    }
+
+    private static func writeMask(_ mask: UInt32) -> MTLColorWriteMask {
+        var made: MTLColorWriteMask = []
+        if mask & 1 != 0 { made.insert(.red) }
+        if mask & 2 != 0 { made.insert(.green) }
+        if mask & 4 != 0 { made.insert(.blue) }
+        if mask & 8 != 0 { made.insert(.alpha) }
+        return made
+    }
+
+    private func clear(_ command: FacetClearCommand) -> Bool {
+        guard let target = target(command.target), let size = size(target), let texture = textures[target.name] else { return false }
+        let isDepth = Self.isDepth(texture.format), area = [command.area.0, command.area.1, command.area.2, command.area.3].map { Int(Int32(bitPattern: $0)) }
+        guard isDepth == (command.what & 6 != 0) else { return false }
+        guard let rectangle = rectangle(area[0], area[1], area[2], area[3], in: size) else { return true }
+        let isWhole = rectangle.width == size.width && rectangle.height == size.height, isWholeNumbers = texture.format == FacetWholes.rawValue
+        let words = [command.color.0, command.color.1, command.color.2, command.color.3], isCleanStencil = command.what & 4 == 0 || command.stencilMask & 255 == 255
+        let isUsed = passTargets.map { $0.colors.contains(target) || $0.depth == target } ?? false
+        if isWhole && isCleanStencil && (isDepth || command.mask & 15 == 15) {
+            if isUsed { endPass() }
+            var clear = clears[target] ?? Clear()
+            if command.what & 1 != 0 {
+                let four = words.map { isWholeNumbers ? Double(Int32(bitPattern: $0)) : Double(Float(bitPattern: $0)) }
+                clear.color = MTLClearColor(red: four[0], green: four[1], blue: four[2], alpha: four[3])
+            }
+            if command.what & 2 != 0 { clear.depth = Double(min(max(command.depth, 0), 1)) }
+            if command.what & 4 != 0 { clear.stencil = command.stencil & 255 }
+            clears[target] = clear
+            return true
+        }
+        // A part of it, or not all its channels: that is drawn.
+        guard let pass = isUsed ? self.pass : beginPass(isDepth ? Targets(colors: [], depth: target) : Targets(colors: [target], depth: nil)) else { return false }
+        if isUsed { endPass(); return self.clear(command) }
+        guard let pipeline = renderer.pipeline(isDepth ? "clearDepth" : isWholeNumbers ? "clearWholes" : "clearFloats", format: texture.texture.pixelFormat, samples: texture.samples, mask: isDepth ? .all : Self.writeMask(command.mask)) else { return false }
+        var depth = min(max(command.depth, 0), 1), color = words
+        let replace = FacetStencil(function: 0x207, reference: 0, reads: 255, writes: command.stencilMask, fails: 0x1E01, depthFails: 0x1E01, passes: 0x1E01)
+        pass.setRenderPipelineState(pipeline)
+        setWhole(pass, texture, level: Int(target.level))
+        pass.setScissorRect(rectangle)
+        pass.setCullMode(.none); pass.setDepthBias(0, slopeScale: 0, clamp: 0)
+        if isDepth, let state = renderer.depthState(function: command.what & 2 != 0 ? 0x207 : 0, writes: true, stencils: command.what & 4 != 0 && texture.format == FacetDepthStencil.rawValue ? (replace, replace) : nil) {
+            pass.setDepthStencilState(state)
+            pass.setStencilReferenceValue(command.stencil & 255)
+        }
+        pass.setVertexBytes(&depth, length: 4, index: 0)
+        if !isDepth { pass.setFragmentBytes(&color, length: 16, index: 0) }
+        pass.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        return true
+    }
+
+    // MARK: Drawing
+
+    private struct Attribute { var offset: UInt32, stride: UInt32, divisor: UInt32, length: UInt32, fixed: SIMD4<UInt32> }
+
+    /// A texture as a program looks at it: from its first level to its last.
+    private func lookedAt(_ texture: FacetTexture, _ unit: FacetProgram.Unit) -> MTLTexture? {
+        if texture.name != 0, let own = textures[texture.name], own.shape == UInt32(unit.shape), own.samples == 1, (own.format == FacetWholes.rawValue) == unit.isWhole, !unit.isCompared || Self.isDepth(own.format),
+           texture.base <= texture.last, texture.last < own.texture.mipmapLevelCount {
+            if texture.base == 0, Int(texture.last) == own.texture.mipmapLevelCount - 1, own.format != FacetDepthStencil.rawValue { return own.texture }
+            return view(texture.name, "\(texture.base) \(texture.last)") {
+                $0.makeTextureView(pixelFormat: $0.pixelFormat, textureType: $0.textureType, levels: Int(texture.base)..<Int(texture.last) + 1, slices: 0..<(own.shape == 1 ? 6 : own.shape == 3 ? own.slices : 1))
+            }
+        }
+        // Black, and not to be seen through.
+        let key = "\(unit.shape) \(unit.isCompared) \(unit.isWhole)"
+        if let known = nothing[key] { return known }
+        let description = MTLTextureDescriptor()
+        description.textureType = [.type2D, .typeCube, .type3D, .type2DArray][Int(unit.shape)]
+        description.pixelFormat = unit.isCompared ? .depth32Float : unit.isWhole ? .rgba32Sint : .rgba8Unorm
+        description.storageMode = .private
+        description.usage = [.shaderRead, .renderTarget]
+        guard let made = renderer.device.makeTexture(descriptor: description) else { return nil }
+        endPass()
+        for slice in 0..<(unit.shape == 1 ? 6 : 1) {
+            let pass = MTLRenderPassDescriptor(), attachment: MTLRenderPassAttachmentDescriptor = unit.isCompared ? pass.depthAttachment : pass.colorAttachments[0]
+            attachment.texture = made; attachment.slice = slice; attachment.loadAction = .clear; attachment.storeAction = .store
+            if unit.isCompared { pass.depthAttachment.clearDepth = 0 } else { pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1) }
+            commandBuffer()?.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+        }
+        nothing[key] = made
+        return made
+    }
+
+    private static func blendFactor(_ factor: UInt32) -> MTLBlendFactor {
+        switch factor {
+        case 0: return .zero
+        case 0x300: return .sourceColor
+        case 0x301: return .oneMinusSourceColor
+        case 0x302: return .sourceAlpha
+        case 0x303: return .oneMinusSourceAlpha
+        case 0x304: return .destinationAlpha
+        case 0x305: return .oneMinusDestinationAlpha
+        case 0x306: return .destinationColor
+        case 0x307: return .oneMinusDestinationColor
+        case 0x308: return .sourceAlphaSaturated
+        case 0x8001: return .blendColor
+        case 0x8002: return .oneMinusBlendColor
+        case 0x8003: return .blendAlpha
+        case 0x8004: return .oneMinusBlendAlpha
+        default: return .one
+        }
+    }
+    private static func blendOperation(_ equation: UInt32) -> MTLBlendOperation {
+        switch equation {
+        case 0x800A: return .subtract
+        case 0x800B: return .reverseSubtract
+        case 0x8007: return .min
+        case 0x8008: return .max
+        default: return .add
+        }
+    }
+
+    /// The channels a page's picture has; those it lacks are never written (X51 gives them with the mask).
+    private func pipeline(_ command: FacetDrawCommand, _ program: FacetProgram, _ attributes: [FacetAttribute], _ targets: Targets, samples: Int) -> MTLRenderPipelineState? {
+        let formats = targets.colors.map { $0.flatMap { textures[$0.name]?.texture.pixelFormat } }, depthFormat = targets.depth.flatMap { textures[$0.name]?.texture.pixelFormat }, isPoints = command.mode == 0
+        var key = formats.map { $0.map { "\($0.rawValue)" } ?? "-" }.joined(separator: ",")
+        key += " \(depthFormat?.rawValue ?? 0) \(samples) \(command.colorMask) \(command.fadesByAlpha) \(isPoints ? 0 : command.mode < 4 ? 1 : 2)"
+        if command.blends != 0 { key += " \(command.blendEquation) \(command.blendFrom) \(command.blendTo)" }
+        for (index, attribute) in attributes.enumerated() where program.usesAttribute(index) { key += " " + FacetProgram.layout(attribute) }
+        if let known = program.pipelines[key] { return known }
+        let description = MTLRenderPipelineDescriptor()
+        guard let corner = program.vertexFunction(attributes, isPoints: isPoints, renderer),
+              let pixel = program.fragmentFunction(formats.map { $0.map { $0 == .rgba32Sint } }, isPoints: isPoints, writesDepth: depthFormat != nil, renderer) else { return nil }
+        description.vertexFunction = corner; description.fragmentFunction = pixel
+        description.inputPrimitiveTopology = isPoints ? .point : command.mode < 4 ? .line : .triangle
+        description.rasterSampleCount = samples
+        description.isAlphaToCoverageEnabled = command.fadesByAlpha != 0 && samples > 1 && formats.first.map { $0 != nil && $0 != .rgba32Sint } ?? false
+        for (index, format) in formats.enumerated() {
+            guard let format, let attachment = description.colorAttachments[index] else { continue }
+            attachment.pixelFormat = format
+            attachment.writeMask = Self.writeMask(command.colorMask >> UInt32(index * 4))
+            guard command.blends != 0, format != .rgba32Sint else { continue }
+            attachment.isBlendingEnabled = true
+            attachment.rgbBlendOperation = Self.blendOperation(command.blendEquation.0); attachment.alphaBlendOperation = Self.blendOperation(command.blendEquation.1)
+            attachment.sourceRGBBlendFactor = Self.blendFactor(command.blendFrom.0); attachment.sourceAlphaBlendFactor = Self.blendFactor(command.blendFrom.1)
+            attachment.destinationRGBBlendFactor = Self.blendFactor(command.blendTo.0); attachment.destinationAlphaBlendFactor = Self.blendFactor(command.blendTo.1)
+        }
+        if let depthFormat {
+            description.depthAttachmentPixelFormat = depthFormat
+            if depthFormat == .depth32Float_stencil8 { description.stencilAttachmentPixelFormat = depthFormat }
+        }
+        guard let made = try? renderer.device.makeRenderPipelineState(descriptor: description) else { return nil }
+        program.pipelines[key] = made
+        return made
+    }
+
+    /// The corners in an order Metal knows: it has no fans and no lines that close.
+    private func order(_ command: FacetDrawCommand) -> (buffer: MTLBuffer, offset: Int, count: Int, isLong: Bool)?? {
+        let count = Int(command.count), isFan = command.mode == 6, isLoop = command.mode == 2
+        var numbers: [UInt32] = []
+        if command.elements != 0 {
+            guard let buffer = buffers[command.elements], let size = FacetProgram.byteCount(command.elementType), [0x1401, 0x1403, 0x1405].contains(command.elementType),
+                  Int(command.elementOffset) % size == 0, Int(command.elementOffset) + count * size <= buffer.length else { return nil }
+            if size > 1 && !isFan && !isLoop && command.elementOffset & 3 == 0 { return .some((buffer, Int(command.elementOffset), count, size == 4)) }
+            let from = buffer.contents() + Int(command.elementOffset)
+            numbers.reserveCapacity(count)
+            for index in 0..<count {
+                switch size {
+                case 1: let one = from.load(fromByteOffset: index, as: UInt8.self); numbers.append(one == 0xFF ? 0xFFFF_FFFF : UInt32(one))
+                case 2: let one = from.load(fromByteOffset: index * 2, as: UInt16.self); numbers.append(one == 0xFFFF ? 0xFFFF_FFFF : UInt32(one))
+                default: numbers.append(from.load(fromByteOffset: index * 4, as: UInt32.self))
+                }
+            }
+        } else {
+            if !isFan && !isLoop { return .some(nil) }
+            numbers = (0..<UInt32(count)).map { command.first &+ $0 }
+        }
+        if isFan || isLoop {
+            var made: [UInt32] = []
+            for part in numbers.split(separator: 0xFFFF_FFFF) {
+                if isFan { if part.count > 2 { for index in part.indices.dropFirst().dropLast() { made += [part.first!, part[index], part[index + 1]] } } }
+                else { if part.count > 1 { made += part; if part.count > 2 { made.append(part.first!) }; made.append(0xFFFF_FFFF) } }
+            }
+            numbers = made
+        }
+        guard !numbers.isEmpty else { return .some((work, 0, 0, true)) }
+        guard let buffer = renderer.device.makeBuffer(bytes: numbers, length: numbers.count * 4, options: .storageModeShared) else { return nil }
+        return .some((buffer, 0, numbers.count, true))
+    }
+
+    private func draw(_ command: FacetDrawCommand) -> Bool {
+        guard let program = programs[command.program], command.mode <= 6, command.count > 0, command.count <= 1 << 26, command.copies > 0, command.copies <= 1 << 24 else { return false }
+        var targets = Targets(colors: [command.colors.0, command.colors.1, command.colors.2, command.colors.3].map(target), depth: target(command.depth))
+        while targets.colors.last == .some(nil) { targets.colors.removeLast() }
+        if let stencil = target(command.stencil) { // Metal has both in one
+            if targets.depth == nil { targets.depth = stencil }
+            guard targets.depth == stencil, textures[stencil.name]?.format == FacetDepthStencil.rawValue else { return false }
+        }
+        guard let first = targets.colors.compactMap({ $0 }).first ?? targets.depth, let size = size(first), let samples = textures[first.name]?.samples else { return false }
+        let area = command.area, viewport = command.viewport
+        guard let rectangle = rectangle(Int(area.0), Int(area.1), Int(area.2), Int(area.3), in: size), viewport.2 > 0, viewport.3 > 0 else { return true }
+        let shaders = [program.corner.shader, program.pixel.shader], uniforms = [command.uniforms.0, command.uniforms.1], same = [command.same.0, command.same.1]
+        for side in 0..<2 { guard uniforms[side] & 255 == 0, same[side] & 255 == 0, isInside(uniforms[side], Int(shaders[side].uniformCount) * 4 + 4), isInside(same[side], Int(shaders[side].sameCount) * 4 + 4) else { return false } }
+
+        let attributes = withUnsafeBytes(of: command.attributes) { Array($0.bindMemory(to: FacetAttribute.self)) }
+        var kept: [Attribute] = [], attributeBuffers: [(Int, MTLBuffer)] = []
+        for (index, attribute) in attributes.enumerated() {
+            var own = Attribute(offset: attribute.offset, stride: attribute.stride, divisor: attribute.divisor, length: 0, fixed: SIMD4(attribute.fixed.0.bitPattern, attribute.fixed.1.bitPattern, attribute.fixed.2.bitPattern, attribute.fixed.3.bitPattern))
+            if attribute.buffer != 0, program.usesAttribute(index) {
+                guard let buffer = buffers[attribute.buffer], let bytes = FacetProgram.byteCount(attribute.type), Int(attribute.offset) % bytes == 0, Int(attribute.stride) % bytes == 0 else { return false }
+                own.length = UInt32(buffer.length)
+                attributeBuffers.append((index + 4, buffer))
+            }
+            kept.append(own)
+        }
+        // What is looked at has to be finished before the pass begins.
+        var looked: [(side: Int, index: Int, texture: MTLTexture, sampler: MTLSamplerState)] = []
+        for (side, all) in [command.textures.0, command.textures.1].enumerated() {
+            let list = withUnsafeBytes(of: all) { Array($0.bindMemory(to: FacetTexture.self)) }
+            for (index, unit) in program.units[side] {
+                applyClears(of: list[index].name)
+                guard let texture = lookedAt(list[index], unit), let sampler = renderer.sampler(list[index], isCompared: unit.isCompared) else { return false }
+                looked.append((side, index, texture, sampler))
+            }
+        }
+        guard let ordered = order(command), let pipeline = pipeline(command, program, attributes, targets, samples: samples) else { return false }
+        if let ordered, ordered.count == 0 { return true }
+        let hasStencil = command.hasStencil != 0 && command.stencil.name != 0
+        guard let depthState = renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), let pass = beginPass(targets) else { return false }
+
+        pass.setRenderPipelineState(pipeline)
+        pass.setDepthStencilState(depthState)
+        if hasStencil { pass.setStencilReferenceValues(front: command.stencils.0.reference & 255, back: command.stencils.1.reference & 255) }
+        pass.setViewport(MTLViewport(originX: Double(viewport.0), originY: Double(viewport.1), width: Double(viewport.2), height: Double(viewport.3), znear: Double(command.depthRange.0), zfar: Double(command.depthRange.1)))
+        pass.setScissorRect(rectangle)
+        // Upside down, what went one way round goes the other.
+        pass.setFrontFacing(command.front == 0x900 ? .counterClockwise : .clockwise)
+        pass.setCullMode(command.culls == 0x404 ? .front : command.culls == 0x405 ? .back : .none)
+        if command.culls == 0x408 && command.mode >= 4 { return true }
+        pass.setDepthBias(command.offsets != 0 && command.mode >= 4 ? command.offsetUnits : 0, slopeScale: command.offsets != 0 && command.mode >= 4 ? command.offsetFactor : 0, clamp: 0)
+        pass.setBlendColor(red: command.blendColor.0, green: command.blendColor.1, blue: command.blendColor.2, alpha: command.blendColor.3)
+        pass.setVertexBuffer(work, offset: Int(uniforms[0]), index: 0); pass.setVertexBuffer(work, offset: Int(same[0]), index: 1)
+        pass.setFragmentBuffer(work, offset: Int(uniforms[1]), index: 0); pass.setFragmentBuffer(work, offset: Int(same[1]), index: 1)
+        pass.setVertexBytes(&kept, length: kept.count * MemoryLayout<Attribute>.stride, index: 2)
+        for (index, buffer) in attributeBuffers { pass.setVertexBuffer(buffer, offset: 0, index: index) }
+        for one in looked {
+            if one.side == 0 { pass.setVertexTexture(one.texture, index: one.index); pass.setVertexSamplerState(one.sampler, index: one.index) }
+            else { pass.setFragmentTexture(one.texture, index: one.index); pass.setFragmentSamplerState(one.sampler, index: one.index) }
+        }
+        let kind: MTLPrimitiveType = [.point, .line, .lineStrip, .lineStrip, .triangle, .triangleStrip, .triangle][Int(command.mode)]
+        if let ordered { pass.drawIndexedPrimitives(type: kind, indexCount: ordered.count, indexType: ordered.isLong ? .uint32 : .uint16, indexBuffer: ordered.buffer, indexBufferOffset: ordered.offset, instanceCount: Int(command.copies)) }
+        else { pass.drawPrimitives(type: kind, vertexStart: Int(command.first), vertexCount: Int(command.count), instanceCount: Int(command.copies)) }
+        return true
+    }
+}

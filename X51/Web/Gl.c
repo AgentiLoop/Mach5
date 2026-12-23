@@ -12,7 +12,7 @@ void glFail(Gl *gl, int error) { if (!gl->error) gl->error = error; }
 
 // MARK: - Pictures
 
-void freePlane(Plane *plane) { free(plane->data); free(plane->stencil); memset(plane, 0, sizeof *plane); }
+void freePlane(Plane *plane) { if (plane->isOwner) forgetOnCard(plane->card, 0); free(plane->data); free(plane->stencil); memset(plane, 0, sizeof *plane); }
 
 static const struct { int format; enum Store store; int channels, isCurved; } formats[] = {
     { GL_RGBA, StoreBytes, 4, 0 }, { GL_RGB, StoreBytes, 3, 0 }, { GL_LUMINANCE, StoreBytes, 4, 0 }, { GL_LUMINANCE_ALPHA, StoreBytes, 4, 0 }, { GL_ALPHA, StoreBytes, 4, 0 }, { GL_RED, StoreBytes, 1, 0 }, { GL_RG, StoreBytes, 2, 0 },
@@ -202,6 +202,7 @@ int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int typ
     int layer, channels = channelsOf(format);
     size_t size = texelSize(format, type), own = bytesOfType(type), align = (size_t)gl->packAlignment, row = ((size_t)(gl->packRow ? gl->packRow : width) * size + align - 1) / align * align, start = (size_t)gl->packSkip[1] * row + (size_t)gl->packSkip[0] * size;
     if (!readPlane(gl, &plane, &layer)) { glFail(gl, GL_INVALID_FRAMEBUFFER_OPERATION); return 0; }
+    useHere(plane, 0);
     if (width < 0 || height < 0) { glFail(gl, GL_INVALID_VALUE); return 0; }
     if (!size || (!own && type != GL_UNSIGNED_INT_24_8)) { glFail(gl, GL_INVALID_ENUM); return 0; }
     if (!width || !height) return 1;
@@ -230,6 +231,7 @@ int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int typ
 }
 
 void makeLevels(Gl *gl, GlTexture *texture) {
+    useTextureHere(texture, 1);
     int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, base = texture->looking.base < LEVELS ? texture->looking.base : LEVELS - 1;
     for (int face = 0; face < faces; face++) {
         const Plane *above = &texture->levels[face][base];
@@ -299,6 +301,16 @@ void emptyShown(Gl *gl) { // what was shown is gone, unless the page wants it ke
     if (!gl->isShown || gl->drawn) return;
     gl->isShown = 0;
     if (gl->isKept || !gl->color.data) return;
+    if (hasCard() && gl->ownDraw) { // as a page would, all of it
+        static const Word nothing[4];
+        int cuts = gl->cuts, mask = gl->colorMask, writes = gl->writesDepth, stencils = gl->stencil[0].writes, isDone;
+        gl->cuts = 0; gl->colorMask = 15; gl->writesDepth = 1; gl->stencil[0].writes = 255;
+        isDone = clearOnCard(gl, 0, nothing, 0, 0, 1) && (!gl->depth.data || (clearOnCard(gl, 0, NULL, 1, 0, 2) && (!gl->depth.stencil || clearOnCard(gl, 0, NULL, 0, 0, 4))));
+        gl->cuts = cuts; gl->colorMask = mask; gl->writesDepth = writes; gl->stencil[0].writes = stencils;
+        if (isDone) return;
+    }
+    useHere(&gl->color, 1);
+    useHere(&gl->depth, 1);
     size_t count = (size_t)gl->color.width * (size_t)gl->color.height * (size_t)gl->color.samples;
     memset(gl->color.bytes, 0, count * 4);
     if (gl->depth.data) for (size_t index = 0; index < count; index++) gl->depth.floats[index] = 1;
@@ -320,9 +332,11 @@ void clearOne(Gl *gl, int which, const Word color[4], float depth, int stencil, 
     int layer;
     emptyShown(gl);
     if (!drawnPlane(gl, what & 1 ? which : what & 2 ? -1 : -2, &plane, &layer)) return;
+    if (!gl->drawn) gl->isChanged = 1;
+    if (clearOnCard(gl, which, color, depth, stencil, what)) return;
+    useHere(plane, 1);
     int area[4] = { 0, 0, plane->width, plane->height };
     if (gl->cuts) limitTo(area, gl->scissor);
-    if (!gl->drawn) gl->isChanged = 1;
     float four[4] = { 0 };
     if (color) for (int channel = 0; channel < 4; channel++) four[channel] = color[channel].f;
     uint32_t bytes = plane->store == StoreBytes ? packed(plane, four) : 0, mask = bytesOfMask(gl->colorMask);
@@ -352,6 +366,8 @@ void clearGl(Gl *gl, int bits) {
 void copyPart(Gl *gl, Plane *to, int toLayer, int x, int y, const Plane *from, int fromLayer, int fromX, int fromY, int width, int height) {
     if (width < 0 || height < 0 || !isInside(to, x, y, toLayer, width, height, 1)) { glFail(gl, GL_INVALID_VALUE); return; }
     if ((to->store == StoreDepth) != (from->store == StoreDepth) || (to->store == StoreWholes) != (from->store == StoreWholes)) { glFail(gl, GL_INVALID_OPERATION); return; }
+    useHere((Plane *)from, 0);
+    useHere(to, 1);
     for (int row = 0; row < height; row++) for (int column = 0; column < width; column++) {
         Word color[4];
         if (fromX + column < 0 || fromY + row < 0 || fromX + column >= from->width || fromY + row >= from->height) continue;
@@ -365,6 +381,8 @@ static void blitPlane(Gl *gl, Plane *to, int toLayer, const Plane *from, int fro
     if (left == right || bottom == top) return;
     limitTo(area, (int[]){ left, bottom, right - left, top - bottom });
     if (gl->cuts) limitTo(area, gl->scissor);
+    useHere((Plane *)from, 0);
+    useHere(to, 1);
     double across = (double)(source[2] - source[0]) / (aim[2] - aim[0]), down = (double)(source[3] - source[1]) / (aim[3] - aim[1]);
     if (fabs(across) == 1 && fabs(down) == 1) isSmooth = 0;
     for (int y = area[1]; y < area[3]; y++) for (int x = area[0]; x < area[2]; x++) {
@@ -443,6 +461,7 @@ Gl *makeGl(Document *document, Node *canvas, int isSecond) {
 }
 
 void forgetProgram(GlProgram *program) {
+    forgetProgramOnCard(program);
     for (int side = 0; side < 2; side++) {
         freeShader(program->shaders[side]);
         free(program->uniforms[side]);
@@ -460,8 +479,8 @@ void freeGl(Gl *gl) {
     for (Thing *thing = gl->things, *next; thing; thing = next) {
         next = thing->next;
         switch (thing->kind) {
-        case ThingBuffer: free(((GlBuffer *)thing)->bytes); break;
-        case ThingTexture: for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); break;
+        case ThingBuffer: forgetOnCard(((GlBuffer *)thing)->card, 1); free(((GlBuffer *)thing)->bytes); break;
+        case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); break;
         case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
         case ThingShader: free(((GlShader *)thing)->source); freeShader(((GlShader *)thing)->shader); break;
         case ThingProgram: forgetProgram((GlProgram *)thing); emptyPool(&((GlProgram *)thing)->pool); break;
@@ -480,6 +499,8 @@ void showGl(Gl *gl) {
     if (!gl->isChanged || !bitmap->pixels || !plane->data || plane->width != bitmap->width || plane->height != bitmap->height) return;
     gl->isChanged = 0;
     gl->isShown = 1;
+    if (showOnCard(gl, bitmap->pixels)) return;
+    useHere(&gl->color, 0);
     for (int y = 0; y < plane->height; y++) {
         const uint32_t *from = plane->bytes + placeIn(plane, 0, plane->height - 1 - y, 0);
         uint32_t *to = bitmap->pixels + (size_t)y * (size_t)plane->width;
