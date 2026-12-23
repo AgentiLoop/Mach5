@@ -21,6 +21,7 @@
 #define FIELD_LEFT 124
 #define GRIP_SIZE 17                    // the marks in the corners that resize the window
 #define DOUBLE_CLICK_MILLISECONDS 400
+#define PICTURE_PATIENCE 250            // milliseconds a new size waits for the page to be drawn in it
 
 static Window *window;
 static int page = -1;                   // /dev/web, or the port of X51's own program
@@ -75,13 +76,33 @@ static void takePicture(int isWhole) {
                                      .share = window->surface.share, .byteOffset = (uint32_t)(TOOLBAR_HEIGHT * scale) * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
 }
 
+static void hearPage(const struct X51WebMessage *message);
+
+// Until the whole page is in the window. The desktop shows the window as it was meanwhile.
+static void awaitPicture(void) {
+    uint32_t start = x51Milliseconds();
+    int left, scale = window->surface.scale;
+    while ((left = PICTURE_PATIENCE - (int)(x51Milliseconds() - start)) > 0) {
+        struct X51PollEntry entry = { page, X51_POLL_READ, 0 };
+        if (x51Poll(&entry, 1, left) <= 0 || read(page, &incoming, sizeof incoming) != sizeof incoming) return;  // readPage finds out that it has ended
+        hearPage(&incoming);
+        if (incoming.kind == X51WebPictureTaken && incoming.width == window->width * scale && incoming.height == (window->height - TOOLBAR_HEIGHT) * scale) return;
+    }
+}
+
 static void drawBrowser(Window *shown) {
     Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
     if (shown->needsEverything) {
-        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000);
+        const Surface *before = &shown->before;
+        int keepsPicture = IS_OWN_ENGINE && page >= 0 && before->memory && before->scale == shown->surface.scale;
+        uint32_t paper = page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000;
+        if (keepsPicture) paper = bigEndian(((const uint32_t *)before->memory)[(uint32_t)(TOOLBAR_HEIGHT * before->scale) * (before->bytesPerRow / 4)]) | 0xFF000000;  // as the page's corner
+        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, paper);
+        if (keepsPicture) placeSurface(X51DrawCopy, before, &shown->surface, 0, 0);     // for a page that takes longer
         if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, trouble, COLOR_EDGE);
         finishDrawing();        // the picture comes at once, over this
         takePicture(1);
+        if (keepsPicture) awaitPicture();
     } else {
         shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
     }

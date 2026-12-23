@@ -44,6 +44,7 @@ struct Window {
     int width, height;
     int smallestWidth, smallestHeight;
     Surface surface;
+    Surface before;                     // what it was at its last size, while that is first drawn anew; memory is NULL otherwise
     int isFocused;
     int isAuxiliary;                    // does not keep the program running
     uint32_t hangsFrom;                 // attached menus: the number of the other menu
