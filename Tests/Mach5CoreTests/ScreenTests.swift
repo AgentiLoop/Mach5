@@ -118,6 +118,26 @@ final class ScreenTests: DesktopTestCase {
         }
     }
 
+    func testAWindowFillsTheScreenAndGoesBack() throws {
+        let computer = try startedComputer(), before = try window("Terminal", computer)
+        func clickFill() throws {
+            let window = try window("Terminal", computer)
+            try computer.click(x: window.x + 40, y: window.y + 16)
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        try clickFill()
+        let filled = try window("Terminal", computer)
+        XCTAssertEqual([filled.x, filled.y], [0, 0])
+        XCTAssertLessThanOrEqual(filled.width, 1280); XCTAssertGreaterThan(filled.width, 1240)
+        XCTAssertLessThanOrEqual(filled.height, 800); XCTAssertGreaterThan(filled.height, 740)
+        try clickFill()
+        XCTAssertEqual(try window("Terminal", computer), before)
+        // Joined to another it leaves that where it is.
+        let clock = try window("Clock", computer)
+        try clickFill()
+        XCTAssertEqual(try window("Clock", computer), clock)
+    }
+
     func testWindowsSnapTogetherMoveTogetherAndPart() throws {
         let computer = try startedComputer()
         try computer.click(x: try window("Monitor", computer).x + 18, y: try window("Monitor", computer).y + 16)

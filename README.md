@@ -179,7 +179,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
 * Double-click a title to roll the window up into it, and again to roll it down. Rolled up it is moved, snapped, joined and closed like any other, and its program goes on working. Menus roll up the same way, the main menu too. Both ways make a short swish, from MacXT's Window Shade (`X51/Files/System/Sounds`).
-* The bottom corners, left and right, resize; the red button at the left of the title closes. The slate blue one at the right minimizes the window into the dock, without those joined to it. It is still there after a restart.
+* The bottom corners, left and right, resize; the red button at the left of the title closes. The green one beside it makes the window fill the screen, and puts it back. The slate blue one at the right minimizes the window into the dock, without those joined to it. It is still there after a restart.
 * Joining windows and parting them, and minimizing them and bringing them back, have a short sound each. The Sound tab of Settings turns them off.
 * `windows` lists them from any shell; `windows -m` lists the menus in sight.
 

@@ -14,6 +14,9 @@ public final class PrismDisplay: RegisterDevice {
     }
 
     private let bus: MemoryBus
+    /// Nil on a Mac without a GPU.
+    public private(set) lazy var copier = PictureCopier(bus)
+    private var hasCopier = false
     /// The sizes the display can have in pixels, smallest first, and how many pixels wide and
     /// high a point should be drawn at each. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
@@ -140,6 +143,7 @@ public final class PrismDisplay: RegisterDevice {
         guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
               Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
         let isLittleEndian = bus.isLittleEndian
+        if hasCopier { copier?.finishReading() }
         for index in 0..<commandCount {
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
             func word(_ number: Int) -> UInt32 {
@@ -164,10 +168,32 @@ public final class PrismDisplay: RegisterDevice {
             (command.clipX, command.clipY) = pair(13)
             (command.clipWidth, command.clipHeight) = pair(14)
             var firstChangedByte = 0, changedByteCount = 0
+            if copyLarge(command) { continue }
             if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
         commandsDrawn &+= UInt64(commandCount)
+    }
+
+    private static let largeCopy = 700_000      // pixels; the GPU's answer takes as long as fewer do here
+
+    /// A large plain copy, as of something that moves in a window, is the GPU's work. False: it is not one of those.
+    private func copyLarge(_ command: PrismCommand) -> Bool {
+        guard command.operation == PrismOperationCopy.rawValue else { return false }
+        let left = max(Int(command.destinationX), Int(command.clipX)), top = max(Int(command.destinationY), Int(command.clipY))
+        let right = min(Int(command.destinationX) + Int(command.destinationWidth), Int(command.clipX) + Int(command.clipWidth), Int(command.destinationBytesPerRow) / 4)
+        let bottom = min(Int(command.destinationY) + Int(command.destinationHeight), Int(command.clipY) + Int(command.clipHeight))
+        let width = right - left, height = bottom - top
+        guard left >= 0, top >= 0, width > 0, height > 0, width * height >= Self.largeCopy else { return false }
+        let column = Int(command.sourceX) + left - Int(command.destinationX), row = Int(command.sourceY) + top - Int(command.destinationY), sourceBytes = Int(command.sourceBytesPerRow), bytesPerRow = Int(command.destinationBytesPerRow)
+        guard column >= 0, row >= 0, (column + width) * 4 <= sourceBytes else { return false }
+        let source = Int(command.sourceAddress) + row * sourceBytes + column * 4, sourceEnd = source + (height - 1) * sourceBytes + width * 4
+        let first = Int(command.destinationAddress) + top * bytesPerRow + left * 4, end = first + (height - 1) * bytesPerRow + width * 4
+        guard sourceEnd <= bus.ramSize, end <= bus.ramSize, sourceEnd <= first || end <= source, let copier else { return false }
+        hasCopier = true
+        guard copier.copy(from: source, bytesPerRow: sourceBytes, to: Int(command.destinationAddress), bytesPerRow: bytesPerRow, x: left, y: top, width: width, height: height) else { return false }
+        noteChange(from: first, byteCount: end - first, bytesPerRow: bytesPerRow)
+        return true
     }
 
     /// Of a narrow part only what is in it, so that what is beside it is not copied again.
@@ -221,6 +247,30 @@ public final class PrismDisplay: RegisterDevice {
     public final class CopiedPicture {
         fileprivate var address = -1, byteCount = 0, versions: [UInt32] = []
         public init() {}
+    }
+
+    /// The rectangle that has changed since then, for whoever copies it from the guest's memory: from there on it counts as
+    /// copied. Nil if the picture is not one that can be taken from there as it is; then `copyPicture(into:)` has to do it.
+    public func changedPart(since copied: CopiedPicture) -> (address: Int, bytesPerRow: Int, x: Int, y: Int, width: Int, height: Int)? {
+        let address = Int(shownAddress), rowBytes = width * 4, byteCount = rowBytes * height
+        guard shownEnabled, Int(shownBytesPerRow) == rowBytes, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate, copier != nil else { copied.address = -1; return nil }
+        hasCopier = true
+        let versions = bus.pageVersions + (address >> 12), pageCount = (byteCount + 4095) >> 12
+        if copied.address != address || copied.byteCount != byteCount {
+            copied.address = address; copied.byteCount = byteCount
+            copied.versions = Array(UnsafeBufferPointer(start: versions, count: pageCount))
+            return (address, rowBytes, 0, 0, width, height)
+        }
+        var left = rowBytes, right = 0, top = height, bottom = 0
+        copied.versions.withUnsafeMutableBufferPointer { known in
+            for page in 0..<pageCount where known[page] != versions[page] {
+                known[page] = versions[page]
+                let start = page << 12, end = min(start + 4096, byteCount), row = start / rowBytes, last = (end - 1) / rowBytes
+                top = min(top, row); bottom = max(bottom, last + 1)
+                if row == last { left = min(left, start - row * rowBytes); right = max(right, end - row * rowBytes) } else { left = 0; right = rowBytes }
+            }
+        }
+        return top < bottom ? (address, rowBytes, left / 4, top, (right - left) / 4, bottom - top) : (address, rowBytes, 0, 0, 0, 0)
     }
 
     /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.

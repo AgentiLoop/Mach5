@@ -57,6 +57,8 @@ typedef struct DeskWindow {
     int isAway;                     // its program was told to hide; hidden too, once it has left
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
+    Rectangle unfilled;             // where it was before it filled the screen; empty: it is not known
+    int hasAim, aimX, aimY;         // where it goes once it has the size it was asked for
     int watchesSight;
     struct WindowMessage sightTold;     // the last WindowSight
     char *argument;                 // brings it back the next time; NULL: it does not come back
@@ -79,7 +81,7 @@ static DeskWindow *focused, *underPointer, *captured;
 static int pointerX, pointerY;
 static int mainMenuX, mainMenuY;            // where every program's main menu goes
 
-typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionMinimize, ActionDetach } Action;
+typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionMinimize, ActionDetach, ActionFill } Action;
 static Action action;                       // what the held button is doing to a frame
 static DeskWindow *actedOn;
 static uint32_t actionButton;
@@ -100,6 +102,7 @@ static int layerOf(const DeskWindow *window) { return isMenu(window) ? 2 : isPan
 static int isMainMenu(const DeskWindow *window) { return isMenu(window) && window->style & WindowStyleStays && !(window->style & WindowStyleAttached); }
 static int titleHeight(const DeskWindow *window) { return isBare(window) ? 0 : isMenu(window) ? MENU_TITLE_HEIGHT : TITLE_HEIGHT; }
 static int fullHeight(const DeskWindow *window) { return window->contents.height + titleHeight(window); }   // rolled up or not
+static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, fullHeight(window) }; }
 static int shownHeight(const DeskWindow *window) { return window->height + window->lagHeight; }
 // Whether it is there to be pointed at, snapped to and joined.
 static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden && !window->isMinimized && !window->isAway; }
@@ -366,6 +369,10 @@ static int minimizeCenter(const DeskWindow *window) { return window->width - 18;
 
 static int detachCenter(const DeskWindow *window) { return window->width - (hasMinimize(window) ? 46 : 19); }
 
+static int hasFill(const DeskWindow *window) { return layerOf(window) == 0 && window->style & WindowStyleResizable; }
+
+#define FILL_CENTER 42              // beside the close button
+
 static int closeCenter(const DeskWindow *window) { return isMenu(window) ? window->width - 15 : 18; }
 
 static void drawMenuTitle(DeskWindow *window) {
@@ -390,19 +397,19 @@ static void drawTitle(DeskWindow *window) {
     if (isMenu(window)) { drawMenuTitle(window); return; }
     int isHeld = actedOn == window && action == ActionDrag, isFocused = window == focused;
     const Surface *frame = &window->frame;
-    int left = 34, width = window->width - 68;
+    int left = hasFill(window) ? 58 : 34, width = window->width - 68;
     uint32_t top = isHeld ? 0xFF1F4F86 : isFocused ? 0xFF5590D0 : 0xFF303A4C, bottom = isHeld ? 0xFF3F86CF : isFocused ? 0xFF32639C : 0xFF222A38;
     drawGradient(frame, 0, 0, window->width, TITLE_HEIGHT, top, bottom);
     fill(frame, 0, TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     // In the middle, or as near to it as the buttons allow. Whatever has to go, "(edited)" stays.
     const char *note = strstr(window->title, " (edited)");
     char name[WINDOW_LONGEST_TITLE + 1];
-    int room = width - (isLinked(window) && hasMinimize(window) ? 26 : 0), noteWidth = note ? textWidth(&boldFont, note) : 0;
+    int room = width - (left - 34) - (isLinked(window) && hasMinimize(window) ? 26 : 0), noteWidth = note ? textWidth(&boldFont, note) : 0;
     if (!note || note[9] || noteWidth > room / 2) { note = ""; noteWidth = 0; }
     snprintf(name, sizeof name, "%.*s", (int)(strlen(window->title) - strlen(note)), window->title);
     const char *shown = fittedText(&boldFont, name, room - noteWidth);
     int nameWidth = textWidth(&boldFont, shown), titleWidth = nameWidth + noteWidth;
-    int x = left + limited((width - titleWidth) / 2, 0, room > titleWidth ? room - titleWidth : 0), y = (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld;
+    int x = left + limited((width - titleWidth) / 2 - (left - 34), 0, room > titleWidth ? room - titleWidth : 0), y = (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld;
     uint32_t ink = isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB;
     setClip((Rectangle){ left, 0, room, TITLE_HEIGHT });
     drawText(&boldFont, frame, x, y, shown, ink);
@@ -412,6 +419,11 @@ static void drawTitle(DeskWindow *window) {
         int isSunk = actedOn == window && action == ActionClose;
         drawDisc(frame, 18, TITLE_HEIGHT / 2, 8, COLOR_EDGE);
         drawDisc(frame, 18, TITLE_HEIGHT / 2, 7, isSunk ? 0xFFB5413A : isFocused ? 0xFFE8685F : 0xFF596579);
+    }
+    if (hasFill(window)) {
+        int isSunk = actedOn == window && action == ActionFill;
+        drawDisc(frame, FILL_CENTER, TITLE_HEIGHT / 2, 8, COLOR_EDGE);
+        drawDisc(frame, FILL_CENTER, TITLE_HEIGHT / 2, 7, isSunk ? 0xFF3F8566 : isFocused ? 0xFF62B58F : 0xFF596579);
     }
     if (hasMinimize(window)) {
         int isSunk = actedOn == window && action == ActionMinimize;
@@ -527,8 +539,31 @@ static void shiftGroup(DeskWindow *window, int moveX, int moveY) {
     }
 }
 
+// A program may take a little less than all, such as a Terminal for whole lines.
+static int fillsScreen(const DeskWindow *window) {
+    return !window->x && !window->y && window->width <= glass.width && window->width > glass.width - 40 && fullHeight(window) <= glass.height && fullHeight(window) > glass.height - 60;
+}
+
+#define MENU_CLEARANCE 84           // below the title of a window that fills the screen, and what most have under it
+
+static int mainMenuTop(void) { return focused && fillsScreen(focused) && mainMenuY < MENU_CLEARANCE ? MENU_CLEARANCE : mainMenuY; }
+
 static void putMainMenuInPlace(DeskWindow *menu) {
-    if (menu->x != mainMenuX || menu->y != mainMenuY) shiftGroup(menu, mainMenuX - menu->x, mainMenuY - menu->y);
+    int top = mainMenuTop();
+    if (menu->x != mainMenuX || menu->y != top) shiftGroup(menu, mainMenuX - menu->x, top - menu->y);
+}
+
+// After a window may have begun or ceased to fill the screen.
+static void clearTitles(void) {
+    if (action == ActionDrag) return;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!isMainMenu(window) || window->isHidden || window->phase == PhaseClosing || (window->x == mainMenuX && window->y == mainMenuTop())) continue;
+        damageWindow(window);
+        putMainMenuInPlace(window);
+        damageWindow(window);
+    }
+    if (actedOn) markGroup(actedOn);
 }
 
 // Shows the menus of the program that has the focus and no others.
@@ -1009,7 +1044,7 @@ static void finishDrag(void) {
     for (int index = 0; index < count; index++) {
         if (isMenu(moved[index])) sendTo(moved[index], (struct WindowMessage){ .kind = WindowMoved, .x = moved[index]->x, .y = moved[index]->y });
     }
-    if (isMainMenu(window) && (mainMenuX != window->x || mainMenuY != window->y)) {
+    if (isMainMenu(window) && (mainMenuX != window->x || mainMenuTop() != window->y)) {
         char place[32];
         mainMenuX = window->x;
         mainMenuY = window->y;
@@ -1017,6 +1052,7 @@ static void finishDrag(void) {
         saveSetting("windowserver", "mainMenu", place);
     }
     drawTitle(window);
+    clearTitles();
 }
 
 static void askForSize(DeskWindow *window) {
@@ -1084,6 +1120,37 @@ static void toggleShade(DeskWindow *window) {
         if (other->style & WindowStyleAttached && other->serial > window->serial && areLinked(window, other)) sendTo(other, (struct WindowMessage){ .kind = WindowCloseWanted });
     }
     dropBrokenLinks();
+}
+
+static void reachAim(DeskWindow *window) {
+    if (!window->hasAim || window->awaitsSize) return;
+    window->hasAim = 0;
+    damageWindow(window);
+    window->x = window->aimX;
+    window->y = window->aimY;
+    damageWindow(window);
+    dropBrokenLinks();
+}
+
+// Makes the window as large as the screen, or puts it back to where it was before that.
+static void toggleFill(DeskWindow *window) {
+    Rectangle aim = { 0, 0, glass.width, glass.height };
+    if (window->isShaded) toggleShade(window);
+    if (fillsScreen(window)) {
+        aim = window->unfilled;
+        if (isEmpty(aim)) aim = (Rectangle){ glass.width / 6, glass.height / 6, glass.width * 2 / 3, glass.height * 2 / 3 };
+    } else window->unfilled = frameOf(window);
+    if (!window->awaitsSize) { window->askedWidth = window->width; window->askedHeight = window->contents.height; }
+    window->wantedWidth = limited(aim.width, WINDOW_SMALLEST, WINDOW_LARGEST);
+    window->wantedHeight = limited(aim.height - titleHeight(window), WINDOW_SMALLEST, WINDOW_LARGEST);
+    window->hasAim = 1;
+    window->aimX = aim.x;
+    window->aimY = aim.y;
+    window->keepsRight = 0;
+    unlinkWindow(window);
+    askForSize(window);
+    reachAim(window);       // if it has that size already
+    clearTitles();
 }
 
 // Notes a press on the title; whether it is the second of a double click.
@@ -1210,6 +1277,7 @@ static void pressButton(uint32_t button) {
     int fromLeft = pointerX - window->x, fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
     if (pointerY < window->y + titleHeight(window)) {
         if (button == 0 && isOver(closeCenter(window), window) && !(window->style & WindowStyleStays)) { action = ActionClose; actedOn = window; drawTitle(window); }
+        else if (button == 0 && hasFill(window) && isOver(FILL_CENTER, window)) { action = ActionFill; actedOn = window; drawTitle(window); }
         else if (button == 0 && hasMinimize(window) && isOver(minimizeCenter(window), window)) { action = ActionMinimize; actedOn = window; drawTitle(window); }
         else if (button == 0 && !isMenu(window) && isLinked(window) && isOver(detachCenter(window), window)) { action = ActionDetach; actedOn = window; }
         else if (button == 0 && completesDoubleClick(window)) toggleShade(window);
@@ -1254,6 +1322,9 @@ static void releaseButton(uint32_t button) {
     if (finished == ActionClose) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(closeCenter(window), window)) sendTo(window, (struct WindowMessage){ .kind = WindowCloseWanted });
+    } else if (finished == ActionFill) {
+        drawTitle(window);
+        if (isInside(window, pointerX, pointerY) && isOver(FILL_CENTER, window)) toggleFill(window);
     } else if (finished == ActionMinimize) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(minimizeCenter(window), window)) minimizeWindow(window);
@@ -1311,7 +1382,7 @@ static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown)
         if (linkCount < LINK_LIMIT) links[linkCount++] = (Link){ menu, hangsFrom };
     } else if (isMainMenu(menu)) {
         menu->x = mainMenuX;
-        menu->y = mainMenuY;
+        menu->y = mainMenuTop();
     }
     menu->isHidden = !focused || focused->client != menu->client;
 }
@@ -1451,6 +1522,8 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         if (status == 0) {
             if (dropBrokenLinks() && action == ActionResize) playSound(SoundUnlink);
             askForSize(window);
+            reachAim(window);
+            clearTitles();
         }
         if (!window->awaitsSize && !(action == ActionResize && actedOn == window)) window->keepsRight = 0;
         break;
@@ -1805,7 +1878,6 @@ static int changeDisplay(int width, int height, int scale) {
     return 0;
 }
 
-static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, fullHeight(window) }; }
 
 static int beginTrial(int width, int height, int scale, uint32_t milliseconds) {
     int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
