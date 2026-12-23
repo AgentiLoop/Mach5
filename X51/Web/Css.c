@@ -40,7 +40,7 @@
     X(BorderBottomStyle, "border-bottom-style", borders[SideBottom], 0) X(BorderLeftStyle, "border-left-style", borders[SideLeft], 0) \
     X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
     X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
-    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(Opacity, "opacity", opacity, 0) \
+    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(Opacity, "opacity", opacity, 0) X(Appearance, "appearance", hasOwnLook, 0) \
     X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
     X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
     X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
@@ -66,12 +66,12 @@ static const struct { const char *name, *usual; } aliases[] = {
     { "inset-inline-start", "left" }, { "inset-inline-end", "right" }, { "inset-block-start", "top" }, { "inset-block-end", "bottom" },
     { "border-inline-start", "border-left" }, { "border-inline-end", "border-right" }, { "border-block-start", "border-top" }, { "border-block-end", "border-bottom" },
     { "inline-size", "width" }, { "block-size", "height" }, { "min-inline-size", "min-width" }, { "max-inline-size", "max-width" }, { "min-block-size", "min-height" }, { "max-block-size", "max-height" },
-    { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }
+    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }
 };
 
 typedef struct Declaration { enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
 
-enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled };
+enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly };
 typedef struct Test {
     enum TestKind kind;
     const char *name, *value;
@@ -203,9 +203,11 @@ static int readPseudo(Selector *selector, const char **from, const char *end, in
     if (isAmong(name, "link any-link")) addTest(selector, TestLink);
     else if (isAmong(name, "root")) addTest(selector, TestRoot);
     else if (isAmong(name, "empty")) addTest(selector, TestEmpty);
-    else if (isAmong(name, "checked")) addTest(selector, TestChecked);
+    else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual) sheet.document->hasCheckRules = 1; }
     else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);
     else if (isAmong(name, "enabled")) addTest(selector, TestEnabled);
+    else if (isAmong(name, "required")) addTest(selector, TestRequired);
+    else if (isAmong(name, "read-only")) addTest(selector, TestReadOnly);
     else if (isAmong(name, "first-child first-of-type")) { Test *test = addTest(selector, TestNth); test->offset = 1; test->isOfType = strcmp(name, "first-of-type") == 0; }
     else if (isAmong(name, "last-child last-of-type")) { Test *test = addTest(selector, TestNthLast); test->offset = 1; test->isOfType = strcmp(name, "last-of-type") == 0; }
     else if (isAmong(name, "only-child only-of-type")) {
@@ -341,9 +343,11 @@ static int passes(const Node *node, const Test *test) {
     case TestLink: return strcmp(node->name, "a") == 0 && attributeOf(node, "href");
     case TestRoot: return !node->parent;
     case TestEmpty: return !node->first;
-    case TestChecked: return attributeOf(node, "checked") || attributeOf(node, "selected");
-    case TestDisabled: return attributeOf(node, "disabled") != NULL;
-    case TestEnabled: return isAmong(node->name, "input button select textarea") && !attributeOf(node, "disabled");
+    case TestChecked: return node->control && node->control->isOn;
+    case TestDisabled: return node->control ? isDisabled(node) : attributeOf(node, "disabled") != NULL;
+    case TestEnabled: return node->control && !isDisabled(node);
+    case TestRequired: return node->control && attributeOf(node, "required");
+    case TestReadOnly: return !node->control || !isTyped(node->control) || attributeOf(node, "readonly");
     case TestNth: case TestNthLast: {
         int past = placeAmong(node, test->kind == TestNthLast, test->isOfType) - test->offset;
         return test->step ? past % test->step == 0 && past / test->step >= 0 : past == 0;
@@ -1117,6 +1121,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
         style->overflow = isAmong(last, "hidden clip") ? OVERFLOW_HIDDEN : isAmong(last, "auto scroll overlay") ? OVERFLOW_SCROLLED : 0;
         break;
     }
+    case PropertyAppearance: style->hasOwnLook = strcmp(value, "none") == 0; break;
     case PropertyFloat: style->floating = isAmong(value, "left inline-start") ? FloatLeft : isAmong(value, "right inline-end") ? FloatRight : FloatNone; break;
     case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; style->level = atoi(value); break;
@@ -1595,9 +1600,21 @@ static void styleElement(Node *node, const Style *around) {
     }
 }
 
+static void styleNode(Node *node) {
+    sheet.base = NULL;
+    if (node->kind == NodeElement) styleElement(node, node->parent ? node->parent->style : &plainStyle); else node->style = node->parent->style;
+}
+
+void restyleFrom(Document *document, Node *changed, double width, double height) {
+    if (sheet.document != document || sheet.width != width || sheet.height != height || !changed->parent) { styleDocument(document, width, height); return; }
+    // Selectors only look up and to what is before, so nothing else can be another now.
+    for (Node *top = changed; top; top = top->next) for (Node *node = top; node; node = nodeAfter(node, top)) styleNode(node);
+}
+
 void styleDocument(Document *document, double width, double height) {
     emptyPool(&document->stylePool);
     memset(&sheet, 0, sizeof sheet);
+    document->hasCheckRules = 0;
     sheet.document = document;
     sheet.width = width;
     sheet.height = height;
@@ -1613,10 +1630,5 @@ void styleDocument(Document *document, double width, double height) {
         }
     }
     sheet.base = NULL;
-    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
-        sheet.base = NULL;
-        const Style *around = node->parent ? node->parent->style : &plainStyle;
-        if (node->kind == NodeElement) styleElement(node, around);
-        else node->style = node->parent->style;
-    }
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
 }

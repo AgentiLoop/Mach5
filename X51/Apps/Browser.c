@@ -194,7 +194,7 @@ static void continueDownload(const struct X51WebMessage *message) {
 
 // MARK: - What the page says
 
-static MenuItem *back, *forward, *ownEngine;
+static MenuItem *back, *forward, *ownEngine, *cookies;
 
 static void keepCopiedText(const struct X51WebMessage *message) {
     static char *text;
@@ -343,10 +343,19 @@ static void changeEngine(MenuItem *item) {
     if (isOwnEngine) forgetSetting("Browser", "engine"); else saveSetting("Browser", "engine", "own");
     openPage(address);
     item->isChecked = isOwnEngine;  // it stays so where there is no other
+    cookies->isDisabled = !isOwnEngine;
     back->isDisabled = forward->isDisabled = 1;
     redrawMenu(item->menu);
     window->needsEverything = 1;
     redrawWindow(window);
+}
+
+// Those of X51's own pages, which keep them here; what WebKit has is the Mac's.
+static void clearCookies(MenuItem *item) {
+    char path[256];
+    const char *home = getenv("HOME");
+    snprintf(path, sizeof path, "%.200s/.desktop/Cookies", home ? home : "/Home");
+    unlink(path);
 }
 
 static void edit(MenuItem *item) {
@@ -400,6 +409,7 @@ static void prepareMenu(void) {
     addMenuItem(pages, "Stop", '.', stopLoading);
     addMenuItem(pages, "Close", 'w', closeBrowser);
     ownEngine = addMenuItem(pages, "Drawn by X51", 0, changeEngine);
+    cookies = addMenuItem(pages, "Clear Cookies", 0, clearCookies);
     for (int index = 0; index < 4; index++) addMenuItem(editing, edits[index].title, edits[index].key, edit)->tag = (int)edits[index].action;
     addMenuItem(editing, "Paste", 'v', paste);
     addMenuItem(menu, "Quit", 'q', quitProgram);
@@ -427,6 +437,7 @@ int main(int count, char **arguments) {
     prepareMenu();
     openPage(count > 1 ? arguments[1] : "");
     ownEngine->isChecked = isOwnEngine;
+    cookies->isDisabled = !isOwnEngine;
     redrawMenu(ownEngine->menu);
     runApplication();
     return 0;

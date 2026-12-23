@@ -86,6 +86,7 @@ typedef struct Node {
     double density;                 // pixels of that to one of the page
     Image *backdrop;                // behind its contents
     double scrolled, scrollRange;   // how far its contents are moved up, and can be
+    struct Control *control;        // what can be typed or chosen in it; NULL: nothing
 } Node;
 
 typedef struct SheetSource {
@@ -110,6 +111,10 @@ typedef struct Document {
     const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
+    struct Control *controls;       // in their order
+    int hasCheckRules;              // styles depend on what is checked
+    const char *nextAddress;        // where it leads by itself after `nextDelay` seconds (<meta http-equiv=refresh>), or NULL
+    double nextDelay;
 } Document;
 
 // Names, classes and ids are kept once: the same word is the same pointer.
@@ -123,6 +128,8 @@ Node *nodeWithIdentity(Document *document, const char *identity);
 Node *linkAround(Node *node);                                   // the <a href> it is in, or NULL
 Node *nodeAfter(const Node *node, const Node *root);            // the next in the document's order
 
+void setAttribute(Document *document, Node *node, const char *name, const char *value);     // NULL: takes it away
+
 // Puts the sheets that `sheet` wants before itself (@import) in front of it.
 void findImports(Document *document, SheetSource *sheet);
 
@@ -131,6 +138,68 @@ void findImports(Document *document, SheetSource *sheet);
 Image *imageAt(Document *document, const char *base, const char *reference);
 Image *imageOf(Document *document, Node *node);              // that an <img> shows; it is chosen once
 void freeImages(Document *document);
+
+// MARK: Forms (Forms.c)
+
+enum ControlKind { ControlText, ControlSecret, ControlArea, ControlCheck, ControlRadio, ControlChoice, ControlFile,     // fields, which draw themselves
+                   ControlOption, ControlSend, ControlReset, ControlPush, ControlPicture, ControlHidden };
+typedef struct Control {
+    enum ControlKind kind;
+    Node *node, *form;              // form: the element, or NULL
+    struct Control *owner;          // the choice an option belongs to
+    const char *label;              // of an option; of others what they start with
+    Buffer value;                   // what is typed in it, or sent for it
+    int isOn;                       // checked, or chosen
+    int isMultiple, rows;           // of a choice: whether several can be chosen; how many are shown at once, 0: only the chosen one
+    int caret, anchor;              // places in the value; what is between them is selected
+    double scrolledAcross, scrolledDown;
+    Buffer before;                  // what undoing brings back
+    int isTyping, canUndo;
+    struct Control *next;
+} Control;
+
+void addControl(Document *document, Node *node, Node *form);    // if the element is one
+void finishControls(Document *document);
+void freeControls(Document *document);
+int isField(const Node *node);
+int isDisabled(const Node *node);
+int isTyped(const Control *control);                            // text is typed in it
+Control *optionAfter(const Control *choice, const Control *option);     // NULL: the first; and after the last
+const char *chosenLabel(const Control *choice);
+void chooseOption(Control *option);                                   // or takes the choice back, where there can be several
+Control *check(Document *document, Control *control);           // a click on a box or a round one; the round one that goes off for it, or NULL
+void resetForm(Document *document, const Node *form);
+Control *controlOfLabel(Document *document, Node *label);
+
+// Changes the text; what is selected is replaced.
+void typeText(Control *control, const char *text, size_t length);
+void eraseText(Control *control, int isForward, int isWord);
+void undoTyping(Control *control);
+int placeBeside(const Control *control, int place, int isForward, int isWord);
+
+// What a form sends. 0: it leads nowhere. `x` and `y` are for a picture that was clicked.
+typedef struct { char address[2300]; int isPost; char kind[96]; Buffer body; } Submission;
+int submitForm(Document *document, Node *form, const Control *button, int x, int y, const char *pageAddress, Submission *submission);
+Control *missingAnswer(Document *document, const Node *form);   // the first that has to be filled in and is not
+Control *usualButton(Document *document, const Node *form, int *isAlone);    // that Return presses; isAlone: there is but one line of text
+
+// MARK: Cookies (Cookies.c)
+
+typedef struct Cookie {
+    char *domain, *path, *name, *value;
+    int isHostOnly, isSecure, isHttpOnly, isStrict, isForAll;     // isForAll: other sites may have it sent too
+    uint32_t created, expires;      // seconds since 1970
+    struct Cookie *next;
+} Cookie;
+typedef struct { Cookie *first; } Jar;
+enum Reach { ReachSame, ReachFollowed, ReachSent };             // who wants the page: the same site or nobody, a link of another, or a form of another
+
+int isSameSite(const char *address, const char *other);
+void takeCookie(Jar *jar, const char *address, const char *line, uint32_t now);     // a Set-Cookie header
+void addCookies(const Jar *jar, const char *address, enum Reach reach, uint32_t now, Buffer *header);   // "a=b; c=d", or nothing
+void readJar(Jar *jar, const char *text, uint32_t now);
+void writeJar(const Jar *jar, Buffer *text);
+void freeJar(Jar *jar);
 
 // MARK: Styles (Css.c)
 
@@ -221,6 +290,7 @@ typedef struct Style {
     Length width, height, leastWidth, mostWidth, leastHeight, mostHeight;   // auto: no limit
     int isBorderBox, overflow;
     double opacity;
+    int hasOwnLook;                 // appearance: none; no marks are drawn in it
     enum Inside inside;
     enum FloatSide floating;
     unsigned clear;
@@ -239,6 +309,7 @@ typedef struct Style {
 
 // Gives every element its style, for a window of this size.
 void styleDocument(Document *document, double width, double height);
+void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
 double pixelsOf(Length length, double whole);   // auto is 0
 int readColor(const char *text, uint32_t *color);
 // For pictures: whether a media query holds, and how wide one is by its `sizes`, in the document that was styled last.
@@ -266,6 +337,7 @@ enum ItemKind {
     ItemInline,         // the same, of a part of a line
     ItemImage,
     ItemScroller,       // the mark that shows how far something in the page is scrolled
+    ItemField,          // something to type or choose in, with its text
     ItemText,
     ItemAtom,           // stands for the next `span` items while a line is made; nothing to draw
     ItemAside,          // likewise, but they are not in the line: a float, or something with a place of its own
@@ -284,13 +356,54 @@ typedef struct Item {
     int isPending;                  // an aside that waits for the block it is placed in
     int isFixed;                    // it is placed in the window and does not scroll
     int level, order;
+    int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
-typedef struct Page { Item *items; int count; double width, height; uint32_t background; Node *backdrop; } Page;    // backdrop: whose picture is behind all of it, or NULL
+typedef struct Page {
+    Item *items;
+    int count;
+    double width, height;
+    uint32_t background;
+    Node *backdrop;                 // whose picture is behind all of it, or NULL
+    const Node *focus;              // what keys go to, or NULL
+    int hasRing;                    // that is marked by a ring
+    struct TextPlace { int number, byte; } selection[2];    // from one text to another, either way round
+    int isSelected;
+} Page;
+typedef struct TextPlace TextPlace;
 
 void layOutDocument(Document *document, double width, double height, Page *page);    // of the window
 void freePage(Page *page);
 Node *nodeAt(const Page *page, double x, double y, double scroll);  // what is drawn there last, or NULL; y is that on the page
+
+// Text on the page that is selected (Select.c).
+TextPlace textPlaceAt(const Page *page, double x, double y, double scroll);     // number -1: there is no text
+void selectAround(Page *page, TextPlace place, int isBlock);    // the word, or all of its block
+void selectAll(Page *page);
+void selectedText(const Page *page, Buffer *text);
+const Node *blockAround(const Node *node);
+
+// Lines in a field (Forms.c), in points from its upper left corner.
+typedef struct { int start, end, next; } FieldLine;             // next: where the one after it begins, -1: it is the last
+unsigned shownCharacter(const Control *control, const char **text);     // a dot for each secret one
+void fieldLineAt(const Item *item, int from, FieldLine *line);
+double fieldLineHeight(const Style *style);
+double fieldTop(const Item *item);                              // of the first line
+double fieldStart(const Item *item, double width);              // of a line that wide
+double widthInField(const Item *item, int from, int to);
+int fieldPlaceAt(const Item *item, double x, double y);
+void showCaret(const Item *item);
+void moveCaretDown(const Item *item, int lines, int selects);
+void sizeOfField(const Node *node, double *width, double *height);
+
+// The options of a choice, in a list above the page.
+typedef struct { Control *option; const char *text; } ChoiceRow;        // without an option it is a heading
+typedef struct { Control *choice; ChoiceRow *rows; int count, first, visible, under; double x, y, width, height; } ChoiceList;  // rows is NULL: it is closed
+#define CHOICE_ROW 22
+void openChoices(ChoiceList *list, Control *choice, double x, double y, double fieldWidth, double fieldHeight, double width, double height);
+void closeChoices(ChoiceList *list);
+int choiceAt(const ChoiceList *list, double x, double y);          // -1: none
+void moveChoice(ChoiceList *list, int rows);
 
 // MARK: Drawing (Paint.c)
 
@@ -301,5 +414,6 @@ void paintPage(const Page *page, double scroll, const Picture *picture);    // t
 typedef struct { double top, height; } Scroller;    // in points of the picture; height 0: there is none
 Scroller scrollerOf(const Page *page, double scroll, double height);
 void paintScroller(Scroller scroller, const Picture *picture);
+void paintChoices(const ChoiceList *list, const Picture *picture);
 
 #endif

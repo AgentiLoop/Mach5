@@ -186,7 +186,13 @@ static double riseOfNode(const Node *node, const Style *line) {
 // The baseline of what an atom stands for: that of its last text, or its lower end.
 static double baselineOf(int atom) {
     const Item *item = &layout.items[atom];
-    for (int index = atom + item->span; index > atom; index--) if (layout.items[index].kind == ItemText) return layout.items[index].y - item->y;
+    for (int index = atom + item->span; index > atom; index--) {
+        const Item *inside = &layout.items[index];
+        if (inside->kind == ItemText) return inside->y - item->y;
+        // A field of one line stands on the line with its text.
+        if (inside->kind == ItemField && inside->node == item->node && (isTyped(inside->node->control) || inside->node->control->kind >= ControlChoice) && inside->node->control->kind != ControlArea && !inside->node->control->rows)
+            return inside->y - item->y + (inside->height + ascentOf(&inside->style->font) - descentOf(&inside->style->font)) / 2;
+    }
     return item->height;
 }
 
@@ -195,6 +201,7 @@ static void placeMarker(double baseline) {
     Item *item = addItem(ItemText, layout.marker.node);
     item->style = layout.marker.style;
     item->text = layout.marker.text;
+    item->isMarker = 1;
     item->length = (int)strlen(item->text);
     item->width = widthOfText(&item->style->font, 0, item->text, item->length);
     item->x = layout.marker.right - item->width;
@@ -559,6 +566,7 @@ void widthsOf(Node *node, double room, double *least, double *most) {
         *most = style->inside == InsideTable && width < *least ? *least : width < edges ? edges : width;
         *least = *most;
     }
+    if (room < 0 && isField(node) && !style->width.isAuto && style->width.percent != 0) *least = edges;
     *least = limited(*least, style->leastWidth, style->mostWidth, room, inside) + margins;
     *most = limited(*most, style->leastWidth, style->mostWidth, room, inside) + margins;
 }
@@ -657,7 +665,7 @@ static void layOutChildren(Container *container, Node *parent) {
             addPlaceholder(node, container->x + line->left + (isInLine ? line->used : 0), placeOf(container->flow) + (!isInLine && line->hasContent ? lineHeightOf(container->style) : 0));
         } else if (style->floating) addFloat(container, node);
         else if (style->display == DisplayContents) layOutChildren(container, node);
-        else if (style->display == DisplayInline && !isPictured(node)) addInline(container, node);
+        else if (style->display == DisplayInline && !isPictured(node) && !(node->control && node->control->kind != ControlOption)) addInline(container, node);
         else if (style->display == DisplayInline) addAtom(container, node);
         else if (style->display == DisplayInlineBlock) addAtom(container, node);
         else {
@@ -768,8 +776,9 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     double inside = style->isBorderBox ? 0 : left + right, width = given.width;
     int first = layout.count, oldLevel = layout.level, wasInContext = layout.isInContext;
     // Something of its own keeps the margins inside from those outside, and is beside floats, not under them.
-    int isApart = given.isAlone || isPicture || style->overflow || style->display == DisplayInlineBlock || style->inside != InsideFlow || style->display == DisplayCell, box = -1, clip = -1;
-    int isFitted = style->inside == InsideTable && style->width.isAuto && node->measured != BeingMeasured;
+    int isInput = isField(node), field = -1;
+    int isApart = given.isAlone || isPicture || isInput || style->overflow || style->display == DisplayInlineBlock || style->inside != InsideFlow || style->display == DisplayCell, box = -1, clip = -1;
+    int isFitted = (style->inside == InsideTable || isInput || (node->control && node->control->kind > ControlOption)) && style->width.isAuto && node->measured != BeingMeasured;
     if (isPicture) { sizeOfPicture(node, available, given, &pictureWidth, &pictureHeight); width = pictureWidth + left + right; }
     else if (width < 0) {
         width = style->width.isAuto ? available - marginLeft - marginRight : pixelsOf(style->width, available) + inside;
@@ -828,7 +837,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
 
     int isScroller = style->overflow == OVERFLOW_SCROLLED && (wanted >= 0 || most >= 0) && !isPicture;
     if ((style->overflow == OVERFLOW_HIDDEN || isScroller) && !isAmong(node->name, "html body")) { clip = layout.count; addItem(ItemClip, node); }
-    if (hasLook(style)) { box = layout.count; addItem(ItemBox, node); }
+    if (hasLook(style) || isInput) { box = layout.count; addItem(ItemBox, node); }
     int firstInside = layout.count;
     flow->y += top;
     if (style->display == DisplayListItem) prepareMarker(node, x + left);
@@ -840,6 +849,15 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         Item *item = addItem(ItemImage, node);
         item->x = container.x; item->y = flow->y;
         item->width = pictureWidth; item->height = pictureHeight;
+    } else if (isInput) { // it draws its text itself
+        double wide, high;
+        sizeOfField(node, &wide, &high);
+        field = layout.count;
+        Item *item = addItem(ItemField, node);
+        item->x = container.x;
+        item->width = container.width;
+        container.needed = wide;
+        flow->y += high;
     } else if (style->inside == InsideFlow) {
         startLine(&container);
         layOutChildren(&container, node);
@@ -866,6 +884,8 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         if (height < least) height = least;
         if (isScroller && clip >= 0 && natural > height + 0.5 && height > 0) node->scrollRange = natural - height;
         flow->y = start.top + height - bottom;
+        // What is written on a button is in its middle.
+        if (node->control && node->control->kind > ControlOption && style->inside == InsideFlow && height > natural) moveItems(firstInside, layout.count, 0, (height - natural) / 2);
     }
     flow->y += bottom;
     if (!start.isKnown) start.top = placeOf(flow);
@@ -879,6 +899,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         layout.items[item].width = width;
         layout.items[item].height = height;
     }
+    if (field >= 0) { layout.items[field].y = start.top + top; layout.items[field].height = height > top + bottom ? height - top - bottom : 0; }
     int isMoved = style->shift[0].pixels != 0 || style->shift[0].percent != 0 || style->shift[1].pixels != 0 || style->shift[1].percent != 0;
     if (layout.pendingCount && (style->position != PositionStatic || isMoved || !node->parent)) {
         double borders[4];
@@ -1007,13 +1028,16 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     free(flow.floats.list);
     findTops();
     finishClips();
+    const Page before = *result;
     freePage(result);
-    *result = (Page){ layout.items, layout.count, width, flow.y, background, look->backdrop || gradient ? look : NULL };
-    int isLayered = 0;
+    *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .background = background, .backdrop = look->backdrop || gradient ? look : NULL,
+                      .focus = before.focus, .hasRing = before.hasRing, .selection = { before.selection[0], before.selection[1] }, .isSelected = before.isSelected };
+    int isLayered = 0, textCount = 0;
     for (int index = 0; index < layout.count; index++) {
         Item *item = &layout.items[index];
         double bottom = item->y + (item->kind == ItemText ? descentOf(&item->style->font) : item->height), right = item->x + item->width;
         item->order = index;
+        if (item->kind == ItemText) item->number = item->isMarker ? -1 : textCount++;
         isLayered |= item->level != 0 || item->isFixed;
         if (item->style->isHidden || item->isFixed || item->kind > ItemText) continue;
         if (item->clip) { if (bottom > item->clip->bottom) bottom = item->clip->bottom; if (right > item->clip->right) right = item->clip->right; }

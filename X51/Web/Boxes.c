@@ -23,6 +23,13 @@ static void layOutPart(Part *part, Node *node, double x, double y, double availa
     part->last = layout.count;
 }
 
+// A block fills the room by itself: negative. A picture or a control has a width of its own unless it is given this one.
+static double filledWidth(Node *node, double room) {
+    const Style *style = node->style;
+    if (!style->width.isAuto || !(node->control || isPictured(node))) return -1;
+    return limited(room - marginsOf(style, SideLeft, SideRight, room), style->leastWidth, style->mostWidth, room, style->isBorderBox ? 0 : edgesOf(style, SideLeft, SideRight, room));
+}
+
 static void movePart(Part *part, double right, double down) {
     moveItems(part->first, part->last, right, down);
     part->x += right;
@@ -58,7 +65,7 @@ static void stretchPart(Part *part, Node *node, double height, double shift) {
     } else {
         for (int index = part->first; index < part->last; index++) {
             Item *item = &layout.items[index];
-            if (item->node == node && (item->kind == ItemBox || item->kind == ItemClip || item->kind == ItemImage)) item->height += more; else item->y += shift;
+            if (item->node == node && (item->kind == ItemBox || item->kind == ItemClip || item->kind == ItemImage || item->kind == ItemField)) item->height += more; else item->y += shift;
         }
     }
     part->height = height;
@@ -139,7 +146,7 @@ static double layOutCells(Cells *cells, double y, enum Place across) {
                     double outer = fittingWidth(cell->node, width), spare = width - outer;
                     if (isLoose) place = style->margin[SideLeft].isAuto ? style->margin[SideRight].isAuto ? PlaceCenter : PlaceEnd : PlaceStart;
                     layOutPart(&cell->part, cell->node, left + (place == PlaceCenter ? spare / 2 : place == PlaceEnd ? spare : 0), y, width, outer - marginsOf(style, SideLeft, SideRight, width));
-                } else layOutPart(&cell->part, cell->node, left, y, width, -1);
+                } else layOutPart(&cell->part, cell->node, left, y, width, cell->node->control ? filledWidth(cell->node, width) : -1);
             } else layOutPart(&cell->part, cell->node, left, y, width, width);
             int last = number + cell->rowSpan - 1;
             if (y + cell->part.height > needed[last]) needed[last] = y + cell->part.height;
@@ -502,11 +509,7 @@ static void layOutColumn(Container *container, Thing *things, int count, double 
         const Style *own = thing->node->style;
         enum Place place = alignOf(thing->node, style);
         int isLoose = own->margin[SideLeft].isAuto || own->margin[SideRight].isAuto;
-        if (place == PlaceStretch && !(isLoose && own->width.isAuto)) {
-            double width = -1;      // a block fills the room by itself, a picture does not
-            if (own->width.isAuto && isPictured(thing->node)) width = limited(room - marginsOf(own, SideLeft, SideRight, room), own->leastWidth, own->mostWidth, room, own->isBorderBox ? 0 : edgesOf(own, SideLeft, SideRight, room));
-            layOutPart(&thing->part, thing->node, x, y + total, room, width);
-        }
+        if (place == PlaceStretch && !(isLoose && own->width.isAuto)) layOutPart(&thing->part, thing->node, x, y + total, room, filledWidth(thing->node, room));
         else {
             double outer = fittingWidth(thing->node, room), spare = room - outer;
             if (isLoose) place = own->margin[SideLeft].isAuto ? own->margin[SideRight].isAuto ? PlaceCenter : PlaceEnd : PlaceStart;

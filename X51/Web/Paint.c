@@ -41,6 +41,8 @@ static void fillArea(const Picture *picture, int left, int top, int right, int b
     }
 }
 
+static void openWindow(const Picture *picture) { window.left = window.top = 0; window.right = picture->width; window.bottom = picture->height; }
+
 // How much of a pixel is inside a rounded rectangle, 0 to 1.
 static double insideOf(double x, double y, double left, double top, double right, double bottom, double radius) {
     double nearX = x < left + radius ? left + radius : x > right - radius ? right - radius : x, nearY = y < top + radius ? top + radius : y > bottom - radius ? bottom - radius : y;
@@ -291,17 +293,176 @@ static void paintGlyph(const Glyph *glyph, const Picture *picture, int x, int y,
     }
 }
 
+#define COLOR_SELECTED 0xFFB4D5FE
+#define COLOR_CHOSEN 0xFF2F7DE1
+
+static double paintLetters(const Picture *picture, const FontChoice *font, double spacing, const char *text, int length, double x, int baseline, uint32_t color) {
+    for (const char *end = text + length; text < end;) {
+        unsigned character = nextCharacter(&text);
+        if (character != '\t') paintGlyph(glyphFor(font, character, picture->scale), picture, pixelAt(x, picture->scale), baseline, color);
+        x += character == '\t' ? 8 * advanceOf(font, ' ') : advanceOf(font, character) + spacing;
+    }
+    return x;
+}
+
+// A straight line with round ends, in points.
+static void paintStroke(const Picture *picture, double fromX, double fromY, double toX, double toY, double width, uint32_t color) {
+    double scale = picture->scale, dx, dy, length, reach = width * scale / 2 + 1;
+    fromX *= scale; fromY *= scale; toX *= scale; toY *= scale;
+    dx = toX - fromX; dy = toY - fromY; length = dx * dx + dy * dy;
+    for (int row = (int)floor((fromY < toY ? fromY : toY) - reach); row <= (fromY > toY ? fromY : toY) + reach; row++) for (int place = (int)floor((fromX < toX ? fromX : toX) - reach); place <= (fromX > toX ? fromX : toX) + reach; place++) {
+        if (row < window.top || row >= window.bottom || place < window.left || place >= window.right) continue;
+        double x = place + 0.5 - fromX, y = row + 0.5 - fromY, along = length > 0 ? (x * dx + y * dy) / length : 0;
+        along = along < 0 ? 0 : along > 1 ? 1 : along;
+        x -= along * dx; y -= along * dy;
+        double covered = reach - 0.5 - sqrt(x * x + y * y);
+        if (covered <= 0) continue;
+        uint32_t *pixel = rowAt(picture, row) + place;
+        *pixel = inMemory(mix(inMemory(*pixel), color, (uint32_t)((covered > 1 ? 1 : covered) * (color >> 24))));
+    }
+}
+
+// A box or a round one with its mark.
+static void paintMark(const Item *item, double y, const Control *control, const Picture *picture) {
+    int scale = picture->scale;
+    double x = item->x, size = item->width < item->height ? item->width : item->height;
+    uint32_t color = isDisabled(item->node) ? 0xFF9AA5B5 : COLOR_CHOSEN;
+    if (!control->isOn) return;
+    x += (item->width - size) / 2;
+    y += (item->height - size) / 2;
+    if (control->kind == ControlRadio) {
+        fillRound(picture, pixelAt(x - 1, scale), pixelAt(y - 1, scale), pixelAt(x + size + 1, scale), pixelAt(y + size + 1, scale), size * scale, 0, color);
+        fillRound(picture, pixelAt(x + size * 0.28, scale), pixelAt(y + size * 0.28, scale), pixelAt(x + size * 0.72, scale), pixelAt(y + size * 0.72, scale), size * scale, 0, 0xFFFFFFFF);
+        return;
+    }
+    fillRound(picture, pixelAt(x - 1, scale), pixelAt(y - 1, scale), pixelAt(x + size + 1, scale), pixelAt(y + size + 1, scale), 3 * scale, 0, color);
+    paintStroke(picture, x + size * 0.2, y + size * 0.52, x + size * 0.42, y + size * 0.74, size * 0.15, 0xFFFFFFFF);
+    paintStroke(picture, x + size * 0.42, y + size * 0.74, x + size * 0.8, y + size * 0.26, size * 0.15, 0xFFFFFFFF);
+}
+
+// Something to type or choose in. The window is that of the page; nothing is written outside of the field.
+static void paintField(const Item *item, double scroll, const Picture *picture, int isFocused) {
+    const Style *style = item->style;
+    const Control *control = item->node->control;
+    int scale = picture->scale, left = pixelAt(item->x, scale), top = pixelAt(item->y - scroll, scale), right = pixelAt(item->x + item->width, scale), bottom = pixelAt(item->y - scroll + item->height, scale);
+    uint32_t color = faded(style->color, style->opacity);
+    double y = item->y - scroll, height = fieldLineHeight(style), up = (height + ascentOf(&style->font) - descentOf(&style->font)) / 2;
+    if (control->kind == ControlCheck || control->kind == ControlRadio) { if (style->opacity > 0) paintMark(item, y, control, picture); return; }
+    if (left > window.left) window.left = left;
+    if (top > window.top && control->kind == ControlArea) window.top = top;
+    if (right < window.right) window.right = right;
+    if (bottom < window.bottom && control->kind == ControlArea) window.bottom = bottom;
+    if (control->kind == ControlFile) { const char *note = "Files cannot be sent yet"; paintLetters(picture, &style->font, style->letterSpacing, note, (int)strlen(note), item->x, pixelAt(y + fieldTop(item) + up, scale), color); return; }
+    if (control->kind == ControlChoice && control->rows) {
+        double at = y + fieldTop(item);
+        if (top > window.top) window.top = top;
+        if (bottom < window.bottom) window.bottom = bottom;
+        for (Control *option = NULL; (option = optionAfter(control, option)); at += height) {
+            if (option->isOn) fillArea(picture, left, pixelAt(at, scale), right, pixelAt(at + height, scale), COLOR_SELECTED);
+            paintLetters(picture, &style->font, style->letterSpacing, option->label, (int)strlen(option->label), item->x + 1, pixelAt(at + up, scale), isDisabled(option->node) ? faded(color, 0.5) : color);
+        }
+        return;
+    }
+    if (control->kind == ControlChoice) {
+        const char *label = chosenLabel(control);
+        double middle = y + item->height / 2, end = item->x + item->width;
+        if (!style->hasOwnLook) {
+            paintStroke(picture, end - 11, middle - 2, end - 7, middle + 2, 1.5, color);
+            paintStroke(picture, end - 7, middle + 2, end - 3, middle - 2, 1.5, color);
+            if (window.right > right - 16 * scale) window.right = right - 16 * scale;
+        }
+        double wide = widthOfText(&style->font, style->letterSpacing, label, (int)strlen(label)), room = item->width - (style->hasOwnLook ? 0 : 20) - wide;
+        double x = item->x + (room <= 0 || style->textAlign == AlignLeft ? 0 : style->textAlign == AlignCenter ? room / 2 : room);
+        paintLetters(picture, &style->font, style->letterSpacing, label, (int)strlen(label), x, pixelAt(y + fieldTop(item) + up, scale), color);
+        return;
+    }
+    double at = y + fieldTop(item);
+    const char *value = control->value.bytes, *hint = attributeOf(item->node, "placeholder");
+    int from = control->caret < control->anchor ? control->caret : control->anchor, to = control->caret + control->anchor - from, hasCaret = 0;
+    if (!control->value.length && hint) {
+        double wide = widthOfText(&style->font, style->letterSpacing, hint, (int)strlen(hint));
+        double hintUp = at;
+        for (const char *part = hint; *part; hintUp += height) { // of an area it can be several lines
+            const char *next = strchr(part, '\n');
+            int length = next ? (int)(next - part) : (int)strlen(part);
+            paintLetters(picture, &style->font, style->letterSpacing, part, length, item->x + fieldStart(item, next || part != hint ? 0 : wide), pixelAt(hintUp + up, scale), faded(color, 0.55));
+            if (!next) break;
+            part = next + 1;
+        }
+    }
+    FieldLine line;
+    for (int start = 0; start >= 0; start = line.next, at += height) {
+        fieldLineAt(item, start, &line);
+        if (at > y + item->height && control->kind == ControlArea) break;
+        double x = item->x + fieldStart(item, widthInField(item, line.start, line.end));
+        int isLast = line.next < 0, isIn = control->caret >= line.start && (isLast || control->caret < line.next);
+        if (at + height >= y || control->kind != ControlArea) {
+            if (isFocused && from < to && from <= line.end && to >= line.start) {
+                int first = from > line.start ? from : line.start, last = to < line.end ? to : line.end;
+                double begin = x + widthInField(item, line.start, first);
+                fillArea(picture, pixelAt(begin, scale), pixelAt(at, scale), pixelAt(begin + widthInField(item, first, last) + (to > line.end && !isLast ? 4 : 0), scale), pixelAt(at + height, scale), COLOR_SELECTED);
+            }
+            double letter = x;
+            for (const char *text = value + line.start, *end = value + line.end; text < end;) {
+                unsigned character = shownCharacter(control, &text);
+                if (character != '\t') paintGlyph(glyphFor(&style->font, character, scale), picture, pixelAt(letter, scale), pixelAt(at + up, scale), color);
+                letter += character == '\t' ? 8 * advanceOf(&style->font, ' ') : advanceOf(&style->font, character) + style->letterSpacing;
+            }
+            if (isFocused && isIn && from == to && !hasCaret) {
+                int place = pixelAt(x + widthInField(item, line.start, control->caret < line.end ? control->caret : line.end), scale);
+                hasCaret = 1;
+                fillArea(picture, place, pixelAt(at + 1, scale), place + scale + (scale > 1), pixelAt(at + height - 1, scale), 0xFF000000 | color);
+            }
+        }
+    }
+}
+
+static const Page *paintedPage;
+
+static void paintSelection(const Item *item, int baseline, const Picture *picture) {
+    TextPlace from = paintedPage->selection[0], to = paintedPage->selection[1];
+    if (to.number < from.number || (to.number == from.number && to.byte < from.byte)) { TextPlace swap = from; from = to; to = swap; }
+    if (item->number < from.number || item->number > to.number) return;
+    int first = item->number == from.number ? from.byte : 0, last = item->number == to.number ? to.byte : item->length, scale = picture->scale;
+    if (first > item->length) first = item->length;
+    if (last > item->length) last = item->length;
+    double x = item->x + widthOfText(&item->style->font, item->style->letterSpacing, item->text, first), end = x + widthOfText(&item->style->font, item->style->letterSpacing, item->text + first, last - first);
+    if (item->number > from.number) x -= item->lead;
+    fillArea(picture, pixelAt(x, scale), baseline - pixelAt(ascentOf(&item->style->font), scale), pixelAt(end, scale), baseline + pixelAt(descentOf(&item->style->font), scale), COLOR_SELECTED);
+}
+
+// Around what keys go to.
+static void paintRing(const Page *page, double scroll, const Picture *picture) {
+    const Item *box = NULL;
+    double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
+    int scale = picture->scale;
+    for (int index = 0; index < page->count; index++) {
+        const Item *item = &page->items[index];
+        const Node *node = item->node;
+        if (item->kind > ItemText) continue;
+        if (item->kind == ItemBox && node == page->focus) { box = item; break; }
+        while (node && node != page->focus) node = node->parent;
+        if (!node) continue;
+        double upper = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, lower = item->kind == ItemText ? item->y + descentOf(&item->style->font) : item->y + item->height;
+        double shift = item->isFixed ? 0 : scroll;
+        if (item->x < left) left = item->x;
+        if (item->x + item->width > right) right = item->x + item->width;
+        if (upper - shift < top) top = upper - shift;
+        if (lower - shift > bottom) bottom = lower - shift;
+    }
+    if (box) { left = box->x; right = box->x + box->width; top = box->y - (box->isFixed ? 0 : scroll); bottom = top + box->height; }
+    if (right <= left || bottom <= top) return;
+    double radius = box ? pixelsOf(box->style->radius, box->width) + 2 : 4;
+    openWindow(picture);
+    fillRound(picture, pixelAt(left - 2, scale), pixelAt(top - 2, scale), pixelAt(right + 2, scale), pixelAt(bottom + 2, scale), radius * scale, 2 * scale, COLOR_CHOSEN);
+}
+
 static void paintText(const Item *item, double scroll, const Picture *picture) {
     const Style *style = item->style;
     uint32_t color = faded(style->color, style->opacity);
     int scale = picture->scale, baseline = pixelAt(item->y - scroll, scale);
-    double x = item->x;
-    for (const char *text = item->text, *end = text + item->length; text < end;) {
-        unsigned character = nextCharacter(&text);
-        if (character == '\t') { x += 8 * advanceOf(&style->font, ' '); continue; }
-        paintGlyph(glyphFor(&style->font, character, scale), picture, pixelAt(x, scale), baseline, color);
-        x += advanceOf(&style->font, character) + style->letterSpacing;
-    }
+    if (paintedPage->isSelected && item->number >= 0) paintSelection(item, baseline, picture);
+    paintLetters(picture, &style->font, style->letterSpacing, item->text, item->length, item->x, baseline, color);
     if (!style->decoration) return;
     int left = pixelAt(item->x - item->lead, scale), right = pixelAt(item->x + item->width, scale), thickness = pixelAt(style->font.size / 14, scale);
     if (thickness < 1) thickness = 1;
@@ -311,11 +472,10 @@ static void paintText(const Item *item, double scroll, const Picture *picture) {
     if (style->decoration & DECORATION_OVER) fillArea(picture, left, over, right, over + thickness, color);
 }
 
-static void openWindow(const Picture *picture) { window.left = window.top = 0; window.right = picture->width; window.bottom = picture->height; }
-
 void paintPage(const Page *page, double scroll, const Picture *picture) {
     double height = (double)picture->height / picture->scale;
     int scale = picture->scale;
+    paintedPage = page;
     openWindow(picture);
     fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
@@ -333,9 +493,11 @@ void paintPage(const Page *page, double scroll, const Picture *picture) {
             if (lower < window.bottom) window.bottom = lower;
         }
         if (item->kind == ItemText) paintText(item, top, picture); else if (item->kind == ItemImage) paintImage(item, top, picture);
+        else if (item->kind == ItemField) paintField(item, top, picture, item->node == page->focus);
         else if (item->kind == ItemScroller) fillRound(picture, pixelAt(item->x, scale), pixelAt(item->y - top + 2, scale), pixelAt(item->x + item->width, scale), pixelAt(item->y - top + item->height - 2, scale), 2.5 * scale, 0, 0x80606878);
         else paintBox(item, top, picture);
     }
+    if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 
 Scroller scrollerOf(const Page *page, double scroll, double height) {
@@ -352,4 +514,33 @@ void paintScroller(Scroller scroller, const Picture *picture) {
     if (scroller.height <= 0) return;
     openWindow(picture);
     fillRound(picture, picture->width - 9 * scale, pixelAt(scroller.top + 2, scale), picture->width - 3 * scale, pixelAt(scroller.top + scroller.height - 2, scale), 3 * scale, 0, 0x80404858);
+}
+
+void paintChoices(const ChoiceList *list, const Picture *picture) {
+    static const FontChoice font = { 14, 0, 0, 0 }, heading = { 13, 1, 0, 0 };
+    int scale = picture->scale;
+    if (!list->rows) return;
+    openWindow(picture);
+    for (int edge = 5; edge > 0; edge--) fillRound(picture, pixelAt(list->x - edge, scale), pixelAt(list->y - edge + 2, scale), pixelAt(list->x + list->width + edge, scale), pixelAt(list->y + list->height + edge + 2, scale), (6 + edge) * scale, 0, 0x0A000000);
+    fillRound(picture, pixelAt(list->x, scale), pixelAt(list->y, scale), pixelAt(list->x + list->width, scale), pixelAt(list->y + list->height, scale), 6 * scale, 0, 0xFFFFFFFF);
+    fillRound(picture, pixelAt(list->x, scale), pixelAt(list->y, scale), pixelAt(list->x + list->width, scale), pixelAt(list->y + list->height, scale), 6 * scale, scale, 0xFFA4ACB8);
+    window.left = pixelAt(list->x + 2, scale); window.right = pixelAt(list->x + list->width - 2, scale);
+    if (window.left < 0) window.left = 0;
+    if (window.right > picture->width) window.right = picture->width;
+    for (int index = 0; index < list->visible && list->first + index < list->count; index++) {
+        const ChoiceRow *row = &list->rows[list->first + index];
+        double y = list->y + 4 + index * CHOICE_ROW;
+        int isUnder = list->first + index == list->under && row->option, baseline = pixelAt(y + 15.5, scale);
+        uint32_t color = !row->option ? 0xFF67758A : isUnder ? 0xFFFFFFFF : isDisabled(row->option->node) ? 0xFF9AA5B5 : 0xFF1B2433;
+        if (isUnder) fillArea(picture, 0, pixelAt(y, scale), picture->width, pixelAt(y + CHOICE_ROW, scale), COLOR_CHOSEN);
+        if (row->option && row->option->isOn) {
+            paintStroke(picture, list->x + 9, y + 11, list->x + 12, y + 14.5, 1.7, color);
+            paintStroke(picture, list->x + 12, y + 14.5, list->x + 18, y + 7, 1.7, color);
+        }
+        paintLetters(picture, row->option ? &font : &heading, 0, row->text, (int)strlen(row->text), list->x + (row->option ? 24 : 9), baseline, color);
+    }
+    if (list->count > list->visible) { // how far down it is
+        double room = list->height - 8, size = room * list->visible / list->count, at = list->y + 4 + room * list->first / list->count;
+        fillRound(picture, pixelAt(list->x + list->width - 8, scale), pixelAt(at, scale), pixelAt(list->x + list->width - 4, scale), pixelAt(at + size, scale), 2 * scale, 0, 0x80606878);
+    }
 }

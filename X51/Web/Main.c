@@ -35,6 +35,7 @@
 #define LARGEST_FILE (64u << 20)
 #define HISTORY_LIMIT 64
 #define LINE_POINTS 16              // that one line of the wheel scrolls
+#define SELF_MOVE_LIMIT 5           // pages that lead on by themselves, one after another
 
 // MARK: - Telling the Browser
 
@@ -81,12 +82,74 @@ static void sendOne(void) {
 
 // MARK: - Fetching
 
+// MARK: Cookies: of all windows together, in a file only its owner can read
+
+static Jar jar;
+
+static const char *cookiePath(void) {
+    static char path[X51_LONGEST_PATH];
+    const char *home = getenv("HOME");
+    snprintf(path, sizeof path, "%.900s/.desktop/Cookies", home ? home : "/Home");
+    return path;
+}
+
+static uint32_t universalTime(void) {
+    struct X51Clock clock;
+    struct X51NetworkInformation network;
+    x51ReadClock(&clock);
+    return clock.wallSeconds - (x51ControlNetwork(X51NetworkGetInformation, (uintptr_t)&network) < 0 ? 0 : (uint32_t)network.clockOffset);
+}
+
+static void readCookies(void) {
+    struct X51FileInformation information;
+    Buffer text = { 0 };
+    int file = open(cookiePath(), O_RDONLY | O_CLOEXEC), count = 0;
+    addToBuffer(&text, "", 0);
+    if (file >= 0 && x51DescriptorInformation(file, &information) == 0 && information.size < (8u << 20)) {
+        reserveBuffer(&text, information.size);
+        count = (int)read(file, text.bytes, information.size);
+        text.bytes[count > 0 ? count : 0] = 0;
+    }
+    if (file >= 0) close(file);
+    readJar(&jar, text.bytes, universalTime());
+    freeBuffer(&text);
+}
+
+static void takeCookies(char *lines) {
+    char path[X51_LONGEST_PATH + 16];
+    Buffer text = { 0 };
+    uint32_t now = universalTime();
+    readCookies();      // another window may have changed them
+    for (char *line = lines, *end; (end = strchr(line, '\n')); line = end + 1) {
+        char *said = memchr(line, '\t', (size_t)(end - line));
+        *end = 0;
+        if (!said) continue;
+        *said = 0;
+        takeCookie(&jar, line, said + 1, now);
+    }
+    writeJar(&jar, &text);
+    snprintf(path, sizeof path, "%s.%d", cookiePath(), (int)getpid());
+    int file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (file >= 0) {
+        int isWritten = write(file, text.bytes, text.length) == (ssize_t)text.length;
+        close(file);
+        if (!isWritten || rename(path, cookiePath()) < 0) unlink(path);
+    }
+    freeBuffer(&text);
+}
+
 // What a fetching program writes first; the contents follow.
-typedef struct { int status; uint32_t size; char address[ADDRESS_LIMIT], kind[128], problem[128]; } Answer;     // size: of the contents, 0: not known
-typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer bytes; SheetSource *sheet; Image *image; } Load;
+typedef struct {
+    int status, isPost;                 // isPost: a form has led there, and was not sent on from there
+    uint32_t size, cookieBytes;         // size: of the contents, 0: not known; cookies come before them, lines of an address and what its server said
+    char address[ADDRESS_LIMIT], kind[128], problem[128];
+} Answer;
+typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer cookies, bytes; SheetSource *sheet; Image *image; } Load;
+// What is wanted. `from` is the page it is for, or whose link or form leads there; "": nobody's.
+typedef struct { const char *address, *from; int isGuess; SheetSource *sheet; Image *image; const Submission *form; } Wish;
 static Load loads[TOGETHER];        // pipe 0: not in use
 static int together = TOGETHER;     // how many of them are used
-static struct { int output, isAnswered, isFile, isPicture; Buffer picture; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
+static struct { int output, isAnswered, isFile, isPicture, takesCookies; Buffer picture, cookies; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
 
 static void writeAll(const void *memory, size_t count) {
     for (const char *bytes = memory; count;) {
@@ -102,13 +165,20 @@ static void answerWith(int status) {
     fetching.isAnswered = 1;
     fetching.answer.status = status;
     if (status == -X51ErrorNotSecure) strlcpy(fetching.answer.problem, x51SecureProblem(), sizeof fetching.answer.problem);
+    fetching.answer.cookieBytes = (uint32_t)fetching.cookies.length;
     writeAll(&fetching.answer, sizeof fetching.answer);
+    writeAll(fetching.cookies.bytes, fetching.cookies.length);
 }
 
 static void takeStatus(void *context, int status) { fetching.answer.status = status; }
 
 static void takeHeader(void *context, const char *name, const char *value) {
     if (isSameWord(name, "location")) strlcpy(fetching.movedTo, value, sizeof fetching.movedTo);
+    if (isSameWord(name, "set-cookie") && fetching.takesCookies && fetching.cookies.length < 65536 && !strpbrk(value, "\t\n")) {
+        const char *const parts[] = { fetching.answer.address, "\t", value, "\n" };
+        for (int index = 0; index < 4; index++) addToBuffer(&fetching.cookies, parts[index], strlen(parts[index]));
+        takeCookie(&jar, fetching.answer.address, value, universalTime());     // for where it is sent on to
+    }
     if (isSameWord(name, "content-type") && !fetching.isFile) strlcpy(fetching.answer.kind, value, sizeof fetching.answer.kind);
     if (isSameWord(name, "content-disposition") && strncmp(value, "attachment", 10) == 0) { fetching.isFile = 1; strcpy(fetching.answer.kind, "application/octet-stream"); }
 }
@@ -179,17 +249,54 @@ static void fetchFile(const char *address) {
     answerWith(count < 0 ? count : 200);
 }
 
-// `isGuess`: nobody said https, so if that does not work it is http.
-static void fetchAll(const char *address, int isGuess) {
+// Where an address belongs, like https://example.org:8000. Its length.
+static int originLength(const char *address) {
+    const char *host = strstr(address, "://");
+    return host ? (int)(host + 3 - address + (ptrdiff_t)strcspn(host + 3, "/?#")) : 0;
+}
+
+// What is said besides the address: what may come back, who asks, and the cookies.
+static void composeHeaders(Buffer *headers, const char *here, const Wish *wish, const Submission *form) {
+    static const char pictures[] = "Accept: image/png, image/jpeg, image/gif, image/webp;q=0.9\r\n", others[] = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\nAccept-Language: en\r\n";
+    const char *from = wish->from;
+    int isPart = wish->sheet || wish->image, isWeb = strncmp(from, "http", 4) == 0, isSame = isWeb && isSameSite(here, from), origin = isWeb ? originLength(from) : 0;
+    char line[ADDRESS_LIMIT + 32];
+    headers->length = 0;
+    addToBuffer(headers, wish->image ? pictures : others, wish->image ? sizeof pictures - 1 : sizeof others - 1);
+    fetching.takesCookies = !isPart || isSame;
+    if (fetching.takesCookies) { // things in a page that are of another site get none
+        Buffer cookies = { 0 };
+        addCookies(&jar, here, isSame || !isWeb ? ReachSame : form ? ReachSent : ReachFollowed, universalTime(), &cookies);
+        if (cookies.length) { addToBuffer(headers, "Cookie: ", 8); addToBuffer(headers, cookies.bytes, cookies.length); addToBuffer(headers, "\r\n", 2); }
+        freeBuffer(&cookies);
+    }
+    // Another server only learns from which one, and what was asked for safely is not told where anyone listens.
+    if (isWeb && !(strncmp(from, "https:", 6) == 0 && strncmp(here, "https:", 6) != 0)) {
+        int isOwn = originLength(here) == origin && strncmp(here, from, (size_t)origin) == 0;
+        snprintf(line, sizeof line, "Referer: %.*s%s\r\n", isOwn ? (int)strcspn(from, "#") : origin, from, isOwn ? "" : "/");
+        addToBuffer(headers, line, strlen(line));
+    }
+    if (form) {
+        if (origin) snprintf(line, sizeof line, "Origin: %.*s\r\nContent-Type: %s\r\n", origin, from, form->kind); else snprintf(line, sizeof line, "Content-Type: %s\r\n", form->kind);
+        addToBuffer(headers, line, strlen(line));
+    }
+}
+
+static void fetchAll(const Wish *wish) {
     char here[ADDRESS_LIMIT];
-    int status = 0;
-    if (strncmp(address, "data:", 5) == 0) { takeInside(address); answerWithPicture(0); return; }
-    strlcpy(here, address, sizeof here);
+    int status = 0, isGuess = wish->isGuess;        // nobody said https, so if that does not work it is http
+    const Submission *form = wish->form;
+    Buffer headers = { 0 };
+    if (strncmp(wish->address, "data:", 5) == 0) { takeInside(wish->address); answerWithPicture(0); return; }
+    strlcpy(here, wish->address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }
     x51ControlNetwork(X51NetworkWait, PATIENCE);
     for (int moves = 0; moves <= MOVE_LIMIT; moves++) {
-        X51HttpRequest request = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = fetching.isPicture ? "Accept: image/png, image/jpeg, image/gif, image/webp;q=0.9\r\n" : "Accept: text/html, text/css, text/plain, */*;q=0.5\r\nAccept-Language: en\r\n", .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
+        composeHeaders(&headers, here, wish, form);
+        X51HttpRequest request = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = headers.bytes, .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
+        if (form) { request.body = form->body.bytes; request.bodyLength = form->body.length; }
         fetching.movedTo[0] = fetching.answer.kind[0] = 0;
+        fetching.answer.isPost = form != NULL;
         strcpy(fetching.answer.address, here);
         status = x51RequestHttp(&request);
         if (isGuess && status < 0 && !fetching.isAnswered && status != -X51ErrorNotFound && status != -X51ErrorNoNetwork) {
@@ -202,9 +309,12 @@ static void fetchAll(const char *address, int isGuess) {
         const char *mark = strchr(here, '#');
         char kept[ADDRESS_LIMIT] = "";
         if (mark && !strchr(fetching.movedTo, '#')) strcpy(kept, mark);
+        int wasSafe = strncmp(here, "https:", 6) == 0;
         // A page of the web leads only to others of it.
         if (!resolveAddress(here, fetching.movedTo, here, sizeof here - strlen(kept)) || strncmp(here, "http", 4) != 0) { status = -X51ErrorInvalid; break; }
         strcat(here, kept);
+        if (status != 307 && status != 308) form = NULL;            // what was sent has arrived; the next is a page to look at
+        else if (form && wasSafe && strncmp(here, "https:", 6) != 0) { status = -X51ErrorNotPermitted; break; }
         status = -X51ErrorTooManySymbolicLinks;
     }
     if (fetching.isPicture) answerWithPicture(status < 0 || status >= 200 ? status : -X51ErrorInvalid); else answerWith(status);
@@ -219,7 +329,7 @@ static void findPace(void) {
     if (x51Milliseconds() - start > 5) together = 2;
 }
 
-static Load *startLoad(const char *address, SheetSource *sheet, Image *image, int isGuess) {
+static Load *startLoad(const Wish *wish) {
     int ends[2], index = 0;
     while (index < together && loads[index].pipe) index++;
     if (index == together || pipe(ends) < 0) return NULL;
@@ -229,8 +339,8 @@ static Load *startLoad(const char *address, SheetSource *sheet, Image *image, in
         if (browser >= 0) close(browser);
         close(ends[0]);
         fetching.output = ends[1];
-        fetching.isPicture = image != NULL;
-        fetchAll(address, isGuess);
+        fetching.isPicture = wish->image != NULL;
+        fetchAll(wish);
         _exit(0);
     }
     close(ends[1]);
@@ -238,9 +348,9 @@ static Load *startLoad(const char *address, SheetSource *sheet, Image *image, in
     memset(load, 0, sizeof *load);
     load->pipe = ends[0];
     load->process = process;
-    load->sheet = sheet;
-    load->image = image;
-    if (image) image->state = ImageLoading;
+    load->sheet = wish->sheet;
+    load->image = wish->image;
+    if (wish->image) wish->image->state = ImageLoading;
     return load;
 }
 
@@ -250,6 +360,7 @@ static void endLoad(Load *load) {
     kill(load->process, SIGKILL);   // it may have ended already
     waitpid(load->process, NULL, 0);
     freeBuffer(&load->bytes);
+    freeBuffer(&load->cookies);
     if (load->image && load->image->state == ImageLoading) load->image->state = ImageWanted;    // perhaps later
     memset(load, 0, sizeof *load);
 }
@@ -280,6 +391,11 @@ static int continueLoad(Load *load) {
             reserveBuffer(&load->bytes, load->answer.size);
         }
     }
+    if (used < count && load->cookies.length < load->answer.cookieBytes) {
+        size_t missing = load->answer.cookieBytes - load->cookies.length, portion = (size_t)(count - used) < missing ? (size_t)(count - used) : missing;
+        addToBuffer(&load->cookies, bytes + used, portion);
+        used += (int)portion;
+    }
     addToBuffer(&load->bytes, bytes + used, (size_t)(count - used));
     return load->bytes.length > LARGEST_FILE;
 }
@@ -293,10 +409,10 @@ static const char startPage[] =
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
     "<ul><li><a href=\"https://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
     "<li><a href=\"https://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
-    "<p class=quiet>Pages can have text, links, pictures, lists, tables and style sheets. Forms and scripts are still to come.</p>";
+    "<p class=quiet>Pages can have text, links, pictures, lists, tables and style sheets. Forms can be filled in and sent. Scripts are still to come.</p>";
 
-typedef struct { char address[ADDRESS_LIMIT]; double scroll; } Visit;
-enum Going { GoingOn, GoingBack, GoingForward, GoingAgain };
+typedef struct { char address[ADDRESS_LIMIT]; double scroll; Submission form; } Visit;     // form: what was sent to get there; without a kind: nothing
+enum Going { GoingOn, GoingBack, GoingForward, GoingAgain, GoingOver };     // over: in place of the page that led there by itself
 
 static Document *document, *arriving;   // the one in sight; the one whose style sheets are still on their way
 static Page page;
@@ -306,7 +422,14 @@ static int isStale = 1, isAnnounced;    // the picture; whether the Browser know
 static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
 static enum Going going;
-static char arrivingAddress[ADDRESS_LIMIT];
+static char arrivingAddress[ADDRESS_LIMIT], arrivingFrom[ADDRESS_LIMIT];
+static Submission arrivingForm;         // what is sent for it, as in a Visit
+static uint32_t moveTime;               // when the page leads on by itself; 0: it does not
+static int selfMoves;
+static ChoiceList choices;              // the open one
+static Item *itemOf(const Node *node);
+static void setFocus(Node *node, int hasRing);
+static void follow(const char *reference, enum Going how);
 static int isStopped;                   // no more pictures are wanted
 static int isSettling;                  // nobody has scrolled yet: the page stays where it was opened while pictures come
 static uint32_t lastLayout;             // how long that took
@@ -375,16 +498,22 @@ static void tellVisit(void) {
     say(X51WebHistory, (visit > 0 ? 1 : 0) | (visit + 1 < visitCount ? 2 : 0), "");
 }
 
-static void addVisit(const char *address) {
+static void addVisit(const char *address, int isSamePage) {
     if (visit >= 0) history[visit].scroll = scroll;
     if (going == GoingOn && !(visit >= 0 && strcmp(history[visit].address, address) == 0)) {
-        if (visit + 1 == HISTORY_LIMIT) memmove(history, history + 1, (size_t)visit-- * sizeof history[0]);
+        for (int index = visit + 1; index < visitCount; index++) freeBuffer(&history[index].form.body);
+        if (visit + 1 == HISTORY_LIMIT) { freeBuffer(&history[0].form.body); memmove(history, history + 1, (size_t)visit-- * sizeof history[0]); }
         visitCount = ++visit + 1;
-        history[visit].scroll = 0;
+        memset(&history[visit], 0, sizeof history[visit]);
     }
     if (going == GoingBack) visit--;
     if (going == GoingForward) visit++;
+    if (visit < 0) { visit = 0; visitCount = 1; }
     strlcpy(history[visit].address, address, sizeof history[visit].address);
+    if (isSamePage) return;
+    freeBuffer(&history[visit].form.body);
+    history[visit].form = arrivingForm;
+    memset(&arrivingForm, 0, sizeof arrivingForm);
 }
 
 // A page is there with its text, and complete with its pictures.
@@ -397,16 +526,21 @@ static void tellProgress(void) {
 // Everything it needs is here: it takes the place of the page in sight.
 static void showArriving(void) {
     char title[200];
+    closeChoices(&choices);
     freeDocument(document);
     pictureBytes = 0;
     document = arriving;
     arriving = NULL;
     isStopped = 0;
-    addVisit(arrivingAddress);
+    page.focus = NULL;
+    page.hasRing = page.isSelected = 0;
+    addVisit(arrivingAddress, 0);
     layOut();
     scroll = 0;
     if (going == GoingOn) goToMark(arrivingAddress); else scrollTo(history[visit].scroll);
     isSettling = 1;
+    for (Control *control = document->controls; control; control = control->next) if (attributeOf(control->node, "autofocus") && !isDisabled(control->node) && itemOf(control->node)) { page.focus = control->node; break; }
+    if (document->nextAddress && selfMoves < SELF_MOVE_LIMIT) moveTime = (x51Milliseconds() + (uint32_t)((document->nextDelay > 3600 ? 3600 : document->nextDelay) * 1000)) | 1;
     writePlainText(document->title, title, sizeof title);
     if (!title[0]) writePlainText(arrivingAddress, title, sizeof title);
     say(X51WebTitle, 0, title);
@@ -421,7 +555,7 @@ static void fetchPictures(void) {
     if (!document || arriving || isStopped) return;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image) return;
     for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && !startLoad(image->address, NULL, image, 0)) return;
+        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image })) return;
     }
 }
 
@@ -457,7 +591,7 @@ static void fetchSheets(void) {
         // A page that came safely takes nothing that did not.
         int isWeb = strncmp(address, "https://", 8) == 0 || (strncmp(address, "http://", 7) == 0 && strncmp(arrivingAddress, "https:", 6) != 0);
         if (!isWeb && !(strncmp(address, "file:", 5) == 0 && strncmp(arrivingAddress, "file:", 5) == 0)) continue;
-        if (!startLoad(address, sheet, NULL, 0)) return;        // when one of the others is here
+        if (!startLoad(&(Wish){ .address = address, .from = arrivingAddress, .sheet = sheet })) return;        // when one of the others is here
         sheet->address = copyToPool(&arriving->pool, address, strlen(address));
         sheet->isLoading = 1;
         sheet->tries++;
@@ -502,15 +636,22 @@ static void showFailure(int status, const char *problem) {
     freeBuffer(&text);
 }
 
-static void navigate(const char *address, enum Going how, int isGuess) {
+// `from` is the page whose link or form leads there, or "". The form is taken over; NULL: there is none.
+static void navigate(const char *address, enum Going how, int isGuess, const char *from, Submission *form) {
     char wanted[ADDRESS_LIMIT];
     strlcpy(wanted, address, sizeof wanted);
+    strlcpy(arrivingFrom, from, sizeof arrivingFrom);
     stopAll();
+    closeChoices(&choices);
+    moveTime = 0;
+    freeBuffer(&arrivingForm.body);
+    memset(&arrivingForm, 0, sizeof arrivingForm);
+    if (form) { arrivingForm = *form; memset(&form->body, 0, sizeof form->body); }
     size_t length = strcspn(wanted, "#");
     // Only another place on the same page.
-    if (how != GoingAgain && document && visit >= 0 && strcspn(history[visit].address, "#") == length && strncmp(wanted, history[visit].address, length) == 0 && (how != GoingOn || wanted[length])) {
+    if (how != GoingAgain && !form && document && visit >= 0 && strcspn(history[visit].address, "#") == length && strncmp(wanted, history[visit].address, length) == 0 && (how != GoingOn || wanted[length])) {
         going = how;
-        addVisit(wanted);
+        addVisit(wanted, 1);
         if (how == GoingOn) goToMark(wanted); else scrollTo(history[visit].scroll);
         tellVisit();
         tellProgress();
@@ -519,8 +660,46 @@ static void navigate(const char *address, enum Going how, int isGuess) {
     going = how;
     strcpy(arrivingAddress, wanted);
     say(X51WebProgress, 10, "");
+    readCookies();
     if (strncmp(wanted, "about:", 6) == 0) takeDocument(readDocument(startPage, strlen(startPage), "utf-8"));
-    else if (!startLoad(wanted, NULL, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory, "");
+    else if (!startLoad(&(Wish){ .address = wanted, .from = arrivingFrom, .isGuess = isGuess, .form = form ? &arrivingForm : NULL })) showFailure(-X51ErrorOutOfMemory, "");
+}
+
+// MARK: - Questions, which the Browser asks
+
+static enum { AskNothing, AskUnsafe, AskAgain } asked;
+static Submission waitingForm;          // until there is an answer
+static enum Going waitingWay;
+
+static void visitAgain(int number, enum Going how) {
+    if (!history[number].form.kind[0]) { navigate(history[number].address, how, 0, "", NULL); return; }
+    asked = AskAgain;
+    waitingWay = how;
+    say(X51WebQuestion, 1, "This page came of a form. Send it again?");
+}
+
+static void sendWaiting(void) {
+    char from[ADDRESS_LIMIT];
+    strcpy(from, history[visit].address);
+    navigate(waitingForm.address, GoingOn, 0, from, waitingForm.isPost ? &waitingForm : NULL);
+    freeBuffer(&waitingForm.body);
+}
+
+static void hearAnswer(int isYes) {
+    int what = asked;
+    asked = AskNothing;
+    if (what == AskUnsafe) { if (isYes) sendWaiting(); else freeBuffer(&waitingForm.body); }
+    if (what == AskAgain && isYes) {
+        int number = waitingWay == GoingBack ? visit - 1 : waitingWay == GoingForward ? visit + 1 : visit;
+        if (number < 0 || number >= visitCount) return;
+        Submission again = history[number].form;
+        memset(&again.body, 0, sizeof again.body);
+        addToBuffer(&again.body, history[number].form.body.bytes, history[number].form.body.length);
+        // It is the same site's form as before.
+        char address[ADDRESS_LIMIT];
+        strcpy(address, history[number].address);
+        navigate(address, waitingWay, 0, address, &again);
+    }
 }
 
 static void saveFile(Load *load) {
@@ -541,6 +720,7 @@ static void finishLoad(Load *load) {
     char kind[128], *charset;
     Document *taken = NULL;
     int status = load->answer.status;
+    if (load->cookies.length) takeCookies(load->cookies.bytes);
     if (load->image) { finishPicture(load); return; }
     if (load->sheet) {
         load->sheet->isLoading = 0;
@@ -555,6 +735,7 @@ static void finishLoad(Load *load) {
         return;
     }
     if (load->answer.address[0]) strcpy(arrivingAddress, load->answer.address);
+    if (!load->answer.isPost) { freeBuffer(&arrivingForm.body); memset(&arrivingForm, 0, sizeof arrivingForm); }
     for (size_t index = 0; index < sizeof kind; index++) kind[index] = (char)tolower((unsigned char)load->answer.kind[index]);
     charset = strstr(kind, "charset=");
     if (charset) { charset += 8 + (charset[8] == '"'); charset[strcspn(charset, "\"; ")] = 0; }
@@ -616,19 +797,20 @@ static void goTo(const char *typed) {
         freeBuffer(&search);
     }
     char written[ADDRESS_LIMIT];
-    navigate(resolveAddress(address, address, written, sizeof written) ? written : address, GoingOn, isGuess);
+    navigate(resolveAddress(address, address, written, sizeof written) ? written : address, GoingOn, isGuess, "", NULL);
 }
 
-static void follow(const Node *link) {
-    char base[ADDRESS_LIMIT], address[ADDRESS_LIMIT];
-    if (!document->base || !resolveAddress(history[visit].address, document->base, base, sizeof base)) strcpy(base, history[visit].address);
-    const char *reference = attributeOf(link, "href");
-    if (reference[0] == '#') strcpy(base, history[visit].address);
-    if (!resolveAddress(base, reference, address, sizeof address)) return;
+// This computer's files are none of the web's business.
+static int mayLeadTo(const char *address) {
     int isFile = strncmp(address, "file:", 5) == 0, isAbout = strncmp(address, "about:", 6) == 0;
-    // This computer's files are none of the web's business.
-    if ((isFile && strncmp(history[visit].address, "file:", 5) != 0) || (!isFile && !isAbout && strncmp(address, "http", 4) != 0)) return;
-    navigate(address, GoingOn, 0);
+    return isFile ? strncmp(history[visit].address, "file:", 5) == 0 : isAbout || strncmp(address, "http://", 7) == 0 || strncmp(address, "https://", 8) == 0;
+}
+
+static void follow(const char *reference, enum Going how) {
+    char address[ADDRESS_LIMIT], from[ADDRESS_LIMIT];
+    if (!resolveAddress(reference[0] == '#' ? history[visit].address : document->address, reference, address, sizeof address) || !mayLeadTo(address)) return;
+    strcpy(from, history[visit].address);
+    navigate(address, how, 0, from, NULL);
 }
 
 static void setSize(const struct X51WebMessage *message) {
@@ -637,6 +819,7 @@ static void setSize(const struct X51WebMessage *message) {
     width = message->width < 64 ? 64 : message->width > 5120 ? 5120 : message->width;
     height = message->height < 64 ? 64 : message->height > 5120 ? 5120 : message->height;
     scale = message->value == 2 ? 2 : 1;
+    closeChoices(&choices);
     if (!document) return;
     layOut();
     if (width != oldWidth) scrollTo(part * page.height); else scrollTo(scroll);
@@ -658,6 +841,7 @@ static void takePicture(const struct X51WebMessage *message) {
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
     paintPage(&page, scroll, &picture);     // white, before there is one
     paintScroller(scrollerOf(&page, scroll, height), &picture);
+    paintChoices(&choices, &picture);
     isStale = 0;
     Said *said = firstSaid;
     while (said->next) said = said->next;
@@ -669,6 +853,18 @@ static int pointerX, pointerY;
 
 // Scrolls what is under the pointer in the page, if it can still go that way.
 static int scrollInside(double distance) {
+    const Node *under = nodeAt(&page, pointerX, pointerY + scroll, scroll);
+    Control *control = under ? under->control : NULL;
+    if (control && isField(under) && (control->kind == ControlArea || control->rows)) {
+        const Item *item = itemOf(under);
+        double all = 0, line = fieldLineHeight(item->style), place;
+        if (control->rows) for (Control *option = NULL; (option = optionAfter(control, option));) all += line;
+        else { FieldLine next; for (fieldLineAt(item, 0, &next), all = line; next.next >= 0; all += line) fieldLineAt(item, next.next, &next); }
+        place = control->scrolledDown + distance;
+        if (place > all - item->height) place = all - item->height;
+        if (place < 0) place = 0;
+        if (place != control->scrolledDown) { control->scrolledDown = place; showAgain(); return 1; }
+    }
     for (int index = page.count - 1; index >= 0; index--) {
         const Item *item = &page.items[index];
         double y = item->isFixed ? pointerY : pointerY + scroll;
@@ -686,41 +882,414 @@ static int scrollInside(double distance) {
     return 0;
 }
 
-static void usePointer(const struct X51WebMessage *message) {
-    static Node *pressed;
-    static double grip;                 // where the scroller is held; negative: it is not
-    Scroller scroller = scrollerOf(&page, scroll, height);
-    pointerX = message->x;
-    pointerY = message->y;
-    if (!document) return;
-    if (message->kind == X51WebButtonDown) {
-        grip = -1;
-        pressed = NULL;
-        if (scroller.height > 0 && message->x >= width - SCROLLER_WIDTH) {
-            if (message->y >= scroller.top && message->y < scroller.top + scroller.height) grip = message->y - scroller.top;
-            else scrollTo(scroll + (message->y < scroller.top ? -0.9 : 0.9) * height);
-        } else pressed = linkAround(nodeAt(&page, message->x, message->y + scroll, scroll));
-    } else if (message->kind == X51WebPointerMoved) {
-        if (message->value && grip >= 0 && height > scroller.height) scrollTo((message->y - grip) / (height - scroller.height) * (page.height - height));
+// MARK: - What keys go to
+
+static Item *itemOf(const Node *node) { // of a field, or the first thing that is seen of something else
+    int isWhole = isField(node);
+    for (int index = 0; index < page.count; index++) {
+        Item *item = &page.items[index];
+        if (item->style->isHidden || item->kind > ItemText || (isWhole && item->kind != ItemField)) continue;
+        const Node *around = item->node;
+        while (around && around != node) around = isWhole ? NULL : around->parent;
+        if (around) return item;
+    }
+    return NULL;
+}
+
+static Control *focusedControl(void) { return page.focus ? page.focus->control : NULL; }
+static Control *typedControl(void) { Control *control = focusedControl(); return control && isTyped(control) ? control : NULL; }
+
+static void setFocus(Node *node, int hasRing) {
+    if (node != page.focus || hasRing != page.hasRing) showAgain();
+    page.focus = node;
+    page.hasRing = hasRing;
+}
+
+static void bringIntoSight(const Item *item) {
+    if (!item || item->isFixed) return;
+    double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, tall = item->kind == ItemText ? item->style->font.size * 1.2 : item->height;
+    if (top < scroll + 8 || top + tall > scroll + height - 8) scrollTo(top - (height - tall) / 2);
+}
+
+// After something was typed, or the caret moved.
+static void showField(void) {
+    const Item *item = itemOf(page.focus);
+    if (item) { showCaret(item); bringIntoSight(item); }
+    showAgain();
+}
+
+static int takesFocus(const Node *node) {
+    const Control *control = node->control;
+    if (control) return control->kind != ControlOption && control->kind != ControlHidden && control->kind != ControlFile && !isDisabled(node);
+    return (strcmp(node->name, "a") == 0 && attributeOf(node, "href")) || strcmp(node->name, "summary") == 0;
+}
+
+static void moveFocus(int isForward) {
+    Node *before = NULL, *found = NULL, *start = (Node *)page.focus;
+    if (isForward) {
+        for (Node *node = start ? nodeAfter(start, document->root) : document->root; node && !found; node = nodeAfter(node, document->root)) if (takesFocus(node) && itemOf(node)) found = node;
     } else {
-        grip = -1;
-        if (pressed && linkAround(nodeAt(&page, message->x, message->y + scroll, scroll)) == pressed) { Node *link = pressed; pressed = NULL; follow(link); }
-        pressed = NULL;
+        for (Node *node = document->root; node && node != start; node = nodeAfter(node, document->root)) if (takesFocus(node)) before = node;
+        while (before && !itemOf(before)) { // back to one that is seen
+            Node *earlier = NULL;
+            for (Node *node = document->root; node != before; node = nodeAfter(node, document->root)) if (takesFocus(node)) earlier = node;
+            before = earlier;
+        }
+        found = before;
+    }
+    setFocus(found, 1);     // after the last there is none, and then the first again
+    if (!found) return;
+    Control *control = typedControl();
+    if (control) { control->anchor = 0; control->caret = (int)control->value.length; }
+    bringIntoSight(itemOf(found));
+}
+
+// MARK: - Clicks
+
+// The nearest thing around that does something.
+static Node *thingAt(Node *node) {
+    for (; node; node = node->parent) {
+        if (node->control && node->control->kind != ControlOption) return node;
+        if (isAmong(node->name, "label summary") || (strcmp(node->name, "a") == 0 && attributeOf(node, "href"))) return node;
+    }
+    return NULL;
+}
+
+static void sendForm(Node *form, Control *button, int x, int y) {
+    if (!form) return;
+    Control *missing = attributeOf(form, "novalidate") || (button && attributeOf(button->node, "formnovalidate")) ? NULL : missingAnswer(document, form);
+    if (missing) {
+        setFocus(missing->node, 1);
+        bringIntoSight(itemOf(missing->node));
+        say(X51WebQuestion, 0, missing->kind == ControlCheck || missing->kind == ControlRadio || missing->kind == ControlChoice ? "Something has to be chosen here first." : "Something has to be filled in here first.");
+        return;
+    }
+    freeBuffer(&waitingForm.body);
+    if (!submitForm(document, form, button, x, y, history[visit].address, &waitingForm) || !mayLeadTo(waitingForm.address)) { freeBuffer(&waitingForm.body); return; }
+    if (strncmp(history[visit].address, "https:", 6) == 0 && strncmp(waitingForm.address, "http:", 5) == 0) {
+        asked = AskUnsafe;
+        say(X51WebQuestion, 1, "This form is sent unencrypted; others could read it. Send it?");
+        return;
+    }
+    sendWaiting();
+}
+
+static void changeLooks(Node *changed, Node *other) { // after a change styles may depend on; other: a second one, or NULL
+    restyleFrom(document, changed, width, height);
+    if (other) restyleFrom(document, other, width, height);
+    layoutTime = 0;
+    layOutDocument(document, width, height, &page);
+    scrollTo(scroll);
+    showAgain();
+}
+
+static void openChoice(Control *control) {
+    const Item *item = itemOf(control->node);
+    if (!item) return;
+    double y = item->isFixed ? item->y : item->y - scroll, edge = 4;
+    openChoices(&choices, control, item->x - 8, y - edge, item->width + 16, item->height + 2 * edge, width, height);
+    showAgain();
+}
+
+// A click on it, or a key that stands for one.
+static void activate(Node *node, int x, int y) {
+    Control *control = node->control;
+    if (strcmp(node->name, "label") == 0) {
+        control = controlOfLabel(document, node);
+        if (!control) return;
+        node = control->node;
+        if (isTyped(control)) { if (!isDisabled(node)) { setFocus(node, 0); showField(); } return; }
+    }
+    if (strcmp(node->name, "summary") == 0) {
+        Node *details = node->parent;
+        if (!details || strcmp(details->name, "details") != 0) return;
+        setAttribute(document, details, "open", attributeOf(details, "open") ? NULL : "");
+        changeLooks(details, NULL);
+        return;
+    }
+    if (!control) { const char *reference = attributeOf(node, "href"); if (reference) follow(reference, GoingOn); return; }
+    if (isDisabled(node)) return;
+    const char *named = attributeOf(node, "form");
+    Node *form = named ? nodeWithIdentity(document, named) : control->form;
+    switch (control->kind) {
+    case ControlCheck: case ControlRadio:
+        {
+            Control *before = check(document, control);
+            if (document->hasCheckRules) changeLooks(node, before ? before->node : NULL); else showAgain();
+        }
+        break;
+    case ControlChoice: if (!control->rows) openChoice(control); break;
+    case ControlSend: sendForm(form, control, 0, 0); break;
+    case ControlPicture: {
+        const Item *item = itemOf(node);
+        sendForm(form, control, item ? (int)(x - item->x) : 0, item ? (int)(y - (item->isFixed ? item->y : item->y - scroll)) : 0);
+        break;
+    }
+    case ControlReset: if (form) { resetForm(document, form); changeLooks(document->root, NULL); } break;
+    default: break;
     }
 }
 
-static void useKey(uint32_t usage, int modifiers) {
-    double most = page.height, leaf = height * 0.9;
+static void takeChoice(int row) {
+    Control *option = choices.rows[row].option;
+    if (option) chooseOption(option);
+    closeChoices(&choices);
+    showAgain();
+}
+
+static void scrollChoices(int lines) {
+    int most = choices.count - choices.visible;
+    choices.first += lines > 0 ? (lines + 2) / 3 : (lines - 2) / 3;
+    if (choices.first > most) choices.first = most;
+    if (choices.first < 0) choices.first = 0;
+    showAgain();
+}
+
+static Node *pressed;                   // what the button went down on
+static enum { HoldNothing, HoldScroller, HoldField, HoldText } hold;
+static double grip;                     // where the scroller is held
+static int pressX, pressY;
+
+static void pressButton(int x, int y, int clicks) {
+    Scroller scroller = scrollerOf(&page, scroll, height);
+    pressed = NULL;
+    hold = HoldNothing;
+    pressX = x; pressY = y;
+    if (choices.rows) {
+        int row = choiceAt(&choices, x, y);
+        if (row >= 0) takeChoice(row);
+        else if (x < choices.x || x >= choices.x + choices.width || y < choices.y || y >= choices.y + choices.height) { closeChoices(&choices); showAgain(); }
+        return;
+    }
+    if (scroller.height > 0 && x >= width - SCROLLER_WIDTH) {
+        if (y >= scroller.top && y < scroller.top + scroller.height) { grip = y - scroller.top; hold = HoldScroller; }
+        else scrollTo(scroll + (y < scroller.top ? -0.9 : 0.9) * height);
+        return;
+    }
+    Node *node = thingAt(nodeAt(&page, x, y + scroll, scroll));
+    Control *control = node ? node->control : NULL;
+    if (page.isSelected) { page.isSelected = 0; showAgain(); }
+    if (control && isField(node) && !isDisabled(node) && (isTyped(control) || control->rows)) {
+        const Item *item = itemOf(node);
+        double fromTop = item ? y - (item->isFixed ? item->y : item->y - scroll) : 0;
+        setFocus(node, 0);
+        if (!item) return;
+        if (control->rows) { // the options are in it
+            int row = (int)((fromTop - fieldTop(item)) / fieldLineHeight(item->style));
+            Control *option = optionAfter(control, NULL);
+            while (option && row-- > 0) option = optionAfter(control, option);
+            if (option) { chooseOption(option); showAgain(); }
+            return;
+        }
+        control->isTyping = 0;
+        control->caret = control->anchor = fieldPlaceAt(item, x - item->x, fromTop);
+        if (clicks == 2) { control->anchor = placeBeside(control, placeBeside(control, control->caret, 1, 0), 0, 1); control->caret = placeBeside(control, control->anchor, 1, 1); }
+        if (clicks > 2) { control->anchor = 0; control->caret = (int)control->value.length; }
+        hold = HoldField;
+        showAgain();
+        return;
+    }
+    pressed = node;
+    setFocus(node && takesFocus(node) && control ? node : NULL, 0);
+    if (control) return;
+    TextPlace place = textPlaceAt(&page, x, y + scroll, scroll);
+    if (place.number < 0) return;
+    if (clicks > 1 && !node) { selectAround(&page, place, clicks > 2); showAgain(); return; }
+    page.selection[0] = page.selection[1] = place;
+    hold = HoldText;
+}
+
+static void moveButton(int x, int y) {
+    Scroller scroller = scrollerOf(&page, scroll, height);
+    if (hold == HoldScroller && height > scroller.height) scrollTo((y - grip) / (height - scroller.height) * (page.height - height));
+    if (hold == HoldField && page.focus) {
+        const Item *item = itemOf(page.focus);
+        Control *control = page.focus->control;
+        int place = item ? fieldPlaceAt(item, x - item->x, y - (item->isFixed ? item->y : item->y - scroll)) : control->caret;
+        if (place != control->caret) { control->caret = place; showCaret(item); showAgain(); }
+    }
+    if (hold == HoldText) {
+        if (!page.isSelected && abs(x - pressX) < 4 && abs(y - pressY) < 4) return;
+        if (y < 0) scrollTo(scroll - 24);
+        if (y > height) scrollTo(scroll + 24);
+        TextPlace place = textPlaceAt(&page, x, y + scroll, scroll);
+        if (page.isSelected && place.number == page.selection[1].number && place.byte == page.selection[1].byte) return;
+        page.selection[1] = place;
+        page.isSelected = place.number != page.selection[0].number || place.byte != page.selection[0].byte;
+        showAgain();
+    }
+}
+
+static void usePointer(const struct X51WebMessage *message) {
+    pointerX = message->x;
+    pointerY = message->y;
+    if (!document) return;
+    if (message->kind == X51WebButtonDown) { pressButton(message->x, message->y, (int)message->value); return; }
+    if (message->kind == X51WebPointerMoved) {
+        int row = choiceAt(&choices, message->x, message->y);
+        if (row >= 0 && row != choices.under) { choices.under = row; showAgain(); }
+        if (message->value) moveButton(message->x, message->y);
+        return;
+    }
+    Node *node = pressed;
+    pressed = NULL;
+    int isDrag = hold == HoldText && page.isSelected;
+    hold = HoldNothing;
+    if (node && !isDrag && thingAt(nodeAt(&page, message->x, message->y + scroll, scroll)) == node) activate(node, message->x, message->y);
+}
+
+// MARK: - Keys
+
+enum { KeyReturn = 0x28, KeyEscape, KeyBackspace, KeyTab, KeySpace, KeyHome = 0x4A, KeyPageUp, KeyDelete, KeyEnd, KeyPageDown, KeyRight, KeyLeft, KeyDown, KeyUp, KeyEnter = 0x58 };
+
+static int useKeyInChoices(uint32_t usage, const char *text) {
+    if (!choices.rows) return 0;
+    if (usage == KeyUp || usage == KeyDown) moveChoice(&choices, usage == KeyUp ? -1 : 1);
+    else if (usage == KeyPageUp || usage == KeyPageDown) moveChoice(&choices, usage == KeyPageUp ? -choices.visible : choices.visible);
+    else if (usage == KeyHome || usage == KeyEnd) moveChoice(&choices, usage == KeyHome ? -choices.count : choices.count);
+    else if ((usage == KeyReturn || usage == KeyEnter || usage == KeySpace) && choices.under >= 0) { takeChoice(choices.under); return 1; }
+    else if (usage == KeyEscape || usage == KeyTab || usage == KeyReturn || usage == KeyEnter) closeChoices(&choices);
+    else if (isalnum((unsigned char)text[0])) { // the next that begins with it
+        for (int step = 1; step <= choices.count; step++) {
+            int row = (choices.under + step + choices.count) % choices.count;
+            if (!choices.rows[row].option || tolower((unsigned char)choices.rows[row].text[0]) != tolower((unsigned char)text[0])) continue;
+            choices.under = row;
+            moveChoice(&choices, 0);
+            break;
+        }
+    }
+    showAgain();
+    return 1;
+}
+
+static int useKeyInField(uint32_t usage, int modifiers, const char *text) {
+    Control *control = typedControl();
+    if (!control) return 0;
+    int selects = modifiers & X51_MODIFIER_SHIFT, isWord = modifiers & X51_MODIFIER_OPTION, isArea = control->kind == ControlArea, isRange = control->caret != control->anchor;
+    const Item *item = itemOf(page.focus);
+    if (!item) return 0;
     switch (usage) {
-    case 0x4A: scrollTo(0); break;
-    case 0x4D: scrollTo(most); break;
-    case 0x4B: scrollTo(scroll - leaf); break;
-    case 0x4E: scrollTo(scroll + leaf); break;
-    case 0x2C: scrollTo(scroll + (modifiers & X51_MODIFIER_SHIFT ? -leaf : leaf)); break;
-    case 0x51: scrollTo(scroll + 40); break;
-    case 0x52: scrollTo(scroll - 40); break;
+    case KeyLeft: case KeyRight:
+        if (isRange && !selects && !isWord) control->caret = (control->caret < control->anchor) == (usage == KeyLeft) ? control->caret : control->anchor;
+        else control->caret = placeBeside(control, control->caret, usage == KeyRight, isWord);
+        if (!selects) control->anchor = control->caret;
+        control->isTyping = 0;
+        break;
+    case KeyUp: case KeyDown: moveCaretDown(item, usage == KeyUp ? (isArea ? -1 : -10000) : isArea ? 1 : 10000, selects); break;
+    case KeyHome: case KeyEnd: {
+        FieldLine line = { 0, (int)control->value.length, -1 };
+        for (fieldLineAt(item, 0, &line); line.next >= 0 && control->caret >= line.next;) fieldLineAt(item, line.next, &line);
+        control->caret = usage == KeyHome ? line.start : line.next == line.end && line.end > line.start ? placeBeside(control, line.end, 0, 0) : line.end;
+        if (!selects) control->anchor = control->caret;
+        control->isTyping = 0;
+        break;
+    }
+    case KeyBackspace: eraseText(control, 0, isWord); break;
+    case KeyDelete: eraseText(control, 1, isWord); break;
+    case KeyReturn: case KeyEnter:
+        if (isArea) { typeText(control, "\n", 1); break; }
+        {
+            const char *named = attributeOf(control->node, "form");
+            Node *form = named ? nodeWithIdentity(document, named) : control->form;
+            int isAlone;
+            Control *button = form ? usualButton(document, form, &isAlone) : NULL;
+            if (button ? !isDisabled(button->node) : form && isAlone) sendForm(form, button, 0, 0);
+        }
+        return 1;
+    case KeyPageUp: case KeyPageDown: return 0;
+    default:
+        if ((unsigned char)text[0] < ' ' || text[0] == 0x7F) return 1;     // control and a letter types nothing
+        typeText(control, text, 1);
+        break;
+    }
+    showField();
+    return 1;
+}
+
+static void useKey(uint32_t usage, int modifiers, const char *text) {
+    double most = page.height, leaf = height * 0.9;
+    if (!document || useKeyInChoices(usage, text)) return;
+    if (usage == KeyTab) { moveFocus(!(modifiers & X51_MODIFIER_SHIFT)); return; }
+    if (usage == KeyEscape) { setFocus(NULL, 0); return; }
+    if (useKeyInField(usage, modifiers, text)) return;
+    if (page.focus) {
+        Node *node = (Node *)page.focus;
+        Control *control = node->control;
+        int isChoice = control && control->kind == ControlChoice, step = usage == KeyDown || usage == KeyRight ? 1 : usage == KeyUp || usage == KeyLeft ? -1 : 0;
+        if ((usage == KeyReturn || usage == KeyEnter || usage == KeySpace) && !(usage == KeySpace && !control && strcmp(node->name, "a") == 0)) { activate(node, 0, 0); return; }
+        if (isChoice && step && !control->isMultiple) { // the one before or after, without the list
+            Control *before = NULL, *option = NULL, *found = NULL;
+            int isPast = 0;
+            while ((option = optionAfter(control, option)) && !(found && step > 0)) {
+                if (option->isOn) { if (step < 0) { found = before; break; } isPast = 1; }
+                else if (!isDisabled(option->node)) { if (isPast) found = option; else before = option; }
+            }
+            if (found) { chooseOption(found); showAgain(); }
+            return;
+        }
+        if (control && control->kind == ControlRadio && step) { // the next of its group
+            const char *name = attributeOf(node, "name");
+            Control *last = NULL, *found = NULL;
+            int isPast = 0;
+            for (Control *other = document->controls; other && !found; other = other->next) {
+                const char *otherName = attributeOf(other->node, "name");
+                if (other->kind != ControlRadio || other->form != control->form || !name || !otherName || strcmp(name, otherName) != 0 || isDisabled(other->node)) continue;
+                if (other == control) { isPast = 1; if (step < 0) { found = last; break; } } else if (isPast) found = other; else last = other;
+            }
+            if (found) { setFocus(found->node, 1); activate(found->node, 0, 0); }
+            return;
+        }
+    }
+    switch (usage) {
+    case KeyHome: scrollTo(0); break;
+    case KeyEnd: scrollTo(most); break;
+    case KeyPageUp: scrollTo(scroll - leaf); break;
+    case KeyPageDown: scrollTo(scroll + leaf); break;
+    case KeySpace: scrollTo(scroll + (modifiers & X51_MODIFIER_SHIFT ? -leaf : leaf)); break;
+    case KeyDown: scrollTo(scroll + 40); break;
+    case KeyUp: scrollTo(scroll - 40); break;
     default: break;
     }
+}
+
+// MARK: - Copying and pasting
+
+static void sayCopied(const char *text, size_t length) {
+    for (size_t sent = 0; sent < length;) {
+        struct X51WebMessage *message;
+        char part[sizeof message->text + 1];
+        size_t count = length - sent < sizeof message->text ? length - sent : sizeof message->text;
+        memcpy(part, text + sent, count);
+        part[count] = 0;
+        sent += count;
+        say(X51WebCopiedText, (uint32_t)(length - sent), part);
+    }
+}
+
+static void edit(uint32_t action) {
+    Control *control = typedControl();
+    if (action == X51WebSelectAll) {
+        if (control) { control->anchor = 0; control->caret = (int)control->value.length; } else selectAll(&page);
+        showAgain();
+    } else if (action == X51WebUndo) { if (control) { undoTyping(control); showField(); } }
+    else if (control) {
+        int from = control->caret < control->anchor ? control->caret : control->anchor, to = control->caret + control->anchor - from;
+        if (from == to || control->kind == ControlSecret) return;       // secrets stay where they are
+        sayCopied(control->value.bytes + from, (size_t)(to - from));
+        if (action == X51WebCut) { eraseText(control, 0, 0); showField(); }
+    } else if (page.isSelected) {
+        Buffer text = { 0 };
+        selectedText(&page, &text);
+        sayCopied(text.bytes, text.length);
+        freeBuffer(&text);
+    }
+}
+
+static void insertText(const char *text, size_t length) {
+    Control *control = typedControl();
+    if (!control) return;
+    typeText(control, text, length);
+    showField();
 }
 
 static void hear(struct X51WebMessage *message) {
@@ -728,21 +1297,26 @@ static void hear(struct X51WebMessage *message) {
     if (message->textLength > sizeof message->text) message->textLength = sizeof message->text;
     memcpy(text, message->text, message->textLength);
     text[message->textLength] = 0;
+    if (message->kind == X51WebGo || message->kind == X51WebButtonDown || message->kind == X51WebKey) selfMoves = 0;
     switch (message->kind) {
     case X51WebSetSize: setSize(message); break;
     case X51WebGo: goTo(text); break;
-    case X51WebGoBack: if (visit > 0) navigate(history[visit - 1].address, GoingBack, 0); break;
-    case X51WebGoForward: if (visit + 1 < visitCount) navigate(history[visit + 1].address, GoingForward, 0); break;
-    case X51WebReload: if (visit >= 0) navigate(history[visit].address, GoingAgain, 0); break;
-    case X51WebStop: stopAll(); isStopped = 1; say(X51WebProgress, 100, ""); break;
+    case X51WebGoBack: if (visit > 0) visitAgain(visit - 1, GoingBack); break;
+    case X51WebGoForward: if (visit + 1 < visitCount) visitAgain(visit + 1, GoingForward); break;
+    case X51WebReload: if (visit >= 0) visitAgain(visit, GoingAgain); break;
+    case X51WebAnswer: hearAnswer(message->value != 0); break;
+    case X51WebEdit: if (document) edit(message->value); break;
+    case X51WebInsertText: if (document) insertText(message->text, message->textLength); break;
+    case X51WebStop: stopAll(); isStopped = 1; moveTime = 0; say(X51WebProgress, 100, ""); break;
     case X51WebPointerMoved: case X51WebButtonDown: case X51WebButtonUp: if (message->kind == X51WebButtonDown) isSettling = 0; usePointer(message); break;
     case X51WebScroll: {
         double distance = (double)(int32_t)message->value * LINE_POINTS;
         isSettling = 0;
+        if (choices.rows) { scrollChoices((int)(int32_t)message->value); break; }
         if (!document || !scrollInside(distance)) scrollTo(scroll + distance);
         break;
     }
-    case X51WebKey: isSettling = 0; useKey(message->value, message->x); break;
+    case X51WebKey: isSettling = 0; useKey(message->value, message->x, text); break;
     case X51WebTakePicture: takePicture(message); break;
     default: break;
     }
@@ -751,7 +1325,7 @@ static void hear(struct X51WebMessage *message) {
 // MARK: - A page as text
 
 static int printPage(const char *address, int columns) {
-    Load *load = startLoad(address, NULL, NULL, 0);
+    Load *load = startLoad(&(Wish){ .address = address, .from = "" });
     double line = -1e9;
     if (!load) return 1;
     while (!continueLoad(load)) {}
@@ -762,7 +1336,13 @@ static int printPage(const char *address, int columns) {
     layOut();
     for (int index = 0; index < page.count; index++) {
         const Item *item = &page.items[index];
-        if (item->kind != ItemText || item->style->isHidden) continue;
+        if ((item->kind != ItemText && item->kind != ItemField) || item->style->isHidden) continue;
+        if (item->kind == ItemField) { // what is written in it
+            const Control *control = item->node->control;
+            const char *shown = control->kind == ControlChoice ? chosenLabel(control) : control->kind == ControlText || control->kind == ControlArea ? control->value.bytes : control->isOn ? "x" : "";
+            printf(" [%s]", shown);
+            continue;
+        }
         if (fabs(item->y - line) > 6) { if (line > -1e8) putchar('\n'); line = item->y; } else putchar(' ');
         fwrite(item->text, 1, (size_t)item->length, stdout);
     }
@@ -787,6 +1367,11 @@ int main(int count, char **arguments) {
         for (int index = 0; index < TOGETHER; index++) entries[index + 1] = (struct X51PollEntry){ loads[index].pipe ? loads[index].pipe : -1, X51_POLL_READ, 0 };
         int pause = layoutTime ? (int)(layoutTime - x51Milliseconds()) : -1;
         if (layoutTime && pause <= 0) { makeRoom(); continue; }
+        if (moveTime) {
+            int left = (int)(moveTime - x51Milliseconds());
+            if (left <= 0) { moveTime = 0; selfMoves++; follow(document->nextAddress, document->nextDelay < 5 ? GoingOver : GoingOn); continue; }
+            if (pause < 0 || left < pause) pause = left;
+        }
         if (x51Poll(entries, 1 + TOGETHER, pause) < 0) continue;
         if (entries[0].ready & X51_POLL_WRITE) sendOne();
         if (entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) {

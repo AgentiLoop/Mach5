@@ -189,7 +189,7 @@ Node *linkAround(Node *node) {
     return node;
 }
 
-typedef struct { Document *document; Node *current; int depth; } Builder;
+typedef struct { Document *document; Node *current, *form; int depth; } Builder;     // form: the open one, wherever its tags are
 
 static void climbTo(Builder *builder, Node *node) { while (builder->current != node) { builder->current = builder->current->parent; builder->depth--; } }
 
@@ -212,7 +212,7 @@ static void makeRoom(Builder *builder, const char *name) {
         { "option optgroup", "option", "select datalist" }, { "optgroup", "optgroup", "select" },
         { "h1 h2 h3 h4 h5 h6", "h1 h2 h3 h4 h5 h6", BLOCK_TAGS " td th" },
         { "td th", "td th", "table" }, { "tr", "tr caption colgroup", "table" }, { "thead tbody tfoot", "thead tbody tfoot tr caption colgroup", "table" },
-        { "a", "a", "td th table" }, { "rt rp", "rt rp", "ruby" }
+        { "input textarea select button", "select", "table" }, { "button", "button", "table form" }, { "a", "a", "td th table" }, { "rt rp", "rt rp", "ruby" }
     };
     for (size_t index = 0; index < sizeof rules / sizeof rules[0]; index++)
         if (isAmong(name, rules[index].names)) while (closeNearest(builder, rules[index].closed, rules[index].limits)) {}
@@ -235,6 +235,13 @@ static void addAttribute(Document *document, Node *node, const char *name, const
             from = *to ? to + 1 : to;
         }
     }
+}
+
+void setAttribute(Document *document, Node *node, const char *name, const char *value) {
+    Attribute **place = &node->attributes;
+    while (*place && strcmp((*place)->name, name) != 0) place = &(*place)->next;
+    if (*place) *place = (*place)->next;
+    if (value) addAttribute(document, node, nameIn(document, name, strlen(name)), copyToPool(&document->pool, value, strlen(value)));
 }
 
 // Reads the attributes of a tag; where the tag ends.
@@ -282,19 +289,14 @@ static const char *findEndTag(const char *from, const char *end, const char *nam
     return end;
 }
 
-// What a control shows is a text in it, as in a button.
-static void fillControl(Document *document, Node *node) {
+// What is written instead of a picture, and on a button that is one tag.
+static void fillElement(Document *document, Node *node) {
     if (strcmp(node->name, "input") == 0) {
-        const char *type = attributeOf(node, "type"), *value = attributeOf(node, "value"), *hint = attributeOf(node, "placeholder");
-        if (type && isAmong(type, "submit reset button")) addText(document, node, value ? value : strcmp(type, "reset") == 0 ? "Reset" : "Submit");
-        else if (!type || !isAmong(type, "checkbox radio hidden image password")) addText(document, node, value && *value ? value : hint ? hint : "");
-        if (!node->first) addText(document, node, "\xC2\xA0");
-    }
-    if (strcmp(node->name, "select") == 0) {
-        Node *chosen = NULL;
-        for (Node *option = node; (option = nodeAfter(option, node));) if (strcmp(option->name, "option") == 0 && (!chosen || attributeOf(option, "selected"))) chosen = option;
-        for (Node *option = node->first; option; option = option->next) if (option->kind == NodeText) option->text = "";
-        if (chosen && chosen->first && chosen->first->text) addText(document, node, chosen->first->text);
+        const char *type = attributeOf(node, "type"), *value = attributeOf(node, "value"), *instead = attributeOf(node, "alt");
+        if (type && isSameWord(type, "submit")) addText(document, node, value ? value : "Submit");
+        if (type && isSameWord(type, "reset")) addText(document, node, value ? value : "Reset");
+        if (type && isSameWord(type, "button")) addText(document, node, value && *value ? value : "\xC2\xA0");
+        if (type && isSameWord(type, "image")) addText(document, node, instead ? instead : "Submit");
     }
     if (strcmp(node->name, "img") == 0) {
         const char *instead = attributeOf(node, "alt");
@@ -302,7 +304,23 @@ static void fillControl(Document *document, Node *node) {
     }
 }
 
+// <meta http-equiv=refresh content="5; url=next.html">
+static void takeRefresh(Document *document, const Node *node) {
+    const char *kind = attributeOf(node, "http-equiv"), *content = attributeOf(node, "content");
+    if (!kind || !content || !isSameWord(kind, "refresh") || document->nextAddress) return;
+    char *end;
+    double delay = strtod(content, &end);
+    while (isBlank(*end) || *end == ';' || *end == ',') end++;
+    if (tolower((unsigned char)end[0]) != 'u' || tolower((unsigned char)end[1]) != 'r' || tolower((unsigned char)end[2]) != 'l') return;    // the same page again and again
+    for (end += 3; isBlank(*end) || *end == '='; end++) {}
+    size_t length = strlen(end);
+    if (*end == '"' || *end == '\'') { const char *quote = strchr(end + 1, *end); end++; length = quote ? (size_t)(quote - end) : length - 1; }
+    document->nextAddress = copyToPool(&document->pool, end, length);
+    document->nextDelay = delay > 0 ? delay : 0;
+}
+
 static void takeHeadElement(Document *document, Node *node) {
+    if (strcmp(node->name, "meta") == 0) takeRefresh(document, node);
     if (strcmp(node->name, "title") == 0 && !*document->title && node->first && (node->parent == document->head || node->parent == document->body)) document->title = node->first->text;
     if (strcmp(node->name, "base") == 0 && !document->base) document->base = attributeOf(node, "href");
     const char *relation = attributeOf(node, "rel"), *text = NULL;
@@ -335,10 +353,14 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
         return readAttributes(document, strcmp(tag, "html") == 0 ? document->root : strcmp(tag, "head") == 0 ? document->head : document->body, from, end, &endsItself);
     }
     if (builder->current == document->head && !isAmong(tag, "title style link meta base script noscript template")) builder->current = document->body;
+    int isForm = strcmp(tag, "form") == 0;
+    if (isForm && builder->form) return readAttributes(document, NULL, from, end, &endsItself);     // there is none in another
     makeRoom(builder, tag);
     Node *node = addNode(document, builder->current, NodeElement);
     node->name = tag;
     from = readAttributes(document, node, from, end, &endsItself);
+    if (isForm) builder->form = node;
+    addControl(document, node, builder->form);
     if (isAmong(tag, "script style textarea title xmp iframe noembed noframes")) {
         const char *close = findEndTag(from, end, tag);
         if (*from == '\n' && from < close && strcmp(tag, "textarea") == 0) from++;
@@ -349,7 +371,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
         return after ? after + 1 : end;
     }
     if (isAmong(tag, "area base br col embed hr img input link meta param source track wbr")) {
-        fillControl(document, node);
+        fillElement(document, node);
         takeHeadElement(document, node);
         return from;
     }
@@ -368,11 +390,8 @@ static const char *closeTag(Builder *builder, const char *from, const char *end)
     if (strcmp(tag, "head") == 0 && builder->current == builder->document->head) builder->current = builder->document->body;
     if (strcmp(tag, "br") == 0) addElement(builder->document, builder->current, "br");
     if (!*tag || isAmong(tag, "html head body")) return from;
-    Node *closed = builder->current;
-    if (closeNearest(builder, tag, isAmong(tag, "table thead tbody tfoot tr td th caption") ? "" : strcmp(tag, "li") == 0 ? "ul ol" : "table td th") && strcmp(tag, "select") == 0) {
-        while (strcmp(closed->name, "select") != 0) closed = closed->parent;
-        fillControl(builder->document, closed);
-    }
+    if (strcmp(tag, "form") == 0) builder->form = NULL;
+    closeNearest(builder, tag, isAmong(tag, "table thead tbody tfoot tr td th caption") ? "" : strcmp(tag, "li") == 0 ? "ul ol" : "table td th");
     return from;
 }
 
@@ -461,10 +480,11 @@ static Document *startDocument(void) {
 
 Document *readDocument(const char *bytes, size_t length, const char *charset) {
     Document *document = startDocument();
-    Builder builder = { document, document->head, 0 };
+    Builder builder = { document, document->head, NULL, 0 };
     Buffer text = inUtf8(bytes, length, charset);
     readTags(&builder, text.bytes, text.bytes + text.length);
     freeBuffer(&text);
+    finishControls(document);
     return document;
 }
 
@@ -481,6 +501,7 @@ Document *readPlainText(const char *bytes, size_t length, const char *title) {
 void freeDocument(Document *document) {
     if (!document) return;
     freeImages(document);
+    freeControls(document);
     emptyPool(&document->layoutPool);
     emptyPool(&document->stylePool);
     Pool pool = document->pool;     // the document itself is in it

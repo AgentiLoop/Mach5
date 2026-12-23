@@ -326,11 +326,197 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual([picture[600 * 50 + 9], picture[600 * 101 + 9]], [0xFF0000FF, 0xFF00FF00])
     }
 
+    // MARK: Forms
+
+    private func control(_ identity: String, _ page: LaidOut) throws -> UnsafeMutablePointer<Control> { try XCTUnwrap(nodeWithIdentity(page.document, identity)?.pointee.control, "no control \(identity)") }
+    private func value(_ control: UnsafeMutablePointer<Control>) -> String { String(cString: control.pointee.value.bytes) }
+    private func type(_ text: String, _ control: UnsafeMutablePointer<Control>) { typeText(control, text, text.utf8.count) }
+
+    /// Where the form `f` goes, and with what, if that button is pressed.
+    private func sent(_ page: LaidOut, button: String? = nil, from address: String = "http://a.test/dir/page?old=1#x") throws -> (address: String, kind: String, body: String)? {
+        var submission = Submission()
+        page.document.pointee.address = UnsafePointer(strdup(address))
+        defer { freeBuffer(&submission.body) }
+        guard submitForm(page.document, nodeWithIdentity(page.document, "f"), try button.map { try control($0, page) }, 3, 4, address, &submission) != 0 else { return nil }
+        let text = withUnsafeBytes(of: submission.address) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }, kind = withUnsafeBytes(of: submission.kind) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        return (text, submission.isPost != 0 ? kind : "", submission.isPost != 0 ? String(cString: submission.body.bytes) : "")
+    }
+
+    func testWhatFormsSend() throws {
+        let fields = """
+            <input name=a value="x y&z=\u{E9}"><input type=hidden name=h value=1><input type=checkbox name=c><input type=checkbox name=d checked><input type=radio name=r value=1><input type=radio name=r value=2 checked>
+            <select name=s><option>One<option value=2 selected>Two</select><select name=m multiple><option selected>p<option>q<option selected>r</select><textarea name=t>\nl1\nl2</textarea><input name=off value=no disabled>
+            <fieldset disabled><input name=off2 value=no></fieldset><input value=unnamed><input type=submit id=b1 name=go value=First><button id=b2 name=go value=second>Second</button><input type=image id=b3 name=pic>
+            """
+        let body = "a=x+y%26z%3D%C3%A9&h=1&d=on&r=2&s=2&m=p&m=r&t=l1%0D%0Al2"
+        let get = LaidOut("<form id=f action='../go?gone'>\(fields)</form><input name=outside value=1><input form=f name=far value=2>")
+        XCTAssertEqual(try sent(get)?.address, "http://a.test/go?\(body)&far=2")
+        XCTAssertEqual(try sent(get, button: "b2")?.address, "http://a.test/go?\(body)&go=second&far=2")
+        XCTAssertEqual(try sent(get, button: "b3")?.address, "http://a.test/go?\(body)&pic.x=3&pic.y=4&far=2")
+        let post = LaidOut("<form id=f method=POST>\(fields)</form>"), result = try XCTUnwrap(try sent(post, button: "b1"))
+        XCTAssertEqual([result.address, result.kind, result.body], ["http://a.test/dir/page?old=1", "application/x-www-form-urlencoded", body + "&go=First"])
+        let parts = try XCTUnwrap(try sent(LaidOut("<form id=f method=post enctype=multipart/form-data action=/up><input name='a\"b' value='v \u{E9}'><input type=file name=u></form>")))
+        let border = try XCTUnwrap(parts.kind.components(separatedBy: "boundary=").last)
+        XCTAssertEqual(parts.body, "--\(border)\r\nContent-Disposition: form-data; name=\"a%22b\"\r\n\r\nv \u{E9}\r\n--\(border)\r\nContent-Disposition: form-data; name=\"u\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--\(border)--\r\n")
+        // A form that is spread over a table belongs together; one in another is none.
+        XCTAssertEqual(try sent(LaidOut("<table><form id=f action=/t><tr><td><input name=a value=1><tr><td><form id=g><input name=b value=2></table></form><input name=c value=3>"))?.address, "http://a.test/t?a=1&b=2")
+        XCTAssertNil(try sent(LaidOut("<form id=f action='http://[' method=dialog></form>")))
+    }
+
+    func testTypingInFields() throws {
+        let page = LaidOut("<input id=a value=abc maxlength=6><input id=p type=password><textarea id=t>one two</textarea><input id=l readonly value=fixed><input type=radio id=r1 name=r checked><input type=radio id=r2 name=r><select id=s><option disabled>x<option id=o1>y<option id=o2>z</select>")
+        let field = try control("a", page), secret = try control("p", page), area = try control("t", page), locked = try control("l", page)
+        type("d", field); type("\u{E9}", field)
+        XCTAssertEqual(value(field), "abcd\u{E9}")
+        type("more\nlines", field)
+        XCTAssertEqual(value(field), "abcd\u{E9}m", "it holds six letters")
+        eraseText(field, 0, 0); eraseText(field, 0, 0)
+        XCTAssertEqual(value(field), "abcd", "a letter with a mark goes at once")
+        field.pointee.anchor = 1; field.pointee.caret = 3
+        type("X", field)
+        XCTAssertEqual(value(field), "aXd")
+        undoTyping(field)
+        XCTAssertEqual(value(field), "abcd")
+        undoTyping(field)
+        XCTAssertEqual(value(field), "aXd")
+        type("s\u{E9}crets", secret)
+        eraseText(secret, 0, 1)
+        XCTAssertEqual(value(secret), "", "where a word ends must not be seen")
+        type("\nthree", area)
+        eraseText(area, 0, 1)
+        XCTAssertEqual(value(area), "one two\n")
+        type("x", locked); eraseText(locked, 0, 0)
+        XCTAssertEqual(value(locked), "fixed")
+        XCTAssertEqual(WebEngine.check(page.document, try control("r2", page)), try control("r1", page))
+        XCTAssertEqual([try control("r1", page).pointee.isOn, try control("r2", page).pointee.isOn], [0, 1])
+        XCTAssertEqual(try control("o1", page).pointee.isOn, 1, "the first that can be chosen is")
+        chooseOption(try control("o2", page))
+        XCTAssertEqual(String(cString: chosenLabel(try control("s", page))), "z")
+    }
+
+    /// Menus made of a hidden box and its label: only what can look different is styled again, with the same result as all of it.
+    func testStylesThatDependOnABox() throws {
+        let page = LaidOut("<style>#m{display:none}#k:checked~#m{display:block;color:red}#k:checked+i{color:lime}details[open] b{color:blue}</style><p><input type=checkbox id=k><i>i</i><div></div><input type=checkbox id=k2><div id=n>x</div></p><section><input type=checkbox id=k3></section><div><input id=k type=checkbox><i>j</i><span id=m>menu</span></div><details id=d><summary>s</summary><b>inside</b></details>".replacingOccurrences(of: "<p><input type=checkbox id=k>", with: "<p><input type=checkbox>"))
+        XCTAssertFalse(page.lines.joined().contains("menu"))
+        let box = try control("k", page)
+        WebEngine.check(page.document, box)
+        restyleFrom(page.document, box.pointee.node, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        XCTAssertEqual(try page.style("menu").color, 0xFFFF0000)
+        XCTAssertEqual(try page.style("j").color, 0xFF00FF00)
+        XCTAssertEqual(try page.style("i").color, 0xFF000000)
+        let details = nodeWithIdentity(page.document, "d")
+        setAttribute(page.document, details, "open", "")
+        restyleFrom(page.document, details, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        XCTAssertEqual(try page.style("inside").color, 0xFF0000FF)
+        let before = page.lines
+        styleDocument(page.document, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        XCTAssertEqual(page.lines, before)
+    }
+
+    func testLinesOfAField() throws {
+        let page = LaidOut("<style>textarea{width:120px;height:60px;padding:0;border:0;font:16px sans-serif}</style><textarea id=t>aaaa bbbb cccc dddd eeee\n\nx</textarea>")
+        let item = try XCTUnwrap(page.items.first { $0.kind == ItemField })
+        XCTAssertEqual([item.width, item.height], [120, 60])
+        var here = item, line = FieldLine(), lines: [String] = []
+        let text = Array(value(try control("t", page)).utf8)
+        fieldLineAt(&here, 0, &line)
+        while true {
+            lines.append(String(decoding: text[Int(line.start)..<Int(line.end)], as: UTF8.self))
+            if line.next < 0 { break }
+            fieldLineAt(&here, line.next, &line)
+        }
+        XCTAssertGreaterThan(lines.count, 3)
+        XCTAssertEqual(lines.suffix(2), ["", "x"])
+        XCTAssertEqual(lines.dropLast(2).joined(), "aaaa bbbb cccc dddd eeee")
+        XCTAssertEqual(fieldPlaceAt(&here, 0, 2), 0)
+        XCTAssertEqual(fieldPlaceAt(&here, 500, 500), Int32(text.count))
+        let area = try control("t", page)
+        area.pointee.caret = Int32(text.count)
+        showCaret(&here)
+        XCTAssertEqual(area.pointee.scrolledDown, Double(lines.count) * fieldLineHeight(item.style) - 60)
+        moveCaretDown(&here, -2, 0)
+        XCTAssertLessThan(area.pointee.caret, Int32(text.count - 2))
+    }
+
+    func testTheTextThatIsSelected() throws {
+        let page = LaidOut("<p>First <b>bold</b>, words</p><ul><li>one<li>two<br>three</ul><table><tr><td>a<td>b</table><pre>x  y\n  z</pre>", width: 120)
+        selectAll(&page.page)
+        func selected() -> String { var text = Buffer(); defer { freeBuffer(&text) }; selectedText(&page.page, &text); return String(cString: text.bytes) }
+        XCTAssertEqual(selected(), "First bold, words\none\ntwo\nthree\na\tb\nx  y\n  z")
+        let word = try page.word("bold"), place = textPlaceAt(&page.page, word.x + word.width / 2, word.y - 4, 0)
+        XCTAssertEqual(place.number, word.number)
+        selectAround(&page.page, place, 0)
+        XCTAssertEqual(selected(), "bold,")
+        selectAround(&page.page, place, 1)
+        XCTAssertEqual(selected(), "First bold, words")
+        page.page.selection.0 = TextPlace(number: word.number, byte: 3)
+        page.page.selection.1 = TextPlace(number: 0, byte: 2)
+        XCTAssertEqual(selected(), "rst bol")
+        XCTAssertTrue(page.picture(height: 60).contains(0xFFB4D5FE), "it is not seen")
+    }
+
+    // MARK: Cookies
+
+    func testCookiesGoWhereTheyCameFrom() {
+        var jar = Jar()
+        defer { freeJar(&jar) }
+        let now: UInt32 = 1_790_000_000
+        func take(_ address: String, _ lines: String...) { for line in lines { takeCookie(&jar, address, line, now) } }
+        func given(_ address: String, _ reach: Reach = ReachSame, at time: UInt32 = now) -> String {
+            var header = Buffer()
+            defer { freeBuffer(&header) }
+            addToBuffer(&header, "", 0)
+            addCookies(&jar, address, reach, time, &header)
+            return String(cString: header.bytes)
+        }
+        take("https://www.shop.test/account/login?x", "sid=1; Path=/; Secure; HttpOnly", "own=2", "wide=3; Domain=.SHOP.test; path=/", "strict=4; Path=/; SameSite=Strict", "all=5; Path=/; Secure; SameSite=None")
+        XCTAssertEqual(given("https://www.shop.test/account/x"), "own=2; all=5; sid=1; strict=4; wide=3")
+        XCTAssertEqual(given("https://www.shop.test/accounts"), "all=5; sid=1; strict=4; wide=3")
+        XCTAssertEqual(given("http://www.shop.test/"), "strict=4; wide=3", "what is secure stays so")
+        XCTAssertEqual(given("https://shop.test/"), "wide=3")
+        XCTAssertEqual(given("https://evilshop.test/"), "")
+        XCTAssertEqual(given("https://www.shop.test/", ReachFollowed), "all=5; sid=1; wide=3")
+        XCTAssertEqual(given("https://www.shop.test/", ReachSent), "all=5", "another site's form must not act for the user")
+        // Not for others, not for everybody below .com or .co.uk, and nothing secure from where anyone listens.
+        take("https://www.shop.test/", "x=1; Domain=other.test", "x=1; Domain=test", "__Host-x=1; Secure; Path=/a", "__Secure-x=1", "noname")
+        take("https://a.shop.co.uk/", "x=1; Domain=co.uk", "ok=1; Domain=shop.co.uk")
+        take("http://www.shop.test/", "sid=stolen; Path=/", "y=1; Secure")
+        XCTAssertEqual(given("https://b.shop.co.uk/"), "ok=1")
+        XCTAssertFalse(given("https://www.shop.test/").contains("x="))
+        XCTAssertTrue(given("https://www.shop.test/").contains("sid=1"))
+        // Time: an end, none, and one that has passed.
+        take("http://t.test/", "a=1; Max-Age=100", "b=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT", "c=1", "d=1; Expires=Thu, 01-Jan-70 00:00:01 GMT", "e=1; Max-Age=0")
+        XCTAssertEqual(given("http://t.test/"), "a=1; b=1; c=1")
+        XCTAssertEqual(given("http://t.test/", at: now + 200), "b=1; c=1")
+        XCTAssertEqual(given("http://t.test/", at: 1_792_567_679), "b=1")
+        XCTAssertEqual(given("http://t.test/", at: 1_792_567_680), "")
+        take("http://t.test/", "a=; Max-Age=0", "b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT")
+        XCTAssertEqual(given("http://t.test/"), "b=2; c=1")
+        // Kept in a file and read again.
+        var text = Buffer(), again = Jar()
+        defer { freeBuffer(&text); freeJar(&again) }
+        let before = given("https://www.shop.test/account/")
+        writeJar(&jar, &text)
+        readJar(&again, text.bytes, now)
+        swap(&jar, &again)
+        XCTAssertEqual(given("https://www.shop.test/account/"), before)
+        XCTAssertNotEqual(isSameSite("https://a.shop.co.uk/x", "https://shop.co.uk"), 0)
+        XCTAssertEqual(isSameSite("https://a.co.uk/x", "https://b.co.uk"), 0)
+        XCTAssertEqual(isSameSite("https://me.github.io", "https://you.github.io"), 0)
+        XCTAssertEqual(isSameSite("http://a.test", "https://a.test"), 0)
+        XCTAssertNotEqual(isSameSite("http://10.0.51.1:80/", "http://10.0.51.1:81/"), 0)
+        for _ in 0..<200 { take("http://many.test/", "n\(Int.random(in: 0...9999))=1") }
+        XCTAssertLessThanOrEqual(given("http://many.test/").components(separatedBy: ";").count, 60)
+    }
+
     /// Whatever a page consists of, it is laid out and drawn, and soon.
     func testDamagedPages() {
         var random = SystemRandomNumberGenerator()
         let pieces = ["<p>", "</p>", "<div style='", "'>", "<b>", "</b>", "<table><tr><td>", "</table>", "<td rowspan=3 colspan=2>", "float:left;", "float:right;", "clear:both;", "display:flex;", "display:grid;", "flex-direction:column;", "position:absolute;", "position:relative;", "overflow:hidden;height:20px;", "height:100%;", "bottom:0;", "grid-template-columns:repeat(auto-fit,minmax(50px,1fr));", "z-index:-1;", "<li>", "<ul>", "</ul>", "<style>", "</style>", "{", "}", "(", "calc(1px + ", "var(--a)", "--a:var(--a);", "display:inline-block;", "width:1e9px;",
-                      "font-size:9999px;", "white-space:pre;", "background:red;", "padding:3px;", "<br>", "&#x", "\"", "'", "<!--", "-->", "text ", "more words here ", "\u{E9}", "<select><option>x", "</select>", "<img alt='a b'>", "@media (", ":not(", "\\", "<a href=x>", "</a>"]
+                      "font-size:9999px;", "white-space:pre;", "background:red;", "padding:3px;", "<br>", "&#x", "\"", "'", "<!--", "-->", "text ", "more words here ", "\u{E9}", "<select><option>x", "</select>", "<form>", "</form>", "<input value='a b'>", "<input type=checkbox checked>", "<textarea>x\n", "</textarea>", "<button>", "</button>", "<select multiple><optgroup label=g><option selected>", "<label for=x>", "<details open><summary>", "<img alt='a b'>", "@media (", ":not(", "\\", "<a href=x>", "</a>"]
         for _ in 0..<400 { _ = LaidOut((0..<60).map { _ in pieces.randomElement(using: &random)! }.joined(), width: [64, 300, 900].randomElement(using: &random)!).picture(height: 60) }
         let start = Date()
         _ = LaidOut(String(repeating: "<span style='display:inline-block;padding:1px'>x ", count: 60))
@@ -417,6 +603,97 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "ps", computer).contains("webpage"))
         try press(0x1A, command: true, computer)
         XCTAssertFalse(try output(of: "ps", computer).split(separator: "\n").contains { $0.contains("webpage") && !$0.contains("grep") })
+    }
+
+    /// Signing in: typing, Tab, Return, a cookie that comes with being sent on, and going back to a page that wanted a form.
+    func testAFormIsFilledInAndSent() throws {
+        let form = """
+            <title>Sign in</title><style>body{margin:0}form *{position:absolute;margin:0}#u,#p{left:20px;width:200px;height:30px}#u{top:20px}#p{top:60px}#k{left:20px;top:100px;width:20px;height:20px}#c{left:20px;top:130px;width:200px;height:30px}#b{left:20px;top:170px;width:100px;height:30px}</style>
+            <form method=post action=/login><input id=u name=user autofocus><input id=p type=password name=secret required><input id=k type=checkbox name=keep><select id=c name=color><option>red<option>green<option>blue</select><button id=b name=go value=1>Go</button></form>
+            """
+        var heads: [String] = []
+        let lock = NSLock()
+        let server = try WebServer(givesHeads: true) { head, body, send in
+            lock.withLock { heads.append(head) }
+            func answer(_ status: String, _ lines: [String], _ text: String) {
+                send(Data(("HTTP/1.1 \(status)\r\n" + (lines + ["Content-Type: text/html", "Content-Length: \(text.utf8.count)"]).joined(separator: "\r\n") + "\r\n\r\n" + text).utf8))
+            }
+            let isKnown = head.contains("\r\nCookie: session=abc"), first = head.components(separatedBy: " HTTP")[0]
+            switch first {
+            case "GET /": answer("200 OK", [], form)
+            case "POST /login":
+                let text = String(decoding: body, as: UTF8.self)
+                answer("302 Found", ["Location: /home?" + text.replacingOccurrences(of: "&", with: "."), "Set-Cookie: session=abc; Path=/; HttpOnly"], "")
+            case "POST /echo": answer("200 OK", [], "<title>\(isKnown ? "Echo" : "Stranger")</title>\(String(decoding: body, as: UTF8.self))")
+            case "GET /end": answer("200 OK", [], "<title>End</title>")
+            case "GET /hop": answer("200 OK", [], "<title>Hop</title><meta http-equiv=refresh content='0; url=/end'>")
+            default: answer("200 OK", [], "<title>\(isKnown ? "Welcome" : "Stranger")</title><style>body{margin:0}</style><form method=post action=/echo><input name=q value='1 2' style='display:block;height:40px'></form><a href=/hop style='display:block;height:40px;background:#ddd'>on</a>")
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/Browser http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Sign in", computer), top = window.y + 32 + 44
+        for _ in 0..<60 { try step(computer) }
+        /// Without the password it is not sent, and the field that lacks it gets the keys.
+        try computer.typeOnKeyboard("me & you\n")
+        for _ in 0..<60 { try step(computer) }
+        let notice = try XCTUnwrap(try windows(computer).first { $0.y == 250 }, "nothing was said")
+        XCTAssertFalse(heads.contains { $0.hasPrefix("POST") })
+        try press(0x29, computer)
+        XCTAssertFalse(try windows(computer).contains { $0.number == notice.number })
+        try computer.typeOnKeyboard("Pa55+")
+        try press(0x2B, computer)           // Tab, and Space checks the box
+        try press(0x2C, computer)
+        try click((window.x + 60, top + 145), computer)     // the choice, and the last of the list below it
+        try click((window.x + 60, top + 163 + 4 + 2 * 22 + 11), computer)
+        try click((window.x + 60, top + 185), computer)
+        _ = try waitForWindow("Welcome", computer)
+        XCTAssertTrue(heads.contains { $0.hasPrefix("GET /home?user=me+%26+you.secret=Pa55%2B.keep=on.color=blue.go=1 ") }, "\(heads.map { $0.prefix(90) })")
+        let sent = try XCTUnwrap(heads.first { $0.hasPrefix("POST /login") })
+        for line in ["Referer: http://10.0.51.1:\(server.port)/\r\n", "Origin: http://10.0.51.1:\(server.port)\r\n", "Content-Type: application/x-www-form-urlencoded"] { XCTAssertTrue(sent.contains(line), "no \(line)in \(sent)") }
+        XCTAssertFalse(sent.contains("Cookie"))
+        let kept = try output(of: "cat /Home/.desktop/Cookies; ls -l /Home/.desktop/Cookies", computer)
+        XCTAssertTrue(kept.contains("session\tabc") && kept.contains("rw-------"), kept)
+
+        // Text is replaced by what is pasted; the page that came of it asks before it is sent again.
+        try click((window.x + 60, top + 20), computer)
+        try press(0x04, command: true, computer)
+        try press(0x06, command: true, computer)
+        try press(0x4D, computer)
+        try press(0x19, command: true, computer)
+        try press(0x28, computer)
+        _ = try waitForWindow("Echo", computer)
+        XCTAssertEqual(server.receivedBodies.last, Data("q=1+21+2".utf8))
+        let count = heads.count
+        try press(0x15, command: true, computer)
+        for _ in 0..<60 { try step(computer) }
+        XCTAssertEqual(heads.count, count, "it was sent again without asking")
+        try press(0x28, computer)
+        for _ in 0..<100 where heads.count == count { try step(computer) }
+        XCTAssertEqual(heads.last?.hasPrefix("POST /echo"), true)
+
+        // Back, and to a page that leads on by itself: going back skips it.
+        try press(0x2F, command: true, computer)
+        _ = try waitForWindow("Welcome", computer)
+        for _ in 0..<40 { try step(computer) }
+        try click((window.x + 60, top + 60), computer)
+        _ = try waitForWindow("End", computer)
+        try press(0x2F, command: true, computer)
+        _ = try waitForWindow("Welcome", computer)
+
+        // Another window is known too.
+        try press(0x11, command: true, computer)
+        for _ in 0..<60 { try step(computer) }
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/other\n")
+        for _ in 0..<200 where !heads.contains(where: { $0.hasPrefix("GET /other") }) { try step(computer) }
+        XCTAssertEqual(heads.last { $0.hasPrefix("GET /other") }?.contains("Cookie: session=abc"), true)
+
+        // Until the user has them cleared.
+        for _ in 0..<60 { try step(computer) }
+        try click(item(1, of: try menu("Browser", computer)), computer)
+        try click(item(8, of: try menu("Page", computer)), computer)
+        XCTAssertTrue(try output(of: "cat /Home/.desktop/Cookies", computer).contains("No such file"))
     }
 
     /// Pictures of every kind of source, one that is not there and one that is damaged.

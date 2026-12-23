@@ -10,7 +10,12 @@ final class WebServer {
     var receivedBodies: [Data] { lock.withLock { bodies } }
 
     /// `answer` gets the path and writes to the socket itself.
-    init(_ answer: @escaping (String, Data, (Data) -> Void) -> Void) throws {
+    convenience init(_ answer: @escaping (String, Data, (Data) -> Void) -> Void) throws {
+        try self.init(givesHeads: true) { head, body, send in answer(String(head.split(separator: " ")[1]), body, send) }
+    }
+
+    /// Here it gets all of the request's head.
+    init(givesHeads: Bool, _ answer: @escaping (String, Data, (Data) -> Void) -> Void) throws {
         listener = socket(AF_INET, SOCK_STREAM, 0)
         var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -21,13 +26,13 @@ final class WebServer {
         }
         guard isListening else { throw EmulationError.configuration("no server") }
         port = Int(UInt16(bigEndian: address.sin_port))
-        Thread.detachNewThread { [weak self] in
+        Thread.detachNewThread { [self] in     // it answers as long as the tests run
             while true {
                 let connection = accept(listener, nil, nil)
                 guard connection >= 0 else { return }
                 var enabled: Int32 = 1
                 setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &enabled, 4)
-                Thread.detachNewThread { [weak self] in
+                Thread.detachNewThread { [self] in
                     defer { close(connection) }
                     var request = Data(), buffer = [UInt8](repeating: 0, count: 65536), wanted: Int?
                     while wanted == nil || request.count < wanted! {
@@ -41,9 +46,8 @@ final class WebServer {
                         }
                     }
                     let head = request.range(of: Data("\r\n\r\n".utf8))!, body = Data(request[head.upperBound...])
-                    self?.lock.withLock { self?.bodies.append(body) }
-                    let path = String(decoding: request[..<head.lowerBound], as: UTF8.self).split(separator: " ")[1]
-                    answer(String(path), body) { data in
+                    lock.withLock { bodies.append(body) }
+                    answer(String(decoding: request[..<head.lowerBound], as: UTF8.self), body) { data in
                         var rest = data[...]
                         while !rest.isEmpty {
                             let count = rest.withUnsafeBytes { Darwin.send(connection, $0.baseAddress, $0.count, 0) }
@@ -55,7 +59,6 @@ final class WebServer {
             }
         }
     }
-    deinit { close(listener) }
 
     static func head(_ status: String = "200 OK", _ lines: String...) -> Data { Data((["HTTP/1.1 " + status] + lines + ["", ""]).joined(separator: "\r\n").utf8) }
 }
