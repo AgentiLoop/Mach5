@@ -52,6 +52,9 @@ static inline void startTimer(uint32_t ticks) {
 
 // MARK: Memory
 
+// Reads 32 bits of a device that may not be there. 0: nothing answered.
+int readSafely(const volatile void *address, uint32_t *value);
+
 // Whole pages.
 static inline void clearMemory(void *memory, uint32_t byteCount) {
     uint64_t *words = memory;

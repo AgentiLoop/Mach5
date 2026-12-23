@@ -10,7 +10,11 @@
 #define DISTRIBUTOR_PRIORITY    (DISTRIBUTOR + 0x400)   // a byte each
 #define DISTRIBUTOR_TARGET      (DISTRIBUTOR + 0x800)   // a byte each: a bit for every processor
 
+#ifdef INTERRUPTS_PROCESSOR_PART
+#define PROCESSOR_PART          INTERRUPTS_PROCESSOR_PART
+#else
 #define PROCESSOR_PART          (INTERRUPTS_ADDRESS + 0x1000)
+#endif
 #define PROCESSOR_CONTROL       (PROCESSOR_PART + 0x00)
 #define PROCESSOR_MASK          (PROCESSOR_PART + 0x04)
 #define PROCESSOR_ACKNOWLEDGE   (PROCESSOR_PART + 0x0C)

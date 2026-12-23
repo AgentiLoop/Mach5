@@ -17,8 +17,21 @@ enum { EventSynchronous = 0, EventInterrupt = 1 };      // a kind's lowest two b
 
 #define STATE_CONDITIONS 0xF0000000u    // all a program has of the state; otherwise 0: a program, interrupts on
 
+static int isTrying, hasFailed;
+
+int readSafely(const volatile void *address, uint32_t *value) {
+    uint64_t result = 0;
+    isTrying = 1;
+    hasFailed = 0;
+    __asm__ volatile("dsb sy; ldr %w0, [%1]; dsb sy; isb" : "+r"(result) : "r"(address) : "memory");
+    isTrying = 0;
+    *value = (uint32_t)result;
+    return !hasFailed;
+}
+
 static void handleAddressFault(TrapFrame *frame, int fromProgram, int isFetch) {
     uint32_t reason = frame->syndrome & 0x3C;       // without the level
+    if (!fromProgram && isTrying && !isFetch) { hasFailed = 1; frame->programCounter += 4; return; }
     int isMissing = reason == 0x04, isForbidden = reason == 0x0C;
     int isWrite = !isFetch && frame->syndrome & SYNDROME_WRITE;
     // What the entry does not allow, it never will: except a write, whose page may only have to be copied first.

@@ -17,6 +17,10 @@
 #define CARD_CLOCK          200000000
 #define CARD_PINS_ADDRESS   0x107D517C00        // GPIOs that are always on: 3 selects 1.8 V, 4 gives the card power
 #define CARD_INTERRUPT      (32 + 273)
+#define PCI_EXPRESS_ADDRESS 0x1000120000        // the link to RP1, the chip with the USB sockets
+#define RP1_ADDRESS         0x1F00000000
+#define USB_ADDRESSES       { RP1_ADDRESS + 0x200000, RP1_ADDRESS + 0x300000 }
+#define USB_MEMORY_OFFSET   0x1000000000        // RP1 finds memory there
 #define CONSOLE_INTERRUPT   (32 + 121)
 
 #elif RASPBERRY_PI == 4
@@ -32,9 +36,28 @@
 #define CARD_INTERRUPT      (32 + 126)
 #define CONSOLE_INTERRUPT   (32 + 121)
 
+#elif RASPBERRY_PI == 0
+// No Pi at all, but a Xilinx ZCU102, another computer QEMU can be: it has the Pi 5's kind of USB
+// controller, twice, which QEMU's Pi 4 has not. Only for testing that.
+#define BOARD_NAME          "USB test bench"
+#define CONSOLE_ADDRESS     0xFF000000
+#define CONSOLE_IS_CADENCE
+#define INTERRUPTS_ADDRESS  0xF9010000
+#define INTERRUPTS_PROCESSOR_PART 0xF9020000
+#define CARD_ADDRESS        0xFF160000
+#define CARD_CLOCK          100000000
+#define CARD_INTERRUPT      (32 + 48)
+#define CONSOLE_INTERRUPT   (32 + 21)
+#define USB_ADDRESSES       { 0xFE200000, 0xFE300000 }
+#define USB_MEMORY_OFFSET   0
+
 #else
-#error RASPBERRY_PI is 4 or 5
+#error RASPBERRY_PI is 0, 4 or 5
 #endif
+
+// Memory that devices and the processor both write, not cached: the last of what the kernel maps.
+#define SHARED_MEMORY_SIZE      0x200000
+#define SHARED_MEMORY_ADDRESS   (0x20000000 - SHARED_MEMORY_SIZE)
 
 #ifndef __ASSEMBLER__
 #include "Kernel.h"
@@ -50,6 +73,9 @@ static inline void writeDevice(PhysicalAddress address, uint32_t value) {
     *(volatile uint32_t *)kernelAddress(address) = value;
 }
 
+// For a device that may not be there: 0 if nothing answers.
+static inline int readDeviceSafely(PhysicalAddress address, uint32_t *value) { return readSafely(kernelAddress(address), value); }
+
 // Interrupts.c
 typedef void (*InterruptHandler)(void);
 void initializeInterrupts(void);
@@ -63,6 +89,9 @@ int askFirmware(uint32_t *message); // 0 or an error
 
 // Display.c
 void startDisplay(void);
+
+// Usb.c
+void startUsb(void);                // may sleep
 
 // Card.c
 void sleepMilliseconds(uint32_t milliseconds);

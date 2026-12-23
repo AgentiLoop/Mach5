@@ -2,6 +2,7 @@
 // of tags in memory; the answers come back in the same places.
 #include "Peripherals.h"
 
+#ifdef MAILBOX_ADDRESS
 #define MAILBOX_READ            (MAILBOX_ADDRESS + 0x00)
 #define MAILBOX_READ_STATUS     (MAILBOX_ADDRESS + 0x18)
 #define MAILBOX_WRITE           (MAILBOX_ADDRESS + 0x20)
@@ -31,6 +32,23 @@ int askFirmware(uint32_t *message) {
     settle(message);
     return message[1] == ANSWERED ? 0 : -X51ErrorDevice;
 }
+#else
+// The test bench has no firmware: this answers for one, with a frame buffer in memory nobody else
+// uses, where QEMU's monitor can read it.
+int askFirmware(uint32_t *message) {
+    enum { Address = 0x30000000, Width = 1280, Height = 800 };
+    for (uint32_t *tag = message + 2; tag[0]; tag += 3 + tag[1] / 4) {
+        switch (tag[0]) {
+        case 0x00010005: tag[4] = Address; break;                               // memory
+        case 0x00040003: tag[3] = Width; tag[4] = Height; break;                // the monitor's size
+        case 0x00040001: tag[3] = Address; tag[4] = Width * Height * 4; break;  // the frame buffer
+        case 0x00040008: tag[3] = Width * 4; break;                             // a row
+        default: break;
+        }
+    }
+    return 0;
+}
+#endif
 
 uint32_t addTag(uint32_t *message, uint32_t tag, uint32_t valueCount, uint32_t first, uint32_t second) {
     uint32_t end = message[0] ? message[0] / 4 - 1 : 2, place = end + 3;

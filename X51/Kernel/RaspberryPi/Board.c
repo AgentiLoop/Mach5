@@ -1,16 +1,17 @@
 // The Raspberry Pi as the kernel's board: the serial console, the volume on the card, time, and
-// the power switch. There is no input or sound yet.
+// the power switch. There is no sound yet.
 #include "Peripherals.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 
 // The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
-uint32_t mainMemorySize(void) { return KERNEL_REACHES; }
+uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
 uint32_t processorHertz(void) { return 0; }
 void timerWasSet(void) {}           // its line falls by itself
 
 // MARK: - The serial console: a PL011 UART, 115200 bits a second
 
+#ifndef CONSOLE_IS_CADENCE
 #define CONSOLE_DATA            (CONSOLE_ADDRESS + 0x00)
 #define CONSOLE_FLAGS           (CONSOLE_ADDRESS + 0x18)
 #define CONSOLE_RATE            (CONSOLE_ADDRESS + 0x24)
@@ -58,6 +59,34 @@ static void handleConsoleInterrupt(void) {
         typeAtTerminal(&consoleTerminal, &byte, 1);
     }
 }
+static void listenToConsole(void) { writeDevice(CONSOLE_INTERRUPTS, INTERRUPTS_RECEIVED); }
+
+#else   // the test bench's UART
+
+#define CONSOLE_CONTROL         (CONSOLE_ADDRESS + 0x00)
+#define CONSOLE_INTERRUPTS_ON   (CONSOLE_ADDRESS + 0x08)
+#define CONSOLE_INTERRUPTS      (CONSOLE_ADDRESS + 0x14)
+#define CONSOLE_TRIGGER         (CONSOLE_ADDRESS + 0x20)
+#define CONSOLE_FLAGS           (CONSOLE_ADDRESS + 0x2C)
+#define CONSOLE_DATA            (CONSOLE_ADDRESS + 0x30)
+
+void printByte(uint8_t byte) {
+    writeDevice(CONSOLE_CONTROL, 0x14);     // sending and receiving
+    while (readDevice(CONSOLE_FLAGS) & 0x10) {}
+    writeDevice(CONSOLE_DATA, byte);
+}
+static void handleConsoleInterrupt(void) {
+    while (!(readDevice(CONSOLE_FLAGS) & 2)) {
+        uint8_t byte = (uint8_t)readDevice(CONSOLE_DATA);
+        typeAtTerminal(&consoleTerminal, &byte, 1);
+    }
+    writeDevice(CONSOLE_INTERRUPTS, 1);
+}
+static void listenToConsole(void) {
+    writeDevice(CONSOLE_TRIGGER, 1);
+    writeDevice(CONSOLE_INTERRUPTS_ON, 1);
+}
+#endif
 
 // MARK: - The volume: a partition of the card
 
@@ -87,6 +116,7 @@ int prepareStorage(void) {
         if (status < 0) kernelPrint("The card has no X51 partition.\n");
     }
     kernelRelease(sector, 512);
+    if (status == 0) startUsb();
     return status;
 }
 
@@ -113,6 +143,7 @@ void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtSta
 
 // MARK: - Power: the watchdog, which is left to bark
 
+#ifdef POWER_ADDRESS
 #define POWER_RESTART           (POWER_ADDRESS + 0x1C)
 #define POWER_RESTART_KIND      (POWER_ADDRESS + 0x20)
 #define POWER_WATCHDOG          (POWER_ADDRESS + 0x24)
@@ -125,6 +156,13 @@ void switchPower(uint32_t action) {
     writeDevice(POWER_RESTART, POWER_PASSWORD | (readDevice(POWER_RESTART) & ~0x30u) | 0x20);
     for (;;) {}
 }
+#else   // the test bench asks QEMU
+void switchPower(uint32_t action) {
+    register uint64_t request __asm__("x0") = action == X51PowerRestart ? 0x84000009 : 0x84000008;
+    __asm__ volatile("smc #0" : "+r"(request) :: "x1", "x2", "x3", "memory");
+    for (;;) {}
+}
+#endif
 
 // MARK: - What is not there yet
 
@@ -140,6 +178,6 @@ int playSound(UserAddress address, uint32_t byteCount) { (void)address; (void)by
 void initializeBoard(void) {
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
-    writeDevice(CONSOLE_INTERRUPTS, INTERRUPTS_RECEIVED);
+    listenToConsole();
     startDisplay();
 }

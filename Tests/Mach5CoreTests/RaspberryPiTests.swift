@@ -106,6 +106,95 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertEqual(different, 0, "places that differ")
     }
 
+    /// A keyboard behind a hub and a mouse, on the Pi 5's kind of USB controller, which QEMU has only
+    /// in another computer (UsbBench in X51/Kernel/RaspberryPi/Peripherals.h).
+    func testTheDesktopIsUsedThroughUSB() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench")
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "mon:stdio", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-device", "usb-mouse,bus=usb-bus.0,id=mouse",
+                             "-device", "usb-hub,bus=usb-bus.1,port=1", "-device", "usb-kbd,bus=usb-bus.1,port=1.2,id=keyboard"]
+        process.standardInput = input; process.standardOutput = output; process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+
+        func send(_ line: String) { input.fileHandleForWriting.write(Data(line.utf8)) }
+        func waitFor(_ wanted: String, from start: Int, seconds: Double = 30) throws -> String {
+            let limit = Date(timeIntervalSinceNow: seconds)
+            while Date() < limit {
+                let part = String(lock.withLock { text }.dropFirst(start))
+                if part.contains(wanted) { return part }
+                usleep(20_000)
+            }
+            throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+        }
+        /// What X51's console, or with control-A C the monitor, answers.
+        func ask(_ command: String) throws -> String {
+            let start = lock.withLock { text.count }
+            send(command + "; echo fin''ished\n")
+            return try waitFor("finished\n", from: start)
+        }
+        func tellQEMU(_ commands: [String], pause: UInt32 = 60_000) {
+            send("\u{1}c")
+            for command in commands { send(command + "\n"); usleep(pause) }
+            send("\u{1}c")
+        }
+        func press(_ keys: String) { tellQEMU(keys.split(separator: " ").map { "sendkey \($0) 20" }) }
+        func moveMouse(_ x: Int, _ y: Int) {
+            let steps = max(abs(x), abs(y)) / 100 + 1
+            tellQEMU((0..<steps).map { "mouse_move \(x * ($0 + 1) / steps - x * $0 / steps) \(y * ($0 + 1) / steps - y * $0 / steps)" }, pause: 30_000)
+        }
+        func place(of title: String) throws -> String {
+            try XCTUnwrap(try ask("windows").split(separator: "\n").first { $0.hasSuffix(" " + title) }.map { String($0.dropFirst().split(separator: " ")[2]) })
+        }
+
+        _ = try waitFor("# ", from: 0)
+        for _ in 0..<40 {
+            if try ask("windows").split(separator: "\n").contains(where: { $0.hasPrefix("*") && $0.hasSuffix(" Terminal") }) { break }
+            usleep(250_000)
+        }
+        sleep(2)
+        press("e c h o spc u s b spc shift-dot spc slash shift-h o m e slash o n e ret")
+        let one = try ask("cat /Home/one")
+        XCTAssertTrue(one.contains("\nusb\n"), one)
+        // Held down a key goes on by itself; caps lock makes letters large.
+        press("e c h o spc caps_lock")
+        tellQEMU(["sendkey x 1200"], pause: 2_700_000)    // it waits as long again after it
+        press("caps_lock spc shift-dot spc slash shift-h o m e slash t w o ret")
+        let two = try ask("cat /Home/two")
+        XCTAssertTrue(two.contains("\nXXXXX"), two)
+
+        // The pointer begins in the middle, and takes the Clock by its title.
+        XCTAssertEqual(try place(of: "Clock"), "900,40")
+        moveMouse(1015 - 640, 56 - 400)
+        tellQEMU(["mouse_button 1"], pause: 200_000)
+        moveMouse(-300, 200)
+        tellQEMU(["mouse_button 0"], pause: 400_000)
+        XCTAssertEqual(try place(of: "Clock"), "600,240")
+
+        // Pulled out and plugged in elsewhere.
+        tellQEMU(["device_del mouse", "device_del keyboard"], pause: 1_000_000)
+        tellQEMU(["device_add usb-mouse,bus=usb-bus.1,port=1.3"], pause: 1_500_000)
+        moveMouse(-300, 0)
+        tellQEMU(["mouse_button 1"], pause: 200_000)
+        tellQEMU(["mouse_button 0"], pause: 400_000)
+        XCTAssertTrue(try ask("windows").split(separator: "\n").contains { $0.hasPrefix("*") && $0.hasSuffix(" Terminal") }, "the click did not reach the Terminal")
+        tellQEMU(["device_add usb-kbd,bus=usb-bus.0"], pause: 1_500_000)
+        press("e c h o spc a g a i n spc shift-dot spc slash shift-h o m e slash t h r e e ret")
+        let three = try ask("cat /Home/three")
+        XCTAssertTrue(three.contains("\nagain\n"), three)
+        XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
     /// macOS's own check of the partition the firmware reads.
     func testTheFirmwaresPartitionIsSound() throws {
         let volume = folder.appendingPathComponent("volume.img"), partition = folder.appendingPathComponent("firmware.img")

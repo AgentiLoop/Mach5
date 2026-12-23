@@ -1,0 +1,38 @@
+// USB: what the controller's driver (Usb.c) and those of the devices know of each other. All of it
+// runs in one kernel process, so nothing here happens at the same time as anything else.
+#ifndef X51_USB_H
+#define X51_USB_H
+
+#include "Peripherals.h"
+
+#define USB_REPORT_LIMIT 64u        // bytes
+
+typedef struct UsbDevice UsbDevice;
+typedef struct UsbReader UsbReader;
+
+// An endpoint that reports something now and then.
+struct UsbReader {
+    UsbDevice *device;
+    uint32_t endpoint;              // the controller's number for it; 0: not used
+    uint32_t packetSize, interval;
+    uint32_t interfaceNumber;
+    void (*take)(UsbReader *reader, const uint8_t *report, uint32_t byteCount);
+    void (*tend)(UsbReader *reader);    // now and then, when it may ask the device something; or NULL
+    void (*leave)(UsbReader *reader);   // the device is gone; or NULL
+    void *state;                    // the driver's, kernelAllocate(stateSize)
+    uint32_t stateSize;
+    uint32_t nextTransfer;          // Usb.c's
+};
+
+// A request on the device's control endpoint. How many bytes it is asked for or given is
+// `byteCount`; 0 or an error. It sleeps.
+int askUsbDevice(UsbDevice *device, uint32_t kindAndRequest, uint32_t value, uint32_t index, void *data, uint32_t byteCount);
+#define USB_REQUEST(kind, request) ((uint32_t)(kind) | (uint32_t)(request) << 8)
+#define USB_FROM_DEVICE 0x80u
+
+// Is this interface a keyboard or a pointer? `reader` is then filled in, but for the endpoint.
+int openKeyboard(UsbReader *reader, uint32_t subclass, uint32_t protocol);
+int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength);
+void repeatKeys(void);              // of all keyboards; often
+
+#endif

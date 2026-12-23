@@ -1,6 +1,6 @@
 # X51 and the Mach5 boot ROM, built with LLVM: `make` in this directory, for the PowerPC, or
 # `make PROCESSOR=Arm64`. `make PROCESSOR=Arm64 BOARD=RaspberryPi5 kernel` makes a kernel for
-# that computer (RaspberryPi4 for the one QEMU has); the programs are the same on all Arm64 ones.
+# that computer (RaspberryPi4 for the one QEMU has, UsbBench to test the USB driver there); the programs are the same on all Arm64 ones.
 LLVM ?= /opt/homebrew/opt/llvm@18/bin
 # What depends on the processor is in the folder of this name in Kernel, Library and BootROM.
 PROCESSOR := PowerPC
@@ -26,7 +26,7 @@ BOARD_FOLDER := Mach5
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x200000
-BOARD_FLAGS := -DRASPBERRY_PI=$(BOARD:RaspberryPi%=%) -I$(RASTER)/include
+BOARD_FLAGS := -DRASPBERRY_PI=$(if $(filter UsbBench,$(BOARD)),0,$(BOARD:RaspberryPi%=%)) -I$(RASTER)/include
 BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o
 BOARD_FOLDER := RaspberryPi
 endif

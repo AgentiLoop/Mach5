@@ -108,8 +108,9 @@ kernelLevel1:                   // from KERNEL_BASE, which is physical 0
 kernelLevel2Memory:             // two megabytes each: 512 MB of memory, but not the firmware's at the start
     .quad   0
     .set    address, 0x200000
-    .rept   255
+    .rept   254
     .quad   address + BLOCK_MEMORY
     .set    address, address + 0x200000
     .endr
+    .quad   SHARED_MEMORY_ADDRESS + BLOCK_GLASS
     .fill   256, 8, 0           // Display.c puts video memory and the frame buffer here
