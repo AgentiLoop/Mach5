@@ -429,7 +429,8 @@ static int showMoves(void) {
     shiftPatches();
     arrivedCount = 0;
     int pause = moveThings(document, &page, now, scroll, height, &patches, noteArrival);
-    nextMove = pause < 0 ? -1 : now + (pause ? (uint32_t)pause : movePause);
+    uint32_t from = (uint32_t)-left < movePause ? (uint32_t)nextMove : now;     // a picture that is a little late does not make all others later
+    nextMove = pause < 0 ? -1 : pause ? now + (uint32_t)pause : from + movePause;
     showPatches();
     for (int index = 0; index < arrivedCount; index++) if (scripts) tell(arrived[index].node->name[0] ? arrived[index].node : arrived[index].node->parent, arrived[index].isAnimation ? "animationend" : "transitionend");
     return pause < 0 ? -1 : (int)((uint32_t)nextMove - now);
@@ -915,27 +916,38 @@ static void takePicture(const struct X51WebMessage *message) {
     say(X51WebPictureTaken, 0, "");
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
+    Patch drawn = { 0, 0, message->width, message->height };
+    int isPart = !isWhole && !hasMoved && !choices.rows;        // the scroller stays as it is
+    if (isPart) shiftPatches();
+    for (int index = 0; index < patches.count; index++) if (patches.list[index].right >= width - 2 * SCROLLER_WIDTH) isPart = 0;
     if (isWhole || choices.rows) paintPage(&page, scroll, &picture);     // white, before there is one
     else {
         uint32_t start = x51Milliseconds();
-        paintScrolled(&page, drawnScroll, scroll, &picture);
+        if (!isPart) paintScrolled(&page, drawnScroll, scroll, &picture);
         if (patches.count) {
             shiftPatches();
-            paintPatches(&page, scroll, &picture, &patches);
+            Patch part = paintPatches(&page, scroll, &picture, &patches);
+            if (isPart) drawn = part;
             uint32_t took = x51Milliseconds() - start;
-            movePause = took * 3 < 16 ? 16 : took * 3 > 1000 ? 1000 : took * 3;
+            movePause = took * 2 < 16 ? 16 : took * 2 > 1000 ? 1000 : took * 2;
         }
     }
     patches.count = 0;
     hasMoved = 0;
     drawnScroll = scroll;
-    paintScroller(scrollerOf(&page, scroll, height), &picture);
+    if (!isPart || drawn.right > (width - SCROLLER_WIDTH) * scale) { // what is blurred reaches farther
+        if (isPart) paintScrolled(&page, scroll, scroll, &picture);
+        drawn = (Patch){ 0, 0, message->width, message->height };
+        paintScroller(scrollerOf(&page, scroll, height), &picture);
+    }
     paintChoices(&choices, &picture);
     isStale = 0;
     Said *said = firstSaid;
     while (said->next) said = said->next;
-    said->message.width = message->width;
-    said->message.height = message->height;
+    if (drawn.left >= drawn.right || drawn.top >= drawn.bottom) return;
+    said->message.x = (int32_t)drawn.left; said->message.y = (int32_t)drawn.top;
+    said->message.width = (int32_t)(drawn.right - drawn.left);
+    said->message.height = (int32_t)(drawn.bottom - drawn.top);
 }
 
 

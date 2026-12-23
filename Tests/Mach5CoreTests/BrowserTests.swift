@@ -169,6 +169,35 @@ final class BrowserTests: DesktopTestCase {
         }
     }
 
+    /// The bar goes to a new place in small steps, disappears at the end and starts at the left again.
+    func testTheProgressBarGlides() throws {
+        let computer = try startedComputer()
+        var views: [PortholeView] = []
+        computer.porthole.onOpen = { views.append($0) }
+        try startBrowser("example.org", computer)
+        let window = try browser(computer)
+        func bar() -> Int {
+            let row = part(picture(computer), x: window.x, y: window.y + 32 + 41, width: window.width, height: 1)
+            return (0..<window.width).filter { Array(row[$0 * 4 + 1 ..< $0 * 4 + 4]) == [0x7B, 0x68, 0xEE] }.count
+        }
+        func places(after percent: UInt32) throws -> [Int] {
+            views[0].post(PortholeMessage(.progress, value: percent))
+            return try (0..<100).map { _ in try computer.run(Mach5Computer.coreFrequency / 100); return bar() }
+        }
+        XCTAssertEqual(bar(), 0)
+        let first = try places(after: 80)
+        XCTAssertEqual(first, first.sorted())
+        XCTAssertGreaterThan(Set(first).count, 15, "\(first)")
+        XCTAssertLessThan(zip(first, first.dropFirst()).map { $1 - $0 }.max() ?? 0, window.width / 4, "\(first)")
+        XCTAssertEqual(first.last, window.width * 80 / 100)
+        let end = try places(after: 100)
+        XCTAssertGreaterThan(end.max() ?? 0, window.width * 98 / 100, "\(end)")
+        XCTAssertEqual(end.last, 0)
+        let next = try places(after: 10)
+        XCTAssertLessThanOrEqual(next.max() ?? 0, window.width * 10 / 100, "\(next)")
+        XCTAssertEqual(next.last, window.width * 10 / 100)
+    }
+
     func testABoardWithoutAPortholeHasStrataSphere() throws {
         let computer = try startedComputer()
         let said = try output(of: "cat /dev/web", computer)

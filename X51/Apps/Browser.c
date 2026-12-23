@@ -21,6 +21,9 @@
 #define FIELD_LEFT 124
 #define GRIP_SIZE 17                    // the marks in the corners that resize the window
 #define DOUBLE_CLICK_MILLISECONDS 400
+#define COLOR_PROGRESS 0xFF7B68EEu      // a bright slate blue
+#define PROGRESS_STEP 16                // milliseconds between two places of the bar
+#define PROGRESS_GLIDE 100              // and about how long it takes for most of the way
 #define PICTURE_PATIENCE 250            // milliseconds a new size waits for the page to be drawn in it
 
 static Window *window;
@@ -45,6 +48,7 @@ static TextField field;
 static char address[X51_LONGEST_PATH];  // of the page in sight
 static int fieldIsActive, replacesAll;  // the next letter takes the place of the whole address
 static int progress = 100;
+static double shownProgress = 100;      // where the bar is: it glides to `progress`, and is gone at 100
 
 static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawWindow(window); }
 static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawWindow(window); }
@@ -110,7 +114,7 @@ static void drawBrowser(Window *shown) {
     drawGradient(&shown->surface, 0, 0, shown->width, TOOLBAR_HEIGHT, COLOR_PAPER_RAISED, COLOR_PAPER);
     fill(&shown->surface, 0, TOOLBAR_HEIGHT - 1, shown->width, 1, COLOR_EDGE);
     drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused, replacesAll);
-    if (progress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, shown->width * progress / 100, 2, COLOR_ACCENT_WARM);
+    if (shownProgress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, (int)(shown->width * shownProgress / 100), 2, COLOR_PROGRESS);
 }
 
 static struct WindowMessage sight;      // the last WindowSight
@@ -239,8 +243,30 @@ static void keepCopiedText(const struct X51WebMessage *message) {
 
 static void answerPage(int choice) { tellPage((struct X51WebMessage){ .kind = X51WebAnswer, .value = choice == 0 }); }
 
+static uint32_t lastGlide;
+static int isGliding;
+
+static void glideProgress(void) {
+    uint32_t now = x51Milliseconds();
+    double elapsed = now - lastGlide;
+    lastGlide = now;
+    shownProgress += (progress - shownProgress) * elapsed / (elapsed + PROGRESS_GLIDE);
+    if (progress - shownProgress < 0.3) {
+        shownProgress = progress;
+        isGliding = 0;
+        stopRepeating(glideProgress);
+    }
+    redrawWindow(window);
+}
+
 static void setProgress(int percent) {
     progress = percent;
+    if (progress < shownProgress) shownProgress = 0;    // another page
+    if (progress > shownProgress && !isGliding) {
+        isGliding = 1;
+        lastGlide = x51Milliseconds();
+        repeatEvery(PROGRESS_STEP, glideProgress);
+    }
     redrawWindow(window);
 }
 

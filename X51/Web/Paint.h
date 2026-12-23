@@ -22,9 +22,9 @@ static inline uint32_t inMemory(uint32_t color) {
 }
 static inline uint32_t *rowAt(const Picture *picture, int y) { return (uint32_t *)((char *)picture->pixels + (intptr_t)y * (intptr_t)picture->bytesPerRow); }
 static inline uint32_t mix(uint32_t under, uint32_t color, uint32_t strength) { // 0 to 255
-    uint32_t kept = 255 - strength, result = 0xFF000000;
-    for (int shift = 0; shift < 24; shift += 8) result |= ((color >> shift & 255) * strength + (under >> shift & 255) * kept + 127) / 255 << shift;
-    return result;
+    // Red and blue at once, each in half of a number; (n + 1 + n / 256) / 256 is n / 255 for all there can be.
+    uint32_t kept = 255 - strength, outer = (color & 0xFF00FF) * strength + (under & 0xFF00FF) * kept + 0x7F007F, middle = (color >> 8 & 255) * strength + (under >> 8 & 255) * kept + 127;
+    return 0xFF000000 | ((outer + 0x10001 + (outer >> 8 & 0xFF00FF)) >> 8 & 0xFF00FF) | ((middle + 1 + (middle >> 8)) & 0xFF00);
 }
 static inline void openWindow(void) { window = bounds; }
 int pixelAt(double place, int scale);
@@ -48,5 +48,22 @@ int hasCover(const Style *style);                               // it is not see
 uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area area);      // how much is seen of every pixel, to be freed
 void filterPart(const Filter *filters, Picture *black, const Picture *white, Area area, int scale);  // the same thing drawn on both; `black` becomes what is seen of it, premultiplied
 double filterReach(const Filter *filters);
+
+// Kept.c:
+typedef struct Kept {
+    const Node *node;
+    Picture picture;                // pixels NULL: there is nothing now
+    Area area;                      // in pixels of the window when it was drawn,
+    double x, y, down;              // where its first item was then, and how far the page was scrolled for it
+    int uses, lost, waited;
+    unsigned lastUse;
+    struct Kept *next;
+} Kept;
+void beginKeeping(void);                                        // for every picture
+Kept *keptOf(const Node *node);                                 // NULL: it is not worth it
+int makeRoomToKeep(Kept *kept, Area area);                      // 0: there is none
+void keep(Kept *kept, Picture picture, Area area);              // a part of a picture, which belongs to it from now on
+// look: from the picture to where that is drawn straight; right, down: how far that is from where it was when it was kept.
+void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture);
 
 #endif

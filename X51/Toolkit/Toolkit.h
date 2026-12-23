@@ -105,6 +105,7 @@ void showPage(Window *window, int page);
 void watchDescriptor(int descriptor, void (*ready)(int descriptor));
 // Calls `action` every so many milliseconds.
 void repeatEvery(uint32_t milliseconds, void (*action)(void));
+void stopRepeating(void (*action)(void));
 // Until the last window that is not auxiliary has closed.
 void runApplication(void);
 

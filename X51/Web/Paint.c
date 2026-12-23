@@ -511,10 +511,96 @@ static int findArea(const Page *page, int first, int end, double more, double sc
 
 static int paintItems(const Page *page, int first, int end, int veil, int depth, double scroll, const Picture *picture);
 static int straightVeil = -1;       // its items are drawn as if they were not turned, as that comes afterwards
+static int isWholeSeen;             // likewise as if nothing were seen through all of it
 
 static Flat inPixels(const Flat *flat, double scroll, double fromScale, double toScale) { // from pixels of one picture to those of another, both from the window's corner
     Flat before = { { 1 / fromScale, 0, 0, 0, 1 / fromScale, scroll, 0, 0, 1 } }, after = { { toScale, 0, 0, 0, toScale, -scroll * toScale, 0, 0, 1 } }, both = joinedFlat(flat, &before);
     return joinedFlat(&after, &both);
+}
+
+#define KEPT_WHOLE 6000000.0         // pixels; of what is larger only what is in sight and some more is drawn
+#define KEPT_AROUND 256
+
+// Something on its way, whose picture is kept. Gives the first veil that begins later, or -1 if it has to be drawn anew.
+static int paintKept(const Page *page, int number, int depth, double scroll, const Picture *picture) {
+    const Veil *veil = &page->veils[number];
+    const Item *first = &page->items[veil->first];
+    const Turned *turned = veil->node->turned, *outer = within;
+    int next = number + 1, scale = picture->scale, isLoose_ = isLoose(first);
+    double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9, down = scrollFor(first, scroll), more = filterReach(veil->node->style->filters[0]);
+    uint32_t strength = (uint32_t)(veil->opacity * 255 + 0.5);
+    while (next < page->veilCount && page->veils[next].first < veil->end) next++;
+    if (!strength || (turned && !turned->isSeen) || (drawn && isLoose_ == (drawn == DrawAlong))) return next;
+    if (depth >= VEILS_WITHIN) return -1;
+    if (turned) within = turned;
+    for (int index = veil->first; index < veil->end; index++) {
+        const Item *item = &page->items[index];
+        double edges[4];
+        if (isLoose(item) != isLoose_ || scrollFor(item, scroll) != down || (!turned && item->style->filters[1])) { within = outer; return -1; }
+        if (item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) continue;
+        seenRect(item, scroll, &edges[0], &edges[1], &edges[2], &edges[3]);
+        if (item->clip && item->turned == within) { edges[0] = fmax(edges[0], item->clip->left); edges[1] = fmax(edges[1], item->clip->top - down); edges[2] = fmin(edges[2], item->clip->right); edges[3] = fmin(edges[3], item->clip->bottom - down); }
+        if (edges[0] >= edges[2] || edges[1] >= edges[3]) continue;
+        left = fmin(left, edges[0]); top = fmin(top, edges[1]); right = fmax(right, edges[2]); bottom = fmax(bottom, edges[3]);
+    }
+    within = outer;
+    if (left >= right) return next;
+    // What is to be drawn of the picture, and what of the thing is seen there.
+    static const Flat still = { { 1, 0, 0, 0, 1, 0, 0, 0, 1 } };
+    Flat forth = inPixels(turned ? &turned->forth : &still, down, 1, scale), look = inPixels(turned ? &turned->back : &still, down, scale, scale);
+    double seen[4] = { left - more, top - more, right + more, bottom + more };
+    Area whole = { (int)floor(seen[0] * scale) - 2, (int)floor(seen[1] * scale) - 2, (int)ceil(seen[2] * scale) + 2, (int)ceil(seen[3] * scale) + 2 };
+    boundsOnFlat(&forth, &seen[0], &seen[1], &seen[2], &seen[3]);
+    Area area = { (int)fmax(bounds.left, floor(seen[0]) - 1), (int)fmax(bounds.top, floor(seen[1]) - 1), (int)fmin(bounds.right, ceil(seen[2]) + 1), (int)fmin(bounds.bottom, ceil(seen[3]) + 1) };
+    if (turned && turned->clip) {
+        int cut[4] = { pixelAt(turned->clip->left, scale), pixelAt(turned->clip->top - down, scale), pixelAt(turned->clip->right, scale), pixelAt(turned->clip->bottom - down, scale) };
+        if (cut[0] > area.left) area.left = cut[0];
+        if (cut[1] > area.top) area.top = cut[1];
+        if (cut[2] < area.right) area.right = cut[2];
+        if (cut[3] < area.bottom) area.bottom = cut[3];
+    }
+    if (area.left >= area.right || area.top >= area.bottom) return next;
+    double from[4] = { area.left, area.top, area.right, area.bottom };
+    boundsOnFlat(&look, &from[0], &from[1], &from[2], &from[3]);
+    Area source = { (int)fmax(whole.left, floor(from[0]) - 2), (int)fmax(whole.top, floor(from[1]) - 2), (int)fmin(whole.right, ceil(from[2]) + 2), (int)fmin(whole.bottom, ceil(from[3]) + 2) };
+    if (source.left >= source.right || source.top >= source.bottom) return next;
+    Kept *kept = keptOf(veil->node);
+    if (!kept) return -1;
+    double across = (first->x - kept->x) * scale, along = (first->y - kept->y - down + kept->down) * scale;
+    int stepRight = (int)floor(across + 0.5), stepDown = (int)floor(along + 0.5);
+    if (!kept->picture.pixels || kept->picture.scale != scale || fabs(across - stepRight) > 0.01 || fabs(along - stepDown) > 0.01
+        || source.left < kept->area.left + stepRight || source.top < kept->area.top + stepDown || source.right > kept->area.right + stepRight || source.bottom > kept->area.bottom + stepDown) {
+        Area all = whole;
+        if ((double)(whole.right - whole.left) * (whole.bottom - whole.top) > KEPT_WHOLE) all = (Area){ (int)fmax(whole.left, source.left - KEPT_AROUND), (int)fmax(whole.top, source.top - KEPT_AROUND), (int)fmin(whole.right, source.right + KEPT_AROUND), (int)fmin(whole.bottom, source.bottom + KEPT_AROUND) };
+        if (!makeRoomToKeep(kept, all)) return -1;
+        Picture parts[2] = { partOf(picture, all), partOf(picture, all) };
+        int isMade = parts[0].pixels && parts[1].pixels, straight = straightVeil, isWhole = isWholeSeen;
+        Area bounds_ = bounds, window_ = window;
+        if (isMade) {
+            if (turned) within = turned;
+            straightVeil = number;
+            isWholeSeen = 1;
+            bounds = all;
+            for (int part = 0; part < 2; part++) {
+                for (int row = all.top; row < all.bottom; row++) { uint32_t *to = rowAt(&parts[part], row); for (int place = all.left; place < all.right; place++) to[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000); }
+                paintItems(page, veil->first, veil->end, number, depth + 1, scroll, &parts[part]);
+            }
+            filterPart(NULL, &parts[0], &parts[1], all, scale);
+            within = outer;
+            straightVeil = straight;
+            isWholeSeen = isWhole;
+            bounds = bounds_;
+            window = window_;
+            keep(kept, parts[0], all);
+            kept->x = first->x; kept->y = first->y; kept->down = down;
+            stepRight = stepDown = 0;
+        } else if (parts[0].pixels) freePart(&parts[0], all);
+        if (parts[1].pixels) freePart(&parts[1], all);
+        if (!isMade) return -1;
+    }
+    kept->uses++;
+    showKept(kept, &look, stepRight, stepDown, area, strength, picture);
+    return next;
 }
 
 // Something that is turned is drawn straight first, on black and on white, which tells how much is
@@ -522,7 +608,7 @@ static Flat inPixels(const Flat *flat, double scroll, double fromScale, double t
 static int paintTurned(const Page *page, int number, int depth, double scroll, const Picture *picture) {
     const Veil *veil = &page->veils[number];
     const Turned *turned = veil->node->turned, *outer = within;
-    int next = number + 1, scale = picture->scale, isHurried = turned->isMoving;
+    int next = number + 1, scale = picture->scale, isHurried = turned->isMoving || veil->node->style->isKept, isWhole = isWholeSeen;
     double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9, down = scroll, more = filterReach(veil->node->style->filters[0]);
     Area bounds_ = bounds, window_ = window;
     while (next < page->veilCount && page->veils[next].first < veil->end) next++;
@@ -575,6 +661,7 @@ static int paintTurned(const Page *page, int number, int depth, double scroll, c
         int straight = straightVeil;
         within = turned;
         straightVeil = number;
+        isWholeSeen = 0;
         bounds = source;
         for (int part = 0; part < 2; part++) {
             for (int row = source.top; row < source.bottom; row++) { uint32_t *to = rowAt(&parts[part], row); for (int place = source.left; place < source.right; place++) to[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000); }
@@ -583,6 +670,7 @@ static int paintTurned(const Page *page, int number, int depth, double scroll, c
         filterPart(NULL, &parts[0], &parts[1], source, fine);
         within = outer;
         straightVeil = straight;
+        isWholeSeen = isWhole;
         bounds = bounds_;
         window = window_;
         // Each pixel is the mean of a few places in it.
@@ -626,19 +714,24 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
             if (isSeen(&page->items[index], scroll, picture)) paintItem(page, &page->items[index], scroll, picture);
             continue;
         }
+        if (page->veils[veil].node && page->veils[veil].node->style->isKept && veil != straightVeil) {
+            int next = paintKept(page, veil, depth, scroll, picture);
+            if (next >= 0) { index = page->veils[veil].end - 1; veil = next; continue; }
+        }
         if (page->veils[veil].node && page->veils[veil].node->turned && veil != straightVeil) { index = page->veils[veil].end - 1; veil = paintTurned(page, veil, depth, scroll, picture); continue; }
+        int isWhole = isWholeSeen && veil == straightVeil;
         const Veil *one = &page->veils[veil++];
         const Style *style = one->node ? one->node->style : NULL;
         const Filter *filters = style ? style->filters[0] : NULL;
         const Item *box = NULL;
-        uint32_t strength = (uint32_t)(one->opacity * 255 + 0.5);
+        uint32_t strength = isWhole ? 255 : (uint32_t)(one->opacity * 255 + 0.5);
         Area area;
         index = one->end - 1;
         if (!strength || !findArea(page, one->first, one->end, filterReach(filters), scroll, picture, &area)) {
             while (veil < page->veilCount && page->veils[veil].first < one->end) veil++;
             continue;
         }
-        if (depth >= VEILS_WITHIN) { veil = paintItems(page, one->first, one->end, veil, depth + 1, scroll, picture); continue; }
+        if (depth >= VEILS_WITHIN || (strength == 255 && !filters && !(style && hasCover(style)))) { veil = paintItems(page, one->first, one->end, veil, depth + 1, scroll, picture); continue; }
         for (int place = one->first; one->node && place < one->end && !box; place++) if (page->items[place].node == one->node && page->items[place].kind <= ItemImage) box = &page->items[place];
         double top = box ? scrollFor(box, scroll) : scroll;
         uint8_t *cover = box && hasCover(style) ? coverFor(box, top, picture, area) : NULL;
@@ -695,18 +788,18 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     if (page->document) useFonts(page->document);
     bounds = area;
     openWindow();
-    fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
+    if (page->background >> 24 < 255) fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
     if (page->backdrop) paintBackdrop(page->backdrop, 0, -scroll, (double)picture->width / scale, page->height > height ? page->height : height, scroll, picture);
     paintItems(page, 0, page->count, 0, 0, scroll, picture);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 
-void paintPage(const Page *page, double scroll, const Picture *picture) { paintPart(page, scroll, picture, (Area){ 0, 0, picture->width, picture->height }); }
+void paintPage(const Page *page, double scroll, const Picture *picture) { beginKeeping(); paintPart(page, scroll, picture, (Area){ 0, 0, picture->width, picture->height }); }
 
 // MARK: - After scrolling
 
-#define REGION_LIMIT 8
+#define REGION_LIMIT 48
 typedef struct { Area list[REGION_LIMIT]; int count; } Regions;
 
 static void addRegion(Regions *regions, Area area, const Picture *picture) {
@@ -715,9 +808,17 @@ static void addRegion(Regions *regions, Area area, const Picture *picture) {
     if (area.right > picture->width) area.right = picture->width;
     if (area.bottom > picture->height) area.bottom = picture->height;
     if (area.left >= area.right || area.top >= area.bottom) return;
+    // With the one that becomes the least larger by it, if both together are hardly more to draw.
+    double least = 1e18, own = (double)(area.right - area.left) * (area.bottom - area.top);
+    int nearest = -1;
     for (int index = 0; index < regions->count; index++) {
-        Area *one = &regions->list[index];
-        if (regions->count < REGION_LIMIT && (area.left > one->right || area.right < one->left || area.top > one->bottom || area.bottom < one->top)) continue;
+        const Area *one = &regions->list[index];
+        int left = one->left < area.left ? one->left : area.left, top = one->top < area.top ? one->top : area.top, right = one->right > area.right ? one->right : area.right, bottom = one->bottom > area.bottom ? one->bottom : area.bottom;
+        double more = (double)(right - left) * (bottom - top) - (double)(one->right - one->left) * (one->bottom - one->top);
+        if (more < least) { least = more; nearest = index; }
+    }
+    if (nearest >= 0 && (regions->count == REGION_LIMIT || least <= own + 1600)) {
+        Area *one = &regions->list[nearest];
         if (area.left < one->left) one->left = area.left;
         if (area.top < one->top) one->top = area.top;
         if (area.right > one->right) one->right = area.right;
@@ -756,7 +857,7 @@ static int blurReach(const Page *page, double scroll, const Picture *picture, Ar
 typedef struct { uint32_t *pixels; int number; Area old; } Strip;       // pixels NULL: not in use. The number: which one from the top. old: in it, empty if all is right
 static struct { Strip list[STRIP_LIMIT]; int width, scale; } strips;
 
-void forgetAhead(void) { for (int index = 0; index < STRIP_LIMIT; index++) { free(strips.list[index].pixels); strips.list[index].pixels = NULL; } }
+void forgetAhead(void) { forgetKept(); for (int index = 0; index < STRIP_LIMIT; index++) { free(strips.list[index].pixels); strips.list[index].pixels = NULL; } }
 
 void forgetAheadAt(double left, double top, double right, double bottom) {
     int scale = strips.scale;
@@ -953,9 +1054,11 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     }
 }
 
-void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {
+Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {
     Regions regions = { .count = 0 };
     int scale = picture->scale;
+    Patch all = { picture->width, picture->height, 0, 0 };
+    beginKeeping();
     for (int index = 0; index < patches->count; index++) {
         const Patch *patch = &patches->list[index];
         addRegion(&regions, (Area){ pixelAt(patch->left, scale) - 2, pixelAt(patch->top, scale) - 2, pixelAt(patch->right, scale) + 2, pixelAt(patch->bottom, scale) + 2 }, picture);
@@ -963,8 +1066,11 @@ void paintPatches(const Page *page, double scroll, const Picture *picture, const
     for (int index = 0; index < regions.count; index++) {
         int reach = blurReach(page, scroll, picture, regions.list[index]);
         Regions one = { .list = { largerBy(regions.list[index], reach, picture) }, .count = 1 };
+        const Area *area = &one.list[0];
+        all = (Patch){ fmin(all.left, area->left), fmin(all.top, area->top), fmax(all.right, area->right), fmax(all.bottom, area->bottom) };
         paintRegions(page, scroll, picture, &one, reach);
     }
+    return all;
 }
 
 Scroller scrollerOf(const Page *page, double scroll, double height) {
