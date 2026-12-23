@@ -209,6 +209,25 @@ final class BrowserTests: DesktopTestCase {
         <a style="top: 370px" href="file:///etc/passwd">Secret</a>
         <script>addEventListener('scroll', () => document.title = 'Scrolled ' + scrollY)</script>
         """
+    /// The ways pages have of copying.
+    private static let copyPage = """
+        <!DOCTYPE html><title>Start</title>
+        <style>body { margin: 0; font: 16px sans-serif } body > * { position: absolute; left: 20px; width: 200px; height: 30px; box-sizing: border-box }</style>
+        <button style="top: 20px" onclick="navigator.clipboard.writeText('from writeText').then(() => document.title = 'One', e => document.title = e.name)">1</button>
+        <button style="top: 70px" onclick="navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob(['from write'], { type: 'text/plain' }) })]).then(() => document.title = 'Two', e => document.title = e.name)">2</button>
+        <button style="top: 120px" onclick="const t = document.createElement('textarea'); t.value = 'from a field'; document.body.append(t); t.select(); document.title = document.execCommand('copy') ? 'Three' : 'Failed'; t.remove()">3</button>
+        <button style="top: 170px" onclick="getSelection().selectAllChildren(words); document.title = document.execCommand('copy') ? 'Four' : 'Failed'">4</button>
+        <button style="top: 220px" onclick="document.addEventListener('copy', e => { e.clipboardData.setData('text/plain', 'from a listener'); e.preventDefault() }, { once: true }); document.title = document.execCommand('copy') ? 'Five' : 'Failed'">5</button>
+        <div style="top: 270px" id="words">from a selection</div>
+        <script>
+        (async () => {
+          let refused = document.execCommand('copy') ? 0 : 1;
+          await navigator.clipboard.writeText('unasked').catch(e => refused += e.name === 'NotAllowedError');
+          await webkit.messageHandlers.mach5Clipboard.postMessage('unasked').catch(() => refused++);
+          document.title = 'Refused ' + refused;
+        })();
+        </script>
+        """
     private static let file = Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 * 7 + $0 >> 8) })
 
     /// Answers every request with one of a few things.
@@ -221,6 +240,7 @@ final class BrowserTests: DesktopTestCase {
                 let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? "/"
                 let (kind, body): (String, Data) = switch path {
                 case "/file": ("application/octet-stream\r\nContent-Disposition: attachment; filename=\"some file.bin\"", Self.file)
+                case "/copy": ("text/html; charset=utf-8", Data(Self.copyPage.utf8))
                 case "/other": ("text/html", Data("<title>Other page</title>".utf8))
                 // Takes its time over every new size.
                 case "/busy": ("text/html", Data("<title>Busy</title><body style='background: pink'>Words<script>addEventListener('resize', () => { const end = performance.now() + 120; while (performance.now() < end); })</script>".utf8))
@@ -368,6 +388,31 @@ final class BrowserTests: DesktopTestCase {
         try wait("the smaller page is blank", computer) { Set(self.part(self.picture(computer), x: window.x + 20, y: window.y + self.toolbar + 20, width: 200, height: 200)).count > 10 }
         XCTAssertEqual(try self.window(first, computer).width, window.width - 200)
 
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+
+    /// A page's own copy buttons fill X51's clipboard and leave this Mac's alone.
+    func testWhatAPageCopiesGoesToX51() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, remembersVisits: false)
+        try startBrowser(address + "copy", computer)
+        func waitFor(_ title: String) throws { try wait("no window \(title)", computer) { try self.windows(computer).contains { $0.title == title } } }
+        try waitFor("Refused 3")
+        let window = try browser(computer)
+        try wait("the page is blank", computer) { Set(self.part(self.picture(computer), x: window.x + 20, y: window.y + self.toolbar + 20, width: 200, height: 200)).count > 10 }
+        XCTAssertFalse(try output(of: "cat /Home/.desktop/Clipboard", computer).contains("unasked"))
+        for (row, title, text) in [(0, "One", "from writeText"), (1, "Two", "from write"), (2, "Three", "from a field"), (3, "Four", "from a selection"), (4, "Five", "from a listener")] {
+            try use((window.x + 60, window.y + toolbar + 35 + row * 50), computer)
+            try waitFor(title)
+            try letPass(0.3, computer)
+            let kept = try output(of: "cat /Home/.desktop/Clipboard; echo", computer)
+            XCTAssertTrue(kept.split(whereSeparator: \.isNewline).contains { $0 == text }, "\(title): \(kept)")
+            XCTAssertNotEqual(NSPasteboard.general.string(forType: .string), text)
+        }
         try press(0x1A, command: true, computer)
         try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
     }

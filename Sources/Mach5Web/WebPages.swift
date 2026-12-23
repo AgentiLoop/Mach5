@@ -41,7 +41,7 @@ public enum WebPages {
 
 /// A page that this Mac's WebKit lays out and draws, in the glass or in a window outside every
 /// screen. X51 gets pictures of it and sends keys and clicks. Everything happens on the main thread.
-final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
     /// Never the key window, but it says so, or WebKit would show no caret and hold animations.
     private final class HiddenWindow: NSWindow {
         override var canBecomeKey: Bool { false }
@@ -52,6 +52,8 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     private static let largestDownload = 64 << 20
+    private static let largestCopy = 4 << 20     // CLIPBOARD_LIMIT
+    private static let copyingSeconds = 10.0    // after a click or a key
     private static let picturesPerSecond = 30.0
     private static let turnsWhileWhole = 15     // from one picture to the next when the glass shows the page itself
 
@@ -68,6 +70,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private var showing = Showing.nothing, hasPainted = false, isInSight = false
     private var isPhotographing = false, quietTurns = 0, turns = 0
     private var pointer = (x: 0, y: 0), eventNumber = 0
+    private var lastUse = -Double.infinity      // when the page was last clicked or typed in
     private var answer: ((Bool) -> Void)?
     private var downloads: [ObjectIdentifier: URL] = [:]
 
@@ -80,6 +83,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         web?.stopLoading()
         web?.navigationDelegate = nil
         web?.uiDelegate = nil
+        web?.configuration.userContentController.removeAllScriptMessageHandlers()
         pane?.close()
         hiddenWindow?.orderOut(nil)
         hiddenWindow?.contentView = nil
@@ -94,6 +98,8 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         let configuration = WKWebViewConfiguration(), frame = NSRect(x: 0, y: 0, width: width, height: height)
         configuration.websiteDataStore = remembersVisits ? .default() : .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(source: PageScripts.selectMenus, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "mach5Clipboard")
+        configuration.userContentController.addUserScript(WKUserScript(source: PageScripts.copying, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         if glass != nil { configuration.userContentController.addUserScript(WKUserScript(source: PageScripts.noDrags, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
         let web = PageView(frame: frame, configuration: configuration)
         self.web = web
@@ -189,6 +195,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard let web, let window else { return }
         pointer = (message.x, message.y)
         eventNumber += 1
+        if type == .leftMouseDown || type == .leftMouseUp { lastUse = ProcessInfo.processInfo.systemUptime }
         if type == .leftMouseDown, window.firstResponder !== web { window.makeFirstResponder(web) }
         guard let event = NSEvent.mouseEvent(with: type, location: inWindow(x: message.x, y: message.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: eventNumber, clickCount: type == .mouseMoved ? 0 : max(1, Int(message.value)),
@@ -227,6 +234,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             text = "\u{19}"
         }
         guard !text.isEmpty else { return }
+        lastUse = ProcessInfo.processInfo.systemUptime
         if window.firstResponder !== web { window.makeFirstResponder(web) }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -254,6 +262,17 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         case 4: web.evaluateJavaScript("document.execCommand('undo')")
         default: break
         }
+    }
+
+    /// What the page itself copies (PageScripts.copying). A page can also call this without
+    /// that script, so whether it may is asked here again.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let text = message.body as? String, text.utf8.count <= Self.largestCopy, ProcessInfo.processInfo.systemUptime - lastUse < Self.copyingSeconds else {
+            replyHandler(nil, "refused")
+            return
+        }
+        if !text.isEmpty { view.post(.copiedText, parts: Data(text.utf8)) }
+        replyHandler(true, nil)
     }
 
     // MARK: Pictures

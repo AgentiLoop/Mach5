@@ -3,6 +3,53 @@ enum PageScripts {
     /// A drag of this Mac's would take the mouse away from X51 with its button still down.
     static let noDrags = "addEventListener('dragstart', event => event.preventDefault(), true)"
 
+    /// What a page copies goes to X51's clipboard, not to this Mac's. That one holds text only.
+    /// As in WebKit itself, a page may only copy when it has just been clicked or typed in.
+    static let copying = """
+        (() => {
+          const handler = webkit.messageHandlers.mach5Clipboard;
+          const refusal = () => new DOMException('The page may not copy this now.', 'NotAllowedError');
+          const keep = text => handler.postMessage(text).then(() => undefined, () => { throw refusal(); });
+          const mayCopy = () => navigator.userActivation?.isActive ?? true;
+
+          if (globalThis.Clipboard) {
+            Clipboard.prototype.writeText = async function writeText(text) {
+              if (!mayCopy()) throw refusal();
+              await keep(String(text));
+            };
+            Clipboard.prototype.write = async function write(items) {
+              if (!mayCopy()) throw refusal();
+              const item = [...items].find(item => item.types.includes('text/plain'));
+              if (!item) throw refusal();
+              const text = await item.getType('text/plain');
+              await keep(typeof text === 'string' ? text : await text.text());
+            };
+          }
+
+          const execute = Document.prototype.execCommand;
+          Document.prototype.execCommand = function execCommand(command, ...rest) {
+            const name = String(command).toLowerCase();
+            if (name !== 'copy' && name !== 'cut') return execute.call(this, command, ...rest);
+            if (!mayCopy()) return false;
+            let active = this.activeElement;
+            while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+            const isField = /^(INPUT|TEXTAREA)$/.test(active?.tagName), selection = this.getSelection();
+            const start = selection?.anchorNode;
+            const target = isField ? active : (start?.nodeType === Node.TEXT_NODE ? start.parentElement : start) ?? this.body ?? this;
+            // The page may put something else in place of what is selected.
+            const event = new ClipboardEvent(name, { bubbles: true, cancelable: true, composed: true, clipboardData: new DataTransfer() });
+            const isPlain = target.dispatchEvent(event);
+            const text = !isPlain ? event.clipboardData.getData('text/plain')
+              : !isField ? String(selection ?? '')
+              : active.type === 'password' || active.selectionStart == null ? '' : active.value.substring(active.selectionStart, active.selectionEnd);
+            if (!text) return false;
+            keep(text).catch(() => {});
+            if (name === 'cut' && isPlain) execute.call(this, 'delete');
+            return true;
+          };
+        })();
+        """
+
     /// Ends once the page has drawn something of its own.
     static let firstPaint = """
         await new Promise(done => new PerformanceObserver(list => {
