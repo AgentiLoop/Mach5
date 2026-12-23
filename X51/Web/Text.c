@@ -112,10 +112,14 @@ unsigned nextCharacter(const char **text) {
 int isBlank(char character) { return character == ' ' || character == '\n' || character == '\t' || character == '\r' || character == '\f'; }
 
 int isAmong(const char *word, const char *words) {
-    size_t length = strlen(word);
-    if (!length) return 0;
-    for (const char *place = words; (place = strstr(place, word)); place += length)
-        if ((place == words || place[-1] == ' ') && (!place[length] || place[length] == ' ')) return 1;
+    if (!*word) return 0;
+    for (const char *place = words; *place;) {
+        size_t same = 0;
+        while (word[same] && place[same] == word[same]) same++;
+        if (!word[same] && (!place[same] || place[same] == ' ')) return 1;
+        while (*place && *place != ' ') place++;
+        while (*place == ' ') place++;
+    }
     return 0;
 }
 

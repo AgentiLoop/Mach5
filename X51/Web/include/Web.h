@@ -79,6 +79,7 @@ typedef struct Name {
     size_t length;
     int isAsked;                    // it is that of an attribute selectors ask about
     unsigned mark;                  // of the last restyling that was about it
+    int isHint;                     // of an attribute that says something about looks: 1, or -1 if not; 0: nobody has asked yet
     char text[];
 } Name;
 static inline Name *nameOf(const char *text) { return (Name *)(void *)(text - offsetof(Name, text)); }
@@ -123,6 +124,7 @@ typedef struct Node {
     int needsStyle;                 // it has come from somewhere else
     int hasOthers;                  // other things are in it now, and that is in the document's list
     unsigned styleChange;           // what was another about its style the last time it was made again
+    uint32_t around[8];             // a bit for every name of the elements around it, while styles are made
 } Node;
 
 typedef struct SheetSource {

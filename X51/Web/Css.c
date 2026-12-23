@@ -75,7 +75,7 @@ static const struct { const char *name, *usual; } aliases[] = {
     { "-webkit-mask", "mask" }, { "-webkit-mask-image", "mask-image" }, { "-webkit-mask-size", "mask-size" }, { "-webkit-mask-position", "mask-position" }, { "-webkit-mask-repeat", "mask-repeat" }, { "-webkit-clip-path", "clip-path" }
 };
 
-typedef struct Declaration { enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
+typedef struct Declaration { int hasVariables, isWord; enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
 
 enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly, TestScope };
 typedef struct Test {
@@ -88,13 +88,15 @@ typedef struct Test {
 // What one element must be, and how the one before in the selector is placed to it.
 typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; int generated; struct Selector *before; } Selector;    // generated: 1 before it, 2 after it
 typedef struct SelectorList { Selector *selector; int weight; struct SelectorList *next; } SelectorList;
-typedef struct Rule { const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
+#define NEEDED_LIMIT 3
+typedef struct Rule { int neededCount; uint8_t needed[NEEDED_LIMIT]; const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
 // Which elements a change of a name can be about: the element it is of, those in it, or those after it
-// and in them. Of these only the ones that have the name `key`, by which a rule is found; NULL: all.
+// and in them. Of these only the ones that have the name `key`, by which a rule is found; NULL: the ones
+// that are as the last part of `selector` says.
 #define REACHES_OWN 1
 #define REACHES_BELOW 2
 #define REACHES_BESIDE 4
-typedef struct Mention { const char *name, *key; unsigned kinds; struct Mention *next; } Mention;
+typedef struct Mention { const char *name, *key; const Selector *selector; unsigned kinds; struct Mention *next; } Mention;
 
 #define RULE_BUCKETS 4096
 #define MENTION_BUCKETS 1024
@@ -103,6 +105,7 @@ static struct Sheets { // for the document whose styles are being made
     double width, height, rootSize;
     Rule *rules[RULE_BUCKETS], *others;
     Mention *mentions[MENTION_BUCKETS];
+    struct Shared { const Style *around; Style *style; int count; const Declaration **declarations; } shared[256];    // styles that elements with the same rules in the same place have together
     const char *nameEmpty, *namePlace;      // what stands for these among the names: whether anything is in an element, and which one it is
     const SheetSource *source;      // that is read
     unsigned round;         // not 0: names that rules which are read now have as keys get this mark
@@ -584,7 +587,7 @@ int readColor(const char *text, uint32_t *color) {
         }
         return 1;
     }
-    for (size_t index = 0; index < sizeof namedColors / sizeof namedColors[0]; index++) if (isSameWord(text, namedColors[index].name)) { *color = 0xFF000000 | namedColors[index].color; return 1; }
+    for (size_t index = 0; index < sizeof namedColors / sizeof namedColors[0]; index++) if ((text[0] | 32) == namedColors[index].name[0] && isSameWord(text, namedColors[index].name)) { *color = 0xFF000000 | namedColors[index].color; return 1; }
     return 0;
 }
 
@@ -1138,7 +1141,7 @@ static void setInk(Style *style, const Style *around, enum Property property, co
     style->ink = ink;
 }
 
-static void apply(Style *style, const Style *around, enum Property property, const char *value);
+static void apply(Style *style, const Style *around, enum Property property, const char *value, int isWord);
 
 // A mask is said in the same words as what is behind an element.
 static void setMask(Style *style, enum Property property, const char *value) {
@@ -1146,18 +1149,19 @@ static void setMask(Style *style, enum Property property, const char *value) {
     Style other = plainStyle;
     if (style->mask) other.backdrop = *style->mask;
     other.font = style->font;
-    apply(&other, &plainStyle, alike[property - PropertyMask], value);
+    apply(&other, &plainStyle, alike[property - PropertyMask], value, 0);
     Backdrop *mask = take(sizeof *mask);
     *mask = other.backdrop;
     style->mask = mask;
 }
 
-static void apply(Style *style, const Style *around, enum Property property, const char *value) {
+// `isWord`: the value is one of those that every property knows.
+static void apply(Style *style, const Style *around, enum Property property, const char *value, int isWord) {
     double size = style->font.size;
     Amount amount;
     uint32_t color;
     if (property >= PropertyFill && property <= PropertyTextAnchor) { setInk(style, around, property, value); return; }
-    if (isAmong(value, "inherit initial unset revert revert-layer")) {
+    if (isWord) {
         if (*value == 'r') return;
         if (*value == 'i' && value[2] == 'h' && !properties[property].isInherited) style->takesOwn = 1;
         takeInherited(style, strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited) ? around : &plainStyle, property);
@@ -1329,6 +1333,8 @@ static Declaration *readDeclarations(const char *from, const char *end) {
                 // Words of CSS are the same in capitals; names of its variables are not.
                 int keepsCase = isCustom || declaration->property == PropertyContent || strncmp(name, "grid", 4) == 0 || findOutside(value, valueEnd, "-") < valueEnd || memchr(value, '(', (size_t)(valueEnd - value)) != NULL;
                 declaration->value = withoutNotes(keepsCase ? copyToPool(sheet.pool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd));
+                declaration->hasVariables = strstr(declaration->value, "var(") != NULL;
+                declaration->isWord = isAmong(declaration->value, "inherit initial unset revert revert-layer");
                 place = &declaration->next;
             }
         }
@@ -1452,38 +1458,54 @@ double widthFromSizes(const char *sizes) {
     return sheet.width;
 }
 
+// Those for which a rule without a name to be found by is: as its last part says. More of them than this are for all.
+#define KEYLESS_LIMIT 40
+static struct { const Selector *list[KEYLESS_LIMIT]; int count; } keyless;
+
 static Mention **mentionsOf(const char *name) { uintptr_t number = (uintptr_t)name >> 4; return &sheet.mentions[(number ^ number >> 7) % MENTION_BUCKETS]; }
 
-static void addMention(const char *name, const char *key, unsigned kind) {
+static void addMention(const char *name, const char *key, const Selector *subject, unsigned kind) {
     Mention **bucket = mentionsOf(name);
-    for (Mention *mention = *bucket; mention; mention = mention->next) if (mention->name == name && mention->key == key) { mention->kinds |= kind; return; }
+    for (Mention *mention = *bucket; mention; mention = mention->next) if (mention->name == name && mention->key == key && (key || mention->selector == subject)) { mention->kinds |= kind; return; }
     Mention *mention = take(sizeof *mention);
-    *mention = (Mention){ name, key, kind, *bucket };
+    *mention = (Mention){ name, key, subject, kind, *bucket };
     *bucket = mention;
 }
 
 static const char *askedName(const char *text) { const char *name = nameIn(sheet.document, text, strlen(text)); nameOf(name)->isAsked = 1; return name; }
 
 // Notes all names a selector asks about. `kind`: where the elements the rule is for are from the one the last part of it is about.
-static void addMentions(const Selector *selector, const char *key, unsigned kind) {
+static void addMentions(const Selector *selector, const char *key, const Selector *subject, unsigned kind) {
     for (; selector; selector = selector->before) {
-        for (int index = 0; index < selector->classCount; index++) addMention(selector->classes[index], key, kind);
-        if (selector->identity) addMention(selector->identity, key, kind);
+        for (int index = 0; index < selector->classCount; index++) addMention(selector->classes[index], key, subject, kind);
+        if (selector->identity) addMention(selector->identity, key, subject, kind);
         for (const Test *test = selector->tests; test; test = test->next) switch (test->kind) {
-        case TestLink: addMention(askedName("href"), key, kind); break;
-        case TestEmpty: addMention(sheet.nameEmpty, key, kind); break;
-        case TestNth: case TestNthLast: addMention(sheet.namePlace, key, kind); break;
-        case TestChecked: addMention(askedName("checked"), key, kind); break;
-        case TestDisabled: case TestEnabled: addMention(askedName("disabled"), key, kind | REACHES_BELOW); break;    // of a fieldset it goes for what is in it
-        case TestRequired: addMention(askedName("required"), key, kind); break;
-        case TestReadOnly: addMention(askedName("readonly"), key, kind); addMention(askedName("disabled"), key, kind | REACHES_BELOW); break;
-        case TestAny: case TestNone: for (const SelectorList *one = test->list; one; one = one->next) addMentions(one->selector, key, kind); break;
-        default: if (test->name) addMention(test->name, key, kind); break;
+        case TestLink: addMention(askedName("href"), key, subject, kind); break;
+        case TestEmpty: addMention(sheet.nameEmpty, key, subject, kind); break;
+        case TestNth: case TestNthLast: addMention(sheet.namePlace, key, subject, kind); break;
+        case TestChecked: addMention(askedName("checked"), key, subject, kind); break;
+        case TestDisabled: case TestEnabled: addMention(askedName("disabled"), key, subject, kind | REACHES_BELOW); break;    // of a fieldset it goes for what is in it
+        case TestRequired: addMention(askedName("required"), key, subject, kind); break;
+        case TestReadOnly: addMention(askedName("readonly"), key, subject, kind); addMention(askedName("disabled"), key, subject, kind | REACHES_BELOW); break;
+        case TestAny: case TestNone: for (const SelectorList *one = test->list; one; one = one->next) addMentions(one->selector, key, subject, kind); break;
+        default: if (test->name) addMention(test->name, key, subject, kind); break;
         }
         if (!selector->before) return;
         int isBeside = selector->relation == '+' || selector->relation == '~';
-        if (isBeside) addMention(sheet.namePlace, key, kind);     // others may come between them
+        if (isBeside) addMention(sheet.namePlace, key, subject, kind);     // others may come between them
         kind = isBeside ? REACHES_BESIDE : REACHES_BELOW;
+    }
+}
+
+static unsigned bitOf(const char *name) { uint32_t number = (uint32_t)((uintptr_t)name >> 4) * 2654435761u; return number >> 24; }
+
+// Names that elements around the one it is for must have. Whether they do is quickly seen from a few bits.
+static void noteNeeded(Rule *rule) {
+    for (const Selector *part = rule->selector; part->before; part = part->before) {
+        const Selector *around = part->before;
+        if (part->relation == '+' || part->relation == '~') continue;      // that one is beside it
+        const char *name = around->identity ? around->identity : around->classCount ? around->classes[0] : around->name;
+        if (name && rule->neededCount < NEEDED_LIMIT) rule->needed[rule->neededCount++] = (uint8_t)bitOf(name);
     }
 }
 
@@ -1500,8 +1522,9 @@ static void addRules(const char *from, const char *end, Declaration *declaration
         rule->weight = one->weight + (sheet.isUsual ? 0 : 0x1000000);
         rule->source = sheet.source;
         rule->number = sheet.ruleCount++;
-        addMentions(selector, key, REACHES_OWN);
-        if (sheet.round) { if (key) nameOf(key)->mark = sheet.round; else sheet.hasAnyKey = 1; }
+        addMentions(selector, key, selector, REACHES_OWN);
+        noteNeeded(rule);
+        if (sheet.round) { if (key) nameOf(key)->mark = sheet.round; else if (keyless.count < KEYLESS_LIMIT) keyless.list[keyless.count++] = selector; else sheet.hasAnyKey = 1; }
         rule->next = *bucket;
         *bucket = rule;
     }
@@ -1556,7 +1579,10 @@ static int compareFound(const void *left, const void *right) {
 // Those in the list that are for elements with this name, class or id.
 static void findRules(const Node *node, const Rule *rule, const char *key, int generated) {
     for (; rule; rule = rule->next) {
-        if (rule->key != key || (generated && rule->selector->generated != generated) || !matches(node, rule->selector)) continue;
+        if (rule->key != key) continue;
+        int isInside = 1;
+        for (int index = 0; index < rule->neededCount; index++) isInside &= node->around[rule->needed[index] >> 5] >> (rule->needed[index] & 31) & 1;
+        if (!isInside || (generated && rule->selector->generated != generated) || !matches(node, rule->selector)) continue;
         if (rule->selector->generated == generated) addFound(rule->declarations, rule->weight, rule->source ? (int64_t)rule->source->position << 32 | rule->number : rule->number);
         else foundGenerated |= rule->selector->generated;
     }
@@ -1575,14 +1601,34 @@ static void findAllRules(const Node *node, int generated) {
     }
 }
 
+// What an element is in, for those in it. It is found anew on the way down.
+static void addAround(uint32_t bits[8], const Node *node) {
+    unsigned bit = bitOf(node->name);
+    bits[bit >> 5] |= 1u << (bit & 31);
+    if (node->identity) { bit = bitOf(node->identity); bits[bit >> 5] |= 1u << (bit & 31); }
+    for (int index = 0; index < node->classCount; index++) { bit = bitOf(node->classes[index]); bits[bit >> 5] |= 1u << (bit & 31); }
+}
+static void findAround(Node *node, int isKnown) { // isKnown: of its parent it was found on this way
+    memset(node->around, 0, sizeof node->around);
+    if (isKnown) { memcpy(node->around, node->parent->around, sizeof node->around); addAround(node->around, node->parent); return; }
+    for (const Node *around = node->parent; around; around = around->parent) addAround(node->around, around);
+}
+
+static int isHint(const char *name) {
+    static const char hints[] = "bgcolor color text align valign nowrap clear cellspacing border width height size face type "
+        "fill fill-opacity fill-rule clip-rule stroke stroke-opacity stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset text-anchor stop-color stop-opacity clip-path mask filter opacity transform display visibility overflow font font-size font-family font-weight font-style letter-spacing";
+    Name *known = nameOf(name);
+    if (!known->isHint) known->isHint = isAmong(name, hints) ? 1 : -1;
+    return known->isHint > 0;
+}
+
 // What the attributes of old pages say about looks: more than the usual, less than a style sheet.
 static void addHints(const Node *node) {
     Buffer text = { 0 };
     for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next) {
-        const char *name = attribute->name, *value = attribute->value, *property = NULL;
+        const char *name = attribute->name, *value = attribute->value, *property = NULL, *before = "", *after = "";
+        if (!isHint(name) || (!*value && strcmp(name, "nowrap") != 0)) continue;
         size_t digits = strspn(value, "0123456789"), hexadecimal = strspn(value, "0123456789abcdefABCDEF");
-        const char *before = "", *after = "";
-        if (!*value && strcmp(name, "nowrap") != 0) continue;
         if (node->isSvg) { // in a drawing most of it is said so
             static const char said[] = "fill fill-opacity fill-rule clip-rule stroke stroke-opacity stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset text-anchor stop-color stop-opacity clip-path mask filter opacity transform color display visibility overflow font font-size font-family font-weight font-style letter-spacing";
             int isSize = strcmp(node->name, "svg") == 0 && isAmong(name, "width height") && !(node->parent && node->parent->isSvg);
@@ -1668,13 +1714,13 @@ static int fillVariables(const char *value, const Customs *customs, Buffer *fill
 
 static void applyFound(Style *style, const Style *around, const Declaration *declaration) {
     sheet.base = declaration->base;
-    if (!strstr(declaration->value, "var(")) { apply(style, around, declaration->property, declaration->value); return; }
+    if (!declaration->hasVariables) { apply(style, around, declaration->property, declaration->value, declaration->isWord); return; }
     Buffer filled = { 0 };
     if (fillVariables(declaration->value, style->customs, &filled, 0) && filled.length) {
         const char *value = filled.bytes;
         while (isBlank(*value)) value++;
         while (filled.length && isBlank(filled.bytes[filled.length - 1])) filled.bytes[--filled.length] = 0;
-        if (*value) apply(style, around, declaration->property, value);
+        if (*value) apply(style, around, declaration->property, value, isAmong(value, "inherit initial unset revert revert-layer"));
     }
     freeBuffer(&filled);
 }
@@ -1682,9 +1728,15 @@ static void applyFound(Style *style, const Style *around, const Declaration *dec
 // The style that follows from the rules that were found.
 static Style *makeStyle(const Style *around) {
     Style *style = take(sizeof *style);
-    *style = plainStyle;
     memcpy(style, around, offsetof(Style, display));    // what it gets from around it is first in a style
-    if (foundCount > 1) qsort(found, (size_t)foundCount, sizeof *found, compareFound);
+    memcpy((char *)style + offsetof(Style, display), (const char *)&plainStyle + offsetof(Style, display), sizeof *style - offsetof(Style, display));
+    if (foundCount > 32) qsort(found, (size_t)foundCount, sizeof *found, compareFound);
+    else for (int index = 1; index < foundCount; index++) {
+        Found one = found[index];
+        int place = index;
+        for (; place > 0 && compareFound(&found[place - 1], &one) > 0; place--) found[place] = found[place - 1];
+        found[place] = one;
+    }
     // Variables first, then the font's size, which other lengths depend on.
     int customCount = 0;
     for (int index = 0; index < foundCount; index++) customCount += found[index].declaration->property == PropertyCustom;
@@ -1706,6 +1758,24 @@ static Style *makeStyle(const Style *around) {
     }
     if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) style->decoration = 0;
     if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
+    return style;
+}
+
+// The same for an element without looks of its own: others beside it often have the same rules.
+static Style *sharedStyle(const Style *around) {
+    uint32_t hash = (uint32_t)((uintptr_t)around >> 4);
+    for (int index = 0; index < foundCount; index++) hash = (hash ^ (uint32_t)((uintptr_t)found[index].declaration >> 4)) * 16777619u;
+    struct Shared *shared = &sheet.shared[(hash ^ hash >> 15) % 256];
+    if (shared->style && shared->around == around && shared->count == foundCount) {
+        int same = 0;
+        while (same < foundCount && shared->declarations[same] == found[same].declaration) same++;
+        if (same == foundCount) return shared->style;
+    }
+    const Declaration **declarations = take((size_t)(foundCount + 1) * sizeof *declarations);
+    int count = foundCount;
+    for (int index = 0; index < count; index++) declarations[index] = found[index].declaration;
+    Style *style = makeStyle(around);
+    *shared = (struct Shared){ around, style, count, declarations };
     return style;
 }
 
@@ -1759,9 +1829,10 @@ static void styleElement(Node *node, const Style *around) {
     const char *own = attributeOf(node, "style");
     foundGenerated = 0;
     findAllRules(node, 0);
+    int count = foundCount;
     addHints(node);
     if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
-    node->style = makeStyle(around);
+    node->style = foundCount == count ? sharedStyle(around) : makeStyle(around);
     if (!node->parent) sheet.rootSize = node->style->font.size;
     for (int which = 0; which < 2; which++) {
         if (node->generated[which]) node->generated[which]->style = NULL;
@@ -1773,7 +1844,8 @@ static void styleElement(Node *node, const Style *around) {
 #define CHANGED_OWN 2
 
 static int haveSameCustoms(const Customs *one, const Customs *other) {
-    if (!one || !other || one->outer != other->outer || one->mask != other->mask) return one == other;
+    if (one == other) return 1;
+    if (!one || !other || one->outer != other->outer || one->mask != other->mask) return 0;
     return memcmp(one->slots, other->slots, (one->mask + 1) * sizeof *one->slots) == 0;
 }
 
@@ -1801,6 +1873,11 @@ static int hasMark(const Node *node, unsigned round) {
     return 0;
 }
 
+static int isKeyless(const Node *node) {
+    for (int index = 0; index < keyless.count; index++) if (matchesAlone(node, keyless.list[index])) return 1;
+    return 0;
+}
+
 // Goes through `top` and what is in it. Styles are made again for those that have a name with the mark
 // of this round (0: none), or all if `isAll`; for `top` if `isTop`; for new ones; and for those that get
 // something from the element around them that is another now.
@@ -1811,13 +1888,14 @@ static void restyleWithin(Node *top, unsigned round, int isAll, int isTop) {
             if (around || node->needsStyle || !node->style) { node->style = node->parent->style; node->needsStyle = 0; sheet.document->wantsLayout = 1; }
             continue;
         }
-        int isWanted = isAll || (isTop && node == top) || node->needsStyle || !node->style || around & CHANGED_INHERITED || (around && node->style->takesOwn) || (round && hasMark(node, round));
+        int isWanted = isAll || (isTop && node == top) || node->needsStyle || !node->style || around & CHANGED_INHERITED || (around && node->style->takesOwn) || (round && (hasMark(node, round) || isKeyless(node)));
+        findAround(node, node != top);
         node->styleChange = isWanted ? styleAgain(node) : 0;
         if (node->styleChange) sheet.document->wantsLayout = 1;
     }
 }
 
-static unsigned newRound(void) { static unsigned round; if (!++round) round = 1; return round; }
+static unsigned newRound(void) { static unsigned round; keyless.count = 0; if (!++round) round = 1; return round; }
 
 // Marks the names by which the rules are found that ask about `name`, for those of the elements that are at
 // `kinds` from it. Whether there are any; *isAll: there is one without such a name.
@@ -1826,7 +1904,9 @@ static int markMentioned(const char *name, unsigned kinds, unsigned round, int *
     for (const Mention *mention = *mentionsOf(name); mention; mention = mention->next) {
         if (mention->name != name || !(mention->kinds & kinds)) continue;
         count++;
-        if (mention->key) nameOf(mention->key)->mark = round; else *isAll = 1;
+        if (mention->key) nameOf(mention->key)->mark = round;
+        else if (keyless.count < KEYLESS_LIMIT && name != sheet.namePlace && name != sheet.nameEmpty) keyless.list[keyless.count++] = mention->selector;   // but not for what depends on its place
+        else *isAll = 1;
     }
     return count > 0;
 }
@@ -1835,6 +1915,7 @@ static void restyleBeside(Node *node, unsigned round, int isAll) { for (Node *ot
 
 static void restyleFor(const NodeChange *change) {
     Node *node = change->node;
+    for (const Node *around = node->parent; around; around = around->parent) if (around->needsStyle) return;       // it is new with all that is in it, and gets its style with that
     int isAll = 0;
     unsigned round = newRound();
     if (change->kind == ChangeAny) { restyleWithin(node, 0, 1, 1); restyleBeside(node, 0, 1); return; }
@@ -1919,9 +2000,11 @@ static int areSheetsFor(const Document *document, double width, double height) {
 
 static void styleAll(Document *document) {
     emptyPool(&document->stylePool);
+    memset(sheet.shared, 0, sizeof sheet.shared);
     sheet.pool = &document->stylePool;
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
         sheet.base = NULL;
+        if (node->kind == NodeElement) findAround(node, node->parent != NULL);
         if (node->kind == NodeElement) styleElement(node, node->parent ? node->parent->style : &plainStyle); else node->style = node->parent->style;
         node->needsStyle = 0;
     }
@@ -1967,6 +2050,7 @@ Style *styleUnder(Node *node, const Style *around, Pool *pool) {
     const char *own = attributeOf(node, "style");
     Pool *before = sheet.pool;
     sheet.pool = pool;
+    findAround(node, 0);
     findAllRules(node, 0);
     addHints(node);
     if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
