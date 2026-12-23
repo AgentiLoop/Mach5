@@ -1,4 +1,5 @@
-// dock: every program in /Apps on a shelf at the bottom of the screen, the most used first.
+// dock: every program in /Apps on a shelf at the bottom of the screen: Files at the
+// left, always, then the most used first.
 //
 // A program earns points while someone works in it and for being started here. When it has
 // clearly more than its neighbour it rises out of the shelf, passes over it and settles in
@@ -110,6 +111,8 @@ static void moveItem(int position, int isRising, uint32_t now) {
 }
 
 static int belongsBefore(const Item *item, const Item *other) {
+    if (strcmp(item->name, "Files") == 0) return 1;
+    if (strcmp(other->name, "Files") == 0) return 0;
     if (systemSettings.dockIsByName) return strcmp(item->name, other->name) < 0;
     return item->points > other->points * 1.05 + 2;
 }

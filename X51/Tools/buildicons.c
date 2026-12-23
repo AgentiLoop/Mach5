@@ -119,16 +119,6 @@ static void drawProgram(void) {
     }
 }
 
-static void drawFiles(void) {
-    tile(0xF0B45C, 0x8A4B1C);
-    box(11, 11, 42, 41, 6, paint(0x2A1606, 0.75), paint(0x2A1606, 0.75));
-    for (int drawer = 0; drawer < 3; drawer++) {
-        double y = 13.5 + drawer * 12.6;
-        box(13.5, y, 37, 10.6, 3, paint(0xFFF3DC, 1), paint(0xE8C48C, 1));
-        box(26, y + 3.6, 12, 3.4, 1.7, paint(0x7A451C, 1), paint(0x7A451C, 1));
-    }
-}
-
 static void drawFolder(void) {
     memset(picture, 0, sizeof picture);
     box(5, 13, 54, 43, 7, paint(0x000000, 0.35), paint(0x000000, 0.45));
@@ -236,7 +226,7 @@ static void drawStrataSphere(void) { // a globe made of layers, with one more ar
 
 static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
-    { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
+    { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }
 };

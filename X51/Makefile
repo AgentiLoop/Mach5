@@ -77,6 +77,7 @@ $(BUILD)/Icons/Program: $(BUILD)/buildicons $(BUILD)/buildemblem
 	@rm -rf $(@D) && mkdir -p $(@D)
 	$(BUILD)/buildemblem $(@D)/X51 64 47
 	$(BUILD)/buildemblem $(@D)/X512x 128 47
+	cp $(@D)/X51 $(@D)/Files && cp $(@D)/X512x $(@D)/Files2x
 	$< $(@D)
 # The Mac app's icon, in every size the Mac shows it.
 $(BUILD)/Mach5.icns: $(BUILD)/buildemblem
