@@ -27,19 +27,23 @@ public struct PortholeMessage: Sendable {
 
     public var text: String { String(decoding: body, as: UTF8.self) }
 
-    init?(bytes: [UInt8]) {
-        func word(_ index: Int) -> UInt32 { (0..<4).reduce(0) { $0 << 8 | UInt32(bytes[index * 4 + $1]) } }
+    init?(bytes: [UInt8], isLittleEndian: Bool = false) {
+        func word(_ index: Int) -> UInt32 {
+            let value = (0..<4).reduce(UInt32(0)) { $0 << 8 | UInt32(bytes[index * 4 + $1]) }
+            return isLittleEndian ? value.byteSwapped : value
+        }
         func number(_ index: Int) -> Int { Int(Int32(bitPattern: word(index))) }
         guard bytes.count == Self.byteCount, let kind = Kind(rawValue: word(0)), kind.rawValue < Kind.title.rawValue, word(6) <= Self.longestBody else { return nil }
         self.init(kind, value: word(1), x: number(2), y: number(3), width: number(4), height: number(5),
                   body: Data(bytes[Self.headerBytes..<Self.headerBytes + Int(word(6))]))
+        if isLittleEndian && kind == .place { for index in stride(from: 1, to: body.count, by: 2) { body.swapAt(index - 1, index) } }   // 16-bit numbers
         pictureAddress = word(8)
         bytesPerRow = word(9)
     }
 
-    var bytes: [UInt8] {
+    func bytes(isLittleEndian: Bool = false) -> [UInt8] {
         let words = [kind.rawValue, value] + [x, y, width, height, body.count].map { UInt32(bitPattern: Int32(truncatingIfNeeded: $0)) }
-        var result = words.flatMap { word in (0..<4).map { UInt8(truncatingIfNeeded: word >> (24 - 8 * $0)) } }
+        var result = words.map { isLittleEndian ? $0.byteSwapped : $0 }.flatMap { word in (0..<4).map { UInt8(truncatingIfNeeded: word >> (24 - 8 * $0)) } }
         result += [UInt8](repeating: 0, count: Self.headerBytes - result.count)
         result += body
         return result + [UInt8](repeating: 0, count: Self.byteCount - result.count)
@@ -231,7 +235,7 @@ public final class Porthole: RegisterDevice {
         case 0x14:
             let message = views[value]?.takeMessage()
             hasReceived = message != nil
-            if let message { bus.writeDMA(messageAddress, bytes: message.bytes[...]) }
+            if let message { bus.writeDMA(messageAddress, bytes: message.bytes(isLittleEndian: bus.isLittleEndian)[...]) }
         case 0x20: if value & 1 != 0 { lock.withLock { hasArrivals = false } }
         case 0x24: interruptEnabled = value & 1 != 0
         default: break
@@ -240,7 +244,7 @@ public final class Porthole: RegisterDevice {
 
     private func send(to number: UInt32) {
         guard let view = views[number], Int(messageAddress) + PortholeMessage.byteCount <= bus.ramSize,
-              let message = PortholeMessage(bytes: bus.readDMA(messageAddress, count: PortholeMessage.byteCount)) else { return }
+              let message = PortholeMessage(bytes: bus.readDMA(messageAddress, count: PortholeMessage.byteCount), isLittleEndian: bus.isLittleEndian) else { return }
         if message.kind == .takePicture { view.takePicture(message, into: bus) } else { view.onMessage?(message) }
     }
 }

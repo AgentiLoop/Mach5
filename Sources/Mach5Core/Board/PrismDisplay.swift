@@ -108,7 +108,9 @@ public final class PrismDisplay: RegisterDevice {
         case 0x20: pointerX = value
         case 0x24: pointerY = value
         case 0x28: pointerHotSpot = value
-        case 0x2C: pointerImageAddress = value
+        case 0x2C:
+            pointerImageAddress = value
+            bus.touched(Int(value), pointerSize * pointerSize * 4)      // a processor of the Mac's own wrote it unseen
         case 0x30: pointerEnabled = value & 1 != 0
         case 0x34: if Int(value) < sizes.count { sizeNumber = Int(value) }
         case 0x3C: if Self.pointerImageSizes.contains(Int(value)) { pointerSize = Int(value) }
@@ -137,13 +139,17 @@ public final class PrismDisplay: RegisterDevice {
         guard commandCount > 0 else { return }
         guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
               Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
+        let isLittleEndian = bus.isLittleEndian
         for index in 0..<commandCount {
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
-            func word(_ number: Int) -> UInt32 { UInt32(bigEndian: words.loadUnaligned(fromByteOffset: number * 4, as: UInt32.self)) }
-            /// Two signed 16-bit halves of one word.
+            func word(_ number: Int) -> UInt32 {
+                let stored = words.loadUnaligned(fromByteOffset: number * 4, as: UInt32.self)
+                return isLittleEndian ? UInt32(littleEndian: stored) : UInt32(bigEndian: stored)
+            }
+            /// Two signed 16-bit numbers in the place of one word.
             func pair(_ number: Int) -> (Int32, Int32) {
-                let value = Int32(bitPattern: word(number))
-                return (value >> 16, Int32(Int16(truncatingIfNeeded: value)))
+                let value = Int32(bitPattern: word(number)), upper = value >> 16, lower = Int32(Int16(truncatingIfNeeded: value))
+                return isLittleEndian ? (lower, upper) : (upper, lower)
             }
             var command = PrismCommand()
             command.operation = word(0)

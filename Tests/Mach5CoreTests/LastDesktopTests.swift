@@ -6,11 +6,12 @@ final class LastDesktopTests: DesktopTestCase {
     /// As when the Mac's app is quit: the computer runs on for a moment and is gone. Another one starts from its volume.
     private func quitAndStart(_ computer: Mach5Computer, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         try computer.run(Mach5Computer.coreFrequency * 7 / 2)
+        computer.discardProcessor()
         let left = try XCTUnwrap(disk), copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: left, to: copy)
         try FileManager.default.removeItem(at: left)
         disk = copy
-        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
+        let build = Self.buildFolder
         let next = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
         try next.storage.attach(image: copy)
         next.compilesBlocks = true

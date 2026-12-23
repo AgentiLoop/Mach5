@@ -36,6 +36,9 @@ public final class MemoryBus {
     /// Main memory and, right after it, video memory.
     public let ramSize: Int
     public let rom: [UInt8]
+    /// How the processor keeps numbers in memory, and so the lists and messages it hands to the
+    /// devices. Pixels and sounds are bytes in one order for all.
+    var isLittleEndian = false
     let romPointer: UnsafeMutablePointer<UInt8>
     public private(set) var writeGeneration: UInt64 = 0
     private var reservationBlock: UInt32?

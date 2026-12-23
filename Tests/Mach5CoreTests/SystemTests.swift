@@ -6,8 +6,7 @@ import XCTest
 final class SystemTests: XCTestCase {
     private var diskCopies: [URL] = []
 
-    private static let buildFolder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("X51/Build")
+    private static let buildFolder = DesktopTestCase.buildFolder
 
     override func tearDown() { for copy in diskCopies { try? FileManager.default.removeItem(at: copy) } }
 

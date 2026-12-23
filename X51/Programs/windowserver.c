@@ -869,7 +869,7 @@ static void loadSound(Sound *sound, const char *path) {
 }
 
 static void playSound(const Sound *sound) {
-    uint32_t start = ((const uint32_t *)sound->bytes)[1];   // after the header, which says where it ends
+    uint32_t start = bigEndian(((const uint32_t *)sound->bytes)[1]);   // after the header, which says where it ends
     if (sound->byteCount > (ssize_t)start) write(soundDevice, sound->bytes + start, (size_t)sound->byteCount - start);
 }
 
@@ -915,7 +915,7 @@ static int isInside(const DeskWindow *window, int x, int y) { return x >= window
 
 static int isSolidAt(const DeskWindow *window, int x, int y) {
     int scale = window->contents.scale;
-    return !isPanel(window) || ((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale] >> 24 >= WINDOW_SOLID;
+    return !isPanel(window) || bigEndian(((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale]) >> 24 >= WINDOW_SOLID;
 }
 
 static DeskWindow *windowAt(int x, int y) {
@@ -1090,8 +1090,9 @@ static void tellEveryone(const struct WindowMessage *message) {
 }
 
 static void prepareBackdrop(void) {
+    struct X51SystemInformation system;
     drawBackdrop(&backdrop, systemSettings.backdrop);
-    drawText(&textFont, &backdrop, 24, backdrop.height - 40, "Mach5  PowerPC 750", 0xFFFFFFFF);
+    if (x51SystemInformation(&system) == 0) drawText(&textFont, &backdrop, 24, backdrop.height - 40, system.machine, 0xFFFFFFFF);
     damage((Rectangle){ 0, 0, glass.width, glass.height });
 }
 
@@ -1458,7 +1459,7 @@ static void setPointerImage(void) {
         for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + (near % 3 - 1) * scale, row + (near / 3 - 1) * scale); if (coverage > edge) edge = coverage; }
         int light = edge * (255 - inside) / 255, alpha = light + inside;
         int shade = light + inside * 24 / 255;
-        image.pixels[row * size + column] = (uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade;
+        image.pixels[row * size + column] = bigEndian((uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade);
     }
     int status = x51ControlDisplay(X51DisplaySetPointerImage, (uintptr_t)&image);
     if (status < 0) stopWith("pointer", status);

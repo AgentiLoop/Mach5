@@ -1,6 +1,6 @@
 Welcome to X51.
 
-This is the Mach5, a PowerPC 750 computer of its own design, and X51 is
+This is the Mach5, a computer of its own design, and X51 is
 the system written for it. Nothing here came from anywhere else.
 
 Your files live on a Strata volume. It never writes over what is there:

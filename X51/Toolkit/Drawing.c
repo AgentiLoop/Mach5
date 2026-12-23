@@ -151,9 +151,9 @@ void drawLine(const Surface *target, double fromX, double fromY, double toX, dou
             if (squared >= reach * reach) continue;
             double coverage = width / 2 + 0.5 - sqrt(squared);
             if (coverage <= 0) continue;
-            uint32_t strength = coverage >= 1 ? 255 : (uint32_t)(coverage * 255), kept = 255 - (color >> 24) * strength / 255, mixed = 0;
-            for (int shift = 0; shift < 32; shift += 8) mixed |= ((color >> shift & 255) * strength / 255 + (*pixel >> shift & 255) * kept / 255) << shift;
-            *pixel = mixed;
+            uint32_t strength = coverage >= 1 ? 255 : (uint32_t)(coverage * 255), kept = 255 - (color >> 24) * strength / 255, under = bigEndian(*pixel), mixed = 0;
+            for (int shift = 0; shift < 32; shift += 8) mixed |= ((color >> shift & 255) * strength / 255 + (under >> shift & 255) * kept / 255) << shift;
+            *pixel = bigEndian(mixed);
         }
     }
 }
@@ -181,11 +181,18 @@ static void measureGlyphs(Font *font) {
     for (int digit = '0'; digit <= '9'; digit++) font->advance[digit] = (uint8_t)widestDigit; // numbers that change do not move
 }
 
+// The first words of a font's or an icon's file.
+static int readHeader(int descriptor, void *header, size_t byteCount) {
+    if (read(descriptor, header, byteCount) != (ssize_t)byteCount) return 0;
+    for (uint32_t *word = header; byteCount; word++, byteCount -= sizeof *word) *word = bigEndian(*word);
+    return 1;
+}
+
 static int readFont(Font *font, const char *path, int scale) {
     struct FontHeader header;
     int descriptor = open(path, O_RDONLY), status = -X51ErrorInvalid;
     if (descriptor < 0) return -errno;
-    if (read(descriptor, &header, sizeof header) == sizeof header && header.identifier == 0x464F4E54 && header.cellWidth && header.cellWidth <= 64
+    if (readHeader(descriptor, &header, sizeof header) && header.identifier == 0x464F4E54 && header.cellWidth && header.cellWidth <= 64
         && header.cellHeight && header.cellHeight <= 128 && header.firstCharacter == 32 && header.characterCount && header.characterCount <= 95) {
         font->cellWidth = (int)header.cellWidth; font->cellHeight = (int)header.cellHeight;
         font->firstCharacter = (int)header.firstCharacter; font->characterCount = (int)header.characterCount;
@@ -262,7 +269,7 @@ static Surface readIcon(const char *name, int scale) {
     snprintf(path, sizeof path, "/System/Icons/%s%s", name, scale == 2 ? "2x" : "");
     int descriptor = open(path, O_RDONLY);
     if (descriptor < 0) return icon;
-    if (read(descriptor, header, sizeof header) == sizeof header && header[0] == 0x49434F4E && header[1] && header[1] <= 256 && header[2] && header[2] <= 256) {
+    if (readHeader(descriptor, header, sizeof header) && header[0] == 0x49434F4E && header[1] && header[1] <= 256 && header[2] && header[2] <= 256) {
         icon = createSurfaceAt((int)header[1] / scale, (int)header[2] / scale, 4, scale);
         int byteCount = (int)(header[1] * header[2] * 4);
         if (icon.memory && read(descriptor, icon.memory, (size_t)byteCount) != byteCount) releaseSurface(&icon);

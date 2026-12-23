@@ -7,6 +7,16 @@
 #include <stdint.h>
 #include "X51Errors.h"
 
+// A pixel in memory is the bytes alpha, red, green, blue on every processor, and numbers in the
+// system's own files are big-endian. This turns such a word into the processor's, and back.
+static inline uint32_t bigEndian(uint32_t word) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return __builtin_bswap32(word);
+#else
+    return word;
+#endif
+}
+
 enum X51Call {
     X51CallExit = 1, X51CallFork, X51CallExecute, X51CallWait, X51CallProcessIdentity,
     X51CallSendSignal, X51CallSetSignalAction, X51CallReturnFromSignal,

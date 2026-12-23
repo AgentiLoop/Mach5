@@ -37,6 +37,7 @@ public final class Mach5Computer {
     public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize) throws {
         bus = try MemoryBus(ramSize: ramSize + videoMemorySize, rom: rom)
         processorKind = Self.processorKind(for: rom)
+        bus.isLittleEndian = processorKind == .arm64
         powerPC = processorKind == .powerPC ? PowerPC750(bus: bus) : nil
         powerPC?.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
@@ -89,6 +90,14 @@ public final class Mach5Computer {
         arm64?.reset()
         #endif
         keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset()
+    }
+
+    /// The computer will not run again. An Arm64 one gives its virtual machine back, of which this
+    /// program can have only one, before the next computer is made.
+    public func discardProcessor() {
+        #if arch(arm64)
+        arm64 = nil
+        #endif
     }
 
     /// Lets `cycleCount` cycles pass; throws when the emulator itself cannot go on.

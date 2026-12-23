@@ -14,10 +14,17 @@ class DesktopTestCase: XCTestCase {
 
     var disk: URL?
 
+    /// What ./build.sh made for the processor the tests are about: MACH5_PROCESSOR=Arm64, or the
+    /// PowerPC (Tests/arm64.sh).
+    static let buildFolder: URL = {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
+        return ProcessInfo.processInfo.environment["MACH5_PROCESSOR"] == "Arm64" ? folder.appendingPathComponent("Arm64") : folder
+    }()
+
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
     func startedComputer(videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
-        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
+        let build = Self.buildFolder
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
         disk = copy
