@@ -92,7 +92,8 @@ void retitleWindow(Window *window, const char *title);
 void rememberWindow(Window *window, const char *argument);
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
-// Puts tabs along the top of the window, one for each page, and shows the first. Contents
+// Puts tabs along the top of the window, one for each page, and shows the first. The chosen one
+// comes to the front, the others are folded behind it. Contents
 // begin below TAB_STRIP_HEIGHT; the strip is drawn over whatever `draw` puts there.
 #define TAB_STRIP_HEIGHT 42
 void addTabs(Window *window, const char *const *labels, int count);

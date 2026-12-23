@@ -123,7 +123,7 @@ int main(void) {
     window->draw = drawMonitor;
     Menu *menu = createMainMenu("Monitor", "What the machine is doing."), *view = addSubmenu(menu, "View");
     addMenuItem(view, "Largest First", 'l', switchOrder);
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     takeSample();
     repeatEvery(1000, takeSample);

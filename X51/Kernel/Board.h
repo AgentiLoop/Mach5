@@ -10,7 +10,7 @@ extern const char boardName[], boardHostName[];
 uint32_t mainMemorySize(void);      // from address 0
 uint32_t videoMemorySize(void);     // 0: no display
 uintptr_t videoMemoryStart(void);
-uint32_t processorHertz(void);      // 0: not known
+uint32_t processorMegahertz(void);  // 0: not known
 uint32_t wallClockSeconds(void);    // since 1970
 int32_t clockOffset(void);          // how far that is ahead of universal time
 int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board has no source of them

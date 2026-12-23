@@ -10,7 +10,7 @@
 #define KEYSTONE_REVISION           0x04
 #define KEYSTONE_MEMORY_SIZE        0x08
 #define KEYSTONE_TIME_BASE_HERTZ    0x0C
-#define KEYSTONE_CORE_HERTZ         0x10    // 0: not known
+#define KEYSTONE_CORE_MEGAHERTZ     0x10    // 0: not known
 #define KEYSTONE_WALL_CLOCK         0x14    // seconds since 1970
 #define KEYSTONE_CLOCK_OFFSET       0x18    // how many seconds the wall clock is ahead of universal time, signed
 #define KEYSTONE_POWER              0x1C

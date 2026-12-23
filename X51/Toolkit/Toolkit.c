@@ -69,11 +69,16 @@ void watchPrograms(void (*heard)(const struct WindowMessage *message)) {
 
 // MARK: - Windows
 
+// What a message cannot hold ends in "..." too.
+static void takeTitle(Window *window, const char *title) {
+    if (strlcpy(window->title, title, sizeof window->title) >= sizeof window->title) strcpy(window->title + sizeof window->title - 4, "...");
+}
+
 Window *createWindow(const char *title, int width, int height, unsigned style) {
     Window *window = calloc(1, sizeof *window), **link = &allWindows;
     if (!window) stopWith("window", -X51ErrorOutOfMemory);
     window->number = nextWindowNumber++;
-    strlcpy(window->title, title, sizeof window->title);
+    takeTitle(window, title);
     window->style = style;
     window->x = window->y = WINDOW_ANYWHERE;
     window->width = width;
@@ -99,11 +104,11 @@ void redrawWindow(Window *window) { window->isStale = 1; }
 void raiseWindow(Window *window) { if (window->isOpen) sendMessage(&(struct WindowMessage){ .kind = WindowRaise, .window = window->number }); }
 
 void retitleWindow(Window *window, const char *title) {
-    if (strncmp(window->title, title, WINDOW_LONGEST_TITLE) == 0) return;
-    strlcpy(window->title, title, sizeof window->title);
+    if (strcmp(window->title, title) == 0) return;
+    takeTitle(window, title);
     if (!window->isOpen) return;
     struct WindowMessage message = { .kind = WindowRetitle, .window = window->number };
-    strlcpy(message.text, title, sizeof message.text);
+    strlcpy(message.text, window->title, sizeof message.text);
     sendMessage(&message);
 }
 
@@ -138,23 +143,42 @@ Button *addButton(Window *window, int x, int y, int width, int height, const cha
     return button;
 }
 
+#define TAB_MARGIN 12
+#define TAB_ROOM 44             // around the name of the tab in front
+#define TAB_TUCK 14             // how far the others reach under the next one
+
+// The tab in front has all the room it wants; the others are folded behind it and share the rest.
+static void foldTabs(Window *window) {
+    int x = TAB_MARGIN, spare = window->width - 2 * TAB_MARGIN - TAB_ROOM, folded = window->pageCount - 1;
+    for (Button *tab = window->buttons; tab; tab = tab->next) if (tab->kind == ButtonTab) spare -= textWidth(&boldFont, tab->label);
+    for (int page = 1; page <= window->pageCount; page++) {
+        for (Button *tab = window->buttons; tab; tab = tab->next) {
+            if (tab->kind != ButtonTab || tab->tag != page) continue;
+            tab->frame.x = x;
+            tab->frame.width = textWidth(&boldFont, tab->label) + (page == window->page ? TAB_ROOM : spare / folded);
+            x += tab->frame.width;
+        }
+    }
+}
+
 void showPage(Window *window, int page) {
     if (page < 1 || page > window->pageCount || page == window->page) return;
     window->page = page;
+    foldTabs(window);
     redrawWindow(window);
 }
 
 static void pressTab(Window *window, Button *button) { showPage(window, button->tag); }
 
 void addTabs(Window *window, const char *const *labels, int count) {
-    int width = (window->width - 24) / count;
     for (int index = 0; index < count; index++) {
-        Button *tab = addButton(window, 12 + index * width, 6, width, TAB_STRIP_HEIGHT - 6, labels[index], pressTab);
+        Button *tab = addButton(window, 0, 6, 0, TAB_STRIP_HEIGHT - 6, labels[index], pressTab);
         tab->kind = ButtonTab;
         tab->tag = index + 1;
     }
     window->pageCount = count;
     window->page = 1;
+    foldTabs(window);
 }
 
 static void drawSwitch(const Surface *surface, const Button *button) {
@@ -169,26 +193,29 @@ static void drawSwitch(const Surface *surface, const Button *button) {
 
 static int isInSight(const Window *window, const Button *button) { return button->page == 0 || button->page == window->page; }
 
-// The tab of the page in sight is open towards the page.
+// The tab of the page in sight is open towards the page. Those behind it reach under the next one
+// on its side; their frames are only what is seen of them.
 static void drawTab(const Window *window, const Button *button) {
     const Surface *surface = &window->surface;
     Rectangle frame = button->frame;
     int isOpen = button->tag == window->page;
-    setClip((Rectangle){ frame.x, 0, frame.width, TAB_STRIP_HEIGHT });
+    setClip((Rectangle){ 0, 0, window->width, isOpen ? TAB_STRIP_HEIGHT : TAB_STRIP_HEIGHT - 1 });
     if (isOpen) {
         fill(surface, frame.x, frame.y, frame.width, frame.height + 20, COLOR_EDGE)->cornerRadius = 9;
         fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height + 20, COLOR_PAPER)->cornerRadius = 8;
         drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 1, 0xFF3A4A64, COLOR_PAPER)->cornerRadius = 8;
-    } else if (button->isUnderPointer) {
-        fill(surface, frame.x + 3, frame.y + 3, frame.width - 6, frame.height - 8, COLOR_PAPER_RAISED)->cornerRadius = 7;
+    } else {
+        int left = frame.x - (button->tag > window->page ? TAB_TUCK : 0), width = frame.width + TAB_TUCK, top = frame.y + 4;
+        fill(surface, left, top, width, frame.height + 20, COLOR_EDGE)->cornerRadius = 9;
+        fill(surface, left + 1, top + 1, width - 2, frame.height + 20, 0xFF3A4A62)->cornerRadius = 8;
+        fill(surface, left + 2, top + 2, width - 4, frame.height + 20, button->isUnderPointer ? 0xFF2C3A51 : 0xFF1D2737)->cornerRadius = 7;
     }
-    drawText(&boldFont, surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2, button->label,
+    drawText(&boldFont, surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + (isOpen ? 0 : 2), button->label,
              isOpen || button->isUnderPointer ? COLOR_INK : COLOR_INK_QUIET);
     clearClip();
 }
 
 static void drawButton(const Window *window, const Button *button) {
-    if (button->kind == ButtonTab) { drawTab(window, button); return; }
     if (button->kind == ButtonSwitch) { drawSwitch(&window->surface, button); return; }
     Rectangle frame = button->frame;
     int sunk = (button->isPressed && button->isUnderPointer) || (button->kind == ButtonChoice && button->isOn);
@@ -209,7 +236,10 @@ static void drawWindow(Window *window) {
         fill(&window->surface, 0, 0, window->width, TAB_STRIP_HEIGHT, 0xFF131B27);
         fill(&window->surface, 0, TAB_STRIP_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     }
-    for (Button *button = window->buttons; button; button = button->next) if (isInSight(window, button)) drawButton(window, button);
+    for (int distance = window->pageCount - 1; distance >= 0; distance--) {     // the tab in front last
+        for (Button *button = window->buttons; button; button = button->next) if (button->kind == ButtonTab && abs(button->tag - window->page) == distance) drawTab(window, button);
+    }
+    for (Button *button = window->buttons; button; button = button->next) if (button->kind != ButtonTab && isInSight(window, button)) drawButton(window, button);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
     window->isStale = window->isAnimating;

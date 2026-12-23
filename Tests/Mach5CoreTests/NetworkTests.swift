@@ -99,6 +99,31 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "network renew", computer).contains("10.0.51.2"))
     }
 
+    func testSettingsShowsTheNetwork() throws {
+        var configuration = Gateway.Configuration()
+        configuration.leaseSeconds = 8
+        let cable = TappedCable(Gateway(configuration: configuration)), computer = try connectedComputer(cable)
+        _ = try output(of: "network wait", computer)
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.network, of: settings, computer)
+        /// What the first line says: connected, or asking for an address.
+        func state() throws -> [UInt8] {
+            try computer.run(Mach5Computer.coreFrequency * 4)
+            return part(picture(computer), x: settings.x + 150, y: settings.y + 32 + 60, width: 250, height: 24)
+        }
+        let connected = try state()
+        XCTAssertTrue(try state() == connected)
+        cable.isCut = true
+        try computer.run(Mach5Computer.coreFrequency * 16)
+        XCTAssertTrue(try output(of: "network", computer).contains("Asking for an address."))
+        XCTAssertFalse(try state() == connected, "still shown as connected")
+        cable.isCut = false
+        try computer.run(Mach5Computer.coreFrequency * 40)
+        XCTAssertTrue(try state() == connected, "not shown as connected again")
+    }
+
     func testComputersAnswerOrDoNot() throws {
         let cable = TappedCable(), computer = try connectedComputer(cable)
         XCTAssertTrue(try output(of: "network wait; ping -c 3 10.0.51.1", computer).contains("3 of 3 answered"))

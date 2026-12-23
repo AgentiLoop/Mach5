@@ -344,7 +344,7 @@ static void prepareMenu(void) {
     addMenuItem(pages, "Close", 'w', closeBrowser);
     for (int index = 0; index < 4; index++) addMenuItem(editing, edits[index].title, edits[index].key, edit)->tag = (int)edits[index].action;
     addMenuItem(editing, "Paste", 'v', paste);
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
 }
 
