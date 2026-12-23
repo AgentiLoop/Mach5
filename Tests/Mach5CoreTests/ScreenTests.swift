@@ -102,6 +102,112 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertGreaterThan(try window("Terminal", computer).width, 180)
     }
 
+    func testAWindowRollsUpIntoItsTitleAndDownAgain() throws {
+        let computer = try startedComputer()
+        for title in ["Monitor", "Clock"] {
+            let window = try window(title, computer)
+            try click((window.x + 18, window.y + 16), computer)
+        }
+        try move("Terminal", toX: 300, y: 120, computer)
+        let before = try window("Terminal", computer)
+        func below(_ x: Int, _ y: Int) -> [UInt8] { part(picture(computer), x: x + 20, y: y + 100, width: 300, height: 200) }
+        let shown = below(before.x, before.y)
+
+        try doubleClick(before.handle, computer)
+        let rolled = try window("Terminal", computer)
+        XCTAssertEqual([rolled.x, rolled.y, rolled.width, rolled.height], [before.x, before.y, before.width, 32])
+        let backdrop = below(before.x, before.y)
+        XCTAssertFalse(backdrop == shown, "the contents are still there")
+        // It still has the keys; what it draws does not show until it is down.
+        try computer.typeOnKeyboard("echo rolled > /Home/rolled; ls /\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try contents("/Home/rolled", computer), "[rolled]")
+        XCTAssertTrue(below(before.x, before.y) == backdrop, "a rolled-up window drew below its title")
+
+        // Two slow clicks are not a double click, nor is a click after a drag.
+        try click(rolled.handle, computer)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        try click(rolled.handle, computer)
+        XCTAssertEqual(try window("Terminal", computer).height, 32)
+        try move("Terminal", toX: 200, y: 200, computer)
+        let moved = try window("Terminal", computer)
+        XCTAssertEqual([moved.x, moved.y, moved.height], [200, 200, 32])
+        try doubleClick(moved.handle, computer)
+        let down = try window("Terminal", computer)
+        XCTAssertEqual([down.x, down.y, down.width, down.height], [200, 200, before.width, before.height])
+        XCTAssertFalse(below(200, 200) == shown, "what was written while it was rolled up is missing")
+
+        try doubleClick(down.handle, computer)
+        try click((down.x + 18, down.y + 16), computer)
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Terminal" })
+    }
+
+    /// A swish up and one down, for windows and menus, and none for anything else.
+    func testRollingUpAndDownSounds() throws {
+        var played: [[Int16]] = []
+        let computer = try startedComputer { $0.chime.onPlay = { played.append($0) } }
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../X51/Files/System/Sounds")
+        let sounds = try ["ShadeUp.snd", "ShadeDown.snd"].map { name in
+            let file = [UInt8](try Data(contentsOf: folder.appendingPathComponent(name)))
+            return stride(from: 28, to: file.count, by: 2).map { Int16(bitPattern: UInt16(file[$0]) << 8 | UInt16(file[$0 + 1])) }
+        }
+        let handle = try window("Terminal", computer).handle, main = try menu("Terminal", computer)
+        try click(handle, computer)
+        XCTAssertEqual(played.count, 0, "a single click sounds")
+        for (count, place) in [handle, handle, (main.x + 40, main.y + 13), (main.x + 40, main.y + 13)].enumerated() {
+            try doubleClick(place, computer)
+            XCTAssertEqual(played.count, count + 1)
+            XCTAssertTrue(played.last == sounds[count % 2], "not the sound for that way")
+        }
+        // Half a sample is refused.
+        _ = try output(of: "echo ab > /dev/sound", computer)
+        XCTAssertEqual(played.count, 4)
+    }
+
+    func testJoinedWindowsPartWhenOneRollsUpAndJoinAgain() throws {
+        let computer = try startedComputer()
+        let monitor = try window("Monitor", computer)
+        try click((monitor.x + 18, monitor.y + 16), computer)
+        try move("Clock", toX: 400, y: 60, button: 1, computer)
+        let clock = try window("Clock", computer)
+        try move("Terminal", toX: clock.x, y: clock.bottom, button: 1, computer)
+        XCTAssertEqual(try window("Terminal", computer).group, try window("Clock", computer).group)
+        try doubleClick(clock.handle, computer)
+        XCTAssertNotEqual(try window("Terminal", computer).group, try window("Clock", computer).group)
+        try doubleClick(clock.handle, computer)
+        XCTAssertEqual(try window("Clock", computer).height, clock.height)
+        XCTAssertEqual(try window("Terminal", computer).group, try window("Clock", computer).group)
+    }
+
+    func testMenusRollUp() throws {
+        let computer = try startedComputer()
+        let main = try menu("Terminal", computer)
+        try click(item(0, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "Info"])
+        let title = (x: main.x + 40, y: main.y + 13)
+        try doubleClick(title, computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"], "a menu hangs from a rolled-up one")
+        XCTAssertEqual(try menu("Terminal", computer).height, 26)
+        // Each program's is rolled up or not by itself.
+        try click(try window("Clock", computer).handle, computer)
+        XCTAssertGreaterThan(try menu("Clock", computer).height, 26)
+        try click(try window("Terminal", computer).handle, computer)
+        XCTAssertEqual(try menu("Terminal", computer).height, 26)
+        try doubleClick(title, computer)
+        XCTAssertEqual(try menu("Terminal", computer).height, main.height)
+
+        // One that is torn off.
+        try click(item(0, of: main), computer)
+        let info = try menu("Info", computer)
+        try drag((info.x + 20, info.y + 13), (620, 500), computer)
+        let torn = try menu("Info", computer)
+        try doubleClick((torn.x + 20, torn.y + 13), computer)
+        let rolled = try menu("Info", computer)
+        XCTAssertEqual([rolled.x, rolled.y, rolled.height], [torn.x, torn.y, 26])
+        try doubleClick((torn.x + 20, torn.y + 13), computer)
+        XCTAssertEqual(try menu("Info", computer).height, torn.height)
+    }
+
     func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
         XCTAssertEqual(try dockOrder([1, 3, 4, 6], computer), ["Clock", "Home", "Monitor", "Terminal"])

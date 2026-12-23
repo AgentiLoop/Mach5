@@ -350,6 +350,17 @@ static void handlePortholeInterrupt(void) {
     notifyStream(&openWebViews);
 }
 
+// MARK: - Sound
+
+static void *soundSamples;      // where Chime takes them from, at once
+
+int playSound(uint32_t address, uint32_t byteCount) {
+    if (byteCount > X51_LONGEST_SOUND || byteCount % 2) return -X51ErrorInvalid;
+    memcpy(soundSamples, (const void *)address, byteCount);
+    writeBoardRegister(CHIME_BASE, CHIME_SAMPLE_COUNT, byteCount / 2);
+    return (int)byteCount;
+}
+
 // MARK: - Interrupts, power, start
 
 void handleDeviceInterrupt(void) {
@@ -380,7 +391,9 @@ void initializeDevices(void) {
     drawList = allocatePages(DRAW_LIST_ORDER);
     pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
     webMessage = allocatePage();
-    if (!drawList || !pointerImage || !webMessage) panic("no memory for the display");
+    soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
+    if (!drawList || !pointerImage || !webMessage || !soundSamples) panic("no memory for the devices");
+    writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, physicalAddress(soundSamples));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, physicalAddress(webMessage));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);

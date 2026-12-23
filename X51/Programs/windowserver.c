@@ -23,6 +23,8 @@
 #define OPENING_MILLISECONDS 170
 #define CLOSING_MILLISECONDS 130
 #define GLOW_MILLISECONDS 420
+#define DOUBLE_CLICK_MILLISECONDS 500
+#define DOUBLE_CLICK_REACH 5    // how far apart its two clicks may be
 
 typedef struct { int channel; char name[WINDOW_LONGEST_TITLE + 1]; } Client;     // channel -1: free
 
@@ -32,8 +34,9 @@ typedef struct DeskWindow {
     uint32_t number, serial;        // the program's number; the server's
     char title[WINDOW_LONGEST_TITLE + 1];
     unsigned style;
-    int x, y, width, height;        // of the whole frame, title included
-    int lagX, lagY;                 // how far what is shown still is from there
+    int x, y, width, height;        // of the whole frame, title included; rolled up, of the title alone
+    int lagX, lagY, lagHeight;      // how far what is shown still is from there
+    int isShaded;                   // rolled up into its title
     Surface contents, frame;        // the program's picture; the title and the contents as last shown.
                                     // A bare window has no frame: its contents are shown as they are
     Phase phase;
@@ -69,6 +72,7 @@ static Action action;                       // what the held button is doing to 
 static DeskWindow *actedOn;
 static uint32_t actionButton;
 static int grabX, grabY, snapX, snapY;
+static struct { uint32_t serial, time; int x, y; } titlePress;  // the last one, which a second may follow; serial 0: none
 
 static void stopWith(const char *what, int status) {
     fprintf(stderr, "windowserver: %s: %s\n", what, strerror(-status));
@@ -83,6 +87,8 @@ static int isBare(const DeskWindow *window) { return isPanel(window) || isDeskto
 static int layerOf(const DeskWindow *window) { return isMenu(window) ? 2 : isPanel(window) ? 1 : isDesktop(window) ? -1 : 0; }
 static int isMainMenu(const DeskWindow *window) { return isMenu(window) && window->style & WindowStyleStays && !(window->style & WindowStyleAttached); }
 static int titleHeight(const DeskWindow *window) { return isBare(window) ? 0 : isMenu(window) ? MENU_TITLE_HEIGHT : TITLE_HEIGHT; }
+static int fullHeight(const DeskWindow *window) { return window->contents.height + titleHeight(window); }   // rolled up or not
+static int shownHeight(const DeskWindow *window) { return window->height + window->lagHeight; }
 // Whether it is there to be pointed at, snapped to and joined.
 static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden; }
 
@@ -153,7 +159,7 @@ static void damage(Rectangle rectangle) { stale = unionOf(stale, intersection(re
 static void damageWindow(const DeskWindow *window) {
     if (window->isHidden) return;
     damage((Rectangle){ window->x + window->lagX - SHADOW_REACH, window->y + window->lagY - SHADOW_REACH,
-                        window->width + 2 * SHADOW_REACH, window->height + 2 * SHADOW_REACH + SHADOW_DROP });
+                        window->width + 2 * SHADOW_REACH, shownHeight(window) + 2 * SHADOW_REACH + SHADOW_DROP });
 }
 
 // MARK: - Joined windows
@@ -307,18 +313,19 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     }
     int top = titleHeight(window);
     changed.y += top;
-    setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->height - top }));
+    setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->frame.height - top }));
     placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, top);
     if (window->style & WindowStyleResizable) {
         for (int mark = 4; mark <= 12; mark += 4) for (int dot = 0; dot * 4 + 4 <= mark; dot++) {
-            fill(&window->frame, window->width - 3 - mark + dot * 4, window->height - 5 - dot * 4, 2, 2, 0xFF8291A8);
+            fill(&window->frame, window->width - 3 - mark + dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
         }
     }
     clearClip();
     int status = finishDrawing();
     changed.x += window->x + window->lagX;
     changed.y += window->y + window->lagY;
-    if (window->phase == PhaseSteady && !window->isHidden) damage(changed); else damageWindow(window);
+    Rectangle shown = { window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) };
+    if (window->phase == PhaseSteady && !window->isHidden) damage(intersection(changed, shown)); else damageWindow(window);
     return status;
 }
 
@@ -340,7 +347,7 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
     window->contents = contents;
     window->frame = frame;
     window->width = width;
-    window->height = height + titleHeight(window);
+    window->height = window->isShaded ? titleHeight(window) : fullHeight(window);
     drawTitle(window);
     return takeContents(window, (Rectangle){ 0, 0, width, height });
 }
@@ -579,6 +586,7 @@ static void tearOff(DeskWindow *window) {
 }
 
 static void continueDrag(void) {
+    if (abs(pointerX - titlePress.x) > DOUBLE_CLICK_REACH || abs(pointerY - titlePress.y) > DOUBLE_CLICK_REACH) titlePress.serial = 0;
     if (actedOn->style & WindowStyleAttached) {
         if (abs(pointerX - grabX - actedOn->x) < 5 && abs(pointerY - grabY - actedOn->y) < 5) return;
         tearOff(actedOn);
@@ -669,6 +677,61 @@ static void detachWindow(DeskWindow *window) {
     window->x = newX;
     window->y = newY;
     damageWindow(window);
+}
+
+// MARK: - Rolling up
+
+typedef struct { _Alignas(4) char bytes[8192]; ssize_t byteCount; } Sound;     // a .snd file as /dev/sound wants its samples
+static Sound rollUpSound, rollDownSound;
+static int soundDevice;
+
+// Without the file the sound is silence.
+static void loadSound(Sound *sound, const char *path) {
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return;
+    sound->byteCount = read(file, sound->bytes, sizeof sound->bytes);
+    close(file);
+}
+
+static void playSound(const Sound *sound) {
+    uint32_t start = ((const uint32_t *)sound->bytes)[1];   // after the header, which says where it ends
+    if (sound->byteCount > (ssize_t)start) write(soundDevice, sound->bytes + start, (size_t)sound->byteCount - start);
+}
+
+static void prepareSounds(void) {
+    soundDevice = open("/dev/sound", O_WRONLY | O_CLOEXEC);
+    loadSound(&rollUpSound, "/System/Sounds/ShadeUp.snd");
+    loadSound(&rollDownSound, "/System/Sounds/ShadeDown.snd");
+}
+
+// Rolls the window up into its title, or down again. The program is not told: it goes on
+// drawing, and what it has drawn is there when the window comes down.
+static void toggleShade(DeskWindow *window) {
+    int heightBefore = shownHeight(window);
+    window->isShaded = !window->isShaded;
+    playSound(window->isShaded ? &rollUpSound : &rollDownSound);
+    damageWindow(window);
+    window->height = window->isShaded ? titleHeight(window) : fullHeight(window);
+    window->lagHeight = systemSettings.hasMovement ? heightBefore - window->height : 0;
+    damageWindow(window);
+    if (!window->isShaded) { joinTouching(window); return; }
+    for (int index = 0; index < windowCount; index++) { // a menu open from one of its items would hang from nothing
+        DeskWindow *other = windows[index];
+        if (other->style & WindowStyleAttached && other->serial > window->serial && areLinked(window, other)) sendTo(other, (struct WindowMessage){ .kind = WindowCloseWanted });
+    }
+    dropBrokenLinks();
+}
+
+// Notes a press on the title; whether it is the second of a double click.
+static int completesDoubleClick(const DeskWindow *window) {
+    uint32_t now = x51Milliseconds();
+    int isSecond = titlePress.serial == window->serial && now - titlePress.time <= DOUBLE_CLICK_MILLISECONDS
+        && abs(pointerX - titlePress.x) <= DOUBLE_CLICK_REACH && abs(pointerY - titlePress.y) <= DOUBLE_CLICK_REACH;
+    titlePress.serial = isSecond ? 0 : window->serial;
+    titlePress.time = now;
+    titlePress.x = pointerX;
+    titlePress.y = pointerY;
+    return isSecond;
 }
 
 // MARK: - The pointer and the keyboard
@@ -779,6 +842,7 @@ static void pressButton(uint32_t button) {
     if (pointerY < window->y + titleHeight(window)) {
         if (button == 0 && isOver(closeCenter(window), window) && !(window->style & WindowStyleStays)) { action = ActionClose; actedOn = window; drawTitle(window); }
         else if (button == 0 && !isMenu(window) && isLinked(window) && isOver(detachCenter(window), window)) { action = ActionDetach; actedOn = window; }
+        else if (button == 0 && completesDoubleClick(window)) toggleShade(window);
         else if (window->style & WindowStyleAttached) beginDrag(window, 0);     // torn off once it has moved a little
         else beginDrag(window, button != 0 || (isMenu(window) && !isMainMenu(window))); // the other button takes the window out of its group
     } else if (button == 0 && window->style & WindowStyleResizable && fromRight <= GRIP_SIZE && fromBottom <= GRIP_SIZE) {
@@ -1034,7 +1098,7 @@ static int progressOf(uint32_t start, uint32_t length) {
 
 static void drawDeskWindow(const DeskWindow *window) {
     if (window->isHidden || (!isBare(window) && !window->frame.memory)) return;     // there was no room for its new picture
-    Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, window->height };
+    Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) };
     Rectangle reach = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP };
     if (isEmpty(intersection(reach, stale))) return;
     if (isBare(window)) {
@@ -1047,7 +1111,9 @@ static void drawDeskWindow(const DeskWindow *window) {
     uint32_t shadowOpacity = window == focused ? 165 : isMenu(window) ? 125 : 95;
     if (presence == 256) {
         drawShadow(frame, shadowOpacity);
-        placeSurface(X51DrawBlend, &window->frame, &glass, frame.x, frame.y)->cornerRadius = CORNER_RADIUS;
+        struct X51DrawCommand *picture = placeSurface(X51DrawBlend, &window->frame, &glass, frame.x, frame.y);
+        picture->sourceHeight = picture->destinationHeight = (int16_t)frame.height;     // its top, if it is rolled up
+        picture->cornerRadius = CORNER_RADIUS;
         return;
     }
     if (presence <= 0) return;
@@ -1056,6 +1122,7 @@ static void drawDeskWindow(const DeskWindow *window) {
     Rectangle smaller = { frame.x + shrinkX, frame.y + shrinkY, frame.width - 2 * shrinkX, frame.height - 2 * shrinkY };
     drawShadow(smaller, shadowOpacity * (uint32_t)presence / 256);
     struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, &window->frame, &glass, smaller.x, smaller.y);
+    picture->sourceHeight = (int16_t)frame.height;
     picture->destinationWidth = (int16_t)smaller.width;
     picture->destinationHeight = (int16_t)smaller.height;
     picture->opacity = (uint32_t)presence * 255 / 256;
@@ -1070,10 +1137,11 @@ static int animate(void) {
     uint32_t now = x51Milliseconds();
     for (int index = windowCount - 1; index >= 0; index--) {
         DeskWindow *window = windows[index];
-        if (window->lagX || window->lagY) {
+        if (window->lagX || window->lagY || window->lagHeight) {
             damageWindow(window);
             window->lagX = catchUp(window->lagX);
             window->lagY = catchUp(window->lagY);
+            window->lagHeight = catchUp(window->lagHeight);
             damageWindow(window);
             isMoving = 1;
         }
@@ -1185,11 +1253,11 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
             isArranged[other] = 1;
             moved->x = limited(moved->x, 60 - moved->width, glass.width - 60);  // a title always stays within reach
             moved->y = limited(moved->y, 0, glass.height - TITLE_HEIGHT);
-            if (!(moved->style & WindowStyleResizable) || (moved->width <= glass.width && moved->height <= glass.height)) continue;
+            if (!(moved->style & WindowStyleResizable) || (moved->width <= glass.width && fullHeight(moved) <= glass.height)) continue;
             moved->askedWidth = moved->width;
-            moved->askedHeight = moved->height - titleHeight(moved);
+            moved->askedHeight = moved->contents.height;
             moved->wantedWidth = moved->width < glass.width ? moved->width : glass.width;
-            moved->wantedHeight = (moved->height < glass.height ? moved->height : glass.height) - titleHeight(moved);
+            moved->wantedHeight = (fullHeight(moved) < glass.height ? fullHeight(moved) : glass.height) - titleHeight(moved);
             askForSize(moved);
         }
     }
@@ -1227,7 +1295,7 @@ static int changeDisplay(int width, int height, int scale) {
     return 0;
 }
 
-static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, window->height }; }
+static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, fullHeight(window) }; }
 
 static int beginTrial(int width, int height, int scale, uint32_t milliseconds) {
     int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
@@ -1258,9 +1326,9 @@ static void endTrial(void) {
         window->x = window->frameBefore.x;
         window->y = window->frameBefore.y;
         damageWindow(window);
-        if (!(window->style & WindowStyleResizable) || (window->width == window->frameBefore.width && window->height == window->frameBefore.height)) continue;
+        if (!(window->style & WindowStyleResizable) || (window->width == window->frameBefore.width && fullHeight(window) == window->frameBefore.height)) continue;
         window->askedWidth = window->width;
-        window->askedHeight = window->height - titleHeight(window);
+        window->askedHeight = window->contents.height;
         window->wantedWidth = window->frameBefore.width;
         window->wantedHeight = window->frameBefore.height - titleHeight(window);
         askForSize(window);
@@ -1329,6 +1397,7 @@ int main(void) {
     int input = open("/dev/input", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (input < 0) stopWith("/dev/input", -errno);
     prepareDisplay();
+    prepareSounds();
     int port = x51PublishPort(WINDOW_PORT);
     if (port < 0) stopWith("port", port);
     startDock();

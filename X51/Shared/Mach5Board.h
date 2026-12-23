@@ -98,6 +98,10 @@
 #define PORTHOLE_INTERRUPT_ENABLE   0x24
 #define PORTHOLE_VIEW_COUNT         16u
 
+#define CHIME_BASE          0xF0007000u
+#define CHIME_SAMPLES_ADDRESS       0x00    // 16 bits each, one channel, 22050 a second
+#define CHIME_SAMPLE_COUNT          0x04    // writing takes that many and plays them in place of the sound before
+
 static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
     uint32_t value = *(volatile uint32_t *)(base + offset);
     __asm__ volatile("eieio" ::: "memory");

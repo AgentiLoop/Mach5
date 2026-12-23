@@ -202,6 +202,7 @@ void closeWebView(uint32_t number);
 int webViewIsWaiting(uint32_t number);
 int readWebView(uint32_t number, uint32_t address, uint32_t byteCount, int isNonblocking);
 int writeWebView(uint32_t number, uint32_t address, uint32_t byteCount);
+int playSound(uint32_t address, uint32_t byteCount);
 void switchPower(uint32_t action) __attribute__((noreturn));
 
 // MARK: Streams.c

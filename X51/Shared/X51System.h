@@ -180,7 +180,11 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8 };
+
+// Each write to /dev/sound is one sound, played in place of the one before: 16-bit samples, one
+// channel, 22050 a second. The writer does not wait for it to end.
+#define X51_LONGEST_SOUND 65536     // bytes
 
 // Every opening of /dev/web is a web page of its own, drawn by the computer underneath. It is
 // read and written in whole messages.

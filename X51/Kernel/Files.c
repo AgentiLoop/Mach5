@@ -511,6 +511,7 @@ int writeDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount) {
     }
     case FileDevice:
         if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
+        if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount);
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);

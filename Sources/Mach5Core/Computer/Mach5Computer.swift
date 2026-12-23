@@ -16,6 +16,7 @@ public final class Mach5Computer {
     public let display: PrismDisplay
     public let input = TouchInput()
     public let porthole: Porthole
+    public let chime: Chime
     let keystone: Keystone
     let signalRouter = SignalRouter()
 
@@ -32,11 +33,12 @@ public final class Mach5Computer {
         storage = VaultStorage(bus: bus)
         display = PrismDisplay(bus: bus, videoMemory: ramSize..<ramSize + videoMemorySize)
         porthole = Porthole(bus: bus)
+        chime = Chime(bus: bus)
         keystone = Keystone(memorySize: ramSize)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
-            (BoardAddress.porthole, porthole)
+            (BoardAddress.porthole, porthole), (BoardAddress.chime, chime)
         ]
         for (base, device) in devices { try bus.map(base: base, size: BoardAddress.pageSize, device: device) }
     }
@@ -53,7 +55,7 @@ public final class Mach5Computer {
 
     public func reset() {
         cpu.reset()
-        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset()
+        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset()
     }
 
     /// Lets `cycleCount` cycles pass; throws when the emulator itself cannot go on.

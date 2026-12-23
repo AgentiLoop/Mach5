@@ -35,6 +35,7 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 | Vault | storage in 4 KB blocks, moved by the controller |
 | Prism | display of 1024 × 640 to 5120 × 2880, every pixel of the Mac's own screen among them (1280 × 800 at power-on); 5K and Retina screens are 2x, with two pixels to a point each way with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
 | Touch | keyboard and pointer events |
+| Chime | short sounds, one at a time: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 
@@ -56,6 +57,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 
 * Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
+* Double-click a title to roll the window up into it, and again to roll it down. Rolled up it is moved, snapped, joined and closed like any other, and its program goes on working. Menus roll up the same way, the main menu too. Both ways make a short swish, from MacXT's Window Shade (`X51/Files/System/Sounds`).
 * The bottom right corner resizes; the red dot closes.
 * `windows` lists them from any shell; `windows -m` lists the menus in sight.
 

@@ -8,6 +8,7 @@ public enum BoardAddress {
     public static let prism: UInt32 = 0xF000_4000         // display and drawing engine
     public static let touch: UInt32 = 0xF000_5000         // keyboard and pointer
     public static let porthole: UInt32 = 0xF000_6000      // web pages
+    public static let chime: UInt32 = 0xF000_7000         // short sounds
     public static let pageSize: UInt32 = 0x1000
 }
 

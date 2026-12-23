@@ -248,6 +248,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     }
     computer.compilesBlocks = true
     WebPages.attach(to: computer.porthole)
+    computer.chime.onPlay = SoundPlayer().play
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()
