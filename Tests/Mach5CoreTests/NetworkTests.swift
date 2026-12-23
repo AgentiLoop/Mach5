@@ -207,6 +207,8 @@ final class NetworkTests: DesktopTestCase {
         try write("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhush-hush.\n", "page")
         let root = try Data(contentsOf: folder.appendingPathComponent("root.der"))
         let files = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Length: \(root.count)") + root) }
+        try write("HTTP/1.1 302 Found\r\nLocation: http://10.0.51.1:\(files.port)/\r\nContent-Length: 0\r\n\r\n", "away")
+        try write("HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n", "along")
         var servers: [Process] = []
         defer { servers.forEach { $0.terminate() } }
         func serve(_ name: String) throws -> Int {
@@ -226,6 +228,13 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(page.contains("hush-hush.") && page.contains("status 0"), page)
         let other = try outputInTime(of: "fetch https://10.0.51.1:\(wrong)/page", computer)
         XCTAssertTrue(other.contains("it is for another name"), other)
+        // It may send us on, but not to where anyone can listen.
+        let along = try outputInTime(of: "fetch https://10.0.51.1:\(right)/along", computer)
+        XCTAssertTrue(along.contains("hush-hush."), along)
+        let asked = files.receivedBodies.count
+        let away = try outputInTime(of: "fetch https://10.0.51.1:\(right)/away; echo \"status $?\"", computer)
+        XCTAssertTrue(away.contains("which is not secure") && away.contains("status 1"), away)
+        XCTAssertEqual(files.receivedBodies.count, asked)
         // What goes over the cable cannot be read there.
         XCTAssertFalse(cable.received.contains { String(decoding: $0, as: UTF8.self).contains("hush-hush.") })
         let now = Date().timeIntervalSince1970

@@ -45,7 +45,11 @@ int main(int count, char **arguments) {
         if (status >= 300 && status < 400 && movedTo[0] && !request.body && moves < MOVE_LIMIT) {
             X51HttpAddress place;
             if (movedTo[0] == '/' && x51ReadHttpAddress(here, &place) == 0) snprintf(here, sizeof here, "http%s://%s:%d%s", place.isSecure ? "s" : "", place.host, place.port, movedTo);
-            else strlcpy(here, movedTo, sizeof here);
+            else {
+                int wasSecure = x51ReadHttpAddress(here, &place) == 0 && place.isSecure;
+                if (wasSecure && x51ReadHttpAddress(movedTo, &place) == 0 && !place.isSecure) { fprintf(stderr, "fetch: %s: the server sends us on to %s, which is not secure\n", here, movedTo); break; }
+                strlcpy(here, movedTo, sizeof here);
+            }
             continue;
         }
         if (fflush(output) != 0) { perror(file ? file : "fetch"); break; }
