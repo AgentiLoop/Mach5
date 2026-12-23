@@ -58,6 +58,12 @@ void addToBuffer(Buffer *buffer, const void *bytes, size_t count) {
     buffer->bytes[buffer->length] = 0;
 }
 
+void reserveBuffer(Buffer *buffer, size_t length) {
+    if (length + 1 <= buffer->capacity) return;
+    buffer->bytes = needed(realloc(buffer->bytes, length + 1));
+    buffer->capacity = length + 1;
+}
+
 void freeBuffer(Buffer *buffer) { free(buffer->bytes); memset(buffer, 0, sizeof *buffer); }
 
 void *growList(void *list, int count, size_t size) {

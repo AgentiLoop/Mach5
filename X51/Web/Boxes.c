@@ -6,7 +6,7 @@
 #define SPAN_LIMIT 1000
 #define REFIT_LIMIT 3           // of boxes in boxes that are laid out again when their height is known
 
-static void *takeList(int count, size_t size) { return takeFromPool(&layout.document->stylePool, (size_t)(count > 0 ? count : 1) * size); }
+static void *takeList(int count, size_t size) { return takeFromPool(&layout.document->layoutPool, (size_t)(count > 0 ? count : 1) * size); }
 
 // MARK: - Things that were laid out and then get another height
 
@@ -58,7 +58,7 @@ static void stretchPart(Part *part, Node *node, double height, double shift) {
     } else {
         for (int index = part->first; index < part->last; index++) {
             Item *item = &layout.items[index];
-            if (item->node == node && (item->kind == ItemBox || item->kind == ItemClip)) item->height += more; else item->y += shift;
+            if (item->node == node && (item->kind == ItemBox || item->kind == ItemClip || item->kind == ItemImage)) item->height += more; else item->y += shift;
         }
     }
     part->height = height;
@@ -502,7 +502,11 @@ static void layOutColumn(Container *container, Thing *things, int count, double 
         const Style *own = thing->node->style;
         enum Place place = alignOf(thing->node, style);
         int isLoose = own->margin[SideLeft].isAuto || own->margin[SideRight].isAuto;
-        if (place == PlaceStretch && !(isLoose && own->width.isAuto)) layOutPart(&thing->part, thing->node, x, y + total, room, -1);
+        if (place == PlaceStretch && !(isLoose && own->width.isAuto)) {
+            double width = -1;      // a block fills the room by itself, a picture does not
+            if (own->width.isAuto && isPictured(thing->node)) width = limited(room - marginsOf(own, SideLeft, SideRight, room), own->leastWidth, own->mostWidth, room, own->isBorderBox ? 0 : edgesOf(own, SideLeft, SideRight, room));
+            layOutPart(&thing->part, thing->node, x, y + total, room, width);
+        }
         else {
             double outer = fittingWidth(thing->node, room), spare = room - outer;
             if (isLoose) place = own->margin[SideLeft].isAuto ? own->margin[SideRight].isAuto ? PlaceCenter : PlaceEnd : PlaceStart;
@@ -877,7 +881,7 @@ void layOutGrid(Container *container, Node *node) {
         enum Place place = alignOf(cell->node, style);
         double height = heightOfCell(&cells, cell), under = height - cell->part.height;
         if (place == PlaceCenter || place == PlaceEnd) movePart(&cell->part, 0, place == PlaceCenter ? under / 2 : under);
-        else if (place == PlaceStretch && cell->node->style->height.isAuto) stretchPart(&cell->part, cell->node, height, 0);
+        else if (place == PlaceStretch && cell->node->style->height.isAuto && !isPictured(cell->node)) stretchPart(&cell->part, cell->node, height, 0);
     }
     container->flow->y = bottom;
     freeCells(&cells);

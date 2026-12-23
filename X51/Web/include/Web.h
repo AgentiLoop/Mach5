@@ -20,6 +20,7 @@ typedef struct { char *bytes; size_t length, capacity; } Buffer;    // always a 
 void addToBuffer(Buffer *buffer, const void *bytes, size_t count);
 void addCharacter(Buffer *buffer, unsigned character);      // as UTF-8
 void freeBuffer(Buffer *buffer);
+void reserveBuffer(Buffer *buffer, size_t length);          // room for that many bytes in all
 // Room for one more in a list of `count` things; the list, perhaps elsewhere.
 void *growList(void *list, int count, size_t size);
 
@@ -32,6 +33,30 @@ void writePlainText(const char *text, char *plain, size_t capacity);
 
 // Where `reference` leads from `base`, written out. 0 when it cannot be an address.
 int resolveAddress(const char *base, const char *reference, char *address, size_t capacity);
+
+// MARK: Pictures (Bitmap.c, Png.c, Jpeg.c, Webp.c, and Images.c for those of a document)
+
+typedef struct {
+    int width, height;              // the picture's own
+    int columns, rows;              // as it is kept, which is less if it is very large
+    int isOpaque;
+    uint32_t *pixels;               // 0xAARRGGBB, the colors weakened by alpha
+} Bitmap;
+int readBitmap(const uint8_t *bytes, size_t length, Bitmap *bitmap);    // PNG, JPEG, GIF or WebP; 0: it cannot be read
+void freeBitmap(Bitmap *bitmap);
+uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height);   // to be freed; NULL: there is no memory for it
+
+enum ImageState { ImageWanted, ImageLoading, ImageHere, ImageFailed };
+typedef struct Image {
+    const char *address;            // where it is, or all of it, if it begins with data:
+    enum ImageState state;
+    Bitmap bitmap;
+    int isContent;                  // of an <img>, which shows something else if there is no picture
+    int movesPage;                  // the layout will be another one when it is here
+    uint32_t *shown;                // in the size it was drawn in last
+    int shownWidth, shownHeight;
+    struct Image *next;
+} Image;
 
 // MARK: The document (Html.c)
 
@@ -55,9 +80,20 @@ typedef struct Node {
     double knownHeight;             // of its contents, for heights in percent; negative: not known
     struct Node *wrapper;           // around a text that stands on its own
     struct Clip *clip;              // what is in it is not seen outside of this
+    Image *image;                   // that it shows, and is there instead of its contents; NULL: none
+    int hasChosenImage;
+    double density;                 // pixels of that to one of the page
+    Image *backdrop;                // behind its contents
+    double scrolled, scrollRange;   // how far its contents are moved up, and can be
 } Node;
 
-typedef struct SheetSource { const char *text; Node *link; struct SheetSource *next; } SheetSource;  // text is NULL until a linked one is here
+typedef struct SheetSource {
+    const char *text;               // NULL until one that is somewhere else is here
+    const char *address, *media;    // address: where that is, written out; NULL: in the document, or not looked for yet
+    const Node *link;               // that names it, unless another sheet does
+    int isTried, depth;             // whoever fetches them has tried to; how many sheets led to it
+    struct SheetSource *next;
+} SheetSource;
 
 #define NAME_BUCKETS 512
 typedef struct Document {
@@ -68,6 +104,10 @@ typedef struct Document {
     const char *title;              // "" when there is none
     const char *base;               // href of <base>, or NULL
     SheetSource *sheets;            // in their order
+    Pool layoutPool;                // what is only good for the last layout
+    const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
+    int scale;                      // pixels to a point where it will be drawn; 0 is 1
+    Image *images;                  // in the order they were found
 } Document;
 
 // Names, classes and ids are kept once: the same word is the same pointer.
@@ -80,6 +120,15 @@ const char *attributeOf(const Node *node, const char *name);    // NULL: it has 
 Node *nodeWithIdentity(Document *document, const char *identity);
 Node *linkAround(Node *node);                                   // the <a href> it is in, or NULL
 Node *nodeAfter(const Node *node, const Node *root);            // the next in the document's order
+
+// Puts the sheets that `sheet` wants before itself (@import) in front of it.
+void findImports(Document *document, SheetSource *sheet);
+
+// The picture `reference` leads to from `base`, or from the document's address if that is NULL.
+// NULL: the document may not have it. Whoever has the document fetches the ones that are wanted.
+Image *imageAt(Document *document, const char *base, const char *reference);
+Image *imageOf(Document *document, Node *node);              // that an <img> shows; it is chosen once
+void freeImages(Document *document);
 
 // MARK: Styles (Css.c)
 
@@ -97,7 +146,7 @@ enum FloatSide { FloatNone, FloatLeft, FloatRight };
 #define CLEAR_LEFT 1
 #define CLEAR_RIGHT 2
 #define OVERFLOW_HIDDEN 1
-#define OVERFLOW_SCROLLED 2         // there is no scrolling inside a page yet: all of it is shown
+#define OVERFLOW_SCROLLED 2         // by the user, where its height is limited
 enum Side { SideTop, SideRight, SideBottom, SideLeft };
 enum TextAlign { AlignLeft, AlignCenter, AlignRight };
 enum WhiteSpace { SpaceNormal, SpaceNoWrap, SpacePre, SpacePreWrap, SpacePreLine };
@@ -114,7 +163,29 @@ typedef struct { Length least, most; double fraction; enum { RepeatOnce, RepeatF
 typedef struct { Track *tracks; int count; } Tracks;
 typedef struct { int start, end, span; } Lines;     // from 1, or from the end if negative; 0: not said
 
-typedef struct CustomProperty { const char *name, *value; struct CustomProperty *next; } CustomProperty;
+// Colors that go over into each other, along a line or outwards from a point.
+#define STOP_LIMIT 10
+typedef struct {
+    int isRound, isRepeated, count;
+    double angle;                   // in degrees, 0 is upwards and 90 to the right; negative: to the corner -1 right above, -2 right below, -3 left below, -4 left above
+    Length center[2];
+    struct { uint32_t color; Length place; } stops[STOP_LIMIT];     // auto: evenly between the others
+} Gradient;
+
+// What is behind an element's contents besides its color.
+typedef struct {
+    const Gradient *gradient;       // or NULL
+    int isGradientAbove;            // the picture
+    const char *picture, *base;     // a picture's address, and what that begins from
+    Length place[2], size[2];       // percent: of the room that is left
+    enum { FitOwnSize, FitCover, FitContain } fit;
+    unsigned repeat;                // 1: across, 2: down
+} Backdrop;
+enum ObjectFit { FitFill, FitInside, FitAround, FitAsIs, FitSmaller };
+
+// The variables an element sets, found by their names; `outer`: those of the elements around it.
+typedef struct CustomProperty { const char *name, *value; } CustomProperty;
+typedef struct Customs { struct Customs *outer; CustomProperty *slots; unsigned mask; } Customs;
 
 typedef struct Style {
     // What is in an element gets these from it.
@@ -129,7 +200,7 @@ typedef struct Style {
     enum ListStyle listStyle;
     int isHidden;
     unsigned decoration;
-    CustomProperty *customs;
+    Customs *customs;
     int alignsBlocks;               // textAlign is for blocks too, as in <center>
     int collapsesBorders;           // of a table's cells
     double spacing[2];              // between them, across and down
@@ -138,6 +209,10 @@ typedef struct Style {
     enum Position position;
     enum VerticalAlign verticalAlign;
     uint32_t background;
+    Backdrop backdrop;
+    enum ObjectFit objectFit;       // of a picture in the room it has
+    Length objectPlace[2];
+    double ratio;                   // of width to height; 0: none
     Length margin[4], padding[4], offsets[4];
     Edge borders[4];
     Length radius;
@@ -164,6 +239,9 @@ typedef struct Style {
 void styleDocument(Document *document, double width, double height);
 double pixelsOf(Length length, double whole);   // auto is 0
 int readColor(const char *text, uint32_t *color);
+// For pictures: whether a media query holds, and how wide one is by its `sizes`, in the document that was styled last.
+int mediaQueryHolds(const char *query);
+double widthFromSizes(const char *sizes);
 
 // MARK: Letters (Glyphs.c)
 
@@ -184,6 +262,8 @@ const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale);   
 enum ItemKind {
     ItemBox,            // a background and borders
     ItemInline,         // the same, of a part of a line
+    ItemImage,
+    ItemScroller,       // the mark that shows how far something in the page is scrolled
     ItemText,
     ItemAtom,           // stands for the next `span` items while a line is made; nothing to draw
     ItemAside,          // likewise, but they are not in the line: a float, or something with a place of its own
@@ -204,7 +284,7 @@ typedef struct Item {
     int level, order;
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
-typedef struct Page { Item *items; int count; double width, height; uint32_t background; } Page;
+typedef struct Page { Item *items; int count; double width, height; uint32_t background; Node *backdrop; } Page;    // backdrop: whose picture is behind all of it, or NULL
 
 void layOutDocument(Document *document, double width, double height, Page *page);    // of the window
 void freePage(Page *page);

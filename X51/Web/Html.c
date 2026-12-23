@@ -319,6 +319,7 @@ static void takeHeadElement(Document *document, Node *node) {
     SheetSource *sheet = takeFromPool(&document->pool, sizeof *sheet), **place = &document->sheets;
     sheet->text = text;
     sheet->link = node;
+    sheet->media = attributeOf(node, "media");
     while (*place) place = &(*place)->next;
     *place = sheet;
 }
@@ -479,6 +480,8 @@ Document *readPlainText(const char *bytes, size_t length, const char *title) {
 
 void freeDocument(Document *document) {
     if (!document) return;
+    freeImages(document);
+    emptyPool(&document->layoutPool);
     emptyPool(&document->stylePool);
     Pool pool = document->pool;     // the document itself is in it
     emptyPool(&pool);

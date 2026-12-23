@@ -19,5 +19,5 @@ static const char usualSheet[] =
     "input,textarea,select,button{display:inline-block;box-sizing:border-box;border:1px solid #8b96a8;border-radius:4px;padding:3px 8px;font-size:.85em;font-weight:normal;"
     "line-height:normal;color:#1b2433;background:#fff;white-space:nowrap;text-align:left;text-transform:none}"
     "input{width:180px}textarea{width:320px;height:60px;white-space:pre-wrap;font-family:monospace}input:not([value]),input[value=\"\"]{color:#7a8699}"
-    "button,input[type=submit],input[type=reset],input[type=button]{width:auto;background:#e6eaf1;text-align:center;color:#1b2433}input[type=checkbox],input[type=radio]{width:14px;height:14px;padding:0}input[type=radio]{border-radius:7px}"
+    "button,input[type=submit],input[type=reset],input[type=button]{width:auto;background:#e6eaf1;text-align:center;color:#1b2433}input[type=checkbox],input[type=radio]{width:14px;height:14px;padding:0}input[type=radio]{border-radius:7px}input[type=image]{width:auto;border:0;padding:0;background:none;border-radius:0}"
     "summary{font-weight:bold}details:not([open])>:not(summary){display:none}q::before{content:'\\201C'}q::after{content:'\\201D'}";

@@ -6,7 +6,8 @@
 //   webpage -t ADDRESS [WIDTH]     prints the text of a page
 //
 // It never waits for the Browser or for a server. What comes from the web is fetched by programs
-// of its own, which are simply ended when nobody wants it any more.
+// of its own, which are simply ended when nobody wants it any more. Those that fetch a picture also
+// read it: one that is damaged, or too large, takes nothing along but them.
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>
@@ -23,7 +24,10 @@
 
 #define ADDRESS_LIMIT 2300
 #define LOAD_LIMIT 24               // sheets of one page
-#define TOGETHER 4                  // that are fetched at the same time
+#define TOGETHER 6                  // that are fetched at the same time
+#define PICTURE_LIMIT 400           // of one page
+#define PICTURE_BYTES (144u << 20)  // all of them together
+#define LAYOUT_PAUSE 200            // milliseconds in which pictures gather before the page makes room for them
 #define MOVE_LIMIT 8
 #define PATIENCE 15000
 #define SHORT_PATIENCE 5000         // when there is something else to try
@@ -77,10 +81,10 @@ static void sendOne(void) {
 // MARK: - Fetching
 
 // What a fetching program writes first; the contents follow.
-typedef struct { int status; char address[ADDRESS_LIMIT], kind[128], problem[128]; } Answer;
-typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer bytes; SheetSource *sheet; } Load;
+typedef struct { int status; uint32_t size; char address[ADDRESS_LIMIT], kind[128], problem[128]; } Answer;     // size: of the contents, 0: not known
+typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer bytes; SheetSource *sheet; Image *image; } Load;
 static Load loads[TOGETHER];        // pipe 0: not in use
-static struct { int output, isAnswered, isFile; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
+static struct { int output, isAnswered, isFile, isPicture; Buffer picture; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
 
 static void writeAll(const void *memory, size_t count) {
     for (const char *bytes = memory; count;) {
@@ -111,9 +115,44 @@ static int isMove(int status) { return status >= 300 && status < 400 && fetching
 
 static int takeBody(void *context, const char *bytes, size_t count) {
     if (isMove(fetching.answer.status)) return 1;
+    if (fetching.isPicture) { addToBuffer(&fetching.picture, bytes, count); return fetching.picture.length > LARGEST_FILE; }
     answerWith(fetching.answer.status);
     writeAll(bytes, count);
     return 0;
+}
+
+// A data: address has all of it in itself, as letters of base 64 or as it is, with some written as %41.
+static void takeInside(const char *address) {
+    const char *comma = strchr(address, ',');
+    int isCoded = comma && comma - address >= 7 && strncmp(comma - 7, ";base64", 7) == 0, count = 0;
+    uint32_t bits = 0;
+    for (const char *from = comma ? comma + 1 : ""; *from; from++) {
+        static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char byte = *from;
+        if (byte == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2])) { char digits[3] = { from[1], from[2], 0 }; byte = (char)strtoul(digits, NULL, 16); from += 2; }
+        if (isCoded) {
+            const char *letter = byte ? strchr(letters, byte) : NULL;
+            if (!letter) continue;
+            bits = bits << 6 | (uint32_t)(letter - letters);
+            count += 6;
+            if (count < 8) continue;
+            count -= 8;
+            byte = (char)(bits >> count);
+        }
+        addToBuffer(&fetching.picture, &byte, 1);
+    }
+}
+
+// Passes on what a picture looks like: its pixels, and after them what it is.
+static void answerWithPicture(int status) {
+    Bitmap bitmap;
+    if (status >= 0 && !readBitmap((const uint8_t *)fetching.picture.bytes, fetching.picture.length, &bitmap)) status = -X51ErrorInvalid;
+    if (status < 0) { answerWith(status); return; }
+    size_t size = (size_t)bitmap.columns * (size_t)bitmap.rows * sizeof *bitmap.pixels;
+    fetching.answer.size = (uint32_t)(size + sizeof bitmap);
+    answerWith(200);
+    writeAll(bitmap.pixels, size);
+    writeAll(&bitmap, sizeof bitmap);
 }
 
 static void fetchFile(const char *address) {
@@ -127,8 +166,13 @@ static void fetchFile(const char *address) {
     path[length] = 0;
     const char *dot = strrchr(path, '.');
     int file = (int)x51Call(X51CallOpen, (uintptr_t)path, O_RDONLY, 0, 0);
-    strcpy(fetching.answer.kind, dot && isAmong(dot, ".html .htm") ? "text/html" : "text/plain");
+    strcpy(fetching.answer.kind, dot && isAmong(dot, ".html .htm") ? "text/html" : dot && isAmong(dot, ".png .jpg .jpeg .gif .webp") ? "image/png" : "text/plain");
     if (file < 0) { answerWith(file); return; }
+    if (fetching.isPicture) {
+        while ((count = (int)x51Call(X51CallRead, (uintptr_t)file, (uintptr_t)bytes, sizeof bytes, 0)) > 0) addToBuffer(&fetching.picture, bytes, (size_t)count);
+        answerWithPicture(count);
+        return;
+    }
     while ((count = (int)x51Call(X51CallRead, (uintptr_t)file, (uintptr_t)bytes, sizeof bytes, 0)) > 0) { answerWith(200); writeAll(bytes, (size_t)count); }
     answerWith(count < 0 ? count : 200);
 }
@@ -137,11 +181,12 @@ static void fetchFile(const char *address) {
 static void fetchAll(const char *address, int isGuess) {
     char here[ADDRESS_LIMIT];
     int status = 0;
+    if (strncmp(address, "data:", 5) == 0) { takeInside(address); answerWithPicture(0); return; }
     strlcpy(here, address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }
     x51ControlNetwork(X51NetworkWait, PATIENCE);
     for (int moves = 0; moves <= MOVE_LIMIT; moves++) {
-        X51HttpRequest request = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\n", .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
+        X51HttpRequest request = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = fetching.isPicture ? "Accept: image/png, image/jpeg, image/gif, image/webp;q=0.9\r\n" : "Accept: text/html, text/css, text/plain, */*;q=0.5\r\nAccept-Language: en\r\n", .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
         fetching.movedTo[0] = fetching.answer.kind[0] = 0;
         strcpy(fetching.answer.address, here);
         status = x51RequestHttp(&request);
@@ -160,10 +205,10 @@ static void fetchAll(const char *address, int isGuess) {
         strcat(here, kept);
         status = -X51ErrorTooManySymbolicLinks;
     }
-    answerWith(status);
+    if (fetching.isPicture) answerWithPicture(status < 0 || status >= 200 ? status : -X51ErrorInvalid); else answerWith(status);
 }
 
-static Load *startLoad(const char *address, SheetSource *sheet, int isGuess) {
+static Load *startLoad(const char *address, SheetSource *sheet, Image *image, int isGuess) {
     int ends[2], index = 0;
     while (index < TOGETHER && loads[index].pipe) index++;
     if (index == TOGETHER || pipe(ends) < 0) return NULL;
@@ -173,6 +218,7 @@ static Load *startLoad(const char *address, SheetSource *sheet, int isGuess) {
         if (browser >= 0) close(browser);
         close(ends[0]);
         fetching.output = ends[1];
+        fetching.isPicture = image != NULL;
         fetchAll(address, isGuess);
         _exit(0);
     }
@@ -182,6 +228,8 @@ static Load *startLoad(const char *address, SheetSource *sheet, int isGuess) {
     load->pipe = ends[0];
     load->process = process;
     load->sheet = sheet;
+    load->image = image;
+    if (image) image->state = ImageLoading;
     return load;
 }
 
@@ -191,7 +239,16 @@ static void endLoad(Load *load) {
     kill(load->process, SIGKILL);   // it may have ended already
     waitpid(load->process, NULL, 0);
     freeBuffer(&load->bytes);
+    if (load->image && load->image->state == ImageLoading) load->image->state = ImageWanted;    // perhaps later
     memset(load, 0, sizeof *load);
+}
+
+static size_t pictureBytes;         // that the page in sight has
+
+// Whether there is memory for so much more, and some left after that.
+static int isRoomFor(size_t size) {
+    struct X51SystemInformation system;
+    return pictureBytes + size <= PICTURE_BYTES && x51SystemInformation(&system) >= 0 && size < system.freeMemoryBytes / 2;
 }
 
 // Takes what has come; whether that is all.
@@ -207,6 +264,10 @@ static int continueLoad(Load *load) {
         used = (size_t)count < missing ? count : (int)missing;
         memcpy((char *)&load->answer + load->answerCount, bytes, (size_t)used);
         load->answerCount += (size_t)used;
+        if (load->answerCount == sizeof load->answer && load->answer.size) {
+            if (!isRoomFor(load->answer.size)) { load->answer.status = -X51ErrorOutOfMemory; return 1; }
+            reserveBuffer(&load->bytes, load->answer.size);
+        }
     }
     addToBuffer(&load->bytes, bytes + used, (size_t)(count - used));
     return load->bytes.length > LARGEST_FILE;
@@ -221,7 +282,7 @@ static const char startPage[] =
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
     "<ul><li><a href=\"https://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
     "<li><a href=\"https://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
-    "<p class=quiet>Pages can have text, links, lists, tables and style sheets. Pictures, forms and scripts are still to come.</p>";
+    "<p class=quiet>Pages can have text, links, pictures, lists, tables and style sheets. Forms and scripts are still to come.</p>";
 
 typedef struct { char address[ADDRESS_LIMIT]; double scroll; } Visit;
 enum Going { GoingOn, GoingBack, GoingForward, GoingAgain };
@@ -235,7 +296,10 @@ static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
 static enum Going going;
 static char arrivingAddress[ADDRESS_LIMIT];
-static SheetSource *nextSheet;          // to be fetched
+static int isStopped;                   // no more pictures are wanted
+static int isSettling;                  // nobody has scrolled yet: the page stays where it was opened while pictures come
+static uint32_t lastLayout;             // how long that took
+static uint32_t layoutTime;             // when it is laid out again, for pictures that came; 0: not at all
 
 static void showAgain(void) {
     isStale = 1;
@@ -254,6 +318,8 @@ static void scrollTo(double place) {
 }
 
 static void layOut(void) {
+    document->scale = scale;
+    layoutTime = 0;
     styleDocument(document, width, height);
     layOutDocument(document, width, height, &page);
 }
@@ -270,6 +336,27 @@ static void goToMark(const char *address) {
     name[length] = 0;
     Node *node = nodeWithIdentity(document, name);
     if (node) scrollTo(node->top); else if (strcmp(name, "top") == 0) scrollTo(0);
+}
+
+// Pictures have come, and other things move for them. What was in sight stays there.
+static void makeRoom(void) {
+    Node *first = NULL;
+    double before = 0;
+    uint32_t start = x51Milliseconds();
+    for (int index = 0; index < page.count && scroll > 0 && !isSettling && !first; index++) {
+        const Item *item = &page.items[index];
+        if ((item->kind == ItemText || item->kind == ItemImage) && !item->isFixed && item->y >= scroll) { first = item->node; before = item->y; }
+    }
+    layoutTime = 0;
+    layOutDocument(document, width, height, &page);
+    if (first) {
+        double place = scroll;
+        for (int index = 0; index < page.count; index++) if (page.items[index].node == first) { place += page.items[index].y - before; break; }
+        scrollTo(place);
+    } else if (isSettling) { if (going == GoingOn) goToMark(history[visit].address); else scrollTo(history[visit].scroll); }
+    scrollTo(scroll);
+    lastLayout = x51Milliseconds() - start;
+    showAgain();
 }
 
 static void tellVisit(void) {
@@ -289,37 +376,79 @@ static void addVisit(const char *address) {
     strlcpy(history[visit].address, address, sizeof history[visit].address);
 }
 
+// A page is there with its text, and complete with its pictures.
+static void tellProgress(void) {
+    int all = 0, done = 0;
+    for (const Image *image = document->images; image && all < PICTURE_LIMIT; image = image->next, all++) done += image->state == ImageHere || image->state == ImageFailed;
+    say(X51WebProgress, all == done || isStopped ? 100 : (uint32_t)(60 + 39 * done / all), "");
+}
+
 // Everything it needs is here: it takes the place of the page in sight.
 static void showArriving(void) {
     char title[200];
     freeDocument(document);
+    pictureBytes = 0;
     document = arriving;
     arriving = NULL;
+    isStopped = 0;
     addVisit(arrivingAddress);
     layOut();
     scroll = 0;
     if (going == GoingOn) goToMark(arrivingAddress); else scrollTo(history[visit].scroll);
+    isSettling = 1;
     writePlainText(document->title, title, sizeof title);
     if (!title[0]) writePlainText(arrivingAddress, title, sizeof title);
     say(X51WebTitle, 0, title);
     tellVisit();
-    say(X51WebProgress, 100, "");
+    tellProgress();
+    showAgain();
+}
+
+// Fetches what the page in sight wants to show, unless another one is on its way.
+static void fetchPictures(void) {
+    int count = 0;
+    if (!document || arriving || isStopped) return;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image) return;
+    for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
+        if (image->state == ImageWanted && !startLoad(image->address, NULL, image, 0)) return;
+    }
+}
+
+static void finishPicture(Load *load) {
+    Image *image = load->image;
+    size_t length = load->bytes.length;
+    Bitmap bitmap;
+    image->state = ImageFailed;
+    if (load->answer.status == 200 && length > sizeof bitmap && length == load->answer.size) {
+        memcpy(&bitmap, load->bytes.bytes + length - sizeof bitmap, sizeof bitmap);
+        bitmap.pixels = (uint32_t *)load->bytes.bytes;      // which are its beginning, and now the picture's
+        memset(&load->bytes, 0, sizeof load->bytes);
+        image->bitmap = bitmap;
+        image->state = ImageHere;
+        pictureBytes += length;
+    }
+    // Where it had its room already it only has to be drawn.
+    uint32_t pause = lastLayout * 4 > LAYOUT_PAUSE ? lastLayout * 4 : LAYOUT_PAUSE;
+    if ((image->state == ImageFailed ? image->isContent : image->movesPage) && !layoutTime) layoutTime = (x51Milliseconds() + pause) | 1;
+    endLoad(load);
+    tellProgress();
     showAgain();
 }
 
 static void fetchSheets(void) {
-    char address[ADDRESS_LIMIT], base[ADDRESS_LIMIT];
-    static int count;
-    if (nextSheet == arriving->sheets) count = 0;
-    if (!arriving->base || !resolveAddress(arrivingAddress, arriving->base, base, sizeof base)) strcpy(base, arrivingAddress);
-    for (; nextSheet; nextSheet = nextSheet->next) {
-        if (nextSheet->text || count >= LOAD_LIMIT) continue;
-        const char *media = attributeOf(nextSheet->link, "media");
-        if ((media && isSameWord(media, "print")) || !resolveAddress(base, attributeOf(nextSheet->link, "href"), address, sizeof address)) continue;
+    char address[ADDRESS_LIMIT];
+    int count = 0;
+    for (SheetSource *sheet = arriving->sheets; sheet; sheet = sheet->next) {
+        count += sheet->isTried;
+        if (sheet->text || sheet->isTried || count >= LOAD_LIMIT || (sheet->media && isSameWord(sheet->media, "print"))) continue;
+        if (sheet->address) strcpy(address, sheet->address);
+        else if (!resolveAddress(arriving->address, attributeOf(sheet->link, "href"), address, sizeof address)) continue;
         // A page that came safely takes nothing that did not.
         int isWeb = strncmp(address, "https://", 8) == 0 || (strncmp(address, "http://", 7) == 0 && strncmp(arrivingAddress, "https:", 6) != 0);
         if (!isWeb && !(strncmp(address, "file:", 5) == 0 && strncmp(arrivingAddress, "file:", 5) == 0)) continue;
-        if (!startLoad(address, nextSheet, 0)) break;      // when one of the others is here
+        if (!startLoad(address, sheet, NULL, 0)) return;        // when one of the others is here
+        sheet->address = copyToPool(&arriving->pool, address, strlen(address));
+        sheet->isTried = 1;
         count++;
     }
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) return;
@@ -333,8 +462,11 @@ static void stopAll(void) {
 }
 
 static void takeDocument(Document *taken) {
+    char base[ADDRESS_LIMIT];
     arriving = taken;
-    nextSheet = arriving->sheets;
+    if (!arriving->base || !resolveAddress(arrivingAddress, arriving->base, base, sizeof base)) strcpy(base, arrivingAddress);
+    arriving->address = copyToPool(&arriving->pool, base, strlen(base));
+    for (SheetSource *sheet = arriving->sheets; sheet; sheet = sheet->next) if (sheet->text) findImports(arriving, sheet);
     fetchSheets();
 }
 
@@ -342,6 +474,7 @@ static void addEscaped(Buffer *text, const char *added) {
     for (; *added; added++) {
         if (*added == '<') addToBuffer(text, "&lt;", 4);
         else if (*added == '&') addToBuffer(text, "&amp;", 5);
+        else if (*added == '"') addToBuffer(text, "&quot;", 6);
         else addToBuffer(text, added, 1);
     }
 }
@@ -369,14 +502,14 @@ static void navigate(const char *address, enum Going how, int isGuess) {
         addVisit(wanted);
         if (how == GoingOn) goToMark(wanted); else scrollTo(history[visit].scroll);
         tellVisit();
-        say(X51WebProgress, 100, "");
+        tellProgress();
         return;
     }
     going = how;
     strcpy(arrivingAddress, wanted);
     say(X51WebProgress, 10, "");
     if (strncmp(wanted, "about:", 6) == 0) takeDocument(readDocument(startPage, strlen(startPage), "utf-8"));
-    else if (!startLoad(wanted, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory, "");
+    else if (!startLoad(wanted, NULL, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory, "");
 }
 
 static void saveFile(Load *load) {
@@ -397,8 +530,13 @@ static void finishLoad(Load *load) {
     char kind[128], *charset;
     Document *taken = NULL;
     int status = load->answer.status;
+    if (load->image) { finishPicture(load); return; }
     if (load->sheet) {
-        if (status == 200) load->sheet->text = copyToPool(&arriving->pool, load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
+        if (status == 200) {
+            load->sheet->text = copyToPool(&arriving->pool, load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
+            if (load->answer.address[0]) load->sheet->address = copyToPool(&arriving->pool, load->answer.address, strlen(load->answer.address));
+            findImports(arriving, load->sheet);
+        }
         endLoad(load);
         fetchSheets();
         return;
@@ -415,6 +553,13 @@ static void finishLoad(Load *load) {
         else if (!kind[0] || strncmp(kind, "text/", 5) == 0 || strstr(kind, "json") || strstr(kind, "xml") || strstr(kind, "javascript")) {
             const char *name = strrchr(arrivingAddress, '/');
             taken = readPlainText(bytes, length, name ? name + 1 : "");
+        } else if (isAmong(kind, "image/png image/jpeg image/jpg image/gif image/webp")) { // a page with nothing else on it
+            Buffer text = { 0 };
+            const char *name = strrchr(arrivingAddress, '/');
+            const char *const parts[] = { "<!DOCTYPE html><title>", NULL, "</title><style>body{margin:0;min-height:100vh;display:flex;background:#20262f}img{margin:auto;max-width:100%}</style><img src=\"", NULL, "\">" };
+            for (int index = 0; index < 5; index++) if (parts[index]) addToBuffer(&text, parts[index], strlen(parts[index])); else addEscaped(&text, index == 1 ? (name ? name + 1 : "") : arrivingAddress);
+            taken = readDocument(text.bytes, text.length, "utf-8");
+            freeBuffer(&text);
         } else {
             saveFile(load);
             endLoad(load);
@@ -507,10 +652,33 @@ static void takePicture(const struct X51WebMessage *message) {
     said->message.height = message->height;
 }
 
+static int pointerX, pointerY;
+
+// Scrolls what is under the pointer in the page, if it can still go that way.
+static int scrollInside(double distance) {
+    for (int index = page.count - 1; index >= 0; index--) {
+        const Item *item = &page.items[index];
+        double y = item->isFixed ? pointerY : pointerY + scroll;
+        if (item->kind != ItemClip || item->node->scrollRange <= 0 || item->style->isHidden || pointerX < item->x || pointerX >= item->x + item->width || y < item->y || y >= item->y + item->height) continue;
+        if (item->clip && (pointerX < item->clip->left || pointerX >= item->clip->right || y < item->clip->top || y >= item->clip->bottom)) continue;
+        Node *node = item->node;
+        double place = node->scrolled + distance;
+        place = place < 0 ? 0 : place > node->scrollRange ? node->scrollRange : place;
+        if (place == node->scrolled) continue;
+        node->scrolled = place;
+        layOutDocument(document, width, height, &page);
+        showAgain();
+        return 1;
+    }
+    return 0;
+}
+
 static void usePointer(const struct X51WebMessage *message) {
     static Node *pressed;
     static double grip;                 // where the scroller is held; negative: it is not
     Scroller scroller = scrollerOf(&page, scroll, height);
+    pointerX = message->x;
+    pointerY = message->y;
     if (!document) return;
     if (message->kind == X51WebButtonDown) {
         grip = -1;
@@ -553,10 +721,15 @@ static void hear(struct X51WebMessage *message) {
     case X51WebGoBack: if (visit > 0) navigate(history[visit - 1].address, GoingBack, 0); break;
     case X51WebGoForward: if (visit + 1 < visitCount) navigate(history[visit + 1].address, GoingForward, 0); break;
     case X51WebReload: if (visit >= 0) navigate(history[visit].address, GoingAgain, 0); break;
-    case X51WebStop: stopAll(); say(X51WebProgress, 100, ""); break;
-    case X51WebPointerMoved: case X51WebButtonDown: case X51WebButtonUp: usePointer(message); break;
-    case X51WebScroll: scrollTo(scroll + (double)(int32_t)message->value * LINE_POINTS); break;
-    case X51WebKey: useKey(message->value, message->x); break;
+    case X51WebStop: stopAll(); isStopped = 1; say(X51WebProgress, 100, ""); break;
+    case X51WebPointerMoved: case X51WebButtonDown: case X51WebButtonUp: if (message->kind == X51WebButtonDown) isSettling = 0; usePointer(message); break;
+    case X51WebScroll: {
+        double distance = (double)(int32_t)message->value * LINE_POINTS;
+        isSettling = 0;
+        if (!document || !scrollInside(distance)) scrollTo(scroll + distance);
+        break;
+    }
+    case X51WebKey: isSettling = 0; useKey(message->value, message->x); break;
     case X51WebTakePicture: takePicture(message); break;
     default: break;
     }
@@ -565,7 +738,7 @@ static void hear(struct X51WebMessage *message) {
 // MARK: - A page as text
 
 static int printPage(const char *address, int columns) {
-    Load *load = startLoad(address, NULL, 0);
+    Load *load = startLoad(address, NULL, NULL, 0);
     double line = -1e9;
     if (!load) return 1;
     while (!continueLoad(load)) {}
@@ -595,9 +768,12 @@ int main(int count, char **arguments) {
     browser = x51ConnectPort(arguments[1]);
     if (browser < 0) { fprintf(stderr, "webpage: %s: %s\n", arguments[1], strerror(-browser)); return 1; }
     for (;;) {
+        fetchPictures();
         struct X51PollEntry entries[1 + TOGETHER] = { { browser, X51_POLL_READ | (hasMoreToSay() ? X51_POLL_WRITE : 0), 0 } };
         for (int index = 0; index < TOGETHER; index++) entries[index + 1] = (struct X51PollEntry){ loads[index].pipe ? loads[index].pipe : -1, X51_POLL_READ, 0 };
-        if (x51Poll(entries, 1 + TOGETHER, -1) < 0) continue;
+        int pause = layoutTime ? (int)(layoutTime - x51Milliseconds()) : -1;
+        if (layoutTime && pause <= 0) { makeRoom(); continue; }
+        if (x51Poll(entries, 1 + TOGETHER, pause) < 0) continue;
         if (entries[0].ready & X51_POLL_WRITE) sendOne();
         if (entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) {
             if (read(browser, &message, sizeof message) != sizeof message) return 0;    // the Browser has gone

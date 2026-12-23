@@ -59,6 +59,7 @@ Node *nextBeside(Node *node);
 int isPlaced(const Style *style);       // absolutely: it is not among the others
 int isGone(const Node *node);           // nothing is to be seen of it
 int isEmptyText(const Node *node);
+int isPictured(Node *node);             // it is a picture, whatever is written in it
 Node *wrapperOf(Node *text);            // a block of its own around a text
 double edgesOf(const Style *style, int first, int second, double room); // borders and padding of two sides
 double marginsOf(const Style *style, int first, int second, double room);

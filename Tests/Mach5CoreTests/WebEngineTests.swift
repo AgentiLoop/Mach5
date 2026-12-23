@@ -1,3 +1,5 @@
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import Mach5Core
 @testable import Mach5Network
@@ -225,6 +227,105 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertNil(leads("about:start", "x"))
     }
 
+    // MARK: Pictures
+
+    /// A picture with soft and hard changes, a part of it hardly to be seen.
+    private static func testPicture(width: Int, height: Int, hasAlpha: Bool) -> CGImage {
+        var pixels: [UInt8] = []
+        for y in 0..<height { for x in 0..<width {
+            let alpha = hasAlpha ? min(255, x * 512 / width) : 255
+            pixels += [x * 255 / width, y * 255 / height, x > width / 2 && y > height / 2 ? 200 : 40].map { UInt8($0 * alpha / 255) } + [UInt8(alpha)]
+        } }
+        let context = pixels.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()! }
+        return context
+    }
+
+    /// This Mac's own way of writing it.
+    private static func written(_ image: CGImage, as type: UTType, _ options: [CFString: Any] = [:]) throws -> Data {
+        let data = NSMutableData(), destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// Red, green, blue and alpha of what the engine reads, the colors weakened by alpha.
+    private func read(_ data: Data) throws -> (width: Int, height: Int, pixels: [[Int]]) {
+        var bitmap = Bitmap()
+        let isRead = data.withUnsafeBytes { readBitmap($0.bindMemory(to: UInt8.self).baseAddress, data.count, &bitmap) }
+        defer { freeBitmap(&bitmap) }
+        guard isRead != 0 else { throw EmulationError.configuration("not read") }
+        XCTAssertEqual([bitmap.columns, bitmap.rows], [bitmap.width, bitmap.height])
+        return (Int(bitmap.width), Int(bitmap.height), (0..<Int(bitmap.columns * bitmap.rows)).map { let pixel = bitmap.pixels[$0]; return [16, 8, 0, 24].map { Int(pixel >> $0 & 255) } })
+    }
+
+    func testPicturesAreReadAsByThisMac() throws {
+        let plain = Self.testPicture(width: 67, height: 45, hasAlpha: false), clear = Self.testPicture(width: 67, height: 45, hasAlpha: true)
+        let progressive = [kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true], kCGImageDestinationLossyCompressionQuality: 0.9] as [CFString: Any]
+        for (name, image, type, options, tolerance) in [("png", plain, UTType.png, [:], 1), ("png with alpha", clear, .png, [:], 2), ("interlaced", clear, .png, [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGInterlaceType: 1]], 2),
+                                                        ("jpeg", plain, .jpeg, [kCGImageDestinationLossyCompressionQuality: 0.9], 40), ("progressive", plain, .jpeg, progressive, 40), ("gif", plain, .gif, [:], 40)] as [(String, CGImage, UTType, [CFString: Any], Int)] {
+            let data = try Self.written(image, as: type, options), result = try read(data)
+            XCTAssertEqual([result.width, result.height], [67, 45], name)
+            // What the Mac makes of the same file.
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil)), again = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            var pixels = [UInt8](repeating: 0, count: 67 * 45 * 4)
+            pixels.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: 67, height: 45, bitsPerComponent: 8, bytesPerRow: 67 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.draw(again, in: CGRect(x: 0, y: 0, width: 67, height: 45)) }
+            let differences = result.pixels.enumerated().map { index, pixel in (0..<4).map { abs(pixel[$0] - Int(pixels[index * 4 + $0])) }.max()! }
+            XCTAssertLessThanOrEqual(differences.max()!, type == .png ? tolerance : 6, name)
+        }
+    }
+
+    /// Made with cwebp from one picture: with less detail, lossless, and with alpha. The colors are those dwebp gives.
+    func testWebP() throws {
+        let files = [
+            ("UklGRsgAAABXRUJQVlA4ILwAAAAwBACdASoYABAAPm0skkWkIqGYBABABsSzgF+c7gW+QoX91dmyAkuYMlgA/s4HH7amSZVqRYDMBB8tC0prJylPRS+9YAv+Hxz7LFXRzih/MuS9j0++/HOcWQXhAi2qmkp7QJRiu9mRvwVmYQ81HUUho+Jzi65qx4ODY7TeSQiMwlIk9dSJBJpxVptQqWQ73rZ17y2a/+3M5Irr2yZ3f/gswZBFN+Mn+i0ITWQsaELNjGOVRASyCOkgMEkAAA==",
+             [[156, 160, 149, 255], [94, 97, 89, 255], [124, 123, 144, 255]]),
+            ("UklGRuIDAABXRUJQVlA4TNUDAAAvF8ADEE2ISVPMvI3ofxAvFKRtwKLsEGnbJpfBoys4evQ/TKj/0citrU2RnL/+qmrurellEjOjia4CkC8XbbI2DqWgDPYoAmZmZm4sGs6hdBSCAllXJsRGkiQpWdWzx49L2H4W8cMyzHRBsm23kfK+ZBc5Z2aM2ATbZys5Z6iyJNm2bZt21I9j27aTsm3btut/7afYnACAwDnn2hCch3gfR9kKHvMZ5D+F3EVI9sLWRVj7ePri5ttcaGCxeLlaWbhebwBsucFLRyFLoEywNOy4eGvcNNWLaiGKF0Vmbcxkuc48DfL/T4mT8no9dO5bVacgWxpwBCL2RWn+OHrC7ju4Yywr2nOyCrcK1sjTz7EwFliz8WnnKrfNyeazj72ffuDaFAwfg5IFCJ1zhyAW/NbavbLXOk8TmAhltZbKU1QM7QERuEyGaSWp4DtsatW2D4zzP9DzR+LZ94qDL6Dqj/t3l+8q2/2Ett+S5LjXlGgpZkgbqEhbhiMh0IAkUEtOJK+J0psePQXjrIzufWbep/koAQiuQg5l7IWOF1p2qE0VQzK0OLTBlHYXbldjfEkZIIlQJOJZpEnkoKok96jKs2T0nsOQTvBT0iYeYOtptVtL4CX8Safk2jjmVHVqVwNpRLkqpe7ElIjEWkghKIXZUJmyjSeHDbeevgoVf8WkVz60O65LqtQ78LtX4JZtM/z/4UkV4ferNkz5hjy+zFpb0CJGSsH8LivPOcpmVu59j5YNn71Az7XQG3wC6SprirkWnzOxIKvCYxrDxhTVxJHfuJiZxyCE7D/8pmksdU3BD5o2hCls5c99bo6/p3bao+DIetUK3nc34jBeA435rA5G+vlxwbt7JNu1ssCFdEyeaVPAkMdh2eb2fM5dYmMxWm9Fp8/TKXqpY/kerxl9p+2Rh1GgJVxOBUUMxKCMnwK4dlxDMAxM+zgJ8C0dm+c6/FWs3Q1+e573jqfFmpMmXHGZwHUGfZWUx0wInTShrYBpwN3XIMQ1kfEgJzVd2rA5KZ9H4tvP//zrnV7/nLcQYOMDZPNzt02Fk41WT1FFf1FZZpRpGg+jNkbNMzArF6nUO7zRiiS1KTSthM3kx4wvb4jfm0IlfbxMADh3D9Lf51GtNONf6XsFNVKZJhlKIsixsfhLMigQX75ZwbrvWqLxmV8a/0r8J4r5bbVdr7hJAPRfgOg7ewX+X9VNjKnDrOwiWHNUWW23F31jTpmcwJdrYrZC/61zBttX7UVFPB8Fs3yEbujfDDL7PRX6hxXjyhJqK5BHpWYZWtOKyZiLuk2buZTy18j9gkcA+gEA",
+             [[0, 0, 0, 0], [96, 94, 89, 255], [49, 50, 56, 103]]),
+            ("UklGRvYBAABXRUJQVlA4WAoAAAAQAAAAFwAADwAAQUxQSBMBAAABuTJE9D8AQbbttM2TFGZmZt7/MsrMzK0ZJZXbJURMwAQgAAAREBYXFxUkeUwGk4OT4HsiLKuiJi8hhCI4l+bRjTsKl/SFyegaKqFsBosHgmLiIny3DpxTCQABJXM9nMIjAQAwIXEFVRXSoR3POCpnpemJD36mmISygawzmxQRIx2vBPh9UNZQ1pETGX2cAH+lMrp8J9IyVPB3JifuCUUJ/0AAJWk0SQnEnwSNKeXVuaimKOIPku4SF2Pad6elI4r6laA7daOO4u6tUbV1ZYRQPwiOF8euFAUBOK6se5DVUpESEUCA4LMobl3Q1QUBALge7Duhi0hLiwkCl0mhcKUkUPAtp7t36dYbhwBAEBFZUQx8BQBWUDggvAAAAJAEAJ0BKhgAEAA+nT6ZSCWjIqEwCACwE4llAMT4iQOCEe1ixlDp6A2t9E1fiAD+22oQ78/mRcq0c8cIyW70Tam33+SN0yZvYGhRXftBpWEmZXI5JtyUanXk9zC91EyiH2S7/zT5X4ylmxkR/pgo7TOK+ZiA8bhBD5/8Mrdy82P5Tm9oeMgr6XgMErOfd3dVoLo5UjUK5oYKb0kP91syAj9hBNx2V2W82WsVXfUQA8MI5gGNDWJw/C6KJAAA",
+             [[0, 0, 0, 0], [83, 85, 69, 255], [48, 48, 61, 103]])
+        ]
+        for (index, (text, wanted)) in files.enumerated() {
+            let result = try read(try XCTUnwrap(Data(base64Encoded: text)))
+            XCTAssertEqual([result.width, result.height], [24, 16], "\(index)")
+            for (place, color) in zip([0, 8 * 24 + 12, 12 * 24 + 20], wanted) { for part in 0..<4 { XCTAssertEqual(Double(result.pixels[place][part]), Double(color[part]), accuracy: 3, "\(index) at \(place)") } }
+        }
+    }
+
+    func testDamagedPictures() throws {
+        let image = Self.testPicture(width: 90, height: 60, hasAlpha: true), files = try [UTType.png, .jpeg, .gif].map { try Self.written(image, as: $0) }
+        var random = SystemRandomNumberGenerator()
+        for round in 0..<600 {
+            var data = files[round % 3]
+            for _ in 0..<Int.random(in: 1...12, using: &random) { data[Int.random(in: 8..<data.count, using: &random)] = UInt8.random(in: 0...255, using: &random) }
+            if round % 4 == 0 { data = data.prefix(Int.random(in: 8..<data.count, using: &random)) }
+            var bitmap = Bitmap()
+            _ = data.withUnsafeBytes { readBitmap($0.bindMemory(to: UInt8.self).baseAddress, data.count, &bitmap) }
+            freeBitmap(&bitmap)
+        }
+    }
+
+    func testGradients() {
+        let page = LaidOut("<body style='margin:0'><div style='height:100px;background:linear-gradient(to right,#ff0000,#0000ff)'></div><div style='height:100px;background:linear-gradient(#000,transparent) #ffffff'></div>"), picture = page.picture(height: 200)
+        func parts(_ x: Int, _ y: Int) -> [Double] { [16, 8, 0].map { Double(picture[y * 600 + x] >> $0 & 255) } }
+        for (place, color) in [(parts(2, 50), [254, 0, 1]), (parts(300, 50), [127, 0, 128]), (parts(598, 50), [1, 0, 254]), (parts(300, 101), [3, 3, 3]), (parts(300, 175), [191, 191, 191])] as [([Double], [Double])] {
+            for part in 0..<3 { XCTAssertEqual(place[part], color[part], accuracy: 3) }
+        }
+    }
+
+    /// What does not fit into a box of fixed height reaches out of it, or can be scrolled there.
+    func testBoxesThatScroll() throws {
+        let page = LaidOut("<body style='margin:0'><div id=s style='height:100px;overflow:auto;background:#eee'><div style='height:60px;background:#ff0000'></div><div style='height:300px;background:#0000ff'></div></div><div id=a style='height:20px;background:#00ff00'></div>")
+        XCTAssertEqual(try page.box("a").y, 100)
+        let node = try page.box("s").node!
+        XCTAssertEqual(node.pointee.scrollRange, 260)
+        var picture = page.picture(height: 130)
+        XCTAssertEqual([picture[600 * 50 + 9], picture[600 * 99 + 9], picture[600 * 101 + 9]], [0xFFFF0000, 0xFF0000FF, 0xFF00FF00])
+        node.pointee.scrolled = 100
+        layOutDocument(page.document, 600, 600, &page.page)
+        picture = page.picture(height: 130)
+        XCTAssertEqual([picture[600 * 50 + 9], picture[600 * 101 + 9]], [0xFF0000FF, 0xFF00FF00])
+    }
+
     /// Whatever a page consists of, it is laid out and drawn, and soon.
     func testDamagedPages() {
         var random = SystemRandomNumberGenerator()
@@ -316,6 +417,51 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "ps", computer).contains("webpage"))
         try press(0x1A, command: true, computer)
         XCTAssertFalse(try output(of: "ps", computer).split(separator: "\n").contains { $0.contains("webpage") && !$0.contains("grep") })
+    }
+
+    /// Pictures of every kind of source, one that is not there and one that is damaged.
+    func testPicturesOfAPage() throws {
+        let png = try Self.written(Self.testPicture(width: 40, height: 40, hasAlpha: false), as: .png)
+        func plain(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ type: UTType) throws -> Data {
+            let context = CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 60, height: 30))
+            return try Self.written(context.makeImage()!, as: type)
+        }
+        let red = try plain(1, 0, 0, .png), green = try plain(0, 1, 0, .gif), blue = try plain(0, 0, 1, .jpeg)
+        let html = """
+            <title>Pictures</title><link rel=stylesheet href=css/a.css><body><img src=red.png width=200 height=100><img src="/green.gif" style="width:200px;height:100px"><br>
+            <img src="data:image/png;base64,\(red.base64EncodedString())" style="display:block;width:100px"><div class=back></div><img src=missing.png alt=""><img src=damaged.png alt=""><img src=drawing.svg alt="">
+            <div id=low style="background:#ff00ff;height:40px"></div>
+            """
+        let server = try WebServer { path, _, send in
+            func answer(_ kind: String, _ data: Data) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(data.count)") + data) }
+            switch path {
+            case "/": answer("text/html", Data(html.utf8))
+            case "/css/a.css": answer("text/css", Data("@import 'b.css';.back{background:url(../blue.jpg)}".utf8))
+            case "/css/b.css": answer("text/css", Data("body{margin:0;line-height:0}.back{height:60px;background:#ff0000}".utf8))
+            case "/red.png": answer("image/png", red)
+            case "/green.gif": Thread.sleep(forTimeInterval: 0.3); answer("image/gif", green)
+            case "/blue.jpg": answer("image/jpeg", blue)
+            case "/damaged.png": answer("image/png", png.prefix(30) + Data(repeating: 7, count: 100))
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer(), address = "http://10.0.51.1:\(server.port)/"
+        try computer.typeOnKeyboard("/Apps/Browser \(address) &\n")
+        let window = try waitForWindow("Pictures", computer)
+        func isShown(_ x: Int, _ y: Int, _ wanted: [Int]) -> Bool { zip(color(window, x: x, y: y, computer), wanted).allSatisfy { abs(Int($0) - $1) < 12 } }
+        for _ in 0..<600 where !(isShown(300, 50, [0, 255, 0]) && isShown(300, 180, [0, 0, 255]) && isShown(300, 230, [255, 0, 255])) { try step(computer) }
+        for (x, y, wanted) in [(100, 50, [255, 0, 0]), (300, 50, [0, 255, 0]), (50, 125, [255, 0, 0]), (300, 125, [255, 255, 255]), (300, 180, [0, 0, 255]), (300, 230, [255, 0, 255])] {
+            XCTAssertTrue(isShown(x, y, wanted), "\(x), \(y): \(color(window, x: x, y: y, computer)), not \(wanted)")
+        }
+        // A picture by itself is a page too.
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard(address + "red.png\n")
+        _ = try waitForWindow("red.png", computer)
+        for _ in 0..<200 where !isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]) { try step(computer) }
+        XCTAssertTrue(isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]))
+        XCTAssertTrue(isShown(20, 20, [0x20, 0x26, 0x2F]))
     }
 
     func testAPageThatFailsLeavesTheBrowser() throws {
