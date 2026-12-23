@@ -504,6 +504,7 @@ static void takeOut(Scripts *scripts, Node *node) {
 }
 
 static void putIn(Scripts *scripts, Node *parent, Node *node, Node *before) {
+    if (before == node) before = node->next;                     // it stays where it is
     if (node->parent) takeOut(scripts, node);
     if (before && before->parent != parent) before = NULL;      // who watched has moved it
     insertNode(scripts->document, parent, node, before);
