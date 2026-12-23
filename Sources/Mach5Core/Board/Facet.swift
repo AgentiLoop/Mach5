@@ -1,5 +1,6 @@
 import Foundation
 import Mach5Raster
+import Metal
 
 /// Facet: draws in space for the guest with this Mac's GPU. The guest leaves a block of commands
 /// in memory (X51/Shared/Facet.h) and names a context, which has textures, buffers and programs
@@ -16,6 +17,8 @@ public final class Facet: RegisterDevice {
 
     private let bus: MemoryBus
     private lazy var renderer: FacetRenderer? = FacetRenderer()
+    /// The guest's memory as the GPU sees it: the same bytes, nothing is copied.
+    private lazy var ram: MTLBuffer? = renderer?.device.makeBuffer(bytesNoCopy: bus.ramPointer, length: bus.ramSize, options: .storageModeShared, deallocator: nil)
     private var contexts: [UInt32: FacetContext] = [:]
     private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0
 
@@ -50,7 +53,7 @@ public final class Facet: RegisterDevice {
               commandBytes <= byteCount, address + byteCount <= bus.ramSize else { failureCount += 1; return }
         let context = contexts[number] ?? FacetContext(renderer)
         contexts[number] = context
-        let result = autoreleasepool { context.run(UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes: commandBytes) }
+        let result = autoreleasepool { context.run(UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes: commandBytes, ram: ram, ramPlace: address) }
         failed = UInt32(result.failed)
         failureCount += result.failed
         drawCount += result.draws

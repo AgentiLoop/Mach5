@@ -54,6 +54,7 @@ static const uint32_t *pixelsFor(Image *image, int width, int height, int scale)
         image->bitmap.pixels = columns && rows ? drawnPixels(image->drawing, columns, rows, (double)width / scale, (double)height / scale) : NULL;
         return NULL;
     }
+    if (image->board && (double)width * height <= LARGEST_SHOWN) { const uint32_t *pixels = canvasPixels(image, width, height); if (pixels) return pixels; }
     if (!image->bitmap.pixels || (width == image->bitmap.columns && height == image->bitmap.rows)) return image->bitmap.pixels;
     if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
     if ((double)width * height > LARGEST_SHOWN) return NULL;
@@ -81,6 +82,7 @@ void drawImage(const Picture *picture, Image *image, int x, int y, int width, in
         uint32_t *to = rowAt(picture, row);
         int from = (int)((((int64_t)row - y) % height + height) % height), column = (int)((((int64_t)left - x) % width + width) % width);
         const uint32_t *line = pixels ? pixels + (size_t)from * (size_t)width : bitmap->pixels + (size_t)((int64_t)from * bitmap->rows / height) * (size_t)bitmap->columns;
+        if (pixels && !tint && !shape->isRound && column + (right - left) <= width) { putRow(to + left, line + column, right - left, 255); continue; }
         double whole, wholeEnd;
         straightPart(shape, row + 0.5, &whole, &wholeEnd);
         for (int place = left; place < right; place++) {
@@ -847,6 +849,19 @@ static int movingVeil(const Page *page, double scroll, const Picture *picture) {
     return -1;
 }
 
+// The first canvas in sight that is in nothing that is drawn apart, or -1; and the first veil that begins after it.
+static int seenCanvas(const Page *page, double scroll, const Picture *picture, int *next) {
+    for (int index = 0, veil = 0; index < page->count; index++) {
+        const Item *item = &page->items[index];
+        while (veil < page->veilCount && page->veils[veil].first < index) veil++;
+        if (veil < page->veilCount && page->veils[veil].first == index) { index = page->veils[veil].end - 1; continue; }
+        if (item->kind != ItemImage || !item->node->image || !item->node->image->canvas || item->style->isHidden || !isSeen(item, scroll, picture)) continue;
+        *next = veil;
+        return index;
+    }
+    return -1;
+}
+
 static void paintGround(const Page *page, double scroll, const Picture *picture, int end) { // and the first items
     int scale = picture->scale;
     double height = (double)picture->height / scale;
@@ -859,22 +874,21 @@ static void paintGround(const Page *page, double scroll, const Picture *picture,
 
 #define BEHIND_AROUND 48            // pixels more than are wanted now, as it may move there
 
-// Has what is below that veil ready for `bounds`. 0: there is no memory for it.
-static int findBehind(const Page *page, int veil, double scroll, const Picture *picture) {
-    const Veil *one = &page->veils[veil];
+// Has what is below that item, the first of what moves, ready for `bounds`. 0: there is no memory for it.
+static int findBehind(const Page *page, const Node *node, int first, double scroll, const Picture *picture) {
     Area bounds_ = bounds, *old = &behind.old;
-    if (!behind.picture.pixels || behind.scroll != scroll || behind.node != one->node || behind.first != one->first || behind.picture.scale != picture->scale || behind.picture.width != picture->width || behind.picture.height != picture->height || !isWithin(bounds, behind.area)) {
+    if (!behind.picture.pixels || behind.scroll != scroll || behind.node != node || behind.first != first || behind.picture.scale != picture->scale || behind.picture.width != picture->width || behind.picture.height != picture->height || !isWithin(bounds, behind.area)) {
         forgetBehind();
         behind.area = (Area){ bounds.left > BEHIND_AROUND ? bounds.left - BEHIND_AROUND : 0, bounds.top > BEHIND_AROUND ? bounds.top - BEHIND_AROUND : 0, bounds.right + BEHIND_AROUND < picture->width ? bounds.right + BEHIND_AROUND : picture->width, bounds.bottom + BEHIND_AROUND < picture->height ? bounds.bottom + BEHIND_AROUND : picture->height };
         behind.picture = partOf(picture, behind.area);
         if (!behind.picture.pixels) return 0;
-        behind.scroll = scroll; behind.node = one->node; behind.first = one->first;
+        behind.scroll = scroll; behind.node = node; behind.first = first;
         *old = behind.area;
     }
     if (old->left < old->right) {
-        for (int index = 0; index < one->first; index++) if (page->items[index].kind <= ItemImage && (page->items[index].style->filters[0] || page->items[index].style->filters[1])) *old = behind.area;   // what is blurred reaches farther
+        for (int index = 0; index < first; index++) if (page->items[index].kind <= ItemImage && (page->items[index].style->filters[0] || page->items[index].style->filters[1])) *old = behind.area;   // what is blurred reaches farther
         bounds = *old;
-        paintGround(page, scroll, &behind.picture, one->first);
+        paintGround(page, scroll, &behind.picture, first);
         bounds = bounds_;
         *old = (Area){ 0, 0, 0, 0 };
     }
@@ -885,10 +899,10 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     paintedPage = page;
     if (page->document) useFonts(page->document);
     bounds = area;
-    int veil = isAgain ? movingVeil(page, scroll, picture) : -1;
-    if (veil >= 0 && findBehind(page, veil, scroll, picture)) {
+    int veil = isAgain ? movingVeil(page, scroll, picture) : -1, first = veil >= 0 ? page->veils[veil].first : isAgain ? seenCanvas(page, scroll, picture, &veil) : -1;
+    if (first >= 0 && findBehind(page, first < page->count && veil < page->veilCount && page->veils[veil].first == first ? page->veils[veil].node : page->items[first].node, first, scroll, picture)) {
         for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&behind.picture, row) + area.left, (size_t)(area.right - area.left) * 4);
-        paintItems(page, page->veils[veil].first, page->count, veil, 0, scroll, picture);
+        paintItems(page, first, page->count, veil, 0, scroll, picture);
     } else paintGround(page, scroll, picture, page->count);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }

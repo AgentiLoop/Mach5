@@ -188,17 +188,20 @@ int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil
     return 1;
 }
 
-// The canvas for the page, from the top. 0: it is to be made here.
-int showOnCard(Gl *gl, uint32_t *pixels) {
-    Plane *plane = &gl->color;
-    size_t bytes = (size_t)plane->width * (size_t)plane->height * 4;
-    FacetPictureCommand command = { .name = plane->card, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened };
-    if (!plane->isOnCard || !hasCard() || !makeRoom(sizeof command, bytes + 16)) return 0;
-    command.place = take(bytes, 16);
-    uint32_t place = command.place;
-    ADD(command, FacetTakePicture);
-    if (!flushCard()) return 0;
-    memcpy(pixels, cardHost->memory + place, bytes);
+// The canvas for the page in that size, from the top. 0: it is to be made here.
+int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
+    size_t row = (size_t)width * 4;
+    if (!gl->color.isOnCard || !hasCard() || width < 1 || height < 1) return 0;
+    int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
+    for (int first = 0, count; first < height; first += count) {
+        count = height - first < most ? height - first : most;
+        FacetPictureCommand command = { .name = gl->color.card, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .width = (uint32_t)width, .height = (uint32_t)height, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, row * (size_t)count + 16)) return 0;
+        uint32_t place = command.place = take(row * (size_t)count, 16);
+        ADD(command, FacetTakePicture);
+        if (!flushCard()) return 0;
+        memcpy(pixels + (size_t)first * (size_t)width, cardHost->memory + place, row * (size_t)count);
+    }
     return 1;
 }
 

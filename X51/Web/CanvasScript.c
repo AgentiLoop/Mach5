@@ -86,7 +86,30 @@ void freeBoard(Image *image) {
     image->board = NULL;
 }
 
-void showGls(Document *document) { for (Image *image = document->drawings; image; image = image->next) if (image->isChanged && image->board && image->board->gl) showGl(image->board->gl); }
+// What Facet has drawn is only fetched for whoever wants it: mostly that is canvasPixels, in the size it is shown in.
+void showGls(Document *document) {
+    for (Image *image = document->drawings; image; image = image->next) {
+        Gl *gl = image->isChanged && image->board ? image->board->gl : NULL;
+        if (gl && gl->color.isOnCard) gl->isShown = 1; else if (gl) showGl(gl);
+    }
+}
+
+const uint32_t *canvasPixels(Image *image, int width, int height) {
+    Gl *gl = image->board ? image->board->gl : NULL;
+    if (!gl) return NULL;
+    if (gl->color.isOnCard && gl->color.width == image->bitmap.width && gl->color.height == image->bitmap.height) {
+        if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
+        free(image->shown);
+        image->shown = malloc((size_t)width * (size_t)height * 4);
+        image->shownWidth = width;
+        image->shownHeight = height;
+        if (image->shown && showOnCard(gl, image->shown, width, height)) return image->shown;
+        free(image->shown);
+        image->shown = NULL;
+    }
+    showGl(gl);
+    return NULL;
+}
 
 static void dropClips(Board *board) { // but for one, where all is seen
     while (board->clipCount) free(board->clips[--board->clipCount]);

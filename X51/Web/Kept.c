@@ -118,7 +118,7 @@ static inline void putBetween(uint32_t *to, const uint32_t *one, const uint32_t 
 }
 
 // Pixels beside each other.
-static void putRow(uint32_t *to, const uint32_t *from, int count, uint32_t strength) {
+void putRow(uint32_t *to, const uint32_t *from, int count, uint32_t strength) {
     int place = 0;
 #if defined(__clang__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     const uint8x16_t alphas = vreinterpretq_u8_u32(vdupq_n_u32(0x03030303));

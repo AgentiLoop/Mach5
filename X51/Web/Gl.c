@@ -499,7 +499,7 @@ void showGl(Gl *gl) {
     if (!gl->isChanged || !bitmap->pixels || !plane->data || plane->width != bitmap->width || plane->height != bitmap->height) return;
     gl->isChanged = 0;
     gl->isShown = 1;
-    if (showOnCard(gl, bitmap->pixels)) return;
+    if (showOnCard(gl, bitmap->pixels, bitmap->width, bitmap->height)) return;
     useHere(&gl->color, 0);
     for (int y = 0; y < plane->height; y++) {
         const uint32_t *from = plane->bytes + placeIn(plane, 0, plane->height - 1 - y, 0);

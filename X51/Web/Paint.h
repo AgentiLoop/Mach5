@@ -70,6 +70,7 @@ void keep(Kept *kept, Picture picture, Area area);              // a part of a p
 // look: from the picture to where that is drawn straight; right, down: how far that is from where it was when it was kept.
 // The same for a shadow, of which each pixel is `step` large, but not where the shape is.
 void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture);
+void putRow(uint32_t *to, const uint32_t *from, int count, uint32_t strength);      // pixels beside each other, weakened by alpha, over what is there
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture);
 
 #endif

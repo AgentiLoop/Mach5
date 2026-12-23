@@ -71,6 +71,7 @@ typedef struct {
 } FacetDrawCommand;
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
-typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, place; } FacetPictureCommand;
+// `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.
+typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, place; } FacetPictureCommand;
 
 #endif

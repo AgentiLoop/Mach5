@@ -176,7 +176,7 @@ void useTextureHere(GlTexture *texture, int isChanged);
 void forgetOnCard(uint32_t name, int isBuffer);
 void forgetProgramOnCard(GlProgram *program);
 int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
-int showOnCard(Gl *gl, uint32_t *pixels);
+int showOnCard(Gl *gl, uint32_t *pixels, int width, int height);
 int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]);
 
 void emptyShown(Gl *gl);

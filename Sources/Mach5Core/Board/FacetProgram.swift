@@ -57,20 +57,41 @@ final class FacetRenderer {
         for (uint sample = 0; sample < part.samples; sample++) to[part.stencils + (at.y * part.width + at.x) * part.samples + sample] = uchar(from.read(uint2(at.x, at.y + part.first), sample).x);
     }
     // The picture for the page: from the top, 0xAARRGGBB.
-    struct Shown { uint width, height, samples, hasAlpha, isWeakened; };
-    static uint shown(float4 color, constant Shown &how) {
+    struct Shown { uint width, height, samples, hasAlpha, isWeakened, toWidth, toHeight, first; };
+    static float4 weakened(float4 color, constant Shown &how) {
         float alpha = how.hasAlpha ? color.a : 1.0;
-        float3 own = how.isWeakened ? min(color.rgb, alpha) : color.rgb * alpha;
-        uint4 bytes = uint4(float4(own, alpha) * 255.0 + 0.5);
+        return float4(how.isWeakened ? min(color.rgb, alpha) : color.rgb * alpha, alpha);
+    }
+    static float4 texel(texture2d_ms<float, access::read> from, uint2 at, constant Shown &how) {
+        float4 color = 0;
+        for (uint sample = 0; sample < how.samples; sample++) color += from.read(at, sample);
+        return weakened(color / float(how.samples), how);
+    }
+    static float4 texel(texture2d<float, access::read> from, uint2 at, constant Shown &how) { return weakened(from.read(at), how); }
+    // In another size each pixel is made of those around its place, nearer ones counting more, as resizedPixels in X51 does it.
+    template <typename Picture> static uint shown(Picture from, uint2 at, constant Shown &how) {
+        at.y += how.first;
+        float4 color = 0;
+        if (how.width == how.toWidth && how.height == how.toHeight) color = texel(from, uint2(at.x, how.height - 1 - at.y), how);
+        else {
+            float2 size = float2(how.width, how.height), scale = size / float2(how.toWidth, how.toHeight), reach = max(scale, 1.0), middle = (float2(at) + 0.5) * scale;
+            int2 first = int2(max(middle - reach + 0.5, 0.0)), end = min(int2(middle + reach + 0.5), int2(size));
+            float all = 0;
+            for (int y = first.y; y < end.y; y++) for (int x = first.x; x < end.x; x++) {
+                float2 near = max(1.0 - abs(float2(x, y) + 0.5 - middle) / reach, 0.0);
+                float share = near.x * near.y;
+                if (share > 0) { color += share * texel(from, uint2(x, how.height - 1 - y), how); all += share; }
+            }
+            color /= max(all, 1e-6);
+        }
+        uint4 bytes = uint4(color * 255.0 + 0.5);
         return bytes.a << 24 | bytes.r << 16 | bytes.g << 8 | bytes.b;
     }
     kernel void showSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
-        float4 color = 0;
-        for (uint sample = 0; sample < how.samples; sample++) color += from.read(at, sample);
-        to[(how.height - 1 - at.y) * how.width + at.x] = shown(color / float(how.samples), how);
+        to[at.y * how.toWidth + at.x] = shown(from, at, how);
     }
     kernel void showPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
-        to[(how.height - 1 - at.y) * how.width + at.x] = shown(from.read(at), how);
+        to[at.y * how.toWidth + at.x] = shown(from, at, how);
     }
     """
 

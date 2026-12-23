@@ -286,6 +286,7 @@ void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPa
 uint8_t *clipOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const uint8_t *clip);     // to be freed
 int openCanvas(Image *image);                               // makes its pixels; 0: there is no memory for them
 void sizeCanvas(Document *document, Node *node);            // empties it, too
+const uint32_t *canvasPixels(Image *image, int width, int height);     // of one that is drawn on in space, in that size, until it is drawn on again; NULL: its bitmap has them
 void touchCanvas(Document *document, Image *image);         // something was drawn on it
 void emptyBoard(Image *image);                              // it has another size
 void freeBoard(Image *image);
