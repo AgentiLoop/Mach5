@@ -170,8 +170,8 @@ static void drawBasket(int isFull) {
     for (int rib = 0; rib < 4; rib++) line(18 + rib * 9.4, 24, 20.5 + rib * 7.7, 53, 2.4, paint(0x2F3D54, 0.75));
     box(7, 15, 50, 7, 3.5, paint(0xDCE6F3, 1), paint(0x8FA3BE, 1));
 }
-static void drawWastebasket(void) { drawBasket(0); }
-static void drawFullWastebasket(void) { drawBasket(1); }
+static void drawEmptyBasket(void) { drawBasket(0); }
+static void drawFullBasket(void) { drawBasket(1); }
 
 static void drawEditor(void) {
     tile(0xE8685F, 0x7E2530);
@@ -215,7 +215,7 @@ static void drawBrowser(void) { // a globe seen through a ship's window
 static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
-    { "Wastebasket", drawWastebasket }, { "FullWastebasket", drawFullWastebasket },
+    { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }
 };
 

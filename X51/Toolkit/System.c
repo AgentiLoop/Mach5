@@ -18,6 +18,7 @@ void loadSystemSettings(void) {
     systemSettings.backdrop = settingNumber("backdrop", 0, 0, BACKDROP_COUNT - 1);
     systemSettings.snapReach = settingNumber("snapReach", 14, 0, 60);
     systemSettings.hasLargeText = settingNumber("hasLargeText", 0, 0, 1);
+    systemSettings.iconTextSize = settingNumber("iconTextSize", 0, 0, 2);
     systemSettings.hasMovement = settingNumber("hasMovement", 1, 0, 1);
     systemSettings.dockIsByName = settingNumber("dockIsByName", 0, 0, 1);
     if (loadSetting(OWNER, "startPrograms", systemSettings.startPrograms, sizeof systemSettings.startPrograms) < 0) {

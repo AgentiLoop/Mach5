@@ -132,18 +132,18 @@ final class DisplayTests: DesktopTestCase {
         try click((settings.x + 18, settings.y + 16), computer)
         let there = try place(of: "far", computer)
         XCTAssertEqual([there.x, there.y], [1100, 400], "its place was forgotten")
-        // It is at the right edge now, and opens from there; the wastebasket is in its corner.
+        // It is at the right edge now, and opens from there; the basket is in its corner.
         try doubleClick(icon((928, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
         let far = try window("far", computer)
         try click((far.x + 18, far.y + 16), computer)
         try doubleClick(icon((1024 - 112, 640 - 116)), computer)
-        XCTAssertEqual(try windows(computer).map(\.title), ["Wastebasket"])
+        XCTAssertEqual(try windows(computer).map(\.title), ["Basket"])
 
         try openSettings(computer)
         try choose(1, computer)
         try answer(1, computer)
-        for title in ["Settings", "Wastebasket"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
+        for title in ["Settings", "Basket"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
         try doubleClick(icon((1100, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
     }

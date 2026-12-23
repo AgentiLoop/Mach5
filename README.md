@@ -76,7 +76,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 ### Files
 
 * The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it, and dragging the clasp between two takes the whole group along. The icon itself always comes away alone.
-* Drop things on folders, folder windows and the wastebasket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the wastebasket.
+* Drop things on folders, folder windows and the basket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the basket.
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
 * Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
 * `open` opens a file or folder from any shell.
@@ -94,7 +94,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * Unsaved text is kept as a draft every second. After quitting, a crash or a power cut it is back the next time the Editor starts. Saving replaces the file in one step.
 * If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
-* The other tabs have the backdrop, how far windows snap, the dock in the order of use or of names, large text, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
+* The other tabs have the backdrop, how far windows snap, the dock in the order of use or of names, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 
 ## Tests
 

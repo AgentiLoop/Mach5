@@ -12,7 +12,7 @@ HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Library/include/*
 KERNEL_OBJECTS := $(BUILD)/Kernel/Entry.o $(patsubst Kernel/%.c,$(BUILD)/Kernel/%.o,$(wildcard Kernel/*.c)) $(BUILD)/Kernel/Strata.o
 LIBRARY_OBJECTS := $(BUILD)/Library/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
-FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x)
+FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
@@ -32,6 +32,10 @@ $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7 1
 $(BUILD)/Fonts/Meridian2x: FONT_SHAPE := 1 1.7 2
 $(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4 1
 $(BUILD)/Fonts/MeridianSmall2x: FONT_SHAPE := 0.8 1.4 2
+$(BUILD)/Fonts/MeridianFine: FONT_SHAPE := 0.64 1.15 1
+$(BUILD)/Fonts/MeridianFine2x: FONT_SHAPE := 0.64 1.15 2
+$(BUILD)/Fonts/MeridianMiddle: FONT_SHAPE := 0.72 1.3 1
+$(BUILD)/Fonts/MeridianMiddle2x: FONT_SHAPE := 0.72 1.3 2
 $(BUILD)/Fonts/MeridianBold: FONT_SHAPE := 0.8 2.0 1
 $(BUILD)/Fonts/MeridianBold2x: FONT_SHAPE := 0.8 2.0 2
 $(BUILD)/Fonts/%: $(BUILD)/buildfont

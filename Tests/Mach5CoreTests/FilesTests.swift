@@ -46,7 +46,7 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try contents("/Home/a", computer) + contents("/Home/b", computer), "[a][b]")
     }
 
-    func testFilesGoIntoFoldersAndTheWastebasketAndBack() throws {
+    func testFilesGoIntoFoldersAndTheBasketAndBack() throws {
         let computer = try clearedComputer("mkdir Box; chmod 777 Box; echo one > one; echo old > Box/two; echo new > two; chmod 666 one two Box/two")
         let box = try place(of: "Box", computer)
         try drag(icon(try place(of: "one", computer)), icon(box), computer)
@@ -60,13 +60,13 @@ final class FilesTests: DesktopTestCase {
         try click((question.right - 18 - 220 + 50 + 10, question.y + 32 + 87), computer) // Keep Both
         XCTAssertEqual(try contents("/Home/Box/two", computer) + contents("'/Home/Box/two 2'", computer), "[old][new]")
 
-        // A folder window, and something out of it into the wastebasket at the bottom right.
+        // A folder window, and something out of it into the basket at the bottom right.
         try doubleClick(icon(box), computer)
         let folder = try window("Box", computer)
         try drag(icon(1, in: folder), (1168 + 48, 684 + 32), computer)
-        XCTAssertEqual(try contents("/Home/.Wastebasket/two", computer), "[old]")
+        XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[old]")
         try doubleClick((1168 + 48, 684 + 32), computer)
-        let basket = try window("Wastebasket", computer)
+        let basket = try window("Basket", computer)
         try click(icon(0, in: basket), computer)
         let main = try menu("Files", computer)
         try click(item(1, of: main), computer)
@@ -79,9 +79,9 @@ final class FilesTests: DesktopTestCase {
         try click(item(1, of: main), computer)
         try click(item(8, of: try menu("File", computer)), computer)
         question = try window("Files", computer)
-        XCTAssertEqual(try contents("/Home/.Wastebasket/two", computer), "[old]")
+        XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[old]")
         try click((question.right - 18 - 220 + 50 + 10, question.y + 32 + 87), computer) // Remove
-        XCTAssertFalse(try output(of: "ls /Home/.Wastebasket", computer).contains("two"))
+        XCTAssertFalse(try output(of: "ls /Home/.Basket", computer).contains("two"))
         XCTAssertEqual(try contents("/Home/Box/one", computer), "[one]")
         XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad"))
     }
@@ -104,7 +104,7 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try contents("/Home/Work/plan", computer), "[second]")
         try click((question.right - 18 - 330 + 50 + 10, question.y + 32 + 87), computer) // Replace
         XCTAssertEqual(try contents("/Home/Work/plan", computer), "[first]")
-        XCTAssertEqual(try contents("/Home/.Wastebasket/plan", computer), "[second]")
+        XCTAssertEqual(try contents("/Home/.Basket/plan", computer), "[second]")
         XCTAssertEqual(try contents("/Layers/morning/Home/Work/plan", computer), "[first]")
         // Nothing can be put into the past.
         try click((past.x + 100, past.y + 60), computer)
@@ -118,6 +118,46 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Work"])
     }
 
+    /// The names under icons in three sizes; a basket from before keeps what is in it; a file may be called Basket.
+    func testNamesUnderIconsHaveThreeSizesAndTheBasketItsNewName() throws {
+        let computer = try startedComputer()
+        _ = try output(of: "cd /Home; mkdir .Wastebasket; echo old > .Wastebasket/kept; rm -r .Basket; echo mine > Basket; chmod 777 .Wastebasket; chmod 666 Basket; sync", computer)
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(try contents("/Home/.Basket/kept", computer), "[old]")
+        XCTAssertFalse(try output(of: "ls -a /Home", computer).contains("Wastebasket"))
+
+        /// Light pixels of the basket's name, in its corner, and how many rows have any.
+        func name() -> (pixels: Int, rows: Int) {
+            let corner = part(picture(computer), x: 1280 - 112, y: 800 - 116 + 60, width: 96, height: 40)
+            let rows = (0..<40).map { row in (0..<96).filter { corner[(row * 96 + $0) * 4 + 1] > 190 }.count }
+            return (rows.reduce(0, +), rows.filter { $0 > 0 }.count)
+        }
+        let small = name()
+        XCTAssertGreaterThan(small.pixels, 20)
+        XCTAssertLessThan(small.rows, 16, "the name takes two lines")
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        var rows = [small.rows]
+        for size in 1...2 {
+            try click((settings.x + 190 + size * 104 + 49, settings.y + 32 + 352), computer)
+            rows.append(name().rows)
+        }
+        XCTAssertEqual(rows, rows.sorted())
+        XCTAssertGreaterThan(rows[2], rows[0])
+        XCTAssertLessThan(rows[2], 19, "the name takes two lines")
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconTextSize: 2"))
+        // The file of that name is there beside it: the second with a b.
+        try click((1200, 500), computer)
+        try computer.typeOnKeyboard("bb")
+        try press(0x08, command: true, computer) // e
+        try computer.typeOnKeyboard("2\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try contents("/Home/Basket2", computer), "[mine]")
+    }
+
     func testANewFolderIsNamedAndKeysChoose() throws {
         let computer = try clearedComputer()
         try click((900, 300), computer)
@@ -125,10 +165,11 @@ final class FilesTests: DesktopTestCase {
         try computer.typeOnKeyboard(" Two")
         try press(0x28, computer)
         XCTAssertTrue(try output(of: "ls -l /Home", computer).contains("New Folder Two"))
-        try computer.typeOnKeyboard("ww") // the wastebasket is first
+        try computer.typeOnKeyboard("w")
         try press(0x08, command: true, computer) // e
         for _ in 0..<11 { computer.input.key(usage: 0x2A, down: true, modifiers: 0); try computer.run(Mach5Computer.coreFrequency / 50) }
         try computer.typeOnKeyboard("hello\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertTrue(try contents("/Home/hello", computer).hasPrefix("[Welcome"))
         // Command and L keeps a layer.
         try press(0x0F, command: true, computer)

@@ -23,7 +23,7 @@
 #define ICON_SIZE 52
 #define ICON_TOP 6
 #define LABEL_TOP 60
-#define LINE_SPACING 17
+#define LINE_SPACING (nameFont->cellHeight - 1)
 #define SNAP_REACH 24
 #define AUTOMATIC_GAP 8         // icons nobody has placed stand apart, so that they are not joined
 
@@ -33,12 +33,17 @@
 #define APPEAR_MILLISECONDS 170
 #define DOUBLE_CLICK_MILLISECONDS 500
 
+#define BASKET_ENTRY "Basket/"  // its name among the entries, which no file can have
+
+static Font fineFont, middleFont;
+static const Font *nameFont = &smallFont;   // for the names under icons
+
 typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
 
 typedef struct {
     char name[NAME_SIZE];
     uint32_t kind, node, size, modifiedTime, permissions;
-    int isBasket;               // the wastebasket, which stands on the desktop
+    int isBasket;               // the basket, which stands on the desktop
     int x, y;                   // its tile's corner
     double shownX, shownY;      // on the way there
     uint32_t appearStart;       // 0: fully there
@@ -180,7 +185,7 @@ static const Surface *findIcon(const char *name) {
 }
 
 static const Surface *iconFor(const char *directory, const Entry *entry) {
-    if (entry->isBasket) return findIcon(basketIsFull ? "FullWastebasket" : "Wastebasket");
+    if (entry->isBasket) return findIcon(basketIsFull ? "FullBasket" : "Basket");
     if (entry->kind == X51KindDirectory) return findIcon(strcmp(directory, LAYERS_PATH) == 0 || (strcmp(directory, "/") == 0 && strcmp(entry->name, X51_LAYERS_DIRECTORY) == 0) ? "Layer" : "Folder");
     if (strcmp(directory, "/Apps") == 0) return findIcon(entry->name);
     return findIcon(entry->kind == X51KindFile && entry->permissions & 0111 ? "Program" : "Document");
@@ -388,10 +393,10 @@ static void scan(View *view) {
             isBasketNext = 0;
             entry.isBasket = 1;
             entry.kind = X51KindDirectory;
-            strlcpy(entry.name, "Wastebasket", sizeof entry.name);
+            strlcpy(entry.name, BASKET_ENTRY, sizeof entry.name);
         } else {
             if (!opened || !(listed = readdir(opened))) break;
-            if (listed->d_name[0] == '.' || (view->isDesktop && strcmp(listed->d_name, "Wastebasket") == 0)) continue;
+            if (listed->d_name[0] == '.') continue;
             struct X51FileInformation information;
             strlcpy(entry.name, listed->d_name, sizeof entry.name);
             joinPath(path, directory, entry.name);
@@ -440,7 +445,7 @@ static void scan(View *view) {
 
 static void updateTitle(View *view) {
     char title[PATH_SIZE + 64];
-    const char *name = strcmp(view->path, "/") == 0 ? "Volume" : strcmp(view->path, basket) == 0 ? "Wastebasket" : nameIn(view->path);
+    const char *name = strcmp(view->path, "/") == 0 ? "Volume" : strcmp(view->path, basket) == 0 ? "Basket" : nameIn(view->path);
     if (view->layer[0]) snprintf(title, sizeof title, "%.16s, %s", name, view->layer); else strlcpy(title, name, sizeof title);
     retitleWindow(view->window, title);
 }
@@ -519,7 +524,7 @@ static int discard(const char *path) {
 }
 
 static void settleAt(const char *path, Place place) { // on the desktop
-    Entry *entry = strcmp(path, basket) == 0 ? findEntry(desktop, "Wastebasket") : findEntry(desktop, nameIn(path));
+    Entry *entry = strcmp(path, basket) == 0 ? findEntry(desktop, BASKET_ENTRY) : findEntry(desktop, nameIn(path));
     if (entry) {
         entry->x = place.x;
         entry->y = place.y;
@@ -585,7 +590,7 @@ static void runTransfer(int choice) {
         char title[96];
         if (takenCount == 1) snprintf(title, sizeof title, "There is already a \"%.50s\" there.", nameIn(taken));
         else snprintf(title, sizeof title, "%d of these names are already there.", takenCount);
-        askQuestion(title, "What is replaced goes to the wastebasket.", labels, 3, runTransfer);
+        askQuestion(title, "What is replaced goes to the basket.", labels, 3, runTransfer);
         return;
     }
     const char *failed = NULL;
@@ -607,32 +612,32 @@ static void wrapName(const char *name, char lines[2][NAME_SIZE]) {
     lines[1][0] = 0;
     for (; name[length]; length++) {
         snprintf(lines[0], NAME_SIZE, "%.*s", length + 1, name);
-        if (textWidth(&smallFont, lines[0]) > width) break;
+        if (textWidth(nameFont, lines[0]) > width) break;
         if (name[length] == ' ' || name[length] == '-' || name[length] == '.' || name[length] == '_') breakAt = length + (name[length] != '.');
     }
     if (!name[length]) { strlcpy(lines[0], name, NAME_SIZE); return; }
     if (breakAt < length / 2) breakAt = length;
     snprintf(lines[0], NAME_SIZE, "%.*s", breakAt, name);
     strlcpy(lines[1], name + breakAt + (name[breakAt] == ' '), NAME_SIZE);
-    for (int kept = (int)strlen(lines[1]); textWidth(&smallFont, lines[1]) > width && kept > 1; kept--) snprintf(lines[1], NAME_SIZE, "%.*s..", kept - 1, name + breakAt + (name[breakAt] == ' '));
+    for (int kept = (int)strlen(lines[1]); textWidth(nameFont, lines[1]) > width && kept > 1; kept--) snprintf(lines[1], NAME_SIZE, "%.*s..", kept - 1, name + breakAt + (name[breakAt] == ' '));
 }
 
 static void drawTypedName(const Surface *surface, const View *view, int left, int top) {
     int offset = 0, width = TILE_WIDTH - 4;
     char beforeCaret[NAME_SIZE];
     snprintf(beforeCaret, sizeof beforeCaret, "%.*s", view->caret, view->typedName);
-    int caretX = textWidth(&smallFont, beforeCaret);
+    int caretX = textWidth(nameFont, beforeCaret);
     if (caretX > width - 14) offset = caretX - width + 14;
     fill(surface, left + 2, top + LABEL_TOP - 1, width, LINE_SPACING + 4, COLOR_ACCENT_WARM)->cornerRadius = 5;
     fill(surface, left + 3, top + LABEL_TOP, width - 2, LINE_SPACING + 2, 0xFFF6F8FB)->cornerRadius = 4;
     // The parts before and after the field are drawn over by nobody: the text starts later instead.
     const char *text = view->typedName;
     int skipped = 0;
-    while (offset > skipped && *text) { char letter[2] = { *text++, 0 }; skipped += textWidth(&smallFont, letter); }
+    while (offset > skipped && *text) { char letter[2] = { *text++, 0 }; skipped += textWidth(nameFont, letter); }
     char shown[NAME_SIZE];
     strlcpy(shown, text, sizeof shown);
-    while (textWidth(&smallFont, shown) > width - 8 && shown[0]) shown[strlen(shown) - 1] = 0;
-    drawText(&smallFont, surface, left + 7, top + LABEL_TOP + 1, shown, COLOR_EDGE);
+    while (textWidth(nameFont, shown) > width - 8 && shown[0]) shown[strlen(shown) - 1] = 0;
+    drawText(nameFont, surface, left + 7, top + LABEL_TOP + 1, shown, COLOR_EDGE);
     fill(surface, left + 6 + caretX - skipped, top + LABEL_TOP + 2, 2, LINE_SPACING - 2, 0xFF2F62A8);
 }
 
@@ -656,12 +661,12 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
     }
     if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) { drawTypedName(surface, view, left, top); return; }
     char lines[2][NAME_SIZE];
-    wrapName(entry->name, lines);
+    wrapName(entry->isBasket ? "Basket" : entry->name, lines);
     for (int line = 0; line < 2 && lines[line][0]; line++) {
-        int width = textWidth(&smallFont, lines[line]), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
+        int width = textWidth(nameFont, lines[line]), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
         if (entry->isSelected) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0xFF3F86CF)->cornerRadius = 6;
         else if (view->isDesktop) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0x78060A12)->cornerRadius = 6;
-        drawText(&smallFont, surface, x, y - 1, lines[line], entry->isCarried ? COLOR_INK_QUIET : COLOR_INK);
+        drawText(nameFont, surface, x, y - 1, lines[line], entry->isCarried ? COLOR_INK_QUIET : COLOR_INK);
     }
 }
 
@@ -720,7 +725,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
         if (other != entry && isAtRest(other) && areJoined(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
     }
     state = state * 31 + (uint32_t)(entry->isSelected | entry->isCarried << 1 | (strcmp(view->hoverName, entry->name) == 0) << 2 | joints << 3);
-    state = state * 31 + (uint32_t)entry->icon;
+    state = (state * 31 + (uint32_t)entry->icon) * 31 + (uint32_t)nameFont->cellHeight;
     for (const char *letter = entry->name; *letter; letter++) state = state * 31 + (uint8_t)*letter;
     if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) {
         state = state * 31 + 7 + (uint32_t)view->caret;
@@ -865,7 +870,7 @@ static void drawFolder(Window *window) {
     int statusX = window->width - 12 - textWidth(&smallFont, text);
     drawText(&smallFont, surface, statusX, 10, text, COLOR_INK_QUIET);
     setClip((Rectangle){ 0, 0, statusX - 8, HEADER_HEIGHT });
-    drawText(&boldFont, surface, 64, 10, strcmp(view->path, basket) == 0 ? "Wastebasket" : view->path, COLOR_INK);
+    drawText(&boldFont, surface, 64, 10, strcmp(view->path, basket) == 0 ? "Basket" : view->path, COLOR_INK);
     clearClip();
     drawStrip(view, surface);
     window->isAnimating = isMoving;
@@ -1107,7 +1112,7 @@ static int findPlaces(int x, int y, const char *payload, Place *places) {
     for (int index = 0; index < desktop->count && index < 256; index++) wasCarried[index] = desktop->entries[index].isCarried;
     for (const char *rest = payload; (rest = nextCarried(rest, &offsetX, &offsetY, path));) {
         directoryOf(path, directory);
-        Entry *entry = strcmp(directory, home) == 0 ? findEntry(desktop, strcmp(path, basket) == 0 ? "Wastebasket" : nameIn(path)) : NULL;
+        Entry *entry = strcmp(directory, home) == 0 ? findEntry(desktop, strcmp(path, basket) == 0 ? BASKET_ENTRY : nameIn(path)) : NULL;
         if (entry) entry->isCarried = 1;
         if (count < GHOST_LIMIT) places[count++] = (Place){ x + offsetX, y + offsetY };
     }
@@ -1152,7 +1157,7 @@ static void takeDropped(Window *window, int x, int y, const char *payload) {
     for (const char *rest = payload; (rest = nextCarried(rest, &offsetX, &offsetY, path)); index++) {
         addToTransfer(path, index < placeCount ? &places[index] : NULL);
         // The icon glides on from where it was let go.
-        Entry *entry = placeCount && isWithin(path, home) ? findEntry(desktop, strcmp(path, basket) == 0 ? "Wastebasket" : nameIn(path)) : NULL;
+        Entry *entry = placeCount && isWithin(path, home) ? findEntry(desktop, strcmp(path, basket) == 0 ? BASKET_ENTRY : nameIn(path)) : NULL;
         if (entry) { entry->isCarried = 0; entry->shownX = x + offsetX; entry->shownY = y + offsetY; }
     }
     runTransfer(ChoiceAsk);
@@ -1584,13 +1589,13 @@ static void emptyBasket(MenuItem *item) {
     beginTransfer(basket, 0);
     while (directory && (entry = readdir(directory))) { joinPath(path, basket, entry->d_name); addToTransfer(path, NULL); }
     if (directory) closedir(directory);
-    if (!transfer.count) showNotice("The wastebasket is empty", "There is nothing to remove.");
-    askToRemove("Empty the wastebasket?", "What is in it cannot be put back, except from a layer.");
+    if (!transfer.count) showNotice("The basket is empty", "There is nothing to remove.");
+    askToRemove("Empty the basket?", "What is in it cannot be put back, except from a layer.");
 }
 
 static void putBack(MenuItem *item) {
     const View *view = frontView();
-    if (strcmp(view->path, basket) != 0 || view->layer[0]) { showNotice("Put Back", "Select something in the wastebasket first."); return; }
+    if (strcmp(view->path, basket) != 0 || view->layer[0]) { showNotice("Put Back", "Select something in the basket first."); return; }
     char target[PATH_SIZE] = "";
     for (int index = 0; index < view->count; index++) {
         char path[PATH_SIZE], from[PATH_SIZE];
@@ -1690,7 +1695,7 @@ static void bringSelectedBack(MenuItem *item) {
 }
 
 static void prepareMenu(void) {
-    static const char *const places[] = { "Home", "Volume", "Programs", "Layers", "Wastebasket" };
+    static const char *const places[] = { "Home", "Volume", "Programs", "Layers", "Basket" };
     Menu *menu = createMainMenu("Files", "The desktop and its folders.");
     Menu *file = addSubmenu(menu, "File"), *edit = addSubmenu(menu, "Edit"), *go = addSubmenu(menu, "Go"), *layer = addSubmenu(menu, "Layers");
     addMenuItem(file, "New Window", 'n', openNewWindow);
@@ -1701,7 +1706,7 @@ static void prepareMenu(void) {
     addMenuItem(file, "Duplicate", 'd', duplicateSelected);
     addMenuItem(file, "Remove", 'r', chooseRemove);
     addMenuItem(file, "Put Back", 0, putBack);
-    addMenuItem(file, "Empty Wastebasket", 0, emptyBasket);
+    addMenuItem(file, "Empty Basket", 0, emptyBasket);
     addMenuItem(file, "Close", 'w', closeFront);
     addMenuItem(edit, "Copy", 'c', copySelected);
     addMenuItem(edit, "Paste", 'v', pasteCopied);
@@ -1734,20 +1739,34 @@ static void hearFromOthers(int port) { // the program open, and Files started a 
 
 static void takeDisplay(int width, int height) { resizeWindow(desktop->window, width, height); }
 
+static void takeSettings(void) {
+    const Font *const fonts[] = { &fineFont, &middleFont, &smallFont };
+    nameFont = fonts[systemSettings.iconTextSize];
+    for (View *view = allViews; view; view = view->next) redrawWindow(view->window);
+}
+
 static void openHome(Window *window) { openFolder(home); }
 
 int main(int count, char **arguments) {
     static char wanted[PATH_SIZE];
     const char *homeVariable = getenv("HOME");
     strlcpy(home, homeVariable ? homeVariable : "/Home", sizeof home);
-    joinPath(basket, home, ".Wastebasket");
+    static char oldBasket[PATH_SIZE];
+    joinPath(basket, home, ".Basket");
+    joinPath(oldBasket, home, ".Wastebasket");     // what it was called at first
     strlcpy(wanted, count > 1 ? arguments[1] : home, sizeof wanted);
     int other = x51ConnectPort(FILES_PORT);
     if (other >= 0) { write(other, wanted, sizeof wanted); return 0; }
     int port = x51PublishPort(FILES_PORT);
     startApplication("Files");
     struct X51DisplayInformation display = readDisplay();
+    rename(oldBasket, basket);
     mkdir(basket, 0755);
+    int status = loadFont(&fineFont, "/System/Fonts/MeridianFine");
+    if (status == 0) status = loadFont(&middleFont, "/System/Fonts/MeridianMiddle");
+    if (status < 0) { fprintf(stderr, "Files: fonts: %s\n", strerror(-status)); return 1; }
+    takeSettings();
+    watchSystemSettings(takeSettings);
 
     Window *window = createWindow("Desktop", (int)display.width, (int)display.height, WindowStyleDesktop | WindowStyleStays);
     window->x = window->y = 0;

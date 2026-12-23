@@ -189,6 +189,7 @@ typedef struct {
     int backdrop;               // a number below BACKDROP_COUNT
     int snapReach;              // pixels from which windows snap; 0: not at all
     int hasLargeText;           // in documents and terminals
+    int iconTextSize;           // of the names under icons: 0 small, 1 medium, 2 large
     int hasMovement;            // whether things glide to their places
     int dockIsByName;           // rather than by use
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
