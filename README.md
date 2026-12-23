@@ -156,9 +156,9 @@ agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
 agent --yes "count the lines of my notes"       # one request, without questions
 ```
 
-A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted.
+A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted. The setup tries whether it works first. The model, the kind of server, the limits and whether it has the whole screen are remembered for the next time (`~/.agentiloop/settings.json`); `agent --reset` deletes all of that folder.
 
-It talks to Anthropic's Messages API, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
+It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
 
 * **Tools:** `read_file`, `write_file`, `edit_file`, `list_dir`, `change_dir`, `glob`, `grep`, `bash`, `web_fetch`, `todo_write`, and `task`, which gives a piece of work to a sub-agent with a conversation of its own. GPT models also have `apply_patch`.
 * **Sessions:** every conversation is kept in `~/.agentiloop/sessions`. `agent` goes on with the last one of the folder it is started in, `agent --new` begins another; `/sessions`, `/resume`, `/export`.
