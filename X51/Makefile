@@ -18,6 +18,7 @@ else
 $(error PROCESSOR is PowerPC or Arm64)
 endif
 BOARD := Mach5
+RASTER := ../Sources/Mach5Raster
 ifeq ($(BOARD),Mach5)
 KERNEL_BUILD := $(BUILD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0
@@ -25,7 +26,8 @@ BOARD_FOLDER := Mach5
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x200000
-BOARD_FLAGS := -DRASPBERRY_PI=$(BOARD:RaspberryPi%=%)
+BOARD_FLAGS := -DRASPBERRY_PI=$(BOARD:RaspberryPi%=%) -I$(RASTER)/include
+BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o
 BOARD_FOLDER := RaspberryPi
 endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
@@ -36,7 +38,7 @@ LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z 
 
 HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
-KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o
+KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
@@ -92,6 +94,10 @@ $(KERNEL_BUILD)/%.o: Kernel/%.S $(HEADERS)
 $(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
+# Prism's drawing, for a kernel that has to do it itself. The only part with floating point.
+$(KERNEL_BUILD)/Mach5Raster.o: $(RASTER)/Mach5Raster.c $(RASTER)/include/Mach5Raster.h
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) -O3 -fno-math-errno -fno-strict-aliasing -I$(RASTER)/include -c $< -o $@
 $(KERNEL_BUILD)/Strata.o: Strata/Strata.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@

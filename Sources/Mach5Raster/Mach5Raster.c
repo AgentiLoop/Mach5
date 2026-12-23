@@ -1,7 +1,15 @@
 #include "Mach5Raster.h"
+#ifdef __APPLE__
 #include <math.h>
 #include <string.h>
 #include <dispatch/dispatch.h>
+#else       // X51's kernel on a computer without a Prism (X51/Kernel/RaspberryPi/Display.c)
+void *memcpy(void *destination, const void *source, size_t count);
+void *memmove(void *destination, const void *source, size_t count);
+#define sqrtf __builtin_sqrtf
+#define fminf __builtin_fminf
+#define fmaxf __builtin_fmaxf
+#endif
 
 #define PIXELS_IN_BAND ((size_t)1 << 16)
 #define LARGEST_BAND_COUNT 32
@@ -346,6 +354,7 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
         isApart = end <= *firstChangedByte || *firstChangedByte + *changedByteCount <= start;
     }
 
+#ifdef __APPLE__
     // Large pictures are drawn by several of this Mac's processors, a band of rows each.
     const size_t pixelCount = (size_t)(right - left) * (size_t)(bottom - top);
     const int bandCount = pixelCount < 4 * PIXELS_IN_BAND || !isApart ? 1 : pixelCount / PIXELS_IN_BAND > LARGEST_BAND_COUNT ? LARGEST_BAND_COUNT : (int)(pixelCount / PIXELS_IN_BAND);
@@ -356,6 +365,7 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
         });
         return 1;
     }
+#endif
 
     if (operation == PrismOperationCopy) {     // may be within one surface
         const uint8_t *sourceSurface = memory + command->sourceAddress;

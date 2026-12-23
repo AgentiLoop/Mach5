@@ -43,7 +43,7 @@ What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/
 
 ## Raspberry Pi 5
 
-The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the shell and passes its own checks.
+The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.
 
 ```sh
 ./card.sh                       # after ./build.sh: the card, X51/Build/Arm64/RaspberryPi5/Card.img
@@ -52,7 +52,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on 
 
 The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second.
 
-There are drivers for the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). A display, USB, sound and Ethernet are still to come. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
+There are drivers for the display, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). USB, and with it the keyboard and mouse, sound and Ethernet are still to come. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 
 ## The computer
 

@@ -87,6 +87,7 @@ void initializeDevices(void) {
     timeBaseHertz = timeBaseFrequency();
     ticksPerTimerInterrupt = timeBaseHertz / TIMER_HERTZ;
     nextTimerInterrupt = readTimeBase();
+    initializeDisplay();
     initializeBoard();
     startNextTimerPeriod();
 }

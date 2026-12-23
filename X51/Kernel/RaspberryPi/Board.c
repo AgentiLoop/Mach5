@@ -1,13 +1,11 @@
 // The Raspberry Pi as the kernel's board: the serial console, the volume on the card, time, and
-// the power switch. There is no display, input or sound yet.
+// the power switch. There is no input or sound yet.
 #include "Peripherals.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 
 // The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
 uint32_t mainMemorySize(void) { return KERNEL_REACHES; }
-uint32_t videoMemorySize(void) { return 0; }
-uintptr_t videoMemoryStart(void) { return 0; }
 uint32_t processorHertz(void) { return 0; }
 void timerWasSet(void) {}           // its line falls by itself
 
@@ -130,10 +128,6 @@ void switchPower(uint32_t action) {
 
 // MARK: - What is not there yet
 
-int controlDisplay(uint32_t operation, UserAddress argument) { (void)operation; (void)argument; return -X51ErrorDevice; }
-void releaseDisplay(Process *process) { (void)process; }
-int drawCommands(UserAddress address, uint32_t commandCount) { (void)address; (void)commandCount; return -X51ErrorDevice; }
-void clearVideoMemory(PhysicalAddress physical, uint32_t pages) { (void)physical; (void)pages; }
 int openWebView(void) { return -X51ErrorDevice; }
 void closeWebView(uint32_t number) { (void)number; }
 int webViewIsWaiting(uint32_t number) { (void)number; return 0; }
@@ -147,4 +141,5 @@ void initializeBoard(void) {
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     writeDevice(CONSOLE_INTERRUPTS, INTERRUPTS_RECEIVED);
+    startDisplay();
 }

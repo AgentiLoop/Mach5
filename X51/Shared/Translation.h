@@ -4,8 +4,8 @@
 #ifndef ARM64_TRANSLATION_H
 #define ARM64_TRANSLATION_H
 
-// MAIR: 0 is memory, cached; 1 is the board's registers.
-#define MEMORY_ATTRIBUTES 0x04FF
+// MAIR: 0 is memory, cached; 1 is the board's registers; 2 is memory that is not cached.
+#define MEMORY_ATTRIBUTES 0x4404FF
 
 // TCR: both halves 39 bits and 4 KB pages, tables cached and shared, 40-bit physical addresses,
 // 16-bit space identifiers in TTBR0.
@@ -19,6 +19,7 @@
 #define DESCRIPTOR_TABLE        3
 #define DESCRIPTOR_READ_ONLY    0x80
 #define BLOCK_MEMORY            0x701               // valid, shared, used
+#define BLOCK_GLASS             0x60000000000709    // attribute 2, never executed
 #define BLOCK_BOARD             0x60000000000405    // attribute 1, never executed
 
 #endif

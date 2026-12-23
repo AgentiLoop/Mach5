@@ -22,7 +22,22 @@ void handleDeviceInterrupt(void);
 void timerWasSet(void);             // the processor's own timer, for the next interrupt
 void switchPower(uint32_t action) __attribute__((noreturn));
 
-// What boards hand to the rest (Devices.c).
+// The display. A picture is rows of pixels in video memory: the bytes alpha, red, green, blue.
+struct X51DisplaySizes;
+struct X51PointerImage;
+struct X51DrawCommand;
+uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now; a count of 0: no display
+void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
+void hidePicture(void);
+void showPointer(const struct X51PointerImage *image);      // stays where it is
+void hidePointer(void);
+void movePointer(uint32_t x, uint32_t y);
+void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount);     // shares are addresses in it; done on return
+uint64_t nextFrameTime(void);       // 0: the board calls frameHasStarted
+uint32_t frameCount(void);
+
+// What boards hand to the rest (Devices.c, Display.c).
+void frameHasStarted(void);
 struct X51InputEvent;
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value);
 void inputWasAdded(void);

@@ -66,17 +66,9 @@ static void handleTouchInterrupt(void) {
     inputWasAdded();
 }
 
-// MARK: - Display
+// MARK: - Display: Prism
 
-static Process *displayOwner;
-static Share *shownShare;
-static struct X51DrawCommand *drawList;     // where Prism reads commands
-static struct X51PointerImage *pointerImage;
-#define DRAW_LIST_ORDER 6u
-_Static_assert(X51_LONGEST_DRAW_LIST * sizeof(struct X51DrawCommand) <= PAGE_SIZE << DRAW_LIST_ORDER, "the list has room");
-
-static void readDisplaySizes(struct X51DisplaySizes *result) {
-    memset(result, 0, sizeof *result);
+uint32_t readDisplaySizes(struct X51DisplaySizes *result) {
     result->count = readBoardRegister(PRISM_BASE, PRISM_SIZE_COUNT);
     if (result->count > X51_DISPLAY_SIZE_LIMIT) result->count = X51_DISPLAY_SIZE_LIMIT;
     for (uint32_t number = 0; number < result->count; number++) {
@@ -85,153 +77,42 @@ static void readDisplaySizes(struct X51DisplaySizes *result) {
         result->sizes[number].scale = 1 + (size >> 31);
         result->sizes[number].height = size & 0xFFFF;
     }
+    return readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER);
 }
 
-static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t sizeNumber) {
-    if (share) {
-        holdShare(share);       // what is on the glass stays in memory
-        // Off while the parts change: a frame may start between any two of them.
-        if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
-        writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
-        writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
-        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)share->physicalStart + byteOffset);
-    }
-    writeBoardRegister(PRISM_BASE, PRISM_ENABLE, share != NULL);
-    if (shownShare) releaseShare(shownShare);
-    shownShare = share;
+void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
+    // Off while the parts change: a frame may start between any two of them.
+    if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
+    writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
+    writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
+    writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)address);
+    writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 1);
+}
+void hidePicture(void) { writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0); }
+
+void showPointer(const struct X51PointerImage *image) {
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, image->hotSpotX << 16 | image->hotSpotY);
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_SIZE, image->size);
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, boardAddress(image->pixels));
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 1);
+}
+void hidePointer(void) { writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 0); }
+void movePointer(uint32_t x, uint32_t y) {
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_X, x);
+    writeBoardRegister(PRISM_BASE, PRISM_POINTER_Y, y);
 }
 
-void releaseDisplay(Process *process) {
-    if (displayOwner != process) return;
-    showShare(NULL, 0, 0, 0);
-    writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 0);
-    displayOwner = NULL;
-}
-
-int controlDisplay(uint32_t operation, UserAddress argument) {
-    int status;
-    switch (operation) {
-    case X51DisplayGetInformation: {
-        struct X51DisplayInformation information = { readBoardRegister(PRISM_BASE, PRISM_WIDTH), readBoardRegister(PRISM_BASE, PRISM_HEIGHT), 60,
-                                                      1 + (readBoardRegister(PRISM_BASE, PRISM_SIZES + readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER) * 4) >> 31) };
-        return copyToUser(argument, &information, sizeof information);
-    }
-    case X51DisplayGetSizes: {
-        struct X51DisplaySizes sizes;
-        readDisplaySizes(&sizes);
-        return copyToUser(argument, &sizes, sizeof sizes);
-    }
-    case X51DisplayWaitForFrame:
-        status = sleepOn(&displayOwner, 1, 0);
-        return status < 0 ? status : (int)(readBoardRegister(PRISM_BASE, PRISM_FRAME_COUNT) & 0x7FFFFFFF);
-    case X51DisplayClaim:
-        if (displayOwner && displayOwner != currentProcess) return -X51ErrorNotPermitted;
-        displayOwner = currentProcess;
-        return 0;
-    default: break;
-    }
-    if (displayOwner != currentProcess) return -X51ErrorNotPermitted;
-    switch (operation) {
-    case X51DisplayShow: {
-        struct X51DisplaySurface surface;
-        status = copyFromUser(&surface, argument, sizeof surface);
-        if (status < 0) return status;
-        Share *share = findShare(surface.share);
-        struct X51DisplaySizes sizes;
-        uint32_t number = 0;
-        readDisplaySizes(&sizes);
-        while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height)) number++;
-        if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
-            || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
-        showShare(share, surface.byteOffset, surface.bytesPerRow, number);
-        return 0;
-    }
-    case X51DisplaySetPointerImage:
-        status = copyFromUser(pointerImage, argument, sizeof *pointerImage);
-        if (status < 0) return status;
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, (pointerImage->hotSpotX & 63) << 16 | (pointerImage->hotSpotY & 63));
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_SIZE, pointerImage->size);
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, boardAddress(pointerImage->pixels));
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 1);
-        return 0;
-    case X51DisplayMovePointer:
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_X, (uint32_t)argument >> 16);
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_Y, (uint32_t)argument & 0xFFFF);
-        return 0;
-    default: return -X51ErrorInvalid;
-    }
-}
-
-// How many whole rows of a surface lie inside a share this program has mapped; -1: not its.
-static int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t *address) {
-    const AddressSpace *space = currentProcess->addressSpace;
-    for (uint32_t index = 0; index < REGION_LIMIT; index++) {
-        const Region *region = &space->regions[index];
-        if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
-        if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
-        *address = (uint32_t)region->share->physicalStart + byteOffset;
-        uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
-        return rows > 32767 ? 32767 : (int32_t)rows;
-    }
-    return -1;
-}
-
-static int prepareDrawCommand(struct X51DrawCommand *command) {
-    uint32_t address = 0, rowPixels = command->destinationBytesPerRow / 4;
-    int32_t rows = surfaceRows(command->destinationShare, command->destinationByteOffset, command->destinationBytesPerRow, &address);
-    if (rows < 0 || (command->destinationBytesPerRow & 3)) return -X51ErrorInvalid;
-    command->destinationShare = address;
-    // The clip never reaches outside the surface.
-    int32_t left = command->clipX, top = command->clipY, right = left + command->clipWidth, bottom = top + command->clipHeight;
-    if (left < 0) left = 0;
-    if (top < 0) top = 0;
-    if (right > (int32_t)rowPixels) right = (int32_t)rowPixels;
-    if (bottom > rows) bottom = rows;
-    if (left >= right || top >= bottom) { left = top = right = bottom = 0; }
-    command->clipX = (int16_t)left; command->clipY = (int16_t)top;
-    command->clipWidth = (int16_t)(right - left); command->clipHeight = (int16_t)(bottom - top);
-
-    uint32_t operation = command->operation;
-    if (operation < X51DrawFill || operation > X51DrawShadow) return -X51ErrorInvalid;
-    if (operation == X51DrawFill || operation == X51DrawGradient || operation == X51DrawShadow) return 0;
-    rows = surfaceRows(command->sourceShare, command->sourceByteOffset, command->sourceBytesPerRow, &address);
-    if (rows < 0) return -X51ErrorInvalid;
-    command->sourceShare = address;
-    if (operation != X51DrawScaleBlend) { command->sourceWidth = command->destinationWidth; command->sourceHeight = command->destinationHeight; }
-    uint32_t pixelBytes = operation == X51DrawTintCoverage ? 1 : 4;
-    if (command->sourceX < 0 || command->sourceY < 0 || command->sourceWidth < 0 || command->sourceHeight < 0
-        || (uint32_t)(command->sourceX + command->sourceWidth) * pixelBytes > command->sourceBytesPerRow
-        || command->sourceY + command->sourceHeight > rows) return -X51ErrorInvalid;
-    return 0;
-}
-
-int drawCommands(UserAddress address, uint32_t commandCount) {
-    if (commandCount == 0) return 0;
-    if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;
-    int status = copyFromUser(drawList, address, commandCount * sizeof *drawList);
-    for (uint32_t index = 0; index < commandCount && status == 0; index++) status = prepareDrawCommand(&drawList[index]);
-    if (status < 0) return status;
-    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(drawList));
+void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(list));
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
-    return 0;
 }
 
-// Prism does it: a surface with a page to a row, filled with nothing.
-void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
-    memset(drawList, 0, sizeof *drawList);
-    drawList->operation = X51DrawFill;
-    drawList->destinationShare = (uint32_t)physical;
-    drawList->destinationBytesPerRow = PAGE_SIZE;
-    drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
-    drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576
-    drawList->opacity = 255;
-    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(drawList));
-    writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, 1);
-}
+uint64_t nextFrameTime(void) { return 0; }      // Prism says so itself
+uint32_t frameCount(void) { return readBoardRegister(PRISM_BASE, PRISM_FRAME_COUNT); }
 
 static void handlePrismInterrupt(void) {
     writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_CAUSES, PRISM_CAUSE_FRAME_START | PRISM_CAUSE_DRAWING_DONE);
-    wakeSleepers(&displayOwner);
+    frameHasStarted();
 }
 
 // MARK: - Web pages
@@ -322,11 +203,9 @@ void switchPower(uint32_t action) {
 }
 
 void initializeBoard(void) {
-    drawList = allocatePages(DRAW_LIST_ORDER);
-    pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
-    if (!drawList || !pointerImage || !webMessage || !soundSamples) panic("no memory for the devices");
+    if (!webMessage || !soundSamples) panic("no memory for the devices");
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, boardAddress(webMessage));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);

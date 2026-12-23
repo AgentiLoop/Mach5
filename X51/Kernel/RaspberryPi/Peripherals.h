@@ -11,6 +11,7 @@
 #define CONSOLE_CLOCK       9216000
 #define INTERRUPTS_ADDRESS  0x107FFF9000        // GIC-400: the distributor; the processor's part follows
 #define POWER_ADDRESS       0x107D200000
+#define MAILBOX_ADDRESS     0x107C013880        // to the firmware
 #define CARD_ADDRESS        0x1000FFF000        // the microSD slot
 #define CARD_SETUP_ADDRESS  0x1000FFF400
 #define CARD_CLOCK          200000000
@@ -25,6 +26,7 @@
 #define CONSOLE_CLOCK       48000000
 #define INTERRUPTS_ADDRESS  0xFF841000
 #define POWER_ADDRESS       0xFE100000
+#define MAILBOX_ADDRESS     0xFE00B880
 #define CARD_ADDRESS        0xFE300000          // where QEMU has the card; a real Pi 4 has it at 0xFE340000
 #define CARD_CLOCK          100000000
 #define CARD_INTERRUPT      (32 + 126)
@@ -52,6 +54,15 @@ static inline void writeDevice(PhysicalAddress address, uint32_t value) {
 typedef void (*InterruptHandler)(void);
 void initializeInterrupts(void);
 void handleInterrupt(uint32_t number, InterruptHandler handler);    // from now on
+
+// Firmware.c
+// Adds a tag with room for that many values, of which the first two are given; `message` is a page
+// that began cleared. The place of its values, for the answer.
+uint32_t addTag(uint32_t *message, uint32_t tag, uint32_t valueCount, uint32_t first, uint32_t second);
+int askFirmware(uint32_t *message); // 0 or an error
+
+// Display.c
+void startDisplay(void);
 
 // Card.c
 void sleepMilliseconds(uint32_t milliseconds);

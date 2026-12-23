@@ -181,6 +181,7 @@ int startCard(void) {
 #ifdef CARD_SETUP_ADDRESS
     // The slot's switch is wired elsewhere: the controller is told that there is a card.
     writeDevice(CARD_SETUP_ADDRESS, (readDevice(CARD_SETUP_ADDRESS) & ~(1u << 30)) | 1u << 31);
+    writeDevice(CARD_SETUP_ADDRESS + 0x44, (readDevice(CARD_SETUP_ADDRESS + 0x44) & ~3u) | 2);     // its pins are an SD card's
 #endif
     writeDevice(BUS_AND_POWER, POWER_ON_3_3_VOLTS);
     writeDevice(STATUS_ENABLED, STATUS_WANTED);
