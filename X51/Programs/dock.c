@@ -4,7 +4,7 @@
 // A program earns points while someone works in it and for being started here. When it has
 // clearly more than its neighbour it rises out of the shelf, passes over it and settles in
 // the new place. The line under an icon is as long as the program's share of the use; it is
-// slate blue while the program runs, and dim otherwise.
+// blue while the program runs, and dim otherwise.
 //
 // Minimized windows stand after the divider, each as a small window with its program's icon;
 // a click brings one back.
@@ -23,6 +23,7 @@
 #include "Toolkit.h"
 
 #define COLOR_POINTED 0xFF7CC0FFu // what is lit under the pointer
+#define COLOR_RUNNING 0xFF5872C8u // the line under a program that runs
 #define APP_DIRECTORY "/Apps"
 #define APP_LIMIT 14
 #define KEPT_LIMIT 24           // with the programs, as many as fit on the smallest screen
@@ -258,9 +259,7 @@ static void drawShelf(const Surface *surface, int down) {
     shadow->cornerRadius = 40;
     fill(surface, left, top, shelfWidth, SHELF_HEIGHT, 0xE0101722)->cornerRadius = (uint32_t)scaled(24);
     drawGradient(surface, left + 1, top + 1, shelfWidth - 2, SHELF_HEIGHT - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)scaled(24) - 1;
-    // The floor the icons stand on, catching the light.
     fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0x70707070);
-    drawGradient(surface, left + 2, top + SHELF_HEIGHT - 2 - scaled(24), shelfWidth - 4, scaled(24), 0x00000000, 0x304F9BE8)->cornerRadius = (uint32_t)scaled(12);
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
     fill(surface, dividerCenter() - (isLit ? 2 : 1), top + scaled(16), isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16), isLit ? COLOR_POINTED : 0xFF8593BC)->cornerRadius = isLit ? 2 : 1;
@@ -379,7 +378,7 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
     if (position >= appCount) return isMoving;
     int length = scaled(6 + (mostPoints > 0 ? (int)(item->points / mostPoints * 34) : 0));
     fill(surface, centerX - scaled(20), lineTop, 2 * scaled(20), lineHeight, 0x80060A10)->cornerRadius = (uint32_t)lineHeight / 2;
-    fill(surface, centerX - length / 2, lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_SLATE_BLUE)->cornerRadius = (uint32_t)lineHeight / 2;
+    fill(surface, centerX - length / 2, lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
     return isMoving;
 }
 
