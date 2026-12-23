@@ -402,7 +402,8 @@ static const char *inCase(const char *text, enum TextCase textCase) {
 
 static void addText(Container *container, Node *node) {
     const Style *style = node->style;
-    const char *text = style->textCase == CaseAsIs ? node->text : inCase(node->text, style->textCase);
+    const char *text = splitLetters(&layout.document->layoutPool, node->text);
+    if (style->textCase != CaseAsIs) text = inCase(text, style->textCase);
     int keepsSpaces = style->whiteSpace == SpacePre || style->whiteSpace == SpacePreWrap, keepsLines = keepsSpaces || style->whiteSpace == SpacePreLine;
     double space = advanceOf(&style->font, ' ') + style->letterSpacing;
     while (*text) {

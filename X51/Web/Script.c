@@ -97,6 +97,8 @@ static void smallText(char *small, size_t capacity, const char *text) {
 static Node *firstUnder(Scripts *scripts, Node *root) { return root == scripts->top ? scripts->document->root : nodeAfter(root, root); }
 static Node *nextUnder(Scripts *scripts, Node *root, Node *node) { return nodeAfter(node, root == scripts->top ? scripts->document->root : root); }
 static int isElement(const Node *node) { return node->kind == NodeElement && node->name[0] != '#'; }
+// What is in a picture or a button that is one tag is only this engine's own, for drawing them.
+static int isClosed(const Node *node) { return isAmong(node->name, "img input"); }
 static Node *parentOf(Scripts *scripts, Node *node) { return node == scripts->document->root ? scripts->top : node->parent; }
 
 // MARK: - Running
@@ -346,7 +348,7 @@ static void fillList(Scripts *scripts, List *list) {
     Node *root = list->root;
     if (list->kind == ListChildren || list->kind == ListNodes) {
         if (root == scripts->top) { addToList(list, scripts->document->root); return; }
-        for (Node *child = root->first; child; child = child->next) if (list->kind == ListNodes || isElement(child)) addToList(list, child);
+        for (Node *child = isClosed(root) ? NULL : root->first; child; child = child->next) if (list->kind == ListNodes || isElement(child)) addToList(list, child);
         return;
     }
     int isAll = list->kind == ListTags && strcmp(list->name, "*") == 0;
@@ -428,8 +430,8 @@ static JSValue neighbour(JSContext *context, JSValueConst this, int which) {
     switch (which) {
     case WantParent: found = parentOf(scripts, node); break;
     case WantParentElement: found = node->parent && isElement(node->parent) ? node->parent : NULL; break;
-    case WantFirst: found = node->contents ? NULL : node->first; break;
-    case WantLast: found = node->contents ? NULL : node->last; break;
+    case WantFirst: found = isClosed(node) ? NULL : node->first; break;
+    case WantLast: found = isClosed(node) ? NULL : node->last; break;
     case WantNext: found = node->next; break;
     default: found = node->previous; break;
     }
@@ -476,9 +478,10 @@ static JSValue textContent(JSContext *context, JSValueConst this) {
     Node *node = nodeIn(context, this);
     if (!node || node == scriptsOf(context)->top) return JS_NULL;
     if (node->kind == NodeText) return JS_NewString(context, node->comment ? node->comment : node->text);
+    if (isClosed(node)) return JS_NewString(context, "");
     if (node->first && !node->first->next && node->first->kind == NodeText) return JS_NewString(context, node->first->text);
     Buffer text = { 0 };
-    for (const Node *part = node; (part = nodeAfter(part, node));) if (part->text) addToBuffer(&text, part->text, strlen(part->text));
+    for (const Node *part = node; (part = nodeAfter(part, node));) if (part->text && !isClosed(part->parent)) addToBuffer(&text, part->text, strlen(part->text));
     return bufferToText(context, &text);
 }
 
@@ -528,7 +531,7 @@ static JSValue contains(JSContext *context, JSValueConst this, int count, JSValu
 }
 static JSValue hasChildNodes(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
     Node *node = nodeIn(context, this);
-    return JS_NewBool(context, node && (node->first || node == scriptsOf(context)->top));
+    return JS_NewBool(context, node && ((node->first && !isClosed(node)) || node == scriptsOf(context)->top));
 }
 
 static JSValue insertBefore(JSContext *context, JSValueConst this, int count, JSValueConst *values, int hasPlace) {
@@ -893,6 +896,7 @@ ASK(shownText) {
             else if (node->style->display != DisplayInline && node->style->display != DisplayInlineBlock && node->style->display != DisplayContents) { if (node->style->display == DisplayCell && node->previous) { addToBuffer(&text, "\t", 1); wantsSpace = 0; } else wantsLine = 1; }
             continue;
         }
+        if (isClosed(node->parent)) continue;
         int isKept = node->style && node->style->whiteSpace >= SpacePre;
         for (const char *from = node->text; *from; from++) {
             if (isBlank(*from) && !isKept) { wantsSpace = 1; continue; }
@@ -1204,6 +1208,23 @@ int hasScripts(Document *document) {
     return 0;
 }
 
+// What Page.js is for QuickJS. Reading its text takes ten times as long as reading what QuickJS has
+// made of it, so that is kept for the next page.
+static JSValue readPageScript(JSContext *context) {
+    static uint8_t *made;
+    static size_t length;
+    JSValue code = JS_UNDEFINED;
+    if (made) code = JS_ReadObject(context, made, length, JS_READ_OBJ_BYTECODE);
+    else {
+        code = JS_Eval(context, pageScript, sizeof pageScript - 1, "Page.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        size_t size = 0;
+        uint8_t *written = JS_IsException(code) ? NULL : JS_WriteObject(context, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
+        if (written && (made = malloc(size))) { memcpy(made, written, size); length = size; }
+        js_free(context, written);
+    }
+    return JS_IsException(code) ? code : JS_EvalFunction(context, code);
+}
+
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host) {
     static JSClassExoticMethods listMethods = { .get_own_property = listProperty, .get_own_property_names = listNames };
     Scripts *scripts = calloc(1, sizeof *scripts);
@@ -1239,7 +1260,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
     JS_SetPropertyStr(context, native, "document", objectFor(scripts, scripts->top));
     enter(scripts);
-    JSValue function = JS_Eval(context, pageScript, sizeof pageScript - 1, "Page.js", JS_EVAL_TYPE_GLOBAL), values[] = { native, global };
+    JSValue function = readPageScript(context), values[] = { native, global };
     JSValue result = JS_IsException(function) ? JS_EXCEPTION : JS_Call(context, function, JS_UNDEFINED, 2, (JSValueConst *)values);
     if (JS_IsException(result)) { // it does not belong to the page, so it is not its business either
         JSValue problem = JS_GetException(context), stack = JS_GetPropertyStr(context, problem, "stack");
@@ -1345,6 +1366,14 @@ int areScriptsDone(const Scripts *scripts) {
 }
 
 ScriptFile *scriptFiles(Scripts *scripts) { return scripts && !scripts->isStopped ? scripts->files : NULL; }
+
+void tellPicture(Scripts *scripts, const Image *image) {
+    const char *kind = image->state == ImageHere ? "load" : "error";
+    if (!scripts || scripts->isStopped) return;
+    int count = scripts->wrappedCount;
+    for (int index = 0; index < count; index++) if (scripts->wrapped[index]->image == image && scripts->wrapped[index]->script) tellNode(scripts, scripts->wrapped[index], kind);
+    for (Node *node = scripts->document->root; node; node = nodeAfter(node, scripts->document->root)) if (node->image == image && !node->script && attributeOf(node, image->state == ImageHere ? "onload" : "onerror")) tellNode(scripts, node, kind);
+}
 
 void answerScripts(Scripts *scripts, int number, int status, const char *where, const char *headers, const char *body, size_t length) {
     if (!scripts || scripts->isStopped) return;

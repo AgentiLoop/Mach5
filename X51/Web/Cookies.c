@@ -240,7 +240,7 @@ void addCookies(const Jar *jar, const char *address, enum Reach reach, uint32_t 
         if (cookie->isHostOnly ? strcmp(cookie->domain, place.host) != 0 : !isBelow(place.host, cookie->domain)) continue;
         if (strncmp(place.path, cookie->path, length) != 0 || (cookie->path[length - 1] != '/' && place.path[length] && place.path[length] != '/')) continue;
         if (cookie->expires <= now || (cookie->isSecure && !place.isSecure)) continue;
-        if ((reach == ReachFollowed && cookie->isStrict) || (reach == ReachSent && !cookie->isForAll)) continue;
+        if ((reach == ReachFollowed && cookie->isStrict) || (reach == ReachSent && !cookie->isForAll) || (reach == ReachScript && cookie->isHttpOnly)) continue;
         found = growList(found, count, sizeof *found);
         found[count++] = cookie;
     }

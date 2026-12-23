@@ -1130,7 +1130,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyAppearance: style->hasOwnLook = strcmp(value, "none") == 0; break;
     case PropertyFloat: style->floating = isAmong(value, "left inline-start") ? FloatLeft : isAmong(value, "right inline-end") ? FloatRight : FloatNone; break;
     case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
-    case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; style->level = atoi(value); break;
+    case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; { double level = strtod(value, NULL); style->level = level > 1e9 ? 1000000000 : level > -1e9 ? (int)level : level < 0 ? -1000000000 : 0; } break;
     case PropertyTransform: setShift(style, value); break;
     case PropertyContent: style->content = copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyBorderCollapse: style->collapsesBorders = strcmp(value, "collapse") == 0; break;
@@ -1609,7 +1609,7 @@ static void styleElement(Node *node, const Style *around) {
 
 static void styleNode(Node *node) {
     sheet.base = NULL;
-    if (node->kind == NodeElement) styleElement(node, node->parent ? node->parent->style : &plainStyle); else node->style = node->parent->style;
+    if (node->kind == NodeElement) styleElement(node, node->parent && node->parent->style ? node->parent->style : &plainStyle); else node->style = node->parent->style;
 }
 
 void restyleFrom(Document *document, Node *changed, double width, double height) {
@@ -1629,6 +1629,8 @@ static void readAllSheets(Document *document, double width, double height) {
     sheet.pool = &document->sheetPool;
     sheet.isUsual = 1;
     readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
+    static const char withScripts[] = "noscript{display:none}";
+    if (pagesHaveScripts) readSheet(withScripts, withScripts + strlen(withScripts), 0);
     sheet.isUsual = 0;
     for (SheetSource *source = document->sheets; source; source = source->next) {
         const char *media = source->media;

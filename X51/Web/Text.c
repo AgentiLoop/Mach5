@@ -124,6 +124,27 @@ int isSameWord(const char *left, const char *right) {
     return !*left && !*right;
 }
 
+// Letters that are two in one become two: Meridian does not have them.
+const char *splitLetters(Pool *pool, const char *text) {
+    if (!strpbrk(text, "\xC3\xC5\xE2\xEF")) return text;
+    static const struct { const char *one, *two; } pairs[] = {
+        { "\xC3\xA6", "ae" }, { "\xC3\x86", "AE" }, { "\xC5\x93", "oe" }, { "\xC5\x92", "OE" }, { "\xE2\x84\xA2", "TM" }, { "\xEF\xAC\x81", "fi" }, { "\xEF\xAC\x82", "fl" }
+    };
+    for (size_t index = 0; index < sizeof pairs / sizeof pairs[0]; index++) {
+        while (strstr(text, pairs[index].one)) {
+            Buffer changed = { 0 };
+            for (const char *place; (place = strstr(text, pairs[index].one)); text = place + strlen(pairs[index].one)) {
+                addToBuffer(&changed, text, (size_t)(place - text));
+                addToBuffer(&changed, pairs[index].two, 2);
+            }
+            addToBuffer(&changed, text, strlen(text));
+            text = copyToPool(pool, changed.bytes, changed.length);
+            freeBuffer(&changed);
+        }
+    }
+    return text;
+}
+
 void writePlainText(const char *text, char *plain, size_t capacity) {
     static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
     size_t length = 0;
@@ -179,7 +200,7 @@ int resolveAddress(const char *base, const char *reference, char *address, size_
         if (!baseScheme) return 0;
         const char *afterScheme = base + baseScheme + 1, *path = afterScheme;
         if (strncmp(path, "//", 2) == 0) path += 2 + strcspn(path + 2, "/?#");
-        else if (reference[0] != '#') return 0;     // about:start and the like lead nowhere else
+        else if (reference[0] != '#' && path[0] != '/') return 0;     // about:start and the like lead nowhere else
         const char *question = path + strcspn(path, "?#"), *mark = path + strcspn(path, "#"), *kept = question;
         if (strncmp(reference, "//", 2) == 0) kept = afterScheme;
         else if (reference[0] == '/') kept = path;

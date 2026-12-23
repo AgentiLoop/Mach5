@@ -28,6 +28,7 @@ unsigned nextCharacter(const char **text);                  // of UTF-8; what is
 int isAmong(const char *word, const char *words);           // words with spaces between
 int isSameWord(const char *left, const char *right);        // large and small letters are the same
 int isBlank(char character);                                // the spaces HTML and CSS know
+const char *splitLetters(Pool *pool, const char *text);      // two for one that Meridian does not have, as ae
 // For titles: Meridian's fonts have only ASCII. Ends with a zero byte.
 void writePlainText(const char *text, char *plain, size_t capacity);
 
@@ -238,7 +239,7 @@ typedef struct Cookie {
     struct Cookie *next;
 } Cookie;
 typedef struct { Cookie *first; } Jar;
-enum Reach { ReachSame, ReachFollowed, ReachSent };             // who wants the page: the same site or nobody, a link of another, or a form of another
+enum Reach { ReachSame, ReachFollowed, ReachSent, ReachScript };    // who wants the page: the same site or nobody, a link of another, or a form of another; or a script of the page itself wants to read them
 
 int isSameSite(const char *address, const char *other);
 void takeCookie(Jar *jar, const char *address, const char *line, uint32_t now);     // a Set-Cookie header
@@ -531,6 +532,7 @@ int runScripts(Scripts *scripts);                       // a part of what there 
 int tellScripts(Scripts *scripts, Node *node, const char *kind, const ScriptEvent *event);      // node NULL: the document; 1: nothing else is to come of it
 int tellWindow(Scripts *scripts, const char *kind);
 ScriptFile *scriptFiles(Scripts *scripts);
+void tellPicture(Scripts *scripts, const Image *image);  // it is here now, or never will be
 void answerScripts(Scripts *scripts, int number, int status, const char *address, const char *headers, const char *body, size_t length);     // status below 0: it did not come
 int areScriptsDone(const Scripts *scripts);             // those the page came with
 void moveScripts(Scripts *scripts, const char *address, const char *kind);     // to another place on the page or in its history: hashchange or popstate

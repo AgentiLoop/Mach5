@@ -110,8 +110,7 @@ static const char *readEntity(const char *place, const char *end, int isAttribut
     return to < end && *to == ';' ? to + 1 : to;
 }
 
-// Text as it is meant, in the document's memory. Letters that are two in one become two:
-// Meridian does not have them.
+// Text as it is meant, in the document's memory.
 static const char *readText(Document *document, const char *from, const char *end, int isAttribute) {
     Buffer text = { 0 };
     addToBuffer(&text, "", 0);
@@ -130,25 +129,6 @@ static const char *readText(Document *document, const char *from, const char *en
     const char *copy = copyToPool(&document->pool, text.bytes, text.length);
     freeBuffer(&text);
     return copy;
-}
-
-static const char *splitLetters(Document *document, const char *text) {
-    static const struct { const char *one, *two; } pairs[] = {
-        { "\xC3\xA6", "ae" }, { "\xC3\x86", "AE" }, { "\xC5\x93", "oe" }, { "\xC5\x92", "OE" }, { "\xE2\x84\xA2", "TM" }, { "\xEF\xAC\x81", "fi" }, { "\xEF\xAC\x82", "fl" }
-    };
-    for (size_t index = 0; index < sizeof pairs / sizeof pairs[0]; index++) {
-        while (strstr(text, pairs[index].one)) {
-            Buffer changed = { 0 };
-            for (const char *place; (place = strstr(text, pairs[index].one)); text = place + strlen(pairs[index].one)) {
-                addToBuffer(&changed, text, (size_t)(place - text));
-                addToBuffer(&changed, pairs[index].two, 2);
-            }
-            addToBuffer(&changed, text, strlen(text));
-            text = copyToPool(&document->pool, changed.bytes, changed.length);
-            freeBuffer(&changed);
-        }
-    }
-    return text;
 }
 
 // MARK: - The tree
@@ -174,7 +154,7 @@ static Node *addElement(Document *document, Node *parent, const char *name) {
 }
 
 static void addText(Document *document, Node *parent, const char *text) {
-    if (*text) addNode(document, parent, NodeText)->text = splitLetters(document, text);
+    if (*text) addNode(document, parent, NodeText)->text = text;
 }
 
 Node *nodeAfter(const Node *node, const Node *root) {
@@ -357,6 +337,14 @@ static void takeHeadElement(Document *document, Node *node) {
     *place = sheet;
 }
 
+// Rows are in a part of the table and cells in a row, also where nobody has said so.
+static void addTableParts(Builder *builder, const char *tag) {
+    int isCell = isAmong(tag, "td th");
+    if (!isCell && strcmp(tag, "tr") != 0) return;
+    if (strcmp(builder->current->name, "table") == 0 && builder->depth < DEEPEST) { builder->current = addElement(builder->document, builder->current, "tbody"); builder->depth++; }
+    if (isCell && isAmong(builder->current->name, "tbody thead tfoot") && builder->depth < DEEPEST) { builder->current = addElement(builder->document, builder->current, "tr"); builder->depth++; }
+}
+
 static const char *openTag(Builder *builder, const char *from, const char *end) {
     Document *document = builder->document;
     const char *name = from;
@@ -372,6 +360,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
     int isForm = strcmp(tag, "form") == 0;
     if (isForm && builder->form) return readAttributes(document, NULL, from, end, &endsItself);     // there is none in another
     makeRoom(builder, tag);
+    addTableParts(builder, tag);
     Node *node = addNode(document, builder->current, NodeElement);
     node->name = tag;
     from = readAttributes(document, node, from, end, &endsItself);
@@ -438,7 +427,7 @@ static void readTags(Builder *builder, const char *from, const char *end) {
             for (; from < end; from++) {
                 if (*from == '>' && (!isComment || (from[-1] == '-' && from[-2] == '-'))) break;
             }
-            if (isComment && pagesHaveScripts && builder->current != builder->document->head) // for scripts, which find places in a page by them
+            if (isComment && pagesHaveScripts) // for scripts, which find places in a page by them
                 addNode(builder->document, builder->current, NodeText)->comment = copyToPool(&builder->document->pool, start, from - start >= 2 ? (size_t)(from - start - 2) : 0);
             if (from < end) from++;
         }
@@ -496,7 +485,7 @@ Node *makeElement(Document *document, const char *name) {
 }
 Node *makeText(Document *document, const char *text) {
     Node *node = addNode(document, NULL, NodeText);
-    node->text = splitLetters(document, copyToPool(&document->pool, text, strlen(text)));
+    node->text = copyToPool(&document->pool, text, strlen(text));
     return node;
 }
 Node *makeComment(Document *document, const char *text) {
@@ -562,7 +551,7 @@ void removeNode(Document *document, Node *node) {
         document->changed[index]->isChanged = 0;
         // What came after it was meant too.
         if (document->changed[index] == node && node->next) { node->next->isChanged = 1; document->changed[index] = node->next; }
-        else document->changed[index--] = document->changed[--document->changedCount];
+        else { memmove(&document->changed[index], &document->changed[index + 1], (size_t)(--document->changedCount - index) * sizeof *document->changed); index--; }     // in their order, as some only have styles after others
     }
     noteMove(document, parent, node, 0);
     node->parent = node->previous = node->next = NULL;
@@ -582,7 +571,7 @@ void insertNode(Document *document, Node *parent, Node *node, Node *before) {
 void changeText(Document *document, Node *node, const char *text, size_t length) {
     const char *copy = copyToPool(&document->pool, text, length);
     if (node->comment) { node->comment = copy; return; }
-    node->text = splitLetters(document, copy);
+    node->text = copy;
     if (!node->parent) return;
     noteLayout(document);
     if (isSheetNode(node->parent)) document->hasMovedSheets = 1;
@@ -597,6 +586,11 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
     if (strcmp(name, "class") == 0) node->classCount = 0;
     setAttribute(document, node, name, value);
     document->version++;
+    if (isAmong(node->name, "img input") && isAmong(name, "alt value type")) { // what is drawn in them
+        node->first = node->last = NULL;
+        fillElement(document, node);
+        noteStyles(document, node);
+    }
     if (isAmong(name, "src srcset sizes data-src media")) node->hasChosenImage = 0;
     if (!isInDocument(document, node)) return;
     if (isAmong(name, looks) || isMarked(nameIn(document, name, strlen(name)))) noteStyles(document, node);
@@ -605,10 +599,13 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
     if (node->control || strcmp(node->name, "option") == 0) document->hasMovedControls = 1;
 }
 
+static void setTemplatesAside(Document *document, Node *root);
+
 Node *readPart(Document *document, const char *html, size_t length) {
     Node *part = makeElement(document, "#document-fragment");
     Builder builder = { document, part, NULL, 0, 1 };
     readTags(&builder, html, html + length);
+    setTemplatesAside(document, part);
     return part;
 }
 
@@ -717,12 +714,29 @@ static Document *startDocument(void) {
     return document;
 }
 
+// What is in a <template> is not in the page: a script takes it from there.
+static void setTemplatesAside(Document *document, Node *root) {
+    for (Node *node = root, *next; pagesHaveScripts && node; node = next) {
+        if (strcmp(node->name, "template") == 0 && node->first && !node->contents) {
+            node->contents = addNode(document, NULL, NodeElement);
+            node->contents->name = nameIn(document, "#document-fragment", 18);
+            node->contents->first = node->first;
+            node->contents->last = node->last;
+            for (Node *child = node->first; child; child = child->next) child->parent = node->contents;
+            node->first = node->last = NULL;
+            setTemplatesAside(document, node->contents);
+        }
+        next = nodeAfter(node, root);
+    }
+}
+
 Document *readDocument(const char *bytes, size_t length, const char *charset) {
     Document *document = startDocument();
     Builder builder = { document, document->head, NULL, 0, 0 };
     Buffer text = inUtf8(bytes, length, charset);
     readTags(&builder, text.bytes, text.bytes + text.length);
     freeBuffer(&text);
+    setTemplatesAside(document, document->root);
     finishControls(document);
     return document;
 }

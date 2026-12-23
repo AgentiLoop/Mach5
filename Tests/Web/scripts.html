@@ -1,0 +1,35 @@
+<!-- What scripts can do with a page: it notes what is not as it should be. WebEngineTests.testScripts runs it in X51. -->
+<!DOCTYPE html><title>T</title><style>.big{width:200px;height:50px;padding:5px;border:2px solid red}#h{display:none}</style>
+<body><div id=x class="a b" data-foo-bar="1">Hello <b>bold</b></div><ul id=l><li>1<li>2<li>3</ul><p id=h>hid</p><form id=f><input name=q value=v required><select name=s><option value=1>One<option value=2 selected>Two</select><input type=checkbox name=c checked></form>
+<script>
+let bad=0; function eq(a,b,n){ a=JSON.stringify(a); b=JSON.stringify(b); if(a!==b){bad++;console.log("DIFF",n,a,"wanted",b)} }
+const x=document.getElementById("x"), l=document.querySelector("#l");
+eq(x.className,"a b","class"); eq(x.dataset.fooBar,"1","dataset"); x.classList.add("big"); eq([...x.classList],["a","b","big"],"classList"); eq(x.classList.toggle("b"),false,"toggle");
+eq([x.offsetWidth,x.offsetHeight,x.clientWidth,x.clientHeight],[214,64,210,60],"box"); eq(getComputedStyle(x).borderTopWidth,"2px","computed"); eq(getComputedStyle(x).width,"200px","width");
+eq(x.innerHTML,"Hello <b>bold</b>","innerHTML"); eq(x.textContent,"Hello bold","text"); eq(x.firstChild.nodeType,3,"type"); eq(x.children.length,1,"children");
+const live=l.children; eq(live.length,3,"live"); l.appendChild(document.createElement("li")).textContent="4"; eq(live.length,4,"live2"); eq(live[3].textContent,"4","idx"); eq([...l.querySelectorAll("li:nth-child(odd)")].map(e=>e.textContent),["1","3"],"nth");
+eq(document.getElementById("h").offsetWidth,0,"hidden"); document.getElementById("h").style.display="block"; eq(document.getElementById("h").offsetWidth>100,true,"shown"); eq(document.getElementById("h").getAttribute("style"),"display: block;","style attr");
+x.style.setProperty("margin-top","3px"); x.style.backgroundColor="red"; eq(x.style.cssText,"margin-top: 3px; background-color: red;","cssText"); eq(getComputedStyle(x).backgroundColor,"rgb(255, 0, 0)","bg"); x.style.marginTop=""; eq(x.style.length,1,"len");
+const f=document.forms[0]; eq(f.elements.q.value,"v","form value"); eq(f.q.value,"v","form named"); eq(f.s.value,"2","select"); f.s.value="1"; eq(f.s.selectedIndex,0,"selIndex"); eq(f.c.checked,true,"checked"); f.c.checked=false; eq(new URLSearchParams(new FormData(f)).toString(),"q=v&s=1","formdata");
+f.s.appendChild(new Option("Three","3")); eq(f.s.options.length,3,"options"); f.s.value="3"; eq(f.s.value,"3","option3"); f.q.value="new"; eq(f.q.value,"new","value"); eq(f.q.getAttribute("value"),"v","attr");
+let order=[]; document.body.addEventListener("click",()=>order.push("body")); document.body.addEventListener("click",()=>order.push("cap"),true); x.addEventListener("click",e=>{order.push("x"); eq(e.target.tagName,"B","target"); eq(e.currentTarget===x,true,"cur")},{once:true}); x.querySelector("b").click(); x.querySelector("b").click(); eq(order,["cap","x","body","cap","body"],"events");
+x.onclick=function(){order.push("on"); return false}; x.dispatchEvent(new Event("click",{cancelable:true,bubbles:true})); eq(order.slice(-3),["cap","on","body"],"onclick");
+x.insertAdjacentHTML("beforeend","<i>it</i><script>bad++<\/script>"); eq(x.lastElementChild.tagName,"SCRIPT","adj"); eq(x.matches("div.a:not(.zz)"),true,"matches"); eq(x.querySelector("i").closest("div")===x,true,"closest");
+const u=new URL("../a b?x=1&y=%20#h","http://U.test:80/p/q/r"); eq(u.href,"http://u.test/p/a%20b?x=1&y=%20#h","url"); u.searchParams.set("y","z w"); eq(u.search,"?x=1&y=z+w","params"); eq(new URL("http://a.b").pathname,"/","path");
+window.g=0; const sc=document.createElement("script"); sc.text="g=5"; document.head.appendChild(sc); eq(g,5,"inline script"); var glob=3; eq(window.glob,3,"glob");
+document.write("<p id=w>written</p><script>eq(document.currentScript.textContent.length>5,true,'cs');window.wrote=1<\/script>");
+const mo=new MutationObserver(r=>{eq(r.map(q=>q.type+q.target.tagName),["childListUL","attributesUL"],"mutation");mo.disconnect()}); mo.observe(l,{childList:true,attributes:true}); l.firstElementChild.remove(); l.setAttribute("title","x");
+class My extends HTMLElement{ static observedAttributes=["k"]; constructor(){super();this.z=1} connectedCallback(){this.textContent="my"+this.z} attributeChangedCallback(n,o,v){this.k2=v} } customElements.define("my-el",My); const m=document.createElement("my-el"); m.setAttribute("k","9"); eq(m.k2,"9","attr cb"); document.body.append(m); eq(m.textContent,"my1","custom"); document.body.insertAdjacentHTML("beforeend","<my-el k=2></my-el>"); eq(document.body.lastElementChild.textContent,"my1","upgrade");
+const t=document.createElement("template"); t.innerHTML="<tr><td>a</td></tr>"; eq(t.content.querySelector("td").textContent,"a","template"); eq(t.content.cloneNode(true).firstChild.tagName,"TR","clone");
+const st=document.createElement("style"); document.head.append(st); st.sheet.insertRule("#l{color:rgb(1,2,3)}",0); eq(getComputedStyle(l).color,"rgb(1, 2, 3)","insertRule");
+try{document.querySelector("a:zz");bad++;console.log("no throw")}catch(e){eq(e.name,"SyntaxError","selector error")}
+eq((1234567.891).toLocaleString(),"1,234,567.891","locale"); eq(new Intl.NumberFormat("en",{style:"currency",currency:"USD"}).format(5),"$5.00","intl"); eq(new TextDecoder().decode(new TextEncoder().encode("hé€")),"hé€","text"); eq(btoa("abc"),"YWJj","btoa");
+fetch("numbers.json").then(r=>r.json()).then(j=>{eq(j.a,[1,2],"fetch"); const h=new XMLHttpRequest(); h.open("GET","numbers.json"); h.onload=()=>{eq(h.status,200,"xhr"); eq(JSON.parse(h.responseText).a.length,2,"xhr2");console.log("async done",bad)}; h.send()});
+setTimeout(()=>{eq(window.wrote,1,"write");eq(document.getElementById("w").textContent,"written","w");},20); let n=0; const iv=setInterval(()=>{if(++n==3)clearInterval(iv)},5); requestAnimationFrame(t=>eq(typeof t,"number","raf"));
+localStorage.setItem("k","v"); eq(localStorage.k,"v","storage"); eq(Object.keys(localStorage),["k"],"skeys"); document.cookie="a=1; path=/"; eq(document.cookie.split("; ").sort(),["a=1","seen=1"],"cookie"); eq(matchMedia("(min-width: 600px)").matches,true,"media");
+document.addEventListener("DOMContentLoaded",()=>{eq(document.readyState,"interactive","ready"); console.log("dcl")}); window.onload=()=>console.log("load",document.readyState);
+new IntersectionObserver(e=>eq(e[0].isIntersecting,true,"inter")).observe(x);
+eq(x.compareDocumentPosition(l)&4,4,"pos"); eq(document.body.contains(x),true,"cont"); eq(document.title,"T","title"); document.title="New"; eq(document.title,"New","title2"); eq(JSON.stringify(structuredClone({a:[1,{b:2}]})),'{"a":[1,{"b":2}]}',"clone"); eq(x.innerText.startsWith("Hello bold"),true,"innerText");
+console.log("sync done",bad);
+</script><script type=module>import {q} from "./module.js"; console.log("module",q, import.meta.url.split("/").pop());</script><script src=external.js></script><noscript>no</noscript><p onclick="this.x=event.type;console.log('attr',this.x)" id=o>o</p><script>document.getElementById("o").click(); null.x</script>
+

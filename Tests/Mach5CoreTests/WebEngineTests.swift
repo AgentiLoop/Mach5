@@ -692,7 +692,7 @@ final class WebEngineTests: DesktopTestCase {
         // Until the user has them cleared.
         for _ in 0..<60 { try step(computer) }
         try click(item(1, of: try menu("Browser", computer)), computer)
-        try click(item(8, of: try menu("Page", computer)), computer)
+        try click(item(9, of: try menu("Page", computer)), computer)
         XCTAssertTrue(try output(of: "cat /Home/.desktop/Cookies", computer).contains("No such file"))
     }
 
@@ -759,6 +759,114 @@ final class WebEngineTests: DesktopTestCase {
         try press(0x15, command: true, computer)
         for _ in 0..<100 { try step(computer) }
         XCTAssertEqual(color(window, x: 300, y: 300, computer), [0, 0xFF, 0], "it did not come back")
+    }
+
+    // MARK: Scripts
+
+    private func page(_ text: String, _ kind: String = "text/html", _ lines: String...) -> Data {
+        Data((["HTTP/1.1 200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)"] + lines + ["", ""]).joined(separator: "\r\n").utf8) + Data(text.utf8)
+    }
+
+    func testJavaScriptInTheTerminal() throws {
+        let computer = try startedComputer()
+        for (text, value) in [("[3, 1, 2].map(x => x * 2).sort().join()", "2,4,6"), ("0.1 + 0.2", "0.30000000000000004"), ("2 ** 0.5", "1.414213562373095"), ("Math.sin(1e5).toFixed(12)", "0.035748797972"), ("1e21 + 5e-324", "1e+21"),
+                              ("12345678901234567890n * 98765432109876543210n", "1219326311370217952237463801111263526900"), ("(1e10 + 0.5) % 7", "4.5"), ("-7.5 % 2", "-1.5"), ("Math.round(2.5) + Math.trunc(-2.5)", "1"), ("(1.005).toFixed(20)", "1.00499999999999989342"),
+                              ("JSON.stringify({ a: [1, { b: null }], c: \\\"x\\\" })", "{\"a\":[1,{\"b\":null}],\"c\":\"x\"}"), ("/(\\\\d+)-(?<n>\\\\w+)/.exec(\\\"12-ab\\\").groups.n", "ab"), ("parseFloat(\\\"9007199254740993\\\")", "9007199254740992"), ("(255.5).toString(2)", "11111111.1")] {
+            let shown = try output(of: "js -e \"\(text)\"", computer)
+            XCTAssertTrue(shown.hasSuffix("\n" + value + "\n"), "\(shown) is not \(value)")
+        }
+        _ = try output(of: "echo 'setTimeout(() => print(\"last\"), 30); Promise.resolve().then(() => print(\"second\")); print(\"first\", scriptArgs[1]); null.x' > /Home/a.js", computer)
+        let shown = try output(of: "js /Home/a.js word", computer)
+        XCTAssertTrue(shown.contains("\nfirst word\n") && shown.contains("TypeError: cannot read property 'x' of null") && shown.hasSuffix("second\nlast\n"), shown)
+    }
+
+    /// The page tries what scripts can do and notes what was not as it should be.
+    func testWhatScriptsCanDo() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/scripts.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] path, _, send in
+            switch path {
+            case "/numbers.json": send(page("{\"a\":[1,2]}", "application/json"))
+            case "/module.js": send(page("export const q = 42;", "text/javascript"))
+            case "/external.js": send(page("console.log('external', document.currentScript.src.split('/').pop())", "text/javascript"))
+            default: send(page(text, "text/html", "Set-Cookie: seen=1; Path=/", "Set-Cookie: secret=1; Path=/; HttpOnly"))
+            }
+        }
+        let computer = try browsingComputer()
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 20)
+        XCTAssertFalse(shown.contains("DIFF"), shown)
+        for line in ["sync done 0", "async done 0", "external external.js", "attr click", "module 42", "dcl", "load complete", "written", "my1", "TypeError: cannot read property 'x' of null"] { XCTAssertTrue(shown.contains(line), "no \(line) in\n\(shown)") }
+        XCTAssertFalse(shown.contains("\nno\n"), "what is for browsers without scripts is shown")
+    }
+
+    func testAPageThatAnswersTheUser() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let other = try WebServer(givesHeads: true) { [self] head, _, send in
+            lock.withLock { asked.append(head) }
+            if head.hasPrefix("OPTIONS /asked") { send(page("", "text/plain", "Access-Control-Allow-Origin: *", "Access-Control-Allow-Methods: PUT", "Access-Control-Allow-Headers: x-mine")) }
+            else if head.contains(" /closed") { send(page("secret", "text/plain")) }
+            else if head.hasPrefix("OPTIONS") { send(page("", "text/plain")) }
+            else { send(page("open", "text/plain", "Access-Control-Allow-Origin: *")) }
+        }
+        let html = """
+            <title>Ready</title><style>body{margin:0}button,input,a{display:block;position:absolute;left:0;width:200px;height:40px}#b{top:0}#i{top:50px;height:30px}#a{top:100px;background:#ddd}#c{top:150px;width:20px;height:20px;margin:0}</style>
+            <button id=b>Count</button><input id=i><a id=a href=/elsewhere>on</a><input type=checkbox id=c>
+            <script>
+            const [b, i, a, c] = ["b", "i", "a", "c"].map(name => document.getElementById(name)), say = text => { document.title = text }; let count = +(localStorage.count ?? 0);
+            b.addEventListener("click", event => { localStorage.count = ++count; b.style.background = "rgb(0, 200, 0)"; say("Clicked " + count + " at " + event.offsetX) });
+            i.addEventListener("keydown", event => { if (event.key === "x") event.preventDefault() });
+            i.addEventListener("input", () => say("Typed " + i.value));
+            a.onclick = () => { history.pushState({ at: 1 }, "", "/pushed?1"); say("Pushed " + location.pathname); return false };
+            addEventListener("popstate", event => say("Popped " + location.pathname + " " + JSON.stringify(event.state)));
+            c.onclick = event => event.preventDefault(); c.onchange = () => say("Changed");
+            addEventListener("load", async () => {
+                const other = "http://10.0.51.1:\(other.port)", got = [];
+                for (const [path, how] of [["/open"], ["/closed"], ["/asked", { method: "PUT", headers: { "X-Mine": "1" } }], ["/refused", { method: "DELETE" }], ["/closed", { mode: "no-cors" }]])
+                    try { const answer = await fetch(other + path, how); got.push(answer.type + answer.status + await answer.text()) } catch (problem) { got.push(problem.name) }
+                say(got.join(" "));
+            });
+            </script>
+            """
+        let server = try WebServer { [self] path, _, send in
+            send(page(path == "/" ? html : path == "/busy" ? "<title>Busy</title><p>x<script>setTimeout(() => { for (;;); }, 50)</script>" : "<title>Elsewhere</title>"))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/Browser http://10.0.51.1:\(server.port)/ &\n")
+        // Another site's answers are only for a script if that site says so, and what is more than a form could ask is asked about first.
+        let window = try waitForWindow("cors200open TypeError cors200open TypeError opaque0", computer), top = window.y + 32 + 44
+        XCTAssertEqual(asked.map { $0.components(separatedBy: " HTTP")[0] }, ["GET /open", "GET /closed", "OPTIONS /asked", "PUT /asked", "OPTIONS /refused", "GET /closed"])
+        XCTAssertTrue(asked[2].contains("Access-Control-Request-Method: PUT\r\nAccess-Control-Request-Headers: x-mine") && asked[3].contains("\r\nx-mine: 1") && asked[0].contains("Origin: http://10.0.51.1:\(server.port)"), asked.joined(separator: "\n"))
+
+        try click((window.x + 60, top + 20), computer)
+        _ = try waitForWindow("Clicked 1 at 60", computer)
+        for _ in 0..<30 { try step(computer) }
+        XCTAssertEqual(color(window, x: 10, y: 30, computer), [0, 200, 0])
+        try click((window.x + 60, top + 65), computer)
+        try computer.typeOnKeyboard("axb")
+        _ = try waitForWindow("Typed ab", computer)
+        try click((window.x + 10, top + 160), computer)     // it takes that back
+        try click((window.x + 60, top + 120), computer)
+        _ = try waitForWindow("Pushed /pushed", computer)
+        try press(0x2F, command: true, computer)
+        _ = try waitForWindow("Popped / null", computer)
+        try press(0x30, command: true, computer)
+        _ = try waitForWindow("Popped /pushed {\"at\":1}", computer)
+
+        // A script that never ends keeps nobody from going elsewhere, and what a site has kept is there the next time.
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/busy\n")
+        _ = try waitForWindow("Busy", computer)
+        for _ in 0..<60 { try step(computer) }
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/\n")
+        _ = try waitForWindow("cors200open TypeError cors200open TypeError opaque0", computer)
+        try click((window.x + 60, top + 20), computer)
+        _ = try waitForWindow("Clicked 2 at 60", computer)
+
+        // Without scripts it is only what it says.
+        try click(item(1, of: try menu("Browser", computer)), computer)
+        try click(item(8, of: try menu("Page", computer)), computer)
+        _ = try waitForWindow("Ready", computer)
     }
 
     func testTheTextOfAPage() throws {

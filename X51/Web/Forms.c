@@ -37,7 +37,7 @@ static const char *textIn(Document *document, Node *node) {
         if (!isBlank(*from)) addToBuffer(&text, from, 1); else if (text.length && text.bytes[text.length - 1] != ' ') addToBuffer(&text, " ", 1);
     }
     while (text.length && text.bytes[text.length - 1] == ' ') text.length--;
-    const char *copy = copyToPool(&document->pool, text.bytes, text.length);
+    const char *copy = splitLetters(&document->pool, copyToPool(&document->pool, text.bytes, text.length));
     freeBuffer(&text);
     return copy;
 }

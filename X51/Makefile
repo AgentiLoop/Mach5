@@ -152,7 +152,10 @@ $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJ
 $(BUILD)/Web/QuickJS/%.o: Web/QuickJS/%.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(SCRIPT_FLAGS) -c $< -o $@
-$(BUILD)/Web/%.o: Web/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
+# What pages find besides the language, written in it.
+Web/PageScript.h: Web/Page.js Tools/buildscript.sh
+	Tools/buildscript.sh $< $@
+$(BUILD)/Web/%.o: Web/%.c Web/PageScript.h $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -IWeb/include -c $< -o $@
 $(BUILD)/Apps/%: $(BUILD)/Apps/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
