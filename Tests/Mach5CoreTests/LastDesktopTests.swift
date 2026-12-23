@@ -4,14 +4,14 @@ import XCTest
 /// The desktop as it was left: its windows, where and as large as they were, with what they showed.
 final class LastDesktopTests: DesktopTestCase {
     /// As when the Mac's app is quit: the computer runs on for a moment and is gone. Another one starts from its volume.
-    private func quitAndStart(_ computer: Mach5Computer, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
+    private func quitAndStart(_ computer: Mach5Computer, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         try computer.run(Mach5Computer.coreFrequency * 7 / 2)
         computer.discardProcessor()
         let left = try XCTUnwrap(disk), copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: left, to: copy)
         try FileManager.default.removeItem(at: left)
         disk = copy
-        let build = Self.buildFolder
+        try SystemVolume.update(copy, from: build.appendingPathComponent("X51.img"))     // as the app does; only another build changes it
         let next = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
         try next.storage.attach(image: copy)
         next.compilesBlocks = true
@@ -75,6 +75,36 @@ final class LastDesktopTests: DesktopTestCase {
         XCTAssertEqual(try places(computer), [])
         computer = try quitAndStart(computer)
         XCTAssertEqual(try places(computer), [])
+    }
+
+    /// One volume for both processors: only the system and the programs change with the processor.
+    func testTheOtherProcessorHasTheSameDesktop() throws {
+        let arm64 = Self.buildFolder, powerPC = arm64.deletingLastPathComponent()
+        try XCTSkipUnless(arm64.lastPathComponent == "Arm64", "needs a virtual machine: Tests/arm64.sh")
+        var computer = try startedComputer(build: powerPC)
+        XCTAssertEqual(computer.processorKind, .powerPC)
+        try move("Terminal", toX: 300, y: 200, computer)
+        let clock = try window("Clock", computer)
+        try click((clock.x + 18, clock.y + 16), computer)
+        _ = try output(of: "echo from the PowerPC > /Home/note; attr /Home/note position '400 300'; touch /Home/.desktop/System; chmod 666 /Home/.desktop/System; attr /Home/.desktop/System backdrop 2", computer)
+        let command = "cat /Home/note; attr /Home/note; attr /Home/.desktop/System; ls -a /Home"
+        let before = try places(computer), kept = try output(of: command, computer)
+        XCTAssertTrue(kept.contains("from the PowerPC") && kept.contains("400 300") && kept.contains("backdrop: 2"), kept)
+
+        computer = try quitAndStart(computer, build: arm64)
+        XCTAssertEqual(computer.processorKind, .arm64)
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("Arm64"))
+        XCTAssertEqual(try places(computer), before)
+        XCTAssertEqual(try output(of: command, computer), kept)
+        _ = try output(of: "echo and from the Arm64 >> /Home/note", computer)
+        try move("Terminal", toX: 120, y: 90, computer)
+        let moved = try places(computer)
+
+        computer = try quitAndStart(computer, build: powerPC)
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("PowerPC"))
+        XCTAssertEqual(try places(computer), moved)
+        XCTAssertTrue(try output(of: "cat /Home/note", computer).contains("from the PowerPC\nand from the Arm64"))
+        XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"))
     }
 
     func testTheBrowserComesBackToItsPage() throws {

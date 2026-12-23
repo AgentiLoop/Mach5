@@ -2,7 +2,8 @@ import AppKit
 import Mach5Core
 
 /// Which of the two computers the app is: the one with the PowerPC, or the one with an Arm64
-/// processor. Each has a volume of its own, because their programs are different.
+/// processor. Both have the same volume, with its owner's files and settings; at the start it is
+/// given the system and the programs for the processor (SystemVolume.update).
 enum ProcessorChoice: String, CaseIterable {
     case powerPC = "PowerPC", arm64 = "Arm64"
 
@@ -22,8 +23,8 @@ enum ProcessorChoice: String, CaseIterable {
         #if !arch(arm64)
         if self == .arm64 { return nil }
         #endif
-        guard let rom = file("Mach5ROM"), let disk = file("Mach5Disk") else { return nil }
-        return (rom, disk, file("Mach5System"))
+        guard let rom = file("Mach5ROM"), let disk = Bundle.main.object(forInfoDictionaryKey: "Mach5Disk") as? String else { return nil }
+        return (rom, URL(fileURLWithPath: disk), file("Mach5System"))
     }
 }
 

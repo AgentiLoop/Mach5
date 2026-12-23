@@ -23,8 +23,7 @@ class DesktopTestCase: XCTestCase {
 
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
-    func startedComputer(videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
-        let build = Self.buildFolder
+    func startedComputer(videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
         disk = copy

@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Builds the Mach5 computer, X51, and the volume X51 starts from: X51/Build/BootROM.bin and
 # X51/Build/X51.img, and the same for the Arm64 Mach5 in X51/Build/Arm64.
-# Also .build/Mach5.app, which starts either of them in a window with a volume of
-# its own, X51/Build/Desktop.img. The app makes that the first time and later gives it each
+# Also .build/Mach5.app, which starts either of them in a window, both with the
+# same volume, X51/Build/Desktop.img. The app makes that the first time and later gives it each
 # new build's system; the files kept on it stay. Needs Swift 6 and LLVM 18 with lld (brew install llvm@18).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -48,7 +48,6 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>Mach5Disk</key><string>$PWD/$build/Desktop.img</string>
 <key>Mach5ROMArm64</key><string>$PWD/$build/Arm64/BootROM.bin</string>
 <key>Mach5SystemArm64</key><string>$PWD/$build/Arm64/X51.img</string>
-<key>Mach5DiskArm64</key><string>$PWD/$build/Arm64/Desktop.img</string>
 </dict></plist>
 PLIST
 codesign --force --entitlements Mach5.entitlements --sign - $app 2> /dev/null

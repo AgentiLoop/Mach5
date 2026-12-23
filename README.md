@@ -30,7 +30,7 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 
 ## Arm64
 
-`./build.sh` makes both computers; the Arm64 one's boot ROM and volumes are in `X51/Build/Arm64`. In the app, choose it in the Processor menu: X51 saves its volume and the app opens again as the other computer. Each has a volume of its own (`Desktop.img`), because their programs are different. Without a window:
+`./build.sh` makes both computers; the Arm64 one's boot ROM and system are in `X51/Build/Arm64`. In the app, choose it in the Processor menu: X51 saves its volume and the app opens again as the other computer. Both use the same volume, `X51/Build/Desktop.img`, so files, settings and the desktop are the same; at a change the app gives it the other processor's `/System` and `/Apps`. Without a window:
 
 ```sh
 .build/Mach5.app/Contents/MacOS/Mach5 run --rom X51/Build/Arm64/BootROM.bin --disk X51/Build/Arm64/X51.img --type 'uname -a\nshutdown\n'
