@@ -391,9 +391,19 @@ static void drawTitle(DeskWindow *window) {
     uint32_t top = isHeld ? 0xFF1F4F86 : isFocused ? 0xFF5590D0 : 0xFF303A4C, bottom = isHeld ? 0xFF3F86CF : isFocused ? 0xFF32639C : 0xFF222A38;
     drawGradient(frame, 0, 0, window->width, TITLE_HEIGHT, top, bottom);
     fill(frame, 0, TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
-    int inset = (width - textWidth(&boldFont, window->title)) / 2;
-    setClip((Rectangle){ left + 6, 0, width - 12 - (isLinked(window) && hasMinimize(window) ? 26 : 0), TITLE_HEIGHT });
-    drawText(&boldFont, frame, left + (inset < 8 ? 8 : inset), (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB);
+    // In the middle, or as near to it as the buttons allow. Whatever has to go, "(edited)" stays.
+    const char *note = strstr(window->title, " (edited)");
+    char name[WINDOW_LONGEST_TITLE + 1];
+    int room = width - (isLinked(window) && hasMinimize(window) ? 26 : 0), noteWidth = note ? textWidth(&boldFont, note) : 0;
+    if (!note || note[9] || noteWidth > room / 2) { note = ""; noteWidth = 0; }
+    snprintf(name, sizeof name, "%.*s", (int)(strlen(window->title) - strlen(note)), window->title);
+    const char *shown = fittedText(&boldFont, name, room - noteWidth);
+    int nameWidth = textWidth(&boldFont, shown), titleWidth = nameWidth + noteWidth;
+    int x = left + limited((width - titleWidth) / 2, 0, room > titleWidth ? room - titleWidth : 0), y = (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld;
+    uint32_t ink = isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB;
+    setClip((Rectangle){ left, 0, room, TITLE_HEIGHT });
+    drawText(&boldFont, frame, x, y, shown, ink);
+    drawText(&boldFont, frame, x + nameWidth, y, note, ink);
     clearClip();
     if (!(window->style & WindowStyleStays)) {
         int isSunk = actedOn == window && action == ActionClose;

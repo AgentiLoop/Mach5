@@ -101,14 +101,15 @@ class DesktopTestCase: XCTestCase {
     static let dockSlots = [381, 453, 525, 597, 669, 741, 813, 899].map { (x: $0, y: 745) }
 
     // The tabs of Settings, and places on their pages, from the window's corner.
-    enum SettingsPage: Int { case look, windows, sound, screen, startup, about }
+    enum SettingsPage: Int { case look, windows, sound, screen, network, startup, about }
 
     func showPage(_ page: SettingsPage, of settings: ListedWindow, _ computer: Mach5Computer) throws {
-        try click((settings.x + 12 + page.rawValue * 82 + 41, settings.y + 32 + 24), computer)
+        let middles = [54, 130, 211, 286, 371, 458, 536]    // on each tab whichever is in front
+        try click((settings.x + middles[page.rawValue], settings.y + 32 + 24), computer)
     }
 
     /// The middle of a control in the grid of three columns that the pages Screen and Startup have.
-    func gridPlace(_ index: Int, of settings: ListedWindow) -> (x: Int, y: Int) { (settings.x + 20 + index % 3 * 164 + 20, settings.y + 32 + 112 + index / 3 * 38 + 14) }
+    func gridPlace(_ index: Int, of settings: ListedWindow) -> (x: Int, y: Int) { (settings.x + 20 + index % 3 * 191 + 20, settings.y + 32 + 112 + index / 3 * 38 + 14) }
 
     func title(inFront computer: Mach5Computer) throws -> String? { try windows(computer).first(where: \.isFocused)?.title }
 

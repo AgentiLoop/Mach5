@@ -10,7 +10,7 @@ extern const char boardName[], boardHostName[];
 uint32_t mainMemorySize(void);      // from address 0
 uint32_t videoMemorySize(void);     // 0: no display
 uintptr_t videoMemoryStart(void);
-uint32_t processorHertz(void);      // 0: not known
+uint32_t processorMegahertz(void);  // 0: not known
 uint32_t wallClockSeconds(void);    // since 1970
 // It is at least that late: a computer without a clock that goes on when it is off takes it from there.
 void noteTime(uint32_t seconds);

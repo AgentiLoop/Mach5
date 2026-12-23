@@ -166,8 +166,8 @@ static void describeTime(char *text, size_t capacity, uint32_t seconds) {
 // MARK: - Notices
 
 static void showFailure(const char *path, int status) {
-    char title[96];
-    snprintf(title, sizeof title, "%.60s", nameIn(path));
+    char title[320];
+    snprintf(title, sizeof title, "%.250s", nameIn(path));
     showNotice(title, strerror(-status));
 }
 
@@ -446,7 +446,7 @@ static void scan(View *view) {
 static void updateTitle(View *view) {
     char title[PATH_SIZE + 64];
     const char *name = strcmp(view->path, "/") == 0 ? "Volume" : strcmp(view->path, basket) == 0 ? "Basket" : nameIn(view->path);
-    if (view->layer[0]) snprintf(title, sizeof title, "%.16s, %s", name, view->layer); else strlcpy(title, name, sizeof title);
+    if (view->layer[0]) snprintf(title, sizeof title, "%s, %s", name, view->layer); else strlcpy(title, name, sizeof title);
     retitleWindow(view->window, title);
     directoryPath(view, title);
     rememberWindow(view->window, title);
@@ -589,8 +589,8 @@ static void runTransfer(int choice) {
     }
     if (taken) {
         static const char *const labels[] = { "Replace", "Keep Both", "Cancel" };
-        char title[96];
-        if (takenCount == 1) snprintf(title, sizeof title, "There is already a \"%.50s\" there.", nameIn(taken));
+        char title[320];
+        if (takenCount == 1) snprintf(title, sizeof title, "There is already a \"%.250s\" there.", nameIn(taken));
         else snprintf(title, sizeof title, "%d of these names are already there.", takenCount);
         askQuestion(title, "What is replaced goes to the basket.", labels, 3, runTransfer);
         return;
@@ -621,7 +621,7 @@ static void wrapName(const char *name, char lines[2][NAME_SIZE]) {
     if (breakAt < length / 2) breakAt = length;
     snprintf(lines[0], NAME_SIZE, "%.*s", breakAt, name);
     strlcpy(lines[1], name + breakAt + (name[breakAt] == ' '), NAME_SIZE);
-    for (int kept = (int)strlen(lines[1]); textWidth(nameFont, lines[1]) > width && kept > 1; kept--) snprintf(lines[1], NAME_SIZE, "%.*s..", kept - 1, name + breakAt + (name[breakAt] == ' '));
+    for (int kept = (int)strlen(lines[1]); textWidth(nameFont, lines[1]) > width && kept > 1; kept--) snprintf(lines[1], NAME_SIZE, "%.*s...", kept - 1, name + breakAt + (name[breakAt] == ' '));
 }
 
 static void drawTypedName(const Surface *surface, const View *view, int left, int top) {
@@ -831,7 +831,7 @@ static void drawStrip(const View *view, const Surface *surface) {
     }
     if (chosen == layerCount) strlcpy(text, "Now", sizeof text);
     else { describeTime(moment, sizeof moment, layers[chosen].createdTime); snprintf(text, sizeof text, "%s  (%s)", layers[chosen].name, moment); }
-    int textX = limited(layerDotX(view, chosen) - textWidth(&smallFont, text) / 2, 8, width - 8 - textWidth(&smallFont, text));
+    int textX = limited(layerDotX(view, chosen) - textWidth(&smallFont, text) / 2, 8, width - 24 - textWidth(&smallFont, text));    // clear of the marks in the corner that resizes the window
     drawText(&smallFont, surface, textX, top + 28, text, COLOR_INK);
 }
 
@@ -872,7 +872,7 @@ static void drawFolder(Window *window) {
     int statusX = window->width - 12 - textWidth(&smallFont, text);
     drawText(&smallFont, surface, statusX, 10, text, COLOR_INK_QUIET);
     setClip((Rectangle){ 0, 0, statusX - 8, HEADER_HEIGHT });
-    drawText(&boldFont, surface, 64, 10, strcmp(view->path, basket) == 0 ? "Basket" : view->path, COLOR_INK);
+    drawText(&boldFont, surface, 64, 10, fittedText(&boldFont, strcmp(view->path, basket) == 0 ? "Basket" : view->path, statusX - 8 - 64), COLOR_INK);
     clearClip();
     drawStrip(view, surface);
     window->isAnimating = isMoving;
@@ -1383,7 +1383,7 @@ static void drawLook(Window *window) {
     describeTime(moment, sizeof moment, look->information.modifiedTime);
     if (look->information.kind == X51KindDirectory) snprintf(detail, sizeof detail, "Folder, changed %s", moment);
     else snprintf(detail, sizeof detail, "%s, changed %s", size, moment);
-    drawText(&boldFont, surface, 70, 12, layer[0] ? path : look->path, COLOR_INK);
+    drawText(&boldFont, surface, 70, 12, fittedText(&boldFont, layer[0] ? path : look->path, window->width - 82), COLOR_INK);
     drawText(&smallFont, surface, 70, 33, detail, COLOR_INK_QUIET);
     setClip((Rectangle){ 12, LOOK_HEADER + 6, window->width - 18, window->height - LOOK_HEADER - 8 });
     for (int row = 0; row <= lookRows(look) && look->topLine + row < look->lineCount; row++) {

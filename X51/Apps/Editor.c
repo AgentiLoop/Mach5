@@ -75,7 +75,7 @@ static void showAll(Document *document) { document->drawsCaretOnly = 0; document
 static void updateTitle(Document *document) {
     char title[PATH_SIZE + 16];
     const char *name = document->path[0] ? nameIn(document->path) : document->untitledName;
-    snprintf(title, sizeof title, isEdited(document) ? "%.20s (edited)" : "%s", name);
+    snprintf(title, sizeof title, isEdited(document) ? "%.200s (edited)" : "%s", name);
     retitleWindow(document->window, title);
     snprintf(title, sizeof title, document->path[0] ? "%s" : "-%s", document->path[0] ? document->path : document->untitledName);
     rememberWindow(document->window, title);
@@ -465,9 +465,9 @@ static void openPath(const char *path) {
     for (Document *document = allDocuments; document; document = document->next) if (strcmp(document->path, path) == 0) { raiseWindow(document->window); return; }
     char *text = readFile(path, &length, &status);
     if (!text && status != -X51ErrorNotFound) {
-        char title[96];
+        char title[320];
         if (!allDocuments) createDocument("");
-        snprintf(title, sizeof title, "%.60s cannot be opened", nameIn(path));
+        snprintf(title, sizeof title, "%.250s cannot be opened", nameIn(path));
         showNotice(title, status == -X51ErrorInvalid ? "It is not text." : strerror(-status));
         return;
     }
@@ -532,8 +532,8 @@ static void followFiles(void) {
 static void saveTo(Document *document, const char *path) {
     int status = writeFile(path, document->text, document->length);
     if (status < 0) {
-        char title[96];
-        snprintf(title, sizeof title, "%.50s was not saved", nameIn(path));
+        char title[320];
+        snprintf(title, sizeof title, "%.250s was not saved", nameIn(path));
         showNotice(title, status == -X51ErrorAccessDenied ? "You may not change it. Save As puts a copy elsewhere." : strerror(-status));
         return;
     }
@@ -553,13 +553,13 @@ static void answerSaveAnyway(int choice) { if (choice == 0 && askedAbout) saveTo
 static void takeName(const char *name) {
     static const char *const labels[] = { "Replace", "Cancel" };
     struct X51FileInformation information;
-    char title[96];
+    char title[320];
     if (!askedAbout || !name[0]) return;
     snprintf(askedPath, sizeof askedPath, "%s%s%s", name[0] == '/' ? "" : home, name[0] == '/' ? "" : "/", name);
     if (x51FileInformation(askedPath, &information, 1) < 0) { saveTo(askedAbout, askedPath); return; }
     if (information.kind == X51KindDirectory) { showNotice(nameIn(askedPath), "That is a folder. Give the text a name in it."); return; }
     if (strcmp(askedPath, askedAbout->path) == 0) { saveTo(askedAbout, askedPath); return; }
-    snprintf(title, sizeof title, "There is already a \"%.50s\" there.", nameIn(askedPath));
+    snprintf(title, sizeof title, "There is already a \"%.250s\" there.", nameIn(askedPath));
     askQuestion(title, "What is in it now would be lost.", labels, 2, answerSaveAnyway);
 }
 
@@ -572,13 +572,13 @@ static void saveAs(Document *document) {
 
 static void save(Document *document) {
     static const char *const labels[] = { "Save Anyway", "Cancel" };
-    char title[96];
+    char title[320];
     int isGone;
     if (!document->path[0]) { saveAs(document); return; }
     if (!hasFileChanged(document, &isGone)) { saveTo(document, document->path); return; }
     askedAbout = document;
     strlcpy(askedPath, document->path, sizeof askedPath);
-    snprintf(title, sizeof title, isGone ? "%.40s was moved or removed" : "%.40s has changed meanwhile", nameIn(document->path));
+    snprintf(title, sizeof title, isGone ? "%.250s was moved or removed" : "%.250s has changed meanwhile", nameIn(document->path));
     askQuestion(title, isGone ? "Saving makes it again where it was." : "Saving puts this text in place of what is there.", labels, 2, answerSaveAnyway);
 }
 
@@ -591,10 +591,10 @@ static void answerClosing(int choice) {
 static void closeDocument(Window *window) {
     static const char *const labels[] = { "Save", "Discard", "Cancel" };
     Document *document = window->context;
-    char title[96];
+    char title[320];
     if (!isEdited(document)) { discardDocument(document); return; }
     askedAbout = document;
-    snprintf(title, sizeof title, "Save the changes to \"%.40s\"?", document->path[0] ? nameIn(document->path) : document->untitledName);
+    snprintf(title, sizeof title, "Save the changes to \"%.250s\"?", document->path[0] ? nameIn(document->path) : document->untitledName);
     askQuestion(title, "Discarded changes cannot be had back.", labels, 3, answerClosing);
 }
 
@@ -677,7 +677,7 @@ static void drawStatus(Document *document) {
     int left = window->width - 24 - textWidth(&smallFont, text);
     drawText(&smallFont, &window->surface, left, top + 4, text, COLOR_INK_QUIET);
     setClip((Rectangle){ 0, top, left - 10, STATUS_HEIGHT });
-    drawText(&smallFont, &window->surface, MARGIN, top + 4, document->path[0] ? document->path : "Not saved yet", COLOR_INK_QUIET);
+    drawText(&smallFont, &window->surface, MARGIN, top + 4, fittedText(&smallFont, document->path[0] ? document->path : "Not saved yet", left - 10 - MARGIN), COLOR_INK_QUIET);
     clearClip();
 }
 
