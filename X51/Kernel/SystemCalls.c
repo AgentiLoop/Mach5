@@ -17,13 +17,10 @@ static int systemInformation(UserAddress address) {
     return copyToUser(address, &information, sizeof information);
 }
 
-static int readClock(UserAddress address) {
+// The board is only asked for the date if somebody wants it: that takes a hundred times as long as the rest.
+static int readClock(UserAddress address, int isUptimeOnly) {
     uint64_t microseconds = readTimeBase() / (timeBaseHertz / 1000000);
-    // The board's clock is only asked ten times a second: programs that draw look at theirs all the time.
-    static uint64_t askAgain;
-    static uint32_t wallSeconds;
-    if (microseconds >= askAgain) { wallSeconds = wallClockSeconds(); askAgain = microseconds + 100000; }
-    struct X51Clock clock = { wallSeconds, (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
+    struct X51Clock clock = { isUptimeOnly ? 0 : wallClockSeconds(), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
     return copyToUser(address, &clock, sizeof clock);
 }
 
@@ -167,7 +164,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallCreateShare: result = createMappedShare((uint32_t)a, (uint32_t)b, c); break;
     case X51CallMapShare: result = mapExistingShare((uint32_t)a); break;
     case X51CallUnmapShare: result = unmapShare(currentProcess->addressSpace, a); break;
-    case X51CallClock: result = readClock(a); break;
+    case X51CallClock: result = readClock(a, b != 0); break;
     case X51CallSleep: result = sleepFor((uint32_t)a); break;
     case X51CallPoll: result = pollDescriptors(a, (uint32_t)b, (int32_t)c); break;
     case X51CallTerminalControl: result = terminalControl((int32_t)a, (uint32_t)b, c); break;

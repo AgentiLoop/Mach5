@@ -89,7 +89,7 @@ static int64_t offset;      // seconds the clock its owner sets is ahead of univ
 
 static int64_t uptime(void *context) {
     struct X51Clock clock;
-    x51ReadClock(&clock);
+    x51ReadUptime(&clock);
     return (int64_t)clock.uptimeSeconds * 1000000000 + (int64_t)clock.uptimeMicroseconds * 1000;
 }
 

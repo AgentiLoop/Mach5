@@ -26,6 +26,7 @@ int x51VerifyVolume(struct X51VolumeVerification *verification);
 int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity);
 int x51SystemInformation(struct X51SystemInformation *information);
 void x51ReadClock(struct X51Clock *clock);
+int x51ReadUptime(struct X51Clock *clock);       // much faster, but wallSeconds is 0
 int x51ForgetMemory(void *memory, size_t byteCount);   // of the heap, as malloc gives it: what is in its whole pages is lost, and the machine has them back until they are used again
 void x51ForgetFreeMemory(void);                  // the same for all that has been given to free
 uint32_t x51Milliseconds(void);                 // since the machine started

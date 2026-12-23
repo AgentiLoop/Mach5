@@ -149,7 +149,8 @@ int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity)
 int x51SystemInformation(struct X51SystemInformation *information) { return CALL1(X51CallSystemInformation, information); }
 void x51ReadClock(struct X51Clock *clock) { CALL1(X51CallClock, clock); }
 int x51ForgetMemory(void *memory, size_t byteCount) { return CALL2(X51CallForgetMemory, memory, byteCount); }
-uint32_t x51Milliseconds(void) { struct X51Clock clock; x51ReadClock(&clock); return clock.uptimeSeconds * 1000 + clock.uptimeMicroseconds / 1000; }
+int x51ReadUptime(struct X51Clock *clock) { return CALL2(X51CallClock, clock, 1); }
+uint32_t x51Milliseconds(void) { struct X51Clock clock; x51ReadUptime(&clock); return clock.uptimeSeconds * 1000 + clock.uptimeMicroseconds / 1000; }
 int x51Sleep(uint32_t milliseconds) { return CALL1(X51CallSleep, milliseconds); }
 int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds) { return CALL3(X51CallPoll, entries, count, timeoutMilliseconds); }
 int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalGetSettings, settings); }

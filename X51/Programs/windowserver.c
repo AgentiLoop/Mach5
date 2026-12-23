@@ -44,6 +44,7 @@ typedef struct DeskWindow {
     int isShaded;                   // rolled up into its title
     Surface contents, frame;        // the program's picture; the title and the contents as last shown.
                                     // A bare window has no frame: its contents are shown as they are
+    Rectangle owed;                 // the part of the frame that is out of date: it went from the contents straight to the glass
     Phase phase;
     uint32_t phaseStart;
     int owesShown;
@@ -428,6 +429,19 @@ static void drawTitle(DeskWindow *window) {
     damageWindow(window);
 }
 
+// Brings the frame up to date, for whatever shows more than that part.
+static void payOwed(DeskWindow *window) {
+    if (isEmpty(window->owed)) return;
+    if (window->contents.memory && window->frame.memory) {
+        setClip(window->owed);
+        placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, titleHeight(window));
+        clearClip();
+    }
+    window->owed = (Rectangle){ 0, 0, 0, 0 };
+}
+
+#define OWED_LEAST 60000            // points; less is copied twice in no time
+
 // Takes over what the program has drawn. Fails if its share is smaller than it said.
 static int takeContents(DeskWindow *window, Rectangle changed) {
     finishDrawing();
@@ -443,6 +457,15 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     }
     int top = titleHeight(window);
     changed.y += top;
+    // A large part in the middle of a window, as of something that moves, is only copied once if nothing is in front of it.
+    // Not all of it, so that it is known by now that the share is large enough; nor what the marks in its corners are on.
+    if (window->phase == PhaseSteady && !window->isHidden && changed.x >= 0 && changed.y >= top && changed.x + changed.width <= window->width && changed.y + changed.height <= window->frame.height - 20 && changed.width * changed.height >= OWED_LEAST) {
+        window->owed = unionOf(window->owed, changed);
+        changed.x += window->x + window->lagX;
+        changed.y += window->y + window->lagY;
+        damage(intersection(changed, (Rectangle){ window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) }));
+        return 0;
+    }
     setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->frame.height - top }));
     placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, top);
     if (window->style & WindowStyleResizable) {
@@ -480,6 +503,7 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
     if (window->keepsRight) window->x += window->width - width;
     window->contents = contents;
     window->frame = frame;
+    window->owed = (Rectangle){ 0, 0, 0, 0 };
     window->width = width;
     window->height = window->isShaded ? titleHeight(window) : fullHeight(window);
     drawTitle(window);
@@ -659,6 +683,8 @@ static void beginClosing(DeskWindow *window) {
     window->phaseStart = x51Milliseconds() - (systemSettings.hasMovement ? 0 : CLOSING_MILLISECONDS);
     const Client *client = window->client;
     window->client = NULL;
+    finishDrawing();
+    payOwed(window);
     finishDrawing();
     releaseSurface(&window->contents);
     if (actedOn == window) { action = ActionNone; actedOn = NULL; }
@@ -1573,11 +1599,12 @@ static Rectangle findCovered(int *covering) {
 }
 
 // One part of what is stale; `covering`: the window that hides all behind it there, or -1.
-static void drawPart(Rectangle part, int covering) {
+static void drawPart(Rectangle part, int covering, int isOwed) {
     if (isEmpty(part)) return;
     stale = part;
     setClip(part);
     if (covering < 0) placeSurface(X51DrawCopy, &backdrop, &glass, 0, 0);
+    else if (isOwed) placeSurface(X51DrawCopy, &windows[covering]->contents, &glass, windows[covering]->x + windows[covering]->lagX, windows[covering]->y + windows[covering]->lagY + titleHeight(windows[covering]));
     else placeSurface(X51DrawCopy, &windows[covering]->frame, &glass, windows[covering]->x + windows[covering]->lagX, windows[covering]->y + windows[covering]->lagY);
     for (int index = covering + 1; index < windowCount; index++) drawDeskWindow(windows[index]);
 }
@@ -1589,14 +1616,22 @@ static void showStale(void) {
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
     int covering;
     Rectangle all = stale, inner = findCovered(&covering);
+    int isOwed = 0;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        Rectangle owed = { window->owed.x + window->x + window->lagX, window->owed.y + window->y + window->lagY, window->owed.width, window->owed.height }, seen = intersection(owed, all);
+        if (isEmpty(window->owed) || isEmpty(seen)) continue;
+        if (index == covering && inner.x == all.x && inner.y == all.y && inner.width == all.width && inner.height == all.height && seen.x == all.x && seen.y == all.y && seen.width == all.width && seen.height == all.height) isOwed = 1;
+        else payOwed(window);
+    }
     int right = all.x + all.width, bottom = all.y + all.height, innerRight = inner.x + inner.width, innerBottom = inner.y + inner.height;
-    if (covering < 0) drawPart(all, -1);
+    if (covering < 0) drawPart(all, -1, 0);
     else {
-        drawPart((Rectangle){ all.x, all.y, all.width, inner.y - all.y }, -1);
-        drawPart((Rectangle){ all.x, innerBottom, all.width, bottom - innerBottom }, -1);
-        drawPart((Rectangle){ all.x, inner.y, inner.x - all.x, inner.height }, -1);
-        drawPart((Rectangle){ innerRight, inner.y, right - innerRight, inner.height }, -1);
-        drawPart(inner, covering);
+        drawPart((Rectangle){ all.x, all.y, all.width, inner.y - all.y }, -1, 0);
+        drawPart((Rectangle){ all.x, innerBottom, all.width, bottom - innerBottom }, -1, 0);
+        drawPart((Rectangle){ all.x, inner.y, inner.x - all.x, inner.height }, -1, 0);
+        drawPart((Rectangle){ innerRight, inner.y, right - innerRight, inner.height }, -1, 0);
+        drawPart(inner, covering, isOwed);
     }
     stale = all;
     setClip(stale);

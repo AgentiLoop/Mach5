@@ -500,7 +500,9 @@ void showCanvases(Document *document, const Page *page, double scroll, double he
         free(image->shown);
         image->shown = NULL;
         if (!isInDocument(document, image->canvas)) continue;
-        findInside(page, image->canvas);
+        insideCount = 0;            // nothing in a canvas is drawn, so there is only itself
+        if (!inside) findInside(page, image->canvas);
+        else for (int index = 0; index < page->count; index++) if (page->items[index].node == image->canvas) inside[insideCount++] = index;
         addPatch(patches, image->canvas, seenPart(page, image->canvas, scroll), scroll, height);
     }
 }
