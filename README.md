@@ -98,6 +98,19 @@ fetch http://example.com/   # -o FILE keeps it, -d TEXT sends something
 
 Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). There is no https yet. The Raspberry Pi has no Ethernet driver yet.
 
+### The agent
+
+`agent` is AgentiLoop, an AI agent for the Terminal, written anew in C (`X51/Programs/agent.c`). You say what you want; a language model reads and changes X51's files and runs commands with X51's shell to get it done. It asks before it changes anything or runs a command.
+
+```sh
+agent --setup                                   # where the model is; kept in ~/.agentiloop/env
+agent                                           # a conversation; /help tells more
+agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
+agent --yes -p "count the lines of my notes"    # one request, without questions
+```
+
+It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks, sub-agents and the full-screen interface.
+
 ### Windows
 
 * Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
@@ -151,7 +164,7 @@ Programs open a connection with `x51OpenConnection` and then read, write and pol
 
 ## Tests
 
-The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `NetworkTests` has X51 on its cable with the gateway, with nobody there, and with damaged frames. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
+The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `AgentTests` has the agent with a model server that says what the test wants. `NetworkTests` has X51 on its cable with the gateway, with nobody there, and with damaged frames. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
 
 ## License
 

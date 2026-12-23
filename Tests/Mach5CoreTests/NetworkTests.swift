@@ -125,116 +125,43 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(cable.sent.contains { $0.word(at: 12) == EtherType.addressResolution && $0.word(at: 20) == 2 && Array($0[..<6]) == hardware && Array($0[28..<32]) == [10, 0, 51, 2] })
     }
 
-    /// The Mac answers in its own time, so the computer must not run far ahead of it.
-    private func outputInTime(of command: String, _ cable: TappedCable, _ computer: Mach5Computer, seconds: Int = 15) throws -> String {
-        let start = computer.console.transcript.count
-        computer.console.type(command + "; echo fin''ished\n")
-        for _ in 0..<seconds * 200 {
-            try computer.run(Mach5Computer.coreFrequency / 200)
-            let text = String(decoding: computer.console.transcript[start...], as: UTF8.self)
-            if let end = text.range(of: "finished\n") { return String(text[..<end.lowerBound]) }
-            if cable.awaitsAnswer { Thread.sleep(forTimeInterval: 0.001) }
-        }
-        XCTFail("\(command) did not finish:\n\(computer.console.transcriptText.suffix(600))")
-        return ""
-    }
-
     func testNamesAreLookedUp() throws {
         let cable = TappedCable(), computer = try connectedComputer(cable)
         _ = try output(of: "network wait", computer)
-        XCTAssertTrue(try outputInTime(of: "lookup localhost", cable, computer).contains("127.0.0.1\n"))
-        XCTAssertTrue(try outputInTime(of: "lookup 192.168.3.4", cable, computer).contains("192.168.3.4\n"))
+        XCTAssertTrue(try outputInTime(of: "lookup localhost", computer).contains("127.0.0.1\n"))
+        XCTAssertTrue(try outputInTime(of: "lookup 192.168.3.4", computer).contains("192.168.3.4\n"))
         for name in [String(repeating: "a", count: 64) + ".com", "two..dots", "."] {
-            XCTAssertTrue(try outputInTime(of: "lookup \(name)", cable, computer).contains("There is no such name"), name)
+            XCTAssertTrue(try outputInTime(of: "lookup \(name)", computer).contains("There is no such name"), name)
         }
         // With nobody there it does not wait for ever.
         cable.isCut = true
-        XCTAssertTrue(try outputInTime(of: "lookup localhost", cable, computer).contains("No answer in time"))
+        XCTAssertTrue(try outputInTime(of: "lookup localhost", computer).contains("No answer in time"))
     }
 
     // MARK: Streams
 
-    /// A web server on this Mac, one request to a connection. A path decides the answer.
-    private final class WebServer {
-        let port: Int
-        private let listener: Int32
-        private let lock = NSLock()
-        private var bodies: [Data] = []
-        var receivedBodies: [Data] { lock.withLock { bodies } }
-
-        /// `answer` gets the path and writes to the socket itself.
-        init(_ answer: @escaping (String, Data, (Data) -> Void) -> Void) throws {
-            listener = socket(AF_INET, SOCK_STREAM, 0)
-            var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_addr.s_addr = UInt32(0x7F000001).bigEndian
-            let listener = listener
-            let isListening = withUnsafeMutablePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listener, $0, length) == 0 && Darwin.listen(listener, 64) == 0 && getsockname(listener, $0, &length) == 0 }
-            }
-            guard isListening else { throw EmulationError.configuration("no server") }
-            port = Int(UInt16(bigEndian: address.sin_port))
-            Thread.detachNewThread { [weak self] in
-                while true {
-                    let connection = accept(listener, nil, nil)
-                    guard connection >= 0 else { return }
-                    var enabled: Int32 = 1
-                    setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &enabled, 4)
-                    Thread.detachNewThread { [weak self] in
-                        defer { close(connection) }
-                        var request = Data(), buffer = [UInt8](repeating: 0, count: 65536), wanted: Int?
-                        while wanted == nil || request.count < wanted! {
-                            let count = recv(connection, &buffer, buffer.count, 0)
-                            guard count > 0 else { return }
-                            request.append(contentsOf: buffer[..<count])
-                            if wanted == nil, let end = request.range(of: Data("\r\n\r\n".utf8)) {
-                                let head = String(decoding: request[..<end.lowerBound], as: UTF8.self)
-                                let length = head.components(separatedBy: "\r\n").first { $0.hasPrefix("Content-Length: ") }.flatMap { Int($0.dropFirst(16)) } ?? 0
-                                wanted = end.upperBound + length
-                            }
-                        }
-                        let head = request.range(of: Data("\r\n\r\n".utf8))!, body = Data(request[head.upperBound...])
-                        self?.lock.withLock { self?.bodies.append(body) }
-                        let path = String(decoding: request[..<head.lowerBound], as: UTF8.self).split(separator: " ")[1]
-                        answer(String(path), body) { data in
-                            var rest = data[...]
-                            while !rest.isEmpty {
-                                let count = rest.withUnsafeBytes { Darwin.send(connection, $0.baseAddress, $0.count, 0) }
-                                guard count > 0 else { return }
-                                rest = rest.dropFirst(count)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        deinit { close(listener) }
-    }
-
-    private static func head(_ status: String = "200 OK", _ lines: String...) -> Data { Data((["HTTP/1.1 " + status] + lines + ["", ""]).joined(separator: "\r\n").utf8) }
-
     func testPagesAreFetchedInEveryWayTheyAreSent() throws {
         let server = try WebServer { path, body, send in
             switch path {
-            case "/length": send(Self.head("200 OK", "Content-Length: 5") + Data("exactand more".utf8))
-            case "/end": send(Self.head() + Data("to the end".utf8))
+            case "/length": send(WebServer.head("200 OK", "Content-Length: 5") + Data("exactand more".utf8))
+            case "/end": send(WebServer.head() + Data("to the end".utf8))
             case "/pieces":
-                send(Self.head("200 OK", "transfer-encoding: chunked"))
+                send(WebServer.head("200 OK", "transfer-encoding: chunked"))
                 for part in ["3\r\none\r\n", "4;x=y\r\n tw", "o\r\n", "0\r\nafter: all\r\n\r\n"] { send(Data(part.utf8)); usleep(20_000) }
-            case "/moved": send(Self.head("302 Found", "Location: /length", "Content-Length: 9") + Data("not this!".utf8))
-            case "/round": send(Self.head("302 Found", "Location: /round", "Content-Length: 0"))
-            case "/continue": send(Self.head("100 Continue") + Self.head("200 OK", "Content-Length: 2") + Data("ok".utf8))
-            case "/short": send(Self.head("200 OK", "Content-Length: 50") + Data("too little".utf8))
+            case "/moved": send(WebServer.head("302 Found", "Location: /length", "Content-Length: 9") + Data("not this!".utf8))
+            case "/round": send(WebServer.head("302 Found", "Location: /round", "Content-Length: 0"))
+            case "/continue": send(WebServer.head("100 Continue") + WebServer.head("200 OK", "Content-Length: 2") + Data("ok".utf8))
+            case "/short": send(WebServer.head("200 OK", "Content-Length: 50") + Data("too little".utf8))
             case "/nonsense": send(Data("What do you want?\r\n\r\n".utf8))
-            case "/body": send(Self.head("200 OK", "Content-Length: \(body.count)") + body)
-            default: send(Self.head("404 Not Found", "Content-Length: 0"))
+            case "/body": send(WebServer.head("200 OK", "Content-Length: \(body.count)") + body)
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
             }
         }
         let cable = TappedCable(), computer = try connectedComputer(cable)
         _ = try output(of: "network wait", computer)
         func shown(_ path: String, _ options: String = "") throws -> String {
-            _ = try outputInTime(of: "fetch \(options) http://10.0.51.1:\(server.port)\(path) > /Temporary/page 2>&1", cable, computer)
-            return try outputInTime(of: "echo \"[$(cat /Temporary/page)]\"", cable, computer)
+            _ = try outputInTime(of: "fetch \(options) http://10.0.51.1:\(server.port)\(path) > /Temporary/page 2>&1", computer)
+            return try outputInTime(of: "echo \"[$(cat /Temporary/page)]\"", computer)
         }
         for (path, wanted) in [("/length", "[exact]"), ("/end", "[to the end]"), ("/pieces", "[one two]"), ("/moved", "[exact]"), ("/continue", "[ok]")] {
             let text = try shown(path)
@@ -245,15 +172,15 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(try shown("/nonsense").contains("Invalid argument"))
         XCTAssertTrue(try shown("/none").contains("the server said 404"))
         XCTAssertTrue(try shown("/round").contains("the server said 302"))
-        XCTAssertTrue(try outputInTime(of: "fetch http://10.0.51.1:1/", cable, computer).contains("Connection refused"))
+        XCTAssertTrue(try outputInTime(of: "fetch http://10.0.51.1:1/", computer).contains("Connection refused"))
     }
 
     func testStreamsAreWholeOverABadCable() throws {
         let program = try Data(contentsOf: Self.buildFolder.appendingPathComponent("Root/Apps/Files"))
-        let server = try WebServer { path, _, send in send(Self.head("200 OK", "Content-Length: \(path == "/files" ? program.count : 0)") + (path == "/files" ? program : Data())) }
+        let server = try WebServer { path, _, send in send(WebServer.head("200 OK", "Content-Length: \(path == "/files" ? program.count : 0)") + (path == "/files" ? program : Data())) }
         let cable = TappedCable(), computer = try connectedComputer(cable)
         _ = try output(of: "network wait", computer)
-        XCTAssertTrue(try outputInTime(of: "fetch -o /Home/got http://10.0.51.1:\(server.port)/files && cmp /Home/got /Apps/Files && echo sa''me", cable, computer).contains("same"))
+        XCTAssertTrue(try outputInTime(of: "fetch -o /Home/got http://10.0.51.1:\(server.port)/files && cmp /Home/got /Apps/Files && echo sa''me", computer).contains("same"))
 
         var seed: UInt64 = 7, held: [[UInt8]] = [], lost = 0
         func random(_ limit: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % limit }
@@ -272,36 +199,36 @@ final class NetworkTests: DesktopTestCase {
             if !frames.isEmpty, random(3) == 0 { result += held; held = [] }
             return result
         }
-        let text = try outputInTime(of: "rm /Home/got; fetch -o /Home/got http://10.0.51.1:\(server.port)/files && cmp /Home/got /Apps/Files && echo sa''me", cable, computer, seconds: 90)
+        let text = try outputInTime(of: "rm /Home/got; fetch -o /Home/got http://10.0.51.1:\(server.port)/files && cmp /Home/got /Apps/Files && echo sa''me", computer, seconds: 90)
         XCTAssertTrue(text.contains("same"), text)
         let numbers = (1...9000).map(String.init).joined(separator: "\n")
-        let sent = try outputInTime(of: "fetch -d \"$(seq 1 9000)\" http://10.0.51.1:\(server.port)/", cable, computer, seconds: 90)
+        let sent = try outputInTime(of: "fetch -d \"$(seq 1 9000)\" http://10.0.51.1:\(server.port)/", computer, seconds: 90)
         XCTAssertFalse(sent.contains("fetch:"), sent)
         XCTAssertTrue(server.receivedBodies.last == Data(numbers.utf8), "\(server.receivedBodies.last?.count ?? -1) bytes came, not \(numbers.utf8.count)")
         XCTAssertGreaterThan(lost, 5)
 
         // Nothing of them stays in the kernel: the memory is back, but for what the files take.
         cable.trouble = nil
-        func freeMemory() throws -> Int { Int(try outputInTime(of: "uname -a", cable, computer).components(separatedBy: ", ").first { $0.contains("MB of memory free") }?.split(separator: " ").first ?? "") ?? 0 }
+        func freeMemory() throws -> Int { Int(try outputInTime(of: "uname -a", computer).components(separatedBy: ", ").first { $0.contains("MB of memory free") }?.split(separator: " ").first ?? "") ?? 0 }
         try computer.run(Mach5Computer.coreFrequency * 80)
         let before = try freeMemory()
-        for _ in 0..<40 { _ = try outputInTime(of: "fetch http://10.0.51.1:\(server.port)/; fetch http://10.0.51.1:1/ 2> /dev/null", cable, computer) }
+        for _ in 0..<40 { _ = try outputInTime(of: "fetch http://10.0.51.1:\(server.port)/; fetch http://10.0.51.1:1/ 2> /dev/null", computer) }
         try computer.run(Mach5Computer.coreFrequency * 80)
         XCTAssertGreaterThanOrEqual(try freeMemory(), before - 1)
     }
 
     func testAStreamEndsWhenTheCableIsCut() throws {
-        let server = try WebServer { _, _, send in send(Self.head() + Data("beginning".utf8)); sleep(30) }
+        let server = try WebServer { _, _, send in send(WebServer.head() + Data("beginning".utf8)); sleep(30) }
         let cable = TappedCable(), computer = try connectedComputer(cable)
         _ = try output(of: "network wait", computer)
         cable.isCut = true
-        XCTAssertTrue(try outputInTime(of: "fetch http://10.0.51.1:\(server.port)/", cable, computer, seconds: 90).contains("No answer in time"))
+        XCTAssertTrue(try outputInTime(of: "fetch http://10.0.51.1:\(server.port)/", computer, seconds: 90).contains("No answer in time"))
         cable.isCut = false
         // One that waits can be stopped.
         computer.console.type("fetch http://10.0.51.1:\(server.port)/\n")
         for _ in 0..<100 { try computer.run(Mach5Computer.coreFrequency / 200); Thread.sleep(forTimeInterval: 0.002) }
         computer.console.type("\u{3}")
-        XCTAssertTrue(try outputInTime(of: "echo go''es on", cable, computer).contains("goes on"))
+        XCTAssertTrue(try outputInTime(of: "echo go''es on", computer).contains("goes on"))
     }
 
     func testDamagedFramesDoNoHarm() throws {
@@ -327,12 +254,12 @@ final class NetworkTests: DesktopTestCase {
             return frames
         }
         for _ in 0..<6 {
-            _ = try outputInTime(of: "network renew", cable, computer)
-            _ = try outputInTime(of: "ping -c 3 10.0.51.1", cable, computer)
-            _ = try outputInTime(of: "lookup localhost", cable, computer)
+            _ = try outputInTime(of: "network renew", computer)
+            _ = try outputInTime(of: "ping -c 3 10.0.51.1", computer)
+            _ = try outputInTime(of: "lookup localhost", computer)
         }
         cable.change = nil
-        let shown = try outputInTime(of: "network renew; ping -c 1 10.0.51.1", cable, computer)
+        let shown = try outputInTime(of: "network renew; ping -c 1 10.0.51.1", computer)
         XCTAssertTrue(shown.contains("1 of 1 answered"), shown)
     }
 

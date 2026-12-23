@@ -166,6 +166,7 @@ static int readAnswer(Exchange *exchange, const X51HttpRequest *request) {
         if (strncmp(line, "HTTP/1.", 7) != 0 || strlen(line) < 12 || line[8] != ' ') return -X51ErrorInvalid;
         code = atoi(line + 9);
         if (code < 100 || code > 999) return -X51ErrorInvalid;
+        if (code >= 200 && request->answered) request->answered(request->context, code);
         while ((status = readLine(exchange, line, sizeof line)) == 0 && line[0]) {
             char *value = strchr(line, ':');
             if (!value) continue;

@@ -10,7 +10,7 @@ platform="$(xcrun --sdk macosx --show-sdk-platform-path)/Developer"
 runner=.build/xctest-arm64
 cp "$(xcrun -f xctest)" $runner
 codesign --force --sign - --entitlements Mach5.entitlements $runner 2> /dev/null
-[[ $# -gt 0 ]] || set -- SystemTests ScreenTests DisplayTests FilesTests EditorTests LastDesktopTests BrowserTests NetworkTests
+[[ $# -gt 0 ]] || set -- SystemTests ScreenTests DisplayTests FilesTests EditorTests LastDesktopTests BrowserTests NetworkTests AgentTests
 tests=()
 for name in "$@"; do tests+=(Mach5CoreTests.$name); done
 MACH5_PROCESSOR=Arm64 DYLD_FRAMEWORK_PATH=$platform/Library/Frameworks:$platform/Library/PrivateFrameworks DYLD_LIBRARY_PATH=$platform/usr/lib \

@@ -16,7 +16,8 @@ typedef struct {
     const void *body;
     size_t bodyLength;
     int patience;               // milliseconds to wait whenever nothing comes; 0: a minute
-    void *context;              // for these two, either of which may be NULL
+    void *context;              // for these three, any of which may be NULL
+    void (*answered)(void *context, int status);    // before the headers
     void (*headerReceived)(void *context, const char *name, const char *value);
     int (*bodyReceived)(void *context, const char *bytes, size_t count);    // in parts, as they come; not 0: that is enough
 } X51HttpRequest;
