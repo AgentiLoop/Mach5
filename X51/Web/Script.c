@@ -56,7 +56,7 @@ static JSValue objectFor(Scripts *scripts, Node *node) {
     JSContext *context = scripts->context;
     if (!node) return JS_NULL;
     if (node->script) return JS_DupValue(context, JS_MKPTR(JS_TAG_OBJECT, node->script));
-    const char *kind = node->comment ? "#comment" : node->kind == NodeText ? "#text" : node->name;
+    const char *kind = node->comment ? "#comment" : node->kind == NodeText ? "#text" : node->isSvg && node->name[0] != '#' ? "#svg" : node->name;
     JSValue proto = JS_GetPropertyStr(context, scripts->protos, kind);
     if (!JS_IsObject(proto)) {
         const Node *around = node;
@@ -198,7 +198,7 @@ static void placeWritten(Scripts *scripts, Entry *entry) {
     Buffer text = scripts->written;
     memset(&scripts->written, 0, sizeof scripts->written);
     Document *document = scripts->document;
-    Node *part = readPart(document, text.bytes, text.length), *place = entry->node, *parent = place && place->parent ? place->parent : isInDocument(document, document->body) ? document->body : document->root;
+    Node *part = readPart(document, text.bytes, text.length, 0), *place = entry->node, *parent = place && place->parent ? place->parent : isInDocument(document, document->body) ? document->body : document->root;
     freeBuffer(&text);
     for (Node *node = part; node; node = nodeAfter(node, part)) node->isSpent = 0;      // scripts in it do run
     if (parent == document->head) { // only what belongs there stays
@@ -230,28 +230,11 @@ static ScriptFile *fileAt(Scripts *scripts, const char *address) {
 
 // A file whose address has all of it in itself: data:text/javascript,... or ;base64,...
 static void fillFromAddress(ScriptFile *file) {
-    const char *comma = strchr(file->address, ',');
     Buffer text = { 0 };
-    uint32_t bits = 0;
-    int count = 0, isCoded = comma && comma - file->address >= 7 && strncmp(comma - 7, ";base64", 7) == 0;
-    addToBuffer(&text, "", 0);
-    for (const char *from = comma ? comma + 1 : ""; *from; from++) {
-        static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        char byte = *from;
-        if (byte == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2])) { char digits[3] = { from[1], from[2], 0 }; byte = (char)strtoul(digits, NULL, 16); from += 2; }
-        if (isCoded) {
-            const char *letter = byte ? strchr(letters, byte) : NULL;
-            if (!letter) continue;
-            bits = bits << 6 | (uint32_t)(letter - letters);
-            if ((count += 6) < 8) continue;
-            count -= 8;
-            byte = (char)(bits >> count);
-        }
-        addToBuffer(&text, &byte, 1);
-    }
+    decodeInside(file->address, &text);
     file->text = text.bytes;
     file->length = text.length;
-    file->state = FileHere;
+    file->state = text.bytes ? FileHere : FileFailed;
 }
 
 static int isWebAddress(const Scripts *scripts, const char *address) {
@@ -739,7 +722,7 @@ static JSValue setInnerHtml(JSContext *context, JSValueConst this, JSValueConst 
     if (!text) return JS_EXCEPTION;
     while (node->first) takeOut(scripts, node->first);
     if (isAmong(node->name, "script style textarea title")) { if (length) putIn(scripts, node, makeText(scripts->document, text), NULL); }
-    else { Node *part = readPart(scripts->document, text, length); while (part->first) putIn(scripts, node, part->first, NULL); }
+    else { Node *part = readPart(scripts->document, text, length, node->isSvg && strcmp(node->name, "foreignObject") != 0); while (part->first) putIn(scripts, node, part->first, NULL); }
     JS_FreeCString(context, text);
     return JS_UNDEFINED;
 }
@@ -776,7 +759,7 @@ ASK(readHtml) { // for somewhere in the page; the second value: scripts in it ar
     size_t length;
     const char *text = JS_ToCStringLen(context, &length, values[0]);
     if (!text) return JS_EXCEPTION;
-    Node *part = readPart(scripts->document, text, length);
+    Node *part = readPart(scripts->document, text, length, 0);
     if (count > 1 && JS_ToBool(context, values[1]) > 0) for (Node *node = part; node; node = nodeAfter(node, part)) node->isSpent = 0;
     JS_FreeCString(context, text);
     return objectFor(scripts, part);
@@ -1037,7 +1020,7 @@ ASK(writeText) {
     const char *text = JS_ToCStringLen(context, &length, values[0]);
     if (!text) return JS_EXCEPTION;
     if (scripts->running) addToBuffer(&scripts->written, text, length);
-    else if (scripts->stage == StageScripts) { Node *part = readPart(scripts->document, text, length); while (part->first) putIn(scripts, scripts->document->body, part->first, NULL); }
+    else if (scripts->stage == StageScripts) { Node *part = readPart(scripts->document, text, length, 0); while (part->first) putIn(scripts, scripts->document->body, part->first, NULL); }
     else scripts->host.note("warning: document.write after the page was there is left out");    // it would take all of the page away
     JS_FreeCString(context, text);
     return JS_UNDEFINED;

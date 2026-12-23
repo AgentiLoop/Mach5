@@ -313,6 +313,83 @@ final class WebEngineTests: DesktopTestCase {
     }
 
     /// What does not fit into a box of fixed height reaches out of it, or can be scrolled there.
+    // MARK: Drawings
+
+    /// Checks single pixels of a page that is 600 wide.
+    private func check(_ html: String, _ expected: [(x: Int, y: Int, color: UInt32)], line: UInt = #line) {
+        let picture = LaidOut("<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>" + html).picture(height: 300)
+        for (x, y, color) in expected {
+            let found = picture[y * 600 + x]
+            let isAlike = [16, 8, 0].allSatisfy { abs(Int(found >> $0 & 255) - Int(color >> $0 & 255)) <= 3 }
+            XCTAssertTrue(isAlike, "\(x), \(y): \(String(found & 0xFFFFFF, radix: 16)), not \(String(color, radix: 16))", line: line)
+        }
+    }
+
+    func testShapesOfDrawings() {
+        let white: UInt32 = 0xFFFFFF, red: UInt32 = 0xFF0000, blue: UInt32 = 0x0000FF, green: UInt32 = 0x008000
+        // The basic ones, with lines, and what is cut out by going round the other way or by even and odd.
+        check("""
+            <svg width=600 height=100><rect x=10 y=10 width=80 height=80 fill=red rx=20 /><circle cx=150 cy=50 r=40 fill=none stroke=blue stroke-width=10 /><path d="M200 10h80v80h-80zm20 20v40h40v-40z" style="fill:green"/>
+            <path fill-rule=evenodd d="M300 10h80v80h-80zM320 30h40v40h-40z"/><polyline points="410,10 410,90 490,90" fill=none stroke=red stroke-width=20 stroke-linejoin=round /><line x1=520 y1=50 x2=580 y2=50 stroke=blue stroke-width=20 stroke-linecap=round stroke-dasharray="0 30"/></svg>
+            """, [(50, 50, red), (12, 12, white), (30, 12, red), (150, 50, white), (150, 10, blue), (110, 50, blue), (210, 50, green), (240, 50, white), (310, 50, 0), (340, 50, white), (410, 50, red), (450, 90, red), (430, 60, white), (402, 98, white), (520, 50, blue), (535, 50, white), (550, 50, blue)])
+        // Arcs with their flags written together, curves, and everything beside the last place.
+        check("<svg width=600 height=100><path d='M10 50a40 40 0 1180 0z' fill=red /><path d='M110 90C110-10 190-10 190 90' fill=blue /><path d='m210 10 80 0 0 80-80 0zm20 20 40 0 0 40-40 0z' fill=green fill-rule=evenodd /></svg>",
+              [(50, 30, red), (50, 70, white), (50, 12, red), (150, 30, blue), (115, 20, white), (150, 10, white), (220, 50, green), (250, 50, white)])
+        // Moves, views, and what lets the drawing keep its shape.
+        check("<svg width=100 height=50 viewBox='0 0 10 10'><rect width=10 height=10 fill=red /></svg><svg width=100 height=50 viewBox='0 0 10 10' preserveAspectRatio=none><rect width=10 height=10 fill=blue /></svg><svg width=100 height=100 viewBox='-50 -50 100 100'><g transform='rotate(45) scale(2)'><rect x=-15 y=-15 width=30 height=30 fill=green /></g></svg>",
+              [(10, 25, white), (50, 25, red), (90, 25, white), (3, 75, blue), (50, 110, green), (15, 115, white), (50, 105, white)])
+        // One seen through as a whole is not the same as its parts.
+        check("<svg width=200 height=100><g opacity=.5><rect width=60 height=60 fill=red /><rect x=30 width=60 height=60 fill=blue /></g><g fill=red><rect x=100 width=60 height=60 fill-opacity=.5 /></g></svg>", [(10, 10, 0xFF7F7F), (45, 10, 0x7F7FFF), (80, 10, 0x7F7FFF), (120, 10, 0xFF7F7F)])
+    }
+
+    func testPaintOfDrawings() {
+        let white: UInt32 = 0xFFFFFF, red: UInt32 = 0xFF0000, blue: UInt32 = 0x0000FF, green: UInt32 = 0x008000
+        let definitions = """
+            <linearGradient id=g><stop offset=0 stop-color=red /><stop offset=1 stop-color=blue /></linearGradient><linearGradient id=h xlink:href="#g" x2=0 y2=1 /><radialGradient id=r><stop offset=0 stop-color=red /><stop offset=1 stop-color=blue /></radialGradient>
+            <clipPath id=c><circle cx=50 cy=50 r=40 /></clipPath><mask id=m><rect width=50 height=100 fill=white /></mask><pattern id=p width=20 height=20 patternUnits=userSpaceOnUse><rect width=10 height=20 fill=red /></pattern><symbol id=s viewBox="0 0 2 2"><path d="M0 0h1v2h-1z"/><path d="M1 0h1v2h-1z" fill=blue /></symbol>
+            <filter id=f><feOffset dx=50 /></filter><filter id=b><feGaussianBlur stdDeviation=5 /></filter>
+            """
+        check("<svg width=600 height=100><defs>\(definitions)</defs><rect width=100 height=100 fill='url(#g)'/><rect x=100 width=100 height=100 fill='url(#h)'/><circle cx=250 cy=50 r=50 fill='url(#r)'/><rect x=300 width=100 height=100 fill='url(#nothing) green'/><rect x=400 width=100 height=100 fill='url(#p)'/></svg>",
+              [(2, 50, 0xFA0005), (50, 50, 0x7F0080), (98, 50, 0x0500FA), (150, 2, 0xFA0005), (150, 98, 0x0500FA), (250, 50, 0xFD0002), (275, 50, 0x7F0080), (350, 50, green), (405, 50, red), (415, 50, white), (425, 50, red)])
+        // What is seen elsewhere gets its color there, but for what it says itself.
+        check("<style>.k{fill:currentColor}</style><svg width=600 height=100><defs>\(definitions)</defs><g clip-path='url(#c)'><rect width=100 height=100 fill=red /></g><g transform='translate(100)'><rect width=100 height=100 fill=red mask='url(#m)'/></g><use href='#s' x=200 width=100 height=100 class=k style='color:green'/><rect x=300 width=50 height=50 fill=red filter='url(#f)'/><rect x=420 y=20 width=60 height=60 filter='url(#b)'/></svg>",
+              [(50, 50, red), (12, 12, white), (120, 50, red), (180, 50, white), (220, 50, green), (280, 50, blue), (320, 20, white), (450, 50, 0), (420, 50, 0x757575), (400, 50, white)])
+        // An icon as a mask, and a drawing behind an element.
+        let icon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M0 0h5v10h-5z' fill='red'/%3E%3C/svg%3E"
+        let address = strdup("http://a.test/")!
+        defer { free(address) }
+        let html = Array("<!DOCTYPE html><style>body{margin:0}div{width:40px;height:40px}</style><div style=\"background:green;-webkit-mask:url(&quot;\(icon)&quot;)\"></div><div style=\"background:blue url(&quot;\(icon)&quot;)\"></div>".utf8)
+        let laid = LaidOut("", bytes: html)
+        laid.document.pointee.address = UnsafePointer(address)
+        layOutDocument(laid.document, 600, 600, &laid.page)
+        let picture = laid.picture(height: 200)
+        for (x, y, color) in [(10, 20, green), (30, 20, white), (10, 60, red), (30, 60, blue)] { XCTAssertEqual(picture[y * 600 + x] & 0xFFFFFF, color, "\(x), \(y)") }
+    }
+
+    func testRoomOfDrawings() throws {
+        // WebKit's places.
+        let page = LaidOut("<!DOCTYPE html><style>body{margin:0}svg{border:0 solid red;background:#eee}</style><div style='width:300px'><svg id=a viewBox='0 0 40 20'></svg></div><div style='display:flex;width:400px'><svg id=b viewBox='0 0 100 50'></svg><b style='width:100px'></b></div><div style='display:flex'><svg id=c viewBox='0 0 24 24' width=24 height=24></svg><svg id=d viewBox='0 0 24 24' height=30></svg></div><svg id=e width=100 height=40 viewBox='0 0 100 40' style='height:auto;width:50px;display:block'></svg><svg id=f style='display:block'></svg>")
+        for (name, width, height) in [("a", 300, 150), ("b", 320, 160), ("c", 24, 24), ("d", 30, 30), ("e", 50, 20), ("f", 300, 150)] as [(String, Double, Double)] {
+            let box = try page.box(name)
+            XCTAssertEqual(box.width, width, accuracy: 0.6, name)
+            XCTAssertEqual(box.height, height, accuracy: 0.6, name)
+        }
+        // What is written in one is not text of the page, and an element that cannot be in one ends it.
+        XCTAssertEqual(LaidOut("a <svg width=10><title>no</title><text>nor this</text><g><path /></svg> b<p>c <svg><g><p>d").lines, ["a b", "c", "d"])
+        let drawn = LaidOut("<svg VIEWBOX='0 0 1 1'><LINEARGRADIENT id=x /></svg>"), node = try XCTUnwrap(nodeWithIdentity(drawn.document, "x"))
+        XCTAssertEqual(String(cString: node.pointee.name), "linearGradient")
+        XCTAssertNotNil(attributeOf(node.pointee.parent, "viewBox"))
+    }
+
+    func testDamagedDrawings() {
+        let start = Date()
+        for html in ["<svg><use href='#a' id=a /><g id=b><use href='#b'/><use href='#b'/></g><use href='#b'/></svg>", "<svg><path d='M0 0L1e999 5 NaN 3' stroke=red /><path d='M1' /><rect width=1e30 height=1e30 stroke=red stroke-width=1e30 /></svg>",
+                     "<svg><defs><pattern id=p width=1 height=1><rect width=9 height=9 fill='url(#p)'/></pattern><clipPath id=c><g clip-path='url(#c)'><rect width=9 height=9 /></g></clipPath><mask id=m><rect mask='url(#m)' width=9 height=9 /></mask></defs><rect width=99 height=99 fill='url(#p)' clip-path='url(#c)' mask='url(#m)'/></svg>",
+                     "<svg viewBox='0 0 0 0'><rect width=9 height=9 /></svg><svg viewBox='1 2 3'><circle r=-5 /></svg><svg width=1e9 height=1e9><circle r=5 /></svg>", "<svg><path d='M0 0H1e6' stroke=red stroke-dasharray='.0001 .0001'/><g transform='scale(1e9) rotate(NaN)'><text textLength=1e9>abc</text></g></svg>",
+                     "<svg>" + String(repeating: "<g opacity=.9>", count: 300) + "<rect width=9 height=9 />"] { _ = LaidOut(html).picture(height: 100) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
     func testBoxesThatScroll() throws {
         let page = LaidOut("<body style='margin:0'><div id=s style='height:100px;overflow:auto;background:#eee'><div style='height:60px;background:#ff0000'></div><div style='height:300px;background:#0000ff'></div></div><div id=a style='height:20px;background:#00ff00'></div>")
         XCTAssertEqual(try page.box("a").y, 100)
@@ -743,6 +820,37 @@ final class WebEngineTests: DesktopTestCase {
         for _ in 0..<200 where !isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]) { try step(computer) }
         XCTAssertTrue(isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]))
         XCTAssertTrue(isShown(20, 20, [0x20, 0x26, 0x2F]))
+    }
+
+    func testDrawingsOfAPage() throws {
+        let html = """
+            <title>Drawings</title><style>body{margin:0;line-height:0}*{display:block}head,title,style,script{display:none}#back{height:50px;background:url(half.svg) 0 0/100px 50px no-repeat}#mask{height:50px;background:#00ff00;mask:url(half.svg) 0 0/100px 50px no-repeat}</style>
+            <img src=half.svg width=100 height=50><div id=back></div><div id=mask></div><svg width=100 height=50 style="color:#ff00ff"><use href="icons.svg#two"/></svg><svg width=100 height=50 id=own><rect width=100 height=50 fill="#00ffff"/></svg>
+            <script>addEventListener("load", () => { own.firstChild.setAttribute("fill", "#0000ff"); own.innerHTML += '<circle cx="75" cy="25" r="20" fill="#ff0000"/>'; document.title = own.lastChild.namespaceURI.slice(-3) + own.viewBox })</script>
+            """.replacingOccurrences(of: "own.", with: "document.getElementById('own').").replacingOccurrences(of: "+ document.getElementById('own').viewBox", with: "+ ' ' + document.getElementById('own').tagName")
+        let server = try WebServer { path, _, send in
+            func answer(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
+            switch path {
+            case "/": answer("text/html", html)
+            case "/half.svg": answer("image/svg+xml", "<?xml version='1.0'?><!DOCTYPE svg [<!ENTITY c 'fill:#ff0000'>]><svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><style><![CDATA[.a{stroke:none}]]></style><rect class='a' width='10' height='10' style='&c;'/></svg>")
+            case "/icons.svg": answer("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='one'><rect width='9' height='9'/></symbol><symbol id='two' viewBox='0 0 10 5'><rect width='5' height='5' fill='currentColor'/></symbol></svg>")
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer(), address = "http://10.0.51.1:\(server.port)/"
+        try computer.typeOnKeyboard("/Apps/Browser \(address) &\n")
+        let window = try waitForWindow("svg svg", computer)
+        let wanted: [(Int, Int, [Int])] = [(25, 25, [255, 0, 0]), (75, 25, [255, 255, 255]), (25, 75, [255, 0, 0]), (75, 75, [255, 255, 255]), (25, 125, [0, 255, 0]), (75, 125, [255, 255, 255]), (25, 175, [255, 0, 255]), (75, 175, [255, 255, 255]), (25, 225, [0, 0, 255]), (75, 225, [255, 0, 0])]
+        func isShown(_ place: (Int, Int, [Int])) -> Bool { zip(color(window, x: place.0, y: place.1, computer), place.2).allSatisfy { abs(Int($0) - $1) < 12 } }
+        for _ in 0..<600 where !wanted.allSatisfy(isShown) { try step(computer) }
+        for place in wanted { XCTAssertTrue(isShown(place), "\(place): \(color(window, x: place.0, y: place.1, computer))") }
+        // One by itself is a page too.
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard(address + "half.svg\n")
+        _ = try waitForWindow("half.svg", computer)
+        for _ in 0..<200 where !isShown((window.width / 2 - 5, (window.height - 76) / 2, [255, 0, 0])) { try step(computer) }
+        XCTAssertTrue(isShown((window.width / 2 - 5, (window.height - 76) / 2, [255, 0, 0])))
+        XCTAssertTrue(isShown((20, 20, [0x20, 0x26, 0x2F])))
     }
 
     func testAPageThatFailsLeavesTheBrowser() throws {

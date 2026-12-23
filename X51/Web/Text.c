@@ -167,6 +167,30 @@ void writePlainText(const char *text, char *plain, size_t capacity) {
 
 // MARK: - Addresses
 
+int decodeInside(const char *address, Buffer *bytes) {
+    static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const char *comma = strncmp(address, "data:", 5) == 0 ? strchr(address, ',') : NULL;
+    if (!comma) return 0;
+    int isCoded = comma - address >= 7 && strncmp(comma - 7, ";base64", 7) == 0, count = 0;
+    uint32_t bits = 0;
+    addToBuffer(bytes, "", 0);
+    for (const char *from = comma + 1; *from; from++) {
+        char byte = *from;
+        if (byte == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2])) { char digits[3] = { from[1], from[2], 0 }; byte = (char)strtoul(digits, NULL, 16); from += 2; }
+        if (isCoded) {
+            const char *letter = byte ? strchr(letters, byte) : NULL;
+            if (!letter) continue;
+            bits = bits << 6 | (uint32_t)(letter - letters);
+            count += 6;
+            if (count < 8) continue;
+            count -= 8;
+            byte = (char)(bits >> count);
+        }
+        addToBuffer(bytes, &byte, 1);
+    }
+    return 1;
+}
+
 static size_t schemeLength(const char *text) {
     size_t length = 0;
     if (!isalpha((unsigned char)*text)) return 0;

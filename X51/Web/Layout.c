@@ -35,7 +35,11 @@ Item *addItem(enum ItemKind kind, Node *node) {
     item->style = node->style;
     item->level = layout.level;
     item->isFixed = layout.isFixed;
-    if ((kind == ItemBox || kind == ItemInline) && !layout.isMeasuring) node->backdrop = node->style->backdrop.picture ? imageAt(layout.document, node->style->backdrop.base, node->style->backdrop.picture) : NULL;
+    if ((kind == ItemBox || kind == ItemInline) && !layout.isMeasuring) {
+        const Backdrop *mask = node->style->mask;
+        node->backdrop = node->style->backdrop.picture ? imageAt(layout.document, node->style->backdrop.base, node->style->backdrop.picture) : NULL;
+        node->mask = mask && mask->picture ? imageAt(layout.document, mask->base, mask->picture) : NULL;
+    }
     return item;
 }
 
@@ -454,23 +458,28 @@ static double heightFrom(Length length, double around, double inside) {
 }
 
 // The size of a picture, without borders. As much of it as is not said follows from the picture's own.
+// A drawing that only says what it looks like, not how large it is.
+static int fillsRoom(const Image *image) { return image->drawing && image->drawing->width < 0 && image->drawing->height < 0 && image->drawing->ratio > 0; }
+
 static void sizeOfPicture(Node *node, double room, Given given, double *width, double *height) {
     const Style *style = node->style;
     Image *image = node->image;
     double known = room < 0 ? 0 : room, edgesAcross = edgesOf(style, SideLeft, SideRight, known), edgesDown = edgesOf(style, SideTop, SideBottom, known);
     double insideAcross = style->isBorderBox ? 0 : edgesAcross, insideDown = style->isBorderBox ? 0 : edgesDown, around = node->parent ? node->parent->knownHeight : -1, own[2] = { 0, 0 };
     int isHere = image->state == ImageHere;
-    if (isHere) { own[0] = image->bitmap.width / node->density; own[1] = image->bitmap.height / node->density; }
+    const Drawing *drawing = image->drawing;
+    if (isHere) sizeOfImage(image, node->density, &own[0], &own[1]);
     else { // it may be said how large it will be
         const char *across = attributeOf(node, "width"), *down = attributeOf(node, "height");
         if (across && down && !strchr(across, '%') && !strchr(down, '%')) { own[0] = atoi(across); own[1] = atoi(down); }
     }
-    double ratio = own[0] > 0 && own[1] > 0 ? own[0] / own[1] : style->ratio;
+    double ratio = drawing ? drawing->ratio : own[0] > 0 && own[1] > 0 ? own[0] / own[1] : style->ratio;
     double wide = given.width >= 0 ? given.width : style->width.isAuto || (style->width.percent != 0 && room < 0) ? -1 : pixelsOf(style->width, known) + insideAcross;
     double high = given.height >= 0 ? given.height : heightFrom(style->height, around, insideDown);
     int followsWidth = high < 0, followsHeight = wide < 0;
     if (!isHere && (followsWidth || followsHeight) && ratio <= 0) image->movesPage = 1;
     if (followsHeight) wide = (followsWidth || ratio <= 0 ? own[0] : (high - edgesDown) * ratio) + edgesAcross;
+    if (followsHeight && followsWidth && fillsRoom(image) && room >= 0) wide = room - marginsOf(style, SideLeft, SideRight, known);
     if (followsWidth) high = (ratio > 0 ? (wide - edgesAcross) / ratio : own[1]) + edgesDown;
     if (given.width < 0) {
         double limitedWidth = limited(wide, style->leastWidth, style->mostWidth, room, insideAcross);
@@ -553,7 +562,7 @@ void widthsOf(Node *node, double room, double *least, double *most) {
         sizeOfPicture(node, room, nothingGiven, &width, &height);
         *least = *most = width + edges + margins;
         // One that goes by the room there is takes as little as it gets.
-        if (room < 0 && ((!style->width.isAuto && style->width.percent != 0) || (!style->mostWidth.isAuto && style->mostWidth.percent != 0))) *least = edges + margins;
+        if ((style->width.isAuto && style->height.isAuto && fillsRoom(node->image)) || (room < 0 && ((!style->width.isAuto && style->width.percent != 0) || (!style->mostWidth.isAuto && style->mostWidth.percent != 0)))) *least = edges + margins;
         node->least = *least;
         node->most = *most;
         return;
@@ -1024,6 +1033,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     Flow flow = { 0 };
     memset(&layout, 0, sizeof layout);
     emptyPool(&document->layoutPool);
+    forgetDrawings(document, 0);        // something about them may be another now
     layout.document = document;
     for (Image *image = document->images; image; image = image->next) image->movesPage = 0;
     layout.width = width;

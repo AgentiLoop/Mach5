@@ -146,6 +146,7 @@ static void takeCookies(char *lines) {
 // What a fetching program writes first; the contents follow.
 typedef struct {
     int status, isPost;                 // isPost: a form has led there, and was not sent on from there
+    int isDrawing;                      // a picture that comes as its text (SVG)
     uint32_t size, cookieBytes, headerBytes;    // size: of the contents, 0: not known; cookies come before them, lines of an address and what its server said, and then headers a script may see
     char address[ADDRESS_LIMIT], kind[128], problem[128];
 } Answer;
@@ -242,31 +243,16 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     return 0;
 }
 
-// A data: address has all of it in itself, as letters of base 64 or as it is, with some written as %41.
-static void takeInside(const char *address) {
-    const char *comma = strchr(address, ',');
-    int isCoded = comma && comma - address >= 7 && strncmp(comma - 7, ";base64", 7) == 0, count = 0;
-    uint32_t bits = 0;
-    for (const char *from = comma ? comma + 1 : ""; *from; from++) {
-        static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        char byte = *from;
-        if (byte == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2])) { char digits[3] = { from[1], from[2], 0 }; byte = (char)strtoul(digits, NULL, 16); from += 2; }
-        if (isCoded) {
-            const char *letter = byte ? strchr(letters, byte) : NULL;
-            if (!letter) continue;
-            bits = bits << 6 | (uint32_t)(letter - letters);
-            count += 6;
-            if (count < 8) continue;
-            count -= 8;
-            byte = (char)(bits >> count);
-        }
-        addToBuffer(&fetching.picture, &byte, 1);
-    }
-}
-
 // Passes on what a picture looks like: its pixels, and after them what it is.
 static void answerWithPicture(int status) {
     Bitmap bitmap;
+    if (status >= 0 && looksLikeDrawing(fetching.picture.bytes, fetching.picture.length)) { // the page draws it, in the size it is needed
+        fetching.answer.isDrawing = 1;
+        fetching.answer.size = (uint32_t)fetching.picture.length;
+        answerWith(200);
+        writeAll(fetching.picture.bytes, fetching.picture.length);
+        return;
+    }
     if (status >= 0 && !readBitmap((const uint8_t *)fetching.picture.bytes, fetching.picture.length, &bitmap)) status = -X51ErrorInvalid;
     if (status < 0) { answerWith(status); return; }
     size_t size = (size_t)bitmap.columns * (size_t)bitmap.rows * sizeof *bitmap.pixels;
@@ -287,7 +273,7 @@ static void fetchFile(const char *address) {
     path[length] = 0;
     const char *dot = strrchr(path, '.');
     int file = (int)x51Call(X51CallOpen, (uintptr_t)path, O_RDONLY, 0, 0);
-    strcpy(fetching.answer.kind, dot && isAmong(dot, ".html .htm") ? "text/html" : dot && isAmong(dot, ".png .jpg .jpeg .gif .webp") ? "image/png" : "text/plain");
+    strcpy(fetching.answer.kind, dot && isAmong(dot, ".html .htm") ? "text/html" : dot && isAmong(dot, ".png .jpg .jpeg .gif .webp .svg") ? "image/png" : "text/plain");
     if (file < 0) { answerWith(file); return; }
     if (fetching.isPicture) {
         while ((count = (int)x51Call(X51CallRead, (uintptr_t)file, (uintptr_t)bytes, sizeof bytes, 0)) > 0) addToBuffer(&fetching.picture, bytes, (size_t)count);
@@ -306,7 +292,7 @@ static int originLength(const char *address) {
 
 // What is said besides the address: what may come back, who asks, and the cookies.
 static void composeHeaders(Buffer *headers, const char *here, const Wish *wish, const Submission *form) {
-    static const char pictures[] = "Accept: image/png, image/jpeg, image/gif, image/webp;q=0.9\r\n", others[] = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\nAccept-Language: en\r\n";
+    static const char pictures[] = "Accept: image/png, image/jpeg, image/svg+xml, image/gif, image/webp;q=0.9\r\n", others[] = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\nAccept-Language: en\r\n";
     const char *from = wish->from;
     const Request *request = wish->request;
     int isPart = wish->sheet || wish->image || wish->file || request, isWeb = strncmp(from, "http", 4) == 0, isSame = isWeb && isSameSite(here, from), origin = isWeb ? originLength(from) : 0;
@@ -392,7 +378,7 @@ static void fetchAll(const Wish *wish) {
     const char *method = request ? request->method : NULL;
     Buffer headers = { 0 };
     if (request) snprintf(fetching.origin, sizeof fetching.origin, "%.*s", strncmp(wish->from, "http", 4) == 0 ? originLength(wish->from) : 4, strncmp(wish->from, "http", 4) == 0 ? wish->from : "null");
-    if (strncmp(wish->address, "data:", 5) == 0) { takeInside(wish->address); answerWithPicture(0); return; }
+    if (strncmp(wish->address, "data:", 5) == 0) { decodeInside(wish->address, &fetching.picture); answerWithPicture(0); return; }
     strlcpy(here, wish->address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }
     x51ControlNetwork(X51NetworkWait, PATIENCE);
@@ -752,13 +738,15 @@ static void finishPicture(Load *load) {
     size_t length = load->bytes.length;
     Bitmap bitmap;
     image->state = load->answer.status == -X51ErrorConnectionLost && ++image->tries < TRY_LIMIT ? ImageWanted : ImageFailed;
-    if (load->answer.status == 200 && length > sizeof bitmap && length == load->answer.size) {
+    if (load->answer.status == 200 && load->answer.isDrawing && length && length == load->answer.size) { if (!openDrawing(document, image, load->bytes.bytes, length)) image->state = ImageFailed; }
+    else if (load->answer.status == 200 && length > sizeof bitmap && length == load->answer.size) {
         memcpy(&bitmap, load->bytes.bytes + length - sizeof bitmap, sizeof bitmap);
         bitmap.pixels = (uint32_t *)load->bytes.bytes;      // which are its beginning, and now the picture's
         memset(&load->bytes, 0, sizeof load->bytes);
         image->bitmap = bitmap;
         image->state = ImageHere;
         pictureBytes += length;
+        forgetDrawings(document, 1);
     }
     // Where it had its room already it only has to be drawn.
     uint32_t pause = lastLayout * 4 > LAYOUT_PAUSE ? lastLayout * 4 : LAYOUT_PAUSE;
@@ -998,10 +986,10 @@ static void finishLoad(Load *load) {
         const char *bytes = load->bytes.bytes;
         size_t length = load->bytes.length;
         if (isAmong(kind, "text/html application/xhtml+xml") || (!kind[0] && bytes[strspn(bytes, " \r\n\t")] == '<')) taken = readDocument(bytes, length, charset);
-        else if (!kind[0] || strncmp(kind, "text/", 5) == 0 || strstr(kind, "json") || strstr(kind, "xml") || strstr(kind, "javascript")) {
+        else if (!kind[0] || strncmp(kind, "text/", 5) == 0 || strstr(kind, "json") || (strstr(kind, "xml") && !strstr(kind, "svg")) || strstr(kind, "javascript")) {
             const char *name = strrchr(arrivingAddress, '/');
             taken = readPlainText(bytes, length, name ? name + 1 : "");
-        } else if (isAmong(kind, "image/png image/jpeg image/jpg image/gif image/webp")) { // a page with nothing else on it
+        } else if (isAmong(kind, "image/png image/jpeg image/jpg image/gif image/webp image/svg+xml")) { // a page with nothing else on it
             Buffer text = { 0 };
             const char *name = strrchr(arrivingAddress, '/');
             const char *const parts[] = { "<!DOCTYPE html><title>", NULL, "</title><style>body{margin:0;min-height:100vh;display:flex;background:#20262f}img{margin:auto;max-width:100%}</style><img src=\"", NULL, "\">" };

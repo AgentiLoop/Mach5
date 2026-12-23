@@ -7,12 +7,6 @@
 
 static int begins(const char *text, const char *start) { return strncmp(text, start, strlen(start)) == 0; }
 
-// A drawing made of lines (SVG), which cannot be shown yet: nobody has to fetch it.
-static int isDrawing(const char *address) {
-    size_t length = strcspn(address, "?#");
-    return begins(address, "data:image/svg") || (length > 4 && !begins(address, "data:") && strncmp(address + length - 4, ".svg", 4) == 0);
-}
-
 Image *imageAt(Document *document, const char *base, const char *reference) {
     char address[ADDRESS_LIMIT + 1];
     if (!document->address) return NULL;
@@ -31,13 +25,24 @@ Image *imageAt(Document *document, const char *base, const char *reference) {
     for (; *place; place = &(*place)->next) if (strcmp((*place)->address, reference) == 0) return *place;
     Image *image = *place = takeFromPool(&document->pool, sizeof *image);
     image->address = copyToPool(&document->pool, reference, strlen(reference));
-    if (isDrawing(reference)) image->state = ImageFailed;
+    if (begins(reference, "data:image/svg")) { // nobody has to fetch it
+        Buffer text = { 0 };
+        decodeInside(reference, &text);
+        if (!text.length || !openDrawing(document, image, text.bytes, text.length)) image->state = ImageFailed;
+        freeBuffer(&text);
+    }
     return image;
 }
 
 void freeImages(Document *document) {
-    for (Image *image = document->images; image; image = image->next) { freeBitmap(&image->bitmap); free(image->shown); image->shown = NULL; }
-    document->images = NULL;
+    for (int isDrawing = 0; isDrawing < 2; isDrawing++) for (Image *image = isDrawing ? document->drawings : document->images; image; image = image->next) {
+        if (image->drawing && image->drawing->document != document) freeDocument(image->drawing->document);
+        freeBitmap(&image->bitmap);
+        free(image->shown);
+        image->shown = NULL;
+        image->drawing = NULL;
+    }
+    document->images = document->drawings = NULL;
 }
 
 // The one of a list like "small.png 400w, large.png 800w" that is sharp enough, and no larger than that.
@@ -67,7 +72,7 @@ static Image *pickImage(Document *document, const char *list, const char *sizes,
     return found ? imageAt(document, NULL, best) : NULL;
 }
 
-static int canRead(const char *type) { return !type || isAmong(type, "image/png image/jpeg image/jpg image/gif image/webp image/apng"); }
+static int canRead(const char *type) { return !type || isAmong(type, "image/png image/jpeg image/jpg image/gif image/webp image/apng image/svg+xml"); }
 
 static Image *chooseImage(Document *document, Node *node) {
     const char *source = attributeOf(node, "src"), *list = attributeOf(node, "srcset"), *width = attributeOf(node, "width"), *height = attributeOf(node, "height");
@@ -96,6 +101,22 @@ static Image *chooseImage(Document *document, Node *node) {
 
 Image *imageOf(Document *document, Node *node) {
     if (node->hasChosenImage) return node->image;
+    if (node->isSvg) { // a drawing in the page; what is in one is its own business
+        node->hasChosenImage = 1;
+        if (strcmp(node->name, "svg") != 0 || (node->parent && node->parent->isSvg && strcmp(node->parent->name, "foreignObject") != 0)) return NULL;
+        if (!node->image) {
+            Image *image = node->image = takeFromPool(&document->pool, sizeof *image);
+            image->address = "";
+            image->state = ImageHere;
+            image->drawing = takeFromPool(&document->pool, sizeof *image->drawing);
+            *image->drawing = (Drawing){ .document = document, .host = document, .root = node };
+            image->next = document->drawings;
+            document->drawings = image;
+            node->density = 1;
+        }
+        measureDrawing(node->image);
+        return node->image;
+    }
     int isImage = strcmp(node->name, "img") == 0;
     if (!isImage && strcmp(node->name, "input") == 0) { const char *type = attributeOf(node, "type"); isImage = type && isSameWord(type, "image"); }
     node->hasChosenImage = 1;

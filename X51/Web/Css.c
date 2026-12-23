@@ -41,6 +41,11 @@
     X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
     X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
     X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(Opacity, "opacity", opacity, 0) X(Appearance, "appearance", hasOwnLook, 0) \
+    X(Fill, "fill", ink, 1) X(FillOpacity, "fill-opacity", ink, 1) X(FillRule, "fill-rule", ink, 1) X(ClipRule, "clip-rule", ink, 1) X(Stroke, "stroke", ink, 1) X(StrokeOpacity, "stroke-opacity", ink, 1) \
+    X(StrokeWidth, "stroke-width", ink, 1) X(StrokeLinecap, "stroke-linecap", ink, 1) X(StrokeLinejoin, "stroke-linejoin", ink, 1) X(StrokeMiterlimit, "stroke-miterlimit", ink, 1) \
+    X(StrokeDasharray, "stroke-dasharray", ink, 1) X(StrokeDashoffset, "stroke-dashoffset", ink, 1) X(TextAnchor, "text-anchor", ink, 1) \
+    X(StopColor, "stop-color", stopColor, 0) X(StopOpacity, "stop-opacity", stopOpacity, 0) X(ClipPath, "clip-path", cut, 0) X(Filter, "filter", filter, 0) \
+    X(Mask, "mask", mask, 0) X(MaskImage, "mask-image", mask, 0) X(MaskSize, "mask-size", mask, 0) X(MaskPosition, "mask-position", mask, 0) X(MaskRepeat, "mask-repeat", mask, 0) \
     X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
     X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
     X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
@@ -66,7 +71,8 @@ static const struct { const char *name, *usual; } aliases[] = {
     { "inset-inline-start", "left" }, { "inset-inline-end", "right" }, { "inset-block-start", "top" }, { "inset-block-end", "bottom" },
     { "border-inline-start", "border-left" }, { "border-inline-end", "border-right" }, { "border-block-start", "border-top" }, { "border-block-end", "border-bottom" },
     { "inline-size", "width" }, { "block-size", "height" }, { "min-inline-size", "min-width" }, { "max-inline-size", "max-width" }, { "min-block-size", "min-height" }, { "max-block-size", "max-height" },
-    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }
+    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" },
+    { "-webkit-mask", "mask" }, { "-webkit-mask-image", "mask-image" }, { "-webkit-mask-size", "mask-size" }, { "-webkit-mask-position", "mask-position" }, { "-webkit-mask-repeat", "mask-repeat" }, { "-webkit-clip-path", "clip-path" }
 };
 
 typedef struct Declaration { enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
@@ -85,7 +91,7 @@ typedef struct SelectorList { Selector *selector; int weight; struct SelectorLis
 typedef struct Rule { const char *key; Selector *selector; Declaration *declarations; int weight, order; struct Rule *next; } Rule;
 
 #define RULE_BUCKETS 4096
-static struct { // for the document whose styles are being made
+static struct Sheets { // for the document whose styles are being made
     Document *document;
     double width, height, rootSize;
     Rule *rules[RULE_BUCKETS], *others;
@@ -1039,13 +1045,107 @@ static const Style plainStyle = {
     .color = 0xFF000000, .font = { 16, 0, 0, 0 }, .lineHeight = { 0, 0, 1 }, .width = { 0, 0, 1 }, .height = { 0, 0, 1 }, .leastWidth = { 0, 0, 1 }, .mostWidth = { 0, 0, 1 },
     .leastHeight = { 0, 0, 1 }, .mostHeight = { 0, 0, 1 }, .offsets = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } },
     .borders = { { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 } }, .opacity = 1,
-    .backdrop = { .size = { { 0, 0, 1 }, { 0, 0, 1 } }, .repeat = 3 }, .objectPlace = { { 0, 50, 0 }, { 0, 50, 0 } }, .shrink = 1, .basis = { 0, 0, 1 }
+    .backdrop = { .size = { { 0, 0, 1 }, { 0, 0, 1 } }, .repeat = 3 }, .objectPlace = { { 0, 50, 0 }, { 0, 50, 0 } }, .shrink = 1, .basis = { 0, 0, 1 },
+    .stopColor = 0xFF000000, .stopOpacity = 1
 };
+
+// MARK: Paint of drawings
+
+static const Ink plainInk = { .fill = { PaintColor, 0xFF000000, NULL }, .fillOpacity = 1, .strokeOpacity = 1, .width = 1, .miter = 4 };
+
+// What is after the # in url(#name) or url(file#name).
+static const char *nameInAddress(const char *value) {
+    const char *address = addressIn(firstPart(value)), *mark = address ? strchr(address, '#') : NULL;
+    return mark && mark[1] ? mark + 1 : NULL;
+}
+
+static void setPaint(Paint *paint, const char *value) {
+    uint32_t color;
+    if (strncmp(value, "url(", 4) == 0) {
+        const char *after = skipPiece(value + 3, value + strlen(value)), *name = nameInAddress(copyToPool(sheet.pool, value, (size_t)(after - value)));
+        while (isBlank(*after)) after++;
+        *paint = (Paint){ name ? PaintServer : PaintNone, 0, name };
+        if (readColor(after, &color)) paint->color = color;
+    } else if (strcmp(value, "none") == 0) *paint = (Paint){ PaintNone, 0, NULL };
+    else if (isSameWord(value, "currentcolor") || isAmong(value, "context-fill context-stroke")) *paint = (Paint){ PaintText, 0, NULL };
+    else if (readColor(value, &color)) *paint = (Paint){ PaintColor, color, NULL };
+}
+
+static double readShare(const char *value, double usual) { // a number or percent
+    char *end;
+    double part = strtod(value, &end);
+    if (end == value || !(part > -1e9 && part < 1e9)) return usual;
+    return *end == '%' ? part / 100 : part;
+}
+
+static void setInk(Style *style, const Style *around, enum Property property, const char *value) {
+    Ink *ink = take(sizeof *ink);
+    const Ink *other = NULL;
+    double size = style->font.size;
+    Length length;
+    *ink = style->ink ? *style->ink : plainInk;
+    if (isAmong(value, "inherit unset")) other = around->ink ? around->ink : &plainInk;
+    if (isAmong(value, "initial")) other = &plainInk;
+    if (*value == 'r' && isAmong(value, "revert revert-layer")) return;
+    switch (property) {
+    case PropertyFill: if (other) ink->fill = other->fill; else setPaint(&ink->fill, value); break;
+    case PropertyStroke: if (other) ink->stroke = other->stroke; else setPaint(&ink->stroke, value); break;
+    case PropertyFillOpacity: ink->fillOpacity = other ? other->fillOpacity : readShare(value, ink->fillOpacity); break;
+    case PropertyStrokeOpacity: ink->strokeOpacity = other ? other->strokeOpacity : readShare(value, ink->strokeOpacity); break;
+    case PropertyFillRule: ink->isEvenOdd = other ? other->isEvenOdd : strcmp(value, "evenodd") == 0; break;
+    case PropertyClipRule: ink->clipsEvenOdd = other ? other->clipsEvenOdd : strcmp(value, "evenodd") == 0; break;
+    case PropertyStrokeWidth: if (other) ink->width = other->width; else if (strspn(value, "0123456789.") == strlen(value)) ink->width = strtod(value, NULL); else if (readLength(value, size, &length) && !length.isAuto) ink->width = pixelsOf(length, 24); break;
+    case PropertyStrokeLinecap: ink->end = other ? other->end : (enum LineEnd)CHOOSE(value, EndFlat, "butt", "round", "square"); break;
+    case PropertyStrokeLinejoin: ink->join = other ? other->join : (enum LineJoin)CHOOSE(value, JoinMiter, "miter", "round", "bevel"); break;
+    case PropertyStrokeMiterlimit: ink->miter = other ? other->miter : readShare(value, 4); break;
+    case PropertyStrokeDashoffset: ink->dashOffset = other ? other->dashOffset : readShare(value, 0); break;
+    case PropertyTextAnchor: ink->anchor = other ? other->anchor : (enum TextAlign)CHOOSE(value, AlignLeft, "start", "middle", "end"); break;
+    case PropertyStrokeDasharray: {
+        double dashes[32], all = 0;
+        int count = 0;
+        if (other) { ink->dashes = other->dashes; ink->dashCount = other->dashCount; break; }
+        ink->dashes = NULL;
+        ink->dashCount = 0;
+        for (const char *from = value; count < 16;) {
+            char *end;
+            while (isBlank(*from) || *from == ',') from++;
+            if (!isdigit((unsigned char)*from) && *from != '.') break;
+            double dash = strtod(from, &end);
+            if (dash > 1e9) return;
+            dashes[count++] = dash;
+            all += dash;
+            from = end + strspn(end, "abcdefghijklmnopqrstuvwxyz%");
+        }
+        if (all <= 0) break;
+        if (count % 2) { memcpy(dashes + count, dashes, (size_t)count * sizeof *dashes); count *= 2; }
+        ink->dashes = memcpy(take((size_t)count * sizeof *dashes), dashes, (size_t)count * sizeof *dashes);
+        ink->dashCount = count;
+        break;
+    }
+    default: break;
+    }
+    style->ink = ink;
+}
+
+static void apply(Style *style, const Style *around, enum Property property, const char *value);
+
+// A mask is said in the same words as what is behind an element.
+static void setMask(Style *style, enum Property property, const char *value) {
+    static const enum Property alike[] = { PropertyBackground, PropertyBackgroundImage, PropertyBackgroundSize, PropertyBackgroundPosition, PropertyBackgroundRepeat };
+    Style other = plainStyle;
+    if (style->mask) other.backdrop = *style->mask;
+    other.font = style->font;
+    apply(&other, &plainStyle, alike[property - PropertyMask], value);
+    Backdrop *mask = take(sizeof *mask);
+    *mask = other.backdrop;
+    style->mask = mask;
+}
 
 static void apply(Style *style, const Style *around, enum Property property, const char *value) {
     double size = style->font.size;
     Amount amount;
     uint32_t color;
+    if (property >= PropertyFill && property <= PropertyTextAnchor) { setInk(style, around, property, value); return; }
     if (isAmong(value, "inherit initial unset revert revert-layer")) {
         if (*value == 'r') return;
         takeInherited(style, strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited) ? around : &plainStyle, property);
@@ -1131,7 +1231,12 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyFloat: style->floating = isAmong(value, "left inline-start") ? FloatLeft : isAmong(value, "right inline-end") ? FloatRight : FloatNone; break;
     case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; { double level = strtod(value, NULL); style->level = level > 1e9 ? 1000000000 : level > -1e9 ? (int)level : level < 0 ? -1000000000 : 0; } break;
-    case PropertyTransform: setShift(style, value); break;
+    case PropertyTransform: setShift(style, value); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
+    case PropertyStopColor: if (readColor(value, &color)) style->stopColor = color; else if (isSameWord(value, "currentcolor")) style->stopColor = style->color; break;
+    case PropertyStopOpacity: style->stopOpacity = readShare(value, 1); break;
+    case PropertyClipPath: style->cut = nameInAddress(value); break;
+    case PropertyFilter: style->filter = nameInAddress(value); break;
+    case PropertyMask: case PropertyMaskImage: case PropertyMaskSize: case PropertyMaskPosition: case PropertyMaskRepeat: setMask(style, property, value); break;
     case PropertyContent: style->content = copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyBorderCollapse: style->collapsesBorders = strcmp(value, "collapse") == 0; break;
     case PropertyBorderSpacing: { Length across = { 0, 0, 0 }, down = across; setTwoLengths(&across, &down, value, size); style->spacing[0] = across.pixels; style->spacing[1] = down.pixels; break; }
@@ -1356,7 +1461,8 @@ static void readSheet(const char *from, const char *end, int depth) {
     while ((from = skipBlanks(from, end)) < end) {
         if (*from == '}' || *from == ';') { from++; continue; }
         if (strncmp(from, "<!--", 4) == 0) { from += 4; continue; }
-        if (strncmp(from, "-->", 3) == 0) { from += 3; continue; }
+        if (strncmp(from, "-->", 3) == 0 || strncmp(from, "]]>", 3) == 0) { from += 3; continue; }
+        if (strncmp(from, "<![CDATA[", 9) == 0) { from += 9; continue; }
         const char *open = findOutside(from, end, *from == '@' ? "{;" : "{");
         if (open == end) return;
         if (*open == ';') { from = open + 1; continue; }
@@ -1427,7 +1533,13 @@ static void addHints(const Node *node) {
         size_t digits = strspn(value, "0123456789"), hexadecimal = strspn(value, "0123456789abcdefABCDEF");
         const char *before = "", *after = "";
         if (!*value && strcmp(name, "nowrap") != 0) continue;
-        if (strcmp(name, "bgcolor") == 0 || (isAmong(name, "color text") && isAmong(node->name, "font body"))) {
+        if (node->isSvg) { // in a drawing most of it is said so
+            static const char said[] = "fill fill-opacity fill-rule clip-rule stroke stroke-opacity stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset text-anchor stop-color stop-opacity clip-path mask filter opacity transform color display visibility overflow font font-size font-family font-weight font-style letter-spacing";
+            int isSize = strcmp(node->name, "svg") == 0 && isAmong(name, "width height") && !(node->parent && node->parent->isSvg);
+            if (!isSize && !isAmong(name, said)) continue;
+            property = name;
+            if ((isSize || isAmong(name, "font-size letter-spacing")) && strspn(value, "0123456789.-") == strlen(value)) after = "px";
+        } else        if (strcmp(name, "bgcolor") == 0 || (isAmong(name, "color text") && isAmong(node->name, "font body"))) {
             property = *name == 'b' ? "background-color" : "color";
             if (hexadecimal == 6 && !value[6]) before = "#";
         } else if (strcmp(name, "align") == 0 && isAmong(node->name, "img table")) {
@@ -1628,7 +1740,7 @@ static void readAllSheets(Document *document, double width, double height) {
     sheet.rootSize = 16;
     sheet.pool = &document->sheetPool;
     sheet.isUsual = 1;
-    readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
+    if (!document->isDrawing) readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
     static const char withScripts[] = "noscript{display:none}";
     if (pagesHaveScripts) readSheet(withScripts, withScripts + strlen(withScripts), 0);
     sheet.isUsual = 0;
@@ -1648,6 +1760,44 @@ void styleDocument(Document *document, double width, double height) {
     sheet.pool = &document->stylePool;
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
     document->stylePieces = document->stylePool.pieceCount;
+}
+
+// Those of another document are kept here meanwhile. That happens once at a time: what is in the
+// file of a drawing does not lead to another one.
+static struct Sheets keptSheets;
+
+int borrowSheets(Document *document) {
+    if (sheet.document == document || keptSheets.document) return 0;
+    keptSheets = sheet;
+    memset(&sheet, 0, sizeof sheet);
+    readAllSheets(document, keptSheets.width > 0 ? keptSheets.width : 800, keptSheets.height > 0 ? keptSheets.height : 600);
+    if (!keptSheets.document) keptSheets.document = document;      // there were none; it only must not be done twice
+    return 1;
+}
+
+void returnSheets(void) {
+    if (keptSheets.document == sheet.document) memset(&keptSheets, 0, sizeof keptSheets);
+    sheet = keptSheets;
+    memset(&keptSheets, 0, sizeof keptSheets);
+}
+
+void styleDrawing(Document *document) {
+    int isBorrowed = borrowSheets(document);
+    sheet.pool = &document->stylePool;
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
+    if (isBorrowed) returnSheets();
+}
+
+Style *styleUnder(Node *node, const Style *around, Pool *pool) {
+    const char *own = attributeOf(node, "style");
+    Pool *before = sheet.pool;
+    sheet.pool = pool;
+    findAllRules(node, 0);
+    addHints(node);
+    if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
+    Style *style = makeStyle(around);
+    sheet.pool = before;
+    return style;
 }
 
 int updateStyles(Document *document, double width, double height) {

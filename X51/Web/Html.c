@@ -242,6 +242,21 @@ void setAttribute(Document *document, Node *node, const char *name, const char *
 }
 
 // Reads the attributes of a tag; where the tag ends.
+// Names in drawings that have capitals. HTML does not mind how they are written, scripts do.
+static const char drawnTags[] = "linearGradient radialGradient clipPath foreignObject textPath animateTransform animateMotion feGaussianBlur feColorMatrix feOffset feBlend feFlood feComposite feMerge feMergeNode feDropShadow feImage feTile feTurbulence feMorphology feComponentTransfer feFuncR feFuncG feFuncB feFuncA feDisplacementMap feDiffuseLighting feSpecularLighting fePointLight feDistantLight feSpotLight feConvolveMatrix";
+static const char drawnAttributes[] = "viewBox preserveAspectRatio gradientUnits gradientTransform spreadMethod clipPathUnits maskUnits maskContentUnits patternUnits patternContentUnits patternTransform filterUnits primitiveUnits textLength lengthAdjust startOffset pathLength refX refY markerWidth markerHeight markerUnits stdDeviation baseFrequency numOctaves tableValues attributeName attributeType repeatCount repeatDur calcMode keyTimes keySplines keyPoints xChannelSelector yChannelSelector edgeMode kernelMatrix surfaceScale specularExponent specularConstant diffuseConstant limitingConeAngle pointsAtX pointsAtY pointsAtZ stitchTiles targetX targetY systemLanguage";
+
+static const char *drawnName(Document *document, const char *name, const char *names) {
+    size_t length = strlen(name);
+    for (const char *from = names; *from;) {
+        size_t own = strcspn(from, " "), same = 0;
+        if (own == length) while (same < own && tolower((unsigned char)from[same]) == name[same]) same++;
+        if (same == length) return nameIn(document, from, length);
+        from += own + (from[own] == ' ');
+    }
+    return name;
+}
+
 static const char *readAttributes(Document *document, Node *node, const char *from, const char *end, int *endsItself) {
     *endsItself = 0;
     for (;;) {
@@ -270,6 +285,7 @@ static const char *readAttributes(Document *document, Node *node, const char *fr
         *endsItself = 0;
         if (node) {
             const char *known = smallNameIn(document, name, length);
+            if (node->isSvg) known = drawnName(document, known, drawnAttributes);
             if (!attributeOf(node, known)) addAttribute(document, node, known, value);
         }
     }
@@ -354,6 +370,8 @@ static void addTableParts(Builder *builder, const char *tag) {
     if (isCell && isAmong(builder->current->name, "tbody thead tfoot") && builder->depth < DEEPEST) { builder->current = addElement(builder->document, builder->current, "tr"); builder->depth++; }
 }
 
+static int isInDrawing(const Node *current) { return current->isSvg && strcmp(current->name, "foreignObject") != 0; }
+
 static const char *openTag(Builder *builder, const char *from, const char *end) {
     Document *document = builder->document;
     const char *name = from;
@@ -366,16 +384,23 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
         return readAttributes(document, strcmp(tag, "html") == 0 ? document->root : strcmp(tag, "head") == 0 ? document->head : document->body, from, end, &endsItself);
     }
     if (builder->current == document->head && !isAmong(tag, "title style link meta base script noscript template")) builder->current = document->body;
+    // Some elements are never in a drawing: there its end is missing.
+    Node *around = builder->current;
+    if (isInDrawing(around) && !document->isDrawing && isAmong(tag, "p div span ul ol li dl table img br hr h1 h2 h3 h4 h5 h6 b i em strong small section article header footer nav main button input form pre blockquote center"))
+        while (around->isSvg && around->parent) { around = around->parent; climbTo(builder, around); }
+    int isSvg = strcmp(tag, "svg") == 0 || isInDrawing(around);
+    if (isSvg) tag = drawnName(document, tag, drawnTags);
     int isForm = strcmp(tag, "form") == 0;
     if (isForm && builder->form) return readAttributes(document, NULL, from, end, &endsItself);     // there is none in another
-    makeRoom(builder, tag);
-    addTableParts(builder, tag);
+    if (!isInDrawing(around)) { makeRoom(builder, tag); addTableParts(builder, tag); }
     Node *node = addNode(document, builder->current, NodeElement);
     node->name = tag;
+    node->isSvg = isSvg;
     from = readAttributes(document, node, from, end, &endsItself);
     if (isForm) builder->form = node;
     if (!builder->isPart) addControl(document, node, builder->form);
     node->isSpent = builder->isPart;
+    if (isSvg && endsItself) return from;
     if (isAmong(tag, "script style textarea title xmp iframe noembed noframes") || (pagesHaveScripts && strcmp(tag, "noscript") == 0)) {
         const char *close = findEndTag(from, end, tag);
         if (*from == '\n' && from < close && strcmp(tag, "textarea") == 0) from++;
@@ -390,7 +415,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
         if (!builder->isPart) takeHeadElement(document, node);
         return from;
     }
-    if (endsItself) for (Node *around = node; around; around = around->parent) if (isAmong(around->name, "svg math")) return from;
+    if (endsItself) for (around = node; around; around = around->parent) if (strcmp(around->name, "math") == 0) return from;
     if (isAmong(tag, "pre listing") && from < end && *from == '\n') from++;
     if (builder->depth < DEEPEST) { builder->current = node; builder->depth++; }
     return from;
@@ -401,6 +426,7 @@ static const char *closeTag(Builder *builder, const char *from, const char *end)
     int endsItself;
     while (from < end && !isBlank(*from) && *from != '>' && *from != '/') from++;
     const char *tag = smallNameIn(builder->document, name, (size_t)(from - name));
+    if (builder->current->isSvg) tag = drawnName(builder->document, tag, drawnTags);
     from = readAttributes(builder->document, NULL, from, end, &endsItself);
     if (strcmp(tag, "head") == 0 && builder->current == builder->document->head) builder->current = builder->document->body;
     if (strcmp(tag, "br") == 0) addElement(builder->document, builder->current, "br");
@@ -432,6 +458,18 @@ static void readTags(Builder *builder, const char *from, const char *end) {
         else if (isalpha((unsigned char)*from)) from = openTag(builder, from, end);
         else {
             int isComment = end - from >= 3 && memcmp(from, "!--", 3) == 0;
+            if (builder->current->isSvg && end - from >= 8 && memcmp(from, "![CDATA[", 8) == 0) { // text as it is
+                const char *close = from += 8;
+                while (close < end && !(*close == ']' && end - close >= 3 && close[1] == ']' && close[2] == '>')) close++;
+                addText(builder->document, builder->current, copyToPool(&builder->document->pool, from, (size_t)(close - from)));
+                from = end - close >= 3 ? close + 3 : end;
+                continue;
+            }
+            if (builder->document->isDrawing && *from == '!' && !isComment) { // names that are explained before a drawing begins
+                const char *open = from;
+                while (open < end && *open != '>' && *open != '[') open++;
+                if (open < end && *open == '[') { const char *close = memchr(open, ']', (size_t)(end - open)); from = close ? close : end; }
+            }
             const char *start = from += isComment ? 3 : 0;
             for (; from < end; from++) {
                 if (*from == '>' && (!isComment || (from[-1] == '-' && from[-2] == '-'))) break;
@@ -604,9 +642,9 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
         fillElement(document, node);
         noteStyles(document, node);
     }
-    if (isAmong(name, "src srcset sizes data-src media")) node->hasChosenImage = 0;
+    if (isAmong(name, "src srcset sizes data-src media") || node->isSvg) node->hasChosenImage = 0;
     if (!isInDocument(document, node)) return;
-    if (isAmong(name, looks) || isMarked(nameIn(document, name, strlen(name)))) noteStyles(document, node);
+    if (node->isSvg || isAmong(name, looks) || isMarked(nameIn(document, name, strlen(name)))) noteStyles(document, node);
     if (isAmong(name, "src srcset sizes rows cols placeholder alt value label data-src")) document->wantsLayout = 1;
     if (isAmong(node->name, "style link")) document->hasMovedSheets = 1;
     if (node->control || strcmp(node->name, "option") == 0) document->hasMovedControls = 1;
@@ -614,8 +652,9 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
 
 static void setTemplatesAside(Document *document, Node *root);
 
-Node *readPart(Document *document, const char *html, size_t length) {
+Node *readPart(Document *document, const char *html, size_t length, int isSvg) {
     Node *part = makeElement(document, "#document-fragment");
+    part->isSvg = isSvg;
     Builder builder = { document, part, NULL, 0, 1 };
     readTags(&builder, html, html + length);
     setTemplatesAside(document, part);
@@ -628,6 +667,7 @@ Node *copyNode(Document *document, const Node *node, int isDeep) {
     copy->text = node->text;
     copy->comment = node->comment;
     copy->isSpent = node->isSpent;
+    copy->isSvg = node->isSvg;
     for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next) addAttribute(document, copy, attribute->name, attribute->value);
     if (node->contents) copy->contents = copyNode(document, node->contents, 1);
     if (isDeep) for (const Node *child = node->first; child; child = child->next) {
@@ -743,14 +783,62 @@ static void setTemplatesAside(Document *document, Node *root) {
     }
 }
 
-Document *readDocument(const char *bytes, size_t length, const char *charset) {
-    Document *document = startDocument();
+static Document *readInto(Document *document, const char *bytes, size_t length, const char *charset) {
     Builder builder = { document, document->head, NULL, 0, 0 };
     Buffer text = inUtf8(bytes, length, charset);
     readTags(&builder, text.bytes, text.bytes + text.length);
     freeBuffer(&text);
     setTemplatesAside(document, document->root);
     finishControls(document);
+    return document;
+}
+
+Document *readDocument(const char *bytes, size_t length, const char *charset) { return readInto(startDocument(), bytes, length, charset); }
+
+// A drawing can begin with names for pieces of text that come again and again: <!ENTITY name "text">.
+#define NAMED_LIMIT 64
+#define LONGEST_DRAWING (24u << 20)     // with all of them put in, however often they are in each other
+
+static Buffer withNamedPieces(const char *bytes, size_t length) {
+    struct { const char *name, *text; size_t nameLength, length; } pieces[NAMED_LIMIT];
+    const char *end = bytes + length, *from = bytes, *body = bytes;
+    Buffer text = { 0 };
+    int count = 0;
+    for (; count < NAMED_LIMIT && (from = memchr(from, '<', (size_t)(end - from))); from++) {
+        if (end - from > 4 && isalpha((unsigned char)from[1])) break;       // the drawing itself
+        if (end - from < 10 || memcmp(from, "<!ENTITY", 8) != 0) continue;
+        const char *name = from + 8;
+        while (name < end && isBlank(*name)) name++;
+        const char *after = name;
+        while (after < end && !isBlank(*after) && *after != '>') after++;
+        const char *open = after;
+        while (open < end && isBlank(*open)) open++;
+        if (open == end || (*open != '"' && *open != '\'')) continue;
+        const char *close = memchr(open + 1, *open, (size_t)(end - open - 1));
+        if (!close) break;
+        pieces[count].name = name;
+        pieces[count].nameLength = (size_t)(after - name);
+        pieces[count].text = open + 1;
+        pieces[count++].length = (size_t)(close - open - 1);
+        body = from = close;
+    }
+    if (count) for (const char *mark; text.length < LONGEST_DRAWING && (mark = memchr(body, '&', (size_t)(end - body)));) {
+        int found = 0;
+        addToBuffer(&text, body, (size_t)(mark - body));
+        while (found < count && !((size_t)(end - mark) > pieces[found].nameLength + 1 && memcmp(mark + 1, pieces[found].name, pieces[found].nameLength) == 0 && mark[1 + pieces[found].nameLength] == ';')) found++;
+        if (found < count) { addToBuffer(&text, pieces[found].text, pieces[found].length); body = mark + pieces[found].nameLength + 2; }
+        else { addToBuffer(&text, "&", 1); body = mark + 1; }
+    }
+    if (text.length < LONGEST_DRAWING) addToBuffer(&text, body, (size_t)(end - body));
+    return text;
+}
+
+Document *readDrawingFile(const char *bytes, size_t length) {
+    Document *document = startDocument();
+    document->isDrawing = 1;
+    Buffer text = withNamedPieces(bytes, length);
+    readInto(document, text.bytes, text.length, "utf-8");
+    freeBuffer(&text);
     return document;
 }
 

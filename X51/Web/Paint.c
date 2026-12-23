@@ -74,10 +74,27 @@ static int pixelAt(double place, int scale) {
 
 // MARK: - Pictures
 
+#define LARGEST_DRAWN 4000000.0     // of a drawing; a larger one is stretched
 #define LARGEST_SHOWN 12000000.0    // pixels of a resized picture that are kept to be drawn again
 
 // The picture in that size; NULL: it is too large to be made. Until another size is asked for.
-static const uint32_t *pixelsFor(Image *image, int width, int height) {
+static const uint32_t *pixelsFor(Image *image, int width, int height, int scale) {
+    if (image->drawing) { // as sharp as it can be in any size
+        if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
+        double pixels = (double)width * height, less = pixels > LARGEST_DRAWN ? sqrt(LARGEST_DRAWN / pixels) : 1;
+        free(image->shown);
+        image->shown = NULL;
+        image->shownWidth = width;
+        image->shownHeight = height;
+        if (less == 1) return image->shown = drawnPixels(image->drawing, width, height, (double)width / scale, (double)height / scale);
+        int columns = (int)(width * less), rows = (int)(height * less);
+        if (image->bitmap.pixels && image->bitmap.columns == columns && image->bitmap.rows == rows) return NULL;
+        free(image->bitmap.pixels);
+        image->bitmap.columns = columns;
+        image->bitmap.rows = rows;
+        image->bitmap.pixels = columns && rows ? drawnPixels(image->drawing, columns, rows, (double)width / scale, (double)height / scale) : NULL;
+        return NULL;
+    }
     if (width == image->bitmap.columns && height == image->bitmap.rows) return image->bitmap.pixels;
     if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
     if ((double)width * height > LARGEST_SHOWN) return NULL;
@@ -90,16 +107,18 @@ static const uint32_t *pixelsFor(Image *image, int width, int height) {
 
 typedef struct { int left, top, right, bottom; double radius; } Area;      // in pixels
 
+// With a `tint` it is only where that color is to be seen, and how much of it.
 // The picture at a place in pixels, inside of `area`, and again and again beside itself or below if it repeats.
-static void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, Area area, unsigned repeat, double opacity) {
+static void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, Area area, unsigned repeat, double opacity, uint32_t tint) {
     int left = area.left > window.left ? area.left : window.left, right = area.right < window.right ? area.right : window.right;
     int top = area.top > window.top ? area.top : window.top, bottom = area.bottom < window.bottom ? area.bottom : window.bottom;
     if (width < 1 || height < 1 || opacity <= 0) return;
     if (!(repeat & 1)) { if (x > left) left = x; if (x + (int64_t)width < right) right = x + width; }
     if (!(repeat & 2)) { if (y > top) top = y; if (y + (int64_t)height < bottom) bottom = y + height; }
     if (left >= right || top >= bottom) return;
-    const uint32_t *pixels = pixelsFor(image, width, height);
+    const uint32_t *pixels = pixelsFor(image, width, height, picture->scale);
     const Bitmap *bitmap = &image->bitmap;
+    if (!pixels && !bitmap->pixels) return;
     uint32_t strength = opacity >= 1 ? 256 : (uint32_t)(opacity * 256);
     double radius = area.radius, most = (area.right - area.left < area.bottom - area.top ? area.right - area.left : area.bottom - area.top) / 2.0;
     if (radius > most) radius = most;
@@ -111,6 +130,11 @@ static void drawImage(const Picture *picture, Image *image, int x, int y, int wi
         for (int place = left; place < right; place++) {
             uint32_t color = pixels ? line[column] : line[(int64_t)column * bitmap->columns / width], part = strength;
             if (++column == width) column = 0;
+            if (tint) {
+                uint32_t seen = (color >> 24) * (tint >> 24) * part / (255 * 256);
+                if (seen) to[place] = inMemory(mix(inMemory(to[place]), tint, seen));
+                continue;
+            }
             if (isRound && (place < area.left + radius || place >= area.right - radius)) part = (uint32_t)(part * insideOf(place + 0.5, row + 0.5, area.left, area.top, area.right, area.bottom, radius));
             if (color >> 24 == 255 && part == 256) { to[place] = inMemory(color); continue; }
             if (!(color >> 24) || !part) continue;
@@ -129,7 +153,8 @@ static void paintImage(const Item *item, double scroll, const Picture *picture) 
     Image *image = item->node->image;
     if (!image || image->state != ImageHere || item->width <= 0 || item->height <= 0) return;
     int scale = picture->scale;
-    double width = item->width, height = item->height, own[2] = { image->bitmap.width / item->node->density, image->bitmap.height / item->node->density };
+    double width = item->width, height = item->height, own[2];
+    sizeOfImage(image, item->node->density, &own[0], &own[1]);
     if (style->objectFit != FitFill) {
         double across = width / own[0], down = height / own[1], size = style->objectFit == FitAround ? (across > down ? across : down) : style->objectFit == FitAsIs ? 1 : across < down ? across : down;
         if (style->objectFit == FitSmaller && size > 1) size = 1;
@@ -141,15 +166,24 @@ static void paintImage(const Item *item, double scroll, const Picture *picture) 
     double radius = pixelsOf(style->radius, item->width) - (style->borders[SideLeft].isShown ? style->borders[SideLeft].width : 0);
     Area area = { pixelAt(item->x, scale), pixelAt(item->y - scroll, scale), pixelAt(item->x + item->width, scale), pixelAt(item->y - scroll + item->height, scale), radius * scale };
     int left = pixelAt(x, scale), top = pixelAt(y, scale);
-    drawImage(picture, image, left, top, pixelAt(x + width, scale) - left, pixelAt(y + height, scale) - top, area, 0, style->opacity);
+    drawImage(picture, image, left, top, pixelAt(x + width, scale) - left, pixelAt(y + height, scale) - top, area, 0, style->opacity, 0);
 }
 
-static void paintBackPicture(const Node *node, double x, double y, double width, double height, const Picture *picture) {
-    const Backdrop *backdrop = &node->style->backdrop;
-    Image *image = node->backdrop;
+// What is behind an element, or with a `tint` its mask.
+static void paintBackPicture(const Node *node, const Backdrop *backdrop, Image *image, double x, double y, double width, double height, uint32_t tint, const Picture *picture) {
     if (!image || image->state != ImageHere || !backdrop->picture || width <= 0 || height <= 0) return;
     int scale = picture->scale;
-    double own[2] = { image->bitmap.width, image->bitmap.height }, size[2] = { own[0], own[1] }, across = width / own[0], down = height / own[1];
+    double own[2], size[2], across, down;
+    const Drawing *drawing = image->drawing;
+    sizeOfImage(image, 1, &own[0], &own[1]);
+    if (own[0] <= 0 || own[1] <= 0) return;
+    if (drawing && drawing->width < 0 && drawing->height < 0 && backdrop->fit == FitOwnSize && backdrop->size[0].isAuto && backdrop->size[1].isAuto) { // without a size of its own it takes all the room
+        double by = drawing->ratio > 0 ? fmin(width / own[0], height / own[1]) : 0;
+        own[0] = by > 0 ? own[0] * by : width;
+        own[1] = by > 0 ? own[1] * by : height;
+    } else if (drawing && drawing->ratio <= 0 && backdrop->fit != FitOwnSize) { own[0] = width; own[1] = height; }
+    size[0] = own[0]; size[1] = own[1];
+    across = width / own[0]; down = height / own[1];
     if (backdrop->fit != FitOwnSize) {
         double by = (backdrop->fit == FitCover) == (across > down) ? across : down;
         size[0] = own[0] * by;
@@ -163,7 +197,7 @@ static void paintBackPicture(const Node *node, double x, double y, double width,
     }
     double left = x + pixelsOf(backdrop->place[0], width - size[0]), top = y + pixelsOf(backdrop->place[1], height - size[1]);
     Area area = { pixelAt(x, scale), pixelAt(y, scale), pixelAt(x + width, scale), pixelAt(y + height, scale), pixelsOf(node->style->radius, width) * scale };
-    drawImage(picture, image, pixelAt(left, scale), pixelAt(top, scale), pixelAt(size[0], scale), pixelAt(size[1], scale), area, backdrop->repeat, node->style->opacity);
+    drawImage(picture, image, pixelAt(left, scale), pixelAt(top, scale), pixelAt(size[0], scale), pixelAt(size[1], scale), area, backdrop->repeat, node->style->opacity, tint);
 }
 
 #define SHADES 512
@@ -249,7 +283,7 @@ static void paintGradient(const Node *node, double x, double y, double width, do
 static void paintBackdrop(const Node *node, double x, double y, double width, double height, const Picture *picture) {
     const Backdrop *backdrop = &node->style->backdrop;
     if (backdrop->gradient && !backdrop->isGradientAbove) paintGradient(node, x, y, width, height, picture);
-    paintBackPicture(node, x, y, width, height, picture);
+    paintBackPicture(node, backdrop, node->backdrop, x, y, width, height, 0, picture);
     if (backdrop->gradient && backdrop->isGradientAbove) paintGradient(node, x, y, width, height, picture);
 }
 
@@ -260,6 +294,10 @@ static void paintBox(const Item *item, double scroll, const Picture *picture) {
     int scale = picture->scale, left = pixelAt(item->x, scale), right = pixelAt(item->x + item->width, scale), top = pixelAt(item->y - scroll, scale), bottom = pixelAt(item->y + item->height - scroll, scale);
     double radius = pixelsOf(style->radius, item->width) * scale;
     uint32_t background = faded(style->background, style->opacity);
+    if (item->node->mask) { // only as much of its color is seen as the mask lets through; icons are often made so
+        if (background >> 24) paintBackPicture(item->node, style->mask, item->node->mask, item->x, item->y - scroll, item->width, item->height, background, picture);
+        return;
+    }
     int widths[4], areAlike = 1;
     for (int side = 0; side < 4; side++) {
         const Edge *edge = &style->borders[side];

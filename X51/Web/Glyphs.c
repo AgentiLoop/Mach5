@@ -192,6 +192,36 @@ double widthOfText(const FontChoice *font, double letterSpacing, const char *tex
 double ascentOf(const FontChoice *font) { return floor(font->size * 0.92 + 0.5); }
 double descentOf(const FontChoice *font) { return floor(font->size * 0.27 + 0.5); }
 
+// MARK: - Where the lines are
+
+// Puts the segments of a character where they are drawn, `scale` to a point. How thick they are; 0: nothing is seen of it.
+static double placeSegments(const FontChoice *font, unsigned character, double scale, int isWhole) {
+    if (!findSegments(character)) return 0;
+    double unit = font->size / GRID_PER_EM * scale, pen = strokeWidth(font) * scale, left, right, advance = advanceOf(font, character) * scale;
+    if (font->isFixed) pen = pen < unit * 2.2 ? pen : unit * 2.2;
+    findReach(character, &left, &right);
+    // Its ink is in the middle of its room.
+    double wide = (right - left) * unit, squeeze = font->isFixed && wide + pen > advance ? (advance - pen) / wide : 1, start = (advance - wide * squeeze) / 2;
+    if (isWhole && !font->isFixed && fabs(start - pen / 2) < scale) start = floor(start - pen / 2 + 0.5) + pen / 2;
+    findSegments(character);        // again: their reach was found with the same memory
+    for (int index = 0; index < segmentCount; index++) {
+        double *ends[2] = { &segments[index].fromX, &segments[index].toX };
+        for (int end = 0; end < 2; end++) {
+            ends[end][1] *= unit;
+            ends[end][0] = (ends[end][0] - left) * unit * squeeze + start - (font->isItalic ? ends[end][1] * SLANT : 0);
+        }
+    }
+    return pen;
+}
+
+int linesOfLetter(const FontChoice *font, unsigned character, double (*lines)[4], int limit, double *pen) {
+    *pen = placeSegments(font, character, 1, 0);
+    if (*pen <= 0) return 0;
+    int count = segmentCount < limit ? segmentCount : limit;
+    for (int index = 0; index < count; index++) { const Segment *segment = &segments[index]; lines[index][0] = segment->fromX; lines[index][1] = segment->fromY; lines[index][2] = segment->toX; lines[index][3] = segment->toY; }
+    return count;
+}
+
 // MARK: - Coverage
 
 const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale) {
@@ -200,21 +230,12 @@ const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale) {
     uint64_t key = (uint64_t)character << 32 | (uint64_t)(uint32_t)(font->size * 16 + 0.5) << 8 | (uint64_t)scale << 3 | (uint64_t)font->isBold << 2 | (uint64_t)font->isItalic << 1 | (uint64_t)font->isFixed;
     Glyph *glyph = &glyphs[(key ^ key >> 13 ^ key >> 29) % GLYPH_SLOTS];
     if (glyph->key == key) return glyph;
-    if (!findSegments(character)) return &nothing;
-    double unit = font->size / GRID_PER_EM * scale, pen = strokeWidth(font) * scale, left, right, advance = advanceOf(font, character) * scale;
-    double least[2] = { 1e9, 1e9 }, most[2] = { -1e9, -1e9 };
-    if (font->isFixed) pen = pen < unit * 2.2 ? pen : unit * 2.2;
-    findReach(character, &left, &right);
-    // Its ink is in the middle of its room.
-    double wide = (right - left) * unit, squeeze = font->isFixed && wide + pen > advance ? (advance - pen) / wide : 1, start = (advance - wide * squeeze) / 2;
-    if (!font->isFixed && fabs(start - pen / 2) < scale) start = floor(start - pen / 2 + 0.5) + pen / 2;
+    double pen = placeSegments(font, character, scale, 1), least[2] = { 1e9, 1e9 }, most[2] = { -1e9, -1e9 };
+    if (pen <= 0) return &nothing;
     for (int index = 0; index < segmentCount; index++) {
-        double *ends[2] = { &segments[index].fromX, &segments[index].toX };
-        for (int end = 0; end < 2; end++) {
-            ends[end][1] *= unit;
-            ends[end][0] = (ends[end][0] - left) * unit * squeeze + start - (font->isItalic ? ends[end][1] * SLANT : 0);
-            for (int axis = 0; axis < 2; axis++) { if (ends[end][axis] < least[axis]) least[axis] = ends[end][axis]; if (ends[end][axis] > most[axis]) most[axis] = ends[end][axis]; }
-        }
+        const Segment *line = &segments[index];
+        const double ends[2][2] = { { line->fromX, line->fromY }, { line->toX, line->toY } };
+        for (int end = 0; end < 2; end++) for (int axis = 0; axis < 2; axis++) { if (ends[end][axis] < least[axis]) least[axis] = ends[end][axis]; if (ends[end][axis] > most[axis]) most[axis] = ends[end][axis]; }
     }
     double reach = pen * 0.7 + 1;
     glyph->key = key;

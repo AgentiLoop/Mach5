@@ -32,10 +32,13 @@ const char *splitLetters(Pool *pool, const char *text);      // two for one that
 // For titles: Meridian's fonts have only ASCII. Ends with a zero byte.
 void writePlainText(const char *text, char *plain, size_t capacity);
 
+// What a data: address has in itself, whichever way it is written. 0: it is not one.
+int decodeInside(const char *address, Buffer *bytes);
+
 // Where `reference` leads from `base`, written out. 0 when it cannot be an address.
 int resolveAddress(const char *base, const char *reference, char *address, size_t capacity);
 
-// MARK: Pictures (Bitmap.c, Png.c, Jpeg.c, Webp.c, and Images.c for those of a document)
+// MARK: Pictures (Bitmap.c, Png.c, Jpeg.c, Webp.c, and Images.c and Drawing.c for those of a document)
 
 typedef struct {
     int width, height;              // the picture's own
@@ -47,11 +50,19 @@ int readBitmap(const uint8_t *bytes, size_t length, Bitmap *bitmap);    // PNG, 
 void freeBitmap(Bitmap *bitmap);
 uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height);   // to be freed; NULL: there is no memory for it
 
+// A picture made of lines (SVG): an <svg> in the page, or a file that is a document of its own.
+typedef struct Drawing {
+    struct Document *document, *host;   // that has its elements; and the page, which fetches what it needs. The same for one in the page
+    struct Node *root;
+    double width, height, ratio;        // its own size; negative: it has none. ratio of width to height, 0: none
+} Drawing;
+
 enum ImageState { ImageWanted, ImageLoading, ImageHere, ImageFailed };
 typedef struct Image {
     const char *address;            // where it is, or all of it, if it begins with data:
     enum ImageState state;
-    Bitmap bitmap;
+    Bitmap bitmap;                  // of a drawing only its size, unless it is too large to be drawn as it is shown
+    Drawing *drawing;               // or NULL
     int tries;                      // to fetch it
     int isContent;                  // of an <img>, which shows something else if there is no picture
     int movesPage;                  // the layout will be another one when it is here
@@ -88,6 +99,7 @@ typedef struct Node {
     int hasChosenImage;
     double density;                 // pixels of that to one of the page
     Image *backdrop;                // behind its contents
+    Image *mask;                    // through which its background is seen, or NULL
     double scrolled, scrollRange;   // how far its contents are moved up, and can be
     struct Control *control;        // what can be typed or chosen in it; NULL: nothing
     // For scripts:
@@ -96,7 +108,7 @@ typedef struct Node {
     struct Node *contents;          // of a <template>, once they asked for it
     const char *addedRules;         // to a <style>, or NULL
     int isSpent;                    // a <script> that ran, or never will
-    int isSvg;                      // its name keeps its capitals
+    int isSvg;                      // it is of a drawing; its name keeps its capitals
     int isOff;                      // a sheet they switched off
     int isChanged;                  // it is in the document's list
 } Node;
@@ -126,6 +138,8 @@ typedef struct Document {
     const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
+    Image *drawings;                // of the <svg> elements in it
+    int isDrawing;                  // it is the file of one
     struct Control *controls;       // in their order
     int hasCheckRules, hasLastRules;    // styles depend on what is checked, or on what comes after an element
     int hasOtherSheets;             // than those the styles were made with
@@ -145,6 +159,7 @@ typedef struct Document {
 const char *nameIn(Document *document, const char *text, size_t length);
 // `charset` is what the server said, or NULL. The bytes are not needed afterwards.
 Document *readDocument(const char *bytes, size_t length, const char *charset);
+Document *readDrawingFile(const char *bytes, size_t length);    // SVG; it has no styles yet
 Document *readPlainText(const char *bytes, size_t length, const char *title);   // as it is
 void freeDocument(Document *document);
 const char *attributeOf(const Node *node, const char *name);    // NULL: it has none
@@ -166,7 +181,7 @@ void removeNode(Document *document, Node *node);
 void changeText(Document *document, Node *node, const char *text, size_t length);
 void changeAttribute(Document *document, Node *node, const char *name, const char *value);
 void noteStyles(Document *document, Node *node);
-Node *readPart(Document *document, const char *html, size_t length);    // an element "#document-fragment" with what is in it
+Node *readPart(Document *document, const char *html, size_t length, int isSvg);     // isSvg: for inside a drawing; an element "#document-fragment" with what is in it
 Node *copyNode(Document *document, const Node *node, int isDeep);
 void writeHtml(const Node *node, int isInside, Buffer *text);
 int isEmptyNode(const Node *node);  // a text that is only spaces
@@ -181,6 +196,15 @@ void findImports(Document *document, SheetSource *sheet);
 Image *imageAt(Document *document, const char *base, const char *reference);
 Image *imageOf(Document *document, Node *node);              // that an <img> shows; it is chosen once
 void freeImages(Document *document);
+
+// Drawings (Drawing.c).
+int looksLikeDrawing(const char *bytes, size_t length);
+int openDrawing(Document *host, Image *image, const char *bytes, size_t length);    // 0: it is none
+void measureDrawing(Image *image);                          // its own size, after its attributes have changed
+void forgetDrawings(Document *document, int hasNewPicture); // they are drawn again; hasNewPicture: also those that are files, as they may show it
+void sizeOfImage(const Image *image, double density, double *width, double *height);
+// In so many pixels, which are so many points; the colors weakened by alpha, to be freed. NULL: there is no memory for it.
+uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double across, double down);
 
 // MARK: Forms (Forms.c)
 
@@ -301,6 +325,24 @@ typedef struct {
 } Backdrop;
 enum ObjectFit { FitFill, FitInside, FitAround, FitAsIs, FitSmaller };
 
+// How shapes of a drawing are painted. What is in an element gets all of it from it.
+typedef struct {
+    enum { PaintNone, PaintColor, PaintText, PaintServer } kind;    // PaintText: the color of text; PaintServer: a gradient or pattern
+    uint32_t color;                 // of a server that is not there: instead
+    const char *server;             // its id
+} Paint;
+enum LineEnd { EndFlat, EndRound, EndSquare };
+enum LineJoin { JoinMiter, JoinRound, JoinBevel };
+typedef struct {
+    Paint fill, stroke;
+    double fillOpacity, strokeOpacity, width, miter, dashOffset;
+    const double *dashes;
+    int dashCount, isEvenOdd, clipsEvenOdd;
+    enum LineEnd end;
+    enum LineJoin join;
+    enum TextAlign anchor;          // of a text: which of its places is where it is put
+} Ink;
+
 // The variables an element sets, found by their names; `outer`: those of the elements around it.
 typedef struct CustomProperty { const char *name, *value; } CustomProperty;
 typedef struct Customs { struct Customs *outer; CustomProperty *slots; unsigned mask; } Customs;
@@ -322,12 +364,19 @@ typedef struct Style {
     int alignsBlocks;               // textAlign is for blocks too, as in <center>
     int collapsesBorders;           // of a table's cells
     double spacing[2];              // between them, across and down
+    const Ink *ink;                 // NULL: black, without lines
     // These are its own.
     enum Display display;
     enum Position position;
     enum VerticalAlign verticalAlign;
     uint32_t background;
     Backdrop backdrop;
+    const Backdrop *mask;           // or NULL; in a drawing its picture is #id
+    const char *cut;                // clip-path: #id, or NULL
+    const char *filter;             // #id, or NULL
+    const char *turn;               // transform, as it was written, or NULL
+    uint32_t stopColor;             // of a <stop>
+    double stopOpacity;
     enum ObjectFit objectFit;       // of a picture in the room it has
     Length objectPlace[2];
     double ratio;                   // of width to height; 0: none
@@ -359,6 +408,11 @@ void styleDocument(Document *document, double width, double height);
 void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
 int updateStyles(Document *document, double width, double height);    // after changes by scripts; whether it has to be laid out again
 void forgetStyles(const Document *document);
+void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
+// For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
+int borrowSheets(Document *document);           // 1: another one's were in use and have to be given back
+void returnSheets(void);
+Style *styleUnder(Node *node, const Style *around, Pool *pool);
 double pixelsOf(Length length, double whole);   // auto is 0
 typedef struct Query Query;                     // a list of selectors
 Query *readQuery(Document *document, const char *text);     // NULL: it is not one
@@ -383,6 +437,8 @@ typedef struct Glyph {
     int left, top, width, height;       // in pixels, from the place on the baseline where it is written
     uint8_t *coverage;
 } Glyph;
+// The lines a letter is made of, in points from its place on the baseline; how many. `pen`: how thick they are.
+int linesOfLetter(const FontChoice *font, unsigned character, double (*lines)[4], int limit, double *pen);
 const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale);   // until the next is asked for
 
 // MARK: Layout (Layout.c)
