@@ -1,6 +1,7 @@
 #ifndef X51_MATH_H
 #define X51_MATH_H
 #define M_PI 3.14159265358979323846
+#ifdef __clang__
 #define HUGE_VAL __builtin_huge_val()
 #define INFINITY __builtin_inff()
 #define NAN __builtin_nanf("")
@@ -8,6 +9,15 @@
 #define isinf(x) __builtin_isinf(x)
 #define isfinite(x) __builtin_isfinite(x)
 #define signbit(x) __builtin_signbit(x)
+#else   // X51's own compiler has none of these
+#define HUGE_VAL (1e308 * 10)
+#define INFINITY HUGE_VAL
+#define NAN (HUGE_VAL - HUGE_VAL)
+static inline int isnan(double x) { return x != x; }
+static inline int isinf(double x) { return x == HUGE_VAL || x == -HUGE_VAL; }
+static inline int isfinite(double x) { return x - x == 0; }
+static inline int signbit(double x) { union { double value; unsigned long bits; } number = { x }; return (int)(number.bits >> 63); }
+#endif
 double fabs(double x);
 double copysign(double x, double sign);
 double floor(double x);

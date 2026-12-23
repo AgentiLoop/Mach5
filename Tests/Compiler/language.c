@@ -1,6 +1,7 @@
 // What a C compiler has to get right, as numbers and texts on the output. It is compiled by clang
 // and by X51's cc, and both programs have to print the same (Tests/Mach5CoreTests/CompilerTests.swift).
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -245,7 +246,16 @@ static void macros(void) {
 
 int later = 35;
 
+// The header says these in another way for each of the two compilers.
+static void kindsOfReals(void) {
+    double values[] = { 0, -0.0, 1.5, -2, INFINITY, -INFINITY, NAN, 1e-310 };
+    for (int index = 0; index < 8; index++) SHOW((isnan(values[index]) != 0) | (isinf(values[index]) != 0) << 1 | (isfinite(values[index]) != 0) << 2);
+    for (int index = 0; index < 6; index++) SHOW(signbit(values[index]) != 0);
+    SHOW(HUGE_VAL == INFINITY);
+}
+
 int main(void) {
+    kindsOfReals();
     numbers();
     registers();
     floating();
