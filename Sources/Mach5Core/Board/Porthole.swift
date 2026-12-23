@@ -125,13 +125,19 @@ public final class PortholeView {
     }
 
     /// Copies what has changed since last time, or everything when the value is not 0. The
-    /// answer has the rectangle; it is empty when the picture has another size than the guest
-    /// expects, and a new one is then on its way.
+    /// answer has the rectangle. While the guest's window changes size the picture has another
+    /// size than it expects: then it gets all of this one, until the new one is there.
     func takePicture(_ request: PortholeMessage, into bus: MemoryBus) {
         var answer = PortholeMessage(.pictureTaken)
         lock.withLock {
             isAnnounced = false
-            guard request.width == pictureWidth, request.height == pictureHeight, pictureWidth > 0 else { return }
+            guard pictureWidth > 0, request.width > 0, request.height > 0 else { return }
+            guard request.width == pictureWidth, request.height == pictureHeight else {
+                guard fitPicture(request, into: bus) else { return }
+                changed = nil
+                answer = PortholeMessage(.pictureTaken, width: request.width, height: request.height)
+                return
+            }
             let box = request.value != 0 ? (left: 0, top: 0, right: pictureWidth, bottom: pictureHeight) : changed
             let bytesPerRow = Int(request.bytesPerRow), start = Int(request.pictureAddress)
             guard let box, bytesPerRow >= pictureWidth * 4, start + bytesPerRow * pictureHeight <= bus.ramSize else { return }
@@ -143,6 +149,24 @@ public final class PortholeView {
             answer = PortholeMessage(.pictureTaken, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top)
         }
         post(answer)
+    }
+
+    /// The picture as it is, from the top left; what it does not reach has the colors of its edges.
+    private func fitPicture(_ request: PortholeMessage, into bus: MemoryBus) -> Bool {
+        let bytesPerRow = Int(request.bytesPerRow), start = Int(request.pictureAddress), rowBytes = pictureWidth * 4, kept = min(request.width, pictureWidth) * 4
+        guard bytesPerRow >= request.width * 4, start + bytesPerRow * request.height <= bus.ramSize else { return false }
+        var row: [UInt8] = []
+        for number in 0..<request.height {
+            if number < pictureHeight {
+                let from = number * rowBytes
+                row.removeAll(keepingCapacity: true)
+                row += picture[from..<from + kept]
+                let edge = picture[from + rowBytes - 4..<from + rowBytes]
+                for _ in 0..<max(0, request.width - pictureWidth) { row += edge }
+            }
+            bus.writeDMA(UInt32(start + number * bytesPerRow), bytes: row[...])
+        }
+        return true
     }
 }
 

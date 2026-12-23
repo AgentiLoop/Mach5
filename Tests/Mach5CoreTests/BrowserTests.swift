@@ -160,6 +160,7 @@ final class BrowserTests: DesktopTestCase {
                 let (kind, body): (String, Data) = switch path {
                 case "/file": ("application/octet-stream\r\nContent-Disposition: attachment; filename=\"some file.bin\"", Self.file)
                 case "/other": ("text/html", Data("<title>Other page</title>".utf8))
+                case "/dark": ("text/html", Data("<title>Dark</title><body style='background: #143c78; color: #a0a0a0'>Some words".utf8))
                 default: ("text/html; charset=utf-8", Data(Self.page.utf8))
                 }
                 if path == "/slow" { Thread.sleep(forTimeInterval: 4) }
@@ -351,6 +352,55 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertEqual(colors(), [0], "X51's picture is not black")
         try wait("the page did not come up", computer) { pane.web.alphaValue == 1 }
         try wait("X51 has no picture", computer) { colors().count > 1 }
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+
+    /// While its window changes size the page is there all the time, if need be as it was before.
+    func testNothingWhiteShowsWhileTheWindowChangesSize() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let glass = Glass(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let window = NSWindow(contentRect: glass.frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = glass
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, glass: glass, remembersVisits: false)
+        try startBrowser(address + "dark", computer)
+        try wait("no page", computer) { try self.windows(computer).contains { $0.title == "Dark" } }
+        let shown = try browser(computer), pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        /// Pixels of X51's own picture, in a part of the page that is there at every size, that are not the page's.
+        func strangers() -> Int {
+            let pixels = part(picture(computer), x: shown.x + 20, y: shown.y + toolbar + 60, width: 240, height: 120)
+            return (0..<pixels.count / 4).filter { abs(Int(pixels[$0 * 4 + 1]) - 0x14) > 12 || abs(Int(pixels[$0 * 4 + 2]) - 0x3C) > 12 || abs(Int(pixels[$0 * 4 + 3]) - 0x78) > 12 }.count
+        }
+        /// Pixels as light as an empty page, wherever the page can be.
+        func blanks() -> Int {
+            let pixels = part(picture(computer), x: shown.x, y: shown.y + toolbar, width: shown.width, height: shown.height - toolbar)
+            return (0..<pixels.count / 4).filter { pixels[$0 * 4 + 1] == 0xF6 && pixels[$0 * 4 + 2] == 0xF8 && pixels[$0 * 4 + 3] == 0xFB || pixels[$0 * 4 + 1 ..< $0 * 4 + 4].allSatisfy { $0 == 0xFF } }.count
+        }
+        try wait("X51 has no picture", computer) { pane.web.alphaValue == 1 && strangers() == 0 }
+        var corner = (x: shown.right - 6, y: shown.bottom - 6), looks = 0, flashes = 0
+        computer.input.movePointer(x: corner.x, y: corner.y)
+        computer.input.button(0, down: true)
+        for step in 0..<90 {
+            let change = step < 30 || step >= 60 ? -9 : 9
+            corner = (corner.x + change, corner.y + change / 2)
+            computer.input.movePointer(x: corner.x, y: corner.y)
+            for _ in 0..<2 {
+                try computer.run(Mach5Computer.coreFrequency / 60)
+                _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.008))
+                looks += 1
+                if strangers() > 0 || blanks() > 2000 { flashes += 1 }
+            }
+        }
+        computer.input.button(0, down: false)
+        XCTAssertEqual(flashes, 0, "of \(looks) looks")
+        try wait("the page did not come back", computer) { !pane.inSight.isEmpty }
+        XCTAssertLessThan(try browser(computer).width, shown.width - 200)
         try press(0x1A, command: true, computer)
         try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
     }

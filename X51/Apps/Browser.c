@@ -72,6 +72,7 @@ static void drawBrowser(Window *shown) {
     if (shown->needsEverything) {
         fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000);
         if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, "No more pages can be opened on this computer.", COLOR_EDGE);
+        finishDrawing();        // the picture comes at once, over this
         takePicture(1);
     } else {
         shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
