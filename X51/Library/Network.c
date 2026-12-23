@@ -8,6 +8,7 @@
 #define NAME_PORT 53
 #define ANSWER_MILLISECONDS 3000
 #define TRY_COUNT 3
+#define WAITING_PORTION 40     // milliseconds
 
 char *x51AddressText(uint32_t address, char text[X51_ADDRESS_TEXT]) {
     snprintf(text, X51_ADDRESS_TEXT, "%u.%u.%u.%u", address >> 24, address >> 16 & 255, address >> 8 & 255, address & 255);
@@ -115,9 +116,18 @@ int x51LookUpName(const char *name, uint32_t *addresses, int capacity) {
 
 // MARK: - Streams
 
+int (*x51WhileWaiting)(void);
+
 int waitForConnection(int connection, uint32_t wanted, int patience) {
     struct X51PollEntry entry = { connection, wanted, 0 };
-    int ready = x51Poll(&entry, 1, patience);
+    int ready;
+    for (;;) {
+        int portion = x51WhileWaiting && patience > WAITING_PORTION ? WAITING_PORTION : patience;
+        ready = x51Poll(&entry, 1, portion);
+        if (ready || portion == patience) break;
+        if (x51WhileWaiting()) return -X51ErrorInterrupted;
+        patience -= portion;
+    }
     if (ready <= 0) return ready ? ready : -X51ErrorTimedOut;
     if (!(entry.ready & X51_POLL_HANGUP) || wanted == X51_POLL_READ) return 0;
     char byte;      // a broken connection reads as what broke it, after what it has left

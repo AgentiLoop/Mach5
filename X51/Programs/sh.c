@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "X51.h"
+#include "X51Screen.h"
 
 static void *mustAllocate(size_t byteCount) {
     void *memory = calloc(1, byteCount);
@@ -925,6 +926,14 @@ static void giveTerminalTo(int processGroup) {
     x51SetTerminalSettings(0, &settings);
 }
 
+// Only the flags: the window may have another size by now.
+static void setTerminalFlags(uint32_t flags) {
+    struct X51TerminalSettings settings;
+    if (x51GetTerminalSettings(0, &settings) < 0) return;
+    settings.flags = flags;
+    x51SetTerminalSettings(0, &settings);
+}
+
 static void becomeChild(int processGroup, int takesTerminal) {
     if (isInteractive) {
         setpgid(0, processGroup);
@@ -941,6 +950,10 @@ static int statusOfChild(int process) {
     int number = WTERMSIG(status);
     if (number != SIGINT && number != SIGPIPE) fprintf(stderr, "%s\n", strsignal(number));
     if (number == SIGINT) { wasInterrupted = 1; }
+    else if (isInteractive && number != SIGPIPE && getenv("TERM")) {    // it may have had the whole screen
+        fputs(X51_SCREEN_RESET, stderr);
+        setTerminalFlags(X51_TERMINAL_LINES | X51_TERMINAL_ECHO | X51_TERMINAL_SIGNALS);
+    }
     return 128 + number;
 }
 
@@ -1177,7 +1190,6 @@ static int runText(const char *text) {
 #define HISTORY_LIMIT 200
 static char *history[HISTORY_LIMIT];
 static int historyCount;
-static struct X51TerminalSettings usualSettings;
 
 static int remember(const char *line) {
     if (!*line || (historyCount && strcmp(history[historyCount - 1], line) == 0)) return 0;
@@ -1339,14 +1351,12 @@ static int readKey(char *key) { int count; do count = read(0, key, 1); while (co
 // A line typed at the terminal, or NULL at the end of input.
 static char *editLine(const char *prompt) {
     static EditedLine line;
-    struct X51TerminalSettings settings;
+    struct X51TerminalSettings usualSettings;
     int historyPosition = historyCount, isFinished = 0;
     line.length = line.cursor = 0;
     line.prompt = prompt;
     if (x51GetTerminalSettings(0, &usualSettings) < 0) return NULL;
-    settings = usualSettings;
-    settings.flags = 0;
-    x51SetTerminalSettings(0, &settings);
+    setTerminalFlags(0);
     writeText(prompt);
     while (!isFinished) {
         char key;
@@ -1372,15 +1382,20 @@ static char *editLine(const char *prompt) {
             break;
         }
         case 27: {
-            char sequence[2];
-            if (readKey(&sequence[0]) != 1 || sequence[0] != '[' || readKey(&sequence[1]) != 1) break;
+            char sequence[2], rest;
+            if (readKey(&sequence[0]) != 1 || (sequence[0] != '[' && sequence[0] != 'O') || readKey(&sequence[1]) != 1) break;
+            if (sequence[0] == 'O') break;
             if (sequence[1] == 'A' && historyPosition > 0) replaceLine(&line, history[--historyPosition]);
             if (sequence[1] == 'B' && historyPosition < historyCount) { historyPosition++; replaceLine(&line, historyPosition < historyCount ? history[historyPosition] : ""); }
             if (sequence[1] == 'C' && line.cursor < line.length) { line.cursor++; writeText("\x1b[C"); }
             if (sequence[1] == 'D' && line.cursor > 0) { line.cursor--; writeText("\b"); }
             if (sequence[1] == 'H') { line.cursor = 0; showLine(&line); }
             if (sequence[1] == 'F') { line.cursor = line.length; showLine(&line); }
-            if (sequence[1] == '3' && readKey(&key) == 1) removeText(&line, line.cursor, line.cursor + 1);
+            if (sequence[1] < '0' || sequence[1] > '9') break;
+            // Keys with a number, and what is held with them, end with a letter or ~.
+            rest = 0;
+            while (readKey(&key) == 1 && key < '@') rest = 1;
+            if (sequence[1] == '3' && key == '~' && !rest) removeText(&line, line.cursor, line.cursor + 1);
             break;
         }
         default:
@@ -1388,7 +1403,7 @@ static char *editLine(const char *prompt) {
         }
     }
     writeText("\n");
-    x51SetTerminalSettings(0, &usualSettings);
+    setTerminalFlags(usualSettings.flags);
     line.text[line.length] = 0;
     return isFinished < 0 ? NULL : line.text;
 }

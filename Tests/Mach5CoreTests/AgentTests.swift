@@ -177,6 +177,51 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(toolResults(try XCTUnwrap(server.requests.last)).first?.hasPrefix("Interrupted by user"), true)
     }
 
+    /// In a Terminal of the desktop the agent has the whole screen.
+    func testItsScreenInATerminal() throws {
+        let server = try ModelServer([
+            Self.calls([("write_file", ["path": "/Home/w/a", "content": "x"])]), Self.says("Then not."),
+            Self.calls([("write_file", ["path": "/Home/w/b", "content": "x"])]), Self.says("Written \u{2713}."),
+            .silence, Self.says("Still here.")
+        ])
+        let computer = try start()
+        _ = try outputInTime(of: "chmod 777 /Home/w", computer)
+        func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<60 { try step(computer) } }
+        func asked(_ count: Int) throws { try wait(until: { server.requests.count == count }, computer); for _ in 0..<100 { try step(computer) } }
+        try type("echo mine; agent -a http://10.0.51.1:\(server.server.port)/v1\n")
+        for _ in 0..<200 { try step(computer) }
+        try type("first\n")
+        try asked(1)
+        try type("n")
+        try asked(2)
+        // The second is sent by itself when the first is done, and its line has two rows.
+        try type("second")
+        computer.input.key(usage: 0x28, down: true, modifiers: 4)
+        computer.input.key(usage: 0x28, down: false, modifiers: 4)
+        try type("line\n")
+        try asked(3)
+        try type("y")
+        try asked(4)
+        try type("wait\n")
+        try asked(5)
+        try press(0x29, computer)       // Escape
+        for _ in 0..<60 { try step(computer) }
+        try type("go on\n")
+        try asked(6)
+        try type("/quit\n")
+        try type("echo mine again\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        let requests = server.requests
+        XCTAssertEqual(toolResults(requests[1]), ["permission denied: user declined `write_file`"])
+        XCTAssertEqual((requests[2]["messages"] as? [JSON])?.last?["content"] as? String, "second\nline")
+        XCTAssertEqual((requests[5]["messages"] as? [JSON])?.last?["content"] as? String, "go on")
+        let files = try outputInTime(of: "ls /Home/w", computer)
+        XCTAssertTrue(files.contains("b\n") && !files.contains("a\n"), files)
+        // The Terminal is as it was before.
+        let text = try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer)
+        XCTAssertTrue(text.contains("\nmine\n") && text.contains("\nmine again\n") && !text.contains("Still here."), text)
+    }
+
     func testALongConversationIsSummarized() throws {
         let server = try ModelServer([Self.says("First answer.", tokens: 90_000), Self.says("They said hello and I answered."), Self.says("Second answer.")])
         let computer = try start()

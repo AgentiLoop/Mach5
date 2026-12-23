@@ -58,6 +58,9 @@ typedef struct {
 int loadFont(Font *font, const char *path);
 // In a cell of the font's own size, as a terminal shows it.
 void drawCell(const Font *font, const Surface *target, int x, int y, unsigned character, uint32_t color);
+// The same for much that is not in the typeface: boxes, blocks, signs, letters with accents
+// (Symbols.c). `paper` is what is under it. 0: nothing was drawn, it does not know the letter.
+int drawSymbol(const Font *font, const Surface *target, int x, int y, uint32_t letter, uint32_t ink, uint32_t paper);
 // Each letter as wide as it is; the width used.
 int drawText(const Font *font, const Surface *target, int x, int y, const char *text, uint32_t color);
 int textWidth(const Font *font, const char *text);

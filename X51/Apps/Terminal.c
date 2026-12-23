@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "Toolkit.h"
+#include "X51Screen.h"
 
 #define TEXT_MARGIN 10
 
@@ -19,28 +20,67 @@ static const Font *cellFont = &smallFont;
 #define MOST_COLUMNS 568    // a window across 5120 pixels
 #define MOST_ROWS 160
 #define KEPT_LINES 1024     // the screen and what has scrolled off it
-#define CELL_COLOR_SHIFT 8  // a cell is a character, its colour, and whether it is reversed
-#define CELL_REVERSED 0x8000u
 
-static uint16_t lines[KEPT_LINES][MOST_COLUMNS];
-static uint16_t shownCells[MOST_ROWS][MOST_COLUMNS];
+// A cell: a letter with its marks, and the colours of the letter and of what is under it. All
+// zeros is an empty one. A colour is 0 for the usual one, or has in its highest byte 1 for one
+// of the 256 of the palette and 2 for red, green and blue.
+typedef struct { uint32_t letter, ink, paper; } Cell;
+#define LETTER_BITS 0x1FFFFFu
+#define SECOND_HALF 0x1FFFFFu       // of a letter two cells wide
+#define MARK_BOLD 0x01000000u
+#define MARK_DIM 0x02000000u
+#define MARK_UNDERLINED 0x04000000u
+#define MARK_REVERSED 0x08000000u
+#define MARK_STRUCK 0x10000000u
+#define MARK_HIDDEN 0x20000000u
+#define MARK_AWAY 0x40000000u       // the caret of a window without the focus
+#define FROM_PALETTE 0x01000000u
+#define FROM_RGB 0x02000000u
+
+static Cell lines[KEPT_LINES][MOST_COLUMNS];
+static Cell otherLines[MOST_ROWS][MOST_COLUMNS];    // the screen of a program that wants all of it
+static Cell shownCells[MOST_ROWS][MOST_COLUMNS];
 static int columnCount = 80, rowCount = 25;
 static int firstLine, cursorColumn, cursorRow, wrapsNext;
 static int scrolledBack;                // lines
-static unsigned style = 7u << CELL_COLOR_SHIFT;
-static int escapeState, escapeValues[8], escapeCount;
+static Cell style;                      // its letter has only marks
+static int regionTop, regionEnd;        // the rows that scroll; regionEnd 0: down to the last
 
-static const uint32_t palette[8] = { 0xFF5C6370, 0xFFFF7B72, 0xFF7EE0A1, 0xFFF2CC60, 0xFF79B8FF, 0xFFD2A8FF, 0xFF76E3EA, 0xFFE8EDF4 };
-#define PAPER 0xFF121A26u
-#define NO_CELL 0xFFFF     // nothing is shown there yet
+typedef struct { int column, row; Cell style; } Place;
+static Place savedPlaces[2], leftPlace; // of each screen, by ESC 7; where the usual screen was left
 
-static uint16_t *lineAt(int row) { return lines[(firstLine + row + KEPT_LINES) % KEPT_LINES]; }
+// What programs have switched on.
+static int usesOther, hidesCaret, wrapsNot, inserts, keepsColumn, hasOtherArrows, marksPastes, isHeldBack, tellsFocus;
+static int mouseMode, hasPlainMouse;    // 0, 1000: presses, 1002: also dragging, 1003: every move; whether its codes are plain text
 
-static void eraseCells(int row, int from, int to) { for (uint16_t *line = lineAt(row); from < to; from++) line[from] = 7u << CELL_COLOR_SHIFT | ' '; }
+static int controller = -1, shellProcess;
+
+static Cell *usualLineAt(int row) { return lines[(firstLine + row + KEPT_LINES) % KEPT_LINES]; }
+static Cell *lineAt(int row) { return usesOther ? otherLines[row] : usualLineAt(row); }
+static int lastRegionRow(void) { return regionEnd ? regionEnd - 1 : rowCount - 1; }
+
+static void eraseCells(int row, int from, int to) {
+    Cell *line = lineAt(row);
+    if (from >= to) return;
+    memset(line + from, 0, (size_t)(to - from) * sizeof *line);
+    for (; style.paper && from < to && from < columnCount; from++) line[from].paper = style.paper;
+}
+
+// Moves what is in the rows from `top` to `last` up, or down if `count` is negative.
+static void scrollRows(int top, int last, int count) {
+    int rows = last - top + 1, distance = count < 0 ? -count : count;
+    if (distance > rows) distance = rows;
+    for (int index = 0; index < rows - distance; index++) {
+        int to = count > 0 ? top + index : last - index;
+        memcpy(lineAt(to), lineAt(count > 0 ? to + distance : to - distance), MOST_COLUMNS * sizeof(Cell));
+    }
+    for (int index = 0; index < distance; index++) eraseCells(count > 0 ? last - index : top + index, 0, MOST_COLUMNS);
+}
 
 static void startNextLine(void) {
     wrapsNext = 0;
-    if (cursorRow < rowCount - 1) { cursorRow++; return; }
+    if (cursorRow != lastRegionRow()) { if (cursorRow < rowCount - 1) cursorRow++; return; }
+    if (usesOther || regionTop || regionEnd) { scrollRows(regionTop, cursorRow, 1); return; }
     firstLine++;
     eraseCells(rowCount - 1, 0, MOST_COLUMNS);
     if (scrolledBack && scrolledBack < KEPT_LINES - rowCount) scrolledBack++; // stay on what is being read
@@ -48,63 +88,285 @@ static void startNextLine(void) {
 
 static int limited(int value, int most) { return value < 0 ? 0 : value > most ? most : value; }
 
-static void finishEscape(char final) {
-    int first = escapeValues[0], amount = first ? first : 1;
+static void goTo(int row, int column) {
+    cursorRow = limited(row, rowCount - 1);
+    cursorColumn = limited(column, columnCount - 1);
     wrapsNext = 0;
+}
+
+static void savePlace(void) { savedPlaces[usesOther] = (Place){ cursorColumn, cursorRow, style }; }
+static void returnToPlace(const Place *place) { goTo(place->row, place->column); style = place->style; }
+
+// The usual screen stays as it is while a program has the other.
+static void switchScreen(int toOther) {
+    if (usesOther == toOther) return;
+    regionTop = regionEnd = scrolledBack = 0;
+    if (toOther) {
+        leftPlace = (Place){ cursorColumn, cursorRow, style };
+        usesOther = 1;
+        for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
+    } else {
+        usesOther = 0;
+        returnToPlace(&leftPlace);
+    }
+}
+
+static void answer(const char *text) { if (controller >= 0) write(controller, text, strlen(text)); }
+
+// MARK: - Escape sequences
+
+enum EscapeState { EscapeNone, EscapeBegun, EscapeValues, EscapeText, EscapeTextEnding, EscapeSkipOne };
+#define MOST_VALUES 24
+static enum EscapeState escapeState;
+static int escapeValues[MOST_VALUES], escapeCount;          // escapeCount: the index of the last
+static uint8_t escapeIsPart[MOST_VALUES];                   // it came after a colon
+static char escapePrefix, escapeBetween;                    // one of <=>?; one of space to /
+static char escapeText[WINDOW_LONGEST_TITLE + 8], keptTitle[WINDOW_LONGEST_TITLE + 1];
+static int escapeTextLength;
+static int wantsBeep;
+
+static void setTitle(const char *title) { if (window) retitleWindow(window, *title ? title : "Terminal"); }
+
+static void finishText(void) {
+    escapeText[escapeTextLength] = 0;
+    if ((escapeText[0] == '0' || escapeText[0] == '2') && escapeText[1] == ';') setTitle(escapeText + 2);
+}
+
+// The colour after a 38 or 48; `index` goes on to its last value.
+static uint32_t readColor(int *index) {
+    int at = *index + 1, isParts = at <= escapeCount && escapeIsPart[at], kind = at <= escapeCount ? escapeValues[at] : 0;
+    int end = at;
+    if (isParts) while (end < escapeCount && escapeIsPart[end + 1]) end++;
+    else end = at + (kind == 2 ? 3 : kind == 5 ? 1 : 0);
+    if (end > escapeCount) end = escapeCount;
+    *index = end;
+    if (kind == 5 && end > at) return FROM_PALETTE | (uint32_t)(escapeValues[at + 1] & 255);
+    if (kind != 2 || end < at + 3) return 0;
+    return FROM_RGB | (uint32_t)(escapeValues[end - 2] & 255) << 16 | (uint32_t)(escapeValues[end - 1] & 255) << 8 | (uint32_t)(escapeValues[end] & 255);
+}
+
+static void setStyle(void) {
+    for (int index = 0; index <= escapeCount; index++) {
+        int value = escapeValues[index];
+        if (escapeIsPart[index]) continue;
+        if (value == 0) style = (Cell){ 0, 0, 0 };
+        else if (value == 1) style.letter |= MARK_BOLD;
+        else if (value == 2) style.letter |= MARK_DIM;
+        else if (value == 4 || value == 21) { if (value == 4 && index < escapeCount && escapeIsPart[index + 1] && !escapeValues[index + 1]) style.letter &= ~MARK_UNDERLINED; else style.letter |= MARK_UNDERLINED; }
+        else if (value == 7) style.letter |= MARK_REVERSED;
+        else if (value == 8) style.letter |= MARK_HIDDEN;
+        else if (value == 9) style.letter |= MARK_STRUCK;
+        else if (value == 22) style.letter &= ~(MARK_BOLD | MARK_DIM);
+        else if (value == 24) style.letter &= ~MARK_UNDERLINED;
+        else if (value == 27) style.letter &= ~MARK_REVERSED;
+        else if (value == 28) style.letter &= ~MARK_HIDDEN;
+        else if (value == 29) style.letter &= ~MARK_STRUCK;
+        else if (value >= 30 && value <= 36) style.ink = FROM_PALETTE | (uint32_t)(value - 30);
+        else if (value == 37 || value == 39) style.ink = 0;     // white is the usual one
+        else if (value >= 40 && value <= 47) style.paper = FROM_PALETTE | (uint32_t)(value - 40);
+        else if (value == 49) style.paper = 0;
+        else if (value >= 90 && value <= 97) style.ink = FROM_PALETTE | (uint32_t)(value - 82);
+        else if (value >= 100 && value <= 107) style.paper = FROM_PALETTE | (uint32_t)(value - 92);
+        else if (value == 38) style.ink = readColor(&index);
+        else if (value == 48) style.paper = readColor(&index);
+        else if (value == 58) readColor(&index);
+    }
+}
+
+static void switchMode(int mode, int isOn) {
+    if (escapePrefix != '?') {
+        if (mode == 4) inserts = isOn;
+        else if (mode == 20) keepsColumn = !isOn;
+        return;
+    }
+    switch (mode) {
+    case 1: hasOtherArrows = isOn; break;
+    case 7: wrapsNot = !isOn; wrapsNext = 0; break;
+    case 25: hidesCaret = !isOn; break;
+    case 47: case 1047: case 1049: switchScreen(isOn); break;
+    case 1048: if (isOn) savePlace(); else returnToPlace(&savedPlaces[usesOther]); break;
+    case 1000: case 1002: case 1003: mouseMode = isOn ? mode : 0; break;
+    case 1004: tellsFocus = isOn; break;
+    case 1006: hasPlainMouse = isOn; break;
+    case 2004: marksPastes = isOn; break;
+    case 2026: isHeldBack = isOn; break;
+    default: break;
+    }
+}
+
+static void resetTerminal(void) {
+    switchScreen(0);
+    hidesCaret = wrapsNot = inserts = keepsColumn = hasOtherArrows = marksPastes = isHeldBack = tellsFocus = mouseMode = hasPlainMouse = regionTop = regionEnd = 0;
+    style = (Cell){ 0, 0, 0 };
+    memset(savedPlaces, 0, sizeof savedPlaces);
+}
+
+static void eraseScreen(int part) {     // 0: from the cursor on, 1: up to it, 2: all
+    if (part == 0) eraseCells(cursorRow, cursorColumn, columnCount);
+    if (part == 1) eraseCells(cursorRow, 0, cursorColumn + 1);
+    for (int row = part == 0 ? cursorRow + 1 : 0; row < (part == 1 ? cursorRow : rowCount); row++) eraseCells(row, 0, columnCount);
+}
+
+// Moves the rest of the line to the right, or to the left if `count` is negative.
+static void shiftCells(int count) {
+    Cell *line = lineAt(cursorRow);
+    int room = columnCount - cursorColumn, distance = limited(count < 0 ? -count : count, room);
+    memmove(line + cursorColumn + (count > 0 ? distance : 0), line + cursorColumn + (count > 0 ? 0 : distance), (size_t)(room - distance) * sizeof *line);
+    if (count > 0) eraseCells(cursorRow, cursorColumn, cursorColumn + distance); else eraseCells(cursorRow, columnCount - distance, columnCount);
+}
+
+static void printLetter(uint32_t letter);
+static uint32_t lastLetter;
+
+static void finishEscape(char final) {
+    int first = escapeValues[0], amount = first ? first : 1, last = lastRegionRow();
+    char text[48];
+    if (escapeBetween) return;                      // the shape of the caret and other things this does not have
+    if (escapePrefix) {
+        if ((final == 'h' || final == 'l') && escapePrefix == '?') for (int index = 0; index <= escapeCount; index++) switchMode(escapeValues[index], final == 'h');
+        else if (final == 'c' && escapePrefix == '>') answer("\x1b[>0;1;0c");
+        return;
+    }
+    if (final != 'm') wrapsNext = 0;
     switch (final) {
-    case 'A': cursorRow = limited(cursorRow - amount, rowCount - 1); break;
-    case 'B': cursorRow = limited(cursorRow + amount, rowCount - 1); break;
-    case 'C': cursorColumn = limited(cursorColumn + amount, columnCount - 1); break;
-    case 'D': cursorColumn = limited(cursorColumn - amount, columnCount - 1); break;
-    case 'H': cursorRow = limited(amount - 1, rowCount - 1); cursorColumn = limited(escapeCount > 0 ? escapeValues[1] - 1 : 0, columnCount - 1); break;
-    case 'J':
-        if (first == 0) eraseCells(cursorRow, cursorColumn, columnCount);
-        for (int row = first == 0 ? cursorRow + 1 : 0; row < rowCount; row++) eraseCells(row, 0, columnCount);
-        break;
+    case 'A': goTo(cursorRow >= regionTop && cursorRow - amount < regionTop ? regionTop : cursorRow - amount, cursorColumn); break;
+    case 'B': case 'e': goTo(cursorRow <= last && cursorRow + amount > last ? last : cursorRow + amount, cursorColumn); break;
+    case 'C': case 'a': goTo(cursorRow, cursorColumn + amount); break;
+    case 'D': goTo(cursorRow, cursorColumn - amount); break;
+    case 'E': goTo(cursorRow + amount, 0); break;
+    case 'F': goTo(cursorRow - amount, 0); break;
+    case 'G': case '`': goTo(cursorRow, amount - 1); break;
+    case 'd': goTo(amount - 1, cursorColumn); break;
+    case 'H': case 'f': goTo(amount - 1, escapeCount > 0 ? escapeValues[1] - 1 : 0); break;
+    case 'I': while (amount-- > 0) cursorColumn = limited((cursorColumn | 7) + 1, columnCount - 1); break;
+    case 'Z': while (amount-- > 0 && cursorColumn) cursorColumn = (cursorColumn - 1) & ~7; break;
+    case 'J': if (first <= 2) eraseScreen(first); break;
     case 'K': eraseCells(cursorRow, first ? 0 : cursorColumn, first == 1 ? cursorColumn + 1 : columnCount); break;
-    case 'm':
-        for (int index = 0; index <= escapeCount; index++) {
-            int value = escapeValues[index];
-            if (value == 0) style = 7u << CELL_COLOR_SHIFT;
-            else if (value == 7) style |= CELL_REVERSED;
-            else if (value >= 30 && value <= 37) style = (style & CELL_REVERSED) | (unsigned)(value - 30) << CELL_COLOR_SHIFT;
-        }
+    case 'L': if (cursorRow >= regionTop && cursorRow <= last) { scrollRows(cursorRow, last, -amount); cursorColumn = 0; } break;
+    case 'M': if (cursorRow >= regionTop && cursorRow <= last) { scrollRows(cursorRow, last, amount); cursorColumn = 0; } break;
+    case 'S': scrollRows(regionTop, last, amount); break;
+    case 'T': scrollRows(regionTop, last, -amount); break;
+    case '@': shiftCells(amount); break;
+    case 'P': shiftCells(-amount); break;
+    case 'X': eraseCells(cursorRow, cursorColumn, limited(cursorColumn + amount, columnCount)); break;
+    case 'b': for (amount = limited(amount, columnCount * rowCount); lastLetter && amount > 0; amount--) printLetter(lastLetter); break;
+    case 'r': {
+        int end = escapeCount > 0 && escapeValues[1] ? limited(escapeValues[1], rowCount) : rowCount;
+        if (amount >= end) break;
+        regionTop = amount - 1;
+        regionEnd = end == rowCount ? 0 : end;
+        goTo(0, 0);
+        break;
+    }
+    case 's': savePlace(); break;
+    case 'u': returnToPlace(&savedPlaces[usesOther]); break;
+    case 'm': setStyle(); break;
+    case 'h': case 'l': for (int index = 0; index <= escapeCount; index++) switchMode(escapeValues[index], final == 'h'); break;
+    case 'c': if (!first) answer("\x1b[?62;22c"); break;
+    case 'n':
+        if (first == 5) answer("\x1b[0n");
+        if (first == 6) { snprintf(text, sizeof text, "\x1b[%d;%dR", cursorRow + 1, cursorColumn + 1); answer(text); }
+        break;
+    case 't':
+        if (first == 18) { snprintf(text, sizeof text, "\x1b[8;%d;%dt", rowCount, columnCount); answer(text); }
+        else if (first == 22 && window) strlcpy(keptTitle, window->title, sizeof keptTitle);
+        else if (first == 23 && keptTitle[0]) setTitle(keptTitle);
         break;
     default: break;
     }
 }
 
-static int wantsBeep;
+// The one after ESC.
+static void startEscape(unsigned char byte) {
+    escapeState = EscapeNone;
+    switch (byte) {
+    case '[':
+        escapeState = EscapeValues;
+        escapeCount = 0;
+        escapePrefix = escapeBetween = 0;
+        memset(escapeValues, 0, sizeof escapeValues);
+        memset(escapeIsPart, 0, sizeof escapeIsPart);
+        break;
+    case ']': escapeState = EscapeText; escapeTextLength = 0; break;
+    case 'P': case 'X': case '^': case '_': escapeState = EscapeText; escapeTextLength = 1; escapeText[0] = 0; break;    // for no one here
+    case '(': case ')': case '*': case '+': case '#': case '%': case ' ': escapeState = EscapeSkipOne; break;
+    case '7': savePlace(); break;
+    case '8': returnToPlace(&savedPlaces[usesOther]); break;
+    case 'D': startNextLine(); break;
+    case 'E': cursorColumn = 0; startNextLine(); break;
+    case 'M': wrapsNext = 0; if (cursorRow == regionTop) scrollRows(regionTop, lastRegionRow(), -1); else if (cursorRow) cursorRow--; break;
+    case 'c': resetTerminal(); goTo(0, 0); eraseScreen(2); setTitle(""); break;
+    default: break;
+    }
+}
+
+static void readValues(unsigned char byte) {
+    if (byte >= '0' && byte <= '9') { if (escapeValues[escapeCount] < 10000) escapeValues[escapeCount] = escapeValues[escapeCount] * 10 + byte - '0'; }
+    else if (byte == ';' || byte == ':') { if (escapeCount < MOST_VALUES - 1) escapeIsPart[++escapeCount] = byte == ':'; }
+    else if (byte >= '<' && byte <= '?') escapePrefix = (char)byte;
+    else if (byte >= ' ' && byte <= '/') escapeBetween = (char)byte;
+    else if (byte >= 0x40) { escapeState = EscapeNone; finishEscape((char)byte); }
+}
+
+// MARK: - Printing
+
+static void printLetter(uint32_t letter) {
+    int width = x51LetterWidth(letter);
+    if (!width) return;                 // accents on their own have no place here
+    if (wrapsNext || (width == 2 && cursorColumn == columnCount - 1 && !wrapsNot)) { cursorColumn = 0; startNextLine(); }
+    if (inserts) shiftCells(width);
+    lastLetter = letter;
+    Cell *cell = lineAt(cursorRow) + cursorColumn;
+    // Half a letter does not stay.
+    if ((cell->letter & LETTER_BITS) == SECOND_HALF && cursorColumn) cell[-1].letter = 0;
+    if (cursorColumn + width < columnCount && (cell[width].letter & LETTER_BITS) == SECOND_HALF) cell[width].letter = 0;
+    *cell = (Cell){ style.letter | (letter == ' ' ? 0 : letter), style.ink, style.paper };
+    if (width == 2 && cursorColumn + 1 < columnCount) { cell[1] = *cell; cell[1].letter = style.letter | SECOND_HALF; }
+    cursorColumn += width;
+    if (cursorColumn >= columnCount) { cursorColumn = columnCount - 1; wrapsNext = !wrapsNot; }
+}
 
 static void printByte(unsigned char byte) {
-    if (escapeState == 1) {
-        escapeState = byte == '[' ? 2 : 0;
-        escapeCount = 0;
-        memset(escapeValues, 0, sizeof escapeValues);
+    static char letterBytes[5];
+    static int letterLength, letterWanted;
+    switch (escapeState) {
+    case EscapeNone: break;
+    case EscapeBegun: startEscape(byte); return;
+    case EscapeSkipOne: escapeState = EscapeNone; return;
+    case EscapeText:
+        if (byte == 7) { finishText(); escapeState = EscapeNone; }
+        else if (byte == 27) escapeState = EscapeTextEnding;
+        else if (byte == 24 || byte == 26) escapeState = EscapeNone;
+        else if (escapeTextLength < (int)sizeof escapeText - 1) escapeText[escapeTextLength++] = (char)byte;
         return;
+    case EscapeTextEnding: finishText(); escapeState = EscapeNone; if (byte != '\\') startEscape(byte); return;
+    case EscapeValues: if (byte == 24 || byte == 26) escapeState = EscapeNone; else if (byte == 27) escapeState = EscapeBegun; else if (byte >= ' ') { readValues(byte); return; } else break; return;
     }
-    if (escapeState == 2) {
-        if (byte >= '0' && byte <= '9') { if (escapeValues[escapeCount] < 1000) escapeValues[escapeCount] = escapeValues[escapeCount] * 10 + byte - '0'; return; }
-        if (byte == ';') { if (escapeCount < 7) escapeCount++; return; }
-        if (byte < 0x40) return;
-        escapeState = 0;
-        finishEscape((char)byte);
-        return;
-    }
+    if (letterLength && (byte & 0xC0) != 0x80) { letterLength = 0; printLetter(0xFFFD); }
     switch (byte) {
-    case 27: escapeState = 1; return;
+    case 27: escapeState = EscapeBegun; return;
     case 7: wantsBeep = 1; return;
-    case '\n': cursorColumn = 0; startNextLine(); return;
+    case '\n': if (!keepsColumn) cursorColumn = 0; startNextLine(); return;
     case '\r': cursorColumn = 0; wrapsNext = 0; return;
     case '\b': if (cursorColumn) cursorColumn--; wrapsNext = 0; return;
     case '\t': cursorColumn = limited((cursorColumn | 7) + 1, columnCount - 1); return;
     default: break;
     }
-    if (byte < 32 || byte == 127 || (byte & 0xC0) == 0x80) return;
-    if (byte > 127) byte = '?';         // Meridian has no letters beyond ASCII yet
-    if (wrapsNext) { cursorColumn = 0; startNextLine(); }
-    lineAt(cursorRow)[cursorColumn] = (uint16_t)(style | byte);
-    if (cursorColumn == columnCount - 1) wrapsNext = 1; else cursorColumn++;
+    if (byte < 32 || byte == 127) return;
+    if (byte < 0x80) { printLetter(byte); return; }
+    if (byte >= 0xC0) {
+        letterBytes[0] = (char)byte;
+        letterLength = 1;
+        letterWanted = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : 2;
+        return;
+    }
+    if (!letterLength) return;
+    letterBytes[letterLength++] = (char)byte;
+    if (letterLength < letterWanted) return;
+    letterBytes[letterLength] = 0;
+    letterLength = 0;
+    const char *text = letterBytes;
+    printLetter(x51ReadLetter(&text));
 }
 
 // MARK: - What is kept for the next time
@@ -117,7 +379,6 @@ static void printByte(unsigned char byte) {
 #define KEEP_MILLISECONDS 250       // looked at so often; kept once nothing has come since the last look
 #define KEEP_LOOKS 8                // or after so many, if something always comes
 
-static int controller = -1, shellProcess;
 static int terminalNumber;
 static int isTextStale, hasJustChanged, looksWaited;
 
@@ -144,18 +405,39 @@ static void forgetText(void) {
 
 static void noteChange(void) { isTextStale = hasJustChanged = 1; }
 
-static void writeLine(FILE *file, const uint16_t *line) {
-    const unsigned usual = 7u << CELL_COLOR_SHIFT;
-    unsigned written = usual;
+static void writeColor(FILE *file, uint32_t color, int kind) {      // kind 3: ink, 4: paper
+    unsigned value = color & 0xFFFFFF;
+    if (color & FROM_RGB) fprintf(file, ";%d8;2;%u;%u;%u", kind, value >> 16, value >> 8 & 255, value & 255);
+    else if (color & FROM_PALETTE) fprintf(file, value < 8 ? ";%d%u" : ";%d8;5;%u", kind, value);
+    else if (kind == 3) fputs(";37", file);
+}
+
+static void writeStyle(FILE *file, const Cell *cell) {
+    static const struct { uint32_t mark; int number; } marks[] = { { MARK_BOLD, 1 }, { MARK_DIM, 2 }, { MARK_UNDERLINED, 4 }, { MARK_REVERSED, 7 }, { MARK_HIDDEN, 8 }, { MARK_STRUCK, 9 } };
+    fputs("\x1b[0", file);
+    for (size_t index = 0; index < sizeof marks / sizeof marks[0]; index++) if (cell->letter & marks[index].mark) fprintf(file, ";%d", marks[index].number);
+    writeColor(file, cell->ink, 3);
+    writeColor(file, cell->paper, 4);
+    fputc('m', file);
+}
+
+static void writeLine(FILE *file, const Cell *line) {
+    Cell written = { 0, 0, 0 };
     int length = MOST_COLUMNS;
-    while (length && line[length - 1] == (usual | ' ')) length--;
+    while (length && !line[length - 1].letter && !line[length - 1].paper) length--;
     for (int column = 0; column < length; column++) {
-        unsigned cellStyle = line[column] & ~0xFFu;
-        if (cellStyle != written) fprintf(file, "\x1b[0;%s3%um", cellStyle & CELL_REVERSED ? "7;" : "", cellStyle >> CELL_COLOR_SHIFT & 7);
-        written = cellStyle;
-        fputc(line[column] & 0xFF ? line[column] & 0xFF : ' ', file);
+        const Cell *cell = &line[column];
+        uint32_t letter = cell->letter & LETTER_BITS;
+        char bytes[5];
+        if (letter == SECOND_HALF) continue;
+        if ((cell->letter & ~LETTER_BITS) != written.letter || cell->ink != written.ink || cell->paper != written.paper) {
+            written = (Cell){ cell->letter & ~LETTER_BITS, cell->ink, cell->paper };
+            writeStyle(file, &written);
+        }
+        x51WriteLetter(letter ? letter : ' ', bytes);
+        fputs(bytes, file);
     }
-    fputs(written == usual ? "\n" : "\x1b[0m\n", file);
+    fputs(!written.letter && !written.ink && !written.paper ? "\n" : "\x1b[0m\n", file);
 }
 
 // Written beside the old one and moved over it, so that there is always a whole one.
@@ -173,8 +455,8 @@ static void keepText(void) {
     // The next shell writes a prompt of its own: one that waits for a command is left out.
     struct X51TerminalSettings settings;
     int isAtPrompt = x51GetTerminalSettings(controller, &settings) == 0 && settings.flags == 0 && settings.foregroundGroup == shellProcess;
-    int end = cursorRow + (!isAtPrompt && cursorColumn > 0), before = limited(firstLine, KEPT_LINES - rowCount);
-    for (int row = -before; row < end; row++) writeLine(file, lineAt(row));
+    int column = usesOther ? leftPlace.column : cursorColumn, end = (usesOther ? leftPlace.row : cursorRow) + (!isAtPrompt && column > 0), before = limited(firstLine, KEPT_LINES - rowCount);
+    for (int row = -before; row < end; row++) writeLine(file, usualLineAt(row));
     int hasFailed = ferror(file);
     if (fclose(file) != 0) hasFailed = 1;
     snprintf(shape, sizeof shape, "%d %d %d", columnCount, rowCount, limited(end, rowCount - 1));
@@ -194,9 +476,9 @@ static int bringTextBack(void) {
     shape[length] = 0;
     int columns = (int)strtol(rest, &rest, 10), rows = (int)strtol(rest, &rest, 10), lastRow = (int)strtol(rest, &rest, 10);
     rowCount = rows < 4 ? 4 : limited(rows, MOST_ROWS);
-    for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
     columnCount = MOST_COLUMNS;     // no line is broken anew
     for (int character; (character = fgetc(file)) != EOF;) printByte((unsigned char)character);
+    resetTerminal();
     fclose(file);
     columnCount = columns < 20 ? 20 : limited(columns, MOST_COLUMNS);
     // What had left the screen stays off it, as after Clear.
@@ -233,28 +515,84 @@ static void prepareKeeping(const char *wantedNumber) {
 
 // MARK: - Showing it
 
+#define PAPER 0xFF121A26u
 static int caretIsOn = 1;
 
+static uint32_t colorOf(uint32_t color, uint32_t usual) {
+    static const uint32_t first[16] = { 0xFF5C6370, 0xFFFF7B72, 0xFF7EE0A1, 0xFFF2CC60, 0xFF79B8FF, 0xFFD2A8FF, 0xFF76E3EA, 0xFFE8EDF4,
+                                        0xFF7D8590, 0xFFFFA198, 0xFFA5F0BE, 0xFFFFE08A, 0xFFA5D0FF, 0xFFE2C5FF, 0xFFA5F3F7, 0xFFFFFFFF };
+    static const uint8_t steps[6] = { 0, 95, 135, 175, 215, 255 };
+    uint32_t value = color & 0xFFFFFF;
+    if (color & FROM_RGB) return 0xFF000000u | value;
+    if (!(color & FROM_PALETTE)) return usual;
+    if (value < 16) return first[value];
+    if (value >= 232) return 0xFF000000u | (8 + (value - 232) * 10) * 0x010101u;
+    value -= 16;
+    return 0xFF000000u | (uint32_t)steps[value / 36] << 16 | (uint32_t)steps[value / 6 % 6] << 8 | steps[value % 6];
+}
+
+static uint32_t halfway(uint32_t left, uint32_t right) { return ((left >> 1) & 0x7F7F7F7F) + ((right >> 1) & 0x7F7F7F7F) + 0x80000000u; }
+
+static void colorsOf(const Cell *cell, uint32_t *ink, uint32_t *paper) {
+    *ink = colorOf(cell->ink, 0xFFE8EDF4);
+    *paper = cell->paper == FROM_PALETTE ? 0xFF05080Du : colorOf(cell->paper, PAPER);     // black is grey only as ink
+    if (cell->letter & MARK_REVERSED) { uint32_t other = *ink; *ink = *paper; *paper = cell->letter & MARK_AWAY ? 0xFF6B7789 : other; }
+    if (cell->letter & MARK_DIM) *ink = halfway(*ink, *paper);
+}
+
+static void drawLetter(const Surface *surface, int x, int y, const Cell *cell, int isWide) {
+    uint32_t letter = cell->letter & LETTER_BITS, ink, paper;
+    const int width = cellFont->cellWidth << isWide, height = cellFont->cellHeight;
+    colorsOf(cell, &ink, &paper);
+    if (cell->letter & MARK_UNDERLINED) fill(surface, x, y + height - 2, width, 1, ink);
+    if (cell->letter & MARK_STRUCK) fill(surface, x, y + height / 2, width, 1, ink);
+    if (!letter || letter == SECOND_HALF || cell->letter & MARK_HIDDEN) return;
+    if (letter < 127) {
+        const Font *font = cell->letter & MARK_BOLD && cellFont == &smallFont ? &boldFont : cellFont;
+        drawCell(font, surface, x, y, letter, ink);
+        if (cell->letter & MARK_BOLD && font == cellFont) { setClip((Rectangle){ x, y, width, height }); drawCell(font, surface, x + 1, y, letter, ink); clearClip(); }
+    } else if (isWide || !drawSymbol(cellFont, surface, x, y, letter, ink, paper)) {
+        if (!isWide) { drawCell(cellFont, surface, x, y, '?', ink); return; }
+        fill(surface, x + 2, y + 3, width - 4, height - 6, ink);        // a letter Meridian does not have
+        fill(surface, x + 3, y + 4, width - 6, height - 8, paper);
+    }
+}
+
+static int isSameCell(const Cell *left, const Cell *right) { return left->letter == right->letter && left->ink == right->ink && left->paper == right->paper; }
+
 static void drawTerminal(Window *shown) {
-    int firstRow = rowCount, lastRow = -1;
+    int firstRow = rowCount, lastRow = -1, hasCaret = (caretIsOn || !shown->isFocused) && !scrolledBack && !hidesCaret;
     if (shown->needsEverything) {
         fill(&shown->surface, 0, 0, shown->width, shown->height, PAPER);
-        for (int row = 0; row < MOST_ROWS; row++) for (int column = 0; column < MOST_COLUMNS; column++) shownCells[row][column] = NO_CELL;
+        memset(shownCells, 0xFF, sizeof shownCells);        // nothing is shown there yet
     }
     for (int row = 0; row < rowCount; row++) {
-        const uint16_t *line = lineAt(row - scrolledBack);
+        static uint8_t isNew[MOST_COLUMNS + 1];
+        const Cell *line = lineAt(row - scrolledBack);
+        Cell *drawn = shownCells[row];
+        int y = TEXT_MARGIN + row * cellFont->cellHeight, hasNew = 0, start = 0;
+        uint32_t startPaper = 0;
         for (int column = 0; column < columnCount; column++) {
-            unsigned cell = line[column];
-            if ((caretIsOn || !shown->isFocused) && !scrolledBack && row == cursorRow && column == cursorColumn) cell ^= CELL_REVERSED;
-            if (cell == shownCells[row][column]) continue;
-            shownCells[row][column] = (uint16_t)cell;
-            if (row < firstRow) firstRow = row;
-            lastRow = row;
-            uint32_t ink = palette[cell >> CELL_COLOR_SHIFT & 7], paper = PAPER;
-            if (cell & CELL_REVERSED) { paper = shown->isFocused ? ink : 0xFF6B7789; ink = PAPER; }
-            int x = TEXT_MARGIN + column * cellFont->cellWidth, y = TEXT_MARGIN + row * cellFont->cellHeight;
-            fill(&shown->surface, x, y, cellFont->cellWidth, cellFont->cellHeight, paper);
-            drawCell(cellFont, &shown->surface, x, y, cell & 0xFF, ink);
+            Cell cell = line[column];
+            if (hasCaret && row == cursorRow && column == cursorColumn) cell.letter ^= shown->isFocused ? MARK_REVERSED : MARK_REVERSED | MARK_AWAY;
+            isNew[column] = !isSameCell(&cell, &drawn[column]);
+            if (isNew[column]) { drawn[column] = cell; hasNew = 1; }
+        }
+        if (!hasNew) continue;
+        if (row < firstRow) firstRow = row;
+        lastRow = row;
+        // Both halves of a letter are drawn together.
+        for (int column = 1; column < columnCount; column++) if ((drawn[column].letter & LETTER_BITS) == SECOND_HALF && (isNew[column] || isNew[column - 1])) isNew[column] = isNew[column - 1] = 1;
+        isNew[columnCount] = 0;
+        for (int column = 0, isRunning = 0; column <= columnCount; column++) {     // what is under them first, in one piece where it is the same
+            uint32_t ink, paper = 0;
+            if (isNew[column]) colorsOf(&drawn[column], &ink, &paper);
+            if (isRunning && (!isNew[column] || paper != startPaper)) { fill(&shown->surface, TEXT_MARGIN + start * cellFont->cellWidth, y, (column - start) * cellFont->cellWidth, cellFont->cellHeight, startPaper); isRunning = 0; }
+            if (isNew[column] && !isRunning) { start = column; startPaper = paper; isRunning = 1; }
+        }
+        for (int column = 0; column < columnCount; column++) {
+            int isWide = column + 1 < columnCount && (drawn[column + 1].letter & LETTER_BITS) == SECOND_HALF;
+            if (isNew[column] && (drawn[column].letter & LETTER_BITS) != SECOND_HALF) drawLetter(&shown->surface, TEXT_MARGIN + column * cellFont->cellWidth, y, &drawn[column], isWide);
         }
     }
     if (!shown->needsEverything) shown->changed = (Rectangle){ 0, TEXT_MARGIN + firstRow * cellFont->cellHeight, shown->width, (lastRow - firstRow + 1) * cellFont->cellHeight };
@@ -278,11 +616,15 @@ static void takeNewSize(Window *shown) {
     int newRows = (shown->height - 2 * TEXT_MARGIN) / cellFont->cellHeight;
     columnCount = (shown->width - 2 * TEXT_MARGIN) / cellFont->cellWidth;
     // The line being typed on stays in sight; a taller window shows lines from before.
-    if (cursorRow >= newRows) { firstLine += cursorRow - newRows + 1; cursorRow = newRows - 1; }
+    int *usualRow = usesOther ? &leftPlace.row : &cursorRow;
+    if (*usualRow >= newRows) { firstLine += *usualRow - newRows + 1; *usualRow = newRows - 1; }
     for (int row = rowCount; row < newRows; row++) {
-        if (firstLine > 0) { firstLine--; cursorRow++; } else eraseCells(row, 0, MOST_COLUMNS);
+        if (firstLine > 0) { firstLine--; *usualRow += 1; } else memset(usualLineAt(row), 0, sizeof lines[0]);
+        memset(otherLines[row], 0, sizeof otherLines[row]);
     }
     rowCount = newRows;
+    regionTop = regionEnd = 0;
+    cursorRow = limited(cursorRow, rowCount - 1);
     cursorColumn = limited(cursorColumn, columnCount - 1);
     wrapsNext = scrolledBack = 0;
     tellShellTheSize();
@@ -306,6 +648,8 @@ static void startShell(void) {
         goToLastDirectory();
         keptPath(path, ".directory");
         setenv("X51_DIRECTORY_FILE", path, 1);
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
         execve("/System/Programs/sh", (char *[]){ "sh", NULL }, environ);
         perror("/System/Programs/sh");
         _exit(1);
@@ -327,22 +671,93 @@ static void readShell(int descriptor) {
     noteChange();
     if (wantsBeep) { beep(); wantsBeep = 0; }       // once for all of them
     caretIsOn = 1;
-    redrawWindow(window);
+    if (!isHeldBack) redrawWindow(window);          // or a program is in the middle of something
 }
 
-// MARK: - Keys and the wheel
+// MARK: - Keys and the mouse
+
+static int pointerColumn, pointerRow, heldButton = -1;
+
+// xterm's codes: the button, 32 for a move, 64 for the wheel.
+static void tellMouse(int code, int isRelease) {
+    char text[32];
+    if (hasPlainMouse) snprintf(text, sizeof text, "\x1b[<%d;%d;%d%c", code, pointerColumn + 1, pointerRow + 1, isRelease ? 'm' : 'M');
+    else if (pointerColumn > 222 || pointerRow > 222) return;
+    else snprintf(text, sizeof text, "\x1b[M%c%c%c", 32 + (isRelease ? 3 : code), 33 + pointerColumn, 33 + pointerRow);
+    answer(text);
+}
+
+static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    static const int numbers[3] = { 0, 2, 1 };      // the right one is the second here
+    int column = limited((x - TEXT_MARGIN) / cellFont->cellWidth, columnCount - 1), row = limited((y - TEXT_MARGIN) / cellFont->cellHeight, rowCount - 1);
+    if (kind == WindowPointerLeft) return;
+    int hasMoved = column != pointerColumn || row != pointerRow;
+    pointerColumn = column;
+    pointerRow = row;
+    if (!mouseMode) { heldButton = -1; return; }
+    if (kind == WindowPointerMoved) {
+        if (hasMoved && (mouseMode == 1003 || (mouseMode == 1002 && heldButton >= 0))) tellMouse(32 + (heldButton < 0 ? 3 : heldButton), 0);
+    } else if (button < 3) {
+        heldButton = kind == WindowButtonDown ? numbers[button] : -1;
+        tellMouse(numbers[button], kind == WindowButtonUp);
+    }
+}
+
+static void changeFocus(Window *shown) {
+    if (tellsFocus) answer(shown->isFocused ? "\x1b[I" : "\x1b[O");
+    redrawWindow(shown);
+}
 
 static void scrollBy(Window *shown, int lineCount) {
+    if (mouseMode || usesOther) {       // the program scrolls; one that has no use for the mouse gets arrows
+        for (int count = limited(lineCount < 0 ? -lineCount : lineCount, 10); count > 0; count--) {
+            if (mouseMode) tellMouse(lineCount < 0 ? 64 : 65, 0);
+            else answer(lineCount < 0 ? (hasOtherArrows ? "\x1bOA" : "\x1b[A") : hasOtherArrows ? "\x1bOB" : "\x1b[B");
+        }
+        return;
+    }
     int available = firstLine < KEPT_LINES - rowCount ? firstLine : KEPT_LINES - rowCount;
     scrolledBack = limited(scrolledBack - lineCount, available);
     redrawWindow(shown);
 }
 
+// Keys that are no letters, with what is held: 0 if it is another.
+static int codeForKey(uint32_t usage, uint32_t modifiers, char text[16]) {
+    static const char letters[] = "HFCDBA";         // Home, End, right, left, down, up
+    static const uint8_t numbers[12] = { 0, 0, 0, 0, 15, 17, 18, 19, 20, 21, 23, 24 };
+    int held = 1 + (modifiers & X51_MODIFIER_SHIFT ? 1 : 0) + (modifiers & X51_MODIFIER_OPTION ? 2 : 0) + (modifiers & X51_MODIFIER_CONTROL ? 4 : 0);
+    int number = usage == 0x49 ? 2 : usage == 0x4C ? 3 : usage == 0x4B ? 5 : usage == 0x4E ? 6 : 0;
+    char letter = usage == 0x4A ? letters[0] : usage == 0x4D ? letters[1] : usage >= 0x4F && usage <= 0x52 ? letters[usage - 0x4F + 2] : 0;
+    if (modifiers & X51_MODIFIER_COMMAND) return 0;
+    if (usage == 0x2B && modifiers & X51_MODIFIER_SHIFT) return snprintf(text, 16, "\x1b[Z");
+    if (usage >= 0x3A && usage <= 0x3D) {
+        letter = (char)('P' + usage - 0x3A);
+        if (held == 1) return snprintf(text, 16, "\x1bO%c", letter);
+    }
+    if (usage >= 0x3E && usage <= 0x45) number = numbers[usage - 0x3A];
+    if (letter && held > 1) return snprintf(text, 16, "\x1b[1;%d%c", held, letter);
+    if (letter) return snprintf(text, 16, "\x1b%c%c", hasOtherArrows ? 'O' : '[', letter);
+    if (number && held > 1) return snprintf(text, 16, "\x1b[%d;%d~", number, held);
+    return number ? snprintf(text, 16, "\x1b[%d~", number) : 0;
+}
+
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
-    char text[8];
-    if (usage == 0x4B || usage == 0x4E) { scrollBy(shown, usage == 0x4B ? -(rowCount - 1) : rowCount - 1); return; }
-    int count = textForKey(usage, modifiers, text);
-    if (!count) return;
+    char text[16];
+    if ((usage == 0x4B || usage == 0x4E) && !usesOther) { scrollBy(shown, usage == 0x4B ? -(rowCount - 1) : rowCount - 1); return; }
+    int count = codeForKey(usage, modifiers, text);
+    if (!count) {
+        int hasOption = (modifiers & X51_MODIFIER_OPTION) != 0;
+        text[0] = 27;
+        count = textForKey(usage, modifiers, text + hasOption);
+        if (!count) return;
+        if (modifiers & X51_MODIFIER_CONTROL && count == 1) {
+            char *key = text + hasOption;
+            if (*key == ' ' || *key == '@') *key = 0;
+            else if (*key == '-' || *key == '/') *key = 31;
+            else if ((*key >= '[' && *key <= '_')) *key &= 31;
+        }
+        count += hasOption;
+    }
     scrolledBack = 0;
     write(controller, text, (size_t)count);
 }
@@ -392,7 +807,12 @@ static void takeSettings(void) {
 static void pasteText(MenuItem *item) {
     int length;
     char *text = readClipboard(&length);
+    if (text && marksPastes) {
+        for (int index = 0; index < length; index++) if (text[index] == 27) text[index] = ' ';     // or it could end the mark itself
+        answer("\x1b[200~");
+    }
     if (text) write(controller, text, (size_t)length);
+    if (text && marksPastes) answer("\x1b[201~");
     free(text);
 }
 
@@ -414,7 +834,6 @@ static void prepareMenu(void) {
 int main(int count, char **arguments) {
     startApplication("Terminal");
     prepareKeeping(count > 1 ? arguments[1] : NULL);
-    for (int row = 0; row < rowCount; row++) eraseCells(row, 0, MOST_COLUMNS);
     const Font *font = bringTextBack() && systemSettings.hasLargeText ? &textFont : &smallFont;
     window = createWindow("Terminal", 2 * TEXT_MARGIN + columnCount * font->cellWidth, 2 * TEXT_MARGIN + rowCount * font->cellHeight, WindowStyleResizable);
     char argument[16] = "";         // the first is started without one, as from the dock
@@ -427,7 +846,8 @@ int main(int count, char **arguments) {
     window->resized = takeNewSize;
     window->keyPressed = pressKey;
     window->scrolled = scrollBy;
-    window->focusChanged = redrawWindow;
+    window->pointerEvent = usePointer;
+    window->focusChanged = changeFocus;
     window->dropped = takeFiles;
     prepareMenu();
     startShell();

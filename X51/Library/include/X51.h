@@ -46,6 +46,9 @@ int x51LoadDriver(const char *path);
 int x51RemoveDriver(const char *name);
 int x51DriverAt(uint32_t index, struct X51DriverInformation *information);  // 1, or 0 past the last
 int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags);   // flags: X51_OPEN_NONBLOCKING or 0
+// If a program sets it, it is called about 25 times a second while a connection keeps the program
+// waiting, so that it can go on with other things; if it answers anything but 0 the waiting ends.
+extern int (*x51WhileWaiting)(void);
 int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument);
 
 int x51Random(void *memory, size_t byteCount);      // bytes nobody can guess, from /dev/random: 0 or an error

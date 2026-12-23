@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #include "X51.h"
 #include "X51Http.h"
 #include "X51Json.h"
+#include "X51Screen.h"
 #include "X51Secure.h"
 
 #define TURN_LIMIT 50               // answers of the model to one request
@@ -34,7 +36,7 @@ static const char systemPrompt[] =
     "of its own; it is not Linux, and only what is described here is there. "
     "Use the tools to inspect and change files and to run commands in the current working directory. "
     "Be concise. Prefer acting over asking. When the task is complete, reply with a short summary. "
-    "The terminal shows plain ASCII only: write plain text, without Markdown and without other characters.\n"
+    "The terminal shows plain text: write without Markdown. Beyond ASCII it has only accented Latin letters, box drawings and common signs, no emoji.\n"
     "The shell is X51's own sh. It has pipelines, redirection, &&, ||, if, while, for, case, functions and $(( )), but no here-documents, arrays or [[ ]]. "
     "The commands are in /System/Programs: list that folder to see which there are. The user's files are in /Home. ";
 
@@ -51,6 +53,21 @@ static void *mustHave(void *memory) {
     return memory;
 }
 static char *copyOf(const char *text) { return mustHave(strdup(text ? text : "")); }
+
+enum Tone { ToneAnswer, ToneUser, ToneTool, ToneDetail, ToneQuiet, ToneProblem };
+static void sayBytes(enum Tone tone, const char *bytes, size_t count);
+static void say(enum Tone tone, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void say(enum Tone tone, const char *format, ...) {
+    char text[2048];
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(text, sizeof text, format, arguments);
+    va_end(arguments);
+    sayBytes(tone, text, length < (int)sizeof text ? (size_t)length : sizeof text - 1);
+}
+// Looks after the keys and the screen while something else goes on. Whether that should stop.
+static int tend(void);
+static int isFullScreen;
 
 // MARK: - The conversation
 
@@ -194,7 +211,7 @@ static void takeWords(Answer *answer, Part *part, const char *words) {
     if (!words || !*words) return;
     x51AddText(&part->text, words);
     answer->hasShown = 1;
-    if (answer->isShown) { fputs(words, stdout); fflush(stdout); }
+    if (answer->isShown) sayBytes(ToneAnswer, words, strlen(words));
 }
 
 static void takeProblem(Answer *answer, const X51Json *error) {
@@ -279,7 +296,7 @@ static int takeBytes(void *context, const char *bytes, size_t count) {
         }
         x51ClearText(&answer->line);
     }
-    return wasInterrupted;
+    return tend();
 }
 
 static int takeWhole(void *context, const char *bytes, size_t count) { x51AddBytes(context, bytes, count); return wasInterrupted || ((X51Text *)context)->length > LARGEST_FILE; }
@@ -528,9 +545,10 @@ static int runCommand(const char *command, int seconds, X51Text *output, int isS
     while (!isStopped) {
         char bytes[4096];
         struct X51PollEntry entry = { ends[0], X51_POLL_READ, 0 };
-        int remaining = (int)(end - x51Milliseconds());
+        int remaining = (int)(end - x51Milliseconds()), longest = isFullScreen ? 50 : 200;
+        tend();
         // Something it left running may hold on to the pipe: looks whether the shell itself is done.
-        int ready = remaining > 0 && !wasInterrupted ? x51Poll(&entry, 1, hasEnded ? 0 : remaining < 200 ? remaining : 200) : -1;
+        int ready = remaining > 0 && !wasInterrupted ? x51Poll(&entry, 1, hasEnded ? 0 : remaining < longest ? remaining : longest) : -1;
         if (remaining <= 0 || wasInterrupted) { isStopped = 1; break; }
         if (ready > 0) {
             ssize_t count = read(ends[0], bytes, sizeof bytes);
@@ -539,7 +557,7 @@ static int runCommand(const char *command, int seconds, X51Text *output, int isS
             size_t room = output->length < LONGEST_OUTPUT ? LONGEST_OUTPUT - output->length : 0, kept = (size_t)count < room ? (size_t)count : room;
             x51AddBytes(output, bytes, kept);
             lost += (unsigned)((size_t)count - kept);
-            if (isShown) { fwrite(bytes, 1, (size_t)count, stdout); fflush(stdout); }
+            if (isShown) sayBytes(ToneDetail, bytes, (size_t)count);
         } else if (hasEnded) break;
         else if (ready == 0 && waitpid(child, &status, WNOHANG) == child) hasEnded = 1;
     }
@@ -696,9 +714,10 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
         }
         // Once text has been shown a second try would show it twice.
         if (!mayPass || answer->hasShown || attempt > RETRY_LIMIT) break;
-        fprintf(stderr, "[%s; trying again in %d s]\n", x51TextOf(&answer->problem), 1 << (attempt - 1));
+        say(ToneProblem, "[%s; trying again in %d s]\n", x51TextOf(&answer->problem), 1 << (attempt - 1));
         freeAnswer(answer);
-        x51Sleep(1000u << (attempt - 1));
+        if (isFullScreen) for (int portion = 0; portion < 25 << (attempt - 1) && !tend(); portion++) x51Sleep(40);
+        else x51Sleep(1000u << (attempt - 1));
         if (wasInterrupted) break;
     }
     x51FreeText(&body);
@@ -722,24 +741,33 @@ static int readAnswerLine(const char *question, char *line, int capacity) {
 
 static void showInput(const X51Json *input) {
     for (const X51Json *member = input ? input->first : NULL; member; member = member->next) {
-        X51Text text = { 0 };
+        X51Text text = { 0 }, safe = { 0 };
         if (member->kind == X51JsonText) x51AddText(&text, member->text); else x51AddJson(&text, member);
-        printf("  %s: ", member->name);
+        x51AddFormat(&safe, "  %s: ", member->name);
         for (const char *character = x51TextOf(&text); *character; character++) { // nothing in it may steer the terminal
-            if (*character == '\n') fputs("\n    ", stdout);
-            else putchar((unsigned char)*character < ' ' || *character == 127 ? '?' : *character);
+            if (*character == '\n') x51AddText(&safe, "\n    ");
+            else x51AddBytes(&safe, (unsigned char)*character < ' ' || *character == 127 ? "?" : character, 1);
         }
-        putchar('\n');
+        x51AddText(&safe, "\n");
+        sayBytes(ToneDetail, x51TextOf(&safe), safe.length);
         x51FreeText(&text);
+        x51FreeText(&safe);
     }
 }
+
+static int askOnScreen(const char *toolName);
 
 static int mayRun(int index, const X51Json *input) {
     char question[96], line[64];
     if (!tools[index].changesThings || allowsAll || isAlwaysAllowed[index]) return 1;
     if (!isInteractive) return 0;
-    printf("\n%s wants to run:\n", tools[index].name);
+    say(ToneTool, "%s%s wants to run:\n", isFullScreen ? "" : "\n", tools[index].name);
     showInput(input);
+    if (isFullScreen) {
+        int choice = askOnScreen(tools[index].name);
+        if (choice == 'a') isAlwaysAllowed[index] = 1;
+        return choice == 'a' || choice == 'y';
+    }
     snprintf(question, sizeof question, "Allow? [y]es / [n]o / [a]lways for %s: ", tools[index].name);
     if (!readAnswerLine(question, line, sizeof line)) return 0;
     int answer = tolower((unsigned char)line[strspn(line, " ")]);
@@ -754,14 +782,13 @@ static void callTool(const Block *call, X51Text *output, int *hasFailed) {
     const char *first = input && input->first && input->first->kind == X51JsonText ? input->first->text : "";
     int index = 0;
     while (index < TOOL_COUNT && strcmp(tools[index].name, call->name) != 0) index++;
-    printf("[%s %.*s]\n", call->name, (int)(strcspn(first, "\n") < 60 ? strcspn(first, "\n") : 60), first);
-    fflush(stdout);
+    say(ToneTool, "[%s %.*s]\n", call->name, (int)(strcspn(first, "\n") < 60 ? strcspn(first, "\n") : 60), first);
     *hasFailed = 1;
     if (index == TOOL_COUNT) x51AddFormat(output, "invalid input: unknown tool `%s`", call->name);
     else if (!input || input->kind != X51JsonObject) x51AddText(output, "invalid input: it is not a JSON object");
     else if (!mayRun(index, input)) x51AddFormat(output, isInteractive ? "permission denied: user declined `%s`" : "permission denied: `%s` changes things, and nobody is there to ask; the user can allow it with --yes", call->name);
     else *hasFailed = tools[index].call(input, output);
-    if (*hasFailed && !wasInterrupted) printf("[%.*s]\n", (int)strcspn(x51TextOf(output), "\n"), x51TextOf(output));
+    if (*hasFailed && !wasInterrupted) say(isFullScreen ? ToneProblem : ToneTool, "[%.*s]\n", (int)strcspn(x51TextOf(output), "\n"), x51TextOf(output));
     x51FreeJson(input);
 }
 
@@ -781,7 +808,7 @@ static void prepareInstructions(void) {
 
 static int reportProblem(const Answer *answer) {
     if (!answer->problem.length) return 0;
-    fprintf(stderr, "%sagent: %s\n", answer->hasShown ? "\n" : "", answer->problem.bytes);
+    say(ToneProblem, "%sagent: %s\n", answer->hasShown && !isFullScreen ? "\n" : "", answer->problem.bytes);
     return 1;
 }
 
@@ -816,7 +843,7 @@ static int compact(void) {
     if (isDone) {
         X51Text text = { 0 };
         x51AddFormat(&text, "[Context was compacted. Summary of the conversation so far:]\n%s", summary.bytes);
-        printf("[%d messages were put into a summary]\n", messageCount);
+        say(ToneQuiet, "[%d messages were put into a summary]\n", messageCount);
         forgetFrom(0);
         addBlock(addMessage(0), BlockText, x51TextOf(&text), NULL, NULL, 0);
         addBlock(addMessage(1), BlockText, "Understood. I will continue from that summary.", NULL, NULL, 0);
@@ -866,28 +893,28 @@ static int runRequest(const char *words) {
     int isDone = 0;
     wasInterrupted = 0;
     learnLimits();
-    if (!service.model[0]) { fprintf(stderr, "agent: %s gives no list of models; name one with -m\n", service.address); return 0; }
+    if (!service.model[0]) { say(ToneProblem, "agent: %s gives no list of models; name one with -m\n", service.address); return 0; }
     if (lastInputTokens >= (uint32_t)service.compactsAt && !compact()) return 0;
     int before = messageCount;
     addBlock(addMessage(0), BlockText, words, NULL, NULL, 0);
     for (int turn = 0;; turn++) {
         Answer answer;
-        if (turn == TURN_LIMIT) { fprintf(stderr, "agent: stopped after %d turns; say \"go on\" to continue\n", TURN_LIMIT); break; }
+        if (turn == TURN_LIMIT) { say(ToneProblem, "agent: stopped after %d turns; say \"go on\" to continue\n", TURN_LIMIT); break; }
         askModel(instructions, 1, USUAL_OUTPUT_TOKENS, 1, &answer);
         if (answer.inputTokens) lastInputTokens = answer.inputTokens;
         if (strcmp(answer.stopReason, "refusal") == 0) {
             // Left in the conversation it would be sent again, and refused again, each time.
-            fprintf(stderr, "agent: The model refused this request. The conversation starts anew.\n");
+            say(ToneProblem, "agent: The model refused this request. The conversation starts anew.\n");
             forgetFrom(0);
             freeAnswer(&answer);
             break;
         }
         int callCount = answer.problem.length && !answer.hasShown ? 0 : keepAnswer(&answer);
-        if (answer.hasShown) putchar('\n');
+        if (answer.hasShown) say(ToneAnswer, "\n");
         int hasFailed = reportProblem(&answer), hasNothing = !answer.partCount;
         freeAnswer(&answer);
         if (hasFailed || wasInterrupted) break;
-        if (callCount <= 0) { isDone = 1; if (hasNothing) puts("(the model said nothing)"); break; }
+        if (callCount <= 0) { isDone = 1; if (hasNothing) say(ToneQuiet, "(the model said nothing)\n"); break; }
         const Message *asked = &history[messageCount - 1];
         const Block *call = asked->blocks;
         for (Message *results = addMessage(0); call && !wasInterrupted; call = call->next) {
@@ -908,7 +935,7 @@ static int runRequest(const char *words) {
     answerOpenCalls();
     // A request that got no answer at all is not sent again with the next one.
     if (!isDone && messageCount == before + 1 && !wasInterrupted) forgetFrom(before);
-    if (wasInterrupted) puts("[interrupted]");
+    if (wasInterrupted) say(ToneQuiet, "[interrupted]\n");
     return isDone;
 }
 
@@ -952,20 +979,20 @@ static int setUp(void) {
     return 0;
 }
 
-// MARK: - Start
+// MARK: - What can be typed
 
 static void showModels(void) {
     X51Json *models = listModels();
     const X51Json *list = x51JsonMember(models, "data");
-    if (!list || !list->first) puts("The server gives no list of models.");
-    for (const X51Json *model = list ? list->first : NULL; model; model = model->next) if (x51JsonTextOf(model, "id")) printf("%s %s\n", strcmp(x51JsonTextOf(model, "id"), service.model) == 0 ? "*" : " ", x51JsonTextOf(model, "id"));
+    if (!list || !list->first) say(ToneQuiet, "The server gives no list of models.\n");
+    for (const X51Json *model = list ? list->first : NULL; model; model = model->next) if (x51JsonTextOf(model, "id")) say(ToneQuiet, "%s %s\n", strcmp(x51JsonTextOf(model, "id"), service.model) == 0 ? "*" : " ", x51JsonTextOf(model, "id"));
     x51FreeJson(models);
 }
 
 static void useModel(const char *name) {
     strlcpy(service.model, name, sizeof service.model);
     service.outputTokens = 0;
-    printf("Using %s.\n", service.model);
+    say(ToneQuiet, "Using %s.\n", service.model);
 }
 
 // What the user ran is part of the conversation too.
@@ -977,6 +1004,25 @@ static void runOwnCommand(const char *command) {
     addBlock(addMessage(0), BlockText, x51TextOf(&note), NULL, NULL, 0);
     x51FreeText(&output);
     x51FreeText(&note);
+}
+
+static void clearTranscript(void);
+
+// What was typed: a command of the agent's or the shell's, or a request. Whether that was the end.
+static int followWords(char *words) {
+    if (*words == '!') { if (words[1 + strspn(words + 1, " ")]) runOwnCommand(words + 1); }
+    else if (*words != '/' || strchr(words + 1, '/')) runRequest(words);     // a path is no command
+    else if (strcmp(words, "/quit") == 0 || strcmp(words, "/exit") == 0) return 1;
+    else if (strcmp(words, "/clear") == 0) { forgetFrom(0); lastInputTokens = 0; prepareInstructions(); clearTranscript(); say(ToneQuiet, "The conversation starts anew.\n"); }
+    else if (strcmp(words, "/compact") == 0) compact();
+    else if (strcmp(words, "/models") == 0) showModels();
+    else if (strncmp(words, "/model ", 7) == 0) useModel(words + 7 + strspn(words + 7, " "));
+    else if (strcmp(words, "/usage") == 0) say(ToneQuiet, "%u requests, %u tokens read, %u written; the last request had %u.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens);
+    else {
+        say(ToneQuiet, "/clear       starts a new conversation\n/compact     puts a summary in place of this one\n/models      lists the server's models\n/model NAME  uses another\n/usage       tokens so far\n/quit        ends\n!COMMAND     runs a command yourself; the model sees what came of it\n");
+        if (isFullScreen) say(ToneQuiet, "\nEnter sends, Option-Enter begins a new line, Escape stops an answer.\nPage Up, Page Down and the wheel scroll; Up and Down bring back what you said before.\n");
+    }
+    return 0;
 }
 
 static void converse(void) {
@@ -996,33 +1042,388 @@ static void converse(void) {
         }
         line[strcspn(line, "\r\n")] = 0;
         char *words = line + strspn(line, " \t");
-        if (!*words) continue;
-        if (*words == '!') { if (words[1 + strspn(words + 1, " ")]) runOwnCommand(words + 1); }
-        else if (*words != '/' || strchr(words + 1, '/')) runRequest(words);     // a path is no command
-        else if (strcmp(words, "/quit") == 0 || strcmp(words, "/exit") == 0) break;
-        else if (strcmp(words, "/clear") == 0) { forgetFrom(0); lastInputTokens = 0; prepareInstructions(); puts("The conversation starts anew."); }
-        else if (strcmp(words, "/compact") == 0) compact();
-        else if (strcmp(words, "/models") == 0) showModels();
-        else if (strncmp(words, "/model ", 7) == 0) useModel(words + 7 + strspn(words + 7, " "));
-        else if (strcmp(words, "/usage") == 0) printf("%u requests, %u tokens read, %u written; the last request had %u.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens);
-        else puts("/clear       starts a new conversation\n/compact     puts a summary in place of this one\n/models      lists the server's models\n/model NAME  uses another\n/usage       tokens so far\n/quit        ends\n!COMMAND     runs a command yourself; the model sees what came of it");
+        if (*words && followWords(words)) break;
     }
     free(line);
 }
 
+// MARK: - The whole screen: the conversation, and below it a box to type in and a line that tells how things are
+
+typedef struct { enum Tone tone; X51Text text; int rows, columns; } Line;   // rows: how many it takes with so many columns
+static Line *lines;
+static int lineCount, lineCapacity, isLineOpen;     // isLineOpen: what comes next goes on in the last one
+static int scrolledUp, rowTotal;                    // rows
+static X51Text draft;
+static size_t draftPlace;
+static char **said;                                 // the requests so far
+static int saidCount, saidPlace;
+static int isWorking, isQueued, isEnding, question; // question: 1 while one waits for its answer, which it then is
+static const char *questionTool;
+static int choiceRow, choiceColumns[4];
+static uint32_t workBegan, lastShown;
+static int isStale;
+
+static const X51ScreenStyle tones[] = {
+    [ToneAnswer] = { 0, 0, 0 }, [ToneUser] = { X51_PALETTE(4), 0, X51_MARK_BOLD }, [ToneTool] = { X51_PALETTE(6), 0, 0 },
+    [ToneDetail] = { X51_PALETTE(7), 0, X51_MARK_DIM }, [ToneQuiet] = { X51_PALETTE(8), 0, 0 }, [ToneProblem] = { X51_PALETTE(1), 0, 0 }
+};
+
+static void addLine(enum Tone tone) {
+    if (lineCount == lineCapacity) lines = mustHave(realloc(lines, (size_t)(lineCapacity = lineCapacity ? lineCapacity * 2 : 256) * sizeof *lines));
+    lines[lineCount++] = (Line){ .tone = tone };
+}
+
+static void clearTranscript(void) {
+    while (lineCount) x51FreeText(&lines[--lineCount].text);
+    isLineOpen = scrolledUp = rowTotal = 0;
+}
+
+static void sayBytes(enum Tone tone, const char *bytes, size_t count) {
+    if (!isFullScreen) {
+        FILE *stream = tone == ToneProblem ? stderr : stdout;
+        fwrite(bytes, 1, count, stream);
+        fflush(stream);
+        return;
+    }
+    if (lineCount && lines[lineCount - 1].tone != tone) {
+        enum Tone last = lines[lineCount - 1].tone;
+        isLineOpen = 0;
+        // Room between what you say, what is answered and what is done.
+        if (lines[lineCount - 1].text.length && (tone == ToneUser || last == ToneUser || tone == ToneAnswer || last == ToneAnswer)) addLine(tone);
+    }
+    while (count) {
+        const char *end = memchr(bytes, '\n', count);
+        size_t portion = end ? (size_t)(end - bytes) : count;
+        if (!isLineOpen) addLine(tone);
+        for (size_t index = 0; index < portion; index++) x51AddBytes(&lines[lineCount - 1].text, bytes[index] == '\t' ? "    " : &bytes[index], bytes[index] == '\t' ? 4 : bytes[index] != '\r');
+        lines[lineCount - 1].columns = 0;
+        isLineOpen = !end;
+        bytes += portion + (end != NULL);
+        count -= portion + (end != NULL);
+    }
+    isStale = 1;
+}
+
+// How many bytes of the text go in a row, broken between words if it can be; *next is where the one after it begins.
+static size_t fitRow(const char *text, int columns, const char **next) {
+    const char *place = text, *space = NULL;
+    for (int used = 0; *place;) {
+        const char *before = place;
+        uint32_t letter = x51ReadLetter(&place);
+        int width = letter < ' ' ? 1 : x51LetterWidth(letter);
+        if (used + width > columns) {
+            if (letter == ' ') { *next = place; return (size_t)(before - text); }
+            if (space && space > text) { *next = space + 1; return (size_t)(space - text); }
+            *next = before == text ? place : before;
+            return (size_t)(*next - text);
+        }
+        if (letter == ' ') space = before;
+        used += width;
+    }
+    *next = NULL;
+    return (size_t)(place - text);
+}
+
+static int rowsOf(Line *line, int columns) {
+    if (line->columns == columns) return line->rows;
+    const char *place = x51TextOf(&line->text);
+    line->columns = columns;
+    for (line->rows = 0; place; line->rows++) fitRow(place, columns, &place);
+    return line->rows;
+}
+
+static void showTranscript(int rows, int columns) {
+    int total = 0;
+    for (int index = 0; index < lineCount; index++) total += rowsOf(&lines[index], columns);
+    if (scrolledUp && total > rowTotal) scrolledUp += total - rowTotal;     // stay on what is being read
+    rowTotal = total;
+    if (scrolledUp > total - rows) scrolledUp = total - rows;
+    if (scrolledUp < 0) scrolledUp = 0;
+    int row = total > rows ? rows - total + scrolledUp : 0;
+    for (int index = 0; index < lineCount && row < rows; index++) {
+        const char *place = x51TextOf(&lines[index].text);
+        if (row + lines[index].rows <= 0) { row += lines[index].rows; continue; }
+        for (; place && row < rows; row++) {
+            const char *start = place;
+            size_t length = fitRow(start, columns, &place);
+            if (row < 0 || !length) continue;
+            char *part = mustHave(strndup(start, length));
+            x51PutText(row, 1, columns, part, tones[lines[index].tone]);
+            free(part);
+        }
+    }
+    if (total > rows && scrolledUp) {           // how far up
+        int size = rows * rows / total > 1 ? rows * rows / total : 1, top = (rows - size) * (total - rows - scrolledUp) / (total - rows);
+        x51FillScreen(top, x51ScreenColumns() - 1, size, 1, 0x2590, tones[ToneQuiet]);
+    }
+}
+
+// Where the letter at `end` of the draft is in a box so wide; with `top` >= 0 also shows it, from that row of it on.
+static void layDraft(size_t end, int columns, int *row, int *column, int top, int rows, int firstRow) {
+    const char *place = x51TextOf(&draft), *start = place;
+    *row = *column = 0;
+    int y = 0, x = 0;
+    for (;;) {
+        const char *before = place;
+        uint32_t letter = x51ReadLetter(&place);
+        int width = letter == '\n' ? 0 : letter < ' ' ? 1 : x51LetterWidth(letter);
+        if (x + width > columns || (x == columns && letter != '\n')) { y++; x = 0; }
+        if ((size_t)(before - start) == end) { *row = y; *column = x; if (top < 0) return; }
+        if (!letter) return;
+        if (letter == '\n') { y++; x = 0; continue; }
+        if (top >= 0 && y >= top && y < top + rows) {
+            char bytes[5];
+            x51WriteLetter(letter, bytes);
+            x51PutText(firstRow + y - top, 4 + x, 2, bytes, tones[ToneAnswer]);
+        }
+        x += width;
+    }
+}
+
+static void showAll(void) {
+    static const char *const spinner[] = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+    const X51ScreenStyle quiet = tones[ToneQuiet], frame = { question ? X51_PALETTE(3) : isWorking ? X51_PALETTE(8) : X51_PALETTE(4), 0, 0 };
+    int columns = x51ScreenColumns(), rows = x51ScreenRows(), inside = columns - 6, caretRow, caretColumn, endRow, endColumn;
+    char text[400], here[X51_LONGEST_PATH];
+    if (inside < 8 || rows < 6) { x51ClearScreen(); x51PlaceCaret(-1, 0); x51ShowScreen(); return; }
+    x51ClearScreen();
+    layDraft(draft.length, inside, &endRow, &endColumn, -1, 0, 0);
+    layDraft(draftPlace, inside, &caretRow, &caretColumn, -1, 0, 0);
+    int most = rows / 3 > 1 ? rows / 3 : 1, boxRows = question ? 1 : endRow + 1 < most ? endRow + 1 : most, boxTop = rows - boxRows - 3;
+    showTranscript(boxTop, columns - 2);
+    x51PutFrame(boxTop, 0, boxRows + 2, columns, frame);
+    if (question) {
+        static const char *const choices[] = { " Yes ", " No ", " Always " };
+        const X51ScreenStyle key = { X51_COLOR(0x101820), X51_PALETTE(3), 0 };
+        snprintf(text, sizeof text, "Allow %s?", questionTool);
+        int column = 2 + x51PutText(boxTop + 1, 2, columns - 4, text, (X51ScreenStyle){ X51_PALETTE(3), 0, X51_MARK_BOLD }) + 2;
+        choiceRow = boxTop + 1;
+        for (int index = 0; index < 3; index++) {
+            choiceColumns[index] = column;
+            int width = x51PutText(choiceRow, column, columns - 1 - column, choices[index], key);
+            if (width > 1) x51PutText(choiceRow, column + 1, 1, choices[index] + 1, (X51ScreenStyle){ key.ink, key.paper, X51_MARK_UNDERLINED | X51_MARK_BOLD });
+            column += width + 2;
+        }
+        choiceColumns[3] = column;
+        x51PlaceCaret(-1, 0);
+    } else {
+        int top = caretRow >= boxRows ? caretRow - boxRows + 1 : 0, ignored;
+        x51PutText(boxTop + 1, 2, 1, "❯", frame);
+        if (!draft.length) x51PutText(boxTop + 1, 4, inside, isWorking ? "" : "Say what you want", (X51ScreenStyle){ X51_PALETTE(8), 0, X51_MARK_DIM });
+        layDraft(draftPlace, inside, &ignored, &ignored, top, boxRows, boxTop + 1);
+        x51PlaceCaret(boxTop + 1 + caretRow - top, 4 + caretColumn);
+    }
+    uint32_t passed = x51Milliseconds() - workBegan;
+    if (question) snprintf(text, sizeof text, "y, n or a; Escape is no");
+    else if (isWorking) snprintf(text, sizeof text, "%s %u s · Escape stops%s", spinner[passed / 100 % 10], (unsigned)(passed / 1000), isQueued ? " · sent when this is done" : "");
+    else snprintf(text, sizeof text, "/help · control-D ends");
+    int used = 2 + x51PutText(rows - 1, 1, columns - 2, text, quiet);
+    if (scrolledUp) used += 3 + x51PutText(rows - 1, used + 1, columns - used - 2, "↓ more below", tones[ToneTool]);
+    snprintf(text, sizeof text, "%s · %s · %u tokens", service.model[0] ? service.model : "no model", getcwd(here, sizeof here) ? here : "?", (unsigned)(totalInput + totalOutput));
+    int width = 0;
+    for (const char *place = text; *place;) width += x51LetterWidth(x51ReadLetter(&place));
+    if (used + width + 1 <= columns) x51PutText(rows - 1, columns - width - 1, width, text, quiet);
+    x51ShowScreen();
+    lastShown = x51Milliseconds();
+    isStale = 0;
+}
+
+// MARK: Typing
+
+static void removeDraft(size_t from, size_t to) {
+    if (from >= to) return;
+    memmove(draft.bytes + from, draft.bytes + to, draft.length - to + 1);
+    draft.length -= to - from;
+    draftPlace = from;
+}
+
+static void insertDraft(const char *text) {
+    char *rest = mustHave(strdup(x51TextOf(&draft) + draftPlace));
+    size_t count = strlen(text);
+    draft.length = draftPlace;
+    x51AddText(&draft, text);
+    x51AddText(&draft, rest);
+    if (draft.hasFailed) mustHave(NULL);
+    draftPlace += count;
+    free(rest);
+}
+
+static size_t letterBefore(size_t place) { while (place && (draft.bytes[--place] & 0xC0) == 0x80) {} return place; }
+static size_t letterAfter(size_t place) { while (place < draft.length && (draft.bytes[++place] & 0xC0) == 0x80) {} return place; }
+
+static void setDraft(const char *text) {
+    x51ClearText(&draft);
+    draftPlace = 0;
+    insertDraft(text);
+}
+
+// Up or down in the draft, or from its first or last row on to what was said before.
+static void moveUpOrDown(int isDown) {
+    int columns = x51ScreenColumns() - 6, row, column, lastRow, atRow, atColumn;
+    layDraft(draftPlace, columns, &row, &column, -1, 0, 0);
+    layDraft(draft.length, columns, &lastRow, &atColumn, -1, 0, 0);
+    if (isDown ? row == lastRow : row == 0) {
+        if (isDown ? saidPlace >= saidCount : saidPlace == 0) return;
+        saidPlace += isDown ? 1 : -1;
+        setDraft(saidPlace < saidCount ? said[saidPlace] : "");
+        return;
+    }
+    size_t best = draftPlace;
+    for (size_t place = 0;; place = letterAfter(place)) {
+        layDraft(place, columns, &atRow, &atColumn, -1, 0, 0);
+        if (atRow == row + (isDown ? 1 : -1) && atColumn <= column) best = place;
+        if (place >= draft.length || atRow > row + 1) break;
+    }
+    draftPlace = best;
+}
+
+static void useKey(const X51ScreenEvent *event) {
+    uint32_t key = event->key;
+    int page = x51ScreenRows() - 6;
+    if (question) {
+        if (key == 'y' || key == 'Y' || key == 'n' || key == 'N' || key == 'a' || key == 'A') question = tolower((int)key);
+        else if (key == X51KeyEscape) question = 'n';
+        if (key != X51KeyPageUp && key != X51KeyPageDown) return;
+    }
+    if (event->modifiers & X51_MODIFIER_CONTROL && key < 128) {
+        switch (key) {
+        case 'a': draftPlace = 0; break;
+        case 'e': draftPlace = draft.length; break;
+        case 'b': draftPlace = letterBefore(draftPlace); break;
+        case 'f': draftPlace = letterAfter(draftPlace); break;
+        case 'u': removeDraft(0, draftPlace); break;
+        case 'k': if (draftPlace < draft.length) { size_t place = draftPlace; removeDraft(place, draft.length); } break;
+        case 'w': {
+            size_t start = draftPlace;
+            while (start && draft.bytes[start - 1] == ' ') start--;
+            while (start && draft.bytes[start - 1] != ' ' && draft.bytes[start - 1] != '\n') start--;
+            removeDraft(start, draftPlace);
+            break;
+        }
+        case 'j': insertDraft("\n"); break;
+        case 'd': if (!draft.length && !isWorking) isEnding = 1; else if (draftPlace < draft.length) removeDraft(draftPlace, letterAfter(draftPlace)); break;
+        default: break;
+        }
+        return;
+    }
+    switch (key) {
+    case X51KeyEnter:
+        if (event->modifiers & X51_MODIFIER_OPTION) insertDraft("\n");
+        else if (draft.length && x51TextOf(&draft)[strspn(x51TextOf(&draft), " \t\n")]) isQueued = 1;
+        break;
+    case X51KeyBackspace: if (draftPlace) removeDraft(letterBefore(draftPlace), draftPlace); break;
+    case X51KeyDelete: if (draftPlace < draft.length) removeDraft(draftPlace, letterAfter(draftPlace)); break;
+    case X51KeyLeft: draftPlace = letterBefore(draftPlace); break;
+    case X51KeyRight: draftPlace = letterAfter(draftPlace); break;
+    case X51KeyHome: draftPlace = 0; break;
+    case X51KeyEnd: draftPlace = draft.length; break;
+    case X51KeyUp: moveUpOrDown(0); break;
+    case X51KeyDown: moveUpOrDown(1); break;
+    case X51KeyPageUp: scrolledUp += page > 1 ? page : 1; break;
+    case X51KeyPageDown: scrolledUp -= page > 1 ? page : 1; break;
+    case X51KeyEscape: if (isWorking) wasInterrupted = 1; break;
+    default:
+        if (key >= ' ' && key < X51KeyEnter && !(event->modifiers & X51_MODIFIER_OPTION)) { char bytes[5]; x51WriteLetter(key, bytes); insertDraft(bytes); isQueued = 0; }
+        break;
+    }
+}
+
+static void takeEvent(const X51ScreenEvent *event) {
+    isStale = 1;
+    if (event->kind == X51EventKey) useKey(event);
+    else if (event->kind == X51EventPaste && !question) { insertDraft(event->text); isQueued = 0; }
+    else if (event->kind == X51EventEnd) { isEnding = wasInterrupted = 1; if (question) question = 'n'; }
+    else if (event->kind == X51EventMouse) {
+        if (event->key == X51MouseWheelUp) scrolledUp += 3;
+        else if (event->key == X51MouseWheelDown) scrolledUp -= 3;
+        else if (event->key == X51MousePress && question && event->row == choiceRow) {
+            for (int index = 0; index < 3; index++) if (event->column >= choiceColumns[index] && event->column < choiceColumns[index + 1] - 2) question = "yna"[index];
+        }
+    }
+}
+
+static int tend(void) {
+    X51ScreenEvent event;
+    if (!isFullScreen) return wasInterrupted;
+    while (!isEnding && x51ReadScreenEvent(&event, 0)) takeEvent(&event);
+    uint32_t passed = x51Milliseconds() - lastShown;
+    if (passed >= (isStale ? 40 : 100)) showAll();
+    return wasInterrupted;
+}
+
+static int askOnScreen(const char *toolName) {
+    X51ScreenEvent event;
+    question = 1;
+    questionTool = toolName;
+    while (question == 1 && !wasInterrupted) {
+        showAll();
+        if (x51ReadScreenEvent(&event, -1)) takeEvent(&event);
+    }
+    int choice = wasInterrupted ? 'n' : question;
+    question = 0;
+    showAll();
+    return choice;
+}
+
+static void converseOnScreen(void) {
+    X51ScreenEvent event;
+    isFullScreen = 1;
+    x51WhileWaiting = tend;
+    say(ToneQuiet, "AgentiLoop for X51, at %s.\nSay what you want. /help tells more.\n", service.address);
+    isWorking = 1;
+    workBegan = x51Milliseconds();
+    showAll();
+    learnLimits();
+    isWorking = 0;
+    while (!isEnding) {
+        if (wasInterrupted) { // control-C: what is typed goes, or it is told how to end
+            if (draft.length) setDraft(""); else say(ToneQuiet, "Control-D or /quit ends.\n");
+            wasInterrupted = isQueued = 0;
+        }
+        if (!isQueued) {
+            showAll();
+            if (x51ReadScreenEvent(&event, -1)) takeEvent(&event);
+            while (!isEnding && !isQueued && x51ReadScreenEvent(&event, 0)) takeEvent(&event);
+            continue;
+        }
+        char *words = copyOf(x51TextOf(&draft)), *start = words + strspn(words, " \t\n");
+        said = mustHave(realloc(said, (size_t)(saidCount + 1) * sizeof *said));
+        said[saidCount++] = copyOf(start);
+        saidPlace = saidCount;
+        setDraft("");
+        isQueued = scrolledUp = 0;
+        sayBytes(ToneUser, start, strlen(start));
+        say(ToneUser, "\n");
+        isWorking = 1;
+        workBegan = x51Milliseconds();
+        showAll();
+        isEnding |= followWords(start);
+        isWorking = 0;
+        if (wasInterrupted) isQueued = 0;
+        wasInterrupted = 0;
+        free(words);
+    }
+    x51CloseScreen();
+    isFullScreen = 0;
+    x51WhileWaiting = NULL;
+}
+
+// MARK: - Start
+
 int main(int count, char **arguments) {
     const char *prompt = NULL, *address = NULL, *model = NULL;
-    int isWrong = 0;
+    int isWrong = 0, isPlain = 0;
     for (int index = 1; index < count; index++) {
         const char *option = arguments[index], *value = index + 1 < count ? arguments[index + 1] : NULL;
         if (strcmp(option, "--setup") == 0) return setUp();
         if (strcmp(option, "--yes") == 0 || strcmp(option, "-y") == 0) allowsAll = 1;
+        else if (strcmp(option, "--plain") == 0) isPlain = 1;
         else if (strcmp(option, "-p") == 0 && value) { prompt = value; index++; }
         else if (strcmp(option, "-m") == 0 && value) { model = value; index++; }
         else if (strcmp(option, "-a") == 0 && value) { address = value; index++; }
         else isWrong = 1;
     }
-    if (isWrong) { fprintf(stderr, "usage: agent [-p request] [-m model] [-a address] [--yes]\n       agent --setup\n"); return 2; }
+    if (isWrong) { fprintf(stderr, "usage: agent [-p request] [-m model] [-a address] [--yes] [--plain]\n       agent --setup\n"); return 2; }
     loadSettings();
     isInteractive = isatty(0);
     if (!chooseService(address, model)) {
@@ -1036,6 +1437,6 @@ int main(int count, char **arguments) {
     int status = x51ControlNetwork(X51NetworkWait, 10000);
     if (status < 0) { fprintf(stderr, "agent: %s\n", strerror(-status)); return 1; }
     if (prompt) return !runRequest(prompt);
-    converse();
+    if (!isPlain && x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) == 0) converseOnScreen(); else converse();
     return 0;
 }
