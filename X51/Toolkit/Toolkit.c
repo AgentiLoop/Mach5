@@ -222,7 +222,7 @@ static void drawButton(const Window *window, const Button *button) {
     uint32_t top = sunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF4A5C78 : 0xFF3D4D67, bottom = sunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF33425A : 0xFF2A374C;
     fill(&window->surface, frame.x, frame.y, frame.width, frame.height, COLOR_EDGE)->cornerRadius = 7;
     drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
-    if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, COLOR_SLATE_BLUE);
+    if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, button->isUnderPointer ? 0xFF61738F : 0xFF53647F);
     if (button->drawSign) { button->drawSign(&window->surface, button, frame.x + frame.width / 2.0, frame.y + frame.height / 2.0 + sunk); return; }
     setClip((Rectangle){ frame.x + 2, frame.y, frame.width - 4, frame.height });   // a label never runs into the next button
     drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, button->label, COLOR_INK);

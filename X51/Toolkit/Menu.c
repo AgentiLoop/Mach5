@@ -100,7 +100,7 @@ static void drawMenu(Window *window) {
         uint32_t ink = item->isDisabled ? 0xFF6B7789 : isLit ? 0xFFFFFFFF : COLOR_INK;
         if (isLit) drawGradient(surface, 0, y, window->width, ROW_HEIGHT, 0xFF5590D0, 0xFF32639C);
         else drawGradient(surface, 0, y, window->width, ROW_HEIGHT, 0xFF34425A, 0xFF2B374B);
-        fill(surface, 0, y, window->width, 1, COLOR_SLATE_BLUE);
+        fill(surface, 0, y, window->width, 1, isLit ? 0xFF6BA2DC : 0xFF45556F);
         fill(surface, 0, y + ROW_HEIGHT - 1, window->width, 1, COLOR_EDGE);
         if (item->isChecked) fill(surface, 9, y + ROW_HEIGHT / 2 - 4, 8, 8, COLOR_ACCENT_WARM)->cornerRadius = 4;
         drawText(&smallFont, surface, TEXT_START + MARK_SPACE, y + (ROW_HEIGHT - smallFont.cellHeight) / 2, item->title, ink);
