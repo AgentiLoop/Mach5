@@ -165,9 +165,17 @@ public final class PrismDisplay: RegisterDevice {
             (command.clipWidth, command.clipHeight) = pair(14)
             var firstChangedByte = 0, changedByteCount = 0
             if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
-            bus.touched(firstChangedByte, changedByteCount)
+            noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
         commandsDrawn &+= UInt64(commandCount)
+    }
+
+    /// Of a narrow part only what is in it, so that what is beside it is not copied again.
+    private func noteChange(from start: Int, byteCount: Int, bytesPerRow: Int) {
+        guard bytesPerRow > 0, byteCount > bytesPerRow else { bus.touched(start, byteCount); return }
+        let rowCount = (byteCount + bytesPerRow - 1) / bytesPerRow, rowBytes = byteCount - (rowCount - 1) * bytesPerRow
+        guard bytesPerRow - rowBytes > 8192 else { bus.touched(start, byteCount); return }
+        for row in 0..<rowCount { bus.touched(start + row * bytesPerRow, rowBytes) }
     }
 
     /// Everything the picture on the glass depends on: while this stays the same, so does it.
@@ -208,6 +216,39 @@ public final class PrismDisplay: RegisterDevice {
 
     /// Rows of alpha, red, green and blue, already multiplied by alpha.
     public var pointerImage: Data { Data(bytes: bus.ramPointer + Int(pointerImageAddress), count: pointerSize * pointerSize * 4) }
+
+    /// What a copy of the picture was made of, so that the next one into the same place takes only what has changed.
+    public final class CopiedPicture {
+        fileprivate var address = -1, byteCount = 0, versions: [UInt32] = []
+        public init() {}
+    }
+
+    /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.
+    public func copyPicture(into picture: UnsafeMutablePointer<UInt8>, since copied: CopiedPicture) {
+        let address = Int(shownAddress), byteCount = width * 4 * height
+        guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate else {
+            copied.address = -1
+            copyPicture(into: picture)
+            return
+        }
+        let firstPage = address >> 12, pageCount = (byteCount + 4095) >> 12, isKnown = copied.address == address && copied.byteCount == byteCount
+        if !isKnown { copied.address = address; copied.byteCount = byteCount; copied.versions = [UInt32](repeating: 0, count: pageCount) }
+        let source = bus.ramPointer + address, versions = bus.pageVersions + firstPage, bandCount = byteCount > 16 << 20 ? 8 : 1
+        copied.versions.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let known = buffer.baseAddress!, picture = picture
+            DispatchQueue.concurrentPerform(iterations: bandCount) { band in
+                var page = pageCount * band / bandCount
+                let end = pageCount * (band + 1) / bandCount
+                while page < end {
+                    if isKnown && known[page] == versions[page] { page += 1; continue }
+                    let first = page
+                    while page < end && !(isKnown && known[page] == versions[page]) { known[page] = versions[page]; page += 1 }
+                    let start = first << 12
+                    (picture + start).update(from: source + start, count: min(page << 12, byteCount) - start)
+                }
+            }
+        }
+    }
 
     /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.

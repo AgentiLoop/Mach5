@@ -1556,14 +1556,50 @@ static int animate(void) {
     return isMoving;
 }
 
+// The largest part of what is stale that one window hides all behind, without its round corners;
+// -1: there is none. What a program draws in an ordinary window is solid.
+static Rectangle findCovered(int *covering) {
+    Rectangle largest = { 0, 0, 0, 0 };
+    *covering = -1;
+    for (int index = 0; index < windowCount; index++) {
+        const DeskWindow *window = windows[index];
+        if (window->isHidden || isBare(window) || !window->frame.memory || window->phase != PhaseSteady) continue;
+        Rectangle inner = intersection((Rectangle){ window->x + window->lagX, window->y + window->lagY + CORNER_RADIUS, window->width, shownHeight(window) - 2 * CORNER_RADIUS }, stale);
+        if (isEmpty(inner) || inner.width * inner.height < largest.width * largest.height) continue;
+        largest = inner;
+        *covering = index;
+    }
+    return largest;
+}
+
+// One part of what is stale; `covering`: the window that hides all behind it there, or -1.
+static void drawPart(Rectangle part, int covering) {
+    if (isEmpty(part)) return;
+    stale = part;
+    setClip(part);
+    if (covering < 0) placeSurface(X51DrawCopy, &backdrop, &glass, 0, 0);
+    else placeSurface(X51DrawCopy, &windows[covering]->frame, &glass, windows[covering]->x + windows[covering]->lagX, windows[covering]->y + windows[covering]->lagY);
+    for (int index = covering + 1; index < windowCount; index++) drawDeskWindow(windows[index]);
+}
+
 // Puts the stale part of the picture together on the glass itself. That is one list, so it
 // goes from the old picture to the new in one step.
 static void showStale(void) {
     if (isEmpty(stale)) return;
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
+    int covering;
+    Rectangle all = stale, inner = findCovered(&covering);
+    int right = all.x + all.width, bottom = all.y + all.height, innerRight = inner.x + inner.width, innerBottom = inner.y + inner.height;
+    if (covering < 0) drawPart(all, -1);
+    else {
+        drawPart((Rectangle){ all.x, all.y, all.width, inner.y - all.y }, -1);
+        drawPart((Rectangle){ all.x, innerBottom, all.width, bottom - innerBottom }, -1);
+        drawPart((Rectangle){ all.x, inner.y, inner.x - all.x, inner.height }, -1);
+        drawPart((Rectangle){ innerRight, inner.y, right - innerRight, inner.height }, -1);
+        drawPart(inner, covering);
+    }
+    stale = all;
     setClip(stale);
-    placeSurface(X51DrawCopy, &backdrop, &glass, 0, 0);
-    for (int index = 0; index < windowCount; index++) drawDeskWindow(windows[index]);
     for (int index = 0; index < glowCount; index++) {
         Rectangle seam = glows[index].seam;
         uint32_t strength = (uint32_t)(256 - progressOf(glows[index].start, GLOW_MILLISECONDS));

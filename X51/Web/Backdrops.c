@@ -80,11 +80,16 @@ void straightPart(const Shape *shape, double y, double *from, double *to) {
 
 // From one place in a row to another, all of it.
 static void fillRow(uint32_t *to, int from, int until, uint32_t color) {
-    uint32_t alpha = color >> 24, solid = inMemory(color), under = 0, mixed = 0;
+    uint32_t alpha = color >> 24, solid = inMemory(color);
     if (alpha == 255) { for (int place = from; place < until; place++) to[place] = solid; return; }
-    for (int place = from, isFirst = 1; place < until; place++, isFirst = 0) { // mostly what is under it is the same as before
-        if (isFirst || to[place] != under) { under = to[place]; mixed = inMemory(mix(inMemory(under), color, alpha)); }
-        to[place] = mixed;
+    // As mix does it, two bytes of a pixel at a time and in the order they have in memory:
+    // (n + 1 + n / 256) / 256 is n / 255 for all there can be.
+    uint32_t kept = 255 - alpha, one = (solid & 0xFF00FF) * alpha + 0x7F007F, other = (solid >> 8 & 0xFF00FF) * alpha + 0x7F007F, whole = inMemory(0xFF000000);
+    for (int place = from; place < until; place++) {
+        uint32_t under = to[place], low = (under & 0xFF00FF) * kept + one, high = (under >> 8 & 0xFF00FF) * kept + other;
+        low = (low + 0x10001 + (low >> 8 & 0xFF00FF)) >> 8 & 0xFF00FF;
+        high = (high + 0x10001 + (high >> 8 & 0xFF00FF)) & 0xFF00FF00;
+        to[place] = low | high | whole;
     }
 }
 
@@ -841,45 +846,75 @@ static void blurAll(uint32_t *pixels, int width, int height, double softness) {
 }
 
 // A strong blur leaves nothing small, so it is made of a smaller picture and that is stretched again.
+// How many pixels one of the smaller is of, across and down.
+static int lessFor(double softness) { int less = 1; while (less < 16 && softness / (less * 2) >= 3) less *= 2; return less; }
+
+typedef struct { uint32_t *pixels; int columns, rows, less; } Small;
+
+// The blurred part of a picture; `rowPixels`: from one row to the next. pixels NULL: no memory.
+static Small smallBlur(const uint32_t *pixels, size_t rowPixels, int width, int height, double softness, int less) {
+    Small small = { NULL, (width + less - 1) / less, (height + less - 1) / less, less };
+    uint16_t *sums = malloc((size_t)width * 4 * sizeof *sums);      // of the rows that become one
+    if (sums) small.pixels = malloc((size_t)small.columns * (size_t)small.rows * 4);
+    for (int row = 0; small.pixels && row < small.rows; row++) {
+        int bottom = (row + 1) * less < height ? (row + 1) * less : height;
+        size_t bytes = (size_t)width * 4;
+        memset(sums, 0, bytes * sizeof *sums);
+        for (int y = row * less; y < bottom; y++) { const uint8_t *from = (const uint8_t *)(pixels + (size_t)y * rowPixels); for (size_t index = 0; index < bytes; index++) sums[index] = (uint16_t)(sums[index] + from[index]); }
+        uint8_t *to = (uint8_t *)(small.pixels + (size_t)row * (size_t)small.columns);
+        for (int column = 0; column < small.columns; column++) {
+            int right = (column + 1) * less < width ? (column + 1) * less : width;
+            uint32_t all[4] = { 0, 0, 0, 0 }, count = (uint32_t)(right - column * less) * (uint32_t)(bottom - row * less);
+            for (int x = column * less; x < right; x++) for (int part = 0; part < 4; part++) all[part] += sums[x * 4 + part];
+            for (int part = 0; part < 4; part++) to[column * 4 + part] = (uint8_t)((all[part] + count / 2) / count);
+        }
+    }
+    free(sums);
+    if (small.pixels) blurAll(small.pixels, small.columns, small.rows, sqrt(softness * softness - less * less / 4.0) / less);
+    return small;
+}
+
+// Rows of it as large as before, one after another. Those of the smaller picture are made wider once, 256 times as much.
+typedef struct { const Small *small; int left, width, known[2]; uint16_t *wide[2]; } Stretch;
+
+static int beginStretch(Stretch *stretch, const Small *small, int left, int width) {
+    *stretch = (Stretch){ small, left, width, { -1, -1 }, { malloc((size_t)width * 8), malloc((size_t)width * 8) } };
+    return stretch->wide[0] && stretch->wide[1];
+}
+static void endStretch(Stretch *stretch) { free(stretch->wide[0]); free(stretch->wide[1]); }
+
+static const uint16_t *wideRow(Stretch *stretch, int row) {
+    const Small *small = stretch->small;
+    uint16_t *to = stretch->wide[row & 1];
+    if (stretch->known[row & 1] == row) return to;
+    stretch->known[row & 1] = row;
+    const uint8_t *from = (const uint8_t *)(small->pixels + (size_t)row * (size_t)small->columns);
+    for (int x = 0; x < stretch->width; x++) {
+        int along = (2 * (x + stretch->left) + 1 - small->less) * 128 / small->less, left = along < 0 ? 0 : along >> 8, across = along < 0 ? 0 : along & 255, right = left + 1 < small->columns ? left + 1 : left;
+        for (int part = 0; part < 4; part++) to[x * 4 + part] = (uint16_t)(from[left * 4 + part] * (256 - across) + from[right * 4 + part] * across);
+    }
+    return to;
+}
+
+static void mixRows(uint8_t *restrict to, const uint16_t *restrict one, const uint16_t *restrict other, uint32_t down, size_t count) {
+    for (size_t index = 0; index < count; index++) to[index] = (uint8_t)((one[index] * (256 - down) + other[index] * down + 32768) >> 16);
+}
+
+static void stretchRow(Stretch *stretch, int y, uint32_t *to) {
+    int less = stretch->small->less, at = (2 * y + 1 - less) * 128 / less, upper = at < 0 ? 0 : at >> 8, down = at < 0 ? 0 : at & 255, lower = upper + 1 < stretch->small->rows ? upper + 1 : upper;
+    const uint16_t *one = wideRow(stretch, upper), *other = wideRow(stretch, lower);
+    mixRows((uint8_t *)to, one, other, (uint32_t)down, (size_t)stretch->width * 4);
+}
+
 static void blur(uint32_t *pixels, int width, int height, double softness) {
-    int less = 1;
-    while (less < 16 && softness / (less * 2) >= 3) less *= 2;
-    int columns = (width + less - 1) / less, rows = (height + less - 1) / less;
-    uint32_t *small = less > 1 ? malloc((size_t)columns * (size_t)rows * 4) : NULL;
-    if (!small) { blurAll(pixels, width, height, softness); return; }
-    for (int row = 0; row < rows; row++) for (int column = 0; column < columns; column++) {
-        uint32_t sums[4] = { 0, 0, 0, 0 }, result = 0;
-        int right = (column + 1) * less < width ? (column + 1) * less : width, bottom = (row + 1) * less < height ? (row + 1) * less : height;
-        uint32_t count = (uint32_t)(right - column * less) * (uint32_t)(bottom - row * less);
-        for (int y = row * less; y < bottom; y++) { const uint32_t *from = pixels + (size_t)y * (size_t)width; for (int x = column * less; x < right; x++) for (int part = 0; part < 4; part++) sums[part] += from[x] >> part * 8 & 255; }
-        for (int part = 0; part < 4; part++) result |= (sums[part] + count / 2) / count << part * 8;
-        small[(size_t)row * (size_t)columns + (size_t)column] = result;
-    }
-    blurAll(small, columns, rows, sqrt(softness * softness - less * less / 4.0) / less);
-    // Between two rows, 256 times as much. Two parts of a color at a time, each in half of a number.
-    #define PAIRS 0x000000FF000000FFull
-    uint64_t (*line)[2] = malloc((size_t)columns * sizeof *line);
-    if (line) for (int y = 0; y < height; y++) {
-        int at = (2 * y + 1 - less) * 128 / less, upper = at < 0 ? 0 : at >> 8, down = at < 0 ? 0 : at & 255, lower = upper + 1 < rows ? upper + 1 : upper;
-        const uint32_t *one = small + (size_t)upper * (size_t)columns, *other = small + (size_t)lower * (size_t)columns;
-        uint32_t *to = pixels + (size_t)y * (size_t)width;
-        for (int column = 0; column < columns; column++) for (int part = 0; part < 2; part++) {
-            uint64_t over = (uint64_t)(one[column] >> part * 8), below = (uint64_t)(other[column] >> part * 8);
-            line[column][part] = ((over | over << 16) & PAIRS) * (uint64_t)(256 - down) + ((below | below << 16) & PAIRS) * (uint64_t)down;
-        }
-        for (int x = 0; x < width; x++) {
-            int along = (2 * x + 1 - less) * 128 / less, left = along < 0 ? 0 : along >> 8, across = along < 0 ? 0 : along & 255, right = left + 1 < columns ? left + 1 : left;
-            uint32_t result = 0;
-            for (int part = 0; part < 2; part++) {
-                uint64_t sum = line[left][part] * (uint64_t)(256 - across) + line[right][part] * (uint64_t)across + 0x0000800000008000ull;
-                result |= ((uint32_t)(sum >> 16) & 255) << part * 8 | ((uint32_t)(sum >> 48) & 255) << (part * 8 + 16);
-            }
-            to[x] = result;
-        }
-    }
-    #undef PAIRS
-    free(line);
-    free(small);
+    int less = lessFor(softness);
+    Small small = { NULL, 0, 0, 1 };
+    Stretch stretch;
+    if (less > 1) small = smallBlur(pixels, (size_t)width, width, height, softness, less);
+    if (!small.pixels) { blurAll(pixels, width, height, softness); return; }
+    if (beginStretch(&stretch, &small, 0, width)) for (int y = 0; y < height; y++) stretchRow(&stretch, y, pixels + (size_t)y * (size_t)width);
+    endStretch(&stretch);
+    free(small.pixels);
 }
 
 static uint32_t changedColor(uint32_t color, const Filter *filter) { // premultiplied
@@ -953,6 +988,45 @@ void filterPart(const Filter *filters, Picture *black, const Picture *white, Are
     if (filters) applyFilters(filters, rowAt(black, area.top) + area.left, width, height, scale);
 }
 
+// Only a strong blur, which most are: from the picture to the picture. 0: it is not that, or there is no memory.
+static int blurStraight(const Filter *filters, const Shape *shape, Area area, Area more, const Picture *picture) {
+    double softness = filters->amount * picture->scale;
+    int less = lessFor(softness), isDone = 0;
+    if (filters->kind != FilterBlur || filters->next || less == 1 || picture->bytesPerRow % 4) return 0;
+    Small small = smallBlur(rowAt(picture, more.top) + more.left, picture->bytesPerRow / 4, more.right - more.left, more.bottom - more.top, softness, less);
+    if (!small.pixels) return 0;
+    // At the edges of the picture there is less than all.
+    uint8_t *at = (uint8_t *)small.pixels;
+    for (int index = 0; index < small.columns * small.rows; index++, at += 4) for (int part = 1; at[0] && at[0] < 255 && part < 4; part++) { int full = (at[part] * 255 + at[0] / 2) / at[0]; at[part] = (uint8_t)(full > 255 ? 255 : full); }
+    for (int index = 0; index < small.columns * small.rows; index++) *(uint8_t *)&small.pixels[index] = 255;
+    int width = area.right - area.left;
+    uint32_t *line = malloc((size_t)width * 4);
+    Stretch stretch;
+    if (beginStretch(&stretch, &small, area.left - more.left, width) && line) {
+        for (int row = area.top; row < area.bottom; row++) {
+            uint32_t *to = rowAt(picture, row);
+            double y = row + 0.5, from, until;
+            straightPart(shape, y, &from, &until);
+            int first = (int)ceil(from - 0.5), last = (int)ceil(until - 0.5);
+            if (first < area.left) first = area.left;
+            if (last > area.right) last = area.right;
+            if (last < first) last = first = area.right;
+            stretchRow(&stretch, row - more.top, line);
+            memcpy(to + first, line + (first - area.left), (size_t)(last - first) * 4);
+            for (int place = area.left; place < area.right; place++) {
+                if (place == first && last > first) { place = last - 1; continue; }
+                uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
+                if (strength) to[place] = inMemory(mix(inMemory(to[place]), inMemory(line[place - area.left]), strength));
+            }
+        }
+        isDone = 1;
+    }
+    endStretch(&stretch);
+    free(line);
+    free(small.pixels);
+    return isDone;
+}
+
 // What is behind an element that has backdrop-filter.
 static void blurBehind(const Filter *filters, const Shape *shape, const Picture *picture) {
     Area area = seenOf(shape), more = area;
@@ -966,6 +1040,7 @@ static void blurBehind(const Filter *filters, const Shape *shape, const Picture 
     for (const Filter *filter = filters; filter; filter = filter->next) isOne &= filter->kind == FilterBlur;
     for (int row = more.top; isOne && row < more.bottom; row++) { const uint32_t *from = rowAt(picture, row); for (int place = more.left; place < more.right; place++) if (from[place] != first) { isOne = 0; break; } }
     if (isOne) return;
+    if (blurStraight(filters, shape, area, more, picture)) return;
     Picture part = partOf(picture, more);
     if (!part.pixels) return;
     for (int row = more.top; row < more.bottom; row++) for (int place = more.left; place < more.right; place++) rowAt(&part, row)[place] = inMemory(rowAt(picture, row)[place]);
