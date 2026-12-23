@@ -42,6 +42,7 @@ enum WindowMessageKind {
     WindowRestore,          // from the dock: value: the serial number of a minimized window, which comes back
     WindowBeep,             // plays the beep the settings name; value: 1 even if beeps are off, to hear what it is like
     WindowHide,             // takes the windows of the program off the screen until it is activated or raises one
+    WindowHideOthers,       // the same for the windows of every other program
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
