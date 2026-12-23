@@ -15,6 +15,9 @@ uint32_t wallClockSeconds(void);    // since 1970
 // It is at least that late: a computer without a clock that goes on when it is off takes it from there.
 void noteTime(uint32_t seconds);
 
+// A number nobody can foretell, from a device made for it. 0: there is none, or it has none ready yet.
+int readRandomWord(uint32_t *word);
+
 void printByte(uint8_t byte);       // on the serial console; works from the start
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error

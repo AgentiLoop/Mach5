@@ -11,6 +11,7 @@
 #define CONSOLE_CLOCK       9216000
 #define INTERRUPTS_ADDRESS  0x107FFF9000        // GIC-400: the distributor; the processor's part follows
 #define POWER_ADDRESS       0x107D200000
+#define RANDOM_ADDRESS      0x107D208000        // the generator of random numbers, an RNG200
 #define MAILBOX_ADDRESS     0x107C013880        // to the firmware
 #define CARD_ADDRESS        0x1000FFF000        // the microSD slot
 #define CARD_SETUP_ADDRESS  0x1000FFF400
@@ -30,6 +31,7 @@
 #define CONSOLE_CLOCK       48000000
 #define INTERRUPTS_ADDRESS  0xFF841000
 #define POWER_ADDRESS       0xFE100000
+#define RANDOM_ADDRESS      0xFE104000          // QEMU has nothing there
 #define MAILBOX_ADDRESS     0xFE00B880
 #define CARD_ADDRESS        0xFE300000          // where QEMU has the card; a real Pi 4 has it at 0xFE340000
 #define CARD_CLOCK          100000000

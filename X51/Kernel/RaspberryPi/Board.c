@@ -143,6 +143,36 @@ void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtSta
 
 void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
 
+// MARK: - Random numbers
+
+#ifdef RANDOM_ADDRESS
+#define RANDOM_CONTROL          (RANDOM_ADDRESS + 0x00)
+#define RANDOM_BITS_TO_DROP     (RANDOM_ADDRESS + 0x10)
+#define RANDOM_NUMBER           (RANDOM_ADDRESS + 0x20)
+#define RANDOM_COUNT            (RANDOM_ADDRESS + 0x24)
+#define RANDOM_ON               0x1FFFu
+#define RANDOM_SLOWLY           (3u << 13)
+#define FIRST_BITS              0x40000u    // the first that are made are not good yet
+
+static void startRandomNumbers(void) {
+    uint32_t control;
+    if (!readDeviceSafely(RANDOM_CONTROL, &control) || control & RANDOM_ON) return;
+    writeDevice(RANDOM_BITS_TO_DROP, FIRST_BITS);
+    writeDevice(RANDOM_COUNT, 2u << 8);
+    writeDevice(RANDOM_CONTROL, RANDOM_SLOWLY | RANDOM_ON);
+}
+
+int readRandomWord(uint32_t *word) {
+    uint32_t count;
+    if (!readDeviceSafely(RANDOM_COUNT, &count) || !(count & 0xFF)) return 0;
+    *word = readDevice(RANDOM_NUMBER);
+    return 1;
+}
+#else
+static void startRandomNumbers(void) {}
+int readRandomWord(uint32_t *word) { (void)word; return 0; }
+#endif
+
 // MARK: - Power: the watchdog, which is left to bark
 
 #ifdef POWER_ADDRESS
@@ -186,5 +216,6 @@ void initializeBoard(void) {
     initializeInterrupts();
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     listenToConsole();
+    startRandomNumbers();
     startDisplay();
 }

@@ -202,7 +202,8 @@ void handleTimerInterrupt(void);
 extern StrataDevice storageDevice;
 int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking);
 int inputIsWaiting(void);
-uint32_t nextRandomNumber(void);
+int readRandomBytes(uint8_t *bytes, uint32_t byteCount);    // how many, or an error; may sleep
+uint32_t nextRandomNumber(void);                            // as good as it can be at once
 
 // MARK: Display.c
 

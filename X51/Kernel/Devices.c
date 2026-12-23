@@ -25,8 +25,28 @@ void handleTimerInterrupt(void) {
     if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
 }
 
+// Fit for keys, or an error: then the computer has nothing to make them with.
+int readRandomBytes(uint8_t *bytes, uint32_t byteCount) {
+    static const char waiting;
+    int tries = 0;
+    for (uint32_t index = 0; index < byteCount;) {
+        uint32_t word;
+        if (!readRandomWord(&word)) {
+            if (++tries > 100) return -X51ErrorDevice;
+            int status = sleepOn(&waiting, 1, readTimeBase() + ticksFromMilliseconds(10));
+            if (status < 0) return status;
+            continue;
+        }
+        tries = 0;
+        for (int part = 0; part < 4 && index < byteCount; part++, word >>= 8) bytes[index++] = (uint8_t)word;
+    }
+    return (int)byteCount;
+}
+
 uint32_t nextRandomNumber(void) {
     static uint32_t state;
+    uint32_t word;
+    if (readRandomWord(&word)) return word;
     state = (state ^ (uint32_t)readTimeBase()) * 0x9E3779B1u + 0x7F4A7C15u;
     uint32_t mixed = state ^ state >> 15;
     mixed *= 0x85EBCA6Bu;

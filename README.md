@@ -2,7 +2,7 @@
 
 # Mach5 and X51
 
-**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
+**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original, but for the encryption of https, which is BearSSL's.
 
 There is a second Mach5 with an **Arm64** processor: the same board, but the processor is one of the Mac's own, in a virtual machine, and X51 is built for it. See [Arm64](#arm64).
 
@@ -95,7 +95,7 @@ There are drivers for the display, USB keyboards, mice and hubs, the serial cons
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base |
 | Memory | 512 MB at address 0; 1024 MB of video memory after it, at `0x20000000`, for pictures alone; 1 MB boot ROM at `0xFFF00000` |
-| Keystone | identity, wall clock, power switch |
+| Keystone | identity, wall clock, random numbers, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |
 | Prism | display of 1024 × 640 to 5120 × 2880, every pixel of the Mac's own screen among them (1280 × 800 at power-on); 5K and Retina screens are 2x, with two pixels to a point each way with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
@@ -131,7 +131,7 @@ lookup example.com
 fetch http://example.com/   # -o FILE keeps it, -d TEXT sends something
 ```
 
-Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). There is no https yet. The Raspberry Pi has no Ethernet driver yet.
+Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). With an address that begins with https the connection is encrypted (`X51Secure.h`): TLS 1.2 by [BearSSL](https://www.bearssl.org), the one part of X51 that is not original, under its MIT licence (`X51/Library/BearSSL`). A server needs a certificate that one of `/System/Certificates/Roots.pem` vouches for; those are Mozilla's, under the Mozilla Public License 2.0, from [curl's extract](https://curl.se/docs/caextract.html). The random numbers for the keys are the Mac's own, by way of Keystone and `/dev/random`. The Raspberry Pi has no Ethernet driver yet; it has a generator of random numbers, whose driver has not run on a real one.
 
 ### The agent
 
@@ -185,7 +185,7 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 * Web pages in an X51 window: an address field that also searches, Back, Forward, Reload, links, forms, copy and paste. Files are saved in `/Home/Downloads` (up to 64 MB).
 * Pages are drawn in one of two ways. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
 * Only web addresses open; the Mac's files are out of reach. There are no tabs, a link that wants a new window opens in the same one, and files cannot be uploaded.
-* The other is X51's own web engine (`X51/Web`), original C like the rest: Page > Drawn by X51 in the Browser's menu switches to it, and where there is no Porthole, as on the Raspberry Pi, it is always used. Every window has a program `webpage` of its own that fetches, lays out and draws the page; one that fails takes no window along. So far it knows text, links, lists, style sheets (selectors, variables, media queries, `calc`) and history. Pictures, tables, floats, flexbox, forms, scripts and https are still to come. `webpage -t ADDRESS` prints a page's text in a Terminal.
+* The other is X51's own web engine (`X51/Web`), original C like the rest: Page > Drawn by X51 in the Browser's menu switches to it, and where there is no Porthole, as on the Raspberry Pi, it is always used. Every window has a program `webpage` of its own that fetches, lays out and draws the page; one that fails takes no window along. So far it knows text, links, lists, style sheets (selectors, variables, media queries, `calc`) and history. Pictures, tables, floats, flexbox, forms and scripts are still to come. `webpage -t ADDRESS` prints a page's text in a Terminal.
 * The pop-up menus inside pages (`PageScripts.swift`) come from MacXT's GuestBrowserHost, under the MIT licence in `Sources/Mach5Web/LICENSE-GuestBrowserHost`.
 
 ### Editor and Settings
@@ -204,4 +204,4 @@ The processor tests came with it from BeigeBox. Strata is run on the host agains
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). What comes from others says so where it is: BearSSL (MIT), the root certificates (MPL 2.0) and the pop-up menus of web pages (MIT).

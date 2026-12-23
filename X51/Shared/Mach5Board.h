@@ -12,6 +12,7 @@
 #define KEYSTONE_TIME_BASE_HERTZ    0x0C
 #define KEYSTONE_CORE_HERTZ         0x10    // 0: not known
 #define KEYSTONE_WALL_CLOCK         0x14    // seconds since 1970
+#define KEYSTONE_RANDOM             0x18    // another number at every reading, which nobody can foretell
 #define KEYSTONE_POWER              0x1C
 #define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
 #define KEYSTONE_POWER_OFF          0x4F464621u

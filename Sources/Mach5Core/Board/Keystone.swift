@@ -1,6 +1,6 @@
 import Foundation
 
-/// Keystone: what machine this is, what time it is, and the power switch.
+/// Keystone: what machine this is, what time it is, chance, and the power switch.
 final class Keystone: RegisterDevice {
     static let machineIdentifier: UInt32 = 0x4D43_4835   // 'MCH5'
     static let hardwareRevision: UInt32 = 1
@@ -34,6 +34,7 @@ final class Keystone: RegisterDevice {
         case 0x0C: return timeBaseFrequency
         case 0x10: return coreFrequency
         case 0x14: return wallClockSeconds()
+        case 0x18: return UInt32.random(in: 0...UInt32.max)     // macOS's own, fit for keys
         default: return 0
         }
     }

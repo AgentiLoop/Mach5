@@ -1,0 +1,1 @@
+BearSSL, by Thomas Pornin, under the MIT licence in `LICENSE.txt`: https://www.bearssl.org, its git repository at commit 7bea48e. The files are as they are there; only those `X51/Library/Secure.c` needs on X51's two processors are here, all in one folder.

@@ -149,6 +149,10 @@ char *strerror(int error) {
     case X51ErrorTimedOut: return "No answer in time";
     case X51ErrorRefused: return "Connection refused";
     case X51ErrorUnreachable: return "Cannot be reached";
+    case X51ErrorNotSecure: return "No secure connection could be made";
+    case X51ErrorNotTrusted: return "Nobody known vouches for this server";
+    case X51ErrorOtherServer: return "The server's certificate is for another name";
+    case X51ErrorNotValidNow: return "The server's certificate has run out, or the clock is wrong";
     default: return "Unknown error";
     }
 }

@@ -41,7 +41,11 @@ enum X51Error {
     X51ErrorNotConnected = 107,
     X51ErrorTimedOut = 110,
     X51ErrorRefused = 111,
-    X51ErrorUnreachable = 113
+    X51ErrorUnreachable = 113,
+    X51ErrorNotSecure = 120,        // no keys could be agreed on
+    X51ErrorNotTrusted = 121,       // nobody known vouches for the server
+    X51ErrorOtherServer = 122,      // its certificate is for another name
+    X51ErrorNotValidNow = 123       // or for another time
 };
 
 #endif

@@ -1,4 +1,4 @@
-// HTTP/1.1: one request to a connection.
+// HTTP/1.1: one request to a connection, which may be a secure one.
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include "X51.h"
 #include "X51Http.h"
+#include "X51Secure.h"
 
 #define USUAL_PATIENCE 60000
 
@@ -38,6 +39,7 @@ int x51ReadHttpAddress(const char *text, X51HttpAddress *address) {
 
 typedef struct {
     int connection, patience;
+    X51Secure *secure;          // NULL: it is not
     char bytes[8192];
     size_t start, count;        // what has come but not been used
 } Exchange;
@@ -54,6 +56,7 @@ static int waitFor(const Exchange *exchange, uint32_t wanted) {
 
 static int sendAll(Exchange *exchange, const void *memory, size_t count) {
     const char *bytes = memory;
+    if (exchange->secure) return x51WriteSecure(exchange->secure, memory, count);
     while (count) {
         int status = waitFor(exchange, X51_POLL_WRITE);
         if (status < 0) return status;
@@ -69,9 +72,9 @@ static int sendAll(Exchange *exchange, const void *memory, size_t count) {
 // Has something to use, unless the other side is done. How much, or an error.
 static int fill(Exchange *exchange) {
     while (exchange->start == exchange->count) {
-        int status = waitFor(exchange, X51_POLL_READ);
-        if (status < 0) return status;
-        int count = (int)x51Call(X51CallRead, (uintptr_t)exchange->connection, (uintptr_t)exchange->bytes, sizeof exchange->bytes, 0);
+        int count = exchange->secure ? x51ReadSecure(exchange->secure, exchange->bytes, sizeof exchange->bytes) : waitFor(exchange, X51_POLL_READ);
+        if (count < 0) return count;
+        if (!exchange->secure) count = (int)x51Call(X51CallRead, (uintptr_t)exchange->connection, (uintptr_t)exchange->bytes, sizeof exchange->bytes, 0);
         if (count == -X51ErrorWouldBlock) continue;
         if (count <= 0) return count;
         exchange->start = 0;
@@ -192,12 +195,12 @@ int x51RequestHttp(const X51HttpRequest *request) {
     uint32_t places[8];
     int status = x51ReadHttpAddress(request->address, &address);
     if (status < 0) return status;
-    if (address.isSecure) return -X51ErrorNotSupported;
     int placeCount = x51LookUpName(address.host, places, 8);
     if (placeCount < 0) return placeCount;
     Exchange *exchange = malloc(sizeof *exchange);
     if (!exchange) return -X51ErrorOutOfMemory;
     exchange->start = exchange->count = 0;
+    exchange->secure = NULL;
     exchange->patience = request->patience > 0 ? request->patience : USUAL_PATIENCE;
     status = -X51ErrorUnreachable;
     for (int index = 0; index < placeCount; index++) { // the first that answers
@@ -208,8 +211,10 @@ int x51RequestHttp(const X51HttpRequest *request) {
         close(exchange->connection);
     }
     if (status == 0) {
-        status = sendRequest(exchange, request, &address);
+        if (address.isSecure) status = x51StartSecure(exchange->connection, address.host, exchange->patience, &exchange->secure);
+        if (status == 0) status = sendRequest(exchange, request, &address);
         if (status == 0) status = readAnswer(exchange, request);
+        x51EndSecure(exchange->secure);
         close(exchange->connection);
     }
     free(exchange);

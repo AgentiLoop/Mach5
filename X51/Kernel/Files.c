@@ -441,9 +441,7 @@ static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
     case X51DeviceNull: return 0;
     case X51DeviceZero: memset((void *)address, 0, byteCount); return (int)byteCount;
     case X51DeviceInput: return readInputEvents(address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
-    case X51DeviceRandom:
-        for (uint32_t index = 0; index < byteCount; index++) ((uint8_t *)address)[index] = (uint8_t)(nextRandomNumber() >> 24);
-        return (int)byteCount;
+    case X51DeviceRandom: return readRandomBytes((uint8_t *)address, byteCount);
     case X51DeviceWeb: return readWebView(file->webView, address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
     default: return -X51ErrorDevice;
     }

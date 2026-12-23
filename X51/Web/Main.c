@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "X51.h"
 #include "X51Http.h"
+#include "X51Secure.h"
 #include "Web.h"
 
 #define ADDRESS_LIMIT 2300
@@ -25,6 +26,7 @@
 #define TOGETHER 4                  // that are fetched at the same time
 #define MOVE_LIMIT 8
 #define PATIENCE 15000
+#define SHORT_PATIENCE 5000         // when there is something else to try
 #define LARGEST_FILE (64u << 20)
 #define HISTORY_LIMIT 64
 #define LINE_POINTS 16              // that one line of the wheel scrolls
@@ -130,17 +132,24 @@ static void fetchFile(const char *address) {
     answerWith(count < 0 ? count : 200);
 }
 
-static void fetchAll(const char *address) {
+// `isGuess`: nobody said https, so if that does not work it is http.
+static void fetchAll(const char *address, int isGuess) {
     char here[ADDRESS_LIMIT];
     int status = 0;
     strlcpy(here, address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }
     x51ControlNetwork(X51NetworkWait, PATIENCE);
     for (int moves = 0; moves <= MOVE_LIMIT; moves++) {
-        X51HttpRequest request = { .address = here, .patience = PATIENCE, .headers = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\n", .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
+        X51HttpRequest request = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = "Accept: text/html, text/css, text/plain, */*;q=0.5\r\n", .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
         fetching.movedTo[0] = fetching.answer.kind[0] = 0;
         strcpy(fetching.answer.address, here);
         status = x51RequestHttp(&request);
+        if (isGuess && status < 0 && !fetching.isAnswered && status != -X51ErrorNotFound && status != -X51ErrorNoNetwork) {
+            memmove(here + 4, here + 5, strlen(here + 5) + 1);
+            isGuess = 0;
+            continue;
+        }
+        isGuess = 0;
         if (status < 0 || !isMove(status)) break;
         const char *mark = strchr(here, '#');
         char kept[ADDRESS_LIMIT] = "";
@@ -153,17 +162,18 @@ static void fetchAll(const char *address) {
     answerWith(status);
 }
 
-static Load *startLoad(const char *address, SheetSource *sheet) {
+static Load *startLoad(const char *address, SheetSource *sheet, int isGuess) {
     int ends[2], index = 0;
     while (index < TOGETHER && loads[index].pipe) index++;
     if (index == TOGETHER || pipe(ends) < 0) return NULL;
     Load *load = &loads[index];
+    if (strncmp(address, "https:", 6) == 0) x51PrepareSecure();     // once for all of them
     int process = fork();
     if (process == 0) {
         if (browser >= 0) close(browser);
         close(ends[0]);
         fetching.output = ends[1];
-        fetchAll(address);
+        fetchAll(address, isGuess);
         _exit(0);
     }
     close(ends[1]);
@@ -209,9 +219,9 @@ static const char startPage[] =
     "h1{margin-bottom:0}.quiet{color:#67758a}.card{background:#fff;border:1px solid #d5dbe5;border-radius:8px;padding:2px 20px;margin:24px 0}</style>"
     "<h1>X51 Browser</h1><p class=quiet>This page was laid out and drawn by X51 itself.</p>"
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
-    "<ul><li><a href=\"http://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
-    "<li><a href=\"http://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
-    "<p class=quiet>Pages can have text, links, lists and style sheets. Pictures, tables, forms, scripts and https are still to come.</p>";
+    "<ul><li><a href=\"https://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
+    "<li><a href=\"https://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
+    "<p class=quiet>Pages can have text, links, lists and style sheets. Pictures, tables, forms and scripts are still to come.</p>";
 
 typedef struct { char address[ADDRESS_LIMIT]; double scroll; } Visit;
 enum Going { GoingOn, GoingBack, GoingForward, GoingAgain };
@@ -306,8 +316,10 @@ static void fetchSheets(void) {
         if (nextSheet->text || count >= LOAD_LIMIT) continue;
         const char *media = attributeOf(nextSheet->link, "media");
         if ((media && isSameWord(media, "print")) || !resolveAddress(base, attributeOf(nextSheet->link, "href"), address, sizeof address)) continue;
-        if (strncmp(address, "http://", 7) != 0 && !(strncmp(address, "file:", 5) == 0 && strncmp(arrivingAddress, "file:", 5) == 0)) continue;
-        if (!startLoad(address, nextSheet)) break;      // when one of the others is here
+        // A page that came safely takes nothing that did not.
+        int isWeb = strncmp(address, "https://", 8) == 0 || (strncmp(address, "http://", 7) == 0 && strncmp(arrivingAddress, "https:", 6) != 0);
+        if (!isWeb && !(strncmp(address, "file:", 5) == 0 && strncmp(arrivingAddress, "file:", 5) == 0)) continue;
+        if (!startLoad(address, nextSheet, 0)) break;      // when one of the others is here
         count++;
     }
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) return;
@@ -336,8 +348,7 @@ static void addEscaped(Buffer *text, const char *added) {
 
 static void showFailure(int status) {
     Buffer text = { 0 };
-    const char *reason = strncmp(arrivingAddress, "https:", 6) == 0 && status == -X51ErrorNotSupported ? "It wants a secure connection (https), which this browser does not have yet."
-        : status == -X51ErrorNotFound ? "There is nothing of that name." : status < 0 ? strerror(-status) : "The server sent nothing.";
+    const char *reason = status == -X51ErrorNotFound ? "There is nothing of that name." : status < 0 ? strerror(-status) : "The server sent nothing.";
     static const char head[] = "<!DOCTYPE html><title>Not found</title><body style=\"margin:80px;color:#1b2433;background:#f6f8fb\"><h2>This page did not open</h2><p>";
     addToBuffer(&text, head, strlen(head));
     addEscaped(&text, reason);
@@ -347,7 +358,7 @@ static void showFailure(int status) {
     freeBuffer(&text);
 }
 
-static void navigate(const char *address, enum Going how) {
+static void navigate(const char *address, enum Going how, int isGuess) {
     char wanted[ADDRESS_LIMIT];
     strlcpy(wanted, address, sizeof wanted);
     stopAll();
@@ -365,7 +376,7 @@ static void navigate(const char *address, enum Going how) {
     strcpy(arrivingAddress, wanted);
     say(X51WebProgress, 10, "");
     if (strncmp(wanted, "about:", 6) == 0) takeDocument(readDocument(startPage, strlen(startPage), "utf-8"));
-    else if (!startLoad(wanted, NULL)) showFailure(-X51ErrorOutOfMemory);
+    else if (!startLoad(wanted, NULL, isGuess)) showFailure(-X51ErrorOutOfMemory);
 }
 
 static void saveFile(Load *load) {
@@ -420,22 +431,22 @@ static void finishLoad(Load *load) {
 
 // MARK: - What the Browser says
 
-// What was typed as an address: as it is, with http before it, a file, or words to search for.
+// What was typed as an address: as it is, with https before it, a file, or words to search for.
 static void goTo(const char *typed) {
     char address[ADDRESS_LIMIT];
     while (isBlank(*typed)) typed++;
     size_t length = strlen(typed);
     while (length && isBlank(typed[length - 1])) length--;
-    int count = (int)length, hasSpace = memchr(typed, ' ', length) != NULL;
+    int isGuess = 0, count = (int)length, hasSpace = memchr(typed, ' ', length) != NULL;
     const char *point = memchr(typed, '.', length);
     if (length + 64 > sizeof address) return;
     if (!length) strcpy(address, "about:start");
     else if (typed[0] == '/') snprintf(address, sizeof address, "file://%.*s", count, typed);
     else if (strncmp(typed, "http://", 7) == 0 || strncmp(typed, "https://", 8) == 0 || strncmp(typed, "file:///", 8) == 0 || strncmp(typed, "about:", 6) == 0) snprintf(address, sizeof address, "%.*s", count, typed);
-    else if (!hasSpace && (point || strncmp(typed, "localhost", 9) == 0)) snprintf(address, sizeof address, "http://%.*s", count, typed);
+    else if (!hasSpace && (point || strncmp(typed, "localhost", 9) == 0)) { snprintf(address, sizeof address, "https://%.*s", count, typed); isGuess = 1; }
     else {
         Buffer search = { 0 };
-        addToBuffer(&search, "http://frogfind.com/?q=", 23);
+        addToBuffer(&search, "https://frogfind.com/?q=", 24);
         for (size_t index = 0; index < length && search.length + 8 < sizeof address; index++) {
             char code[4];
             snprintf(code, sizeof code, "%%%02X", (unsigned char)typed[index]);
@@ -445,7 +456,7 @@ static void goTo(const char *typed) {
         freeBuffer(&search);
     }
     char written[ADDRESS_LIMIT];
-    navigate(resolveAddress(address, address, written, sizeof written) ? written : address, GoingOn);
+    navigate(resolveAddress(address, address, written, sizeof written) ? written : address, GoingOn, isGuess);
 }
 
 static void follow(const Node *link) {
@@ -457,7 +468,7 @@ static void follow(const Node *link) {
     int isFile = strncmp(address, "file:", 5) == 0, isAbout = strncmp(address, "about:", 6) == 0;
     // This computer's files are none of the web's business.
     if ((isFile && strncmp(history[visit].address, "file:", 5) != 0) || (!isFile && !isAbout && strncmp(address, "http", 4) != 0)) return;
-    navigate(address, GoingOn);
+    navigate(address, GoingOn, 0);
 }
 
 static void setSize(const struct X51WebMessage *message) {
@@ -537,9 +548,9 @@ static void hear(struct X51WebMessage *message) {
     switch (message->kind) {
     case X51WebSetSize: setSize(message); break;
     case X51WebGo: goTo(text); break;
-    case X51WebGoBack: if (visit > 0) navigate(history[visit - 1].address, GoingBack); break;
-    case X51WebGoForward: if (visit + 1 < visitCount) navigate(history[visit + 1].address, GoingForward); break;
-    case X51WebReload: if (visit >= 0) navigate(history[visit].address, GoingAgain); break;
+    case X51WebGoBack: if (visit > 0) navigate(history[visit - 1].address, GoingBack, 0); break;
+    case X51WebGoForward: if (visit + 1 < visitCount) navigate(history[visit + 1].address, GoingForward, 0); break;
+    case X51WebReload: if (visit >= 0) navigate(history[visit].address, GoingAgain, 0); break;
     case X51WebStop: stopAll(); say(X51WebProgress, 100, ""); break;
     case X51WebPointerMoved: case X51WebButtonDown: case X51WebButtonUp: usePointer(message); break;
     case X51WebScroll: scrollTo(scroll + (double)(int32_t)message->value * LINE_POINTS); break;
@@ -552,7 +563,7 @@ static void hear(struct X51WebMessage *message) {
 // MARK: - A page as text
 
 static int printPage(const char *address, int columns) {
-    Load *load = startLoad(address, NULL);
+    Load *load = startLoad(address, NULL, 0);
     double line = -1e9;
     if (!load) return 1;
     while (!continueLoad(load)) {}

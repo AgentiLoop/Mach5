@@ -9,6 +9,7 @@ uint32_t videoMemorySize(void) { return readBoardRegister(PRISM_BASE, PRISM_MEMO
 uintptr_t videoMemoryStart(void) { return readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS); }
 uint32_t processorHertz(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ); }
 uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
+int readRandomWord(uint32_t *word) { *word = readBoardRegister(KEYSTONE_BASE, KEYSTONE_RANDOM); return 1; }
 void noteTime(uint32_t seconds) { (void)seconds; }
 void setWallClock(uint32_t seconds) { (void)seconds; }
 int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context) { (void)number; (void)handler; (void)context; return -X51ErrorNotSupported; }
