@@ -64,6 +64,7 @@ struct Window {
     void (*dropped)(Window *window, int x, int y, const char *payload);
     void (*carryEnded)(Window *window);
     void (*reopenWanted)(Window *window);
+    void (*sightChanged)(Window *window, const struct WindowMessage *sight);    // a WindowSight
 
     int page, pageCount;                // the page in sight, from 1; 0: a window without tabs
     Button *buttons, *trackedButton;

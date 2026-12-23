@@ -5,9 +5,9 @@ import Mach5Web
 import UniformTypeIdentifiers
 
 /// A picture in the display's own layout: x, red, green, blue.
-func makeImage(_ pixels: Data, width: Int, height: Int) -> CGImage? {
+func makeImage(_ pixels: Data, width: Int, height: Int, alpha: CGImageAlphaInfo = .noneSkipFirst) -> CGImage? {
     guard let provider = CGDataProvider(data: pixels as CFData), let colors = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-    let layout = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+    let layout = CGBitmapInfo(rawValue: alpha.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
     return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: colors,
                    bitmapInfo: layout, provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
 }
@@ -34,12 +34,14 @@ final class ComputerRunner {
     private let glass: MetalGlass
     /// The picture has another size than before: in pixels, and in points.
     var onSize: ((NSSize, NSSize) -> Void)?
+    /// The pointer is elsewhere, or gone; with its image when that is new.
+    var onPointer: ((PrismDisplay.Pointer?, CGImage?) -> Void)?
     /// The machine went off, or the emulator could not go on: then with the reason.
     var onStop: ((String?) -> Void)?
     private let lock = NSLock()
     private var isStopping = false
 
-    init(_ computer: Mach5Computer, glass: MetalGlass) { self.computer = computer; self.glass = glass }
+    init(_ computer: Mach5Computer, glass: MetalGlass) { self.computer = computer; self.glass = glass; computer.display.pointerIsSeparate = true }
 
     func start() {
         let thread = Thread { [self] in
@@ -54,10 +56,20 @@ final class ComputerRunner {
 
     func stop() { lock.withLock { isStopping = true } }
 
+    private func showPointer(_ shown: inout PrismDisplay.Pointer?) {
+        let pointer = computer.display.pointer
+        guard pointer != shown else { return }
+        let image = pointer.flatMap { pointer in
+            pointer.imageVersion == shown?.imageVersion ? nil : makeImage(computer.display.pointerImage, width: pointer.size, height: pointer.size, alpha: .premultipliedFirst)
+        }
+        shown = pointer
+        DispatchQueue.main.async { self.onPointer?(pointer, image) }
+    }
+
     private func runUntilStopped() throws {
         let slice = Mach5Computer.coreFrequency / 240, rate = Double(Mach5Computer.coreFrequency)
         var pacing = HostClockPacing(hostTime: ProcessInfo.processInfo.systemUptime)
-        var shownFrame: UInt32 = .max, shownState: PrismDisplay.PictureState?, shownSize = NSSize.zero
+        var shownFrame: UInt32 = .max, shownState: PrismDisplay.PictureState?, shownSize = NSSize.zero, shownPointer: PrismDisplay.Pointer?
         while !computer.isPoweredOff {
             if lock.withLock({ isStopping }) {
                 // X51 saves its volume every three seconds; let it do that once more.
@@ -68,6 +80,7 @@ final class ComputerRunner {
             try computer.run(slice)
             if computer.display.frameCount != shownFrame {
                 shownFrame = computer.display.frameCount
+                showPointer(&shownPointer)
                 let state = computer.display.pictureState
                 let wasMissed = glass.takeMissedFrame()
                 if state != shownState || wasMissed {
@@ -84,10 +97,13 @@ final class ComputerRunner {
     }
 }
 
-/// The glass: shows the picture and passes on the keyboard and the mouse.
-final class ComputerView: NSView {
+/// The glass: shows the picture, web pages where X51 has them, and the pointer above it all,
+/// and passes on the keyboard and the mouse.
+final class ComputerView: NSView, PageGlass {
     private let input: TouchInput
-    var pictureSize: NSSize
+    var pictureSize: NSSize { didSet { arrange() } }
+    private let pointerView = NSView()
+    private var pointer: PrismDisplay.Pointer?
     private let glass: MetalGlass
     private var scrollRemainder = 0.0
 
@@ -99,12 +115,39 @@ final class ComputerView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+        pointerView.wantsLayer = true
+        addSubview(pointerView)
     }
     required init?(coder: NSCoder) { fatalError("ComputerView is made in code") }
 
     override func makeBackingLayer() -> CALayer { glass.layer }
 
-    override var acceptsFirstResponder: Bool { true }
+    // MARK: What is above the picture
+
+    private var panes: [PagePane] { subviews.compactMap { $0 as? PagePane } }
+    func show(_ pane: PagePane) { addSubview(pane, positioned: .below, relativeTo: pointerView) }
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); arrange() }
+
+    private func arrange() {
+        panes.forEach { $0.arrange() }
+        showPointer(pointer, image: nil)
+    }
+
+    func showPointer(_ pointer: PrismDisplay.Pointer?, image: CGImage?) {
+        self.pointer = pointer
+        pointerView.isHidden = pointer == nil
+        if let image { pointerView.layer?.contents = image }
+        guard let pointer else { return }
+        let unit = bounds.width / pictureSize.width, size = Double(pointer.size) * unit
+        pointerView.frame = NSRect(x: Double(pointer.left) * unit, y: bounds.height - Double(pointer.top) * unit - size, width: size, height: size)
+    }
+
+    // MARK: The keyboard and the mouse
+
+    /// Everything is X51's, over a page too; it passes on what the page should have.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    /// A page keeps the keys, which it passes back, or it would show no caret.
+    override var acceptsFirstResponder: Bool { !panes.contains { $0.hasKeys } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // X51 shows its own pointer.
@@ -132,6 +175,8 @@ final class ComputerView: NSView {
     override func otherMouseUp(with event: NSEvent) { passButton(event, down: false) }
 
     override func scrollWheel(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let pane = panes.first(where: { $0.isSeen(at: point) }) { pane.scroll(event); return }
         scrollRemainder -= event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 16 : event.scrollingDeltaY
         let lines = Int(scrollRemainder)
         guard lines != 0 else { return }
@@ -180,6 +225,8 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
             view.pictureSize = size
             if points != pointsBefore { fitWindow(to: points, before: pointsBefore); pointsBefore = points }
         }
+        runner.onPointer = { view.showPointer($0, image: $1) }
+        WebPages.attach(to: runner.computer.porthole, glass: view)
         runner.onStop = { [self] problem in
             hasStopped = true
             if let problem {
@@ -247,7 +294,6 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
         throw error
     }
     computer.compilesBlocks = true
-    WebPages.attach(to: computer.porthole)
     computer.chime.onPlay = SoundPlayer().play
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 

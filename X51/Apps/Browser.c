@@ -11,6 +11,7 @@
 
 #define TOOLBAR_HEIGHT 44
 #define FIELD_LEFT 156
+#define GRIP_SIZE 17                    // the marks in the corner that resizes the window
 #define DOUBLE_CLICK_MILLISECONDS 400
 
 static Window *window;
@@ -81,8 +82,31 @@ static void drawBrowser(Window *shown) {
     if (progress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, shown->width * progress / 100, 2, COLOR_ACCENT_WARM);
 }
 
+static struct WindowMessage sight;      // the last WindowSight
+
+// The computer underneath shows the page itself wherever nothing is in front of it.
+static void tellPlace(void) {
+    int scale = window->surface.scale, height = window->height - TOOLBAR_HEIGHT, count = 0;
+    struct WindowCover covers[WINDOW_COVER_LIMIT];
+    struct X51WebCover parts[WINDOW_COVER_LIMIT + 1];
+    memcpy(covers, sight.text, sizeof covers);
+    for (uint32_t index = 0; index < sight.detail; index++) {
+        Rectangle part = intersection((Rectangle){ covers[index].x, covers[index].y - TOOLBAR_HEIGHT, covers[index].width, covers[index].height }, (Rectangle){ 0, 0, window->width, height });
+        if (!isEmpty(part)) parts[count++] = (struct X51WebCover){ (int16_t)(part.x * scale), (int16_t)(part.y * scale), (int16_t)(part.width * scale), (int16_t)(part.height * scale) };
+    }
+    struct X51WebMessage message = { .kind = X51WebPlace, .value = (uint32_t)(sight.height * scale), .x = sight.x * scale, .y = (sight.y + TOOLBAR_HEIGHT) * scale,
+                                     .width = (int32_t)sight.value, .height = count > 0 };
+    parts[count++] = (struct X51WebCover){ (int16_t)((window->width - GRIP_SIZE) * scale), (int16_t)((height - GRIP_SIZE) * scale), (int16_t)(GRIP_SIZE * scale), (int16_t)(GRIP_SIZE * scale) };
+    message.textLength = (uint32_t)count * sizeof parts[0];
+    memcpy(message.text, parts, message.textLength);
+    tellPage(message);
+}
+
+static void takeSight(Window *shown, const struct WindowMessage *message) { sight = *message; tellPlace(); }
+
 static void takeNewSize(Window *shown) {
     tellPage((struct X51WebMessage){ .kind = X51WebSetSize, .value = (uint32_t)shown->surface.scale, .width = shown->width, .height = shown->height - TOOLBAR_HEIGHT });
+    tellPlace();
 }
 
 // MARK: - The pointer and the keys
@@ -303,6 +327,7 @@ int main(int count, char **arguments) {
     window->keyPressed = pressKey;
     window->scrolled = scrollPage;
     window->focusChanged = redrawWindow;
+    window->sightChanged = takeSight;
     addButton(window, 10, 8, 32, 28, "<", pressBack);
     addButton(window, 46, 8, 32, 28, ">", pressForward);
     reload = addButton(window, 82, 8, 66, 28, "Reload", pressReload);

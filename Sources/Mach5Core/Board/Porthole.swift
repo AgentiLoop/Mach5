@@ -5,7 +5,7 @@ import Foundation
 public struct PortholeMessage: Sendable {
     public enum Kind: UInt32, Sendable {
         // To the page.
-        case setSize = 1, go, goBack, goForward, reload, stop, pointerMoved, buttonDown, buttonUp, scroll, key, edit, insertText, takePicture, answer
+        case setSize = 1, go, goBack, goForward, reload, stop, pointerMoved, buttonDown, buttonUp, scroll, key, edit, insertText, takePicture, answer, place
         // From it.
         case title = 100, address, progress, history, pictureReady, pictureTaken, download, downloadData, copiedText, question
     }

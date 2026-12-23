@@ -218,6 +218,7 @@ static void showWindow(Window *window) {
         window->awaitsShown = 1;
     }
     sendMessage(&message);
+    if (message.kind == WindowOpen && window->sightChanged) sendMessage(&(struct WindowMessage){ .kind = WindowWatchSight, .window = window->number });
 }
 
 static void sendContents(const Window *window) {
@@ -352,6 +353,7 @@ static void handleMessage(const struct WindowMessage *message) {
     case WindowDropped: passCarried(window, message, window->dropped); break;
     case WindowCarryEnded: if (window->carryEnded) window->carryEnded(window); break;
     case WindowReopenWanted: if (window->reopenWanted) window->reopenWanted(window); break;
+    case WindowSight: if (window->sightChanged) window->sightChanged(window, message); break;
     case WindowTornOff: if (window->tornOff) window->tornOff(window); break;
     case WindowMoved: if (window->moved) window->moved(window, message->x, message->y); break;
     default: break;

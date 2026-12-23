@@ -325,4 +325,26 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertGreaterThan(sameCount, 100)
         XCTAssertLessThan(sameCount, 235)
     }
+
+    /// A pointer that is shown separately is not in the picture, and moving it does not change that.
+    func testThePointerCanBeSeparate() throws {
+        let computer = try startedComputer(), display = computer.display
+        func move(_ x: Int, _ y: Int) throws { computer.input.movePointer(x: x, y: y); try computer.run(Mach5Computer.coreFrequency / 10) }
+        try move(1000, 600)
+        let with = picture(computer)
+        display.pointerIsSeparate = true
+        let without = picture(computer), pointer = try XCTUnwrap(display.pointer), image = [UInt8](display.pointerImage)
+        XCTAssertNotEqual(part(with, x: 990, y: 590, width: 40, height: 40), part(without, x: 990, y: 590, width: 40, height: 40))
+        XCTAssertEqual(image.count, pointer.size * pointer.size * 4)
+        // The image over the picture is what the display shows with its pointer in it.
+        for row in 0..<pointer.size { for column in 0..<pointer.size where image[(row * pointer.size + column) * 4] == 255 {
+            let at = ((pointer.top + row) * display.width + pointer.left + column) * 4
+            XCTAssertEqual(Array(with[at + 1 ..< at + 4]), Array(image[(row * pointer.size + column) * 4 + 1 ..< (row * pointer.size + column) * 4 + 4]))
+        } }
+        try move(1010, 605)
+        let moved = try XCTUnwrap(display.pointer)
+        XCTAssertEqual([moved.left - pointer.left, moved.top - pointer.top], [10, 5])
+        XCTAssertEqual(moved.imageVersion, pointer.imageVersion)
+        XCTAssertEqual(part(picture(computer), x: 990, y: 590, width: 60, height: 60), part(without, x: 990, y: 590, width: 60, height: 60))
+    }
 }

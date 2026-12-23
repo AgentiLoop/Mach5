@@ -1,5 +1,8 @@
 // Scripts put into every page. The pop-up menus come from MacXT's browser.
 enum PageScripts {
+    /// A drag of this Mac's would take the mouse away from X51 with its button still down.
+    static let noDrags = "addEventListener('dragstart', event => event.preventDefault(), true)"
+
     /// Pop-up menus (`<select>`) drawn inside the page. WebKit would show a native Mac menu
     /// beside a window that is on no screen, where the guest can neither see nor click it.
     ///

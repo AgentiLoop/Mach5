@@ -305,4 +305,114 @@ final class BrowserTests: DesktopTestCase {
         try press(0x1A, command: true, computer)
         try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
     }
+
+    // MARK: A real page in the glass
+
+    private final class Glass: NSView, PageGlass {
+        var pictureSize = NSSize(width: 1280, height: 800)
+        var keysBack = 0
+        func show(_ pane: PagePane) { addSubview(pane) }
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) { keysBack += 1 }
+    }
+
+    func testWhatIsLeftOfARectangle() {
+        let whole = CGRect(x: 0, y: 0, width: 100, height: 80)
+        XCTAssertEqual(PagePane.parts(of: whole, without: []), [whole])
+        XCTAssertEqual(PagePane.parts(of: whole, without: [whole]), [])
+        XCTAssertEqual(PagePane.parts(of: whole, without: [CGRect(x: 200, y: 0, width: 9, height: 9)]), [whole])
+        let covers = [CGRect(x: 10, y: 10, width: 30, height: 30), CGRect(x: 30, y: 20, width: 90, height: 30)], parts = PagePane.parts(of: whole, without: covers)
+        for y in 0..<80 { for x in 0..<100 {
+            let place = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
+            XCTAssertEqual(parts.filter { $0.contains(place) }.count, covers.contains { $0.contains(place) } ? 0 : 1, "\(place)")
+        } }
+    }
+
+    /// At half the size, so that a mistake in the scale shows.
+    func testThePageIsInTheGlassWhereX51HasIt() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let glass = Glass(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let window = NSWindow(contentRect: glass.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = glass
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, glass: glass, remembersVisits: false)
+        try startBrowser(address, computer)
+        func waitFor(_ title: String) throws { try wait("no window \(title)", computer) { try self.windows(computer).contains { $0.title == title } } }
+        try waitFor("Start")
+        let shown = try browser(computer), pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        func wantedFrame(_ window: ListedWindow) -> NSRect {
+            NSRect(x: Double(window.x) / 2, y: 400 - Double(window.bottom) / 2, width: Double(window.width) / 2, height: Double(window.height - toolbar) / 2)
+        }
+        func isSeen(_ x: Int, _ y: Int) -> Bool { pane.isSeen(at: NSPoint(x: Double(x) / 2, y: 400 - Double(y) / 2)) }
+        try wait("the page is not in sight", computer) { !pane.inSight.isEmpty }
+        XCTAssertEqual(pane.frame, wantedFrame(shown))
+        XCTAssertEqual(pane.zoom, 0.5)
+        XCTAssertTrue(isSeen(shown.x + 300, shown.y + toolbar + 100))
+        XCTAssertFalse(isSeen(shown.x + 300, shown.y + toolbar - 10), "the page is over the address")
+        XCTAssertFalse(isSeen(shown.right - 6, shown.bottom - 6), "the page is over the grip")
+
+        // Used like any other, and what it cannot use does not go round in circles.
+        try use((shown.x + 60, shown.y + toolbar + 35), computer)
+        try waitFor("Clicked")
+        try use((shown.x + 60, shown.y + toolbar + 85), computer)
+        try computer.typeOnKeyboard("ab Cd!")
+        try waitFor("Typed ab Cd!")
+        try press(0x29, computer)
+        try letPass(0.3, computer)
+        XCTAssertEqual(glass.keysBack, 0)
+        XCTAssertTrue(pane.hasKeys)
+
+        // X51's own picture of the page goes on, for wherever something is in front of it.
+        try wait("X51 has no picture", computer) { Set(self.part(self.picture(computer), x: shown.x + 20, y: shown.y + self.toolbar + 20, width: 200, height: 200)).count > 10 }
+
+        // The trackpad's scrolling goes straight to the page, by less than a line too.
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -7, wheel2: 0, wheel3: 0))
+        let middle = window.convertPoint(toScreen: NSPoint(x: pane.frame.midX, y: pane.frame.midY))
+        wheel.location = CGPoint(x: middle.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - middle.y)
+        pane.scroll(try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        try wait("nothing scrolled", computer) { try self.windows(computer).contains { $0.title.hasPrefix("Scrolled") && $0.title != "Scrolled 0" } }
+
+        // While the window is moved X51 shows the page; then it is where the window went.
+        computer.input.movePointer(x: shown.handle.x, y: shown.handle.y)
+        computer.input.button(0, down: true)
+        try letPass(0.2, computer)
+        computer.input.movePointer(x: shown.handle.x - 60, y: shown.handle.y + 50)
+        try letPass(0.3, computer)
+        XCTAssertEqual(pane.inSight, [])
+        computer.input.button(0, down: false)
+        try wait("the page did not come back", computer) { !pane.inSight.isEmpty }
+        let moved = try browser(computer)
+        XCTAssertNotEqual(moved.x, shown.x)
+        XCTAssertEqual(pane.frame, wantedFrame(moved))
+
+        // Rolled up into its title the window has no page; rolled down it has it again.
+        try doubleClick((moved.handle.x, moved.handle.y), computer)
+        try wait("the page is still there under the title", computer) { pane.inSight.isEmpty }
+        XCTAssertEqual(try browser(computer).height, 32)
+        try letPass(0.5, computer)
+        XCTAssertEqual(pane.inSight, [])
+        try doubleClick((moved.handle.x, moved.handle.y), computer)
+        try wait("the page did not come down again", computer) { !pane.inSight.isEmpty }
+        XCTAssertEqual(pane.frame, wantedFrame(moved))
+
+        // Another window in front.
+        try click(Self.dockSlots[1], computer)
+        try letPass(0.5, computer)
+        let front = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
+        XCTAssertNotEqual(front.title, moved.title)
+        for y in stride(from: moved.y + toolbar + 4, to: min(moved.bottom, 620), by: 12) { for x in stride(from: moved.x + 4, to: moved.right, by: 12) where x >= front.x && x < front.right && y >= front.y && y < front.bottom {
+            XCTAssertFalse(isSeen(x, y), "the page is over \(front.title) at \(x), \(y)")
+        } }
+
+        try click((moved.handle.x, moved.y + 10), computer)
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+        XCTAssertEqual(glass.subviews, [])
+        XCTAssertTrue(window.firstResponder === glass)
+    }
 }

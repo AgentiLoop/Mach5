@@ -35,6 +35,7 @@ enum WindowMessageKind {
     WindowSetDisplay,       // width, height: the display's size from now on, in pixels; value: milliseconds after which the
                             // old one comes back unless the new one is set again with 0, which also keeps it
     WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height; value: its scale
+    WindowWatchSight,       // be told with WindowSight where the window's contents are in sight, now and after every change
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y
@@ -55,6 +56,9 @@ enum WindowMessageKind {
     WindowDropped,          // value: the payload's share; x, y
     WindowCarryEnded,       // to the window it began in, after the drop
     WindowReopenWanted,     // to a desktop: the dock was clicked and the program has no other window
+    WindowSight,            // value: 1 when the contents stand still on the screen; x, y: where; height: how round their lower
+                            // corners are; detail: how many WindowCovers are in `text`, places in the contents where
+                            // something else is or throws its shadow
     WindowListed            // window: its serial number; value: its group; detail: focused; x, y, width, height; text
 };
 
@@ -85,5 +89,8 @@ struct WindowMessage {
     char text[WINDOW_LONGEST_TITLE + 1];
 };
 _Static_assert(sizeof(struct WindowMessage) == 64, "message size");
+
+struct WindowCover { int16_t x, y, width, height; };
+#define WINDOW_COVER_LIMIT 4    // as many as `text` holds; the last one spans all there are beyond that
 
 #endif

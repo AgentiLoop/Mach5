@@ -202,6 +202,10 @@ enum X51WebMessageKind {
     X51WebTakePicture,      // width, height, share, byteOffset, bytesPerRow: copies what has changed there at
                             // once, or everything if value is 1; answered with X51WebPictureTaken
     X51WebAnswer,           // value: 1 for yes
+    X51WebPlace,            // where on the display the page is, so that the computer underneath can show it there itself.
+                            // All in the display's pixels. x, y; width: 1 when it is in sight; height: 1 when something
+                            // is in front of it; value: how round its lower corners are; text: the parts to leave
+                            // to X51's own picture, each a struct X51WebCover
     // From the page.
     X51WebTitle = 100, X51WebAddress,   // text
     X51WebProgress,         // value: percent
@@ -213,6 +217,7 @@ enum X51WebMessageKind {
     X51WebCopiedText,       // likewise
     X51WebQuestion          // text; value: 1 if it wants an X51WebAnswer
 };
+struct X51WebCover { int16_t x, y, width, height; };     // in the page
 enum X51WebEditAction { X51WebCopy = 1, X51WebCut, X51WebSelectAll, X51WebUndo };
 struct X51WebMessage {
     uint32_t kind, value;

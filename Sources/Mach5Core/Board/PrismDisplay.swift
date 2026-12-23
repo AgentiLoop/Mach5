@@ -37,6 +37,8 @@ public final class PrismDisplay: RegisterDevice {
     private var pointerImageAddress: UInt32 = 0, pointerEnabled = false, pointerSize = 32
     private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
     public private(set) var commandsDrawn: UInt64 = 0
+    /// Whoever shows the picture puts the pointer above it: the picture is then without it.
+    public var pointerIsSeparate = false
 
     /// Where video memory is.
     private let videoMemory: Range<Int>
@@ -174,12 +176,32 @@ public final class PrismDisplay: RegisterDevice {
             for page in Int(address) >> 12...(Int(address) + byteCount - 1) >> 12 { writeCount &+= UInt64(bus.pageVersions[page]) }
         }
         if shownEnabled { countWrites(from: shownAddress, byteCount: Int(shownBytesPerRow) * height) }
-        if pointerEnabled { countWrites(from: pointerImageAddress, byteCount: pointerSize * pointerSize * 4) }
-        return PictureState(registers: [shownAddress, shownBytesPerRow, shownEnabled ? 1 : 0, UInt32(width), UInt32(height), pointerEnabled ? 1 : 0,
-                                        pointerX, pointerY, pointerHotSpot, pointerImageAddress, UInt32(pointerSize)], writeCount: writeCount)
+        let hasPointer = pointerEnabled && !pointerIsSeparate
+        if hasPointer { countWrites(from: pointerImageAddress, byteCount: pointerSize * pointerSize * 4) }
+        return PictureState(registers: [shownAddress, shownBytesPerRow, shownEnabled ? 1 : 0, UInt32(width), UInt32(height)] +
+                                       (hasPointer ? [pointerX, pointerY, pointerHotSpot, pointerImageAddress, UInt32(pointerSize)] : []), writeCount: writeCount)
     }
 
-    /// Copies the picture on the glass, pointer included, as rows of width × 4 bytes in
+    /// The pointer by itself: where its image's corner is on the glass, in pixels.
+    public struct Pointer: Equatable {
+        public var left = 0, top = 0, size = 0
+        /// Changes with every new image.
+        public var imageVersion: UInt64 = 0
+    }
+
+    /// Nil while there is none to see.
+    public var pointer: Pointer? {
+        let byteCount = pointerSize * pointerSize * 4
+        guard pointerEnabled, shownEnabled, Int(pointerImageAddress) + byteCount <= bus.ramSize else { return nil }
+        let writeCount = (Int(pointerImageAddress) >> 12...(Int(pointerImageAddress) + byteCount - 1) >> 12).reduce(UInt64(0)) { $0 &+ UInt64(bus.pageVersions[$1]) }
+        return Pointer(left: Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16), top: Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF),
+                       size: pointerSize, imageVersion: UInt64(pointerImageAddress) << 32 &+ writeCount)
+    }
+
+    /// Rows of alpha, red, green and blue, already multiplied by alpha.
+    public var pointerImage: Data { Data(bytes: bus.ramPointer + Int(pointerImageAddress), count: pointerSize * pointerSize * 4) }
+
+    /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
         let rowBytes = width * 4
@@ -192,7 +214,7 @@ public final class PrismDisplay: RegisterDevice {
             (picture + row * rowBytes).update(from: bus.ramPointer + Int(shownAddress) + row * Int(shownBytesPerRow), count: rowBytes)
         }
         let size = pointerSize
-        guard pointerEnabled, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
+        guard pointerEnabled, !pointerIsSeparate, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
         let left = Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16)
         let top = Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF)
         for row in 0..<size where top + row >= 0 && top + row < height {

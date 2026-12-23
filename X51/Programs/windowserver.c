@@ -48,6 +48,8 @@ typedef struct DeskWindow {
     int isHidden;                   // a menu whose program does not have the focus
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
+    int watchesSight;
+    struct WindowMessage sightTold;     // the last WindowSight
 } DeskWindow;
 
 typedef struct { DeskWindow *first, *second; } Link;
@@ -1026,6 +1028,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     switch (message->kind) {
     case WindowClose: beginClosing(window); break;
     case WindowRaise: bringForward(window); break;
+    case WindowWatchSight: window->watchesSight = 1; break;
     case WindowCarry: status = beginCarrying(window, message); break;
     case WindowRetitle: memcpy(window->title, message->text, sizeof window->title); drawTitle(window); break;
     case WindowContents:
@@ -1182,6 +1185,49 @@ static void showStale(void) {
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
     stale = (Rectangle){ 0, 0, 0, 0 };
+}
+
+// MARK: - What is in sight
+
+// What a panel covers, to a few points: the rest of it is clear.
+static Rectangle solidPart(const DeskWindow *panel) {
+    enum { step = 8 };
+    Rectangle solid = { 0, 0, 0, 0 };
+    for (int y = panel->y + step / 2; y < panel->y + panel->height; y += step) for (int x = panel->x + step / 2; x < panel->x + panel->width; x += step) {
+        if (isSolidAt(panel, x, y)) solid = unionOf(solid, (Rectangle){ x - step / 2, y - step / 2, step, step });
+    }
+    return solid;
+}
+
+static Rectangle withShadow(Rectangle frame) { return (Rectangle){ frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP }; }
+
+// Tells the program where nothing is in front of its window. While windows are moved it is
+// out of sight as a whole, so that the picture here is the only one there is.
+static void tellSight(DeskWindow *window) {
+    int top = titleHeight(window), count = 0;
+    Rectangle contents = { window->x, window->y + top, window->width, window->height - top };
+    struct WindowCover covers[WINDOW_COVER_LIMIT];
+    struct WindowMessage message = { .kind = WindowSight, .x = contents.x, .y = contents.y, .height = CORNER_RADIUS };
+    message.value = window->phase == PhaseSteady && !window->isShaded && !window->lagX && !window->lagY && !window->lagHeight && action != ActionDrag && action != ActionResize && !carry.isActive && !glowCount;
+    for (int index = indexOf(window) + 1; message.value && index < windowCount; index++) {
+        const DeskWindow *other = windows[index];
+        Rectangle frame = { other->x + other->lagX, other->y + other->lagY, other->width, shownHeight(other) };
+        if (other->isHidden || isEmpty(intersection(contents, withShadow(frame)))) continue;
+        if (isPanel(other)) frame = solidPart(other);
+        if (isEmpty(frame)) continue;
+        Rectangle covered = intersection(contents, withShadow(frame));
+        if (isEmpty(covered)) continue;
+        covered.x -= contents.x;
+        covered.y -= contents.y;
+        if (count == WINDOW_COVER_LIMIT) {
+            count--;
+            covered = unionOf(covered, (Rectangle){ covers[count].x, covers[count].y, covers[count].width, covers[count].height });
+        }
+        covers[count++] = (struct WindowCover){ (int16_t)covered.x, (int16_t)covered.y, (int16_t)covered.width, (int16_t)covered.height };
+    }
+    message.detail = (uint32_t)count;
+    memcpy(message.text, covers, (size_t)count * sizeof covers[0]);
+    if (memcmp(&message, &window->sightTold, sizeof message) != 0 && sendTo(window, message)) window->sightTold = message;
 }
 
 // A dart with its point at the hot spot, dark with a light edge.
@@ -1422,6 +1468,7 @@ int main(void) {
         int hasNewPicture = !isEmpty(stale);
         showStale();
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
+        for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
         if (hasNewPicture || isAnimating) x51ControlDisplay(X51DisplayWaitForFrame, 0);   // no more often than the glass is refreshed
     }
 }

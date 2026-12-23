@@ -8,9 +8,10 @@ public enum WebPages {
     @MainActor public private(set) static var openCount = 0
     static let home = "https://duckduckgo.com/"
 
-    public static func attach(to porthole: Porthole, remembersVisits: Bool = true) {
-        porthole.onOpen = { view in
-            let page = WebPage(view, remembersVisits: remembersVisits)
+    /// Pages are shown in `glass`; without one they stay in hidden windows, and X51 has only pictures of them.
+    public static func attach(to porthole: Porthole, glass: PageGlass? = nil, remembersVisits: Bool = true) {
+        porthole.onOpen = { [weak glass] view in
+            let page = WebPage(view, glass: glass, remembersVisits: remembersVisits)
             DispatchQueue.main.async { openCount += 1 }
             view.onMessage = { message in DispatchQueue.main.async { page.handle(message) } }
             view.onClose = { DispatchQueue.main.async { openCount -= 1; page.close() } }
@@ -38,8 +39,8 @@ public enum WebPages {
     }
 }
 
-/// A page in a window outside every screen: this Mac's WebKit lays it out and draws it, X51
-/// gets the picture and sends keys and clicks. Everything happens on the main thread.
+/// A page that this Mac's WebKit lays out and draws, in the glass or in a window outside every
+/// screen. X51 gets pictures of it and sends keys and clicks. Everything happens on the main thread.
 final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     /// Never the key window, but it says so, or WebKit would show no caret and hold animations.
     private final class HiddenWindow: NSWindow {
@@ -52,19 +53,22 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     private static let largestDownload = 64 << 20
     private static let picturesPerSecond = 30.0
+    private static let turnsWhileWhole = 15     // from one picture to the next when the glass shows the page itself
 
     private let view: PortholeView
     private let remembersVisits: Bool
-    private var web: WKWebView?, window: HiddenWindow?
+    private weak var glass: PageGlass?
+    private var web: PageView?, pane: PagePane?, hiddenWindow: HiddenWindow?
+    private var window: NSWindow? { web?.window }
     private var width = 0, height = 0, scale = 1    // in points, and pixels to one in the picture
     private var observations: [NSKeyValueObservation] = []
     private var timer: Timer?
-    private var isPhotographing = false, quietTurns = 0
+    private var isPhotographing = false, quietTurns = 0, turns = 0
     private var pointer = (x: 0, y: 0), eventNumber = 0
     private var answer: ((Bool) -> Void)?
     private var downloads: [ObjectIdentifier: URL] = [:]
 
-    init(_ view: PortholeView, remembersVisits: Bool) { self.view = view; self.remembersVisits = remembersVisits }
+    init(_ view: PortholeView, glass: PageGlass?, remembersVisits: Bool) { self.view = view; self.glass = glass; self.remembersVisits = remembersVisits }
 
     func close() {
         timer?.invalidate()
@@ -73,28 +77,38 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         web?.stopLoading()
         web?.navigationDelegate = nil
         web?.uiDelegate = nil
-        if let window { Self.windowNumbers.remove(window.windowNumber); window.orderOut(nil); window.contentView = nil }
-        (web, window, timer) = (nil, nil, nil)
+        pane?.close()
+        hiddenWindow?.orderOut(nil)
+        hiddenWindow?.contentView = nil
+        (web, pane, hiddenWindow, timer) = (nil, nil, nil, nil)
     }
 
     /// Keys a page has no use for come back as events of the application; they stop here
     /// instead of reaching this Mac's menus.
-    private static var windowNumbers = Set<Int>()
-    private static let keyStop = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { windowNumbers.contains($0.windowNumber) ? nil : $0 }
+    private static let keyStop = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { PageView.hasPassed($0) ? nil : $0 }
 
     private func open() {
         let configuration = WKWebViewConfiguration(), frame = NSRect(x: 0, y: 0, width: width, height: height)
         configuration.websiteDataStore = remembersVisits ? .default() : .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(source: PageScripts.selectMenus, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        let web = WKWebView(frame: frame, configuration: configuration)
-        let window = HiddenWindow(contentRect: frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = web
-        window.orderFrontRegardless()
-        window.makeFirstResponder(web)
+        if glass != nil { configuration.userContentController.addUserScript(WKUserScript(source: PageScripts.noDrags, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
+        let web = PageView(frame: frame, configuration: configuration)
+        self.web = web
+        if let glass {
+            let pane = PagePane(web)
+            self.pane = pane
+            glass.show(pane)
+            pane.setSize(width: width, height: height, scale: scale)
+        } else {
+            let window = HiddenWindow(contentRect: frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = web
+            window.orderFrontRegardless()
+            hiddenWindow = window
+        }
+        window?.makeFirstResponder(web)
         _ = Self.keyStop
-        Self.windowNumbers.insert(window.windowNumber)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        if let hiddenWindow { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: hiddenWindow) }
         web.navigationDelegate = self
         web.uiDelegate = self
         observations = [
@@ -105,7 +119,6 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             web.observe(\.canGoBack) { [weak self] _, _ in self?.tellHistory() },
             web.observe(\.canGoForward) { [weak self] _, _ in self?.tellHistory() }
         ]
-        (self.web, self.window) = (web, window)
         let timer = Timer(timeInterval: 1 / Self.picturesPerSecond, repeats: true) { [weak self] _ in self?.photograph() }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -123,8 +136,9 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         if message.kind == .setSize {
             (width, height) = (min(max(64, message.width), 5120), min(max(64, message.height), 5120)) // WINDOW_LARGEST
             scale = message.value == 2 ? 2 : 1
-            guard let web, let window else { open(); return }
-            window.setContentSize(NSSize(width: width, height: height))
+            guard let web else { open(); return }
+            if let pane { pane.setSize(width: width, height: height, scale: scale); return }
+            hiddenWindow?.setContentSize(NSSize(width: width, height: height))
             web.frame = NSRect(x: 0, y: 0, width: width, height: height)
             return
         }
@@ -143,15 +157,35 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         case .edit: edit(message.value)
         case .insertText: web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": message.text], in: nil, in: .page)
         case .answer: answerQuestion(message.value != 0)
+        case .place: takePlace(message)
         default: break
         }
+    }
+
+    private func takePlace(_ message: PortholeMessage) {
+        guard let pane else { return }
+        let numbers = stride(from: 0, to: message.body.count - 1, by: 2).map { offset in
+            Int(Int16(truncatingIfNeeded: Int(message.body[message.body.startIndex + offset]) << 8 | Int(message.body[message.body.startIndex + offset + 1])))
+        }
+        let covers = stride(from: 0, to: numbers.count - 3, by: 4).map { CGRect(x: numbers[$0], y: numbers[$0 + 1], width: numbers[$0 + 2], height: numbers[$0 + 3]) }
+        let isInSight = message.width != 0, page = CGRect(x: 0, y: 0, width: width * scale, height: height * scale)
+        pane.setPlace(CGPoint(x: message.x, y: message.y), inSight: isInSight ? PagePane.parts(of: page, without: covers) : [],
+                      isWhole: isInSight && message.height == 0, cornerRadius: Double(message.value))
+        photograph()
+    }
+
+    /// A place in the page as one in its window.
+    private func inWindow(x: Int, y: Int) -> NSPoint {
+        let zoom = pane?.zoom ?? 1
+        return web?.convert(NSPoint(x: Double(x) * zoom, y: Double(y) * zoom), to: nil) ?? .zero
     }
 
     private func passMouse(_ type: NSEvent.EventType, _ message: PortholeMessage) {
         guard let web, let window else { return }
         pointer = (message.x, message.y)
         eventNumber += 1
-        guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: message.x, y: height - message.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        if type == .leftMouseDown, window.firstResponder !== web { window.makeFirstResponder(web) }
+        guard let event = NSEvent.mouseEvent(with: type, location: inWindow(x: message.x, y: message.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: eventNumber, clickCount: type == .mouseMoved ? 0 : max(1, Int(message.value)),
                                              pressure: type == .leftMouseUp ? 0 : 1) else { return }
         switch type {
@@ -164,7 +198,8 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private func scroll(lines: Int) {
         guard let web, let window, let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(clamping: -lines * 16), wheel2: 0, wheel3: 0) else { return }
         let top = NSScreen.screens.first?.frame.maxY ?? 0
-        wheel.location = CGPoint(x: window.frame.minX + CGFloat(pointer.x), y: top - (window.frame.maxY - CGFloat(pointer.y)))
+        let place = window.convertPoint(toScreen: inWindow(x: pointer.x, y: pointer.y))
+        wheel.location = CGPoint(x: place.x, y: top - place.y)
         if let event = NSEvent(cgEvent: wheel) { web.scrollWheel(with: event) }
     }
 
@@ -187,10 +222,11 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             text = "\u{19}"
         }
         guard !text.isEmpty else { return }
+        if window.firstResponder !== web { window.makeFirstResponder(web) }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else { continue }
-            if type == .keyDown { web.keyDown(with: event) } else { web.keyUp(with: event) }
+            web.pass(key: event)
         }
     }
 
@@ -217,9 +253,12 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     // MARK: Pictures
 
-    /// Several times a second while things change, less often while they do not.
+    /// Several times a second while things change, less often while they do not or X51's picture
+    /// is behind the page itself.
     private func photograph() {
         guard let web, !isPhotographing else { return }
+        turns += 1
+        guard pane?.isWhole != true || turns % Self.turnsWhileWhole == 0 else { return }
         quietTurns += 1
         guard quietTurns < 30 || quietTurns % 5 == 0 else { return }
         isPhotographing = true
