@@ -10,7 +10,7 @@ final class MetalGlass: @unchecked Sendable {
     /// Where drawables are waited for, so that the computer never has to.
     private let presentingQueue = DispatchQueue(label: "Mach5 glass", qos: .userInteractive)
 
-    private struct Frame { let buffer: MTLBuffer, texture: MTLTexture, width: Int, height: Int }
+    private struct Frame { let buffer: MTLBuffer, texture: MTLTexture, width: Int, height: Int, copied = PrismDisplay.CopiedPicture() }
     private static let frameLimit = 3
     private let lock = NSLock()
     private var freeFrames: [Frame] = []
@@ -81,7 +81,7 @@ final class MetalGlass: @unchecked Sendable {
     /// caller then tries again with the next picture. Never waits.
     func show(_ display: PrismDisplay) -> Bool {
         guard let frame = takeFrame(width: display.width, height: display.height) else { return false }
-        display.copyPicture(into: frame.buffer.contents().assumingMemoryBound(to: UInt8.self))
+        display.copyPicture(into: frame.buffer.contents().assumingMemoryBound(to: UInt8.self), since: frame.copied)
         presentingQueue.async { self.present(frame) }
         return true
     }
