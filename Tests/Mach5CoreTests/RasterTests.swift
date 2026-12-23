@@ -34,4 +34,32 @@ final class RasterTests: XCTestCase {
             }
         }
     }
+
+    /// The backdrop: from one small square to the next its colour changes evenly, where
+    /// whole levels would show as bands.
+    func testALitGradientHasNoBands() {
+        let width = 1280, height = 800, square = 16
+        var memory = [UInt32](repeating: 0, count: width * height), command = PrismCommand(), first = 0, count = 0
+        command.operation = 5
+        command.destinationBytesPerRow = UInt32(width * 4); command.destinationWidth = Int32(width); command.destinationHeight = Int32(height)
+        command.firstColor = 0xFF161F35; command.secondColor = 0xFF05070C; command.opacity = 54
+        command.sourceX = 1120; command.sourceY = 800; command.sourceWidth = 800
+        command.clipWidth = 2000; command.clipHeight = 2000
+        let byteCount = memory.count * 4
+        memory.withUnsafeMutableBytes { XCTAssertEqual(prismExecute($0.bindMemory(to: UInt8.self).baseAddress, byteCount, &command, &first, &count), 1) }
+        XCTAssertTrue(memory.allSatisfy { UInt32(bigEndian: $0) >> 24 == 255 })
+        func level(_ column: Int, _ row: Int) -> Double {
+            var sum = 0
+            for y in row * square..<(row + 1) * square { for x in column * square..<(column + 1) * square { sum += Int(UInt32(bigEndian: memory[y * width + x]) >> 8 & 255) } }
+            return Double(sum) / Double(square * square)
+        }
+        let columns = width / square, rows = height / square
+        let levels = (0..<rows).map { row in (0..<columns).map { level($0, row) } }
+        var largestStep = 0.0, unevenness = 0.0
+        for row in 0..<rows { for column in 1..<columns { largestStep = max(largestStep, abs(levels[row][column] - levels[row][column - 1])) } }
+        for row in 0..<rows { for column in 1..<columns - 1 { unevenness = max(unevenness, abs(levels[row][column - 1] + levels[row][column + 1] - 2 * levels[row][column])) } }
+        XCTAssertLessThan(largestStep, 2)
+        XCTAssertLessThan(unevenness, 0.25)
+        XCTAssertGreaterThan(levels[rows - 1][70], levels[rows - 1][0] + 40)
+    }
 }

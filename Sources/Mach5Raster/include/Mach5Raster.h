@@ -11,7 +11,8 @@ enum PrismOperation {
     PrismOperationCopy = 2,           // destination = source, overlap allowed
     PrismOperationBlend = 3,          // source over destination, times opacity
     PrismOperationScaleBlend = 4,     // the same, resampling the source to the destination size
-    PrismOperationGradientBlend = 5,  // vertical gradient, first to second colour, over destination
+    PrismOperationGradientBlend = 5,  // vertical gradient, first to second colour, over destination;
+                                      // with a sourceWidth: solid, and lit (see drawLitRow)
     PrismOperationTintCoverage = 6,   // 8-bit coverage source painted in one colour over destination
     PrismOperationSoftShadow = 7      // a rounded rectangle whose edge fades over `cornerRadius`
 };

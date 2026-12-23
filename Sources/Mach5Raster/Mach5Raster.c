@@ -33,6 +33,35 @@ static uint32_t mixColors(uint32_t first, uint32_t second, uint32_t portion) {
     return scalePixel(first, 255 - portion) + scalePixel(second, portion);
 }
 
+// A row of a solid gradient with a white light on it: `opacity` strong at (sourceX, sourceY) of
+// the rectangle, fading to nothing sourceWidth pixels away. What lies between two of the 256
+// levels is a fine pattern of both, so that no edge shows where one gives way to the next.
+static void drawLitRow(uint8_t *destination, const PrismCommand *command, int firstColumn, int count, int row) {
+    static const uint8_t pattern[8][8] = {
+        { 0, 32, 8, 40, 2, 34, 10, 42 }, { 48, 16, 56, 24, 50, 18, 58, 26 }, { 12, 44, 4, 36, 14, 46, 6, 38 }, { 60, 28, 52, 20, 62, 30, 54, 22 },
+        { 3, 35, 11, 43, 1, 33, 9, 41 }, { 51, 19, 59, 27, 49, 17, 57, 25 }, { 15, 47, 7, 39, 13, 45, 5, 37 }, { 63, 31, 55, 23, 61, 29, 53, 21 }
+    };
+    const float portion = command->destinationHeight > 1 ? (float)row / (float)(command->destinationHeight - 1) : 0;
+    const float strength = (command->opacity > 255 ? 255 : command->opacity) / 255.0f;
+    const float reach = (float)command->sourceWidth, away = (float)(row - command->sourceY) / reach;
+    float levels[3];
+    for (int channel = 0; channel < 3; channel++) {
+        const float first = command->firstColor >> (16 - 8 * channel) & 255, second = command->secondColor >> (16 - 8 * channel) & 255;
+        levels[channel] = first + (second - first) * portion;
+    }
+    uint32_t *pixels = (uint32_t *)destination;
+    for (int x = 0; x < count; x++) {
+        const int column = firstColumn + x;
+        const float across = (float)(column - command->sourceX) / reach, near = 1.0f - across * across - away * away;
+        const float light = near > 0 ? near * near * strength : 0;
+        const float threshold = (pattern[row & 7][column & 7] + 0.5f) / 64.0f;
+        const uint32_t red = (uint32_t)(levels[0] + (255.0f - levels[0]) * light + threshold);
+        const uint32_t green = (uint32_t)(levels[1] + (255.0f - levels[1]) * light + threshold);
+        const uint32_t blue = (uint32_t)(levels[2] + (255.0f - levels[2]) * light + threshold);
+        pixels[x] = __builtin_bswap32(0xFF000000u | red << 16 | green << 8 | blue);
+    }
+}
+
 // How much of the pixel at (column, row) a rounded rectangle covers, 0 ... 255.
 static inline uint32_t cornerCoverage(int column, int row, int width, int height, int radius) {
     int insideColumn = column < radius ? radius - 1 - column : (column >= width - radius ? column - (width - radius) : -1);
@@ -159,6 +188,10 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
         switch (operation) {
         case PrismOperationFill:
         case PrismOperationGradientBlend: {
+            if (operation == PrismOperationGradientBlend && command->sourceWidth > 0) {
+                drawLitRow(destination, command, left - command->destinationX, right - left, row);
+                break;
+            }
             uint32_t color = fillColor;
             if (operation == PrismOperationGradientBlend) {
                 uint32_t portion = height > 1 ? (uint32_t)((uint32_t)row * 255u / (uint32_t)(height - 1)) : 0;

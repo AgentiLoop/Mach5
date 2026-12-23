@@ -40,12 +40,10 @@ const char *backdropName(int backdrop) { return backdrops[backdrop].name; }
 
 void drawBackdrop(const Surface *surface, int backdrop) {
     int width = surface->width, height = surface->height;
-    drawGradient(surface, 0, 0, width, height, backdrops[backdrop].top, backdrops[backdrop].bottom);
-    // Rings of light rising from below the edge.
-    for (int part = 1500; part >= 500; part -= 200) {
-        int size = part * width / 1280;
-        struct X51DrawCommand *disc = fill(surface, width - size * 2 / 3, height - size / 2, size, size, 0xFFFFFFFF);
-        disc->opacity = 9;
-        disc->cornerRadius = (uint32_t)size / 2;
-    }
+    struct X51DrawCommand *gradient = drawGradient(surface, 0, 0, width, height, backdrops[backdrop].top, backdrops[backdrop].bottom);
+    // A light rising from below the edge.
+    gradient->sourceX = (int16_t)(width * 7 / 8);
+    gradient->sourceY = (int16_t)height;
+    gradient->sourceWidth = (int16_t)(width * 5 / 8);
+    gradient->opacity = 54;
 }

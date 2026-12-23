@@ -148,6 +148,8 @@ enum X51DrawOperation {
 };
 // One drawing command. The kernel turns shares into addresses and hands these to Prism;
 // the layout is the engine's own. Colours are 0xAARRGGBB, premultiplied.
+// A gradient with a sourceWidth is solid and has a white light on it, `opacity` strong at
+// (sourceX, sourceY) of the rectangle and gone sourceWidth away; its colours show no bands.
 struct X51DrawCommand {
     uint32_t operation;
     uint32_t destinationShare, destinationBytesPerRow;
