@@ -41,7 +41,7 @@ KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOAR
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
-FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
+FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianTiny MeridianTiny2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
@@ -101,6 +101,8 @@ $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7 1
 $(BUILD)/Fonts/Meridian2x: FONT_SHAPE := 1 1.7 2
 $(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4 1
 $(BUILD)/Fonts/MeridianSmall2x: FONT_SHAPE := 0.8 1.4 2
+$(BUILD)/Fonts/MeridianTiny: FONT_SHAPE := 0.5 0.95 1
+$(BUILD)/Fonts/MeridianTiny2x: FONT_SHAPE := 0.5 0.95 2
 $(BUILD)/Fonts/MeridianFine: FONT_SHAPE := 0.64 1.15 1
 $(BUILD)/Fonts/MeridianFine2x: FONT_SHAPE := 0.64 1.15 2
 $(BUILD)/Fonts/MeridianMiddle: FONT_SHAPE := 0.72 1.3 1
@@ -148,11 +150,11 @@ $(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS)
 	$(LINK_PROGRAM)
 # The agent has its parts in a folder of its own.
 AGENT_OBJECTS := $(patsubst Agent/%.c,$(BUILD)/Agent/%.o,$(wildcard Agent/*.c))
-$(BUILD)/Agent/%.o: Agent/%.c Agent/Agent.h $(HEADERS)
+$(BUILD)/Agent/%.o: Agent/%.c $(wildcard Agent/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 $(BUILD)/Programs/agent.o: PROGRAM_FLAGS += -IAgent
-$(BUILD)/Programs/agent.o: Agent/Agent.h
+$(BUILD)/Programs/agent.o: $(wildcard Agent/*.h)
 $(BUILD)/Programs/agent: $(BUILD)/Programs/agent.o $(AGENT_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld

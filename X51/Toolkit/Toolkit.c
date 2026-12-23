@@ -242,6 +242,7 @@ static void drawWindow(Window *window) {
     for (Button *button = window->buttons; button; button = button->next) if (button->kind != ButtonTab && isInSight(window, button)) drawButton(window, button);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
+    releaseSurface(&window->before);
     window->isStale = window->isAnimating;
     window->needsEverything = 0;
 }
@@ -249,7 +250,7 @@ static void drawWindow(Window *window) {
 static void replaceSurface(Window *window) {
     Surface surface = createSurface(window->width, window->height, 4);
     if (!surface.memory) stopWith("window", -X51ErrorOutOfMemory);
-    releaseSurface(&window->surface);
+    window->before = window->surface;
     window->surface = surface;
     window->needsEverything = 1;
     if (window->resized) window->resized(window);
@@ -397,7 +398,10 @@ static void handleMessage(const struct WindowMessage *message) {
         if (message->detail & X51_MODIFIER_COMMAND && performMenuKey(message->value, message->detail)) break;
         if (window->keyPressed) window->keyPressed(window, message->value, message->detail); break;
     case WindowPointerMoved: case WindowPointerLeft: case WindowButtonDown: case WindowButtonUp: handlePointer(window, message); break;
-    case WindowScrolled: if (window->scrolled) window->scrolled(window, (int)message->value); break;
+    case WindowScrolled:
+        if (window->scrolledFinely) window->scrolledFinely(window, (int)message->value, (int)message->detail);
+        else if (window->scrolled && message->value) window->scrolled(window, (int)message->value);
+        break;
     case WindowFocusChanged:
         window->isFocused = message->value != 0;
         if (window->focusChanged) window->focusChanged(window);

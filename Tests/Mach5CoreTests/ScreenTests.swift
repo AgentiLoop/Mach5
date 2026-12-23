@@ -172,6 +172,27 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertGreaterThan(try window("Terminal", computer).width, 180)
     }
 
+    func testAWindowIsResizedByItsLeftCorner() throws {
+        let computer = try startedComputer()
+        try move("Terminal", toX: 300, y: 120, computer)
+        let before = try window("Terminal", computer)
+        try computer.dragPointer(from: (before.x + 6, before.bottom - 6), to: (before.x + 126, before.bottom + 74))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let after = try window("Terminal", computer)
+        XCTAssertEqual([after.x, after.y, after.width, after.height], [before.x + 120, before.y, before.width - 120, before.height + 80])
+        // Far too small: the program decides how small it can be, and the right edge stays.
+        try computer.dragPointer(from: (after.x + 6, after.bottom - 6), to: (after.right - 20, after.y + 40))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let smallest = try window("Terminal", computer)
+        XCTAssertGreaterThan(smallest.width, 180)
+        XCTAssertEqual([smallest.right, smallest.y], [after.right, after.y])
+        // The right corner leaves the left edge alone again.
+        try computer.dragPointer(from: (smallest.right - 6, smallest.bottom - 6), to: (smallest.right + 94, smallest.bottom + 54))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let last = try window("Terminal", computer)
+        XCTAssertEqual([last.x, last.y, last.width], [smallest.x, smallest.y, smallest.width + 100])
+    }
+
     func testAWindowRollsUpIntoItsTitleAndDownAgain() throws {
         let computer = try startedComputer()
         for title in ["Monitor", "Clock"] {

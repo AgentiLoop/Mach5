@@ -299,16 +299,38 @@ static int isInScript;                  // what follows comes from one that clic
 
 static int tell(Node *node, const char *kind) { return tellScripts(scripts, node, kind, &plainEvent); }
 
-static void showAgain(void) {
-    isStale = 1;
+// What comes into sight next is drawn while there is nothing else to do, as long as somebody scrolls.
+#define AHEAD_PAUSE 150                 // milliseconds without a change of the page
+#define AHEAD_LONGEST 3000              // after it was scrolled
+#define AHEAD_KEPT 20000                // likewise, as others need the memory too
+static uint32_t aheadTime, scrolledTime;
+static double scrolledFrom;
+static int hasAhead = 1;                // there is no more to draw
+static void changeAhead(void) { forgetAhead(); aheadTime = x51Milliseconds() + AHEAD_PAUSE; hasAhead = 0; }
+
+static int pauseAhead(void) { // milliseconds until it can be drawn, or -1
+    uint32_t now = x51Milliseconds();
+    int since = (int)(now - scrolledTime);         // may be -1, as 0 stands for never
+    if (scrolledTime && since > AHEAD_KEPT) { forgetAhead(); scrolledTime = 0; }
+    if (scrolledTime && hasAhead) return AHEAD_KEPT + 1 - since;
+    if (hasAhead || browser < 0 || !document || isAnnounced || !scrolledTime) return -1;
+    if (since > AHEAD_LONGEST) { hasAhead = 1; return 0; }
+    return (int32_t)(aheadTime - now) > 0 ? (int)(aheadTime - now) : 0;
+}
+
+static void announcePicture(void) {
     if (!isAnnounced) say(X51WebPictureReady, 0, "");
     isAnnounced = 1;
 }
 
+static void showAgain(void) {
+    isStale = 1;
+    changeAhead();
+    announcePicture();
+}
+
 static void showPatches(void) {
-    if (!patches.count) return;
-    if (!isAnnounced) say(X51WebPictureReady, 0, "");
-    isAnnounced = 1;
+    if (patches.count) announcePicture();
 }
 static void shiftPatches(void) { // to where they are now
     for (int index = 0; index < patches.count; index++) { patches.list[index].top += patchScroll - scroll; patches.list[index].bottom += patchScroll - scroll; }
@@ -321,11 +343,12 @@ static void scrollTo(double place) {
     if (place < 0) place = 0;
     place = floor(place + 0.5);
     if (place == scroll) return;
+    scrolledFrom = scroll;
+    scrolledTime = x51Milliseconds() | 1;
+    hasAhead = 0;
     scroll = place;
     hasScrolled = isStateOld = 1;
-    int wasStale = isStale;
-    showAgain();
-    isStale = wasStale;
+    announcePicture();
     hasMoved = 1;
 }
 
@@ -345,6 +368,7 @@ static int arrange(int isWanted) {
     if (!isOther && !isWanted) return 0;
     layoutTime = 0;
     layOutDocument(document, width, height, &page);
+    changeAhead();
     lastLayout = x51Milliseconds() - start;
     lookAgain(scripts);
     isStateOld = 1;
@@ -1735,7 +1759,7 @@ static void hear(struct X51WebMessage *message) {
     case X51WebStop: stopAll(); isStopped = 1; moveTime = 0; say(X51WebProgress, 100, ""); break;
     case X51WebPointerMoved: case X51WebButtonDown: case X51WebButtonUp: if (message->kind == X51WebButtonDown) isSettling = 0; usePointer(message); break;
     case X51WebScroll: {
-        double distance = (double)(int32_t)message->value * LINE_POINTS;
+        double distance = message->x ? message->x : (double)(int32_t)message->value * LINE_POINTS;
         isSettling = 0;
         if (choices.rows) { scrollChoices((int)(int32_t)message->value); break; }
         if (!document || !scrollInside(distance)) scrollTo(scroll + distance);
@@ -1805,7 +1829,11 @@ static void run(uint32_t limit) {
             if (left <= 0) { moveTime = 0; selfMoves++; follow(document->nextAddress, document->nextDelay < 5 ? GoingOver : GoingOn); continue; }
             if (pause < 0 || left < pause) pause = left;
         }
-        if (x51Poll(entries, 1 + TOGETHER, pause) < 0) continue;
+        int ahead = pauseAhead();
+        if (ahead >= 0 && (pause < 0 || ahead < pause)) pause = ahead;
+        int ready = x51Poll(entries, 1 + TOGETHER, pause);
+        if (!ready && !ahead && !hasAhead) hasAhead = !paintAhead(&page, scrolledFrom, scroll, &(Picture){ NULL, (uint32_t)(width * scale) * 4, width * scale, height * scale, scale });
+        if (ready < 0) continue;
         if (entries[0].ready & X51_POLL_WRITE) sendOne();
         if (entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) {
             if (read(browser, &message, sizeof message) != sizeof message) { writeStore(); return; }    // StrataSphere has gone

@@ -44,6 +44,7 @@ struct Window {
     int width, height;
     int smallestWidth, smallestHeight;
     Surface surface;
+    Surface before;                     // what it was at its last size, while that is first drawn anew; memory is NULL otherwise
     int isFocused;
     int isAuxiliary;                    // does not keep the program running
     uint32_t hangsFrom;                 // attached menus: the number of the other menu
@@ -56,6 +57,7 @@ struct Window {
     void (*keyPressed)(Window *window, uint32_t usage, uint32_t modifiers);
     void (*pointerEvent)(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button);
     void (*scrolled)(Window *window, int lines);
+    void (*scrolledFinely)(Window *window, int lines, int points);  // instead, for a program that can; points: 0 if only lines are known
     void (*fitSize)(Window *window, int *width, int *height);   // may change a wanted size
     void (*resized)(Window *window);    // before the first drawing at a new size
     void (*focusChanged)(Window *window);
@@ -207,7 +209,8 @@ typedef struct {
     int backdrop;               // a number below BACKDROP_COUNT
     int snapReach;              // pixels from which windows snap; 0: not at all
     int hasLargeText;           // in documents and terminals
-    int iconTextSize;           // of the names under icons: 0 small, 1 medium, 2 large
+    int iconTextSize;           // of the names of files: -1 tiny, 0 small, 1 medium, 2 large
+    int iconNameWidth;          // of the lines under icons: 0 narrow, 1 wide, 2 widest
     int hasMovement;            // whether things glide to their places
     int dockOrder;              // DockByUse, DockByName or DockByYou
     int dockIconSize;           // DOCK_SMALLEST_ICON to DOCK_LARGEST_ICON

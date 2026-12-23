@@ -19,8 +19,9 @@
 
 #define TOOLBAR_HEIGHT 44
 #define FIELD_LEFT 124
-#define GRIP_SIZE 17                    // the marks in the corner that resizes the window
+#define GRIP_SIZE 17                    // the marks in the corners that resize the window
 #define DOUBLE_CLICK_MILLISECONDS 400
+#define PICTURE_PATIENCE 250            // milliseconds a new size waits for the page to be drawn in it
 
 static Window *window;
 static int page = -1;                   // /dev/web, or the port of X51's own program
@@ -75,13 +76,33 @@ static void takePicture(int isWhole) {
                                      .share = window->surface.share, .byteOffset = (uint32_t)(TOOLBAR_HEIGHT * scale) * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
 }
 
+static void hearPage(const struct X51WebMessage *message);
+
+// Until the whole page is in the window. The desktop shows the window as it was meanwhile.
+static void awaitPicture(void) {
+    uint32_t start = x51Milliseconds();
+    int left, scale = window->surface.scale;
+    while ((left = PICTURE_PATIENCE - (int)(x51Milliseconds() - start)) > 0) {
+        struct X51PollEntry entry = { page, X51_POLL_READ, 0 };
+        if (x51Poll(&entry, 1, left) <= 0 || read(page, &incoming, sizeof incoming) != sizeof incoming) return;  // readPage finds out that it has ended
+        hearPage(&incoming);
+        if (incoming.kind == X51WebPictureTaken && incoming.width == window->width * scale && incoming.height == (window->height - TOOLBAR_HEIGHT) * scale) return;
+    }
+}
+
 static void drawBrowser(Window *shown) {
     Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
     if (shown->needsEverything) {
-        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000);
+        const Surface *before = &shown->before;
+        int keepsPicture = IS_OWN_ENGINE && page >= 0 && before->memory && before->scale == shown->surface.scale;
+        uint32_t paper = page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000;
+        if (keepsPicture) paper = bigEndian(((const uint32_t *)before->memory)[(uint32_t)(TOOLBAR_HEIGHT * before->scale) * (before->bytesPerRow / 4)]) | 0xFF000000;  // as the page's corner
+        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, paper);
+        if (keepsPicture) placeSurface(X51DrawCopy, before, &shown->surface, 0, 0);     // for a page that takes longer
         if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, trouble, COLOR_EDGE);
         finishDrawing();        // the picture comes at once, over this
         takePicture(1);
+        if (keepsPicture) awaitPicture();
     } else {
         shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
     }
@@ -98,7 +119,7 @@ static struct WindowMessage sight;      // the last WindowSight
 static void tellPlace(void) {
     int scale = window->surface.scale, height = window->height - TOOLBAR_HEIGHT, count = 0;
     struct WindowCover covers[WINDOW_COVER_LIMIT];
-    struct X51WebCover parts[WINDOW_COVER_LIMIT + 1];
+    struct X51WebCover parts[WINDOW_COVER_LIMIT + 2];
     memcpy(covers, sight.text, sizeof covers);
     for (uint32_t index = 0; index < sight.detail; index++) {
         Rectangle part = intersection((Rectangle){ covers[index].x, covers[index].y - TOOLBAR_HEIGHT, covers[index].width, covers[index].height }, (Rectangle){ 0, 0, window->width, height });
@@ -107,6 +128,7 @@ static void tellPlace(void) {
     struct X51WebMessage message = { .kind = X51WebPlace, .value = (uint32_t)(sight.height * scale), .x = sight.x * scale, .y = (sight.y + TOOLBAR_HEIGHT) * scale,
                                      .width = (int32_t)sight.value, .height = count > 0 };
     parts[count++] = (struct X51WebCover){ (int16_t)((window->width - GRIP_SIZE) * scale), (int16_t)((height - GRIP_SIZE) * scale), (int16_t)(GRIP_SIZE * scale), (int16_t)(GRIP_SIZE * scale) };
+    parts[count++] = (struct X51WebCover){ 0, (int16_t)((height - GRIP_SIZE) * scale), (int16_t)(GRIP_SIZE * scale), (int16_t)(GRIP_SIZE * scale) };
     message.textLength = (uint32_t)count * sizeof parts[0];
     memcpy(message.text, parts, message.textLength);
     tellPage(message);
@@ -160,6 +182,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     tellPage(message);
 }
 
+static void scrollFinely(Window *shown, int lines, int points) { tellPage((struct X51WebMessage){ .kind = X51WebScroll, .value = (uint32_t)lines, .x = points }); }
 static void scrollPage(Window *shown, int lines) { tellPage((struct X51WebMessage){ .kind = X51WebScroll, .value = (uint32_t)lines }); }
 
 // MARK: - Files from the web, into Downloads
@@ -455,7 +478,7 @@ int main(int count, char **arguments) {
     window->resized = takeNewSize;
     window->pointerEvent = usePointer;
     window->keyPressed = pressKey;
-    window->scrolled = scrollPage;
+    if (IS_OWN_ENGINE) window->scrolledFinely = scrollFinely; else window->scrolled = scrollPage;
     window->focusChanged = redrawWindow;
     window->sightChanged = takeSight;
     addButton(window, 10, 8, 32, 28, "Back", pressBack)->drawSign = drawBackSign;

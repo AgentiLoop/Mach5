@@ -437,6 +437,8 @@ static int isDrawn(const Style *style) {
     return 0;
 }
 
+static enum { DrawAll, DrawAlong, DrawLoose } drawn;     // only what goes along with the page when it is scrolled, or only what does not
+static int isLoose(const Item *item) { return item->isFixed || item->stick; }
 static const Turned *within;        // what is being drawn is in this one, as if it were straight; NULL: the page
 
 // Where an item is seen, from the window's upper left corner.
@@ -460,7 +462,7 @@ int seenPlace(const Item *item, double scroll, double edges[4]) {
 }
 
 static int isSeen(const Item *item, double scroll, const Picture *picture) {
-    if (item->kind > ItemText || item->style->isHidden) return 0;
+    if (item->kind > ItemText || item->style->isHidden || (drawn && isLoose(item) == (drawn == DrawAlong))) return 0;
     double left, top, right, bottom, one = 1.0 / picture->scale;
     seenRect(item, scroll, &left, &top, &right, &bottom);
     return top <= bounds.bottom * one && bottom >= bounds.top * one && left <= bounds.right * one && right >= bounds.left * one;
@@ -744,6 +746,159 @@ static int blurReach(const Page *page, double scroll, const Picture *picture, Ar
     return most > 0 ? pixelAt(most, picture->scale) + 1 : 0;
 }
 
+// MARK: Ahead of the scrolling
+
+// Strips across the page that are ready before they come into sight, without what stays where it is
+// when the page is scrolled. Of what has changed in one since, only the place is known.
+#define STRIP_HEIGHT 256        // pixels
+#define STRIP_LIMIT 64
+#define STRIPS_PIXELS 20000000.0
+typedef struct { uint32_t *pixels; int number; Area old; } Strip;       // pixels NULL: not in use. The number: which one from the top. old: in it, empty if all is right
+static struct { Strip list[STRIP_LIMIT]; int width, scale; } strips;
+
+void forgetAhead(void) { for (int index = 0; index < STRIP_LIMIT; index++) { free(strips.list[index].pixels); strips.list[index].pixels = NULL; } }
+
+void forgetAheadAt(double left, double top, double right, double bottom) {
+    int scale = strips.scale;
+    if (left >= right || top >= bottom) return;
+    for (int index = 0; index < STRIP_LIMIT; index++) {
+        Strip *strip = &strips.list[index];
+        if (!strip->pixels) continue;
+        int upper = strip->number * STRIP_HEIGHT;
+        Area area = { pixelAt(left, scale) - 2, pixelAt(top, scale) - 2 - upper, pixelAt(right, scale) + 2, pixelAt(bottom, scale) + 2 - upper }, *old = &strip->old;
+        if (area.left < 0) area.left = 0;
+        if (area.top < 0) area.top = 0;
+        if (area.right > strips.width) area.right = strips.width;
+        if (area.bottom > STRIP_HEIGHT) area.bottom = STRIP_HEIGHT;
+        if (area.left >= area.right || area.top >= area.bottom) continue;
+        if (old->left >= old->right) { *old = area; continue; }
+        if (area.left < old->left) old->left = area.left;
+        if (area.top < old->top) old->top = area.top;
+        if (area.right > old->right) old->right = area.right;
+        if (area.bottom > old->bottom) old->bottom = area.bottom;
+    }
+}
+
+static Strip *stripAt(int number) {
+    for (int index = 0; index < STRIP_LIMIT; index++) if (strips.list[index].pixels && strips.list[index].number == number) return &strips.list[index];
+    return NULL;
+}
+
+static int stripsFor(const Picture *picture) { // how many there may be
+    double count = STRIPS_PIXELS / ((double)picture->width * STRIP_HEIGHT);
+    return count > STRIP_LIMIT ? STRIP_LIMIT : (int)count;
+}
+
+// NULL: there is no memory for it. The one farthest from what is in sight makes room for it.
+static Strip *makeStrip(const Page *page, int number, double scroll, const Picture *like) {
+    int scale = like->scale, width = like->width, most = stripsFor(like), count = 0, top = pixelAt(scroll, scale), first = top / STRIP_HEIGHT, screen = (top + like->height - 1) / STRIP_HEIGHT, mostFar = -1;
+    Strip *strip = NULL, *farthest = NULL;
+    for (int index = 0; index < STRIP_LIMIT; index++) {
+        Strip *one = &strips.list[index];
+        if (!one->pixels) { if (!strip) strip = one; continue; }
+        count++;
+        int far = one->number < first ? first - one->number : one->number > screen ? one->number - screen : 0;
+        if (far > mostFar) { farthest = one; mostFar = far; }
+    }
+    if (count >= most && farthest) { free(farthest->pixels); farthest->pixels = NULL; strip = farthest; }
+    if (!strip) return NULL;
+    // What is blurred in it has to know what is around it.
+    int reach, upper = number * STRIP_HEIGHT, last = (int)ceil(page->height * scale), end = upper + STRIP_HEIGHT;
+    Picture whole = *like;
+    whole.height = STRIP_HEIGHT;
+    drawn = DrawAlong;
+    reach = blurReach(page, (double)upper / scale, &whole, (Area){ 0, 0, width, STRIP_HEIGHT });
+    reach = (reach + 7) & ~7;
+    int from = upper > reach ? upper - reach : 0, until = end + reach < last ? end + reach : last > end ? last : end;
+    Area all = { 0, 0, width, until - from };
+    whole.height = until - from;
+    Picture part = partOf(&whole, all);
+    strip->pixels = malloc((size_t)width * STRIP_HEIGHT * 4);
+    if (part.pixels && strip->pixels) {
+        paintPart(page, (double)from / scale, &part, all);
+        memcpy(strip->pixels, rowAt(&part, upper - from), (size_t)width * STRIP_HEIGHT * 4);
+        strip->number = number;
+        strip->old = (Area){ 0, 0, 0, 0 };
+    } else { free(strip->pixels); strip->pixels = NULL; }
+    drawn = DrawAll;
+    if (part.pixels) freePart(&part, all);
+    return strip->pixels ? strip : NULL;
+}
+
+static int canPaintAhead(const Page *page, double scroll, const Picture *picture) { // a place between two pixels, or the ring around something fixed, is not worth it
+    if (strips.width != picture->width || strips.scale != picture->scale) { forgetAhead(); strips.width = picture->width; strips.scale = picture->scale; }
+    return scroll == floor(scroll) && !(page->focus && page->hasRing) && stripsFor(picture) >= picture->height / STRIP_HEIGHT + 4;
+}
+
+int paintAhead(const Page *page, double before, double scroll, const Picture *like) {
+    if (!canPaintAhead(page, scroll, like)) return 0;
+    int top = pixelAt(scroll, like->scale), first = top / STRIP_HEIGHT, last = (top + like->height - 1) / STRIP_HEIGHT, end = ((int)ceil(page->height * like->scale) - 1) / STRIP_HEIGHT, isUp = scroll < before;
+    int screen = last - first + 1, spare = stripsFor(like) - screen, behind = spare / 4, most = spare - behind;
+    if (most > screen) most = screen;      // of them where it goes, and fewer where it comes from
+    for (int far = 0; far <= most; far++) for (int turn = 0; turn < (far <= behind ? 2 : 1); turn++) {
+        int number = (turn == 0) == isUp ? first - far : last + far;
+        if (number < 0 || number > end || stripAt(number)) continue;
+        return makeStrip(page, number, scroll, like) != NULL;
+    }
+    return 0;
+}
+
+// Copies a part of the picture from strips, making those that are not there. What is old in them goes to `regions`.
+// 0: not all of it is there. `like`: the whole picture.
+static int takeAhead(const Page *page, double scroll, const Picture *picture, Area area, const Picture *like, Regions *regions) {
+    int top = pixelAt(scroll, picture->scale);
+    for (int row = area.top, until = area.bottom; row < until;) {
+        int number = (top + row) / STRIP_HEIGHT, start = number * STRIP_HEIGHT - top, end = start + STRIP_HEIGHT < until ? start + STRIP_HEIGHT : until;
+        Strip *strip = stripAt(number);
+        if (!strip) strip = makeStrip(page, number, scroll, like);
+        if (!strip) return 0;
+        for (int line = row; line < end; line++) memcpy(rowAt(picture, line) + area.left, strip->pixels + (size_t)(line - start) * (size_t)strips.width + area.left, (size_t)(area.right - area.left) * 4);
+        Area old = strip->old;
+        old.top += start; old.bottom += start;
+        if (old.top < row) old.top = row;
+        if (old.bottom > end) old.bottom = end;
+        if (old.left < area.left) old.left = area.left;
+        if (old.right > area.right) old.right = area.right;
+        if (old.left < old.right && old.top < old.bottom) addRegion(regions, old, like);
+        row = end;
+    }
+    return 1;
+}
+
+// Whether what is loose is above all else there, so that it can be drawn last.
+static int isLooseAbove(const Page *page, double scroll, const Picture *picture, Area area) {
+    int hasLoose = 0;
+    bounds = area;
+    for (int index = 0; index < page->count; index++) {
+        const Item *item = &page->items[index];
+        if (isLoose(item) ? hasLoose : !hasLoose) continue;
+        if ((item->kind == ItemBox && !isDrawn(item->style)) || !isSeen(item, scroll, picture)) continue;
+        if (!isLoose(item)) return 0;
+        hasLoose = 1;
+        for (int veil = 0; veil < page->veilCount && page->veils[veil].first <= index; veil++) if (page->veils[veil].end > index && !isLoose(&page->items[page->veils[veil].first])) return 0;
+    }
+    return 1;
+}
+
+// One part again, with what goes along taken from the strips. 0: that cannot be done.
+static int paintLoose(const Page *page, double scroll, const Picture *picture, Area area, int reach) {
+    Area more = largerBy(area, reach, picture);
+    Regions old = { .count = 0 };
+    if (!isLooseAbove(page, scroll, picture, more)) return 0;
+    Picture part = partOf(picture, more);
+    if (!part.pixels) return 0;
+    int isDone = takeAhead(page, scroll, &part, more, picture, &old) && !old.count;
+    if (isDone) {
+        bounds = more;
+        drawn = DrawLoose;
+        paintItems(page, 0, page->count, 0, 0, scroll, &part);
+        drawn = DrawAll;
+        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+    }
+    freePart(&part, more);
+    return isDone;
+}
+
 static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
     for (int index = 0; index < regions->count; index++) {
         Area area = regions->list[index], more = largerBy(area, reach, picture);
@@ -763,7 +918,9 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     if (away >= height * 3 / 4) { paintPage(page, scroll, picture); return; }
     // What comes into sight. What was blurred beside it did not know yet what comes.
     int reach = blurReach(page, scroll, picture, all);
-    if (distance) addRegion(&regions, distance > 0 ? (Area){ 0, height - away - reach, width, height } : (Area){ 0, 0, width, away + reach }, picture);
+    Area fresh = distance > 0 ? (Area){ 0, height - away - reach, width, height } : (Area){ 0, 0, width, away + reach };
+    int hasStrips = distance && away + reach < height && canPaintAhead(page, scroll, picture);
+    if (distance && !hasStrips) addRegion(&regions, fresh, picture);
     // The mark of how far it was scrolled.
     Scroller old = scrollerOf(page, before, (double)height / scale);
     if (old.height > 0) addRegion(&regions, (Area){ width - 10 * scale, pixelAt(old.top, scale) - distance, width, pixelAt(old.top + old.height, scale) - distance }, picture);
@@ -775,8 +932,9 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
         if (veil < page->veilCount && page->veils[veil].first == index && page->veils[veil].opacity <= 0) { index = page->veils[veil].end - 1; continue; }
         if ((!item->isFixed && !item->stick) || item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) continue;
         double old_ = item->y - scrollFor(item, before) - (scroll - before), now = item->y - scrollFor(item, scroll), more = reachOf(item) + filterReach(item->style->filters[0]), tall = item->kind == ItemText ? 0 : item->height;
-        if (fabs(old_ - now) < 0.001) continue;
-        for (int time = 0; time < 2; time++) {
+        int isStill = fabs(old_ - now) < 0.001;
+        if (isStill && (!hasStrips || now - more > (double)fresh.bottom / scale || now + tall + more < (double)fresh.top / scale)) continue;      // but it is not in the strips
+        for (int time = isStill; time < 2; time++) {
             double y = time ? now : old_;
             addRegion(&regions, (Area){ pixelAt(item->x - item->lead - more, scale) - 1, pixelAt(y - more, scale) - 1, pixelAt(item->x + item->width + more, scale) + 1, pixelAt(y + tall + more, scale) + 1 }, picture);
         }
@@ -787,7 +945,12 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     size_t rowSize = (size_t)width * 4;
     if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
     else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
-    paintRegions(page, scroll, picture, &regions, reach);
+    if (hasStrips && !takeAhead(page, scroll, picture, fresh, picture, &regions)) addRegion(&regions, fresh, picture);
+    for (int index = 0; index < regions.count; index++) {
+        int own = blurReach(page, scroll, picture, regions.list[index]);
+        if (hasStrips && paintLoose(page, scroll, picture, regions.list[index], own)) continue;
+        paintRegions(page, scroll, picture, &(Regions){ .list = { regions.list[index] }, .count = 1 }, own);
+    }
 }
 
 void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {

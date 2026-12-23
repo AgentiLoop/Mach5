@@ -172,14 +172,14 @@ A folder's hooks and MCP servers are programs that run as soon as `agent` works 
 
 Left out: signing in with a Claude or ChatGPT subscription.
 
-In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
+In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. Answers are shown as the Markdown they are, with tables and the colours of code; a click opens a link, and dragging copies text. What the tools have changed is shown line by line, and in a window of 100 columns or more all changed files are listed beside the conversation (control-F hides them). Control-C ends. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 
 ### Windows
 
 * Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
 * Double-click a title to roll the window up into it, and again to roll it down. Rolled up it is moved, snapped, joined and closed like any other, and its program goes on working. Menus roll up the same way, the main menu too. Both ways make a short swish, from MacXT's Window Shade (`X51/Files/System/Sounds`).
-* The bottom right corner resizes; the red button at the left of the title closes. The slate blue one at the right minimizes the window into the dock, without those joined to it. It is still there after a restart.
+* The bottom corners, left and right, resize; the red button at the left of the title closes. The slate blue one at the right minimizes the window into the dock, without those joined to it. It is still there after a restart.
 * Joining windows and parting them, and minimizing them and bringing them back, have a short sound each. The Sound tab of Settings turns them off.
 * `windows` lists them from any shell; `windows -m` lists the menus in sight.
 
@@ -206,6 +206,8 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 ### Files
 
 * The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it, and dragging the clasp between two takes the whole group along. The icon itself always comes away alone.
+* Under icons a name has up to three lines, and a longer one is cut in its middle, so that its end stays in sight; lists and columns always show it whole. Settings has four sizes for their letters, down to Tiny, and three widths for the lines under icons.
+* The three signs at the top of a folder window, or Command-1, 2 and 3, show it as icons, as a list or as columns. The list has the time of the last change, the size and the kind; click its head for the order, and again for the other way round. Columns have the folders above beside the one in sight: a click opens a folder in the next column, and the arrow keys go in and out. New windows are like the last one.
 * Drop things on folders, folder windows and the basket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the basket.
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
 * Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
@@ -232,7 +234,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
 * Its Sound tab has the volume of all sounds, the beep, one of six, and a switch for each kind of sound: beeps, linking and unlinking, minimizing and expanding, and the window shade. Notices beep, and so does the bell character in a Terminal. Except for the window shade's the sounds are made at build time (`X51/Tools/buildsounds.c`). What a web page plays has its own volume.
 * Its Network tab shows whether the Ethernet is connected, the addresses DHCP gave, and the frames received and sent.
-* The other tabs have the backdrop, how far windows snap, the dock in the order of use, of names or your own, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
+* The other tabs have the backdrop, how far windows snap, the dock in the order of use, of names or your own, large text, the size and width of the names of files, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 * The desktop is remembered: the windows open at the end come back at the next start, in the same places, sizes and order, with their folders, texts and web pages. A Terminal comes back with its text, what had scrolled away included, and a new shell in the same directory; a program that was running in it is not started again. The up arrow finds the commands of earlier times, which are in `/Home/.sh_history`. "Remember the desktop" on the Startup tab turns this off; then the programs chosen there start instead. The list is `/Home/.desktop/Desktop`. The Mach5's own window on the Mac comes back where it was too.
 
 ## Tests

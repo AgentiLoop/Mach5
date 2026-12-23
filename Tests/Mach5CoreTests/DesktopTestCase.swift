@@ -142,12 +142,12 @@ class DesktopTestCase: XCTestCase {
     }
 
     /// The middle of the picture of an icon whose tile is at `place`.
-    func icon(_ place: (x: Int, y: Int)) -> (x: Int, y: Int) { (place.x + 48, place.y + 32) }
+    func icon(_ place: (x: Int, y: Int)) -> (x: Int, y: Int) { (place.x + 96, place.y + 32) }
 
     /// The middle of icon number `index` in a folder window.
     func icon(_ index: Int, in window: ListedWindow) -> (x: Int, y: Int) {
-        let columns = (window.width - 28) / 96
-        return (window.x + 10 + index % columns * 96 + 48, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
+        let columns = (window.width - 28) / 192
+        return (window.x + 10 + index % columns * 192 + 96, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
     }
 
     func drag(_ start: (x: Int, y: Int), _ end: (x: Int, y: Int), _ computer: Mach5Computer) throws {

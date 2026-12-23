@@ -38,7 +38,7 @@ static void movePart(Part *part, double right, double down) {
 }
 
 static int dependsOnHeight(Node *node) {
-    if (node->style->inside == InsideFlex || node->style->inside == InsideGrid) return 1;
+    if (node->style->inside == InsideFlex || node->style->inside == InsideGrid || (node->control && node->control->kind > ControlOption)) return 1;     // what is on a button is in its middle
     for (Node *child = firstWithin(node); child; child = nextBeside(child)) {
         if (child->kind != NodeElement || child->style->display == DisplayNone) continue;
         if (child->style->height.percent != 0 || child->style->leastHeight.percent != 0 || (isPlaced(child->style) && !child->style->offsets[SideBottom].isAuto)) return 1;

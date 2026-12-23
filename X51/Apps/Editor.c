@@ -677,7 +677,7 @@ static void drawStatus(Document *document) {
     int left = window->width - 24 - textWidth(&smallFont, text);
     drawText(&smallFont, &window->surface, left, top + 4, text, COLOR_INK_QUIET);
     setClip((Rectangle){ 0, top, left - 10, STATUS_HEIGHT });
-    drawText(&smallFont, &window->surface, MARGIN, top + 4, fittedText(&smallFont, document->path[0] ? document->path : "Not saved yet", left - 10 - MARGIN), COLOR_INK_QUIET);
+    drawText(&smallFont, &window->surface, 24, top + 4, fittedText(&smallFont, document->path[0] ? document->path : "Not saved yet", left - 10 - 24), COLOR_INK_QUIET);
     clearClip();
 }
 

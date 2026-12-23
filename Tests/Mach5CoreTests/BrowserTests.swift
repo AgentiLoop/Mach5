@@ -611,6 +611,7 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertTrue(isSeen(shown.x + 300, shown.y + toolbar + 100))
         XCTAssertFalse(isSeen(shown.x + 300, shown.y + toolbar - 10), "the page is over the address")
         XCTAssertFalse(isSeen(shown.right - 6, shown.bottom - 6), "the page is over the grip")
+        XCTAssertFalse(isSeen(shown.x + 6, shown.bottom - 6), "the page is over the left grip")
 
         // Used like any other, and what it cannot use does not go round in circles.
         try use((shown.x + 60, shown.y + toolbar + 35), computer)

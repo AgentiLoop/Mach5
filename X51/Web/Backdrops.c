@@ -710,19 +710,28 @@ static void blur(uint32_t *pixels, int width, int height, double softness) {
         small[(size_t)row * (size_t)columns + (size_t)column] = result;
     }
     blurAll(small, columns, rows, sqrt(softness * softness - less * less / 4.0) / less);
-    uint32_t *line = malloc((size_t)columns * 4 * sizeof *line);        // between two rows, 256 times as much
+    // Between two rows, 256 times as much. Two parts of a color at a time, each in half of a number.
+    #define PAIRS 0x000000FF000000FFull
+    uint64_t (*line)[2] = malloc((size_t)columns * sizeof *line);
     if (line) for (int y = 0; y < height; y++) {
         int at = (2 * y + 1 - less) * 128 / less, upper = at < 0 ? 0 : at >> 8, down = at < 0 ? 0 : at & 255, lower = upper + 1 < rows ? upper + 1 : upper;
         const uint32_t *one = small + (size_t)upper * (size_t)columns, *other = small + (size_t)lower * (size_t)columns;
         uint32_t *to = pixels + (size_t)y * (size_t)width;
-        for (int column = 0; column < columns; column++) for (int part = 0; part < 4; part++) line[column * 4 + part] = (one[column] >> part * 8 & 255) * (uint32_t)(256 - down) + (other[column] >> part * 8 & 255) * (uint32_t)down;
+        for (int column = 0; column < columns; column++) for (int part = 0; part < 2; part++) {
+            uint64_t over = (uint64_t)(one[column] >> part * 8), below = (uint64_t)(other[column] >> part * 8);
+            line[column][part] = ((over | over << 16) & PAIRS) * (uint64_t)(256 - down) + ((below | below << 16) & PAIRS) * (uint64_t)down;
+        }
         for (int x = 0; x < width; x++) {
             int along = (2 * x + 1 - less) * 128 / less, left = along < 0 ? 0 : along >> 8, across = along < 0 ? 0 : along & 255, right = left + 1 < columns ? left + 1 : left;
             uint32_t result = 0;
-            for (int part = 0; part < 4; part++) result |= (line[left * 4 + part] * (uint32_t)(256 - across) + line[right * 4 + part] * (uint32_t)across + 32768) >> 16 << part * 8;
+            for (int part = 0; part < 2; part++) {
+                uint64_t sum = line[left][part] * (uint64_t)(256 - across) + line[right][part] * (uint64_t)across + 0x0000800000008000ull;
+                result |= ((uint32_t)(sum >> 16) & 255) << part * 8 | ((uint32_t)(sum >> 48) & 255) << (part * 8 + 16);
+            }
             to[x] = result;
         }
     }
+    #undef PAIRS
     free(line);
     free(small);
 }

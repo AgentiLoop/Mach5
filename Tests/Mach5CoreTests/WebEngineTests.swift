@@ -690,6 +690,49 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// The same with parts drawn before they are in sight, also after something in one of them has changed.
+    func testWhatIsDrawnAheadIsTheSame() {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>p{height:70px;margin:0;border-bottom:3px solid #888}p:nth-child(odd){background:#fc8}</style>
+            <div style='position:sticky;top:0;height:30px;background:rgba(255,0,0,.5);backdrop-filter:blur(3px);z-index:2'>bar</div><div style='position:fixed;right:5px;bottom:5px;width:40px;height:40px;background:#00f'></div>
+            """ + String(repeating: "<p>Some text here</p>", count: 40))
+        let width = 600, height = 300
+        var moved = [UInt32](repeating: 0, count: width * height), whole = moved
+        func draw(_ pixels: inout [UInt32], _ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        forgetAhead()
+        defer { forgetAhead() }
+        var before = 0.0, ahead = 0
+        draw(&moved) { paintPage(&page.page, 0, $0) }
+        for (index, step) in [40.0, 25, 180, -7, 90, -200, 170, 60, -30, 190, 190].enumerated() {
+            let place = before + step
+            draw(&moved) { while paintAhead(&page.page, before - step, before, $0) != 0 { ahead += 1 } }
+            if index % 3 == 1 { forgetAheadAt(100, before, 300, before + 900) }
+            draw(&moved) { paintScrolled(&page.page, before, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            draw(&whole) { paintPage(&page.page, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            XCTAssertEqual(zip(moved, whole).filter { pair in (0..<4).contains { abs(Int(pair.0 >> ($0 * 8) & 255) - Int(pair.1 >> ($0 * 8) & 255)) > 3 } }.count, 0, "at \(place)")
+            before = place
+        }
+        XCTAssertGreaterThan(ahead, 3)
+    }
+
+    /// Text right in a flexible box is above the box around it that blurs what is behind it, and
+    /// what is on a button is in its middle also when the button is made higher.
+    func testTextInFlexibleBoxesAndOnHigherButtons() {
+        func rows(_ page: LaidOut, _ height: Int, _ columns: Range<Int>) -> [Int] {
+            let picture = page.picture(height: height)
+            return (0..<height).filter { row in columns.contains { picture[600 * row + $0] & 0xFFFFFF == 0x0000FF } }
+        }
+        let blurred = LaidOut("<body style='margin:0;background:linear-gradient(#fff,#eee)'><div style='backdrop-filter:blur(14px)'><h3 style='display:flex;margin:0;color:#00f;font-size:40px;line-height:60px'><span style='display:flex'>\u{25A0}</span>\u{25A0}</h3></div>")
+        XCTAssertGreaterThan(rows(blurred, 60, 0..<600).count, 10)
+        XCTAssertGreaterThan(rows(blurred, 60, 22..<600).count, 10)
+        let button = LaidOut("<body style='margin:0;background:#fff'><div style='display:flex'><button style='border:0;padding:0;background:#fff;color:#00f;font-size:40px;line-height:40px'>\u{25A0}</button><i style='height:140px;width:10px'></i></div>")
+        let low = LaidOut("<body style='margin:0;background:#fff'><div style='display:flex'><button style='border:0;padding:0;background:#fff;color:#00f;font-size:40px;line-height:40px'>\u{25A0}</button></div>")
+        XCTAssertEqual(rows(button, 140, 0..<100), rows(low, 140, 0..<100).map { $0 + 50 })
+        XCTAssertFalse(rows(low, 140, 0..<100).isEmpty)
+    }
+
     func testSizesByContainersAndFixedTables() throws {
         try check("*{margin:0;padding:0;box-sizing:border-box}td{padding:5px}", """
             <div style="width:300px;container-type:inline-size"><div id=a class=half style="height:10cqw"></div><style>.half{width:50cqw}@container (max-width:400px){#b{width:77px}}@container (min-width:400px){#b{width:99px}}#b,#c{height:9px}#c{width:max-content}</style><div id=b></div></div>
@@ -878,6 +921,46 @@ final class WebEngineTests: DesktopTestCase {
         computer.input.movePointer(x: x, y: y); try computer.run(Mach5Computer.coreFrequency)
         computer.input.movePointer(x: 5, y: 60); try computer.run(Mach5Computer.coreFrequency * 3 / 2)
         XCTAssertEqual(color(window, x: 100, y: 60, computer), [0xFF, 0, 0])
+    }
+
+    /// While its window changes size the page is there all the time, never the bare paper under it.
+    func testThePageStaysWhileTheWindowChangesSize() throws {
+        let server = try WebServer { _, _, send in
+            let text = "<title>Dark</title><body style='margin:0;background:#143c78;color:#a0a0a0'>" + String(repeating: "<p>Some words of a page that has a few lines.</p>", count: 200)
+            send(WebServer.head("200 OK", "Content-Type: text/html", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let before = try waitForWindow("Dark", computer)
+        for _ in 0..<40 { try step(computer) }
+        func barePaper() -> Int {
+            let pixels = picture(computer)
+            return stride(from: 0, to: pixels.count, by: 4).count { pixels[$0 + 1] == 0xF6 && pixels[$0 + 2] == 0xF8 && pixels[$0 + 3] == 0xFB }
+        }
+        let usual = barePaper()
+        for change in [-20, 20] {
+            let shown = try window("Dark", computer)
+            var corner = (x: shown.right - 6, y: shown.bottom - 6), worst = 0, flashes = 0
+            computer.input.movePointer(x: corner.x, y: corner.y)
+            computer.input.button(0, down: true)
+            for turn in 0..<160 {
+                if turn % 8 == 0, turn < 96 {
+                    corner = (corner.x + change, corner.y + change / 2)
+                    computer.input.movePointer(x: corner.x, y: corner.y)
+                }
+                try computer.run(Mach5Computer.coreFrequency / 250)
+                let bare = barePaper() - usual
+                worst = max(worst, bare)
+                if bare > 20 { flashes += 1 }
+            }
+            computer.input.button(0, down: false)
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertEqual(flashes, 0, "looks with bare paper of 160, by \(change); at most \(worst) pixels")
+            let after = try window("Dark", computer)
+            XCTAssertEqual((after.width - shown.width).signum(), change.signum(), "the window has its old size")
+            XCTAssertEqual(color(after, x: after.width - 40, y: after.height - 120, computer), [0x14, 0x3C, 0x78])
+        }
+        XCTAssertEqual(try window("Dark", computer).x, before.x)
     }
 
     /// Signing in: typing, Tab, Return, a cookie that comes with being sent on, and going back to a page that wanted a form.
