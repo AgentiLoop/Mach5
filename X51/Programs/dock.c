@@ -6,6 +6,9 @@
 // the new place. The line under an icon is as long as the program's share of the use; it is
 // blue while the program runs, and dim otherwise.
 //
+// That is the order by use. Settings can have the order of names instead, or the user's own:
+// then icons are dragged to their places and stay there.
+//
 // Minimized windows stand after the divider, each as a small window with its program's icon;
 // a click brings one back.
 //
@@ -41,6 +44,7 @@
 #define MENU_BOTTOM (SHELF_TOP - 8)
 #define HOVER_LIFT 7.0
 #define PASSING_LIFT 40.0
+#define DRAG_THRESHOLD 6        // the pointer goes this far before a click becomes a drag
 #define MOVE_MILLISECONDS 520
 #define SLIDE_MILLISECONDS 420  // in from under the edge, or out
 #define HIDING_DELAY 400        // after the pointer has left
@@ -48,11 +52,14 @@
 #define POINTS_FOR_STARTING 5
 #define KEPT_EACH_DAY 0.93      // of the points, so that old habits fade
 
+#define NO_PLACE 1000            // after all that have one
+
 typedef struct {
     char name[WINDOW_LONGEST_TITLE + 1];
     Surface icon;
     double points;
     int isUnsaved;
+    int place;                  // in the user's own order, from 1; NO_PLACE: none yet
     int isRemoved;              // here only while it runs
     uint32_t runningCount;
     int isInFront;
@@ -76,6 +83,8 @@ static int pointerIsInside;
 static int iconSize = DOCK_USUAL_ICON;
 static Rectangle lastDrawn;
 static int isOnDivider, isScaling, grabY, grabSize;
+static int hasDragged, grabX;       // since the button went down on `pressed`
+static double grabLeft, heldLeft;   // the left edge of its slot then, and now
 static int menuIsOpen, menuRow = -1;    // the row under the pointer; -1: none
 static char menuProgram[WINDOW_LONGEST_TITLE + 1];  // whose menu it is; empty: the divider's
 static int isAway;                  // under the edge, or on its way there
@@ -87,19 +96,23 @@ static int scaled(int length) { return (length * iconSize + DOCK_USUAL_ICON / 2)
 static int powerPlace(void) { return appCount + keptCount; }
 static double slotLeft(int position) { return shelfLeft + SHELF_PADDING + position * SLOT_WIDTH + (position >= appCount ? DIVIDER_WIDTH : 0); }
 static double eased(double progress) { return progress >= 1 ? 1 : progress * progress * (3 - 2 * progress); }
+static int isArranging(void) { return pressed && hasDragged; }
 static uint32_t today(void) { return (uint32_t)time(NULL) / 86400; }
 
 // MARK: - Use
 
-static const char *removedSetting(const char *name) {
+static const char *settingOf(const char *kind, const char *name) {
     static char setting[WINDOW_LONGEST_TITLE + 16];
-    snprintf(setting, sizeof setting, "removed %s", name);
+    snprintf(setting, sizeof setting, "%s %s", kind, name);
     return setting;
 }
+
+static const char *removedSetting(const char *name) { return settingOf("removed", name); }
 
 static void loadUse(Item *item) {
     char value[32], *end;
     item->isRemoved = loadSetting("Dock", removedSetting(item->name), value, sizeof value) > 0;
+    item->place = loadSetting("Dock", settingOf("place", item->name), value, sizeof value) > 0 ? atoi(value) : NO_PLACE;
     if (loadSetting("Dock", item->name, value, sizeof value) <= 0) return;
     item->points = strtol(value, &end, 10);
     int days = (int)(today() - (uint32_t)strtol(end, NULL, 10));
@@ -116,6 +129,17 @@ static void saveUse(void) {
     }
 }
 
+// Keeps the order they stand in as the user's own.
+static void savePlaces(void) {
+    for (int index = 0; index < appCount; index++) {
+        char value[16];
+        if (items[index].place == index + 1) continue;
+        items[index].place = index + 1;
+        snprintf(value, sizeof value, "%d", index + 1);
+        saveSetting("Dock", settingOf("place", items[index].name), value);
+    }
+}
+
 static int compareNames(const void *left, const void *right) { return strcmp(((const Item *)left)->name, ((const Item *)right)->name); }
 
 static void moveItem(int position, int isRising, uint32_t now) {
@@ -128,14 +152,15 @@ static void moveItem(int position, int isRising, uint32_t now) {
 static int belongsBefore(const Item *item, const Item *other) {
     if (strcmp(item->name, "Files") == 0) return 1;
     if (strcmp(other->name, "Files") == 0) return 0;
-    if (systemSettings.dockIsByName) return strcmp(item->name, other->name) < 0;
+    if (systemSettings.dockOrder == DockByName) return strcmp(item->name, other->name) < 0;
+    if (systemSettings.dockOrder == DockByYou) return item->place < other->place;
     return item->points > other->points * 1.05 + 2;
 }
 
 // Puts programs before those they have clearly overtaken. Not while the pointer is on the
 // shelf: nothing moves away from under it.
 static void settleOrder(void) {
-    if (pointerIsInside || menuIsOpen) return;
+    if (pointerIsInside || menuIsOpen || isArranging()) return;
     uint32_t now = x51Milliseconds();
     for (int index = 1; index < appCount; index++) {
         int place = index;
@@ -349,12 +374,13 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
             isMoving = 1;
         }
     }
+    if (item == pressed && isArranging()) target = heldLeft;
     item->x = target;
     double wantedLift = item == underPointer ? HOVER_LIFT : 0;
     item->lift += (wantedLift - item->lift) * 0.35;
     if (fabs(wantedLift - item->lift) < 0.3 || !systemSettings.hasMovement) item->lift = wantedLift; else isMoving = 1;
 
-    int isSunk = item == pressed && item == underPointer;
+    int isSunk = item == pressed && item == underPointer && !hasDragged;
     double grown = item->lift + rise / 5 - (isSunk ? 4 : 0);
     int size = iconSize + (int)(grown + 0.5), centerX = (int)(item->x + SLOT_WIDTH / 2.0 + 0.5);
     int left = centerX - size / 2, top = ICON_TOP + down + (iconSize - size) / 2 - (int)(item->lift + rise + 0.5) + (isSunk ? 3 : 0);
@@ -401,9 +427,10 @@ static void drawDock(Window *window) {
     fill(surface, window->changed.x, window->changed.y, window->changed.width, window->changed.height, 0);
     drawShelf(surface, down);
     for (int index = 0; index < appCount; index++) if (items[index].points > mostPoints) mostPoints = items[index].points;
-    // Those that pass over the others come last.
+    // Those that pass over the others come last, and so does the one that is dragged.
     for (int rising = 0; rising < 2; rising++) for (int index = 0; index <= powerPlace(); index++) {
-        if ((items[index].moveStart && items[index].isRising) == rising) isMoving |= drawItem(surface, &items[index], index, mostPoints, down, now);
+        int isAbove = (items[index].moveStart && items[index].isRising) || (isArranging() && &items[index] == pressed);
+        if (isAbove == rising) isMoving |= drawItem(surface, &items[index], index, mostPoints, down, now);
     }
     if (menuIsOpen) drawMenu(surface);
     else if (underPointer && !underPointer->moveStart) drawLabel(surface, underPointer, (int)(underPointer->x + SLOT_WIDTH / 2.0), SHELF_TOP - 12 + down);
@@ -452,7 +479,7 @@ static void takeIconSize(int wanted, int screenWidth) {
 }
 
 static void considerHiding(void) {
-    int wantsAway = systemSettings.dockHides && !pointerIsInside && !menuIsOpen && !isScaling;
+    int wantsAway = systemSettings.dockHides && !pointerIsInside && !menuIsOpen && !isScaling && !isArranging();
     if (wantsAway == isAway) return;
     isAway = wantsAway;
     slideFrom = away;
@@ -512,6 +539,33 @@ static void chooseFromMenu(Window *window, int row) {
     else removeProgram(program);
 }
 
+static int canArrange(const Item *item) { return systemSettings.dockOrder == DockByYou && item < items + appCount && strcmp(item->name, "Files") != 0; }
+
+// The dragged program follows the pointer, and those it passes make room.
+static void arrange(int x) {
+    int first = strcmp(items[0].name, "Files") == 0, place = (int)(pressed - items);
+    heldLeft = fmin(fmax(grabLeft + x - grabX, slotLeft(first)), slotLeft(appCount - 1));
+    int wanted = (int)((heldLeft - slotLeft(0)) / SLOT_WIDTH + 0.5), step = wanted > place ? 1 : -1;
+    uint32_t now = x51Milliseconds();
+    for (; place != wanted; place += step) {
+        Item passed = items[place + step];
+        items[place + step] = items[place];
+        items[place] = passed;
+        moveItem(place, 0, now);
+    }
+    underPointer = pressed = &items[wanted];
+    redrawWindow(shelf);
+}
+
+static void endArranging(void) {
+    int place = (int)(pressed - items);
+    pressed = underPointer = NULL;
+    moveItem(place, 0, x51Milliseconds());      // from where it was let go into its slot
+    savePlaces();
+    redrawWindow(shelf);
+    considerHiding();
+}
+
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     int isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, oldRow = menuRow;
     pointerIsInside = isPresent && x >= shelfLeft && x < shelfLeft + shelfWidth;
@@ -522,6 +576,12 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     if (isScaling) {
         if (iconSize != grabSize + grabY - y) { takeIconSize(grabSize + grabY - y, window->width); redrawWindow(window); }
         if (kind == WindowButtonUp) { isScaling = 0; changeNumber("dockIconSize", iconSize); considerHiding(); }
+        return;
+    }
+    if (pressed && kind == WindowPointerMoved && !hasDragged && canArrange(pressed) && abs(x - grabX) > DRAG_THRESHOLD) hasDragged = 1;
+    if (isArranging()) {
+        arrange(x);
+        if (kind == WindowButtonUp) endArranging();
         return;
     }
     Item *item = isPresent && !isOnDivider && !menuIsOpen ? itemAt(x, y) : NULL;
@@ -536,7 +596,13 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
         item = NULL;
     }
     if (item != underPointer) { underPointer = item; redrawWindow(window); }
-    if (kind == WindowButtonDown) { pressed = item; redrawWindow(window); }
+    if (kind == WindowButtonDown) {
+        pressed = item;
+        hasDragged = 0;
+        grabX = x;
+        if (item) grabLeft = item->x;
+        redrawWindow(window);
+    }
     if (kind == WindowButtonUp && pressed) {
         Item *chosen = pressed == item ? item : NULL;
         pressed = NULL;
@@ -578,9 +644,17 @@ static void takeDisplay(int width, int height) { // the server keeps the dock at
     resizeWindow(shelf, width, WINDOW_HEIGHT);
 }
 
+// The user's own order begins as the one that is there.
+static void startOwnOrder(void) {
+    if (systemSettings.dockOrder != DockByYou) return;
+    for (int index = 0; index < appCount; index++) if (items[index].place != NO_PLACE) return;
+    savePlaces();
+}
+
 static void takeSettings(void) {
     if (!isScaling && systemSettings.dockIconSize != iconSize) takeIconSize(systemSettings.dockIconSize, shelf->width);
     considerHiding();
+    startOwnOrder();
     settleOrder();
     redrawWindow(shelf);
 }

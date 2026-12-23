@@ -30,7 +30,7 @@ static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[2], *nameButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
+static Button *snapButtons[3], *orderButtons[3], *nameButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
 static int shownVolume, isSettingVolume;
 // Which sounds there are: the name of the setting, its label, and what it is now.
 static const struct { const char *name, *label; const int *isOn; } soundKinds[] = {
@@ -73,7 +73,7 @@ static int isStarted(const char *name) {
 
 static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
-    for (int index = 0; index < 2; index++) orderButtons[index]->isOn = systemSettings.dockIsByName == index;
+    for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
     for (int index = 0; index < 3; index++) nameButtons[index]->isOn = systemSettings.iconTextSize == index;
     largeText->isOn = systemSettings.hasLargeText;
     movement->isOn = systemSettings.hasMovement;
@@ -173,14 +173,15 @@ static void drawSound(const Surface *surface) {
 }
 
 static void drawSettings(Window *shown) {
+    static const char *const orderNotes[] = { "What you use most comes first.", "From A to Z.", "Drag the icons in the dock to where you want them." };
     fill(&shown->surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
     switch (shown->page) {
     case PageLook: drawLook(&shown->surface); break;
     case PageWindows:
         drawHeading(66, "Windows snap");
         drawNote(94, "From how far a window jumps to an edge.");
-        drawHeading(146, "Dock order");
-        drawNote(174, "By use puts what you use most first.");
+        drawHeading(146, "Dock order by");
+        drawNote(174, orderNotes[systemSettings.dockOrder]);
         drawNote(254, "Off, everything is in its place at once.");
         break;
     case PageSound: drawSound(&shown->surface); break;
@@ -231,7 +232,7 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 }
 
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
-static void chooseOrder(Window *shown, Button *button) { changeNumber("dockIsByName", button->tag); }
+static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
 static void switchLargeText(Window *shown, Button *button) { changeNumber("hasLargeText", !button->isOn); }
 static void switchMovement(Window *shown, Button *button) { changeNumber("hasMovement", !button->isOn); }
@@ -315,7 +316,7 @@ static Button *addControl(int page, enum ButtonKind kind, int x, int y, int widt
 }
 
 int main(void) {
-    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "By Use", "By Name" }, *const nameLabels[] = { "Small", "Medium", "Large" };
+    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "Use", "Name", "You" }, *const nameLabels[] = { "Small", "Medium", "Large" };
     char names[APP_LIMIT][32];
     startApplication("Settings");
     DIR *directory = opendir("/Apps");
@@ -343,7 +344,7 @@ int main(void) {
     largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
     for (int index = 0; index < 3; index++) nameButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 338, 98, nameLabels[index], index, chooseNameSize);
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
-    for (int index = 0; index < 2; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
+    for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * COLUMN_SPACING, BEEP_TOP + index / 3 * 36, COLUMN_WIDTH, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);

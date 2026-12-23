@@ -20,7 +20,7 @@ void loadSystemSettings(void) {
     systemSettings.hasLargeText = settingNumber("hasLargeText", 0, 0, 1);
     systemSettings.iconTextSize = settingNumber("iconTextSize", 0, 0, 2);
     systemSettings.hasMovement = settingNumber("hasMovement", 1, 0, 1);
-    systemSettings.dockIsByName = settingNumber("dockIsByName", 0, 0, 1);
+    systemSettings.dockOrder = settingNumber("dockOrder", settingNumber("dockIsByName", DockByUse, DockByUse, DockByName), DockByUse, DockByYou); // the older name knew two
     systemSettings.dockIconSize = settingNumber("dockIconSize", DOCK_USUAL_ICON, DOCK_SMALLEST_ICON, DOCK_LARGEST_ICON);
     systemSettings.dockHides = settingNumber("dockHides", 0, 0, 1);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);

@@ -209,7 +209,7 @@ typedef struct {
     int hasLargeText;           // in documents and terminals
     int iconTextSize;           // of the names under icons: 0 small, 1 medium, 2 large
     int hasMovement;            // whether things glide to their places
-    int dockIsByName;           // rather than by use
+    int dockOrder;              // DockByUse, DockByName or DockByYou
     int dockIconSize;           // DOCK_SMALLEST_ICON to DOCK_LARGEST_ICON
     int dockHides;              // under the screen's edge, until the pointer goes there
     int remembersDesktop;       // whether the windows of the last time come back
@@ -219,6 +219,7 @@ typedef struct {
     int hasLinkSounds, hasMinimizeSounds, hasShadeSounds;
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
 } SystemSettings;
+enum { DockByUse, DockByName, DockByYou };     // by you: as the icons were dragged
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
 #define DOCK_LARGEST_ICON 96

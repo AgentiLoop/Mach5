@@ -194,7 +194,8 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 ### Dock
 
 * The programs in `/Apps`: Files is always at the left, then come the others, the most used first. Working in a program earns it points, starting it from the dock a few more, and the points fade a little every day. A program that has clearly overtaken another rises and passes over it to its new place, but never while the pointer is on the dock.
-* The line under an icon shows the program's share of the use, in slate blue while it runs.
+* Dock order by, in Settings under Windows, has two other orders: Name, and You, in which you drag the icons to where you want them and they stay there. Files is at the left in all three.
+* The line under an icon shows the program's share of the use, from the left, in blue while it runs.
 * Click to start a program or bring its windows forward; click again for the next of them.
 * Click a program with the right button for Open Another, which starts one more, and Remove from Dock. One that is running stays until it quits, with Keep in Dock in the same menu. Files cannot be removed; the right button opens another of its windows.
 * Minimized windows stand between the divider and the power switch, each as a small window with its program's icon. Click one to bring it back; clicking the program does too when it has no other window open.
@@ -230,7 +231,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
 * Its Sound tab has the volume of all sounds, the beep, one of six, and a switch for each kind of sound: beeps, linking and unlinking, minimizing and expanding, and the window shade. Notices beep, and so does the bell character in a Terminal. Except for the window shade's the sounds are made at build time (`X51/Tools/buildsounds.c`). What a web page plays has its own volume.
 * Its Network tab shows whether the Ethernet is connected, the addresses DHCP gave, and the frames received and sent.
-* The other tabs have the backdrop, how far windows snap, the dock in the order of use or of names, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
+* The other tabs have the backdrop, how far windows snap, the dock in the order of use, of names or your own, large text, the size of the names under icons, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 * The desktop is remembered: the windows open at the end come back at the next start, in the same places, sizes and order, with their folders, texts and web pages. A Terminal comes back with its text, what had scrolled away included, and a new shell in the same directory; a program that was running in it is not started again. The up arrow finds the commands of earlier times, which are in `/Home/.sh_history`. "Remember the desktop" on the Startup tab turns this off; then the programs chosen there start instead. The list is `/Home/.desktop/Desktop`. The Mach5's own window on the Mac comes back where it was too.
 
 ## Tests

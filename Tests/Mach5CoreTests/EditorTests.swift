@@ -319,6 +319,55 @@ final class EditorTests: DesktopTestCase {
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertEqual(try dockOrder([1, 3, 4, 5, 6], computer), ["Clock", "Home", "Monitor", "Settings", "Terminal"])
     }
+
+    func testTheDockCanBeArrangedByHand() throws {
+        let computer = try startedComputer()
+        let settings = try openSettings(computer)
+        try showPage(.windows, of: settings, computer)
+        /// Where the programs that run stand, Files being at 0.
+        func title(at place: Int) throws -> String? {
+            try click((345 + place * 72, 745), computer)
+            return try self.title(inFront: computer)
+        }
+        /// Other windows may cover Settings, so it comes from its place in the dock.
+        func choose(_ order: Int, settingsAt place: Int) throws {
+            XCTAssertEqual(try title(at: place), "Settings")
+            try click((settings.x + 190 + order * 104 + 49, settings.y + 32 + 154), computer)
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)    // a known order to begin with
+        try choose(2, settingsAt: 5)
+        XCTAssertEqual(try title(at: 7), "Terminal")
+        // Terminal to the place after Files, which stays where it is even when something is dragged over it.
+        try drag((345 + 7 * 72, 745), (345 + 72, 745), computer)
+        XCTAssertEqual(try title(at: 0), "Home")
+        XCTAssertEqual(try title(at: 1), "Terminal")
+        XCTAssertEqual(try title(at: 3), "Clock")
+        try drag((345 + 3 * 72, 745), (300, 600), computer)
+        XCTAssertEqual(try title(at: 1), "Clock")
+        XCTAssertEqual(try title(at: 2), "Terminal")
+        XCTAssertEqual(try title(at: 0), "Home")
+        // Files itself is not to be moved.
+        try drag((345, 745), (345 + 3 * 72, 745), computer)
+        XCTAssertEqual(try title(at: 0), "Home")
+        // Use changes nothing.
+        try click(window("Monitor", computer).handle, computer)
+        for _ in 0..<8 { try computer.typeOnKeyboard(" "); try computer.run(Mach5Computer.coreFrequency * 2) }
+        XCTAssertEqual(try title(at: 1), "Clock")
+        // Another order and back: it is as it was arranged.
+        try choose(1, settingsAt: 6)
+        XCTAssertEqual(try title(at: 7), "Terminal")
+        try choose(2, settingsAt: 5)
+        XCTAssertEqual(try title(at: 1), "Clock")
+        XCTAssertEqual(try title(at: 2), "Terminal")
+
+        try computer.run(Mach5Computer.coreFrequency)
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(try title(at: 1), "Clock")
+        XCTAssertEqual(try title(at: 2), "Terminal")
+    }
 }
 
 private extension String {
