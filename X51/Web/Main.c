@@ -391,7 +391,7 @@ static void fetchAll(const Wish *wish) {
     int hasBody = request && request->hasBody;
     const char *method = request ? request->method : NULL;
     Buffer headers = { 0 };
-    if (request) snprintf(fetching.origin, sizeof fetching.origin, "%.*s", originLength(wish->from), wish->from);
+    if (request) snprintf(fetching.origin, sizeof fetching.origin, "%.*s", strncmp(wish->from, "http", 4) == 0 ? originLength(wish->from) : 4, strncmp(wish->from, "http", 4) == 0 ? wish->from : "null");
     if (strncmp(wish->address, "data:", 5) == 0) { takeInside(wish->address); answerWithPicture(0); return; }
     strlcpy(here, wish->address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }

@@ -1034,7 +1034,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
         for (int which = 0; which < 2; which++) if (node->generated[which]) { forget(node->generated[which]); forget(node->generated[which]->first); }
     }
     // The background of the page is that of its root, or else its body's.
-    Node *look = document->root->style->background >> 24 ? document->root : document->body;
+    Node *look = document->root->style->background >> 24 || !isInDocument(document, document->body) ? document->root : document->body;
     const Style *root = document->root->style;
     if (!(root->background >> 24) && (root->backdrop.picture || root->backdrop.gradient)) look = document->root;
     uint32_t background = look->style->background;

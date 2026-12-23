@@ -198,7 +198,7 @@ static void placeWritten(Scripts *scripts, Entry *entry) {
     Buffer text = scripts->written;
     memset(&scripts->written, 0, sizeof scripts->written);
     Document *document = scripts->document;
-    Node *part = readPart(document, text.bytes, text.length), *place = entry->node, *parent = place && place->parent ? place->parent : document->body;
+    Node *part = readPart(document, text.bytes, text.length), *place = entry->node, *parent = place && place->parent ? place->parent : isInDocument(document, document->body) ? document->body : document->root;
     freeBuffer(&text);
     for (Node *node = part; node; node = nodeAfter(node, part)) node->isSpent = 0;      // scripts in it do run
     if (parent == document->head) { // only what belongs there stays
@@ -226,6 +226,32 @@ static ScriptFile *fileAt(Scripts *scripts, const char *address) {
     *place = takeFromPool(&scripts->document->pool, sizeof **place);
     (*place)->address = copyToPool(&scripts->document->pool, address, strlen(address));
     return *place;
+}
+
+// A file whose address has all of it in itself: data:text/javascript,... or ;base64,...
+static void fillFromAddress(ScriptFile *file) {
+    const char *comma = strchr(file->address, ',');
+    Buffer text = { 0 };
+    uint32_t bits = 0;
+    int count = 0, isCoded = comma && comma - file->address >= 7 && strncmp(comma - 7, ";base64", 7) == 0;
+    addToBuffer(&text, "", 0);
+    for (const char *from = comma ? comma + 1 : ""; *from; from++) {
+        static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char byte = *from;
+        if (byte == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2])) { char digits[3] = { from[1], from[2], 0 }; byte = (char)strtoul(digits, NULL, 16); from += 2; }
+        if (isCoded) {
+            const char *letter = byte ? strchr(letters, byte) : NULL;
+            if (!letter) continue;
+            bits = bits << 6 | (uint32_t)(letter - letters);
+            if ((count += 6) < 8) continue;
+            count -= 8;
+            byte = (char)(bits >> count);
+        }
+        addToBuffer(&text, &byte, 1);
+    }
+    file->text = text.bytes;
+    file->length = text.length;
+    file->state = FileHere;
 }
 
 static int isWebAddress(const Scripts *scripts, const char *address) {
@@ -284,7 +310,8 @@ static void collectScripts(Scripts *scripts) {
         else if (kind) {
             char address[ADDRESS_LIMIT];
             Entry *entry = takeFromPool(&document->pool, sizeof *entry);
-            int isResolved = source && resolveAddress(document->address ? document->address : scripts->address, source, address, sizeof address) && isWebAddress(scripts, address);
+            int isInside = source && strncmp(source, "data:", 5) == 0;
+            int isResolved = source && !isInside && resolveAddress(document->address ? document->address : scripts->address, source, address, sizeof address) && isWebAddress(scripts, address);
             entry->node = node;
             entry->name = scripts->address;
             entry->isModule = kind == 2;
@@ -292,7 +319,8 @@ static void collectScripts(Scripts *scripts) {
             entry->isLate = !entry->isAsync && (entry->isModule || (source && attributeOf(node, "defer")));
             entry->next = *end;
             if (source) {
-                if (isResolved) { entry->file = fileAt(scripts, address); entry->name = entry->file->address; }
+                if (isInside) { entry->file = fileAt(scripts, source); entry->name = "data:"; if (entry->file->state != FileHere) fillFromAddress(entry->file); }
+                else if (isResolved) { entry->file = fileAt(scripts, address); entry->name = entry->file->address; }
                 else { entry->isDone = 1; }
             } else entry->text = copyToPool(&document->pool, text, strlen(text));
             *end = entry;
@@ -559,7 +587,7 @@ static JSValue removeChild(JSContext *context, JSValueConst this, int count, JSV
     Node *parent = neededNode(context, this), *node = parent && count ? nodeIn(context, values[0]) : NULL;
     if (!parent) return JS_EXCEPTION;
     if (!node) return JS_ThrowTypeError(context, "It needs a node");
-    if (node->parent != parent || node == scripts->document->body || node == scripts->document->head) return JS_ThrowDOMException(context, "NotFoundError", "The node is not in there");
+    if (node->parent != parent) return JS_ThrowDOMException(context, "NotFoundError", "The node is not in there");
     takeOut(scripts, node);
     return JS_DupValue(context, values[0]);
 }
@@ -784,8 +812,9 @@ ASK(makeSvg) {
     JS_FreeValue(context, proto);
     return JS_UNDEFINED;
 }
-ASK(headOf) { return objectFor(scriptsOf(context), scriptsOf(context)->document->head); }
-ASK(bodyOf) { return objectFor(scriptsOf(context), scriptsOf(context)->document->body); }
+static JSValue partOf(Scripts *scripts, Node *part) { return objectFor(scripts, isInDocument(scripts->document, part) ? part : NULL); }
+ASK(headOf) { return partOf(scriptsOf(context), scriptsOf(context)->document->head); }
+ASK(bodyOf) { return partOf(scriptsOf(context), scriptsOf(context)->document->body); }
 ASK(byIdentity) {
     Scripts *scripts = scriptsOf(context);
     const char *text = textOf(context, values[0]);
@@ -1049,7 +1078,7 @@ ASK(moveInHistory) { int32_t steps = 0; if (JS_ToInt32(context, &steps, values[0
 ASK(visitCountOf) { return JS_NewInt32(context, HOST->visitCount()); }
 
 // The world outside.
-ASK(fetchFor) {
+ASK(fetchFor) { // whether it is asked at all: only what is in the web, and safely where the page came so
     int32_t number = 0;
     size_t length = 0;
     const char *method = textOf(context, values[1]), *where = textOf(context, values[2]), *headers = textOf(context, values[3]), *body = NULL, *text = NULL;
@@ -1058,12 +1087,13 @@ ASK(fetchFor) {
     else if (JS_IsObject(values[4])) body = (const char *)JS_GetUint8Array(context, &length, values[4]);
     if (JS_HasException(context)) JS_FreeValue(context, JS_GetException(context));
     if (!body && !JS_IsNull(values[4])) body = "";
-    HOST->fetch(&(ScriptRequest){ .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0 });
+    int isAsked = strncmp(where, "http", 4) == 0 && isWebAddress(scriptsOf(context), where);
+    if (isAsked) HOST->fetch(&(ScriptRequest){ .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0 });
     if (text) JS_FreeCString(context, text);
     JS_FreeCString(context, method);
     JS_FreeCString(context, where);
     JS_FreeCString(context, headers);
-    return JS_UNDEFINED;
+    return JS_NewBool(context, isAsked);
 }
 ASK(stopFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; HOST->stopFetching(number); return JS_UNDEFINED; }
 ASK(fetchNow) {
@@ -1071,7 +1101,7 @@ ASK(fetchNow) {
     const char *where = textOf(context, values[0]);
     size_t length = 0;
     if (!where) return JS_EXCEPTION;
-    char *text = isWebAddress(scripts, where) ? scripts->host.fetchNow(where, &length, 0) : NULL;
+    char *text = strncmp(where, "http", 4) == 0 && isWebAddress(scripts, where) ? scripts->host.fetchNow(where, &length, 0) : NULL;
     JS_FreeCString(context, where);
     scripts->start = scripts->host.milliseconds();      // waiting is not calculating
     JSValue result = text ? JS_NewStringLen(context, text, length) : JS_NULL;
@@ -1158,6 +1188,7 @@ static char *nameOfModule(JSContext *context, const char *base, const char *name
         if (mapped) { snprintf(result, sizeof result, "%s%s", mapped, name + length); JS_FreeCString(context, mapped); base = scripts->address; }
         JS_FreeValue(context, found);
     }
+    if (!mapped && strncmp(name, "data:", 5) == 0) return js_strdup(context, name);
     if (!mapped && name[0] != '/' && strncmp(name, "./", 2) != 0 && strncmp(name, "../", 3) != 0 && !strstr(name, "://")) { JS_ThrowTypeError(context, "The module '%s' is not known", name); return NULL; }
     char whole[ADDRESS_LIMIT];
     if (mapped) { memcpy(whole, result, sizeof whole); wanted = whole; }
@@ -1167,7 +1198,9 @@ static char *nameOfModule(JSContext *context, const char *base, const char *name
 
 static JSModuleDef *loadModule(JSContext *context, const char *name, void *opaque) {
     Scripts *scripts = opaque;
-    ScriptFile *file = isWebAddress(scripts, name) ? fileAt(scripts, name) : NULL;
+    int isInside = strncmp(name, "data:", 5) == 0;
+    ScriptFile *file = isInside || isWebAddress(scripts, name) ? fileAt(scripts, name) : NULL;
+    if (isInside && file->state != FileHere) fillFromAddress(file);
     if (file && file->state != FileHere) { // it is needed now; the rest of the page waits
         size_t length = 0;
         char *text = scripts->host.fetchNow(name, &length, 1);
@@ -1187,14 +1220,16 @@ static JSModuleDef *loadModule(JSContext *context, const char *name, void *opaqu
 static void noteRejection(JSContext *context, JSValueConst promise, JSValueConst reason, bool isHandled, void *opaque) {
     Scripts *scripts = opaque;
     if (isHandled || scripts->isStopped || scripts->isEnding) return;
-    JSValueConst values[] = { reason, promise };
     if (JS_IsUncatchableError(reason)) return;
-    // It may be waited for in a moment, so this is said after what is running.
-    JSValue text = JS_IsError(reason) ? JS_GetPropertyStr(context, reason, "message") : JS_DupValue(context, reason);
-    const char *written = JS_ToCString(context, text);
-    (void)values;
-    if (written) { char note[512]; snprintf(note, sizeof note, "error: in a promise: %s", written); scripts->host.note(note); JS_FreeCString(context, written); } else JS_FreeValue(context, JS_GetException(context));
-    JS_FreeValue(context, text);
+    const char *text = JS_ToCString(context, reason), *trace = NULL;
+    JSValue stack = JS_IsError(reason) ? JS_GetPropertyStr(context, reason, "stack") : JS_UNDEFINED;
+    if (JS_IsString(stack)) trace = JS_ToCString(context, stack);
+    char note[1024];
+    snprintf(note, sizeof note, "error: in a promise: %s\n%s", text ? text : "", trace ? trace : "");
+    scripts->host.note(note);
+    if (text) JS_FreeCString(context, text); else JS_FreeValue(context, JS_GetException(context));
+    if (trace) JS_FreeCString(context, trace);
+    JS_FreeValue(context, stack);
 }
 
 // MARK: - From outside
@@ -1326,9 +1361,11 @@ int tellWindow(Scripts *scripts, const char *kind) {
 int runScripts(Scripts *scripts) {
     if (!scripts || scripts->isStopped) return -1;
     if (scripts->document->hasNewScripts) collectScripts(scripts);
-    // Those that others have put in, and those that do not mind when, as soon as they are here.
+    // Those that others have put in, and those that do not mind when, as soon as they are here,
+    // though not before what is written in the page in front of them.
     int hasWaiting = 0;
     for (Entry *entry = scripts->entries; entry; entry = entry->next) {
+        if (!entry->isDone && !entry->isAsync && !entry->isLate && scripts->stage == StageScripts) break;
         if (entry->isDone || (entry->file && entry->file->state < FileHere)) continue;
         if (entry->isAsync) { runEntry(scripts, entry); return 0; }
     }

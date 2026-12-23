@@ -907,7 +907,7 @@ static const char pageScript[] =
     "        lines += name + \": \" + value + \"\\r\\n\";\n"
     "        if (!(/^(accept|accept-language|content-language)$/.test(name) || name === \"content-type\" && /^(application\\/x-www-form-urlencoded|multipart\\/form-data|text\\/plain)\\b/i.test(value))) isSimple = false;\n"
     "    }\n"
-    "    native.fetch(number, method, url.href.replace(/#.*$/, \"\"), lines, body, isOpen, isSimple, credentials === \"include\");\n"
+    "    if (!native.fetch(number, method, url.href.replace(/#.*$/, \"\"), lines, body, isOpen, isSimple, credentials === \"include\")) setTimeout(() => { if (pending.delete(number)) done(-1, address, \"\", null); }, 0);\n"
     "    return number;\n"
     "};\n"
     "native.setAnswer((number, ...answer) => { const done = pending.get(number); if (pending.delete(number)) done(...answer); });\n"

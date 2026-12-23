@@ -522,6 +522,10 @@ static void noteMove(Document *document, Node *parent, Node *node, int isComing)
     document->version++;
     if (!isInDocument(document, parent)) return;
     document->wantsLayout = 1;
+    if (parent == document->root) for (Node *part = document->root->last; part; part = part->previous) { // the first of each; one that is gone stays known until there is another
+        if (strcmp(part->name, "body") == 0) document->body = part;
+        if (strcmp(part->name, "head") == 0) document->head = part;
+    }
     for (Node *part = node; part; part = nodeAfter(part, node)) {
         if (part->kind != NodeElement) continue;
         if (isSheetNode(part)) document->hasMovedSheets = 1;

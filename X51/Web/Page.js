@@ -905,7 +905,7 @@ const ask = (method, address, headers, body, { isOpen = false, credentials = "sa
         lines += name + ": " + value + "\r\n";
         if (!(/^(accept|accept-language|content-language)$/.test(name) || name === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\b/i.test(value))) isSimple = false;
     }
-    native.fetch(number, method, url.href.replace(/#.*$/, ""), lines, body, isOpen, isSimple, credentials === "include");
+    if (!native.fetch(number, method, url.href.replace(/#.*$/, ""), lines, body, isOpen, isSimple, credentials === "include")) setTimeout(() => { if (pending.delete(number)) done(-1, address, "", null); }, 0);
     return number;
 };
 native.setAnswer((number, ...answer) => { const done = pending.get(number); if (pending.delete(number)) done(...answer); });
