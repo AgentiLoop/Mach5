@@ -10,6 +10,16 @@ enum PageScripts {
         }).observe({ type: 'paint', buffered: true }))
         """
 
+    /// Ends when the page draws itself at its new size, or is waited for at another one. Not by
+    /// animation frames, which a page nobody can see does not get. An observer is first told
+    /// just before the page is drawn, after its own handlers of the new size.
+    static let drawnAtSize = """
+        const turn = globalThis.mach5Turn = (globalThis.mach5Turn ?? 0) + 1;
+        const isCurrent = () => turn === globalThis.mach5Turn;
+        while (isCurrent() && (Math.abs(innerWidth - width) > 1 || Math.abs(devicePixelRatio - scale) > 0.01)) await new Promise(done => setTimeout(done, 8));
+        if (isCurrent()) await new Promise(done => new ResizeObserver((_, observer) => { observer.disconnect(); done(); }).observe(document.documentElement));
+        """
+
     /// Pop-up menus (`<select>`) drawn inside the page. WebKit would show a native Mac menu
     /// beside a window that is on no screen, where the guest can neither see nor click it.
     ///

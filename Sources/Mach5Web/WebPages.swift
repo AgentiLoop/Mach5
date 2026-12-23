@@ -278,7 +278,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private func photograph() {
         guard let web, showing == .page, !isPhotographing else { return }
         turns += 1
-        guard pane?.isWhole != true || turns % Self.turnsWhileWhole == 0 else { return }
+        guard pane?.isWhole != true || pane?.isCatchingUp == true || turns % Self.turnsWhileWhole == 0 else { return }
         quietTurns += 1
         guard quietTurns < 30 || quietTurns % 5 == 0 else { return }
         isPhotographing = true

@@ -37,6 +37,11 @@ public final class PagePane: NSView {
     /// Nothing of the page is hidden, so that X51's own picture of it is hardly seen.
     private(set) var isWhole = false
     private static let fadeSeconds = 0.3
+    /// At a new size WebKit shows bare background until it has drawn the page again. Until then
+    /// the pane is out of the way, and X51's picture of the page is what is seen.
+    private(set) var isCatchingUp = false
+    private var hasAppeared = false, sizeChanges = 0
+    private static let longestCatchUp = 2.0     // seconds, for a page that is busy
 
     init(_ web: PageView) {
         self.web = web
@@ -76,11 +81,30 @@ public final class PagePane: NSView {
         CATransaction.setDisableActions(true)
         frame = NSRect(x: place.x * unit, y: superview.bounds.height - place.y * unit - size.height, width: size.width, height: size.height)
         if abs(web.pageZoom - zoom) > 0.0005 { web.pageZoom = zoom }
-        if web.frame != bounds { web.frame = bounds }
-        for part in inSight { path.addRect(CGRect(x: part.minX * unit, y: size.height - part.maxY * unit, width: part.width * unit, height: part.height * unit)) }
+        if web.frame != bounds { web.frame = bounds; if hasAppeared { catchUp() } }
+        for part in isCatchingUp ? [] : inSight { path.addRect(CGRect(x: part.minX * unit, y: size.height - part.maxY * unit, width: part.width * unit, height: part.height * unit)) }
         (layer?.mask as? CAShapeLayer)?.path = path
         layer?.cornerRadius = cornerRadius * unit
         CATransaction.commit()
+    }
+
+    private func catchUp() {
+        sizeChanges += 1
+        isCatchingUp = true
+        let change = sizeChanges
+        let finish = { [weak self] in
+            guard let self, isCatchingUp, change == sizeChanges else { return }
+            isCatchingUp = false
+            arrange()
+        }
+        web.callAsyncJavaScript(PageScripts.drawnAtSize, arguments: ["width": pageWidth, "scale": zoom * (window?.backingScaleFactor ?? 1)], in: nil, in: .defaultClient) { [weak self] _ in
+            guard let self, change == sizeChanges else { return }
+            // A snapshot waits until what has been drawn is on the screen.
+            let corner = WKSnapshotConfiguration()
+            corner.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            web.takeSnapshot(with: corner) { _, _ in finish() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longestCatchUp, execute: finish)
     }
 
     /// The page is black until this brings it up.
@@ -88,7 +112,7 @@ public final class PagePane: NSView {
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = Self.fadeSeconds
             web.animator().alphaValue = 1
-        }, completionHandler: whenDone)
+        }, completionHandler: { [weak self] in self?.hasAppeared = true; whenDone() })
     }
 
     /// Whether the page itself is what is seen at a place in the glass.

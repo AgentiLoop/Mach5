@@ -160,6 +160,8 @@ final class BrowserTests: DesktopTestCase {
                 let (kind, body): (String, Data) = switch path {
                 case "/file": ("application/octet-stream\r\nContent-Disposition: attachment; filename=\"some file.bin\"", Self.file)
                 case "/other": ("text/html", Data("<title>Other page</title>".utf8))
+                // Takes its time over every new size.
+                case "/busy": ("text/html", Data("<title>Busy</title><body style='background: pink'>Words<script>addEventListener('resize', () => { const end = performance.now() + 120; while (performance.now() < end); })</script>".utf8))
                 case "/dark": ("text/html", Data("<title>Dark</title><body style='background: #143c78; color: #a0a0a0'>Some words".utf8))
                 default: ("text/html; charset=utf-8", Data(Self.page.utf8))
                 }
@@ -401,6 +403,75 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertEqual(flashes, 0, "of \(looks) looks")
         try wait("the page did not come back", computer) { !pane.inSight.isEmpty }
         XCTAssertLessThan(try browser(computer).width, shown.width - 200)
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+
+    /// Made larger, by X51 or with the Mac's window, a page is only shown again once it has drawn itself.
+    func testALargerPageHasNoBareBackground() throws {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let glass = Glass(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        glass.wantsLayer = true
+        glass.layer?.backgroundColor = CGColor(red: 0, green: 1, blue: 0, alpha: 1)
+        let window = NSWindow(contentRect: glass.frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = glass
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, glass: glass, remembersVisits: false)
+        try startBrowser(address + "busy", computer)
+        try wait("no page", computer) { try self.windows(computer).contains { $0.title == "Busy" } }
+        let pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        /// What the Mac shows below the page's words: pixels of the page, and of neither the page nor the glass behind it.
+        func look() throws -> (page: Int, bare: Int) {
+            let image = try XCTUnwrap(capture(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue(), "no picture of the window")
+            let width = Int(glass.bounds.width), height = Int(glass.bounds.height), colors = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            var pixels = [UInt8](repeating: 0, count: width * height * 4), result = (page: 0, bare: 0)
+            CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colors, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            for y in height - Int(pane.frame.maxY) + 60..<height - Int(pane.frame.minY) - 20 { for x in Int(pane.frame.minX) + 4..<Int(pane.frame.maxX) - 20 {
+                let at = (y * width + x) * 4, (red, green) = (pixels[at], pixels[at + 1])
+                if red > 240 && (170...215).contains(green) { result.page += 1 } else if red > 130 || green < 200 { result.bare += 1 }
+            } }
+            return result
+        }
+        try wait("the page did not come up", computer) { try look().page > 1000 && look().bare < 20 }
+        func resize(by change: Int) throws {
+            let shown = try browser(computer)
+            var corner = (x: shown.right - 6, y: shown.bottom - 6)
+            computer.input.movePointer(x: corner.x, y: corner.y)
+            computer.input.button(0, down: true)
+            for _ in 0..<12 {
+                corner = (corner.x + change, corner.y + change / 2)
+                computer.input.movePointer(x: corner.x, y: corner.y)
+                try letPass(0.015, computer)
+            }
+            computer.input.button(0, down: false)
+        }
+        func checkUntilShown(_ what: String) throws {
+            var looks = 0, worst = 0, page = 0
+            let end = Date(timeIntervalSinceNow: 5)
+            repeat {
+                try letPass(0.002, computer)
+                let seen = try look()
+                (looks, worst, page) = (looks + 1, max(worst, seen.bare), seen.page)
+            } while Date() < end && (pane.isCatchingUp || page == 0)
+            for _ in 0..<20 { try letPass(0.002, computer); worst = max(worst, try look().bare) }
+            XCTAssertLessThan(worst, 20, "bare background \(what), in \(looks) looks")
+            XCTAssertGreaterThan(page, 1000, "the page did not come back \(what)")
+        }
+        try resize(by: -25)
+        try checkUntilShown("in the smaller window")
+        try resize(by: 25)
+        try checkUntilShown("in the larger window")
+        window.setContentSize(NSSize(width: 960, height: 600))
+        pane.arrange()
+        try checkUntilShown("in the larger window of the Mac")
         try press(0x1A, command: true, computer)
         try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
     }
