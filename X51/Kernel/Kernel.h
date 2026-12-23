@@ -297,6 +297,8 @@ typedef struct OpenFile {
     OpenFileKind kind;
     uint32_t holdCount, flags, offset;
     Location location;
+    uint32_t unkeptDirectory;           // a file whose version is still to be kept, before the first
+    char unkeptName[STRATA_LONGEST_NAME + 1];   // change, is this one in it; 0: it needs none
     uint32_t deviceNumber, webView;
     Pipe *pipe;
     Terminal *terminal;

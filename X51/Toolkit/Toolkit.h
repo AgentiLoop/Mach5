@@ -172,6 +172,9 @@ const char *nextCarried(const char *payload, int *x, int *y, char path[X51_LONGE
 int copyTree(const char *from, const char *to);
 void copyFileAttributes(const char *from, const char *to);
 int removeTree(const char *path);
+// Puts what a version holds in the file's place, in one step; its folder is made if it is gone.
+// What the file held until now becomes a version itself.
+int bringVersionBack(const char *version, const char *path);
 
 // MARK: What was cut or copied, for every program (Dialog.c)
 

@@ -890,6 +890,18 @@ static void chooseSave(MenuItem *item) { closesAfterSaving = 0; if (front()) sav
 static void chooseSaveAs(MenuItem *item) { closesAfterSaving = 0; if (front()) saveAs(front()); }
 static void chooseClose(MenuItem *item) { if (front()) closeDocument(front()->window); }
 
+static void showVersions(MenuItem *item) { // Files has them, with what it was at each moment
+    static char wanted[PATH_SIZE];
+    const Document *document = front();
+    if (!document || !document->path[0]) { showNotice("Older Versions", "Save the text in Home first. From then on what it was is kept with each change."); return; }
+    memset(wanted, 0, sizeof wanted);
+    snprintf(wanted, sizeof wanted, "@%s", document->path);
+    int files = x51ConnectPort("files");
+    if (files < 0) { showNotice("Files is not running", strerror(-files)); return; }
+    write(files, wanted, sizeof wanted);
+    close(files);
+}
+
 static void undo(MenuItem *item) {
     Document *document = front();
     if (!document || !document->appliedCount) return;
@@ -963,6 +975,7 @@ static void prepareMenu(void) {
     addMenuItem(file, "Save", 's', chooseSave);
     addMenuItem(file, "Save As", 0, chooseSaveAs);
     addMenuItem(file, "Close", 'w', chooseClose);
+    addMenuItem(file, "Older Versions", 0, showVersions);
     addMenuItem(edit, "Undo", 'z', undo);
     addMenuItem(edit, "Redo", 'y', redo);
     addMenuItem(edit, "Cut", 'x', cutSelection);

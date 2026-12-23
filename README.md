@@ -113,6 +113,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 
 * **Kernel** (`X51/Kernel`): protected address spaces with copy-on-write `fork`, preemptive processes, signals, pipes, terminals, named ports, shared memory, `poll`. The kernel itself is not preempted.
 * **Strata** (`X51/Strata`): the file system. A volume is a tree of checksummed blocks and nothing in it is overwritten; a change becomes real in one step, when a new volume header is written. So a power cut leaves the last complete state, and keeping an old root keeps the whole volume as it was: a *layer*, readable under `/Layers`. Files have attributes.
+* **Older versions** (`X51/Strata/Versions.c`): the versions of `/Home/note` are the files in `/Versions/Home/note`, named after the moment they were saved. The old blocks are moved there, not copied. A file keeps up to 32: the recent ones stay dense, the old ones become few. When less than a sixteenth of the volume is free the oldest go. Not kept are files over 16 MB, names beginning with a dot (so what the basket is emptied of is gone), and changes in place to a file over 1 MB or within a minute of its last change. In a shell: `versions note`, `versions show note 2`, `versions back note 2`, `versions forget note`, and `versions` for the folder.
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
@@ -178,6 +179,7 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 * Drop things on folders, folder windows and the basket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the basket.
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
 * Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
+* Older versions: whenever a file in `/Home` is saved over, replaced or removed, by any program, what it held is kept. Layers > Older Versions (Command-T) opens a window that goes through them with the arrow keys or the dots along the bottom; Bring Back puts one in the file's place, and what was there becomes a version too. With nothing selected it shows the versions of everything that was in the folder, also of files that are gone. The Editor has it in its File menu.
 * `open` opens a file or folder from any shell.
 
 ### Browser

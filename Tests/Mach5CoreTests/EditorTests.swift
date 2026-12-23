@@ -35,6 +35,29 @@ final class EditorTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency * 2)
     }
 
+    /// From a text to what it was: File > Older Versions, and the Editor follows when one is brought back.
+    func testATextsOlderVersionsAreAMenuAway() throws {
+        let computer = try computerEditing("before")
+        try press(commandA, modifiers: 8, computer)
+        try computer.typeOnKeyboard("after")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[after]")
+        try click(item(1, of: try menu("Editor", computer)), computer)
+        try click(item(5, of: try menu("File", computer)), computer)
+        let versions = try window("note, versions", computer)
+        try click(versions.handle, computer)
+        try press(0x50, modifiers: 0, computer)
+        try click((versions.x + 612, versions.y + 32 + 31), computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[before]")
+        try computer.run(Mach5Computer.coreFrequency)
+        try click(try window("note", computer).handle, computer)
+        try press(0x51, modifiers: 8, computer)
+        try computer.typeOnKeyboard("more")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertTrue(try contents("/Home/note", computer).contains("before"), "the Editor still had the other text")
+        XCTAssertEqual(try output(of: "versions /Home/note", computer).split(separator: "\n").filter { $0.contains("bytes") }.count, 3)
+    }
+
     func testTextIsChangedUndoneAndSaved() throws {
         let computer = try computerEditing("one\ntwo\nthree")
         let place = try place(of: "note", computer)

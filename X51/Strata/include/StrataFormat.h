@@ -33,6 +33,8 @@
 #define STRATA_MAXIMUM_LAYERS 10u
 #define STRATA_LONGEST_LAYER_NAME 47u
 #define STRATA_DEEPEST_TREE 4u
+#define STRATA_VERSIONS_DIRECTORY "Versions"
+#define STRATA_VERSIONS_PER_FILE 32u
 
 typedef struct { uint32_t stored; } DiskWord;
 

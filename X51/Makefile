@@ -38,7 +38,7 @@ LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z 
 
 HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
-KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(BOARD_OBJECTS)
+KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
@@ -113,7 +113,7 @@ $(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 $(KERNEL_BUILD)/Mach5Raster.o: $(RASTER)/Mach5Raster.c $(RASTER)/include/Mach5Raster.h
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) -O3 -fno-math-errno -fno-strict-aliasing -I$(RASTER)/include -c $< -o $@
-$(KERNEL_BUILD)/Strata.o: Strata/Strata.c $(HEADERS)
+$(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o: $(KERNEL_BUILD)/%.o: Strata/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 

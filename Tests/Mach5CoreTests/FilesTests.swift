@@ -198,4 +198,54 @@ final class FilesTests: DesktopTestCase {
         try doubleClick(icon((20, 160)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }
+
+    /// A file's older versions in a window of their own: back in time by key and pointer, and one brought back.
+    func testAFilesOlderVersionsAreSeenAndBroughtBack() throws {
+        let computer = try clearedComputer("mkdir Work; chmod 777 Work; cd Work; echo first > plan; chmod 666 plan; sleep 1.1; echo second > plan; sleep 1.1; echo third > plan; echo gone > lost; rm lost")
+        try doubleClick(icon(try place(of: "Work", computer)), computer)
+        let folder = try window("Work", computer)
+        try click(icon(0, in: folder), computer)
+        try press(0x17, command: true, computer) // t
+        let versions = try window("plan, versions", computer)
+        let now = part(picture(computer), x: versions.x + 10, y: versions.y + 32 + 66, width: 100, height: 20)
+        if let path = ProcessInfo.processInfo.environment["MACH5_SCREENSHOT"] { try press(0x50, computer); try Data(picture(computer)).write(to: URL(fileURLWithPath: path)); try press(0x4F, computer) }
+        // Now needs no bringing back.
+        let button = (versions.x + 612, versions.y + 32 + 31)
+        try click(button, computer)
+        XCTAssertEqual(try contents("/Home/Work/plan", computer), "[third]")
+        // The left end of the strip is the first there was.
+        try click((versions.x + 22, versions.bottom - 33), computer)
+        XCTAssertNotEqual(part(picture(computer), x: versions.x + 10, y: versions.y + 32 + 66, width: 100, height: 20), now)
+        try click(button, computer)
+        XCTAssertEqual(try contents("/Home/Work/plan", computer), "[first]")
+        // What was there until then is a version too: one step back from now.
+        try press(0x50, computer)
+        try press(0x05, command: true, computer) // b
+        XCTAssertEqual(try contents("/Home/Work/plan", computer), "[third]")
+        XCTAssertEqual(try output(of: "versions /Home/Work/plan", computer).split(separator: "\n").filter { $0.contains("bytes") }.count, 4)
+
+        // A file that is gone, by way of its folder's versions.
+        try press(0x1A, command: true, computer) // w
+        try click(folder.handle, computer)
+        try click((folder.right - 40, folder.y + 32 + 38 + 200), computer)
+        try press(0x17, command: true, computer)
+        let shelf = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
+        try doubleClick(icon(0, in: shelf), computer)
+        let lost = try window("lost, versions", computer)
+        try click((lost.x + 612, lost.y + 32 + 31), computer)
+        XCTAssertEqual(try contents("/Home/Work/lost", computer), "[gone]")
+        XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad"))
+    }
+
+    /// Adding to a file keeps what it was, unless it changed only just before.
+    func testAddingToAFileKeepsWhatItWas() throws {
+        var later: UInt32 = 0
+        let computer = try startedComputer { $0.keystone.wallClockSeconds = { Keystone.localSeconds() + later } }
+        _ = try output(of: "cd /Home; echo one > log; echo two >> log", computer)
+        XCTAssertTrue(try output(of: "versions log", computer).contains("no older versions"))
+        later = 61
+        _ = try output(of: "echo three >> log", computer)
+        XCTAssertEqual(try contents("/Home/log", computer), "[one\ntwo\nthree]")
+        XCTAssertTrue(try output(of: "echo [$(versions show log)]", computer).contains("[one two]"))
+    }
 }
