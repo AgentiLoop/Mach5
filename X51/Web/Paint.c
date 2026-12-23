@@ -54,7 +54,7 @@ static const uint32_t *pixelsFor(Image *image, int width, int height, int scale)
         image->bitmap.pixels = columns && rows ? drawnPixels(image->drawing, columns, rows, (double)width / scale, (double)height / scale) : NULL;
         return NULL;
     }
-    if (width == image->bitmap.columns && height == image->bitmap.rows) return image->bitmap.pixels;
+    if (!image->bitmap.pixels || (width == image->bitmap.columns && height == image->bitmap.rows)) return image->bitmap.pixels;
     if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
     if ((double)width * height > LARGEST_SHOWN) return NULL;
     free(image->shown);

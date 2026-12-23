@@ -1,0 +1,168 @@
+// WebGL without a graphics card: what a canvas's context has, and drawing with it (Gl.c). What
+// scripts call is in GlScript.c.
+#ifndef GL_H
+#define GL_H
+
+#include "Shader.h"
+
+// Numbers from the WebGL specification, as far as they are used here.
+enum {
+    GL_POINTS = 0, GL_LINES, GL_LINE_LOOP, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN,
+    GL_DEPTH_BIT = 0x100, GL_STENCIL_BIT = 0x400, GL_COLOR_BIT = 0x4000,
+    GL_NEVER = 0x200, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS,
+    GL_SRC_COLOR = 0x300, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA_SATURATE,
+    GL_FRONT = 0x404, GL_BACK, GL_FRONT_AND_BACK = 0x408,
+    GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE, GL_INVALID_OPERATION, GL_OUT_OF_MEMORY = 0x505, GL_INVALID_FRAMEBUFFER_OPERATION,
+    GL_CW = 0x900, GL_CCW,
+    GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_STENCIL_TEST = 0xB90, GL_BLEND = 0xBE2, GL_SCISSOR_TEST = 0xC11, GL_RASTERIZER_DISCARD = 0x8C89, GL_POLYGON_OFFSET_FILL = 0x8037, GL_SAMPLE_ALPHA_TO_COVERAGE = 0x809E, GL_SAMPLE_COVERAGE = 0x80A0,
+    GL_TEXTURE_2D = 0xDE1, GL_TEXTURE_3D = 0x806F, GL_TEXTURE_2D_ARRAY = 0x8C1A, GL_TEXTURE_CUBE_MAP = 0x8513, GL_CUBE_FACES = 0x8515,
+    GL_BYTE = 0x1400, GL_UNSIGNED_BYTE, GL_SHORT, GL_UNSIGNED_SHORT, GL_INT, GL_UNSIGNED_INT, GL_FLOAT, GL_HALF_FLOAT = 0x140B, GL_HALF_FLOAT_OES = 0x8D61,
+    GL_UNSIGNED_SHORT_4444 = 0x8033, GL_UNSIGNED_SHORT_5551 = 0x8034, GL_UNSIGNED_SHORT_565 = 0x8363, GL_UNSIGNED_INT_2101010 = 0x8368, GL_INT_2101010 = 0x8D9F, GL_UNSIGNED_INT_24_8 = 0x84FA, GL_UNSIGNED_INT_111110F = 0x8C3B, GL_UNSIGNED_INT_5999 = 0x8C3E, GL_FLOAT_32_24_8 = 0x8DAD,
+    GL_INVERT = 0x150A, GL_KEEP = 0x1E00, GL_REPLACE, GL_INCR, GL_DECR, GL_INCR_WRAP = 0x8507, GL_DECR_WRAP,
+    GL_RED = 0x1903, GL_ALPHA = 0x1906, GL_RGB, GL_RGBA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_DEPTH_COMPONENT = 0x1902, GL_DEPTH_STENCIL = 0x84F9, GL_RG = 0x8227, GL_RG_INTEGER, GL_RED_INTEGER = 0x8D94, GL_RGB_INTEGER = 0x8D98, GL_RGBA_INTEGER,
+    GL_NEAREST = 0x2600, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST = 0x2700, GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_LINEAR,
+    GL_MAG_FILTER = 0x2800, GL_MIN_FILTER, GL_WRAP_S, GL_WRAP_T, GL_WRAP_R = 0x8072, GL_MIN_LOD = 0x813A, GL_MAX_LOD, GL_BASE_LEVEL, GL_MAX_LEVEL, GL_COMPARE_MODE = 0x884C, GL_COMPARE_FUNC,
+    GL_REPEAT = 0x2901, GL_CLAMP_TO_EDGE = 0x812F, GL_MIRRORED_REPEAT = 0x8370,
+    GL_CONSTANT_COLOR = 0x8001, GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_FUNC_ADD = 0x8006, GL_MIN, GL_MAX, GL_FUNC_SUBTRACT = 0x800A, GL_FUNC_REVERSE_SUBTRACT,
+    GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_UNPACK_BUFFER, GL_UNIFORM_BUFFER = 0x8A11, GL_COPY_READ_BUFFER = 0x8F36, GL_COPY_WRITE_BUFFER, GL_TRANSFORM_BUFFER = 0x8C8E,
+    GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER, GL_RENDERBUFFER = 0x8D41, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_STENCIL_ATTACHMENT = 0x8D20, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
+};
+
+enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace };
+typedef struct Thing { enum ThingKind kind; int isGone; void *script; struct Thing *next; } Thing;     // the start of each of these; script: the object scripts have for it, or NULL
+
+typedef struct { Thing thing; int target; uint8_t *bytes; size_t length; } GlBuffer;
+
+// Pixels are kept in one of a few ways, whichever format was asked for: r, g, b and a as four bytes,
+// four floats or four whole numbers; or a depth, with a byte for a stencil.
+enum Store { StoreNothing, StoreBytes, StoreFloats, StoreWholes, StoreDepth };
+typedef struct {
+    int width, height, depth, samples, format;      // depth: how many are behind each other; format: as it was asked for
+    enum Store store;
+    int channels, isCurved;                         // isCurved: sRGB
+    union { uint32_t *bytes; float *floats; int32_t *wholes; void *data; };
+    uint8_t *stencil;
+} Plane;
+
+#define LEVELS 15
+typedef struct { int minimum, magnified, wrap[3], compares, compareFunction, base, most; float leastLevel, mostLevel; } Looking;       // how a texture is looked at
+typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; } GlTexture;
+typedef struct { Thing thing; Plane plane; } GlRenderbuffer;
+typedef struct { Thing thing; Looking looking; } GlSampler;
+
+#define COLORS 8
+typedef struct { GlTexture *texture; GlRenderbuffer *buffer; int level, face, layer; } Attachment;
+typedef struct { Thing thing; Attachment colors[COLORS], depth, stencil; int draws[COLORS], reads; } GlFramebuffer;    // draws: which color each output goes to, -1: none
+
+typedef struct { Thing thing; int type; char *source; Shader *shader; int isKept; } GlShader;
+
+#define ATTRIBUTES 16
+typedef struct { const char *name; int location, type, columns, slot; } GlInput;
+typedef struct { const char *name; int type, count, words; const ShaderField *fields[2]; } GlUniform;    // fields: in each of the two shaders, or NULL
+typedef struct { const char *name; int size, binding, numbers[2]; } GlBlock;                // numbers: -1: not there
+typedef struct Binding { const char *name; int location; struct Binding *next; } Binding;
+typedef struct {
+    Thing thing;
+    GlShader *attached[2];
+    Shader *shaders[2];             // read again for this program, which has them for itself
+    Word *uniforms[2], *same[2];
+    void *memory[2];
+    Word (*registers[2])[LANES];
+    int isLinked;
+    const char *problem;
+    Pool pool;
+    Binding *bindings;
+    GlInput *inputs; int inputCount;
+    GlUniform *uniformList; int uniformCount;
+    GlBlock *blocks; int blockCount;
+    int *sources;                   // for each number that comes to a pixel: which one of a corner it is
+    int *isFlat;
+} GlProgram;
+typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlace;
+
+typedef struct { int isOn, size, type, isNormal, isWhole, stride, divisor; size_t offset; GlBuffer *buffer; } GlArray;
+typedef struct { Thing thing; GlArray arrays[ATTRIBUTES]; GlBuffer *elements; } GlArrays;
+typedef struct { Thing thing; uint32_t passed; int target; } GlQuery;
+
+#define UNITS 32
+#define UNIFORM_BINDINGS 24
+typedef struct { int function, reference, reads, writes, fails, depthFails, passes; } Stencil;
+typedef struct Gl {
+    Document *document;
+    Node *canvas;
+    int isSecond;                   // WebGL 2
+    int hasAlpha, hasDepth, hasStencil, isSmooth, isWeakened, isKept;       // isWeakened: colors are weakened by alpha
+    Thing *things;
+    int error, isChanged, isShown;  // isChanged: since it was shown; isShown: the picture is to be empty before anything else is drawn
+    Plane color, depth;
+    GlFramebuffer *drawn, *read;
+    int ownDraw, ownRead;           // of the canvas itself: whether it is drawn to, and read
+    GlRenderbuffer *renderbuffer;
+    GlBuffer *arrayBuffer, *packBuffer, *unpackBuffer, *uniformBuffer, *copyRead, *copyWrite, *transformBuffer;
+    struct { GlBuffer *buffer; size_t offset, size; } uniformBindings[UNIFORM_BINDINGS];
+    GlArrays *arrays, *ownArrays;
+    Word fixed[ATTRIBUTES][4];
+    GlProgram *program;
+    int unit;
+    struct { GlTexture *flat, *cube, *deep, *layers; GlSampler *sampler; } units[UNITS];
+    GlQuery *query;
+    int viewport[4], scissor[4];
+    int culls, tests, stencils, blends, cuts, offsets, isDropped, fadesByAlpha;
+    int culled, front, depthFunction, writesDepth, colorMask;
+    float depthRange[2], offsetFactor, offsetUnits, clearDepth, clearColor[4], blendColor[4], lineWidth;
+    int clearStencil;
+    Stencil stencil[2];
+    int blendEquation[2], blendFrom[2], blendTo[2];     // of colors, and of alpha
+    int unpackAlignment, unpackRow, unpackHeight, unpackSkip[3], packAlignment, packRow, packSkip[2], flips, weakens;
+} Gl;
+
+Gl *makeGl(Document *document, Node *canvas, int isSecond);
+void freeGl(Gl *gl);
+void sizeGl(Gl *gl);                // after the canvas has another size
+void showGl(Gl *gl);                // puts what was drawn into the canvas's picture
+void *addThing(Gl *gl, enum ThingKind kind, size_t size);
+void glFail(Gl *gl, int error);
+void linkGl(Gl *gl, GlProgram *program);
+void forgetProgram(GlProgram *program);
+int findFormat(int format, int type, Plane *plane);     // its store, channels and isCurved; 0: it is not known
+int makePlane(Gl *gl, Plane *plane, int width, int height, int depth, int samples, int format, int type);
+void freePlane(Plane *plane);
+size_t texelSize(int format, int type);                 // in bytes, as pages give it; 0: it is not known
+int readTexels(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int depth, int format, int type, const uint8_t *bytes, size_t length);
+void readPicture(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int format, const uint32_t *pixels, int row);    // 0xAARRGGBB, weakened
+void makeLevels(Gl *gl, GlTexture *texture);
+int isComplete(const GlFramebuffer *framebuffer);
+int drawnPlane(Gl *gl, int which, Plane **plane, int *layer);       // of a color; -1: the depth, -2: the stencil. 0: there is none
+int readPlane(Gl *gl, Plane **plane, int *layer);
+void clearGl(Gl *gl, int bits);
+void clearOne(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
+void texelOf(const Plane *plane, int x, int y, int layer, Word color[4]);       // of several samples what they are together
+void copyPart(Gl *gl, Plane *to, int toLayer, int x, int y, const Plane *from, int fromLayer, int fromX, int fromY, int width, int height);
+void blitGl(Gl *gl, const int from[4], const int to[4], int bits, int isSmooth);
+int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int type, uint8_t *bytes, size_t length);
+void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies);        // elementType 0: the corners in their order
+
+// How pixels are kept (Gl.c, and GlDraw.c, which draws).
+extern float glStraight[256];       // of an sRGB byte
+extern uint8_t glCurved[4097];
+static inline uint32_t byteOf(float value) { return (uint32_t)((value > 0 ? value < 1 ? value : 1 : 0) * 255 + 0.5f); }
+static inline uint32_t curvedByte(float value) { return glCurved[(int)((value > 0 ? value < 1 ? value : 1 : 0) * 4096 + 0.5f)]; }
+static inline uint32_t packed(const Plane *plane, const float *color) {
+    uint32_t all = plane->isCurved ? curvedByte(color[0]) | curvedByte(color[1]) << 8 | curvedByte(color[2]) << 16 : byteOf(color[0]) | byteOf(color[1]) << 8 | byteOf(color[2]) << 16;
+    all |= byteOf(color[3]) << 24;
+    if (plane->channels < 4) all = (all & ((1u << 8 * plane->channels) - 1)) | 0xFF000000;
+    return all;
+}
+static inline void unpack(const Plane *plane, uint32_t bytes, float *color) {
+    if (plane->isCurved) for (int channel = 0; channel < 3; channel++) color[channel] = glStraight[bytes >> 8 * channel & 255];
+    else for (int channel = 0; channel < 3; channel++) color[channel] = (float)(bytes >> 8 * channel & 255) * (1 / 255.0f);
+    color[3] = (float)(bytes >> 24) * (1 / 255.0f);
+}
+
+static inline size_t placeIn(const Plane *plane, int x, int y, int layer) { return (((size_t)layer * (size_t)plane->height + (size_t)y) * (size_t)plane->width + (size_t)x) * (size_t)plane->samples; }
+
+void emptyShown(Gl *gl);
+void limitTo(int area[4], const int part[4]);       // left, bottom, right, top; and x, y, width, height
+uint32_t bytesOfMask(int mask);
+
+#endif

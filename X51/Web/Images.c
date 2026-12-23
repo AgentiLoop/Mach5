@@ -37,6 +37,7 @@ Image *imageAt(Document *document, const char *base, const char *reference) {
 void freeImages(Document *document) {
     for (int isDrawing = 0; isDrawing < 2; isDrawing++) for (Image *image = isDrawing ? document->drawings : document->images; image; image = image->next) {
         if (image->drawing && image->drawing->document != document) freeDocument(image->drawing->document);
+        if (image->board) freeBoard(image);
         freeBitmap(&image->bitmap);
         free(image->shown);
         image->shown = NULL;
@@ -99,6 +100,35 @@ static Image *chooseImage(Document *document, Node *node) {
     return image;
 }
 
+// MARK: - Drawing by scripts
+
+static int sideOfCanvas(const Node *node, const char *name, int usual) {
+    const char *said = attributeOf(node, name);
+    char *end;
+    long value = said ? strtol(said, &end, 10) : -1;
+    return !said || end == said || value < 0 ? usual : value > 16384 ? 16384 : (int)value;
+}
+
+void sizeCanvas(Document *document, Node *node) {
+    Image *image = node->image;
+    if (!image || !image->canvas) return;
+    freeBitmap(&image->bitmap);
+    image->bitmap.width = image->bitmap.columns = sideOfCanvas(node, "width", 300);
+    image->bitmap.height = image->bitmap.rows = sideOfCanvas(node, "height", 150);
+    image->isForeign = 0;
+    if (image->board) { openCanvas(image); emptyBoard(image); }
+    touchCanvas(document, image);
+}
+
+int openCanvas(Image *image) {
+    Bitmap *bitmap = &image->bitmap;
+    double count = (double)bitmap->width * bitmap->height;
+    if (!bitmap->pixels && count <= 64e6) bitmap->pixels = calloc((size_t)count + 1, sizeof *bitmap->pixels);
+    return bitmap->pixels != NULL;
+}
+
+void touchCanvas(Document *document, Image *image) { image->isChanged = document->hasNewPixels = 1; }
+
 Image *imageOf(Document *document, Node *node) {
     if (node->hasChosenImage) return node->image;
     if (node->isSvg) { // a drawing in the page; what is in one is its own business
@@ -116,6 +146,18 @@ Image *imageOf(Document *document, Node *node) {
         }
         measureDrawing(node->image);
         return node->image;
+    }
+    if (pagesHaveScripts && strcmp(node->name, "canvas") == 0) {
+        Image *image = node->image = takeFromPool(&document->pool, sizeof *image);
+        image->address = "";
+        image->state = ImageHere;
+        image->canvas = node;
+        image->next = document->drawings;
+        document->drawings = image;
+        node->hasChosenImage = 1;
+        node->density = 1;
+        sizeCanvas(document, node);
+        return image;
     }
     int isImage = strcmp(node->name, "img") == 0;
     if (!isImage && strcmp(node->name, "input") == 0) { const char *type = attributeOf(node, "type"); isImage = type && isSameWord(type, "image"); }

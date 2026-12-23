@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "QuickJS/quickjs.h"
-#include "Web.h"
+#include "Script.h"
 #include "PageScript.h"
 
 #define ADDRESS_LIMIT 2300
@@ -46,6 +46,7 @@ struct Scripts {
     const Page *page;
     JSValue protos, watcher, answer, teller, windowTeller, reporter, clock, listKinds[2];
     JSValue importMap, empty;
+    Boards boards;
 };
 
 static Scripts *scriptsOf(JSContext *context) { return JS_GetContextOpaque(context); }
@@ -75,6 +76,10 @@ static JSValue objectFor(Scripts *scripts, Node *node) {
 }
 
 static Node *nodeIn(JSContext *context, JSValueConst value) { return JS_GetOpaque(value, scriptsOf(context)->nodeClass); }
+Node *nodeOfValue(JSContext *context, JSValueConst value) { return nodeIn(context, value); }
+Document *documentOf(JSContext *context) { return scriptsOf(context)->document; }
+int isSlowComputer(JSContext *context) { return scriptsOf(context)->host.isSlow; }
+Boards *boardsOf(JSContext *context) { return &scriptsOf(context)->boards; }
 static Node *neededNode(JSContext *context, JSValueConst value) {
     Node *node = nodeIn(context, value);
     if (!node) JS_ThrowTypeError(context, "That is not a node");
@@ -1279,6 +1284,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     JSValue global = JS_GetGlobalObject(context), native = JS_NewObject(context), members[3];
     static const struct { const char *name; const JSCFunctionListEntry *list; int count; } parts[] = { { "node", nodeMembers, sizeof nodeMembers / sizeof *nodeMembers }, { "element", elementMembers, sizeof elementMembers / sizeof *elementMembers }, { "list", listMembers, 1 } };
     JS_SetPropertyFunctionList(context, native, natives, sizeof natives / sizeof *natives);
+    addBoards(context, native);
     for (int index = 0; index < 3; index++) { members[index] = JS_NewObject(context); JS_SetPropertyFunctionList(context, members[index], parts[index].list, parts[index].count); JS_SetPropertyStr(context, native, parts[index].name, members[index]); }
     JS_SetPropertyStr(context, native, "protos", JS_DupValue(context, scripts->protos));
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
@@ -1320,6 +1326,7 @@ void endScripts(Scripts *scripts) {
         JS_FreeValue(context, object);
     }
     for (size_t index = 0; index < sizeof kept / sizeof *kept; index++) JS_FreeValue(context, *kept[index]);
+    endBoards(context);
     free(scripts->wrapped);
     JS_FreeContext(context);
     JS_FreeRuntime(scripts->runtime);

@@ -1104,6 +1104,45 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertFalse(shown.contains("\nno\n"), "what is for browsers without scripts is shown")
     }
 
+    func testScriptsDrawOnACanvasAndInSpace() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/canvas.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+        XCTAssertFalse(shown.contains("DIFF"), shown)
+        XCTAssertTrue(shown.contains("canvas done"), shown)
+    }
+
+    /// What is drawn again is seen without anything else changing, and a canvas that is dragged is told where the pointer goes until the button is up.
+    func testACanvasIsDraggedAndDrawnAgain() throws {
+        let text = """
+            <title>Canvas</title><style>body{margin:0}canvas{display:block}</style><canvas width=200 height=100></canvas><p>Some words that could be selected</p><script>
+            const canvas = document.querySelector("canvas"), gl = canvas.getContext("webgl2"), pen = gl ? null : canvas.getContext("2d");
+            const show = (red, green) => { if (gl) { gl.clearColor(red, green, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); } else { pen.fillStyle = "rgb(" + red * 255 + "," + green * 255 + ",0)"; pen.fillRect(0, 0, 200, 100); } };
+            show(1, 0); let moves = 0;
+            canvas.addEventListener("pointerdown", event => { canvas.setPointerCapture(event.pointerId); show(0, 1); });
+            canvas.addEventListener("pointermove", event => { if (canvas.hasPointerCapture(event.pointerId)) moves = Math.max(moves, event.clientY); });
+            canvas.addEventListener("lostpointercapture", () => { document.title = "Dragged " + moves + (getSelection().toString() && " and selected"); requestAnimationFrame(() => show(1, 1)); });
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Canvas", computer), top = window.y + 32 + 44
+        for _ in 0..<60 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0, 0])
+        computer.input.movePointer(x: window.x + 50, y: top + 50)
+        for _ in 0..<10 { try step(computer) }
+        computer.input.button(0, down: true)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0, 0xFF, 0])
+        for y in [80, 120, 180] { computer.input.movePointer(x: window.x + 60, y: top + y); for _ in 0..<20 { try step(computer) } }
+        computer.input.button(0, down: false)
+        _ = try waitForWindow("Dragged 180", computer)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0xFF, 0])
+    }
+
     func testAPageThatAnswersTheUser() throws {
         var asked: [String] = []
         let lock = NSLock()

@@ -1231,6 +1231,7 @@ static void pressButton(int x, int y, int clicks) {
     pressed = node;
     setFocus(node && takesFocus(node) && control ? node : NULL, 0);
     if (control) return;
+    if (scripts && strcmp(pressedOn->name, "canvas") == 0) return;       // what is drawn there is moved, not text beside it
     TextPlace place = textPlaceAt(&page, x, y + scroll, scroll);
     if (place.number < 0) return;
     if (clicks > 1 && !node) { selectAround(&page, place, clicks > 2); showAgain(); return; }
@@ -1642,7 +1643,7 @@ static void beginScripts(void) {
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = together < TOGETHER ? 30000 : 10000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .isSlow = together < TOGETHER
     };
     if (x51SystemInformation(&system) >= 0 && system.freeMemoryBytes / 3 > host.memory) host.memory = system.freeMemoryBytes / 3;
     if (host.memory > 384u << 20) host.memory = 384u << 20;
@@ -1706,6 +1707,12 @@ static int serveScripts(void) {
         if (left <= 0) { showChanges(0); return 0; }
         if (pause < 0 || left < pause) pause = left;
     }
+    if (document->hasNewPixels) {
+        showGls(document);
+        shiftPatches();
+        showCanvases(document, &page, scroll, height, &patches);
+        showPatches();
+    }
     if (storeTime) { int left = (int)(storeTime - now); if (left <= 0) writeStore(); else if (pause < 0 || left < pause) pause = left; }
     return pause;
 }
@@ -1752,6 +1759,7 @@ static int isIdle(void) {
 static void run(uint32_t limit) {
     static struct X51WebMessage message;
     uint32_t start = x51Milliseconds(), quiet = 0;
+    int isBusy = 0;
     for (;;) {
         if (wanted.what != WantNothing) { doWanted(); continue; }
         if (firstHeard) {
@@ -1763,10 +1771,20 @@ static void run(uint32_t limit) {
             hear(&message);
             continue;
         }
+        if (isBusy) { // scripts take long, so what the user does comes first
+            struct X51PollEntry entry = { browser, X51_POLL_READ, 0 };
+            if (browser >= 0 && x51Poll(&entry, 1, 0) > 0 && entry.ready) {
+                if (read(browser, &message, sizeof message) != sizeof message) { writeStore(); return; }
+                hear(&message);
+                continue;
+            }
+        }
         if (browser >= 0) { fetchFonts(); fetchPictures(); }
         fetchForScripts();
         noteStates();
+        uint32_t begin = x51Milliseconds();
         int pause = serveScripts();
+        isBusy = x51Milliseconds() - begin > 8;
         if (wanted.what != WantNothing || firstHeard) continue;
         if (browser < 0) {
             uint32_t now = x51Milliseconds();

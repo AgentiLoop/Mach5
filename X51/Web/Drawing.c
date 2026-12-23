@@ -266,8 +266,8 @@ typedef struct { int width, height; uint32_t *pixels; const uint8_t *clip; } Can
 // How something is painted: in one color, or in shades that a place decides.
 #define SHADES 256
 typedef struct {
-    enum { InkPlain, InkAlong, InkRound, InkTiles } kind;
-    uint32_t color;                 // of InkPlain
+    enum { InkPlain, InkAlong, InkRound, InkTiles, InkPicture } kind;     // InkPicture: of a canvas, its pixels going over into each other
+    uint32_t color;                 // of InkPlain; of InkPicture how it repeats, and 8 if it does not go over
     uint32_t strength;              // 0 to 255, of all of it
     uint32_t shades[SHADES];        // of a gradient
     enum { SpreadEnds, SpreadAgain, SpreadBack } spread;
@@ -338,8 +338,31 @@ static inline uint32_t over(uint32_t under, uint32_t color) {
     return result;
 }
 
+// x, y, focusX and focusY are the part of the picture that is there.
+static uint32_t pictureAt(const Painter *painter, Dot at) {
+    double left = painter->x, top = painter->y, width = painter->focusX - left, height = painter->focusY - top;
+    int isSmooth = !(painter->color & 8), edges = painter->color & 4;
+    if (!(painter->color & 7) && (at.x < left || at.y < top || at.x >= left + width || at.y >= top + height)) return 0;
+    if ((!edges && !(painter->color & 1) && (at.x < left || at.x >= left + width)) || (!edges && !(painter->color & 2) && (at.y < top || at.y >= top + height)) || !(fabs(at.x) < 1e8) || !(fabs(at.y) < 1e8)) return 0;
+    double x = at.x - (isSmooth ? 0.5 : 0), y = at.y - (isSmooth ? 0.5 : 0), wholeX = floor(x), wholeY = floor(y), sum[4] = { 0 };
+    for (int corner = 0; corner < (isSmooth ? 4 : 1); corner++) {
+        double ownX = wholeX + (corner & 1), ownY = wholeY + (corner >> 1), share = isSmooth ? (corner & 1 ? x - wholeX : 1 - x + wholeX) * (corner >> 1 ? y - wholeY : 1 - y + wholeY) : 1;
+        if (share <= 0) continue;
+        if (painter->color & 1) ownX -= floor((ownX - left) / width) * width;
+        if (painter->color & 2) ownY -= floor((ownY - top) / height) * height;
+        int column = (int)fmax(floor(left), fmin(ceil(left + width) - 1, ownX)), line = (int)fmax(floor(top), fmin(ceil(top + height) - 1, ownY));
+        if (column < 0 || line < 0 || column >= painter->tile.width || line >= painter->tile.height) continue;
+        uint32_t color = painter->tile.pixels[(size_t)line * (size_t)painter->tile.width + (size_t)column];
+        for (int part = 0; part < 4; part++) sum[part] += share * (color >> 8 * part & 255);
+    }
+    uint32_t color = 0;
+    for (int part = 0; part < 4; part++) color |= (uint32_t)(sum[part] + 0.5) << 8 * part;
+    return color;
+}
+
 static uint32_t shadeAt(const Painter *painter, int column, int row) {
     Dot at = placed(&painter->back, (Dot){ column + 0.5, row + 0.5 });
+    if (painter->kind == InkPicture) return pictureAt(painter, at);
     double part = at.x;
     if (painter->kind == InkTiles) {
         double x = at.x - floor(at.x), y = at.y - floor(at.y);
@@ -1414,4 +1437,187 @@ void sizeOfImage(const Image *image, double density, double *width, double *heig
     if (!drawing) { *width = image->bitmap.width / density; *height = image->bitmap.height / density; return; }
     *width = drawing->width >= 0 ? drawing->width : drawing->ratio > 0 ? (drawing->height >= 0 ? drawing->height * drawing->ratio : fmin(300, 150 * drawing->ratio)) : 300;
     *height = drawing->height >= 0 ? drawing->height : drawing->ratio > 0 ? *width / drawing->ratio : 150;
+}
+
+// MARK: - Drawing by scripts
+
+static Matrix matrixOf(const double *numbers) { return (Matrix){ numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5] }; }
+
+static void readCanvasPath(const CanvasShape *from, Shape *shape) { // its places are in pixels already
+    Dot here = { 0, 0 }, start = here;
+    int isClosed = 1;
+    for (int index = 0; index < from->count;) {
+        const double *numbers = from->path + index;
+        int kind = (int)numbers[0], count = kind == 2 ? 6 : kind == 3 ? 0 : 2;
+        if (index + 1 + count > from->count) break;
+        index += 1 + count;
+        if (kind == 3) { closeRun(shape); here = start; isClosed = 1; continue; }
+        Dot to = { numbers[count - 1], numbers[count] };
+        if (kind == 0) { beginRun(shape, to.x, to.y); start = to; }
+        else {
+            if (isClosed) { beginRun(shape, here.x, here.y); start = here; }
+            if (kind == 1) addDot(shape, to.x, to.y); else addCurve(shape, here, (Dot){ numbers[1], numbers[2] }, (Dot){ numbers[3], numbers[4] }, to);
+        }
+        here = to;
+        isClosed = 0;
+    }
+}
+
+static int canvasPainter(const CanvasPaint *paint, double alpha, Painter *painter) { // 0: nothing is seen
+    Matrix matrix = matrixOf(paint->matrix);
+    const double *numbers = paint->numbers;
+    memset(painter, 0, sizeof *painter);
+    painter->strength = (uint32_t)(fmax(0, fmin(1, alpha)) * 255 + 0.5);
+    painter->color = paint->color;
+    if (paint->kind == CanvasColor) return painter->strength && paint->color >> 24;
+    if (paint->kind == CanvasPicture) {
+        painter->kind = InkPicture;
+        painter->color = paint->repeat | (paint->isPicked ? 8 : 0);
+        painter->x = numbers[0]; painter->y = numbers[1]; painter->focusX = numbers[2]; painter->focusY = numbers[3];
+        painter->tile = (Canvas){ paint->picture->columns, paint->picture->rows, paint->picture->pixels, NULL };
+        return painter->tile.pixels && numbers[2] > numbers[0] && numbers[3] > numbers[1] && turnBack(&matrix, &painter->back);
+    }
+    if (!paint->stopCount) return 0;
+    double from = 0, to = 1;        // where between 0 and 1 the first color and the last one are
+    if (paint->kind == CanvasLine) {
+        double dx = numbers[2] - numbers[0], dy = numbers[3] - numbers[1];
+        painter->kind = InkAlong;
+        matrix = joined(matrix, (Matrix){ dx, dy, -dy, dx, numbers[0], numbers[1] });
+    } else { // the circles between the two are cuts through a cone, which begins at a point
+        double first = numbers[2], last = numbers[5], x = numbers[0], y = numbers[1], endX = numbers[3], endY = numbers[4];
+        int isInward = first > last;
+        if (first == last) return 0;
+        if (isInward) { double swap = first; first = last; last = swap; swap = x; x = endX; endX = swap; swap = y; y = endY; endY = swap; }
+        double part = first / (last - first);
+        painter->kind = InkRound;
+        painter->x = endX; painter->y = endY; painter->reach = last;
+        painter->focusX = x - (endX - x) * part; painter->focusY = y - (endY - y) * part;
+        from = first / last;
+        if (isInward) { to = from; from = 1; }
+    }
+    for (int index = 0; index < SHADES; index++) {
+        double place = (index / (double)(SHADES - 1) - from) / (to - from), share = 0;
+        int next = 0;
+        while (next < paint->stopCount && paint->stops[next].place <= place) next++;
+        uint32_t left = paint->stops[next ? next - 1 : 0].color, right = paint->stops[next < paint->stopCount ? next : next - 1].color, color = 0;
+        if (next && next < paint->stopCount) share = (place - paint->stops[next - 1].place) / (paint->stops[next].place - paint->stops[next - 1].place);
+        for (int shift = 0; shift < 32; shift += 8) color |= (uint32_t)((left >> shift & 255) + ((double)(right >> shift & 255) - (left >> shift & 255)) * share + 0.5) << shift;
+        painter->shades[index] = asSeen(color);
+    }
+    return painter->strength && turnBack(&matrix, &painter->back);
+}
+
+static void addCanvasShape(Canvas *canvas, const CanvasShape *from) {
+    Matrix matrix = matrixOf(from->matrix), back;
+    Ink dashes = { 0 };
+    Pen pen = { &matrix, 0, 10, EndFlat, JoinMiter, canvas->height, scaleOf(&matrix) };
+    dotCount = 0;
+    beginSides(canvas);
+    if (from->pen) {
+        pen.half = from->pen->width / 2; pen.miter = from->pen->miter; pen.end = (enum LineEnd)from->pen->end; pen.join = (enum LineJoin)from->pen->join;
+        dashes.dashes = from->pen->dashes; dashes.dashCount = from->pen->dashCount; dashes.dashOffset = from->pen->dashOffset;
+        if (!turnBack(&matrix, &back)) return;
+    }
+    if (from->text) {
+        double x = from->x, scale = scaleOf(&matrix), size = from->font->size * scale;
+        FontChoice font = *from->font;
+        font.size = size < 8 ? 8 : size > 400 ? 400 : floor(size + 0.5);
+        double less = from->font->size / font.size;
+        for (const char *text = from->text, *last = text + strlen(text); text < last;) {
+            LetterLines lines = { NULL, 0 };
+            Letter one;
+            double stroke = 0;
+            nextLetter(&font, from->text, &text, last, &one);
+            int count = linesOfLetter(&font, &one, &lines, &stroke);
+            Matrix place = scaled(moved(matrix, x + one.shift * less * from->stretch, from->y), less * from->stretch, less);
+            Pen line = pen;
+            line.matrix = &place;
+            line.scale = scaleOf(&place);
+            line.half = from->pen ? pen.half / less : stroke / 2;
+            if (!from->pen) { line.end = EndRound; line.join = JoinRound; }
+            for (int index = 0; index < count; index++) {
+                const LetterLine *side = &lines.list[index];
+                Dot ends[2] = { { side->fromX, side->fromY }, { side->toX, side->toY } };
+                if (from->pen || stroke > 0) { line.end = EndRound; strokeRun(&line, ends, 2, 0); } else addSide(placed(&place, ends[0]), placed(&place, ends[1]), canvas->height);
+            }
+            free(lines.list);
+            x += one.advance * less * from->stretch;
+        }
+        return;
+    }
+    Shape shape = { .scale = 1 };
+    readCanvasPath(from, &shape);
+    for (int index = 0; index < shape.runCount; index++) {
+        const Run *run = &shape.runs[index];
+        Dot *dots = shape.dots + run->start;
+        if (!run->count) continue;
+        if (!from->pen) { addPolygon(dots, run->count, &unmoved, canvas->height, 0); continue; }
+        for (int dot = 0; dot < run->count; dot++) dots[dot] = placed(&back, dots[dot]);
+        if (dashes.dashCount) strokeDashes(&pen, &dashes, dots, run->count, run->isClosed); else strokeRun(&pen, dots, run->count, run->isClosed);
+    }
+    freeShape(&shape);
+}
+
+// How two colors, as strong as they are seen, become one, if the new one is not only put above the old.
+static uint32_t composed(const char *how, uint32_t under, uint32_t own) {
+    uint32_t alpha = own >> 24, below = under >> 24, result = 0;
+    static const struct { const char *name; int own, under; } ways[] = { { "source-in", 2, 0 }, { "source-out", 3, 0 }, { "source-atop", 2, 5 }, { "destination-over", 3, 1 }, { "destination-in", 0, 4 }, { "destination-out", 0, 5 }, { "destination-atop", 3, 4 }, { "xor", 3, 5 }, { "lighter", 1, 1 }, { "copy", 1, 0 } };
+    const uint32_t shares[] = { 0, 255, below, 255 - below, alpha, 255 - alpha };
+    for (size_t index = 0; index < sizeof ways / sizeof ways[0]; index++) if (strcmp(ways[index].name, how) == 0) {
+        for (int shift = 0; shift < 32; shift += 8) { uint32_t value = ((own >> shift & 255) * shares[ways[index].own] + (under >> shift & 255) * shares[ways[index].under] + 127) / 255; result |= (value > 255 ? 255 : value) << shift; }
+        return result;
+    }
+    for (int shift = 0; shift < 24; shift += 8) { // these mix the colors where both are
+        double s = own >> shift & 255, d = under >> shift & 255, a = alpha, b = below, both = 0;
+        if (strcmp(how, "multiply") == 0) both = s * d;
+        else if (strcmp(how, "screen") == 0) both = s * b + d * a - s * d;
+        else if (strcmp(how, "darken") == 0) both = fmin(s * b, d * a);
+        else if (strcmp(how, "lighten") == 0) both = fmax(s * b, d * a);
+        else if (strcmp(how, "difference") == 0) both = fabs(s * b - d * a);
+        else if (strcmp(how, "exclusion") == 0) both = s * b + d * a - 2 * s * d;
+        else if (strcmp(how, "overlay") == 0) both = 2 * d <= b ? 2 * s * d : a * b - 2 * (b - d) * (a - s);
+        else if (strcmp(how, "hard-light") == 0) both = 2 * s <= a ? 2 * s * d : a * b - 2 * (b - d) * (a - s);
+        else both = s * b;
+        double value = (both + s * (255 - b) + d * (255 - a)) / 255;
+        result |= (uint32_t)(fmax(0, fmin(255, value)) + 0.5) << shift;
+    }
+    return result | (alpha + below - (alpha * below + 127) / 255) << 24;
+}
+
+void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPaint *paint, double alpha, const char *how, const uint8_t *clip) {
+    static Painter painter;
+    size_t count = (size_t)bitmap->width * (size_t)bitmap->height;
+    Canvas canvas = { bitmap->width, bitmap->height, bitmap->pixels, clip }, layer = canvas;
+    int isOver = !how || strcmp(how, "source-over") == 0;
+    if (!count || !bitmap->pixels) return;
+    if (!canvasPainter(paint, alpha, &painter)) { if (isOver) return; painter.kind = InkPlain; painter.color = 0; painter.strength = 0; }
+    if (!isOver) { layer.clip = NULL; layer.pixels = calloc(count, sizeof *layer.pixels); if (!layer.pixels) return; }
+    work = 0;
+    addCanvasShape(&layer, shape);
+    fillSides(&layer, &painter, !shape->pen && shape->isEvenOdd);
+    if (isOver) return;
+    for (size_t index = 0; index < count; index++) {
+        uint32_t strength = clip ? clip[index] : 255, under = bitmap->pixels[index];
+        if (!strength) continue;
+        uint32_t made = composed(how, under, layer.pixels[index]);
+        bitmap->pixels[index] = strength == 255 ? made : weakenedBy(made, strength) + weakenedBy(under, 255 - strength);
+    }
+    free(layer.pixels);
+}
+
+uint8_t *clipOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const uint8_t *clip) {
+    size_t count = (size_t)bitmap->width * (size_t)bitmap->height;
+    Canvas layer = { bitmap->width, bitmap->height, calloc(count + 1, sizeof(uint32_t)), clip };
+    uint8_t *made = malloc(count + 1);
+    static Painter painter;
+    memset(&painter, 0, sizeof painter);
+    painter.color = 0xFFFFFFFF; painter.strength = 255;
+    if (layer.pixels && made) {
+        work = 0;
+        addCanvasShape(&layer, shape);
+        fillSides(&layer, &painter, shape->isEvenOdd);
+        for (size_t index = 0; index < count; index++) made[index] = (uint8_t)(layer.pixels[index] >> 24);
+    }
+    free(layer.pixels);
+    return made;
 }

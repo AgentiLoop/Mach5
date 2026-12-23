@@ -655,6 +655,7 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
         document->wantsLayout = 1;
     }
     if (isAmong(name, "src srcset sizes data-src media") || node->isSvg) node->hasChosenImage = 0;
+    if (node->image && node->image->canvas && isAmong(name, "width height")) sizeCanvas(document, node);
     if (!isInDocument(document, node)) return;
     const char *known = nameIn(document, name, strlen(name));
     if (isClass && oldCount > 64) noteStyles(document, node);

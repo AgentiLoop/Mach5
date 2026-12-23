@@ -1,0 +1,78 @@
+<!doctype html><title>Canvas</title><p>Drawing by scripts</p><canvas id=page width=40 height=20 style="width:80px"></canvas>
+<script>
+// What is drawn on a canvas and with WebGL. Everything that is not as it should be is said with DIFF.
+const near = (one, other, most = 2) => one.length === other.length && one.every((value, index) => Math.abs(value - other[index]) <= most);
+const same = (name, got, wanted, most) => { if (!near([...got], wanted, most)) console.log("DIFF", name, "is", [...got].map(one => Math.round(one * 1000) / 1000).join(), "not", wanted.join()); };
+const isSo = (name, holds) => { if (!holds) console.log("DIFF", name); };
+
+// Flat.
+const flat = document.getElementById("page"), pen = flat.getContext("2d"), at = (x, y, from = pen) => from.getImageData(x, y, 1, 1).data;
+const { width, height } = flat.getBoundingClientRect(); isSo("size " + width + " x " + height, width === 80 && height === 40);
+pen.fillStyle = "#f00"; pen.fillRect(0, 0, 20, 20); same("a box", at(5, 5), [255, 0, 0, 255], 0); same("beside it", at(25, 5), [0, 0, 0, 0], 0);
+pen.fillStyle = "rgba(0, 0, 255, 0.5)"; pen.fillRect(10, 0, 20, 10); same("above it", at(15, 5), [127, 0, 128, 255]); same("half seen", at(25, 5), [0, 0, 255, 128]);
+isSo("colors", pen.fillStyle === "rgba(0, 0, 255, 0.502)" || pen.fillStyle === "rgba(0, 0, 255, 0.5)"); pen.fillStyle = "nonsense"; isSo("a color that is none", /^rgba/.test(pen.fillStyle));
+pen.clearRect(0, 0, 40, 20); same("cleared", at(5, 5), [0, 0, 0, 0], 0);
+const shade = pen.createLinearGradient(0, 0, 40, 0); shade.addColorStop(0, "black"); shade.addColorStop(1, "white"); pen.fillStyle = shade; pen.fillRect(0, 0, 40, 20); same("a gradient", at(20, 10), [130, 130, 130, 255], 3);
+pen.save(); pen.beginPath(); pen.rect(0, 0, 10, 20); pen.clip(); pen.fillStyle = "lime"; pen.fillRect(0, 0, 40, 20); pen.restore(); same("inside a clip", at(5, 5), [0, 255, 0, 255], 0); same("outside of it", at(20, 10), [130, 130, 130, 255], 3);
+pen.setTransform(0, 1, -1, 0, 40, 0); pen.fillStyle = "blue"; pen.fillRect(0, 0, 5, 5); pen.resetTransform(); same("turned", at(37, 2), [0, 0, 255, 255], 0);
+pen.globalCompositeOperation = "destination-out"; pen.fillRect(30, 10, 10, 10); pen.globalCompositeOperation = "source-over"; same("taken away", at(35, 15), [0, 0, 0, 0], 0);
+const small = document.createElement("canvas"); small.width = small.height = 2; const dots = new ImageData(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]), 2, 2); small.getContext("2d").putImageData(dots, 0, 0);
+pen.imageSmoothingEnabled = false; pen.drawImage(small, 0, 0, 20, 20); same("a picture", at(15, 5), [0, 255, 0, 255], 0); same("its other half", at(5, 15), [0, 0, 255, 255], 0);
+pen.beginPath(); pen.arc(20, 10, 8, 0, 7); isSo("inside a circle", pen.isPointInPath(20, 10) && !pen.isPointInPath(13, 3)); pen.fillStyle = "#fff"; pen.fill(); same("a circle", at(20, 10), [255, 255, 255, 255], 0);
+pen.fillStyle = "#000"; pen.font = "bold 16px sans-serif"; isSo("text has a width", pen.measureText("MM").width > pen.measureText("M").width); pen.fillRect(0, 0, 40, 20); pen.fillStyle = "#fff"; pen.fillText("MMM", 0, 16); isSo("text", pen.getImageData(0, 0, 40, 20).data.some((value, index) => index % 4 === 0 && value > 128));
+isSo("a file of it", flat.toDataURL().startsWith("data:image/png;base64,iVBOR")); flat.width = 40; same("a new size empties it", at(5, 5), [0, 0, 0, 0], 0);
+isSo("one kind of context", flat.getContext("webgl2") === null && flat.getContext("2d") === pen);
+
+// In space.
+const canvas = document.createElement("canvas"); canvas.width = canvas.height = 16;
+const gl = canvas.getContext("webgl2", { antialias: false });
+if (!gl) console.log("there is no WebGL here"); else {
+    const pixel = (x = 8, y = 8) => { const four = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, four); return four; };
+    const program = (corner, dot) => {
+        const made = gl.createProgram();
+        for (const [kind, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER, dot]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
+        gl.bindAttribLocation(made, 0, "place"); gl.linkProgram(made); if (!gl.getProgramParameter(made, gl.LINK_STATUS)) console.log("DIFF", gl.getProgramInfoLog(made)); gl.useProgram(made); return made;
+    };
+    const corner = "#version 300 es\nin vec3 place; out vec2 v; void main() { v = place.xy * 0.5 + 0.5; gl_Position = vec4(place, 1.0); }", start = "#version 300 es\nprecision highp float; in vec2 v; out vec4 o;\n";
+    const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0, -1, -1, 0.5, 1, -1, 0.5, -1, 1, 0.5]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const show = (name, text, wanted, most) => { program(corner, start + text); gl.drawArrays(gl.TRIANGLES, 0, 3); same(name, pixel(), wanted, most); };
+    gl.viewport(0, 0, 16, 16); gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); same("cleared in space", pixel(), [51, 102, 153, 255], 1);
+    show("a color", "void main() { o = vec4(1.0, 0.5, 0.0, 1.0); }", [255, 128, 0, 255], 1);
+    show("between corners", "void main() { o = vec4(v, 0.0, 1.0); }", [135, 135, 0, 255], 1);
+    show("a loop that is left", "uniform int most; void main() { float sum = 0.0; for (int i = 0; i < 100; i++) { if (i == 3) continue; if (float(i) > v.x * 20.0) break; sum += 1.0; } o = vec4(sum / 20.0, 0.0, 0.0, 1.0); }", [128, 0, 0, 255], 1);
+    show("while", "void main() { float x = v.x; int turns = 0; while (x < 4.0) { x *= 2.0; turns++; } do { turns += 10; } while (turns < 20); o = vec4(float(turns) / 100.0, x / 8.0, 0.0, 1.0); }", [59, 135, 0, 255], 1);
+    show("functions", "float half_(float x) { if (x > 0.7) return 1.0; if (x > 0.4) { x *= 0.5; return x; } return 0.0; } void turn(inout vec2 p, out float z) { p = p.yx * 2.0; z = p.x; } void main() { vec2 p = vec2(0.1, 0.2); float z; turn(p, z); o = vec4(half_(v.x), p.x, z + p.y, 1.0); }", [68, 102, 153, 255], 1);
+    show("arrays and structures", "struct Light { vec3 color; float far; }; const float shares[4] = float[4](0.1, 0.2, 0.3, 0.4); void main() { Light all[2]; all[0] = Light(vec3(1.0, 0.0, 0.0), 1.0); all[1].color = vec3(0.0, 1.0, 0.0); int which = int(v.x * 2.0); all[which].color.b = shares[which + 1]; o = vec4(all[which].color, 1.0); }", [0, 255, 77, 255], 1);
+    show("whole numbers", "void main() { uint a = 0xF0u ^ 0x3Cu; int b = (13 % 5) << 4; int c = -7 / 2; o = vec4(float(a) / 255.0, float(b) / 255.0, float(c + 10) / 10.0, 1.0); }", [204, 48, 179, 255], 1);
+    show("switch", "void main() { float x = 0.0; switch (int(v.x * 4.0)) { case 0: x = 0.1; break; case 1: x += 0.2; case 2: x += 0.4; break; default: x = 1.0; } o = vec4(x, 0.0, 0.0, 1.0); }", [102, 0, 0, 255], 1);
+    show("mathematics", "void main() { o = vec4(sin(0.5), pow(0.5, 1.5), log2(1.5), exp(-1.0)); }", [122, 90, 149, 94], 1);
+    show("how fast things change", "void main() { o = vec4(dFdx(v.x) * 8.0, dFdy(v.y) * 8.0, fwidth(v.x) * 4.0, 1.0); }", [128, 128, 64, 255], 1);
+    show("matrices", "void main() { mat3 m = mat3(2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 1.0, 0.0, 1.0); vec3 p = inverse(m) * vec3(1.0, 1.0, 0.5); o = vec4(p.xy, transpose(m)[0][2], 1.0); }", [64, 64, 255, 255], 1);
+    show("macros", "#define TWICE(a) ((a) * 2.0)\n#if defined(TWICE) && __VERSION__ == 300\n#define SHARE TWICE(0.2)\n#else\n#define SHARE 0.0\n#endif\nvoid main() { o = vec4(SHARE); }", [102, 102, 102, 102], 1);
+    // Uniforms, also in a block.
+    let made = program(corner, start + "uniform vec3 color[2]; uniform float share; layout(std140) uniform More { float first; vec3 second; mat2 third; }; void main() { o = vec4(color[1] * share + second * first, third[1].x); }");
+    gl.uniform3fv(gl.getUniformLocation(made, "color"), [0, 0, 0, 1, 0.5, 0]); gl.uniform1f(gl.getUniformLocation(made, "share"), 0.5);
+    const block = gl.createBuffer(); gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, block); gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array([0.5, 0, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0]), gl.DYNAMIC_DRAW); gl.uniformBlockBinding(made, gl.getUniformBlockIndex(made, "More"), 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); same("uniforms", pixel(), [128, 128, 128, 255], 1); isSo("they are listed", gl.getActiveUniform(made, 0).name === "color[0]" && gl.getActiveUniform(made, 0).size === 2 && gl.getUniformLocation(made, "none") === null);
+    // Textures, and drawing into one.
+    const texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    show("a texture", "uniform sampler2D t; void main() { o = texture(t, vec2(0.5)); }", [128, 128, 128, 255], 1); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); show("a smaller level", "uniform sampler2D t; void main() { o = vec4(textureLod(t, v, 1.0).rgb, float(textureSize(t, 0).x) / 4.0); }", [128, 128, 128, 128], 1); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); show("one texel", "uniform sampler2D t; void main() { o = texelFetch(t, ivec2(1, 0), 0); }", [0, 255, 0, 255], 0);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, small); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); show("a canvas as a texture", "uniform sampler2D t; void main() { o = texelFetch(t, ivec2(0, 0), 0); }", [0, 0, 255, 255], 0);
+    isSo("floats", gl.getExtension("EXT_color_buffer_float")); const deep = gl.createTexture(), frame = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, deep); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 16, 16, 0, gl.RGBA, gl.HALF_FLOAT, null); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, deep, 0); isSo("a framebuffer", gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE); program(corner, start + "void main() { o = vec4(4.0, -2.0, v.x, 1.0); }"); gl.drawArrays(gl.TRIANGLES, 0, 3); const floats = new Float32Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.FLOAT, floats); same("large numbers in it", floats, [4, -2, 0.53125, 1], 0.002);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); show("and out of it", "uniform sampler2D t; void main() { o = texture(t, v) * vec4(0.25, -0.25, 1.0, 1.0); }", [255, 128, 135, 255], 1);
+    // What is in front, what is seen through, what is left out.
+    gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); show("the first", "void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }", [255, 0, 0, 255], 0); program(corner, start + "void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }"); gl.drawArrays(gl.TRIANGLES, 3, 3); same("what is behind", pixel(2, 2), [255, 0, 0, 255], 0); gl.disable(gl.DEPTH_TEST);
+    gl.drawArrays(gl.TRIANGLES, 3, 3); same("a half", pixel(2, 2), [0, 255, 0, 255], 0); same("its other side", pixel(13, 13), [255, 0, 0, 255], 0);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); show("seen through", "void main() { o = vec4(0.0, 0.0, 1.0, 0.25); }", [191, 0, 64, 207], 2); gl.disable(gl.BLEND);
+    gl.clear(gl.COLOR_BUFFER_BIT); program(corner, start + "void main() { if (gl_FragCoord.x < 8.0) discard; o = vec4(1.0); }"); gl.drawArrays(gl.TRIANGLES, 0, 3); same("discarded", pixel(3, 8), [51, 102, 153, 255], 1); same("and not", pixel(12, 8), [255, 255, 255, 255], 0);
+    gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3); same("fronts are left out", pixel(12, 8), [51, 102, 153, 255], 1); gl.disable(gl.CULL_FACE);
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 4, 4); gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); same("cut", pixel(5, 5), [51, 102, 153, 255], 1); same("and inside", pixel(3, 3), [255, 255, 255, 255], 0); gl.disable(gl.SCISSOR_TEST);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([3, 4, 5]), gl.STATIC_DRAW); made = program("#version 300 es\nin vec3 place; flat out int which; void main() { which = gl_InstanceID; gl_Position = vec4(place.xy * 0.5 + float(gl_InstanceID) * 0.5 - 0.25, 0.0, 1.0); }", "#version 300 es\nprecision highp float; flat in int which; out vec4 o; void main() { o = vec4(float(which), 0.0, 0.0, 1.0); }"); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, 2); same("the first copy", pixel(3, 3), [0, 0, 0, 255], 0); same("the second", pixel(8, 8), [255, 0, 0, 255], 0);
+    isSo("no errors: " + gl.getError(), gl.getError() === 0); gl.drawArrays(gl.TRIANGLES, -1, 3); isSo("an error", gl.getError() === gl.INVALID_VALUE && gl.getError() === 0);
+    const wrong = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(wrong, "#version 300 es\nprecision highp float; out vec4 o;\nvoid main() { o = nothing; }"); gl.compileShader(wrong); isSo("a wrong program", !gl.getShaderParameter(wrong, gl.COMPILE_STATUS) && /0:3: 'nothing'/.test(gl.getShaderInfoLog(wrong)));
+    pen.drawImage(canvas, 0, 0); same("on a flat canvas, the right way up", at(3, 12), [0, 0, 0, 255], 0);
+    const old = document.createElement("canvas").getContext("webgl"); isSo("the older kind", old instanceof WebGLRenderingContext && old.getParameter(old.VERSION).startsWith("WebGL 1.0") && old.getExtension("OES_vertex_array_object").createVertexArrayOES());
+}
+console.log("canvas done");
+</script>

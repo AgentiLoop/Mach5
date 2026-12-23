@@ -452,6 +452,19 @@ void showLooks(Document *document, Page *page, double scroll, double height, Pat
     forgetLooks(document);
 }
 
+void showCanvases(Document *document, const Page *page, double scroll, double height, Patches *patches) {
+    document->hasNewPixels = 0;
+    for (Image *image = document->drawings; image; image = image->next) {
+        if (!image->isChanged) continue;
+        image->isChanged = 0;
+        free(image->shown);
+        image->shown = NULL;
+        if (!isInDocument(document, image->canvas)) continue;
+        findInside(page, image->canvas);
+        addPatch(patches, seenPart(page, image->canvas, scroll), height);
+    }
+}
+
 int moveThings(Document *document, Page *page, double now, double scroll, double height, Patches *patches, void (*ended)(Node *node, int isAnimation)) {
     Order order = { 0, 0 };
     int isAny = 0, isSeen = 0;
