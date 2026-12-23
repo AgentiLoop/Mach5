@@ -376,8 +376,9 @@ final class ScreenTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try windows(computer).filter { $0.title == "Clock" }.count, 1)
         XCTAssertEqual(try title(inFront: computer), "Clock")
-        // The other button starts one more; clicks then go from one to the next.
+        // The other button's menu starts one more; clicks then go from one to the next.
         try computer.dragPointer(from: Self.dockSlots[6], to: Self.dockSlots[6], button: 1)
+        try click((Self.dockSlots[6].x, 658), computer)
         try computer.run(Mach5Computer.coreFrequency)
         let first = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
@@ -385,6 +386,52 @@ final class ScreenTests: DesktopTestCase {
         let second = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
         XCTAssertEqual(second.title, "Terminal")
         XCTAssertNotEqual(first.number, second.number)
+    }
+
+    func testAProgramIsTakenOutOfTheDockAndPutBack() throws {
+        let computer = try startedComputer()
+        func choose(_ row: Int, at place: (x: Int, y: Int)) throws {     // of two
+            try computer.dragPointer(from: place, to: place, button: 1)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+            try click((place.x, 658 + row * 28), computer)
+        }
+        func isRemoved(_ name: String) throws -> Bool { try output(of: "attr /Home/.desktop/Dock 2>&1", computer).contains("removed \(name)") }
+        func close(_ title: String) throws {
+            let window = try window(title, computer)
+            try click((window.x + 18, window.y + 16), computer)
+        }
+        /// Where a place is when `count` programs are missing, `before` of them to its left.
+        func slot(_ place: Int, without count: Int, before: Int) -> (x: Int, y: Int) {
+            (Self.dockSlots[place].x + count * 36 - before * 72, Self.dockSlots[place].y)
+        }
+        // Browser does not run and goes at once.
+        try choose(1, at: Self.dockSlots[0])
+        XCTAssertTrue(try isRemoved("Browser"))
+        try click(slot(1, without: 1, before: 1), computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+        // Clock runs: it stays until it has ended.
+        try choose(1, at: slot(1, without: 1, before: 1))
+        XCTAssertTrue(try isRemoved("Clock"))
+        try click(slot(4, without: 1, before: 1), computer)
+        XCTAssertEqual(try title(inFront: computer), "Monitor")
+        try close("Clock")
+        try click(slot(6, without: 2, before: 2), computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+
+        // They are still out after a restart.
+        try computer.run(Mach5Computer.coreFrequency)
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try click(slot(4, without: 2, before: 2), computer)
+        XCTAssertEqual(try title(inFront: computer), "Monitor")
+        // The divider's menu puts both back; the switch is where it was.
+        let switchPlace = slot(7, without: 2, before: 2)
+        try choose(1, at: (switchPlace.x - 43, switchPlace.y))
+        XCTAssertFalse(try isRemoved("Browser"))
+        XCTAssertFalse(try isRemoved("Clock"))
+        try click(Self.dockSlots[7], computer)
+        XCTAssertEqual(try title(inFront: computer), "Power")
     }
 
     func testTheDockPutsWhatIsUsedMostFirst() throws {

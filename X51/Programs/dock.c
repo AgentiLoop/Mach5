@@ -11,6 +11,9 @@
 //
 // Dragging the divider up or down makes everything larger or smaller. The other button on it
 // opens a menu that has the dock hide under the edge of the screen until the pointer goes there.
+//
+// The other button on a program opens a menu that takes it out of the dock. It is still there
+// while it runs. The divider's menu puts back all that were taken out.
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -33,7 +36,7 @@
 #define WINDOW_HEIGHT 240       // enough for DOCK_LARGEST_ICON
 #define SHELF_TOP (WINDOW_HEIGHT - SHELF_MARGIN - SHELF_HEIGHT)
 #define ICON_TOP (SHELF_TOP + scaled(9))
-#define MENU_HEIGHT 28
+#define MENU_ROW_HEIGHT 28
 #define MENU_BOTTOM (SHELF_TOP - 8)
 #define HOVER_LIFT 7.0
 #define PASSING_LIFT 40.0
@@ -49,6 +52,7 @@ typedef struct {
     Surface icon;
     double points;
     int isUnsaved;
+    int isRemoved;              // here only while it runs
     uint32_t runningCount;
     int isInFront;
     double x, startX;           // the left edge of its slot now, and where its move began
@@ -62,6 +66,8 @@ typedef struct {
 
 static Item items[APP_LIMIT + KEPT_LIMIT + 1];  // in the order they stand: programs, minimized windows, the power switch
 static int appCount, keptCount;
+static Item removed[APP_LIMIT];     // programs that were taken out and do not run
+static int removedCount;
 static Window *shelf, *powerWindow;
 static int shelfLeft, shelfWidth;
 static Item *underPointer, *pressed;
@@ -69,7 +75,8 @@ static int pointerIsInside;
 static int iconSize = DOCK_USUAL_ICON;
 static Rectangle lastDrawn;
 static int isOnDivider, isScaling, grabY, grabSize;
-static int menuIsOpen, isOnMenu;
+static int menuIsOpen, menuRow = -1;    // the row under the pointer; -1: none
+static char menuProgram[WINDOW_LONGEST_TITLE + 1];  // whose menu it is; empty: the divider's
 static int isAway;                  // under the edge, or on its way there
 static double away = 1, slideFrom = 1;      // how far out: 0 in its place, 1 out of sight
 static uint32_t slideStart;         // 0: not yet drawn
@@ -83,8 +90,15 @@ static uint32_t today(void) { return (uint32_t)time(NULL) / 86400; }
 
 // MARK: - Use
 
+static const char *removedSetting(const char *name) {
+    static char setting[WINDOW_LONGEST_TITLE + 16];
+    snprintf(setting, sizeof setting, "removed %s", name);
+    return setting;
+}
+
 static void loadUse(Item *item) {
     char value[32], *end;
+    item->isRemoved = loadSetting("Dock", removedSetting(item->name), value, sizeof value) > 0;
     if (loadSetting("Dock", item->name, value, sizeof value) <= 0) return;
     item->points = strtol(value, &end, 10);
     int days = (int)(today() - (uint32_t)strtol(end, NULL, 10));
@@ -120,7 +134,7 @@ static int belongsBefore(const Item *item, const Item *other) {
 // Puts programs before those they have clearly overtaken. Not while the pointer is on the
 // shelf: nothing moves away from under it.
 static void settleOrder(void) {
-    if (pointerIsInside) return;
+    if (pointerIsInside || menuIsOpen) return;
     uint32_t now = x51Milliseconds();
     for (int index = 1; index < appCount; index++) {
         int place = index;
@@ -149,6 +163,49 @@ static void addUse(Item *item, int points) {
 
 static void takeIconSize(int wanted, int screenWidth);
 
+static void takeOut(int place) {
+    saveUse();
+    underPointer = pressed = NULL;      // they stand elsewhere now
+    if (strcmp(items[place].name, menuProgram) == 0) { menuIsOpen = 0; menuRow = -1; }
+    items[place].signalStart = 0;
+    removed[removedCount++] = items[place];
+    memmove(items + place, items + place + 1, (size_t)(powerPlace() - place) * sizeof items[0]);
+    appCount--;
+}
+
+// Puts one that was taken out after the other programs.
+static Item *putBack(int index) {
+    underPointer = pressed = NULL;
+    memmove(items + appCount + 1, items + appCount, (size_t)(keptCount + 1) * sizeof items[0]);
+    items[appCount++] = removed[index];
+    removed[index] = removed[--removedCount];
+    return &items[appCount - 1];
+}
+
+static void fitShelf(void) {
+    takeIconSize(isScaling ? iconSize : systemSettings.dockIconSize, shelf->width);
+    redrawWindow(shelf);
+}
+
+static void removeProgram(Item *item) {
+    item->isRemoved = 1;
+    saveSetting("Dock", removedSetting(item->name), "1");
+    if (!item->runningCount) takeOut((int)(item - items));
+    fitShelf();
+}
+
+static void keepProgram(Item *item) {
+    item->isRemoved = 0;
+    forgetSetting("Dock", removedSetting(item->name));
+}
+
+static void putAllBack(void) {
+    while (removedCount) putBack(0);
+    for (int index = 0; index < appCount; index++) if (items[index].isRemoved) keepProgram(&items[index]);
+    fitShelf();
+    settleOrder();
+}
+
 static void hearOfMinimized(const struct WindowMessage *message) {
     int place = appCount;
     while (place < powerPlace() && items[place].serial != message->value) place++;
@@ -169,7 +226,7 @@ static void hearOfMinimized(const struct WindowMessage *message) {
             strlcpy(items[place].name, message->text, sizeof items[place].name);
             keptCount++;
         }
-        takeIconSize(isScaling ? iconSize : systemSettings.dockIconSize, shelf->width);
+        fitShelf();
     }
     redrawWindow(shelf);
 }
@@ -177,11 +234,15 @@ static void hearOfMinimized(const struct WindowMessage *message) {
 static void hearOfProgram(const struct WindowMessage *message) {
     if (message->kind == WindowMinimized || message->kind == WindowMinimizedTitle) { hearOfMinimized(message); return; }
     Item *item = findItem(message->text);
+    if (message->kind == WindowProgramUsed) { if (item) addUse(item, 1); return; }
+    for (int index = 0; !item && message->value && index < removedCount; index++) {
+        if (strcmp(removed[index].name, message->text) == 0) { item = putBack(index); fitShelf(); }
+    }
     if (!item) return;
-    if (message->kind == WindowProgramUsed) { addUse(item, 1); return; }
     if (message->value > item->runningCount) item->signalStart = 0;
     item->runningCount = message->value;
     item->isInFront = message->detail != 0;
+    if (item->isRemoved && !item->runningCount) { takeOut((int)(item - items)); fitShelf(); }
     redrawWindow(shelf);
 }
 
@@ -201,22 +262,50 @@ static void drawShelf(const Surface *surface, int down) {
     fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0x70707070);
     drawGradient(surface, left + 2, top + SHELF_HEIGHT - 2 - scaled(24), shelfWidth - 4, scaled(24), 0x00000000, 0x304F9BE8)->cornerRadius = (uint32_t)scaled(12);
     // Solid, or the pointer would go through it.
-    int isLit = isOnDivider || isScaling || menuIsOpen;
+    int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
     fill(surface, dividerCenter() - (isLit ? 2 : 1), top + scaled(16), isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16), isLit ? COLOR_POINTED : 0xFF8593BC)->cornerRadius = isLit ? 2 : 1;
 }
 
-static const char *menuTitle(void) { return systemSettings.dockHides ? "Turn Hiding Off" : "Turn Hiding On"; }
+static int hasRemoved(void) {
+    for (int index = 0; index < appCount; index++) if (items[index].isRemoved) return 1;
+    return removedCount > 0;
+}
+
+// The menu's rows from the top; how many there are.
+static int menuTitles(const char *titles[2]) {
+    const Item *program = findItem(menuProgram);
+    if (program) {
+        titles[0] = program->runningCount ? "Open Another" : "Open";
+        titles[1] = program->isRemoved ? "Keep in Dock" : "Remove from Dock";
+        return 2;
+    }
+    titles[0] = systemSettings.dockHides ? "Turn Hiding Off" : "Turn Hiding On";
+    titles[1] = "Put Back Removed";
+    return hasRemoved() ? 2 : 1;
+}
 
 static Rectangle menuFrame(void) {
-    int width = textWidth(&smallFont, menuTitle()) + 32;
-    return (Rectangle){ dividerCenter() - width / 2, MENU_BOTTOM - MENU_HEIGHT, width, MENU_HEIGHT };
+    const char *titles[2];
+    const Item *program = findItem(menuProgram);
+    int count = menuTitles(titles), width = 0, center = program ? (int)(program->x + SLOT_WIDTH / 2.0) : dividerCenter();
+    for (int row = 0; row < count; row++) if (textWidth(&smallFont, titles[row]) + 32 > width) width = textWidth(&smallFont, titles[row]) + 32;
+    int left = center - width / 2;
+    if (left + width > shelf->width - 8) left = shelf->width - 8 - width;
+    if (left < 8) left = 8;
+    return (Rectangle){ left, MENU_BOTTOM - count * MENU_ROW_HEIGHT, width, count * MENU_ROW_HEIGHT };
 }
 
 static void drawMenu(const Surface *surface) {
+    const char *titles[2];
     Rectangle frame = menuFrame();
+    int count = menuTitles(titles);
     fill(surface, frame.x - 1, frame.y - 1, frame.width + 2, frame.height + 2, COLOR_EDGE)->cornerRadius = 8;
-    drawGradient(surface, frame.x, frame.y, frame.width, frame.height, isOnMenu ? 0xFF5590D0 : 0xFF34425A, isOnMenu ? 0xFF32639C : 0xFF2B374B)->cornerRadius = 7;
-    drawText(&smallFont, surface, frame.x + 16, frame.y + (frame.height - smallFont.cellHeight) / 2, menuTitle(), isOnMenu ? 0xFFFFFFFF : COLOR_INK);
+    drawGradient(surface, frame.x, frame.y, frame.width, frame.height, 0xFF34425A, 0xFF2B374B)->cornerRadius = 7;
+    for (int row = 0; row < count; row++) {
+        int top = frame.y + row * MENU_ROW_HEIGHT;
+        if (row == menuRow) drawGradient(surface, frame.x, top, frame.width, MENU_ROW_HEIGHT, 0xFF5590D0, 0xFF32639C)->cornerRadius = 7;
+        drawText(&smallFont, surface, frame.x + 16, top + (MENU_ROW_HEIGHT - smallFont.cellHeight) / 2, titles[row], row == menuRow ? 0xFFFFFFFF : COLOR_INK);
+    }
 }
 
 static void drawLabel(const Surface *surface, const Item *item, int centerX, int bottom) {
@@ -375,9 +464,11 @@ static void considerHiding(void) {
 
 static void closeMenu(Window *window) { // the server asks for it when something else is clicked
     if (!menuIsOpen) return;
-    menuIsOpen = isOnMenu = 0;
+    menuIsOpen = 0;
+    menuRow = -1;
     redrawWindow(window);
     considerHiding();
+    settleOrder();
 }
 
 static void changeNumber(const char *name, int number) {
@@ -406,12 +497,28 @@ static void startProgram(Item *item) {
     addUse(item, POINTS_FOR_STARTING);
 }
 
+static void openMenu(Window *window, const char *program) {
+    strlcpy(menuProgram, program, sizeof menuProgram);
+    menuIsOpen = 1;
+    redrawWindow(window);
+}
+
+static void chooseFromMenu(Window *window, int row) {
+    closeMenu(window);
+    Item *program = findItem(menuProgram);      // closing may have moved it
+    if (!program) {
+        if (row == 0) changeNumber("dockHides", !systemSettings.dockHides); else putAllBack();
+    } else if (row == 0) startProgram(program);
+    else if (program->isRemoved) keepProgram(program);
+    else removeProgram(program);
+}
+
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
-    int isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, wasOnMenu = isOnMenu;
+    int isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, oldRow = menuRow;
     pointerIsInside = isPresent && x >= shelfLeft && x < shelfLeft + shelfWidth;
-    isOnMenu = isPresent && menuIsOpen && isIn(menuFrame(), x, y);
+    menuRow = isPresent && menuIsOpen && isIn(menuFrame(), x, y) ? (y - menuFrame().y) / MENU_ROW_HEIGHT : -1;
     isOnDivider = isPresent && isIn((Rectangle){ dividerCenter() - DIVIDER_REACH, SHELF_TOP, 2 * DIVIDER_REACH, WINDOW_HEIGHT - SHELF_TOP }, x, y);
-    if (isOnDivider != wasOnDivider || isOnMenu != wasOnMenu) redrawWindow(window);
+    if (isOnDivider != wasOnDivider || menuRow != oldRow) redrawWindow(window);
     considerHiding();
     if (isScaling) {
         if (iconSize != grabSize + grabY - y) { takeIconSize(grabSize + grabY - y, window->width); redrawWindow(window); }
@@ -420,11 +527,14 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     }
     Item *item = isPresent && !isOnDivider && !menuIsOpen ? itemAt(x, y) : NULL;
     if (menuIsOpen) {
-        if (kind == WindowButtonDown && !isOnMenu) closeMenu(window);
-        if (kind == WindowButtonUp && isOnMenu) { closeMenu(window); changeNumber("dockHides", !systemSettings.dockHides); }
+        if (kind == WindowButtonDown && menuRow < 0) closeMenu(window);
+        if (kind == WindowButtonUp && menuRow >= 0) chooseFromMenu(window, menuRow);
     } else if (kind == WindowButtonDown && isOnDivider) {
-        if (button == 0) { isScaling = 1; grabY = y; grabSize = iconSize; } else menuIsOpen = 1;
+        if (button == 0) { isScaling = 1; grabY = y; grabSize = iconSize; } else openMenu(window, "");
         redrawWindow(window);
+    } else if (kind == WindowButtonDown && button != 0 && item && item < items + appCount && strcmp(item->name, "Files") != 0) { // Files always stays
+        openMenu(window, item->name);
+        item = NULL;
     }
     if (item != underPointer) { underPointer = item; redrawWindow(window); }
     if (kind == WindowButtonDown) { pressed = item; redrawWindow(window); }
@@ -436,7 +546,7 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
         if (chosen == &items[powerPlace()]) askAboutPower();
         else if (chosen->serial) restoreWindow(chosen->serial);
         else if (chosen->runningCount && button == 0) tellServer(WindowActivate, chosen->name);
-        else if (button != 0 || !chosen->signalStart) startProgram(chosen);     // the other button starts one more
+        else if (button != 0 || !chosen->signalStart) startProgram(chosen);     // the other button on Files opens one more
     }
     if (!pointerIsInside) settleOrder();
 }
@@ -460,6 +570,7 @@ static void findPrograms(void) {
         items[index].icon = loadIcon(items[index].name);
         if (!items[index].icon.memory) { fprintf(stderr, "dock: there is no icon for %s\n", items[index].name); exit(1); }
     }
+    for (int index = appCount - 1; index >= 0; index--) if (items[index].isRemoved) takeOut(index);
 }
 
 static void takeDisplay(int width, int height) { // the server keeps the dock at the bottom
