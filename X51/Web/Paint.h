@@ -28,6 +28,7 @@ static inline uint32_t mix(uint32_t under, uint32_t color, uint32_t strength) { 
 }
 static inline void openWindow(void) { window = bounds; }
 int pixelAt(double place, int scale);
+void straightPart(const Shape *shape, double y, double *from, double *to);      // the places in a row where it may be less than whole: before the first, and from the second on
 double coverOf(const Shape *shape, double x, double y);         // how much of the pixel around that place is inside, 0 to 1
 void fillShape(const Picture *picture, const Shape *shape, const Shape *hole, uint32_t color);      // hole: or NULL
 
@@ -41,6 +42,9 @@ Shape insideShape(const Shape *shape, const double edges[4]);
 void paintBox(const Item *item, double scroll, const Picture *picture);
 void paintBackdrop(const Node *node, double x, double y, double width, double height, double scroll, const Picture *picture);
 double shadowReach(const Style *style);
+extern const Node *withoutShadow;                               // its shadow is not drawn with it, but by the next; or NULL
+// Something's shadow, seen as `look` says: from the picture to where its shape is, in pixels too. Nothing is drawn where the shape is.
+void paintOtherShadow(const Style *style, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture);
 // The part of a picture that is `area`, as a picture of its own in which everything has the same place. pixels NULL: no memory.
 Picture partOf(const Picture *picture, Area area);
 void freePart(Picture *part, Area area);
@@ -64,6 +68,8 @@ Kept *keptOf(const Node *node);                                 // NULL: it is n
 int makeRoomToKeep(Kept *kept, Area area);                      // 0: there is none
 void keep(Kept *kept, Picture picture, Area area);              // a part of a picture, which belongs to it from now on
 // look: from the picture to where that is drawn straight; right, down: how far that is from where it was when it was kept.
+// The same for a shadow, of which each pixel is `step` large, but not where the shape is.
+void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture);
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture);
 
 #endif
