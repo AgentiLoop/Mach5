@@ -19,7 +19,9 @@ static size_t sheetLeft;
 
 static uint32_t listFor(size_t size, uint32_t *rounded) {
     if (size <= 64) { uint32_t list = size ? (uint32_t)(size - 1) / 16 : 0; *rounded = (list + 1) * 16; return list; }
-    uint32_t power = 31 - (uint32_t)__builtin_clz((uint32_t)size - 1), quarter = 1u << (power - 2), part = ((uint32_t)size - 1 - (1u << power)) / quarter;
+    uint32_t power = 6;
+    while ((size - 1) >> (power + 1)) power++;
+    uint32_t quarter = 1u << (power - 2), part = ((uint32_t)size - 1 - (1u << power)) / quarter;
     *rounded = (1u << power) + (part + 1) * quarter;
     return 4 + (power - 6) * 4 + part;
 }

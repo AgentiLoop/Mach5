@@ -14,13 +14,14 @@ for processor in PowerPC Arm64; do
     [[ $processor = PowerPC ]] || build=X51/Build/$processor
     root=$build/Root
     rm -rf $root
-    mkdir -p $root/{System/Programs,System/Fonts,System/Icons,System/Certificates,Apps,Home,Temporary}
+    mkdir -p $root/{System/Licenses,System/Programs,System/Fonts,System/Icons,System/Certificates,Apps,Home,Temporary}
     cp -R X51/Files/. $root/
     cp $build/Fonts/* $root/System/Fonts/
     cp $build/Icons/* $root/System/Icons/
     cp $build/Certificates/Roots $root/System/Certificates/
     cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
+    cp X51/Web/QuickJS/LICENSE $root/System/Licenses/QuickJS
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     cp $build/Programs/webpage $root/System/Programs/
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
@@ -29,6 +30,7 @@ for processor in PowerPC Arm64; do
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
         cp -R X51/{Programs,Apps,Toolkit,Compiler,Drivers,Web} $root/System/Sources/
+        find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
         cp -R $build/Drivers $root/System/
     else
         rm -r $root/System/Examples

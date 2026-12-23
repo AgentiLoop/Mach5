@@ -73,7 +73,7 @@ typedef struct Node {
     Attribute *attributes;
     const char *identity;           // its id, or NULL
     const char **classes;
-    int classCount;
+    int classCount, classRoom;
     struct Node *parent, *first, *last, *previous, *next;
     struct Style *style;
     struct Node *generated[2];      // what style sheets put before and after its contents; there if it has a style

@@ -206,30 +206,39 @@ static void makeRoom(Builder *builder, const char *name) {
         if (isAmong(name, rules[index].names)) while (closeNearest(builder, rules[index].closed, rules[index].limits)) {}
 }
 
+// Some are kept in another form too.
+static void takeAttribute(Document *document, Node *node, const char *name, const char *value) {
+    if (strcmp(name, "id") == 0) node->identity = *value ? nameIn(document, value, strlen(value)) : NULL;
+    if (strcmp(name, "class") != 0) return;
+    int most = 0;
+    for (const char *from = value; *from; from++) most += !isBlank(*from) && (from == value || isBlank(from[-1]));
+    if (most > node->classRoom) { node->classes = takeFromPool(&document->pool, (size_t)most * sizeof *node->classes); node->classRoom = most; }
+    node->classCount = 0;
+    for (const char *from = value; *from;) {
+        const char *to = from;
+        while (*to && !isBlank(*to)) to++;
+        if (to > from) node->classes[node->classCount++] = nameIn(document, from, (size_t)(to - from));
+        from = *to ? to + 1 : to;
+    }
+}
+
 static void addAttribute(Document *document, Node *node, const char *name, const char *value) {
     Attribute *attribute = takeFromPool(&document->pool, sizeof *attribute);
     attribute->name = name;
     attribute->value = value;
     attribute->next = node->attributes;
     node->attributes = attribute;
-    if (strcmp(name, "id") == 0 && *value) node->identity = nameIn(document, value, strlen(value));
-    if (strcmp(name, "class") == 0) {
-        node->classCount = 0;
-        node->classes = takeFromPool(&document->pool, (strlen(value) / 2 + 1) * sizeof *node->classes);
-        for (const char *from = value; *from;) {
-            const char *to = from;
-            while (*to && !isBlank(*to)) to++;
-            if (to > from) node->classes[node->classCount++] = nameIn(document, from, (size_t)(to - from));
-            from = *to ? to + 1 : to;
-        }
-    }
+    takeAttribute(document, node, name, value);
 }
 
 void setAttribute(Document *document, Node *node, const char *name, const char *value) {
     Attribute **place = &node->attributes;
     while (*place && strcmp((*place)->name, name) != 0) place = &(*place)->next;
-    if (*place) *place = (*place)->next;
-    if (value) addAttribute(document, node, nameIn(document, name, strlen(name)), copyToPool(&document->pool, value, strlen(value)));
+    if (!value) { if (*place) *place = (*place)->next; return; }
+    const char *copy = copyToPool(&document->pool, value, strlen(value));
+    if (!*place) { addAttribute(document, node, nameIn(document, name, strlen(name)), copy); return; }
+    (*place)->value = copy;
+    takeAttribute(document, node, (*place)->name, copy);
 }
 
 // Reads the attributes of a tag; where the tag ends.

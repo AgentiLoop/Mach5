@@ -98,7 +98,7 @@ final class SystemTests: XCTestCase {
             let computer = try computer(disk: disk)
             try run(computer, until: "# ")
             computer.console.type("cd /Home; while true; do cp -r /System/Programs work; mv work work\(cut); rm -r work\(cut); sync; done\n")
-            try computer.run(Mach5Computer.coreFrequency / 1000 * (200 + cut * 137))
+            try computer.run(Mach5Computer.coreFrequency / 1000 * (400 + cut * 137))
             XCTAssertGreaterThan(computer.storage.blocksWritten, 0)
             try computer.storage.detach()
             try assertSound(disk, "cut \(cut)")
