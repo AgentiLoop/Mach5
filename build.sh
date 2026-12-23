@@ -36,6 +36,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>Mach5ROM</key><string>$PWD/$build/BootROM.bin</string>
 <key>Mach5System</key><string>$PWD/$build/X51.img</string>
 <key>Mach5Disk</key><string>$PWD/$build/Desktop.img</string>

@@ -280,6 +280,60 @@ static void handlePrismInterrupt(void) {
     wakeSleepers(&displayOwner);
 }
 
+// MARK: - Web pages
+
+static struct X51WebMessage *webMessage;    // the block messages go through; nothing sleeps while it is in use
+static uint32_t openWebViews;               // a bit for each
+
+int openWebView(void) {
+    if (!readBoardRegister(PORTHOLE_BASE, PORTHOLE_PRESENT)) return -X51ErrorDevice;
+    for (uint32_t number = 0; number < PORTHOLE_VIEW_COUNT; number++) {
+        if (openWebViews & 1u << number) continue;
+        openWebViews |= 1u << number;
+        writeBoardRegister(PORTHOLE_BASE, PORTHOLE_OPEN, number);
+        return (int)number;
+    }
+    return -X51ErrorTooManyFiles;
+}
+
+void closeWebView(uint32_t number) {
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_CLOSE, number);
+    openWebViews &= ~(1u << number);
+}
+
+int webViewIsWaiting(uint32_t number) { return (readBoardRegister(PORTHOLE_BASE, PORTHOLE_WAITING) >> number & 1) != 0; }
+
+int readWebView(uint32_t number, uint32_t address, uint32_t byteCount, int isNonblocking) {
+    if (byteCount < sizeof *webMessage) return -X51ErrorInvalid;
+    for (;;) {
+        writeBoardRegister(PORTHOLE_BASE, PORTHOLE_RECEIVE, number);
+        if (readBoardRegister(PORTHOLE_BASE, PORTHOLE_RECEIVED)) break;
+        if (isNonblocking) return -X51ErrorWouldBlock;
+        int status = sleepOn(&openWebViews, 1, 0);
+        if (status < 0) return status;
+    }
+    memcpy((void *)address, webMessage, sizeof *webMessage);
+    return sizeof *webMessage;
+}
+
+int writeWebView(uint32_t number, uint32_t address, uint32_t byteCount) {
+    if (byteCount != sizeof *webMessage) return -X51ErrorInvalid;
+    memcpy(webMessage, (const void *)address, sizeof *webMessage);
+    if (webMessage->kind == X51WebTakePicture) {
+        uint32_t picture = 0;
+        int32_t rows = surfaceRows(webMessage->share, webMessage->byteOffset, webMessage->bytesPerRow, &picture);
+        if (webMessage->width <= 0 || webMessage->height <= 0 || webMessage->height > rows || (uint32_t)webMessage->width > webMessage->bytesPerRow / 4) return -X51ErrorInvalid;
+        webMessage->byteOffset = picture;       // the board wants the place in memory
+    }
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_SEND, number);
+    return sizeof *webMessage;
+}
+
+static void handlePortholeInterrupt(void) {
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_CAUSES, 1);
+    notifyStream(&openWebViews);
+}
+
 // MARK: - Interrupts, power, start
 
 void handleDeviceInterrupt(void) {
@@ -287,6 +341,7 @@ void handleDeviceInterrupt(void) {
     if (active & SIGNAL_STORAGE) handleVaultInterrupt();
     if (active & SIGNAL_DISPLAY) handlePrismInterrupt();
     if (active & SIGNAL_INPUT) handleTouchInterrupt();
+    if (active & SIGNAL_PORTHOLE) handlePortholeInterrupt();
     if (active & SIGNAL_CONSOLE) {
         while (readBoardRegister(CONSOLE_BASE, CONSOLE_STATUS) & 1) {
             uint8_t byte = (uint8_t)readBoardRegister(CONSOLE_BASE, CONSOLE_RECEIVE);
@@ -308,11 +363,14 @@ void initializeDevices(void) {
     vaultDevice.blockCount = readBoardRegister(VAULT_BASE, VAULT_BLOCK_COUNT);
     drawList = allocatePages(DRAW_LIST_ORDER);
     pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
-    if (!drawList || !pointerImage) panic("no memory for the display");
+    webMessage = allocatePage();
+    if (!drawList || !pointerImage || !webMessage) panic("no memory for the display");
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, physicalAddress(webMessage));
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
     writeBoardRegister(VAULT_BASE, VAULT_INTERRUPT_ENABLE, 1);
     writeBoardRegister(CONSOLE_BASE, CONSOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
     writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
-    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT);
+    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE);
 }

@@ -137,7 +137,7 @@ final class FilesTests: DesktopTestCase {
 
     func testAFileLetGoOverTheTerminalIsTyped() throws {
         let computer = try clearedComputer("mv Welcome.txt 'it is.txt'")
-        try click(Self.dockSlots[5], computer)
+        try click(Self.dockSlots[6], computer)
         try computer.run(Mach5Computer.coreFrequency)
         let terminal = try window("Terminal", computer)
         try move("Terminal", toX: 200, y: 150, computer)

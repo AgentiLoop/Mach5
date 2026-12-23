@@ -12,7 +12,7 @@ final class DisplayTests: DesktopTestCase {
     }
 
     private func openSettings(_ computer: Mach5Computer) throws {
-        try click(dockSlot(4, computer), computer)
+        try click(dockSlot(5, computer), computer)
         try computer.run(Mach5Computer.coreFrequency)
         let settings = try window("Settings", computer)
         try showPage(.windows, of: settings, computer)
@@ -57,9 +57,9 @@ final class DisplayTests: DesktopTestCase {
                 XCTAssertTrue(window.x >= 0 && window.y >= 0 && window.right <= Self.sizes[number][0] && window.bottom <= Self.sizes[number][1], "\(window) at \(Self.sizes[number])")
             }
             // The dock went along.
-            try click(dockSlot(5, computer), computer)
+            try click(dockSlot(6, computer), computer)
             XCTAssertEqual(try title(inFront: computer), "Terminal")
-            try click(dockSlot(4, computer), computer)
+            try click(dockSlot(5, computer), computer)
             XCTAssertEqual(try title(inFront: computer), "Settings")
         }
         // Long past the time to go back it is still there, and after a restart as well.
@@ -115,7 +115,7 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertEqual(size(computer), [1920, 1200])
         try computer.run(Mach5Computer.coreFrequency * 16)
         XCTAssertEqual(size(computer), [1280, 800])
-        try click(dockSlot(5, computer), computer)
+        try click(dockSlot(6, computer), computer)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
     }
 

@@ -174,6 +174,43 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7 };
+
+// Every opening of /dev/web is a web page of its own, drawn by the computer underneath. It is
+// read and written in whole messages.
+enum X51WebMessageKind {
+    // To the page.
+    X51WebSetSize = 1,      // width, height; the first message
+    X51WebGo,               // text: an address, or words to search for
+    X51WebGoBack, X51WebGoForward, X51WebReload, X51WebStop,
+    X51WebPointerMoved,     // x, y; value: 1 while the button is held
+    X51WebButtonDown, X51WebButtonUp,   // x, y; value: the number of clicks
+    X51WebScroll,           // value: lines
+    X51WebKey,              // value: USB HID usage; x: modifiers; text: what it types
+    X51WebEdit,             // value: X51WebEditAction
+    X51WebInsertText,       // text, as if typed
+    X51WebTakePicture,      // width, height, share, byteOffset, bytesPerRow: copies what has changed there at
+                            // once, or everything if value is 1; answered with X51WebPictureTaken
+    X51WebAnswer,           // value: 1 for yes
+    // From the page.
+    X51WebTitle = 100, X51WebAddress,   // text
+    X51WebProgress,         // value: percent
+    X51WebHistory,          // value: 1 can go back, 2 can go forward
+    X51WebPictureReady,     // there is something to take
+    X51WebPictureTaken,     // x, y, width, height: what was copied, maybe nothing
+    X51WebDownload,         // text: a file's name; its contents follow
+    X51WebDownloadData,     // value: how many bytes are still to come after these
+    X51WebCopiedText,       // likewise
+    X51WebQuestion          // text; value: 1 if it wants an X51WebAnswer
+};
+enum X51WebEditAction { X51WebCopy = 1, X51WebCut, X51WebSelectAll, X51WebUndo };
+struct X51WebMessage {
+    uint32_t kind, value;
+    int32_t x, y, width, height;
+    uint32_t textLength;
+    uint32_t share, byteOffset, bytesPerRow, unused;
+    char text[4096 - 44];
+};
+_Static_assert(sizeof(struct X51WebMessage) == 4096, "the board knows this layout");
 
 #endif

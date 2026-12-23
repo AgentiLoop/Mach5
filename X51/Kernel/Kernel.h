@@ -192,6 +192,11 @@ int drawCommands(uint32_t address, uint32_t commandCount);
 int controlDisplay(uint32_t operation, uint32_t argument);
 void releaseDisplay(Process *process);
 uint32_t nextRandomNumber(void);
+int openWebView(void);          // its number
+void closeWebView(uint32_t number);
+int webViewIsWaiting(uint32_t number);
+int readWebView(uint32_t number, uint32_t address, uint32_t byteCount, int isNonblocking);
+int writeWebView(uint32_t number, uint32_t address, uint32_t byteCount);
 void switchPower(uint32_t action) __attribute__((noreturn));
 
 // MARK: Streams.c
@@ -254,7 +259,7 @@ typedef struct OpenFile {
     OpenFileKind kind;
     uint32_t holdCount, flags, offset;
     Location location;
-    uint32_t deviceNumber;
+    uint32_t deviceNumber, webView;
     Pipe *pipe;
     Terminal *terminal;
     Port *port;

@@ -13,6 +13,7 @@ public final class Mach5Computer {
     public let storage: VaultStorage
     public let display: PrismDisplay
     public let input = TouchInput()
+    public let porthole: Porthole
     let keystone: Keystone
     let signalRouter = SignalRouter()
 
@@ -28,10 +29,12 @@ public final class Mach5Computer {
         cpu.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
         display = PrismDisplay(bus: bus)
+        porthole = Porthole(bus: bus)
         keystone = Keystone(memorySize: ramSize)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
-            (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input)
+            (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
+            (BoardAddress.porthole, porthole)
         ]
         for (base, device) in devices { try bus.map(base: base, size: BoardAddress.pageSize, device: device) }
     }
@@ -48,7 +51,7 @@ public final class Mach5Computer {
 
     public func reset() {
         cpu.reset()
-        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset()
+        keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset()
     }
 
     /// Lets `cycleCount` cycles pass; throws when the emulator itself cannot go on.
@@ -99,6 +102,7 @@ public final class Mach5Computer {
         signalRouter.setLine(.storage, storage.raisesInterrupt)
         signalRouter.setLine(.display, display.raisesInterrupt)
         signalRouter.setLine(.input, input.raisesInterrupt)
+        signalRouter.setLine(.porthole, porthole.raisesInterrupt)
         cpu.externalInterrupt = signalRouter.interruptsProcessor
         if keystone.restartRequested { restartCount += 1; reset() }
     }

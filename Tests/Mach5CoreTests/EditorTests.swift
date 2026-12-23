@@ -109,7 +109,7 @@ final class EditorTests: DesktopTestCase {
         try press(commandX, modifiers: 8, computer)
         try press(commandS, modifiers: 8, computer)
         XCTAssertEqual(try contents("/Home/twice", computer), "[]")
-        try click(Self.dockSlots[5], computer)
+        try click(Self.dockSlots[6], computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
         try press(commandV, modifiers: 8, computer)
@@ -169,7 +169,7 @@ final class EditorTests: DesktopTestCase {
         computer.reset()        // no warning at all
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try contents("/Home/note", computer), "[saved]")
-        try click(Self.dockSlots[1], computer)
+        try click(Self.dockSlots[2], computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "note (edited)")
         try press(commandS, modifiers: 8, computer)
@@ -190,7 +190,7 @@ final class EditorTests: DesktopTestCase {
     // Settings
 
     private func openSettings(_ computer: Mach5Computer) throws -> ListedWindow {
-        try click(Self.dockSlots[4], computer)
+        try click(Self.dockSlots[5], computer)
         try computer.run(Mach5Computer.coreFrequency)
         return try window("Settings", computer)
     }
@@ -220,9 +220,9 @@ final class EditorTests: DesktopTestCase {
         try press(40, 236)              // nothing glides
         try showPage(.look, of: settings, computer)
         try press(40, 312)
-        // Programs in rows of three: Clock, Editor, Monitor; Settings, Terminal. Without Clock and Monitor, with the Editor.
+        // Programs in rows of three: Browser, Clock, Editor; Monitor, Settings, Terminal. Without Clock and Monitor, with the Editor.
         try showPage(.startup, of: settings, computer)
-        for program in 0..<3 { try click(gridPlace(program, of: settings), computer) }
+        for program in 1..<4 { try click(gridPlace(program, of: settings), computer) }
         XCTAssertEqual(terminal.width, try window("Terminal", computer).width)
 
         try restart(computer)
@@ -263,7 +263,7 @@ final class EditorTests: DesktopTestCase {
         try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)
         try click(window("Terminal", computer).handle, computer)
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
-        XCTAssertEqual(try dockOrder([0, 2, 3, 4, 5], computer), ["Clock", "Home", "Monitor", "Settings", "Terminal"])
+        XCTAssertEqual(try dockOrder([1, 3, 4, 5, 6], computer), ["Clock", "Home", "Monitor", "Settings", "Terminal"])
     }
 }
 

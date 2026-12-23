@@ -195,8 +195,23 @@ static void drawSettings(void) {
     }
 }
 
+static void drawBrowser(void) { // a globe seen through a ship's window
+    tile(0x57C1D6, 0x14466B);
+    ring(32, 31.5, 11.5, 23, 0, paint(0x061C2E, 0.6));
+    ring(32, 31, 10, 20, 0, paint(0x2B8FD0, 1));
+    for (int side = -1; side <= 1; side += 2) for (int step = 0; step < 12; step++) {
+        double from = -M_PI / 2 + step * M_PI / 12, to = from + M_PI / 12;
+        line(32 + side * 9 * cos(from), 31 + 19 * sin(from), 32 + side * 9 * cos(to), 31 + 19 * sin(to), 1.8, paint(0xDFF6FF, 1));
+    }
+    line(32, 12, 32, 50, 1.8, paint(0xDFF6FF, 1));
+    line(13, 31, 51, 31, 1.8, paint(0xDFF6FF, 1));
+    line(16, 21.5, 48, 21.5, 1.8, paint(0xDFF6FF, 1));
+    line(16, 40.5, 48, 40.5, 1.8, paint(0xDFF6FF, 1));
+    ring(32, 31, 20.5, 4, 0, paint(0xF2B95A, 1));
+}
+
 static const struct { const char *name; void (*draw)(void); } icons[] = {
-    { "Editor", drawEditor }, { "Settings", drawSettings },
+    { "Browser", drawBrowser }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Files", drawFiles }, { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Wastebasket", drawWastebasket }, { "FullWastebasket", drawFullWastebasket },
     { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }

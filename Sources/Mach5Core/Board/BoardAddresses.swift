@@ -7,12 +7,13 @@ public enum BoardAddress {
     public static let vault: UInt32 = 0xF000_3000         // block storage
     public static let prism: UInt32 = 0xF000_4000         // display and drawing engine
     public static let touch: UInt32 = 0xF000_5000         // keyboard and pointer
+    public static let porthole: UInt32 = 0xF000_6000      // web pages
     public static let pageSize: UInt32 = 0x1000
 }
 
 /// The lines into the signal router, by bit number.
 public enum SignalSource: Int, CaseIterable, Sendable {
-    case console = 0, storage = 1, display = 2, input = 3
+    case console = 0, storage = 1, display = 2, input = 3, porthole = 4
 }
 
 /// A device made of 32-bit registers. Narrower accesses are a guest bug and stop the machine.

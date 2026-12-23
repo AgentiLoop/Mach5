@@ -318,7 +318,7 @@ void releaseFile(OpenFile *file) {
     if (--file->holdCount) return;
     switch (file->kind) {
     case FileVolumeNode: releaseNode(file->location); break;
-    case FileDevice: break;
+    case FileDevice: if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView); break;
     case FilePipe: closePipeEnd(file->pipe, (file->flags & X51_OPEN_WRITE) != 0); break;
     case FileTerminal: releaseTerminal(file->terminal); break;
     case FileTerminalController:
@@ -415,6 +415,11 @@ int openFile(uint32_t pathAddress, uint32_t flags, uint32_t permissions) {
             file->terminal = terminal;
             terminal->holdCount++;
         }
+        if (file->deviceNumber == X51DeviceWeb) {
+            status = openWebView();
+            if (status < 0) { kernelRelease(file, sizeof *file); return status; }
+            file->webView = (uint32_t)status;
+        }
     }
     return finishOpening(file);
 }
@@ -427,6 +432,7 @@ static int readDevice(OpenFile *file, uint32_t address, uint32_t byteCount) {
     case X51DeviceRandom:
         for (uint32_t index = 0; index < byteCount; index++) ((uint8_t *)address)[index] = (uint8_t)(nextRandomNumber() >> 24);
         return (int)byteCount;
+    case X51DeviceWeb: return readWebView(file->webView, address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
     default: return -X51ErrorDevice;
     }
 }
@@ -503,7 +509,9 @@ int writeDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount) {
         unlockVolume();
         return status;
     }
-    case FileDevice: return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
+    case FileDevice:
+        if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
+        return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);
     case FileTerminalController: typeAtTerminal(file->terminal, bytes, byteCount); return (int)byteCount;
@@ -524,7 +532,9 @@ static int pipeReadiness(const Pipe *readPipeEnd, const Pipe *writePipeEnd) {
 int fileReadiness(OpenFile *file) {
     Terminal *terminal = file->terminal;
     switch (file->kind) {
-    case FileDevice: return (file->deviceNumber != X51DeviceInput || inputIsWaiting() ? X51_POLL_READ : 0) | X51_POLL_WRITE;
+    case FileDevice:
+        if (file->deviceNumber == X51DeviceWeb) return (webViewIsWaiting(file->webView) ? X51_POLL_READ : 0) | X51_POLL_WRITE;
+        return (file->deviceNumber != X51DeviceInput || inputIsWaiting() ? X51_POLL_READ : 0) | X51_POLL_WRITE;
     case FilePipe: return file->flags & X51_OPEN_WRITE ? pipeReadiness(NULL, file->pipe) : pipeReadiness(file->pipe, NULL);
     case FileTerminal:
         return (terminal->input.count || terminal->endOfFileCount || terminal->isHungUp ? X51_POLL_READ : 0)

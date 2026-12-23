@@ -1,0 +1,318 @@
+// Browser: web pages in a window. The page itself is /dev/web, which the computer underneath
+// draws; this is the window around it.
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "Toolkit.h"
+
+#define TOOLBAR_HEIGHT 44
+#define FIELD_LEFT 156
+#define DOUBLE_CLICK_MILLISECONDS 400
+
+static Window *window;
+static int page = -1;                   // /dev/web
+static struct X51WebMessage incoming;
+
+static void tellPage(struct X51WebMessage message) {
+    if (page >= 0) write(page, &message, sizeof message);
+}
+static void tellPageText(enum X51WebMessageKind kind, const char *text, size_t length) {
+    struct X51WebMessage message = { .kind = kind };
+    if (length > sizeof message.text) length = sizeof message.text;
+    memcpy(message.text, text, length);
+    message.textLength = (uint32_t)length;
+    tellPage(message);
+}
+
+// MARK: - The address
+
+static TextField field;
+static char address[X51_LONGEST_PATH];  // of the page in sight
+static int fieldIsActive, replacesAll;  // the next letter takes the place of the whole address
+static int progress = 100;
+static Button *reload;
+
+static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawWindow(window); }
+static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawWindow(window); }
+
+static void goToField(void) {
+    tellPageText(X51WebGo, field.text, strlen(field.text));
+    fieldIsActive = replacesAll = 0;
+    redrawWindow(window);
+}
+
+static void typeInField(uint32_t usage, uint32_t modifiers) {
+    char typed[8];
+    if (usage == 0x28 || usage == 0x58) { goToField(); return; }
+    if (usage == 0x29 || usage == 0x2B) { leaveField(); return; }
+    if (replacesAll && (usage == 0x2A || usage == 0x4C || (textForKey(usage, modifiers, typed) == 1 && typed[0] >= ' '))) setField(&field, "");
+    replacesAll = 0;
+    editField(&field, usage, modifiers);
+    redrawWindow(window);
+}
+
+// MARK: - Showing it
+
+static Rectangle arrived;               // the part of the page that is new in the window
+
+static void takePicture(int isWhole) {
+    tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)isWhole, .width = window->width, .height = window->height - TOOLBAR_HEIGHT,
+                                     .share = window->surface.share, .byteOffset = TOOLBAR_HEIGHT * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
+}
+
+static void drawBrowser(Window *shown) {
+    Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
+    if (shown->needsEverything) {
+        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, 0xFFF6F8FB);
+        if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, "No more pages can be opened on this computer.", COLOR_EDGE);
+        takePicture(1);
+    } else {
+        shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
+    }
+    arrived = (Rectangle){ 0, 0, 0, 0 };
+    drawGradient(&shown->surface, 0, 0, shown->width, TOOLBAR_HEIGHT, COLOR_PAPER_RAISED, COLOR_PAPER);
+    fill(&shown->surface, 0, TOOLBAR_HEIGHT - 1, shown->width, 1, COLOR_EDGE);
+    drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused);
+    if (replacesAll && field.text[0]) {
+        int width = textWidth(&smallFont, field.text) + 4;
+        if (width > frame.width - 12) width = frame.width - 12;
+        fill(&shown->surface, frame.x + 7, frame.y + 5, width, frame.height - 10, 0x60264A6E)->cornerRadius = 3;
+    }
+    if (progress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, shown->width * progress / 100, 2, COLOR_ACCENT_WARM);
+}
+
+static void takeNewSize(Window *shown) {
+    tellPage((struct X51WebMessage){ .kind = X51WebSetSize, .width = shown->width, .height = shown->height - TOOLBAR_HEIGHT });
+}
+
+// MARK: - The pointer and the keys
+
+static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    static uint32_t lastPress;
+    static int isHeld, clickCount, pressX, pressY;
+    struct X51WebMessage message = { .x = x, .y = y - TOOLBAR_HEIGHT };
+    if (kind == WindowPointerMoved && (isHeld || y >= TOOLBAR_HEIGHT)) {
+        message.kind = X51WebPointerMoved;
+        message.value = (uint32_t)isHeld;
+    } else if (kind == WindowButtonDown && button == 0) {
+        if (y < TOOLBAR_HEIGHT) { if (x >= FIELD_LEFT) { if (fieldIsActive) { replacesAll = 0; redrawWindow(shown); } else enterField(); } return; }
+        if (fieldIsActive) leaveField();
+        uint32_t now = x51Milliseconds();
+        int isRepeated = now - lastPress < DOUBLE_CLICK_MILLISECONDS && abs(x - pressX) < 5 && abs(y - pressY) < 5;
+        clickCount = isRepeated ? clickCount + 1 : 1;
+        lastPress = now; pressX = x; pressY = y;
+        isHeld = 1;
+        message.kind = X51WebButtonDown;
+        message.value = (uint32_t)clickCount;
+    } else if (kind == WindowButtonUp && button == 0 && isHeld) {
+        isHeld = 0;
+        message.kind = X51WebButtonUp;
+        message.value = (uint32_t)clickCount;
+    } else return;
+    tellPage(message);
+}
+
+static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
+    struct X51WebMessage message = { .kind = X51WebKey, .value = usage, .x = (int32_t)modifiers };
+    if (modifiers & X51_MODIFIER_COMMAND) return;
+    if (fieldIsActive) { typeInField(usage, modifiers); return; }
+    int length = textForKey(usage, modifiers, message.text);
+    if (length == 1) message.textLength = 1;    // the others are keys to the page, not text
+    tellPage(message);
+}
+
+static void scrollPage(Window *shown, int lines) { tellPage((struct X51WebMessage){ .kind = X51WebScroll, .value = (uint32_t)lines }); }
+
+// MARK: - Files from the web, into Downloads
+
+static char downloadPath[X51_LONGEST_PATH], downloadName[96];
+static int download = -1;
+
+static void beginDownload(const char *name) {
+    const char *home = getenv("HOME");
+    char directory[256], shortName[80];
+    snprintf(directory, sizeof directory, "%.200s/Downloads", home ? home : "/Home");
+    mkdir(directory, 0755);
+    while (*name == '.') name++;
+    strlcpy(shortName, *name ? name : "download", sizeof shortName);
+    const char *dot = strrchr(shortName, '.');
+    int stem = dot && dot != shortName ? (int)(dot - shortName) : (int)strlen(shortName);
+    for (int number = 1; number < 1000; number++) {
+        if (number == 1) strlcpy(downloadName, shortName, sizeof downloadName);
+        else snprintf(downloadName, sizeof downloadName, "%.*s %d%s", stem, shortName, number, shortName + stem);
+        snprintf(downloadPath, sizeof downloadPath, "%s/%s", directory, downloadName);
+        download = open(downloadPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (download >= 0 || errno != EEXIST) break;
+    }
+    if (download < 0) showNotice("The file could not be saved", strerror(errno));
+}
+
+static void continueDownload(const struct X51WebMessage *message) {
+    char text[160];
+    if (download < 0) return;
+    int isWritten = write(download, message->text, message->textLength) == (ssize_t)message->textLength;
+    if (isWritten && message->value) return;
+    close(download);
+    download = -1;
+    if (isWritten) snprintf(text, sizeof text, "%s is in Downloads.", downloadName);
+    else { unlink(downloadPath); snprintf(text, sizeof text, "There is no room for %s.", downloadName); }
+    showNotice(isWritten ? "Downloaded" : "The file could not be saved", text);
+}
+
+// MARK: - What the page says
+
+static MenuItem *back, *forward;
+
+static void keepCopiedText(const struct X51WebMessage *message) {
+    static char *text;
+    static size_t length;
+    char *longer = realloc(text, length + message->textLength);
+    if (longer) { text = longer; memcpy(text + length, message->text, message->textLength); length += message->textLength; }
+    if (message->value) return;
+    if (length) copyToClipboard(text, (int)length);
+    free(text);
+    text = NULL;
+    length = 0;
+}
+
+static void answerPage(int choice) { tellPage((struct X51WebMessage){ .kind = X51WebAnswer, .value = choice == 0 }); }
+
+static void setProgress(int percent) {
+    progress = percent;
+    strlcpy(reload->label, percent < 100 ? "Stop" : "Reload", sizeof reload->label);
+    redrawWindow(window);
+}
+
+static void hearPage(const struct X51WebMessage *message) {
+    static const char *const labels[] = { "OK", "Cancel" };
+    char text[X51_LONGEST_PATH];
+    snprintf(text, sizeof text, "%.*s", (int)message->textLength, message->text);
+    switch (message->kind) {
+    case X51WebTitle: retitleWindow(window, text[0] ? text : "Browser"); break;
+    case X51WebAddress:
+        strlcpy(address, strcmp(text, "about:blank") ? text : "", sizeof address);
+        if (!fieldIsActive) setField(&field, address);
+        redrawWindow(window);
+        break;
+    case X51WebProgress: setProgress((int)message->value); break;
+    case X51WebHistory:
+        back->isDisabled = !(message->value & 1);
+        forward->isDisabled = !(message->value & 2);
+        redrawMenu(back->menu);
+        break;
+    case X51WebPictureReady: if (window->isOpen) takePicture(0); break;
+    case X51WebPictureTaken:
+        arrived = unionOf(arrived, (Rectangle){ message->x, message->y + (message->width ? TOOLBAR_HEIGHT : 0), message->width, message->height });
+        if (message->width) redrawWindow(window);
+        break;
+    case X51WebDownload: beginDownload(text); break;
+    case X51WebDownloadData: continueDownload(message); break;
+    case X51WebCopiedText: keepCopiedText(message); break;
+    case X51WebQuestion: askQuestion(message->value ? "The page asks" : "The page says", text, labels, message->value ? 2 : 1, answerPage); break;
+    default: break;
+    }
+}
+
+static void readPage(int descriptor) {
+    for (int count = 0; count < 64 && read(descriptor, &incoming, sizeof incoming) == sizeof incoming; count++) hearPage(&incoming);
+}
+
+// MARK: - The menu and the buttons
+
+static void goBack(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebGoBack }); }
+static void goForward(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebGoForward }); }
+static void loadAgain(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebReload }); }
+static void stopLoading(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebStop }); }
+static void pressBack(Window *shown, Button *button) { goBack(NULL); }
+static void pressForward(Window *shown, Button *button) { goForward(NULL); }
+static void pressReload(Window *shown, Button *button) { if (progress < 100) stopLoading(NULL); else loadAgain(NULL); }
+static void openAnother(MenuItem *item) { launchProgram("/Apps/Browser"); }
+static void chooseAddress(MenuItem *item) { enterField(); }
+static void closeBrowser(MenuItem *item) { closeWindow(window); }
+
+static void edit(MenuItem *item) {
+    if (!fieldIsActive) { tellPage((struct X51WebMessage){ .kind = X51WebEdit, .value = (uint32_t)item->tag }); return; }
+    if (item->tag == X51WebCopy || item->tag == X51WebCut) copyToClipboard(field.text, (int)strlen(field.text));
+    if (item->tag == X51WebCut) setField(&field, "");
+    if (item->tag == X51WebUndo) setField(&field, address);
+    replacesAll = item->tag == X51WebSelectAll || item->tag == X51WebCopy;
+    redrawWindow(window);
+}
+
+static void paste(MenuItem *item) {
+    int length;
+    char *text = readClipboard(&length);
+    if (!text) return;
+    if (fieldIsActive) {
+        char pasted[X51_LONGEST_PATH];
+        snprintf(pasted, sizeof pasted, "%.*s", (int)strcspn(text, "\n") < length ? (int)strcspn(text, "\n") : length, text);
+        if (replacesAll) setField(&field, pasted);
+        else for (const char *from = pasted; *from; from++) {
+            int end = (int)strlen(field.text);
+            if (end + 1 >= (int)sizeof field.text) break;
+            memmove(field.text + field.caret + 1, field.text + field.caret, (size_t)(end - field.caret + 1));
+            field.text[field.caret++] = *from;
+        }
+        replacesAll = 0;
+        redrawWindow(window);
+    } else for (int start = 0; start < length;) {
+        int part = length - start;
+        if (part > (int)sizeof incoming.text) {
+            part = (int)sizeof incoming.text;
+            while (part > 1 && (text[start + part] & 0xC0) == 0x80) part--;    // a letter stays whole
+        }
+        tellPageText(X51WebInsertText, text + start, (size_t)part);
+        start += part;
+    }
+    free(text);
+}
+
+static void prepareMenu(void) {
+    static const struct { const char *title; char key; enum X51WebEditAction action; } edits[] = {
+        { "Undo", 'z', X51WebUndo }, { "Cut", 'x', X51WebCut }, { "Copy", 'c', X51WebCopy }, { "Select All", 'a', X51WebSelectAll }
+    };
+    Menu *menu = createMainMenu("Browser", "Pages of the web."), *pages = addSubmenu(menu, "Page"), *editing = addSubmenu(menu, "Edit");
+    addMenuItem(pages, "New Window", 'n', openAnother);
+    addMenuItem(pages, "Address", 'l', chooseAddress);
+    back = addMenuItem(pages, "Back", '[', goBack);
+    forward = addMenuItem(pages, "Forward", ']', goForward);
+    back->isDisabled = forward->isDisabled = 1;
+    addMenuItem(pages, "Reload", 'r', loadAgain);
+    addMenuItem(pages, "Stop", '.', stopLoading);
+    addMenuItem(pages, "Close", 'w', closeBrowser);
+    for (int index = 0; index < 4; index++) addMenuItem(editing, edits[index].title, edits[index].key, edit)->tag = (int)edits[index].action;
+    addMenuItem(editing, "Paste", 'v', paste);
+    addMenuItem(menu, "Quit", 0, quitProgram);
+    showMainMenu(menu);
+}
+
+int main(int count, char **arguments) {
+    struct X51DisplayInformation display;
+    startApplication("Browser");
+    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    window = createWindow("Browser", (int)display.width * 3 / 4, (int)display.height * 3 / 4, WindowStyleResizable);
+    window->smallestWidth = 360;
+    window->smallestHeight = 240;
+    window->draw = drawBrowser;
+    window->resized = takeNewSize;
+    window->pointerEvent = usePointer;
+    window->keyPressed = pressKey;
+    window->scrolled = scrollPage;
+    window->focusChanged = redrawWindow;
+    addButton(window, 10, 8, 32, 28, "<", pressBack);
+    addButton(window, 46, 8, 32, 28, ">", pressForward);
+    reload = addButton(window, 82, 8, 66, 28, "Reload", pressReload);
+    prepareMenu();
+    page = open("/dev/web", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (page >= 0) {
+        takeNewSize(window);
+        tellPageText(X51WebGo, count > 1 ? arguments[1] : "", count > 1 ? strlen(arguments[1]) : 0);
+        watchDescriptor(page, readPage);
+    }
+    runApplication();
+    return 0;
+}

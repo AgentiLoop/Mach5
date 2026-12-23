@@ -25,6 +25,7 @@
 #define SIGNAL_STORAGE              0x2
 #define SIGNAL_DISPLAY              0x4
 #define SIGNAL_INPUT                0x8
+#define SIGNAL_PORTHOLE             0x10
 
 #define CONSOLE_BASE        0xF0002000u
 #define CONSOLE_TRANSMIT            0x00
@@ -79,6 +80,19 @@
 #define TOUCH_EVENT_VALUE           0x08
 #define TOUCH_NEXT_EVENT            0x0C    // writing drops the first event
 #define TOUCH_INTERRUPT_ENABLE      0x10
+
+#define PORTHOLE_BASE       0xF0006000u
+#define PORTHOLE_PRESENT            0x00
+#define PORTHOLE_MESSAGE_ADDRESS    0x04    // the 4 KB block messages go through
+#define PORTHOLE_OPEN               0x08    // writing a view's number opens, closes, ...
+#define PORTHOLE_CLOSE              0x0C
+#define PORTHOLE_SEND               0x10    // hands the block to the view
+#define PORTHOLE_RECEIVE            0x14    // puts the view's next message in the block
+#define PORTHOLE_RECEIVED           0x18    // 1 if there was one
+#define PORTHOLE_WAITING            0x1C    // a bit for every view with messages
+#define PORTHOLE_INTERRUPT_CAUSES   0x20    // 1: a message came; writing 1 clears
+#define PORTHOLE_INTERRUPT_ENABLE   0x24
+#define PORTHOLE_VIEW_COUNT         16u
 
 static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
     uint32_t value = *(volatile uint32_t *)(base + offset);

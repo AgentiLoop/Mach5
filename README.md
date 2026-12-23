@@ -49,7 +49,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
-* **Apps** (`X51/Apps`): Files, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
+* **Apps** (`X51/Apps`): Files, Browser, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ### Windows
@@ -80,6 +80,13 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * The strip along the bottom of a folder window is the volume's history: a dot for every layer and one for now. Click one to see the folder as it was. A red mark means the file is gone today, an amber one that it has changed. Drag a file out, or choose Bring Back, to have it again.
 * Layers > Keep Layer keeps the whole volume as it is at that moment, up to ten times.
 * `open` opens a file or folder from any shell.
+
+### Browser
+
+* Web pages in an X51 window: an address field that also searches, Back, Forward, Reload, links, forms, copy and paste. Files are saved in `/Home/Downloads` (up to 64 MB).
+* X51 has no web engine and no network of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page in a hidden window (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets the picture. The window, its controls and its menus are X51's.
+* Only web addresses open; the Mac's files are out of reach. There are no tabs, a link that wants a new window opens in the same one, and files cannot be uploaded.
+* The pop-up menus inside pages (`PageScripts.swift`) come from MacXT's GuestBrowserHost, under the MIT licence in `Sources/Mach5Web/LICENSE-GuestBrowserHost`.
 
 ### Editor and Settings
 

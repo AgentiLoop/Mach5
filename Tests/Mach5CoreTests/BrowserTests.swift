@@ -1,0 +1,268 @@
+import AppKit
+import Network
+import XCTest
+@testable import Mach5Core
+@testable import Mach5Web
+
+/// The Browser: with a page made up by the test, and with a real one from a small web server.
+final class BrowserTests: DesktopTestCase {
+    /// The window's address and page, from the window's corner.
+    private let toolbar = 32 + 44
+
+    private func startBrowser(_ address: String, _ computer: Mach5Computer) throws {
+        try computer.typeOnKeyboard("/Apps/Browser '\(address)' &\n")
+        try computer.run(Mach5Computer.coreFrequency)
+    }
+
+    /// The topmost window that is not one of the first three programs'.
+    private func browser(_ computer: Mach5Computer) throws -> ListedWindow {
+        try XCTUnwrap(try windows(computer).first { !["Clock", "Monitor", "Terminal"].contains($0.title) }, "there is no Browser")
+    }
+
+    // MARK: A page made up by the test
+
+    func testThePictureKeysAndClicksGoThroughThePorthole() throws {
+        let computer = try startedComputer()
+        var views: [PortholeView] = [], heard: [PortholeMessage] = [], closed = 0
+        computer.porthole.onOpen = { view in
+            views.append(view)
+            view.onMessage = { heard.append($0) }
+            view.onClose = { closed += 1 }
+        }
+        try startBrowser("example.org", computer)
+        let window = try browser(computer), width = window.width, height = window.height - toolbar
+        XCTAssertEqual(views.count, 1)
+        XCTAssertEqual(heard.first?.kind, .setSize)
+        XCTAssertEqual([heard.last { $0.kind == .setSize }?.width, heard.last { $0.kind == .setSize }?.height], [width, height])
+        XCTAssertEqual(heard.first { $0.kind == .go }?.text, "example.org")
+
+        // A picture where every pixel tells its place, then a change of a few of them.
+        var pixels: [UInt8] = []
+        for y in 0..<height { for x in 0..<width { pixels += [0xFF, UInt8(x & 255), UInt8(y & 255), 77] as [UInt8] } }
+        func shown() -> [UInt8] { part(picture(computer), x: window.x + 40, y: window.y + toolbar + 60, width: 500, height: 300) }
+        func wanted() -> [UInt8] {
+            var result: [UInt8] = []
+            for row in 60..<360 { result += pixels[(row * width + 40) * 4 ..< (row * width + 540) * 4] }
+            return result
+        }
+        /// The first few places, in the page, where the colors are not the same.
+        func differences(_ one: [UInt8], _ other: [UInt8]) -> [String] {
+            guard one.count == other.count else { return ["\(one.count) bytes, not \(other.count)"] }
+            let places = (0..<one.count / 4).filter { index in (1...3).contains { one[index * 4 + $0] != other[index * 4 + $0] } }
+            return places.prefix(4).map { "\(40 + $0 % 500),\(60 + $0 / 500): \(one[$0 * 4 + 1 ..< $0 * 4 + 4]) not \(other[$0 * 4 + 1 ..< $0 * 4 + 4])" } + (places.count > 4 ? ["\(places.count) in all"] : [])
+        }
+        computer.input.movePointer(x: 2, y: 790) // out of the picture
+        XCTAssertTrue(views[0].show(pixels, width: width, height: height))
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertEqual(differences(shown(), wanted()), [])
+        for place in [(100, 100), (101, 100), (300, 222)] { let index = (place.1 * width + place.0) * 4 + 1; pixels[index] ^= 0xFF }
+        XCTAssertTrue(views[0].show(pixels, width: width, height: height))
+        XCTAssertFalse(views[0].show(pixels, width: width, height: height), "the same picture was news")
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertEqual(differences(shown(), wanted()), [])
+
+        views[0].post(PortholeMessage(.title, body: Data("A page".utf8)))
+        views[0].post(PortholeMessage(.address, body: Data("https://example.org/first".utf8)))
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertEqual(try browser(computer).title, "A page")
+
+        heard.removeAll()
+        try doubleClick((window.x + 200, window.y + toolbar + 90), computer)
+        XCTAssertEqual(heard.filter { $0.kind == .buttonDown }.map { [$0.x, $0.y, Int($0.value)] }, [[200, 90, 1], [200, 90, 2]])
+        XCTAssertEqual(heard.filter { $0.kind == .buttonUp }.count, 2)
+        try computer.typeOnKeyboard("aB")
+        XCTAssertEqual(heard.filter { $0.kind == .key }.map(\.text), ["a", "B"])
+        computer.input.scroll(lines: 5)
+        try computer.run(Mach5Computer.coreFrequency / 10)
+        XCTAssertEqual(heard.last?.kind, .scroll)
+        XCTAssertEqual(heard.last?.value, 5)
+
+        // The address: the first letter replaces it, Escape brings it back.
+        heard.removeAll()
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("mach5.test/x\n")
+        try computer.run(Mach5Computer.coreFrequency / 10)
+        XCTAssertEqual(heard.map(\.kind), [.go])
+        XCTAssertEqual(heard.first?.text, "mach5.test/x")
+
+        // Text both ways, longer than one message.
+        let long = String(repeating: "0123456789", count: 1000)
+        views[0].post(.copiedText, parts: Data(long.utf8))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        heard.removeAll()
+        try press(0x19, command: true, computer)
+        XCTAssertEqual(heard.filter { $0.kind == .insertText }.map(\.text).joined(), long)
+
+        // A program that is killed takes its page along, and so does a restart.
+        XCTAssertEqual(closed, 0)
+        try press(0x1A, command: true, computer)
+        XCTAssertEqual(closed, 1)
+        try click(self.window("Terminal", computer).handle, computer)
+        try startBrowser("again", computer)
+        XCTAssertEqual(views.count, 2)
+        let line = try output(of: "ps | grep Browser", computer).split(separator: "\n").first { $0.contains("asleep") }
+        _ = try output(of: "kill -9 \(try XCTUnwrap(line?.split(separator: " ").first))", computer)
+        XCTAssertEqual(closed, 2)
+    }
+
+    func testABoardWithoutAPortholeSaysSo() throws {
+        let computer = try startedComputer()
+        let said = try output(of: "cat /dev/web", computer)
+        XCTAssertTrue(said.contains("/dev/web: Device error"), said)
+        try startBrowser("example.org", computer)
+        XCTAssertEqual(try browser(computer).title, "Browser")
+    }
+
+    func testAddresses() {
+        func text(_ typed: String) -> String? { WebPages.address(typed)?.absoluteString }
+        XCTAssertEqual(text("example.org/a"), "https://example.org/a")
+        XCTAssertEqual(text(" http://example.org "), "http://example.org")
+        XCTAssertEqual(text("power pc 750"), "https://duckduckgo.com/?q=power%20pc%20750")
+        XCTAssertEqual(text("powerpc"), "https://duckduckgo.com/?q=powerpc")
+        XCTAssertEqual(text(""), WebPages.home)
+        // This Mac's files are out of reach.
+        for typed in ["file:///etc/passwd", "FILE:///etc/passwd", "/etc/passwd"] { XCTAssertTrue(text(typed)?.hasPrefix("https://duckduckgo.com/?q=") == true, typed) }
+        XCTAssertEqual(WebPages.plain("Caf\u{E9} \u{201C}x\u{201D}\n\u{2014}"), "Cafe \"x\" -")
+    }
+
+    // MARK: A real page
+
+    private static let page = """
+        <!DOCTYPE html><title>Start</title>
+        <style>body { margin: 0; font: 16px sans-serif; height: 5000px } body > * { position: absolute; left: 20px; width: 200px; height: 30px; box-sizing: border-box }</style>
+        <button style="top: 20px" onclick="document.title = 'Clicked'">Button</button>
+        <input style="top: 70px" id="line" oninput="document.title = 'Typed ' + value">
+        <select style="top: 120px" onchange="document.title = 'Chose ' + value"><option>one<option>two<option>three</select>
+        <button style="top: 170px" onclick="document.title = confirm('Really?') ? 'Yes' : 'No'">Question</button>
+        <a style="top: 220px" href="/file" download>File</a>
+        <a style="top: 270px" href="/other" target="_blank">Other</a>
+        <div style="top: 320px" onmouseenter="document.title = 'Over'">Hover</div>
+        <a style="top: 370px" href="file:///etc/passwd">Secret</a>
+        <script>addEventListener('scroll', () => document.title = 'Scrolled ' + scrollY)</script>
+        """
+    private static let file = Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 * 7 + $0 >> 8) })
+
+    /// Answers every request with one of a few things.
+    private func startServer() throws -> (listener: NWListener, address: String) {
+        let listener = try NWListener(using: .tcp, on: .any), queue = DispatchQueue(label: "server"), isReady = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { isReady.signal() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? "/"
+                let (kind, body): (String, Data) = switch path {
+                case "/file": ("application/octet-stream\r\nContent-Disposition: attachment; filename=\"some file.bin\"", Self.file)
+                case "/other": ("text/html", Data("<title>Other page</title>".utf8))
+                default: ("text/html; charset=utf-8", Data(Self.page.utf8))
+                }
+                let head = Data("HTTP/1.1 200 OK\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+                connection.send(content: head + body, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        XCTAssertEqual(isReady.wait(timeout: .now() + 5), .success)
+        return (listener, "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)/")
+    }
+
+    /// Lets the machine and this Mac's web engine work side by side until something is so.
+    private func wait(_ what: String, _ computer: Mach5Computer, seconds: Double = 15, until isSo: () throws -> Bool) throws {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            for _ in 0..<10 {
+                try computer.run(Mach5Computer.coreFrequency / 100)
+                _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+            }
+            if try isSo() { return }
+        }
+        XCTFail("\(what); the windows: \(try windows(computer).map(\.title))")
+    }
+
+    /// Clicks, and gives the page time to notice: the machine alone would be done before this Mac's run loop has turned.
+    private func use(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
+        try click(place, computer)
+        try letPass(0.4, computer)
+    }
+    private func letPass(_ seconds: Double, _ computer: Mach5Computer) throws {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            try computer.run(Mach5Computer.coreFrequency / 100)
+            _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+    }
+
+    func testARealPageIsUsedLikeAnyOther() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, remembersVisits: false)
+        try startBrowser(address, computer)
+        func has(_ title: String) throws -> Bool { try windows(computer).contains { $0.title == title } }
+        func waitFor(_ title: String) throws { try wait("no window \(title)", computer) { try has(title) } }
+        try waitFor("Start")
+        let window = try browser(computer)
+        func place(_ y: Int) -> (x: Int, y: Int) { (window.x + 60, window.y + toolbar + y + 15) }
+        try wait("the page is blank", computer) { Set(self.part(self.picture(computer), x: window.x + 20, y: window.y + self.toolbar + 20, width: 200, height: 200)).count > 10 }
+
+        try use(place(20), computer)
+        try waitFor("Clicked")
+        try use(place(70), computer)
+        try computer.typeOnKeyboard("ab Cd!")
+        try waitFor("Typed ab Cd!")
+        try press(0x2A, computer)
+        try waitFor("Typed ab Cd")
+
+        // Cut here, paste twice.
+        try press(0x04, command: true, computer)
+        try press(0x1B, command: true, computer)
+        try waitFor("Typed")
+        try press(0x19, command: true, computer)
+        try press(0x19, command: true, computer)
+        try waitFor("Typed ab Cdab Cd")
+
+        computer.input.movePointer(x: place(320).x, y: place(320).y)
+        try waitFor("Over")
+
+        // The list opens below the field; the third row.
+        try use(place(120), computer)
+        try use((place(120).x, place(120).y + 15 + 28), computer)
+        try wait("nothing was chosen", computer) { try self.windows(computer).contains { $0.title.hasPrefix("Chose") } }
+
+        for (button, title) in [(0, "Yes"), (1, "No")] {
+            try use(place(170), computer)
+            try wait("no question", computer) { try self.windows(computer).contains { $0.y == 250 && $0.title == "Browser" } }
+            let question = try self.window("Browser", computer)
+            try use((question.right - 18 - (2 - button) * 110 + 60, question.y + 32 + 87), computer)
+            try waitFor(title)
+        }
+
+        try use(place(370), computer)
+        try use(place(220), computer)
+        try wait("nothing was downloaded", computer) { try has("Browser") }
+        XCTAssertEqual(try output(of: "wc -c '/Home/Downloads/some file.bin'", computer).split(separator: "\n").last?.split(separator: " ").first, "20000")
+        try press(0x29, computer)
+        XCTAssertTrue(try has("No"), "a page of this Mac's files was opened")
+
+        computer.input.movePointer(x: place(320).x, y: place(420).y)
+        try wait("nothing before the wheel", computer, seconds: 1) { true }
+        computer.input.scroll(lines: 10)
+        try wait("nothing scrolled", computer) { try self.windows(computer).contains { $0.title.hasPrefix("Scrolled") } }
+        computer.input.scroll(lines: -20)
+        try waitFor("Scrolled 0")
+
+        // On to another page and back.
+        try use(place(270), computer)
+        try waitFor("Other page")
+        try press(0x2F, command: true, computer)
+        try wait("no way back", computer) { try !has("Other page") && !has("Browser") }
+        let first = try browser(computer).title // WebKit may keep the page as it was left
+
+        // The page is as large as the window.
+        try computer.dragPointer(from: (window.right - 6, window.bottom - 6), to: (window.right - 206, window.bottom - 106))
+        try wait("the smaller page is blank", computer) { Set(self.part(self.picture(computer), x: window.x + 20, y: window.y + self.toolbar + 20, width: 200, height: 200)).count > 10 }
+        XCTAssertEqual(try self.window(first, computer).width, window.width - 200)
+
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+}
