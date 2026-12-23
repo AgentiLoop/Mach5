@@ -243,7 +243,7 @@ static int continueLoad(Load *load) {
 // MARK: - The page
 
 static const char startPage[] =
-    "<!DOCTYPE html><title>Start</title><style>body{max-width:560px;margin:60px auto;padding:0 20px;line-height:1.5;color:#1b2433;background:#f6f8fb}"
+    "<!DOCTYPE html><title>Start</title><style>body{font-family:system-ui;max-width:560px;margin:60px auto;padding:0 20px;line-height:1.5;color:#1b2433;background:#f6f8fb}"
     "h1{margin-bottom:0}.quiet{color:#67758a}.card{background:#fff;border:1px solid #d5dbe5;border-radius:8px;padding:2px 20px;margin:24px 0}</style>"
     "<h1>StrataSphere</h1><p class=quiet>This page was laid out and drawn by X51 itself.</p>"
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
@@ -527,7 +527,7 @@ static void addEscaped(Buffer *text, const char *added) {
 static void showFailure(int status, const char *problem) {
     Buffer text = { 0 };
     const char *reason = problem[0] ? problem : status == -X51ErrorNotFound ? "There is nothing of that name." : status < 0 ? strerror(-status) : "The server sent nothing.";
-    static const char head[] = "<!DOCTYPE html><title>Not found</title><body style=\"margin:80px;color:#1b2433;background:#f6f8fb\"><h2>This page did not open</h2><p>";
+    static const char head[] = "<!DOCTYPE html><title>Not found</title><body style=\"font-family:system-ui;margin:80px;color:#1b2433;background:#f6f8fb\"><h2>This page did not open</h2><p>";
     addToBuffer(&text, head, strlen(head));
     addEscaped(&text, reason);
     addToBuffer(&text, "<p style=\"color:#67758a\">", 25);
@@ -628,6 +628,14 @@ static void saveFile(Load *load) {
     download.sent = 0;
     download.bytes = load->bytes;
     memset(&load->bytes, 0, sizeof load->bytes);
+}
+
+// A page's own fonts, as soon as something on it is written in them.
+static void fetchFonts(void) {
+    if (!document || isStopped) return;
+    if (takeFonts(document) && !layoutTime) layoutTime = x51Milliseconds() | 1;
+    beginFonts(document);
+    for (WebFont *font = document->fonts; font; font = font->next) if (font->state == FontLoading && font->source.state == FileWanted && !startLoad(&(Wish){ .address = font->source.address, .from = history[visit].address, .file = &font->source })) return;
 }
 
 static void finishFile(Load *load) {
@@ -1660,7 +1668,7 @@ static void run(uint32_t limit) {
             hear(&message);
             continue;
         }
-        if (browser >= 0) fetchPictures();
+        if (browser >= 0) { fetchFonts(); fetchPictures(); }
         fetchForScripts();
         int pause = serveScripts();
         if (wanted.what != WantNothing || firstHeard) continue;

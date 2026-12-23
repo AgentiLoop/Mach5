@@ -28,7 +28,6 @@ unsigned nextCharacter(const char **text);                  // of UTF-8; what is
 int isAmong(const char *word, const char *words);           // words with spaces between
 int isSameWord(const char *left, const char *right);        // large and small letters are the same
 int isBlank(char character);                                // the spaces HTML and CSS know
-const char *splitLetters(Pool *pool, const char *text);      // two for one that Meridian does not have, as ae
 // For titles: Meridian's fonts have only ASCII. Ends with a zero byte.
 void writePlainText(const char *text, char *plain, size_t capacity);
 
@@ -110,8 +109,6 @@ typedef struct Node {
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
     double density;                 // pixels of that to one of the page
-    Image *backdrop;                // behind its contents
-    Image *mask;                    // through which its background is seen, or NULL
     double scrolled, scrollRange;   // how far its contents are moved up, and can be
     struct Control *control;        // what can be typed or chosen in it; NULL: nothing
     // For scripts:
@@ -140,6 +137,31 @@ typedef struct SheetSource {
     struct SheetSource *next;
 } SheetSource;
 
+typedef struct ScriptFile {
+    const char *address;
+    enum { FileWanted, FileLoading, FileHere, FileFailed } state;
+    int tries;
+    char *text;
+    size_t length;
+    struct ScriptFile *next;
+} ScriptFile;
+
+// A font a style sheet says where to get, and for which letters.
+enum FontState { FontUnused, FontWanted, FontLoading, FontHere, FontFailed };
+#define FONT_ADDRESS_LIMIT 4
+typedef struct WebFont {
+    const char *family;             // in small letters
+    int leastWeight, mostWeight, isItalic;
+    const char *addresses[FONT_ADDRESS_LIMIT];      // the first that can be used is
+    int addressCount, tried;
+    unsigned (*ranges)[2];
+    int rangeCount;                 // 0: all
+    enum FontState state;
+    ScriptFile source;              // as it comes
+    struct FontFile *file;          // once it is here
+    struct WebFont *next;
+} WebFont;
+
 #define NAME_BUCKETS 512
 // What has changed about an element: something its own style is made from, a class, an id or an
 // attribute with that name, what is in it, or anything, also for what comes after it.
@@ -157,6 +179,9 @@ typedef struct Document {
     const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
+    WebFont *fonts;
+    int isOld;                      // it does not say it is HTML; some things are as they once were
+    unsigned fontChange;            // counts how often there were others
     Image *drawings;                // of the <svg> elements in it
     int isDrawing;                  // it is the file of one
     struct Control *controls;       // in their order
@@ -293,8 +318,13 @@ void freeJar(Jar *jar);
 
 // So many pixels and so much of the room there is, together.
 typedef struct { double pixels, percent; int isAuto; } Length;
-typedef struct { double size; int isBold, isItalic, isFixed; } FontChoice;
-typedef struct { double width; uint32_t color; int isShown, hasColor; } Edge;   // without a color it is the text's
+typedef struct { double size; int weight, isItalic, family; unsigned scale; } FontChoice;     // family: of familyNumber
+#define FONT_EXACT 1                // scale: its size was said in pixels
+#define FONT_SMALL 2                // it is smaller as it is the usual one for programs
+#define FAMILY_SYSTEM 1
+#define FAMILY_FIXED 2
+enum LineKind { LineSolid, LineDashed, LineDotted, LineDouble, LineGroove, LineRidge, LineInset, LineOutset };
+typedef struct { double width; uint32_t color; int isShown, hasColor; enum LineKind line; } Edge;   // without a color it is the text's
 
 // How an element stands among the others, and what is in it among itself.
 enum Display { DisplayInline, DisplayBlock, DisplayInlineBlock, DisplayListItem, DisplayContents, DisplayNone,
@@ -307,7 +337,7 @@ enum FloatSide { FloatNone, FloatLeft, FloatRight };
 #define OVERFLOW_HIDDEN 1
 #define OVERFLOW_SCROLLED 2         // by the user, where its height is limited
 enum Side { SideTop, SideRight, SideBottom, SideLeft };
-enum TextAlign { AlignLeft, AlignCenter, AlignRight };
+enum TextAlign { AlignLeft, AlignCenter, AlignRight, AlignStart };
 enum WhiteSpace { SpaceNormal, SpaceNoWrap, SpacePre, SpacePreWrap, SpacePreLine };
 enum TextCase { CaseAsIs, CaseUpper, CaseLower, CaseCapitals };
 enum ListStyle { ListDisc, ListCircle, ListSquare, ListDecimal, ListLowerLetters, ListUpperLetters, ListLowerRoman, ListUpperRoman, ListNone };
@@ -323,23 +353,44 @@ typedef struct { Track *tracks; int count; } Tracks;
 typedef struct { int start, end, span; } Lines;     // from 1, or from the end if negative; 0: not said
 
 // Colors that go over into each other, along a line or outwards from a point.
-#define STOP_LIMIT 10
+#define STOP_LIMIT 32
+enum GradientKind { GradientLine, GradientRound, GradientTurning };
+enum GradientExtent { ExtentFarthestCorner, ExtentClosestSide, ExtentFarthestSide, ExtentClosestCorner };
 typedef struct {
-    int isRound, isRepeated, count;
+    enum GradientKind kind;
+    int isRepeated, count, isCircle, hasReach;
+    enum GradientExtent extent;     // of a round one, unless it says how large it is
+    Length reach[2];
     double angle;                   // in degrees, 0 is upwards and 90 to the right; negative: to the corner -1 right above, -2 right below, -3 left below, -4 left above
     Length center[2];
     struct { uint32_t color; Length place; } stops[STOP_LIMIT];     // auto: evenly between the others
 } Gradient;
 
-// What is behind an element's contents besides its color.
+// The pictures behind an element's contents, or those its contents are seen through.
+enum BoxKind { BoxBorder, BoxPadding, BoxContent, BoxText };
 typedef struct {
     const Gradient *gradient;       // or NULL
-    int isGradientAbove;            // the picture
     const char *picture, *base;     // a picture's address, and what that begins from
+    struct Image *image;            // it, once laid out
     Length place[2], size[2];       // percent: of the room that is left
     enum { FitOwnSize, FitCover, FitContain } fit;
     unsigned repeat;                // 1: across, 2: down
+    enum BoxKind clip, origin;      // where it is seen, and what its place is in
+    enum { JoinsAll, JoinsWithout, JoinsInside, JoinsApart } joins;     // of a mask: how it goes together with those below
 } Backdrop;
+typedef struct { Backdrop *list; int count; } Backdrops;        // the uppermost is first
+
+typedef struct Shadow { double x, y, softness, spread; uint32_t color; int hasColor, isInside; struct Shadow *next; } Shadow;
+enum FilterKind { FilterBlur, FilterBrightness, FilterContrast, FilterGray, FilterInvert, FilterSaturate, FilterSepia, FilterTurn, FilterOpacity, FilterShadow };
+typedef struct Filter { enum FilterKind kind; double amount, x, y; uint32_t color; struct Filter *next; } Filter;
+#define CLIP_POINT_LIMIT 64
+typedef struct {
+    enum { ClipPolygon, ClipInset, ClipRound } kind;
+    enum BoxKind box;
+    int count, isEvenOdd, isCircle, reachKind[2];   // reachKind: 0 its size, 1 to the closest side, 2 to the farthest
+    Length inset[4], radius[4], center[2], reach[2];
+    Length points[][2];
+} ClipShape;
 enum ObjectFit { FitFill, FitInside, FitAround, FitAsIs, FitSmaller };
 
 // How shapes of a drawing are painted. What is in an element gets all of it from it.
@@ -377,6 +428,7 @@ typedef struct Style {
     enum ListStyle listStyle;
     int isHidden;
     unsigned decoration;
+    int isRightToLeft;
     Customs *customs;
     int alignsBlocks;               // textAlign is for blocks too, as in <center>
     int collapsesBorders;           // of a table's cells
@@ -388,8 +440,12 @@ typedef struct Style {
     enum Position position;
     enum VerticalAlign verticalAlign;
     uint32_t background;
-    Backdrop backdrop;
-    const Backdrop *mask;           // or NULL; in a drawing its picture is #id
+    Backdrops backdrop, mask;       // in a drawing the picture of a mask is #id
+    const Shadow *shadows, *textShadows;
+    const ClipShape *clipShape;     // or NULL
+    const Filter *filters[2];       // of it, and of what is behind it
+    Edge outline;
+    double outlineOffset;
     const char *cut;                // clip-path: #id, or NULL
     const char *filter;             // #id, or NULL
     const char *turn;               // transform, as it was written, or NULL
@@ -400,7 +456,7 @@ typedef struct Style {
     double ratio;                   // of width to height; 0: none
     Length margin[4], padding[4], offsets[4];
     Edge borders[4];
-    Length radius;
+    Length radius[4], radiusDown[4];    // left above, right above, right below, left below; across and down
     Length width, height, leastWidth, mostWidth, leastHeight, mostHeight;   // auto: no limit
     int isBorderBox, overflow;
     double opacity;
@@ -448,18 +504,40 @@ double widthFromSizes(const char *sizes);
 // MARK: Letters (Glyphs.c)
 
 // Everything is measured in points; a picture has `scale` pixels to one each way.
+typedef struct Letter { const struct Face *face; unsigned glyph, character; double advance, shift; int isJoined; } Letter;    // face NULL: there is nothing to see
+// The next one of a text that begins at `start`: often a character, but it can be several that are one picture.
+void nextLetter(const FontChoice *font, const char *start, const char **text, const char *end, Letter *letter);
+void placeLetters(const FontChoice *font, double spacing, const char *text, int length, void (*take)(void *context, const Letter *letter, double x), void *context);
 double advanceOf(const FontChoice *font, unsigned character);
 double widthOfText(const FontChoice *font, double letterSpacing, const char *text, int length);
 double ascentOf(const FontChoice *font);
 double descentOf(const FontChoice *font);
+double fineAscent(const FontChoice *font);
+double lineGapOf(const FontChoice *font);
+void reachOfText(const FontChoice *font, const char *text, int length, double *above, double *below);
+int isFixedFont(const FontChoice *font);
+int isRightToLeft(unsigned character);
+int isWordRightToLeft(const char *text, int length);
+int familyNumber(const char *names);            // of a list as in font-family
+const char *familyNamed(int number);
+void useFonts(Document *document);              // whose own fonts count from now on; NULL: nobody's
+int beginFonts(Document *document);             // those that are wanted get a source to be fetched; how many
+int takeFonts(Document *document);              // reads those whose source is here; whether there are others now
+void freeFonts(Document *document);
+void useFontFolder(const char *folder);
 typedef struct Glyph {
-    uint64_t key;
+    int isMade, face, size;
+    unsigned glyph;
+    uint32_t look;
     int left, top, width, height;       // in pixels, from the place on the baseline where it is written
     uint8_t *coverage;
+    uint32_t *colors;                   // instead, of a picture; premultiplied
 } Glyph;
 // The lines a letter is made of, in points from its place on the baseline; how many. `pen`: how thick they are.
-int linesOfLetter(const FontChoice *font, unsigned character, double (*lines)[4], int limit, double *pen);
-const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale);   // until the next is asked for
+typedef struct { float fromX, fromY, toX, toY; } LetterLine;
+typedef struct { LetterLine *list; int count; } LetterLines;
+int linesOfLetter(const FontChoice *font, const Letter *letter, LetterLines *lines, double *pen);    // pen 0: they go around it. To be freed.
+const Glyph *glyphFor(const FontChoice *font, const Letter *letter, int scale, int part, uint32_t color);   // until the next is asked for; `part` quarters of a pixel further right
 
 // MARK: Layout (Layout.c)
 
@@ -489,13 +567,15 @@ typedef struct Item {
     int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
-typedef struct Veil { int first, end; double opacity; } Veil;    // items that are seen through as if they were one picture
+// Items that are drawn as if they were one picture, of which less is seen, or something else is made.
+typedef struct Veil { int first, end; double opacity; Node *node; } Veil;    // node: whose mask or filters they have, or NULL
 typedef struct Page {
     Item *items;
     int count;
     Veil *veils;                    // by where they begin; one is in another or beside it
     int veilCount;
     double width, height;
+    Document *document;
     uint32_t background;
     Node *backdrop;                 // whose picture is behind all of it, or NULL
     const Node *focus;              // what keys go to, or NULL
@@ -552,14 +632,6 @@ void paintChoices(const ChoiceList *list, const Picture *picture);
 // MARK: Scripts (Script.c, and Page.js, which is JavaScript itself)
 
 // Something a script is made of that comes from elsewhere. Whoever has the page fetches those that are wanted.
-typedef struct ScriptFile {
-    const char *address;
-    enum { FileWanted, FileLoading, FileHere, FileFailed } state;
-    int tries;
-    char *text;
-    size_t length;
-    struct ScriptFile *next;
-} ScriptFile;
 
 typedef struct {
     int number;                         // to answer it by

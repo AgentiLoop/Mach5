@@ -22,8 +22,9 @@ TextPlace textPlaceAt(const Page *page, double x, double y, double scroll) {
     const char *text = nearest->text, *end = text + nearest->length;
     while (text < end) {
         const char *before = text;
-        unsigned character = nextCharacter(&text);
-        double advance = character == '\t' ? 8 * advanceOf(&nearest->style->font, ' ') : advanceOf(&nearest->style->font, character) + nearest->style->letterSpacing;
+        Letter letter;
+        nextLetter(&nearest->style->font, nearest->text, &text, end, &letter);
+        double advance = letter.advance + nearest->style->letterSpacing;
         if (x < here + advance / 2) return (TextPlace){ nearest->number, (int)(before - nearest->text) };
         here += advance;
     }

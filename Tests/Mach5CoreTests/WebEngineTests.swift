@@ -609,6 +609,60 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 
+    // MARK: Fonts and pictures behind things
+
+    /// With the fonts X51 has for web pages. Everything here is what WebKit says or shows.
+    private func withFonts(_ body: () throws -> Void) rethrows {
+        useFontFolder(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Files/System/Fonts").path)
+        defer { useFontFolder("/none") }
+        try body()
+    }
+
+    func testTextIsAsWideAsInOtherBrowsers() throws {
+        let text = "The quick brown fox jumps over the lazy dog 0123456789"
+        withFonts {
+            for (family, weight, width, height) in [("Helvetica", 400, 410.0, 18.0), ("Helvetica", 700, 435.7, 18), ("Times", 400, 376.4, 18), ("Georgia", 400, 406.3, 19), ("Georgia", 700, 468.9, 19), ("monospace", 400, 518.5, 18), ("system-ui", 400, 421.0, 19), ("system-ui", 700, 447.8, 19)] {
+                var font = FontChoice(size: 16, weight: Int32(weight), isItalic: 0, family: familyNumber(family), scale: 0)
+                XCTAssertEqual(widthOfText(&font, 0, text, Int32(text.utf8.count)), width, accuracy: 2.5, "\(family) \(weight)")
+                XCTAssertEqual(ascentOf(&font) + descentOf(&font) + lineGapOf(&font), height, family)
+            }
+        }
+    }
+
+    func testPicturesAreOneLetterAndOtherScriptsAreThere() throws {
+        try withFonts {
+            var font = FontChoice(size: 16, weight: 400, isItalic: 0, family: 0, scale: 0)
+            for (text, width) in [("\u{1F600}", 21.0), ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 21), ("\u{1F1FA}\u{1F1F8}", 21), ("\u{1F44D}\u{1F3FD}", 21), ("1\u{FE0F}\u{20E3}", 21), ("\u{8BE5}\u{57DF}", 32)] {
+                XCTAssertEqual(widthOfText(&font, 0, text, Int32(text.utf8.count)), width, accuracy: 0.6, text)
+            }
+            // A face is yellow, whatever the color of the text; and a line can end between any two signs.
+            let page = LaidOut("<body style='margin:0;font-size:40px'><p style='margin:0;color:#00f'>\u{1F600}</p><p style='margin:0;font-size:16px;width:50px'>\u{8BE5}\u{57DF}\u{540D}\u{4EC5}\u{3002}</p>")
+            let middle = try XCTUnwrap(page.picture(height: 200)[600 * 14 + 20 ..< 600 * 14 + 21].first)
+            XCTAssertGreaterThan(middle >> 16 & 255, 200); XCTAssertGreaterThan(middle >> 8 & 255, 130); XCTAssertLessThan(middle & 255, 120)
+            XCTAssertEqual(page.lines, ["\u{1F600}", "\u{8BE5} \u{57DF} \u{540D}", "\u{4EC5}\u{3002}"].map { $0 }, "\(page.lines)")
+        }
+    }
+
+    func testGradientsMasksAndShapes() {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>div{position:absolute;top:0;width:100px;height:100px}.g{background:linear-gradient(#f00,#f00)}</style>
+            <div style='left:0;background:#0000ff;mask-image:linear-gradient(90deg,#000 50%,transparent 50%)'></div>
+            <div class=g style='left:100px;clip-path:circle(30px)'></div>
+            <div style='left:200px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 5px #0f0'></div>
+            <div style='left:300px;background:radial-gradient(#00f 20px,transparent 20px) 0 0/50px 50px,#ff0'></div>
+            <div style='left:400px;width:0;height:0;border:50px solid transparent;border-bottom-color:#f0f'></div>
+            <div style='left:500px;background:linear-gradient(#fff,#fff) padding-box,linear-gradient(#f00,#00f) border-box;border:10px solid transparent;box-sizing:border-box'></div>
+            """)
+        let picture = page.picture(height: 200)
+        func at(_ x: Int, _ y: Int) -> UInt32 { picture[600 * y + x] & 0xFFFFFF }
+        XCTAssertEqual([at(20, 50), at(80, 50)], [0x0000FF, 0xFFFFFF])
+        XCTAssertEqual([at(150, 50), at(105, 5), at(125, 50), at(115, 50)], [0xFF0000, 0xFFFFFF, 0xFF0000, 0xFFFFFF])
+        XCTAssertEqual([at(203, 3), at(250, 102), at(250, 50)], [0xFFFFFF, 0x00FF00, 0xFFFFFF])
+        XCTAssertEqual([at(325, 25), at(375, 75), at(301, 1), at(350, 50)], [0x0000FF, 0x0000FF, 0xFFFF00, 0xFFFF00])
+        XCTAssertEqual([at(450, 80), at(450, 20), at(405, 60)], [0xFF00FF, 0xFFFFFF, 0xFFFFFF])
+        XCTAssertEqual(at(550, 50), 0xFFFFFF); XCTAssertGreaterThan(at(550, 2) >> 16, 0xF0); XCTAssertGreaterThan(at(550, 97) & 255, 0xF0)
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.

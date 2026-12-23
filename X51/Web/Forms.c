@@ -37,7 +37,7 @@ static const char *textIn(Document *document, Node *node) {
         if (!isBlank(*from)) addToBuffer(&text, from, 1); else if (text.length && text.bytes[text.length - 1] != ' ') addToBuffer(&text, " ", 1);
     }
     while (text.length && text.bytes[text.length - 1] == ' ') text.length--;
-    const char *copy = splitLetters(&document->pool, copyToPool(&document->pool, text.bytes, text.length));
+    const char *copy = copyToPool(&document->pool, text.bytes, text.length);
     freeBuffer(&text);
     return copy;
 }
@@ -353,7 +353,7 @@ void fieldLineAt(const Item *item, int from, FieldLine *line) {
 }
 
 double fieldLineHeight(const Style *style) {
-    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font);
+    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font) + lineGapOf(&style->font);
     return style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100;
 }
 
@@ -438,7 +438,7 @@ void sizeOfField(const Node *node, double *width, double *height) {
     const Control *control = node->control;
     const Style *style = node->style;
     const char *columns = attributeOf(node, control->kind == ControlArea ? "cols" : "size"), *rows = attributeOf(node, "rows");
-    double letter = style->font.size * (style->font.isFixed ? 0.6 : 0.55), line = fieldLineHeight(style);
+    double letter = style->font.size * (isFixedFont(&style->font) ? 0.6 : 0.55), line = fieldLineHeight(style);
     *height = line;
     *width = 0;
     if (control->kind == ControlCheck || control->kind == ControlRadio) { *width = *height = 11; return; }
@@ -459,7 +459,7 @@ void sizeOfField(const Node *node, double *width, double *height) {
 // MARK: - The list of a choice
 
 void openChoices(ChoiceList *list, Control *choice, double x, double y, double fieldWidth, double fieldHeight, double width, double height) {
-    static const FontChoice font = { 14, 0, 0, 0 };
+    static const FontChoice font = { 14, 400, 0, FAMILY_SYSTEM, 0 };
     const Node *group = NULL;
     closeChoices(list);
     list->choice = choice;

@@ -4,6 +4,7 @@
 // before the block's own height is known; its background is put in front of that and gets its
 // size afterwards.
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,9 +36,11 @@ Item *addItem(enum ItemKind kind, Node *node) {
     item->style = node->style;
     item->isFixed = layout.isFixed;
     if ((kind == ItemBox || kind == ItemInline) && !layout.isMeasuring) {
-        const Backdrop *mask = node->style->mask;
-        node->backdrop = node->style->backdrop.picture ? imageAt(layout.document, node->style->backdrop.base, node->style->backdrop.picture) : NULL;
-        node->mask = mask && mask->picture ? imageAt(layout.document, mask->base, mask->picture) : NULL;
+        Backdrops *const both[] = { &node->style->backdrop, &node->style->mask };
+        for (int kind = 0; kind < 2; kind++) for (int index = 0; index < both[kind]->count; index++) {
+            Backdrop *layer = &both[kind]->list[index];
+            layer->image = layer->picture ? imageAt(layout.document, layer->base, layer->picture) : NULL;
+        }
     }
     return item;
 }
@@ -93,8 +96,12 @@ Node *wrapperOf(Node *text) {
     style->inside = InsideFlow;
     style->position = PositionStatic;
     style->background = 0;
-    style->backdrop.picture = NULL;
-    style->backdrop.gradient = NULL;
+    style->backdrop = style->mask = (Backdrops){ NULL, 0 };
+    style->shadows = NULL;
+    style->clipShape = NULL;
+    style->filters[0] = style->filters[1] = NULL;
+    style->outline.isShown = 0;
+    style->opacity = 1;
     style->ratio = 0;
     style->overflow = style->grow = style->order = 0;
     style->shrink = 1;
@@ -114,7 +121,7 @@ double edgesOf(const Style *style, int first, int second, double room) { return 
 double marginsOf(const Style *style, int first, int second, double room) { return pixelsOf(style->margin[first], room) + pixelsOf(style->margin[second], room); }
 
 static double lineHeightOf(const Style *style) {
-    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font);
+    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font) + lineGapOf(&style->font);
     return style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100;
 }
 
@@ -212,6 +219,75 @@ static void placeMarker(double baseline) {
     layout.marker.text = NULL;
 }
 
+// Text that runs from right to left: what is in the line is put the other way round, and what runs
+// from left to right in it back again.
+static void turnLine(const Line *line, int isTurned) {
+    typedef struct { int item, last, way; double gap; } Unit;       // way: 1 from the left, 2 from the right, 0 as those around it
+    Unit *units = NULL;
+    int count = 0, hasTurned = isTurned;
+    for (int index = line->start; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        if (item->kind == ItemAside) { index += item->span; continue; }
+        if (item->kind != ItemText && item->kind != ItemAtom) continue;
+        int way = 0;
+        for (const char *text = item->kind == ItemText ? item->text : "", *end = text + item->length; text < end && !way;) { unsigned character = nextCharacter(&text); way = isRightToLeft(character) ? 2 : character >= 'A' && !strchr("[]{}\\^_`|~", (int)(character < 128 ? character : 'A')) ? 1 : character >= '0' && character <= '9' ? 3 : 0; }
+        hasTurned |= way == 2;
+        units = growList(units, count, sizeof *units);
+        units[count] = (Unit){ index, index + (item->kind == ItemAtom ? item->span : 0), way, 0 };
+        if (count) { const Item *before = &layout.items[units[count - 1].item]; units[count].gap = item->x - before->x - before->width; }
+        count++;
+        if (item->kind == ItemAtom) index += item->span;
+    }
+    if (hasTurned && count > 1) {
+        int base = isTurned ? 2 : 1, *order = malloc((size_t)count * sizeof *order);
+        for (int index = 0; index < count; index++) { // numbers go with letters before them; the rest with what is on both sides
+            if (units[index].way == 3) { units[index].way = 1; continue; }
+            if (units[index].way) continue;
+            int next = index;
+            while (next < count && units[next].way != 1 && units[next].way != 2) next++;
+            int left = index ? units[index - 1].way : base, right = next < count ? units[next].way : base;
+            units[index].way = left == right ? left : base;
+        }
+        #define TURN(from, to) for (int one = (from), other = (to) - 1; one < other; one++, other--) { int swap = order[one]; order[one] = order[other]; order[other] = swap; }
+        if (order) {
+            for (int index = 0; index < count; index++) order[index] = index;
+            if (isTurned) TURN(0, count)
+            for (int index = 0; index < count;) { // runs of the other way
+                int end = index;
+                while (end < count && units[order[end]].way != base) end++;
+                if (end > index) TURN(index, end)
+                index = end + (end == index);
+            }
+            double x = layout.items[units[0].item].x;
+            for (int index = 0; index < count; index++) {
+                Unit *unit = &units[order[index]];
+                Item *item = &layout.items[unit->item];
+                if (index) { int one = order[index - 1], other = order[index]; x += units[one > other ? one : other].gap; }
+                if (item->kind == ItemAtom) moveItems(unit->item, unit->last + 1, x - item->x, 0); else item->x = x;
+                item->lead = index ? units[order[index - 1] > order[index] ? order[index - 1] : order[index]].gap : 0;
+                x += item->width;
+            }
+            for (int index = line->start; index < layout.count; index++) { // what is behind a part of it
+                Item *box = &layout.items[index];
+                if (box->kind == ItemAtom || box->kind == ItemAside) { index += box->span; continue; }
+                if (box->kind != ItemInline) continue;
+                double left = 1e9, right = -1e9, edges = 0;
+                for (int unit = 0; unit < count; unit++) {
+                    const Item *item = &layout.items[units[unit].item];
+                    const Node *around = item->node;
+                    while (around && around != box->node) around = around->parent;
+                    if (!around) continue;
+                    left = fmin(left, item->x); right = fmax(right, item->x + item->width);
+                }
+                if (right > left) { edges = fmax(0, box->width - (right - left)) / 2; box->x = left - edges; }
+            }
+        }
+        #undef TURN
+        free(order);
+    }
+    free(units);
+}
+
 // Gives the line its height, even an empty one, and everything in it its place.
 static void finishLine(Container *container) {
     Line *line = &container->line;
@@ -221,7 +297,10 @@ static void finishLine(Container *container) {
     for (int index = line->start; index < layout.count; index++) {
         Item *item = &layout.items[index];
         double itemAbove, itemBelow, rise = riseOfNode(item->node, container->style);
-        if (item->kind == ItemText) { reachOf(item->style, &itemAbove, &itemBelow); itemAbove += rise; itemBelow -= rise; }
+        if (item->kind == ItemText) {
+            reachOf(item->style, &itemAbove, &itemBelow);
+            if (item->style->lineHeight.isAuto) { double up, down; reachOfText(&item->style->font, item->text, item->length, &up, &down); itemAbove = fmax(itemAbove, up); itemBelow = fmax(itemBelow, down); }
+            itemAbove += rise; itemBelow -= rise; }
         else if (item->kind == ItemAtom) {
             const Style *style = item->style;
             itemAbove = baselineOf(index);
@@ -241,7 +320,10 @@ static void finishLine(Container *container) {
     if (fromTop > above + below) below = fromTop - above;
     if (fromBottom > above + below) above = fromBottom - below;
     double room = line->room - line->used, left = container->x + line->left, baseline = container->flow->y + above;
-    if (room > 0 && container->width < ENDLESS / 2) left += container->style->textAlign == AlignCenter ? room / 2 : container->style->textAlign == AlignRight ? room : 0;
+    int isTurned = container->style->isRightToLeft;
+    enum TextAlign align = container->style->textAlign == AlignStart ? isTurned ? AlignRight : AlignLeft : container->style->textAlign;
+    if (!layout.isMeasuring) turnLine(line, isTurned);
+    if (room > 0 && container->width < ENDLESS / 2) left += align == AlignCenter ? room / 2 : align == AlignRight ? room : 0;
     double needed = line->used + (container->width >= ENDLESS / 2 ? container->width - line->room : 0);
     if (needed > container->needed) container->needed = needed;
     for (int index = line->start; index < layout.count; index++) {
@@ -260,7 +342,7 @@ static void finishLine(Container *container) {
             continue;
         }
         item->x += left;
-        if (item->kind == ItemText) { item->y = baseline - rise; continue; }
+        if (item->kind == ItemText) { item->y = baseline - rise + fineAscent(&item->style->font); continue; }
         const Style *style = item->style;
         double ascent = ascentOf(&style->font) + edgeAndPadding(style, SideTop, container->width);
         item->y = baseline - rise - ascent;
@@ -403,9 +485,17 @@ static const char *inCase(const char *text, enum TextCase textCase) {
     return changed;
 }
 
+static int isIdeograph(unsigned character) { return (character >= 0x2E80 && character < 0xA000) || (character >= 0xAC00 && character < 0xD7B0) || (character >= 0xF900 && character < 0xFB00) || (character >= 0xFF00 && character < 0xFFF0) || (character >= 0x20000 && character < 0x40000); }
+static int isOneOf(unsigned character, const uint16_t *list) { for (; *list; list++) if (*list == character) return 1; return 0; }
+static int stays(unsigned character) { // with what is before it
+    static const uint16_t list[] = { 0x3001, 0x3002, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015, 0x3017, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30FB, 0x30FC, 0xFF01, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF3D, 0xFF5D, 0x2019, 0x201D, 0x2026, ',', '.', ')', ']', '!', '?', ':', ';', 0 };
+    return isOneOf(character, list);
+}
+static int opens(unsigned character) { static const uint16_t list[] = { 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016, 0xFF08, 0xFF3B, 0xFF5B, 0 }; return isOneOf(character, list); }
+
 static void addText(Container *container, Node *node) {
     const Style *style = node->style;
-    const char *text = splitLetters(&layout.document->layoutPool, node->text);
+    const char *text = node->text;
     if (style->textCase != CaseAsIs) text = inCase(text, style->textCase);
     int keepsSpaces = style->whiteSpace == SpacePre || style->whiteSpace == SpacePreWrap, keepsLines = keepsSpaces || style->whiteSpace == SpacePreLine;
     double space = advanceOf(&style->font, ' ') + style->letterSpacing;
@@ -421,6 +511,16 @@ static void addText(Container *container, Node *node) {
         if (style->whiteSpace == SpacePre) while (*text && *text != '\n') text++;
         else {
             while (*text && !isBlank(*text)) {
+                if ((unsigned char)*text >= 0xE2) { // Chinese and Japanese has no spaces; a line can end after any sign that need not stay with the next
+                    const char *after = text;
+                    unsigned character = nextCharacter(&after);
+                    if (isIdeograph(character)) {
+                        if (text > from && !stays(character)) break;
+                        text = after;
+                        if (!opens(character)) { const char *beyond = after; if (!*after || !stays(nextCharacter(&beyond))) break; }
+                        continue;
+                    }
+                }
                 // A long word can be broken after these.
                 int isJoint = (*text == '-' || *text == '/' || *text == '?') && text > from && isalpha((unsigned char)text[1]);
                 text++;
@@ -436,9 +536,14 @@ static void addText(Container *container, Node *node) {
 
 // MARK: - Things in a line
 
+static int hasPictures(const Backdrops *backdrops) {
+    for (int index = 0; index < backdrops->count; index++) if (backdrops->list[index].gradient || (backdrops->list[index].picture && layout.document->address)) return 1;
+    return 0;
+}
+
 static int hasLook(const Style *style) {
     for (int side = 0; side < 4; side++) if (edgeWidth(style, side) > 0) return 1;
-    return style->background >> 24 != 0 || style->backdrop.gradient || (style->backdrop.picture && layout.document->address);
+    return style->background >> 24 != 0 || hasPictures(&style->backdrop) || style->shadows || hasPictures(&style->mask) || style->clipShape || style->filters[1] || (style->outline.isShown && style->outline.width > 0);
 }
 
 static const Given nothingGiven = { -1, -1, 0 };
@@ -837,6 +942,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     if (isPicture) { wanted = pictureHeight + top + bottom; least = most = -1; }
     if (wanted >= 0 && most >= 0 && wanted > most) wanted = most;
     if (wanted >= 0 && wanted < least) wanted = least;
+    if (wanted >= 0 && wanted < top + bottom) wanted = top + bottom;
     node->knownHeight = wanted >= 0 ? wanted - top - bottom : -1;
     if (node->knownHeight < 0) node->knownHeight = -1;
 
@@ -952,7 +1058,7 @@ static struct { Layer *list; int count; } layers;
 static int makesLayer(const Node *node, int *isClosed) {
     const Style *style = node->style;
     int isPlacedByOther = node->parent && node->parent->style && (node->parent->style->inside == InsideFlex || node->parent->style->inside == InsideGrid), hasLevel = style->hasLevel && (style->position != PositionStatic || isPlacedByOther);
-    *isClosed = hasLevel || style->opacity < 1 || style->turn || style->isIsolated || style->position == PositionFixed || style->position == PositionSticky;
+    *isClosed = hasLevel || style->opacity < 1 || hasPictures(&style->mask) || style->clipShape || style->filters[0] || style->filters[1] || style->turn || style->isIsolated || style->position == PositionFixed || style->position == PositionSticky;
     return *isClosed || style->position != PositionStatic;
 }
 
@@ -1023,9 +1129,10 @@ static void orderItems(Document *document, Page *page) {
             const Layer *one = &layers.list[layer];
             int first = places[one->below], end = places[one->last + 1];
             double opacity = layer ? one->node->style->opacity : 1;
-            if (opacity >= 1 || first == end) continue;
+            int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0]);
+            if ((opacity >= 1 && !isChanged) || first == end) continue;
             page->veils = growList(page->veils, page->veilCount, sizeof *page->veils);
-            page->veils[page->veilCount++] = (Veil){ first, end, opacity > 0 ? opacity : 0 };
+            page->veils[page->veilCount++] = (Veil){ first, end, opacity >= 1 ? 1 : opacity > 0 ? opacity : 0, isChanged ? (Node *)one->node : NULL };
         }
         if (page->veilCount > 1) qsort(page->veils, (size_t)page->veilCount, sizeof *page->veils, compareVeils);
         for (int index = 0; index < page->count; index++) items[places[STEP(&page->items[index])]++] = page->items[index];
@@ -1121,6 +1228,7 @@ static void forget(Node *node) {
 void layOutDocument(Document *document, double width, double height, Page *result) {
     Flow flow = { 0 };
     memset(&layout, 0, sizeof layout);
+    useFonts(document);
     emptyPool(&document->layoutPool);
     forgetDrawings(document, 0);        // something about them may be another now
     layout.document = document;
@@ -1135,18 +1243,15 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     // The background of the page is that of its root, or else its body's.
     Node *look = document->root->style->background >> 24 || !isInDocument(document, document->body) ? document->root : document->body;
     const Style *root = document->root->style;
-    if (!(root->background >> 24) && (root->backdrop.picture || root->backdrop.gradient)) look = document->root;
+    if (!(root->background >> 24) && hasPictures(&root->backdrop)) look = document->root;
     uint32_t background = look->style->background;
-    const char *picture = look->style->backdrop.picture;
+    const Backdrops backdrop = look->style->backdrop;
     look->style->background = 0;
-    const Gradient *gradient = look->style->backdrop.gradient;
-    look->style->backdrop.picture = NULL;
-    look->style->backdrop.gradient = NULL;
+    look->style->backdrop = (Backdrops){ NULL, 0 };
     if (document->root->style->display != DisplayNone) layOutBlock(&flow, document->root, 0, width);
     look->style->background = background;
-    look->style->backdrop.picture = picture;
-    look->style->backdrop.gradient = gradient;
-    look->backdrop = picture ? imageAt(document, look->style->backdrop.base, picture) : NULL;
+    look->style->backdrop = backdrop;
+    for (int index = 0; index < backdrop.count; index++) backdrop.list[index].image = backdrop.list[index].picture ? imageAt(document, backdrop.list[index].base, backdrop.list[index].picture) : NULL;
     settle(&flow);
     free(flow.floats.list);
     findTops();
@@ -1154,7 +1259,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     finishClips();
     const Page before = *result;
     freePage(result);
-    *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .background = background, .backdrop = look->backdrop || gradient ? look : NULL,
+    *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .document = document, .background = background, .backdrop = hasPictures(&backdrop) ? look : NULL,
                       .focus = before.focus, .hasRing = before.hasRing, .selection = { before.selection[0], before.selection[1] }, .isSelected = before.isSelected };
     int textCount = 0;
     for (int index = 0; index < layout.count; index++) {
