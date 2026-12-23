@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Gl.h"
+#include "Paint.h"
 #include "Facet.h"
 
 const CardHost *cardHost;           // NULL: there is none
@@ -12,7 +13,8 @@ const CardHost *cardHost;           // NULL: there is none
 static struct { int isOpen, hasFailed; uint32_t names, commands, bytes; } card;
 
 int hasCard(void) {
-    if (!card.isOpen) { card.isOpen = 1; card.hasFailed = !cardHost || !cardHost->open(); card.bytes = COMMAND_ROOM; }
+    if (!cardHost) return 0;
+    if (!card.isOpen) { card.isOpen = 1; card.hasFailed = !cardHost->open(); card.bytes = COMMAND_ROOM; }
     return !card.hasFailed;
 }
 
@@ -374,5 +376,81 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     for (int which = 0; which < COLORS; which++) if (planes[which]) planes[which]->isOnCard = 1;
     if (depth) depth->isOnCard = 1;
     if (stencil) stencil->isOnCard = 1;
+    return 1;
+}
+
+// MARK: - Something that moves on a page
+
+void forgetCardPicture(CardPicture *there) {
+    if (!there->name) return;
+    forgetOnCard(there->name, 0);
+    flushCard();
+    *there = (CardPicture){ 0, 0, 0 };
+}
+
+int sendToCard(CardPicture *there, const uint32_t *pixels, size_t rowPixels, int width, int height, int first, int end) {
+    size_t row = (size_t)width * 4;
+    if (!hasCard() || width < 1 || height < 1 || width > 8192 || height > 8192) return 0;
+    if (there->name && (there->width != width || there->height != height)) forgetCardPicture(there);
+    if (!there->name) {
+        FacetTextureCommand command = { .name = ++card.names, .shape = FacetFlat, .format = FacetBytes, .width = (uint32_t)width, .height = (uint32_t)height, .depth = 1, .levels = 1, .samples = 1 };
+        if (!makeRoom(sizeof command, 0)) return 0;
+        ADD(command, FacetMakeTexture);
+        *there = (CardPicture){ command.name, width, height };
+        first = 0; end = height;
+    }
+    int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
+    for (int count; first < end; first += count) {
+        count = end - first < most ? end - first : most;
+        FacetTexelsCommand command = { .name = there->name, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, row * (size_t)count + 16)) return 0;
+        command.place = take(row * (size_t)count, 16);
+        for (int line = 0; line < count; line++) memcpy(cardHost->memory + command.place + row * (size_t)line, pixels + (size_t)(first + line) * rowPixels, row);
+        ADD(command, FacetPutTexels);
+    }
+    return 1;
+}
+
+static void giveLook(const Flat *look, double left, double top, double fromLeft, double fromTop, float to[9]) { // both sides count from corners of their own
+    const Flat before = { { 1, 0, left, 0, 1, top, 0, 0, 1 } }, after = { { 1, 0, -fromLeft, 0, 1, -fromTop, 0, 0, 1 } };
+    Flat both = joinedFlat(look, &before);
+    both = joinedFlat(&after, &both);
+    for (int index = 0; index < 9; index++) to[index] = (float)both.v[index];
+}
+
+int showLayersOnCard(const Layers *layers, const Picture *picture) {
+    static CardPicture shadowThere;
+    static int isRefused;           // it could not be done once
+    const Area *area = &layers->area, *seen[2] = { &layers->keptSeen, &layers->shadowSeen };
+    const OtherShadow *shadow = layers->shadow;
+    size_t row = (size_t)(area->right - area->left) * 4;
+    int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
+    if (isRefused || most < 1) return 0;
+    if (shadow) {
+        int width = shadow->area.right - shadow->area.left, height = shadow->area.bottom - shadow->area.top;
+        if (!sendToCard(&shadowThere, rowAt(&shadow->picture, shadow->area.top) + shadow->area.left, (size_t)width, width, height, 0, height)) return 0;
+    }
+    for (int top = area->top, bottom; top < area->bottom; top = bottom) {
+        bottom = area->bottom - top < most ? area->bottom : top + most;
+        FacetLayersCommand command = { .ground = layers->ground->name, .shadow = shadow ? shadowThere.name : 0, .kept = layers->kept->name, .groundPlace = { area->left - layers->groundArea.left, top - layers->groundArea.top },
+            .width = (uint32_t)(area->right - area->left), .height = (uint32_t)(bottom - top), .strength = (float)layers->strength / 255 };
+        int32_t *areas[2] = { command.keptArea, command.shadowArea };
+        for (int which = 0; which < 2; which++) { areas[which][0] = seen[which]->left - area->left; areas[which][1] = seen[which]->top - top; areas[which][2] = seen[which]->right - area->left; areas[which][3] = seen[which]->bottom - top; }
+        giveLook(&layers->keptLook, area->left, top, layers->keptArea.left, layers->keptArea.top, command.keptLook);
+        if (shadow) {
+            const Shape *shape = &shadow->shape;
+            giveLook(&layers->shadowLook, area->left, top, shape->left, shape->top, command.shadowLook);
+            command.shape[0] = (float)(shape->right - shape->left); command.shape[1] = (float)(shape->bottom - shape->top);
+            for (int corner = 0; corner < 4 && shape->isRound; corner++) { command.across[corner] = (float)shape->across[corner]; command.down[corner] = (float)shape->down[corner]; }
+            command.shadowPart = 1.0f / (float)shadow->step;
+            command.shadowPlace[0] = (float)(shape->left / shadow->step - shadow->area.left); command.shadowPlace[1] = (float)(shape->top / shadow->step - shadow->area.top);
+        }
+        size_t bytes = row * (size_t)(bottom - top);
+        if (!makeRoom(sizeof command, bytes + 16)) return 0;
+        command.place = take(bytes, 16);
+        ADD(command, FacetShowLayers);
+        if (!flushCard()) { isRefused = 1; return 0; }
+        for (int line = top; line < bottom; line++) memcpy(rowAt(picture, line) + area->left, cardHost->memory + command.place + row * (size_t)(line - top), row);
+    }
     return 1;
 }

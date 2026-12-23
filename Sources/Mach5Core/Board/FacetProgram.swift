@@ -11,6 +11,7 @@ final class FacetRenderer {
     private var samplers: [String: MTLSamplerState] = [:], depthStates: [String: MTLDepthStencilState] = [:]
     /// So many blocks of work may be waiting for the GPU.
     let room = DispatchSemaphore(value: 8)
+    private let kernelLock = NSLock()
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
@@ -72,9 +73,65 @@ final class FacetRenderer {
     kernel void showPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
         to[(how.height - 1 - at.y) * how.width + at.x] = shown(from.read(at), how);
     }
+    // FacetLayersCommand in Facet.h.
+    struct Layers {
+        uint command, wordCount, ground, shadow, kept;
+        int groundPlace[2];
+        uint width, height;
+        int keptArea[4], shadowArea[4];
+        float keptLook[9], shadowLook[9];
+        float shape[2], across[4], down[4];
+        float shadowPlace[2], shadowPart, strength;
+        uint place;
+    };
+    static bool isIn(int2 at, constant int *area) { return at.x >= area[0] && at.y >= area[1] && at.x < area[2] && at.y < area[3]; }
+    static float3 seenAt(constant float *look, float2 at) { return float3(look[0] * at.x + look[1] * at.y + look[2], look[3] * at.x + look[4] * at.y + look[5], look[6] * at.x + look[7] * at.y + look[8]); }
+    static float4 between(texture2d<float, access::read> from, float2 at) { // the words are blue, green, red, alpha in memory
+        at -= 0.5;
+        if (!all(at >= 0) || at.x >= float(from.get_width() - 1) || at.y >= float(from.get_height() - 1)) return 0;
+        uint2 one = uint2(at);
+        float2 share = at - float2(one);
+        return mix(mix(from.read(one), from.read(one + uint2(1, 0)), share.x), mix(from.read(one + uint2(0, 1)), from.read(one + uint2(1, 1)), share.x), share.y).bgra;
+    }
+    static float coverOf(constant Layers &how, float2 at) { // as in Backdrops.c
+        float2 size = float2(how.shape[0], how.shape[1]);
+        if (!all(at > 0) || !all(at < size)) return 0;
+        uint first = at.y > size.y / 2 ? (at.x > size.x / 2 ? 2 : 3) : at.x > size.x / 2 ? 1 : 0;
+        for (uint turn = 0; turn < 4; turn++) {
+            uint corner = first ^ turn;
+            float2 round = float2(how.across[corner], how.down[corner]);
+            if (!all(round >= 0.5)) continue;
+            float2 away = float2(corner == 1 || corner == 2 ? at.x - (size.x - round.x) : round.x - at.x, corner > 1 ? at.y - (size.y - round.y) : round.y - at.y);
+            if (!all(away > 0)) continue;
+            away /= round;
+            float far = length(away), steep = length(away / round);
+            return clamp(0.5 - (far - 1) * far / steep, 0.0, 1.0);
+        }
+        return 1;
+    }
+    kernel void showLayers(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> ground [[texture(0)]], texture2d<float, access::read> shadow [[texture(1)]], texture2d<float, access::read> kept [[texture(2)]],
+                           constant Layers &how [[buffer(0)]], device uchar4 *to [[buffer(1)]]) {
+        float3 color = ground.read(at + uint2(how.groundPlace[0], how.groundPlace[1])).gba;
+        float2 middle = float2(at) + 0.5;
+        if (how.shadow && isIn(int2(at), how.shadowArea)) {
+            float3 seen = seenAt(how.shadowLook, middle);
+            if (seen.z > 1e-9) {
+                float2 inside = seen.xy / seen.z;
+                float4 own = between(shadow, inside * how.shadowPart + float2(how.shadowPlace[0], how.shadowPlace[1])) * how.strength * (1 - coverOf(how, inside));
+                color = own.rgb + color * (1 - own.a);
+            }
+        }
+        if (isIn(int2(at), how.keptArea)) {
+            float3 seen = seenAt(how.keptLook, middle);
+            if (seen.z > 1e-9) { float4 own = between(kept, seen.xy / seen.z) * how.strength; color = own.rgb + color * (1 - own.a); }
+        }
+        to[at.y * how.width + at.x] = uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
+    }
     """
 
     func kernel(_ name: String) -> MTLComputePipelineState? {
+        kernelLock.lock()        // Facet.prepare asks from a thread of its own
+        defer { kernelLock.unlock() }
         if let known = ownKernels[name] { return known }
         guard let function = ownLibrary.makeFunction(name: name), let made = try? device.makeComputePipelineState(function: function) else { return nil }
         ownKernels[name] = made

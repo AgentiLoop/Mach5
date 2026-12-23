@@ -521,19 +521,20 @@ double shadowReach(const Style *style) {
 const Node *withoutShadow;
 #define SHADOW_STEP 16              // pixels that are one of a shadow, at most; what is blurred has nothing small in it
 
-void paintOtherShadow(const Style *style, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
+int makeOtherShadow(const Style *style, const Shape *shape, const Flat *look, Area area, const Picture *picture, OtherShadow *shadow) {
     double scale = picture->scale, least = 1e9, reach = shadowReach(style) * scale + 2, from[4] = { area.left, area.top, area.right, area.bottom };
     for (const Shadow *shadow = style->shadows; shadow; shadow = shadow->next) least = fmin(least, shadow->softness * scale / 2);
-    if (!style->shadows || !strength) return;
+    if (!style->shadows) return 0;
     int step = least >= SHADOW_STEP * 4 ? SHADOW_STEP : least >= 8 ? (int)(least / 4) : 1;
     boundsOnFlat(look, &from[0], &from[1], &from[2], &from[3]);
     Area part = { (int)floor(fmax(from[0], shape->left - reach) / step) - 2, (int)floor(fmax(from[1], shape->top - reach) / step) - 2, (int)ceil(fmin(from[2], shape->right + reach) / step) + 2, (int)ceil(fmin(from[3], shape->bottom + reach) / step) + 2 };
-    if (part.left >= part.right || part.top >= part.bottom) return;
+    if (part.left >= part.right || part.top >= part.bottom) return 0;
     Shape small = *shape;
     small.left /= step; small.top /= step; small.right /= step; small.bottom /= step;
     for (int corner = 0; corner < 4; corner++) { small.across[corner] /= step; small.down[corner] /= step; }
     Picture parts[2] = { partOf(picture, part), partOf(picture, part) };
-    if (parts[0].pixels && parts[1].pixels) {
+    int isMade = parts[0].pixels && parts[1].pixels;
+    if (isMade) {
         Area bounds_ = bounds, window_ = window;
         bounds = window = part;
         for (int which = 0; which < 2; which++) {
@@ -544,10 +545,18 @@ void paintOtherShadow(const Style *style, const Shape *shape, const Flat *look, 
         bounds = bounds_; window = window_;
         // It goes on under the edge, of which some pixels are only partly there.
         const double edge[4] = { 1, 1, 1, 1 };
-        Shape inside = insideShape(shape, edge);
-        showShadow(&parts[0], part, step, &inside, look, area, strength, picture);
+        *shadow = (OtherShadow){ parts[0], part, step, insideShape(shape, edge) };
     }
-    for (int which = 0; which < 2; which++) if (parts[which].pixels) freePart(&parts[which], part);
+    if (parts[1].pixels) freePart(&parts[1], part);
+    if (!isMade && parts[0].pixels) freePart(&parts[0], part);
+    return isMade;
+}
+
+void paintOtherShadow(const Style *style, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
+    OtherShadow shadow;
+    if (!strength || !makeOtherShadow(style, shape, look, area, picture, &shadow)) return;
+    showShadow(&shadow.picture, shadow.area, shadow.step, &shadow.shape, look, area, strength, picture);
+    freePart(&shadow.picture, shadow.area);
 }
 
 // MARK: - Borders

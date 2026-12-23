@@ -15,11 +15,15 @@ public final class Facet: RegisterDevice {
     public private(set) var runCount = 0, secondsWaited = 0.0
 
     private let bus: MemoryBus
-    private lazy var renderer: FacetRenderer? = FacetRenderer()
+    private static let sharedRenderer = FacetRenderer()
+    private var renderer: FacetRenderer? { Self.sharedRenderer }
     private var contexts: [UInt32: FacetContext] = [:]
     private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0
 
     init(bus: MemoryBus) { self.bus = bus }
+
+    /// The GPU's programs may have to be compiled, which takes half a second; so that nobody waits for it later.
+    public static func prepare() { DispatchQueue.global(qos: .utility).async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() { contexts = [:]; address = 0; byteCount = 0; commandBytes = 0; failed = 0 }
 

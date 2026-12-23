@@ -530,18 +530,29 @@ static const Item *boxOfVeil(const Page *page, const Veil *veil) {
 }
 
 // The shadow of something whose picture is kept without it, where that is seen.
-static void paintShadowOf(const Item *box, const Turned *turned, const Flat *forth, const Flat *look, double down, uint32_t strength, const Picture *picture) {
-    if (!box || box->style->isHidden) return;
+static int placeShadowOf(const Item *box, const Turned *turned, const Flat *forth, double down, const Picture *picture, Area *seen, Shape *shape) { // 0: nothing of it is seen
+    if (!box || box->style->isHidden) return 0;
     int scale = picture->scale;
     double reach = shadowReach(box->style), left = box->x - reach, top = box->y - down - reach, right = box->x + box->width + reach, bottom = box->y - down + box->height + reach;
     const Clip *clip = turned ? turned->clip : box->clip;
     boundsOnFlat(forth, &left, &top, &right, &bottom);
     Area area = { (int)fmax(bounds.left, floor(left)), (int)fmax(bounds.top, floor(top)), (int)fmin(bounds.right, ceil(right)), (int)fmin(bounds.bottom, ceil(bottom)) };
     if (clip) area = (Area){ (int)fmax(area.left, pixelAt(clip->left, scale)), (int)fmax(area.top, pixelAt(clip->top - down, scale)), (int)fmin(area.right, pixelAt(clip->right, scale)), (int)fmin(area.bottom, pixelAt(clip->bottom - down, scale)) };
-    if (area.left >= area.right || area.top >= area.bottom) return;
-    Shape shape = shapeOf(box->style, box->x, box->y - down, box->width, box->height, scale);
-    paintOtherShadow(box->style, &shape, look, area, strength, picture);
+    if (area.left >= area.right || area.top >= area.bottom) return 0;
+    *shape = shapeOf(box->style, box->x, box->y - down, box->width, box->height, scale);
+    *seen = area;
+    return 1;
 }
+
+static void paintShadowOf(const Item *box, const Turned *turned, const Flat *forth, const Flat *look, double down, uint32_t strength, const Picture *picture) {
+    Area area;
+    Shape shape;
+    if (placeShadowOf(box, turned, forth, down, picture, &area, &shape)) paintOtherShadow(box->style, &shape, look, area, strength, picture);
+}
+
+// Something kept, and where it is seen.
+typedef struct { Kept *kept; const Item *box; const Turned *turned; Flat forth, look, keptLook; int right, below; double down; Area area; uint32_t strength; } Seen;
+static Seen *wanted;                // it is not to be drawn, but told here; NULL: it is
 
 static int paintKeptPart(const Page *page, int number, int depth, double scroll, const Picture *picture) {
     const Veil *veil = &page->veils[number];
@@ -581,10 +592,12 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
         if (cut[3] < area.bottom) area.bottom = cut[3];
     }
     const Item *box = withoutShadow ? boxOfVeil(page, veil) : NULL;
+    if (wanted && (left >= right || area.left >= area.right || area.top >= area.bottom)) return -1;
     if (left >= right || area.left >= area.right || area.top >= area.bottom) { paintShadowOf(box, turned, &forth, &look, down, strength, picture); return next; }
     double from[4] = { area.left, area.top, area.right, area.bottom };
     boundsOnFlat(&look, &from[0], &from[1], &from[2], &from[3]);
     Area source = { (int)fmax(whole.left, floor(from[0]) - 2), (int)fmax(whole.top, floor(from[1]) - 2), (int)fmin(whole.right, ceil(from[2]) + 2), (int)fmin(whole.bottom, ceil(from[3]) + 2) };
+    if (wanted && (source.left >= source.right || source.top >= source.bottom)) return -1;
     if (source.left >= source.right || source.top >= source.bottom) { paintShadowOf(box, turned, &forth, &look, down, strength, picture); return next; }
     Kept *kept = keptOf(veil->node);
     if (!kept) return -1;
@@ -623,10 +636,10 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
         if (!isMade) return -1;
     }
     kept->uses++;
+    const Flat rest = { { 1, 0, stepRight - across, 0, 1, stepDown - along, 0, 0, 1 } }, keptLook = joinedFlat(&rest, &look);
+    if (wanted) { *wanted = (Seen){ kept, box, turned, forth, look, keptLook, stepRight, stepDown, down, area, strength }; return next; }
     paintShadowOf(box, turned, &forth, &look, down, strength, picture);
-    const Flat rest = { { 1, 0, stepRight - across, 0, 1, stepDown - along, 0, 0, 1 } };
-    look = joinedFlat(&rest, &look);
-    showKept(kept, &look, stepRight, stepDown, area, strength, picture);
+    showKept(kept, &keptLook, stepRight, stepDown, area, strength, picture);
     return next;
 }
 
@@ -818,12 +831,12 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
 
 // All of the page that is in one part of the picture.
 // Everything below the first thing whose picture is kept: it stays the same while that moves, but for what is `old` in it.
-static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; } behind;     // pixels NULL: there is none
+static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; CardPicture card; int unsent, unsentEnd, isStill; } behind;     // pixels NULL: there is none; unsent: the first row that is another on Facet; isStill: it was right for this picture already
 static int isAgain;                 // the same page is drawn as before, but for what moves
 
 static int isWithin(Area area, Area other) { return area.left >= other.left && area.top >= other.top && area.right <= other.right && area.bottom <= other.bottom; }
 
-void forgetBehind(void) { if (behind.picture.pixels) freePart(&behind.picture, behind.area); behind.picture.pixels = NULL; }
+void forgetBehind(void) { if (behind.picture.pixels) freePart(&behind.picture, behind.area); behind.picture.pixels = NULL; forgetCardPicture(&behind.card); }
 
 void forgetBehindAt(const Node *node, double left, double top, double right, double bottom) {
     if (!behind.picture.pixels || left >= right || top >= bottom) return;
@@ -871,14 +884,55 @@ static int findBehind(const Page *page, int veil, double scroll, const Picture *
         behind.scroll = scroll; behind.node = one->node; behind.first = one->first;
         *old = behind.area;
     }
-    if (old->left < old->right) {
+    behind.isStill = old->left >= old->right;
+    if (!behind.isStill) {
         for (int index = 0; index < one->first; index++) if (page->items[index].kind <= ItemImage && (page->items[index].style->filters[0] || page->items[index].style->filters[1])) *old = behind.area;   // what is blurred reaches farther
         bounds = *old;
         paintGround(page, scroll, &behind.picture, one->first);
+        if (behind.unsent >= behind.unsentEnd) { behind.unsent = old->top; behind.unsentEnd = old->bottom; }
+        if (old->top < behind.unsent) behind.unsent = old->top;
+        if (old->bottom > behind.unsentEnd) behind.unsentEnd = old->bottom;
         bounds = bounds_;
         *old = (Area){ 0, 0, 0, 0 };
     }
     return 1;
+}
+
+static void takeBehind(const Picture *picture, int left, int top, int right, int bottom) { if (left < right) for (int row = top; row < bottom; row++) memcpy(rowAt(picture, row) + left, rowAt(&behind.picture, row) + left, (size_t)(right - left) * 4); }
+
+#define CARD_PIXELS 400000          // with fewer it is not worth to ask Facet
+
+// Something kept with what is behind it, by Facet. Gives the first veil that begins later, or -1 if it is to be done here.
+static int paintOnCard(const Page *page, int veil, double scroll, const Picture *picture) {
+    Seen seen = { .kept = NULL };
+    if (!cardHost || !behind.isStill) return -1;        // what changes all the time would have to be sent all the time
+    wanted = &seen;
+    int next = paintKept(page, veil, 0, scroll, picture);
+    wanted = NULL;
+    if (next < 0 || !seen.kept) return -1;
+    Kept *kept = seen.kept;
+    Area all = seen.area, shadowSeen = { 0, 0, 0, 0 };
+    Shape shape;
+    OtherShadow shadow;
+    int hasShadow = placeShadowOf(seen.box, seen.turned, &seen.forth, seen.down, picture, &shadowSeen, &shape);
+    if (hasShadow) all = (Area){ all.left < shadowSeen.left ? all.left : shadowSeen.left, all.top < shadowSeen.top ? all.top : shadowSeen.top, all.right > shadowSeen.right ? all.right : shadowSeen.right, all.bottom > shadowSeen.bottom ? all.bottom : shadowSeen.bottom };
+    if ((double)(all.right - all.left) * (all.bottom - all.top) < CARD_PIXELS || !hasCard()) return -1;
+    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, keptWidth = kept->area.right - kept->area.left, keptHeight = kept->area.bottom - kept->area.top;
+    if (!sendToCard(&behind.card, rowAt(&behind.picture, behind.area.top) + behind.area.left, (size_t)width, width, height, behind.unsent - behind.area.top, behind.unsentEnd - behind.area.top)) return -1;
+    behind.unsent = behind.unsentEnd = 0;
+    if (!kept->card.name && !sendToCard(&kept->card, rowAt(&kept->picture, kept->area.top) + kept->area.left, (size_t)keptWidth, keptWidth, keptHeight, 0, keptHeight)) return -1;
+    if (hasShadow) hasShadow = makeOtherShadow(seen.box->style, &shape, &seen.look, shadowSeen, picture, &shadow);
+    Layers layers = { &behind.card, &kept->card, behind.area, { kept->area.left + seen.right, kept->area.top + seen.below, kept->area.right + seen.right, kept->area.bottom + seen.below }, all, seen.area, shadowSeen, seen.keptLook, seen.look, hasShadow ? &shadow : NULL, seen.strength };
+    const double *v = seen.keptLook.v;
+    if (isStraight(&seen.keptLook)) layers.keptLook = (Flat){ { 1, 0, floor(v[2] / v[8] + 0.5), 0, 1, floor(v[5] / v[8] + 0.5), 0, 0, 1 } };
+    int isDone = showLayersOnCard(&layers, picture);
+    if (hasShadow) freePart(&shadow.picture, shadow.area);
+    if (!isDone) return -1;
+    takeBehind(picture, bounds.left, bounds.top, bounds.right, all.top);
+    takeBehind(picture, bounds.left, all.bottom, bounds.right, bounds.bottom);
+    takeBehind(picture, bounds.left, all.top, all.left, all.bottom);
+    takeBehind(picture, all.right, all.top, bounds.right, all.bottom);
+    return next;
 }
 
 static void paintPart(const Page *page, double scroll, const Picture *picture, Area area) {
@@ -887,8 +941,12 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     bounds = area;
     int veil = isAgain ? movingVeil(page, scroll, picture) : -1;
     if (veil >= 0 && findBehind(page, veil, scroll, picture)) {
-        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&behind.picture, row) + area.left, (size_t)(area.right - area.left) * 4);
-        paintItems(page, page->veils[veil].first, page->count, veil, 0, scroll, picture);
+        int next = paintOnCard(page, veil, scroll, picture);
+        if (next >= 0) paintItems(page, page->veils[veil].end, page->count, next, 0, scroll, picture);
+        else {
+            takeBehind(picture, area.left, area.top, area.right, area.bottom);
+            paintItems(page, page->veils[veil].first, page->count, veil, 0, scroll, picture);
+        }
     } else paintGround(page, scroll, picture, page->count);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
