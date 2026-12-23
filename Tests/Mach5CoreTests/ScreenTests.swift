@@ -634,7 +634,14 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try menuTitles(computer), ["Terminal"])
         try click(item(0, of: main), computer)
         try click(item(0, of: menu("Info", computer)), computer)
-        XCTAssertTrue(try window("About Terminal", computer).isFocused)
+        let about = try window("About Terminal", computer)
+        XCTAssertTrue(about.isFocused)
+        // It shows the program's icon, wherever that is not seen through.
+        let icon = [UInt8](try Data(contentsOf: Self.buildFolder.appendingPathComponent("Icons/Terminal"))).dropFirst(12).map { $0 }
+        let shown = part(picture(computer), x: about.x + 22, y: about.y + 32 + 22, width: 64, height: 64)
+        let solid = stride(from: 0, to: icon.count, by: 4).filter { icon[$0] == 255 }
+        XCTAssertGreaterThan(solid.count, 1000)
+        XCTAssertTrue(solid.allSatisfy { icon[$0 + 1...$0 + 3] == shown[$0 + 1...$0 + 3] })
     }
 
     /// The light along the top of menu items and buttons is a color of its own, whatever is behind.

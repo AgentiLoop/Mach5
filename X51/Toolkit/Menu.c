@@ -284,14 +284,12 @@ int performMenuKey(uint32_t usage, uint32_t modifiers) {
 
 static const char *programDescription;
 static Window *aboutWindow;
+static Surface programIcon;         // from when it is first shown
 
 static void drawAbout(Window *window) {
     const Surface *surface = &window->surface;
-    char initial[2] = { programName[0], 0 };
     fill(surface, 0, 0, window->width, window->height, COLOR_PAPER);
-    fill(surface, 21, 21, 66, 66, COLOR_EDGE)->cornerRadius = 17;
-    drawGradient(surface, 22, 22, 64, 64, 0xFFF2B95A, 0xFFC07F2A)->cornerRadius = 16;
-    drawText(&textFont, surface, 54 - textWidth(&textFont, initial) / 2, 54 - textFont.cellHeight / 2, initial, 0xFF2A1B06);
+    if (programIcon.memory) placeSurface(X51DrawBlend, &programIcon, surface, 22, 22);
     drawText(&textFont, surface, 104, 20, programName, COLOR_INK);
     drawText(&smallFont, surface, 104, 46, programDescription, COLOR_INK);
     drawText(&smallFont, surface, 104, 68, "X51 1.0", COLOR_INK_QUIET);
@@ -302,6 +300,7 @@ static void closeAbout(Window *window) { aboutWindow = NULL; closeWindow(window)
 static void showAbout(MenuItem *item) {
     char title[WINDOW_LONGEST_TITLE + 1];
     if (aboutWindow) closeAbout(aboutWindow);
+    if (!programIcon.memory) programIcon = loadIcon(programName);
     snprintf(title, sizeof title, "About %s", programName);
     aboutWindow = createWindow(title, 124 + textWidth(&smallFont, programDescription), 108, 0);
     aboutWindow->isAuxiliary = 1;
