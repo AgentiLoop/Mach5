@@ -1262,6 +1262,37 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0xFF, 0])
     }
 
+    /// What a canvas shows is over what is behind it at every moment, also while it is drawn again and other things move.
+    func testACanvasThatMovesDoesNotFlicker() throws {
+        let text = """
+            <title>Moving</title><style>body{margin:0;background:#000}div{position:relative;width:600px;height:400px;background:radial-gradient(#3a3a3a,#000)}canvas{position:absolute;inset:0;width:100%;height:100%}p{width:300px;height:20px;background:#00f;animation:go 3s linear infinite}@keyframes go{to{transform:translateX(200px)}}</style>
+            <div><canvas width=600 height=400></canvas></div><p></p><script>
+            const pen = document.querySelector("canvas").getContext("2d"); let turn = 0;
+            const show = () => { pen.clearRect(0, 0, 600, 400); pen.fillStyle = "rgb(200, 200, " + turn++ % 50 + ")"; pen.fillRect(50, 50, 500, 300); requestAnimationFrame(show); }; show();
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Moving", computer)
+        for _ in 0..<2000 where color(window, x: 500, y: 200, computer)[0] != 200 { try step(computer) }     // the PowerPC takes longer
+        for _ in 0..<60 { try step(computer) }
+        var wrong = 0, shades = Set<UInt8>()
+        for _ in 0..<1500 {
+            try computer.run(Mach5Computer.coreFrequency / 700)
+            let seen = picture(computer)
+            var isWhole = true
+            for y in stride(from: 60, to: 340, by: 20) {
+                let place = ((window.y + 76 + y) * 1280 + window.x + 500) * 4
+                if seen[place + 1] != 200 { isWhole = false }
+                shades.insert(seen[place + 3])
+            }
+            if !isWhole { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0, "times what is behind it was seen")
+        XCTAssertGreaterThan(shades.count, 1, "it did not move")
+    }
+
     func testAPageThatAnswersTheUser() throws {
         var asked: [String] = []
         let lock = NSLock()

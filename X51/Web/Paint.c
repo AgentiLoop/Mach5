@@ -795,7 +795,22 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 
-void paintPage(const Page *page, double scroll, const Picture *picture) { beginKeeping(); paintPart(page, scroll, picture, (Area){ 0, 0, picture->width, picture->height }); }
+// The same, but the picture gets it all at once: it is in a window, and what is behind something must not
+// be seen there before that is drawn. `more`: how much is drawn for it. 0: there is no memory for that.
+static int paintAside(const Page *page, double scroll, const Picture *picture, Area area, Area more) {
+    Picture part = partOf(picture, more);
+    if (!part.pixels) return 0;
+    paintPart(page, scroll, &part, more);
+    for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+    freePart(&part, more);
+    return 1;
+}
+
+void paintPage(const Page *page, double scroll, const Picture *picture) {
+    Area all = { 0, 0, picture->width, picture->height };
+    beginKeeping();
+    if (!paintAside(page, scroll, picture, all, all)) paintPart(page, scroll, picture, all);
+}
 
 // MARK: - After scrolling
 
@@ -1003,12 +1018,9 @@ static int paintLoose(const Page *page, double scroll, const Picture *picture, A
 static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
     for (int index = 0; index < regions->count; index++) {
         Area area = regions->list[index], more = largerBy(area, reach, picture);
-        Picture part = reach ? partOf(picture, more) : *picture;
-        if (!part.pixels) { paintPage(page, scroll, picture); return; }
-        paintPart(page, scroll, &part, more);
-        if (!reach) continue;
-        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
-        freePart(&part, more);
+        if (area.left >= area.right || area.top >= area.bottom || paintAside(page, scroll, picture, area, more)) continue;
+        if (reach) { paintPage(page, scroll, picture); return; }
+        paintPart(page, scroll, picture, area);
     }
 }
 
