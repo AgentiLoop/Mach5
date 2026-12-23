@@ -29,7 +29,7 @@ int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings)
 int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings);
 int x51TakeTerminal(int descriptor);
 int x51OpenTerminalPair(int descriptors[2]);    // the controller, then the programs' side
-void *x51CreateShare(uint32_t byteCount, uint32_t *share);
+void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share);
 void *x51MapShare(uint32_t share);
 int x51UnmapShare(void *memory);
 int x51PublishPort(const char *name);

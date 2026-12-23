@@ -33,6 +33,7 @@ public final class MemoryBus {
     /// RAM contents (copy; use `ramPointer` for fast access).
     public var ram: [UInt8] { Array(UnsafeBufferPointer(start: ramPointer, count: ramSize)) }
     public let ramPointer: UnsafeMutablePointer<UInt8>
+    /// Main memory and, right after it, video memory.
     public let ramSize: Int
     public let rom: [UInt8]
     let romPointer: UnsafeMutablePointer<UInt8>
@@ -104,8 +105,8 @@ public final class MemoryBus {
     private var devices: [Mapping] = []
 
     public init(ramSize: Int = 64 * 1024 * 1024, rom: [UInt8]) throws {
-        guard ramSize > 0, ramSize <= 768 * 1024 * 1024 else {
-            throw EmulationError.configuration("RAM must be between 1 byte and 768 MiB")
+        guard ramSize > 0, ramSize <= 3 << 30 else {
+            throw EmulationError.configuration("Memory must be between 1 byte and 3 GiB")
         }
         guard rom.count == Self.romSize else {
             throw EmulationError.configuration("The Mach5 boot ROM is exactly 1 MiB; got \(rom.count) bytes")

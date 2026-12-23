@@ -6,6 +6,8 @@ public final class Mach5Computer {
     public static let coreFrequency = 200_000_000
     public static let timeBaseFrequency = 25_000_000
     public static let defaultMemorySize = 512 << 20
+    /// Pictures have a memory of their own, at the addresses after main memory's.
+    public static let defaultVideoMemorySize = 1024 << 20
 
     public let bus: MemoryBus
     public let cpu: PowerPC750
@@ -23,12 +25,12 @@ public final class Mach5Computer {
     /// Cycles between looks at the devices.
     private static let sliceLength = 256
 
-    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize) throws {
-        bus = try MemoryBus(ramSize: ramSize, rom: rom)
+    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize) throws {
+        bus = try MemoryBus(ramSize: ramSize + videoMemorySize, rom: rom)
         cpu = PowerPC750(bus: bus)
         cpu.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
-        display = PrismDisplay(bus: bus)
+        display = PrismDisplay(bus: bus, videoMemory: ramSize..<ramSize + videoMemorySize)
         porthole = Porthole(bus: bus)
         keystone = Keystone(memorySize: ramSize)
         let devices: [(UInt32, RegisterDevice)] = [

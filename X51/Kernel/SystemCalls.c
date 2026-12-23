@@ -10,6 +10,8 @@ static int systemInformation(uint32_t address) {
     copyText(information.hostName, "mach5", sizeof information.hostName);
     information.memoryBytes = memorySize;
     information.freeMemoryBytes = freePageCount() * PAGE_SIZE;
+    information.videoBytes = readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    information.freeVideoBytes = information.videoBytes - usedVideoBytes();
     information.processorHertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ);
     for (Process *process = allProcesses; process; process = process->nextProcess) information.processCount++;
     return copyToUser(address, &information, sizeof information);
@@ -65,10 +67,10 @@ static int setSignalAction(uint32_t number, uint32_t handler, uint32_t trampolin
     return 0;
 }
 
-static int createMappedShare(uint32_t byteCount, uint32_t identifierAddress) {
+static int createMappedShare(uint32_t byteCount, uint32_t kind, uint32_t identifierAddress) {
     Share *share;
     uint32_t address;
-    int status = createShare(byteCount, &share);
+    int status = createShare(byteCount, kind, &share);
     if (status < 0) return status;
     uint32_t identifier = share->identifier;
     holdShare(share);
@@ -157,7 +159,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallSynchronize: result = synchronize(); break;
     case X51CallVerifyVolume: result = verifyVolume(a); break;
     case X51CallGrowHeap: result = growHeapCall((int32_t)a); break;
-    case X51CallCreateShare: result = createMappedShare(a, b); break;
+    case X51CallCreateShare: result = createMappedShare(a, b, c); break;
     case X51CallMapShare: result = mapExistingShare(a); break;
     case X51CallUnmapShare: result = unmapShare(currentProcess->addressSpace, a); break;
     case X51CallClock: result = readClock(a); break;

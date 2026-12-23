@@ -160,7 +160,7 @@ int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings)
 int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalSetSettings, settings); }
 int x51TakeTerminal(int descriptor) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalTakeControl, 0); }
 int x51OpenTerminalPair(int descriptors[2]) { return CALL1(X51CallOpenTerminalPair, descriptors); }
-void *x51CreateShare(uint32_t byteCount, uint32_t *share) { int result = CALL2(X51CallCreateShare, byteCount, share); return result < 0 ? NULL : (void *)result; }
+void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share) { int result = CALL3(X51CallCreateShare, byteCount, kind, share); return result < 0 ? NULL : (void *)result; }
 void *x51MapShare(uint32_t share) { int result = CALL1(X51CallMapShare, share); return result < 0 ? NULL : (void *)result; }
 int x51UnmapShare(void *memory) { return CALL1(X51CallUnmapShare, memory); }
 int x51PublishPort(const char *name) { return CALL1(X51CallPublishPort, name); }

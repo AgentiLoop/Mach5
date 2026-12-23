@@ -1,7 +1,7 @@
 import Foundation
 import Mach5Raster
 
-/// Prism: scans a picture out of main memory, carries a hardware pointer image above it, and
+/// Prism: scans a picture out of video memory, carries a hardware pointer image above it, and
 /// draws. The guest builds a list of 80-byte commands in memory and names it; the engine
 /// runs the list at once (Mach5Raster.c).
 public final class PrismDisplay: RegisterDevice {
@@ -38,7 +38,10 @@ public final class PrismDisplay: RegisterDevice {
     private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
     public private(set) var commandsDrawn: UInt64 = 0
 
-    init(bus: MemoryBus) { self.bus = bus }
+    /// Where video memory is.
+    private let videoMemory: Range<Int>
+
+    init(bus: MemoryBus, videoMemory: Range<Int>) { self.bus = bus; self.videoMemory = videoMemory }
 
     /// Gives the display one more size, such as that of the screen it is shown on; before the
     /// computer starts. One it has already, or that is smaller than at power-on or too large,
@@ -82,6 +85,8 @@ public final class PrismDisplay: RegisterDevice {
         case 0x3C: return UInt32(pointerSize)
         case 0x40: return drawListAddress
         case 0x48: return drawFailures
+        case 0x4C: return UInt32(videoMemory.lowerBound)
+        case 0x50: return UInt32(videoMemory.count)
         case 0x34: return UInt32(sizeNumber)
         case 0x38: return UInt32(sizes.count)
         case 0x80..<0x100:

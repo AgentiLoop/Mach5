@@ -89,30 +89,7 @@ static void *clearPages(void *pages, uint32_t count) {
 
 void *allocatePages(uint32_t order) { return clearPages(takePages(order), 1u << order); }
 
-// `count` pages at the end of the last stretch of free ones that has room. Large pictures
-// are packed at the top of memory this way and leave no gaps that are of no use.
-#define LARGE_ROW 1024u     // pages
-static void *takeRowAtTop(uint32_t count) {
-    uint32_t start = 0, end = 0, stretch = 0;
-    for (uint32_t number = 0; number < pageCount;) {
-        if (pageRecords[number].freeOrder == NOT_FREE) { stretch = ++number; continue; }
-        number += 1u << pageRecords[number].freeOrder;
-        if (number - stretch >= count) { start = stretch; end = number; }
-    }
-    if (end == 0) return NULL;
-    for (uint32_t number = start; number < end;) {
-        uint32_t length = 1u << pageRecords[number].freeOrder;
-        removeFreeRun(number);
-        number += length;
-    }
-    freePages -= end - start;
-    freePagesInRow(start, end - start - count);
-    pageRecords[end - count].holdCount = 1;
-    return pageAt(end - count);
-}
-
 void *allocatePageRow(uint32_t count) {
-    if (count >= LARGE_ROW) return clearPages(takeRowAtTop(count), count);
     uint32_t order = orderForBytes(count * PAGE_SIZE);
     void *pages = takePages(order);
     if (pages) freePagesInRow(pageNumber(pages) + count, (1u << order) - count); // what was not asked for

@@ -89,7 +89,8 @@ struct X51ProcessInformation {
     int32_t process, parent, group;
     uint32_t user, state, processorMilliseconds;
     uint32_t memoryPages;       // its own
-    uint32_t sharePages;        // in shares it made, which others may use too: pictures, mostly
+    uint32_t sharePages;        // in shares it made, which others may use too
+    uint32_t videoPages;        // likewise, in video memory
     char name[32];
 };
 
@@ -101,6 +102,7 @@ struct X51Clock {
 struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
     uint32_t memoryBytes, freeMemoryBytes, processorHertz, processCount;
+    uint32_t videoBytes, freeVideoBytes;
 };
 
 enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
@@ -119,6 +121,9 @@ struct X51TerminalSettings { uint32_t flags, columns, rows; int32_t foregroundGr
 enum X51TerminalOperation {
     X51TerminalGetSettings = 1, X51TerminalSetSettings = 2, X51TerminalTakeControl = 3 // make it the caller's own
 };
+
+// Where a share is.
+enum X51ShareKind { X51ShareMain = 0, X51ShareVideo = 1 };   // pictures belong in video memory
 
 // The display. Shares are memory several programs can map; surfaces to draw on are shares.
 enum X51DisplayOperation {

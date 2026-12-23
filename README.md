@@ -29,7 +29,7 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 | Part | What it is |
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base |
-| Memory | 512 MB at address 0; 1 MB boot ROM at `0xFFF00000` |
+| Memory | 512 MB at address 0; 1024 MB of video memory after it, at `0x20000000`, for pictures alone; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |

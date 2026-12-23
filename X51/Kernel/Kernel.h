@@ -52,10 +52,13 @@ uint32_t orderForBytes(uint32_t byteCount);
 void *kernelAllocate(size_t byteCount);         // cleared
 void kernelRelease(void *memory, size_t byteCount);
 
+// Zeros in video memory, which the kernel itself has no addresses for (Devices.c).
+void clearVideoMemory(uint32_t physical, uint32_t pages);
+
 // MARK: AddressSpace.c
 
 #define USER_IMAGE_START    0x10000000u
-#define USER_SHARE_START    0x60000000u
+#define USER_SHARE_START    0x30000000u  // room for the pictures of every window, in the window server
 #define USER_SHARE_END      0x80000000u  // an address is never mistaken for an error
 #define USER_STACK_TOP      0xB0000000u
 #define USER_STACK_LIMIT    (8u << 20)
@@ -65,7 +68,8 @@ void kernelRelease(void *memory, size_t byteCount);
 typedef struct Share {
     uint32_t identifier, byteCount, holdCount;
     int32_t creator;            // the process it counts for
-    void *memory;
+    enum X51ShareKind kind;
+    uint32_t physicalStart;
     struct Share *next;
 } Share;
 
@@ -87,10 +91,11 @@ void destroyAddressSpace(AddressSpace *space);
 void useAddressSpace(AddressSpace *space);
 int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end, Share *share);
 // The page at a user address, made if the region allows it; NULL if nothing may be there.
-void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting);
+void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting); // of the program's own; not for shares
 int handlePageFault(AddressSpace *space, uint32_t address, int isWrite);
 int growHeap(AddressSpace *space, int32_t difference, uint32_t *oldEnd);
-int createShare(uint32_t byteCount, Share **share);
+int createShare(uint32_t byteCount, uint32_t kind, Share **share);
+uint32_t usedVideoBytes(void);
 Share *findShare(uint32_t identifier);
 void holdShare(Share *share);
 void releaseShare(Share *share);        // the memory goes with the last hold

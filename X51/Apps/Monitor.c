@@ -93,9 +93,10 @@ static void drawMonitor(Window *shown) {
         drawGradient(surface, left, graphTop + graphHeight - 3 - height, right - left - 1 > 0 ? right - left - 1 : 1, height, 0xFF7CC0FF, COLOR_ACCENT);
     }
     drawBar(surface, 112, "Memory", (machine.memoryBytes - machine.freeMemoryBytes) >> 20, machine.memoryBytes >> 20, "MB", COLOR_ACCENT);
+    drawBar(surface, 152, "Video memory", (machine.videoBytes - machine.freeVideoBytes) >> 20, machine.videoBytes >> 20, "MB", COLOR_ACCENT);
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
-    drawBar(surface, 152, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
-    int y = 194;
+    drawBar(surface, 192, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
+    int y = 234;
     fill(surface, MARGIN, y, graphWidth, 1, COLOR_EDGE);
     drawRow(surface, y + 6, "X51, disk cache", systemKilobytes, -1);
     for (int index = 0; index < busiestCount && y + 46 < shown->height; index++) {

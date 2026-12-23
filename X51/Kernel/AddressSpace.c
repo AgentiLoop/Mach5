@@ -121,7 +121,8 @@ int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end
     return -X51ErrorOutOfMemory;
 }
 
-void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
+// Sees to it that there is a page at the address; its entry, or NULL.
+static uint32_t *preparePage(AddressSpace *space, uint32_t address, int forWriting) {
     if (address >= USER_ADDRESS_LIMIT) return NULL;
     uint32_t *entry = entryFor(space, address, 0);
     if (!entry || !(*entry & ENTRY_PRESENT)) {
@@ -131,7 +132,7 @@ void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
         if (!entry) return NULL;
         if (region->kind == RegionShared) {
             uint32_t offset = (address & ~PAGE_MASK) - region->start;
-            *entry = (physicalAddress(region->share->memory) + offset) | ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED;
+            *entry = (region->share->physicalStart + offset) | ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED;
         } else {
             void *page = allocatePage();
             if (!page) return NULL;
@@ -151,12 +152,18 @@ void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
         *entry = physicalAddress(page) | ENTRY_PRESENT | ENTRY_WRITABLE;
         forgetTranslation(space, address);
     }
-    return kernelAddress(*entry & ~PAGE_MASK);
+    return entry;
+}
+
+void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
+    uint32_t *entry = preparePage(space, address, forWriting);
+    return entry && !(*entry & ENTRY_SHARED) ? kernelAddress(*entry & ~PAGE_MASK) : NULL;
 }
 
 int handlePageFault(AddressSpace *space, uint32_t address, int isWrite) {
-    if (!pageForAddress(space, address, isWrite)) return -X51ErrorBadAddress;
-    installTranslation(space, address, *entryFor(space, address, 0));
+    uint32_t *entry = preparePage(space, address, isWrite);
+    if (!entry) return -X51ErrorBadAddress;
+    installTranslation(space, address, *entry);
     return 0;
 }
 
@@ -197,7 +204,7 @@ void releaseShare(Share *share) {
     Share **link = &allShares;
     while (*link != share) link = &(*link)->next;
     *link = share->next;
-    releasePageRow(share->memory, share->byteCount / PAGE_SIZE);
+    if (share->kind == X51ShareMain) releasePageRow(kernelAddress(share->physicalStart), share->byteCount / PAGE_SIZE);
     kernelRelease(share, sizeof *share);
 }
 
@@ -239,14 +246,45 @@ int growHeap(AddressSpace *space, int32_t difference, uint32_t *oldEnd) {
     return 0;
 }
 
-int createShare(uint32_t byteCount, Share **result) {
-    if (byteCount == 0 || byteCount > 96u << 20) return -X51ErrorInvalid;
+// Only shares are in video memory, so what they leave between them is what is free.
+
+uint32_t usedVideoBytes(void) {
+    uint32_t used = 0;
+    for (Share *share = allShares; share; share = share->next) if (share->kind == X51ShareVideo) used += share->byteCount;
+    return used;
+}
+
+// The first gap that is long enough; 0: there is none.
+static uint32_t findVideoMemory(uint32_t byteCount) {
+    uint32_t start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS), limit = start + readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    while (byteCount <= limit - start) {
+        uint32_t blockedUntil = 0;
+        for (Share *share = allShares; share; share = share->next) {
+            uint32_t end = share->physicalStart + share->byteCount;
+            if (share->kind == X51ShareVideo && share->physicalStart < start + byteCount && start < end && end > blockedUntil) blockedUntil = end;
+        }
+        if (!blockedUntil) return start;
+        start = blockedUntil;
+    }
+    return 0;
+}
+
+int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
+    if (byteCount == 0 || byteCount > 96u << 20 || kind > X51ShareVideo) return -X51ErrorInvalid;
     Share *share = kernelAllocate(sizeof *share);
     if (!share) return -X51ErrorOutOfMemory;
     share->byteCount = ROUND_UP_TO_PAGE(byteCount);
     share->creator = currentProcess->identifier;
-    share->memory = allocatePageRow(share->byteCount / PAGE_SIZE);
-    if (!share->memory) { kernelRelease(share, sizeof *share); return -X51ErrorOutOfMemory; }
+    share->kind = kind;
+    uint32_t pages = share->byteCount / PAGE_SIZE;
+    if (kind == X51ShareVideo) {
+        share->physicalStart = findVideoMemory(share->byteCount);
+        if (share->physicalStart) clearVideoMemory(share->physicalStart, pages);
+    } else {
+        void *memory = allocatePageRow(pages);
+        if (memory) share->physicalStart = physicalAddress(memory);
+    }
+    if (!share->physicalStart) { kernelRelease(share, sizeof *share); return -X51ErrorOutOfMemory; }
     share->identifier = nextShareIdentifier++;
     share->next = allShares;
     allShares = share;
@@ -300,7 +338,7 @@ int prepareUserMemory(uint32_t address, uint32_t byteCount, int forWriting) {
     if (byteCount == 0) return 0;
     if (address + byteCount < address || address + byteCount > USER_ADDRESS_LIMIT) return -X51ErrorBadAddress;
     for (uint32_t page = address & ~PAGE_MASK; page < address + byteCount; page += PAGE_SIZE) {
-        if (!pageForAddress(currentProcess->addressSpace, page, forWriting)) return -X51ErrorBadAddress;
+        if (!preparePage(currentProcess->addressSpace, page, forWriting)) return -X51ErrorBadAddress;
     }
     return 0;
 }

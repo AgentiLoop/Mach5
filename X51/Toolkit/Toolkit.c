@@ -286,7 +286,7 @@ int beginCarry(Window *window, Surface picture, int x, int y, const char *payloa
     releaseSurface(&carriedPayload);
     carriedPicture = picture;
     if (strlen(payload) >= WINDOW_PAYLOAD_BYTES) return -X51ErrorArgumentsTooLong;
-    carriedPayload.memory = x51CreateShare(WINDOW_PAYLOAD_BYTES, &carriedPayload.share);
+    carriedPayload.memory = x51CreateShare(WINDOW_PAYLOAD_BYTES, X51ShareMain, &carriedPayload.share);
     if (!carriedPayload.memory) return -X51ErrorOutOfMemory;
     strcpy(carriedPayload.memory, payload);
     sendMessage(&(struct WindowMessage){ .kind = WindowCarry, .window = window->number, .value = picture.share, .detail = carriedPayload.share,

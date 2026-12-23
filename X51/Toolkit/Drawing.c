@@ -26,7 +26,7 @@ struct X51DisplayInformation readDisplay(void) {
 
 Surface createSurfaceAt(int width, int height, int pixelBytes, int scale) {
     Surface surface = { 0, (uint32_t)(width * scale * pixelBytes), width, height, scale, NULL, NULL };
-    surface.memory = x51CreateShare(surface.bytesPerRow * (uint32_t)(height * scale), &surface.share);
+    surface.memory = x51CreateShare(surface.bytesPerRow * (uint32_t)(height * scale), X51ShareVideo, &surface.share);
     return surface;
 }
 Surface createSurface(int width, int height, int pixelBytes) { return createSurfaceAt(width, height, pixelBytes, displayScale); }

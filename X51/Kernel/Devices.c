@@ -156,7 +156,7 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
         if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
         writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
         writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
-        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, physicalAddress(share->memory) + byteOffset);
+        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, share->physicalStart + byteOffset);
     }
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, share != NULL);
     if (shownShare) releaseShare(shownShare);
@@ -203,7 +203,7 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
         uint32_t number = 0;
         readDisplaySizes(&sizes);
         while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height)) number++;
-        if (number == sizes.count || !share || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
+        if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
             || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
         showShare(share, surface.byteOffset, surface.bytesPerRow, number);
         return 0;
@@ -231,7 +231,7 @@ static int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32
         const Region *region = &space->regions[index];
         if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
         if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
-        *address = physicalAddress(region->share->memory) + byteOffset;
+        *address = region->share->physicalStart + byteOffset;
         uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
         return rows > 32767 ? 32767 : (int32_t)rows;
     }
@@ -276,6 +276,19 @@ int drawCommands(uint32_t address, uint32_t commandCount) {
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, physicalAddress(drawList));
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
     return 0;
+}
+
+// Prism does it: a surface with a page to a row, filled with nothing.
+void clearVideoMemory(uint32_t physical, uint32_t pages) {
+    memset(drawList, 0, sizeof *drawList);
+    drawList->operation = X51DrawFill;
+    drawList->destinationShare = physical;
+    drawList->destinationBytesPerRow = PAGE_SIZE;
+    drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
+    drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576
+    drawList->opacity = 255;
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, physicalAddress(drawList));
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, 1);
 }
 
 static void handlePrismInterrupt(void) {

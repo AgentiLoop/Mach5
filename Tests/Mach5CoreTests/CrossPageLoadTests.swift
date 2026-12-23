@@ -3,7 +3,7 @@ import XCTest
 
 final class CrossPageLoadTests: XCTestCase {
     func testBigEndianLoadsAcrossPageBoundary() throws {
-        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20)
+        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20, videoMemorySize: 0)
         machine.cpu.msr = 0
         for width in [2, 4] {
             for offset in 1..<width {
@@ -20,7 +20,7 @@ final class CrossPageLoadTests: XCTestCase {
     }
 
     func testSecondPageFaultReportsFirstUnmappedByte() throws {
-        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20)
+        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20, videoMemorySize: 0)
         machine.cpu.dbat = [0x0000_0002, 0x0000_0002] + [UInt32](repeating: 0, count: 6)
         machine.cpu.msr = PowerPC750.msrDR
         for width in [2, 4] {
@@ -40,7 +40,7 @@ final class CrossPageLoadTests: XCTestCase {
         #if DEBUG
         throw XCTSkip("Release-only throughput measurement")
         #else
-        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20)
+        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20, videoMemorySize: 0)
         machine.cpu.msr = 0
         try machine.cpu.store(0x1FFF, 4, 0x1234_5678)
         var samples: [Double] = []

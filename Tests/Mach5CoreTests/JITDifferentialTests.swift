@@ -138,7 +138,7 @@ final class JITDifferentialTests: XCTestCase {
     }
 
     private func machine(_ code: [UInt32], seed: UInt64, translated: Bool, compiled: Bool) throws -> Mach5Computer {
-        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: Self.ramSize)
+        let machine = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: Self.ramSize, videoMemorySize: 0)
         var random = Random(state: seed ^ 0x5EED)
         for index in 0..<32 { machine.cpu.gpr[index] = random.word() }
         machine.cpu.gpr[1] = 0x40000; machine.cpu.gpr[2] = 0x48001; machine.cpu.gpr[3] = UInt32(random.below(200))

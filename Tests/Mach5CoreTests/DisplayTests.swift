@@ -148,9 +148,36 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
     }
 
-    private func freeMegabytes(_ computer: Mach5Computer) throws -> Int {
+    /// Of main memory, and of video memory.
+    private func freeMemory(_ computer: Mach5Computer) throws -> (main: Int, video: Int) {
         let words = try output(of: "uname -a", computer).split(separator: " ").map(String.init)
-        return try XCTUnwrap(words.firstIndex(of: "of").flatMap { Int(words[$0 - 1]) })
+        let free = words.indices.filter { words[$0] == "of" }.compactMap { Int(words[$0 - 1]) }
+        guard free.count == 2 else { throw EmulationError.configuration("uname says \(words)") }
+        return (free[0], free[1])
+    }
+    private func freeMegabytes(_ computer: Mach5Computer) throws -> Int { try freeMemory(computer).video }
+
+    /// The largest size with two full windows takes nothing from the programs' memory.
+    func testPicturesHaveAMemoryOfTheirOwn() throws {
+        let computer = try startedComputer { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 512 MB of memory free"))
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 1024 MB of video memory free"))
+        try openSettings(computer)
+        let before = try freeMemory(computer)
+        try choose(6, computer)
+        try answer(1, computer)
+        for (title, slot) in [("Terminal", 6), ("Monitor", 4)] {
+            try click(dockSlot(slot, computer), computer) // in front of the other
+            let window = try window(title, computer)
+            try move(title, toX: 0, y: 0, button: 1, computer)
+            try computer.dragPointer(from: ((window.width - 6) * 2, (window.height - 6) * 2), to: (5750, 3000))
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertGreaterThan(try self.window(title, computer).width, 2800, title)
+        }
+        let after = try freeMemory(computer)
+        XCTAssertLessThan(abs(after.main - before.main), 3)
+        XCTAssertGreaterThan(before.video - after.video, 350)
+        assertPictureReachesTheEdges(computer)
     }
 
     /// Pictures take the room they need and no more, and give all of it back.
@@ -164,7 +191,7 @@ final class DisplayTests: DesktopTestCase {
             try choose(number, computer)
             try answer(1, computer)
         }
-        XCTAssertGreaterThan(try freeMegabytes(computer), 512 - 60, "at 1920 x 1200")
+        XCTAssertGreaterThan(try freeMegabytes(computer), 1024 - 60, "at 1920 x 1200")
         try choose(0, computer)
         try answer(1, computer)
         XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 1)
@@ -261,7 +288,7 @@ final class DisplayTests: DesktopTestCase {
 
     /// More large windows than there is memory for: a program may end, the desktop does not.
     func testTheDesktopOutlivesAFullMemory() throws {
-        let computer = try startedComputer()
+        let computer = try startedComputer(videoMemorySize: 384 << 20)
         try openSettings(computer)
         try choose(5, computer)
         try answer(1, computer)

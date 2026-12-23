@@ -531,7 +531,8 @@ int listProcesses(uint32_t address, uint32_t capacity) {
         information.memoryPages = process->addressSpace ? process->addressSpace->privatePageCount : 0;
         for (uint32_t index = 0; process->addressSpace && index < REGION_LIMIT; index++) {
             const Region *region = &process->addressSpace->regions[index];
-            if (region->kind == RegionShared && region->share->creator == process->identifier) information.sharePages += region->share->byteCount / PAGE_SIZE;
+            if (region->kind != RegionShared || region->share->creator != process->identifier) continue;
+            *(region->share->kind == X51ShareVideo ? &information.videoPages : &information.sharePages) += region->share->byteCount / PAGE_SIZE;
         }
         uint64_t time = process->processorTime;
         if (process == currentProcess) time += readTimeBase() - process->startedRunning;

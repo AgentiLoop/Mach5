@@ -73,6 +73,8 @@
 #define PRISM_DRAW_LIST             0x40
 #define PRISM_DRAW_COUNT            0x44    // writing draws that many commands
 #define PRISM_DRAW_FAILURES         0x48
+#define PRISM_MEMORY_ADDRESS        0x4C    // video memory: where it begins, and how much there is
+#define PRISM_MEMORY_SIZE           0x50
 #define PRISM_CAUSE_FRAME_START     1
 #define PRISM_CAUSE_DRAWING_DONE    2
 
