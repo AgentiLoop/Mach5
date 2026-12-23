@@ -19,12 +19,15 @@ static void lockVolume(void) {
 }
 static void unlockVolume(void) { volumeIsLocked = 0; wakeSleepers(&volumeIsLocked); }
 
+static void makeRoom(void);
+
 static void commitRegularly(void) {
     static const char timer;
     for (;;) {
         sleepOn(&timer, 0, readTimeBase() + ticksFromMilliseconds(COMMIT_INTERVAL_MILLISECONDS));
         if (!strataHasUncommittedChanges(volume)) continue;
         lockVolume();
+        makeRoom();
         int status = strataCommit(volume);
         unlockVolume();
         if (status < 0) kernelPrint("The volume could not be saved: error %d\n", -status);
@@ -102,6 +105,33 @@ static void freeOrKeep(uint32_t node) {
     if (node == 0) return;
     HeldNode *held = findHeldNode(node);
     if (held) held->isNameless = 1; else strataFreeNode(volume, node);
+}
+
+// MARK: - Older versions. The volume is locked, and a version that cannot be kept stops nobody.
+
+static void keepVersion(uint32_t directory, const char *name, uint32_t node, StrataKeeping keeping) {
+    uint32_t nodeToFree;
+    strataKeepVersion(volume, directory, name, node, keeping, &nodeToFree);
+    freeOrKeep(nodeToFree);
+}
+
+// Before a file that was opened without emptying it is changed for the first time.
+static void keepBeforeChange(OpenFile *file) {
+    uint32_t node, directory = file->unkeptDirectory;
+    file->unkeptDirectory = 0;
+    if (directory && strataLookup(volume, 0, directory, file->unkeptName, (uint32_t)strlen(file->unkeptName), &node) == 0 && node == file->location.node) {
+        keepVersion(directory, file->unkeptName, node, StrataKeepCopy);
+    }
+}
+
+// The oldest versions go while the volume is short of space, not all of them at once.
+static void makeRoom(void) {
+    uint32_t nodes[STRATA_NODES_DROPPED_AT_ONCE];
+    for (int round = 0; round < 8 && strataIsShortOfSpace(volume); round++) {
+        int count = strataDropOldVersions(volume, nodes);
+        if (count <= 0) return;
+        for (int index = 0; index < count; index++) freeOrKeep(nodes[index]);
+    }
 }
 
 // MARK: - Paths. The volume is locked throughout.
@@ -224,12 +254,18 @@ static int findUserPath(UserAddress pathAddress, int followsLastLink, FoundPath 
     return status;
 }
 
-// Whether names in `directory` may be changed.
-static int mayChangeDirectory(Location directory) {
+// Whether names in `directory` may be taken away.
+static int mayRemoveFrom(Location directory) {
     StrataNodeInformation information;
     if (directory.view != 0 || directory.node == LAYERS_NODE) return -X51ErrorReadOnly;
     int status = nodeInformation(directory, &information);
     return status < 0 ? status : mayAccess(&information, 2 | 1);
+}
+
+// Whether names in it may be changed. Versions can go, but nothing else happens to them.
+static int mayChangeDirectory(Location directory) {
+    int status = mayRemoveFrom(directory);
+    return status == 0 && strataIsInVersions(volume, directory.node) ? -X51ErrorReadOnly : status;
 }
 
 // Finds where a new name goes. The name must not exist.
@@ -245,7 +281,7 @@ static int findToChange(UserAddress pathAddress, FoundPath *found) {
     int status = findUserPath(pathAddress, 1, found);
     if (status < 0) return status;
     if (found->location.view != 0 || found->location.node == LAYERS_NODE) return -X51ErrorReadOnly;
-    return 0;
+    return found->parent.view == 0 && strataIsInVersions(volume, found->parent.node) ? -X51ErrorReadOnly : 0;
 }
 
 static int isOwner(const StrataNodeInformation *information) { return currentProcess->user == 0 || currentProcess->user == information->owner; }
@@ -394,8 +430,13 @@ static int openInVolume(UserAddress pathAddress, uint32_t flags, uint32_t permis
     uint32_t kind = found->information.mode & STRATA_KIND_MASK;
     if (kind == STRATA_KIND_DIRECTORY && changes) return -X51ErrorIsDirectory;
     if (changes && kind != STRATA_KIND_DEVICE && found->location.view != 0) return -X51ErrorReadOnly;
+    int isNamed = found->parent.view == 0;
+    if (changes && isNamed && strataIsInVersions(volume, found->parent.node)) return -X51ErrorReadOnly;
     status = mayAccess(&found->information, (flags & X51_OPEN_READ ? 4 : 0) | (changes ? 2 : 0));
-    if (status == 0 && flags & X51_OPEN_TRUNCATE && kind == STRATA_KIND_FILE && found->information.size) status = strataResize(volume, found->location.node, 0);
+    if (status == 0 && flags & X51_OPEN_TRUNCATE && kind == STRATA_KIND_FILE && found->information.size) {
+        if (isNamed) keepVersion(found->parent.node, found->name, found->location.node, StrataKeepContents);
+        status = strataResize(volume, found->location.node, 0);
+    }
     return status;
 }
 
@@ -410,6 +451,10 @@ int openFile(UserAddress pathAddress, uint32_t flags, uint32_t permissions) {
         file->kind = FileVolumeNode;
         file->location = found.location;
         holdNode(found.location);
+        if (flags & X51_OPEN_WRITE && !(flags & X51_OPEN_TRUNCATE) && found.information.size && found.parent.view == 0) {
+            file->unkeptDirectory = found.parent.node;
+            copyText(file->unkeptName, found.name, sizeof file->unkeptName);
+        }
     }
     unlockVolume();
     if (status < 0) { kernelRelease(file, sizeof *file); return status; }
@@ -522,7 +567,14 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
         lockVolume();
         status = nodeInformation(file->location, &information);
         if (status == 0 && file->flags & X51_OPEN_APPEND) file->offset = information.size;
-        if (status == 0) status = strataWrite(volume, file->location.node, file->offset, bytes, byteCount);
+        if (status == 0) {
+            keepBeforeChange(file);
+            status = strataWrite(volume, file->location.node, file->offset, bytes, byteCount);
+        }
+        if (status == -X51ErrorNoSpace) { // old versions are not worth more than new files
+            makeRoom();
+            status = strataWrite(volume, file->location.node, file->offset, bytes, byteCount);
+        }
         if (status > 0) file->offset += (uint32_t)status;
         unlockVolume();
         return status;
@@ -598,6 +650,7 @@ int resizeFile(int32_t descriptor, uint32_t size) {
     if (status < 0) return status;
     if (file->kind != FileVolumeNode || !(file->flags & X51_OPEN_WRITE)) return -X51ErrorInvalid;
     lockVolume();
+    keepBeforeChange(file);
     status = strataResize(volume, file->location.node, size);
     unlockVolume();
     return status;
@@ -943,9 +996,10 @@ int removeName(UserAddress pathAddress, uint32_t expectsDirectory) {
     int status = findUserPath(pathAddress, 0, &found);
     if (status == 0 && found.parent.view == NO_VIEW) status = -X51ErrorNotPermitted;
     if (status == 0 && found.location.node == LAYERS_NODE) status = -X51ErrorNotPermitted;
-    if (status == 0) status = mayChangeDirectory(found.parent);
+    if (status == 0) status = mayRemoveFrom(found.parent);
     int isDirectory = status == 0 && (found.information.mode & STRATA_KIND_MASK) == STRATA_KIND_DIRECTORY;
     if (status == 0 && isDirectory != (expectsDirectory != 0)) status = isDirectory ? -X51ErrorIsDirectory : -X51ErrorNotDirectory;
+    if (status == 0 && !isDirectory) keepVersion(found.parent.node, found.name, found.location.node, StrataKeepFile);
     if (status == 0) status = strataUnlink(volume, found.parent.node, found.name, (uint32_t)strlen(found.name), &nodeToFree);
     if (status == 0) freeOrKeep(nodeToFree);
     unlockVolume();
@@ -955,18 +1009,24 @@ int removeName(UserAddress pathAddress, uint32_t expectsDirectory) {
 int renameFile(UserAddress fromPath, UserAddress toPath) {
     FoundPath from, to;
     uint32_t nodeToFree;
+    int replaces = 0;
     lockVolume();
     int status = findUserPath(fromPath, 0, &from);
     if (status == 0 && (from.parent.view == NO_VIEW || from.location.node == LAYERS_NODE)) status = -X51ErrorNotPermitted;
     if (status == 0) status = mayChangeDirectory(from.parent);
     if (status == 0) {
         status = findUserPath(toPath, 0, &to);
+        replaces = status == 0;
         if (status == -X51ErrorNotFound && to.parent.view != NO_VIEW) status = 0;
         else if (status == 0 && (to.parent.view == NO_VIEW || to.location.node == LAYERS_NODE)) status = -X51ErrorExists;
     }
     if (status == 0) status = mayChangeDirectory(to.parent);
+    if (status == 0 && replaces && to.location.node != from.location.node && (from.information.mode & STRATA_KIND_MASK) != STRATA_KIND_DIRECTORY) {
+        keepVersion(to.parent.node, to.name, to.location.node, StrataKeepFile);
+    }
     if (status == 0) status = strataRename(volume, from.parent.node, from.name, (uint32_t)strlen(from.name), to.parent.node, to.name, (uint32_t)strlen(to.name), &nodeToFree);
     if (status == 0) freeOrKeep(nodeToFree);
+    if (status == 0 && !replaces) strataMoveVersions(volume, from.parent.node, from.name, to.parent.node, to.name);
     unlockVolume();
     return status;
 }

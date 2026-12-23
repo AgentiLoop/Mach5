@@ -79,6 +79,9 @@ struct X51VolumeVerification { uint32_t nodesChecked, blocksChecked, damagedBloc
 
 enum X51LayerChange { X51LayerCreate = 1, X51LayerDelete = 2 };
 #define X51_LAYERS_DIRECTORY "Layers"   // in the root: every layer, read-only
+// In the root: what the files in /Home held before. Those of /Home/note are the files in
+// /Versions/Home/note, named after the moment they were saved. They can only be removed.
+#define X51_VERSIONS_DIRECTORY "Versions"
 
 // Processes and signals.
 enum X51Identity { X51IdentityProcess, X51IdentityParent, X51IdentityUser, X51IdentityGroup, X51IdentityProcessGroup };

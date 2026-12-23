@@ -481,6 +481,16 @@ static int prepareToAdd(StrataVolume *volume, uint32_t blocksNeeded) {
     return hasSpaceFor(volume, blocksNeeded + BLOCKS_PER_SMALL_CHANGE) ? 0 : -X51ErrorNoSpace;
 }
 
+const StrataDevice *strataDevice(const StrataVolume *volume) { return &volume->device; }
+
+int strataPrepareForSeveral(StrataVolume *volume, uint32_t blockCount) {
+    if (volume->dirtyBlockCount + blockCount > volume->cacheBlockCount / 2) {
+        int status = strataCommit(volume);
+        if (status < 0) return status;
+    }
+    return prepareToAdd(volume, blockCount);
+}
+
 // MARK: - Walking the trees
 
 typedef struct {
@@ -835,6 +845,33 @@ int strataResize(StrataVolume *volume, uint32_t nodeNumber, uint32_t size) {
     uint32_t now = currentTime(volume);
     diskSet(&node->modifiedTime, now); diskSet(&node->changedTime, now);
     releaseBlock(holder);
+    return status;
+}
+
+int strataMoveContents(StrataVolume *volume, uint32_t fromNode, uint32_t toNode) {
+    StrataNode *from, *to; CachedBlock *fromHolder, *toHolder;
+    int status = prepareToChange(volume, BLOCKS_PER_SMALL_CHANGE);
+    if (status == 0) status = writeNode(volume, fromNode, &from, &fromHolder);
+    if (status < 0) return status;
+    status = writeNode(volume, toNode, &to, &toHolder);
+    if (status < 0) { releaseBlock(fromHolder); return status; }
+    if (from == to || diskGet(to->size) || diskGet(to->dataRoot.blockNumber)) {
+        status = -X51ErrorInvalid;
+    } else {
+        uint32_t now = currentTime(volume);
+        to->size = from->size;
+        to->treeDepth = from->treeDepth;
+        to->isInline = from->isInline;
+        to->dataBlockCount = from->dataBlockCount;
+        to->dataRoot = from->dataRoot;
+        memcpy(to->inlineData, from->inlineData, sizeof to->inlineData);
+        diskSet(&from->size, 0); diskSet(&from->treeDepth, 0); diskSet(&from->isInline, 0); diskSet(&from->dataBlockCount, 0);
+        memset(&from->dataRoot, 0, sizeof from->dataRoot);
+        memset(from->inlineData, 0, sizeof from->inlineData);
+        diskSet(&from->modifiedTime, now); diskSet(&from->changedTime, now); diskSet(&to->changedTime, now);
+    }
+    releaseBlock(toHolder);
+    releaseBlock(fromHolder);
     return status;
 }
 

@@ -11,6 +11,7 @@ check() {   # name, wanted, found
     fi
 }
 trimmed() { read words; echo $words; }
+cut_first() { read first rest; echo $first; }
 work=/Temporary/test
 rm -rf $work
 mkdir -p $work/a/b
@@ -92,7 +93,44 @@ check "layer is read-only" "mkdir failed" "$(mkdir /Layers/testing/new 2> /dev/n
 layer drop testing
 check "layer dropped" "0" "$(ls /Layers | grep -c testing)"
 
+# Older versions
+rm -rf /Home/versiontest
+mkdir /Home/versiontest
+cd /Home/versiontest
+echo first > note
+echo second > note
+echo third > other
+mv other note
+check "versions kept" "first second" "$(echo $(cat /Versions/Home/versiontest/note/*))"
+check "versions listed" "2" "$(versions note | wc -l | trimmed)"
+check "version shown" "first" "$(versions show note 2)"
+rm note
+check "version of a removed file" "third" "$(versions show note)"
+versions back note 3 > /dev/null
+check "version brought back" "first" "$(cat note)"
+echo fourth > note
+versions back note > /dev/null
+check "undone by the next" "first fourth" "$(cat note) $(versions show note)"
+check "versions stay as they are" "refused refused refused" "$(cd /Versions/Home/versiontest/note; for file in *; do break; done
+    (echo x > "$file") 2> /dev/null || echo -n refused; mv "$file" x 2> /dev/null || echo -n ' refused'; touch new 2> /dev/null || echo ' refused')"
+mkdir sub
+echo one > sub/deep
+echo two > sub/deep
+mv sub moved
+check "versions go along" "one" "$(versions show moved/deep)"
+rm -r moved
+check "a folder that is gone" "two" "$(versions show moved/deep)"
+versions back moved/deep > /dev/null
+check "folder made again" "two" "$(cat moved/deep)"
+echo hidden > .hidden
+echo again > .hidden
+check "hidden files have none" "1" "$(versions show .hidden 2> /dev/null; echo $?)"
+check "versions in the folder" "note" "$(versions . | grep note | cut_first)"
+versions forget note
+check "versions forgotten" "1" "$(versions show note 2> /dev/null; echo $?)"
 cd /
+rm -r /Home/versiontest /Versions/Home/versiontest
+
 rm -rf $work
 check "volume sound" "0 damaged blocks, 0 wrong name counts, 0 bad directory entries" "$(verify | tail -n 1)"
 echo "$passed passed, $failed failed"

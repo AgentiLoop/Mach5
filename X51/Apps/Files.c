@@ -17,6 +17,7 @@
 #define NAME_SIZE 116
 #define FILES_PORT "files"
 #define LAYERS_PATH "/" X51_LAYERS_DIRECTORY
+#define VERSIONS_PATH "/" X51_VERSIONS_DIRECTORY
 
 #define TILE_WIDTH 96
 #define TILE_HEIGHT 100
@@ -94,6 +95,12 @@ typedef struct Look {
     char *text;
     int length;
     int *lineStarts, lineCount, topLine;
+    // One that goes through the older versions of a file. `path` is then the one in sight.
+    char original[PATH_SIZE];   // the file; empty for any other window
+    struct X51FileVersion *versions;    // oldest first
+    int versionCount, chosen;   // the number of versions: now
+    int isGone;
+    Button *backButton;
     struct Look *next;
 } Look;
 
@@ -186,7 +193,7 @@ static const Surface *findIcon(const char *name) {
 
 static const Surface *iconFor(const char *directory, const Entry *entry) {
     if (entry->isBasket) return findIcon(basketIsFull ? "FullBasket" : "Basket");
-    if (entry->kind == X51KindDirectory) return findIcon(strcmp(directory, LAYERS_PATH) == 0 || (strcmp(directory, "/") == 0 && strcmp(entry->name, X51_LAYERS_DIRECTORY) == 0) ? "Layer" : "Folder");
+    if (entry->kind == X51KindDirectory) return findIcon(strcmp(directory, LAYERS_PATH) == 0 || (strcmp(directory, "/") == 0 && (strcmp(entry->name, X51_LAYERS_DIRECTORY) == 0 || strcmp(entry->name, X51_VERSIONS_DIRECTORY) == 0)) ? "Layer" : "Folder");
     if (strcmp(directory, "/Apps") == 0) return findIcon(entry->name);
     return findIcon(entry->kind == X51KindFile && entry->permissions & 0111 ? "Program" : "Document");
 }
@@ -463,6 +470,8 @@ static void readBasket(void) {
     if (directory) closedir(directory);
 }
 
+static void refreshVersions(void);
+
 static void rescanAll(void) {
     struct X51VolumeInformation volume;
     if (x51VolumeInformation(&volume) == 0) lastChangeCount = volume.changeCount;
@@ -473,6 +482,7 @@ static void rescanAll(void) {
         scan(view);
         if (layersBefore != layerCount) redrawWindow(view->window);
     }
+    refreshVersions();
 }
 
 static void watchVolume(void) {
@@ -810,10 +820,25 @@ static int chosenLayer(const View *view) { // the number of layers: now
     return layerCount;
 }
 
-static int layerDotX(const View *view, int index) { return 22 + (layerCount ? index * (view->window->width - 44) / layerCount : 0); }
+// The dots of a strip through time, from left to right, the last one for now.
+static int dotX(int width, int count, int index) { return 22 + (count ? index * (width - 44) / count : 0); }
+static int layerDotX(const View *view, int index) { return dotX(view->window->width, layerCount, index); }
+
+static void drawTimeline(const Surface *surface, int width, int top, int count, int chosen, const char *text) {
+    int lineY = top + 15;
+    fill(surface, dotX(width, count, 0), lineY - 1, dotX(width, count, count) - dotX(width, count, 0), 2, 0xFF4A5C78);
+    for (int index = 0; index <= count; index++) {
+        int x = dotX(width, count, index), radius = index == chosen ? 8 : 5;
+        uint32_t color = index == count ? COLOR_ACCENT : COLOR_ACCENT_WARM;
+        if (index == chosen) fill(surface, x - 11, lineY - 11, 22, 22, 0xFFE8EDF4)->cornerRadius = 11;
+        fill(surface, x - radius, lineY - radius, 2 * radius, 2 * radius, index == chosen ? color : (color & 0xFF000000) | (color >> 1 & 0x7F7F7F))->cornerRadius = (uint32_t)radius;
+    }
+    int textX = limited(dotX(width, count, chosen) - textWidth(&smallFont, text) / 2, 8, width - 24 - textWidth(&smallFont, text));    // clear of the marks in the corner that resizes the window
+    drawText(&smallFont, surface, textX, top + 28, text, COLOR_INK);
+}
 
 static void drawStrip(const View *view, const Surface *surface) {
-    int top = view->window->height - STRIP_HEIGHT, width = view->window->width, chosen = chosenLayer(view), lineY = top + 15;
+    int top = view->window->height - STRIP_HEIGHT, width = view->window->width, chosen = chosenLayer(view);
     char text[128], moment[32];
     fill(surface, 0, top, width, STRIP_HEIGHT, 0xFF151D2A);
     fill(surface, 0, top, width, 1, COLOR_EDGE);
@@ -822,17 +847,9 @@ static void drawStrip(const View *view, const Surface *surface) {
         drawText(&smallFont, surface, 14, top + 23, "come back to it (Layers menu).", COLOR_INK_QUIET);
         return;
     }
-    fill(surface, layerDotX(view, 0), lineY - 1, layerDotX(view, layerCount) - layerDotX(view, 0), 2, 0xFF4A5C78);
-    for (int index = 0; index <= layerCount; index++) {
-        int x = layerDotX(view, index), radius = index == chosen ? 8 : 5;
-        uint32_t color = index == layerCount ? COLOR_ACCENT : COLOR_ACCENT_WARM;
-        if (index == chosen) fill(surface, x - 11, lineY - 11, 22, 22, 0xFFE8EDF4)->cornerRadius = 11;
-        fill(surface, x - radius, lineY - radius, 2 * radius, 2 * radius, index == chosen ? color : (color & 0xFF000000) | (color >> 1 & 0x7F7F7F))->cornerRadius = (uint32_t)radius;
-    }
     if (chosen == layerCount) strlcpy(text, "Now", sizeof text);
     else { describeTime(moment, sizeof moment, layers[chosen].createdTime); snprintf(text, sizeof text, "%s  (%s)", layers[chosen].name, moment); }
-    int textX = limited(layerDotX(view, chosen) - textWidth(&smallFont, text) / 2, 8, width - 24 - textWidth(&smallFont, text));    // clear of the marks in the corner that resizes the window
-    drawText(&smallFont, surface, textX, top + 28, text, COLOR_INK);
+    drawTimeline(surface, width, top, layerCount, chosen, text);
 }
 
 static int knobHeight(const View *view) { int visible = visibleHeight(view); return limited(visible * visible / contentHeight(view), 24, visible); }
@@ -882,6 +899,7 @@ static void drawFolder(Window *window) {
 
 static void openFolder(const char *whole);
 static void openLook(const char *path);
+static int openVersions(const char *path);
 static void openFile(const char *path);
 
 static void closeView(Window *window) {
@@ -935,6 +953,8 @@ static void openEntry(View *view, const Entry *entry) {
     directoryPath(view, directory);
     if (entry->kind == X51KindDirectory) {
         if (view->isDesktop) { openFolder(path); return; }
+        // In /Versions a file is a folder of what it was.
+        if (isWithin(directory, VERSIONS_PATH "/Home") && openVersions(path + strlen(VERSIONS_PATH))) return;
         char inside[PATH_SIZE], layer[48];
         splitLayer(path, inside, layer);
         showInView(view, inside, layer);
@@ -1339,7 +1359,8 @@ static void describeBytes(Look *look) { // as hexdump does
 }
 
 static int lookColumns(const Look *look) { return (look->window->width - 24) / smallFont.cellWidth; }
-static int lookRows(const Look *look) { return (look->window->height - LOOK_HEADER - 12) / smallFont.cellHeight; }
+static int lookHeight(const Look *look) { return look->window->height - LOOK_HEADER - (look->original[0] ? STRIP_HEIGHT : 0); }
+static int lookRows(const Look *look) { return (lookHeight(look) - 12) / smallFont.cellHeight; }
 
 static void wrapLines(Window *window) {
     Look *look = window->context;
@@ -1371,7 +1392,9 @@ static void drawLook(Window *window) {
     char detail[160], size[24], moment[32], path[PATH_SIZE], layer[48];
     fill(surface, 0, 0, window->width, window->height, COLOR_PAPER);
     splitLayer(look->path, path, layer);
-    fill(surface, 0, 0, window->width, LOOK_HEADER, layer[0] ? 0xFF4A3A22 : COLOR_PAPER_RAISED);
+    int isPast = look->original[0] ? look->chosen < look->versionCount : layer[0] != 0;
+    const char *shownPath = look->original[0] ? look->original : layer[0] ? path : look->path;
+    fill(surface, 0, 0, window->width, LOOK_HEADER, isPast ? 0xFF4A3A22 : COLOR_PAPER_RAISED);
     fill(surface, 0, LOOK_HEADER - 1, window->width, 1, COLOR_EDGE);
     Entry entry = { .kind = look->information.kind, .permissions = look->information.permissions };
     char directory[PATH_SIZE];
@@ -1381,11 +1404,22 @@ static void drawLook(Window *window) {
     picture->destinationWidth = picture->destinationHeight = 46;
     describeSize(size, look->information.size);
     describeTime(moment, sizeof moment, look->information.modifiedTime);
-    if (look->information.kind == X51KindDirectory) snprintf(detail, sizeof detail, "Folder, changed %s", moment);
+    if (look->original[0] && !isPast && look->isGone) strlcpy(detail, "It is gone now.", sizeof detail);
+    else if (look->information.kind == X51KindDirectory) snprintf(detail, sizeof detail, "Folder, changed %s", moment);
     else snprintf(detail, sizeof detail, "%s, changed %s", size, moment);
-    drawText(&boldFont, surface, 70, 12, fittedText(&boldFont, layer[0] ? path : look->path, window->width - 82), COLOR_INK);
+    drawText(&boldFont, surface, 70, 12, fittedText(&boldFont, shownPath, window->width - 82), COLOR_INK);
     drawText(&smallFont, surface, 70, 33, detail, COLOR_INK_QUIET);
-    setClip((Rectangle){ 12, LOOK_HEADER + 6, window->width - 18, window->height - LOOK_HEADER - 8 });
+    if (look->original[0]) {
+        int top = window->height - STRIP_HEIGHT;
+        fill(surface, 0, top, window->width, STRIP_HEIGHT, 0xFF151D2A);
+        fill(surface, 0, top, window->width, 1, COLOR_EDGE);
+        const struct X51FileVersion *version = isPast ? &look->versions[look->chosen] : NULL;
+        if (!version) strlcpy(detail, "Now", sizeof detail);
+        else if (version->layer[0]) snprintf(detail, sizeof detail, "%s  (layer %s)", moment, version->layer);
+        else strlcpy(detail, moment, sizeof detail);
+        drawTimeline(surface, window->width, top, look->versionCount, look->chosen, detail);
+    }
+    setClip((Rectangle){ 12, LOOK_HEADER + 6, window->width - 18, lookHeight(look) - 8 });
     for (int row = 0; row <= lookRows(look) && look->topLine + row < look->lineCount; row++) {
         int line = look->topLine + row, end = line + 1 < look->lineCount ? look->lineStarts[line + 1] : look->length, column = 0;
         for (int position = look->lineStarts[line]; position < end && look->text[position] != '\n'; position++) {
@@ -1403,6 +1437,7 @@ static void closeLook(Window *window) {
     for (Look **link = &allLooks; *link; link = &(*link)->next) if (*link == look) { *link = look->next; break; }
     free(look->text);
     free(look->lineStarts);
+    free(look->versions);
     free(look);
     closeWindow(window);
 }
@@ -1439,9 +1474,12 @@ static void pressBringBack(Window *window, Button *button) {
     runTransfer(ChoiceAsk);
 }
 
-static void openLook(const char *path) {
-    Look *look = calloc(1, sizeof *look);
-    int status = look ? x51FileInformation(path, &look->information, 1) : -X51ErrorOutOfMemory;
+// Reads what is at `path` into the window's text.
+static int readLook(Look *look, const char *path) {
+    free(look->text);
+    look->text = NULL;
+    look->length = 0;
+    int status = x51FileInformation(path, &look->information, 1);
     if (status == 0 && look->information.kind == X51KindFile) {
         int descriptor = open(path, O_RDONLY);
         if (descriptor < 0) status = -errno;
@@ -1452,9 +1490,15 @@ static void openLook(const char *path) {
             close(descriptor);
         }
     }
-    if (status < 0) { if (look) free(look->text); free(look); showFailure(path, status); return; }
-    if (look->length && !isText(look->text, look->length)) describeBytes(look);
+    if (status == 0 && look->length && !isText(look->text, look->length)) describeBytes(look);
     strlcpy(look->path, path, sizeof look->path);
+    return status;
+}
+
+static void openLook(const char *path) {
+    Look *look = calloc(1, sizeof *look);
+    int status = look ? readLook(look, path) : -X51ErrorOutOfMemory;
+    if (status < 0) { if (look) free(look->text); free(look); showFailure(path, status); return; }
     Window *window = createWindow(nameIn(path), 24 + 76 * smallFont.cellWidth, look->length ? 400 : LOOK_HEADER + 10, look->length ? WindowStyleResizable : 0);
     char argument[PATH_SIZE + 1];
     snprintf(argument, sizeof argument, "-%s", path);
@@ -1473,6 +1517,103 @@ static void openLook(const char *path) {
     if (window->width < window->smallestWidth) window->width = window->smallestWidth;
     look->next = allLooks;
     allLooks = look;
+}
+
+// MARK: - The older versions of a file
+
+// The path the window's chosen moment is read from.
+static const char *chosenPath(const Look *look) { return look->chosen < look->versionCount ? look->versions[look->chosen].path : look->original; }
+
+static void showMoment(Look *look, int index) {
+    look->chosen = limited(index, 0, look->versionCount);
+    int isPast = look->chosen < look->versionCount, status = readLook(look, chosenPath(look));
+    look->isGone = !isPast && status < 0;
+    look->backButton->page = isPast ? 0 : -1;   // now needs no bringing back
+    if (isPast && status < 0) showFailure(look->original, status);
+    wrapLines(look->window);
+    redrawWindow(look->window);
+}
+
+// Something in the volume has changed: there may be another version, or one less.
+static void refreshVersions(void) {
+    static struct X51FileVersion found[X51_MOST_VERSIONS];
+    for (Look *look = allLooks; look; look = look->next) {
+        struct X51FileInformation now;
+        if (!look->original[0]) continue;
+        int count = x51ListVersions(look->original, found, X51_MOST_VERSIONS), wasPast = look->chosen < look->versionCount, chosen = count;
+        for (int index = 0; wasPast && index < count; index++) if (strcmp(found[index].path, look->path) == 0) chosen = index;
+        int isSame = count == look->versionCount && memcmp(found, look->versions, (size_t)count * sizeof *found) == 0;
+        if (isSame && (wasPast || (x51FileInformation(look->original, &now, 1) < 0 ? look->isGone
+            : !look->isGone && now.node == look->information.node && now.modifiedTime == look->information.modifiedTime && now.size == look->information.size))) continue;
+        memset(look->versions, 0, X51_MOST_VERSIONS * sizeof *look->versions);
+        memcpy(look->versions, found, (size_t)count * sizeof *found);
+        look->versionCount = count;
+        showMoment(look, chosen);
+    }
+}
+
+static void bringChosenBack(Window *window, Button *button) {
+    Look *look = window->context;
+    if (look->chosen == look->versionCount) return;
+    int status = bringVersionBack(look->path, look->original);
+    if (status < 0) { showFailure(look->original, status); return; }
+    look->chosen = look->versionCount;
+    look->isGone = 1;           // so that it is read again
+    rescanAll();
+}
+
+static void pressVersionKey(Window *window, uint32_t usage, uint32_t modifiers) {
+    Look *look = window->context;
+    if (usage == 0x50) showMoment(look, look->chosen - 1);
+    else if (usage == 0x4F) showMoment(look, look->chosen + 1);
+    else pressLookKey(window, usage, modifiers);
+}
+
+static void pressTimeline(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    Look *look = window->context;
+    if (kind != WindowButtonDown || button != 0 || y < window->height - STRIP_HEIGHT) return;
+    int nearest = 0;
+    for (int index = 1; index <= look->versionCount; index++) {
+        if (abs(x - dotX(window->width, look->versionCount, index)) < abs(x - dotX(window->width, look->versionCount, nearest))) nearest = index;
+    }
+    showMoment(look, nearest);
+}
+
+// A window on everything the file ever was, at now, or at the last there was of it if it is gone.
+// Whether there are any versions.
+static int openVersions(const char *path) {
+    for (Look *look = allLooks; look; look = look->next) if (strcmp(look->original, path) == 0) { raiseWindow(look->window); return 1; }
+    Look *look = calloc(1, sizeof *look);
+    if (look) look->versions = calloc(X51_MOST_VERSIONS, sizeof *look->versions);
+    if (!look || !look->versions) { free(look); showFailure(path, -X51ErrorOutOfMemory); return 1; }
+    look->versionCount = x51ListVersions(path, look->versions, X51_MOST_VERSIONS);
+    if (look->versionCount == 0) { free(look->versions); free(look); return 0; }
+    strlcpy(look->original, path, sizeof look->original);
+    char text[PATH_SIZE + 32];
+    snprintf(text, sizeof text, "%.40s, versions", nameIn(path));
+    Window *window = createWindow(text, 24 + 76 * smallFont.cellWidth, 400 + STRIP_HEIGHT, WindowStyleResizable);
+    snprintf(text, sizeof text, "@%s", path);
+    rememberWindow(window, text);
+    window->smallestWidth = 676;
+    if (window->width < window->smallestWidth) window->width = window->smallestWidth;
+    window->smallestHeight = LOOK_HEADER + 60 + STRIP_HEIGHT;
+    window->context = look;
+    look->window = window;
+    window->draw = drawLook;
+    window->resized = wrapLines;
+    window->closeWanted = closeLook;
+    window->scrolled = scrollLook;
+    window->keyPressed = pressVersionKey;
+    window->pointerEvent = pressTimeline;
+    look->backButton = addButton(window, 560, 16, 104, 30, "Bring Back", bringChosenBack);
+    look->next = allLooks;
+    allLooks = look;
+    showMoment(look, look->versionCount - !exists(path));
+    return 1;
+}
+
+static void askForVersions(const char *path) {
+    if (!openVersions(path)) showNotice("There are no older versions", "What a file in Home held is kept each time it changes or is removed.");
 }
 
 // Text of today goes to the Editor. The rest is only looked at, and so is the past.
@@ -1582,6 +1723,7 @@ static void removeSelected(void) {
     beginTransfer(basket, 0);
     addSelected(view);
     if (strcmp(view->path, LAYERS_PATH) == 0) askToRemove("Let go of what this layer kept?", "Files that only it still has are lost.");
+    else if (isWithin(view->path, VERSIONS_PATH)) askToRemove("Forget these older versions?", "They cannot be had back, except from a layer.");
     else if (isWithin(view->path, basket)) askToRemove("Remove this for good?", "It cannot be put back, except from a layer.");
     else runTransfer(ChoiceAsk);
 }
@@ -1687,9 +1829,25 @@ static void keepLayer(MenuItem *item) {
     else { char title[96]; snprintf(title, sizeof title, "Kept as \"%s\"", name); showNotice(title, "Every folder window can go back to it."); }
 }
 
+// Of the selected file; with nothing selected, or a folder, all there are of what was in it.
+static void showOlderVersions(MenuItem *item) {
+    const View *view = frontView();
+    const Look *look = frontLook();
+    const Entry *entry = NULL;
+    char path[PATH_SIZE], shelf[PATH_SIZE + 16], layer[48];
+    if (look) { splitLayer(look->original[0] ? look->original : look->path, path, layer); askForVersions(path); return; }
+    for (int index = 0; index < view->count && !entry; index++) if (view->entries[index].isSelected && !view->entries[index].isBasket) entry = &view->entries[index];
+    if (entry) joinPath(path, view->path, entry->name); else strlcpy(path, view->path, sizeof path);
+    if (isWithin(path, VERSIONS_PATH)) { if (entry) openEntry(frontView(), entry); return; }
+    if (entry && entry->kind != X51KindDirectory) { askForVersions(path); return; }
+    snprintf(shelf, sizeof shelf, VERSIONS_PATH "%s", path);
+    if (exists(shelf)) openFolder(shelf); else askForVersions(path);
+}
+
 static void bringSelectedBack(MenuItem *item) {
     const View *view = frontView();
     const Look *look = frontLook();
+    if (look && look->original[0]) { bringChosenBack(look->window, NULL); return; }
     if (look && isInLayer(look->path)) { pressBringBack(look->window, NULL); return; }
     if (!view->layer[0] || !countSelected(view)) { showNotice("Bring Back", "Go back to a layer in a folder window and select something there."); return; }
     char directory[PATH_SIZE];
@@ -1720,15 +1878,18 @@ static void prepareMenu(void) {
     for (int index = 0; index < 5; index++) addMenuItem(go, places[index], 0, goTo)->tag = index;
     addMenuItem(layer, "Keep Layer", 'l', keepLayer);
     addMenuItem(layer, "Bring Back", 'b', bringSelectedBack);
+    addMenuItem(layer, "Older Versions", 't', showOlderVersions);
     showMainMenu(menu);
 }
 
 // MARK: - Start
 
-// With a "-" before it the path is only looked at, as before the desktop was left.
+// With a "-" before it the path is only looked at, as before the desktop was left; with a "@"
+// its older versions are.
 static void openPath(const char *path) {
     struct X51FileInformation information;
     if (path[0] == '-') { openLook(path + 1); return; }
+    if (path[0] == '@') { askForVersions(path + 1); return; }
     int status = x51FileInformation(path, &information, 1);
     if (status < 0) showFailure(path, status);
     else if (information.kind == X51KindDirectory) openFolder(path);

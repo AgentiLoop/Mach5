@@ -90,6 +90,35 @@ int strataDeleteLayer(StrataVolume *volume, const char *name);
 // Layer number `index` of those there are, oldest first; 1, or 0 past the last.
 int strataLayerAt(StrataVolume *volume, uint32_t index, StrataLayerInformation *information);
 
+// MARK: Older versions of the files in /Home (Versions.c)
+//
+// strataKeepVersion is called before a file is written over, replaced or taken away, and keeps
+// what it holds. 1, or 0 when there is no need: it is empty, the same as the newest version, or
+// nowhere versions are kept. Of too many versions one goes, which the caller frees: *nodeToFree.
+
+typedef enum {
+    StrataKeepContents,     // the file is about to be emptied: its blocks go to the version
+    StrataKeepFile,         // its name is about to go: the file itself gets a name as a version
+    StrataKeepCopy          // it is about to be changed in place
+} StrataKeeping;
+
+int strataKeepVersion(StrataVolume *volume, uint32_t directory, const char *name, uint32_t node, StrataKeeping keeping, uint32_t *nodeToFree);
+// After a renaming the versions go along, those of everything in a directory too.
+int strataMoveVersions(StrataVolume *volume, uint32_t fromDirectory, const char *fromName, uint32_t toDirectory, const char *toName);
+int strataIsInVersions(StrataVolume *volume, uint32_t directory);
+// While the volume is short of space the oldest versions go, a few with each call; how many
+// nodes the caller has to free.
+#define STRATA_NODES_DROPPED_AT_ONCE 16u
+int strataIsShortOfSpace(const StrataVolume *volume);
+int strataDropOldVersions(StrataVolume *volume, uint32_t nodesToFree[STRATA_NODES_DROPPED_AT_ONCE]);
+
+// What they are made with.
+const StrataDevice *strataDevice(const StrataVolume *volume);
+// Changes that copy no more blocks than that are committed together after this.
+int strataPrepareForSeveral(StrataVolume *volume, uint32_t blockCount);
+// Gives the contents of one file to an empty one, block by block without copying them.
+int strataMoveContents(StrataVolume *volume, uint32_t fromNode, uint32_t toNode);
+
 // Reads every block of every tree against its checksum and counts every link.
 int strataVerify(StrataVolume *volume, StrataVerification *result);
 
