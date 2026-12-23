@@ -546,6 +546,7 @@ typedef struct Style {
     const TurnSteps *moves;         // transform, with translate, rotate and scale before it; or NULL
     const TurnSteps *ownMoves[3];   // these three alone
     int isTurned;                   // they do more than to move it
+    int isKept;                     // only where it is and how much is seen through it is on its way: it is drawn once (Kept.c)
     Length shift[2];                // where they only move it: how far, in percent of its own size
     Length origin[2], eye[2];       // transform-origin and perspective-origin
     double perspective;             // for what is in it; 0: none
@@ -581,7 +582,7 @@ void forgetStyles(const Document *document);
 
 // Moving.c:
 typedef struct { double left, top, right, bottom; } Patch;      // of the window, in points
-#define PATCH_LIMIT 8
+#define PATCH_LIMIT 48
 typedef struct { Patch list[PATCH_LIMIT]; int count; } Patches;
 void beginTransitions(Document *document, Node *node, const Style *old, const Style *now);
 void holdMotions(Document *document);
@@ -758,10 +759,12 @@ void moveChoice(ChoiceList *list, int rows);
 typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; } Picture;   // size in pixels
 // The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
-void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);
+Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);     // what all it has drawn is in, in pixels
 // Rows of the page that are drawn before they are in sight, for paintScrolled.
 int paintAhead(const Page *page, double before, double scroll, const Picture *like);       // one part more, for a picture of that size, first where it was scrolled to; 0: there is no more to do
 void forgetAhead(void);                                                     // after anything about the page has changed,
+void forgetKept(void);                                                      // what is drawn of things on their way,
+void forgetKeptAround(const Node *node, int isItself);                      // or only of what this one is in, and of itself
 void forgetAheadAt(double left, double top, double right, double bottom);   // or only there, in points of the page
 void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
 // The mark at the right that shows how far down the picture is; nothing when all of the page is in it.

@@ -296,6 +296,13 @@ static int makeShown(const Document *document, Moving *moving, double now) {
         isMoving |= !show->isOver && !show->motion.isPaused && document->hasMovement;
     }
     moving->isNew = 0;
+    // What else is on its way changes how it is drawn; this only where.
+    unsigned groups = 0;
+    for (int index = 0; index < moving->passageCount; index++) groups |= moving->passages[index].group;
+    for (int index = 0; index < moving->showCount; index++) for (int frame = 0; frame < moving->shows[index].frameCount; frame++) groups |= moving->shows[index].frames[frame].groups;
+    Style *shown = moving->shown;
+    shown->isKept = isMoving && groups && !(groups & ~(unsigned)(GroupOpacity | GroupTurn | GroupSight));
+    if (shown->isKept && groups & GroupTurn) { shown->turn = ""; shown->isTurned = 1; shown->shift[0] = shown->shift[1] = (Length){ 0, 0, 0 }; }
     return isMoving;
 }
 
@@ -364,10 +371,16 @@ static Patch seenPart(const Page *page, const Node *node, double scroll) {
 static void addPatch(Patches *patches, Patch patch, double scroll, double height) {
     forgetAheadAt(patch.left, patch.top + scroll, patch.right, patch.bottom + scroll);
     if (patch.left >= patch.right || patch.bottom <= 0 || patch.top >= height) return;
-    int index = 0;
-    for (; index < patches->count; index++) {
-        Patch *one = &patches->list[index];
-        if (patches->count < PATCH_LIMIT && (patch.left > one->right || patch.right < one->left || patch.top > one->bottom || patch.bottom < one->top)) continue;
+    // With the one that becomes the least larger by it, if both together are hardly more to draw.
+    double least = 1e18, own = (patch.right - patch.left) * (patch.bottom - patch.top);
+    int nearest = -1;
+    for (int index = 0; index < patches->count; index++) {
+        const Patch *one = &patches->list[index];
+        double more = (fmax(one->right, patch.right) - fmin(one->left, patch.left)) * (fmax(one->bottom, patch.bottom) - fmin(one->top, patch.top)) - (one->right - one->left) * (one->bottom - one->top);
+        if (more < least) { least = more; nearest = index; }
+    }
+    if (nearest >= 0 && (patches->count == PATCH_LIMIT || least <= own + 400)) {
+        Patch *one = &patches->list[nearest];
         one->left = fmin(one->left, patch.left); one->top = fmin(one->top, patch.top); one->right = fmax(one->right, patch.right); one->bottom = fmax(one->bottom, patch.bottom);
         return;
     }
@@ -377,8 +390,8 @@ static void addPatch(Patches *patches, Patch patch, double scroll, double height
 typedef struct { int hasOther, isTurned; } Order;      // what has to be done for all of the page
 
 static unsigned layerOf(const Style *style) {
-    unsigned bits = (style->opacity < 1) | (style->turn != NULL) << 1 | (style->filters[0] != NULL) << 2 | (style->filters[1] != NULL) << 3 | (style->clipShape != NULL) << 4 | (style->mask.count > 0) << 5 | (unsigned)(style->hasLevel != 0) << 6 | (unsigned)(style->isIsolated != 0) << 7;
-    return bits | (unsigned)(style->hasLevel ? style->level : 0) << 8;
+    unsigned bits = (style->opacity < 1 || style->isKept) | (style->turn != NULL) << 1 | (style->filters[0] != NULL) << 2 | (style->filters[1] != NULL) << 3 | (style->clipShape != NULL) << 4 | (style->mask.count > 0) << 5 | (unsigned)(style->hasLevel != 0) << 6 | (unsigned)(style->isIsolated != 0) << 7 | (unsigned)style->isKept << 8;
+    return bits | (unsigned)(style->hasLevel ? style->level : 0) << 9;
 }
 
 static const Item *boxOf(const Page *page, const Node *node) {
@@ -416,8 +429,8 @@ static void changeItems(Document *document, Page *page, Node *node, const Style 
     }
     findBackdrops(document, node);
     if (layerOf(before) != layerOf(style)) order->hasOther = 1;
-    else if (before->opacity != style->opacity) for (int index = 0; index < page->veilCount; index++) if (page->veils[index].owner == node) page->veils[index].opacity = style->opacity;
-    if (style->isTurned != (node->turned != NULL)) order->isTurned = order->hasOther = 1;
+    else if (before->opacity != style->opacity) for (int index = 0; index < page->veilCount; index++) if (page->veils[index].owner == node) page->veils[index].opacity = fmax(0, fmin(1, style->opacity));
+    if ((box || node->turned) && style->isTurned != (node->turned != NULL)) order->isTurned = order->hasOther = 1;
     else if (node->turned && box) {
         const Item *around = NULL;
         if (node->parent && node->parent->style->perspective > 0) for (int index = 0; index < page->count && !around; index++) if (page->items[index].kind == ItemBox && page->items[index].node == node->parent) around = &page->items[index];
@@ -447,6 +460,8 @@ void showLooks(Document *document, Page *page, double scroll, double height, Pat
         for (int part = 0; part < insideCount && !own; part++) if (page->items[inside[part]].node == node || page->items[inside[part]].node->parent == node) own = &page->items[inside[part]];
         const Style before = own ? *own->style : *document->looks[index].old;
         changeItems(document, page, node, &before, own ? own->style : document->looks[index].old, &order);
+        forgetKeptAround(node, 1);
+        if (movingOf(document, node, 0)) order.hasOther = 1;     // its style was made anew in its old place
     }
     finishOrder(document, page, &order);
     for (int index = 0; index < document->looksCount; index++) if (document->looks[index].node->style) { findInside(page, document->looks[index].node); addPatch(patches, seenPart(page, document->looks[index].node, scroll), scroll, height); }
@@ -497,6 +512,7 @@ int moveThings(Document *document, Page *page, double now, double scroll, double
         }
         for (int index = 0; index < moving->showCount; index++) if (moving->shows[index].isOver && !moving->shows[index].hasTold) { moving->shows[index].hasTold = 1; if (ended) ended(node, 1); }
         changeItems(document, page, node, &old, moving->shown, &order);
+        forgetKeptAround(node, !old.isKept || !moving->shown->isKept || old.isHidden != moving->shown->isHidden);
         if (node->turned) node->turned->isMoving = isMoving;
         moving->isOutOfSight = before.bottom <= 0 || before.top >= height || before.left >= before.right;
         if (moving->isOutOfSight) moving->nextLook = now + 250; else isSeen = 1;

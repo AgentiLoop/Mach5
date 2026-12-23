@@ -187,12 +187,26 @@ static void paintGradient(const Gradient *gradient, const Shape *shape, double x
     findShades(gradient, length, shades, &least, &most);
     Area area = seenOf(shape);
     int isSteady = gradient->kind == GradientLine && fabs(acrossX) < 1e-9;    // each row has one color
+    int isSolid = !tint;            // nothing is seen through it
+    for (int shade = 0; shade < SHADES; shade++) isSolid &= shades[shade] >> 24 == 255;
     for (int row = area.top; row < area.bottom; row++) {
         uint32_t *to = rowAt(picture, row), steady = 0;
         double pointY = (row + 0.5) / scale - y, from, until;
         if (repeat & 2) pointY -= floor(pointY / height) * height; else if (pointY < 0 || pointY >= height) continue;
         straightPart(shape, row + 0.5, &from, &until);
+        int whole = (int)ceil(from - 0.5) + 1, wholeEnd = (int)ceil(until - 0.5) - 1;     // here only the color counts
+        if (whole < area.left) whole = area.left;
+        if (wholeEnd > area.right) wholeEnd = area.right;
+        if (!isSolid || gradient->kind != GradientLine || gradient->isRepeated || (!isSteady && repeat & 1 && (area.left < x * scale || area.right > (x + width) * scale))) wholeEnd = whole;
+        if (!(repeat & 1)) { if (whole < x * scale) whole = (int)ceil(x * scale); if (wholeEnd > (x + width) * scale) wholeEnd = (int)floor((x + width) * scale); }
         for (int place = area.left, isFirst = 1; place < area.right; place++) {
+            if (place == whole && wholeEnd > whole) {
+                double at = (start + ((place + 0.5) / scale - x) * acrossX + pointY * acrossY - least) / (most - least) * (SHADES - 1) + 0.5, step = acrossX / scale / (most - least) * (SHADES - 1);
+                if (isSteady) { uint32_t color = inMemory(shades[at <= 0 ? 0 : at >= SHADES - 1 ? SHADES - 1 : (int)at]); for (; place < wholeEnd; place++) to[place] = color; }
+                else for (int first = place; place < wholeEnd; place++) { double here = at + step * (place - first); to[place] = inMemory(shades[here <= 0 ? 0 : here >= SHADES - 1 ? SHADES - 1 : (int)here]); }
+                place--;
+                continue;
+            }
             double pointX = (place + 0.5) / scale - x, at;
             if (repeat & 1) pointX -= floor(pointX / width) * width; else if (pointX < 0 || pointX >= width) continue;
             uint32_t color = steady;
@@ -304,6 +318,78 @@ static float bellBefore(double x) {
 }
 
 #define SHADOW_SAMPLES 9
+#define SHADOW_ROOM 600000.0        // pixels of a shadow that is kept
+#define SHADOWS_KEPT 16
+
+// The strength of a blurred shape in a row, for `count` places from `left` on, without those from `skip` to `skipEnd`.
+static void shadowRow(const Shape *shape, double softness, const double weights[SHADOW_SAMPLES], double sum, double ends[SHADOW_SAMPLES][2], int left, int count, int skip, int skipEnd, float *strengths) {
+    double reach = softness * 3;
+    for (int place = left; place < left + count; place++) {
+        if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
+        double x = place + 0.5, strength = 0;
+        if (!shape->isRound) strength = bellBefore((x - shape->left) / softness) - bellBefore((x - shape->right) / softness);
+        else if (x > shape->left + reach + shape->across[0] && x < shape->right - reach - shape->across[1] && ends[0][0] < x && ends[0][1] > x) strength = 1;
+        else for (int sample = 0; sample < SHADOW_SAMPLES; sample++) if (sample == 0 || memcmp(ends[sample], ends[sample - 1], sizeof ends[0]) != 0) {
+            double weight = weights[sample];
+            for (int next = sample + 1; next < SHADOW_SAMPLES && memcmp(ends[next], ends[sample], sizeof ends[0]) == 0; next++) weight += weights[next];
+            strength += weight / sum * (bellBefore((x - ends[sample][0]) / softness) - bellBefore((x - ends[sample][1]) / softness));
+        }
+        strengths[place - left] = (float)strength;
+    }
+}
+
+// Each sample is a line above or below, and the curve along it is known exactly.
+static void shadowEnds(const Shape *shape, double softness, double y, double ends[SHADOW_SAMPLES][2]) {
+    for (int sample = 0; sample < SHADOW_SAMPLES; sample++) {
+        double at = y + (sample - SHADOW_SAMPLES / 2) * 0.62 * softness, from = shape->left, until = shape->right;
+        if (shape->isRound) for (int corner = 0; corner < 4; corner++) {
+            double down = shape->down[corner], across = shape->across[corner], dy = corner < 2 ? shape->top + down - at : at - (shape->bottom - down);
+            if (down <= 0 || dy <= 0) continue;
+            double less = dy >= down ? across : across * (1 - sqrt(1 - dy * dy / (down * down)));
+            if (corner == 0 || corner == 3) from = fmax(from, shape->left + less); else until = fmin(until, shape->right - less);
+        }
+        ends[sample][0] = from;
+        ends[sample][1] = until > from ? until : from;
+    }
+}
+
+// Shadows of the same size are drawn again and again: of things beside each other, and while something moves.
+typedef struct { Shape shape; double softness; uint16_t *strengths; int width, height; unsigned lastUse; } KeptShadow;      // the shape from the first of its pixels; strengths NULL: it was seen once
+
+static const KeptShadow *keptShadow(const Shape *shape, double softness, const double weights[SHADOW_SAMPLES], double sum, int left, int top) {
+    static KeptShadow list[SHADOWS_KEPT];
+    static unsigned uses;
+    Shape own = *shape;
+    own.left -= left; own.right -= left; own.top -= top; own.bottom -= top;
+    int width = (int)ceil(own.right + softness * 3), height = (int)ceil(own.bottom + softness * 3);
+    if ((double)width * height > SHADOW_ROOM) return NULL;
+    KeptShadow *kept = &list[0];
+    for (int index = 0; index < SHADOWS_KEPT; index++) {
+        KeptShadow *one = &list[index];
+        const Shape *other = &one->shape;
+        if (one->softness == softness && other->left == own.left && other->top == own.top && other->right == own.right && other->bottom == own.bottom && other->isRound == own.isRound && memcmp(other->across, own.across, sizeof own.across) == 0 && memcmp(other->down, own.down, sizeof own.down) == 0) {
+            one->lastUse = ++uses;
+            if (one->strengths) return one;
+            float *row = malloc((size_t)width * sizeof *row);
+            uint16_t *strengths = row ? malloc((size_t)width * (size_t)height * sizeof *strengths) : NULL;
+            if (strengths) for (int line = 0; line < height; line++) {
+                double y = line + 0.5, ends[SHADOW_SAMPLES][2], upper = bellBefore((y - own.top) / softness) - bellBefore((y - own.bottom) / softness);
+                shadowEnds(&own, softness, y, ends);
+                shadowRow(&own, softness, weights, sum, ends, 0, width, width, width, row);
+                for (int place = 0; place < width; place++) strengths[(size_t)line * (size_t)width + (size_t)place] = (uint16_t)(fmax(0, fmin(1, row[place] * upper)) * 65535 + 0.5);
+            }
+            free(row);
+            one->strengths = strengths;
+            one->width = width; one->height = height;
+            return strengths ? one : NULL;
+        }
+        if (one->lastUse < kept->lastUse) kept = one;
+    }
+    free(kept->strengths);
+    *kept = (KeptShadow){ own, softness, NULL, 0, 0, ++uses };
+    return NULL;
+}
+
 // The shadow of a shape, only outside of `without` or, for one inside, only inside of `within`.
 static void paintShadow(const Shape *shape, double softness, const Shape *without, const Shape *within, uint32_t color, const Picture *picture) {
     double reach = softness * 3, weights[SHADOW_SAMPLES], sum = 0;
@@ -314,6 +400,8 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
     float *strengths = malloc((size_t)(area.right - area.left) * sizeof *strengths);
     if (!strengths) return;
     for (int sample = 0; sample < SHADOW_SAMPLES; sample++) { double far = (sample - SHADOW_SAMPLES / 2) * 0.62; sum += weights[sample] = exp(-far * far / 2); }
+    int keptLeft = (int)floor(larger.left), keptTop = (int)floor(larger.top);
+    const KeptShadow *kept = softness >= 0.4 && !within ? keptShadow(shape, softness, weights, sum, keptLeft, keptTop) : NULL;
     double before[SHADOW_SAMPLES][2];
     int hasBefore = 0, knownSkip = 0, knownEnd = 0;
     for (int row = area.top; row < area.bottom; row++) {
@@ -328,40 +416,32 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
             if (skipEnd > area.right) skipEnd = area.right;
             if (skipEnd <= skip) skip = skipEnd = area.right;
         }
-        if (softness >= 0.4) { // each sample is a line above or below, and the curve along it is known exactly
-            for (int sample = 0; sample < SHADOW_SAMPLES; sample++) {
-                double at = y + (sample - SHADOW_SAMPLES / 2) * 0.62 * softness, from = shape->left, until = shape->right;
-                if (shape->isRound) for (int corner = 0; corner < 4; corner++) {
-                    double down = shape->down[corner], across = shape->across[corner], dy = corner < 2 ? shape->top + down - at : at - (shape->bottom - down);
-                    if (down <= 0 || dy <= 0) continue;
-                    double less = dy >= down ? across : across * (1 - sqrt(1 - dy * dy / (down * down)));
-                    if (corner == 0 || corner == 3) from = fmax(from, shape->left + less); else until = fmin(until, shape->right - less);
-                }
-                ends[sample][0] = from;
-                ends[sample][1] = until > from ? until : from;
+        int isBeside = !without || y < without->top - 1 || y > without->bottom + 1;
+        if (kept) {
+            if (row - keptTop >= kept->height) break;
+            const uint16_t *known = kept->strengths + (size_t)(row - keptTop) * (size_t)kept->width;
+            int end = keptLeft + kept->width < area.right ? keptLeft + kept->width : area.right;
+            uint32_t most = color >> 24;
+            for (int place = area.left; place < end; place++) {
+                if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
+                uint32_t part = known[place - keptLeft] * most;
+                if (!isBeside && place + 0.5 > without->left - 1 && place + 0.5 < without->right + 1) part = (uint32_t)(part * (1 - coverOf(without, place + 0.5, y)));
+                part = (part + 32767) / 65535;
+                if (part) to[place] = inMemory(mix(inMemory(to[place]), color, part));
             }
+        } else if (softness >= 0.4) {
+            shadowEnds(shape, softness, y, ends);
             double upper = bellBefore((y - shape->top) / softness) - bellBefore((y - shape->bottom) / softness);
             if (!hasBefore || memcmp(before, ends, sizeof ends) != 0 || (knownEnd > knownSkip && (skip > knownSkip || skipEnd < knownEnd))) {
                 knownSkip = skip; knownEnd = skipEnd;
-                for (int place = area.left; place < area.right; place++) {
-                    if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
-                    double x = place + 0.5, strength = 0;
-                    if (!shape->isRound) strength = bellBefore((x - shape->left) / softness) - bellBefore((x - shape->right) / softness);
-                    else if (x > shape->left + reach + shape->across[0] && x < shape->right - reach - shape->across[1] && ends[0][0] < x && ends[0][1] > x) strength = 1;
-                    else for (int sample = 0; sample < SHADOW_SAMPLES; sample++) if (sample == 0 || memcmp(ends[sample], ends[sample - 1], sizeof ends[0]) != 0) {
-                        double weight = weights[sample];
-                        for (int next = sample + 1; next < SHADOW_SAMPLES && memcmp(ends[next], ends[sample], sizeof ends[0]) == 0; next++) weight += weights[next];
-                        strength += weight / sum * (bellBefore((x - ends[sample][0]) / softness) - bellBefore((x - ends[sample][1]) / softness));
-                    }
-                    strengths[place - area.left] = (float)strength;
-                }
+                shadowRow(shape, softness, weights, sum, ends, area.left, area.right - area.left, skip, skipEnd, strengths);
                 memcpy(before, ends, sizeof ends);
                 hasBefore = 1;
             }
             for (int place = area.left; place < area.right; place++) {
                 if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
                 double strength = strengths[place - area.left] * upper, x = place + 0.5;
-                if (within) strength = (1 - strength) * coverOf(within, x, y); else if (without) strength *= 1 - coverOf(without, x, y);
+                if (within) strength = (1 - strength) * coverOf(within, x, y); else if (!isBeside && x > without->left - 1 && x < without->right + 1) strength *= 1 - coverOf(without, x, y);
                 uint32_t part = (uint32_t)(strength * (color >> 24) + 0.5);
                 if (part) to[place] = inMemory(mix(inMemory(to[place]), color, part > 255 ? 255 : part));
             }
