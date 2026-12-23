@@ -22,6 +22,14 @@ for processor in PowerPC Arm64; do
     cp $build/Kernel.elf $root/System/Kernel
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
+    if [[ $processor = Arm64 ]]; then   # cc, with what it needs, and something to compile
+        cp $build/Programs/cc $root/System/Programs/
+        cp -R $build/Compiler $root/System/
+        mkdir -p $root/System/Sources
+        cp -R X51/{Programs,Apps,Toolkit,Compiler} $root/System/Sources/
+    else
+        rm -r $root/System/Examples
+    fi
     # Made beside the old ones and moved over them: a machine that is running keeps its own.
     "$mach5" create-volume --from $root --image $build/New.img
     mv $build/New.img $build/X51.img

@@ -154,6 +154,15 @@ $(BUILD)/Compiler/Library: $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS)
 	for object in $(LIBRARY_OBJECTS); do cp $$object $@/Library$$(basename $$object); done
 	for object in $(TOOLKIT_OBJECTS); do cp $$object $@/Toolkit$$(basename $$object); done
 
+# The same C program from clang and from cc (Tests/Mach5CoreTests/CompilerTests.swift).
+$(BUILD)/Tests/language-clang: ../Tests/Compiler/language.c $(LIBRARY_OBJECTS) $(BUILD)/Compiler/Headers Library/Program.ld
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 -O1 -ffreestanding -nostdlibinc -fno-builtin -fwrapv -w -I$(BUILD)/Compiler/Headers -c $< -o $@.o
+	$(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $@.o
+$(BUILD)/Tests/language-cc: ../Tests/Compiler/language.c $(BUILD)/cc $(COMPILER_FOLDER)/Library $(COMPILER_FOLDER)/Headers
+	@mkdir -p $(@D)
+	$(BUILD)/cc -o $@ $<
+
 clean:
 	rm -rf $(BUILD)
 

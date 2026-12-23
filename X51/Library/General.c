@@ -93,20 +93,100 @@ unsigned long strtoul(const char *text, char **end, int base) {
 long strtol(const char *text, char **end, int base) { return (long)strtoul(text, end, base); }
 int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 
+// Whole numbers of any size a double can need, lowest word first, for reading one exactly.
+#define LONG_WORDS 50
+#define DIGIT_LIMIT 60          // more cannot change which double is nearest, except as a hair more
+typedef struct { uint32_t words[LONG_WORDS]; } LongNumber;
+
+static void multiplyLong(LongNumber *number, uint32_t factor, uint32_t added) {
+    uint64_t carry = added;
+    for (int index = 0; index < LONG_WORDS; index++) { carry += (uint64_t)number->words[index] * factor; number->words[index] = (uint32_t)carry; carry >>= 32; }
+}
+static int bitsOfLong(const LongNumber *number) {
+    for (int index = LONG_WORDS - 1; index >= 0; index--) for (int bit = 31; number->words[index] && bit >= 0; bit--) if (number->words[index] >> bit & 1) return index * 32 + bit + 1;
+    return 0;
+}
+static void shiftLongUp(LongNumber *number, int count) {
+    for (int index = LONG_WORDS - 1; index >= 0; index--) {
+        int from = index - count / 32;
+        uint32_t high = from >= 0 ? number->words[from] : 0, low = from >= 1 ? number->words[from - 1] : 0;
+        number->words[index] = count % 32 ? high << count % 32 | low >> (32 - count % 32) : high;
+    }
+}
+static int isSmaller(const LongNumber *left, const LongNumber *right) {
+    for (int index = LONG_WORDS - 1; index >= 0; index--) if (left->words[index] != right->words[index]) return left->words[index] < right->words[index];
+    return 0;
+}
+
+// The double nearest to digits * 10^exponent; digits is not 0.
+static double nearestDouble(LongNumber *digits, int exponent) {
+    union { uint64_t bits; double value; } result = { 0 };
+    LongNumber divisor = { { 1 } };
+    for (; exponent > 0; exponent--) multiplyLong(digits, 10, 0);
+    for (; exponent < 0; exponent++) multiplyLong(&divisor, 10, 0);
+    // 64 bits of the quotient of the two, and whether there was more.
+    int shift = 63 - (bitsOfLong(digits) - bitsOfLong(&divisor));
+    if (shift > 0) shiftLongUp(digits, shift); else shiftLongUp(&divisor, -shift);
+    shiftLongUp(&divisor, 63);
+    uint64_t quotient = 0;
+    for (int step = 0; step < 64; step++) {
+        quotient <<= 1;
+        if (!isSmaller(digits, &divisor)) {
+            uint64_t borrow = 0;
+            for (int index = 0; index < LONG_WORDS; index++) {
+                uint64_t difference = (uint64_t)digits->words[index] - divisor.words[index] - borrow;
+                digits->words[index] = (uint32_t)difference;
+                borrow = difference >> 63;
+            }
+            quotient |= 1;
+        }
+        for (int index = 0; index < LONG_WORDS; index++) divisor.words[index] = divisor.words[index] >> 1 | (index + 1 < LONG_WORDS ? divisor.words[index + 1] << 31 : 0);
+    }
+    int isMore = bitsOfLong(digits) != 0, power = 63 - shift;
+    if (!(quotient >> 63)) { quotient <<= 1; power--; }
+    if (power > 1023) { result.bits = 0x7FF0000000000000ull; return result.value; }
+    int dropped = power < -1022 ? 11 - 1022 - power : 11;     // a very small one has fewer bits
+    if (dropped > 64) return 0;
+    uint64_t kept = dropped == 64 ? 0 : quotient >> dropped, half = 1ull << (dropped - 1), rest = dropped == 64 ? quotient : quotient & ((1ull << dropped) - 1);
+    if (rest > half || (rest == half && (isMore || kept & 1))) kept++;
+    // The highest bit is not kept in a double but adds one to the exponent; so does rounding up to it.
+    result.bits = power < -1022 ? kept : ((uint64_t)(power + 1022) << 52) + kept;
+    return result.value;
+}
+
 double strtod(const char *text, char **end) {
     const char *start = text;
     while (isspace(*text)) text++;
-    int isNegative = *text == '-', digitCount = 0, exponent = 0;
+    int isNegative = *text == '-', digitCount = 0, usedCount = 0, exponent = 0, isMore = 0, isBehindPoint = 0;
     if (*text == '-' || *text == '+') text++;
-    double value = 0;
-    for (; isdigit(*text); text++, digitCount++) value = value * 10 + (*text - '0');
-    if (*text == '.') for (text++; isdigit(*text); text++, digitCount++, exponent--) value = value * 10 + (*text - '0');
+    LongNumber digits = { { 0 } };
+    for (;; text++) {
+        if (*text == '.' && !isBehindPoint) { isBehindPoint = 1; continue; }
+        if (!isdigit(*text)) break;
+        digitCount++;
+        if (usedCount == DIGIT_LIMIT) {
+            isMore |= *text != '0';
+            exponent += !isBehindPoint;
+            continue;
+        }
+        multiplyLong(&digits, 10, (uint32_t)(*text - '0'));
+        if (usedCount || *text != '0') usedCount++;
+        exponent -= isBehindPoint;
+    }
     if (!digitCount) { if (end) *end = (char *)start; return 0; }
-    if ((*text | 32) == 'e' && (isdigit(text[1]) || ((text[1] == '-' || text[1] == '+') && isdigit(text[2])))) exponent += (int)strtol(text + 1, (char **)&text, 10);
-    double scale = 1, factor = 10;
-    for (int remaining = exponent < 0 ? -exponent : exponent; remaining; remaining >>= 1, factor *= factor) if (remaining & 1) scale *= factor;
-    value = exponent < 0 ? value / scale : value * scale;
+    if ((*text | 32) == 'e' && (isdigit(text[1]) || ((text[1] == '-' || text[1] == '+') && isdigit(text[2])))) {
+        long stated = strtol(text + 1, (char **)&text, 10);
+        exponent += stated > 100000 ? 100000 : stated < -100000 ? -100000 : (int)stated;
+    }
     if (end) *end = (char *)text;
+    union { uint64_t bits; double value; } endless = { 0x7FF0000000000000ull };
+    double value;
+    if (!usedCount || usedCount + exponent < -330) value = 0;
+    else if (usedCount + exponent > 310) value = endless.value;
+    else {
+        if (isMore) { multiplyLong(&digits, 10, 1); exponent--; }
+        value = nearestDouble(&digits, exponent);
+    }
     return isNegative ? -value : value;
 }
 double atof(const char *text) { return strtod(text, NULL); }

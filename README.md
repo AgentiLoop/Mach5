@@ -1,3 +1,5 @@
+<img src="Docs/icon.png" width="128" height="128" alt="A mothership on its way round the globe">
+
 # Mach5 and X51
 
 **Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
@@ -41,6 +43,24 @@ It runs on Apple's Hypervisor framework (`Sources/Mach5Core/Processor/Arm64Proce
 
 What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/Kernel`, `X51/Library` and `X51/BootROM`; all else is shared. The Arm64 X51 is little-endian with 64-bit addresses. Pixels, sounds and the volume are the same bytes on both.
 
+## Compiling in X51
+
+`cc` is X51's own C compiler (`X51/Compiler`): it reads C11, writes Arm64 machine code and links it with the library and the Toolkit. It is a program of X51 on Arm64, and the same source is one of the Mac; both make the same program from the same files, byte for byte. In a Terminal of X51:
+
+```sh
+cp /System/Examples/* /Home; cd /Home
+cc hello.c && ./hello           # a program for the Terminal
+cc Bounce.c && ./Bounce &       # one with a window
+```
+
+And on the Mac, after `./build.sh`:
+
+```sh
+X51/Build/Arm64/cc -o hello X51/Files/System/Examples/hello.c
+```
+
+The headers and the library are in `/System/Compiler`, the sources of X51's programs, apps, Toolkit and of `cc` itself in `/System/Sources`: `cc` compiles all of them, itself included. `/System` is replaced by every new build, so work in `/Home`. There is no assembly language, no `long double` and no array with a length that is only known while the program runs. X51 itself is still built with LLVM, which makes faster code. The PowerPC has no `cc` yet.
+
 ## Raspberry Pi 5
 
 The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.
@@ -80,7 +100,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * **Library** (`X51/Library`): the C library, with Unix names and X51's own calls (`X51.h`).
 * **Window server** (`X51/Programs/windowserver.c`): owns the display. Programs draw into shared memory and talk to it over a port (`X51/Toolkit/WindowProtocol.h`).
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
-* **Apps** (`X51/Apps`): Files, Browser, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
+* **Apps** (`X51/Apps`): Files, Browser, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`), and so is the emblem of the Mach5 and X51 (`X51/Tools/buildemblem.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
 
 ### Windows

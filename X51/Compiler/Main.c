@@ -119,12 +119,23 @@ static char *namedAfter(const char *path, const char *ending) {
 
 static void addObject(ObjectFile *object, ObjectFile ***last) { **last = object; *last = &object->next; }
 
+static int compareNames(const void *left, const void *right) { return strcmp(*(char *const *)left, *(char *const *)right); }
+
 static void addLibrary(const char *folder, ObjectFile ***last) {
     char *path = joined(folder, "/Library/");
     DIR *directory = opendir(path);
     if (!directory) fail(NULL, "there is no library in %s", path);
-    for (const struct dirent *entry; (entry = readdir(directory));) if (endsWith(entry->d_name, ".o")) addObject(readObject(joined(path, entry->d_name)), last);
+    // In the order of their names, so that the same files always make the same program.
+    char **names = NULL;
+    uint32_t count = 0, capacity = 0;
+    for (const struct dirent *entry; (entry = readdir(directory));) {
+        if (!endsWith(entry->d_name, ".o")) continue;
+        names = withRoom(names, count, &capacity, sizeof *names);
+        names[count++] = joined(path, entry->d_name);
+    }
     closedir(directory);
+    qsort(names, count, sizeof *names, compareNames);
+    for (uint32_t index = 0; index < count; index++) addObject(readObject(names[index]), last);
 }
 
 int main(int count, char **arguments) {
