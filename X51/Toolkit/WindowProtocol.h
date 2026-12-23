@@ -10,6 +10,10 @@
 #define WINDOW_PORT "windows"
 #define WINDOW_LONGEST_TITLE 31
 
+// Places and sizes are in points. A picture has 1 or 2 pixels to a point each way, its scale;
+// where a message names a picture's share, the high half of `height` is the scale.
+static inline int32_t heightWithScale(int height, int scale) { return height | scale << 16; }
+
 enum WindowMessageKind {
     // From a program. `window` is a number of the program's own choosing.
     WindowOpen = 1,         // value: share; detail: style; x, y (WINDOW_ANYWHERE); width, height; text: title
@@ -28,9 +32,9 @@ enum WindowMessageKind {
                             // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
     WindowRaise,            // brings the window to the front
     WindowSettingsChanged,  // from the program that changed the system's settings, and then from the server to all
-    WindowSetDisplay,       // width, height: the display's size from now on; value: milliseconds after which the
+    WindowSetDisplay,       // width, height: the display's size from now on, in pixels; value: milliseconds after which the
                             // old one comes back unless the new one is set again with 0, which also keeps it
-    WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height
+    WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height; value: its scale
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y

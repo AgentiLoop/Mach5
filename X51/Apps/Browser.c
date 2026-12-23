@@ -60,8 +60,9 @@ static void typeInField(uint32_t usage, uint32_t modifiers) {
 static Rectangle arrived;               // the part of the page that is new in the window
 
 static void takePicture(int isWhole) {
-    tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)isWhole, .width = window->width, .height = window->height - TOOLBAR_HEIGHT,
-                                     .share = window->surface.share, .byteOffset = TOOLBAR_HEIGHT * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
+    int scale = window->surface.scale;
+    tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)isWhole, .width = window->width * scale, .height = (window->height - TOOLBAR_HEIGHT) * scale,
+                                     .share = window->surface.share, .byteOffset = (uint32_t)(TOOLBAR_HEIGHT * scale) * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
 }
 
 static void drawBrowser(Window *shown) {
@@ -81,7 +82,7 @@ static void drawBrowser(Window *shown) {
 }
 
 static void takeNewSize(Window *shown) {
-    tellPage((struct X51WebMessage){ .kind = X51WebSetSize, .width = shown->width, .height = shown->height - TOOLBAR_HEIGHT });
+    tellPage((struct X51WebMessage){ .kind = X51WebSetSize, .value = (uint32_t)shown->surface.scale, .width = shown->width, .height = shown->height - TOOLBAR_HEIGHT });
 }
 
 // MARK: - The pointer and the keys
@@ -201,8 +202,12 @@ static void hearPage(const struct X51WebMessage *message) {
         break;
     case X51WebPictureReady: if (window->isOpen) takePicture(0); break;
     case X51WebPictureTaken:
-        arrived = unionOf(arrived, (Rectangle){ message->x, message->y + (message->width ? TOOLBAR_HEIGHT : 0), message->width, message->height });
-        if (message->width) redrawWindow(window);
+        if (message->width) {
+            int scale = window->surface.scale, left = message->x / scale, top = message->y / scale;
+            int right = (message->x + message->width + scale - 1) / scale, bottom = (message->y + message->height + scale - 1) / scale;
+            arrived = unionOf(arrived, (Rectangle){ left, top + TOOLBAR_HEIGHT, right - left, bottom - top });
+            redrawWindow(window);
+        }
         break;
     case X51WebDownload: beginDownload(text); break;
     case X51WebDownloadData: continueDownload(message); break;
@@ -286,9 +291,8 @@ static void prepareMenu(void) {
 }
 
 int main(int count, char **arguments) {
-    struct X51DisplayInformation display;
     startApplication("Browser");
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    struct X51DisplayInformation display = readDisplay();
     int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
     window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
     window->smallestWidth = 360;

@@ -130,11 +130,12 @@ enum X51DisplayOperation {
     X51DisplayMovePointer = 6,      // x << 16 | y
     X51DisplayGetSizes = 7          // X51DisplaySizes: those the display can have
 };
-struct X51DisplayInformation { uint32_t width, height, framesPerSecond; };
+// Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
+struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
 struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height; };  // the display takes that size
 #define X51_DISPLAY_SIZE_LIMIT 16
-struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
-struct X51PointerImage { uint32_t hotSpotX, hotSpotY; uint32_t pixels[32 * 32]; };
+struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height, scale; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
+struct X51PointerImage { uint32_t size, hotSpotX, hotSpotY; uint32_t pixels[64 * 64]; };   // size 32 or 64: that squared pixels
 
 enum X51DrawOperation {
     X51DrawFill = 1, X51DrawCopy = 2, X51DrawBlend = 3, X51DrawScaleBlend = 4,
@@ -180,7 +181,7 @@ enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51
 // read and written in whole messages.
 enum X51WebMessageKind {
     // To the page.
-    X51WebSetSize = 1,      // width, height; the first message
+    X51WebSetSize = 1,      // width, height in points, as all places are but a picture's; value: its scale. The first message
     X51WebGo,               // text: an address, or words to search for
     X51WebGoBack, X51WebGoForward, X51WebReload, X51WebStop,
     X51WebPointerMoved,     // x, y; value: 1 while the button is held

@@ -323,13 +323,14 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
 }
 
 // Gives the window contents of a new size. 0, or an error that ends the program's connection.
-static int adoptContents(DeskWindow *window, uint32_t share, int width, int height) {
-    if (width < WINDOW_LEAST || height < WINDOW_LEAST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
-    Surface contents = mapSurface(share, width, height), frame = { 0 };
+static int adoptContents(DeskWindow *window, uint32_t share, int width, int heightAndScale) {
+    int height = heightAndScale & 0xFFFF, scale = heightAndScale >> 16;
+    if (scale < 1 || scale > 2 || width < WINDOW_LEAST || height < WINDOW_LEAST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
+    Surface contents = mapSurface(share, width, height, scale), frame = { 0 };
     finishDrawing();
     releaseSurface(&window->contents);      // first, to have room for the new ones
     releaseSurface(&window->frame);
-    if (!isBare(window)) frame = createSurface(width, height + titleHeight(window), 4);
+    if (!isBare(window)) frame = createSurfaceAt(width, height + titleHeight(window), 4, scale);
     if (!contents.memory || (!isBare(window) && !frame.memory)) {
         releaseSurface(&contents);
         releaseSurface(&frame);
@@ -675,7 +676,8 @@ static void detachWindow(DeskWindow *window) {
 static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
 
 static int isSolidAt(const DeskWindow *window, int x, int y) {
-    return !isPanel(window) || ((const uint32_t *)window->contents.memory)[(y - window->y) * window->width + x - window->x] >> 24 >= WINDOW_SOLID;
+    int scale = window->contents.scale;
+    return !isPanel(window) || ((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale] >> 24 >= WINDOW_SOLID;
 }
 
 static DeskWindow *windowAt(int x, int y) {
@@ -716,11 +718,12 @@ static int beginCarrying(DeskWindow *window, const struct WindowMessage *message
         sendTo(window, (struct WindowMessage){ .kind = WindowCarryEnded });
         return 0;
     }
-    if (message->width < 1 || message->height < 1 || message->width > WINDOW_LARGEST || message->height > WINDOW_LARGEST) return -X51ErrorInvalid;
+    int height = message->height & 0xFFFF, scale = message->height >> 16;
+    if (message->width < 1 || height < 1 || message->width > WINDOW_LARGEST || height > WINDOW_LARGEST || scale < 1 || scale > 2) return -X51ErrorInvalid;
     finishDrawing();
     releaseSurface(&carry.picture);
     if (carry.payload) x51UnmapShare(carry.payload);
-    carry.picture = mapSurface(message->value, message->width, message->height);
+    carry.picture = mapSurface(message->value, message->width, height, scale);
     carry.payload = x51MapShare(message->detail);
     carry.payloadShare = message->detail;
     if (!carry.picture.memory || !carry.payload) return -X51ErrorInvalid;
@@ -738,10 +741,10 @@ static int beginCarrying(DeskWindow *window, const struct WindowMessage *message
     return 0;
 }
 
-static void movePointer(uint32_t position) {
+static void movePointer(uint32_t position) { // in pixels
     if (carry.isActive) damageCarried();
-    pointerX = (int)(position >> 16);
-    pointerY = (int)(position & 0xFFFF);
+    pointerX = (int)(position >> 16) / glass.scale;
+    pointerY = (int)(position & 0xFFFF) / glass.scale;
     x51ControlDisplay(X51DisplayMovePointer, position);
     if (carry.isActive) { followCarry(); return; }
     if (action == ActionDrag) { continueDrag(); return; }
@@ -1114,25 +1117,27 @@ static void showStale(void) {
 }
 
 // A dart with its point at the hot spot, dark with a light edge.
-static int isInsideDart(int x, int y) { // eighths of a pixel from the point
+static int isInsideDart(int x, int y) { // sixteenths of a point from the point
     // Two triangles, mirrored about the diagonal; test the lower one.
     if (x > y) { int swapped = x; x = y; y = swapped; }
-    return 17 * x - 5 * y >= 0 && 3 * (y - 64) <= -9 * (x - 64);
+    return 17 * x - 5 * y >= 0 && 3 * (y - 128) <= -9 * (x - 128);
 }
 static int dartCoverage(int column, int row) {
-    int inside = 0;
-    for (int sample = 0; sample < 16; sample++) inside += isInsideDart((column - 2) * 8 + sample % 4 * 2 + 1, (row - 2) * 8 + sample / 4 * 2 + 1);
+    int inside = 0, unit = 2 / glass.scale;
+    for (int sample = 0; sample < 16; sample++) inside += isInsideDart((column * 8 + sample % 4 * 2 + 1) * unit - 32, (row * 8 + sample / 4 * 2 + 1) * unit - 32);
     return inside * 255 / 16;
 }
 static void setPointerImage(void) {
     static struct X51PointerImage image;
-    image.hotSpotX = image.hotSpotY = 2;
-    for (int row = 0; row < 32; row++) for (int column = 0; column < 32; column++) {
+    int scale = glass.scale, size = 32 * scale;
+    image.size = (uint32_t)size;
+    image.hotSpotX = image.hotSpotY = 2 * (uint32_t)scale;
+    for (int row = 0; row < size; row++) for (int column = 0; column < size; column++) {
         int inside = dartCoverage(column, row), edge = inside;
-        for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + near % 3 - 1, row + near / 3 - 1); if (coverage > edge) edge = coverage; }
+        for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + (near % 3 - 1) * scale, row + (near / 3 - 1) * scale); if (coverage > edge) edge = coverage; }
         int light = edge * (255 - inside) / 255, alpha = light + inside;
         int shade = light + inside * 24 / 255;
-        image.pixels[row * 32 + column] = (uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade;
+        image.pixels[row * size + column] = (uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade;
     }
     int status = x51ControlDisplay(X51DisplaySetPointerImage, (uint32_t)&image);
     if (status < 0) stopWith("pointer", status);
@@ -1140,12 +1145,13 @@ static void setPointerImage(void) {
 
 // MARK: - The display's size
 
-static struct { int isActive, width, height; uint32_t deadline; } trial;    // the size to go back to, and when
+static struct { int isActive, width, height, scale; uint32_t deadline; } trial;    // the size to go back to, and when
 
-static int isDisplaySize(int width, int height) {
+// Of a size in pixels; 0: the display does not have it.
+static int scaleOfSize(int width, int height) {
     struct X51DisplaySizes sizes;
     if (x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes) < 0) return 0;
-    for (uint32_t number = 0; number < sizes.count; number++) if ((int)sizes.sizes[number].width == width && (int)sizes.sizes[number].height == height) return 1;
+    for (uint32_t number = 0; number < sizes.count; number++) if ((int)sizes.sizes[number].width == width && (int)sizes.sizes[number].height == height) return (int)sizes.sizes[number].scale;
     return 0;
 }
 
@@ -1195,14 +1201,14 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
 
 // Draws everything at the new size before the glass changes over to it. 0, or an error; then
 // all is as it was.
-static int changeDisplay(int width, int height) {
-    Surface newGlass = createSurface(width, height, 4), newBackdrop = createSurface(width, height, 4);
+static int changeDisplay(int width, int height, int scale) {
+    Surface newGlass = createSurfaceAt(width, height, 4, scale), newBackdrop = createSurfaceAt(width, height, 4, scale);
     if (!newGlass.memory || !newBackdrop.memory) {
         releaseSurface(&newGlass);
         releaseSurface(&newBackdrop);
         return -X51ErrorOutOfMemory;
     }
-    int widthBefore = glass.width, heightBefore = glass.height;
+    int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
     finishDrawing();
     releaseSurface(&glass);
     releaseSurface(&backdrop);
@@ -1212,24 +1218,27 @@ static int changeDisplay(int width, int height) {
     if (widthBefore) arrangeWindows(widthBefore, heightBefore);
     prepareBackdrop();
     showStale();
-    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)width, (uint32_t)height };
+    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale) };
     int status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
     if (status < 0) stopWith("display", status);
-    if (pointerX >= width || pointerY >= height) movePointer((uint32_t)limited(pointerX, 0, width - 1) << 16 | (uint32_t)limited(pointerY, 0, height - 1));
+    displayScale = scale;
+    if (scale != scaleBefore) setPointerImage();
+    if (scale != scaleBefore || pointerX >= width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));
     return 0;
 }
 
 static Rectangle frameOf(const DeskWindow *window) { return (Rectangle){ window->x, window->y, window->width, window->height }; }
 
-static int beginTrial(int width, int height, uint32_t milliseconds) {
-    int widthBefore = glass.width, heightBefore = glass.height;
+static int beginTrial(int width, int height, int scale, uint32_t milliseconds) {
+    int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
     for (int index = 0; index < windowCount; index++) { windows[index]->frameBefore = frameOf(windows[index]); windows[index]->hasFrameBefore = !isBare(windows[index]); }
-    int status = changeDisplay(width, height);
+    int status = changeDisplay(width, height, scale);
     if (status < 0) return status;
     for (int index = 0; index < windowCount; index++) windows[index]->frameAfter = frameOf(windows[index]);
     trial.isActive = 1;
     trial.width = widthBefore;
     trial.height = heightBefore;
+    trial.scale = scaleBefore;
     trial.deadline = x51Milliseconds() + milliseconds;
     return 0;
 }
@@ -1241,7 +1250,7 @@ static void endTrial(void) {
         DeskWindow *window = windows[index];
         window->hasFrameBefore = window->hasFrameBefore && window->x == window->frameAfter.x && window->y == window->frameAfter.y;
     }
-    if (changeDisplay(trial.width, trial.height) < 0) return;
+    if (changeDisplay(trial.width, trial.height, trial.scale) < 0) return;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
         if (!window->hasFrameBefore || window->phase == PhaseClosing) continue;
@@ -1259,17 +1268,20 @@ static void endTrial(void) {
     dropBrokenLinks();
 }
 
-static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = WindowDisplayChanged, .width = glass.width, .height = glass.height }); }
+static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = WindowDisplayChanged, .value = (uint32_t)glass.scale, .width = glass.width, .height = glass.height }); }
 
-static void requestDisplay(int width, int height, uint32_t trialMilliseconds) {
-    if (isDisplaySize(width, height)) {
-        int status = 0;
-        if (trial.isActive && (width != glass.width || height != glass.height)) endTrial();
-        if (width != glass.width || height != glass.height) status = trialMilliseconds ? beginTrial(width, height, trialMilliseconds) : changeDisplay(width, height);
+static int isShown(int width, int height, int scale) { return width == glass.width && height == glass.height && scale == glass.scale; }
+
+static void requestDisplay(int pixelWidth, int pixelHeight, uint32_t trialMilliseconds) {
+    int scale = scaleOfSize(pixelWidth, pixelHeight);
+    if (scale) {
+        int status = 0, width = pixelWidth / scale, height = pixelHeight / scale;
+        if (trial.isActive && !isShown(width, height, scale)) endTrial();
+        if (!isShown(width, height, scale)) status = trialMilliseconds ? beginTrial(width, height, scale, trialMilliseconds) : changeDisplay(width, height, scale);
         if (status == 0 && !trialMilliseconds) {
             char size[32];
             trial.isActive = 0;
-            snprintf(size, sizeof size, "%d %d", width, height);
+            snprintf(size, sizeof size, "%d %d", pixelWidth, pixelHeight);
             saveSetting("System", "displaySize", size);
         }
         if (status < 0) fprintf(stderr, "windowserver: display: %s\n", strerror(-status));
@@ -1291,12 +1303,14 @@ static void prepareDisplay(void) {
     int width = (int)display.width, height = (int)display.height;
     if (loadSetting("System", "displaySize", size, sizeof size) > 0) {
         int keptWidth = (int)strtol(size, &end, 10), keptHeight = (int)strtol(end, NULL, 10);
-        if (isDisplaySize(keptWidth, keptHeight)) { width = keptWidth; height = keptHeight; }
+        // The same size may have become a finer one: that of a Mac's screen has.
+        int factor = scaleOfSize(keptWidth, keptHeight) ? 1 : scaleOfSize(2 * keptWidth, 2 * keptHeight) == 2 ? 2 : 0;
+        if (factor) { width = factor * keptWidth; height = factor * keptHeight; }
     }
-    status = changeDisplay(width, height);
+    int scale = scaleOfSize(width, height);
+    status = scale ? changeDisplay(width / scale, height / scale, scale) : -X51ErrorInvalid;
     if (status < 0) stopWith("display", status);
     movePointer((uint32_t)width / 2 << 16 | (uint32_t)height / 2);
-    setPointerImage();
     loadMainMenuPlace();
 }
 

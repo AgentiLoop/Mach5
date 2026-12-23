@@ -65,15 +65,17 @@ class DesktopTestCase: XCTestCase {
     /// The middle of a menu's item, counted from 0.
     func item(_ row: Int, of menu: ListedWindow) -> (x: Int, y: Int) { (menu.x + 40, menu.y + 26 + row * 24 + 12) }
 
+    /// Places are in points, as `windows` lists them.
     func click(_ place: (x: Int, y: Int), _ computer: Mach5Computer) throws {
-        try computer.click(x: place.x, y: place.y)
+        try computer.click(x: place.x * computer.display.scale, y: place.y * computer.display.scale)
         try computer.run(Mach5Computer.coreFrequency / 2)
     }
 
     /// Drags a window by its title so that its corner comes to (x, y), or where that snaps to.
     func move(_ title: String, toX x: Int, y: Int, button: UInt32 = 0, _ computer: Mach5Computer) throws {
         let window = try window(title, computer), handle = window.handle
-        try computer.dragPointer(from: handle, to: (handle.x + x - window.x, handle.y + y - window.y), button: button)
+        let scale = computer.display.scale
+        try computer.dragPointer(from: (handle.x * scale, handle.y * scale), to: ((handle.x + x - window.x) * scale, (handle.y + y - window.y) * scale), button: button)
         try computer.run(Mach5Computer.coreFrequency / 2)
     }
 

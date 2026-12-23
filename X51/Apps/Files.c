@@ -1738,7 +1738,6 @@ static void openHome(Window *window) { openFolder(home); }
 
 int main(int count, char **arguments) {
     static char wanted[PATH_SIZE];
-    struct X51DisplayInformation display;
     const char *homeVariable = getenv("HOME");
     strlcpy(home, homeVariable ? homeVariable : "/Home", sizeof home);
     joinPath(basket, home, ".Wastebasket");
@@ -1747,7 +1746,7 @@ int main(int count, char **arguments) {
     if (other >= 0) { write(other, wanted, sizeof wanted); return 0; }
     int port = x51PublishPort(FILES_PORT);
     startApplication("Files");
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    struct X51DisplayInformation display = readDisplay();
     mkdir(basket, 0755);
 
     Window *window = createWindow("Desktop", (int)display.width, (int)display.height, WindowStyleDesktop | WindowStyleStays);

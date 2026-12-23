@@ -36,6 +36,7 @@ void startApplication(const char *programName) {
         if (attempt == 50) stopWith("window server", server);
         x51Sleep(100);
     }
+    readDisplay();
     int status = loadFont(&textFont, "/System/Fonts/Meridian");
     if (status == 0) status = loadFont(&smallFont, "/System/Fonts/MeridianSmall");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
@@ -206,7 +207,7 @@ static void showWindow(Window *window) {
         message.kind = WindowOpen;
         message.value = window->surface.share;
         message.detail = window->style | window->hangsFrom << 16;
-        message.x = window->x; message.y = window->y; message.width = window->width; message.height = window->height;
+        message.x = window->x; message.y = window->y; message.width = window->width; message.height = heightWithScale(window->height, window->surface.scale);
         strlcpy(message.text, window->title, sizeof message.text);
         window->isOpen = 1;
     } else {
@@ -219,6 +220,22 @@ static void showWindow(Window *window) {
     sendMessage(&message);
 }
 
+static void sendContents(const Window *window) {
+    sendMessage(&(struct WindowMessage){ .kind = WindowContents, .window = window->number, .value = window->surface.share, .width = window->width,
+                                         .height = heightWithScale(window->height, window->surface.scale) });
+}
+
+// Windows that still have as many pixels as the display had before are drawn again.
+static void takeScale(int scale) {
+    displayScale = scale;
+    for (Window *window = allWindows; window; window = window->next) {
+        if (!window->isOpen || window->surface.scale == scale) continue;
+        replaceSurface(window);
+        drawWindow(window);
+        sendContents(window);
+    }
+}
+
 static void takeSize(Window *window, int width, int height) {
     if (width < window->smallestWidth) width = window->smallestWidth;
     if (height < window->smallestHeight) height = window->smallestHeight;
@@ -229,7 +246,7 @@ static void takeSize(Window *window, int width, int height) {
         replaceSurface(window);
         drawWindow(window);
     }
-    sendMessage(&(struct WindowMessage){ .kind = WindowContents, .window = window->number, .value = window->surface.share, .width = width, .height = height });
+    sendContents(window);
 }
 
 void resizeWindow(Window *window, int width, int height) {
@@ -273,7 +290,7 @@ int beginCarry(Window *window, Surface picture, int x, int y, const char *payloa
     if (!carriedPayload.memory) return -X51ErrorOutOfMemory;
     strcpy(carriedPayload.memory, payload);
     sendMessage(&(struct WindowMessage){ .kind = WindowCarry, .window = window->number, .value = picture.share, .detail = carriedPayload.share,
-                                         .x = x, .y = y, .width = picture.width, .height = picture.height });
+                                         .x = x, .y = y, .width = picture.width, .height = heightWithScale(picture.height, picture.scale) });
     return 0;
 }
 
@@ -306,7 +323,12 @@ void requestDisplaySize(int width, int height, int trialMilliseconds) {
 }
 
 static void handleMessage(const struct WindowMessage *message) {
-    if (message->kind == WindowDisplayChanged) { if (displayHeard) displayHeard(message->width, message->height); return; }
+    if (message->kind == WindowDisplayChanged) {
+        displayScale = (int)message->value;
+        if (displayHeard) displayHeard(message->width, message->height);
+        takeScale(displayScale);
+        return;
+    }
     if (message->kind == WindowSettingsChanged) { loadSystemSettings(); if (settingsHeard) settingsHeard(); return; }
     if (message->kind == WindowProgram || message->kind == WindowProgramUsed) { if (programsHeard) programsHeard(message); return; }
     Window *window = allWindows;

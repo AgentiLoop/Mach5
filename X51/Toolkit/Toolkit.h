@@ -202,9 +202,9 @@ void watchSystemSettings(void (*changed)(void));
 
 // MARK: The display's size
 
-// For `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
+// In pixels, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
 void requestDisplaySize(int width, int height, int trialMilliseconds);
-void watchDisplay(void (*changed)(int width, int height));
+void watchDisplay(void (*changed)(int width, int height));     // in points; displayScale is new too
 
 #define BACKDROP_COUNT 6
 const char *backdropName(int backdrop);

@@ -56,7 +56,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private let view: PortholeView
     private let remembersVisits: Bool
     private var web: WKWebView?, window: HiddenWindow?
-    private var width = 0, height = 0
+    private var width = 0, height = 0, scale = 1    // in points, and pixels to one in the picture
     private var observations: [NSKeyValueObservation] = []
     private var timer: Timer?
     private var isPhotographing = false, quietTurns = 0
@@ -122,6 +122,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         quietTurns = 0
         if message.kind == .setSize {
             (width, height) = (min(max(64, message.width), 5120), min(max(64, message.height), 5120)) // WINDOW_LARGEST
+            scale = message.value == 2 ? 2 : 1
             guard let web, let window else { open(); return }
             window.setContentSize(NSSize(width: width, height: height))
             web.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -222,13 +223,14 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         quietTurns += 1
         guard quietTurns < 30 || quietTurns % 5 == 0 else { return }
         isPhotographing = true
-        let settings = WKSnapshotConfiguration(), (width, height) = (width, height)
-        settings.snapshotWidth = NSNumber(value: width)
+        let settings = WKSnapshotConfiguration(), (pixelWidth, pixelHeight) = (width * scale, height * scale)
+        // In points of this Mac, which may have two pixels each itself.
+        settings.snapshotWidth = NSNumber(value: max(Double(width), Double(pixelWidth) / Double(window?.backingScaleFactor ?? 1)))
         web.takeSnapshot(with: settings) { [weak self] image, _ in
             guard let self else { return }
             isPhotographing = false
-            guard let image, let pixels = Self.pixels(of: image, width: width, height: height) else { return }
-            if view.show(pixels, width: width, height: height) { quietTurns = 0 }
+            guard let image, let pixels = Self.pixels(of: image, width: pixelWidth, height: pixelHeight) else { return }
+            if view.show(pixels, width: pixelWidth, height: pixelHeight) { quietTurns = 0 }
         }
     }
 

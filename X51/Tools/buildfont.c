@@ -1,9 +1,10 @@
 // Runs on the Mac at build time: draws Meridian, X51's own typeface, from its strokes and
 // writes it as antialiased coverage for /System/Fonts.
 //
-//   buildfont OUTPUT SCALE STROKE
+//   buildfont OUTPUT SCALE STROKE DENSITY
 //
-// SCALE 1 gives cells 11 x 23; STROKE is the pen's width in pixels.
+// SCALE 1 gives cells 11 x 23; STROKE is the pen's width in pixels. DENSITY 2
+// draws the same with twice the pixels each way.
 //
 // A glyph is a set of strokes on a grid 8 wide. Points are two hexadecimal digits, x then y:
 // capitals reach from y 1 to the baseline at b, small letters start at 5 and tails end at e.
@@ -98,11 +99,13 @@ static int isInked(double x, double y) {
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
 
 int main(int count, char **arguments) {
-    FILE *file = count == 4 ? fopen(arguments[1], "wb") : NULL;
-    if (!file) { fprintf(stderr, "usage: buildfont OUTPUT SCALE STROKE\n"); return 1; }
+    FILE *file = count == 5 ? fopen(arguments[1], "wb") : NULL;
+    if (!file) { fprintf(stderr, "usage: buildfont OUTPUT SCALE STROKE DENSITY\n"); return 1; }
     scale = atof(arguments[2]);
-    strokeWidth = atof(arguments[3]);
-    const int cellWidth = (int)lround(CELL_WIDTH * scale), cellHeight = (int)lround(CELL_HEIGHT * scale);
+    const int density = atoi(arguments[4]);
+    const int cellWidth = (int)lround(CELL_WIDTH * scale) * density, cellHeight = (int)lround(CELL_HEIGHT * scale) * density;
+    scale *= density;
+    strokeWidth = atof(arguments[3]) * density;
     putWord(file, 0x464F4E54); // 'FONT'
     putWord(file, (uint32_t)cellWidth); putWord(file, (uint32_t)cellHeight);
     putWord(file, FIRST_CHARACTER); putWord(file, 95);

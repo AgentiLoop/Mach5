@@ -32,8 +32,8 @@ func savePicture(_ display: PrismDisplay, to url: URL) throws {
 final class ComputerRunner {
     let computer: Mach5Computer
     private let glass: MetalGlass
-    /// The picture has another size than before.
-    var onSize: ((NSSize) -> Void)?
+    /// The picture has another size than before: in pixels, and in points.
+    var onSize: ((NSSize, NSSize) -> Void)?
     /// The machine went off, or the emulator could not go on: then with the reason.
     var onStop: ((String?) -> Void)?
     private let lock = NSLock()
@@ -73,7 +73,7 @@ final class ComputerRunner {
                 if state != shownState || wasMissed {
                     shownState = glass.show(computer.display) ? state : nil
                     let size = NSSize(width: computer.display.width, height: computer.display.height)
-                    if size != shownSize { shownSize = size; DispatchQueue.main.async { self.onSize?(size) } }
+                    if size != shownSize { shownSize = size; let scale = CGFloat(computer.display.scale), points = NSSize(width: size.width / scale, height: size.height / scale); DispatchQueue.main.async { self.onSize?(size, points) } }
                 }
             }
             let now = ProcessInfo.processInfo.systemUptime
@@ -175,10 +175,10 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.makeFirstResponder(view)
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
-        runner.onSize = { [self] size in
-            let sizeBefore = view.pictureSize
+        var pointsBefore = view.pictureSize
+        runner.onSize = { [self] size, points in
             view.pictureSize = size
-            if size != sizeBefore { fitWindow(to: size, before: sizeBefore) }
+            if points != pointsBefore { fitWindow(to: points, before: pointsBefore); pointsBefore = points }
         }
         runner.onStop = { [self] problem in
             hasStopped = true
@@ -234,7 +234,10 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
-    if let screen = NSScreen.main?.frame.size { computer.display.addSize(width: Int(screen.width), height: Int(screen.height)) }
+    if let screen = NSScreen.main { // every pixel of it, or its size in points if that is too much
+        let (width, height, scale) = (Int(screen.frame.width), Int(screen.frame.height), Int(screen.backingScaleFactor))
+        if !computer.display.addSize(width: width * scale, height: height * scale, scale: scale) { computer.display.addSize(width: width, height: height) }
+    }
     do { try attachDisk(disk, system: system, to: computer) } catch {
         guard system != nil else { throw error }
         let alert = NSAlert()

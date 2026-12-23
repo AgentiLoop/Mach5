@@ -143,7 +143,8 @@ static void readDisplaySizes(struct X51DisplaySizes *result) {
     if (result->count > X51_DISPLAY_SIZE_LIMIT) result->count = X51_DISPLAY_SIZE_LIMIT;
     for (uint32_t number = 0; number < result->count; number++) {
         uint32_t size = readBoardRegister(PRISM_BASE, PRISM_SIZES + number * 4);
-        result->sizes[number].width = size >> 16;
+        result->sizes[number].width = size >> 16 & 0x7FFF;
+        result->sizes[number].scale = 1 + (size >> 31);
         result->sizes[number].height = size & 0xFFFF;
     }
 }
@@ -173,7 +174,8 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
     int status;
     switch (operation) {
     case X51DisplayGetInformation: {
-        struct X51DisplayInformation information = { readBoardRegister(PRISM_BASE, PRISM_WIDTH), readBoardRegister(PRISM_BASE, PRISM_HEIGHT), 60 };
+        struct X51DisplayInformation information = { readBoardRegister(PRISM_BASE, PRISM_WIDTH), readBoardRegister(PRISM_BASE, PRISM_HEIGHT), 60,
+                                                      1 + (readBoardRegister(PRISM_BASE, PRISM_SIZES + readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER) * 4) >> 31) };
         return copyToUser(argument, &information, sizeof information);
     }
     case X51DisplayGetSizes: {
@@ -209,7 +211,8 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
     case X51DisplaySetPointerImage:
         status = copyFromUser(pointerImage, argument, sizeof *pointerImage);
         if (status < 0) return status;
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, (pointerImage->hotSpotX & 31) << 16 | (pointerImage->hotSpotY & 31));
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, (pointerImage->hotSpotX & 63) << 16 | (pointerImage->hotSpotY & 63));
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_SIZE, pointerImage->size);
         writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, physicalAddress(pointerImage->pixels));
         writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 1);
         return 0;

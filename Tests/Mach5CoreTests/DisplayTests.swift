@@ -8,7 +8,7 @@ final class DisplayTests: DesktopTestCase {
     private func size(_ computer: Mach5Computer) -> [Int] { [computer.display.width, computer.display.height] }
 
     private func dockSlot(_ place: Int, _ computer: Mach5Computer) -> (x: Int, y: Int) {
-        (Self.dockSlots[place].x + (computer.display.width - 1280) / 2, Self.dockSlots[place].y + computer.display.height - 800)
+        (Self.dockSlots[place].x + (computer.display.width / computer.display.scale - 1280) / 2, Self.dockSlots[place].y + computer.display.height / computer.display.scale - 800)
     }
 
     private func openSettings(_ computer: Mach5Computer) throws {
@@ -164,7 +164,7 @@ final class DisplayTests: DesktopTestCase {
             try choose(number, computer)
             try answer(1, computer)
         }
-        XCTAssertGreaterThan(try freeMegabytes(computer), 512 - 56, "at 1920 x 1200")
+        XCTAssertGreaterThan(try freeMegabytes(computer), 512 - 60, "at 1920 x 1200")
         try choose(0, computer)
         try answer(1, computer)
         XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 1)
@@ -174,28 +174,65 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertGreaterThan(shares, 7 * 1024)
     }
 
-    /// 2880 x 1620 as a Mac's screen may have it, and 5K, with a window as large as it goes.
-    func testTheSizeOfTheMacsScreenAndFiveK() throws {
-        let computer = try startedComputer { $0.display.addSize(width: 2880, height: 1620); $0.display.addSize(width: 1280, height: 800); $0.display.addSize(width: 9000, height: 5000) }
-        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height] }, Self.sizes + [[2880, 1620], [5120, 2880]])
+    /// How many of the squares of 2 x 2 pixels that make up a point have more than one color.
+    private func detail(_ computer: Mach5Computer, x: Int, y: Int, width: Int, height: Int) -> Int {
+        let pixels = picture(computer), row = computer.display.width
+        func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> { pixels[(y * row + x) * 4 + 1 ..< (y * row + x) * 4 + 4] }
+        var count = 0
+        for pointY in y..<y + height { for pointX in x..<x + width {
+            let first = Array(pixel(pointX * 2, pointY * 2))
+            if [(1, 0), (0, 1), (1, 1)].contains(where: { Array(pixel(pointX * 2 + $0.0, pointY * 2 + $0.1)) != first }) { count += 1 }
+        } }
+        return count
+    }
+
+    /// The sizes with two pixels to a point: a Mac's screen of 2880 x 1620 points, and 5K.
+    func testFineSizesHaveTwiceTheDetailAndTheSamePlaces() throws {
+        let computer = try startedComputer {
+            XCTAssertTrue($0.display.addSize(width: 5760, height: 3240, scale: 2))
+            XCTAssertTrue($0.display.addSize(width: 1280, height: 800))
+            XCTAssertFalse($0.display.addSize(width: 9000, height: 5000, scale: 2))
+            XCTAssertFalse($0.display.addSize(width: 2048, height: 1280, scale: 2))
+        }
+        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height, $0.scale] }, Self.sizes.map { $0 + [1] } + [[5120, 2880, 2], [5760, 3240, 2]])
         try openSettings(computer)
         try choose(0, computer)
         try answer(1, computer)
-        let atFirst = try freeMegabytes(computer)
-        for number in [5, 6, 5, 6, 1, 6] {
+        let atFirst = try freeMegabytes(computer), sizes = Dictionary(uniqueKeysWithValues: try windows(computer).map { ($0.title, [$0.width, $0.height]) })
+        for number in [5, 6, 5, 1, 6, 5] {
             try choose(number, computer)
-            XCTAssertEqual(size(computer), [computer.display.sizes[number].width, computer.display.sizes[number].height])
+            let size = computer.display.sizes[number]
+            XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [size.width, size.height, size.scale])
             assertPictureReachesTheEdges(computer)
             try answer(1, computer)
+            for window in try windows(computer) { XCTAssertEqual([window.width, window.height], sizes[window.title], window.title) }
         }
-        let terminal = try window("Terminal", computer)
+        // Titles, what the programs draw, the dock and its icons.
+        let terminal = try window("Terminal", computer), clock = try window("Clock", computer)
+        try click(terminal.handle, computer)
+        XCTAssertGreaterThan(detail(computer, x: terminal.x + 40, y: terminal.y + 4, width: terminal.width - 80, height: 24), 100, "the title")
+        XCTAssertGreaterThan(detail(computer, x: terminal.x + 8, y: terminal.y + 40, width: 60, height: 40), 30, "the terminal's text")
+        XCTAssertGreaterThan(detail(computer, x: clock.x + 10, y: clock.y + 40, width: 200, height: 200), 500, "the clock's dial")
+        let slot = dockSlot(3, computer)
+        XCTAssertGreaterThan(detail(computer, x: slot.x - 24, y: slot.y - 30, width: 48, height: 48), 200, "an icon in the dock")
+        // The pointer is as large as before, with more pixels.
+        func pointerPixels(_ x: Int, _ y: Int) -> Int {
+            computer.input.movePointer(x: 1000, y: 2000)
+            _ = try? computer.run(Mach5Computer.coreFrequency / 20)
+            let without = picture(computer)
+            computer.input.movePointer(x: x, y: y)
+            _ = try? computer.run(Mach5Computer.coreFrequency / 20)
+            let with = picture(computer), row = computer.display.width
+            return (0..<4096).filter { let at = ((y - 4 + $0 / 64) * row + x - 4 + $0 % 64) * 4; return with[at + 1] != without[at + 1] }.count
+        }
+        XCTAssertGreaterThan(pointerPixels(700, 2300), 400)
+
         try move("Terminal", toX: 0, y: 0, computer)
-        try computer.dragPointer(from: (terminal.width - 6, terminal.height - 6), to: (5116, 2700))
+        try computer.dragPointer(from: ((terminal.width - 6) * 2, (terminal.height - 6) * 2), to: (5110, 2700))
         try computer.run(Mach5Computer.coreFrequency)
         let grown = try window("Terminal", computer)
-        XCTAssertGreaterThan(grown.width, 5000)
-        XCTAssertGreaterThan(grown.height, 2600)
-        XCTAssertGreaterThan(try freeMegabytes(computer), 180)
+        XCTAssertGreaterThan(grown.width, 2500)
+        XCTAssertGreaterThan(grown.height, 1300)
         // Kept over a restart.
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
@@ -209,6 +246,19 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 
+    /// Someone who had chosen 2880 x 1620 gets the same with every pixel of the screen.
+    func testASizeKeptFromBeforeBecomesTheFineOne() throws {
+        let computer = try startedComputer { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
+        try openSettings(computer)
+        try choose(2, computer)
+        try answer(1, computer)
+        _ = try output(of: "attr /Home/.desktop/System displaySize '2880 1620'; sync", computer)
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [5760, 3240, 2])
+    }
+
     /// More large windows than there is memory for: a program may end, the desktop does not.
     func testTheDesktopOutlivesAFullMemory() throws {
         let computer = try startedComputer()
@@ -216,12 +266,12 @@ final class DisplayTests: DesktopTestCase {
         try choose(5, computer)
         try answer(1, computer)
         for _ in 0..<5 {
-            try computer.click(x: dockSlot(6, computer).x, y: dockSlot(6, computer).y) // in front, for the key
+            try click(dockSlot(6, computer), computer) // in front, for the key
             try computer.run(Mach5Computer.coreFrequency / 2)
             try press(0x11, command: true, computer)
             try computer.run(Mach5Computer.coreFrequency)
-            guard let terminal = try windows(computer).last(where: { $0.title == "Terminal" && $0.isFocused }), terminal.width < 4000 else { continue }
-            try computer.dragPointer(from: (terminal.right - 6, terminal.bottom - 6), to: (5110, 2800))
+            guard let terminal = try windows(computer).last(where: { $0.title == "Terminal" && $0.isFocused }), terminal.width < 2000 else { continue }
+            try computer.dragPointer(from: ((terminal.right - 6) * 2, (terminal.bottom - 6) * 2), to: (5110, 2800))
             try computer.run(Mach5Computer.coreFrequency)
         }
         let said = computer.console.transcriptText

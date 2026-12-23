@@ -32,7 +32,7 @@ static int startCount;
 #define TRIAL_MILLISECONDS 15000
 static struct X51DisplaySizes sizes;
 static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT];
-typedef struct { int width, height; } DisplaySize;
+typedef struct { int width, height; } DisplaySize;     // in pixels
 static DisplaySize shownSize, sizeBefore, triedSize;
 static enum { TrialNone, TrialRequested, TrialAsking } trialState;
 static uint32_t trialEnd;
@@ -120,7 +120,7 @@ static void drawSettings(Window *shown) {
         break;
     case PageScreen:
         drawHeading(HEADING_TOP, "Screen size");
-        drawNote(NOTE_TOP, "You are asked to keep it, or it goes back.");
+        drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "2x draws everything with twice the detail, not smaller." : "You are asked to keep it, or it goes back.");
         break;
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
@@ -191,7 +191,7 @@ static void countDown(void) {
 static void takeDisplay(int width, int height) {
     static const char *const labels[] = { "Keep", "Go Back" };
     char text[96];
-    shownSize = (DisplaySize){ width, height };
+    shownSize = (DisplaySize){ width * displayScale, height * displayScale };
     showSettings();
     if (trialState == TrialNone) return;
     if (isSameSize(shownSize, triedSize)) {
@@ -255,13 +255,12 @@ int main(void) {
     for (int index = 0; index < startCount; index++) {
         startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
     }
-    struct X51DisplayInformation display;
     x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes);
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
-    shownSize = (DisplaySize){ (int)display.width, (int)display.height };
+    struct X51DisplayInformation display = readDisplay();
+    shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale) };
     for (uint32_t index = 0; index < sizes.count; index++) {
         char label[32];
-        snprintf(label, sizeof label, "%u x %u", sizes.sizes[index].width, sizes.sizes[index].height);
+        snprintf(label, sizeof label, "%u x %u%s", sizes.sizes[index].width, sizes.sizes[index].height, sizes.sizes[index].scale == 2 ? " (2x)" : "");
         sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * COLUMN_SPACING, GRID_TOP + (int)index / 3 * 38, COLUMN_WIDTH, label, (int)index, chooseSize);
     }
     watchDisplay(takeDisplay);

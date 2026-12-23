@@ -6,7 +6,7 @@ import Mach5Raster
 /// runs the list at once (Mach5Raster.c).
 public final class PrismDisplay: RegisterDevice {
     public static let framesPerSecond = 60
-    static let pointerImageSize = 32
+    static let pointerImageSizes = [32, 64]
     static let commandSize = 80
     static let largestDrawList = 65536
     struct InterruptCause {
@@ -14,15 +14,19 @@ public final class PrismDisplay: RegisterDevice {
     }
 
     private let bus: MemoryBus
-    /// The sizes the display can have, smallest first. Which one is used is taken up at the
+    /// The sizes the display can have in pixels, smallest first, and how many pixels wide and
+    /// high a point should be drawn at each. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
-    public private(set) var sizes = [(width: 1024, height: 640), (width: 1280, height: 800), (width: 1440, height: 900), (width: 1680, height: 1050), (width: 1920, height: 1200), (width: 5120, height: 2880)]
+    public private(set) var sizes = [(width: 1024, height: 640, scale: 1), (width: 1280, height: 800, scale: 1), (width: 1440, height: 900, scale: 1),
+                                     (width: 1680, height: 1050, scale: 1), (width: 1920, height: 1200, scale: 1), (width: 5120, height: 2880, scale: 2)]
     static let sizeAtPowerOn = 1
     private var sizeNumber = PrismDisplay.sizeAtPowerOn
-    static let largestSize = (width: 5120, height: 2880)
+    static let largestSize = (width: 6016, height: 3384)
     /// The size of the picture on the glass. It outlasts a restart, until the guest shows another.
     public private(set) var width = 1280
     public private(set) var height = 800
+    /// Pixels to a point in that picture.
+    public private(set) var scale = 1
     private var bytesPerRow: UInt32 = 0, frameBufferAddress: UInt32 = 0, isEnabled = false
     /// The picture being shown: the guest's address and row length, taken up at each frame.
     private var shownAddress: UInt32 = 0, shownBytesPerRow: UInt32 = 0, shownEnabled = false
@@ -30,20 +34,23 @@ public final class PrismDisplay: RegisterDevice {
     public private(set) var frameCount: UInt32 = 0
     private var cyclesIntoFrame = 0
     private var pointerX: UInt32 = 0, pointerY: UInt32 = 0, pointerHotSpot: UInt32 = 0
-    private var pointerImageAddress: UInt32 = 0, pointerEnabled = false
+    private var pointerImageAddress: UInt32 = 0, pointerEnabled = false, pointerSize = 32
     private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
     public private(set) var commandsDrawn: UInt64 = 0
 
     init(bus: MemoryBus) { self.bus = bus }
 
     /// Gives the display one more size, such as that of the screen it is shown on; before the
-    /// computer starts. One it has already, or that is not between the size at power-on and
-    /// the largest, changes nothing.
-    public func addSize(width: Int, height: Int) {
-        guard width >= sizes[Self.sizeAtPowerOn].width, height >= sizes[Self.sizeAtPowerOn].height, width <= Self.largestSize.width, height <= Self.largestSize.height,
-              !sizes.contains(where: { $0 == (width, height) }) else { return }
+    /// computer starts. One it has already, or that is smaller than at power-on or too large,
+    /// changes nothing. Whether the display has it now.
+    @discardableResult
+    public func addSize(width: Int, height: Int, scale: Int = 1) -> Bool {
+        if sizes.contains(where: { $0.width == width && $0.height == height }) { return true }
+        guard scale == 1 || scale == 2, width >= sizes[Self.sizeAtPowerOn].width * scale, height >= sizes[Self.sizeAtPowerOn].height * scale,
+              width <= Self.largestSize.width, height <= Self.largestSize.height else { return false }
         let place = sizes.firstIndex { ($0.width, $0.height) > (width, height) } ?? sizes.count
-        sizes.insert((width: width, height: height), at: place)
+        sizes.insert((width: width, height: height, scale: scale), at: place)
+        return true
     }
 
     var raisesInterrupt: Bool { interruptCauses & enabledCauses != 0 }
@@ -53,7 +60,7 @@ public final class PrismDisplay: RegisterDevice {
         bytesPerRow = 0; frameBufferAddress = 0; isEnabled = false
         shownAddress = 0; shownBytesPerRow = 0; shownEnabled = false
         interruptCauses = 0; enabledCauses = 0; cyclesIntoFrame = 0; frameCount = 0
-        pointerEnabled = false; pointerImageAddress = 0; pointerHotSpot = 0; pointerX = 0; pointerY = 0
+        pointerEnabled = false; pointerImageAddress = 0; pointerHotSpot = 0; pointerX = 0; pointerY = 0; pointerSize = 32
         drawListAddress = 0; drawFailures = 0
     }
 
@@ -72,13 +79,14 @@ public final class PrismDisplay: RegisterDevice {
         case 0x28: return pointerHotSpot
         case 0x2C: return pointerImageAddress
         case 0x30: return pointerEnabled ? 1 : 0
+        case 0x3C: return UInt32(pointerSize)
         case 0x40: return drawListAddress
         case 0x48: return drawFailures
         case 0x34: return UInt32(sizeNumber)
         case 0x38: return UInt32(sizes.count)
         case 0x80..<0x100:
             let number = Int(offset - 0x80) / 4
-            return number < sizes.count ? UInt32(sizes[number].width << 16 | sizes[number].height) : 0
+            return number < sizes.count ? UInt32((sizes[number].scale - 1) << 31 | sizes[number].width << 16 | sizes[number].height) : 0
         default: return 0
         }
     }
@@ -96,6 +104,7 @@ public final class PrismDisplay: RegisterDevice {
         case 0x2C: pointerImageAddress = value
         case 0x30: pointerEnabled = value & 1 != 0
         case 0x34: if Int(value) < sizes.count { sizeNumber = Int(value) }
+        case 0x3C: if Self.pointerImageSizes.contains(Int(value)) { pointerSize = Int(value) }
         case 0x40: drawListAddress = value
         case 0x44: draw(commandCount: Int(value))
         default: break
@@ -110,7 +119,7 @@ public final class PrismDisplay: RegisterDevice {
         cyclesIntoFrame -= frames * cyclesPerFrame
         frameCount &+= UInt32(truncatingIfNeeded: frames)
         shownAddress = frameBufferAddress; shownBytesPerRow = bytesPerRow; shownEnabled = isEnabled
-        if isEnabled { (width, height) = sizes[sizeNumber] }
+        if isEnabled { (width, height, scale) = sizes[sizeNumber] }
         interruptCauses |= InterruptCause.frameStart
     }
 
@@ -160,9 +169,9 @@ public final class PrismDisplay: RegisterDevice {
             for page in Int(address) >> 12...(Int(address) + byteCount - 1) >> 12 { writeCount &+= UInt64(bus.pageVersions[page]) }
         }
         if shownEnabled { countWrites(from: shownAddress, byteCount: Int(shownBytesPerRow) * height) }
-        if pointerEnabled { countWrites(from: pointerImageAddress, byteCount: Self.pointerImageSize * Self.pointerImageSize * 4) }
+        if pointerEnabled { countWrites(from: pointerImageAddress, byteCount: pointerSize * pointerSize * 4) }
         return PictureState(registers: [shownAddress, shownBytesPerRow, shownEnabled ? 1 : 0, UInt32(width), UInt32(height), pointerEnabled ? 1 : 0,
-                                        pointerX, pointerY, pointerHotSpot, pointerImageAddress], writeCount: writeCount)
+                                        pointerX, pointerY, pointerHotSpot, pointerImageAddress, UInt32(pointerSize)], writeCount: writeCount)
     }
 
     /// Copies the picture on the glass, pointer included, as rows of width × 4 bytes in
@@ -177,7 +186,7 @@ public final class PrismDisplay: RegisterDevice {
         for row in 0..<height {
             (picture + row * rowBytes).update(from: bus.ramPointer + Int(shownAddress) + row * Int(shownBytesPerRow), count: rowBytes)
         }
-        let size = Self.pointerImageSize
+        let size = pointerSize
         guard pointerEnabled, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
         let left = Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16)
         let top = Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF)

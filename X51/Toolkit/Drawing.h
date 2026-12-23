@@ -2,6 +2,9 @@
 //
 // Commands gather in a list and are drawn by finishDrawing, which must come before anyone
 // else looks at the surface. Colours are 0xAARRGGBB, premultiplied by alpha.
+//
+// Everything is measured in points. A surface has `scale` pixels to a point each way; only
+// memory, share and bytesPerRow are about pixels.
 #ifndef DRAWING_H
 #define DRAWING_H
 
@@ -9,11 +12,22 @@
 #include "X51.h"
 
 typedef struct { int x, y, width, height; } Rectangle;
-typedef struct { uint32_t share, bytesPerRow; int width, height; void *memory; } Surface;
+typedef struct Surface {
+    uint32_t share, bytesPerRow;
+    int width, height, scale;
+    void *memory;
+    const struct Surface *fine;     // the same picture at scale 2, for surfaces of that scale; or NULL
+} Surface;
+
+// Of the display, and of new surfaces: 1 or 2.
+extern int displayScale;
+// Finds that out; the size it answers with is in points.
+struct X51DisplayInformation readDisplay(void);
 
 // memory is NULL when there is no room.
 Surface createSurface(int width, int height, int pixelBytes);
-Surface mapSurface(uint32_t share, int width, int height);  // another program's
+Surface createSurfaceAt(int width, int height, int pixelBytes, int scale);
+Surface mapSurface(uint32_t share, int width, int height, int scale);   // another program's
 void releaseSurface(Surface *surface);
 
 int isEmpty(Rectangle rectangle);

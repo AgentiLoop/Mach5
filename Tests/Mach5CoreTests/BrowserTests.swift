@@ -197,6 +197,39 @@ final class BrowserTests: DesktopTestCase {
         }
     }
 
+    /// At two pixels to a point the page has all of them, and what is clicked is where it is seen.
+    func testAPageOnAFineScreenIsSharp() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let computer = try startedComputer()
+        _ = try output(of: "mkdir -p /Home/.desktop; touch /Home/.desktop/System; chmod 777 /Home/.desktop; chmod 666 /Home/.desktop/System; attr /Home/.desktop/System displaySize '5120 2880'; sync", computer)
+        WebPages.attach(to: computer.porthole, remembersVisits: false)
+        computer.console.type("shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(computer.display.scale, 2)
+        try click(self.window("Terminal", computer).handle, computer)
+        try startBrowser(address, computer)
+        try wait("no page", computer) { try self.windows(computer).contains { $0.title == "Start" } }
+        let window = try self.window("Start", computer), row = computer.display.width
+        /// Points of the button's label whose four pixels are not all the same.
+        func detail() -> Int {
+            let pixels = picture(computer)
+            var count = 0
+            for y in 20..<50 { for x in 20..<220 {
+                let at = ((window.y + toolbar + y) * 2 * row + (window.x + x) * 2) * 4
+                if [4, row * 4, row * 4 + 4].contains(where: { pixels[at + 1] != pixels[at + $0 + 1] }) { count += 1 }
+            } }
+            return count
+        }
+        try wait("the page is not sharp", computer) { detail() > 60 }
+        try use((window.x + 60, window.y + toolbar + 35), computer)
+        try wait("the click went elsewhere", computer) { try self.windows(computer).contains { $0.title == "Clicked" } }
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+
     func testARealPageIsUsedLikeAnyOther() throws {
         _ = NSApplication.shared
         let (server, address) = try startServer()

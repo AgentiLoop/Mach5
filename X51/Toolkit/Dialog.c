@@ -126,7 +126,6 @@ static void pressDialogKey(Window *window, uint32_t usage, uint32_t modifiers) {
 
 static void openDialog(const char *title, const char *detail, const char *const *labels, int labelCount, int width) {
     extern const char *applicationName;
-    struct X51DisplayInformation display;
     if (dialog) closeDialog(dialog);
     strlcpy(dialogTitle, title, sizeof dialogTitle);
     strlcpy(dialogDetail, detail, sizeof dialogDetail);
@@ -135,7 +134,7 @@ static void openDialog(const char *title, const char *detail, const char *const 
     if (detailWidth > width) width = detailWidth;
     if (buttonsWidth > width) width = buttonsWidth;
     int height = hasField ? 152 : 116;
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    struct X51DisplayInformation display = readDisplay();
     dialog = createWindow(applicationName ? applicationName : "X51", width, height, 0);
     dialog->isAuxiliary = 1;
     dialog->x = ((int)display.width - width) / 2;

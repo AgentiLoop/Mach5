@@ -315,9 +315,8 @@ static void takeDisplay(int width, int height) { // the server keeps the dock at
 static void takeSettings(void) { settleOrder(); redrawWindow(shelf); }
 
 int main(void) {
-    struct X51DisplayInformation display;
     startApplication(NULL);
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    struct X51DisplayInformation display = readDisplay();
     findPrograms();
     shelfWidth = 2 * SHELF_PADDING + (appCount + 1) * SLOT_WIDTH + DIVIDER_WIDTH;
     takePlace((int)display.width);

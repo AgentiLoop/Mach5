@@ -63,11 +63,13 @@
 #define PRISM_POINTER_X             0x20
 #define PRISM_POINTER_Y             0x24
 #define PRISM_POINTER_HOT_SPOT      0x28    // x in the high half, y in the low
-#define PRISM_POINTER_IMAGE         0x2C    // 32 x 32 pixels
+#define PRISM_POINTER_IMAGE         0x2C    // PRISM_POINTER_SIZE squared pixels
 #define PRISM_POINTER_ENABLE        0x30
 #define PRISM_SIZE_NUMBER           0x34    // which size is used; taken up at the next frame
 #define PRISM_SIZE_COUNT            0x38
-#define PRISM_SIZES                 0x80    // one register each: width in the high half, height in the low
+#define PRISM_POINTER_SIZE          0x3C    // 32 or 64
+#define PRISM_SIZES                 0x80    // one register each: width in the high half, height in the low;
+                                            // the top bit: meant for two pixels to a point
 #define PRISM_DRAW_LIST             0x40
 #define PRISM_DRAW_COUNT            0x44    // writing draws that many commands
 #define PRISM_DRAW_FAILURES         0x48

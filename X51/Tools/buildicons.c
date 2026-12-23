@@ -1,6 +1,6 @@
 // Runs on the Mac at build time: draws X51's own icons from simple shapes and writes one
 // file for each, for /System/Icons: 'ICON', width, height, then premultiplied 0xAARRGGBB
-// pixels, all big-endian words.
+// pixels, all big-endian words. NAME2x is the same with twice the pixels each way.
 //
 //   buildicons DIRECTORY
 #include <math.h>
@@ -8,13 +8,15 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SIZE 64
+#define SIZE 64             // in points, which is what the shapes are in
+#define LARGEST_DENSITY 2
 #define SAMPLES 5
 
 typedef struct { double red, green, blue, alpha; } Paint;   // not premultiplied, 0 ... 1
 typedef double (*Distance)(const double *shape, double x, double y);    // negative inside
 
-static double picture[SIZE][SIZE][4];                       // premultiplied
+static int density = 1;     // pixels to a point
+static double picture[SIZE * LARGEST_DENSITY][SIZE * LARGEST_DENSITY][4];                       // premultiplied
 
 static Paint paint(uint32_t color, double alpha) { return (Paint){ (color >> 16 & 255) / 255.0, (color >> 8 & 255) / 255.0, (color & 255) / 255.0, alpha }; }
 
@@ -49,11 +51,11 @@ static double ringDistance(const double *shape, double x, double y) {
 }
 
 static void draw(Distance distance, const double *shape, Paint top, Paint bottom) {
-    for (int row = 0; row < SIZE; row++) for (int column = 0; column < SIZE; column++) {
+    for (int row = 0; row < SIZE * density; row++) for (int column = 0; column < SIZE * density; column++) {
         int inside = 0;
         for (int sample = 0; sample < SAMPLES * SAMPLES; sample++)
-            inside += distance(shape, column + (sample % SAMPLES + 0.5) / SAMPLES, row + (sample / SAMPLES + 0.5) / SAMPLES) <= 0;
-        double portion = row / (SIZE - 1.0), coverage = inside / (double)(SAMPLES * SAMPLES);
+            inside += distance(shape, (column + (sample % SAMPLES + 0.5) / SAMPLES) / density, (row + (sample / SAMPLES + 0.5) / SAMPLES) / density) <= 0;
+        double portion = row / (SIZE * density - 1.0), coverage = inside / (double)(SAMPLES * SAMPLES);
         double alpha = (top.alpha + (bottom.alpha - top.alpha) * portion) * coverage;
         double color[4] = { top.red + (bottom.red - top.red) * portion, top.green + (bottom.green - top.green) * portion, top.blue + (bottom.blue - top.blue) * portion, 1 };
         for (int channel = 0; channel < 4; channel++) picture[row][column][channel] = color[channel] * alpha + picture[row][column][channel] * (1 - alpha);
@@ -221,15 +223,15 @@ static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0
 
 int main(int count, char **arguments) {
     if (count != 2) { fprintf(stderr, "usage: buildicons DIRECTORY\n"); return 1; }
-    for (size_t index = 0; index < sizeof icons / sizeof icons[0]; index++) {
+    for (density = 1; density <= LARGEST_DENSITY; density++) for (size_t index = 0; index < sizeof icons / sizeof icons[0]; index++) {
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s", arguments[1], icons[index].name);
+        snprintf(path, sizeof path, "%s/%s%s", arguments[1], icons[index].name, density == 2 ? "2x" : "");
         FILE *file = fopen(path, "wb");
         if (!file) { perror(path); return 1; }
         icons[index].draw();
         putWord(file, 0x49434F4E);
-        putWord(file, SIZE); putWord(file, SIZE);
-        for (int row = 0; row < SIZE; row++) for (int column = 0; column < SIZE; column++) {
+        putWord(file, (uint32_t)(SIZE * density)); putWord(file, (uint32_t)(SIZE * density));
+        for (int row = 0; row < SIZE * density; row++) for (int column = 0; column < SIZE * density; column++) {
             const double *pixel = picture[row][column];
             putWord(file, (uint32_t)lround(pixel[3] * 255) << 24 | (uint32_t)lround(pixel[0] * 255) << 16 | (uint32_t)lround(pixel[1] * 255) << 8 | (uint32_t)lround(pixel[2] * 255));
         }

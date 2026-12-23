@@ -3,22 +3,36 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 static struct X51DrawCommand commands[X51_LONGEST_DRAW_LIST];
+static struct { uint8_t target, source; } scales[X51_LONGEST_DRAW_LIST];    // of each command's surfaces
 static uint32_t commandCount;
 static int drawingStatus;           // of a list sent early because it was full
 static Rectangle clip = { 0, 0, 32767, 32767 };
 
-Surface createSurface(int width, int height, int pixelBytes) {
-    Surface surface = { 0, (uint32_t)(width * pixelBytes), width, height, NULL };
-    surface.memory = x51CreateShare(surface.bytesPerRow * (uint32_t)height, &surface.share);
-    return surface;
+int displayScale = 1;
+
+struct X51DisplayInformation readDisplay(void) {
+    struct X51DisplayInformation display = { 0, 0, 0, 1 };
+    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    displayScale = (int)display.scale;
+    display.width /= display.scale;
+    display.height /= display.scale;
+    return display;
 }
 
-Surface mapSurface(uint32_t share, int width, int height) {
-    Surface surface = { share, (uint32_t)width * 4, width, height, x51MapShare(share) };
+Surface createSurfaceAt(int width, int height, int pixelBytes, int scale) {
+    Surface surface = { 0, (uint32_t)(width * scale * pixelBytes), width, height, scale, NULL, NULL };
+    surface.memory = x51CreateShare(surface.bytesPerRow * (uint32_t)(height * scale), &surface.share);
+    return surface;
+}
+Surface createSurface(int width, int height, int pixelBytes) { return createSurfaceAt(width, height, pixelBytes, displayScale); }
+
+Surface mapSurface(uint32_t share, int width, int height, int scale) {
+    Surface surface = { share, (uint32_t)(width * scale) * 4, width, height, scale, x51MapShare(share), NULL };
     return surface;
 }
 
@@ -47,7 +61,25 @@ Rectangle unionOf(Rectangle left, Rectangle right) {
 void setClip(Rectangle newClip) { clip = newClip; }
 void clearClip(void) { clip = (Rectangle){ 0, 0, 32767, 32767 }; }
 
+static void scaleFour(int16_t *first, int scale) { for (int index = 0; index < 4; index++) first[index] = (int16_t)(first[index] * scale); }
+
+// From points to pixels. Between surfaces of different scales a picture is stretched.
+static void scaleCommands(void) {
+    for (uint32_t index = 0; index < commandCount; index++) {
+        struct X51DrawCommand *command = &commands[index];
+        int target = scales[index].target, source = scales[index].source;
+        if (target != source && (command->operation == X51DrawCopy || command->operation == X51DrawBlend)) command->operation = X51DrawScaleBlend;
+        if (target != 1) {
+            scaleFour(&command->destinationX, target);
+            scaleFour(&command->clipX, target);
+            command->cornerRadius *= (uint32_t)target;
+        }
+        if (source != 1) scaleFour(&command->sourceX, source);
+    }
+}
+
 static void sendCommands(void) {
+    scaleCommands();
     int status = commandCount ? x51Draw(commands, commandCount) : 0;
     if (status < 0) drawingStatus = status;
     commandCount = 0;
@@ -74,6 +106,7 @@ struct X51DrawCommand *addCommand(enum X51DrawOperation operation, const Surface
     command->clipX = (int16_t)visible.x; command->clipY = (int16_t)visible.y;
     command->clipWidth = (int16_t)visible.width; command->clipHeight = (int16_t)visible.height;
     command->opacity = 255;
+    scales[commandCount - 1].target = scales[commandCount - 1].source = (uint8_t)target->scale;
     return command;
 }
 
@@ -92,6 +125,8 @@ struct X51DrawCommand *drawGradient(const Surface *target, int x, int y, int wid
 
 struct X51DrawCommand *placeSurface(enum X51DrawOperation operation, const Surface *source, const Surface *target, int x, int y) {
     struct X51DrawCommand *command = addCommand(operation, target, x, y, source->width, source->height);
+    if (target->scale == 2 && source->fine) source = source->fine;
+    scales[commandCount - 1].source = (uint8_t)source->scale;
     command->sourceShare = source->share;
     command->sourceBytesPerRow = source->bytesPerRow;
     command->sourceWidth = (int16_t)source->width;
@@ -101,9 +136,12 @@ struct X51DrawCommand *placeSurface(enum X51DrawOperation operation, const Surfa
 
 void drawLine(const Surface *target, double fromX, double fromY, double toX, double toY, double width, uint32_t color) {
     sendCommands();
+    double scale = target->scale;
+    fromX *= scale; fromY *= scale; toX *= scale; toY *= scale; width *= scale;
+    int lastColumn = target->width * target->scale - 1, lastRow = target->height * target->scale - 1;
     double dx = toX - fromX, dy = toY - fromY, length = dx * dx + dy * dy, reach = width / 2 + 1;
-    int left = larger(0, (int)floor((fromX < toX ? fromX : toX) - reach)), right = smaller(target->width - 1, (int)ceil((fromX > toX ? fromX : toX) + reach));
-    int top = larger(0, (int)floor((fromY < toY ? fromY : toY) - reach)), bottom = smaller(target->height - 1, (int)ceil((fromY > toY ? fromY : toY) + reach));
+    int left = larger(0, (int)floor((fromX < toX ? fromX : toX) - reach)), right = smaller(lastColumn, (int)ceil((fromX > toX ? fromX : toX) + reach));
+    int top = larger(0, (int)floor((fromY < toY ? fromY : toY) - reach)), bottom = smaller(lastRow, (int)ceil((fromY > toY ? fromY : toY) + reach));
     for (int y = top; y <= bottom; y++) {
         uint32_t *pixel = (uint32_t *)((char *)target->memory + (uint32_t)y * target->bytesPerRow) + left;
         for (int x = left; x <= right; x++, pixel++) {
@@ -143,7 +181,7 @@ static void measureGlyphs(Font *font) {
     for (int digit = '0'; digit <= '9'; digit++) font->advance[digit] = (uint8_t)widestDigit; // numbers that change do not move
 }
 
-int loadFont(Font *font, const char *path) {
+static int readFont(Font *font, const char *path, int scale) {
     struct FontHeader header;
     int descriptor = open(path, O_RDONLY), status = -X51ErrorInvalid;
     if (descriptor < 0) return -errno;
@@ -151,8 +189,8 @@ int loadFont(Font *font, const char *path) {
         && header.cellHeight && header.cellHeight <= 128 && header.firstCharacter == 32 && header.characterCount && header.characterCount <= 95) {
         font->cellWidth = (int)header.cellWidth; font->cellHeight = (int)header.cellHeight;
         font->firstCharacter = (int)header.firstCharacter; font->characterCount = (int)header.characterCount;
-        font->glyphs = createSurface(font->cellWidth, font->cellHeight * font->characterCount, 1);
-        int byteCount = font->glyphs.width * font->glyphs.height;
+        font->glyphs = createSurfaceAt(font->cellWidth / scale, font->cellHeight / scale * font->characterCount, 1, scale);
+        int byteCount = font->cellWidth * font->cellHeight * font->characterCount;
         if (!font->glyphs.memory) status = -X51ErrorOutOfMemory;
         else if (read(descriptor, font->glyphs.memory, (size_t)byteCount) == byteCount) { measureGlyphs(font); status = 0; }
     }
@@ -160,10 +198,28 @@ int loadFont(Font *font, const char *path) {
     return status;
 }
 
+int loadFont(Font *font, const char *path) {
+    char finePath[96];
+    Font *fine = calloc(1, sizeof *fine);   // stays: the glyphs in it are used
+    snprintf(finePath, sizeof finePath, "%s2x", path);
+    int status = readFont(font, path, 1);
+    if (status < 0) return status;
+    if (fine && readFont(fine, finePath, 2) == 0 && fine->cellWidth == font->cellWidth * 2 && fine->cellHeight == font->cellHeight * 2) font->glyphs.fine = &fine->glyphs;
+    return 0;
+}
+
 static void drawGlyph(const Font *font, const Surface *target, int x, int y, int character, int firstColumn, int columns, uint32_t color) {
+    const Surface *glyphs = &font->glyphs;
+    if (target->scale == 2 && glyphs->fine) { // its ink may begin half a point outside
+        glyphs = glyphs->fine;
+        x -= firstColumn;
+        firstColumn = 0;
+        columns = font->cellWidth;
+    }
     struct X51DrawCommand *command = addCommand(X51DrawTintCoverage, target, x, y, columns, font->cellHeight);
-    command->sourceShare = font->glyphs.share;
-    command->sourceBytesPerRow = font->glyphs.bytesPerRow;
+    scales[commandCount - 1].source = (uint8_t)glyphs->scale;
+    command->sourceShare = glyphs->share;
+    command->sourceBytesPerRow = glyphs->bytesPerRow;
     command->sourceX = (int16_t)firstColumn;
     command->sourceY = (int16_t)((character - font->firstCharacter) * font->cellHeight);
     command->firstColor = color;
@@ -199,16 +255,16 @@ int textWidth(const Font *font, const char *text) {
 
 // MARK: - Icons
 
-static Surface readIcon(const char *name) {
+static Surface readIcon(const char *name, int scale) {
     uint32_t header[3];
     char path[96];
     Surface icon = { 0 };
-    snprintf(path, sizeof path, "/System/Icons/%s", name);
+    snprintf(path, sizeof path, "/System/Icons/%s%s", name, scale == 2 ? "2x" : "");
     int descriptor = open(path, O_RDONLY);
     if (descriptor < 0) return icon;
     if (read(descriptor, header, sizeof header) == sizeof header && header[0] == 0x49434F4E && header[1] && header[1] <= 256 && header[2] && header[2] <= 256) {
-        icon = createSurface((int)header[1], (int)header[2], 4);
-        int byteCount = icon.width * icon.height * 4;
+        icon = createSurfaceAt((int)header[1] / scale, (int)header[2] / scale, 4, scale);
+        int byteCount = (int)(header[1] * header[2] * 4);
         if (icon.memory && read(descriptor, icon.memory, (size_t)byteCount) != byteCount) releaseSurface(&icon);
     }
     close(descriptor);
@@ -216,6 +272,9 @@ static Surface readIcon(const char *name) {
 }
 
 Surface loadIcon(const char *name) {
-    Surface icon = readIcon(name);
-    return icon.memory ? icon : readIcon("Program");
+    Surface icon = readIcon(name, 1), *fine = calloc(1, sizeof *fine);   // stays with the icon
+    if (!icon.memory) { name = "Program"; icon = readIcon(name, 1); }
+    if (fine) *fine = readIcon(name, 2);
+    if (fine && fine->memory) icon.fine = fine;
+    return icon;
 }
