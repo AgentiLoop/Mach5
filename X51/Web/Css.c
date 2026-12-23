@@ -88,14 +88,26 @@ typedef struct Test {
 // What one element must be, and how the one before in the selector is placed to it.
 typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; int generated; struct Selector *before; } Selector;    // generated: 1 before it, 2 after it
 typedef struct SelectorList { Selector *selector; int weight; struct SelectorList *next; } SelectorList;
-typedef struct Rule { const char *key; Selector *selector; Declaration *declarations; int weight, order; struct Rule *next; } Rule;
+typedef struct Rule { const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
+// Which elements a change of a name can be about: the element it is of, those in it, or those after it
+// and in them. Of these only the ones that have the name `key`, by which a rule is found; NULL: all.
+#define REACHES_OWN 1
+#define REACHES_BELOW 2
+#define REACHES_BESIDE 4
+typedef struct Mention { const char *name, *key; unsigned kinds; struct Mention *next; } Mention;
 
 #define RULE_BUCKETS 4096
+#define MENTION_BUCKETS 1024
 static struct Sheets { // for the document whose styles are being made
     Document *document;
     double width, height, rootSize;
     Rule *rules[RULE_BUCKETS], *others;
-    int ruleCount, isUsual;
+    Mention *mentions[MENTION_BUCKETS];
+    const char *nameEmpty, *namePlace;      // what stands for these among the names: whether anything is in an element, and which one it is
+    const SheetSource *source;      // that is read
+    unsigned round;         // not 0: names that rules which are read now have as keys get this mark
+    int hasAnyKey;          // there was one without a key among them
+    int ruleCount, isUsual, isQuery;
     Pool *pool;             // where what is made now belongs
     const Node *scope;      // that a script looks in
     const char *base;       // where the sheet that is read is, or the one a declaration was in
@@ -208,12 +220,11 @@ static int readPseudo(Selector *selector, const char **from, const char *end, in
     if (isAmong(name, "before after")) { selector->generated = *name == 'b' ? 1 : 2; *weight += 1; return 1; }
     if (isPart) return 0;
     *weight += 0x100;
-    if (!sheet.isUsual && isAmong(name, "empty last-child last-of-type only-child only-of-type nth-last-child nth-last-of-type")) sheet.document->hasLastRules = 1;
     if (isAmong(name, "link any-link")) addTest(selector, TestLink);
     else if (isAmong(name, "root")) addTest(selector, TestRoot);
     else if (isAmong(name, "empty")) addTest(selector, TestEmpty);
     else if (isAmong(name, "scope")) addTest(selector, TestScope);
-    else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual) sheet.document->hasCheckRules = 1; }
+    else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual && !sheet.isQuery) sheet.document->hasCheckRules = 1; }
     else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);
     else if (isAmong(name, "enabled")) addTest(selector, TestEnabled);
     else if (isAmong(name, "required")) addTest(selector, TestRequired);
@@ -244,7 +255,7 @@ static int readAttributeTest(Selector *selector, const char *from, const char *e
     char *name = smallCopy(start, from);
     Test *test = addTest(selector, TestPresent);
     test->name = nameIn(sheet.document, name, strlen(name));
-    if (!sheet.isUsual) markName(test->name);
+    if (!sheet.isQuery) nameOf(test->name)->isAsked = 1;
     from = skipBlanks(from, end);
     if (from == end) return 1;
     static const char marks[] = "=~|^$*";
@@ -1148,6 +1159,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     if (property >= PropertyFill && property <= PropertyTextAnchor) { setInk(style, around, property, value); return; }
     if (isAmong(value, "inherit initial unset revert revert-layer")) {
         if (*value == 'r') return;
+        if (*value == 'i' && value[2] == 'h' && !properties[property].isInherited) style->takesOwn = 1;
         takeInherited(style, strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited) ? around : &plainStyle, property);
         return;
     }
@@ -1440,6 +1452,41 @@ double widthFromSizes(const char *sizes) {
     return sheet.width;
 }
 
+static Mention **mentionsOf(const char *name) { uintptr_t number = (uintptr_t)name >> 4; return &sheet.mentions[(number ^ number >> 7) % MENTION_BUCKETS]; }
+
+static void addMention(const char *name, const char *key, unsigned kind) {
+    Mention **bucket = mentionsOf(name);
+    for (Mention *mention = *bucket; mention; mention = mention->next) if (mention->name == name && mention->key == key) { mention->kinds |= kind; return; }
+    Mention *mention = take(sizeof *mention);
+    *mention = (Mention){ name, key, kind, *bucket };
+    *bucket = mention;
+}
+
+static const char *askedName(const char *text) { const char *name = nameIn(sheet.document, text, strlen(text)); nameOf(name)->isAsked = 1; return name; }
+
+// Notes all names a selector asks about. `kind`: where the elements the rule is for are from the one the last part of it is about.
+static void addMentions(const Selector *selector, const char *key, unsigned kind) {
+    for (; selector; selector = selector->before) {
+        for (int index = 0; index < selector->classCount; index++) addMention(selector->classes[index], key, kind);
+        if (selector->identity) addMention(selector->identity, key, kind);
+        for (const Test *test = selector->tests; test; test = test->next) switch (test->kind) {
+        case TestLink: addMention(askedName("href"), key, kind); break;
+        case TestEmpty: addMention(sheet.nameEmpty, key, kind); break;
+        case TestNth: case TestNthLast: addMention(sheet.namePlace, key, kind); break;
+        case TestChecked: addMention(askedName("checked"), key, kind); break;
+        case TestDisabled: case TestEnabled: addMention(askedName("disabled"), key, kind | REACHES_BELOW); break;    // of a fieldset it goes for what is in it
+        case TestRequired: addMention(askedName("required"), key, kind); break;
+        case TestReadOnly: addMention(askedName("readonly"), key, kind); addMention(askedName("disabled"), key, kind | REACHES_BELOW); break;
+        case TestAny: case TestNone: for (const SelectorList *one = test->list; one; one = one->next) addMentions(one->selector, key, kind); break;
+        default: if (test->name) addMention(test->name, key, kind); break;
+        }
+        if (!selector->before) return;
+        int isBeside = selector->relation == '+' || selector->relation == '~';
+        if (isBeside) addMention(sheet.namePlace, key, kind);     // others may come between them
+        kind = isBeside ? REACHES_BESIDE : REACHES_BELOW;
+    }
+}
+
 static void addRules(const char *from, const char *end, Declaration *declarations) {
     if (!declarations) return;
     for (SelectorList *one = readSelectors(from, end); one; one = one->next) {
@@ -1451,7 +1498,10 @@ static void addRules(const char *from, const char *end, Declaration *declaration
         rule->selector = one->selector;
         rule->declarations = declarations;
         rule->weight = one->weight + (sheet.isUsual ? 0 : 0x1000000);
-        rule->order = sheet.ruleCount++;
+        rule->source = sheet.source;
+        rule->number = sheet.ruleCount++;
+        addMentions(selector, key, REACHES_OWN);
+        if (sheet.round) { if (key) nameOf(key)->mark = sheet.round; else sheet.hasAnyKey = 1; }
         rule->next = *bucket;
         *bucket = rule;
     }
@@ -1484,14 +1534,14 @@ static void readSheet(const char *from, const char *end, int depth) {
 
 // MARK: - The style of an element
 
-typedef struct { const Declaration *declaration; int weight, order, place; } Found;
+typedef struct { const Declaration *declaration; int64_t order; int weight, place; } Found;
 static Found *found;
 static int foundCount, foundGenerated;      // the latter: a bit for each kind there are rules for
 
-static void addFound(const Declaration *declarations, int weight, int order) {
+static void addFound(const Declaration *declarations, int weight, int64_t order) {
     for (const Declaration *declaration = declarations; declaration; declaration = declaration->next) {
         found = growList(found, foundCount, sizeof *found);
-        found[foundCount] = (Found){ declaration, weight + (declaration->isImportant ? 0x10000000 : 0), order, foundCount };
+        found[foundCount] = (Found){ declaration, order, weight + (declaration->isImportant ? 0x10000000 : 0), foundCount };
         foundCount++;
     }
 }
@@ -1507,7 +1557,7 @@ static int compareFound(const void *left, const void *right) {
 static void findRules(const Node *node, const Rule *rule, const char *key, int generated) {
     for (; rule; rule = rule->next) {
         if (rule->key != key || (generated && rule->selector->generated != generated) || !matches(node, rule->selector)) continue;
-        if (rule->selector->generated == generated) addFound(rule->declarations, rule->weight, rule->order);
+        if (rule->selector->generated == generated) addFound(rule->declarations, rule->weight, rule->source ? (int64_t)rule->source->position << 32 | rule->number : rule->number);
         else foundGenerated |= rule->selector->generated;
     }
 }
@@ -1719,47 +1769,173 @@ static void styleElement(Node *node, const Style *around) {
     }
 }
 
-static void styleNode(Node *node) {
-    sheet.base = NULL;
-    if (node->kind == NodeElement) styleElement(node, node->parent && node->parent->style ? node->parent->style : &plainStyle); else node->style = node->parent->style;
+#define CHANGED_INHERITED 1
+#define CHANGED_OWN 2
+
+static int haveSameCustoms(const Customs *one, const Customs *other) {
+    if (!one || !other || one->outer != other->outer || one->mask != other->mask) return one == other;
+    return memcmp(one->slots, other->slots, (one->mask + 1) * sizeof *one->slots) == 0;
 }
 
-void restyleFrom(Document *document, Node *changed, double width, double height) {
-    if (sheet.document != document || sheet.width != width || sheet.height != height || !changed->parent || document->hasOtherSheets || document->stylePool.pieceCount > document->stylePieces * 3 + 64) { styleDocument(document, width, height); return; }
-    // Selectors only look up and to what is before, so nothing else can be another now.
-    for (Node *top = changed; top; top = top->next) for (Node *node = top; node; node = nodeAfter(node, top)) styleNode(node);
+// Makes the style of an element once more. What is another about it; if nothing is, it has the old one still.
+static unsigned styleAgain(Node *node) {
+    Style *old = node->needsStyle ? NULL : node->style;
+    int hadGenerated = 0;
+    for (int which = 0; which < 2; which++) hadGenerated |= node->generated[which] && node->generated[which]->style;
+    sheet.base = NULL;
+    styleElement(node, node->parent && node->parent->style ? node->parent->style : &plainStyle);
+    for (int which = 0; which < 2; which++) if (hadGenerated || (node->generated[which] && node->generated[which]->style)) sheet.document->wantsLayout = 1;
+    node->needsStyle = 0;
+    if (!old) return CHANGED_INHERITED | CHANGED_OWN;
+    Style *style = node->style;
+    if (haveSameCustoms(old->customs, style->customs)) style->customs = old->customs;
+    if (old->ink && style->ink && memcmp(old->ink, style->ink, sizeof *style->ink) == 0) style->ink = old->ink;
+    unsigned change = (memcmp(old, style, offsetof(Style, display)) != 0 ? CHANGED_INHERITED : 0) | (memcmp((char *)old + offsetof(Style, display), (char *)style + offsetof(Style, display), sizeof *style - offsetof(Style, display)) != 0 ? CHANGED_OWN : 0);
+    if (!change) node->style = old;
+    return change;
+}
+
+static int hasMark(const Node *node, unsigned round) {
+    if (nameOf(node->name)->mark == round || (node->identity && nameOf(node->identity)->mark == round)) return 1;
+    for (int index = 0; index < node->classCount; index++) if (nameOf(node->classes[index])->mark == round) return 1;
+    return 0;
+}
+
+// Goes through `top` and what is in it. Styles are made again for those that have a name with the mark
+// of this round (0: none), or all if `isAll`; for `top` if `isTop`; for new ones; and for those that get
+// something from the element around them that is another now.
+static void restyleWithin(Node *top, unsigned round, int isAll, int isTop) {
+    for (Node *node = top; node; node = nodeAfter(node, top)) {
+        unsigned around = node == top ? 0 : node->parent->styleChange;
+        if (node->kind == NodeText) {
+            if (around || node->needsStyle || !node->style) { node->style = node->parent->style; node->needsStyle = 0; sheet.document->wantsLayout = 1; }
+            continue;
+        }
+        int isWanted = isAll || (isTop && node == top) || node->needsStyle || !node->style || around & CHANGED_INHERITED || (around && node->style->takesOwn) || (round && hasMark(node, round));
+        node->styleChange = isWanted ? styleAgain(node) : 0;
+        if (node->styleChange) sheet.document->wantsLayout = 1;
+    }
+}
+
+static unsigned newRound(void) { static unsigned round; if (!++round) round = 1; return round; }
+
+// Marks the names by which the rules are found that ask about `name`, for those of the elements that are at
+// `kinds` from it. Whether there are any; *isAll: there is one without such a name.
+static int markMentioned(const char *name, unsigned kinds, unsigned round, int *isAll) {
+    int count = 0;
+    for (const Mention *mention = *mentionsOf(name); mention; mention = mention->next) {
+        if (mention->name != name || !(mention->kinds & kinds)) continue;
+        count++;
+        if (mention->key) nameOf(mention->key)->mark = round; else *isAll = 1;
+    }
+    return count > 0;
+}
+
+static void restyleBeside(Node *node, unsigned round, int isAll) { for (Node *other = node->next; other; other = other->next) if (other->kind == NodeElement) restyleWithin(other, round, isAll, 0); }
+
+static void restyleFor(const NodeChange *change) {
+    Node *node = change->node;
+    int isAll = 0;
+    unsigned round = newRound();
+    if (change->kind == ChangeAny) { restyleWithin(node, 0, 1, 1); restyleBeside(node, 0, 1); return; }
+    if (change->kind == ChangeOwn) { restyleWithin(node, 0, 0, 1); return; }
+    if (change->kind == ChangeName) {
+        int isOwn = markMentioned(change->name, REACHES_OWN, round, &isAll);
+        round = newRound();
+        isAll = 0;
+        if (markMentioned(change->name, REACHES_BELOW, round, &isAll) || isOwn) restyleWithin(node, round, isAll, isOwn);
+        round = newRound();
+        isAll = 0;
+        if (markMentioned(change->name, REACHES_BESIDE, round, &isAll)) restyleBeside(node, round, isAll);
+        return;
+    }
+    // Of what is in it any may have another place now, which goes for all in them and beside them; and it may have become empty, or not be so any more.
+    markMentioned(sheet.namePlace, REACHES_OWN | REACHES_BELOW | REACHES_BESIDE, round, &isAll);
+    int isTop = markMentioned(sheet.nameEmpty, REACHES_OWN | REACHES_BELOW, round, &isAll);
+    restyleWithin(node, round, isAll, isTop);
+    round = newRound();
+    isAll = 0;
+    if (markMentioned(sheet.nameEmpty, REACHES_BESIDE, round, &isAll)) restyleBeside(node, round, isAll);
+}
+
+static int isInUse(const SheetSource *source) { return source->text && !source->isOff && (!source->media || mediaHolds(source->media, source->media + strlen(source->media))); }
+
+static void readSource(SheetSource *source) {
+    sheet.source = source;
+    sheet.base = source->address;
+    readSheet(source->text, source->text + strlen(source->text), 0);
+    sheet.source = NULL;
+    sheet.base = NULL;
+    source->isRead = 1;
+    sheet.document->readSheets++;
 }
 
 static void readAllSheets(Document *document, double width, double height) {
+    int position = 0;
     emptyPool(&document->sheetPool);
     memset(&sheet, 0, sizeof sheet);
-    document->hasCheckRules = document->hasLastRules = document->hasOtherSheets = 0;
+    document->hasCheckRules = document->hasOtherSheets = document->readSheets = 0;
     sheet.document = document;
     sheet.width = width;
     sheet.height = height;
     sheet.rootSize = 16;
     sheet.pool = &document->sheetPool;
+    sheet.nameEmpty = nameIn(document, ":empty", 6);
+    sheet.namePlace = nameIn(document, ":place", 6);
     sheet.isUsual = 1;
     if (!document->isDrawing) readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
     static const char withScripts[] = "noscript{display:none}";
     if (pagesHaveScripts) readSheet(withScripts, withScripts + strlen(withScripts), 0);
     sheet.isUsual = 0;
     for (SheetSource *source = document->sheets; source; source = source->next) {
-        const char *media = source->media;
-        if (source->text && !source->isOff && (!media || mediaHolds(media, media + strlen(media)))) {
-            sheet.base = source->address;
-            readSheet(source->text, source->text + strlen(source->text), 0);
-        }
+        source->position = ++position;
+        source->isRead = 0;
+        if (isInUse(source)) readSource(source);
     }
-    sheet.base = NULL;
+}
+
+// Reads the sheets that have come to those there were, which only changes styles of elements their rules
+// can be for. 0: one is gone or another, and all have to be read again.
+static int readMoreSheets(Document *document) {
+    int position = 0, count = 0;
+    for (SheetSource *source = document->sheets; source; source = source->next) if (source->isRead) { if (!isInUse(source)) return 0; count++; }
+    if (count != document->readSheets) return 0;
+    sheet.pool = &document->sheetPool;
+    sheet.round = newRound();
+    sheet.hasAnyKey = 0;
+    for (SheetSource *source = document->sheets; source; source = source->next) {
+        source->position = ++position;
+        if (!source->isRead && isInUse(source)) readSource(source);
+    }
+    unsigned round = sheet.round;
+    sheet.round = 0;
+    sheet.pool = &document->stylePool;
+    document->hasOtherSheets = 0;
+    if (document->readSheets > count) restyleWithin(document->root, round, sheet.hasAnyKey, 0);
+    return 1;
+}
+
+static int areSheetsFor(const Document *document, double width, double height) { return sheet.document == document && sheet.width == width && sheet.height == height; }
+
+static void styleAll(Document *document) {
+    emptyPool(&document->stylePool);
+    sheet.pool = &document->stylePool;
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
+        sheet.base = NULL;
+        if (node->kind == NodeElement) styleElement(node, node->parent ? node->parent->style : &plainStyle); else node->style = node->parent->style;
+        node->needsStyle = 0;
+    }
+    document->stylePieces = document->stylePool.pieceCount;
 }
 
 void styleDocument(Document *document, double width, double height) {
-    if (sheet.document != document || sheet.width != width || sheet.height != height || document->hasOtherSheets) readAllSheets(document, width, height);
-    emptyPool(&document->stylePool);
-    sheet.pool = &document->stylePool;
-    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
-    document->stylePieces = document->stylePool.pieceCount;
+    if (!areSheetsFor(document, width, height) || document->hasOtherSheets) readAllSheets(document, width, height);
+    styleAll(document);
+}
+
+void restyleFrom(Document *document, Node *changed, double width, double height) {
+    if (!areSheetsFor(document, width, height) || !changed->parent || document->hasOtherSheets) { styleDocument(document, width, height); return; }
+    restyleFor(&(NodeChange){ changed, NULL, ChangeAny });
 }
 
 // Those of another document are kept here meanwhile. That happens once at a time: what is in the
@@ -1783,8 +1959,7 @@ void returnSheets(void) {
 
 void styleDrawing(Document *document) {
     int isBorrowed = borrowSheets(document);
-    sheet.pool = &document->stylePool;
-    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
+    styleAll(document);
     if (isBorrowed) returnSheets();
 }
 
@@ -1801,15 +1976,19 @@ Style *styleUnder(Node *node, const Style *around, Pool *pool) {
 }
 
 int updateStyles(Document *document, double width, double height) {
-    int isOther = document->wantsLayout || document->hasMovedSheets || document->hasMovedControls || document->wantsStyles != ChangedNothing;
     if (document->hasMovedSheets) renewSheets(document);
-    if (document->hasMovedControls) renewControls(document);
-    int hasAll = document->wantsStyles == ChangedAll;
+    if (document->hasMovedControls) { renewControls(document); document->wantsLayout = 1; }
+    double rootSize = sheet.rootSize;
+    int isAll = !areSheetsFor(document, width, height) || document->wantsStyles == ChangedAll || !document->root->style || document->stylePool.pieceCount > document->stylePieces * 3 + 64;
+    if (!isAll && document->hasOtherSheets) isAll = !readMoreSheets(document);
+    sheet.pool = &document->stylePool;
     for (int index = 0; index < document->changedCount; index++) {
-        document->changed[index]->isChanged = 0;
-        if (!hasAll) restyleFrom(document, document->changed[index], width, height);
+        const NodeChange *change = &document->changed[index];
+        change->node->hasOthers = 0;
+        if (!isAll && isInDocument(document, change->node)) restyleFor(change);
     }
-    if (hasAll) styleDocument(document, width, height);
+    if (isAll || sheet.rootSize != rootSize) { styleDocument(document, width, height); document->wantsLayout = 1; }
+    int isOther = document->wantsLayout;
     document->changedCount = document->wantsLayout = 0;
     document->wantsStyles = ChangedNothing;
     return isOther;
@@ -1827,16 +2006,16 @@ Query *readQuery(Document *document, const char *text) {
     Document *styled = sheet.document;
     if (!query) return NULL;
     const char *end = text + strlen(text);
-    int parts = 1, count = 0, wasUsual = sheet.isUsual;
+    int parts = 1, count = 0, wasQuery = sheet.isQuery;
     sheet.document = document;      // whose names they are
     sheet.pool = &query->pool;
-    sheet.isUsual = 1;              // it says nothing about the document's sheets
+    sheet.isQuery = 1;              // it says nothing about the document's sheets
     query->list = readSelectors(text, end);
     for (const char *from = text; (from = findOutside(from, end, ",")) < end; from++) parts++;
     for (SelectorList *one = query->list; one; one = one->next) count++;
     sheet.document = styled;
     sheet.pool = before;
-    sheet.isUsual = wasUsual;
+    sheet.isQuery = wasQuery;
     static const char *const never[] = { ":hover", ":focus", ":active", ":target", ":valid", ":invalid", ":visited", ":indeterminate", ":placeholder-shown", ":autofill", ":-webkit-", ":-moz-", ":has(", "::", ":lang(", ":modal", ":fullscreen", ":default", ":optional", ":popover-open", ":defined" };
     for (size_t index = 0; count < parts && index < sizeof never / sizeof never[0]; index++) if (strstr(text, never[index])) return query;  // as if nothing were so
     if (count < parts) { freeQuery(query); return NULL; }
@@ -1844,10 +2023,12 @@ Query *readQuery(Document *document, const char *text) {
 }
 
 int answersQuery(const Node *node, const Query *query, const Node *scope) {
-    sheet.scope = scope;
+    int answers = 0;
     if (node->kind != NodeElement || node->name[0] == '#') return 0;
-    for (const SelectorList *one = query->list; one; one = one->next) if (matches(node, one->selector)) return 1;
-    return 0;
+    sheet.scope = scope;
+    for (const SelectorList *one = query->list; one && !answers; one = one->next) answers = matches(node, one->selector);
+    sheet.scope = NULL;         // in a sheet it is the root
+    return answers;
 }
 
 void freeQuery(Query *query) { if (query) emptyPool(&query->pool); free(query); }

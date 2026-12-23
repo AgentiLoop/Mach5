@@ -306,20 +306,23 @@ static void scrollTo(double place) {
     showAgain();
 }
 
-// Lays the page out as it is now. Scripts may have changed it, and then it has no styles yet.
-static void arrange(void) {
+// Lays the page out as it is now. Scripts may have changed it, and then it has no styles yet. Whether
+// anything is another now; `isWanted`: whether to do it even if no style is.
+static int arrange(int isWanted) {
     uint32_t start = x51Milliseconds();
-    layoutTime = changeTime = 0;
-    updateStyles(document, width, height);
+    changeTime = 0;
+    if (!updateStyles(document, width, height) && !isWanted) return 0;
+    layoutTime = 0;
     layOutDocument(document, width, height, &page);
     lastLayout = x51Milliseconds() - start;
     lookAgain(scripts);
+    return 1;
 }
 
 static void layOut(void) {
     document->scale = scale;
     styleDocument(document, width, height);
-    arrange();
+    arrange(1);
 }
 
 // After scripts have run.
@@ -327,11 +330,10 @@ static void showChanges(void) {
     if (!document->wantsLayout && !document->wantsStyles && !document->hasMovedSheets && !document->hasMovedControls) { changeTime = 0; return; }
     if (page.focus && !isInDocument(document, page.focus)) page.focus = NULL;
     if (choices.rows) closeChoices(&choices);
-    int hasTitle = document->hasMovedSheets;
-    arrange();
-    scrollTo(scroll);
+    int hasTitle = document->hasMovedSheets, isOther = arrange(0);
+    if (isOther) scrollTo(scroll);
     if (hasTitle) { char title[200]; writePlainText(document->title, title, sizeof title); if (title[0]) say(X51WebTitle, 0, title); }
-    showAgain();
+    if (isOther) showAgain();
 }
 
 static void goToMark(const char *address) {
@@ -356,7 +358,7 @@ static void makeRoom(void) {
         const Item *item = &page.items[index];
         if ((item->kind == ItemText || item->kind == ItemImage) && !item->isFixed && item->y >= scroll) { first = item->node; before = item->y; }
     }
-    arrange();
+    arrange(1);
     if (first) {
         double place = scroll;
         for (int index = 0; index < page.count; index++) if (page.items[index].node == first) { place += page.items[index].y - before; break; }
@@ -690,7 +692,7 @@ static void finishLoad(Load *load) {
         }
         endLoad(load);
         if (arriving) { fetchForArriving(); return; }
-        if (sheet->text) { document->hasOtherSheets = document->wantsLayout = 1; document->wantsStyles = ChangedAll; }  // one that a script has put in
+        if (sheet->text) { document->hasOtherSheets = 1; document->wantsLayout = 1; }  // one that a script has put in
         if (sheet->link) tell((Node *)sheet->link, sheet->text ? "load" : "error");
         return;
     }
@@ -837,7 +839,7 @@ static int scrollInside(double distance) {
         place = place < 0 ? 0 : place > node->scrollRange ? node->scrollRange : place;
         if (place == node->scrolled) continue;
         node->scrolled = place;
-        arrange();
+        arrange(1);
         showAgain();
         tell(node, "scroll");
         return 1;
@@ -956,7 +958,7 @@ static void sendForm(Node *form, Control *button, int x, int y) {
 static void changeLooks(Node *changed, Node *other) { // after a change styles may depend on; other: a second one, or NULL
     noteStyles(document, changed);
     if (other) noteStyles(document, other);
-    arrange();
+    arrange(1);
     scrollTo(scroll);
     showAgain();
 }

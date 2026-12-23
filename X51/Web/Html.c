@@ -12,8 +12,6 @@ int pagesHaveScripts;
 
 // MARK: - Names
 
-typedef struct Name { struct Name *next; size_t length; int isMarked; char text[]; } Name;
-
 const char *nameIn(Document *document, const char *text, size_t length) {
     uint32_t hash = 2166136261u;
     for (size_t index = 0; index < length; index++) hash = (hash ^ (unsigned char)text[index]) * 16777619u;
@@ -26,10 +24,6 @@ const char *nameIn(Document *document, const char *text, size_t length) {
     *bucket = name;
     return name->text;
 }
-
-// Marked are the attributes that selectors ask about.
-void markName(const char *text) { ((Name *)(void *)(text - offsetof(Name, text)))->isMarked = 1; }
-static int isMarked(const char *text) { return ((const Name *)(const void *)(text - offsetof(Name, text)))->isMarked; }
 
 static const char *smallNameIn(Document *document, const char *text, size_t length) {
     char small[64];
@@ -548,15 +542,26 @@ int isInDocument(const Document *document, const Node *node) {
     return node == document->root;
 }
 
-// Styles of this one, what is in it and what comes after it may be others now.
-void noteStyles(Document *document, Node *node) {
+static void noteChange(Document *document, Node *node, enum ChangeKind kind, const char *name) {
     document->version++;
     if (document->wantsStyles == ChangedAll) return;
-    for (const Node *around = node; around; around = around->parent) if (around->isChanged) return;
+    for (int index = document->changedCount - 1, end = index - 8; index >= 0 && index > end; index--) { // the same again and again
+        const NodeChange *before = &document->changed[index];
+        if (before->node == node && before->kind == kind && before->name == name) return;
+    }
     if (document->changedCount == CHANGED_LIMIT) { document->wantsStyles = ChangedAll; return; }
-    node->isChanged = 1;
-    document->changed[document->changedCount++] = node;
+    document->changed[document->changedCount++] = (NodeChange){ node, name, kind };
     document->wantsStyles = ChangedSome;
+}
+
+void noteStyles(Document *document, Node *node) { noteChange(document, node, ChangeAny, NULL); }
+
+// Those that have come are among these, and rules can be about which one in it an element is.
+static void noteContents(Document *document, Node *node) {
+    document->version++;
+    if (node->hasOthers || node->needsStyle || !node->style) return;     // it, or something it is in, has yet to get any style
+    if (document->wantsStyles != ChangedAll && document->changedCount < CHANGED_LIMIT) node->hasOthers = 1;
+    noteChange(document, node, ChangeContents, NULL);
 }
 
 // Something about its layout, or nothing but what scripts see.
@@ -574,20 +579,15 @@ static void noteMove(Document *document, Node *parent, Node *node, int isComing)
         if (strcmp(part->name, "head") == 0) document->head = part;
     }
     for (Node *part = node; part; part = nodeAfter(part, node)) {
+        part->needsStyle = isComing;
         if (part->kind != NodeElement) continue;
         if (isSheetNode(part)) document->hasMovedSheets = 1;
         if (isAmong(part->name, "input textarea select button option")) document->hasMovedControls = 1;
         if (isComing && strcmp(part->name, "script") == 0 && !part->isSpent) document->hasNewScripts = 1;
-        if (!isComing) part->isChanged = 0;
     }
     if (isSheetNode(parent)) document->hasMovedSheets = 1;
     if (strcmp(parent->name, "option") == 0) document->hasMovedControls = 1;
-    if (document->hasLastRules) noteStyles(document, parent);
-    else if (isComing) {
-        // Many that are put in one after another are one change, as styles are made for all that follow.
-        if (node->previous && node->previous->isChanged) return;
-        noteStyles(document, node);
-    } else if (node->next) noteStyles(document, node->next);
+    noteContents(document, parent);
 }
 
 void removeNode(Document *document, Node *node) {
@@ -595,15 +595,6 @@ void removeNode(Document *document, Node *node) {
     if (!parent) return;
     if (node->previous) node->previous->next = node->next; else parent->first = node->next;
     if (node->next) node->next->previous = node->previous; else parent->last = node->previous;
-    for (int index = 0; index < document->changedCount; index++) { // one that goes is not styled with the rest any more
-        const Node *around = document->changed[index];
-        while (around && around != node) around = around->parent;
-        if (!around) continue;
-        document->changed[index]->isChanged = 0;
-        // What came after it was meant too.
-        if (document->changed[index] == node && node->next) { node->next->isChanged = 1; document->changed[index] = node->next; }
-        else { memmove(&document->changed[index], &document->changed[index + 1], (size_t)(--document->changedCount - index) * sizeof *document->changed); index--; }     // in their order, as some only have styles after others
-    }
     noteMove(document, parent, node, 0);
     node->parent = node->previous = node->next = NULL;
 }
@@ -629,23 +620,41 @@ void changeText(Document *document, Node *node, const char *text, size_t length)
     if (isAmong(node->parent->name, "option textarea")) document->hasMovedControls = 1;
 }
 
+static int isAmongNames(const char *name, const char *const *names, int count) {
+    for (int index = 0; index < count; index++) if (names[index] == name) return 1;
+    return 0;
+}
+
 void changeAttribute(Document *document, Node *node, const char *name, const char *value) {
-    static const char looks[] = "style class id hidden href open disabled checked selected type width height align valign bgcolor color text size face border cellpadding cellspacing nowrap clear required readonly start colspan rowspan";
-    const char *before = attributeOf(node, name);
+    // Attributes that say what an element looks like, and those of tables that say it of their cells.
+    static const char hints[] = "style bgcolor color text align valign width height size face type nowrap clear border cellspacing cellpadding", ofCells[] = "border cellpadding valign";
+    const char *before = attributeOf(node, name), *old[64], *oldIdentity = node->identity;
     if (before == value || (before && value && strcmp(before, value) == 0)) return;
-    if (strcmp(name, "id") == 0) node->identity = NULL;
-    if (strcmp(name, "class") == 0) node->classCount = 0;
+    int isClass = strcmp(name, "class") == 0, isIdentity = strcmp(name, "id") == 0, oldCount = node->classCount;
+    if (isClass) { if (oldCount <= 64) memcpy(old, node->classes, (size_t)oldCount * sizeof *old); node->classCount = 0; }
+    if (isIdentity) node->identity = NULL;
     setAttribute(document, node, name, value);
     document->version++;
     if (isAmong(node->name, "img input") && isAmong(name, "alt value type")) { // what is drawn in them
         node->first = node->last = NULL;
         fillElement(document, node);
-        noteStyles(document, node);
+        noteChange(document, node, ChangeOwn, NULL);
+        document->wantsLayout = 1;
     }
     if (isAmong(name, "src srcset sizes data-src media") || node->isSvg) node->hasChosenImage = 0;
     if (!isInDocument(document, node)) return;
-    if (node->isSvg || isAmong(name, looks) || isMarked(nameIn(document, name, strlen(name)))) noteStyles(document, node);
-    if (isAmong(name, "src srcset sizes rows cols placeholder alt value label data-src")) document->wantsLayout = 1;
+    const char *known = nameIn(document, name, strlen(name));
+    if (isClass && oldCount > 64) noteStyles(document, node);
+    else if (isClass) {
+        for (int index = 0; index < oldCount; index++) if (!isAmongNames(old[index], node->classes, node->classCount)) noteChange(document, node, ChangeName, old[index]);
+        for (int index = 0; index < node->classCount; index++) if (!isAmongNames(node->classes[index], old, oldCount)) noteChange(document, node, ChangeName, node->classes[index]);
+    }
+    if (isIdentity && oldIdentity) noteChange(document, node, ChangeName, oldIdentity);
+    if (isIdentity && node->identity) noteChange(document, node, ChangeName, node->identity);
+    if (nameOf(known)->isAsked) noteChange(document, node, ChangeName, known);
+    if (isAmong(node->name, "table tr") && isAmong(name, ofCells)) noteStyles(document, node);
+    else if (node->isSvg || isAmong(name, hints)) noteChange(document, node, ChangeOwn, NULL);
+    if (node->isSvg || isAmong(name, "src srcset sizes rows cols colspan rowspan start value type width height placeholder alt label data-src size open")) document->wantsLayout = 1;
     if (isAmong(node->name, "style link")) document->hasMovedSheets = 1;
     if (node->control || strcmp(node->name, "option") == 0) document->hasMovedControls = 1;
 }
@@ -685,7 +694,6 @@ void renewSheets(Document *document) {
     SheetSource *old = document->sheets, *list = NULL, **end = &list;
     document->hasMovedSheets = 0;
     document->hasOtherSheets = 1;
-    document->wantsStyles = ChangedAll;
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
         if (!isAmong(node->name, "style link")) { if (strcmp(node->name, "title") == 0 && node->parent == document->head) document->title = node->first ? node->first->text : ""; continue; }
         Buffer text = { 0 };

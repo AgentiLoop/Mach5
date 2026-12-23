@@ -73,6 +73,16 @@ typedef struct Image {
 
 // MARK: The document (Html.c)
 
+// Names, classes and ids are kept once in a document: the same word is the same pointer, to `text`.
+typedef struct Name {
+    struct Name *next;
+    size_t length;
+    int isAsked;                    // it is that of an attribute selectors ask about
+    unsigned mark;                  // of the last restyling that was about it
+    char text[];
+} Name;
+static inline Name *nameOf(const char *text) { return (Name *)(void *)(text - offsetof(Name, text)); }
+
 typedef struct Attribute { const char *name, *value; struct Attribute *next; } Attribute;
 enum NodeKind { NodeElement, NodeText };
 typedef struct Spot { double x, y, width, height; int isKnown, isBlock; } Spot;     // isKnown: 2 if it is a place in the window, not on the page
@@ -110,7 +120,9 @@ typedef struct Node {
     int isSpent;                    // a <script> that ran, or never will
     int isSvg;                      // it is of a drawing; its name keeps its capitals
     int isOff;                      // a sheet they switched off
-    int isChanged;                  // it is in the document's list
+    int needsStyle;                 // it has come from somewhere else
+    int hasOthers;                  // other things are in it now, and that is in the document's list
+    unsigned styleChange;           // what was another about its style the last time it was made again
 } Node;
 
 typedef struct SheetSource {
@@ -120,12 +132,16 @@ typedef struct SheetSource {
     int tries, depth;               // how often somebody has tried to fetch it; how many sheets led to it
     int isLoading, isLost;          // isLost: the last try broke off
     int isOff, hasImports;          // hasImports: they were looked for
+    int isRead, position;           // its rules are in use; which sheet it is
     const char *reference;          // what its link said when it was fetched
     struct SheetSource *next;
 } SheetSource;
 
 #define NAME_BUCKETS 512
-#define CHANGED_LIMIT 16
+// What has changed about an element: something its own style is made from, a class, an id or an
+// attribute with that name, what is in it, or anything, also for what comes after it.
+#define CHANGED_LIMIT 200
+typedef struct NodeChange { struct Node *node; const char *name; enum ChangeKind { ChangeOwn, ChangeName, ChangeContents, ChangeAny } kind; } NodeChange;
 typedef struct Document {
     Pool pool;                      // everything but the styles
     Pool stylePool, sheetPool;
@@ -141,13 +157,13 @@ typedef struct Document {
     Image *drawings;                // of the <svg> elements in it
     int isDrawing;                  // it is the file of one
     struct Control *controls;       // in their order
-    int hasCheckRules, hasLastRules;    // styles depend on what is checked, or on what comes after an element
-    int hasOtherSheets;             // than those the styles were made with
+    int hasCheckRules;              // styles depend on what is checked
+    int hasOtherSheets, readSheets; // than those the styles were made with, which were so many
     int stylePieces;                // how much memory they took when all were made
     // What scripts have changed since the last time (see updateDocument):
     enum { ChangedNothing, ChangedSome, ChangedAll } wantsStyles;
     int wantsLayout, hasMovedSheets, hasMovedControls, hasNewScripts;
-    Node *changed[CHANGED_LIMIT];
+    NodeChange changed[CHANGED_LIMIT];
     int changedCount;
     unsigned version;               // another one after every change
     struct Control *looseControls;  // of elements that are not in the page now
@@ -155,7 +171,6 @@ typedef struct Document {
     double nextDelay;
 } Document;
 
-// Names, classes and ids are kept once: the same word is the same pointer.
 const char *nameIn(Document *document, const char *text, size_t length);
 // `charset` is what the server said, or NULL. The bytes are not needed afterwards.
 Document *readDocument(const char *bytes, size_t length, const char *charset);
@@ -172,7 +187,6 @@ void setAttribute(Document *document, Node *node, const char *name, const char *
 // MARK: Changes by scripts (Html.c)
 
 extern int pagesHaveScripts;        // that run: what is in <noscript> is not for them, and comments are kept
-void markName(const char *name);
 Node *makeElement(Document *document, const char *name);
 Node *makeText(Document *document, const char *text);
 Node *makeComment(Document *document, const char *text);
@@ -367,6 +381,7 @@ typedef struct Style {
     const Ink *ink;                 // NULL: black, without lines
     // These are its own.
     enum Display display;
+    int takesOwn;                   // it has some of these from the element around it (inherit)
     enum Position position;
     enum VerticalAlign verticalAlign;
     uint32_t background;
