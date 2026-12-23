@@ -234,6 +234,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
+    if let screen = NSScreen.main?.frame.size { computer.display.addSize(width: Int(screen.width), height: Int(screen.height)) }
     do { try attachDisk(disk, system: system, to: computer) } catch {
         guard system != nil else { throw error }
         let alert = NSAlert()

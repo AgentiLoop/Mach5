@@ -194,7 +194,7 @@ kernelStart:
     .irp number, 528,530,532,534,536,538,540,542
     mtspr   \number, r0
     .endr
-    // 256 MiB of memory at 0xC0000000, for the kernel alone.
+    // 512 MiB of memory at 0xC0000000, for the kernel alone; its code is in the first half.
     lis     r3, 0xC000
     ori     r3, r3, 0x1FFE
     li      r4, 2
@@ -202,6 +202,12 @@ kernelStart:
     mtspr   528, r3
     mtspr   537, r4
     mtspr   536, r3
+    lis     r3, 0xD000
+    ori     r3, r3, 0x1FFE
+    lis     r4, 0x1000
+    ori     r4, r4, 2
+    mtspr   541, r4
+    mtspr   540, r3
     // The board's registers at 0xF0000000, uncached.
     lis     r3, 0xF000
     ori     r3, r3, 0x1FFE

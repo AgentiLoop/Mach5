@@ -29,11 +29,11 @@ The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and
 | Part | What it is |
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base |
-| Memory | 256 MB at address 0; 1 MB boot ROM at `0xFFF00000` |
+| Memory | 512 MB at address 0; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |
-| Prism | display of 1024 × 640 to 1920 × 1200 (1280 × 800 at power-on) with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
+| Prism | display of 1024 × 640 to 5120 × 2880, the size of the Mac's own screen among them (1280 × 800 at power-on) with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
 | Touch | keyboard and pointer events |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.

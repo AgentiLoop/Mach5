@@ -240,7 +240,7 @@ int growHeap(AddressSpace *space, int32_t difference, uint32_t *oldEnd) {
 }
 
 int createShare(uint32_t byteCount, Share **result) {
-    if (byteCount == 0 || byteCount > 16u << 20) return -X51ErrorInvalid;
+    if (byteCount == 0 || byteCount > 64u << 20) return -X51ErrorInvalid;
     Share *share = kernelAllocate(sizeof *share);
     if (!share) return -X51ErrorOutOfMemory;
     share->byteCount = ROUND_UP_TO_PAGE(byteCount);

@@ -73,7 +73,7 @@ enum WindowStyle {
 #define WINDOW_USE_MILLISECONDS 2000
 #define WINDOW_SMALLEST 48     // for a window that can be resized
 #define WINDOW_LEAST 16
-#define WINDOW_LARGEST 2048
+#define WINDOW_LARGEST 5120
 
 struct WindowMessage {
     uint32_t kind, window, value, detail;

@@ -14,14 +14,15 @@ public final class PrismDisplay: RegisterDevice {
     }
 
     private let bus: MemoryBus
-    /// The sizes the display can have, all of one shape. Which one is used is taken up at the
+    /// The sizes the display can have, smallest first. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
-    public static let sizes = [(width: 1024, height: 640), (width: 1280, height: 800), (width: 1440, height: 900), (width: 1680, height: 1050), (width: 1920, height: 1200)]
+    public private(set) var sizes = [(width: 1024, height: 640), (width: 1280, height: 800), (width: 1440, height: 900), (width: 1680, height: 1050), (width: 1920, height: 1200), (width: 5120, height: 2880)]
     static let sizeAtPowerOn = 1
     private var sizeNumber = PrismDisplay.sizeAtPowerOn
+    static let largestSize = (width: 5120, height: 2880)
     /// The size of the picture on the glass. It outlasts a restart, until the guest shows another.
-    public private(set) var width = PrismDisplay.sizes[PrismDisplay.sizeAtPowerOn].width
-    public private(set) var height = PrismDisplay.sizes[PrismDisplay.sizeAtPowerOn].height
+    public private(set) var width = 1280
+    public private(set) var height = 800
     private var bytesPerRow: UInt32 = 0, frameBufferAddress: UInt32 = 0, isEnabled = false
     /// The picture being shown: the guest's address and row length, taken up at each frame.
     private var shownAddress: UInt32 = 0, shownBytesPerRow: UInt32 = 0, shownEnabled = false
@@ -34,6 +35,16 @@ public final class PrismDisplay: RegisterDevice {
     public private(set) var commandsDrawn: UInt64 = 0
 
     init(bus: MemoryBus) { self.bus = bus }
+
+    /// Gives the display one more size, such as that of the screen it is shown on; before the
+    /// computer starts. One it has already, or that is not between the size at power-on and
+    /// the largest, changes nothing.
+    public func addSize(width: Int, height: Int) {
+        guard width >= sizes[Self.sizeAtPowerOn].width, height >= sizes[Self.sizeAtPowerOn].height, width <= Self.largestSize.width, height <= Self.largestSize.height,
+              !sizes.contains(where: { $0 == (width, height) }) else { return }
+        let place = sizes.firstIndex { ($0.width, $0.height) > (width, height) } ?? sizes.count
+        sizes.insert((width: width, height: height), at: place)
+    }
 
     var raisesInterrupt: Bool { interruptCauses & enabledCauses != 0 }
 
@@ -48,8 +59,8 @@ public final class PrismDisplay: RegisterDevice {
 
     override func readRegister(_ offset: UInt32) -> UInt32 {
         switch offset {
-        case 0x00: return UInt32(Self.sizes[sizeNumber].width)
-        case 0x04: return UInt32(Self.sizes[sizeNumber].height)
+        case 0x00: return UInt32(sizes[sizeNumber].width)
+        case 0x04: return UInt32(sizes[sizeNumber].height)
         case 0x08: return bytesPerRow
         case 0x0C: return frameBufferAddress
         case 0x10: return isEnabled ? 1 : 0
@@ -64,10 +75,10 @@ public final class PrismDisplay: RegisterDevice {
         case 0x40: return drawListAddress
         case 0x48: return drawFailures
         case 0x34: return UInt32(sizeNumber)
-        case 0x38: return UInt32(Self.sizes.count)
+        case 0x38: return UInt32(sizes.count)
         case 0x80..<0x100:
             let number = Int(offset - 0x80) / 4
-            return number < Self.sizes.count ? UInt32(Self.sizes[number].width << 16 | Self.sizes[number].height) : 0
+            return number < sizes.count ? UInt32(sizes[number].width << 16 | sizes[number].height) : 0
         default: return 0
         }
     }
@@ -84,7 +95,7 @@ public final class PrismDisplay: RegisterDevice {
         case 0x28: pointerHotSpot = value
         case 0x2C: pointerImageAddress = value
         case 0x30: pointerEnabled = value & 1 != 0
-        case 0x34: if Int(value) < Self.sizes.count { sizeNumber = Int(value) }
+        case 0x34: if Int(value) < sizes.count { sizeNumber = Int(value) }
         case 0x40: drawListAddress = value
         case 0x44: draw(commandCount: Int(value))
         default: break
@@ -99,7 +110,7 @@ public final class PrismDisplay: RegisterDevice {
         cyclesIntoFrame -= frames * cyclesPerFrame
         frameCount &+= UInt32(truncatingIfNeeded: frames)
         shownAddress = frameBufferAddress; shownBytesPerRow = bytesPerRow; shownEnabled = isEnabled
-        if isEnabled { (width, height) = Self.sizes[sizeNumber] }
+        if isEnabled { (width, height) = sizes[sizeNumber] }
         interruptCauses |= InterruptCause.frameStart
     }
 

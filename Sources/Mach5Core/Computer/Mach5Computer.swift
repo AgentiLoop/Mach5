@@ -5,7 +5,7 @@ public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
     public static let coreFrequency = 200_000_000
     public static let timeBaseFrequency = 25_000_000
-    public static let defaultMemorySize = 256 << 20
+    public static let defaultMemorySize = 512 << 20
 
     public let bus: MemoryBus
     public let cpu: PowerPC750

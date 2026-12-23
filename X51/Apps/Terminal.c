@@ -14,8 +14,8 @@ static const Font *cellFont = &smallFont;
 
 // MARK: - The terminal's text
 
-#define MOST_COLUMNS 220
-#define MOST_ROWS 110
+#define MOST_COLUMNS 568    // a window across 5120 pixels
+#define MOST_ROWS 160
 #define KEPT_LINES 1024     // the screen and what has scrolled off it
 #define CELL_COLOR_SHIFT 8  // a cell is a character, its colour, and whether it is reversed
 #define CELL_REVERSED 0x8000u

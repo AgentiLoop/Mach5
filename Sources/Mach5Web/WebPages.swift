@@ -121,7 +121,7 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     func handle(_ message: PortholeMessage) {
         quietTurns = 0
         if message.kind == .setSize {
-            (width, height) = (min(max(64, message.width), 2048), min(max(64, message.height), 2048))
+            (width, height) = (min(max(64, message.width), 5120), min(max(64, message.height), 5120)) // WINDOW_LARGEST
             guard let web, let window else { open(); return }
             window.setContentSize(NSSize(width: width, height: height))
             web.frame = NSRect(x: 0, y: 0, width: width, height: height)

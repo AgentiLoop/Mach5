@@ -289,7 +289,8 @@ int main(int count, char **arguments) {
     struct X51DisplayInformation display;
     startApplication("Browser");
     x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
-    window = createWindow("Browser", (int)display.width * 3 / 4, (int)display.height * 3 / 4, WindowStyleResizable);
+    int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
+    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
     window->smallestWidth = 360;
     window->smallestHeight = 240;
     window->draw = drawBrowser;

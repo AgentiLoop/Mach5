@@ -16,7 +16,7 @@ class DesktopTestCase: XCTestCase {
 
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
-    func startedComputer() throws -> Mach5Computer {
+    func startedComputer(_ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("X51/Build")
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
@@ -24,6 +24,7 @@ class DesktopTestCase: XCTestCase {
         let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
+        prepare(computer)
         try computer.run(Mach5Computer.coreFrequency * 3 / 2)
         XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
         return computer

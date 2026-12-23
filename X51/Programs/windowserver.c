@@ -264,7 +264,7 @@ static void drawMenuTitle(DeskWindow *window) {
 
 // The whole bar has the color: blue for the window keys go to, darker while it is held.
 static void drawTitle(DeskWindow *window) {
-    if (isBare(window)) { damageWindow(window); return; }
+    if (isBare(window) || !window->frame.memory) { damageWindow(window); return; }
     if (isMenu(window)) { drawMenuTitle(window); return; }
     int isHeld = actedOn == window && action == ActionDrag, isFocused = window == focused;
     const Surface *frame = &window->frame;
@@ -327,15 +327,15 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
 static int adoptContents(DeskWindow *window, uint32_t share, int width, int height) {
     if (width < WINDOW_LEAST || height < WINDOW_LEAST || width > WINDOW_LARGEST || height > WINDOW_LARGEST) return -X51ErrorInvalid;
     Surface contents = mapSurface(share, width, height), frame = { 0 };
+    finishDrawing();
+    releaseSurface(&window->contents);      // first, to have room for the new ones
+    releaseSurface(&window->frame);
     if (!isBare(window)) frame = createSurface(width, height + titleHeight(window), 4);
     if (!contents.memory || (!isBare(window) && !frame.memory)) {
         releaseSurface(&contents);
         releaseSurface(&frame);
-        return -X51ErrorInvalid;
+        return -X51ErrorOutOfMemory;
     }
-    finishDrawing();
-    releaseSurface(&window->contents);
-    releaseSurface(&window->frame);
     if (window->width) damageWindow(window);
     window->contents = contents;
     window->frame = frame;
@@ -1031,7 +1031,7 @@ static int progressOf(uint32_t start, uint32_t length) {
 }
 
 static void drawDeskWindow(const DeskWindow *window) {
-    if (window->isHidden) return;
+    if (window->isHidden || (!isBare(window) && !window->frame.memory)) return;     // there was no room for its new picture
     Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, window->height };
     Rectangle reach = { frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP };
     if (isEmpty(intersection(reach, stale))) return;

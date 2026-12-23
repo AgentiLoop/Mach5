@@ -164,7 +164,7 @@ final class DisplayTests: DesktopTestCase {
             try choose(number, computer)
             try answer(1, computer)
         }
-        XCTAssertGreaterThan(try freeMegabytes(computer), 256 - 56, "at 1920 x 1200")
+        XCTAssertGreaterThan(try freeMegabytes(computer), 512 - 56, "at 1920 x 1200")
         try choose(0, computer)
         try answer(1, computer)
         XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 1)
@@ -172,6 +172,64 @@ final class DisplayTests: DesktopTestCase {
         let lines = try output(of: "ps", computer).split(separator: "\n").filter { $0.contains("KB") }
         let shares = lines.reduce(0) { sum, line in sum + (line.split(separator: " ").compactMap { $0.hasSuffix("KB") ? Int($0.dropLast(2)) : nil }.last ?? 0) }
         XCTAssertGreaterThan(shares, 7 * 1024)
+    }
+
+    /// 2880 x 1620 as a Mac's screen may have it, and 5K, with a window as large as it goes.
+    func testTheSizeOfTheMacsScreenAndFiveK() throws {
+        let computer = try startedComputer { $0.display.addSize(width: 2880, height: 1620); $0.display.addSize(width: 1280, height: 800); $0.display.addSize(width: 9000, height: 5000) }
+        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height] }, Self.sizes + [[2880, 1620], [5120, 2880]])
+        try openSettings(computer)
+        try choose(0, computer)
+        try answer(1, computer)
+        let atFirst = try freeMegabytes(computer)
+        for number in [5, 6, 5, 6, 1, 6] {
+            try choose(number, computer)
+            XCTAssertEqual(size(computer), [computer.display.sizes[number].width, computer.display.sizes[number].height])
+            assertPictureReachesTheEdges(computer)
+            try answer(1, computer)
+        }
+        let terminal = try window("Terminal", computer)
+        try move("Terminal", toX: 0, y: 0, computer)
+        try computer.dragPointer(from: (terminal.width - 6, terminal.height - 6), to: (5116, 2700))
+        try computer.run(Mach5Computer.coreFrequency)
+        let grown = try window("Terminal", computer)
+        XCTAssertGreaterThan(grown.width, 5000)
+        XCTAssertGreaterThan(grown.height, 2600)
+        XCTAssertGreaterThan(try freeMegabytes(computer), 180)
+        // Kept over a restart.
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(size(computer), [5120, 2880])
+        assertPictureReachesTheEdges(computer)
+        try openSettings(computer)
+        try choose(0, computer)
+        try answer(1, computer)
+        XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) - atFirst), 2)
+        XCTAssertFalse(computer.console.transcriptText.contains("panic"))
+    }
+
+    /// More large windows than there is memory for: a program may end, the desktop does not.
+    func testTheDesktopOutlivesAFullMemory() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        try choose(5, computer)
+        try answer(1, computer)
+        for _ in 0..<5 {
+            try computer.click(x: dockSlot(6, computer).x, y: dockSlot(6, computer).y) // in front, for the key
+            try computer.run(Mach5Computer.coreFrequency / 2)
+            try press(0x11, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            guard let terminal = try windows(computer).last(where: { $0.title == "Terminal" && $0.isFocused }), terminal.width < 4000 else { continue }
+            try computer.dragPointer(from: (terminal.right - 6, terminal.bottom - 6), to: (5110, 2800))
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        let said = computer.console.transcriptText
+        XCTAssertTrue(said.contains("Out of memory") || said.contains("out of memory") || said.contains("ot enough memory"), String(said.suffix(800)))
+        XCTAssertFalse(said.contains("panic"))
+        XCTAssertFalse(said.contains("windowserver: drawing"))
+        XCTAssertNotNil(try windows(computer).first { $0.title == "Settings" })
+        assertPictureReachesTheEdges(computer)
     }
 
     /// The Mac's window copies the picture only when its state is another.
