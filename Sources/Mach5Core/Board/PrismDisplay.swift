@@ -210,8 +210,11 @@ public final class PrismDisplay: RegisterDevice {
             picture.update(repeating: 0, count: rowBytes * height)
             return
         }
-        for row in 0..<height {
-            (picture + row * rowBytes).update(from: bus.ramPointer + Int(shownAddress) + row * Int(shownBytesPerRow), count: rowBytes)
+        // A fine picture is 60 MB: several of this Mac's processors copy a band of rows each.
+        let source = bus.ramPointer + Int(shownAddress), sourceRowBytes = Int(shownBytesPerRow), rows = height
+        let bandCount = rowBytes * rows > 16 << 20 ? 8 : 1
+        DispatchQueue.concurrentPerform(iterations: bandCount) { band in
+            for row in rows * band / bandCount..<rows * (band + 1) / bandCount { (picture + row * rowBytes).update(from: source + row * sourceRowBytes, count: rowBytes) }
         }
         let size = pointerSize
         guard pointerEnabled, !pointerIsSeparate, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
