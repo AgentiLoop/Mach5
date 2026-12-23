@@ -569,7 +569,7 @@ static int hasPictures(const Backdrops *backdrops) {
 
 static int hasLook(const Style *style) {
     for (int side = 0; side < 4; side++) if (edgeWidth(style, side) > 0) return 1;
-    return style->background >> 24 != 0 || hasPictures(&style->backdrop) || style->shadows || hasPictures(&style->mask) || style->clipShape || style->filters[1] || (style->outline.isShown && style->outline.width > 0) || style->position == PositionSticky || style->isContainer;
+    return style->background >> 24 != 0 || hasPictures(&style->backdrop) || style->shadows || hasPictures(&style->mask) || style->clipShape || style->filters[1] || (style->outline.isShown && style->outline.width > 0) || style->position == PositionSticky || style->isContainer || style->turn;
 }
 
 static const Given nothingGiven = { -1, -1, 0 };
@@ -1095,7 +1095,8 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         mark->y = start.top + edgeWidth(style, SideTop) + (inner - size) * node->scrolled / node->scrollRange;
         mark->height = size;
     }
-    if (isMoved) moveItems(first, layout.count, pixelsOf(style->shift[0], width), pixelsOf(style->shift[1], height));
+    node->shifted[0] = isMoved ? pixelsOf(style->shift[0], width) : 0; node->shifted[1] = isMoved ? pixelsOf(style->shift[1], height) : 0;
+    if (isMoved) moveItems(first, layout.count, node->shifted[0], node->shifted[1]);
     if (style->position == PositionRelative) {
         const Length *offsets = style->offsets;
         moveItems(first, layout.count, offsets[SideLeft].isAuto ? -pixelsOf(offsets[SideRight], available) : pixelsOf(offsets[SideLeft], available),
@@ -1171,8 +1172,20 @@ static int compareVeils(const void *left, const void *right) {
     return one->end > other->end ? -1 : one->end < other->end;
 }
 
-// Puts the items in the order they are drawn, and notes what is seen through as a whole.
-static void orderItems(Document *document, Page *page) {
+// Puts the items in the order they are drawn, and notes what is seen through as a whole. Again after
+// that is another for some of them.
+void orderItems(Document *document, Page *page) {
+    if (page->isOrdered) {
+        Item *before = malloc((size_t)(page->count + 1) * sizeof *before);
+        if (!before) return;
+        for (int index = 0; index < page->count; index++) before[page->items[index].laid] = page->items[index];
+        free(page->items);
+        page->items = before;
+        free(page->veils);
+        page->veils = NULL;
+        page->veilCount = 0;
+    } else for (int index = 0; index < page->count; index++) page->items[index].laid = index;
+    page->isOrdered = 1;
     layers.list = growList(NULL, 0, sizeof *layers.list);
     layers.list[0] = (Layer){ document->root, -1, 0, 1, 0, 0, 0 };
     layers.count = 1;
@@ -1195,7 +1208,7 @@ static void orderItems(Document *document, Page *page) {
             const Layer *one = &layers.list[layer];
             int first = places[one->below], end = places[one->last + 1];
             double opacity = layer ? one->node->style->opacity : 1;
-            int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0]);
+            int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0] || one->node->turned);
             if ((opacity >= 1 && !isChanged) || first == end) continue;
             page->veils = growList(page->veils, page->veilCount, sizeof *page->veils);
             page->veils[page->veilCount++] = (Veil){ first, end, opacity >= 1 ? 1 : opacity > 0 ? opacity : 0, isChanged ? (Node *)one->node : NULL };
@@ -1213,17 +1226,70 @@ static void orderItems(Document *document, Page *page) {
 }
 
 // What of the page an item can be seen in: the part all elements around it that cut off what is in them leave.
-static const Clip *clipFor(const Item *item) {
-    const Node *node = item->node;
+static void finishClips(void);
+
+// isOutside: what cuts off an element that is turned, as it is seen; otherwise only what is turned with it counts.
+static const Clip *clipAround(const Node *own, int isOutside) {
+    const Node *node = own;
     // A thing that has a place of its own is only cut off by what it is placed in.
     for (int isFree = 0; node; node = node->parent) {
-        if (node != item->node && node->clip && !isFree) return node->clip;
-        if (node->kind == NodeElement && (node == item->node || !isFree || node->style->position != PositionStatic)) {
+        if (node != own && node->clip && !isFree) return node->clip;
+        if (node->kind == NodeElement && (node == own || !isFree || node->style->position != PositionStatic)) {
             isFree = node->style->position == PositionAbsolute;
             if (node->style->position == PositionFixed) return NULL;
         }
+        if (node->turned && !(isOutside && node == own)) return NULL;
     }
     return NULL;
+}
+static const Clip *clipFor(const Item *item) { return clipAround(item->node, 0); }
+
+// How an element is turned, from where its box is.
+void placeTurned(Node *node, const Item *box, const Item *around) {
+    const Style *style = node->style, *outer = node->parent ? node->parent->style : NULL;
+    double x = box->x, y = box->y, width = box->width, height = box->height;
+    if (box->kind == ItemImage) { // which is without its borders
+        x -= edgeAndPadding(style, SideLeft, width); y -= edgeAndPadding(style, SideTop, width);
+        width += edgesOf(style, SideLeft, SideRight, width); height += edgesOf(style, SideTop, SideBottom, box->width);
+    }
+    const double room[4] = { around ? around->x : x, around ? around->y : y, around ? around->width : width, around ? around->height : height };
+    node->turned->forth = flatFor(style, x, y, width, height, outer, room);
+    node->turned->isSeen = turnedBack(&node->turned->forth, &node->turned->back);
+}
+
+static void findTurns(void) {
+    int count = 0;
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index], *around = NULL;
+        Node *node = item->node;
+        if ((item->kind != ItemBox && item->kind != ItemImage) || !node->style->isTurned || node->turned) continue;
+        if (node->parent && node->parent->style->perspective > 0) for (int other = index; other >= 0 && !around; other--) if (layout.items[other].kind == ItemBox && layout.items[other].node == node->parent) around = &layout.items[other];
+        node->turned = takeFromPool(&layout.document->layoutPool, sizeof *node->turned);
+        placeTurned(node, item, around);
+        count++;
+    }
+    for (int index = 0; index < layout.count; index++) {
+        const Node *around = layout.items[index].node;
+        while (count && around && !around->turned) around = around->parent;
+        layout.items[index].turned = around ? around->turned : NULL;
+    }
+    for (int index = 0; count && index < layout.count; index++) {
+        const Node *node = layout.items[index].node;
+        if (!node->turned || layout.items[index].kind > ItemImage) continue;
+        const Node *around = node->parent;
+        while (around && !around->turned) around = around->parent;
+        node->turned->outer = around ? around->turned : NULL;
+    }
+}
+
+// The same after an element began or ceased to be turned.
+void renewTurns(Document *document, Page *shown) {
+    layout.document = document;
+    layout.items = shown->items;
+    layout.count = shown->count;
+    for (int index = 0; index < layout.count; index++) for (Node *node = layout.items[index].node; node && node->turned; node = node->parent) node->turned = NULL;
+    findTurns();
+    finishClips();
 }
 
 static void finishClips(void) {
@@ -1241,7 +1307,11 @@ static void finishClips(void) {
         }
         item->node->clip = clip;
     }
-    for (int index = 0; index < layout.count; index++) layout.items[index].clip = clipFor(&layout.items[index]);
+    for (int index = 0; index < layout.count; index++) {
+        Item *item = &layout.items[index];
+        item->clip = clipFor(item);
+        if (item->turned && item->turned == item->node->turned) item->node->turned->clip = clipAround(item->node, 1);
+    }
 }
 
 // Where links to a part of the page lead: to the first thing that is drawn of it, or after it.
@@ -1312,6 +1382,8 @@ static void findSticks(void) {
 
 static void forget(Node *node) {
     node->stick = NULL;
+    node->turned = NULL;
+    node->shifted[0] = node->shifted[1] = 0;
     node->place.isKnown = node->place.isBlock = 0;
     node->measured = NotMeasured;
     node->top = node->knownHeight = -1;
@@ -1351,6 +1423,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     free(flow.floats.list);
     findTops();
     if (pagesHaveScripts) findPlaces();
+    findTurns();
     finishClips();
     findSticks();
     const Page before = *result;
@@ -1364,6 +1437,11 @@ void layOutDocument(Document *document, double width, double height, Page *resul
         if (item->kind == ItemText) item->number = item->isMarker ? -1 : textCount++;
         if (item->style->isHidden || item->isFixed || item->kind > ItemText) continue;
         if (item->clip) { if (bottom > item->clip->bottom) bottom = item->clip->bottom; if (right > item->clip->right) right = item->clip->right; }
+        for (const Turned *turned = item->turned; turned; turned = turned->outer) {
+            double left = item->x, top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y;
+            boundsOnFlat(&turned->forth, &left, &top, &right, &bottom);
+            if (turned->clip) { right = fmin(right, turned->clip->right); bottom = fmin(bottom, turned->clip->bottom); }
+        }
         if (bottom > result->height) result->height = bottom;
         if (right > result->width) result->width = right;
     }
@@ -1388,13 +1466,22 @@ void layOutDocument(Document *document, double width, double height, Page *resul
 
 void freePage(Page *result) { free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
 
+// From a place on the page to where that is in something turned. 0: it cannot be seen there.
+int placeInTurned(const Turned *turned, double *x, double *y) {
+    if (turned->outer && !placeInTurned(turned->outer, x, y)) return 0;
+    if (!turned->isSeen || (turned->clip && (*x < turned->clip->left || *x >= turned->clip->right || *y < turned->clip->top || *y >= turned->clip->bottom))) return 0;
+    return placeOnFlat(&turned->back, x, y);
+}
+
 Node *nodeAt(const Page *shown, double x, double y, double scroll) {
     for (int index = shown->count - 1; index >= 0; index--) {
         const Item *item = &shown->items[index];
         if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->style->isHidden || item->style->isPassed) continue;
-        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height, at = y - scroll + scrollFor(item, scroll);
-        if (item->clip && (x < item->clip->left || x >= item->clip->right || at < item->clip->top || at >= item->clip->bottom)) continue;
-        if (x >= item->x - item->lead && x < item->x + item->width && at >= top && at < top + height) return item->node;
+        double top = item->y, height = item->height, at = y - scroll + scrollFor(item, scroll), across = x;
+        if (item->turned && !placeInTurned(item->turned, &across, &at)) continue;
+        if (item->kind == ItemText) { double ascent = ascentOf(&item->style->font); top -= ascent; height = ascent + descentOf(&item->style->font); }
+        if (item->clip && (across < item->clip->left || across >= item->clip->right || at < item->clip->top || at >= item->clip->bottom)) continue;
+        if (across >= item->x - item->lead && across < item->x + item->width && at >= top && at < top + height) return item->node;
     }
     return NULL;
 }

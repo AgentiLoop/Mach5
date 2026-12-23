@@ -814,7 +814,7 @@ ASK(currentScript) { return objectFor(scriptsOf(context), scriptsOf(context)->ru
 ASK(boxOf) {
     Scripts *scripts = scriptsOf(context);
     Node *node = neededNode(context, values[0]);
-    double numbers[10] = { 0 }, width, height, scroll;
+    double numbers[14] = { 0 }, width, height, scroll;
     int scale;
     if (!node) return JS_EXCEPTION;
     if (node != scripts->top && isInDocument(scripts->document, node)) {
@@ -825,6 +825,11 @@ ASK(boxOf) {
             double edges[4], pads[4];
             scripts->host.view(&width, &height, &scroll, &scale);
             for (int side = 0; side < 4; side++) { edges[side] = style->borders[side].isShown ? style->borders[side].width : 0; pads[side] = pixelsOf(style->padding[side], place->width); }
+            double left = place->x, top = place->y, right = left + place->width, bottom = top + place->height;
+            const Node *turned = node;
+            while (turned && !turned->turned) turned = turned->parent;
+            for (const Turned *one = turned ? turned->turned : NULL; one; one = one->outer) boundsOnFlat(&one->forth, &left, &top, &right, &bottom);
+            numbers[10] = left; numbers[11] = place->isKnown == 2 ? top + scroll : top; numbers[12] = right - left; numbers[13] = bottom - top;     // as it is seen
             numbers[0] = place->x;
             numbers[1] = place->isKnown == 2 ? place->y + scroll : place->y;
             numbers[2] = place->width;
@@ -837,9 +842,9 @@ ASK(boxOf) {
             numbers[9] = place->height - edges[SideTop] - edges[SideBottom] - pads[SideTop] - pads[SideBottom];
         }
     }
-    JSValue list[10];
-    for (int index = 0; index < 10; index++) list[index] = JS_NewNumber(context, numbers[index]);
-    return JS_NewArrayFrom(context, 10, list);
+    JSValue list[14];
+    for (int index = 0; index < 14; index++) list[index] = JS_NewNumber(context, numbers[index]);
+    return JS_NewArrayFrom(context, 14, list);
 }
 ASK(pageHeight) { const Page *page = laidOutPage(scriptsOf(context)); return JS_NewFloat64(context, page ? ceil(page->height) : 0); }
 ASK(view) {

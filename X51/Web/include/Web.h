@@ -107,6 +107,8 @@ typedef struct Node {
     struct Node *wrapper;           // around a text that stands on its own
     struct Clip *clip;              // what is in it is not seen outside of this
     const struct Stick *stick;      // how it stays in sight, or NULL
+    struct Turned *turned;          // how it is turned, or NULL
+    double shifted[2];              // how far it was moved from where it would be
     int layer;                      // what it is drawn with
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
@@ -393,6 +395,12 @@ typedef struct Shadow { double x, y, softness, spread; uint32_t color; int hasCo
 enum FilterKind { FilterBlur, FilterBrightness, FilterContrast, FilterGray, FilterInvert, FilterSaturate, FilterSepia, FilterTurn, FilterOpacity, FilterShadow };
 typedef struct Filter { enum FilterKind kind; double amount, x, y; uint32_t color; struct Filter *next; } Filter;
 #define CLIP_POINT_LIMIT 64
+// transform, one step after another. numbers: of a scale three, of a turn its axis and the degrees, of a
+// skew two in degrees, of a matrix all, column by column; of a move only how far it goes to the front.
+typedef struct { enum StepKind { StepMove, StepScale, StepRotate, StepSkew, StepMatrix, StepPerspective } kind; Length move[2]; double numbers[16]; } TurnStep;
+typedef struct { int count; TurnStep steps[]; } TurnSteps;
+// From one plane to another: three rows. The last one says how much smaller things get further away.
+typedef struct { double v[9]; } Flat;
 typedef struct {
     enum { ClipPolygon, ClipInset, ClipRound } kind;
     enum BoxKind box;
@@ -486,7 +494,12 @@ typedef struct Style {
     const char *containerName;      // or NULL
     int isIsolated;                 // the levels of what is in it are only for there
     int isPassed;                   // pointer-events: none; clicks go to what is behind it
-    Length shift[2];                // transform: translate, in percent of its own size
+    const TurnSteps *moves;         // transform, with translate, rotate and scale before it; or NULL
+    const TurnSteps *ownMoves[3];   // these three alone
+    int isTurned;                   // they do more than to move it
+    Length shift[2];                // where they only move it: how far, in percent of its own size
+    Length origin[2], eye[2];       // transform-origin and perspective-origin
+    double perspective;             // for what is in it; 0: none
     const char *content;            // of what is generated, as in the sheet
     Length gap[2];                  // between columns, and between rows
     int isColumn, isReversed, wraps, order;     // a flexible box; its items have the rest
@@ -499,6 +512,15 @@ typedef struct Style {
 } Style;
 
 // Gives every element its style, for a window of this size.
+// Turn.c:
+void settleMoves(Style *style);     // from its `moves`: whether it is turned, or how far it is only moved
+Flat joinedFlat(const Flat *outer, const Flat *inner);
+int turnedBack(const Flat *flat, Flat *back);
+int placeOnFlat(const Flat *flat, double *x, double *y);
+void boundsOnFlat(const Flat *flat, double *left, double *top, double *right, double *bottom);
+Flat flatFor(const Style *style, double x, double y, double width, double height, const Style *outer, const double around[4]);
+const TurnSteps *mixedSteps(const TurnSteps *from, const TurnSteps *to, double share, Pool *pool);
+
 void styleDocument(Document *document, double width, double height);
 void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
 int updateStyles(Document *document, double width, double height);    // after changes by scripts; whether it has to be laid out again
@@ -574,6 +596,13 @@ typedef struct Clip { double left, top, right, bottom; } Clip;
 // What stays in sight when the page scrolls on (position: sticky): from where it is so far below the
 // window's upper end, for as long as there is room in what it is in.
 typedef struct Stick { double top, y, room; } Stick;
+// Something is laid out as if it were straight, and seen as if it were not.
+typedef struct Turned {
+    Flat forth, back;               // from where it is laid out on the page to where it is seen, or to where it is in the next one it is in
+    int isSeen;                     // it has a side to be seen from
+    const struct Turned *outer;     // that it is in, or NULL
+    const Clip *clip;               // what cuts it off, or NULL
+} Turned;
 typedef struct Item {
     enum ItemKind kind;
     double x, y, width, height;     // of a text y is its baseline
@@ -588,6 +617,8 @@ typedef struct Item {
     const struct Stick *stick;      // or it stops scrolling for a while; NULL: it does not
     int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
+    const Turned *turned;           // that it is in, or NULL
+    int laid;                       // which one it was before they were put in order
 } Item;                             // in the order they are drawn
 // Items that are drawn as if they were one picture, of which less is seen, or something else is made.
 typedef struct Veil { int first, end; double opacity; Node *node; } Veil;    // node: whose mask or filters they have, or NULL
@@ -595,7 +626,7 @@ typedef struct Page {
     Item *items;
     int count;
     Veil *veils;                    // by where they begin; one is in another or beside it
-    int veilCount;
+    int veilCount, isOrdered;
     double width, height;
     Document *document;
     uint32_t background;
@@ -615,6 +646,10 @@ static inline double scrollFor(const Item *item, double scroll) {
     double shift = scroll + item->stick->top - item->stick->y;
     return scroll - (shift < 0 ? 0 : shift > item->stick->room ? item->stick->room : shift);
 }
+void orderItems(Document *document, Page *page);
+void renewTurns(Document *document, Page *page);
+int placeInTurned(const Turned *turned, double *x, double *y);
+void placeTurned(Node *node, const Item *box, const Item *around);   // after something about how it is turned is another
 void freePage(Page *page);
 Node *nodeAt(const Page *page, double x, double y, double scroll);  // what is drawn there last, or NULL; y is that on the page
 

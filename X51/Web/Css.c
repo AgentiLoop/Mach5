@@ -49,7 +49,7 @@
     X(BoxShadow, "box-shadow", shadows, 0) X(TextShadow, "text-shadow", textShadows, 1) X(BackdropFilter, "backdrop-filter", filters[1], 0) \
     X(Outline, "outline", outline, 0) X(OutlineWidth, "outline-width", outline, 0) X(OutlineStyle, "outline-style", outline, 0) X(OutlineColor, "outline-color", outline, 0) X(OutlineOffset, "outline-offset", outlineOffset, 0) \
     X(BorderTopLeftRadius, "border-top-left-radius", radius[0], 0) X(BorderTopRightRadius, "border-top-right-radius", radius[1], 0) X(BorderBottomRightRadius, "border-bottom-right-radius", radius[2], 0) X(BorderBottomLeftRadius, "border-bottom-left-radius", radius[3], 0) \
-    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
+    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", moves, 0) X(Translate, "translate", ownMoves[0], 0) X(Rotate, "rotate", ownMoves[1], 0) X(Scale, "scale", ownMoves[2], 0) X(TransformOrigin, "transform-origin", origin, 0) X(Perspective, "perspective", perspective, 0) X(PerspectiveOrigin, "perspective-origin", eye, 0) X(Content, "content", content, 0) \
     X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
     X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
     X(FlexGrow, "flex-grow", grow, 0) X(FlexShrink, "flex-shrink", shrink, 0) X(FlexBasis, "flex-basis", basis, 0) X(Order, "order", order, 0) \
@@ -74,7 +74,7 @@ static const struct { const char *name, *usual; } aliases[] = {
     { "inset-inline-start", "left" }, { "inset-inline-end", "right" }, { "inset-block-start", "top" }, { "inset-block-end", "bottom" },
     { "border-inline-start", "border-left" }, { "border-inline-end", "border-right" }, { "border-block-start", "border-top" }, { "border-block-end", "border-bottom" },
     { "inline-size", "width" }, { "block-size", "height" }, { "min-inline-size", "min-width" }, { "max-inline-size", "max-width" }, { "min-block-size", "min-height" }, { "max-block-size", "max-height" },
-    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" },
+    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }, { "-webkit-transform-origin", "transform-origin" }, { "-webkit-perspective", "perspective" },
     { "-webkit-mask", "mask" }, { "-webkit-mask-image", "mask-image" }, { "-webkit-mask-size", "mask-size" }, { "-webkit-mask-position", "mask-position" }, { "-webkit-mask-repeat", "mask-repeat" }, { "-webkit-mask-clip", "mask-clip" }, { "-webkit-mask-origin", "mask-origin" }, { "-webkit-mask-composite", "mask-composite" }, { "-webkit-background-clip", "background-clip" }, { "-webkit-background-origin", "background-origin" }, { "-webkit-background-size", "background-size" },
     { "-webkit-box-shadow", "box-shadow" }, { "-moz-box-shadow", "box-shadow" }, { "-webkit-border-radius", "border-radius" }, { "-moz-border-radius", "border-radius" }, { "-webkit-filter", "filter" }, { "-webkit-backdrop-filter", "backdrop-filter" },
     { "border-start-start-radius", "border-top-left-radius" }, { "border-start-end-radius", "border-top-right-radius" }, { "border-end-end-radius", "border-bottom-right-radius" }, { "border-end-start-radius", "border-bottom-left-radius" }, { "-webkit-clip-path", "clip-path" }
@@ -1244,23 +1244,90 @@ static void setArea(Style *style, const char *value) {
     for (int index = 0; index < count && index < 4 && !strstr(value, "span"); index++) setLine(lines[index % 2], words[index], index > 1);
 }
 
-static void setShift(Style *style, const char *value) { // only the moves
-    style->shift[0] = style->shift[1] = (Length){ 0, 0, 0 };
-    for (const char *place = value; (place = strstr(place, "translate"));) {
-        const char *open = strchr(place, '(');
-        if (!open) return;
-        const char *close = skipPiece(open, open + strlen(open)) - 1, *comma = findOutside(open + 1, close, ","), *second = skipBlanks(comma < close ? comma + 1 : close, close);
-        char *first = copyToPool(sheet.pool, skipBlanks(open + 1, comma), (size_t)(comma - skipBlanks(open + 1, comma)));
-        char axis = place[9];
-        if (axis == 'Y') readLength(first, style->font.size, &style->shift[1]);
-        else if (axis != 'Z') {
-            readLength(first, style->font.size, &style->shift[0]);
-            const char *third = findOutside(second, close, ",");
-            if (second < close) readLength(copyToPool(sheet.pool, second, (size_t)(third - second)), style->font.size, &style->shift[1]);
+#define STEP_LIMIT 32
+static const TurnSteps *readMoves(const char *value, double fontSize) {
+    TurnStep list[STEP_LIMIT];
+    int count = 0;
+    const char *end = value + strlen(value);
+    while (count < STEP_LIMIT && (value = skipBlanks(value, end)) < end) {
+        const char *open = strchr(value, '(');
+        if (!open || !isalpha((unsigned char)*value)) break;
+        const char *close = skipPiece(open, end);
+        char *name = smallCopy(value, open);
+        TurnStep step = { .kind = StepMatrix };
+        double *n = step.numbers;
+        Length lengths[4] = { { 0, 0, 0 } };
+        int parts = 0, kind;
+        for (const char *from = open + 1; from < close - 1 && parts < 16; parts++) {
+            const char *comma = findOutside(from, close - 1, ",");
+            char *part = copyToPool(sheet.pool, skipBlanks(from, comma), (size_t)(comma - skipBlanks(from, comma)));
+            for (size_t last = strlen(part); last && isBlank(part[last - 1]);) part[--last] = 0;
+            Amount amount;
+            if (isAngle(part)) readAngle(part, &n[parts]);
+            else if (readAmount(part, fontSize, &amount)) { n[parts] = amount.percent != 0 ? amount.percent / 100 : amount.number != 0 ? amount.number : amount.pixels; if (parts < 4) lengths[parts] = (Length){ amount.pixels, amount.percent, 0 }; }
+            from = comma + 1;
         }
-        place = close;
+        value = close;
+        if (!parts) continue;
+        kind = CHOOSE(name, -1, "translate", "translate3d", "translatex", "translatey", "translatez", "scale", "scale3d", "scalex", "scaley", "scalez", "rotate", "rotatez", "rotatex", "rotatey", "rotate3d", "skew", "skewx", "skewy", "matrix", "matrix3d", "perspective");
+        if (kind < 0) continue;
+        double first = n[0], second = n[1], third = n[2];
+        if (kind < 5) {
+            step.kind = StepMove;
+            step.move[0] = kind == 0 || kind == 1 || kind == 2 ? lengths[0] : (Length){ 0, 0, 0 };
+            step.move[1] = kind == 3 ? lengths[0] : kind < 2 ? lengths[1] : (Length){ 0, 0, 0 };
+            memset(n, 0, sizeof step.numbers);
+            n[0] = kind == 1 ? lengths[2].pixels : kind == 4 ? lengths[0].pixels : 0;
+        } else if (kind < 10) {
+            step.kind = StepScale;
+            n[0] = kind < 8 ? first : 1; n[1] = kind == 5 ? (parts > 1 ? second : first) : kind == 6 ? second : kind == 8 ? first : 1; n[2] = kind == 6 ? third : kind == 9 ? first : 1;
+        } else if (kind < 15) {
+            step.kind = StepRotate;
+            if (kind < 14) { n[0] = kind == 12; n[1] = kind == 13; n[2] = kind < 12; n[3] = first; }
+        } else if (kind < 18) { step.kind = StepSkew; n[0] = kind == 17 ? 0 : first; n[1] = kind == 15 ? second : kind == 17 ? first : 0; }
+        else if (kind == 18) {
+            double m[6];
+            memcpy(m, n, sizeof m);
+            for (int place = 0; place < 16; place++) n[place] = place % 5 == 0;
+            n[0] = m[0]; n[1] = m[1]; n[4] = m[2]; n[5] = m[3]; n[12] = m[4]; n[13] = m[5];
+        } else if (kind == 20) { step.kind = StepPerspective; n[0] = lengths[0].pixels; }
+        list[count++] = step;
     }
-    for (int axis = 0; axis < 2; axis++) if (style->shift[axis].isAuto) style->shift[axis] = (Length){ 0, 0, 0 };
+    if (!count) return NULL;
+    TurnSteps *steps = take(sizeof *steps + (size_t)count * sizeof list[0]);
+    steps->count = count;
+    memcpy(steps->steps, list, (size_t)count * sizeof list[0]);
+    return steps;
+}
+
+// translate, rotate and scale as properties: as if they were in transform.
+static const TurnSteps *readOwnMove(enum Property property, const char *value, double fontSize) {
+    char *words[WORD_LIMIT], text[200];
+    int count = splitWords(value, words, 0), axis = -1;
+    if (!count || strcmp(words[0], "none") == 0) return NULL;
+    if (property == PropertyTranslate) snprintf(text, sizeof text, "translate3d(%.50s,%.50s,%.50s)", words[0], count > 1 ? words[1] : "0", count > 2 ? words[2] : "0");
+    else if (property == PropertyScale) snprintf(text, sizeof text, "scale(%.50s,%.50s)", words[0], count > 1 ? words[1] : words[0]);
+    else {
+        if (count == 2) axis = CHOOSE(words[0], -1, "x", "y", "z");
+        if (count == 4) snprintf(text, sizeof text, "rotate3d(%.40s,%.40s,%.40s,%.40s)", words[0], words[1], words[2], words[3]);
+        else snprintf(text, sizeof text, "rotate%s(%.60s)", axis == 0 ? "X" : axis == 1 ? "Y" : "", words[count - 1]);
+    }
+    return readMoves(text, fontSize);
+}
+
+// All that turns an element, in the order it counts.
+static void joinMoves(Style *style) {
+    int count = 0;
+    const TurnSteps *all[4] = { style->ownMoves[0], style->ownMoves[1], style->ownMoves[2], style->moves };
+    if (all[0] || all[1] || all[2]) {
+        for (int index = 0; index < 4; index++) count += all[index] ? all[index]->count : 0;
+        TurnSteps *steps = take(sizeof *steps + (size_t)count * sizeof steps->steps[0]);
+        for (int index = 0; index < 4; index++) for (int step = 0; all[index] && step < all[index]->count; step++) steps->steps[steps->count++] = all[index]->steps[step];
+        style->moves = steps;
+        if (!style->turn) style->turn = "";
+    }
+    if (style->moves && style->display == DisplayInline && !(sheet.subject && !sheet.isGenerated && isAmong(sheet.subject->name, "img svg input button select textarea"))) style->moves = NULL;     // lines are not turned
+    settleMoves(style);
 }
 
 static void setTwoLengths(Length *first, Length *second, const char *value, double fontSize) {
@@ -1289,7 +1356,7 @@ static const Style plainStyle = {
     .color = 0xFF000000, .font = { 16, 400, 0, 0, 0 }, .textAlign = AlignStart, .lineHeight = { 0, 0, 1 }, .width = { 0, 0, 1 }, .height = { 0, 0, 1 }, .leastWidth = { 0, 0, 1 }, .mostWidth = { 0, 0, 1 },
     .leastHeight = { 0, 0, 1 }, .mostHeight = { 0, 0, 1 }, .offsets = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } },
     .borders = { { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid } }, .outline = { 3, 0, 0, 0, LineSolid }, .opacity = 1,
-    .objectPlace = { { 0, 50, 0 }, { 0, 50, 0 } }, .shrink = 1, .basis = { 0, 0, 1 },
+    .origin = { { 0, 50, 0 }, { 0, 50, 0 } }, .eye = { { 0, 50, 0 }, { 0, 50, 0 } }, .objectPlace = { { 0, 50, 0 }, { 0, 50, 0 } }, .shrink = 1, .basis = { 0, 0, 1 },
     .stopColor = 0xFF000000, .stopOpacity = 1
 };
 
@@ -1479,7 +1546,10 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; { double level = strtod(value, NULL); style->level = level > 1e9 ? 1000000000 : level > -1e9 ? (int)level : level < 0 ? -1000000000 : 0; } break;
     case PropertyIsolation: style->isIsolated = strcmp(value, "isolate") == 0; break;
     case PropertyPointerEvents: style->isPassed = strcmp(value, "none") == 0; break;
-    case PropertyTransform: setShift(style, value); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
+    case PropertyTranslate: case PropertyRotate: case PropertyScale: style->ownMoves[property - PropertyTranslate] = readOwnMove(property, value, size); break;
+    case PropertyTransformOrigin: case PropertyPerspectiveOrigin: { char *words[WORD_LIMIT]; int count = splitWords(value, words, 0); setPlace(property == PropertyTransformOrigin ? style->origin : style->eye, words, count > 2 ? 2 : count, size); break; }
+    case PropertyPerspective: { Length length; style->perspective = readLength(value, size, &length) && !length.isAuto ? length.pixels : 0; break; }
+    case PropertyTransform: style->moves = readMoves(value, size); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyStopColor: if (readColor(value, &color)) style->stopColor = color; else if (isSameWord(value, "currentcolor")) style->stopColor = style->color; break;
     case PropertyStopOpacity: style->stopOpacity = readShare(value, 1); break;
     case PropertyClipPath: style->cut = nameInAddress(value); style->clipShape = readClipShape(value, size); break;
@@ -2109,6 +2179,7 @@ static Style *makeStyle(const Style *around) {
     }
     if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) { if (!style->hasOwnLines) style->decoration = 0; }
     if (style->hasOwnLines && style->decoration && !style->ruling.hasColor) { style->ruling.hasColor = 1; style->ruling.color = style->color; }
+    if (style->moves || style->ownMoves[0] || style->ownMoves[1] || style->ownMoves[2]) joinMoves(style);
     if (style->cutsAcross && !style->overflow) style->overflow = OVERFLOW_HIDDEN;      // one way alone is not possible
     if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
     return style;
