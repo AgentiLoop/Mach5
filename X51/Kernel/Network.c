@@ -1,36 +1,23 @@
 // The network: Ethernet (RFC 894), who has which address (ARP, RFC 826), IP (RFC 791) with ICMP
 // (RFC 792) and UDP (RFC 768), and the address this computer is given (DHCP, RFC 2131 and 2132).
 //
-// One kernel process does all that nobody asked for: it takes the frames that arrive, repeats
+// TCP is in Transmission.c. One kernel process does all that nobody asked for: it takes the frames that arrive, repeats
 // questions and keeps the address. Programs send from their own calls. Packets in several
 // pieces are neither sent nor taken.
-#include "Kernel.h"
+#include "Network.h"
 
-#define LONGEST_FRAME       1514u
 #define FRAME_BUFFER_BYTES  2048u
-#define FRAME_HEADER        14u
-#define PACKET_HEADER       20u
 #define DATAGRAM_HEADER     8u
-#define LONGEST_PAYLOAD     (LONGEST_FRAME - FRAME_HEADER - PACKET_HEADER)
 #define TYPE_INTERNET       0x0800u
 #define TYPE_RESOLUTION     0x0806u
-#define PROTOCOL_CONTROL    1u
-#define PROTOCOL_DATAGRAM   17u
 #define ANYWHERE            0xFFFFFFFFu     // the address of everyone on this network
 
-static struct X51NetworkInformation network;
+struct X51NetworkInformation network;
 static const uint8_t everyone[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 static uint8_t incoming[FRAME_BUFFER_BYTES], outgoing[FRAME_BUFFER_BYTES];
 static const char networkChannel;           // the network's own process sleeps on this
 static int framesAreWaiting;
-
-// Numbers in packets are big-endian and may lie anywhere.
-static uint32_t read16(const uint8_t *bytes) { return (uint32_t)bytes[0] << 8 | bytes[1]; }
-static uint32_t read32(const uint8_t *bytes) { return read16(bytes) << 16 | read16(bytes + 2); }
-static void write16(uint8_t *bytes, uint32_t value) { bytes[0] = (uint8_t)(value >> 8); bytes[1] = (uint8_t)value; }
-static void write32(uint8_t *bytes, uint32_t value) { write16(bytes, value >> 16); write16(bytes + 2, value); }
-
-static uint64_t ticksFromSeconds(uint32_t seconds) { return (uint64_t)seconds * timeBaseHertz; }
+static uint64_t networkWakeTime;            // when it wakes by itself; 0: not
 
 // The ones' complement sum of all but the last step, which can go on over further parts of even length.
 static uint32_t addToSum(uint32_t sum, const uint8_t *bytes, uint32_t count) {
@@ -41,8 +28,8 @@ static uint32_t addToSum(uint32_t sum, const uint8_t *bytes, uint32_t count) {
 }
 static uint32_t checksum(const uint8_t *bytes, uint32_t count) { return ~addToSum(0, bytes, count) & 0xFFFF; }
 
-// UDP's also covers the addresses, the protocol and the length.
-static uint32_t transportChecksum(uint32_t source, uint32_t destination, uint32_t protocol, const uint8_t *bytes, uint32_t count) {
+// UDP's and TCP's also cover the addresses, the protocol and the length.
+uint32_t transportChecksum(uint32_t source, uint32_t destination, uint32_t protocol, const uint8_t *bytes, uint32_t count) {
     uint8_t header[12];
     write32(header, source);
     write32(header + 4, destination);
@@ -50,6 +37,8 @@ static uint32_t transportChecksum(uint32_t source, uint32_t destination, uint32_
     write16(header + 10, count);
     return ~addToSum(addToSum(0, header, sizeof header), bytes, count) & 0xFFFF;
 }
+
+void wakeNetworkAt(uint64_t time) { if (!networkWakeTime || time < networkWakeTime) wakeSleepers(&networkChannel); }
 
 // MARK: - Ethernet
 
@@ -99,7 +88,7 @@ static void askForNeighbor(Neighbor *neighbor) {
     neighbor->questionCount++;
     neighbor->nextStep = readTimeBase() + ticksFromSeconds(1);
     sendResolution(1, everyone, nobody, neighbor->address);
-    wakeSleepers(&networkChannel);      // it has something to wait for now
+    wakeNetworkAt(neighbor->nextStep);
 }
 
 static Neighbor *findNeighbor(uint32_t address) {
@@ -155,10 +144,9 @@ static uint64_t tendNeighbors(uint64_t now) {
 
 // MARK: - IP
 
-static uint8_t *outgoingPayload(void) { return outgoing + FRAME_HEADER + PACKET_HEADER; }
+uint8_t *outgoingPayload(void) { return outgoing + FRAME_HEADER + PACKET_HEADER; }
 
-// Sends what is in outgoingPayload(). 0 or an error.
-static int sendPacket(uint32_t destination, uint32_t protocol, uint32_t payloadLength) {
+int sendPacket(uint32_t destination, uint32_t protocol, uint32_t payloadLength) {
     static uint32_t identification;
     uint8_t *packet = outgoing + FRAME_HEADER;
     uint32_t nextStop = destination;
@@ -197,29 +185,17 @@ static int sendDatagram(uint32_t destination, uint32_t sourcePort, uint32_t dest
 #define FIRST_OWN_PORT      49152u
 #define OWN_PORT_COUNT      16384u
 
-typedef struct Message { struct Message *next; uint32_t length; uint8_t bytes[]; } Message;
-struct Connection {
-    enum X51ConnectionKind kind;
-    uint32_t remoteAddress, remotePort;
-    uint32_t ownPort;               // the identifier, for an echo
-    uint32_t number;                // of the last echo sent
-    Message *first, *last;
-    uint32_t messageCount;
-    int error;                      // what became of something sent; told once
-    Connection *next;
-};
-static Connection *allConnections;
+Connection *allConnections;
 
 static Connection *findConnection(enum X51ConnectionKind kind, uint32_t ownPort) {
     for (Connection *connection = allConnections; connection; connection = connection->next) if (connection->kind == kind && connection->ownPort == ownPort) return connection;
     return NULL;
 }
 
-int openConnection(uint32_t kind, uint32_t address, uint32_t port, Connection **result) {
-    if (!network.isPresent) return -X51ErrorNoNetwork;
+int openConnection(uint32_t kind, uint32_t address, uint32_t port, int isNonblocking, Connection **result) {
     if (!network.address) return -X51ErrorNoNetwork;
-    if (kind != X51ConnectionDatagrams && kind != X51ConnectionEcho) return -X51ErrorNotSupported;
-    if (kind == X51ConnectionDatagrams && (port == 0 || port > 0xFFFF)) return -X51ErrorInvalid;
+    if (kind != X51ConnectionDatagrams && kind != X51ConnectionEcho && kind != X51ConnectionStream) return -X51ErrorNotSupported;
+    if (kind != X51ConnectionEcho && (port == 0 || port > 0xFFFF)) return -X51ErrorInvalid;
     uint32_t firstByte = address >> 24;
     if (firstByte == 0 || firstByte == 127 || firstByte >= 224 || address == network.address) return -X51ErrorUnreachable;
     uint32_t ownPort = FIRST_OWN_PORT + nextRandomNumber() % OWN_PORT_COUNT, tried = 0;
@@ -235,6 +211,8 @@ int openConnection(uint32_t kind, uint32_t address, uint32_t port, Connection **
     connection->ownPort = ownPort;
     connection->next = allConnections;
     allConnections = connection;
+    int status = kind == X51ConnectionStream ? openTransmission(connection, isNonblocking) : 0;
+    if (status < 0) { discardConnection(connection); return status; }
     *result = connection;
     return 0;
 }
@@ -246,7 +224,7 @@ static void dropFirstMessage(Connection *connection) {
     kernelRelease(message, sizeof *message + message->length);
 }
 
-void closeConnection(Connection *connection) {
+void discardConnection(Connection *connection) {
     Connection **link = &allConnections;
     while (*link != connection) link = &(*link)->next;
     *link = connection->next;
@@ -254,7 +232,12 @@ void closeConnection(Connection *connection) {
     kernelRelease(connection, sizeof *connection);
 }
 
-int connectionReadiness(const Connection *connection) { return (connection->first || connection->error ? X51_POLL_READ : 0) | X51_POLL_WRITE; }
+void closeConnection(Connection *connection) { if (connection->transmission) closeTransmission(connection); else discardConnection(connection); }
+
+int connectionReadiness(const Connection *connection) {
+    if (connection->transmission) return transmissionReadiness(connection);
+    return (connection->first || connection->error ? X51_POLL_READ : 0) | X51_POLL_WRITE;
+}
 
 static int takeError(Connection *connection) {
     int error = connection->error;
@@ -264,6 +247,7 @@ static int takeError(Connection *connection) {
 
 // One message, as it was sent; what there is no room for is lost.
 int readConnection(Connection *connection, uint8_t *bytes, uint32_t capacity, int isNonblocking) {
+    if (connection->transmission) return readTransmission(connection, bytes, capacity, isNonblocking);
     while (!connection->first) {
         if (connection->error) return takeError(connection);
         if (isNonblocking) return -X51ErrorWouldBlock;
@@ -276,7 +260,8 @@ int readConnection(Connection *connection, uint8_t *bytes, uint32_t capacity, in
     return (int)count;
 }
 
-int writeConnection(Connection *connection, const uint8_t *bytes, uint32_t count) {
+int writeConnection(Connection *connection, const uint8_t *bytes, uint32_t count, int isNonblocking) {
+    if (connection->transmission) return writeTransmission(connection, bytes, count, isNonblocking);
     if (!network.address) return -X51ErrorNoNetwork;
     if (connection->error) return takeError(connection);
     if (count > X51_LONGEST_DATAGRAM) return -X51ErrorMessageTooLong;
@@ -367,6 +352,7 @@ static void loseAddress(void) {
     leaseEnd = rebindingTime = 0;
     memset(neighbors, 0, sizeof neighbors);
     for (Connection *connection = allConnections; connection; connection = connection->next) {
+        if (connection->transmission) { breakTransmission(connection, -X51ErrorNoNetwork); continue; }
         connection->error = -X51ErrorNoNetwork;
         notifyStream(connection);
     }
@@ -502,6 +488,7 @@ static void receivePacket(const uint8_t *packet, uint32_t length) {
     int isForThis = network.address ? destination == network.address : packet[9] == PROTOCOL_DATAGRAM;
     if (!isForThis && destination != ANYWHERE) return;
     if (packet[9] == PROTOCOL_CONTROL && isForThis && length <= LONGEST_PAYLOAD) receiveControlMessage(source, payload, length);
+    if (packet[9] == PROTOCOL_STREAM && isForThis) receiveSegment(source, destination, payload, length);
     if (packet[9] == PROTOCOL_DATAGRAM) receiveDatagram(source, destination, payload, length);
 }
 
@@ -521,9 +508,12 @@ static void runNetwork(void) {
             else if (read16(incoming + 12) == TYPE_INTERNET) receivePacket(incoming + FRAME_HEADER, length - FRAME_HEADER);
         }
         listenForFrames();
-        uint64_t now = readTimeBase(), addressTime = tendAddress(now), neighborTime = tendNeighbors(now);
+        networkWakeTime = 1;        // awake: whatever comes up now is seen below
+        uint64_t now = readTimeBase(), times[] = { tendAddress(now), tendTransmissions(now), tendNeighbors(now) }, next = 0;
+        for (int index = 0; index < 3; index++) if (times[index] && (!next || times[index] < next)) next = times[index];
         if (framesAreWaiting) continue;
-        sleepOn(&networkChannel, 0, addressTime && (!neighborTime || addressTime < neighborTime) ? addressTime : neighborTime);
+        networkWakeTime = next;
+        sleepOn(&networkChannel, 0, next);
     }
 }
 

@@ -521,7 +521,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);
     case FileTerminalController: typeAtTerminal(file->terminal, bytes, byteCount); return (int)byteCount;
-    case FileConnection: return writeConnection(file->connection, bytes, byteCount);
+    case FileConnection: return writeConnection(file->connection, bytes, byteCount, isNonblocking);
     case FileChannel: return writePipe(file->channel->pipes[1 - file->channelEnd], bytes, byteCount, isNonblocking);
     default: return -X51ErrorInvalid;
     }
@@ -718,7 +718,7 @@ int acceptPort(int32_t descriptor, uint32_t flags) {
 int openConnectionFile(uint32_t kind, uint32_t address, uint32_t port, uint32_t flags) {
     OpenFile *file = createFile(FileConnection, X51_OPEN_READ | X51_OPEN_WRITE | X51_OPEN_CLOSE_ON_EXECUTE | (flags & X51_OPEN_NONBLOCKING));
     if (!file) return -X51ErrorOutOfMemory;
-    int status = openConnection(kind, address, port, &file->connection);
+    int status = openConnection(kind, address, port, (flags & X51_OPEN_NONBLOCKING) != 0, &file->connection);
     if (status < 0) { kernelRelease(file, sizeof *file); return status; }
     return finishOpening(file);
 }

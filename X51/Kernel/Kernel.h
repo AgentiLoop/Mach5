@@ -248,10 +248,10 @@ int pollDescriptors(UserAddress address, uint32_t entryCount, int32_t timeoutMil
 
 typedef struct Connection Connection;
 void startNetwork(void);
-int openConnection(uint32_t kind, uint32_t address, uint32_t port, Connection **connection);
+int openConnection(uint32_t kind, uint32_t address, uint32_t port, int isNonblocking, Connection **connection);
 void closeConnection(Connection *connection);
 int readConnection(Connection *connection, uint8_t *bytes, uint32_t capacity, int isNonblocking);
-int writeConnection(Connection *connection, const uint8_t *bytes, uint32_t count);
+int writeConnection(Connection *connection, const uint8_t *bytes, uint32_t count, int isNonblocking);
 int connectionReadiness(const Connection *connection);
 int controlNetwork(uint32_t operation, UserAddress argument);
 

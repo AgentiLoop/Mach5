@@ -125,10 +125,12 @@ enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
 struct X51PollEntry { int32_t descriptor; uint32_t wanted, ready; };
 
 // The network. An Internet address is a number, 10.0.51.2 is 0x0A003302. A connection is a
-// descriptor that is read and written in whole messages.
+// descriptor that is read and written: a stream like a pipe, the others in whole messages.
 enum X51ConnectionKind {
     X51ConnectionDatagrams = 1,     // UDP, with one port of one computer
-    X51ConnectionEcho = 2           // what is written comes back from the other computer, if it answers pings
+    X51ConnectionEcho = 2,          // what is written comes back from the other computer, if it answers pings
+    X51ConnectionStream = 3         // TCP. Opening it waits until the other side has answered; one that is opened
+                                    // nonblocking can be written once it has, or then reads as the error
 };
 #define X51_LONGEST_DATAGRAM 1472
 enum X51NetworkState { X51NetworkSearching = 1, X51NetworkReady = 2 };

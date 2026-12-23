@@ -1,5 +1,5 @@
 // The network the Mach5 finds on its Ethernet cable: one gateway that hands out an address,
-// answers questions for names, and passes datagrams and pings on through ordinary sockets of the
+// answers questions for names, and passes connections, datagrams and pings on through ordinary sockets of the
 // Mac. So it needs no administrator rights and no change to the Mac's own network. The way it
 // works is MacXT2's VirtualNetwork.
 //
@@ -33,24 +33,31 @@ public final class Gateway: EthernetCable {
     /// So long after a question the world may still answer it.
     static let answerTime: UInt64 = 5_000_000_000
     static let mostRelays = 128
+    static let mostConnections = 256
 
     private let configuration: Configuration
     private let nameService = NameService()
     private var now: UInt64 = 0, lastQuestion: UInt64?
     private var output: [[UInt8]] = []
     private var guestEthernetAddress: EthernetAddress?
+    private var connections: [ConnectionIdentity: RelayedConnection] = [:]
     private var datagramRelays: [DatagramRoute: Relay] = [:]
     private var echoRelays: [UInt16: Relay] = [:]           // by the identifier in the messages
     private var nextIdentification: UInt16 = 1
 
     public init(configuration: Configuration = Configuration()) { self.configuration = configuration }
 
-    public var awaitsAnswer: Bool { nameService.isBusy || lastQuestion.map { now < $0 + Self.answerTime } ?? false }
+    public var awaitsAnswer: Bool { nameService.isBusy || connections.values.contains { !$0.isFinished } || lastQuestion.map { now < $0 + Self.answerTime } ?? false }
 
     public func exchange(_ frames: [[UInt8]], atNanoseconds nanoseconds: UInt64) -> [[UInt8]] {
         now = nanoseconds
         for frame in frames { receive(frame) }
         serviceHost()
+        for (identity, connection) in connections {
+            connection.transmit(now: now)
+            for segment in connection.takeOutput() { send(segment.packet) }
+            if connection.isClosed { connections[identity] = nil }
+        }
         defer { output.removeAll() }
         return output
     }
@@ -109,6 +116,8 @@ public final class Gateway: EthernetCable {
         switch packet.protocolNumber {
         case InternetProtocol.controlMessage where packet.source != .unspecified: receiveControlMessage(packet)
         case InternetProtocol.userDatagram: if let datagram = UserDatagram(packet: packet) { receive(datagram) }
+        case InternetProtocol.transmissionControl where packet.source != .unspecified:
+            if let segment = TransmissionSegment(packet: packet) { receive(segment) }
         default: break
         }
     }
@@ -176,6 +185,29 @@ public final class Gateway: EthernetCable {
         send(UserDatagram(source: source, sourcePort: sourcePort, destination: destination, destinationPort: port, payload: payload).packet)
     }
 
+    // MARK: TCP
+
+    private func receive(_ segment: TransmissionSegment) {
+        let identity = ConnectionIdentity(guestAddress: segment.source, guestPort: segment.sourcePort, remoteAddress: segment.destination,
+                                          remotePort: segment.destinationPort)
+        if let connection = connections[identity] {
+            connection.receive(segment, now: now)
+            return
+        }
+        guard !segment.flags.contains(.reset) else { return }
+        if segment.flags.contains(.synchronize), !segment.flags.contains(.acknowledge), connections.count < Self.mostConnections,
+           let address = hostAddress(for: segment.destination), let socket = HostSocket.stream(), socket.connect(to: address, port: segment.destinationPort) {
+            connections[identity] = RelayedConnection(identity: identity, socket: socket, openedBy: segment, initialSequence: .random(in: 0...UInt32.max))
+            return
+        }
+        // Nothing is there: refused.
+        let hasAcknowledgment = segment.flags.contains(.acknowledge)
+        send(TransmissionSegment(source: segment.destination, sourcePort: segment.destinationPort, destination: segment.source,
+                                 destinationPort: segment.sourcePort, sequence: hasAcknowledgment ? segment.acknowledgment : 0,
+                                 acknowledgment: hasAcknowledgment ? 0 : segment.sequence &+ segment.sequenceLength,
+                                 flags: hasAcknowledgment ? .reset : [.reset, .acknowledge], window: 0).packet)
+    }
+
     // MARK: Addresses (DHCP)
 
     private enum AddressMessage { static let discover: UInt8 = 1, offer: UInt8 = 2, request: UInt8 = 3, accept: UInt8 = 5, refuse: UInt8 = 6 }
@@ -230,11 +262,17 @@ public final class Gateway: EthernetCable {
         for answer in nameService.takeAnswers() {
             send(from: configuration.gatewayAddress, port: Port.names, to: answer.client.address, port: answer.client.port, answer.message)
         }
-        guard !datagramRelays.isEmpty || !echoRelays.isEmpty else { return }
+        guard !connections.isEmpty || !datagramRelays.isEmpty || !echoRelays.isEmpty else { return }
         datagramRelays = datagramRelays.filter { now < $0.value.lastUse + Self.relayLifetime }
         echoRelays = echoRelays.filter { now < $0.value.lastUse + Self.relayLifetime }
-        let datagrams = Array(datagramRelays), echoes = Array(echoRelays)
-        let readable = HostSocket.readable(datagrams.map(\.value.socket) + echoes.map(\.value.socket))
+        let datagrams = Array(datagramRelays), echoes = Array(echoRelays), streams = Array(connections.values)
+        let ready = HostSocket.ready((datagrams.map(\.value.socket) + echoes.map(\.value.socket)).map { .init(socket: $0, wantsToRead: true, wantsToWrite: false) }
+                                     + streams.map(\.interest))
+        let readable = ready.map(\.canRead)
+        for (index, connection) in streams.enumerated() {
+            let ready = ready[datagrams.count + echoes.count + index]
+            connection.serviceSocket(canRead: ready.canRead, canWrite: ready.canWrite, now: now)
+        }
         for (index, (route, relay)) in datagrams.enumerated() where readable[index] {
             while let datagram = relay.socket.receiveDatagram() {
                 datagramRelays[route]?.lastUse = now

@@ -1,6 +1,6 @@
 // Building and taking apart the packets on the Mach5's Ethernet cable. From MacXT2's NeXTNetwork.
 //
-// Sources: the Internet standards RFC 791 (IP), 792 (ICMP), 768 (UDP), 826 (ARP) and 894 (IP
+// Sources: the Internet standards RFC 791 (IP), 792 (ICMP), 768 (UDP), 793 (TCP), 826 (ARP) and 894 (IP
 // over Ethernet).
 
 public struct EthernetAddress: Hashable, Sendable {
@@ -29,6 +29,7 @@ enum EtherType {
 
 enum InternetProtocol {
     static let controlMessage: UInt8 = 1
+    static let transmissionControl: UInt8 = 6
     static let userDatagram: UInt8 = 17
 }
 
@@ -52,7 +53,7 @@ extension Array where Element == UInt8 {
     }
 }
 
-/// The ones' complement checksum shared by IP, ICMP and UDP. Over data that already holds a
+/// The ones' complement checksum shared by IP, ICMP, UDP and TCP. Over data that already holds a
 /// correct checksum it comes out as zero.
 func internetChecksum(_ parts: [UInt8]...) -> UInt16 {
     var sum: UInt32 = 0
@@ -108,7 +109,7 @@ struct InternetPacket {
         return header + payload
     }
 
-    /// The part of the UDP checksum taken from the IP header.
+    /// The part of the UDP and TCP checksums taken from the IP header.
     static func pseudoHeader(source: InternetAddress, destination: InternetAddress, protocolNumber: UInt8, length: Int) -> [UInt8] {
         var header = source.bytes + destination.bytes + [0, protocolNumber]
         header.append(word: UInt16(length))
@@ -158,5 +159,88 @@ struct UserDatagram {
                                                                     protocolNumber: InternetProtocol.userDatagram, length: bytes.count), bytes)
         bytes.store(word: checksum == 0 ? 0xFFFF : checksum, at: 6)
         return InternetPacket(source: source, destination: destination, protocolNumber: InternetProtocol.userDatagram, payload: bytes)
+    }
+}
+
+struct TransmissionSegment {
+    struct Flags: OptionSet {
+        let rawValue: UInt8
+        static let finish = Flags(rawValue: 0x01)
+        static let synchronize = Flags(rawValue: 0x02)
+        static let reset = Flags(rawValue: 0x04)
+        static let push = Flags(rawValue: 0x08)
+        static let acknowledge = Flags(rawValue: 0x10)
+    }
+
+    var source: InternetAddress
+    var sourcePort: UInt16
+    var destination: InternetAddress
+    var destinationPort: UInt16
+    var sequence: UInt32
+    var acknowledgment: UInt32
+    var flags: Flags
+    var window: UInt16
+    var maximumSegmentSize: UInt16?
+    var payload: [UInt8]
+
+    init(source: InternetAddress, sourcePort: UInt16, destination: InternetAddress, destinationPort: UInt16, sequence: UInt32,
+         acknowledgment: UInt32, flags: Flags, window: UInt16, maximumSegmentSize: UInt16? = nil, payload: [UInt8] = []) {
+        self.source = source
+        self.sourcePort = sourcePort
+        self.destination = destination
+        self.destinationPort = destinationPort
+        self.sequence = sequence
+        self.acknowledgment = acknowledgment
+        self.flags = flags
+        self.window = window
+        self.maximumSegmentSize = maximumSegmentSize
+        self.payload = payload
+    }
+
+    init?(packet: InternetPacket) {
+        let bytes = packet.payload
+        guard packet.protocolNumber == InternetProtocol.transmissionControl, bytes.count >= 20 else { return nil }
+        let headerLength = Int(bytes[12] >> 4) * 4
+        guard headerLength >= 20, headerLength <= bytes.count, packet.transportChecksumIsCorrect else { return nil }
+        self.init(source: packet.source, sourcePort: bytes.word(at: 0), destination: packet.destination, destinationPort: bytes.word(at: 2),
+                  sequence: bytes.long(at: 4), acknowledgment: bytes.long(at: 8), flags: Flags(rawValue: bytes[13]),
+                  window: bytes.word(at: 14), payload: Array(bytes[headerLength...]))
+        var option = 20
+        while option < headerLength, bytes[option] != 0 {
+            if bytes[option] == 1 {
+                option += 1
+                continue
+            }
+            guard option + 1 < headerLength, bytes[option + 1] >= 2 else { break }
+            if bytes[option] == 2, bytes[option + 1] == 4, option + 4 <= headerLength { maximumSegmentSize = bytes.word(at: option + 2) }
+            option += Int(bytes[option + 1])
+        }
+    }
+
+    /// Sequence numbers the segment takes up: its data, and one each for its SYN and FIN.
+    var sequenceLength: UInt32 {
+        UInt32(payload.count) + (flags.contains(.synchronize) ? 1 : 0) + (flags.contains(.finish) ? 1 : 0)
+    }
+
+    var packet: InternetPacket {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(24 + payload.count)
+        bytes.append(word: sourcePort)
+        bytes.append(word: destinationPort)
+        bytes.append(long: sequence)
+        bytes.append(long: acknowledgment)
+        bytes.append(maximumSegmentSize == nil ? 0x50 : 0x60)
+        bytes.append(flags.rawValue)
+        bytes.append(word: window)
+        bytes.append(long: 0)
+        if let maximumSegmentSize {
+            bytes += [2, 4]
+            bytes.append(word: maximumSegmentSize)
+        }
+        bytes += payload
+        bytes.store(word: internetChecksum(InternetPacket.pseudoHeader(source: source, destination: destination,
+                                                                       protocolNumber: InternetProtocol.transmissionControl,
+                                                                       length: bytes.count), bytes), at: 16)
+        return InternetPacket(source: source, destination: destination, protocolNumber: InternetProtocol.transmissionControl, payload: bytes)
     }
 }

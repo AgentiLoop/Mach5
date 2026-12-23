@@ -83,19 +83,20 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 * **Toolkit** (`X51/Toolkit`): windows, menus, buttons, settings, drawing and text for programs. The typeface, Meridian, is drawn from strokes at build time (`X51/Tools/buildfont.c`).
 * **Apps** (`X51/Apps`): Files, Browser, Editor, Terminal, Settings, Clock and Monitor. The icons are drawn at build time too (`X51/Tools/buildicons.c`).
 * **Programs** (`X51/Programs`): `sh` with pipelines, functions, `case`, `$(( ))` and line editing, and about forty commands.
-* **Network** (`X51/Kernel/Network.c`): Ethernet, ARP, IP, ICMP, UDP and DHCP. There is no TCP yet.
+* **Network** (`X51/Kernel/Network.c`): Ethernet, ARP, IP, ICMP, UDP, TCP (`Transmission.c`) and DHCP. X51 opens streams to others; nobody can open one to it.
 
 ### Network
 
-The Ethernet cable leads to a small gateway inside the Mach5 (`Sources/Mach5Network`), which needs no administrator rights and changes nothing on the Mac. It gives X51 the address 10.0.51.2 by DHCP, answers questions for names with the Mac's own resolver, and passes datagrams and pings on through ordinary sockets. 10.0.51.1 is the gateway and also the Mac itself: servers that listen only on the Mac's own address (127.0.0.1) can be reached there from X51. Nothing outside can reach X51.
+The Ethernet cable leads to a small gateway inside the Mach5 (`Sources/Mach5Network`), which needs no administrator rights and changes nothing on the Mac. It gives X51 the address 10.0.51.2 by DHCP, answers questions for names with the Mac's own resolver, and passes streams, datagrams and pings on through ordinary sockets. 10.0.51.1 is the gateway and also the Mac itself: servers that listen only on the Mac's own address (127.0.0.1) can be reached there from X51. Nothing outside can reach X51.
 
 ```sh
 network                 # the address, and who gave it; `network wait` waits for one
 ping example.com
 lookup example.com
+fetch http://example.com/   # -o FILE keeps it, -d TEXT sends something
 ```
 
-Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`). The Raspberry Pi has no Ethernet driver yet.
+Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). There is no https yet. The Raspberry Pi has no Ethernet driver yet.
 
 ### Windows
 
