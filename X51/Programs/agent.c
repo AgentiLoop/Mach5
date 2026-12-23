@@ -1412,18 +1412,19 @@ static void converseOnScreen(void) {
 
 int main(int count, char **arguments) {
     const char *prompt = NULL, *address = NULL, *model = NULL;
-    int isWrong = 0, isPlain = 0;
+    int isWrong = 0, isPlain = 0, wantsScreen = 0;
     for (int index = 1; index < count; index++) {
         const char *option = arguments[index], *value = index + 1 < count ? arguments[index + 1] : NULL;
         if (strcmp(option, "--setup") == 0) return setUp();
         if (strcmp(option, "--yes") == 0 || strcmp(option, "-y") == 0) allowsAll = 1;
-        else if (strcmp(option, "--plain") == 0) isPlain = 1;
+        else if (strcmp(option, "--plain") == 0) { isPlain = 1; wantsScreen = 0; }
+        else if (strcmp(option, "--tui") == 0) { wantsScreen = 1; isPlain = 0; }
         else if (strcmp(option, "-p") == 0 && value) { prompt = value; index++; }
         else if (strcmp(option, "-m") == 0 && value) { model = value; index++; }
         else if (strcmp(option, "-a") == 0 && value) { address = value; index++; }
         else isWrong = 1;
     }
-    if (isWrong) { fprintf(stderr, "usage: agent [-p request] [-m model] [-a address] [--yes] [--plain]\n       agent --setup\n"); return 2; }
+    if (isWrong) { fprintf(stderr, "usage: agent [-p request] [-m model] [-a address] [--yes] [--tui | --plain]\n       agent --setup\n"); return 2; }
     loadSettings();
     isInteractive = isatty(0);
     if (!chooseService(address, model)) {
@@ -1437,6 +1438,8 @@ int main(int count, char **arguments) {
     int status = x51ControlNetwork(X51NetworkWait, 10000);
     if (status < 0) { fprintf(stderr, "agent: %s\n", strerror(-status)); return 1; }
     if (prompt) return !runRequest(prompt);
-    if (!isPlain && x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) == 0) converseOnScreen(); else converse();
+    if (!isPlain && x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) == 0) converseOnScreen();
+    else if (wantsScreen) { fprintf(stderr, "agent: --tui needs the whole screen of a Terminal\n"); return 1; }
+    else converse();
     return 0;
 }

@@ -160,7 +160,7 @@ A key for Claude or OpenAI is kept in a file only its owner can read, but not en
 
 It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks and sub-agents.
 
-In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. `--plain`, and the serial console, have it line by line.
+In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 
 ### Windows
 

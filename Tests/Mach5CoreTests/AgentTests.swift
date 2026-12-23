@@ -188,7 +188,7 @@ final class AgentTests: DesktopTestCase {
         _ = try outputInTime(of: "chmod 777 /Home/w", computer)
         func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<60 { try step(computer) } }
         func asked(_ count: Int) throws { try wait(until: { server.requests.count == count }, computer); for _ in 0..<100 { try step(computer) } }
-        try type("echo mine; agent -a http://10.0.51.1:\(server.server.port)/v1\n")
+        try type("echo mine; agent --tui -a http://10.0.51.1:\(server.server.port)/v1\n")
         for _ in 0..<200 { try step(computer) }
         try type("first\n")
         try asked(1)
@@ -217,6 +217,9 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual((requests[5]["messages"] as? [JSON])?.last?["content"] as? String, "go on")
         let files = try outputInTime(of: "ls /Home/w", computer)
         XCTAssertTrue(files.contains("b\n") && !files.contains("a\n"), files)
+        // The serial console has no screen to give.
+        let refused = try outputInTime(of: "agent --tui -a http://10.0.51.1:\(server.server.port)/v1; echo \"status $?\"", computer)
+        XCTAssertTrue(refused.contains("needs the whole screen") && refused.contains("status 1"), refused)
         // The Terminal is as it was before.
         let text = try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer)
         XCTAssertTrue(text.contains("\nmine\n") && text.contains("\nmine again\n") && !text.contains("Still here."), text)
