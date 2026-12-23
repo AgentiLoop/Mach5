@@ -1,8 +1,10 @@
 # Mach5 and X51
 
-**Mach5** is a computer of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
+**Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
 
 The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [BeigeBox](https://github.com/AgentiLoop/BeigeBox). Nothing of the Macintosh hardware it emulates was taken along.
+
+Websites: [mach5.xcf.ai](https://mach5.xcf.ai) for the computer and its emulator, [x51.xcf.ai](https://x51.xcf.ai) for the operating system. Their pages are in `Site`; `npx wrangler deploy` in `Site/mach5` or `Site/x51` puts one online.
 
 ## Status
 
@@ -102,3 +104,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 ## Tests
 
 The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
+
+## License
+
+[MIT](LICENSE).

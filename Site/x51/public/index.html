@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X51: the operating system of the Mach5</title>
+<meta name="description" content="A Unix-style operating system written from scratch for the Mach5, a virtual fantasy PowerPC computer. Open source, MIT.">
+<link rel="canonical" href="https://x51.xcf.ai/">
+<link rel="icon" href="/icon.png" type="image/png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="X51">
+<meta property="og:title" content="X51: the operating system of the Mach5">
+<meta property="og:description" content="A Unix-style operating system written from scratch for the Mach5, a virtual fantasy PowerPC computer. Open source, MIT.">
+<meta property="og:url" content="https://x51.xcf.ai/">
+<meta property="og:image" content="https://x51.xcf.ai/desktop.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>:root{--accent:#8fb8f0}*{box-sizing:border-box}:root{color-scheme:dark;--back:#11151c;--panel:#1a202b;--line:#323c4d;--text:#f1f4f8;--muted:#b3bdcc}body{margin:0;background:var(--back);color:var(--text);font:17px/1.6 system-ui,-apple-system,sans-serif}a{color:var(--accent);text-underline-offset:4px}a:focus-visible{outline:3px solid var(--accent);outline-offset:4px}.page{max-width:1080px;margin:auto;padding:0 24px}header{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center;padding:22px 0}.brand{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--text);text-decoration:none}nav{display:flex;flex-wrap:wrap;gap:22px;font-size:15px}nav a{text-decoration:none}h1{font-size:clamp(38px,6vw,64px);line-height:1.08;letter-spacing:-.035em;margin:44px 0 18px;max-width:850px}h2{font-size:29px;line-height:1.25;margin:0 0 20px}h3{font-size:18px;margin:0 0 6px}.lead{font-size:20px;color:var(--muted);max-width:740px;margin:0}.buttons{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 14px}.button{border:1px solid var(--line);border-radius:9px;padding:11px 19px;font-weight:650;text-decoration:none}.primary{background:var(--accent);border-color:var(--accent);color:#11151c}.small{font-size:14px;color:var(--muted)}figure{margin:36px 0 0}figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px}figcaption{font-size:14px;color:var(--muted);margin-top:10px}section{padding:52px 0 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px}.card p{margin:0;color:var(--muted);font-size:16px}.card img{display:block;margin-bottom:10px}.table{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:12px 14px 12px 0;border-bottom:1px solid var(--line)}th{white-space:nowrap;padding-right:28px}td{color:var(--muted)}pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;overflow-x:auto;font:14px/1.6 ui-monospace,monospace}.sister{margin-top:56px;background:var(--panel);border:1px solid var(--accent);border-radius:12px;padding:28px}.sister h2{margin-bottom:8px}.sister p{color:var(--muted);margin:0 0 18px;max-width:720px}footer{margin-top:52px;padding:26px 0 40px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}</style>
+</head>
+<body>
+<div class="page">
+<header><a class="brand" href="/"><img src="/icon.png" width="40" height="40" alt="">X51</a><nav aria-label="Main"><a href="#desktop">Desktop</a><a href="#apps">Apps</a><a href="#system">System</a><a href="https://mach5.xcf.ai">Mach5 emulator</a><a href="https://github.com/AgentiLoop/Mach5">Source</a></nav></header>
+<main>
+<h1>An operating system for a computer that never existed.</h1>
+<p class="lead">X51 is a Unix-style system written from scratch for the Mach5, a virtual fantasy PowerPC computer. The kernel, file system, C library, shell, window server and apps are all its own.</p>
+<div class="buttons"><a class="button primary" href="https://mach5.xcf.ai">Run it on the Mach5 emulator</a><a class="button" href="https://github.com/AgentiLoop/Mach5/tree/main/X51">X51 source</a></div>
+<p class="small">Runs on the Mach5 emulator for Apple silicon Macs · Open source, MIT license</p>
+<figure><img src="/desktop.png" width="1280" height="800" alt="The X51 desktop with the Editor open on its welcome text, a clock and icons" fetchpriority="high"><figcaption>The X51 desktop, with the Editor open.</figcaption></figure>
+<section id="desktop"><h2>A desktop with its own habits</h2>
+<div class="grid">
+<article class="card"><h3>Windows that join</h3><p>Windows snap to each other and to the edges of the screen. Those that touch move as one until you part them.</p></article>
+<article class="card"><h3>Menus you can keep</h3><p>Tear a menu off and it stays where you put it, there again the next time the program starts.</p></article>
+<article class="card"><h3>A dock that learns</h3><p>Programs are kept in the order of their use, and move up as you use them more.</p></article>
+<article class="card"><h3>Window shade</h3><p>Double-click a title to roll a window up into it. Its program goes on working.</p></article>
+<article class="card"><h3>History in every folder</h3><p>A strip of dots shows the folder as it was at each kept layer. Drag a file out to have it again.</p></article>
+<article class="card"><h3>Remembered</h3><p>Windows come back at the next start, in the same places, with their folders, texts and web pages.</p></article>
+</div>
+</section>
+<section id="apps"><h2>The apps</h2><div class="grid">
+<article class="card"><img src="/icons/files.png" width="56" height="56" alt=""><h3>Files</h3><p>The desktop and its folders, with the volume’s history along the bottom of each window.</p></article>
+<article class="card"><img src="/icons/browser.png" width="56" height="56" alt=""><h3>Browser</h3><p>Web pages in an X51 window. The Mac’s WebKit draws them, through a device on the board.</p></article>
+<article class="card"><img src="/icons/editor.png" width="56" height="56" alt=""><h3>Editor</h3><p>Undo, find and a shared clipboard. Unsaved text is kept as a draft every second.</p></article>
+<article class="card"><img src="/icons/terminal.png" width="56" height="56" alt=""><h3>Terminal</h3><p>X51’s own shell: pipelines, functions, line editing and about forty commands.</p></article>
+<article class="card"><img src="/icons/settings.png" width="56" height="56" alt=""><h3>Settings</h3><p>Screen size, backdrop, dock, text size and what a fresh desktop starts with.</p></article>
+<article class="card"><img src="/icons/clock.png" width="56" height="56" alt=""><h3>Clock</h3><p>The time and the date.</p></article>
+<article class="card"><img src="/icons/monitor.png" width="56" height="56" alt=""><h3>Monitor</h3><p>Processor, memory, video memory and volume, as they are used.</p></article>
+</div></section>
+<section id="system"><h2>Under the desktop</h2>
+<div class="grid">
+<article class="card"><h3>Kernel</h3><p>Protected address spaces, copy-on-write <code>fork</code>, preemptive processes, signals, pipes, named ports and shared memory.</p></article>
+<article class="card"><h3>Strata, the file system</h3><p>A tree of checksummed blocks in which nothing is overwritten. A power cut leaves the last complete state, and a layer keeps the whole volume as it was.</p></article>
+<article class="card"><h3>Library and toolkit</h3><p>A C library with Unix names, and a toolkit for windows, menus, settings, drawing and text.</p></article>
+</div>
+</section>
+<section class="sister"><h2>Mach5, the computer it runs on</h2><p>A PowerPC 750 on a board that was never built, emulated on your Mac. Building it builds X51 too, ready to start.</p><a class="button primary" href="https://mach5.xcf.ai">Get the emulator at mach5.xcf.ai</a></section>
+</main>
+<footer><a href="https://mach5.xcf.ai">Mach5</a> · <a href="https://x51.xcf.ai">X51</a> · <a href="https://github.com/AgentiLoop/Mach5">Source on GitHub</a> · <a href="https://github.com/AgentiLoop/Mach5/issues">Report an issue</a> · <a href="https://github.com/AgentiLoop/Mach5/blob/main/LICENSE">MIT license</a></footer>
+</div>
+</body>
+</html>
