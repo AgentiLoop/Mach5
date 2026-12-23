@@ -1,15 +1,18 @@
 // HTML: from the bytes of a page to its tree of elements. Pages with mistakes in them get a
 // tree too; the most usual ones, tags that were never closed, one that is as it was meant.
 #include <ctype.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "Web.h"
+
+int pagesHaveScripts;
 
 #define DEEPEST 400         // elements in elements; what is deeper stays beside its parent
 
 // MARK: - Names
 
-typedef struct Name { struct Name *next; size_t length; char text[]; } Name;
+typedef struct Name { struct Name *next; size_t length; int isMarked; char text[]; } Name;
 
 const char *nameIn(Document *document, const char *text, size_t length) {
     uint32_t hash = 2166136261u;
@@ -23,6 +26,10 @@ const char *nameIn(Document *document, const char *text, size_t length) {
     *bucket = name;
     return name->text;
 }
+
+// Marked are the attributes that selectors ask about.
+void markName(const char *text) { ((Name *)(void *)(text - offsetof(Name, text)))->isMarked = 1; }
+static int isMarked(const char *text) { return ((const Name *)(const void *)(text - offsetof(Name, text)))->isMarked; }
 
 static const char *smallNameIn(Document *document, const char *text, size_t length) {
     char small[64];
@@ -150,6 +157,7 @@ static Node *addNode(Document *document, Node *parent, enum NodeKind kind) {
     Node *node = takeFromPool(&document->pool, sizeof *node);
     node->kind = kind;
     node->name = "";
+    node->text = kind == NodeText ? "" : NULL;
     node->parent = parent;
     if (parent) {
         node->previous = parent->last;
@@ -189,13 +197,13 @@ Node *linkAround(Node *node) {
     return node;
 }
 
-typedef struct { Document *document; Node *current, *form; int depth; } Builder;     // form: the open one, wherever its tags are
+typedef struct { Document *document; Node *current, *form; int depth, isPart; } Builder;     // form: the open one, wherever its tags are; isPart: a script has it read for somewhere in a page
 
 static void climbTo(Builder *builder, Node *node) { while (builder->current != node) { builder->current = builder->current->parent; builder->depth--; } }
 
 // Ends the nearest element of those in `closed` unless one of `limits` is around the place before.
 static int closeNearest(Builder *builder, const char *closed, const char *limits) {
-    for (Node *node = builder->current; node != builder->document->body && node != builder->document->head; node = node->parent) {
+    for (Node *node = builder->current; node->parent && node != builder->document->body && node != builder->document->head; node = node->parent) {
         if (isAmong(node->name, closed)) { climbTo(builder, node->parent); return 1; }
         if (isAmong(node->name, limits)) return 0;
     }
@@ -319,10 +327,8 @@ static void takeRefresh(Document *document, const Node *node) {
     document->nextDelay = delay > 0 ? delay : 0;
 }
 
-static void takeHeadElement(Document *document, Node *node) {
-    if (strcmp(node->name, "meta") == 0) takeRefresh(document, node);
-    if (strcmp(node->name, "title") == 0 && !*document->title && node->first && (node->parent == document->head || node->parent == document->body)) document->title = node->first->text;
-    if (strcmp(node->name, "base") == 0 && !document->base) document->base = attributeOf(node, "href");
+// The sheet that is in an element or that it leads to; NULL: none.
+static SheetSource *sheetOf(Document *document, Node *node) {
     const char *relation = attributeOf(node, "rel"), *text = NULL;
     int isLink = strcmp(node->name, "link") == 0 && relation && attributeOf(node, "href") && !attributeOf(node, "disabled");
     if (isLink) { // of the kinds it says, stylesheet but not an alternate one
@@ -332,12 +338,21 @@ static void takeHeadElement(Document *document, Node *node) {
         small[length] = 0;
         isLink = isAmong("stylesheet", small) && !isAmong("alternate", small);
     }
-    if (strcmp(node->name, "style") == 0) text = node->first ? node->first->text : "";
-    if (!isLink && !text) return;
-    SheetSource *sheet = takeFromPool(&document->pool, sizeof *sheet), **place = &document->sheets;
+    if (strcmp(node->name, "style") == 0) text = node->first && !node->first->next ? node->first->text : "";
+    if (!isLink && !text) return NULL;
+    SheetSource *sheet = takeFromPool(&document->pool, sizeof *sheet);
     sheet->text = text;
     sheet->link = node;
     sheet->media = attributeOf(node, "media");
+    return sheet;
+}
+
+static void takeHeadElement(Document *document, Node *node) {
+    if (strcmp(node->name, "meta") == 0) takeRefresh(document, node);
+    if (strcmp(node->name, "title") == 0 && !*document->title && node->first && (node->parent == document->head || node->parent == document->body)) document->title = node->first->text;
+    if (strcmp(node->name, "base") == 0 && !document->base) document->base = attributeOf(node, "href");
+    SheetSource *sheet = sheetOf(document, node), **place = &document->sheets;
+    if (!sheet) return;
     while (*place) place = &(*place)->next;
     *place = sheet;
 }
@@ -349,6 +364,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
     while (from < end && !isBlank(*from) && *from != '>' && *from != '/') from++;
     const char *tag = smallNameIn(document, name, (size_t)(from - name));
     if (isAmong(tag, "html head body")) {
+        if (builder->isPart) return readAttributes(document, NULL, from, end, &endsItself);
         if (strcmp(tag, "body") == 0 && builder->current == document->head) builder->current = document->body;
         return readAttributes(document, strcmp(tag, "html") == 0 ? document->root : strcmp(tag, "head") == 0 ? document->head : document->body, from, end, &endsItself);
     }
@@ -360,19 +376,20 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
     node->name = tag;
     from = readAttributes(document, node, from, end, &endsItself);
     if (isForm) builder->form = node;
-    addControl(document, node, builder->form);
-    if (isAmong(tag, "script style textarea title xmp iframe noembed noframes")) {
+    if (!builder->isPart) addControl(document, node, builder->form);
+    node->isSpent = builder->isPart;
+    if (isAmong(tag, "script style textarea title xmp iframe noembed noframes") || (pagesHaveScripts && strcmp(tag, "noscript") == 0)) {
         const char *close = findEndTag(from, end, tag);
         if (*from == '\n' && from < close && strcmp(tag, "textarea") == 0) from++;
         if (isAmong(tag, "textarea title")) addText(document, node, readText(document, from, close, 0));
         else if (!isAmong(tag, "iframe")) addNode(document, node, NodeText)->text = copyToPool(&document->pool, from, (size_t)(close - from));
-        takeHeadElement(document, node);
+        if (!builder->isPart) takeHeadElement(document, node);
         const char *after = close < end ? memchr(close, '>', (size_t)(end - close)) : NULL;
         return after ? after + 1 : end;
     }
     if (isAmong(tag, "area base br col embed hr img input link meta param source track wbr")) {
         fillElement(document, node);
-        takeHeadElement(document, node);
+        if (!builder->isPart) takeHeadElement(document, node);
         return from;
     }
     if (endsItself) for (Node *around = node; around; around = around->parent) if (isAmong(around->name, "svg math")) return from;
@@ -417,9 +434,12 @@ static void readTags(Builder *builder, const char *from, const char *end) {
         else if (isalpha((unsigned char)*from)) from = openTag(builder, from, end);
         else {
             int isComment = end - from >= 3 && memcmp(from, "!--", 3) == 0;
-            for (from += isComment ? 3 : 0; from < end; from++) {
+            const char *start = from += isComment ? 3 : 0;
+            for (; from < end; from++) {
                 if (*from == '>' && (!isComment || (from[-1] == '-' && from[-2] == '-'))) break;
             }
+            if (isComment && pagesHaveScripts && builder->current != builder->document->head) // for scripts, which find places in a page by them
+                addNode(builder->document, builder->current, NodeText)->comment = copyToPool(&builder->document->pool, start, from - start >= 2 ? (size_t)(from - start - 2) : 0);
             if (from < end) from++;
         }
     }
@@ -465,6 +485,225 @@ static Buffer inUtf8(const char *bytes, size_t length, const char *charset) {
     return text;
 }
 
+// MARK: - Changes, which scripts make
+//
+// What is taken out stays in the document's memory: a script may still have it.
+
+Node *makeElement(Document *document, const char *name) {
+    Node *node = addNode(document, NULL, NodeElement);
+    node->name = nameIn(document, name, strlen(name));
+    return node;
+}
+Node *makeText(Document *document, const char *text) {
+    Node *node = addNode(document, NULL, NodeText);
+    node->text = splitLetters(document, copyToPool(&document->pool, text, strlen(text)));
+    return node;
+}
+Node *makeComment(Document *document, const char *text) {
+    Node *node = addNode(document, NULL, NodeText);
+    node->comment = copyToPool(&document->pool, text, strlen(text));
+    return node;
+}
+
+int isEmptyNode(const Node *node) { return node->kind == NodeText && !node->text[strspn(node->text, " \n\t\r\f")]; }
+
+int isInDocument(const Document *document, const Node *node) {
+    while (node->parent) node = node->parent;
+    return node == document->root;
+}
+
+// Styles of this one, what is in it and what comes after it may be others now.
+void noteStyles(Document *document, Node *node) {
+    document->version++;
+    if (document->wantsStyles == ChangedAll) return;
+    for (const Node *around = node; around; around = around->parent) if (around->isChanged) return;
+    if (document->changedCount == CHANGED_LIMIT) { document->wantsStyles = ChangedAll; return; }
+    node->isChanged = 1;
+    document->changed[document->changedCount++] = node;
+    document->wantsStyles = ChangedSome;
+}
+
+// Something about its layout, or nothing but what scripts see.
+static void noteLayout(Document *document) { document->version++; document->wantsLayout = 1; }
+
+static int isSheetNode(const Node *node) { return isAmong(node->name, "style link title base"); }
+
+// `node` with all that is in it comes to, or leaves, a place in the page.
+static void noteMove(Document *document, Node *parent, Node *node, int isComing) {
+    document->version++;
+    if (!isInDocument(document, parent)) return;
+    document->wantsLayout = 1;
+    for (Node *part = node; part; part = nodeAfter(part, node)) {
+        if (part->kind != NodeElement) continue;
+        if (isSheetNode(part)) document->hasMovedSheets = 1;
+        if (isAmong(part->name, "input textarea select button option")) document->hasMovedControls = 1;
+        if (isComing && strcmp(part->name, "script") == 0 && !part->isSpent) document->hasNewScripts = 1;
+        if (!isComing) part->isChanged = 0;
+    }
+    if (isSheetNode(parent)) document->hasMovedSheets = 1;
+    if (strcmp(parent->name, "option") == 0) document->hasMovedControls = 1;
+    if (document->hasLastRules) noteStyles(document, parent);
+    else if (isComing) {
+        // Many that are put in one after another are one change, as styles are made for all that follow.
+        if (node->previous && node->previous->isChanged) return;
+        noteStyles(document, node);
+    } else if (node->next) noteStyles(document, node->next);
+}
+
+void removeNode(Document *document, Node *node) {
+    Node *parent = node->parent;
+    if (!parent) return;
+    if (node->previous) node->previous->next = node->next; else parent->first = node->next;
+    if (node->next) node->next->previous = node->previous; else parent->last = node->previous;
+    for (int index = 0; index < document->changedCount; index++) { // one that goes is not styled with the rest any more
+        const Node *around = document->changed[index];
+        while (around && around != node) around = around->parent;
+        if (!around) continue;
+        document->changed[index]->isChanged = 0;
+        // What came after it was meant too.
+        if (document->changed[index] == node && node->next) { node->next->isChanged = 1; document->changed[index] = node->next; }
+        else document->changed[index--] = document->changed[--document->changedCount];
+    }
+    noteMove(document, parent, node, 0);
+    node->parent = node->previous = node->next = NULL;
+}
+
+void insertNode(Document *document, Node *parent, Node *node, Node *before) {
+    if (before == node) before = node->next;
+    removeNode(document, node);
+    node->parent = parent;
+    node->next = before;
+    node->previous = before ? before->previous : parent->last;
+    if (node->previous) node->previous->next = node; else parent->first = node;
+    if (before) before->previous = node; else parent->last = node;
+    noteMove(document, parent, node, 1);
+}
+
+void changeText(Document *document, Node *node, const char *text, size_t length) {
+    const char *copy = copyToPool(&document->pool, text, length);
+    if (node->comment) { node->comment = copy; return; }
+    node->text = splitLetters(document, copy);
+    if (!node->parent) return;
+    noteLayout(document);
+    if (isSheetNode(node->parent)) document->hasMovedSheets = 1;
+    if (isAmong(node->parent->name, "option textarea")) document->hasMovedControls = 1;
+}
+
+void changeAttribute(Document *document, Node *node, const char *name, const char *value) {
+    static const char looks[] = "style class id hidden href open disabled checked selected type width height align valign bgcolor color text size face border cellpadding cellspacing nowrap clear required readonly start colspan rowspan";
+    const char *before = attributeOf(node, name);
+    if (before == value || (before && value && strcmp(before, value) == 0)) return;
+    if (strcmp(name, "id") == 0) node->identity = NULL;
+    if (strcmp(name, "class") == 0) node->classCount = 0;
+    setAttribute(document, node, name, value);
+    document->version++;
+    if (isAmong(name, "src srcset sizes data-src media")) node->hasChosenImage = 0;
+    if (!isInDocument(document, node)) return;
+    if (isAmong(name, looks) || isMarked(nameIn(document, name, strlen(name)))) noteStyles(document, node);
+    if (isAmong(name, "src srcset sizes rows cols placeholder alt value label data-src")) document->wantsLayout = 1;
+    if (isAmong(node->name, "style link")) document->hasMovedSheets = 1;
+    if (node->control || strcmp(node->name, "option") == 0) document->hasMovedControls = 1;
+}
+
+Node *readPart(Document *document, const char *html, size_t length) {
+    Node *part = makeElement(document, "#document-fragment");
+    Builder builder = { document, part, NULL, 0, 1 };
+    readTags(&builder, html, html + length);
+    return part;
+}
+
+Node *copyNode(Document *document, const Node *node, int isDeep) {
+    Node *copy = addNode(document, NULL, node->kind);
+    copy->name = node->name;
+    copy->text = node->text;
+    copy->comment = node->comment;
+    copy->isSpent = node->isSpent;
+    for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next) addAttribute(document, copy, attribute->name, attribute->value);
+    if (node->contents) copy->contents = copyNode(document, node->contents, 1);
+    if (isDeep) for (const Node *child = node->first; child; child = child->next) {
+        Node *inside = copyNode(document, child, 1);
+        inside->parent = copy;
+        inside->previous = copy->last;
+        if (copy->last) copy->last->next = inside; else copy->first = inside;
+        copy->last = inside;
+    }
+    return copy;
+}
+
+// Sheets in the order their elements have now; those that were read already stay as they are.
+void renewSheets(Document *document) {
+    SheetSource *old = document->sheets, *list = NULL, **end = &list;
+    document->hasMovedSheets = 0;
+    document->hasOtherSheets = 1;
+    document->wantsStyles = ChangedAll;
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
+        if (!isAmong(node->name, "style link")) { if (strcmp(node->name, "title") == 0 && node->parent == document->head) document->title = node->first ? node->first->text : ""; continue; }
+        Buffer text = { 0 };
+        addToBuffer(&text, "", 0);
+        if (*node->name == 's') for (const Node *part = node->first; part; part = part->next) addToBuffer(&text, part->text ? part->text : "", part->text ? strlen(part->text) : 0);
+        if (node->addedRules) addToBuffer(&text, node->addedRules, strlen(node->addedRules));
+        SheetSource **first = &old, **place = &old;     // the imports of one are in front of it
+        for (; *place && (*place)->link != node; place = &(*place)->next) if ((*place)->link) first = &(*place)->next;
+        SheetSource *found = *place, *wanted = sheetOf(document, node);
+        int isSame = found && wanted && (*node->name == 's' ? strcmp(found->text ? found->text : "", text.bytes) == 0 : !found->address || !found->reference || strcmp(found->reference, attributeOf(node, "href")) == 0);
+        if (isSame) {
+            found->media = attributeOf(node, "media");
+            found->isOff = node->isOff;
+            *end = *first == found ? found : *first;
+            *first = found->next;
+            end = &found->next;
+            *end = NULL;
+        } else if (wanted) {
+            if (*node->name == 's') wanted->text = copyToPool(&document->pool, text.bytes, text.length);
+            wanted->isOff = node->isOff;
+            *end = wanted;
+            end = &wanted->next;
+        }
+        freeBuffer(&text);
+    }
+    document->sheets = list;
+    for (SheetSource *sheet = list; sheet; sheet = sheet->next) if (sheet->text && sheet->link && !sheet->hasImports) findImports(document, sheet);
+}
+
+static void addEscaped(Buffer *text, const char *added, int isAttribute) {
+    for (; *added; added++) {
+        if (*added == '&') addToBuffer(text, "&amp;", 5);
+        else if (*added == '\xC2' && added[1] == '\xA0') { addToBuffer(text, "&nbsp;", 6); added++; }
+        else if (*added == '"' && isAttribute) addToBuffer(text, "&quot;", 6);
+        else if (*added == '<' && !isAttribute) addToBuffer(text, "&lt;", 4);
+        else if (*added == '>' && !isAttribute) addToBuffer(text, "&gt;", 4);
+        else addToBuffer(text, added, 1);
+    }
+}
+
+static void writeAttributes(const Attribute *attribute, Buffer *text) { // they are kept from the last to the first
+    if (!attribute) return;
+    writeAttributes(attribute->next, text);
+    addToBuffer(text, " ", 1);
+    addToBuffer(text, attribute->name, strlen(attribute->name));
+    addToBuffer(text, "=\"", 2);
+    addEscaped(text, attribute->value, 1);
+    addToBuffer(text, "\"", 1);
+}
+
+void writeHtml(const Node *node, int isInside, Buffer *text) {
+    if (node->comment) { addToBuffer(text, "<!--", 4); addToBuffer(text, node->comment, strlen(node->comment)); addToBuffer(text, "-->", 3); return; }
+    if (node->kind == NodeText) {
+        if (node->parent && isAmong(node->parent->name, "script style xmp noembed noframes noscript")) addToBuffer(text, node->text, strlen(node->text)); else addEscaped(text, node->text, 0);
+        return;
+    }
+    int isTag = !isInside && node->name[0] != '#';
+    if (isTag) {
+        addToBuffer(text, "<", 1);
+        addToBuffer(text, node->name, strlen(node->name));
+        writeAttributes(node->attributes, text);
+        addToBuffer(text, ">", 1);
+    }
+    if (isAmong(node->name, "area base br col embed hr img input link meta param source track wbr")) return;
+    for (const Node *child = node->contents ? node->contents->first : node->first; child; child = child->next) writeHtml(child, 0, text);
+    if (isTag) { addToBuffer(text, "</", 2); addToBuffer(text, node->name, strlen(node->name)); addToBuffer(text, ">", 1); }
+}
+
 // MARK: - Whole documents
 
 static Document *startDocument(void) {
@@ -480,7 +719,7 @@ static Document *startDocument(void) {
 
 Document *readDocument(const char *bytes, size_t length, const char *charset) {
     Document *document = startDocument();
-    Builder builder = { document, document->head, NULL, 0 };
+    Builder builder = { document, document->head, NULL, 0, 0 };
     Buffer text = inUtf8(bytes, length, charset);
     readTags(&builder, text.bytes, text.bytes + text.length);
     freeBuffer(&text);
@@ -500,6 +739,8 @@ Document *readPlainText(const char *bytes, size_t length, const char *title) {
 
 void freeDocument(Document *document) {
     if (!document) return;
+    forgetStyles(document);
+    emptyPool(&document->sheetPool);
     freeImages(document);
     freeControls(document);
     emptyPool(&document->layoutPool);

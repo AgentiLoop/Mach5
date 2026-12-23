@@ -42,10 +42,9 @@ static const char *textIn(Document *document, Node *node) {
     return copy;
 }
 
-void addControl(Document *document, Node *node, Node *form) {
-    if (!isAmong(node->name, "input textarea select button option")) return;
+static Control *makeControl(Document *document, Node *node, Node *form) {
     const char *type = attributeOf(node, "type"), *size = attributeOf(node, "size");
-    Control *control = node->control = takeFromPool(&document->pool, sizeof *control), **place = &document->controls;
+    Control *control = node->control = takeFromPool(&document->pool, sizeof *control);
     control->node = node;
     control->form = form;
     if (hasName(node, "textarea")) control->kind = ControlArea;
@@ -57,6 +56,12 @@ void addControl(Document *document, Node *node, Node *form) {
         control->rows = rows > 1 ? (rows > 100 ? 100 : rows) : control->isMultiple ? 4 : 0;
     } else if (hasName(node, "button")) control->kind = type && isSameWord(type, "button") ? ControlPush : type && isSameWord(type, "reset") ? ControlReset : ControlSend;
     else control->kind = kindOfInput(type);
+    return control;
+}
+
+void addControl(Document *document, Node *node, Node *form) {
+    if (!isAmong(node->name, "input textarea select button option")) return;
+    Control *control = makeControl(document, node, form), **place = &document->controls;
     // The last one is looked for from the last document's: there can be thousands.
     static Document *last;
     static Control **end;
@@ -84,25 +89,84 @@ static void settleChoice(Control *choice) {
     if (!chosen && first && !choice->rows) first->isOn = 1;
 }
 
+static void finishControl(Document *document, Control *control) {
+    const char *value = attributeOf(control->node, "value");
+    if (control->kind == ControlOption) {
+        const Node *around = control->node->parent;
+        while (around && !hasName(around, "select")) around = around->parent;
+        control->owner = around ? around->control : NULL;
+        const char *label = attributeOf(control->node, "label");
+        control->label = label && *label ? label : textIn(document, control->node);
+    } else if (control->kind == ControlArea) control->label = control->node->first && control->node->first->text ? control->node->first->text : "";
+    else control->label = value ? value : control->kind == ControlCheck || control->kind == ControlRadio ? "on" : "";
+    setToStart(control);
+}
+
 void finishControls(Document *document) {
-    for (Control *control = document->controls; control; control = control->next) {
-        const char *value = attributeOf(control->node, "value");
-        if (control->kind == ControlOption) {
-            const Node *around = control->node->parent;
-            while (around && !hasName(around, "select")) around = around->parent;
-            control->owner = around ? around->control : NULL;
-            const char *label = attributeOf(control->node, "label");
-            control->label = label && *label ? label : textIn(document, control->node);
-        } else if (control->kind == ControlArea) control->label = control->node->first && control->node->first->text ? control->node->first->text : "";
-        else control->label = value ? value : control->kind == ControlCheck || control->kind == ControlRadio ? "on" : "";
-        setToStart(control);
-    }
+    for (Control *control = document->controls; control; control = control->next) finishControl(document, control);
     for (Control *control = document->controls; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
 }
 
 void freeControls(Document *document) {
-    for (Control *control = document->controls; control; control = control->next) { freeBuffer(&control->value); freeBuffer(&control->before); }
-    document->controls = NULL;
+    for (int isLoose = 0; isLoose < 2; isLoose++)
+        for (Control *control = isLoose ? document->looseControls : document->controls; control; control = control->next) { freeBuffer(&control->value); freeBuffer(&control->before); }
+    document->controls = document->looseControls = NULL;
+}
+
+void setControlValue(Control *control, const char *text) { if (strcmp(control->value.bytes ? control->value.bytes : "", text) != 0) setValue(control, text); }
+
+Control *controlOf(Document *document, Node *node) {
+    if (node->control || !isAmong(node->name, "input textarea select button option")) return node->control;
+    Control *control = makeControl(document, node, NULL);
+    control->next = document->looseControls;
+    document->looseControls = control;
+    finishControl(document, control);
+    return control;
+}
+
+void renewControls(Document *document) {
+    Control *before = document->controls, **last = &before, **end = &document->controls;
+    document->hasMovedControls = 0;
+    while (*last) last = &(*last)->next;
+    *last = document->looseControls;
+    for (Control *control = before; control; control = control->next) control->isListed = 0;
+    // Their order is that of the elements, so the options of a choice follow it.
+    Control *all = NULL;
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
+        Control *control = node->control;
+        if (!isAmong(node->name, "input textarea select button option")) continue;
+        document->looseControls = NULL;
+        if (!control) control = controlOf(document, node);
+        const char *started = control->label, *label = attributeOf(node, "label"), *value = attributeOf(node, "value");
+        Node *form = node->parent, *choice = node->parent;
+        while (form && !hasName(form, "form")) form = form->parent;
+        while (choice && !hasName(choice, "select")) choice = choice->parent;
+        if (form || !control->form || !isInDocument(document, control->form)) control->form = form;     // where tags are mixed up it is one it is not in
+        control->owner = control->kind == ControlOption && choice ? controlOf(document, choice) : NULL;
+        if (hasName(node, "input")) { // it may have become another kind
+            const char *type = attributeOf(node, "type");
+            control->kind = kindOfInput(type);
+            if (value && strcmp(value, started) != 0) { if (strcmp(control->value.bytes, started) == 0) setValue(control, value); control->label = value; }
+        }
+        if (control->kind == ControlOption) {
+            control->label = label && *label ? label : textIn(document, node);
+            setControlValue(control, value ? value : control->label);
+        }
+        if (control->kind == ControlArea && !control->canUndo && strcmp(control->value.bytes, started) == 0) {
+            const char *text = node->first && node->first->text ? node->first->text : "";
+            if (strcmp(text, started) != 0) { control->label = text; setValue(control, text); }
+        }
+        control->isListed = 1;
+        *end = control;     // the old list is not needed for finding any
+        end = &control->nextListed;
+        if (!all) all = control;
+    }
+    document->looseControls = NULL;
+    for (Control *control = before, *next; control; control = next) { next = control->next; if (!control->isListed) { control->next = document->looseControls; document->looseControls = control; } }
+    *end = NULL;
+    for (Control *control = all; control; control = control->nextListed) control->next = control->nextListed;
+    document->controls = all;
+    for (Control *control = all; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
 }
 
 int isField(const Node *node) {

@@ -71,7 +71,7 @@ static const struct { const char *name, *usual; } aliases[] = {
 
 typedef struct Declaration { enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
 
-enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly };
+enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly, TestScope };
 typedef struct Test {
     enum TestKind kind;
     const char *name, *value;
@@ -90,10 +90,12 @@ static struct { // for the document whose styles are being made
     double width, height, rootSize;
     Rule *rules[RULE_BUCKETS], *others;
     int ruleCount, isUsual;
+    Pool *pool;             // where what is made now belongs
+    const Node *scope;      // that a script looks in
     const char *base;       // where the sheet that is read is, or the one a declaration was in
 } sheet;
 
-static void *take(size_t byteCount) { return takeFromPool(&sheet.document->stylePool, byteCount); }
+static void *take(size_t byteCount) { return takeFromPool(sheet.pool, byteCount); }
 static Rule **bucketOf(const char *name) { uintptr_t number = (uintptr_t)name >> 4; return &sheet.rules[(number ^ number >> 8) % RULE_BUCKETS]; }
 
 // MARK: - Going through text
@@ -200,9 +202,11 @@ static int readPseudo(Selector *selector, const char **from, const char *end, in
     if (isAmong(name, "before after")) { selector->generated = *name == 'b' ? 1 : 2; *weight += 1; return 1; }
     if (isPart) return 0;
     *weight += 0x100;
+    if (!sheet.isUsual && isAmong(name, "empty last-child last-of-type only-child only-of-type nth-last-child nth-last-of-type")) sheet.document->hasLastRules = 1;
     if (isAmong(name, "link any-link")) addTest(selector, TestLink);
     else if (isAmong(name, "root")) addTest(selector, TestRoot);
     else if (isAmong(name, "empty")) addTest(selector, TestEmpty);
+    else if (isAmong(name, "scope")) addTest(selector, TestScope);
     else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual) sheet.document->hasCheckRules = 1; }
     else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);
     else if (isAmong(name, "enabled")) addTest(selector, TestEnabled);
@@ -234,6 +238,7 @@ static int readAttributeTest(Selector *selector, const char *from, const char *e
     char *name = smallCopy(start, from);
     Test *test = addTest(selector, TestPresent);
     test->name = nameIn(sheet.document, name, strlen(name));
+    if (!sheet.isUsual) markName(test->name);
     from = skipBlanks(from, end);
     if (from == end) return 1;
     static const char marks[] = "=~|^$*";
@@ -246,7 +251,7 @@ static int readAttributeTest(Selector *selector, const char *from, const char *e
     const char *to = end;
     if (from < end && (*from == '"' || *from == '\'')) { to = skipPiece(from, end) - 1; from++; }
     else { to = from; while (to < end && !isBlank(*to)) to++; }
-    test->value = to > from ? copyToPool(&sheet.document->stylePool, from, (size_t)(to - from)) : "";
+    test->value = to > from ? copyToPool(sheet.pool, from, (size_t)(to - from)) : "";
     return 1;
 }
 
@@ -340,9 +345,10 @@ static int passes(const Node *node, const Test *test) {
         }
     }
     switch (test->kind) {
+    case TestScope: return sheet.scope ? node == sheet.scope : !node->parent;
     case TestLink: return strcmp(node->name, "a") == 0 && attributeOf(node, "href");
     case TestRoot: return !node->parent;
-    case TestEmpty: return !node->first;
+    case TestEmpty: for (const Node *child = node->first; child; child = child->next) if (!child->comment) return 0; return 1;
     case TestChecked: return node->control && node->control->isOn;
     case TestDisabled: return node->control ? isDisabled(node) : attributeOf(node, "disabled") != NULL;
     case TestEnabled: return node->control && !isDisabled(node);
@@ -580,7 +586,7 @@ static int splitWords(const char *value, char *words[WORD_LIMIT], int splitsSlas
             value = skipPiece(value, end);
             if (value[-1] == ')' && strncmp(from, "url(", 4) == 0) break;    // the next may follow without a space
         }
-        words[count++] = copyToPool(&sheet.document->stylePool, from, (size_t)(value - from));
+        words[count++] = copyToPool(sheet.pool, from, (size_t)(value - from));
     }
     return count;
 }
@@ -729,7 +735,7 @@ static const Gradient *readGradient(const char *word, double fontSize) {
         const char *comma = findOutside(from, end, ",");
         char *words[WORD_LIMIT];
         uint32_t color;
-        int count = splitWords(copyToPool(&sheet.document->stylePool, from, (size_t)(comma - from)), words, 0), at = 0;
+        int count = splitWords(copyToPool(sheet.pool, from, (size_t)(comma - from)), words, 0), at = 0;
         from = comma + 1;
         if (!count) continue;
         while (at < count && !readColor(words[at], &color)) at++;
@@ -764,7 +770,7 @@ static const char *addressIn(const char *word) {
     while (from < to && isBlank(*from)) from++;
     while (to > from && isBlank(to[-1])) to--;
     if (to - from >= 2 && (*from == '"' || *from == '\'') && to[-1] == *from) { from++; to--; }
-    return to > from ? copyToPool(&sheet.document->stylePool, from, (size_t)(to - from)) : NULL;
+    return to > from ? copyToPool(sheet.pool, from, (size_t)(to - from)) : NULL;
 }
 
 // Where something is in the room it has: "center", "right 10px top", "20% 5px".
@@ -811,7 +817,7 @@ static const Backdrop noBackdrop = { .size = { { 0, 0, 1 }, { 0, 0, 1 } }, .repe
 // The first part of a value with several, separated by commas.
 static const char *firstPart(const char *value) {
     const char *end = value + strlen(value), *comma = findOutside(value, end, ",");
-    return comma < end ? copyToPool(&sheet.document->stylePool, value, (size_t)(comma - value)) : value;
+    return comma < end ? copyToPool(sheet.pool, value, (size_t)(comma - value)) : value;
 }
 
 static void setBackground(Style *style, const char *value) {
@@ -822,10 +828,10 @@ static void setBackground(Style *style, const char *value) {
         char *words[WORD_LIMIT], *place[WORD_LIMIT], *size[WORD_LIMIT];
         const char *slash = findOutside(from, comma, "/");
         Backdrop backdrop = noBackdrop;
-        int count = splitWords(copyToPool(&sheet.document->stylePool, from, (size_t)(slash - from)), words, 0), before = count, placeCount = 0, sizeCount = 0;
+        int count = splitWords(copyToPool(sheet.pool, from, (size_t)(slash - from)), words, 0), before = count, placeCount = 0, sizeCount = 0;
         if (slash < comma) {
             char *more[WORD_LIMIT];
-            int moreCount = splitWords(copyToPool(&sheet.document->stylePool, slash + 1, (size_t)(comma - slash - 1)), more, 0);
+            int moreCount = splitWords(copyToPool(sheet.pool, slash + 1, (size_t)(comma - slash - 1)), more, 0);
             for (int index = 0; index < moreCount && count < WORD_LIMIT; index++) words[count++] = more[index];
         }
         for (int index = 0; index < count; index++) {
@@ -928,7 +934,7 @@ static void readTracks(Tracks *tracks, const char *value, double fontSize, int d
         const char *start = from;
         while (from < end && !isBlank(*from)) from = skipPiece(from, end);
         if (from == start || *start == '[') continue;
-        char *word = copyToPool(&sheet.document->stylePool, start, (size_t)(from - start)), *inside = strchr(word, '(');
+        char *word = copyToPool(sheet.pool, start, (size_t)(from - start)), *inside = strchr(word, '(');
         Track track = { { 0, 0, 1 }, { 0, 0, 1 }, 0, RepeatOnce };
         if (inside && (strncmp(word, "repeat(", 7) == 0 || strncmp(word, "minmax(", 7) == 0)) {
             char *last = word + strlen(word) - 1, *comma = (char *)findOutside(++inside, last, ",");
@@ -974,7 +980,7 @@ static void setLines(Lines *lines, const char *value) { // 1 / 3, or 2 / span 2
 
 static void setTemplate(Style *style, const char *value) { // rows / columns, or the names of the parts / columns
     const char *end = value + strlen(value), *slash = findOutside(value, end, "/");
-    char *rows = copyToPool(&sheet.document->stylePool, value, (size_t)(slash - value));
+    char *rows = copyToPool(sheet.pool, value, (size_t)(slash - value));
     style->areas = strpbrk(rows, "\"'") ? rows : NULL;
     setTracks(&style->rows, style->areas ? "none" : rows, style->font.size);
     setTracks(&style->columns, slash < end ? slash + 1 : "none", style->font.size);
@@ -994,13 +1000,13 @@ static void setShift(Style *style, const char *value) { // only the moves
         const char *open = strchr(place, '(');
         if (!open) return;
         const char *close = skipPiece(open, open + strlen(open)) - 1, *comma = findOutside(open + 1, close, ","), *second = skipBlanks(comma < close ? comma + 1 : close, close);
-        char *first = copyToPool(&sheet.document->stylePool, skipBlanks(open + 1, comma), (size_t)(comma - skipBlanks(open + 1, comma)));
+        char *first = copyToPool(sheet.pool, skipBlanks(open + 1, comma), (size_t)(comma - skipBlanks(open + 1, comma)));
         char axis = place[9];
         if (axis == 'Y') readLength(first, style->font.size, &style->shift[1]);
         else if (axis != 'Z') {
             readLength(first, style->font.size, &style->shift[0]);
             const char *third = findOutside(second, close, ",");
-            if (second < close) readLength(copyToPool(&sheet.document->stylePool, second, (size_t)(third - second)), style->font.size, &style->shift[1]);
+            if (second < close) readLength(copyToPool(sheet.pool, second, (size_t)(third - second)), style->font.size, &style->shift[1]);
         }
         place = close;
     }
@@ -1126,7 +1132,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; style->level = atoi(value); break;
     case PropertyTransform: setShift(style, value); break;
-    case PropertyContent: style->content = copyToPool(&sheet.document->stylePool, value, strlen(value)); break;
+    case PropertyContent: style->content = copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyBorderCollapse: style->collapsesBorders = strcmp(value, "collapse") == 0; break;
     case PropertyBorderSpacing: { Length across = { 0, 0, 0 }, down = across; setTwoLengths(&across, &down, value, size); style->spacing[0] = across.pixels; style->spacing[1] = down.pixels; break; }
     case PropertyFlexDirection: case PropertyFlexWrap: case PropertyFlexFlow: setFlow(style, value); break;
@@ -1148,7 +1154,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyColumnGap: case PropertyGridColumnGap: readLength(value, size, &style->gap[0]); break;
     case PropertyRowGap: case PropertyGridRowGap: readLength(value, size, &style->gap[1]); break;
     case PropertyGridTemplate: setTemplate(style, value); break;
-    case PropertyGridTemplateAreas: style->areas = strpbrk(value, "\"'") ? copyToPool(&sheet.document->stylePool, value, strlen(value)) : NULL; break;
+    case PropertyGridTemplateAreas: style->areas = strpbrk(value, "\"'") ? copyToPool(sheet.pool, value, strlen(value)) : NULL; break;
     case PropertyGridTemplateColumns: setTracks(&style->columns, value, size); break;
     case PropertyGridTemplateRows: setTracks(&style->rows, value, size); break;
     case PropertyGridArea: setArea(style, value); break;
@@ -1205,7 +1211,7 @@ static Declaration *readDeclarations(const char *from, const char *end) {
                 declaration->isImportant = isImportant;
                 // Words of CSS are the same in capitals; names of its variables are not.
                 int keepsCase = isCustom || declaration->property == PropertyContent || strncmp(name, "grid", 4) == 0 || findOutside(value, valueEnd, "-") < valueEnd || memchr(value, '(', (size_t)(valueEnd - value)) != NULL;
-                declaration->value = withoutNotes(keepsCase ? copyToPool(&sheet.document->stylePool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd));
+                declaration->value = withoutNotes(keepsCase ? copyToPool(sheet.pool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd));
                 place = &declaration->next;
             }
         }
@@ -1284,6 +1290,7 @@ static int mediaHolds(const char *from, const char *end) {
 
 void findImports(Document *document, SheetSource *sheet) {
     const char *from = sheet->text, *end = from + strlen(from), *base = sheet->address ? sheet->address : document->address;
+    sheet->hasImports = 1;
     while (from && base && sheet->depth < IMPORT_DEPTH && (from = skipBlanks(from, end)) < end) {
         if (*from == ';') { from++; continue; }
         if (strncmp(from, "@charset", 8) != 0 && strncmp(from, "@layer", 6) != 0 && strncmp(from, "@import", 7) != 0) return;   // they come first or not at all
@@ -1461,7 +1468,7 @@ static void addHints(const Node *node) {
         if (border && *border && *border != '0') addToBuffer(&text, "border:1px solid #8a93a3;", 25);
         if (align && isAmong(align, "top middle bottom baseline") && !attributeOf(node, "valign")) { snprintf(written, sizeof written, "vertical-align:%s;", align); addToBuffer(&text, written, strlen(written)); }
     }
-    if (text.length) { const char *kept = copyToPool(&sheet.document->stylePool, text.bytes, text.length); addFound(readDeclarations(kept, kept + text.length), 0xFFFFFF, 0); }
+    if (text.length) { const char *kept = copyToPool(sheet.pool, text.bytes, text.length); addFound(readDeclarations(kept, kept + text.length), 0xFFFFFF, 0); }
     freeBuffer(&text);
 }
 
@@ -1489,7 +1496,7 @@ static int fillVariables(const char *value, const Customs *customs, Buffer *fill
             if (comma >= close - 1) return 0;
             filled->length = length;
             const char *otherwise = skipBlanks(comma + 1, close - 1);
-            if (!fillVariables(copyToPool(&sheet.document->stylePool, otherwise, (size_t)(close - 1 - otherwise)), customs, filled, depth + 1)) return 0;
+            if (!fillVariables(copyToPool(sheet.pool, otherwise, (size_t)(close - 1 - otherwise)), customs, filled, depth + 1)) return 0;
         }
         place = close;
     }
@@ -1563,7 +1570,7 @@ static const char *readContent(const char *value, const Node *node) {
         }
         value = next;
     }
-    const char *copy = copyToPool(&sheet.document->stylePool, text.bytes, text.length);
+    const char *copy = copyToPool(sheet.pool, text.bytes, text.length);
     freeBuffer(&text);
     return copy;
 }
@@ -1606,29 +1613,165 @@ static void styleNode(Node *node) {
 }
 
 void restyleFrom(Document *document, Node *changed, double width, double height) {
-    if (sheet.document != document || sheet.width != width || sheet.height != height || !changed->parent) { styleDocument(document, width, height); return; }
+    if (sheet.document != document || sheet.width != width || sheet.height != height || !changed->parent || document->hasOtherSheets || document->stylePool.pieceCount > document->stylePieces * 3 + 64) { styleDocument(document, width, height); return; }
     // Selectors only look up and to what is before, so nothing else can be another now.
     for (Node *top = changed; top; top = top->next) for (Node *node = top; node; node = nodeAfter(node, top)) styleNode(node);
 }
 
-void styleDocument(Document *document, double width, double height) {
-    emptyPool(&document->stylePool);
+static void readAllSheets(Document *document, double width, double height) {
+    emptyPool(&document->sheetPool);
     memset(&sheet, 0, sizeof sheet);
-    document->hasCheckRules = 0;
+    document->hasCheckRules = document->hasLastRules = document->hasOtherSheets = 0;
     sheet.document = document;
     sheet.width = width;
     sheet.height = height;
     sheet.rootSize = 16;
+    sheet.pool = &document->sheetPool;
     sheet.isUsual = 1;
     readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
     sheet.isUsual = 0;
     for (SheetSource *source = document->sheets; source; source = source->next) {
         const char *media = source->media;
-        if (source->text && (!media || mediaHolds(media, media + strlen(media)))) {
+        if (source->text && !source->isOff && (!media || mediaHolds(media, media + strlen(media)))) {
             sheet.base = source->address;
             readSheet(source->text, source->text + strlen(source->text), 0);
         }
     }
     sheet.base = NULL;
+}
+
+void styleDocument(Document *document, double width, double height) {
+    if (sheet.document != document || sheet.width != width || sheet.height != height || document->hasOtherSheets) readAllSheets(document, width, height);
+    emptyPool(&document->stylePool);
+    sheet.pool = &document->stylePool;
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) styleNode(node);
+    document->stylePieces = document->stylePool.pieceCount;
+}
+
+int updateStyles(Document *document, double width, double height) {
+    int isOther = document->wantsLayout || document->hasMovedSheets || document->hasMovedControls || document->wantsStyles != ChangedNothing;
+    if (document->hasMovedSheets) renewSheets(document);
+    if (document->hasMovedControls) renewControls(document);
+    int hasAll = document->wantsStyles == ChangedAll;
+    for (int index = 0; index < document->changedCount; index++) {
+        document->changed[index]->isChanged = 0;
+        if (!hasAll) restyleFrom(document, document->changed[index], width, height);
+    }
+    if (hasAll) styleDocument(document, width, height);
+    document->changedCount = document->wantsLayout = 0;
+    document->wantsStyles = ChangedNothing;
+    return isOther;
+}
+
+void forgetStyles(const Document *document) { if (sheet.document == document) memset(&sheet, 0, sizeof sheet); }
+
+// MARK: - Looking for elements
+
+struct Query { Pool pool; SelectorList *list; };
+
+Query *readQuery(Document *document, const char *text) {
+    Query *query = calloc(1, sizeof *query);
+    Pool *before = sheet.pool;
+    Document *styled = sheet.document;
+    if (!query) return NULL;
+    const char *end = text + strlen(text);
+    int parts = 1, count = 0, wasUsual = sheet.isUsual;
+    sheet.document = document;      // whose names they are
+    sheet.pool = &query->pool;
+    sheet.isUsual = 1;              // it says nothing about the document's sheets
+    query->list = readSelectors(text, end);
+    for (const char *from = text; (from = findOutside(from, end, ",")) < end; from++) parts++;
+    for (SelectorList *one = query->list; one; one = one->next) count++;
+    sheet.document = styled;
+    sheet.pool = before;
+    sheet.isUsual = wasUsual;
+    static const char *const never[] = { ":hover", ":focus", ":active", ":target", ":valid", ":invalid", ":visited", ":indeterminate", ":placeholder-shown", ":autofill", ":-webkit-", ":-moz-", ":has(", "::", ":lang(", ":modal", ":fullscreen", ":default", ":optional", ":popover-open", ":defined" };
+    for (size_t index = 0; count < parts && index < sizeof never / sizeof never[0]; index++) if (strstr(text, never[index])) return query;  // as if nothing were so
+    if (count < parts) { freeQuery(query); return NULL; }
+    return query;
+}
+
+int answersQuery(const Node *node, const Query *query, const Node *scope) {
+    sheet.scope = scope;
+    if (node->kind != NodeElement || node->name[0] == '#') return 0;
+    for (const SelectorList *one = query->list; one; one = one->next) if (matches(node, one->selector)) return 1;
+    return 0;
+}
+
+void freeQuery(Query *query) { if (query) emptyPool(&query->pool); free(query); }
+
+// What scripts can ask about a style. The width and height are for the layout to say.
+static void addLength(Buffer *text, Length length) {
+    char written[64] = "auto";
+    if (!length.isAuto) snprintf(written, sizeof written, length.percent != 0 ? "%g%%" : "%gpx", length.percent != 0 ? length.percent : length.pixels);
+    addToBuffer(text, written, strlen(written));
+}
+static void addColor(Buffer *text, uint32_t color) {
+    char written[64];
+    unsigned alpha = color >> 24;
+    if (alpha == 255) snprintf(written, sizeof written, "rgb(%u, %u, %u)", color >> 16 & 255, color >> 8 & 255, color & 255);
+    else snprintf(written, sizeof written, "rgba(%u, %u, %u, %g)", color >> 16 & 255, color >> 8 & 255, color & 255, (double)(int)(alpha / 255.0 * 1000 + 0.5) / 1000);
+    addToBuffer(text, written, strlen(written));
+}
+
+int describeStyle(const Node *node, const char *property, Buffer *text) {
+    static const char *const displays[] = { "inline", "block", "inline-block", "list-item", "contents", "none", "table-row-group", "table-row", "table-cell", "table-caption", "table-column" };
+    static const char *const positions[] = { "static", "relative", "absolute", "fixed", "sticky" }, *const sides[] = { "top", "right", "bottom", "left" };
+    static const char *const aligns[] = { "left", "center", "right" }, *const spaces[] = { "normal", "nowrap", "pre", "pre-wrap", "pre-line" };
+    const Style *style = node->style;
+    const char *word = NULL;
+    char written[64];
+    if (property[0] == '-' && property[1] == '-') {
+        Buffer filled = { 0 };
+        const char *known = customValue(style->customs, nameIn(sheet.document, property, strlen(property)));
+        if (known && fillVariables(known, style->customs, &filled, 0) && filled.length) { const char *from = filled.bytes; while (isBlank(*from)) from++; addToBuffer(text, from, strlen(from)); }
+        freeBuffer(&filled);
+        return 1;
+    }
+    if (strcmp(property, "display") == 0) word = style->display == DisplayBlock && style->inside == InsideFlex ? "flex" : style->display == DisplayBlock && style->inside == InsideGrid ? "grid" : style->display == DisplayBlock && style->inside == InsideTable ? "table" : displays[style->display];
+    else if (strcmp(property, "position") == 0) word = positions[style->position];
+    else if (strcmp(property, "visibility") == 0) word = style->isHidden ? "hidden" : "visible";
+    else if (strcmp(property, "float") == 0) word = style->floating == FloatLeft ? "left" : style->floating == FloatRight ? "right" : "none";
+    else if (strcmp(property, "text-align") == 0) word = aligns[style->textAlign];
+    else if (strcmp(property, "white-space") == 0) word = spaces[style->whiteSpace];
+    else if (isAmong(property, "overflow overflow-x overflow-y")) word = style->overflow & OVERFLOW_SCROLLED ? "auto" : style->overflow ? "hidden" : "visible";
+    else if (strcmp(property, "box-sizing") == 0) word = style->isBorderBox ? "border-box" : "content-box";
+    else if (strcmp(property, "font-weight") == 0) word = style->font.isBold ? "700" : "400";
+    else if (strcmp(property, "font-style") == 0) word = style->font.isItalic ? "italic" : "normal";
+    else if (strcmp(property, "font-family") == 0) word = style->font.isFixed ? "monospace" : "sans-serif";
+    else if (strcmp(property, "flex-direction") == 0) word = style->isColumn ? style->isReversed ? "column-reverse" : "column" : style->isReversed ? "row-reverse" : "row";
+    else if (strcmp(property, "direction") == 0) word = "ltr";
+    else if (isAmong(property, "transform animation-name transition-property")) word = "none";
+    else if (isAmong(property, "transition-duration transition-delay animation-duration animation-delay")) word = "0s";
+    else if (strcmp(property, "color") == 0) { addColor(text, style->color); return 1; }
+    else if (strcmp(property, "background-color") == 0) { addColor(text, style->background); return 1; }
+    else if (strcmp(property, "font-size") == 0) { addLength(text, (Length){ style->font.size, 0, 0 }); return 1; }
+    else if (strcmp(property, "line-height") == 0) { if (style->lineHeight.isAuto) word = "normal"; else { addLength(text, (Length){ style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100, 0, 0 }); return 1; } }
+    else if (strcmp(property, "opacity") == 0) { snprintf(written, sizeof written, "%g", style->opacity); word = written; }
+    else if (strcmp(property, "z-index") == 0) { snprintf(written, sizeof written, "%d", style->level); word = style->hasLevel ? written : "auto"; }
+    else if (strcmp(property, "order") == 0) { snprintf(written, sizeof written, "%d", style->order); word = written; }
+    else if (strcmp(property, "min-width") == 0) { addLength(text, style->leastWidth.isAuto ? (Length){ 0, 0, 0 } : style->leastWidth); return 1; }
+    else if (strcmp(property, "min-height") == 0) { addLength(text, style->leastHeight.isAuto ? (Length){ 0, 0, 0 } : style->leastHeight); return 1; }
+    else if (strcmp(property, "max-width") == 0) { if (style->mostWidth.isAuto) word = "none"; else { addLength(text, style->mostWidth); return 1; } }
+    else if (strcmp(property, "max-height") == 0) { if (style->mostHeight.isAuto) word = "none"; else { addLength(text, style->mostHeight); return 1; } }
+    for (int side = 0; side < 4 && !word; side++) {
+        if (strcmp(property, sides[side]) == 0) { addLength(text, style->offsets[side]); return 1; }
+        size_t length = strlen(sides[side]);
+        if (strncmp(property, "margin-", 7) == 0 && strcmp(property + 7, sides[side]) == 0) { addLength(text, style->margin[side].isAuto ? (Length){ 0, 0, 0 } : style->margin[side]); return 1; }
+        if (strncmp(property, "padding-", 8) == 0 && strcmp(property + 8, sides[side]) == 0) { addLength(text, style->padding[side]); return 1; }
+        if (strncmp(property, "border-", 7) == 0 && strncmp(property + 7, sides[side], length) == 0) {
+            const Edge *edge = &style->borders[side];
+            if (strcmp(property + 7 + length, "-width") == 0) { addLength(text, (Length){ edge->isShown ? edge->width : 0, 0, 0 }); return 1; }
+            if (strcmp(property + 7 + length, "-color") == 0) { addColor(text, edge->hasColor ? edge->color : style->color); return 1; }
+            if (strcmp(property + 7 + length, "-style") == 0) word = edge->isShown ? "solid" : "none";
+        }
+    }
+    if (word) addToBuffer(text, word, strlen(word));
+    return word != NULL;
+}
+
+int knowsProperty(const char *property) {
+    if (property[0] == '-' && property[1] == '-') return 1;
+    for (size_t index = 0; index < PropertyCount; index++) if (strcmp(property, properties[index].name) == 0) return 1;
+    return 0;
 }

@@ -326,6 +326,7 @@ static void shareWidth(Cells *cells, double total) {
 }
 
 static int hasBoxLook(const Node *node) {
+    if (node && pagesHaveScripts) return 1;     // they ask where it is
     if (!node) return 0;
     for (int side = 0; side < 4; side++) if (node->style->borders[side].isShown && node->style->borders[side].width > 0) return 1;
     return node->style->background >> 24 != 0;

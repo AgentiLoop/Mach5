@@ -837,7 +837,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
 
     int isScroller = style->overflow == OVERFLOW_SCROLLED && (wanted >= 0 || most >= 0) && !isPicture;
     if ((style->overflow == OVERFLOW_HIDDEN || isScroller) && !isAmong(node->name, "html body")) { clip = layout.count; addItem(ItemClip, node); }
-    if (hasLook(style) || isInput) { box = layout.count; addItem(ItemBox, node); }
+    if (hasLook(style) || isInput || pagesHaveScripts) { box = layout.count; addItem(ItemBox, node); }     // scripts ask where things are
     int firstInside = layout.count;
     flow->y += top;
     if (style->display == DisplayListItem) prepareMarker(node, x + left);
@@ -989,7 +989,30 @@ static void findTops(void) {
     }
 }
 
+// For scripts: where every element is, or the lines an inline one is written in.
+static void findPlaces(void) {
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        if (item->kind == ItemBox && !item->node->place.isKnown) item->node->place = (Spot){ item->x, item->y, item->width, item->height, item->isFixed ? 2 : 1, 1 };
+    }
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height;
+        if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->kind == ItemScroller) continue;
+        for (Node *node = item->node; node && !node->place.isBlock; node = node->parent) {
+            Spot *place = &node->place;
+            if (!place->isKnown) { *place = (Spot){ item->x, top, item->width, height, item->isFixed ? 2 : 1, 0 }; continue; }
+            double right = place->x + place->width, bottom = place->y + place->height;
+            if (item->x < place->x) place->x = item->x;
+            if (top < place->y) place->y = top;
+            place->width = (item->x + item->width > right ? item->x + item->width : right) - place->x;
+            place->height = (top + height > bottom ? top + height : bottom) - place->y;
+        }
+    }
+}
+
 static void forget(Node *node) {
+    node->place.isKnown = node->place.isBlock = 0;
     node->measured = NotMeasured;
     node->top = node->knownHeight = -1;
     node->wrapper = NULL;
@@ -1027,6 +1050,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     settle(&flow);
     free(flow.floats.list);
     findTops();
+    if (pagesHaveScripts) findPlaces();
     finishClips();
     const Page before = *result;
     freePage(result);

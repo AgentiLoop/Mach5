@@ -24,6 +24,7 @@ void *takeFromPool(Pool *pool, size_t byteCount) {
         size_t capacity = byteCount > PIECE_BYTES / 4 ? byteCount : PIECE_BYTES;
         piece = needed(calloc(1, sizeof *piece + capacity));
         piece->capacity = capacity;
+        pool->pieceCount += (int)(capacity / PIECE_BYTES) + 1;
         if (capacity == byteCount && pool->pieces) { // a large thing on its own; the open piece stays in front
             piece->next = pool->pieces->next;
             pool->pieces->next = piece;
@@ -46,6 +47,7 @@ char *copyToPool(Pool *pool, const char *text, size_t length) {
 void emptyPool(Pool *pool) {
     for (PoolPiece *piece = pool->pieces, *next; piece; piece = next) { next = piece->next; free(piece); }
     pool->pieces = NULL;
+    pool->pieceCount = 0;
 }
 
 void addToBuffer(Buffer *buffer, const void *bytes, size_t count) {

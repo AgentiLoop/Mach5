@@ -11,7 +11,7 @@
 // MARK: Memory and text (Text.c). There is always memory: without any the program ends, and the
 // Browser, which is another one, says so.
 
-typedef struct Pool { struct PoolPiece *pieces; } Pool;     // things that are given up together
+typedef struct Pool { struct PoolPiece *pieces; int pieceCount; } Pool;     // things that are given up together
 void *takeFromPool(Pool *pool, size_t byteCount);           // cleared
 char *copyToPool(Pool *pool, const char *text, size_t length);
 void emptyPool(Pool *pool);
@@ -63,10 +63,12 @@ typedef struct Image {
 
 typedef struct Attribute { const char *name, *value; struct Attribute *next; } Attribute;
 enum NodeKind { NodeElement, NodeText };
+typedef struct Spot { double x, y, width, height; int isKnown, isBlock; } Spot;     // isKnown: 2 if it is a place in the window, not on the page
 typedef struct Node {
     enum NodeKind kind;
     const char *name;               // of an element, in small letters
     const char *text;               // of a text
+    const char *comment;            // it is no text but a comment, and `text` is empty; or NULL
     Attribute *attributes;
     const char *identity;           // its id, or NULL
     const char **classes;
@@ -87,6 +89,15 @@ typedef struct Node {
     Image *backdrop;                // behind its contents
     double scrolled, scrollRange;   // how far its contents are moved up, and can be
     struct Control *control;        // what can be typed or chosen in it; NULL: nothing
+    // For scripts:
+    Spot place;                     // where it is, with its borders; only looked for if pagesHaveScripts
+    void *script;                   // the object they have for it, or NULL
+    struct Node *contents;          // of a <template>, once they asked for it
+    const char *addedRules;         // to a <style>, or NULL
+    int isSpent;                    // a <script> that ran, or never will
+    int isSvg;                      // its name keeps its capitals
+    int isOff;                      // a sheet they switched off
+    int isChanged;                  // it is in the document's list
 } Node;
 
 typedef struct SheetSource {
@@ -95,13 +106,16 @@ typedef struct SheetSource {
     const Node *link;               // that names it, unless another sheet does
     int tries, depth;               // how often somebody has tried to fetch it; how many sheets led to it
     int isLoading, isLost;          // isLost: the last try broke off
+    int isOff, hasImports;          // hasImports: they were looked for
+    const char *reference;          // what its link said when it was fetched
     struct SheetSource *next;
 } SheetSource;
 
 #define NAME_BUCKETS 512
+#define CHANGED_LIMIT 16
 typedef struct Document {
     Pool pool;                      // everything but the styles
-    Pool stylePool;
+    Pool stylePool, sheetPool;
     struct Name *names[NAME_BUCKETS];
     Node *root, *head, *body;
     const char *title;              // "" when there is none
@@ -112,7 +126,16 @@ typedef struct Document {
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
     struct Control *controls;       // in their order
-    int hasCheckRules;              // styles depend on what is checked
+    int hasCheckRules, hasLastRules;    // styles depend on what is checked, or on what comes after an element
+    int hasOtherSheets;             // than those the styles were made with
+    int stylePieces;                // how much memory they took when all were made
+    // What scripts have changed since the last time (see updateDocument):
+    enum { ChangedNothing, ChangedSome, ChangedAll } wantsStyles;
+    int wantsLayout, hasMovedSheets, hasMovedControls, hasNewScripts;
+    Node *changed[CHANGED_LIMIT];
+    int changedCount;
+    unsigned version;               // another one after every change
+    struct Control *looseControls;  // of elements that are not in the page now
     const char *nextAddress;        // where it leads by itself after `nextDelay` seconds (<meta http-equiv=refresh>), or NULL
     double nextDelay;
 } Document;
@@ -129,6 +152,25 @@ Node *linkAround(Node *node);                                   // the <a href> 
 Node *nodeAfter(const Node *node, const Node *root);            // the next in the document's order
 
 void setAttribute(Document *document, Node *node, const char *name, const char *value);     // NULL: takes it away
+
+// MARK: Changes by scripts (Html.c)
+
+extern int pagesHaveScripts;        // that run: what is in <noscript> is not for them, and comments are kept
+void markName(const char *name);
+Node *makeElement(Document *document, const char *name);
+Node *makeText(Document *document, const char *text);
+Node *makeComment(Document *document, const char *text);
+void insertNode(Document *document, Node *parent, Node *node, Node *before);    // from wherever it was; before NULL: at the end
+void removeNode(Document *document, Node *node);
+void changeText(Document *document, Node *node, const char *text, size_t length);
+void changeAttribute(Document *document, Node *node, const char *name, const char *value);
+void noteStyles(Document *document, Node *node);
+Node *readPart(Document *document, const char *html, size_t length);    // an element "#document-fragment" with what is in it
+Node *copyNode(Document *document, const Node *node, int isDeep);
+void writeHtml(const Node *node, int isInside, Buffer *text);
+int isEmptyNode(const Node *node);  // a text that is only spaces
+int isInDocument(const Document *document, const Node *node);
+void renewSheets(Document *document);
 
 // Puts the sheets that `sheet` wants before itself (@import) in front of it.
 void findImports(Document *document, SheetSource *sheet);
@@ -155,11 +197,15 @@ typedef struct Control {
     double scrolledAcross, scrolledDown;
     Buffer before;                  // what undoing brings back
     int isTyping, canUndo;
-    struct Control *next;
+    struct Control *next, *nextListed;  // nextListed: only while the list is made again
+    int isListed;
 } Control;
 
 void addControl(Document *document, Node *node, Node *form);    // if the element is one
 void finishControls(Document *document);
+void renewControls(Document *document);                         // their list, after elements came and went
+Control *controlOf(Document *document, Node *node);             // also of an element that is not in the page; NULL: it is none
+void setControlValue(Control *control, const char *text);
 void freeControls(Document *document);
 int isField(const Node *node);
 int isDisabled(const Node *node);
@@ -310,7 +356,15 @@ typedef struct Style {
 // Gives every element its style, for a window of this size.
 void styleDocument(Document *document, double width, double height);
 void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
+int updateStyles(Document *document, double width, double height);    // after changes by scripts; whether it has to be laid out again
+void forgetStyles(const Document *document);
 double pixelsOf(Length length, double whole);   // auto is 0
+typedef struct Query Query;                     // a list of selectors
+Query *readQuery(Document *document, const char *text);     // NULL: it is not one
+int answersQuery(const Node *node, const Query *query, const Node *scope);
+void freeQuery(Query *query);
+int describeStyle(const Node *node, const char *property, Buffer *text);    // 0: not known
+int knowsProperty(const char *property);
 int readColor(const char *text, uint32_t *color);
 // For pictures: whether a media query holds, and how wide one is by its `sizes`, in the document that was styled last.
 int mediaQueryHolds(const char *query);
@@ -415,5 +469,72 @@ typedef struct { double top, height; } Scroller;    // in points of the picture;
 Scroller scrollerOf(const Page *page, double scroll, double height);
 void paintScroller(Scroller scroller, const Picture *picture);
 void paintChoices(const ChoiceList *list, const Picture *picture);
+
+// MARK: Scripts (Script.c, and Page.js, which is JavaScript itself)
+
+// Something a script is made of that comes from elsewhere. Whoever has the page fetches those that are wanted.
+typedef struct ScriptFile {
+    const char *address;
+    enum { FileWanted, FileLoading, FileHere, FileFailed } state;
+    int tries;
+    char *text;
+    size_t length;
+    struct ScriptFile *next;
+} ScriptFile;
+
+typedef struct {
+    int number;                         // to answer it by
+    const char *method, *address, *headers, *body;      // headers: lines ended by \r\n; body: NULL if there is none
+    size_t bodyLength;
+    int isOpen, isSimple, sendsCookies; // isOpen: its answer is not for the script to see; isSimple: another site's server need not be asked first; sendsCookies: to another site too
+} ScriptRequest;
+
+// What scripts can have done outside of their document.
+typedef struct {
+    const struct JSRuntimeOptions *machine;             // NULL: as it is on this computer
+    size_t memory;                                      // the most they may take
+    uint32_t patience;                                  // milliseconds one may calculate for
+    uint32_t (*milliseconds)(void);
+    int (*isUnwanted)(void);                            // asked while one runs: whether it should end
+    const Page *(*layOut)(void);                        // the page as it is now
+    void (*view)(double *width, double *height, double *scroll, int *scale);
+    void (*scroll)(double place);
+    void (*leadTo)(const char *address, int isInstead);
+    void (*move)(int steps);                            // in what was visited; 0: once more
+    void (*visit)(const char *address, int isInstead);  // it is said to be another page now
+    int (*visitCount)(void);
+    void (*fetch)(const ScriptRequest *request);
+    void (*stopFetching)(int number);
+    char *(*fetchNow)(const char *address, size_t *length, int isOpen);     // to be freed; NULL: it did not come. isOpen: another site need not allow it
+    void (*cookies)(Buffer *text);
+    void (*takeCookie)(const char *line);
+    void (*readStore)(Buffer *text);                    // what this site keeps on this computer
+    void (*writeStore)(const char *text, size_t length);
+    void (*say)(const char *text);
+    int (*ask)(const char *text);                       // waits for the answer
+    void (*focus)(Node *node);                          // NULL: nothing
+    const Node *(*focused)(void);
+    void (*send)(Node *form, Node *button);
+    void (*note)(const char *text);                     // for whoever writes the page
+    void (*click)(Node *node);                          // as if somebody had
+    int (*randomBytes)(void *bytes, size_t count);      // 0: it has them
+    const char *referrer;                               // the page that led here, or NULL
+} ScriptHost;
+
+typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
+
+typedef struct Scripts Scripts;
+int hasScripts(Document *document);                     // whether there is anything to run
+Scripts *startScripts(Document *document, const char *address, const ScriptHost *host);     // NULL: there is no memory for them
+void endScripts(Scripts *scripts);
+int runScripts(Scripts *scripts);                       // a part of what there is to do; milliseconds until there is more, or -1
+int tellScripts(Scripts *scripts, Node *node, const char *kind, const ScriptEvent *event);      // node NULL: the document; 1: nothing else is to come of it
+int tellWindow(Scripts *scripts, const char *kind);
+ScriptFile *scriptFiles(Scripts *scripts);
+void answerScripts(Scripts *scripts, int number, int status, const char *address, const char *headers, const char *body, size_t length);     // status below 0: it did not come
+int areScriptsDone(const Scripts *scripts);             // those the page came with
+void moveScripts(Scripts *scripts, const char *address, const char *kind);     // to another place on the page or in its history: hashchange or popstate
+void lookAgain(Scripts *scripts);                       // the page was laid out or scrolled, for those that watch where things are
+void runLink(Scripts *scripts, const char *text);       // what comes after javascript:
 
 #endif
