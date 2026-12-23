@@ -556,7 +556,7 @@ static int paintTurned(const Page *page, int number, int depth, double scroll, c
     const double *m = turned->forth.v;
     double size = sqrt(fabs(m[0] * m[4] - m[1] * m[3])) / fmax(1e-3, fabs(m[8]));
     if (m[6] != 0 || m[7] != 0) { double wide = right - left, high = bottom - top; size = sqrt((seen[2] - seen[0]) * (seen[3] - seen[1]) / fmax(1, wide * high)) / scale; }
-    int finer = isHurried || size < 0.7 ? 1 : size > 1.6 ? 3 : 2;
+    int finer = isHurried || size < 0.7 ? 1 : scale > 1 ? (size > 1.3 ? 2 : 1) : size > 1.6 ? 3 : 2;     // small points need no more
     double from[4] = { area.left, area.top, area.right, area.bottom };
     Flat back = inPixels(&turned->back, down, scale, 1);
     boundsOnFlat(&back, &from[0], &from[1], &from[2], &from[3]);
