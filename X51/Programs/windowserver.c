@@ -247,37 +247,34 @@ static int closeCenter(const DeskWindow *window) { return isMenu(window) ? windo
 static void drawMenuTitle(DeskWindow *window) {
     const Surface *frame = &window->frame;
     int isHeld = actedOn == window && action == ActionDrag, hasClose = !(window->style & WindowStyleStays);
-    int width = window->width - 6 - (hasClose ? 22 : 0), height = MENU_TITLE_HEIGHT - 6, isMain = isMainMenu(window);
+    int isMain = isMainMenu(window);
     uint32_t top = isMain ? 0xFFF2B95A : 0xFF6A7C98, bottom = isMain ? 0xFFC07F2A : 0xFF46556D;
     if (isHeld) { uint32_t swapped = top; top = bottom; bottom = swapped; }
-    fill(frame, 0, 0, window->width, MENU_TITLE_HEIGHT, 0xFF1A2230);
-    drawGradient(frame, 3, 3, width, height, top, bottom)->cornerRadius = 6;
-    drawText(&boldFont, frame, 11, 3 + (height - boldFont.cellHeight) / 2 + isHeld, window->title, isMain ? 0xFF2A1B06 : 0xFFFFFFFF);
+    drawGradient(frame, 0, 0, window->width, MENU_TITLE_HEIGHT, top, bottom);
+    fill(frame, 0, MENU_TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
+    drawText(&boldFont, frame, 11, (MENU_TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, isMain ? 0xFF2A1B06 : 0xFFFFFFFF);
     if (hasClose) {
         int isSunk = actedOn == window && action == ActionClose;
+        drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 7, COLOR_EDGE);
         drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 6, isSunk ? 0xFFB5413A : 0xFFE8685F);
         drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 2, 0xFF2A3446);
     }
     damageWindow(window);
 }
 
-// The title is a button: it stands up from the frame, and goes in while it is held.
+// The whole bar has the color: blue for the window keys go to, darker while it is held.
 static void drawTitle(DeskWindow *window) {
     if (isBare(window)) { damageWindow(window); return; }
     if (isMenu(window)) { drawMenuTitle(window); return; }
     int isHeld = actedOn == window && action == ActionDrag, isFocused = window == focused;
     const Surface *frame = &window->frame;
-    int left = 34, width = window->width - 68, top = 4, height = TITLE_HEIGHT - 8;
-    fill(frame, 0, 0, window->width, TITLE_HEIGHT, isFocused ? 0xFF24344D : 0xFF222A38);
+    int left = 34, width = window->width - 68;
+    uint32_t top = isHeld ? 0xFF1F4F86 : isFocused ? 0xFF5590D0 : 0xFF303A4C, bottom = isHeld ? 0xFF3F86CF : isFocused ? 0xFF32639C : 0xFF222A38;
+    drawGradient(frame, 0, 0, window->width, TITLE_HEIGHT, top, bottom);
     fill(frame, 0, TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
-    fill(frame, left - 1, top - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 9;
-    if (isHeld) drawGradient(frame, left, top, width, height, 0xFF1F4F86, 0xFF3F86CF)->cornerRadius = 8;
-    else if (isFocused) drawGradient(frame, left, top, width, height, 0xFF5590D0, 0xFF32639C)->cornerRadius = 8;
-    else drawGradient(frame, left, top, width, height, 0xFF465268, 0xFF303A4C)->cornerRadius = 8;
-    if (!isHeld) fill(frame, left + 8, top, width - 16, 1, 0x50505050);
     int inset = (width - textWidth(&boldFont, window->title)) / 2;
     setClip((Rectangle){ left + 6, 0, width - 12, TITLE_HEIGHT });
-    drawText(&boldFont, frame, left + (inset < 8 ? 8 : inset), top + (height - boldFont.cellHeight) / 2 + isHeld, window->title, isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB);
+    drawText(&boldFont, frame, left + (inset < 8 ? 8 : inset), (TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, isFocused || isHeld ? 0xFFFFFFFF : 0xFFAFBACB);
     clearClip();
     if (!(window->style & WindowStyleStays)) {
         int isSunk = actedOn == window && action == ActionClose;
@@ -289,7 +286,7 @@ static void drawTitle(DeskWindow *window) {
         int center = detachCenter(window);
         for (int side = -4; side <= 4; side += 8) {
             drawDisc(frame, center + side, TITLE_HEIGHT / 2, 6, COLOR_ACCENT_WARM);
-            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 4, isFocused ? 0xFF24344D : 0xFF222A38);
+            drawDisc(frame, center + side, TITLE_HEIGHT / 2, 4, isHeld ? 0xFF2F6BAB : isFocused ? 0xFF437AB6 : 0xFF293242);
         }
         fill(frame, center - 4, TITLE_HEIGHT / 2 - 1, 8, 2, COLOR_ACCENT_WARM);
     }

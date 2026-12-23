@@ -54,7 +54,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 
 ### Windows
 
-* The title is a button: hold it and drag. Near another window or an edge of the screen the window snaps to it, in both directions at once.
+* Hold a window's title bar and drag; the bar of the window in use is blue. Near another window or an edge of the screen the window snaps to it, in both directions at once.
 * Windows that touch when let go are joined, and dragging one takes all of them along. Click the two rings in a title to part it from the others, or drag with the right button to take it straight out.
 * The bottom right corner resizes; the red dot closes.
 * `windows` lists them from any shell; `windows -m` lists the menus in sight.

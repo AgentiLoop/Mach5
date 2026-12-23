@@ -66,7 +66,7 @@ int editField(TextField *field, uint32_t usage, uint32_t modifiers) {
     return 1;
 }
 
-void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive) {
+void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive, int isSelected) {
     static char before[X51_LONGEST_PATH];
     fill(surface, frame.x, frame.y, frame.width, frame.height, isActive ? COLOR_ACCENT : COLOR_EDGE)->cornerRadius = 6;
     fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, 0xFF121A26)->cornerRadius = 5;
@@ -75,6 +75,7 @@ void drawField(const Surface *surface, Rectangle frame, const TextField *field, 
     int caretX = textWidth(&smallFont, before), room = frame.width - 20, offset = caretX > room ? caretX - room : 0;
     int top = frame.y + (frame.height - smallFont.cellHeight) / 2;
     setClip((Rectangle){ frame.x + 6, frame.y, frame.width - 12, frame.height });
+    if (isSelected && field->text[0]) fill(surface, frame.x + 7 - offset, top, textWidth(&smallFont, field->text) + 4, smallFont.cellHeight, 0xFF2F5F96)->cornerRadius = 3;
     drawText(&smallFont, surface, frame.x + 9 - offset, top, field->text, COLOR_INK);
     if (isActive) fill(surface, frame.x + 8 + caretX - offset, top + 1, 2, smallFont.cellHeight - 2, COLOR_ACCENT_WARM);
     clearClip();
@@ -93,7 +94,7 @@ static void drawDialog(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
     drawText(&boldFont, &window->surface, 18, 18, dialogTitle, COLOR_INK);
     drawText(&smallFont, &window->surface, 18, 42, dialogDetail, COLOR_INK_QUIET);
-    if (hasField) drawField(&window->surface, (Rectangle){ 18, 68, window->width - 36, 28 }, &dialogField, window->isFocused);
+    if (hasField) drawField(&window->surface, (Rectangle){ 18, 68, window->width - 36, 28 }, &dialogField, window->isFocused, 0);
 }
 
 static void closeDialog(Window *window) { dialog = NULL; closeWindow(window); }

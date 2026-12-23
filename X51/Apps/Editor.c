@@ -695,7 +695,7 @@ static void drawDocument(Window *window) {
     fill(surface, 0, 0, window->width, FIND_HEIGHT, COLOR_PAPER_RAISED);
     fill(surface, 0, FIND_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     drawText(&boldFont, surface, MARGIN, 11, "Find", COLOR_INK);
-    drawField(surface, (Rectangle){ 54, 7, window->width - 54 - 190, 27 }, &document->wanted, window->isFocused);
+    drawField(surface, (Rectangle){ 54, 7, window->width - 54 - 190, 27 }, &document->wanted, window->isFocused, 0);
     drawText(&smallFont, surface, window->width - 178, 11, "Return: next  Esc: done", COLOR_INK_QUIET);
 }
 

@@ -76,12 +76,7 @@ static void drawBrowser(Window *shown) {
     arrived = (Rectangle){ 0, 0, 0, 0 };
     drawGradient(&shown->surface, 0, 0, shown->width, TOOLBAR_HEIGHT, COLOR_PAPER_RAISED, COLOR_PAPER);
     fill(&shown->surface, 0, TOOLBAR_HEIGHT - 1, shown->width, 1, COLOR_EDGE);
-    drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused);
-    if (replacesAll && field.text[0]) {
-        int width = textWidth(&smallFont, field.text) + 4;
-        if (width > frame.width - 12) width = frame.width - 12;
-        fill(&shown->surface, frame.x + 7, frame.y + 5, width, frame.height - 10, 0x60264A6E)->cornerRadius = 3;
-    }
+    drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused, replacesAll);
     if (progress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, shown->width * progress / 100, 2, COLOR_ACCENT_WARM);
 }
 

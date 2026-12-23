@@ -79,7 +79,14 @@ final class BrowserTests: DesktopTestCase {
 
         // The address: the first letter replaces it, Escape brings it back.
         heard.removeAll()
+        func lightPixels() -> Int {
+            let field = part(picture(computer), x: window.x + 160, y: window.y + 32 + 10, width: 300, height: 24)
+            return (0..<field.count / 4).filter { field[$0 * 4 + 1] > 200 && field[$0 * 4 + 2] > 200 && field[$0 * 4 + 3] > 200 }.count
+        }
+        let lightBefore = lightPixels()
         try press(0x0F, command: true, computer)
+        XCTAssertGreaterThan(lightBefore, 50)
+        XCTAssertGreaterThan(lightPixels(), lightBefore / 2, "the selection covers the address")
         try computer.typeOnKeyboard("mach5.test/x\n")
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertEqual(heard.map(\.kind), [.go])

@@ -172,7 +172,7 @@ char *readClipboard(int *length);                   // to be freed; NULL when th
 typedef struct { char text[X51_LONGEST_PATH]; int caret; } TextField;
 void setField(TextField *field, const char *text);
 int editField(TextField *field, uint32_t usage, uint32_t modifiers);    // whether the key did something
-void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive);
+void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive, int isSelected);
 
 // MARK: Questions (Dialog.c). One at a time; a new one takes the place of the old.
 
