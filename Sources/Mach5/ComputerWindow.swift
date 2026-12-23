@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import Mach5Core
+import Mach5Network
 import Mach5Web
 import UniformTypeIdentifiers
 
@@ -325,6 +326,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     }
     computer.compilesBlocks = true
     computer.chime.onPlay = SoundPlayer().play
+    computer.causeway.cable = Gateway()
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()

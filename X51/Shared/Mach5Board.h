@@ -28,6 +28,7 @@
 #define SIGNAL_INPUT                0x8
 #define SIGNAL_PORTHOLE             0x10
 #define SIGNAL_TIMER                0x20    // Arm64: the processor's own timer, always enabled
+#define SIGNAL_ETHERNET             0x40
 
 #define CONSOLE_BASE        0xF0002000u
 #define CONSOLE_TRANSMIT            0x00
@@ -103,6 +104,16 @@
 #define CHIME_BASE          0xF0007000u
 #define CHIME_SAMPLES_ADDRESS       0x00    // 16 bits each, one channel, 22050 a second
 #define CHIME_SAMPLE_COUNT          0x04    // writing takes that many and plays them in place of the sound before
+
+#define CAUSEWAY_BASE       0xF0008000u
+#define CAUSEWAY_PRESENT            0x00    // 1: there is a cable, for as long as the computer runs
+#define CAUSEWAY_ADDRESS_HIGH       0x04    // the Ethernet address: its first two bytes, and the other four
+#define CAUSEWAY_ADDRESS_LOW        0x08
+#define CAUSEWAY_TRANSMIT_ADDRESS   0x0C
+#define CAUSEWAY_TRANSMIT_LENGTH    0x10    // writing sends that many bytes, at once
+#define CAUSEWAY_RECEIVE_ADDRESS    0x14    // room for 2048 bytes
+#define CAUSEWAY_RECEIVE            0x18    // writing puts the next frame there; then its length, 0: none
+#define CAUSEWAY_INTERRUPT_ENABLE   0x1C    // the line is up while frames are waiting
 
 // Where software finds the registers, if that is not at their own addresses.
 #ifndef BOARD_ADDRESS_OFFSET

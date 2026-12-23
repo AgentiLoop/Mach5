@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Mach5Core
+import Mach5Network
 import Mach5Web
 
 /// `Mach5`: makes volumes, and runs the computer with a window or without one.
@@ -36,7 +37,8 @@ Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--i
     Runs without a window; the serial console is this terminal. --type types TEXT at the
     console once it asks for something, --until stops when TEXT has been printed.
     One second in, --keys types TEXT on the keyboard and --drag then drags the pointer;
-    An open web page slows the machine to the speed of the clock on the wall.
+    An open web page, or a question to the network, slows the machine to the speed of the
+    clock on the wall.
     --screenshot saves what the display shows at the end as a PNG.
 """
 
@@ -84,6 +86,8 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
     _ = NSApplication.shared
     WebPages.attach(to: computer.porthole, remembersVisits: false)
+    let gateway = Gateway()
+    computer.causeway.cable = gateway
     if let typed { computer.console.type(typed.replacingOccurrences(of: "\\n", with: "\n")) }
     let started = ProcessInfo.processInfo.systemUptime
     let slice = Mach5Computer.coreFrequency / 100
@@ -97,8 +101,8 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     while !computer.isPoweredOff && guestSeconds < seconds {
         try computer.run(slice)
         guestSeconds += 0.01
-        // Pages live on this Mac's time, and on this thread.
-        let end = Date(timeIntervalSinceNow: MainActor.assumeIsolated { WebPages.openCount } > 0 ? 0.01 : 0)
+        // Pages live on this Mac's time, and on this thread; so does the network.
+        let end = Date(timeIntervalSinceNow: MainActor.assumeIsolated { WebPages.openCount } > 0 || gateway.awaitsAnswer ? 0.01 : 0)
         repeat { _ = RunLoop.main.run(mode: .default, before: end) } while Date() < end
         if let stopText, computer.console.transcriptText.contains(stopText) { break }
     }

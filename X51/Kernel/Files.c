@@ -331,6 +331,7 @@ void releaseFile(OpenFile *file) {
         break;
     case FilePort: closePort(file->port); break;
     case FileChannel: closeChannelEnd(file->channel, file->channelEnd); break;
+    case FileConnection: closeConnection(file->connection); break;
     }
     kernelRelease(file, sizeof *file);
 }
@@ -485,6 +486,7 @@ int readDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount) 
     case FilePipe: return readPipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return readTerminal(file->terminal, bytes, byteCount, isNonblocking);
     case FileTerminalController: return readController(file, bytes, byteCount, isNonblocking);
+    case FileConnection: return readConnection(file->connection, bytes, byteCount, isNonblocking);
     case FileChannel: return readPipe(file->channel->pipes[file->channelEnd], bytes, byteCount, isNonblocking);
     default: return -X51ErrorInvalid;
     }
@@ -519,6 +521,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);
     case FileTerminalController: typeAtTerminal(file->terminal, bytes, byteCount); return (int)byteCount;
+    case FileConnection: return writeConnection(file->connection, bytes, byteCount);
     case FileChannel: return writePipe(file->channel->pipes[1 - file->channelEnd], bytes, byteCount, isNonblocking);
     default: return -X51ErrorInvalid;
     }
@@ -546,6 +549,7 @@ int fileReadiness(OpenFile *file) {
     case FileTerminalController:
         return (terminal->output->queue.count || terminal->holdCount == 1 ? X51_POLL_READ : 0) | X51_POLL_WRITE | (terminal->holdCount == 1 ? X51_POLL_HANGUP : 0);
     case FilePort: return file->port->waitingCount ? X51_POLL_READ : 0;
+    case FileConnection: return connectionReadiness(file->connection);
     case FileChannel: return pipeReadiness(file->channel->pipes[file->channelEnd], file->channel->pipes[1 - file->channelEnd]);
     default: return X51_POLL_READ | X51_POLL_WRITE;
     }
@@ -711,6 +715,14 @@ int acceptPort(int32_t descriptor, uint32_t flags) {
     return finishOpening(file);
 }
 
+int openConnectionFile(uint32_t kind, uint32_t address, uint32_t port, uint32_t flags) {
+    OpenFile *file = createFile(FileConnection, X51_OPEN_READ | X51_OPEN_WRITE | X51_OPEN_CLOSE_ON_EXECUTE | (flags & X51_OPEN_NONBLOCKING));
+    if (!file) return -X51ErrorOutOfMemory;
+    int status = openConnection(kind, address, port, &file->connection);
+    if (status < 0) { kernelRelease(file, sizeof *file); return status; }
+    return finishOpening(file);
+}
+
 // MARK: - Information
 
 static void describeNode(const StrataNodeInformation *information, StrataView view, struct X51FileInformation *result) {
@@ -757,7 +769,7 @@ int descriptorInformation(int32_t descriptor, UserAddress address) {
     } else {
         memset(&result, 0, sizeof result);
         result.kind = file->kind == FileDevice ? X51KindDevice : file->kind == FilePipe || file->kind == FileChannel ? X51KindPipe
-            : file->kind == FilePort ? X51KindPort : X51KindTerminal;
+            : file->kind == FilePort ? X51KindPort : file->kind == FileConnection ? X51KindConnection : X51KindTerminal;
         result.permissions = 0600;
         result.deviceNumber = file->deviceNumber;
     }

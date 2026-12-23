@@ -38,4 +38,13 @@ int x51AcceptPort(int descriptor, int flags);     // flags: X51_OPEN_NONBLOCKING
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument);
 int x51SwitchPower(enum X51PowerAction action);
+int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags);   // flags: X51_OPEN_NONBLOCKING or 0
+int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument);
+
+// Internet addresses and names (Network.c).
+#define X51_ADDRESS_TEXT 16
+char *x51AddressText(uint32_t address, char text[X51_ADDRESS_TEXT]);
+int x51ReadAddress(const char *text, uint32_t *address);            // whether it is one, like 10.0.51.1
+// The addresses of a computer, up to `capacity`; how many. A name server is asked if it is a name.
+int x51LookUpName(const char *name, uint32_t *addresses, int capacity);
 #endif

@@ -174,6 +174,8 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallDisplayControl: result = controlDisplay((uint32_t)a, b); break;
     case X51CallPower: result = switchPowerCall((uint32_t)a); break;
     case X51CallSystemInformation: result = systemInformation(a); break;
+    case X51CallOpenConnection: result = openConnectionFile((uint32_t)a, (uint32_t)b, (uint32_t)c, (uint32_t)d); break;
+    case X51CallControlNetwork: result = controlNetwork((uint32_t)a, b); break;
     default: result = -X51ErrorNotSupported;
     }
     setSystemCallResult(frame, result);
@@ -202,5 +204,6 @@ void kernelMain(void) {
     initializeDevices();
     initializeTerminals();
     startFirstProcess("/System/Programs/init");
+    startNetwork();
     runIdleLoop();
 }

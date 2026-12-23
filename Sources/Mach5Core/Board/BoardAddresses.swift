@@ -9,12 +9,13 @@ public enum BoardAddress {
     public static let touch: UInt32 = 0xF000_5000         // keyboard and pointer
     public static let porthole: UInt32 = 0xF000_6000      // web pages
     public static let chime: UInt32 = 0xF000_7000         // short sounds
+    public static let causeway: UInt32 = 0xF000_8000      // Ethernet
     public static let pageSize: UInt32 = 0x1000
 }
 
 /// The lines into the signal router, by bit number.
 public enum SignalSource: Int, CaseIterable, Sendable {
-    case console = 0, storage = 1, display = 2, input = 3, porthole = 4
+    case console = 0, storage = 1, display = 2, input = 3, porthole = 4, ethernet = 6     // 5 is the Arm64 timer's
 }
 
 /// A device made of 32-bit registers. Narrower accesses are a guest bug and stop the machine.

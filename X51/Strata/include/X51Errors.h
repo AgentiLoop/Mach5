@@ -35,7 +35,12 @@ enum X51Error {
     X51ErrorTooManySymbolicLinks = 40,
     X51ErrorNoAttribute = 61,
     X51ErrorDamaged = 74,        // a block does not match its checksum
-    X51ErrorNotConnected = 107
+    X51ErrorMessageTooLong = 90,
+    X51ErrorNoNetwork = 100,
+    X51ErrorNotConnected = 107,
+    X51ErrorTimedOut = 110,
+    X51ErrorRefused = 111,
+    X51ErrorUnreachable = 113
 };
 
 #endif

@@ -162,6 +162,8 @@ int x51ConnectPort(const char *name) { return CALL1(X51CallConnectPort, name); }
 int x51AcceptPort(int descriptor, int flags) { return CALL2(X51CallAcceptPort, descriptor, flags); }
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count) { return CALL2(X51CallDraw, commands, count); }
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument) { return CALL2(X51CallDisplayControl, operation, argument); }
+int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags) { return CALL4(X51CallOpenConnection, kind, address, port, flags); }
+int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument) { return CALL2(X51CallControlNetwork, operation, argument); }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 
 time_t time(time_t *result) {
