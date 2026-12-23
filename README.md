@@ -2,7 +2,9 @@
 
 **Mach5** is a virtual fantasy computer: a machine of its own design around a PowerPC 750, emulated on an Apple silicon Mac. **X51** is the Unix-style operating system written for it. There is no Linux, Mac OS, NeXT or X Window System code in either: the board, the boot ROM, the kernel, the file system, the C library, the shell and the programs are all original.
 
-The processor (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [BeigeBox](https://github.com/AgentiLoop/BeigeBox). Nothing of the Macintosh hardware it emulates was taken along.
+There is a second Mach5 with an **Arm64** processor: the same board, but the processor is one of the Mac's own, in a virtual machine, and X51 is built for it. See [Arm64](#arm64).
+
+The PowerPC (interpreter, MMU, FPU and PowerPC-to-ARM64 compiler) comes from [BeigeBox](https://github.com/AgentiLoop/BeigeBox). Nothing of the Macintosh hardware it emulates was taken along.
 
 Websites: [mach5.xcf.ai](https://mach5.xcf.ai) for the computer and its emulator, [x51.xcf.ai](https://x51.xcf.ai) for the operating system. Their pages are in `Site`; `npx wrangler deploy` in `Site/mach5` or `Site/x51` puts one online.
 
@@ -25,6 +27,19 @@ swift test -c release           # after ./build.sh
 ```
 
 The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and gives it each new build's `/System`, `/Apps` and `/dev`; everything else on it stays. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
+
+## Arm64
+
+`./build.sh` makes both computers; the Arm64 one's boot ROM and volumes are in `X51/Build/Arm64`. In the app, choose it in the Processor menu: X51 saves its volume and the app opens again as the other computer. Each has a volume of its own (`Desktop.img`), because their programs are different. Without a window:
+
+```sh
+.build/Mach5.app/Contents/MacOS/Mach5 run --rom X51/Build/Arm64/BootROM.bin --disk X51/Build/Arm64/X51.img --type 'uname -a\nshutdown\n'
+Tests/arm64.sh                  # X51's tests on the Arm64 Mach5
+```
+
+It runs on Apple's Hypervisor framework (`Sources/Mach5Core/Processor/Arm64Processor.swift`), which macOS allows only to a program signed for it: hence the app's copy of `Mach5`, not the one in `.build/release`. A boot ROM says which processor it is for, and that is the one the computer gets.
+
+What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/Kernel`, `X51/Library` and `X51/BootROM`; all else is shared. The Arm64 X51 is little-endian with 64-bit addresses. Pixels, sounds and the volume are the same bytes on both.
 
 ## The computer
 

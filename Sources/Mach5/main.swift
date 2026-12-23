@@ -114,11 +114,13 @@ do {
     case "run": try runComputer(&options)
     case "window": try runInWindow(&options)
     case nil:
-        // Opened as an application: build.sh wrote down where its parts are.
-        guard let rom = Bundle.main.object(forInfoDictionaryKey: "Mach5ROM") as? String,
-              let disk = Bundle.main.object(forInfoDictionaryKey: "Mach5Disk") as? String else { print(usage); break }
-        let system = Bundle.main.object(forInfoDictionaryKey: "Mach5System") as? String
-        try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), system: system.map { URL(fileURLWithPath: $0) })
+        // Opened as an application.
+        let choice = ProcessorChoice.chosen
+        guard let parts = choice.parts ?? ProcessorChoice.powerPC.parts else { print(usage); break }
+        do { try showComputer(rom: parts.rom, disk: parts.disk, system: parts.system) } catch {
+            if choice != .powerPC { ProcessorChoice.chosen = .powerPC }     // or the app could not be opened any more
+            throw error
+        }
     default: print(usage)
     }
 } catch {

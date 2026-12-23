@@ -331,6 +331,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     applicationMenu.addItem(withTitle: "Quit Mach5", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     applicationItem.submenu = applicationMenu
     menuBar.addItem(applicationItem)
+    if let processorItem = ProcessorMenu.shared.makeItem(running: computer.processorKind) { menuBar.addItem(processorItem) }
     application.mainMenu = menuBar
     let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass)
     application.delegate = controller
