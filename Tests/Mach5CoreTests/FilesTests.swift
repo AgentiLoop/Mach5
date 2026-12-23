@@ -7,42 +7,42 @@ final class FilesTests: DesktopTestCase {
         let computer = try clearedComputer()
         let start = try place(of: "Welcome.txt", computer)
         XCTAssertEqual([start.x, start.y], [20, 184])
-        try drag(icon(start), (548, 332), computer)
+        try drag(icon(start), (596, 332), computer)
         let moved = try place(of: "Welcome.txt", computer)
         XCTAssertEqual([moved.x, moved.y], [500, 300])
         // The picture is there, and not where it was.
         computer.input.movePointer(x: 900, y: 60)
         try computer.run(Mach5Computer.coreFrequency / 5)
-        let empty = part(picture(computer), x: 340, y: 300, width: 96, height: 60)
-        XCTAssertGreaterThan(Set(part(picture(computer), x: 500, y: 300, width: 96, height: 60)).count, Set(empty).count + 30)
-        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 204, width: 96, height: 60)).count, Set(empty).count + 10)
+        let empty = part(picture(computer), x: 740, y: 300, width: 192, height: 60)
+        XCTAssertGreaterThan(Set(part(picture(computer), x: 500, y: 300, width: 192, height: 60)).count, Set(empty).count + 30)
+        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 204, width: 192, height: 60)).count, Set(empty).count + 10)
 
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try windows(computer).map(\.title), [], "closed windows came back")
-        try doubleClick((548, 332), computer)
+        try doubleClick((596, 332), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }
 
     func testIconsSnapTogetherAndMoveByTheirClasp() throws {
         let computer = try clearedComputer("echo a > a; echo b > b; chmod 666 a b")
         let a = try place(of: "a", computer), b = try place(of: "b", computer)
-        try drag(icon(a), (548, 332), computer)
+        try drag(icon(a), (596, 332), computer)
         // Near its right side, and near the place under that one.
-        try drag(icon(b), (548 + 96 + 13, 332 - 11), computer)
+        try drag(icon(b), (596 + 192 + 13, 332 - 11), computer)
         let beside = try place(of: "b", computer)
-        XCTAssertEqual([beside.x, beside.y], [596, 300])
-        try drag(icon(try place(of: "Welcome.txt", computer)), (548 + 96 - 9, 332 + 100 + 14), computer)
+        XCTAssertEqual([beside.x, beside.y], [692, 300])
+        try drag(icon(try place(of: "Welcome.txt", computer)), (596 + 192 - 9, 332 + 100 + 14), computer)
         let below = try place(of: "Welcome.txt", computer)
-        XCTAssertEqual([below.x, below.y], [596, 400])
+        XCTAssertEqual([below.x, below.y], [692, 400])
         // The clasp between the first two takes all three along.
-        try drag((596, 332), (496, 232), computer)
-        XCTAssertEqual(try ["a", "b", "Welcome.txt"].map { let p = try place(of: $0, computer); return [p.x, p.y] }, [[400, 200], [496, 200], [496, 300]])
+        try drag((692, 332), (592, 232), computer)
+        XCTAssertEqual(try ["a", "b", "Welcome.txt"].map { let p = try place(of: $0, computer); return [p.x, p.y] }, [[400, 200], [592, 200], [592, 300]])
         // One by itself comes away; let go on top of another it finds room beside it.
-        try drag(icon((496, 200)), icon((400, 205)), computer)
+        try drag(icon((592, 200)), icon((400, 205)), computer)
         let displaced = try place(of: "b", computer)
-        XCTAssertTrue(abs(displaced.x - 400) >= 96 || abs(displaced.y - 200) >= 100, "\(displaced)")
+        XCTAssertTrue(abs(displaced.x - 400) >= 192 || abs(displaced.y - 200) >= 100, "\(displaced)")
         XCTAssertEqual(try contents("/Home/a", computer) + contents("/Home/b", computer), "[a][b]")
     }
 
@@ -63,9 +63,9 @@ final class FilesTests: DesktopTestCase {
         // A folder window, and something out of it into the basket at the bottom right.
         try doubleClick(icon(box), computer)
         let folder = try window("Box", computer)
-        try drag(icon(1, in: folder), (1168 + 48, 684 + 32), computer)
+        try drag(icon(1, in: folder), icon((1072, 684)), computer)
         XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[old]")
-        try doubleClick((1168 + 48, 684 + 32), computer)
+        try doubleClick(icon((1072, 684)), computer)
         let basket = try window("Basket", computer)
         try click(icon(0, in: basket), computer)
         let main = try menu("Files", computer)
@@ -75,7 +75,7 @@ final class FilesTests: DesktopTestCase {
 
         // Emptying asks first.
         try click(folder.handle, computer)
-        try drag(icon(1, in: folder), (1168 + 48, 684 + 32), computer)
+        try drag(icon(1, in: folder), icon((1072, 684)), computer)
         try click(item(1, of: main), computer)
         try click(item(8, of: try menu("File", computer)), computer)
         question = try window("Files", computer)
@@ -130,8 +130,8 @@ final class FilesTests: DesktopTestCase {
 
         /// Light pixels of the basket's name, in its corner, and how many rows have any.
         func name() -> (pixels: Int, rows: Int) {
-            let corner = part(picture(computer), x: 1280 - 112, y: 800 - 116 + 60, width: 96, height: 40)
-            let rows = (0..<40).map { row in (0..<96).filter { corner[(row * 96 + $0) * 4 + 1] > 190 }.count }
+            let corner = part(picture(computer), x: 1280 - 208, y: 800 - 116 + 60, width: 192, height: 40)
+            let rows = (0..<40).map { row in (0..<192).filter { corner[(row * 192 + $0) * 4 + 1] > 190 }.count }
             return (rows.reduce(0, +), rows.filter { $0 > 0 }.count)
         }
         let small = name()
@@ -262,35 +262,37 @@ final class FilesTests: DesktopTestCase {
 
     private static let longNames = ["80524c11-92ee-42b6-a0a2-5fb9eaad2b67.txt", "MacXT-0.1.21-universal-with-everything.dmg"]
 
-    /// A long name is whole under its icon, which takes the room it needs; smaller letters and wider lines need less.
-    func testLongNamesAreWholeInAnyWidth() throws {
-        let computer = try clearedComputer(Self.longNames.map { "echo x > \($0); chmod 666 \($0)" }.joined(separator: "; "))
-        let first = try place(of: Self.longNames[0], computer), second = try place(of: Self.longNames[1], computer)
-        try keepPicture("names-narrow", computer)
+    /// Under an icon a name has up to three lines; the middle of a longer one is left out, not its end.
+    func testLongNamesHaveThreeLines() throws {
+        let longest = "The-longest-name-of-all-goes-on-and-on-until-there-is-no-room-left-for-it-under-any-icon-at-all.txt"
+        let computer = try clearedComputer((Self.longNames + [longest]).map { "echo x > \($0); chmod 666 \($0)" }.joined(separator: "; "))
+        try keepPicture("names-widest", computer)
+        /// Which of the first four lines under an icon have text, in letters of the small size.
+        func lines(_ place: (x: Int, y: Int), width: Int) -> [Bool] { (0..<4).map { ink(computer, x: place.x, y: place.y + 60 + $0 * 14, width: width, height: 14) > 15 } }
+        let first = try place(of: Self.longNames[0], computer), last = try place(of: longest, computer)
         XCTAssertEqual([first.x, first.y], [20, 292])
-        XCTAssertGreaterThan(second.y, first.y + 100, "the second is in the first one's name")
-        XCTAssertGreaterThan(ink(computer, x: first.x, y: first.y + 60 + 14 * 3, width: 96, height: 14), 20, "there is no fourth line")
-        // The icon with the long name is joined to one below it by its own height.
-        try drag(icon(first), (548, 232), computer)
-        try drag(icon(second), (548 + 6, 232 + 142 + 9), computer)
-        let above = try place(of: Self.longNames[0], computer), below = try place(of: Self.longNames[1], computer)
-        XCTAssertEqual([below.x, below.y - above.y], [above.x, 142], "two further lines of 14 each")
+        XCTAssertEqual(lines(first, width: 192), [true, true, false, false])
+        XCTAssertEqual(lines(last, width: 192), [true, true, true, false])
+        // The one with three lines is higher by one, and joined to what is below it by that height.
+        try drag(icon(last), (596, 232), computer)
+        try drag(icon(first), (596 + 6, 232 + 114 + 9), computer)
+        let above = try place(of: longest, computer), below = try place(of: Self.longNames[0], computer)
+        XCTAssertEqual([below.x, below.y - above.y], [above.x, 114])
+        // Beside the short name of an icon nothing is taken hold of.
+        let welcome = try place(of: "Welcome.txt", computer)
+        try click((welcome.x + 12, welcome.y + 66), computer)
+        try press(0x2A, command: true, computer)
+        XCTAssertTrue(try output(of: "ls /Home", computer).contains("Welcome.txt"))
 
         try click(Self.dockSlots[5], computer)
         try computer.run(Mach5Computer.coreFrequency)
         let settings = try window("Settings", computer)
-        try click((settings.x + 190 + 46, settings.y + 32 + 352), computer)             // Tiny
-        try click((settings.x + 190 + 2 * 98 + 46, settings.y + 32 + 386), computer)    // Widest
-        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconTextSize: -1"))
-        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconNameWidth: 2"))
-        try keepPicture("names-widest", computer)
+        try click((settings.x + 190 + 46, settings.y + 32 + 386), computer)     // Narrow
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconNameWidth: 0"))
         try click((settings.x + 18, settings.y + 16), computer)
-        // Now two lines are enough, over more than the width there was.
-        XCTAssertGreaterThan(ink(computer, x: above.x, y: above.y + 60, width: 192, height: 24), 60)
-        XCTAssertEqual(ink(computer, x: above.x, y: above.y + 60 + 24, width: 192, height: 10), 0)
-        try keepPicture("names-widest-2", computer)
-        // Icons go back to where they were put when there is room again.
-        XCTAssertEqual(try place(of: Self.longNames[1], computer).y, below.y)
+        try keepPicture("names-narrow", computer)
+        XCTAssertEqual(lines(above, width: 96).prefix(3), [true, true, true])
+        XCTAssertEqual(try place(of: longest, computer).y, above.y)
     }
 
     /// The same folder as a list: whole names, sizes and times, in the order the head is clicked for.
@@ -300,7 +302,7 @@ final class FilesTests: DesktopTestCase {
         try move("Work", toX: 180, y: 100, computer)
         let folder = try window("Work", computer)
         try click((folder.x + 60 + 28 + 13, folder.y + 32 + 19), computer)
-        try computer.dragPointer(from: (folder.right - 5, folder.bottom - 5), to: (folder.right + 330, folder.bottom - 5))
+        try computer.dragPointer(from: (folder.right - 5, folder.bottom - 5), to: (folder.right + 140, folder.bottom - 5))
         try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("shape: 1"))
         try keepPicture("list", computer)
@@ -321,7 +323,7 @@ final class FilesTests: DesktopTestCase {
         try drag(row(1), (1000, 300), computer)
         XCTAssertEqual(try contents("/Home/big", computer), "[12345678]")
         let dropped = try place(of: "big", computer)
-        XCTAssertEqual([dropped.x, dropped.y], [952, 268])
+        XCTAssertEqual([dropped.x, dropped.y], [904, 268])
         // The next window is a list too. Command with 1 makes icons of it.
         try doubleClick(row(0), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Box"])

@@ -19,7 +19,9 @@
 #define LAYERS_PATH "/" X51_LAYERS_DIRECTORY
 #define VERSIONS_PATH "/" X51_VERSIONS_DIRECTORY
 
-#define TILE_HEIGHT 100         // with a name of up to two lines; each further line adds to it
+#define TILE_HEIGHT 100         // with a name of up to two lines; the third adds to it
+#define TILE_LINES 3            // a longer name is cut in its middle
+#define PLATE_WIDTH 68          // what is lit behind a selected icon
 #define ICON_SIZE 52
 #define ICON_TOP 6
 #define LABEL_TOP 60
@@ -44,7 +46,7 @@
 
 static Font tinyFont, fineFont, middleFont;
 static const Font *nameFont = &smallFont;   // for the names of files
-static int tileWidth = 96;                  // of an icon with its name
+static int tileWidth = 192;                 // of an icon with its name
 
 typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
 
@@ -54,6 +56,7 @@ typedef struct {
     int isBasket;               // the basket, which stands on the desktop
     int x, y;                   // its tile's corner, or its row's
     int width, height, lineCount;   // of the tile or row; how many lines the name has
+    int labelWidth;             // of the widest of them, under an icon
     double shownX, shownY;      // on the way there
     uint32_t appearStart;       // 0: fully there
     int isSelected, isCarried;
@@ -231,7 +234,7 @@ static const Surface *iconFor(const char *directory, const Entry *entry) {
     return findIcon(entry->kind == X51KindFile && entry->permissions & 0111 ? "Program" : "Document");
 }
 
-// MARK: - Names, which are always whole
+// MARK: - Names, whole in rows and in up to three lines under icons
 
 static int letterWidth(char letter) { char text[2] = { letter, 0 }; return textWidth(nameFont, text); }
 
@@ -239,7 +242,7 @@ static int letterWidth(char letter) { char text[2] = { letter, 0 }; return textW
 static int wrapName(const char *name, int width, int starts[LINE_LIMIT + 1]) {
     int count = 0, at = 0;
     do {
-        int end = at, breakAt = 0, used = 0;
+        int start = at, end = at, breakAt = 0, used = 0;
         starts[count++] = at;
         for (; name[end]; end++) {
             used += letterWidth(name[end]);
@@ -247,6 +250,9 @@ static int wrapName(const char *name, int width, int starts[LINE_LIMIT + 1]) {
             if (end > at && (name[end] == ' ' || name[end] == '-' || name[end] == '.' || name[end] == '_')) breakAt = end + (name[end] != '.');
         }
         at = name[end] && breakAt > at && breakAt - at >= (end - at) / 2 ? breakAt : end;
+        int dots = at;  // "..." stays together
+        while (dots > start && name[dots] == '.' && name[dots - 1] == '.') dots--;
+        if (dots > start) at = dots;
     } while (name[at]);
     starts[count] = at;
     return count;
@@ -261,15 +267,33 @@ static void lineOfName(const char *name, const int *starts, int line, char text[
 
 static const char *labelOf(const Entry *entry) { return entry->isBasket ? "Basket" : entry->name; }
 
+// The name as it is under an icon: with "..." for as much of its middle as is too long for the
+// lines there are. Where they begin, and how many there are, is as wrapName has it.
+static int wrapUnderIcon(const char *name, char shown[NAME_SIZE], int starts[LINE_LIMIT + 1]) {
+    int length = (int)strlen(name), count;
+    strlcpy(shown, name, NAME_SIZE);
+    for (int kept = length - 3; (count = wrapName(shown, tileWidth - 10, starts)) > TILE_LINES && kept > 1; kept--)
+        snprintf(shown, NAME_SIZE, "%.*s...%s", kept - kept / 2, name, name + length - kept / 2);
+    return count;
+}
+
 // Of the tile for an icon of that name.
 static int tileHeight(const char *name) {
-    int starts[LINE_LIMIT + 1], count = wrapName(name, tileWidth - 10, starts);
+    char shown[NAME_SIZE];
+    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(name, shown, starts);
     return TILE_HEIGHT + (count > 2 ? (count - 2) * LINE_SPACING : 0);
 }
 
 static void measureTile(Entry *entry) {
+    char shown[NAME_SIZE], text[NAME_SIZE];
     int starts[LINE_LIMIT + 1];
-    entry->lineCount = wrapName(labelOf(entry), tileWidth - 10, starts);
+    entry->lineCount = wrapUnderIcon(labelOf(entry), shown, starts);
+    entry->labelWidth = 0;
+    for (int line = 0; line < entry->lineCount; line++) {
+        lineOfName(shown, starts, line, text);
+        int width = textWidth(nameFont, text);
+        if (width > entry->labelWidth) entry->labelWidth = width;
+    }
     entry->width = tileWidth;
     entry->height = tileHeight(labelOf(entry));
 }
@@ -876,10 +900,10 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
     int size = ICON_SIZE * scale / 256, isTarget = view->hoverName[0] && view->hoverColumn < 0 && strcmp(view->hoverName, entry->name) == 0;
     int centerX = left + tileWidth / 2, iconTop = top + ICON_TOP + (ICON_SIZE - size) / 2;
     if (isTarget) {
-        fill(surface, left + 13, top + 1, tileWidth - 26, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
-        fill(surface, left + 15, top + 3, tileWidth - 30, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
+        fill(surface, centerX - PLATE_WIDTH / 2 - 1, top + 1, PLATE_WIDTH + 2, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
+        fill(surface, centerX - PLATE_WIDTH / 2 + 1, top + 3, PLATE_WIDTH - 2, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
     } else if (entry->isSelected) {
-        fill(surface, left + 14, top + 2, tileWidth - 28, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
+        fill(surface, centerX - PLATE_WIDTH / 2, top + 2, PLATE_WIDTH, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
     }
     drawIcon(surface, entry, centerX - size / 2, iconTop, size);
     if (entry->difference != SameAsNow) {
@@ -887,10 +911,10 @@ static void drawTile(const Surface *surface, const View *view, const Entry *entr
         fill(surface, centerX + 16, top + ICON_TOP, 12, 12, entry->difference == GoneSince ? 0xFFE8685F : COLOR_ACCENT_WARM)->cornerRadius = 6;
     }
     if (isRenamed(view, entry)) { drawTypedName(surface, view, (Rectangle){ left + 2, top + LABEL_TOP - 1, tileWidth - 4, LINE_SPACING + 4 }); return; }
-    char text[NAME_SIZE];
-    int starts[LINE_LIMIT + 1], count = wrapName(labelOf(entry), tileWidth - 10, starts);
+    char shown[NAME_SIZE], text[NAME_SIZE];
+    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(labelOf(entry), shown, starts);
     for (int line = 0; line < count; line++) {
-        lineOfName(labelOf(entry), starts, line, text);
+        lineOfName(shown, starts, line, text);
         int width = textWidth(nameFont, text), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
         if (entry->isSelected) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0xFF3F86CF)->cornerRadius = 6;
         else if (view->isDesktop) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0x78060A12)->cornerRadius = 6;
@@ -1312,8 +1336,9 @@ static Entry *entryAt(const View *view, int x, int y) {
         Entry *entry = &view->entries[index];
         int inX = place.x - entry->x, inY = place.y - entry->y;
         if (view->shape != ShowIcons) { if (inX >= 0 && inY >= 0 && inY < entry->height) return entry; continue; }
-        if (inX >= 14 && inX < tileWidth - 14 && inY >= 2 && inY < LABEL_TOP) return entry;
-        if (inX >= 4 && inX < tileWidth - 4 && inY >= LABEL_TOP && inY < LABEL_TOP + (entry->lineCount > 2 ? entry->lineCount : 2) * LINE_SPACING) return entry;
+        int aside = abs(inX - tileWidth / 2);
+        if (aside <= PLATE_WIDTH / 2 && inY >= 2 && inY < LABEL_TOP) return entry;
+        if (aside <= entry->labelWidth / 2 + 6 && inY >= LABEL_TOP && inY < LABEL_TOP + entry->lineCount * LINE_SPACING) return entry;
     }
     return NULL;
 }
@@ -1400,12 +1425,13 @@ static void pressInView(View *view, int x, int y) {
 
 #define PICTURE_LIMIT 640
 
-// Where the icon of a selected entry is from the pointer that carries it. Rows become icons, four
-// beside each other.
+// Where the icon of a selected entry is from the pointer that carries it. Rows become icons, a
+// few beside each other.
 static Place carriedPlace(const View *view, const Entry *entry, int number, Place pointer) {
     int height = tileHeight(labelOf(entry));
     if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
-    return (Place){ number % 4 * tileWidth - tileWidth / 2, number / 4 * TILE_HEIGHT - ICON_TOP - ICON_SIZE / 2, height };
+    const int columns = 4 * 96 / tileWidth;
+    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * TILE_HEIGHT - ICON_TOP - ICON_SIZE / 2, height };
 }
 
 // Hands the selected icons to the pointer.
@@ -1447,7 +1473,7 @@ static void selectInBand(View *view) {
     if (!view->isDesktop) band.y += (int)view->scroll - contentTop(view);
     for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
-        entry->isSelected = !isEmpty(intersection(band, view->shape == ShowIcons ? (Rectangle){ entry->x + 14, entry->y + 4, tileWidth - 28, LABEL_TOP + LINE_SPACING - 8 }
+        entry->isSelected = !isEmpty(intersection(band, view->shape == ShowIcons ? (Rectangle){ entry->x + (tileWidth - PLATE_WIDTH) / 2, entry->y + 4, PLATE_WIDTH, LABEL_TOP + LINE_SPACING - 8 }
                                                                                  : (Rectangle){ entry->x, entry->y, entry->width, entry->height }));
     }
 }
@@ -1719,7 +1745,7 @@ static View *createView(Window *window) {
 static void openFolder(const char *whole) {
     char path[PATH_SIZE], layer[48];
     splitLayer(whole, path, layer);
-    Window *window = createWindow("Files", usualShape == ShowIcons ? 2 * CONTENT_MARGIN + 8 + 4 * tileWidth : 720, HEADER_HEIGHT + 2 * CONTENT_MARGIN + 5 * TILE_HEIGHT / 2 + STRIP_HEIGHT, WindowStyleResizable);
+    Window *window = createWindow("Files", usualShape == ShowIcons ? 2 * CONTENT_MARGIN + 8 + (tileWidth > 96 ? 3 : 4) * tileWidth : 720, HEADER_HEIGHT + 2 * CONTENT_MARGIN + 5 * TILE_HEIGHT / 2 + STRIP_HEIGHT, WindowStyleResizable);
     View *view = createView(window);
     window->smallestWidth = 300;
     window->smallestHeight = HEADER_HEIGHT + STRIP_HEIGHT + TILE_HEIGHT;
