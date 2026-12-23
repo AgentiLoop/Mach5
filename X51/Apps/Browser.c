@@ -19,7 +19,7 @@
 
 #define TOOLBAR_HEIGHT 44
 #define FIELD_LEFT 124
-#define GRIP_SIZE 17                    // the marks in the corner that resizes the window
+#define GRIP_SIZE 17                    // the marks in the corners that resize the window
 #define DOUBLE_CLICK_MILLISECONDS 400
 
 static Window *window;
@@ -98,7 +98,7 @@ static struct WindowMessage sight;      // the last WindowSight
 static void tellPlace(void) {
     int scale = window->surface.scale, height = window->height - TOOLBAR_HEIGHT, count = 0;
     struct WindowCover covers[WINDOW_COVER_LIMIT];
-    struct X51WebCover parts[WINDOW_COVER_LIMIT + 1];
+    struct X51WebCover parts[WINDOW_COVER_LIMIT + 2];
     memcpy(covers, sight.text, sizeof covers);
     for (uint32_t index = 0; index < sight.detail; index++) {
         Rectangle part = intersection((Rectangle){ covers[index].x, covers[index].y - TOOLBAR_HEIGHT, covers[index].width, covers[index].height }, (Rectangle){ 0, 0, window->width, height });
@@ -107,6 +107,7 @@ static void tellPlace(void) {
     struct X51WebMessage message = { .kind = X51WebPlace, .value = (uint32_t)(sight.height * scale), .x = sight.x * scale, .y = (sight.y + TOOLBAR_HEIGHT) * scale,
                                      .width = (int32_t)sight.value, .height = count > 0 };
     parts[count++] = (struct X51WebCover){ (int16_t)((window->width - GRIP_SIZE) * scale), (int16_t)((height - GRIP_SIZE) * scale), (int16_t)(GRIP_SIZE * scale), (int16_t)(GRIP_SIZE * scale) };
+    parts[count++] = (struct X51WebCover){ 0, (int16_t)((height - GRIP_SIZE) * scale), (int16_t)(GRIP_SIZE * scale), (int16_t)(GRIP_SIZE * scale) };
     message.textLength = (uint32_t)count * sizeof parts[0];
     memcpy(message.text, parts, message.textLength);
     tellPage(message);

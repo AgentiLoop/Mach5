@@ -48,6 +48,7 @@ typedef struct DeskWindow {
     uint32_t phaseStart;
     int owesShown;
     int wantedWidth, wantedHeight, askedWidth, askedHeight, awaitsSize; // of the contents
+    int keepsRight;                 // resized by its left corner: its right edge stays where it is
     int dragX, dragY;               // from the dragged window's corner
     int isMarked;
     int isHidden;                   // a menu whose program does not have the focus, or a window that is to come back in another size
@@ -447,6 +448,7 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     if (window->style & WindowStyleResizable) {
         for (int mark = 4; mark <= 12; mark += 4) for (int dot = 0; dot * 4 + 4 <= mark; dot++) {
             fill(&window->frame, window->width - 3 - mark + dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
+            fill(&window->frame, 1 + mark - dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
         }
     }
     clearClip();
@@ -475,6 +477,7 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
         return -X51ErrorOutOfMemory;
     }
     if (window->width) damageWindow(window);
+    if (window->keepsRight) window->x += window->width - width;
     window->contents = contents;
     window->frame = frame;
     window->width = width;
@@ -857,30 +860,31 @@ static void finishComingBack(void) {
 // MARK: - Snapping
 
 typedef struct { int distance; } Pull;      // the shortest move to a line worth snapping to
+enum { EdgeStart = 1, EdgeEnd = 2 };        // which edges of a frame can move: left or top, right or bottom
 
 static void consider(Pull *pull, int distance) { if (abs(distance) < abs(pull->distance)) pull->distance = distance; }
 
 // How far to move the edges of `moving` along one axis so that they meet an edge of `fixed`:
 // always when the frames would stand side by side, and also in line with it when they are
 // one above the other.
-static void considerEdges(Pull *pull, int start, int length, int fixedStart, int fixedLength, int isBeside, int isAcross, int endOnly) {
+static void considerEdges(Pull *pull, int start, int length, int fixedStart, int fixedLength, int isBeside, int isAcross, int edges) {
     if (isBeside) {
-        if (!endOnly) consider(pull, fixedStart + fixedLength - start);
-        consider(pull, fixedStart - (start + length));
+        if (edges & EdgeStart) consider(pull, fixedStart + fixedLength - start);
+        if (edges & EdgeEnd) consider(pull, fixedStart - (start + length));
     }
     if (isAcross) {
-        if (!endOnly) consider(pull, fixedStart - start);
-        consider(pull, fixedStart + fixedLength - (start + length));
+        if (edges & EdgeStart) consider(pull, fixedStart - start);
+        if (edges & EdgeEnd) consider(pull, fixedStart + fixedLength - (start + length));
     }
 }
 
 static int isNear(int distance) { return abs(distance) <= systemSettings.snapReach; }
 
 // The move that snaps `frame` to the other windows and the edges of the screen, in both
-// directions at once. With `endOnly` only its right and bottom edges can move.
-static void considerSnaps(Rectangle frame, int endOnly, Pull *horizontal, Pull *vertical) {
-    considerEdges(horizontal, frame.x, frame.width, 0, glass.width, 0, 1, endOnly);
-    considerEdges(vertical, frame.y, frame.height, 0, glass.height, 0, 1, endOnly);
+// directions at once.
+static void considerSnaps(Rectangle frame, int edgesAcross, int edgesDown, Pull *horizontal, Pull *vertical) {
+    considerEdges(horizontal, frame.x, frame.width, 0, glass.width, 0, 1, edgesAcross);
+    considerEdges(vertical, frame.y, frame.height, 0, glass.height, 0, 1, edgesDown);
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *other = windows[index];
         // A window does not mind where the menus are, which come and go, or the dock.
@@ -889,8 +893,8 @@ static void considerSnaps(Rectangle frame, int endOnly, Pull *horizontal, Pull *
         int besideRows = rows >= -systemSettings.snapReach, besideColumns = columns >= -systemSettings.snapReach;
         int stacked = besideColumns && (isNear(other->y + other->height - frame.y) || isNear(other->y - frame.y - frame.height));
         int abreast = besideRows && (isNear(other->x + other->width - frame.x) || isNear(other->x - frame.x - frame.width));
-        considerEdges(horizontal, frame.x, frame.width, other->x, other->width, besideRows, stacked, endOnly);
-        considerEdges(vertical, frame.y, frame.height, other->y, other->height, besideColumns, abreast, endOnly);
+        considerEdges(horizontal, frame.x, frame.width, other->x, other->width, besideRows, stacked, edgesAcross);
+        considerEdges(vertical, frame.y, frame.height, other->y, other->height, besideColumns, abreast, edgesDown);
     }
 }
 
@@ -946,7 +950,7 @@ static void continueDrag(void) {
     Pull horizontal = { systemSettings.snapReach + 1 }, vertical = { systemSettings.snapReach + 1 };
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
-        if (window->isMarked) considerSnaps((Rectangle){ x + window->dragX, y + window->dragY, window->width, window->height }, 0, &horizontal, &vertical);
+        if (window->isMarked) considerSnaps((Rectangle){ x + window->dragX, y + window->dragY, window->width, window->height }, EdgeStart | EdgeEnd, EdgeStart | EdgeEnd, &horizontal, &vertical);
     }
     int newSnapX = distanceOf(horizontal), newSnapY = distanceOf(vertical);
     if (y + newSnapY < 0) newSnapY = -y;
@@ -999,11 +1003,15 @@ static void askForSize(DeskWindow *window) {
 
 static void continueResize(void) {
     DeskWindow *window = actedOn;
-    int width = pointerX + grabX - window->x, height = pointerY + grabY - window->y;
+    int left = window->x, right = pointerX + grabX, height = pointerY + grabY - window->y;
+    if (window->keepsRight) {
+        left = limited(pointerX - grabX, -WINDOW_LARGEST, glass.width - 60);    // the title stays within reach
+        right = window->x + window->width;
+    }
     Pull horizontal = { systemSettings.snapReach + 1 }, vertical = { systemSettings.snapReach + 1 };
     for (int index = 0; index < windowCount; index++) windows[index]->isMarked = windows[index] == window;
-    considerSnaps((Rectangle){ window->x, window->y, width, height }, 1, &horizontal, &vertical);
-    window->wantedWidth = limited(width + distanceOf(horizontal), 160, WINDOW_LARGEST);
+    considerSnaps((Rectangle){ left, window->y, right - left, height }, window->keepsRight ? EdgeStart : EdgeEnd, EdgeEnd, &horizontal, &vertical);
+    window->wantedWidth = limited(right - left + (window->keepsRight ? -distanceOf(horizontal) : distanceOf(horizontal)), 160, WINDOW_LARGEST);
     window->wantedHeight = limited(height + distanceOf(vertical) - titleHeight(window), WINDOW_SMALLEST, WINDOW_LARGEST);
     askForSize(window);
 }
@@ -1173,7 +1181,7 @@ static void pressButton(uint32_t button) {
     bringForward(window);
     noteUse(window);
     actionButton = button;
-    int fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
+    int fromLeft = pointerX - window->x, fromRight = window->x + window->width - pointerX, fromBottom = window->y + window->height - pointerY;
     if (pointerY < window->y + titleHeight(window)) {
         if (button == 0 && isOver(closeCenter(window), window) && !(window->style & WindowStyleStays)) { action = ActionClose; actedOn = window; drawTitle(window); }
         else if (button == 0 && hasMinimize(window) && isOver(minimizeCenter(window), window)) { action = ActionMinimize; actedOn = window; drawTitle(window); }
@@ -1181,10 +1189,11 @@ static void pressButton(uint32_t button) {
         else if (button == 0 && completesDoubleClick(window)) toggleShade(window);
         else if (window->style & WindowStyleAttached) beginDrag(window, 0);     // torn off once it has moved a little
         else beginDrag(window, button != 0 || (isMenu(window) && !isMainMenu(window))); // the other button takes the window out of its group
-    } else if (button == 0 && window->style & WindowStyleResizable && fromRight <= GRIP_SIZE && fromBottom <= GRIP_SIZE) {
+    } else if (button == 0 && window->style & WindowStyleResizable && (fromLeft < GRIP_SIZE || fromRight <= GRIP_SIZE) && fromBottom <= GRIP_SIZE) {
         action = ActionResize;
         actedOn = window;
-        grabX = fromRight;
+        window->keepsRight = fromRight > GRIP_SIZE;
+        grabX = window->keepsRight ? fromLeft : fromRight;
         grabY = fromBottom;
         window->askedWidth = window->wantedWidth = window->width;
         window->askedHeight = window->wantedHeight = window->height - titleHeight(window);
@@ -1224,8 +1233,9 @@ static void releaseButton(uint32_t button) {
         if (isInside(window, pointerX, pointerY) && isOver(minimizeCenter(window), window)) minimizeWindow(window);
     } else if (finished == ActionDetach) {
         if (isInside(window, pointerX, pointerY) && isOver(detachCenter(window), window)) detachWindow(window);
-    } else if (joinTouching(window)) {
-        playSound(SoundLink);
+    } else {
+        if (!window->awaitsSize) window->keepsRight = 0;    // otherwise once the last size has come
+        if (joinTouching(window)) playSound(SoundLink);
     }
 }
 
@@ -1416,6 +1426,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
             if (dropBrokenLinks() && action == ActionResize) playSound(SoundUnlink);
             askForSize(window);
         }
+        if (!window->awaitsSize && !(action == ActionResize && actedOn == window)) window->keepsRight = 0;
         break;
     case WindowChanged:
         status = takeContents(window, (Rectangle){ limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST),
