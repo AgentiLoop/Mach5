@@ -1903,7 +1903,10 @@ static int followWords(char *line) {
     else if (IS("/clear")) { clearAll(); say(ToneQuiet, "The conversation starts anew.\n"); }
     else if (IS("/compact")) { if (!messageCount) say(ToneQuiet, "nothing to compact\n"); else if (learnLimits(), compact()) keepSession(); }
     else if (IS("/models") || IS("/model")) showModels(rest);
-    else if (IS("/usage")) say(ToneQuiet, "%u requests, %u tokens read, %u written; the last request had %u. Prompt cache: %u read, %u written.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens, (unsigned)totalCacheRead, (unsigned)totalCacheWritten);
+    else if (IS("/usage")) {
+        say(ToneQuiet, "%u requests, %u tokens read, %u written; the last request had %u. Prompt cache: %u read, %u written.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens, (unsigned)totalCacheRead, (unsigned)totalCacheWritten);
+        if (lastInputTokens && service.windowTokens) say(ToneQuiet, "context: %u of %d tokens (%u%%)\n", (unsigned)lastInputTokens, service.windowTokens, (unsigned)((uint64_t)lastInputTokens * 100 / (unsigned)service.windowTokens));
+    }
     else if (IS("/context")) showContext();
     else if (IS("/status")) showStatus();
     else if (IS("/sessions")) listSessions(&output);

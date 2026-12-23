@@ -381,6 +381,7 @@ final class AgentTests: DesktopTestCase {
         try say("/plan", "plan mode is on")
         try say("# always be brief", "noted in /Home/w/AGENTS.md")
         try say("/context", "last request")
+        try say("/usage", "context: 100 of 100000 tokens (0%)")
         try say("/history ON", "one")
         try say("/export talk.md", "exported the conversation")
         try say("/nonsense", "unknown command")
