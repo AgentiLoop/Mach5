@@ -1,0 +1,1071 @@
+// Style sheets: reading them, finding the rules an element matches, and what follows for its style.
+#include <ctype.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include "Web.h"
+#include "Colors.h"
+#include "Usual.h"
+
+// The properties there are, with what of a style each decides and whether elements get it from
+// the one around them.
+#define PROPERTIES(X) \
+    X(Color, "color", color, 1) X(Font, "font", font, 1) X(FontSize, "font-size", font.size, 1) X(FontWeight, "font-weight", font.isBold, 1) \
+    X(FontStyle, "font-style", font.isItalic, 1) X(FontFamily, "font-family", font.isFixed, 1) X(LineHeight, "line-height", lineHeight, 1) \
+    X(LetterSpacing, "letter-spacing", letterSpacing, 1) X(TextIndent, "text-indent", textIndent, 1) X(TextAlign, "text-align", textAlign, 1) \
+    X(WhiteSpaceProperty, "white-space", whiteSpace, 1) X(TextTransform, "text-transform", textCase, 1) X(ListStyleProperty, "list-style", listStyle, 1) \
+    X(ListStyleType, "list-style-type", listStyle, 1) X(Visibility, "visibility", isHidden, 1) X(TextDecoration, "text-decoration", decoration, 0) \
+    X(TextDecorationLine, "text-decoration-line", decoration, 0) X(DisplayProperty, "display", display, 0) X(PositionProperty, "position", position, 0) \
+    X(VerticalAlignProperty, "vertical-align", verticalAlign, 0) X(Background, "background", background, 0) X(BackgroundColor, "background-color", background, 0) \
+    X(Margin, "margin", margin, 0) X(MarginTop, "margin-top", margin[SideTop], 0) X(MarginRight, "margin-right", margin[SideRight], 0) \
+    X(MarginBottom, "margin-bottom", margin[SideBottom], 0) X(MarginLeft, "margin-left", margin[SideLeft], 0) \
+    X(MarginBlock, "margin-block", margin, 0) X(MarginInline, "margin-inline", margin, 0) \
+    X(Padding, "padding", padding, 0) X(PaddingTop, "padding-top", padding[SideTop], 0) X(PaddingRight, "padding-right", padding[SideRight], 0) \
+    X(PaddingBottom, "padding-bottom", padding[SideBottom], 0) X(PaddingLeft, "padding-left", padding[SideLeft], 0) \
+    X(PaddingBlock, "padding-block", padding, 0) X(PaddingInline, "padding-inline", padding, 0) \
+    X(Inset, "inset", offsets, 0) X(Top, "top", offsets[SideTop], 0) X(Right, "right", offsets[SideRight], 0) X(Bottom, "bottom", offsets[SideBottom], 0) X(Left, "left", offsets[SideLeft], 0) \
+    X(Border, "border", borders, 0) X(BorderTop, "border-top", borders[SideTop], 0) X(BorderRight, "border-right", borders[SideRight], 0) \
+    X(BorderBottom, "border-bottom", borders[SideBottom], 0) X(BorderLeft, "border-left", borders[SideLeft], 0) \
+    X(BorderWidth, "border-width", borders, 0) X(BorderStyle, "border-style", borders, 0) X(BorderColor, "border-color", borders, 0) \
+    X(BorderTopWidth, "border-top-width", borders[SideTop], 0) X(BorderRightWidth, "border-right-width", borders[SideRight], 0) \
+    X(BorderBottomWidth, "border-bottom-width", borders[SideBottom], 0) X(BorderLeftWidth, "border-left-width", borders[SideLeft], 0) \
+    X(BorderTopColor, "border-top-color", borders[SideTop], 0) X(BorderRightColor, "border-right-color", borders[SideRight], 0) \
+    X(BorderBottomColor, "border-bottom-color", borders[SideBottom], 0) X(BorderLeftColor, "border-left-color", borders[SideLeft], 0) \
+    X(BorderTopStyle, "border-top-style", borders[SideTop], 0) X(BorderRightStyle, "border-right-style", borders[SideRight], 0) \
+    X(BorderBottomStyle, "border-bottom-style", borders[SideBottom], 0) X(BorderLeftStyle, "border-left-style", borders[SideLeft], 0) \
+    X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
+    X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
+    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", hidesOverflow, 0) X(OverflowY, "overflow-y", hidesOverflow, 0) X(Opacity, "opacity", opacity, 0)
+
+#define NUMBER(identifier, name, member, isInherited) Property##identifier,
+enum Property { PROPERTIES(NUMBER) PropertyCount, PropertyCustom };
+#define DESCRIPTION(identifier, name, member, isInherited) { name, offsetof(Style, member), sizeof(((Style *)0)->member), isInherited },
+static const struct { const char *name; size_t offset, size; int isInherited; } properties[] = { PROPERTIES(DESCRIPTION) };
+
+typedef struct Declaration { enum Property property; const char *name, *value; int isImportant; struct Declaration *next; } Declaration;
+
+enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestNever };
+typedef struct Test {
+    enum TestKind kind;
+    const char *name, *value;
+    int step, offset, isOfType;
+    struct SelectorList *list;
+    struct Test *next;
+} Test;
+// What one element must be, and how the one before in the selector is placed to it.
+typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; struct Selector *before; } Selector;
+typedef struct SelectorList { Selector *selector; int weight; struct SelectorList *next; } SelectorList;
+typedef struct Rule { Selector *selector; Declaration *declarations; int weight, order; struct Rule *next; } Rule;
+
+#define RULE_BUCKETS 256
+static struct { // for the document whose styles are being made
+    Document *document;
+    double width, height, rootSize;
+    Rule *rules[RULE_BUCKETS], *others;
+    int ruleCount, isUsual;
+} sheet;
+
+static void *take(size_t byteCount) { return takeFromPool(&sheet.document->stylePool, byteCount); }
+static Rule **bucketOf(const char *name) { uintptr_t number = (uintptr_t)name >> 4; return &sheet.rules[(number ^ number >> 8) % RULE_BUCKETS]; }
+
+// MARK: - Going through text
+
+// The end of a comment, a text in quotes or something in brackets that begins here, or the next character.
+static const char *skipPiece(const char *from, const char *end) {
+    if (from[0] == '/' && from + 1 < end && from[1] == '*') {
+        for (from += 2; from + 1 < end; from++) if (from[0] == '*' && from[1] == '/') return from + 2;
+        return end;
+    }
+    if (*from == '\\') return from + 2 < end ? from + 2 : end;
+    if (*from == '"' || *from == '\'') {
+        char quote = *from++;
+        while (from < end && *from != quote && *from != '\n') from += *from == '\\' && from + 1 < end ? 2 : 1;
+        return from < end ? from + 1 : end;
+    }
+    if (*from == '(' || *from == '[' || *from == '{') {
+        char close = *from == '(' ? ')' : *from == '[' ? ']' : '}';
+        // Without recursion: brackets of other kinds inside are counted along.
+        int depth = 0;
+        do {
+            if (*from == '"' || *from == '\'' || *from == '\\' || (*from == '/' && from + 1 < end && from[1] == '*')) { from = skipPiece(from, end); continue; }
+            if (*from == '(' || *from == '[' || *from == '{') depth++;
+            if (*from == ')' || *from == ']' || *from == '}') if (--depth == 0 || (*from == '}' && close != '}')) return *from == close || depth == 0 ? from + 1 : from;
+            from++;
+        } while (from < end);
+        return end;
+    }
+    return from + 1;
+}
+
+static const char *findOutside(const char *from, const char *end, const char *wanted) {
+    while (from < end && !strchr(wanted, *from)) from = skipPiece(from, end);
+    return from < end ? from : end;
+}
+
+static const char *skipBlanks(const char *from, const char *end) {
+    while (from < end && (isBlank(*from) || (*from == '/' && from + 1 < end && from[1] == '*'))) from = skipPiece(from, end);
+    return from;
+}
+
+static int isNameCharacter(char character) { return isalnum((unsigned char)character) || character == '-' || character == '_' || (character & 0x80); }
+
+// A name with its backslashes undone.
+static const char *readName(const char **from, const char *end) {
+    char name[256];
+    size_t length = 0;
+    while (*from < end && (isNameCharacter(**from) || (**from == '\\' && *from + 1 < end)) && length + 5 < sizeof name) {
+        if (**from != '\\') { name[length++] = *(*from)++; continue; }
+        ++*from;
+        if (!isxdigit((unsigned char)**from)) { name[length++] = *(*from)++; continue; }
+        unsigned character = 0;
+        for (int digits = 0; digits < 6 && *from < end && isxdigit((unsigned char)**from); digits++, ++*from) character = character * 16 + (unsigned)(isdigit((unsigned char)**from) ? **from - '0' : (**from | 32) - 'a' + 10);
+        if (*from < end && isBlank(**from)) ++*from;
+        Buffer written = { 0 };
+        addCharacter(&written, character && character < 0x110000 ? character : 0xFFFD);
+        memcpy(name + length, written.bytes, written.length);
+        length += written.length;
+        freeBuffer(&written);
+    }
+    return nameIn(sheet.document, name, length);
+}
+
+static char *smallCopy(const char *from, const char *to) {
+    char *copy = take((size_t)(to - from) + 1);
+    for (size_t index = 0; from + index < to; index++) copy[index] = (char)tolower((unsigned char)from[index]);
+    return copy;
+}
+
+// MARK: - Selectors
+
+static SelectorList *readSelectors(const char *from, const char *end);
+
+static void readNth(Test *test, const char *from, const char *end) {
+    char *text = smallCopy(from, end), *place = text;
+    while (isBlank(*place)) place++;
+    if (strncmp(place, "odd", 3) == 0) { test->step = 2; test->offset = 1; return; }
+    if (strncmp(place, "even", 4) == 0) { test->step = 2; return; }
+    char *letter = strchr(place, 'n');
+    if (!letter) { test->offset = atoi(place); return; }
+    test->step = *place == 'n' ? 1 : *place == '-' && place[1] == 'n' ? -1 : *place == '+' && place[1] == 'n' ? 1 : atoi(place);
+    for (letter++; isBlank(*letter); letter++) {}
+    int isNegative = *letter == '-';
+    if (*letter == '+' || *letter == '-') letter++;
+    while (isBlank(*letter)) letter++;
+    test->offset = isNegative ? -atoi(letter) : atoi(letter);
+}
+
+static Test *addTest(Selector *selector, enum TestKind kind) {
+    Test *test = take(sizeof *test);
+    test->kind = kind;
+    test->next = selector->tests;
+    selector->tests = test;
+    return test;
+}
+
+// After a colon. 0 if it is something that is not known, or a part no element is.
+static int readPseudo(Selector *selector, const char **from, const char *end, int *weight) {
+    if (*from < end && **from == ':') return 0;
+    const char *name = readName(from, end), *inside = *from, *close = *from;
+    if (*from < end && **from == '(') { *from = skipPiece(*from, end); inside++; close = *from - 1; }
+    *weight += 0x100;
+    if (isAmong(name, "link any-link")) addTest(selector, TestLink);
+    else if (isAmong(name, "root")) addTest(selector, TestRoot);
+    else if (isAmong(name, "empty")) addTest(selector, TestEmpty);
+    else if (isAmong(name, "checked")) addTest(selector, TestChecked);
+    else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);
+    else if (isAmong(name, "enabled")) addTest(selector, TestEnabled);
+    else if (isAmong(name, "hover focus active visited focus-within focus-visible target fullscreen open popover-open")) addTest(selector, TestNever);
+    else if (isAmong(name, "first-child first-of-type")) { Test *test = addTest(selector, TestNth); test->offset = 1; test->isOfType = strcmp(name, "first-of-type") == 0; }
+    else if (isAmong(name, "last-child last-of-type")) { Test *test = addTest(selector, TestNthLast); test->offset = 1; test->isOfType = strcmp(name, "last-of-type") == 0; }
+    else if (isAmong(name, "only-child only-of-type")) {
+        for (int index = 0; index < 2; index++) { Test *test = addTest(selector, index ? TestNth : TestNthLast); test->offset = 1; test->isOfType = strcmp(name, "only-of-type") == 0; }
+    }
+    else if (isAmong(name, "nth-child nth-of-type")) { Test *test = addTest(selector, TestNth); test->isOfType = strcmp(name, "nth-of-type") == 0; readNth(test, inside, close); }
+    else if (isAmong(name, "nth-last-child nth-last-of-type")) { Test *test = addTest(selector, TestNthLast); test->isOfType = strcmp(name, "nth-last-of-type") == 0; readNth(test, inside, close); }
+    else if (isAmong(name, "not is where matches")) {
+        Test *test = addTest(selector, strcmp(name, "not") == 0 ? TestNone : TestAny);
+        int most = 0;
+        test->list = readSelectors(inside, close);
+        for (SelectorList *one = test->list; one; one = one->next) if (one->weight > most) most = one->weight;
+        *weight += (strcmp(name, "where") == 0 ? 0 : most) - 0x100;
+    }
+    else return 0;
+    return 1;
+}
+
+static int readAttributeTest(Selector *selector, const char *from, const char *end) {
+    from = skipBlanks(from, end);
+    const char *start = from;
+    while (from < end && isNameCharacter(*from)) from++;
+    if (from == start) return 0;
+    char *name = smallCopy(start, from);
+    Test *test = addTest(selector, TestPresent);
+    test->name = nameIn(sheet.document, name, strlen(name));
+    from = skipBlanks(from, end);
+    if (from == end) return 1;
+    static const char marks[] = "=~|^$*";
+    const char *mark = strchr(marks, *from);
+    if (!mark) return 0;
+    test->kind = (enum TestKind)(TestEqual + (mark - marks));
+    from += *from == '=' ? 1 : 2;
+    if (from > end) return 0;
+    from = skipBlanks(from, end);
+    const char *to = end;
+    if (from < end && (*from == '"' || *from == '\'')) { to = skipPiece(from, end) - 1; from++; }
+    else { to = from; while (to < end && !isBlank(*to)) to++; }
+    test->value = to > from ? copyToPool(&sheet.document->stylePool, from, (size_t)(to - from)) : "";
+    return 1;
+}
+
+// One selector, up to a comma; NULL if there is something in it that is not known.
+static Selector *readSelector(const char *from, const char *end, int *weight) {
+    Selector *before = NULL;
+    char relation = 0;
+    *weight = 0;
+    for (from = skipBlanks(from, end); from < end;) {
+        const char *classes[32], *start = from;
+        Selector *selector = take(sizeof *selector);
+        selector->before = before;
+        selector->relation = relation;
+        if (*from == '*') from++;
+        else if (isNameCharacter(*from) || *from == '\\') {
+            const char *name = readName(&from, end);
+            char *small = smallCopy(name, name + strlen(name));
+            selector->name = nameIn(sheet.document, small, strlen(small));
+            *weight += 1;
+        }
+        while (from < end && strchr("#.:[", *from)) {
+            char kind = *from++;
+            if (kind == '#') { selector->identity = readName(&from, end); *weight += 0x10000; }
+            else if (kind == '.') { if (selector->classCount == 32) return NULL; classes[selector->classCount++] = readName(&from, end); *weight += 0x100; }
+            else if (kind == ':') { if (!readPseudo(selector, &from, end, weight)) return NULL; }
+            else {
+                const char *close = skipPiece(from - 1, end) - 1;
+                if (!readAttributeTest(selector, from, close)) return NULL;
+                *weight += 0x100;
+                from = close + 1;
+            }
+        }
+        if (from == start) return NULL;
+        if (selector->classCount) selector->classes = memcpy(take((size_t)selector->classCount * sizeof *classes), classes, (size_t)selector->classCount * sizeof *classes);
+        before = selector;
+        const char *next = skipBlanks(from, end);
+        if (next == end) break;
+        relation = ' ';
+        if (strchr(">+~", *next)) { relation = *next; next = skipBlanks(next + 1, end); if (next == end) return NULL; }
+        else if (next == from) return NULL;
+        from = next;
+    }
+    return before;
+}
+
+// Without those that cannot be read. CSS would drop the whole rule for one of them, but the
+// others are still what was meant.
+static SelectorList *readSelectors(const char *from, const char *end) {
+    SelectorList *list = NULL;
+    while (from < end) {
+        const char *comma = findOutside(from, end, ",");
+        int weight;
+        Selector *selector = readSelector(from, comma, &weight);
+        if (selector) {
+            SelectorList *one = take(sizeof *one);
+            one->selector = selector;
+            one->weight = weight;
+            one->next = list;
+            list = one;
+        }
+        from = comma + 1;
+    }
+    return list;
+}
+
+static int matches(const Node *node, const Selector *selector);
+
+static int placeAmong(const Node *node, int fromEnd, int isOfType) {
+    int place = 1;
+    for (const Node *other = fromEnd ? node->next : node->previous; other; other = fromEnd ? other->next : other->previous)
+        if (other->kind == NodeElement && (!isOfType || other->name == node->name)) place++;
+    return place;
+}
+
+static int passes(const Node *node, const Test *test) {
+    if (test->kind <= TestInside) {
+        const char *value = attributeOf(node, test->name), *wanted = test->value;
+        if (!value) return 0;
+        if (test->kind == TestPresent) return 1;
+        size_t length = strlen(value), wantedLength = strlen(wanted);
+        switch (test->kind) {
+        case TestEqual: return strcmp(value, wanted) == 0 || (strcmp(test->name, "type") == 0 && isSameWord(value, wanted));
+        case TestWord:
+            for (const char *place = value; wantedLength && (place = strstr(place, wanted)); place++)
+                if ((place == value || isBlank(place[-1])) && (!place[wantedLength] || isBlank(place[wantedLength]))) return 1;
+            return 0;
+        case TestDash: return strncmp(value, wanted, wantedLength) == 0 && (!value[wantedLength] || value[wantedLength] == '-');
+        case TestStart: return wantedLength && strncmp(value, wanted, wantedLength) == 0;
+        case TestEnd: return wantedLength && length >= wantedLength && strcmp(value + length - wantedLength, wanted) == 0;
+        default: return wantedLength && strstr(value, wanted) != NULL;
+        }
+    }
+    switch (test->kind) {
+    case TestLink: return strcmp(node->name, "a") == 0 && attributeOf(node, "href");
+    case TestRoot: return !node->parent;
+    case TestEmpty: return !node->first;
+    case TestChecked: return attributeOf(node, "checked") || attributeOf(node, "selected");
+    case TestDisabled: return attributeOf(node, "disabled") != NULL;
+    case TestEnabled: return isAmong(node->name, "input button select textarea") && !attributeOf(node, "disabled");
+    case TestNth: case TestNthLast: {
+        int past = placeAmong(node, test->kind == TestNthLast, test->isOfType) - test->offset;
+        return test->step ? past % test->step == 0 && past / test->step >= 0 : past == 0;
+    }
+    case TestAny: case TestNone:
+        for (const SelectorList *one = test->list; one; one = one->next) if (matches(node, one->selector)) return test->kind == TestAny;
+        return test->kind == TestNone;
+    default: return 0;
+    }
+}
+
+static int matchesAlone(const Node *node, const Selector *selector) {
+    if ((selector->name && node->name != selector->name) || (selector->identity && node->identity != selector->identity)) return 0;
+    for (int index = 0; index < selector->classCount; index++) {
+        int found = 0;
+        while (found < node->classCount && node->classes[found] != selector->classes[index]) found++;
+        if (found == node->classCount) return 0;
+    }
+    for (const Test *test = selector->tests; test; test = test->next) if (!passes(node, test)) return 0;
+    return 1;
+}
+
+static int matches(const Node *node, const Selector *selector) {
+    if (!matchesAlone(node, selector)) return 0;
+    if (!selector->before) return 1;
+    int isBeside = selector->relation == '+' || selector->relation == '~';
+    for (const Node *other = isBeside ? node->previous : node->parent; other; other = isBeside ? other->previous : other->parent) {
+        if (other->kind != NodeElement) continue;
+        if (matches(other, selector->before)) return 1;
+        if (selector->relation == '>' || selector->relation == '+') return 0;
+    }
+    return 0;
+}
+
+// MARK: - Numbers and lengths
+
+typedef struct { const char *place; double fontSize; int isBroken; } Sum;
+
+static double unitPixels(const char *unit, double fontSize) {
+    static const struct { const char *name; double pixels; } absolute[] = { { "px", 1 }, { "pt", 4.0 / 3 }, { "pc", 16 }, { "in", 96 }, { "cm", 96 / 2.54 }, { "mm", 96 / 25.4 } };
+    for (int index = 0; index < 6; index++) if (strcmp(unit, absolute[index].name) == 0) return absolute[index].pixels;
+    if (strcmp(unit, "em") == 0) return fontSize;
+    if (strcmp(unit, "rem") == 0) return sheet.rootSize;
+    if (isAmong(unit, "ex ch")) return fontSize / 2;
+    if (isAmong(unit, "vw svw lvw dvw vi")) return sheet.width / 100;
+    if (isAmong(unit, "vh svh lvh dvh vb")) return sheet.height / 100;
+    if (strcmp(unit, "vmin") == 0) return (sheet.width < sheet.height ? sheet.width : sheet.height) / 100;
+    if (strcmp(unit, "vmax") == 0) return (sheet.width > sheet.height ? sheet.width : sheet.height) / 100;
+    return 0;
+}
+
+typedef struct { double number, pixels, percent; } Amount;      // a plain number, or a length
+static Amount readSum(Sum *sum, int depth);
+
+static void passBlanks(Sum *sum) { while (isBlank(*sum->place)) sum->place++; }
+
+static Amount readValue(Sum *sum, int depth) {
+    Amount amount = { 0 };
+    char *end;
+    passBlanks(sum);
+    if (depth > 32) { sum->isBroken = 1; return amount; }
+    if (*sum->place == '(') {
+        sum->place++;
+        amount = readSum(sum, depth + 1);
+        passBlanks(sum);
+        if (*sum->place == ')') sum->place++; else sum->isBroken = 1;
+        return amount;
+    }
+    if (isalpha((unsigned char)*sum->place) || (*sum->place == '-' && isalpha((unsigned char)sum->place[1]))) {
+        size_t length = strcspn(sum->place, "( )");
+        int isCalc = strncmp(sum->place, "calc(", 5) == 0, isLeast = strncmp(sum->place, "min(", 4) == 0, isMost = strncmp(sum->place, "max(", 4) == 0, isClamp = strncmp(sum->place, "clamp(", 6) == 0;
+        if (!isCalc && !isLeast && !isMost && !isClamp) { sum->isBroken = 1; return amount; }
+        sum->place += length + 1;
+        for (int index = 0;; index++) {
+            Amount next = readSum(sum, depth + 1);
+            // Which is larger can depend on the room there is; the window's width stands for it.
+            double size = amount.number + amount.pixels + amount.percent * sheet.width / 100, nextSize = next.number + next.pixels + next.percent * sheet.width / 100;
+            if (index == 0 || (isLeast && nextSize < size) || (isMost && nextSize > size) || (isClamp && (index == 1 ? nextSize > size : nextSize < size))) amount = next;
+            passBlanks(sum);
+            if (*sum->place != ',') break;
+            sum->place++;
+        }
+        if (*sum->place == ')') sum->place++; else sum->isBroken = 1;
+        return amount;
+    }
+    amount.number = strtod(sum->place, &end);
+    if (end == sum->place) { sum->isBroken = 1; return amount; }
+    sum->place = end;
+    if (*end == '%') { amount.percent = amount.number; amount.number = 0; sum->place++; return amount; }
+    if (isalpha((unsigned char)*end)) {
+        char unit[8];
+        size_t length = 0;
+        while (isalpha((unsigned char)end[length]) && length < 7) { unit[length] = end[length]; length++; }
+        unit[length] = 0;
+        double pixels = unitPixels(unit, sum->fontSize);
+        if (pixels == 0 && sheet.width > 0 && sheet.height > 0 && sum->fontSize > 0) sum->isBroken = 1;
+        amount.pixels = amount.number * pixels;
+        amount.number = 0;
+        sum->place += length;
+    }
+    return amount;
+}
+
+static Amount readProduct(Sum *sum, int depth) {
+    Amount amount = readValue(sum, depth);
+    for (;;) {
+        passBlanks(sum);
+        char operation = *sum->place;
+        if (sum->isBroken || (operation != '*' && operation != '/')) return amount;
+        sum->place++;
+        Amount other = readValue(sum, depth);
+        if (operation == '/') { if (other.number == 0) sum->isBroken = 1; else other.number = 1 / other.number; }
+        else if (other.number == 0 && (other.pixels != 0 || other.percent != 0)) { Amount swap = amount; amount = other; other = swap; }
+        amount.number *= other.number; amount.pixels *= other.number; amount.percent *= other.number;
+    }
+}
+
+static Amount readSum(Sum *sum, int depth) {
+    Amount amount = readProduct(sum, depth);
+    for (;;) {
+        passBlanks(sum);
+        char operation = *sum->place;
+        if (sum->isBroken || (operation != '+' && operation != '-')) return amount;
+        sum->place++;
+        Amount other = readProduct(sum, depth);
+        double sign = operation == '+' ? 1 : -1;
+        amount.number += sign * other.number; amount.pixels += sign * other.pixels; amount.percent += sign * other.percent;
+    }
+}
+
+static int readAmount(const char *text, double fontSize, Amount *amount) {
+    Sum sum = { text, fontSize, 0 };
+    *amount = readValue(&sum, 0);
+    passBlanks(&sum);
+    return !sum.isBroken && !*sum.place;
+}
+
+static int readLength(const char *text, double fontSize, Length *length) {
+    Amount amount;
+    if (isAmong(text, "auto none normal fit-content max-content min-content stretch")) { *length = (Length){ 0, 0, 1 }; return 1; }
+    if (!readAmount(text, fontSize, &amount) || amount.number != 0) return 0;
+    *length = (Length){ amount.pixels, amount.percent, 0 };
+    return 1;
+}
+
+double pixelsOf(Length length, double whole) { return length.isAuto ? 0 : length.pixels + length.percent * whole / 100; }
+
+// MARK: - Colors
+
+static double colorPart(const char **from, double whole) {
+    while (isBlank(**from) || **from == ',' || **from == '/') ++*from;
+    char *end;
+    double part = strtod(*from, &end);
+    if (end == *from) { *from += strcspn(*from, " ,/)"); return 0; }
+    *from = end;
+    if (**from == '%') { ++*from; part = part * whole / 100; }
+    while (isalpha((unsigned char)**from)) ++*from;     // deg
+    return part;
+}
+
+static uint32_t colorByte(double value) { return value <= 0 ? 0 : value >= 255 ? 255 : (uint32_t)(value + 0.5); }
+static uint32_t colorFrom(double red, double green, double blue, double alpha) { return colorByte(alpha * 255) << 24 | colorByte(red) << 16 | colorByte(green) << 8 | colorByte(blue); }
+
+static double hueByte(double low, double high, double hue) {
+    hue = fmod(fmod(hue, 360) + 360, 360);
+    double part = hue < 60 ? hue / 60 : hue < 180 ? 1 : hue < 240 ? (240 - hue) / 60 : 0;
+    return (low + (high - low) * part) * 255;
+}
+
+static double lightByte(double linear) { return 255 * (linear <= 0.0031308 ? 12.92 * linear : 1.055 * pow(linear, 1 / 2.4) - 0.055); }
+
+int readColor(const char *text, uint32_t *color) {
+    if (*text == '#') {
+        size_t length = strspn(++text, "0123456789abcdefABCDEF");
+        if (text[length] || (length != 3 && length != 4 && length != 6 && length != 8)) return 0;
+        uint32_t digits = (uint32_t)strtoul(text, NULL, 16), wide = 0;
+        if (length <= 4) {
+            for (size_t index = 0; index < length; index++) wide |= (digits >> index * 4 & 15) * 17 << index * 8;
+            digits = wide;
+        }
+        *color = length == 3 || length == 6 ? 0xFF000000 | digits : digits >> 8 | digits << 24;
+        return 1;
+    }
+    if (isSameWord(text, "transparent")) { *color = 0; return 1; }
+    if (strncmp(text, "light-dark(", 11) == 0) { // pages are light here
+        char light[64];
+        const char *from = skipBlanks(text + 11, text + strlen(text)), *comma = findOutside(from, text + strlen(text), ",");
+        size_t length = (size_t)(comma - from);
+        while (length && isBlank(from[length - 1])) length--;
+        if (length >= sizeof light || strncmp(from, "light-dark(", 11) == 0) return 0;
+        memcpy(light, from, length);
+        light[length] = 0;
+        return readColor(light, color);
+    }
+    int isRed = strncmp(text, "rgb", 3) == 0, isHue = strncmp(text, "hsl", 3) == 0, isLab = strncmp(text, "oklab(", 6) == 0, isLch = strncmp(text, "oklch(", 6) == 0;
+    const char *place = strchr(text, '(');
+    if (place && (isRed || isHue || isLab || isLch)) {
+        place++;
+        double first = colorPart(&place, isRed ? 255 : isHue ? 360 : 1), second = colorPart(&place, isRed ? 255 : isHue ? 1 : 0.4), third = colorPart(&place, isRed ? 255 : isHue ? 1 : 0.4), alpha = 1;
+        while (isBlank(*place) || *place == ',' || *place == '/') place++;
+        if (*place && *place != ')') alpha = colorPart(&place, 1);
+        if (isRed) *color = colorFrom(first, second, third, alpha);
+        else if (isHue) {
+            double wide = second * (third < 0.5 ? third : 1 - third);
+            *color = colorFrom(hueByte(third - wide, third + wide, first + 120), hueByte(third - wide, third + wide, first), hueByte(third - wide, third + wide, first - 120), alpha);
+        } else {
+            double a = isLch ? second * cos(third * M_PI / 180) : second, b = isLch ? second * sin(third * M_PI / 180) : third;
+            double l = first + 0.3963377774 * a + 0.2158037573 * b, m = first - 0.1055613458 * a - 0.0638541728 * b, s = first - 0.0894841775 * a - 1.2914855480 * b;
+            l = l * l * l; m = m * m * m; s = s * s * s;
+            *color = colorFrom(lightByte(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), lightByte(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), lightByte(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), alpha);
+        }
+        return 1;
+    }
+    for (size_t index = 0; index < sizeof namedColors / sizeof namedColors[0]; index++) if (isSameWord(text, namedColors[index].name)) { *color = 0xFF000000 | namedColors[index].color; return 1; }
+    return 0;
+}
+
+// MARK: - What a declaration does to a style
+
+#define WORD_LIMIT 16
+// The parts of a value between its spaces; how many.
+static int splitWords(const char *value, char *words[WORD_LIMIT], int splitsSlashes) {
+    const char *end = value + strlen(value);
+    int count = 0;
+    while (count < WORD_LIMIT) {
+        while (value < end && (isBlank(*value) || (splitsSlashes && *value == '/'))) value++;
+        if (value == end) break;
+        const char *from = value;
+        while (value < end && !isBlank(*value) && !(splitsSlashes && *value == '/')) value = skipPiece(value, end);
+        words[count++] = copyToPool(&sheet.document->stylePool, from, (size_t)(value - from));
+    }
+    return count;
+}
+
+static int choose(const char *word, const char *const *choices, int count, int usual) {
+    for (int index = 0; index < count; index++) if (choices[index] && strcmp(word, choices[index]) == 0) return index;
+    return usual;
+}
+#define CHOOSE(word, usual, ...) choose(word, (const char *const[]){ __VA_ARGS__ }, (int)(sizeof (const char *const[]){ __VA_ARGS__ } / sizeof(char *)), (int)(usual))
+
+static void setSides(Length *sides, const char *value, double fontSize) {
+    char *words[WORD_LIMIT];
+    Length lengths[4];
+    int count = splitWords(value, words, 0);
+    if (count < 1 || count > 4) return;
+    for (int index = 0; index < count; index++) if (!readLength(words[index], fontSize, &lengths[index])) return;
+    for (int side = 0; side < 4; side++) sides[side] = lengths[side < count ? side : side == SideLeft && count > 1 ? 1 : side == SideBottom || count == 1 ? 0 : 1];
+}
+
+static void setTwoSides(Length *sides, int first, int second, const char *value, double fontSize) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    if (count < 1 || count > 2) return;
+    readLength(words[0], fontSize, &sides[first]);
+    readLength(words[count - 1], fontSize, &sides[second]);
+}
+
+static int readEdgeWidth(const char *word, double fontSize, double *width) {
+    Length length;
+    if (isAmong(word, "thin medium thick")) { *width = *word == 'm' ? 3 : word[3] == 'n' ? 1 : 5; return 1; }
+    if (strcmp(word, "auto") == 0 || strcmp(word, "none") == 0 || !readLength(word, fontSize, &length)) return 0;
+    *width = length.pixels;
+    return 1;
+}
+
+static void setEdgeWord(Edge *edge, const char *word, double fontSize) {
+    if (isAmong(word, "none hidden")) edge->isShown = 0;
+    else if (isAmong(word, "solid dashed dotted double groove ridge inset outset")) edge->isShown = 1;
+    else if (isSameWord(word, "currentcolor")) edge->hasColor = 0;
+    else if (readColor(word, &edge->color)) edge->hasColor = 1;
+    else readEdgeWidth(word, fontSize, &edge->width);
+}
+
+static void setEdges(Edge *edges, int count, const char *value, double fontSize) {
+    char *words[WORD_LIMIT];
+    int wordCount = splitWords(value, words, 0);
+    for (int index = 0; index < count; index++) {
+        edges[index] = (Edge){ 3, 0, 0, 0 };
+        for (int word = 0; word < wordCount; word++) setEdgeWord(&edges[index], words[word], fontSize);
+    }
+}
+
+static void setEdgeWords(Edge *edges, const char *value, double fontSize) { // one thing of up to four sides
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    if (count < 1 || count > 4) return;
+    for (int side = 0; side < 4; side++) setEdgeWord(&edges[side], words[side < count ? side : side == SideLeft && count > 1 ? 1 : side == SideBottom || count == 1 ? 0 : 1], fontSize);
+}
+
+static int readFontSize(const char *text, double around, double *size) {
+    static const char *const names[] = { "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large" };
+    static const double sizes[] = { 9, 10, 13, 16, 18, 24, 32, 48 };
+    Length length;
+    int name = choose(text, names, 8, -1);
+    if (name >= 0) *size = sizes[name];
+    else if (isAmong(text, "smaller larger")) *size = *text == 's' ? around / 1.2 : around * 1.2;
+    else if (readLength(text, around, &length) && !length.isAuto) *size = pixelsOf(length, around);
+    else return 0;
+    if (*size < 0) *size = 0;
+    if (*size > 400) *size = 400;
+    return 1;
+}
+
+static int isFixedFamily(const char *family) {
+    static const char *const fixed[] = { "mono", "courier", "consolas", "menlo", "monaco" };
+    char first[64];
+    size_t length = 0;
+    for (; family[length] && family[length] != ',' && length + 1 < sizeof first; length++) first[length] = (char)tolower((unsigned char)family[length]);
+    first[length] = 0;
+    for (int index = 0; index < 5; index++) if (strstr(first, fixed[index])) return 1;
+    return 0;
+}
+
+static int isBoldWeight(const char *word, int isBold) { return isAmong(word, "bold bolder") ? 1 : isAmong(word, "normal lighter") ? 0 : isdigit((unsigned char)*word) ? atoi(word) >= 600 : isBold; }
+
+static void setLineHeight(Length *height, const char *text, double fontSize) {
+    Amount amount;
+    if (strcmp(text, "normal") == 0) *height = (Length){ 0, 0, 1 };
+    else if (readAmount(text, fontSize, &amount)) *height = amount.number != 0 ? (Length){ 0, amount.number * 100, 0 } : (Length){ amount.pixels + amount.percent * fontSize / 100, 0, 0 };
+}
+
+static void setFont(Style *style, const char *value, double around) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 1), index = 0;
+    FontChoice font = { style->font.size, 0, 0, 0 };
+    for (; index < count; index++) {
+        if (isAmong(words[index], "italic oblique")) font.isItalic = 1;
+        else if (isAmong(words[index], "bold bolder") || (strlen(words[index]) == 3 && isdigit((unsigned char)words[index][0]) && isdigit((unsigned char)words[index][2]))) font.isBold = isBoldWeight(words[index], 0);
+        else if (readFontSize(words[index], around, &font.size)) break;
+    }
+    if (index == count) return;
+    style->lineHeight = (Length){ 0, 0, 1 };
+    if (strchr(value, '/') && index + 1 < count) setLineHeight(&style->lineHeight, words[++index], font.size);
+    if (index + 1 < count) font.isFixed = isFixedFamily(words[index + 1]);
+    style->font = font;
+}
+
+static void setDecoration(Style *style, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    for (int index = 0; index < count; index++) {
+        if (strcmp(words[index], "none") == 0) style->decoration = 0;
+        if (strcmp(words[index], "underline") == 0) style->decoration |= DECORATION_UNDER;
+        if (strcmp(words[index], "line-through") == 0) style->decoration |= DECORATION_THROUGH;
+        if (strcmp(words[index], "overline") == 0) style->decoration |= DECORATION_OVER;
+    }
+}
+
+static void setBackground(Style *style, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 1);
+    style->background = 0;
+    for (int index = 0; index < count; index++) {
+        const char *gradient = strstr(words[index], "gradient(");
+        if (readColor(words[index], &style->background) || !gradient) continue;
+        // The first color of a gradient stands for all of it.
+        const char *from = strchr(gradient, '(') + 1, *end = from + strlen(from) - 1;
+        while (from < end) {
+            const char *comma = findOutside(from, end, ",");
+            char *stops[WORD_LIMIT];
+            uint32_t color;
+            if (splitWords(copyToPool(&sheet.document->stylePool, from, (size_t)(comma - from)), stops, 0) && readColor(stops[0], &color)) { style->background = color; break; }
+            from = comma + 1;
+        }
+    }
+}
+
+static enum Display displayFor(const char *value, enum Display usual) {
+    if (isAmong(value, "none")) return DisplayNone;
+    if (isAmong(value, "inline")) return DisplayInline;
+    if (isAmong(value, "contents")) return DisplayContents;
+    if (isAmong(value, "list-item")) return DisplayListItem;
+    if (isAmong(value, "inline-block inline-flex inline-grid inline-table")) return DisplayInlineBlock;
+    if (isAmong(value, "block flex grid flow-root table table-row table-cell table-row-group table-header-group table-footer-group table-caption -webkit-box")) return DisplayBlock;
+    return usual;
+}
+
+static enum ListStyle listStyleFor(const char *value, enum ListStyle usual) {
+    static const char *const names[] = { "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman", "none" };
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    for (int index = 0; index < count; index++) {
+        if (isAmong(words[index], "lower-latin upper-latin")) return *words[index] == 'l' ? ListLowerLetters : ListUpperLetters;
+        int name = choose(words[index], names, 9, -1);
+        if (name >= 0) return (enum ListStyle)name;
+    }
+    return usual;
+}
+
+static void takeInherited(Style *style, const Style *from, enum Property property) {
+    memcpy((char *)style + properties[property].offset, (const char *)from + properties[property].offset, properties[property].size);
+}
+
+static const Style plainStyle = {
+    .color = 0xFF000000, .font = { 16, 0, 0, 0 }, .lineHeight = { 0, 0, 1 }, .width = { 0, 0, 1 }, .height = { 0, 0, 1 }, .leastWidth = { 0, 0, 1 }, .mostWidth = { 0, 0, 1 },
+    .leastHeight = { 0, 0, 1 }, .mostHeight = { 0, 0, 1 }, .offsets = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } },
+    .borders = { { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 } }, .opacity = 1
+};
+
+static void apply(Style *style, const Style *around, enum Property property, const char *value) {
+    double size = style->font.size;
+    Amount amount;
+    uint32_t color;
+    if (isAmong(value, "inherit initial unset revert revert-layer")) {
+        if (*value == 'r') return;
+        takeInherited(style, strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited) ? around : &plainStyle, property);
+        return;
+    }
+    switch (property) {
+    case PropertyColor: if (readColor(value, &color)) style->color = color; else if (isSameWord(value, "currentcolor")) style->color = around->color; break;
+    case PropertyFont: setFont(style, value, around->font.size); break;
+    case PropertyFontSize: readFontSize(value, around->font.size, &style->font.size); break;
+    case PropertyFontWeight: style->font.isBold = isBoldWeight(value, style->font.isBold); break;
+    case PropertyFontStyle: style->font.isItalic = strncmp(value, "normal", 6) != 0; break;
+    case PropertyFontFamily: style->font.isFixed = isFixedFamily(value); break;
+    case PropertyLineHeight: setLineHeight(&style->lineHeight, value, size); break;
+    case PropertyLetterSpacing: { Length length; if (readLength(value, size, &length)) style->letterSpacing = length.pixels; break; }
+    case PropertyTextIndent: readLength(value, size, &style->textIndent); break;
+    case PropertyTextAlign: style->textAlign = strstr(value, "center") ? AlignCenter : isAmong(value, "right end -webkit-right") ? AlignRight : AlignLeft; break;
+    case PropertyWhiteSpaceProperty: style->whiteSpace = (enum WhiteSpace)CHOOSE(value, SpaceNormal, "normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"); if ((int)style->whiteSpace == 5) style->whiteSpace = SpacePreWrap; break;
+    case PropertyTextTransform: style->textCase = (enum TextCase)CHOOSE(value, CaseAsIs, "none", "uppercase", "lowercase", "capitalize"); break;
+    case PropertyListStyleProperty: case PropertyListStyleType: style->listStyle = listStyleFor(value, style->listStyle); break;
+    case PropertyVisibility: style->isHidden = strcmp(value, "visible") != 0; break;
+    case PropertyTextDecoration: case PropertyTextDecorationLine: setDecoration(style, value); break;
+    case PropertyDisplayProperty: style->display = displayFor(value, style->display); break;
+    case PropertyPositionProperty: style->position = (enum Position)CHOOSE(value, PositionStatic, "static", "relative", "absolute", "fixed"); break;
+    case PropertyVerticalAlignProperty: style->verticalAlign = (enum VerticalAlign)CHOOSE(value, VerticalBaseline, "baseline", "sub", "super", "top", "middle", "bottom"); break;
+    case PropertyBackground: setBackground(style, value); break;
+    case PropertyBackgroundColor: if (readColor(value, &color)) style->background = color; else if (isSameWord(value, "currentcolor")) style->background = style->color; break;
+    case PropertyMargin: setSides(style->margin, value, size); break;
+    case PropertyMarginBlock: setTwoSides(style->margin, SideTop, SideBottom, value, size); break;
+    case PropertyMarginInline: setTwoSides(style->margin, SideLeft, SideRight, value, size); break;
+    case PropertyPadding: setSides(style->padding, value, size); break;
+    case PropertyPaddingBlock: setTwoSides(style->padding, SideTop, SideBottom, value, size); break;
+    case PropertyPaddingInline: setTwoSides(style->padding, SideLeft, SideRight, value, size); break;
+    case PropertyInset: setSides(style->offsets, value, size); break;
+    case PropertyMarginTop: case PropertyMarginRight: case PropertyMarginBottom: case PropertyMarginLeft: readLength(value, size, &style->margin[property - PropertyMarginTop]); break;
+    case PropertyPaddingTop: case PropertyPaddingRight: case PropertyPaddingBottom: case PropertyPaddingLeft: readLength(value, size, &style->padding[property - PropertyPaddingTop]); break;
+    case PropertyTop: case PropertyRight: case PropertyBottom: case PropertyLeft: readLength(value, size, &style->offsets[property - PropertyTop]); break;
+    case PropertyBorder: setEdges(style->borders, 4, value, size); break;
+    case PropertyBorderTop: case PropertyBorderRight: case PropertyBorderBottom: case PropertyBorderLeft: setEdges(&style->borders[property - PropertyBorderTop], 1, value, size); break;
+    case PropertyBorderWidth: case PropertyBorderStyle: case PropertyBorderColor: setEdgeWords(style->borders, value, size); break;
+    case PropertyBorderTopWidth: case PropertyBorderRightWidth: case PropertyBorderBottomWidth: case PropertyBorderLeftWidth: setEdgeWord(&style->borders[property - PropertyBorderTopWidth], value, size); break;
+    case PropertyBorderTopColor: case PropertyBorderRightColor: case PropertyBorderBottomColor: case PropertyBorderLeftColor: setEdgeWord(&style->borders[property - PropertyBorderTopColor], value, size); break;
+    case PropertyBorderTopStyle: case PropertyBorderRightStyle: case PropertyBorderBottomStyle: case PropertyBorderLeftStyle: setEdgeWord(&style->borders[property - PropertyBorderTopStyle], value, size); break;
+    case PropertyBorderRadius: { char *words[WORD_LIMIT]; if (splitWords(value, words, 1)) readLength(words[0], size, &style->radius); break; }
+    case PropertyWidth: readLength(value, size, &style->width); break;
+    case PropertyHeight: readLength(value, size, &style->height); break;
+    case PropertyMinWidth: readLength(value, size, &style->leastWidth); break;
+    case PropertyMaxWidth: readLength(value, size, &style->mostWidth); break;
+    case PropertyMinHeight: readLength(value, size, &style->leastHeight); break;
+    case PropertyMaxHeight: readLength(value, size, &style->mostHeight); break;
+    case PropertyBoxSizing: style->isBorderBox = strcmp(value, "border-box") == 0; break;
+    case PropertyOverflow: case PropertyOverflowY: style->hidesOverflow = strncmp(value, "visible", 7) != 0; break;
+    case PropertyOpacity: if (readAmount(value, size, &amount)) style->opacity = amount.percent != 0 ? amount.percent / 100 : amount.number; break;
+    default: break;
+    }
+}
+
+// MARK: - Reading a sheet
+
+static Declaration *readDeclarations(const char *from, const char *end) {
+    Declaration *first = NULL, **place = &first;
+    while (from < end) {
+        from = skipBlanks(from, end);
+        const char *stop = findOutside(from, end, ";"), *colon = from;
+        while (colon < stop && *colon != ':') colon++;
+        if (colon < stop) {
+            const char *nameEnd = colon, *value = skipBlanks(colon + 1, stop), *valueEnd = stop;
+            while (nameEnd > from && isBlank(nameEnd[-1])) nameEnd--;
+            while (valueEnd > value && isBlank(valueEnd[-1])) valueEnd--;
+            int isImportant = 0;
+            const char *mark = findOutside(value, valueEnd, "!");
+            if (mark < valueEnd) {
+                isImportant = 1;
+                valueEnd = mark;
+                while (valueEnd > value && isBlank(valueEnd[-1])) valueEnd--;
+            }
+            int isCustom = nameEnd - from > 2 && from[0] == '-' && from[1] == '-';
+            const char *name = isCustom ? nameIn(sheet.document, from, (size_t)(nameEnd - from)) : smallCopy(from, nameEnd);
+            int property = 0;
+            while (property < PropertyCount && strcmp(name, properties[property].name) != 0) property++;
+            if ((isCustom || property < PropertyCount) && (valueEnd > value || isCustom)) {
+                Declaration *declaration = *place = take(sizeof *declaration);
+                declaration->property = isCustom ? PropertyCustom : (enum Property)property;
+                declaration->name = name;
+                declaration->isImportant = isImportant;
+                // Words of CSS are the same in capitals; names of its variables are not.
+                int keepsCase = isCustom || findOutside(value, valueEnd, "-") < valueEnd || memchr(value, '(', (size_t)(valueEnd - value)) != NULL;
+                declaration->value = keepsCase ? copyToPool(&sheet.document->stylePool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd);
+                place = &declaration->next;
+            }
+        }
+        from = stop + 1;
+    }
+    return first;
+}
+
+static int mediaPartHolds(const char *from, const char *end) {
+    from = skipBlanks(from, end);
+    while (end > from && isBlank(end[-1])) end--;
+    char *text = smallCopy(from, end);
+    if (*text == '(' && skipPiece(from, end) == end && (text[1] == '(' || strncmp(text + 1, "not", 3) == 0)) return mediaPartHolds(from + 1, end - 1);
+    if (*text != '(') return isAmong(text, "all screen");
+    text[strlen(text) - 1] = 0;
+    text++;
+    char *colon = strchr(text, ':'), *compare = strpbrk(text, "<>=");
+    Length limit;
+    if (colon) {
+        char *value = colon + 1;
+        while (isBlank(*value)) value++;
+        *colon = 0;
+        for (char *last = colon; last > text && isBlank(last[-1]);) *--last = 0;
+        if (isAmong(text, "min-width max-width min-height max-height min-device-width max-device-width")) {
+            double size = strstr(text, "width") ? sheet.width : sheet.height;
+            return readLength(value, 16, &limit) && (text[1] == 'i' ? size >= limit.pixels : size <= limit.pixels);
+        }
+        if (strcmp(text, "orientation") == 0) return (strcmp(value, "landscape") == 0) == (sheet.width >= sheet.height);
+        return isAmong(text, "prefers-color-scheme hover any-hover pointer any-pointer prefers-reduced-motion scripting") && isAmong(value, "light hover fine reduce none") && !(strcmp(value, "none") == 0 && !strstr(text, "scripting"));
+    }
+    if (compare && !strpbrk(compare + 1 + (compare[1] == '='), "<>=")) { // width >= 600px, or the other way round
+        int orEqual = compare[1] == '=', isMore = *compare == '>';
+        char *right = compare + 1 + orEqual;
+        *compare = 0;
+        double size = strstr(text, "height") || strstr(right, "height") ? sheet.height : sheet.width;
+        int isRight = strstr(right, "width") || strstr(right, "height");
+        if (!readLength(isRight ? text : right, 16, &limit)) return 0;
+        if (isRight) isMore = !isMore;
+        return isMore ? size > limit.pixels || (orEqual && size == limit.pixels) : size < limit.pixels || (orEqual && size == limit.pixels);
+    }
+    if (compare) { // 400px <= width <= 700px
+        double low, high;
+        low = strtod(text, NULL);
+        char *last = compare;
+        for (char *next = compare; (next = strpbrk(next + 1, "<>="));) last = next;
+        high = strtod(last + 1, NULL);
+        double unit = strstr(last, "em") ? 16 : 1, size = strstr(text, "height") ? sheet.height : sheet.width;
+        return *compare == '<' ? size >= low * unit && size <= high * unit : size <= low * unit && size >= high * unit;
+    }
+    return isAmong(text, "width height color hover pointer");
+}
+
+static int mediaHolds(const char *from, const char *end) {
+    from = skipBlanks(from, end);
+    if (from == end) return 1;
+    while (from < end) {
+        const char *comma = findOutside(from, end, ",");
+        int holds = 1, isNegated = 0, isEither = 0;
+        for (const char *place = skipBlanks(from, comma); place < comma; place = skipBlanks(place, comma)) {
+            const char *next = place;
+            while (next < comma && !isBlank(*next)) next = skipPiece(next, comma);
+            size_t length = (size_t)(next - place);
+            char *word = smallCopy(place, next);
+            if (length == 3 && strcmp(word, "not") == 0) isNegated = 1;
+            else if (length == 2 && strcmp(word, "or") == 0) isEither = 1;
+            else if (strcmp(word, "and") != 0 && strcmp(word, "only") != 0) { int part = mediaPartHolds(place, next); holds = isEither ? holds || part : holds && part; }
+            place = next;
+        }
+        if (holds != isNegated) return 1;
+        from = comma + 1;
+    }
+    return 0;
+}
+
+static void addRules(const char *from, const char *end, Declaration *declarations) {
+    if (!declarations) return;
+    for (SelectorList *one = readSelectors(from, end); one; one = one->next) {
+        Rule *rule = take(sizeof *rule);
+        const Selector *selector = one->selector;
+        const char *key = selector->identity ? selector->identity : selector->classCount ? selector->classes[0] : selector->name;
+        Rule **bucket = key ? bucketOf(key) : &sheet.others;
+        rule->selector = one->selector;
+        rule->declarations = declarations;
+        rule->weight = one->weight + (sheet.isUsual ? 0 : 0x1000000);
+        rule->order = sheet.ruleCount++;
+        rule->next = *bucket;
+        *bucket = rule;
+    }
+}
+
+static void readSheet(const char *from, const char *end, int depth) {
+    while ((from = skipBlanks(from, end)) < end) {
+        if (*from == '}' || *from == ';') { from++; continue; }
+        if (strncmp(from, "<!--", 4) == 0) { from += 4; continue; }
+        if (strncmp(from, "-->", 3) == 0) { from += 3; continue; }
+        const char *open = findOutside(from, end, *from == '@' ? "{;" : "{");
+        if (open == end) return;
+        if (*open == ';') { from = open + 1; continue; }
+        const char *close = skipPiece(open, end), *inside = open + 1, *last = close[-1] == '}' && close - 1 >= inside ? close - 1 : close;
+        if (*from == '@') {
+            int isMedia = strncmp(from, "@media", 6) == 0, isSupports = strncmp(from, "@supports", 9) == 0, isLayer = strncmp(from, "@layer", 6) == 0;
+            const char *condition = from + 9;
+            if (isSupports) while (condition < open && isBlank(*condition)) condition++;
+            if (depth < 16 && (isLayer || (isMedia && mediaHolds(from + 6, open)) || (isSupports && strncmp(condition, "not", 3) != 0))) readSheet(inside, last, depth + 1);
+        } else {
+            // Rules inside a rule are left out of it.
+            const char *nested = findOutside(inside, last, "{");
+            if (nested < last) { while (nested > inside && nested[-1] != ';') nested--; }
+            addRules(from, open, readDeclarations(inside, nested));
+        }
+        from = close;
+    }
+}
+
+// MARK: - The style of an element
+
+typedef struct { const Declaration *declaration; int weight, order, place; } Found;
+static Found *found;
+static int foundCount;
+
+static void addFound(const Declaration *declarations, int weight, int order) {
+    for (const Declaration *declaration = declarations; declaration; declaration = declaration->next) {
+        found = growList(found, foundCount, sizeof *found);
+        found[foundCount] = (Found){ declaration, weight + (declaration->isImportant ? 0x10000000 : 0), order, foundCount };
+        foundCount++;
+    }
+}
+
+static int compareFound(const void *left, const void *right) {
+    const Found *one = left, *other = right;
+    if (one->weight != other->weight) return one->weight < other->weight ? -1 : 1;
+    if (one->order != other->order) return one->order < other->order ? -1 : 1;
+    return one->place < other->place ? -1 : 1;
+}
+
+static void findRules(const Node *node, const Rule *rule) {
+    for (; rule; rule = rule->next) if (matches(node, rule->selector)) addFound(rule->declarations, rule->weight, rule->order);
+}
+
+// What the attributes of old pages say about looks: more than the usual, less than a style sheet.
+static void addHints(const Node *node) {
+    Buffer text = { 0 };
+    for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next) {
+        const char *name = attribute->name, *value = attribute->value, *property = NULL;
+        size_t digits = strspn(value, "0123456789"), hexadecimal = strspn(value, "0123456789abcdefABCDEF");
+        const char *before = "", *after = "";
+        if (!*value) continue;
+        if (strcmp(name, "bgcolor") == 0 || (isAmong(name, "color text") && isAmong(node->name, "font body"))) {
+            property = *name == 'b' ? "background-color" : "color";
+            if (hexadecimal == 6 && !value[6]) before = "#";
+        } else if (strcmp(name, "align") == 0 && !isAmong(node->name, "img table hr")) property = "text-align";
+        else if (isAmong(name, "width height") && digits && (isAmong(node->name, "table td th hr") || (isAmong(node->name, "img") && !node->first))) {
+            property = name;
+            if (!value[digits]) after = "px";
+        } else if (strcmp(name, "size") == 0 && strcmp(node->name, "font") == 0) {
+            static const char *const sizes[] = { "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large" };
+            int size = *value == '+' || *value == '-' ? 3 + atoi(value) : atoi(value);
+            property = "font-size";
+            value = sizes[size < 1 ? 0 : size > 7 ? 6 : size - 1];
+        } else if (strcmp(name, "face") == 0 && strcmp(node->name, "font") == 0) property = "font-family";
+        else if (strcmp(name, "type") == 0 && isAmong(node->name, "ol ul li")) {
+            property = "list-style-type";
+            value = strcmp(value, "a") == 0 ? "lower-alpha" : strcmp(value, "A") == 0 ? "upper-alpha" : strcmp(value, "i") == 0 ? "lower-roman" : strcmp(value, "I") == 0 ? "upper-roman" : strcmp(value, "1") == 0 ? "decimal" : value;
+        }
+        if (!property || strpbrk(value, ";{}")) continue;
+        const char *parts[] = { property, ":", before, value, after, ";" };
+        for (int index = 0; index < 6; index++) addToBuffer(&text, parts[index], strlen(parts[index]));
+    }
+    if (text.length) { const char *kept = copyToPool(&sheet.document->stylePool, text.bytes, text.length); addFound(readDeclarations(kept, kept + text.length), 0xFFFFFF, 0); }
+    freeBuffer(&text);
+}
+
+static const char *customValue(const CustomProperty *customs, const char *name) {
+    for (; customs; customs = customs->next) if (customs->name == name) return customs->value;
+    return NULL;
+}
+
+// Puts the values of variables in. 0 if there is one without a value.
+static int fillVariables(const char *value, const CustomProperty *customs, Buffer *filled, int depth) {
+    const char *end = value + strlen(value);
+    if (depth > 12 || filled->length > 65536) return 0;
+    for (const char *place; (place = strstr(value, "var(")); value = place) {
+        addToBuffer(filled, value, (size_t)(place - value));
+        const char *close = skipPiece(place + 3, end), *from = skipBlanks(place + 4, close), *comma = findOutside(from, close - 1, ",");
+        const char *known = customValue(customs, readName(&from, comma));
+        size_t length = filled->length;
+        if (!known || !fillVariables(known, customs, filled, depth + 1)) {
+            if (comma >= close - 1) return 0;
+            filled->length = length;
+            const char *otherwise = skipBlanks(comma + 1, close - 1);
+            if (!fillVariables(copyToPool(&sheet.document->stylePool, otherwise, (size_t)(close - 1 - otherwise)), customs, filled, depth + 1)) return 0;
+        }
+        place = close;
+    }
+    addToBuffer(filled, value, (size_t)(end - value));
+    return 1;
+}
+
+static void applyFound(Style *style, const Style *around, const Declaration *declaration) {
+    if (!strstr(declaration->value, "var(")) { apply(style, around, declaration->property, declaration->value); return; }
+    Buffer filled = { 0 };
+    if (fillVariables(declaration->value, style->customs, &filled, 0) && filled.length) {
+        const char *value = filled.bytes;
+        while (isBlank(*value)) value++;
+        while (filled.length && isBlank(filled.bytes[filled.length - 1])) filled.bytes[--filled.length] = 0;
+        if (*value) apply(style, around, declaration->property, value);
+    }
+    freeBuffer(&filled);
+}
+
+static void styleElement(Node *node, const Style *around) {
+    Style *style = node->style = take(sizeof *style);
+    const char *own = attributeOf(node, "style");
+    *style = plainStyle;
+    memcpy(style, around, offsetof(Style, display));    // what it gets from around it is first in a style
+    foundCount = 0;
+    findRules(node, sheet.others);
+    findRules(node, *bucketOf(node->name));
+    if (node->identity && bucketOf(node->identity) != bucketOf(node->name)) findRules(node, *bucketOf(node->identity));
+    for (int index = 0; index < node->classCount; index++) {
+        Rule **bucket = bucketOf(node->classes[index]);
+        int isNew = bucket != bucketOf(node->name) && !(node->identity && bucket == bucketOf(node->identity));
+        for (int earlier = 0; earlier < index; earlier++) if (bucketOf(node->classes[earlier]) == bucket) isNew = 0;
+        if (isNew) findRules(node, *bucket);
+    }
+    addHints(node);
+    if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
+    if (foundCount > 1) qsort(found, (size_t)foundCount, sizeof *found, compareFound);
+    // Variables first, then the font's size, which other lengths depend on.
+    for (int index = 0; index < foundCount; index++) {
+        const Declaration *declaration = found[index].declaration;
+        if (declaration->property != PropertyCustom) continue;
+        CustomProperty *custom = take(sizeof *custom);
+        *custom = (CustomProperty){ declaration->name, declaration->value, style->customs };
+        style->customs = custom;
+    }
+    for (int isRest = 0; isRest < 2; isRest++) for (int index = 0; index < foundCount; index++) {
+        const Declaration *declaration = found[index].declaration;
+        int isFont = declaration->property >= PropertyFont && declaration->property <= PropertyFontFamily;
+        if (declaration->property != PropertyCustom && isFont != isRest) applyFound(style, around, declaration);
+    }
+    if (!node->parent) sheet.rootSize = style->font.size;
+    if (style->display == DisplayInlineBlock) style->decoration = 0;
+}
+
+void styleDocument(Document *document, double width, double height) {
+    emptyPool(&document->stylePool);
+    memset(&sheet, 0, sizeof sheet);
+    sheet.document = document;
+    sheet.width = width;
+    sheet.height = height;
+    sheet.rootSize = 16;
+    sheet.isUsual = 1;
+    readSheet(usualSheet, usualSheet + strlen(usualSheet), 0);
+    sheet.isUsual = 0;
+    for (SheetSource *source = document->sheets; source; source = source->next) {
+        const char *media = attributeOf(source->link, "media");
+        if (source->text && (!media || mediaHolds(media, media + strlen(media)))) readSheet(source->text, source->text + strlen(source->text), 0);
+    }
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
+        const Style *around = node->parent ? node->parent->style : &plainStyle;
+        if (node->kind == NodeElement) styleElement(node, around);
+        else node->style = node->parent->style;
+    }
+}

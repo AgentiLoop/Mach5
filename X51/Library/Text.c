@@ -96,6 +96,7 @@ char *strstr(const char *text, const char *wanted) {
 }
 size_t strspn(const char *text, const char *accepted) { size_t length = 0; while (text[length] && strchr(accepted, text[length])) length++; return length; }
 size_t strcspn(const char *text, const char *rejected) { size_t length = 0; while (text[length] && !strchr(rejected, text[length])) length++; return length; }
+char *strpbrk(const char *text, const char *wanted) { text += strcspn(text, wanted); return *text ? (char *)text : NULL; }
 char *strndup(const char *text, size_t limit) {
     size_t length = strnlen(text, limit);
     char *copy = malloc(length + 1);

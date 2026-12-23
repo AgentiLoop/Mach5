@@ -183,8 +183,9 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 ### Browser
 
 * Web pages in an X51 window: an address field that also searches, Back, Forward, Reload, links, forms, copy and paste. Files are saved in `/Home/Downloads` (up to 64 MB).
-* X51 has no web engine of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
+* Pages are drawn in one of two ways. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
 * Only web addresses open; the Mac's files are out of reach. There are no tabs, a link that wants a new window opens in the same one, and files cannot be uploaded.
+* The other is X51's own web engine (`X51/Web`), original C like the rest: Page > Drawn by X51 in the Browser's menu switches to it, and where there is no Porthole, as on the Raspberry Pi, it is always used. Every window has a program `webpage` of its own that fetches, lays out and draws the page; one that fails takes no window along. So far it knows text, links, lists, style sheets (selectors, variables, media queries, `calc`) and history. Pictures, tables, floats, flexbox, forms, scripts and https are still to come. `webpage -t ADDRESS` prints a page's text in a Terminal.
 * The pop-up menus inside pages (`PageScripts.swift`) come from MacXT's GuestBrowserHost, under the MIT licence in `Sources/Mach5Web/LICENSE-GuestBrowserHost`.
 
 ### Editor and Settings
@@ -199,7 +200,7 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 
 ## Tests
 
-The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `AgentTests` has the agent with a model server that says what the test wants. `NetworkTests` has X51 on its cable with the gateway, with nobody there, and with damaged frames. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
+The processor tests came with it from BeigeBox. Strata is run on the host against a model through thousands of random changes, and with the power cut at random writes, unflushed ones lost or torn. `ScreenTests` uses X51 by its display, keyboard and mouse alone. `AgentTests` has the agent with a model server that says what the test wants. `WebEngineTests` has X51's web engine lay out pages on the Mac, damaged ones too, and uses it in the Browser. `NetworkTests` has X51 on its cable with the gateway, with nobody there, and with damaged frames. `SystemTests` starts the real machine, runs X51's own checks (`X51/Files/System/Tests/system.sh`) both compiled and interpreted, restarts it, and stops it dead while files are changing.
 
 ## License
 

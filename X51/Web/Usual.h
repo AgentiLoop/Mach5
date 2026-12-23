@@ -1,0 +1,22 @@
+// How elements look when a page does not say.
+static const char usualSheet[] =
+    "html,body,address,article,aside,blockquote,center,details,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,"
+    "legend,main,menu,nav,ol,p,pre,listing,xmp,search,section,summary,ul,table,caption,thead,tbody,tfoot,tr,td,th,optgroup{display:block}"
+    "head,title,style,script,meta,link,base,template,param,source,track,area,datalist,noframes,iframe,svg,canvas,audio,video,object,embed,option,rp,dialog:not([open]),[hidden],"
+    "input[type=hidden]{display:none}"
+    "body{margin:8px}p,dl,blockquote,figure,ul,ol,menu,dir,pre,listing{margin:1em 0}blockquote,figure{margin-left:40px;margin-right:40px}dd{margin-left:40px}"
+    "ul,ol,menu,dir{padding-left:40px;list-style-type:disc}ol{list-style-type:decimal}li{display:list-item}ul ul,ol ul{list-style-type:circle;margin:0}ul ol,ol ol{margin:0}"
+    "ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square}"
+    "h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
+    "h1,h2,h3,h4,h5,h6,b,strong,th,dt,legend,optgroup{font-weight:bold}dt{font-weight:normal}i,em,cite,var,dfn,address{font-style:italic}"
+    "code,kbd,samp,tt,pre,listing,xmp{font-family:monospace;font-size:.85em}pre code,pre samp,pre kbd{font-size:1em}pre,listing,xmp{white-space:pre}"
+    "small{font-size:.83em}big{font-size:1.17em}sub,sup{font-size:.75em}sub{vertical-align:sub}sup{vertical-align:super}"
+    "u,ins,abbr[title]{text-decoration:underline}s,del,strike{text-decoration:line-through}a[href]{color:#0b57c9;text-decoration:underline}"
+    "mark{background:#fff27a;color:#000}center,caption,th{text-align:center}nobr{white-space:nowrap}"
+    "hr{border-top:1px solid #a4acb8;margin:.5em 0;color:#a4acb8}fieldset{border:1px solid #b6bdc8;padding:.4em .8em .7em;margin:0 2px}"
+    "td,th{padding:1px 6px 1px 1px}img{color:#67758a}"
+    "input,textarea,select,button{display:inline-block;box-sizing:border-box;border:1px solid #8b96a8;border-radius:4px;padding:3px 8px;font-size:.85em;font-weight:normal;"
+    "line-height:normal;color:#1b2433;background:#fff;white-space:nowrap;text-align:left;text-transform:none}"
+    "input{width:180px}textarea{width:320px;height:60px;white-space:pre-wrap;font-family:monospace}input:not([value]),input[value=\"\"]{color:#7a8699}"
+    "button,input[type=submit],input[type=reset],input[type=button]{width:auto;background:#e6eaf1;text-align:center;color:#1b2433}input[type=checkbox],input[type=radio]{width:14px;height:14px;padding:0}input[type=radio]{border-radius:7px}"
+    "summary{font-weight:bold}details:not([open])>:not(summary){display:none}q:not(x){font-style:italic}";

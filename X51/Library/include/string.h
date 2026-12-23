@@ -21,6 +21,7 @@ char *strrchr(const char *text, int character);
 char *strstr(const char *text, const char *wanted);
 size_t strspn(const char *text, const char *accepted);
 size_t strcspn(const char *text, const char *rejected);
+char *strpbrk(const char *text, const char *wanted);
 char *strdup(const char *text);
 char *strndup(const char *text, size_t limit);
 char *strerror(int error);

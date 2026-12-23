@@ -54,10 +54,13 @@ COMPILER := $(BUILD)/Programs/cc $(BUILD)/cc $(COMPILER_FOLDER)/Headers $(COMPIL
 DRIVERS := $(patsubst Drivers/%.c,$(BUILD)/Drivers/%.driver,$(wildcard Drivers/*.c))
 endif
 
-all: $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
+# X51's own web pages, for the Browser.
+WEB_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/*.c))
+
+all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
 
 # Drawn by a tool that runs on this Mac.
-$(BUILD)/buildfont: Tools/buildfont.c
+$(BUILD)/buildfont: Tools/buildfont.c Web/Meridian.h
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
 $(BUILD)/buildicons: Tools/buildicons.c
@@ -121,6 +124,11 @@ $(KERNEL_BUILD)/Strata.o: Strata/Strata.c $(HEADERS)
 $(BUILD)/Programs/% $(BUILD)/Apps/%: LINK_PROGRAM = $(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) $<
 $(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK_PROGRAM)
+$(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+$(BUILD)/Web/%.o: Web/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -IWeb/include -c $< -o $@
 $(BUILD)/Apps/%: $(BUILD)/Apps/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK_PROGRAM)
 $(BUILD)/Apps/%.o: Apps/%.c $(HEADERS)

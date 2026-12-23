@@ -126,12 +126,12 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertEqual(closed, 2)
     }
 
-    func testABoardWithoutAPortholeSaysSo() throws {
+    func testABoardWithoutAPortholeHasX51sOwnPages() throws {
         let computer = try startedComputer()
         let said = try output(of: "cat /dev/web", computer)
         XCTAssertTrue(said.contains("/dev/web: Device error"), said)
-        try startBrowser("example.org", computer)
-        XCTAssertEqual(try browser(computer).title, "Browser")
+        try startBrowser("", computer)
+        XCTAssertEqual(try browser(computer).title, "Start")
     }
 
     func testAddresses() {

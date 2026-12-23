@@ -21,12 +21,13 @@ for processor in PowerPC Arm64; do
     cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
+    cp $build/Programs/webpage $root/System/Programs/
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
     if [[ $processor = Arm64 ]]; then   # cc, with what it needs, and something to compile
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Compiler,Drivers} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Compiler,Drivers,Web} $root/System/Sources/
         cp -R $build/Drivers $root/System/
     else
         rm -r $root/System/Examples

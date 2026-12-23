@@ -1,0 +1,180 @@
+// X51's own web engine: reads HTML and style sheets, lays a page out and draws it.
+//
+// It knows nothing of X51 itself, so the tests run the same source on the Mac. A program has one
+// page at a time; Main.c is that program.
+#ifndef WEB_H
+#define WEB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+// MARK: Memory and text (Text.c). There is always memory: without any the program ends, and the
+// Browser, which is another one, says so.
+
+typedef struct Pool { struct PoolPiece *pieces; } Pool;     // things that are given up together
+void *takeFromPool(Pool *pool, size_t byteCount);           // cleared
+char *copyToPool(Pool *pool, const char *text, size_t length);
+void emptyPool(Pool *pool);
+
+typedef struct { char *bytes; size_t length, capacity; } Buffer;    // always a zero byte after it, which does not count
+void addToBuffer(Buffer *buffer, const void *bytes, size_t count);
+void addCharacter(Buffer *buffer, unsigned character);      // as UTF-8
+void freeBuffer(Buffer *buffer);
+// Room for one more in a list of `count` things; the list, perhaps elsewhere.
+void *growList(void *list, int count, size_t size);
+
+unsigned nextCharacter(const char **text);                  // of UTF-8; what is wrong becomes U+FFFD
+int isAmong(const char *word, const char *words);           // words with spaces between
+int isSameWord(const char *left, const char *right);        // large and small letters are the same
+int isBlank(char character);                                // the spaces HTML and CSS know
+// For titles: Meridian's fonts have only ASCII. Ends with a zero byte.
+void writePlainText(const char *text, char *plain, size_t capacity);
+
+// Where `reference` leads from `base`, written out. 0 when it cannot be an address.
+int resolveAddress(const char *base, const char *reference, char *address, size_t capacity);
+
+// MARK: The document (Html.c)
+
+typedef struct Attribute { const char *name, *value; struct Attribute *next; } Attribute;
+enum NodeKind { NodeElement, NodeText };
+typedef struct Node {
+    enum NodeKind kind;
+    const char *name;               // of an element, in small letters
+    const char *text;               // of a text
+    Attribute *attributes;
+    const char *identity;           // its id, or NULL
+    const char **classes;
+    int classCount;
+    struct Node *parent, *first, *last, *previous, *next;
+    struct Style *style;
+    double top;                     // where it is on the page, once laid out
+    int isMeasured;
+    double least, most;             // how wide it must be, and would like to be
+} Node;
+
+typedef struct SheetSource { const char *text; Node *link; struct SheetSource *next; } SheetSource;  // text is NULL until a linked one is here
+
+#define NAME_BUCKETS 512
+typedef struct Document {
+    Pool pool;                      // everything but the styles
+    Pool stylePool;
+    struct Name *names[NAME_BUCKETS];
+    Node *root, *head, *body;
+    const char *title;              // "" when there is none
+    const char *base;               // href of <base>, or NULL
+    SheetSource *sheets;            // in their order
+} Document;
+
+// Names, classes and ids are kept once: the same word is the same pointer.
+const char *nameIn(Document *document, const char *text, size_t length);
+// `charset` is what the server said, or NULL. The bytes are not needed afterwards.
+Document *readDocument(const char *bytes, size_t length, const char *charset);
+Document *readPlainText(const char *bytes, size_t length, const char *title);   // as it is
+void freeDocument(Document *document);
+const char *attributeOf(const Node *node, const char *name);    // NULL: it has none
+Node *nodeWithIdentity(Document *document, const char *identity);
+Node *linkAround(Node *node);                                   // the <a href> it is in, or NULL
+Node *nodeAfter(const Node *node, const Node *root);            // the next in the document's order
+
+// MARK: Styles (Css.c)
+
+// So many pixels and so much of the room there is, together.
+typedef struct { double pixels, percent; int isAuto; } Length;
+typedef struct { double size; int isBold, isItalic, isFixed; } FontChoice;
+typedef struct { double width; uint32_t color; int isShown, hasColor; } Edge;   // without a color it is the text's
+
+enum Display { DisplayInline, DisplayBlock, DisplayInlineBlock, DisplayListItem, DisplayContents, DisplayNone };
+enum Side { SideTop, SideRight, SideBottom, SideLeft };
+enum TextAlign { AlignLeft, AlignCenter, AlignRight };
+enum WhiteSpace { SpaceNormal, SpaceNoWrap, SpacePre, SpacePreWrap, SpacePreLine };
+enum TextCase { CaseAsIs, CaseUpper, CaseLower, CaseCapitals };
+enum ListStyle { ListDisc, ListCircle, ListSquare, ListDecimal, ListLowerLetters, ListUpperLetters, ListLowerRoman, ListUpperRoman, ListNone };
+enum VerticalAlign { VerticalBaseline, VerticalSub, VerticalSuper, VerticalTop, VerticalMiddle, VerticalBottom };
+enum Position { PositionStatic, PositionRelative, PositionAbsolute, PositionFixed };
+#define DECORATION_UNDER 1
+#define DECORATION_THROUGH 2
+#define DECORATION_OVER 4
+
+typedef struct CustomProperty { const char *name, *value; struct CustomProperty *next; } CustomProperty;
+
+typedef struct Style {
+    // What is in an element gets these from it.
+    uint32_t color;                 // 0xAARRGGBB
+    FontChoice font;
+    Length lineHeight;              // percent of the font's size, or pixels; auto: the usual
+    double letterSpacing;
+    Length textIndent;
+    enum TextAlign textAlign;
+    enum WhiteSpace whiteSpace;
+    enum TextCase textCase;
+    enum ListStyle listStyle;
+    int isHidden;
+    unsigned decoration;
+    CustomProperty *customs;
+    // These are its own.
+    enum Display display;
+    enum Position position;
+    enum VerticalAlign verticalAlign;
+    uint32_t background;
+    Length margin[4], padding[4], offsets[4];
+    Edge borders[4];
+    Length radius;
+    Length width, height, leastWidth, mostWidth, leastHeight, mostHeight;   // auto: no limit
+    int isBorderBox, hidesOverflow;
+    double opacity;
+} Style;
+
+// Gives every element its style, for a window of this size.
+void styleDocument(Document *document, double width, double height);
+double pixelsOf(Length length, double whole);   // auto is 0
+int readColor(const char *text, uint32_t *color);
+
+// MARK: Letters (Glyphs.c)
+
+// Everything is measured in points; a picture has `scale` pixels to one each way.
+double advanceOf(const FontChoice *font, unsigned character);
+double widthOfText(const FontChoice *font, double letterSpacing, const char *text, int length);
+double ascentOf(const FontChoice *font);
+double descentOf(const FontChoice *font);
+typedef struct Glyph {
+    uint64_t key;
+    int left, top, width, height;       // in pixels, from the place on the baseline where it is written
+    uint8_t *coverage;
+} Glyph;
+const Glyph *glyphFor(const FontChoice *font, unsigned character, int scale);   // until the next is asked for
+
+// MARK: Layout (Layout.c)
+
+enum ItemKind {
+    ItemBox,            // a background and borders
+    ItemInline,         // the same, of a part of a line
+    ItemText,
+    ItemAtom            // stands for the next `span` items while a line is made; nothing to draw
+};
+typedef struct Item {
+    enum ItemKind kind;
+    double x, y, width, height;     // of a text y is its baseline
+    Node *node;
+    const Style *style;
+    const char *text;
+    int length, span;
+    double lead;                    // the space before a text, for lines under it
+    int isCutLeft, isCutRight;      // it goes on in the line before, or after
+} Item;                             // in the order they are drawn
+typedef struct Page { Item *items; int count; double width, height; uint32_t background; } Page;
+
+void layOutDocument(Document *document, double width, Page *page);
+void freePage(Page *page);
+Node *nodeAt(const Page *page, double x, double y);     // what is drawn there last, or NULL
+
+// MARK: Drawing (Paint.c)
+
+typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; } Picture;   // size in pixels
+void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
+// The mark at the right that shows how far down the picture is; nothing when all of the page is in it.
+#define SCROLLER_WIDTH 12
+typedef struct { double top, height; } Scroller;    // in points of the picture; height 0: there is none
+Scroller scrollerOf(const Page *page, double scroll, double height);
+void paintScroller(Scroller scroller, const Picture *picture);
+
+#endif

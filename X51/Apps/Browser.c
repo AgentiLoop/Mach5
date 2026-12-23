@@ -1,5 +1,6 @@
 // Browser: web pages in a window. The page itself is /dev/web, which the computer underneath
-// draws; this is the window around it.
+// draws, or a program of X51's own that is talked to in the same way (X51/Web); this is the
+// window around it.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -15,7 +16,9 @@
 #define DOUBLE_CLICK_MILLISECONDS 400
 
 static Window *window;
-static int page = -1;                   // /dev/web
+static int page = -1;                   // /dev/web, or the port of X51's own program
+static int isOwnEngine;
+static const char *trouble = "No more pages can be opened on this computer.";     // why there is no page
 static struct X51WebMessage incoming;
 
 static void tellPage(struct X51WebMessage message) {
@@ -71,7 +74,7 @@ static void drawBrowser(Window *shown) {
     Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
     if (shown->needsEverything) {
         fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000);
-        if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, "No more pages can be opened on this computer.", COLOR_EDGE);
+        if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, trouble, COLOR_EDGE);
         finishDrawing();        // the picture comes at once, over this
         takePicture(1);
     } else {
@@ -191,7 +194,7 @@ static void continueDownload(const struct X51WebMessage *message) {
 
 // MARK: - What the page says
 
-static MenuItem *back, *forward;
+static MenuItem *back, *forward, *ownEngine;
 
 static void keepCopiedText(const struct X51WebMessage *message) {
     static char *text;
@@ -250,14 +253,59 @@ static void hearPage(const struct X51WebMessage *message) {
 }
 
 static void readPage(int descriptor) {
-    for (int count = 0; count < 64 && read(descriptor, &incoming, sizeof incoming) == sizeof incoming; count++) hearPage(&incoming);
+    for (int count = 0; count < 64; count++) {
+        struct X51PollEntry entry = { descriptor, X51_POLL_READ, 0 };   // reading X51's own program would wait
+        if (x51Poll(&entry, 1, 0) <= 0) return;
+        if (read(descriptor, &incoming, sizeof incoming) == sizeof incoming) { hearPage(&incoming); continue; }
+        if (!isOwnEngine) return;
+        watchDescriptor(page, NULL);
+        close(page);
+        page = -1;
+        trouble = "This page was too much for the browser. Reload tries it again.";
+        setProgress(100);
+        window->needsEverything = 1;
+        return;
+    }
+}
+
+// MARK: - Who draws the page
+
+// Starts X51's own program and waits until it has come to its port.
+static int startOwnEngine(void) {
+    char port[24];
+    snprintf(port, sizeof port, "webpage%d", (int)getpid());
+    int published = x51PublishPort(port), connected = -1;
+    if (published < 0) return -1;
+    struct X51PollEntry entry = { published, X51_POLL_READ, 0 };
+    if (launchProgramWith("/System/Programs/webpage", port) >= 0 && x51Poll(&entry, 1, 5000) > 0) connected = x51AcceptPort(published, 0);
+    close(published);
+    return connected;
+}
+
+static void openPage(const char *wanted) {
+    char engine[16] = "";
+    if (page >= 0) { watchDescriptor(page, NULL); close(page); }
+    loadSetting("Browser", "engine", engine, sizeof engine);
+    isOwnEngine = strcmp(engine, "own") == 0;
+    page = isOwnEngine ? -1 : open("/dev/web", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (page < 0) { isOwnEngine = 1; page = startOwnEngine(); }
+    hasPicture = isOwnEngine;
+    if (page < 0) return;
+    takeNewSize(window);
+    tellPageText(X51WebGo, wanted, strlen(wanted));
+    watchDescriptor(page, readPage);
 }
 
 // MARK: - The menu and the buttons
 
 static void goBack(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebGoBack }); }
 static void goForward(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebGoForward }); }
-static void loadAgain(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebReload }); }
+static void loadAgain(MenuItem *item) {
+    if (page >= 0) { tellPage((struct X51WebMessage){ .kind = X51WebReload }); return; }
+    openPage(address);
+    window->needsEverything = 1;
+    redrawWindow(window);
+}
 static void stopLoading(MenuItem *item) { tellPage((struct X51WebMessage){ .kind = X51WebStop }); }
 static void pressBack(Window *shown, Button *button) { goBack(NULL); }
 static void pressForward(Window *shown, Button *button) { goForward(NULL); }
@@ -265,6 +313,15 @@ static void pressReload(Window *shown, Button *button) { if (progress < 100) sto
 static void openAnother(MenuItem *item) { launchProgram("/Apps/Browser"); }
 static void chooseAddress(MenuItem *item) { enterField(); }
 static void closeBrowser(MenuItem *item) { closeWindow(window); }
+static void changeEngine(MenuItem *item) {
+    if (isOwnEngine) forgetSetting("Browser", "engine"); else saveSetting("Browser", "engine", "own");
+    openPage(address);
+    item->isChecked = isOwnEngine;  // it stays so where there is no other
+    back->isDisabled = forward->isDisabled = 1;
+    redrawMenu(item->menu);
+    window->needsEverything = 1;
+    redrawWindow(window);
+}
 
 static void edit(MenuItem *item) {
     if (!fieldIsActive) { tellPage((struct X51WebMessage){ .kind = X51WebEdit, .value = (uint32_t)item->tag }); return; }
@@ -316,6 +373,7 @@ static void prepareMenu(void) {
     addMenuItem(pages, "Reload", 'r', loadAgain);
     addMenuItem(pages, "Stop", '.', stopLoading);
     addMenuItem(pages, "Close", 'w', closeBrowser);
+    ownEngine = addMenuItem(pages, "Drawn by X51", 0, changeEngine);
     for (int index = 0; index < 4; index++) addMenuItem(editing, edits[index].title, edits[index].key, edit)->tag = (int)edits[index].action;
     addMenuItem(editing, "Paste", 'v', paste);
     addMenuItem(menu, "Quit", 0, quitProgram);
@@ -341,12 +399,9 @@ int main(int count, char **arguments) {
     addButton(window, 46, 8, 32, 28, ">", pressForward);
     reload = addButton(window, 82, 8, 66, 28, "Reload", pressReload);
     prepareMenu();
-    page = open("/dev/web", O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    if (page >= 0) {
-        takeNewSize(window);
-        tellPageText(X51WebGo, count > 1 ? arguments[1] : "", count > 1 ? strlen(arguments[1]) : 0);
-        watchDescriptor(page, readPage);
-    }
+    openPage(count > 1 ? arguments[1] : "");
+    ownEngine->isChecked = isOwnEngine;
+    redrawMenu(ownEngine->menu);
     runApplication();
     return 0;
 }
