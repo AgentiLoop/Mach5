@@ -1129,7 +1129,7 @@ static struct { Layer *list; int count; } layers;
 static int makesLayer(const Node *node, int *isClosed) {
     const Style *style = node->style;
     int isPlacedByOther = node->parent && node->parent->style && (node->parent->style->inside == InsideFlex || node->parent->style->inside == InsideGrid), hasLevel = style->hasLevel && (style->position != PositionStatic || isPlacedByOther);
-    *isClosed = hasLevel || style->opacity < 1 || hasPictures(&style->mask) || style->clipShape || style->filters[0] || style->filters[1] || style->turn || style->isIsolated || style->position == PositionFixed || style->position == PositionSticky;
+    *isClosed = hasLevel || style->opacity < 1 || style->isKept || hasPictures(&style->mask) || style->clipShape || style->filters[0] || style->filters[1] || style->turn || style->isIsolated || style->position == PositionFixed || style->position == PositionSticky;
     return *isClosed || style->position != PositionStatic;
 }
 
@@ -1212,7 +1212,7 @@ void orderItems(Document *document, Page *page) {
             const Layer *one = &layers.list[layer];
             int first = places[one->below], end = places[one->last + 1];
             double opacity = layer ? one->node->style->opacity : 1;
-            int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0] || one->node->turned);
+            int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0] || one->node->turned || one->node->style->isKept);
             if ((opacity >= 1 && !isChanged) || first == end) continue;
             page->veils = growList(page->veils, page->veilCount, sizeof *page->veils);
             page->veils[page->veilCount++] = (Veil){ first, end, opacity >= 1 ? 1 : opacity > 0 ? opacity : 0, isChanged ? (Node *)one->node : NULL, (Node *)one->node };
@@ -1469,7 +1469,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     turn--;
 }
 
-void freePage(Page *result) { free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
+void freePage(Page *result) { forgetKept(); free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
 
 // From a place on the page to where that is in something turned. 0: it cannot be seen there.
 int placeInTurned(const Turned *turned, double *x, double *y) {

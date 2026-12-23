@@ -395,7 +395,7 @@ class Element extends Node {
         setTimeout(() => done.onfinish?.(), 0);
         return done;
     }
-    setPointerCapture() {} releasePointerCapture() {} hasPointerCapture() { return false; }
+    setPointerCapture() { holder = this; } releasePointerCapture() { if (holder === this) holder = null; } hasPointerCapture() { return holder === this; }
     checkVisibility() { const own = this.getBoundingClientRect(); return !!(own.width || own.height); }
     get prefix() { return null; } getHTML() { return this.innerHTML; } setHTMLUnsafe(html) { this.innerHTML = html; } get assignedSlot() { return null; } requestPointerLock() {} requestFullscreen() { return Promise.reject(new TypeError("Pages stay in their window")); }
     get part() { return new DOMTokenList(this, "part"); }
@@ -521,10 +521,11 @@ element("HTMLImageElement", "img", "alt srcset sizes loading decoding useMap nam
     get crossOrigin() { return this.getAttribute("crossorigin"); }, set crossOrigin(value) { if (value == null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", value); } });
 expose({ Image: function (width, height) { const made = document.createElement("img"); if (width !== undefined) made.width = width; if (height !== undefined) made.height = height; return made; } });
 window.Image.prototype = window.HTMLImageElement.prototype;
+const pictureAddress = Object.getOwnPropertyDescriptor(protos.img, "src");
+define(protos.img, "src", { ...pictureAddress, set(value) { const blob = /^blob:/.test(value) ? blobs.get(String(value)) : null; pictureAddress.set.call(this, blob ? "data:" + (blob.type || "image/png") + ";base64," + encodeBytes(blob[hidden]) : value); } });
 const media = { play() { return Promise.reject(new DOMException("There is no sound or film here", "NotSupportedError")); }, pause() {}, load() {}, canPlayType() { return ""; }, get paused() { return true; }, get duration() { return NaN; }, currentTime: 0, volume: 1, playbackRate: 1, get textTracks() { return listLike([...this.querySelectorAll("track")].map(one => one.track)); }, addTextTrack() { return { addCue() {}, removeCue() {}, cues: listLike([]), mode: "hidden" }; }, get currentSrc() { return this.src; }, get seeking() { return false; }, get videoWidth() { return 0; }, get videoHeight() { return 0; }, get readyState() { return 0; }, get networkState() { return 3; }, get ended() { return false; }, get error() { return null; }, get buffered() { return { length: 0 }; } };
 element("HTMLVideoElement", "video", "preload width height", "autoplay controls loop muted playsInline", "", "src poster", media); element("HTMLAudioElement", "audio", "preload", "autoplay controls loop muted", "", "src", media);
 expose({ HTMLMediaElement: window.HTMLVideoElement, Audio: function (address) { const made = document.createElement("audio"); if (address) made.src = address; return made; } });
-element("HTMLCanvasElement", "canvas", "", "", "", "", { get width() { return parseInt(this.getAttribute("width") ?? 300); }, set width(value) { this.setAttribute("width", value); }, get height() { return parseInt(this.getAttribute("height") ?? 150); }, set height(value) { this.setAttribute("height", value); }, getContext() { return null; }, toDataURL() { return "data:,"; } });
 element("HTMLTemplateElement", "template", "", "", "", "", { get content() { return native.contents(this); }, get innerHTML() { return native.writeHtml(this, true); }, set innerHTML(html) { this.content.replaceChildren(native.readHtml(String(html))); } });
 element("HTMLDetailsElement", "details", "name", "open"); element("HTMLDialogElement", "dialog", "returnValue", "open", "", "", { show() { this.open = true; }, showModal() { this.open = true; }, close(value) { if (!this.open) return; if (value !== undefined) this.returnValue = value; this.open = false; setTimeout(() => simple(this, "close"), 0); } });
 element("HTMLProgressElement", "progress", "", "", "value max"); element("HTMLMeterElement", "meter", "", "", "value min max low high optimum");
@@ -996,6 +997,279 @@ class Storage {}
 const localStorage = storeOf(() => { try { return new Map(JSON.parse(native.readStore() || "[]")); } catch { return new Map(); } }, map => native.writeStore(JSON.stringify([...map]))), sessionStorage = storeOf(() => new Map(), () => {});
 expose({ Storage, localStorage, sessionStorage });
 
+// MARK: Drawing on a <canvas>
+
+const boardKey = keyFor("board"), sizeOfCanvas = { width: 300, height: 150 }, sizeMembers = {};
+for (const side in sizeOfCanvas) define(sizeMembers, side, { configurable: true, enumerable: true, get() { const said = parseInt(this.getAttribute(side)); return said >= 0 ? said : sizeOfCanvas[side]; }, set(value) {
+    value = String(Math.max(0, value | 0)); if (this.getAttribute(side) === value) native.clearBoard(this); else this.setAttribute(side, value); this[boardKey]?.[hidden]?.begin?.();
+} });
+const encodeBytes = bytes => { let text = ""; for (let index = 0; index < bytes.length; index += 8192) text += String.fromCharCode(...bytes.subarray(index, index + 8192)); return btoa(text); };
+element("HTMLCanvasElement", "canvas", "", "", "", "", {
+    getContext(kind, options) {
+        const wanted = kind === "2d" ? "2d" : /^(experimental-)?webgl$/.test(kind) ? "webgl" : kind === "webgl2" ? kind : null, own = this[boardKey];
+        if (!wanted) return null;
+        if (own) return own[hidden].kind === wanted ? own : null;
+        const made = wanted === "2d" ? native.openBoard(this) ? new CanvasRenderingContext2D(hidden, this, options) : null : makeGlContext(this, wanted, options ?? {});
+        if (made) define(this, boardKey, { value: made });
+        return made;
+    },
+    toDataURL() { const file = this.width && this.height ? native.pictureFile(this) : null; return file ? "data:image/png;base64," + encodeBytes(file) : "data:,"; },
+    toBlob(call) { const file = this.width && this.height ? native.pictureFile(this) : null; setTimeout(() => call(file ? new Blob([file], { type: "image/png" }) : null), 0); },
+    captureStream() { fail("NotSupportedError", "There are no films here"); }
+});
+copy(protos.canvas, sizeMembers);
+
+class ImageData {
+    constructor(from, width, height) {
+        const isGiven = typeof from === "object", wide = isGiven ? width : from, high = isGiven ? height ?? from.length / 4 / width : width;
+        if (!(wide >= 1) || !(high >= 1)) fail("IndexSizeError", "It has no size");
+        if (isGiven && from.length !== wide * high * 4) fail("InvalidStateError", "The numbers are not as many as the pixels need");
+        for (const [name, value] of Object.entries({ width: wide | 0, height: high | 0, data: isGiven ? from : new Uint8ClampedArray((wide | 0) * (high | 0) * 4), colorSpace: "srgb" })) define(this, name, { value, enumerable: true });
+    }
+}
+class ImageBitmap { constructor(key, canvas) { if (key !== hidden) throw new TypeError("Illegal constructor"); define(this, hidden, { writable: true, value: canvas }); } get width() { return this[hidden]?.width ?? 0; } get height() { return this[hidden]?.height ?? 0; } close() { this[hidden] = null; } }
+const drawable = from => from instanceof ImageBitmap ? from[hidden] : from, sizeOfDrawable = from => [from.naturalWidth ?? from.width ?? 0, from.naturalHeight ?? from.height ?? 0];
+const createImageBitmap = async (from, ...more) => {
+    const options = typeof more.at(-1) === "object" ? more.pop() ?? {} : {}, whole = document.createElement("canvas");
+    if (from instanceof Blob) { if (!native.readFile(whole, from[hidden])) { const text = new TextDecoder().decode(from[hidden].subarray(0, 300)); if (!/<svg/.test(text)) fail("InvalidStateError", "It is not a picture"); const image = new Image(); image.src = "data:image/svg+xml;base64," + encodeBytes(from[hidden]); await image.decode(); return createImageBitmap(image, ...more, options); } }
+    else if (from instanceof ImageData) { whole.width = from.width; whole.height = from.height; whole.getContext("2d").putImageData(from, 0, 0); }
+    else { [whole.width, whole.height] = sizeOfDrawable(from); whole.getContext("2d").drawImage(from, 0, 0); }
+    const [x = 0, y = 0, width = whole.width, height = whole.height] = more, isTurned = options.imageOrientation === "flipY", wide = options.resizeWidth ?? width, high = options.resizeHeight ?? height;
+    if (!x && !y && width === whole.width && height === whole.height && wide === width && high === height && !isTurned) return new ImageBitmap(hidden, whole);
+    const part = document.createElement("canvas"); part.width = wide; part.height = high;
+    const pen = part.getContext("2d"); if (isTurned) pen.setTransform(1, 0, 0, -1, 0, high); pen.drawImage(whole, x, y, width, height, 0, 0, wide, high);
+    return new ImageBitmap(hidden, part);
+};
+
+// Paths. The places in one are where they are drawn: `to` is what makes them of what the page says.
+const joinedMatrix = (one, other) => [one[0] * other[0] + one[2] * other[1], one[1] * other[0] + one[3] * other[1], one[0] * other[2] + one[2] * other[3], one[1] * other[2] + one[3] * other[3], one[0] * other[4] + one[2] * other[5] + one[4], one[1] * other[4] + one[3] * other[5] + one[5]];
+const areNumbers = (...values) => values.every(Number.isFinite);
+const pathMembers = {
+    moveTo(x, y) { if (!areNumbers(+x, +y)) return; const own = this[hidden]; own.add(0, +x, +y); own.start = own.here = [+x, +y]; },
+    lineTo(x, y) { const own = this[hidden]; if (!own.here) { this.moveTo(x, y); return; } if (!areNumbers(+x, +y)) return; own.add(1, +x, +y); own.here = [+x, +y]; },
+    bezierCurveTo(a, b, c, d, x, y) { const own = this[hidden]; if (!areNumbers(+a, +b, +c, +d, +x, +y)) return; if (!own.here) this.moveTo(a, b); own.add(2, +a, +b, +c, +d, +x, +y); own.here = [+x, +y]; },
+    quadraticCurveTo(a, b, x, y) { const own = this[hidden]; if (!own.here) this.moveTo(a, b); const [fromX, fromY] = own.here; this.bezierCurveTo(fromX + (a - fromX) * 2 / 3, fromY + (b - fromY) * 2 / 3, +x + (a - x) * 2 / 3, +y + (b - y) * 2 / 3, x, y); },
+    closePath() { const own = this[hidden]; if (!own.here) return; own.add(3); own.here = own.start; },
+    rect(x, y, width, height) { x = +x; y = +y; width = +width; height = +height; if (!areNumbers(x, y, width, height)) return; this.moveTo(x, y); this.lineTo(x + width, y); this.lineTo(x + width, y + height); this.lineTo(x, y + height); this.closePath(); },
+    roundRect(x, y, width, height, radii = 0) {
+        const list = (Array.isArray(radii) ? radii : [radii]).map(one => typeof one === "object" ? one.x ?? 0 : +one), [a, b = a, c = a, d = b] = list, least = Math.min(1, ...[[width, a + b], [width, c + d], [height, b + c], [height, a + d]].map(([side, sum]) => sum ? Math.abs(side) / sum : 1)), [p, q, r, s] = [a, b, c, d].map(one => one * least);
+        this.moveTo(x + p, y); this.lineTo(x + width - q, y); this.arcTo(x + width, y, x + width, y + q, q); this.lineTo(x + width, y + height - r); this.arcTo(x + width, y + height, x + width - r, y + height, r); this.lineTo(x + s, y + height); this.arcTo(x, y + height, x, y + height - s, s); this.lineTo(x, y + p); this.arcTo(x, y, x + p, y, p); this.closePath();
+    },
+    arc(x, y, radius, start, end, isBack = false) { this.ellipse(x, y, radius, radius, 0, start, end, isBack); },
+    ellipse(x, y, wide, high, turn, start, end, isBack = false) {
+        if (!areNumbers(+x, +y, +wide, +high, +turn, +start, +end)) return;
+        if (wide < 0 || high < 0) fail("IndexSizeError", "A radius is negative");
+        const whole = 2 * Math.PI, cos = Math.cos(turn), sin = Math.sin(turn), at = angle => { const a = wide * Math.cos(angle), b = high * Math.sin(angle); return [x + a * cos - b * sin, y + a * sin + b * cos]; }, along = angle => { const a = -wide * Math.sin(angle), b = high * Math.cos(angle); return [a * cos - b * sin, a * sin + b * cos]; };
+        let sweep = isBack ? start - end : end - start; sweep = sweep >= whole ? whole : (sweep % whole + whole) % whole; if (isBack) sweep = -sweep;
+        const [firstX, firstY] = at(start); if (this[hidden].here) this.lineTo(firstX, firstY); else this.moveTo(firstX, firstY);
+        const steps = Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9), step = sweep / steps, bend = 4 / 3 * Math.tan(step / 4);
+        for (let index = 0; index < steps; index++) { const from = start + index * step, to = from + step, [px, py] = at(from), [qx, qy] = at(to), [dx, dy] = along(from), [ex, ey] = along(to); this.bezierCurveTo(px + dx * bend, py + dy * bend, qx - ex * bend, qy - ey * bend, qx, qy); }
+    },
+    arcTo(x1, y1, x2, y2, radius) {
+        if (!this[hidden].here) this.moveTo(x1, y1);
+        const [x0, y0] = this[hidden].here, ax = x0 - x1, ay = y0 - y1, bx = x2 - x1, by = y2 - y1, a = Math.hypot(ax, ay), b = Math.hypot(bx, by), cross = ax * by - ay * bx;
+        if (radius < 0) fail("IndexSizeError", "A radius is negative");
+        if (!a || !b || !radius || Math.abs(cross) < 1e-9 * a * b) { this.lineTo(x1, y1); return; }
+        const half = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (a * b)))) / 2, far = radius / Math.tan(half), fromX = x1 + ax / a * far, fromY = y1 + ay / a * far, toX = x1 + bx / b * far, toY = y1 + by / b * far, side = cross > 0 ? 1 : -1;
+        const middleX = fromX - ay / a * radius * side, middleY = fromY + ax / a * radius * side;
+        this.arc(middleX, middleY, radius, Math.atan2(fromY - middleY, fromX - middleX), Math.atan2(toY - middleY, toX - middleX), cross > 0);
+    }
+};
+const makePath = own => { own.list = []; own.here = own.start = null; own.matrix ??= [1, 0, 0, 1, 0, 0]; own.add = (kind, ...numbers) => { const m = own.matrix; own.list.push(kind); for (let index = 0; index < numbers.length; index += 2) own.list.push(m[0] * numbers[index] + m[2] * numbers[index + 1] + m[4], m[1] * numbers[index] + m[3] * numbers[index + 1] + m[5]); }; return own; };
+const movedPath = (list, m) => { const made = []; for (let index = 0; index < list.length;) { const kind = list[index++], count = kind === 2 ? 6 : kind === 3 ? 0 : 2; made.push(kind); for (let end = index + count; index < end; index += 2) made.push(m[0] * list[index] + m[2] * list[index + 1] + m[4], m[1] * list[index] + m[3] * list[index + 1] + m[5]); } return made; };
+class Path2D {
+    constructor(from) {
+        define(this, hidden, { value: makePath({}) });
+        if (from instanceof Path2D) this.addPath(from); else if (from !== undefined) readPathText(this, String(from));
+    }
+    addPath(path, matrix) { this[hidden].list.push(...movedPath(path[hidden].list, matrix ? [matrix.a ?? 1, matrix.b ?? 0, matrix.c ?? 0, matrix.d ?? 1, matrix.e ?? 0, matrix.f ?? 0] : [1, 0, 0, 1, 0, 0])); this[hidden].here = path[hidden].here; this[hidden].start = path[hidden].start; }
+}
+give(Path2D.prototype, pathMembers);
+const readPathText = (path, text) => { // as in an SVG
+    let x = 0, y = 0, bendX = 0, bendY = 0, before = "", startX = 0, startY = 0;
+    for (const [, letter, rest] of text.matchAll(/([MmLlHhVvCcSsQqTtAaZz])([^MmLlHhVvCcSsQqTtAaZz]*)/g)) {
+        const kind = letter.toUpperCase(), isBeside = letter !== kind, size = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 }[kind];
+        const numbers = (kind === "A" ? rest.replace(/([-+.\d]+(?:e[-+]?\d+)?[\s,]+[-+.\d]+(?:e[-+]?\d+)?[\s,]+[-+.\d]+(?:e[-+]?\d+)?)[\s,]+([01])[\s,]*([01])/gi, "$1 $2 $3 ") : rest).match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi)?.map(Number) ?? [];
+        if (!size) { path.closePath(); x = startX; y = startY; before = "Z"; continue; }
+        for (let at = 0; at + size <= numbers.length; at += size) {
+            const n = numbers.slice(at, at + size), ox = isBeside ? x : 0, oy = isBeside ? y : 0;
+            if (kind === "H") { x = ox + n[0]; path.lineTo(x, y); } else if (kind === "V") { y = oy + n[0]; path.lineTo(x, y); }
+            else if (kind === "M" || kind === "L") { x = ox + n[0]; y = oy + n[1]; if (kind === "M" && !at) { path.moveTo(x, y); startX = x; startY = y; } else path.lineTo(x, y); }
+            else if (kind === "C" || kind === "S") { const isShort = kind === "S", a = isShort ? /[CS]/.test(before) ? 2 * x - bendX : x : ox + n[0], b = isShort ? /[CS]/.test(before) ? 2 * y - bendY : y : oy + n[1], m = isShort ? n : n.slice(2); bendX = ox + m[0]; bendY = oy + m[1]; x = ox + m[2]; y = oy + m[3]; path.bezierCurveTo(a, b, bendX, bendY, x, y); }
+            else if (kind === "Q" || kind === "T") { if (kind === "Q") { bendX = ox + n[0]; bendY = oy + n[1]; } else { bendX = /[QT]/.test(before) ? 2 * x - bendX : x; bendY = /[QT]/.test(before) ? 2 * y - bendY : y; } x = ox + n.at(-2); y = oy + n.at(-1); path.quadraticCurveTo(bendX, bendY, x, y); }
+            else { // an arc, from its ends to its middle
+                const toX = ox + n[5], toY = oy + n[6], turn = n[2] * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn), dx = (x - toX) / 2, dy = (y - toY) / 2; let wide = Math.abs(n[0]), high = Math.abs(n[1]);
+                if (!wide || !high) path.lineTo(toX, toY); else {
+                    const px = cos * dx + sin * dy, py = cos * dy - sin * dx, over = Math.sqrt(px * px / wide / wide + py * py / high / high); if (over > 1) { wide *= over; high *= over; }
+                    const down = wide * wide * py * py + high * high * px * px, off = Math.sqrt(Math.max(0, wide * wide * high * high / down - 1)) * (n[3] === n[4] ? -1 : 1), cx = off * wide * py / high, cy = -off * high * px / wide;
+                    path.ellipse(cos * cx - sin * cy + (x + toX) / 2, sin * cx + cos * cy + (y + toY) / 2, wide, high, turn, Math.atan2((py - cy) / high, (px - cx) / wide), Math.atan2((-py - cy) / high, (-px - cx) / wide), !n[4]);
+                }
+                x = toX; y = toY;
+            }
+            before = kind;
+        }
+    }
+};
+
+class CanvasGradient { constructor(key, kind, numbers) { if (key !== hidden) throw new TypeError("Illegal constructor"); define(this, hidden, { value: { kind, numbers, stops: [] } }); } addColorStop(place, color) { const own = native.colorOf(String(color)); if (!(place >= 0 && place <= 1)) fail("IndexSizeError", "The place of a color is from 0 to 1"); if (own < 0) fail("SyntaxError", "'" + color + "' is not a color"); const { stops } = this[hidden]; let at = stops.length; while (at && stops[at - 1][0] > place) at--; stops.splice(at, 0, [+place, own]); } }
+class CanvasPattern { constructor(key, node, repeat) { if (key !== hidden) throw new TypeError("Illegal constructor"); define(this, hidden, { value: { node, repeat, matrix: [1, 0, 0, 1, 0, 0] } }); } setTransform(m = {}) { this[hidden].matrix = [m.a ?? 1, m.b ?? 0, m.c ?? 0, m.d ?? 1, m.e ?? 0, m.f ?? 0]; } }
+class TextMetrics {}
+const colorText = color => { const [alpha, red, green, blue] = [color / 16777216 & 255, color >> 16 & 255, color >> 8 & 255, color & 255]; return alpha === 255 ? "#" + [red, green, blue].map(one => one.toString(16).padStart(2, "0")).join("") : "rgba(" + [red, green, blue, Math.round(alpha / 255 * 1000) / 1000].join(", ") + ")"; };
+const usualBoard = () => ({ fill: "#000000", stroke: "#000000", fillColor: 0xFF000000, strokeColor: 0xFF000000, alpha: 1, how: "source-over", width: 1, cap: "butt", join: "miter", miter: 10, dashes: [], dashOffset: 0, font: "10px sans-serif", fontNumbers: null, align: "start", baseline: "alphabetic", isSmooth: true, shadowColor: "rgba(0, 0, 0, 0)", shadowInk: 0, shadowBlur: 0, shadowX: 0, shadowY: 0, matrix: [1, 0, 0, 1, 0, 0] });
+const readFontText = text => { const found = /^\s*(.*?)(\d*\.?\d+)(px|pt|em|rem|%)(?:\s*\/\s*[\w.%]+)?\s+(.+)$/i.exec(text); if (!found) return null; const words = small(found[1]).split(/\s+/), weight = words.map(one => ({ bold: 700, bolder: 700, lighter: 300 })[one] ?? (/^\d+$/.test(one) ? +one : 0)).find(Boolean) ?? 400; return [found[2] * ({ pt: 4 / 3, em: 10, rem: 16, "%": 0.1 }[small(found[3])] ?? 1), weight, words.some(one => /^(italic|oblique)$/.test(one)) ? 1 : 0, native.familyOf(found[4])]; };
+class CanvasRenderingContext2D {
+    constructor(key, canvas, options) {
+        if (key !== hidden) throw new TypeError("Illegal constructor");
+        const own = { kind: "2d", options: { alpha: true, colorSpace: "srgb", desynchronized: false, willReadFrequently: false, ...options } };
+        own.begin = () => { own.now = usualBoard(); own.kept = []; own.matrix = own.now.matrix; makePath(own); };
+        own.begin();
+        define(this, "canvas", { value: canvas, enumerable: true }); define(this, hidden, { value: own });
+    }
+    getContextAttributes() { return { ...this[hidden].options }; } isContextLost() { return false; }
+    save() { const own = this[hidden]; own.kept.push({ ...own.now }); native.keepBoard(this.canvas, true); }
+    restore() { const own = this[hidden], before = own.kept.pop(); if (!before) return; own.now = before; own.matrix = before.matrix; native.keepBoard(this.canvas, false); }
+    reset() { native.clearBoard(this.canvas); this[hidden].begin(); }
+    beginPath() { const own = this[hidden]; own.list = []; own.here = own.start = null; }
+    get fillStyle() { return this[hidden].now.fill; } set fillStyle(value) { inkOf(this, "fill", value); } get strokeStyle() { return this[hidden].now.stroke; } set strokeStyle(value) { inkOf(this, "stroke", value); }
+    get font() { return this[hidden].now.font; } set font(text) { const numbers = readFontText(String(text)); if (numbers) { this[hidden].now.font = String(text).trim(); this[hidden].now.fontNumbers = numbers; } }
+    get shadowColor() { return this[hidden].now.shadowColor; } set shadowColor(text) { const color = native.colorOf(String(text)); if (color >= 0) { this[hidden].now.shadowInk = color; this[hidden].now.shadowColor = colorText(color); } }
+    getTransform() { return new DOMMatrix(this[hidden].now.matrix.slice()); }
+    setTransform(a = 1, b = 0, c = 0, d = 1, e = 0, f = 0) { useMatrix(this, typeof a === "object" && a ? [a.a ?? 1, a.b ?? 0, a.c ?? 0, a.d ?? 1, a.e ?? 0, a.f ?? 0] : [+a, +b, +c, +d, +e, +f]); } resetTransform() { useMatrix(this, [1, 0, 0, 1, 0, 0]); }
+    transform(a, b, c, d, e, f) { useMatrix(this, joinedMatrix(this[hidden].now.matrix, [+a, +b, +c, +d, +e, +f])); } translate(x, y) { this.transform(1, 0, 0, 1, x, y); } scale(x, y) { this.transform(x, 0, 0, y, 0, 0); } rotate(angle) { const cos = Math.cos(angle), sin = Math.sin(angle); this.transform(cos, sin, -sin, cos, 0, 0); }
+    fill(path, rule) { if (typeof path === "string") { rule = path; path = null; } paintShape(this, pathOf(this, path), false, rule === "evenodd"); }
+    stroke(path) { paintShape(this, pathOf(this, path), true); }
+    clip(path, rule) { if (typeof path === "string") { rule = path; path = null; } native.clipBoard(this.canvas, pathOf(this, path), this[hidden].now.matrix, null, rule === "evenodd"); }
+    fillRect(x, y, width, height) { paintShape(this, boxPath(this, +x, +y, +width, +height), false); } strokeRect(x, y, width, height) { paintShape(this, boxPath(this, +x, +y, +width, +height), true); }
+    clearRect(x, y, width, height) { native.drawBoard(this.canvas, boxPath(this, +x, +y, +width, +height), this[hidden].now.matrix, null, false, [0, 0xFF000000, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0], 1, "destination-out", null); }
+    isPointInPath(path, x, y, rule) { if (typeof path !== "object") { rule = y; y = x; x = path; path = null; } return isInPath(pathOf(this, path), +x, +y, rule === "evenodd"); } isPointInStroke() { return false; }
+    fillText(text, x, y, most) { paintText(this, text, x, y, most, false); } strokeText(text, x, y, most) { paintText(this, text, x, y, most, true); }
+    measureText(text) {
+        const [width, ascent, descent, above, below] = native.measureText(String(text), fontOf(this)), [left, up] = placeOfText(this, width, ascent, descent);
+        return Object.assign(new TextMetrics(), { width, actualBoundingBoxLeft: -left, actualBoundingBoxRight: width + left, actualBoundingBoxAscent: above - up, actualBoundingBoxDescent: below + up, fontBoundingBoxAscent: ascent - up, fontBoundingBoxDescent: descent + up, alphabeticBaseline: -up, emHeightAscent: ascent - up, emHeightDescent: descent + up });
+    }
+    createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient(hidden, 1, [+x0, +y0, +x1, +y1, 0, 0]); } createRadialGradient(x0, y0, r0, x1, y1, r1) { if (r0 < 0 || r1 < 0) fail("IndexSizeError", "A radius is negative"); return new CanvasGradient(hidden, 2, [+x0, +y0, +r0, +x1, +y1, +r1]); } createConicGradient(start, x, y) { return new CanvasGradient(hidden, 2, [+x, +y, 0, +x, +y, 1e6]); }
+    createPattern(from, repeat) { const kind = { "": 3, repeat: 3, "repeat-x": 1, "repeat-y": 2, "no-repeat": 0 }[repeat ?? ""]; if (kind === undefined) fail("SyntaxError", "It does not repeat like that"); return new CanvasPattern(hidden, drawable(from), kind); }
+    drawImage(from, ...n) {
+        const node = drawable(from); if (!native.isNode(node)) throw new TypeError("That cannot be drawn");
+        const [width, height] = sizeOfDrawable(node); if (!width || !height) { if (node instanceof HTMLCanvasElement) fail("InvalidStateError", "The canvas is empty"); return; }
+        n = n.map(Number); let [sx, sy, sw, sh, x, y, w, h] = n.length >= 8 ? n : n.length >= 4 ? [0, 0, width, height, ...n] : [0, 0, width, height, n[0], n[1], width, height];
+        if (!areNumbers(sx, sy, sw, sh, x, y, w, h) || !sw || !sh) return;
+        if (sw < 0) { sx += sw; sw = -sw; } if (sh < 0) { sy += sh; sh = -sh; }
+        const own = this[hidden].now, matrix = joinedMatrix(own.matrix, [w / sw, 0, 0, h / sh, x - sx * w / sw, y - sy * h / sh]), left = Math.max(0, sx), top = Math.max(0, sy), right = Math.min(width, sx + sw), bottom = Math.min(height, sy + sh);
+        if (left >= right || top >= bottom) return;
+        const paint = [3, 0, left, top, right, bottom, 0, 0, ...matrix, 4, own.isSmooth ? 0 : 1];
+        native.drawBoard(this.canvas, movedPath([0, left, top, 1, right, top, 1, right, bottom, 1, left, bottom, 3], matrix), own.matrix, null, false, paint, own.alpha, own.how, node);
+    }
+    createImageData(width, height) { return typeof width === "object" ? new ImageData(width.width, width.height) : new ImageData(Math.abs(width), Math.abs(height)); }
+    getImageData(x, y, width, height) { if (width < 0) { x += width; width = -width; } if (height < 0) { y += height; height = -height; } const bytes = native.readBoard(this.canvas, x, y, width, height); return new ImageData(new Uint8ClampedArray(bytes.buffer), width | 0, height | 0); }
+    putImageData(from, x, y, left = 0, top = 0, width = from.width, height = from.height) { native.writeBoard(this.canvas, from.data, from.width, from.height, x, y, left, top, width, height); }
+    setLineDash(list) { list = [...list].map(Number); if (list.some(one => !(one >= 0))) return; this[hidden].now.dashes = list.length & 1 ? [...list, ...list] : list; } getLineDash() { return this[hidden].now.dashes.slice(); }
+    drawFocusIfNeeded() {}
+}
+give(CanvasRenderingContext2D.prototype, pathMembers);
+for (const [name, key, accepts] of [["globalAlpha", "alpha", value => value >= 0 && value <= 1], ["lineWidth", "width", value => value > 0 && value < Infinity], ["miterLimit", "miter", value => value > 0 && value < Infinity], ["lineDashOffset", "dashOffset", Number.isFinite], ["shadowBlur", "shadowBlur", value => value >= 0], ["shadowOffsetX", "shadowX", Number.isFinite], ["shadowOffsetY", "shadowY", Number.isFinite]])
+    define(CanvasRenderingContext2D.prototype, name, { configurable: true, enumerable: true, get() { return this[hidden].now[key]; }, set(value) { value = +value; if (accepts(value)) this[hidden].now[key] = value; } });
+for (const [name, key, known] of [["globalCompositeOperation", "how", "source-over source-in source-out source-atop destination-over destination-in destination-out destination-atop xor lighter copy multiply screen overlay darken lighten hard-light difference exclusion color-dodge color-burn soft-light hue saturation color luminosity"], ["lineCap", "cap", "butt round square"], ["lineJoin", "join", "miter round bevel"], ["textAlign", "align", "start end left right center"], ["textBaseline", "baseline", "alphabetic top hanging middle ideographic bottom"]])
+    define(CanvasRenderingContext2D.prototype, name, { configurable: true, enumerable: true, get() { return this[hidden].now[key]; }, set(value) { if (known.split(" ").includes(value)) this[hidden].now[key] = value; } });
+define(CanvasRenderingContext2D.prototype, "imageSmoothingEnabled", { configurable: true, enumerable: true, get() { return this[hidden].now.isSmooth; }, set(value) { this[hidden].now.isSmooth = !!value; } });
+const useMatrix = (pen, matrix) => { if (!areNumbers(...matrix)) return; const own = pen[hidden], before = own.now.matrix, size = matrix[0] * matrix[3] - matrix[1] * matrix[2]; own.now.matrix = own.matrix = matrix; if (own.here && size) { const back = (m, [x, y]) => { const px = before[0] * x + before[2] * y + before[4] - m[4], py = before[1] * x + before[3] * y + before[5] - m[5]; return [(m[3] * px - m[2] * py) / size, (m[0] * py - m[1] * px) / size]; }; own.here = back(matrix, own.here); own.start = back(matrix, own.start); } };
+const inkOf = (pen, name, value) => { const { now } = pen[hidden]; if (value instanceof CanvasGradient || value instanceof CanvasPattern) { now[name] = value; return; } const color = native.colorOf(String(value)); if (color >= 0) { now[name] = colorText(color); now[name + "Color"] = color; } };
+const pathOf = (pen, path) => path instanceof Path2D ? movedPath(path[hidden].list, pen[hidden].now.matrix) : pen[hidden].list;
+const boxPath = (pen, x, y, width, height) => areNumbers(x, y, width, height) ? movedPath([0, x, y, 1, x + width, y, 1, x + width, y + height, 1, x, y + height, 3], pen[hidden].now.matrix) : [];
+const paintOf = (now, name) => {
+    const ink = now[name];
+    if (ink instanceof CanvasGradient) { const { kind, numbers, stops } = ink[hidden]; return [[kind, 0, ...numbers, ...now.matrix, ...stops.flat()], null]; }
+    if (ink instanceof CanvasPattern) { const { node, repeat, matrix } = ink[hidden], [width, height] = sizeOfDrawable(node); return [[3, 0, 0, 0, width, height, 0, 0, ...joinedMatrix(now.matrix, matrix), repeat, now.isSmooth ? 0 : 1], node]; }
+    return [[0, now[name + "Color"], 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0], null];
+};
+const penOf = now => [now.width, now.miter, ["butt", "round", "square"].indexOf(now.cap), ["miter", "round", "bevel"].indexOf(now.join), now.dashOffset, ...now.dashes];
+const paintShape = (pen, shape, isLine, isEvenOdd = false) => {
+    const { now } = pen[hidden], line = isLine ? penOf(now) : null;
+    if (now.shadowInk / 16777216 >= 1 && (now.shadowX || now.shadowY || now.shadowBlur)) { // a soft one is several, each weaker
+        const steps = now.shadowBlur > 0 ? 3 : 0, all = (2 * steps + 1) ** 2, spread = now.shadowBlur / 2 / Math.max(1, steps);
+        for (let x = -steps; x <= steps; x++) for (let y = -steps; y <= steps; y++) { const shift = [1, 0, 0, 1, now.shadowX + x * spread, now.shadowY + y * spread]; native.drawBoard(pen.canvas, typeof shape[0] === "string" ? shape : movedPath(shape, shift), joinedMatrix(shift, now.matrix), line, isEvenOdd, [0, now.shadowInk, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0], now.alpha * (steps ? 1.6 / all : 1), now.how, null); }
+    }
+    const [paint, node] = paintOf(now, isLine ? "stroke" : "fill");
+    native.drawBoard(pen.canvas, shape, now.matrix, line, isEvenOdd, paint, now.alpha, now.how, node);
+};
+const fontOf = pen => pen[hidden].now.fontNumbers ??= [10, 400, 0, native.familyOf("sans-serif")];
+const placeOfText = (pen, width, ascent, descent) => { const { align, baseline } = pen[hidden].now; return [align === "center" ? -width / 2 : align === "right" || align === "end" ? -width : 0, { top: ascent, hanging: ascent * 0.8, middle: (ascent - descent) / 2, ideographic: -descent, bottom: -descent }[baseline] ?? 0]; };
+const paintText = (pen, text, x, y, most, isLine) => {
+    text = String(text).replace(/[\t\n\f\r]/g, " "); if (!text || !areNumbers(+x, +y)) return;
+    const font = fontOf(pen), [width, ascent, descent] = native.measureText(text, font), stretch = most > 0 && width > most ? most / width : 1, [left, up] = placeOfText(pen, width * stretch, ascent, descent);
+    paintShape(pen, [text, +x + left, +y + up, stretch, ...font], isLine);
+};
+const isInPath = (list, x, y, isEvenOdd) => {
+    let winding = 0, here = [0, 0], start = here;
+    const side = (from, to) => { if ((from[1] <= y) !== (to[1] <= y) && (x < from[0] + (y - from[1]) / (to[1] - from[1]) * (to[0] - from[0]))) winding += to[1] > from[1] ? 1 : -1; };
+    for (let index = 0; index < list.length;) {
+        const kind = list[index++];
+        if (kind === 0) { side(here, start); here = start = [list[index], list[index + 1]]; index += 2; } else if (kind === 3) { side(here, start); here = start; }
+        else if (kind === 1) { const to = [list[index], list[index + 1]]; side(here, to); here = to; index += 2; }
+        else { const [a, b, c, d, e, f] = list.slice(index, index += 6), [px, py] = here; let before = here; for (let step = 1; step <= 16; step++) { const t = step / 16, s = 1 - t, to = [s * s * s * px + 3 * s * s * t * a + 3 * s * t * t * c + t * t * t * e, s * s * s * py + 3 * s * s * t * b + 3 * s * t * t * d + t * t * t * f]; side(before, to); before = to; } here = [e, f]; }
+    }
+    side(here, start);
+    return isEvenOdd ? (winding & 1) === 1 : winding !== 0;
+};
+expose({ ImageData, ImageBitmap, createImageBitmap, Path2D, CanvasGradient, CanvasPattern, CanvasRenderingContext2D, TextMetrics });
+
+// WebGL. GlScript.c does what is asked; this has the numbers' names, and puts in what may be left out.
+const glNumbers = "DEPTH_BUFFER_BIT=100 STENCIL_BUFFER_BIT=400 COLOR_BUFFER_BIT=4000 POINTS=0 LINES=1 LINE_LOOP=2 LINE_STRIP=3 TRIANGLES=4 TRIANGLE_STRIP=5 TRIANGLE_FAN=6 ZERO=0 ONE=1 SRC_COLOR=300 ONE_MINUS_SRC_COLOR=301 SRC_ALPHA=302 ONE_MINUS_SRC_ALPHA=303 DST_ALPHA=304 ONE_MINUS_DST_ALPHA=305 DST_COLOR=306 ONE_MINUS_DST_COLOR=307 SRC_ALPHA_SATURATE=308 FUNC_ADD=8006 BLEND_EQUATION=8009 BLEND_EQUATION_RGB=8009 BLEND_EQUATION_ALPHA=883d FUNC_SUBTRACT=800a FUNC_REVERSE_SUBTRACT=800b BLEND_DST_RGB=80c8 BLEND_SRC_RGB=80c9 BLEND_DST_ALPHA=80ca BLEND_SRC_ALPHA=80cb CONSTANT_COLOR=8001 ONE_MINUS_CONSTANT_COLOR=8002 CONSTANT_ALPHA=8003 ONE_MINUS_CONSTANT_ALPHA=8004 BLEND_COLOR=8005 ARRAY_BUFFER=8892 ELEMENT_ARRAY_BUFFER=8893 ARRAY_BUFFER_BINDING=8894 ELEMENT_ARRAY_BUFFER_BINDING=8895 STREAM_DRAW=88e0 STATIC_DRAW=88e4 DYNAMIC_DRAW=88e8 BUFFER_SIZE=8764 BUFFER_USAGE=8765 CURRENT_VERTEX_ATTRIB=8626 FRONT=404 BACK=405 FRONT_AND_BACK=408 CULL_FACE=b44 BLEND=be2 DITHER=bd0 STENCIL_TEST=b90 DEPTH_TEST=b71 SCISSOR_TEST=c11 POLYGON_OFFSET_FILL=8037 SAMPLE_ALPHA_TO_COVERAGE=809e SAMPLE_COVERAGE=80a0 NO_ERROR=0 INVALID_ENUM=500 INVALID_VALUE=501 INVALID_OPERATION=502 OUT_OF_MEMORY=505 CW=900 CCW=901 LINE_WIDTH=b21 ALIASED_POINT_SIZE_RANGE=846d ALIASED_LINE_WIDTH_RANGE=846e CULL_FACE_MODE=b45 FRONT_FACE=b46 DEPTH_RANGE=b70 DEPTH_WRITEMASK=b72 DEPTH_CLEAR_VALUE=b73 DEPTH_FUNC=b74 STENCIL_CLEAR_VALUE=b91 STENCIL_FUNC=b92 STENCIL_FAIL=b94 STENCIL_PASS_DEPTH_FAIL=b95 STENCIL_PASS_DEPTH_PASS=b96 STENCIL_REF=b97 STENCIL_VALUE_MASK=b93 STENCIL_WRITEMASK=b98 VIEWPORT=ba2 SCISSOR_BOX=c10 COLOR_CLEAR_VALUE=c22 COLOR_WRITEMASK=c23 UNPACK_ALIGNMENT=cf5 PACK_ALIGNMENT=d05 MAX_TEXTURE_SIZE=d33 MAX_VIEWPORT_DIMS=d3a SUBPIXEL_BITS=d50 RED_BITS=d52 GREEN_BITS=d53 BLUE_BITS=d54 ALPHA_BITS=d55 DEPTH_BITS=d56 STENCIL_BITS=d57 POLYGON_OFFSET_UNITS=2a00 POLYGON_OFFSET_FACTOR=8038 TEXTURE_BINDING_2D=8069 SAMPLE_BUFFERS=80a8 SAMPLES=80a9 COMPRESSED_TEXTURE_FORMATS=86a3 DONT_CARE=1100 FASTEST=1101 NICEST=1102 GENERATE_MIPMAP_HINT=8192 BYTE=1400 UNSIGNED_BYTE=1401 SHORT=1402 UNSIGNED_SHORT=1403 INT=1404 UNSIGNED_INT=1405 FLOAT=1406 DEPTH_COMPONENT=1902 ALPHA=1906 RGB=1907 RGBA=1908 LUMINANCE=1909 LUMINANCE_ALPHA=190a UNSIGNED_SHORT_4_4_4_4=8033 UNSIGNED_SHORT_5_5_5_1=8034 UNSIGNED_SHORT_5_6_5=8363 FRAGMENT_SHADER=8b30 VERTEX_SHADER=8b31 MAX_VERTEX_ATTRIBS=8869 MAX_VERTEX_UNIFORM_VECTORS=8dfb MAX_VARYING_VECTORS=8dfc MAX_COMBINED_TEXTURE_IMAGE_UNITS=8b4d MAX_VERTEX_TEXTURE_IMAGE_UNITS=8b4c MAX_TEXTURE_IMAGE_UNITS=8872 MAX_FRAGMENT_UNIFORM_VECTORS=8dfd SHADER_TYPE=8b4f DELETE_STATUS=8b80 LINK_STATUS=8b82 VALIDATE_STATUS=8b83 ATTACHED_SHADERS=8b85 ACTIVE_UNIFORMS=8b86 ACTIVE_ATTRIBUTES=8b89 SHADING_LANGUAGE_VERSION=8b8c CURRENT_PROGRAM=8b8d NEVER=200 LESS=201 EQUAL=202 LEQUAL=203 GREATER=204 NOTEQUAL=205 GEQUAL=206 ALWAYS=207 KEEP=1e00 REPLACE=1e01 INCR=1e02 DECR=1e03 INVERT=150a INCR_WRAP=8507 DECR_WRAP=8508 VENDOR=1f00 RENDERER=1f01 VERSION=1f02 NEAREST=2600 LINEAR=2601 NEAREST_MIPMAP_NEAREST=2700 LINEAR_MIPMAP_NEAREST=2701 NEAREST_MIPMAP_LINEAR=2702 LINEAR_MIPMAP_LINEAR=2703 TEXTURE_MAG_FILTER=2800 TEXTURE_MIN_FILTER=2801 TEXTURE_WRAP_S=2802 TEXTURE_WRAP_T=2803 TEXTURE_2D=de1 TEXTURE=1702 TEXTURE_CUBE_MAP=8513 TEXTURE_BINDING_CUBE_MAP=8514 TEXTURE_CUBE_MAP_POSITIVE_X=8515 TEXTURE_CUBE_MAP_NEGATIVE_X=8516 TEXTURE_CUBE_MAP_POSITIVE_Y=8517 TEXTURE_CUBE_MAP_NEGATIVE_Y=8518 TEXTURE_CUBE_MAP_POSITIVE_Z=8519 TEXTURE_CUBE_MAP_NEGATIVE_Z=851a MAX_CUBE_MAP_TEXTURE_SIZE=851c ACTIVE_TEXTURE=84e0 REPEAT=2901 CLAMP_TO_EDGE=812f MIRRORED_REPEAT=8370 FLOAT_VEC2=8b50 FLOAT_VEC3=8b51 FLOAT_VEC4=8b52 INT_VEC2=8b53 INT_VEC3=8b54 INT_VEC4=8b55 BOOL=8b56 BOOL_VEC2=8b57 BOOL_VEC3=8b58 BOOL_VEC4=8b59 FLOAT_MAT2=8b5a FLOAT_MAT3=8b5b FLOAT_MAT4=8b5c SAMPLER_2D=8b5e SAMPLER_CUBE=8b60 VERTEX_ATTRIB_ARRAY_ENABLED=8622 VERTEX_ATTRIB_ARRAY_SIZE=8623 VERTEX_ATTRIB_ARRAY_STRIDE=8624 VERTEX_ATTRIB_ARRAY_TYPE=8625 VERTEX_ATTRIB_ARRAY_NORMALIZED=886a VERTEX_ATTRIB_ARRAY_POINTER=8645 VERTEX_ATTRIB_ARRAY_BUFFER_BINDING=889f IMPLEMENTATION_COLOR_READ_TYPE=8b9a IMPLEMENTATION_COLOR_READ_FORMAT=8b9b COMPILE_STATUS=8b81 LOW_FLOAT=8df0 MEDIUM_FLOAT=8df1 HIGH_FLOAT=8df2 LOW_INT=8df3 MEDIUM_INT=8df4 HIGH_INT=8df5 FRAMEBUFFER=8d40 RENDERBUFFER=8d41 RGBA4=8056 RGB5_A1=8057 RGBA8=8058 RGB565=8d62 DEPTH_COMPONENT16=81a5 STENCIL_INDEX8=8d48 DEPTH_STENCIL=84f9 RENDERBUFFER_WIDTH=8d42 RENDERBUFFER_HEIGHT=8d43 FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE=8cd0 FRAMEBUFFER_ATTACHMENT_OBJECT_NAME=8cd1 COLOR_ATTACHMENT0=8ce0 DEPTH_ATTACHMENT=8d00 STENCIL_ATTACHMENT=8d20 DEPTH_STENCIL_ATTACHMENT=821a NONE=0 FRAMEBUFFER_COMPLETE=8cd5 FRAMEBUFFER_INCOMPLETE_ATTACHMENT=8cd6 FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT=8cd7 FRAMEBUFFER_INCOMPLETE_DIMENSIONS=8cd9 FRAMEBUFFER_UNSUPPORTED=8cdd FRAMEBUFFER_BINDING=8ca6 RENDERBUFFER_BINDING=8ca7 MAX_RENDERBUFFER_SIZE=84e8 INVALID_FRAMEBUFFER_OPERATION=506 UNPACK_FLIP_Y_WEBGL=9240 UNPACK_PREMULTIPLY_ALPHA_WEBGL=9241 CONTEXT_LOST_WEBGL=9242 UNPACK_COLORSPACE_CONVERSION_WEBGL=9243 BROWSER_DEFAULT_WEBGL=9244";
+const glMoreNumbers = "READ_BUFFER=c02 UNPACK_ROW_LENGTH=cf2 UNPACK_SKIP_ROWS=cf3 UNPACK_SKIP_PIXELS=cf4 PACK_ROW_LENGTH=d02 PACK_SKIP_ROWS=d03 PACK_SKIP_PIXELS=d04 COLOR=1800 DEPTH=1801 STENCIL=1802 RED=1903 RGB8=8051 RGB10_A2=8059 TEXTURE_BINDING_3D=806a UNPACK_SKIP_IMAGES=806d UNPACK_IMAGE_HEIGHT=806e TEXTURE_3D=806f TEXTURE_WRAP_R=8072 MAX_3D_TEXTURE_SIZE=8073 UNSIGNED_INT_2_10_10_10_REV=8368 MAX_ELEMENTS_VERTICES=80e8 MAX_ELEMENTS_INDICES=80e9 TEXTURE_MIN_LOD=813a TEXTURE_MAX_LOD=813b TEXTURE_BASE_LEVEL=813c TEXTURE_MAX_LEVEL=813d MIN=8007 MAX=8008 DEPTH_COMPONENT24=81a6 MAX_TEXTURE_LOD_BIAS=84fd TEXTURE_COMPARE_MODE=884c TEXTURE_COMPARE_FUNC=884d CURRENT_QUERY=8865 QUERY_RESULT=8866 QUERY_RESULT_AVAILABLE=8867 STREAM_READ=88e1 STREAM_COPY=88e2 STATIC_READ=88e5 STATIC_COPY=88e6 DYNAMIC_READ=88e9 DYNAMIC_COPY=88ea MAX_DRAW_BUFFERS=8824 MAX_FRAGMENT_UNIFORM_COMPONENTS=8b49 MAX_VERTEX_UNIFORM_COMPONENTS=8b4a SAMPLER_3D=8b5f SAMPLER_2D_SHADOW=8b62 PIXEL_PACK_BUFFER=88eb PIXEL_UNPACK_BUFFER=88ec PIXEL_PACK_BUFFER_BINDING=88ed PIXEL_UNPACK_BUFFER_BINDING=88ef FLOAT_MAT2x3=8b65 FLOAT_MAT2x4=8b66 FLOAT_MAT3x2=8b67 FLOAT_MAT3x4=8b68 FLOAT_MAT4x2=8b69 FLOAT_MAT4x3=8b6a SRGB=8c40 SRGB8=8c41 SRGB8_ALPHA8=8c43 COMPARE_REF_TO_TEXTURE=884e RGBA32F=8814 RGB32F=8815 RGBA16F=881a RGB16F=881b VERTEX_ATTRIB_ARRAY_INTEGER=88fd MAX_ARRAY_TEXTURE_LAYERS=88ff MIN_PROGRAM_TEXEL_OFFSET=8904 MAX_PROGRAM_TEXEL_OFFSET=8905 MAX_VARYING_COMPONENTS=8b4b TEXTURE_2D_ARRAY=8c1a TEXTURE_BINDING_2D_ARRAY=8c1d R11F_G11F_B10F=8c3a UNSIGNED_INT_10F_11F_11F_REV=8c3b RGB9_E5=8c3d UNSIGNED_INT_5_9_9_9_REV=8c3e TRANSFORM_FEEDBACK_VARYINGS=8c83 RASTERIZER_DISCARD=8c89 INTERLEAVED_ATTRIBS=8c8c SEPARATE_ATTRIBS=8c8d TRANSFORM_FEEDBACK_BUFFER=8c8e RGBA32UI=8d70 RGB32UI=8d71 RGBA16UI=8d76 RGB16UI=8d77 RGBA8UI=8d7c RGB8UI=8d7d RGBA32I=8d82 RGB32I=8d83 RGBA16I=8d88 RGB16I=8d89 RGBA8I=8d8e RGB8I=8d8f RED_INTEGER=8d94 RGB_INTEGER=8d98 RGBA_INTEGER=8d99 SAMPLER_2D_ARRAY=8dc1 SAMPLER_2D_ARRAY_SHADOW=8dc4 SAMPLER_CUBE_SHADOW=8dc5 UNSIGNED_INT_VEC2=8dc6 UNSIGNED_INT_VEC3=8dc7 UNSIGNED_INT_VEC4=8dc8 INT_SAMPLER_2D=8dca INT_SAMPLER_3D=8dcb INT_SAMPLER_CUBE=8dcc INT_SAMPLER_2D_ARRAY=8dcf UNSIGNED_INT_SAMPLER_2D=8dd2 UNSIGNED_INT_SAMPLER_3D=8dd3 UNSIGNED_INT_SAMPLER_CUBE=8dd4 UNSIGNED_INT_SAMPLER_2D_ARRAY=8dd7 DEPTH_COMPONENT32F=8cac DEPTH32F_STENCIL8=8cad FLOAT_32_UNSIGNED_INT_24_8_REV=8dad FRAMEBUFFER_DEFAULT=8218 UNSIGNED_INT_24_8=84fa DEPTH24_STENCIL8=88f0 UNSIGNED_NORMALIZED=8c17 DRAW_FRAMEBUFFER_BINDING=8ca6 READ_FRAMEBUFFER=8ca8 DRAW_FRAMEBUFFER=8ca9 READ_FRAMEBUFFER_BINDING=8caa RENDERBUFFER_SAMPLES=8cab MAX_COLOR_ATTACHMENTS=8cdf FRAMEBUFFER_INCOMPLETE_MULTISAMPLE=8d56 MAX_SAMPLES=8d57 HALF_FLOAT=140b RG=8227 RG_INTEGER=8228 R8=8229 RG8=822b R16F=822d R32F=822e RG16F=822f RG32F=8230 R8I=8231 R8UI=8232 R16I=8233 R16UI=8234 R32I=8235 R32UI=8236 RG8I=8237 RG8UI=8238 RG16I=8239 RG16UI=823a RG32I=823b RG32UI=823c VERTEX_ARRAY_BINDING=85b5 R8_SNORM=8f94 RG8_SNORM=8f95 RGB8_SNORM=8f96 RGBA8_SNORM=8f97 SIGNED_NORMALIZED=8f9c COPY_READ_BUFFER=8f36 COPY_WRITE_BUFFER=8f37 UNIFORM_BUFFER=8a11 UNIFORM_BUFFER_BINDING=8a28 MAX_VERTEX_UNIFORM_BLOCKS=8a2b MAX_FRAGMENT_UNIFORM_BLOCKS=8a2d MAX_COMBINED_UNIFORM_BLOCKS=8a2e MAX_UNIFORM_BUFFER_BINDINGS=8a2f MAX_UNIFORM_BLOCK_SIZE=8a30 UNIFORM_BUFFER_OFFSET_ALIGNMENT=8a34 ACTIVE_UNIFORM_BLOCKS=8a36 UNIFORM_TYPE=8a37 UNIFORM_SIZE=8a38 UNIFORM_BLOCK_INDEX=8a3a UNIFORM_OFFSET=8a3b UNIFORM_ARRAY_STRIDE=8a3c UNIFORM_MATRIX_STRIDE=8a3d UNIFORM_IS_ROW_MAJOR=8a3e UNIFORM_BLOCK_BINDING=8a3f UNIFORM_BLOCK_DATA_SIZE=8a40 UNIFORM_BLOCK_ACTIVE_UNIFORMS=8a42 UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES=8a43 UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER=8a44 UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER=8a46 INVALID_INDEX=ffffffff MAX_VERTEX_OUTPUT_COMPONENTS=9122 MAX_FRAGMENT_INPUT_COMPONENTS=9125 MAX_SERVER_WAIT_TIMEOUT=9111 OBJECT_TYPE=9112 SYNC_CONDITION=9113 SYNC_STATUS=9114 SYNC_FLAGS=9115 SYNC_FENCE=9116 SYNC_GPU_COMMANDS_COMPLETE=9117 UNSIGNALED=9118 SIGNALED=9119 ALREADY_SIGNALED=911a TIMEOUT_EXPIRED=911b CONDITION_SATISFIED=911c WAIT_FAILED=911d SYNC_FLUSH_COMMANDS_BIT=1 VERTEX_ATTRIB_ARRAY_DIVISOR=88fe ANY_SAMPLES_PASSED=8c2f ANY_SAMPLES_PASSED_CONSERVATIVE=8d6a SAMPLER_BINDING=8919 RGB10_A2UI=906f INT_2_10_10_10_REV=8d9f TRANSFORM_FEEDBACK=8e22 TRANSFORM_FEEDBACK_BINDING=8e25 TEXTURE_IMMUTABLE_FORMAT=912f MAX_ELEMENT_INDEX=8d6b TEXTURE_IMMUTABLE_LEVELS=82df TIMEOUT_IGNORED=-1 MAX_CLIENT_WAIT_TIMEOUT_WEBGL=9247";
+const glClass = name => ({ [name]: class { constructor(key) { throw new TypeError("Illegal constructor"); } } })[name];
+const glThings = ["", "WebGLBuffer", "WebGLTexture", "WebGLRenderbuffer", "WebGLFramebuffer", "WebGLShader", "WebGLProgram", "WebGLVertexArrayObject", "WebGLSampler", "WebGLQuery", "WebGLSync", "WebGLUniformLocation"].map(name => { const kind = glClass(name || "WebGLObject"); expose({ [kind.name]: kind }); return kind.prototype; });
+native.setGlKinds(glThings);
+const WebGLRenderingContext = glClass("WebGLRenderingContext"), WebGL2RenderingContext = glClass("WebGL2RenderingContext");
+expose({ WebGLRenderingContext, WebGL2RenderingContext, WebGLActiveInfo: glClass("WebGLActiveInfo"), WebGLShaderPrecisionFormat: glClass("WebGLShaderPrecisionFormat"), WebGLContextEvent: named("WebGLContextEvent", eventKind(Event, { statusMessage: "" })) });
+const glPicture = from => from instanceof ImageData ? from.data : from instanceof ImageBitmap ? from[hidden] : from, sizeOfGlPicture = from => from instanceof ImageData ? [from.width, from.height] : [-1, -1];      // of others it is known what is in them
+const glMembers = {
+    texImage2D(target, level, inside, ...n) { if (n.length <= 3) this.texImage(target, level, inside, ...sizeOfGlPicture(n[2]), 1, n[0], n[1], glPicture(n[2])); else this.texImage(target, level, inside, n[0], n[1], 1, n[3], n[4], glPicture(n[5]), ...n.slice(6)); },
+    texImage3D(target, level, inside, width, height, depth, border, format, type, from, ...n) { this.texImage(target, level, inside, width, height, depth, format, type, glPicture(from), ...n); },
+    texSubImage2D(target, level, x, y, ...n) { if (n.length <= 3) this.texSubImage(target, level, x, y, 0, ...sizeOfGlPicture(n[2]), 1, n[0], n[1], glPicture(n[2])); else this.texSubImage(target, level, x, y, 0, n[0], n[1], 1, n[2], n[3], glPicture(n[4]), ...n.slice(5)); },
+    texSubImage3D(target, level, x, y, z, width, height, depth, format, type, from, ...n) { this.texSubImage(target, level, x, y, z, width, height, depth, format, type, glPicture(from), ...n); },
+    getContextAttributes() { return { ...this[hidden].options }; }, isContextLost() { return false; }, flush() {}, finish() {}, hint() {}, sampleCoverage() {}, invalidateFramebuffer() {}, invalidateSubFramebuffer() {}, makeXRCompatible() { return Promise.resolve(); },
+    clientWaitSync() { return 0x911A; }, waitSync() {}, getSyncParameter(sync, what) { return what === 0x9114 ? 0x9119 : 0; }, getQuery() { return null; }, getBufferParameter() { return null; }, getFragDataLocation(program, name) { return 0; }, getIndexedParameter() { return null; }, getInternalformatParameter(target, format, what) { return new Int32Array([4]); },
+    compressedTexImage2D() {}, compressedTexSubImage2D() {}, compressedTexImage3D() {}, compressedTexSubImage3D() {}, getFramebufferAttachmentParameter() { return null; }, getRenderbufferParameter() { return null; }, getSamplerParameter() { return null; },
+    getUniformIndices(program, names) { const count = this.getProgramParameter(program, 0x8B86), all = Array.from({ length: count }, (one, index) => this.getActiveUniform(program, index).name.replace(/\[0\]$/, "")); return names.map(name => { const place = all.indexOf(name.replace(/\[0\]$/, "")); return place < 0 ? 0xFFFFFFFF : place; }); },
+    getShaderPrecisionFormat(shader, kind) { return kind >= 0x8DF3 ? { rangeMin: 31, rangeMax: 30, precision: 0 } : { rangeMin: 127, rangeMax: 127, precision: 23 }; },
+    getSupportedExtensions() { return Object.keys(glExtensions[this[hidden].kind]); }, getExtension(name) { const own = this[hidden], known = glExtensions[own.kind], found = Object.keys(known).find(one => small(one) === small(name)); return found ? own.extensions[found] ??= known[found](this) : null; },
+    get drawingBufferWidth() { return this.canvas.width; }, get drawingBufferHeight() { return this.canvas.height; }, drawingBufferColorSpace: "srgb", unpackColorSpace: "srgb"
+};
+// What WebGL 1 has as an extension WebGL 2 has by itself, under names without their endings.
+const lent = (gl, ending, names, numbers = {}) => { const made = { ...numbers }; for (const name of names.split(" ")) made[name + ending] = (...values) => gl[name](...values); return made; };
+const nothingMore = () => ({}), glExtensions = {
+    webgl2: { EXT_color_buffer_float: nothingMore, EXT_color_buffer_half_float: nothingMore, OES_texture_float_linear: nothingMore, EXT_float_blend: nothingMore, WEBGL_debug_renderer_info: () => ({ UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 }), WEBGL_lose_context: () => ({ loseContext() {}, restoreContext() {} }) },
+    webgl: {
+        ANGLE_instanced_arrays: gl => lent(gl, "ANGLE", "drawArraysInstanced drawElementsInstanced vertexAttribDivisor", { VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 0x88FE }), OES_vertex_array_object: gl => lent(gl, "OES", "createVertexArray deleteVertexArray isVertexArray bindVertexArray", { VERTEX_ARRAY_BINDING_OES: 0x85B5 }),
+        WEBGL_draw_buffers: gl => { const made = lent(gl, "WEBGL", "drawBuffers", { MAX_COLOR_ATTACHMENTS_WEBGL: 0x8CDF, MAX_DRAW_BUFFERS_WEBGL: 0x8824 }); for (let index = 0; index < 8; index++) made["COLOR_ATTACHMENT" + index + "_WEBGL"] = 0x8CE0 + index; return made; },
+        OES_element_index_uint: nothingMore, OES_standard_derivatives: () => ({ FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 0x8B8B }), OES_texture_float: nothingMore, OES_texture_float_linear: nothingMore, OES_texture_half_float: () => ({ HALF_FLOAT_OES: 0x8D61 }), OES_texture_half_float_linear: nothingMore, WEBGL_color_buffer_float: () => ({ RGBA32F_EXT: 0x8814 }), EXT_color_buffer_half_float: () => ({ RGBA16F_EXT: 0x881A }), EXT_float_blend: nothingMore,
+        WEBGL_depth_texture: () => ({ UNSIGNED_INT_24_8_WEBGL: 0x84FA }), EXT_blend_minmax: () => ({ MIN_EXT: 0x8007, MAX_EXT: 0x8008 }), EXT_frag_depth: nothingMore, EXT_shader_texture_lod: nothingMore, EXT_sRGB: () => ({ SRGB_EXT: 0x8C40, SRGB_ALPHA_EXT: 0x8C42, SRGB8_ALPHA8_EXT: 0x8C43 }), WEBGL_debug_renderer_info: () => ({ UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 }), WEBGL_lose_context: () => ({ loseContext() {}, restoreContext() {} })
+    }
+};
+let hasGlMembers = false;
+const giveGlMembers = () => { // pages that do not draw with it do not pay for it
+    hasGlMembers = true;
+    for (const kind of [WebGLRenderingContext, WebGL2RenderingContext]) {
+        const all = { ...glNamed(glNumbers) }; if (kind === WebGL2RenderingContext) Object.assign(all, glNamed(glMoreNumbers));
+        for (let index = 0; index < 32; index++) { all["TEXTURE" + index] = 0x84C0 + index; if (index < 16 && kind === WebGL2RenderingContext) { all["COLOR_ATTACHMENT" + index] = 0x8CE0 + index; all["DRAW_BUFFER" + index] = 0x8825 + index; } }
+        for (const name in all) { define(kind, name, { value: all[name], enumerable: true }); define(kind.prototype, name, { value: all[name], enumerable: true }); }
+        copy(kind.prototype, native.gl); copy(kind.prototype, glMembers);
+    }
+    for (const name of "createVertexArray deleteVertexArray isVertexArray bindVertexArray drawArraysInstanced drawElementsInstanced vertexAttribDivisor drawBuffers".split(" ")) { const own = native.gl[name]; define(WebGLRenderingContext.prototype, name, { value: own, enumerable: false }); }
+};
+const glNamed = text => Object.fromEntries(text.split(" ").map(one => { const [name, number] = one.split("="); return [name, number === "-1" ? -1 : parseInt(number, 16)]; }));
+for (const kind of [WebGLRenderingContext, WebGL2RenderingContext]) for (const [name, number] of [["FRAGMENT_SHADER", 0x8B30], ["VERTEX_SHADER", 0x8B31], ["MAX_TEXTURE_SIZE", 0xD33]]) define(kind, name, { value: number, configurable: true, enumerable: true });
+const makeGlContext = (canvas, kind, wanted) => {
+    if (!hasGlMembers) giveGlMembers();
+    const options = { alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "default", failIfMajorPerformanceCaveat: false, desynchronized: false, xrCompatible: false };
+    for (const name in options) if (wanted[name] !== undefined) options[name] = typeof options[name] === "boolean" ? !!wanted[name] : wanted[name];
+    const made = options.failIfMajorPerformanceCaveat ? null : native.makeGl(canvas, (kind === "webgl2" ? WebGL2RenderingContext : WebGLRenderingContext).prototype, kind === "webgl2", options.alpha, options.depth, options.stencil, options.antialias, options.premultipliedAlpha, options.preserveDrawingBuffer);
+    if (!made) { fire(canvas, new WebGLContextEvent("webglcontextcreationerror", { statusMessage: "There is no room for it" })); return null; }
+    define(made, "canvas", { value: canvas, enumerable: true }); define(made, hidden, { value: { kind, options, extensions: {} } });
+    return made;
+};
+const { WebGLContextEvent } = window;
+
 // MARK: What there is so that pages find it
 
 const hollow = names => { for (const name of names.split(" ")) if (!(name in window)) expose({ [name]: { [name]: class { constructor() { throw new TypeError("Illegal constructor"); } } }[name] }); };
@@ -1095,11 +1369,14 @@ let current;
 const keyNumbers = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9, " ": 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Delete: 46 };
 const kindsOfEvents = { click: MouseEvent, dblclick: MouseEvent, mousedown: MouseEvent, mouseup: MouseEvent, mousemove: MouseEvent, mouseover: MouseEvent, mouseout: MouseEvent, mouseenter: MouseEvent, mouseleave: MouseEvent, pointerdown: PointerEvent, pointerup: PointerEvent, pointermove: PointerEvent, pointerover: PointerEvent, pointerout: PointerEvent, pointerenter: PointerEvent, pointerleave: PointerEvent, wheel: WheelEvent, keydown: KeyboardEvent, keyup: KeyboardEvent, keypress: KeyboardEvent, focus: FocusEvent, blur: FocusEvent, focusin: FocusEvent, focusout: FocusEvent, input: InputEvent, beforeinput: InputEvent, submit: SubmitEvent };
 const quiet = new Set(["focus", "blur", "mouseenter", "mouseleave", "pointerenter", "pointerleave", "load", "error", "toggle", "scroll", "invalid"]), final = new Set(["input", "change", "focus", "blur", "focusin", "focusout", "load", "error", "toggle", "scroll", "mouseenter", "mouseleave", "pointerenter", "pointerleave"]);
+let holder = null;      // the element that gets what the pointer does wherever it is, until the button is up
 native.setTeller((target, type, x, y, button, clicks, modifiers, key, code, text, down, other) => {
+    if (holder && !holder.isConnected) holder = null;
+    if (holder && /^pointer(move|up)$/.test(type)) target = holder;
     const kind = kindsOfEvents[type] ?? Event, number = keyNumbers[key] ?? (key?.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
     const event = new kind(type, { bubbles: !quiet.has(type), cancelable: !final.has(type), composed: true, view: window, detail: clicks, clientX: x, clientY: y, screenX: x, screenY: y, button, buttons: /down|move/.test(type) && clicks ? 1 : 0, shiftKey: !!(modifiers & 1), ctrlKey: !!(modifiers & 2), altKey: !!(modifiers & 4), metaKey: !!(modifiers & 8), key, code, keyCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : number, which: type === "keypress" ? key?.charCodeAt(0) ?? 0 : kind === KeyboardEvent ? number : 1, charCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : 0, data: text ?? null, inputType: text ? "insertText" : "deleteContentBackward", deltaY: down, submitter: other, relatedTarget: other });
     const before = current; current = event;
-    try { return fire(target ?? document, event); } finally { current = before; }
+    try { return fire(target ?? document, event); } finally { current = before; if (type === "pointerup" && holder) { const held = holder; holder = null; fire(held, new PointerEvent("lostpointercapture", { bubbles: true })); } }
 });
 native.setWindowTeller((type, value, oldAddress) => {
     if (type === "interactive" || type === "complete") { state = type; simple(document, "readystatechange"); return true; }

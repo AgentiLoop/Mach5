@@ -451,6 +451,10 @@ void repeatEvery(uint32_t milliseconds, void (*action)(void)) {
     timers[timerCount++].action = action;
 }
 
+void stopRepeating(void (*action)(void)) {
+    for (int index = 0; index < timerCount; index++) if (timers[index].action == action) { timers[index] = timers[--timerCount]; return; }
+}
+
 // Runs what is due; milliseconds until the next, or -1.
 static int runTimers(void) {
     int shortest = -1;

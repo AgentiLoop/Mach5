@@ -427,7 +427,8 @@ static int showMoves(void) {
     shiftPatches();
     arrivedCount = 0;
     int pause = moveThings(document, &page, now, scroll, height, &patches, noteArrival);
-    nextMove = pause < 0 ? -1 : now + (pause ? (uint32_t)pause : movePause);
+    uint32_t from = (uint32_t)-left < movePause ? (uint32_t)nextMove : now;     // a picture that is a little late does not make all others later
+    nextMove = pause < 0 ? -1 : pause ? now + (uint32_t)pause : from + movePause;
     showPatches();
     for (int index = 0; index < arrivedCount; index++) if (scripts) tell(arrived[index].node->name[0] ? arrived[index].node : arrived[index].node->parent, arrived[index].isAnimation ? "animationend" : "transitionend");
     return pause < 0 ? -1 : (int)((uint32_t)nextMove - now);
@@ -913,27 +914,38 @@ static void takePicture(const struct X51WebMessage *message) {
     say(X51WebPictureTaken, 0, "");
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
+    Patch drawn = { 0, 0, message->width, message->height };
+    int isPart = !isWhole && !hasMoved && !choices.rows;        // the scroller stays as it is
+    if (isPart) shiftPatches();
+    for (int index = 0; index < patches.count; index++) if (patches.list[index].right >= width - 2 * SCROLLER_WIDTH) isPart = 0;
     if (isWhole || choices.rows) paintPage(&page, scroll, &picture);     // white, before there is one
     else {
         uint32_t start = x51Milliseconds();
-        paintScrolled(&page, drawnScroll, scroll, &picture);
+        if (!isPart) paintScrolled(&page, drawnScroll, scroll, &picture);
         if (patches.count) {
             shiftPatches();
-            paintPatches(&page, scroll, &picture, &patches);
+            Patch part = paintPatches(&page, scroll, &picture, &patches);
+            if (isPart) drawn = part;
             uint32_t took = x51Milliseconds() - start;
-            movePause = took * 3 < 16 ? 16 : took * 3 > 1000 ? 1000 : took * 3;
+            movePause = took * 2 < 16 ? 16 : took * 2 > 1000 ? 1000 : took * 2;
         }
     }
     patches.count = 0;
     hasMoved = 0;
     drawnScroll = scroll;
-    paintScroller(scrollerOf(&page, scroll, height), &picture);
+    if (!isPart || drawn.right > (width - SCROLLER_WIDTH) * scale) { // what is blurred reaches farther
+        if (isPart) paintScrolled(&page, scroll, scroll, &picture);
+        drawn = (Patch){ 0, 0, message->width, message->height };
+        paintScroller(scrollerOf(&page, scroll, height), &picture);
+    }
     paintChoices(&choices, &picture);
     isStale = 0;
     Said *said = firstSaid;
     while (said->next) said = said->next;
-    said->message.width = message->width;
-    said->message.height = message->height;
+    if (drawn.left >= drawn.right || drawn.top >= drawn.bottom) return;
+    said->message.x = (int32_t)drawn.left; said->message.y = (int32_t)drawn.top;
+    said->message.width = (int32_t)(drawn.right - drawn.left);
+    said->message.height = (int32_t)(drawn.bottom - drawn.top);
 }
 
 
@@ -1255,6 +1267,7 @@ static void pressButton(int x, int y, int clicks) {
     pressed = node;
     setFocus(node && takesFocus(node) && control ? node : NULL, 0);
     if (control) return;
+    if (scripts && strcmp(pressedOn->name, "canvas") == 0) return;       // what is drawn there is moved, not text beside it
     TextPlace place = textPlaceAt(&page, x, y + scroll, scroll);
     if (place.number < 0) return;
     if (clicks > 1 && !node) { selectAround(&page, place, clicks > 2); showAgain(); return; }
@@ -1666,7 +1679,7 @@ static void beginScripts(void) {
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = together < TOGETHER ? 30000 : 10000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .isSlow = together < TOGETHER
     };
     if (x51SystemInformation(&system) >= 0 && system.freeMemoryBytes / 3 > host.memory) host.memory = system.freeMemoryBytes / 3;
     if (host.memory > 384u << 20) host.memory = 384u << 20;
@@ -1730,6 +1743,12 @@ static int serveScripts(void) {
         if (left <= 0) { showChanges(0); return 0; }
         if (pause < 0 || left < pause) pause = left;
     }
+    if (document->hasNewPixels) {
+        showGls(document);
+        shiftPatches();
+        showCanvases(document, &page, scroll, height, &patches);
+        showPatches();
+    }
     if (storeTime) { int left = (int)(storeTime - now); if (left <= 0) writeStore(); else if (pause < 0 || left < pause) pause = left; }
     return pause;
 }
@@ -1776,6 +1795,7 @@ static int isIdle(void) {
 static void run(uint32_t limit) {
     static struct X51WebMessage message;
     uint32_t start = x51Milliseconds(), quiet = 0;
+    int isBusy = 0;
     for (;;) {
         if (wanted.what != WantNothing) { doWanted(); continue; }
         if (firstHeard) {
@@ -1787,10 +1807,20 @@ static void run(uint32_t limit) {
             hear(&message);
             continue;
         }
+        if (isBusy) { // scripts take long, so what the user does comes first
+            struct X51PollEntry entry = { browser, X51_POLL_READ, 0 };
+            if (browser >= 0 && x51Poll(&entry, 1, 0) > 0 && entry.ready) {
+                if (read(browser, &message, sizeof message) != sizeof message) { writeStore(); return; }
+                hear(&message);
+                continue;
+            }
+        }
         if (browser >= 0) { fetchFonts(); fetchPictures(); }
         fetchForScripts();
         noteStates();
+        uint32_t begin = x51Milliseconds();
         int pause = serveScripts();
+        isBusy = x51Milliseconds() - begin > 8;
         if (wanted.what != WantNothing || firstHeard) continue;
         if (browser < 0) {
             uint32_t now = x51Milliseconds();

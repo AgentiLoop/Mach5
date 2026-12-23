@@ -49,6 +49,7 @@ int readBitmap(const uint8_t *bytes, size_t length, Bitmap *bitmap);    // PNG, 
 void freeBitmap(Bitmap *bitmap);
 uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height);   // to be freed; NULL: there is no memory for it
 
+#define STOPS_ON_CANVAS 32
 // A picture made of lines (SVG): an <svg> in the page, or a file that is a document of its own.
 typedef struct Drawing {
     struct Document *document, *host;   // that has its elements; and the page, which fetches what it needs. The same for one in the page
@@ -67,6 +68,9 @@ typedef struct Image {
     int movesPage;                  // the layout will be another one when it is here
     uint32_t *shown;                // in the size it was drawn in last
     int shownWidth, shownHeight;
+    struct Board *board;            // what scripts draw it with, of a <canvas>, or NULL
+    struct Node *canvas;            // that <canvas>
+    int isChanged, isForeign;       // isChanged: it was drawn on since it was shown; isForeign: something of another site is in it, so nobody may read it
     struct Image *next;
 } Image;
 
@@ -189,7 +193,8 @@ typedef struct Document {
     int hasContainers;              // something goes by the size of an element
     int isOld;                      // it does not say it is HTML; some things are as they once were
     unsigned fontChange;            // counts how often there were others
-    Image *drawings;                // of the <svg> elements in it
+    Image *drawings;                // of the <svg> elements in it, and the <canvas> ones
+    int hasNewPixels;               // scripts have drawn on one
     int isDrawing;                  // it is the file of one
     struct Control *controls;       // in their order
     int hasCheckRules;              // styles depend on what is checked
@@ -261,6 +266,30 @@ void forgetDrawings(Document *document, int hasNewPicture); // they are drawn ag
 void sizeOfImage(const Image *image, double density, double *width, double *height);
 // In so many pixels, which are so many points; the colors weakened by alpha, to be freed. NULL: there is no memory for it.
 uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double across, double down);
+
+// Drawing by scripts (Drawing.c; CanvasScript.c is what they call). A path is numbers: 0 and a place to begin
+// there, 1 a line to a place, 2 a curve with two places that bend it and its end, 3 back to where it began.
+typedef struct {
+    enum { CanvasColor, CanvasLine, CanvasRound, CanvasPicture } kind;
+    uint32_t color;
+    double numbers[6];              // of a line from and to where; of a round one two circles; of a picture which part of it: left, top, right, bottom
+    struct { double place; uint32_t color; } stops[STOPS_ON_CANVAS];
+    int stopCount;
+    const Bitmap *picture;
+    unsigned repeat;                // 1: across, 2: down; 4: it has no room around it, its edges go on
+    int isPicked;                   // its pixels are seen as squares
+    double matrix[6];               // from where it is said to pixels
+} CanvasPaint;
+typedef struct { double width, miter, dashOffset; int end, join, dashCount; double dashes[32]; } CanvasPen;     // end, join: LineEnd and LineJoin
+typedef struct { const double *path; int count, isEvenOdd; const char *text; const struct FontChoice *font; double x, y, stretch; double matrix[6]; const CanvasPen *pen; } CanvasShape;    // a path, or a text; pen NULL: it is filled
+void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPaint *paint, double alpha, const char *how, const uint8_t *clip);
+uint8_t *clipOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const uint8_t *clip);     // to be freed
+int openCanvas(Image *image);                               // makes its pixels; 0: there is no memory for them
+void sizeCanvas(Document *document, Node *node);            // empties it, too
+void touchCanvas(Document *document, Image *image);         // something was drawn on it
+void emptyBoard(Image *image);                              // it has another size
+void freeBoard(Image *image);
+void showGls(Document *document);                           // what was drawn in space gets into the pictures
 
 // MARK: Forms (Forms.c)
 
@@ -335,7 +364,7 @@ typedef struct { double pixels, percent; int isAuto; } Length;     // isAuto: 1,
 #define AUTO_MOST 2                 // would like to be
 #define AUTO_LEAST 3                // must be
 #define AUTO_FIT 4                  // would like to be, if there is room
-typedef struct { double size; int weight, isItalic, family; unsigned scale; } FontChoice;     // family: of familyNumber
+typedef struct FontChoice { double size; int weight, isItalic, family; unsigned scale; } FontChoice;     // family: of familyNumber
 #define FONT_EXACT 1                // scale: its size was said in pixels
 #define FONT_SMALL 2                // it is smaller as it is the usual one for programs
 #define FONT_TABULAR 4              // all digits are as wide as each other
@@ -517,6 +546,7 @@ typedef struct Style {
     const TurnSteps *moves;         // transform, with translate, rotate and scale before it; or NULL
     const TurnSteps *ownMoves[3];   // these three alone
     int isTurned;                   // they do more than to move it
+    int isKept;                     // only where it is and how much is seen through it is on its way: it is drawn once (Kept.c)
     Length shift[2];                // where they only move it: how far, in percent of its own size
     Length origin[2], eye[2];       // transform-origin and perspective-origin
     double perspective;             // for what is in it; 0: none
@@ -552,7 +582,7 @@ void forgetStyles(const Document *document);
 
 // Moving.c:
 typedef struct { double left, top, right, bottom; } Patch;      // of the window, in points
-#define PATCH_LIMIT 8
+#define PATCH_LIMIT 48
 typedef struct { Patch list[PATCH_LIMIT]; int count; } Patches;
 void beginTransitions(Document *document, Node *node, const Style *old, const Style *now);
 void holdMotions(Document *document);
@@ -687,6 +717,7 @@ void findBackdrops(Document *document, Node *node);
 int seenPlace(const Item *item, double scroll, double edges[4]);     // Paint.c
 void showLooks(Document *document, Page *page, double scroll, double height, Patches *patches);      // after updateLooks said 1: where it has to be drawn again
 // Everything as it is at that time, in milliseconds. When it is to be called again: 0 for the next picture, -1 for not at all.
+void showCanvases(Document *document, const Page *page, double scroll, double height, Patches *patches);     // those that were drawn on
 int moveThings(Document *document, Page *page, double now, double scroll, double height, Patches *patches, void (*ended)(Node *node, int isAnimation));
 void renewTurns(Document *document, Page *page);
 int placeInTurned(const Turned *turned, double *x, double *y);
@@ -728,10 +759,12 @@ void moveChoice(ChoiceList *list, int rows);
 typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; } Picture;   // size in pixels
 // The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
-void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);
+Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);     // what all it has drawn is in, in pixels
 // Rows of the page that are drawn before they are in sight, for paintScrolled.
 int paintAhead(const Page *page, double before, double scroll, const Picture *like);       // one part more, for a picture of that size, first where it was scrolled to; 0: there is no more to do
 void forgetAhead(void);                                                     // after anything about the page has changed,
+void forgetKept(void);                                                      // what is drawn of things on their way,
+void forgetKeptAround(const Node *node, int isItself);                      // or only of what this one is in, and of itself
 void forgetAheadAt(double left, double top, double right, double bottom);   // or only there, in points of the page
 void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
 // The mark at the right that shows how far down the picture is; nothing when all of the page is in it.
@@ -782,6 +815,7 @@ typedef struct {
     void (*click)(Node *node);                          // as if somebody had
     int (*randomBytes)(void *bytes, size_t count);      // 0: it has them
     const char *referrer;                               // the page that led here, or NULL
+    int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;

@@ -2,7 +2,7 @@
 static const char usualSheet[] =
     "html,body,address,article,aside,blockquote,center,details,dialog,dir,div,dl,dt,dd,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,"
     "legend,main,menu,nav,ol,p,pre,listing,xmp,search,section,summary,ul,optgroup{display:block}"
-    "head,title,style,script,meta,link,base,template,param,source,track,area,datalist,noframes,iframe,canvas,audio,video,object,embed,option,rp,dialog:not([open]),[hidden],"
+    "head,title,style,script,meta,link,base,template,param,source,track,area,datalist,noframes,iframe,audio,video,object,embed,option,rp,dialog:not([open]),[hidden],"
     "input[type=hidden]{display:none}"
     "body{margin:8px}p,dl,blockquote,figure,ul,ol,menu,dir,pre,listing{margin:1em 0}blockquote,figure{margin-left:40px;margin-right:40px}dd{margin-left:40px}"
     "ul,ol,menu,dir{padding-left:40px;list-style-type:disc}ol{list-style-type:decimal}li{display:list-item}ul ul,ol ul{list-style-type:circle;margin:0}ul ol,ol ol{margin:0}"

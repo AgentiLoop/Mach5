@@ -122,30 +122,30 @@ final class DisplayTests: DesktopTestCase {
 
     func testIconsComeIntoViewAndGoBackToTheirPlaces() throws {
         let computer = try clearedComputer("echo far > far; chmod 666 far")
-        try computer.dragPointer(from: icon(try place(of: "far", computer)), to: icon((1100, 400)))
+        try computer.dragPointer(from: icon(try place(of: "far", computer)), to: icon((1080, 400)))
         try computer.run(Mach5Computer.coreFrequency / 2)
         let put = try place(of: "far", computer)
-        XCTAssertEqual([put.x, put.y], [1100, 400])
+        XCTAssertEqual([put.x, put.y], [1080, 400])
         try openSettings(computer)
         try choose(0, computer)
         try answer(1, computer)
         let settings = try window("Settings", computer)
         try click((settings.x + 18, settings.y + 16), computer)
         let there = try place(of: "far", computer)
-        XCTAssertEqual([there.x, there.y], [1100, 400], "its place was forgotten")
+        XCTAssertEqual([there.x, there.y], [1080, 400], "its place was forgotten")
         // It is at the right edge now, and opens from there; the basket is in its corner.
-        try doubleClick(icon((928, 400)), computer)
+        try doubleClick(icon((832, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
         let far = try window("far", computer)
         try click((far.x + 18, far.y + 16), computer)
-        try doubleClick(icon((1024 - 112, 640 - 116)), computer)
+        try doubleClick(icon((1024 - 208, 640 - 116)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Basket"])
 
         try openSettings(computer)
         try choose(1, computer)
         try answer(1, computer)
         for title in ["Settings", "Basket"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
-        try doubleClick(icon((1100, 400)), computer)
+        try doubleClick(icon((1080, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
     }
 

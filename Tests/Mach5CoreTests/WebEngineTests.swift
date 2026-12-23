@@ -814,6 +814,42 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(moved, pixels)
     }
 
+    /// What only moves, turns or fades is drawn once and then shown elsewhere; that must look as if all were drawn again.
+    func testWhatIsKeptOfThingsOnTheirWayIsRight() throws {
+        let page = LaidOut("""
+            <body style='margin:0;background:linear-gradient(#fff,#ccf)'><style>div{position:absolute;top:40px;width:80px;height:80px;background:#f00;box-shadow:0 0 10px #000}
+            @keyframes turn{to{transform:rotate(360deg)}}@keyframes fade{50%{opacity:0}}@keyframes slide{to{transform:translateX(200px)}}@keyframes color{to{background:#00f}}
+            #a{left:40px;animation:turn 4s linear infinite}#b{left:180px;animation:fade 4s linear infinite}#c{left:300px;top:160px;overflow:hidden;animation:slide 4s linear infinite}
+            #c i{display:block;width:40px;height:40px;background:#0f0;animation:color 4s linear infinite}#c b{display:block;margin:20px 0 0 60px;width:60px;height:60px;background:#00f}</style>
+            <div id=a><b>Ab</b></div><div id=b>Ab</div><div id=c><i></i><b></b></div>
+            """)
+        page.document.pointee.hasMovement = 1
+        styleDocument(page.document, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        let width = 600, height = 300
+        var pixels = [UInt32](repeating: 0, count: width * height), patches = Patches()
+        func draw(_ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        func at(_ x: Int, _ y: Int) -> UInt32 { UInt32(bigEndian: pixels[width * y + x]) & 0xFFFFFF }
+        draw { paintPage(&page.page, 0, $0) }
+        for time in stride(from: 1000.0, through: 6000, by: 100) {
+            XCTAssertEqual(moveThings(page.document, &page.page, time, 0, Double(height), &patches, nil), 0)
+            draw { paintPatches(&page.page, 0, $0, &patches) }
+            patches.count = 0
+            let shown = pixels
+            forgetKept()
+            draw { paintPage(&page.page, 0, $0) }
+            XCTAssertTrue(shown == pixels, "at \(time)")
+            if time == 1500 { XCTAssertEqual(at(132, 80), 0xFF0000, "a corner that is turned to the side") }
+            if time == 3000 {
+                XCTAssertNotEqual(at(220, 80), 0xFF0000)
+                XCTAssertEqual([at(410, 170), at(470, 230)], [0x008080, 0x0000FF], "what moves in what moves")
+                XCTAssertNotEqual(at(490, 230), 0x0000FF, "it is cut off")
+            }
+        }
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.
@@ -1185,6 +1221,45 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertFalse(shown.contains("DIFF"), shown)
         for line in ["sync done 0", "async done 0", "external external.js", "attr click", "module 42", "dcl", "load complete", "written", "my1", "TypeError: cannot read property 'x' of null"] { XCTAssertTrue(shown.contains(line), "no \(line) in\n\(shown)") }
         XCTAssertFalse(shown.contains("\nno\n"), "what is for browsers without scripts is shown")
+    }
+
+    func testScriptsDrawOnACanvasAndInSpace() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/canvas.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+        XCTAssertFalse(shown.contains("DIFF"), shown)
+        XCTAssertTrue(shown.contains("canvas done"), shown)
+    }
+
+    /// What is drawn again is seen without anything else changing, and a canvas that is dragged is told where the pointer goes until the button is up.
+    func testACanvasIsDraggedAndDrawnAgain() throws {
+        let text = """
+            <title>Canvas</title><style>body{margin:0}canvas{display:block}</style><canvas width=200 height=100></canvas><p>Some words that could be selected</p><script>
+            const canvas = document.querySelector("canvas"), gl = canvas.getContext("webgl2"), pen = gl ? null : canvas.getContext("2d");
+            const show = (red, green) => { if (gl) { gl.clearColor(red, green, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); } else { pen.fillStyle = "rgb(" + red * 255 + "," + green * 255 + ",0)"; pen.fillRect(0, 0, 200, 100); } };
+            show(1, 0); let moves = 0;
+            canvas.addEventListener("pointerdown", event => { canvas.setPointerCapture(event.pointerId); show(0, 1); });
+            canvas.addEventListener("pointermove", event => { if (canvas.hasPointerCapture(event.pointerId)) moves = Math.max(moves, event.clientY); });
+            canvas.addEventListener("lostpointercapture", () => { document.title = "Dragged " + moves + (getSelection().toString() && " and selected"); requestAnimationFrame(() => show(1, 1)); });
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Canvas", computer), top = window.y + 32 + 44
+        for _ in 0..<60 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0, 0])
+        computer.input.movePointer(x: window.x + 50, y: top + 50)
+        for _ in 0..<10 { try step(computer) }
+        computer.input.button(0, down: true)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0, 0xFF, 0])
+        for y in [80, 120, 180] { computer.input.movePointer(x: window.x + 60, y: top + y); for _ in 0..<20 { try step(computer) } }
+        computer.input.button(0, down: false)
+        _ = try waitForWindow("Dragged 180", computer)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0xFF, 0])
     }
 
     func testAPageThatAnswersTheUser() throws {

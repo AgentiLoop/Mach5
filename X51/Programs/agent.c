@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include "Rows.h"
 #include "X51.h"
@@ -141,9 +142,10 @@ static void answerOpenCalls(void) {
 
 // MARK: - Settings: the environment, and lines NAME=VALUE in ~/.agentiloop/env, as AgentiLoop has them
 
-typedef struct { int isAnthropic, outputTokens, windowTokens, compactsAt; char address[512], key[1024], model[256]; } Service;
+typedef struct { int isAnthropic, hasResponses, outputTokens, windowTokens, compactsAt; char address[512], key[1024], model[256]; } Service;
 static Service service;
 static const char *providerName = "openai";
+static int isGuest;                 // of a server that was named with -a: nothing of it is remembered
 static int turnLimit = TURN_LIMIT, retryLimit = RETRY_LIMIT, compactsAt = -1;     // compactsAt: -1 as the model has it, 0 never
 
 const char *agentPath(const char *name, char path[X51_LONGEST_PATH]) {
@@ -173,7 +175,11 @@ static void loadSettings(void) {
 
 static const char *setting(const char *name) { const char *value = getenv(name); return value && *value ? value : NULL; }
 
-// The model that was chosen the last time, for each kind of server: settings.json, which the other AgentiLoops have too.
+// settings.json, which the other AgentiLoops have too: the model that was chosen for each kind of
+// server, and what the last conversation was started with.
+static struct { char provider[16]; int screen, turnLimit, compactsAt; } last = { "", -1, 0, -1 };   // screen: -1 when it was not chosen
+static char setUpAt[24];            // when the setup was done, if it was now
+
 static X51Json *readSettings(void) {
     char path[X51_LONGEST_PATH];
     X51Text text = { 0 };
@@ -182,19 +188,45 @@ static X51Json *readSettings(void) {
     return settings;
 }
 
-static void keepModel(void) {
+static void loadLast(void) {
+    X51Json *settings = readSettings();
+    const X51Json *kept = x51JsonMember(settings, "last"), *screen = x51JsonMember(kept, "tui");
+    if (x51JsonTextOf(kept, "provider")) strlcpy(last.provider, x51JsonTextOf(kept, "provider"), sizeof last.provider);
+    if (screen && (screen->kind == X51JsonTrue || screen->kind == X51JsonFalse)) last.screen = screen->kind == X51JsonTrue;
+    last.turnLimit = (int)x51JsonNumberOf(kept, "max_turns", 0);
+    last.compactsAt = (int)x51JsonNumberOf(kept, "compact_at", -1);
+    x51FreeJson(settings);
+}
+
+static void keepSettings(void) {
+    static const char *const own[] = { "model", "models", "last", "setup" };
     char path[X51_LONGEST_PATH];
     X51Json *settings = readSettings();
-    const X51Json *models = x51JsonMember(settings, "models");
+    const X51Json *models = x51JsonMember(settings, "models"), *legacy = x51JsonMember(settings, "model"), *setup = x51JsonMember(settings, "setup");
+    const int hasModel = !isGuest && service.model[0];
     X51Text text = { 0 };
-    x51AddText(&text, "{\"models\":{"); x51AddJsonText(&text, providerName); x51AddText(&text, ":"); x51AddJsonText(&text, service.model);
+    x51AddText(&text, "{\"model\":");
+    if (hasModel && service.isAnthropic) x51AddJsonText(&text, service.model); else if (legacy) x51AddJson(&text, legacy); else x51AddText(&text, "null");
+    x51AddText(&text, ",\"models\":{");
+    int count = 0;
+    if (hasModel) { x51AddJsonText(&text, providerName); x51AddText(&text, ":"); x51AddJsonText(&text, service.model); count++; }
     for (const X51Json *member = models ? models->first : NULL; member; member = member->next) {
-        if (strcmp(member->name, providerName) == 0) continue;
-        x51AddText(&text, ","); x51AddJsonText(&text, member->name); x51AddText(&text, ":"); x51AddJson(&text, member);
+        if (hasModel && strcmp(member->name, providerName) == 0) continue;
+        x51AddText(&text, count++ ? "," : ""); x51AddJsonText(&text, member->name); x51AddText(&text, ":"); x51AddJson(&text, member);
     }
-    x51AddText(&text, "}");
+    x51AddText(&text, "},\"last\":{\"provider\":");
+    if (last.provider[0]) x51AddJsonText(&text, last.provider); else x51AddText(&text, "null");
+    if (last.screen >= 0) x51AddFormat(&text, ",\"tui\":%s", last.screen ? "true" : "false");
+    if (last.turnLimit > 0) x51AddFormat(&text, ",\"max_turns\":%d", last.turnLimit); else x51AddText(&text, ",\"max_turns\":null");
+    if (last.compactsAt >= 0) x51AddFormat(&text, ",\"compact_at\":%d", last.compactsAt); else x51AddText(&text, ",\"compact_at\":null");
+    x51AddText(&text, "},\"setup\":");
+    if (setUpAt[0]) x51AddFormat(&text, "{\"completed_at\":\"%s\",\"profile\":null,\"keychain\":[],\"user_env\":[]}", setUpAt);
+    else if (setup) x51AddJson(&text, setup);
+    else x51AddText(&text, "{\"completed_at\":null,\"profile\":null,\"keychain\":[],\"user_env\":[]}");
     for (const X51Json *member = settings ? settings->first : NULL; member; member = member->next) {
-        if (strcmp(member->name, "models") == 0) continue;
+        int isOwn = 0;
+        for (int index = 0; index < 4; index++) isOwn |= strcmp(member->name, own[index]) == 0;
+        if (isOwn) continue;
         x51AddText(&text, ","); x51AddJsonText(&text, member->name); x51AddText(&text, ":"); x51AddJson(&text, member);
     }
     x51AddText(&text, "}\n");
@@ -204,39 +236,71 @@ static void keepModel(void) {
     x51FreeText(&text);
 }
 
+// What oMLX itself has in ~/.omlx/settings.json. X51 does not see the Mac's: this is for a copy of it.
+static int readOmlxSettings(int *port, char *key, size_t capacity) {
+    char path[X51_LONGEST_PATH];
+    X51Text text = { 0 };
+    makeAbsolute("~/.omlx/settings.json", path);
+    X51Json *settings = readWholeFile(path, &text) == 0 ? x51ReadJson(x51TextOf(&text), text.length) : NULL;
+    const X51Json *access = x51JsonMember(settings, "auth");
+    double number = x51JsonNumberOf(x51JsonMember(settings, "server"), "port", 0);
+    *port = number > 0 && number <= 65535 && number == (int)number ? (int)number : 0;
+    strlcpy(key, !x51JsonIsTrue(access, "skip_api_key_verification") && x51JsonTextOf(access, "api_key") ? x51JsonTextOf(access, "api_key") : "", capacity);
+    int isThere = settings != NULL;
+    x51FreeJson(settings);
+    x51FreeText(&text);
+    return isThere;
+}
+
+static int isProvider(const char *name) { return strcmp(name, "anthropic") == 0 || strcmp(name, "openai") == 0 || strcmp(name, "omlx") == 0; }
+static int hasCredentials(const char *provider) {
+    if (strcmp(provider, "anthropic") == 0) return setting("ANTHROPIC_API_KEY") != NULL;
+    if (strcmp(provider, "openai") == 0) return setting("OPENAI_API_KEY") || setting("OPENAI_BASE_URL");
+    return strcmp(provider, "omlx") == 0;
+}
+
 // `provider` is NULL for whichever has a key.
 static int chooseService(const char *address, const char *model, const char *provider) {
     const char *key = NULL, *place = address;
-    char port[64];
+    char port[64], omlxKey[256];
     // An address that is given is taken for a server with OpenAI's interface.
     if (provider ? strcmp(provider, "anthropic") == 0 : !address && setting("ANTHROPIC_API_KEY")) {
         if (!(key = setting("ANTHROPIC_API_KEY"))) return 0;
         providerName = "anthropic";
         if (!place) place = setting("ANTHROPIC_BASE_URL") ? setting("ANTHROPIC_BASE_URL") : "https://api.anthropic.com";
     } else if (provider ? strcmp(provider, "omlx") == 0 : !address && !setting("OPENAI_API_KEY") && !setting("OPENAI_BASE_URL") && (setting("OMLX_BASE_URL") || setting("OMLX_PORT") || setting("OMLX_API_KEY"))) {
+        int number;
         providerName = "omlx";
-        key = setting("OMLX_API_KEY");
-        snprintf(port, sizeof port, "http://10.0.51.1:%.8s/v1", setting("OMLX_PORT") ? setting("OMLX_PORT") : "8000");
+        readOmlxSettings(&number, omlxKey, sizeof omlxKey);
+        key = setting("OMLX_API_KEY") ? setting("OMLX_API_KEY") : omlxKey;
+        if (setting("OMLX_PORT")) snprintf(port, sizeof port, "http://10.0.51.1:%.8s/v1", setting("OMLX_PORT")); else snprintf(port, sizeof port, "http://10.0.51.1:%d/v1", number ? number : 8000);
         if (!place) place = setting("OMLX_BASE_URL") ? setting("OMLX_BASE_URL") : port;
-    } else if (provider || address || setting("OPENAI_API_KEY") || setting("OPENAI_BASE_URL")) {
+    } else if (address || setting("OPENAI_API_KEY") || setting("OPENAI_BASE_URL")) {
         providerName = "openai";
         key = setting("OPENAI_API_KEY");
         if (!place) place = setting("OPENAI_BASE_URL") ? setting("OPENAI_BASE_URL") : "https://api.openai.com/v1";
     } else return 0;
     memset(&service, 0, sizeof service);
+    isGuest = address != NULL;
     service.isAnthropic = strcmp(providerName, "anthropic") == 0;
     strlcpy(service.address, place, sizeof service.address);
     for (size_t length = strlen(service.address); length && service.address[length - 1] == '/';) service.address[--length] = 0;
+    // OpenAI's newer models take tools only by its Responses. Others may have them too, but not all do.
+    int isOpenAI = strcmp(providerName, "openai") == 0 && strncmp(service.address, "https://api.openai.com", 22) == 0;
+    service.hasResponses = isOpenAI || (!service.isAnthropic && setting("AGENTILOOP_RESPONSES"));
     for (size_t length = 0; key && *key && length + 1 < sizeof service.key; key++) if (*key > ' ') service.key[length++] = *key;   // without what pasting may have put in it
     X51Json *settings = readSettings();
     if (!model && !address) model = x51JsonTextOf(x51JsonMember(settings, "models"), providerName);
+    if (!model && !address && service.isAnthropic) model = x51JsonTextOf(settings, "model");
     if (!model) model = setting("AGENTILOOP_MODEL");
-    strlcpy(service.model, model ? model : service.isAnthropic ? "claude-sonnet-5" : "", sizeof service.model);
+    strlcpy(service.model, model ? model : service.isAnthropic ? "claude-sonnet-5" : isOpenAI ? "gpt-4o-mini" : "", sizeof service.model);
     x51FreeJson(settings);
     return 1;
 }
 
 // MARK: - Asking the model
+
+static int askInBox(const char *text, char *line, int capacity, int isSecret);
 
 typedef struct { int kind; X51Text text; char *identifier, *name; } Part;     // of the answer, while it comes; kind -1: not used
 typedef struct {
@@ -339,6 +403,35 @@ static void takeOpenAIEvent(Answer *answer, const X51Json *event) {
     }
 }
 
+// OpenAI's Responses: every item of the answer has a number.
+static void takeResponsesEvent(Answer *answer, const X51Json *event) {
+    const char *type = x51JsonTextOf(event, "type");
+    const X51Json *item = x51JsonMember(event, "item"), *whole = x51JsonMember(event, "response"), *usage = x51JsonMember(whole, "usage");
+    int index = (int)x51JsonNumberOf(event, "output_index", 0);
+    if (!type || index < 0 || index > 1000) return;
+    if (strcmp(type, "response.output_text.delta") == 0) takeWords(answer, partAt(answer, index, BlockText), x51JsonTextOf(event, "delta"));
+    else if (strcmp(type, "response.output_item.done") == 0 && x51JsonTextOf(item, "type")) {
+        if (strcmp(x51JsonTextOf(item, "type"), "function_call") == 0) {
+            Part *part = partAt(answer, index, BlockCall);
+            replaceText(&part->identifier, x51JsonTextOf(item, "call_id") ? x51JsonTextOf(item, "call_id") : x51JsonTextOf(item, "id"));
+            replaceText(&part->name, x51JsonTextOf(item, "name"));
+            x51ClearText(&part->text);
+            x51AddText(&part->text, x51JsonTextOf(item, "arguments") ? x51JsonTextOf(item, "arguments") : "");
+        } else if (strcmp(x51JsonTextOf(item, "type"), "message") == 0) {       // if it did not come in pieces
+            Part *part = partAt(answer, index, BlockText);
+            const X51Json *content = x51JsonMember(item, "content");
+            if (!part->text.length) for (const X51Json *one = content ? content->first : NULL; one; one = one->next) takeWords(answer, part, x51JsonTextOf(one, "text"));
+        }
+    } else if (strcmp(type, "response.completed") == 0 || strcmp(type, "response.incomplete") == 0) {
+        const char *reason = x51JsonTextOf(x51JsonMember(whole, "incomplete_details"), "reason");
+        answer->inputTokens = (unsigned)x51JsonNumberOf(usage, "input_tokens", 0);
+        answer->outputTokens = (unsigned)x51JsonNumberOf(usage, "output_tokens", 0);
+        answer->cacheRead = (unsigned)x51JsonNumberOf(x51JsonMember(usage, "input_tokens_details"), "cached_tokens", 0);
+        strcpy(answer->stopReason, type[9] == 'c' ? "end_turn" : reason && strcmp(reason, "max_output_tokens") == 0 ? "max_tokens" : "other");
+    } else if (strcmp(type, "response.failed") == 0) takeProblem(answer, x51JsonMember(whole, "error"));
+    else if (strcmp(type, "error") == 0) takeProblem(answer, x51JsonTextOf(event, "message") ? event : x51JsonMember(event, "error"));
+}
+
 static void noteStatus(void *context, int status) { ((Answer *)context)->status = status; }
 
 // The answer is a stream of events, each JSON on a line that begins with "data:".
@@ -359,7 +452,7 @@ static int takeBytes(void *context, const char *bytes, size_t count) {
             line += 5 + strspn(line + 5, " ");
             size_t length = strcspn(line, "\r");
             X51Json *event = strncmp(line, "[DONE]", 6) == 0 ? NULL : x51ReadJson(line, length);
-            if (event) { if (service.isAnthropic) takeAnthropicEvent(answer, event); else takeOpenAIEvent(answer, event); }
+            if (event) { if (service.isAnthropic) takeAnthropicEvent(answer, event); else if (service.hasResponses) takeResponsesEvent(answer, event); else takeOpenAIEvent(answer, event); }
             else if (strncmp(line, "[DONE]", 6) != 0 && length && !answer->problem.length) x51AddText(&answer->problem, "the server sent something that is not JSON");
             x51FreeJson(event);
         }
@@ -399,19 +492,86 @@ static X51Json *listModels(void) {
     return askServer(address, NULL);
 }
 
+typedef struct { char *name, *title; char date[11]; double created, window, output; } Model;
+static Model *models;
+static int modelCount;
+
+static int compareModels(const void *left, const void *right) {        // the newest first
+    const Model *first = left, *second = right;
+    return first->created != second->created ? (first->created < second->created ? 1 : -1) : strcmp(first->name, second->name);
+}
+static void addModel(const char *name, const char *title) {
+    if (modelCount % 32 == 0) models = mustHave(realloc(models, (size_t)(modelCount + 32) * sizeof *models));
+    models[modelCount] = (Model){ .name = copyOf(name), .title = copyOf(title ? title : name) };
+    modelCount++;
+}
+
+// The server's list. Whether it gave one, which can be empty.
+static int readModels(void) {
+    X51Json *answer = listModels();
+    const X51Json *list = x51JsonMember(answer, "data");
+    while (modelCount) { free(models[--modelCount].name); free(models[modelCount].title); }
+    for (const X51Json *one = list ? list->first : NULL; one; one = one->next) {
+        if (!x51JsonTextOf(one, "id")) continue;
+        addModel(x51JsonTextOf(one, "id"), x51JsonTextOf(one, "display_name"));
+        Model *model = &models[modelCount - 1];
+        model->created = x51JsonNumberOf(one, "created", 0);
+        if (x51JsonTextOf(one, "created_at")) strlcpy(model->date, x51JsonTextOf(one, "created_at"), sizeof model->date);
+        model->window = x51JsonNumberOf(one, "max_input_tokens", x51JsonNumberOf(one, "context_length", x51JsonNumberOf(one, "max_model_len", 0)));
+        model->output = x51JsonNumberOf(one, "max_tokens", x51JsonNumberOf(x51JsonMember(one, "top_provider"), "max_completion_tokens", 0));
+    }
+    if (!service.isAnthropic && modelCount) qsort(models, (size_t)modelCount, sizeof *models, compareModels);     // Anthropic's are in order
+    int isGood = answer != NULL;
+    x51FreeJson(answer);
+    return isGood;
+}
+
+// The number in a line of the list "- 400,000 context window".
+static double numberBeside(const char *text, const char *label) {
+    for (const char *line = text; *line; line += strcspn(line, "\n"), line += *line == '\n') {
+        const char *start = line + strspn(line, " \t"), *end = line + strcspn(line, "\n"), *found = strstr(line, label);
+        double number = 0;
+        if (strncmp(start, "- ", 2) != 0 || !found || found >= end) continue;
+        while (start < end && !isdigit((unsigned char)*start)) start++;
+        for (; start < end && (isdigit((unsigned char)*start) || *start == ','); start++) if (*start != ',') number = number * 10 + *start - '0';
+        return number;
+    }
+    return 0;
+}
+
+// OpenAI tells how much its models take only on the page about each, not in the list.
+static void readPublishedLimits(double *window, double *output) {
+    const char *name = service.model, *root = setting("AGENTILOOP_MODEL_DOCS") ? setting("AGENTILOOP_MODEL_DOCS") : "https://developers.openai.com/api/docs/models";
+    size_t length = strlen(name);
+    if (strncmp(name, "gpt-", 4) != 0 && strncmp(name, "chatgpt-", 8) != 0 && !(name[0] == 'o' && isdigit((unsigned char)name[1]))) return;
+    if (name[strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789.-")]) return;
+    // One with a date, like o1-mini-2024-09-12, is on the page of its family.
+    int hasDate = length > 11 && name[length - 11] == '-' && name[length - 6] == '-' && name[length - 3] == '-' && isdigit((unsigned char)name[length - 10]) && isdigit((unsigned char)name[length - 1]);
+    for (int pass = 0; pass <= hasDate; pass++) {
+        char address[700];
+        X51Text page = { 0 };
+        snprintf(address, sizeof address, "%s/%.*s.md", root, (int)(pass ? length - 11 : length), name);
+        X51HttpRequest request = { .address = address, .patience = 15000, .context = &page, .bodyReceived = takeWhole };
+        int status = x51RequestHttp(&request);
+        const char *text = x51TextOf(&page);
+        double most = numberBeside(text, "Maximum input tokens"), longest = numberBeside(text, "max output tokens");
+        if (!most) most = numberBeside(text, "context window");
+        x51FreeText(&page);
+        if (status != 200) continue;
+        if (most && longest) { if (!*window) *window = most; if (!*output) *output = longest; }
+        return;
+    }
+}
+
 // How much the model reads and writes at most, as far as the server says it.
 static void learnLimits(void) {
     double window = 0, output = 0;
     if (service.outputTokens) return;
-    X51Json *models = listModels();
-    const X51Json *list = x51JsonMember(models, "data"), *model = list ? list->first : NULL;
-    if (!service.model[0] && x51JsonTextOf(model, "id")) strlcpy(service.model, x51JsonTextOf(model, "id"), sizeof service.model);
-    while (model && !(x51JsonTextOf(model, "id") && strcmp(x51JsonTextOf(model, "id"), service.model) == 0)) model = model->next;
-    window = x51JsonNumberOf(model, "max_input_tokens", x51JsonNumberOf(model, "context_length", x51JsonNumberOf(model, "max_model_len", 0)));
-    output = x51JsonNumberOf(model, "max_tokens", x51JsonNumberOf(x51JsonMember(model, "top_provider"), "max_completion_tokens", 0));
-    x51FreeJson(models);
+    readModels();
+    if (!service.model[0] && modelCount) strlcpy(service.model, models[0].name, sizeof service.model);
+    for (int index = 0; index < modelCount; index++) if (strcmp(models[index].name, service.model) == 0) { window = models[index].window; output = models[index].output; }
     size_t length = strlen(service.address);
-    if (!service.isAnthropic && !window && length > 3 && strcmp(service.address + length - 3, "/v1") == 0) { // Ollama tells it elsewhere
+    if (!service.isAnthropic && !window && length > 3 && strcmp(service.address + length - 3, "/v1") == 0 && strncmp(service.address, "https://api.openai.com", 22) != 0) { // Ollama tells it elsewhere
         char address[600];
         X51Text body = { 0 };
         snprintf(address, sizeof address, "%.*s/api/show", (int)length - 3, service.address);
@@ -420,13 +580,23 @@ static void learnLimits(void) {
         x51AddText(&body, "}");
         X51Json *shown = askServer(address, x51TextOf(&body));
         const X51Json *information = x51JsonMember(shown, "model_info");
+        const char *settings = x51JsonTextOf(shown, "parameters");
         for (const X51Json *member = information ? information->first : NULL; member; member = member->next) {
             size_t nameLength = strlen(member->name);
             if (nameLength > 15 && strcmp(member->name + nameLength - 15, ".context_length") == 0) window = member->number;
         }
+        // It may have been set lower for this one.
+        for (const char *line = settings; line && *line; line += strcspn(line, "\n"), line += *line == '\n') {
+            line += strspn(line, " \t");
+            if (strncmp(line, "num_ctx", 7) != 0) continue;
+            double chosen = atoi(line + 7 + strspn(line + 7, " \t"));
+            if (chosen > 0 && (!window || chosen < window)) window = chosen;
+            break;
+        }
         x51FreeJson(shown);
         x51FreeText(&body);
     }
+    if (!service.isAnthropic && (!window || !output)) readPublishedLimits(&window, &output);
     service.windowTokens = window >= 1024 && window < 1e9 ? (int)window : 0;
     service.outputTokens = output >= 1 && output < 1e9 ? (int)output : USUAL_OUTPUT_TOKENS;
     service.compactsAt = compactsAt > 0 ? compactsAt : compactsAt == 0 ? 0x7FFFFFFF : service.windowTokens ? (int)(service.windowTokens * 0.8) : USUAL_COMPACTION;
@@ -834,11 +1004,35 @@ static void addOpenAIMessages(X51Text *body) {
     }
 }
 
+static void addResponsesInput(X51Text *body) {
+    int count = 0;
+    for (int index = 0; index < messageCount; index++) for (const Block *block = history[index].blocks; block; block = block->next) {
+        const char *role = history[index].isAssistant ? "assistant" : "user";
+        if (count++) x51AddText(body, ",");
+        if (block->kind == BlockCall) {
+            x51AddText(body, "{\"type\":\"function_call\",\"call_id\":"); x51AddJsonText(body, block->identifier);
+            x51AddText(body, ",\"name\":"); x51AddJsonText(body, block->name);
+            x51AddText(body, ",\"arguments\":"); x51AddJsonText(body, block->text);
+            x51AddText(body, "}");
+        } else if (block->kind == BlockResult) {
+            x51AddText(body, "{\"type\":\"function_call_output\",\"call_id\":"); x51AddJsonText(body, block->identifier);
+            x51AddText(body, ",\"output\":"); x51AddJsonText(body, block->text);
+            x51AddText(body, "}");
+        } else if (block->kind == BlockImage) x51AddFormat(body, "{\"type\":\"message\",\"role\":\"%s\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:%s;base64,%s\"}]}", role, block->name, block->text);
+        else {
+            x51AddFormat(body, "{\"type\":\"message\",\"role\":\"%s\",\"content\":[{\"type\":\"%s\",\"text\":", role, history[index].isAssistant ? "output_text" : "input_text"); x51AddJsonText(body, block->text);
+            x51AddText(body, "}]}");
+        }
+    }
+}
+
 // 0 if there is no room left for an answer.
 static int writeRequest(X51Text *body, const char *system, int hasTools, int outputTokens) {
     X51Text rest = { 0 };
-    x51AddText(&rest, ",\"messages\":[");
-    if (service.isAnthropic) addAnthropicMessages(&rest);
+    if (service.hasResponses) { x51AddText(&rest, ",\"instructions\":"); x51AddJsonText(&rest, system); }
+    x51AddText(&rest, service.hasResponses ? ",\"input\":[" : ",\"messages\":[");
+    if (service.hasResponses) addResponsesInput(&rest);
+    else if (service.isAnthropic) addAnthropicMessages(&rest);
     else { x51AddText(&rest, "{\"role\":\"system\",\"content\":"); x51AddJsonText(&rest, system); x51AddText(&rest, "}"); addOpenAIMessages(&rest); }
     x51AddText(&rest, "]");
     if (service.isAnthropic) {
@@ -848,11 +1042,11 @@ static int writeRequest(X51Text *body, const char *system, int hasTools, int out
     for (int index = 0, count = 0; hasTools && index < toolCount; index++) {
         if (!isOffered(&tools[index])) continue;
         x51AddText(&rest, count++ ? "," : ",\"tools\":[");
-        if (!service.isAnthropic) x51AddText(&rest, "{\"type\":\"function\",\"function\":");
-        x51AddFormat(&rest, "{\"name\":\"%s\",\"description\":", tools[index].name); x51AddJsonText(&rest, tools[index].description);
+        if (!service.isAnthropic && !service.hasResponses) x51AddText(&rest, "{\"type\":\"function\",\"function\":");
+        x51AddFormat(&rest, "{%s\"name\":\"%s\",\"description\":", service.hasResponses ? "\"type\":\"function\"," : "", tools[index].name); x51AddJsonText(&rest, tools[index].description);
         x51AddFormat(&rest, ",\"%s\":", service.isAnthropic ? "input_schema" : "parameters");
         x51AddText(&rest, tools[index].schema);
-        x51AddText(&rest, service.isAnthropic ? "}" : "}}");
+        x51AddText(&rest, service.isAnthropic || service.hasResponses ? "}" : "}}");
     }
     if (hasTools) x51AddText(&rest, "]");
     // A token is at least a byte or so, and mostly three or four: this errs on the safe side.
@@ -861,8 +1055,9 @@ static int writeRequest(X51Text *body, const char *system, int hasTools, int out
     if (service.windowTokens && outputTokens > service.windowTokens - input) outputTokens = service.windowTokens - input;
     x51AddText(body, "{\"model\":");
     x51AddJsonText(body, service.model);
-    x51AddFormat(body, ",\"%s\":%d,\"stream\":true", strncmp(service.address, "https://api.openai.com", 22) == 0 ? "max_completion_tokens" : "max_tokens", outputTokens);
-    if (!service.isAnthropic) x51AddText(body, ",\"stream_options\":{\"include_usage\":true}");
+    x51AddFormat(body, ",\"%s\":%d,\"stream\":true", service.hasResponses ? "max_output_tokens" : "max_tokens", outputTokens);
+    if (service.hasResponses) { x51AddText(body, ",\"store\":false,\"prompt_cache_key\":"); x51AddJsonText(body, session.identifier); }
+    else if (!service.isAnthropic) x51AddText(body, ",\"stream_options\":{\"include_usage\":true}");
     x51AddBytes(body, x51TextOf(&rest), rest.length);
     x51AddText(body, "}");
     if (rest.hasFailed) body->hasFailed = 1;
@@ -880,8 +1075,9 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
     memset(answer, 0, sizeof *answer);
     if (!writeRequest(&body, system, hasTools, outputTokens)) x51AddFormat(&answer->problem, "the conversation no longer fits in the model's %d tokens; use /clear, or /compact earlier", service.windowTokens);
     if (body.hasFailed) x51AddText(&answer->problem, "out of memory");
-    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/messages" : "/chat/completions");
+    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/messages" : service.hasResponses ? "/responses" : "/chat/completions");
     for (int attempt = 1; !answer->problem.length; attempt++) {
+        const int seconds = attempt > 5 ? 30 : 1 << (attempt - 1);
         X51HttpRequest request = { .address = address, .headers = serviceHeaders(), .body = x51TextOf(&body), .bodyLength = body.length, .patience = 600000,
                                    .context = answer, .answered = noteStatus, .bodyReceived = takeBytes };
         answer->isShown = isShown;
@@ -902,12 +1098,12 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
         }
         // Once text has been shown a second try would show it twice.
         if (!mayPass || answer->hasShown || attempt > retryLimit) break;
-        if (outputForm == OutputEvents) { X51Text event = { 0 }; x51AddFormat(&event, "{\"type\":\"retry\",\"attempt\":%d,\"max_retries\":%d,\"delay_ms\":%d,\"error\":", attempt, retryLimit, 1000 << (attempt - 1)); x51AddJsonText(&event, x51TextOf(&answer->problem)); endEvent(&event); }
-        say(ToneProblem, "[%s; trying again in %d s]\n", x51TextOf(&answer->problem), 1 << (attempt - 1));
+        if (outputForm == OutputEvents) { X51Text event = { 0 }; x51AddFormat(&event, "{\"type\":\"retry\",\"attempt\":%d,\"max_retries\":%d,\"delay_ms\":%d,\"error\":", attempt, retryLimit, 1000 * seconds); x51AddJsonText(&event, x51TextOf(&answer->problem)); endEvent(&event); }
+        say(ToneProblem, "[%s; trying again in %d s]\n", x51TextOf(&answer->problem), seconds);
         snprintf(activity, sizeof activity, "Retrying %d/%d", attempt, retryLimit);
         freeAnswer(answer);
-        if (isFullScreen) for (int portion = 0; portion < 25 << (attempt - 1) && !tend(); portion++) x51Sleep(40);
-        else x51Sleep(1000u << (attempt - 1));
+        if (isFullScreen) for (int portion = 0; portion < 25 * seconds && !tend(); portion++) x51Sleep(40);
+        else x51Sleep(1000u * (unsigned)seconds);
         if (wasInterrupted) break;
     }
     x51FreeText(&body);
@@ -935,6 +1131,7 @@ static int allowsAll, isInteractive;
 static ToolPatterns allowed, forbidden;     // --allow-tool, --deny-tool
 
 static int readAnswerLine(const char *question, char *line, int capacity) {
+    if (isFullScreen) return askInBox(question, line, capacity, 0);
     fputs(question, stdout);
     fflush(stdout);
     if (!fgets(line, capacity, stdin)) return 0;
@@ -1192,7 +1389,7 @@ static int runTurns(void) {
         Answer answer;
         if (turn == turnLimit) { x51AddFormat(&lastProblem, "max_turns (%d) reached", turnLimit); say(ToneProblem, "agent: stopped after %d turns; say \"go on\" to continue\n", turnLimit); break; }
         uint32_t begun = x51Milliseconds();
-        askModel(instructions, 1, USUAL_OUTPUT_TOKENS, !isSubAgent, &answer);
+        askModel(instructions, 1, service.outputTokens, !isSubAgent, &answer);
         turnTotal++;
         if (answer.inputTokens) lastInputTokens = answer.inputTokens;
         if (outputForm == OutputEvents && !isSubAgent && !answer.problem.length) { X51Text event = { 0 }; x51AddFormat(&event, "{\"type\":\"turn\",\"input_tokens\":%u,\"output_tokens\":%u,\"elapsed_ms\":%u,\"first_token_ms\":", answer.inputTokens, answer.outputTokens, (unsigned)(x51Milliseconds() - begun)); if (answer.hasShown) x51AddFormat(&event, "%u", (unsigned)answer.firstAfter); else x51AddText(&event, "null"); endEvent(&event); }
@@ -1310,6 +1507,7 @@ static int runTaskTool(const X51Json *input, X51Text *output) {
 // MARK: - Setting it up
 
 static int readSecret(const char *question, char *line, int capacity) {
+    if (isFullScreen) return askInBox(question, line, capacity, 1);
     struct X51TerminalSettings settings;
     int isTerminal = x51GetTerminalSettings(0, &settings) == 0;
     uint32_t flags = settings.flags;
@@ -1324,57 +1522,58 @@ static int saysYes(const char *question) {      // which is also what no answer 
     return readAnswerLine(question, line, sizeof line) && tolower((unsigned char)line[strspn(line, " ")]) != 'n';
 }
 
-// Asks, tries whether it works, and only then keeps it.
+// Asks, tries whether it works, and only then keeps it. Whether that was not to be.
 static int setUp(void) {
     static const char *const names[] = { "", "openai", "anthropic", "openai", "omlx" };
     static const char *const keyNames[] = { "", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OMLX_API_KEY" };
-    char choice[16], address[400], key[1024], model[256], path[X51_LONGEST_PATH];
-    int status = x51ControlNetwork(X51NetworkWait, 10000);
-    if (status < 0) { fprintf(stderr, "agent: %s\n", strerror(-status)); return 1; }
+    char choice[16], address[400], key[1024], model[256], path[X51_LONGEST_PATH], question[600], omlxKey[256];
+    int status = x51ControlNetwork(X51NetworkWait, 10000), port;
+    if (status < 0) { say(ToneProblem, "agent: %s\n", strerror(-status)); return 1; }
+    say(ToneQuiet, "Settings are kept in %s. `agent --setup` or /setup does this again, `agent --reset` removes them.\n", agentPath("", path));
     for (;;) {
-        puts("Where does the language model run?\n  1  Ollama, LM Studio or another server with OpenAI's interface (on this Mac: 10.0.51.1)\n  2  Claude (Anthropic), with an API key from console.anthropic.com\n  3  OpenAI, with an API key from platform.openai.com\n  4  oMLX on this Mac");
+        say(ToneQuiet, "\nWhere does the language model run?\n  1  Ollama, LM Studio or another server with OpenAI's interface (on this Mac: 10.0.51.1)\n  2  Claude (Anthropic), with an API key from console.anthropic.com\n  3  OpenAI, with an API key from platform.openai.com\n  4  oMLX on this Mac\n");
         if (!readAnswerLine("Choice [1]: ", choice, sizeof choice)) return 1;
-        int kind = choice[0] ? choice[0] - '0' : 1;
-        if (kind < 1 || kind > 4 || choice[0] == '0') { fprintf(stderr, "agent: there is no such choice\n"); return 1; }
-        address[0] = 0;
-        const char *usual = kind == 4 ? "http://10.0.51.1:8000/v1" : "http://10.0.51.1:11434/v1";
-        if (kind == 1 || kind == 4) {
-            printf("Address [%s]: ", usual);
-            if (!readAnswerLine("", address, sizeof address)) return 1;
+        int kind = choice[0] ? choice[0] - '0' : 1, isLocal = kind == 1 || kind == 4;
+        if (kind < 1 || kind > 4 || choice[1]) { say(ToneProblem, "Please enter a number from 1 to 4.\n"); continue; }
+        address[0] = key[0] = 0;
+        // What oMLX says about itself needs no questions.
+        if (isLocal && (kind == 1 || !readOmlxSettings(&port, omlxKey, sizeof omlxKey))) {
+            const char *usual = kind == 4 ? "http://10.0.51.1:8000/v1" : "http://10.0.51.1:11434/v1";
+            snprintf(question, sizeof question, "Address [%s]: ", usual);
+            if (!readAnswerLine(question, address, sizeof address)) return 1;
             if (!address[0]) strlcpy(address, usual, sizeof address);
         }
-        if (!readSecret(kind == 1 || kind == 4 ? "Key, if it wants one (it does not show): " : "Key (it does not show): ", key, sizeof key)) return 1;
-        if (!key[0] && (kind == 2 || kind == 3)) { puts("The key is empty."); continue; }
-        setenv(keyNames[kind], key, 1);
+        if ((!isLocal || address[0]) && !readSecret(isLocal ? "Key, if it wants one (it does not show): " : "Key (it does not show): ", key, sizeof key)) return 1;
+        if (!key[0] && !isLocal) { say(ToneProblem, "The key is empty.\n"); continue; }
+        if (key[0]) setenv(keyNames[kind], key, 1); else unsetenv(keyNames[kind]);
         if (address[0]) setenv(kind == 4 ? "OMLX_BASE_URL" : "OPENAI_BASE_URL", address, 1); else if (kind == 3) unsetenv("OPENAI_BASE_URL");
         chooseService(NULL, NULL, names[kind]);
-        puts("Checking the connection...");
-        X51Json *models = listModels();
-        const X51Json *list = x51JsonMember(models, "data");
-        if (!models) {
-            printf("Connection failed.\n  %s\n", serverProblem);
-            if (strncmp(key, "sk-ant-oat", 10) == 0) puts("  This is a token of a Claude subscription, for Claude Code. agent needs an API key, which begins with sk-ant-api.");
+        say(ToneQuiet, "Checking the connection...\n");
+        if (!readModels()) {
+            say(ToneProblem, "Connection failed.\n  %s\n", serverProblem);
+            if (strncmp(key, "sk-ant-oat", 10) == 0) say(ToneProblem, "  This is a token of a Claude subscription, for Claude Code. agent needs an API key, which begins with sk-ant-api.\n");
             unsetenv(keyNames[kind]);
             if (saysYes("Try again? [Y/n] ")) continue;
-            puts("Nothing was saved.");
+            say(ToneQuiet, "Nothing was saved.\n");
             return 1;
         }
-        int count = 0, isKnown = 0;
-        for (const X51Json *one = list ? list->first : NULL; one; one = one->next) { const char *name = x51JsonTextOf(one, "id"); count++; isKnown |= name && strcmp(name, service.model) == 0; }
-        printf("Connected (%d models).\n", count);
-        if (!isKnown && list && x51JsonTextOf(list->first, "id")) strlcpy(service.model, x51JsonTextOf(list->first, "id"), sizeof service.model);
-        int number = 0;
-        for (const X51Json *one = list ? list->first : NULL; one && number < 15; one = one->next) if (x51JsonTextOf(one, "id")) printf("  %2d  %s%s\n", ++number, x51JsonTextOf(one, "id"), strcmp(x51JsonTextOf(one, "id"), service.model) == 0 ? "  (the usual one)" : "");
-        if (count > number) printf("      and %d more: type the name\n", count - number);
-        printf("Model [%s]: ", service.model);
-        if (!readAnswerLine("", model, sizeof model)) { x51FreeJson(models); return 1; }
-        if (model[0] && !model[strspn(model, "0123456789")]) {
-            const X51Json *one = list ? list->first : NULL;
-            for (int skip = atoi(model) - 1; one && skip > 0; skip--) one = one->next;
-            if (one && x51JsonTextOf(one, "id")) strlcpy(model, x51JsonTextOf(one, "id"), sizeof model);
+        int isKnown = 0, shownCount = modelCount < 15 ? modelCount : 15;
+        for (int index = 0; index < modelCount; index++) isKnown |= strcmp(models[index].name, service.model) == 0;
+        say(ToneQuiet, "Connected (%d models).\n", modelCount);
+        if (!isKnown && modelCount) strlcpy(service.model, models[0].name, sizeof service.model);
+        for (int index = 0; index < shownCount; index++) say(ToneQuiet, "  %2d  %s%s\n", index + 1, models[index].name, strcmp(models[index].name, service.model) == 0 ? "  (the usual one)" : "");
+        if (modelCount > shownCount) say(ToneQuiet, "      and %d more: type the name\n", modelCount - shownCount);
+        for (int isChosen = 0; !isChosen;) {
+            snprintf(question, sizeof question, "Model [%s]: ", service.model);
+            if (!readAnswerLine(question, model, sizeof model)) return 1;
+            int number = model[strspn(model, "0123456789")] ? 0 : atoi(model);
+            isChosen = !model[0];
+            if (number >= 1 && number <= shownCount) strlcpy(model, models[number - 1].name, sizeof model);
+            for (int index = 0; index < modelCount && !isChosen; index++) isChosen = strcmp(models[index].name, model) == 0;
+            snprintf(question, sizeof question, "`%s` is not in the list; use it anyway? [y/N] ", model);
+            if (!isChosen) { if (!readAnswerLine(question, choice, sizeof choice)) return 1; isChosen = tolower((unsigned char)choice[0]) == 'y'; }
         }
         if (model[0]) strlcpy(service.model, model, sizeof service.model);
-        x51FreeJson(models);
         mkdir(agentPath("", path), 0700);
         agentPath("env", path);
         X51Text text = { 0 };
@@ -1383,38 +1582,52 @@ static int setUp(void) {
         if (address[0]) x51AddFormat(&text, "%s=%s\n", kind == 4 ? "OMLX_BASE_URL" : "OPENAI_BASE_URL", address);
         unlink(path);
         int file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (file < 0 || write(file, x51TextOf(&text), text.length) != (ssize_t)text.length) { perror(path); return 1; }
-        close(file);
+        int isKept = file >= 0 && write(file, x51TextOf(&text), text.length) == (ssize_t)text.length;
+        if (file >= 0) close(file);
         x51FreeText(&text);
+        memset(key, 0, sizeof key);
+        if (!isKept) { say(ToneProblem, "%s: %s\n", path, strerror(errno)); return 1; }
         // What was set for another kind of server would be used before this one.
         for (int other = 1; other <= 4; other++) if (strcmp(keyNames[other], keyNames[kind]) != 0) unsetenv(keyNames[other]);
         if (kind != 1) unsetenv("OPENAI_BASE_URL");
-        if (service.model[0]) keepModel();
-        printf("Kept in %s, which only you can read.\n", path);
+        time_t now = time(NULL);
+        strftime(setUpAt, sizeof setUpAt, "%Y-%m-%dT%H:%M:%SZ", gmtime(&now));
+        strlcpy(last.provider, providerName, sizeof last.provider);
+        keepSettings();
+        say(ToneQuiet, "Kept in %s, which only you can read.\nAll set: %s / %s.\n", path, providerName, service.model);
         return 0;
     }
 }
 
-static void removeAll(const char *path) {       // a folder with files
+static void removeAll(const char *path) {       // a folder with everything in it; links are removed, not followed
     char inside[X51_LONGEST_PATH];
-    DIR *folder = opendir(path);
-    struct dirent *entry;
-    while (folder && (entry = readdir(folder))) if (entry->d_type == X51KindFile && (size_t)snprintf(inside, sizeof inside, "%s/%s", path, entry->d_name) < sizeof inside) unlink(inside);
-    if (folder) closedir(folder);
+    for (int hasMore = 1; hasMore;) {           // from the start again, as removing changes what is read
+        DIR *folder = opendir(path);
+        struct dirent *entry;
+        hasMore = 0;
+        while (folder && (entry = readdir(folder))) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || (size_t)snprintf(inside, sizeof inside, "%s/%s", path, entry->d_name) >= sizeof inside) continue;
+            if (entry->d_type == X51KindDirectory) removeAll(inside); else unlink(inside);
+            struct X51FileInformation information;
+            hasMore |= x51FileInformation(inside, &information, 0) < 0;
+        }
+        if (folder) closedir(folder);
+    }
     rmdir(path);
 }
 
-// Only what the agent has written itself; commands, hooks and notes of the user's stay.
 static int resetAll(void) {
-    static const char *const files[] = { "env", "settings.json", "history.txt" };
-    char path[X51_LONGEST_PATH], line[16];
-    if (!allowsAll) {
-        printf("This removes the key, the settings, what you typed and all sessions in %s.\n", agentPath("", path));
-        if (!readAnswerLine("Go on? [y/N] ", line, sizeof line) || tolower((unsigned char)line[0]) != 'y') { puts("Nothing was removed."); return 1; }
-    }
-    for (int index = 0; index < 3; index++) unlink(agentPath(files[index], path));
-    removeAll(agentPath("sessions", path));
-    rmdir(agentPath("", path));
+    char path[X51_LONGEST_PATH], full[X51_LONGEST_PATH], home[X51_LONGEST_PATH], line[16];
+    struct X51FileInformation information;
+    makeAbsolute(agentPath("", path), full);
+    makeAbsolute("~", home);
+    if (x51FileInformation(full, &information, 0) < 0) { printf("Nothing to reset: there is no %s.\n", full); return 0; }
+    // AGENTILOOP_HOME could be anything.
+    if (information.kind != X51KindDirectory || strcmp(full, "/") == 0 || strncmp(home, full, strlen(full)) == 0) { fprintf(stderr, "agent: %s is not a folder of the agent's own\n", full); return 1; }
+    printf("This deletes %s with all that is in it: the key, the settings, what you typed, all sessions, and also your own mcp.json, hooks.json, commands and notes there.\n", full);
+    if (!allowsAll && (!readAnswerLine("Type `reset` to go on: ", line, sizeof line) || strcmp(line, "reset") != 0)) { puts("Cancelled; nothing changed."); return 1; }
+    removeAll(full);
+    if (x51FileInformation(full, &information, 0) == 0) { fprintf(stderr, "agent: not all of %s could be deleted\n", full); return 1; }
     puts("The agent is as new.");
     return 0;
 }
@@ -1424,27 +1637,38 @@ static int resetAll(void) {
 static void useModel(const char *name) {
     strlcpy(service.model, name, sizeof service.model);
     service.outputTokens = 0;
-    keepModel();
+    keepSettings();
+    keepSession();          // it goes on with this one another time
     say(ToneQuiet, "Using %s.\n", service.model);
 }
 
 // The list, or a model of it by its number.
 static void showModels(const char *which) {
-    int number = 0, wanted = *which && !which[strspn(which, "0123456789")] ? atoi(which) : 0, isFound = 0;
-    if (*which && !wanted) { useModel(which); return; }
-    X51Json *models = listModels();
-    const X51Json *list = x51JsonMember(models, "data");
-    if (!list || !list->first) say(ToneQuiet, "The server gives no list of models.\n");
-    for (const X51Json *model = list ? list->first : NULL; model; model = model->next) {
-        const char *name = x51JsonTextOf(model, "id");
-        if (!name) continue;
-        number++;
-        if (!wanted) say(ToneQuiet, "%s %2d. %s\n", strcmp(name, service.model) == 0 ? "*" : " ", number, name);
-        else if (number == wanted) { useModel(name); isFound = 1; }
+    static const char *const known[][2] = {     // for when Anthropic cannot be reached
+        { "claude-fable-5-2", "Claude Fable 5.2" }, { "claude-fable-5-1", "Claude Fable 5.1" }, { "claude-opus-5", "Claude Opus 5" }, { "claude-sonnet-5", "Claude Sonnet 5" }, { "claude-fable-5", "Claude Fable 5" }, { "claude-opus-4-8", "Claude Opus 4.8" },
+        { "claude-opus-4-7", "Claude Opus 4.7" }, { "claude-sonnet-4-6", "Claude Sonnet 4.6" }, { "claude-opus-4-6", "Claude Opus 4.6" }, { "claude-opus-4-5-20251101", "Claude Opus 4.5" }, { "claude-haiku-4-5-20251001", "Claude Haiku 4.5" }, { "claude-sonnet-4-5-20250929", "Claude Sonnet 4.5" }
+    };
+    char line[256], question[400];
+    int isNumber = *which && !which[strspn(which, "0123456789")];
+    if (*which && !isNumber) { useModel(which); return; }
+    int isGood = readModels();
+    if (service.isAnthropic && !modelCount) for (size_t index = 0; index < sizeof known / sizeof known[0]; index++) addModel(known[index][0], known[index][1]);
+    if (!modelCount) { say(ToneProblem, "%s%s\n", isGood ? "the server gives no list of models" : "could not list models: ", isGood ? "" : serverProblem); if (isNumber) return; }
+    if (!isNumber) {
+        for (int index = 0; index < modelCount; index++) {
+            const Model *model = &models[index];
+            say(ToneQuiet, "%s %2d. %-28s %s  %s\n", strcmp(model->name, service.model) == 0 ? "*" : " ", index + 1, model->name, strcmp(model->title, model->name) == 0 ? "" : model->title, model->date);
+        }
+        if (isFullScreen) { say(ToneQuiet, "current: %s; /model <number or name> uses another\n", service.model); return; }
+        snprintf(question, sizeof question, "select [1-%d] or type a model id (enter to keep %s): ", modelCount, service.model);
+        if (!readAnswerLine(question, line, sizeof line)) return;
+        which = line + strspn(line, " \t");
+        if (!*which) return;
+        if (which[strspn(which, "0123456789")]) { useModel(which); return; }
     }
-    if (wanted && number && !isFound) say(ToneQuiet, "out of range [1-%d]\n", number);
-    if (!wanted && number) say(ToneQuiet, "/model <number or name> uses another.\n");
-    x51FreeJson(models);
+    int number = atoi(which);
+    if (number < 1 || number > modelCount) say(ToneQuiet, "out of range [1-%d]\n", modelCount);
+    else { snprintf(line, sizeof line, "%s", models[number - 1].name); useModel(line); }
 }
 
 // What the user ran is part of the conversation too.
@@ -1535,7 +1759,15 @@ static void replay(void) {
             sayBytes(history[index].isAssistant ? ToneAnswer : ToneUser, block->text, strlen(block->text));
             say(history[index].isAssistant ? ToneAnswer : ToneUser, "\n");
         } else if (block->kind == BlockCall) say(ToneTool, "[%s %.60s]\n", block->name, block->text);
+        else if (block->kind == BlockResult) {
+            const Block *call = index ? history[index - 1].blocks : NULL;
+            while (call && (call->kind != BlockCall || strcmp(call->identifier, block->identifier) != 0)) call = call->next;
+            X51Json *input = call ? x51ReadJson(call->text, strlen(call->text)) : NULL;
+            showResult(input, call && strcmp(call->name, "read_file") == 0, block->text, block->isError);
+            x51FreeJson(input);
+        }
     }
+    if (messageCount && !isFullScreen) say(ToneQuiet, "\n── end of previous conversation ──\n");
 }
 
 static void clearAll(void) {
@@ -1631,14 +1863,13 @@ static void copyReply(const char *which) {
     x51FreeText(&text);
 }
 
-// Its questions are lines, also when the agent has the whole screen.
 static void setUpAgain(void) {
-    int hadScreen = isFullScreen;
-    if (hadScreen) { x51CloseScreen(); isFullScreen = 0; x51WhileWaiting = NULL; }
+    const Service kept = service;
+    const char *keptProvider = providerName;
+    const int wasGuest = isGuest;
     int hasFailed = setUp();
-    if (hadScreen && x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) == 0) { isFullScreen = 1; x51WhileWaiting = tend; }
-    if (hasFailed) chooseService(NULL, NULL, NULL);
-    wantsEnd = wasInterrupted = 0;
+    if (hasFailed) { service = kept; providerName = keptProvider; isGuest = wasGuest; }
+    wasInterrupted = 0;
     say(ToneQuiet, hasFailed ? "setup cancelled; nothing was saved\n" : "Using %s at %s.\n", service.model, service.address);
 }
 
@@ -1672,7 +1903,10 @@ static int followWords(char *line) {
     else if (IS("/clear")) { clearAll(); say(ToneQuiet, "The conversation starts anew.\n"); }
     else if (IS("/compact")) { if (!messageCount) say(ToneQuiet, "nothing to compact\n"); else if (learnLimits(), compact()) keepSession(); }
     else if (IS("/models") || IS("/model")) showModels(rest);
-    else if (IS("/usage")) say(ToneQuiet, "%u requests, %u tokens read, %u written; the last request had %u. Prompt cache: %u read, %u written.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens, (unsigned)totalCacheRead, (unsigned)totalCacheWritten);
+    else if (IS("/usage")) {
+        say(ToneQuiet, "%u requests, %u tokens read, %u written; the last request had %u. Prompt cache: %u read, %u written.\n", (unsigned)requestCount, (unsigned)totalInput, (unsigned)totalOutput, (unsigned)lastInputTokens, (unsigned)totalCacheRead, (unsigned)totalCacheWritten);
+        if (lastInputTokens && service.windowTokens) say(ToneQuiet, "context: %u of %d tokens (%u%%)\n", (unsigned)lastInputTokens, service.windowTokens, (unsigned)((uint64_t)lastInputTokens * 100 / (unsigned)service.windowTokens));
+    }
     else if (IS("/context")) showContext();
     else if (IS("/status")) showStatus();
     else if (IS("/sessions")) listSessions(&output);
@@ -1779,6 +2013,7 @@ static int entryCount, entryCapacity, isEntryOpen;  // isEntryOpen: what comes n
 static int scrolledUp, rowTotal;                    // rows
 static X51Text draft;
 static size_t draftPlace;
+static int asking;                                  // 1: the box is for the answer to a question, 2: which nobody should see
 static int isWorking, isQueued, isEnding, question; // question: 1 while one waits for its answer, which it then is
 static const char *questionTool;
 static int choiceRow, choiceColumns[4];
@@ -2142,7 +2377,7 @@ static void layDraft(size_t end, int columns, int *row, int *column, int top, in
         if (letter == '\n') { y++; x = 0; continue; }
         if (top >= 0 && y >= top && y < top + rows) {
             char bytes[5];
-            x51WriteLetter(letter, bytes);
+            x51WriteLetter(asking == 2 ? 0x2022 : letter, bytes);
             x51PutText(firstRow + y - top, 4 + x, 2, bytes, tones[ToneAnswer]);
         }
         x += width;
@@ -2187,13 +2422,14 @@ static void showAll(void) {
     } else {
         int top = caretRow >= boxRows ? caretRow - boxRows + 1 : 0, ignored;
         x51PutText(boxTop + 1, 2, 1, "❯", frame);
-        if (!draft.length) x51PutText(boxTop + 1, 4, inside, isWorking ? "" : "Say what you want", (X51ScreenStyle){ X51_PALETTE(8), 0, X51_MARK_DIM });
+        if (!draft.length) x51PutText(boxTop + 1, 4, inside, isWorking ? "" : asking ? "Your answer" : "Say what you want", (X51ScreenStyle){ X51_PALETTE(8), 0, X51_MARK_DIM });
         layDraft(draftPlace, inside, &ignored, &ignored, top, boxRows, boxTop + 1);
         x51PlaceCaret(boxTop + 1 + caretRow - top, 4 + caretColumn);
     }
     uint32_t passed = x51Milliseconds() - workBegan;
     if (question) snprintf(text, sizeof text, "y, n or a; Escape stops");
     else if (isWorking) snprintf(text, sizeof text, "%s %s %u s · Escape stops%s", spinner[passed / 100 % 10], activity, (unsigned)(passed / 1000), isQueued ? " · sent when this is done" : "");
+    else if (asking) snprintf(text, sizeof text, "Enter answers · Escape cancels");
     else snprintf(text, sizeof text, "/help · control-C ends%s%s%s", changedCount && columns >= 100 ? " · control-F files" : "", speed[0] ? " · " : "", speed);
     int used = 2 + x51PutText(rows - 1, 1, columns - 2, text, quiet);
     if (scrolledUp) used += 3 + x51PutText(rows - 1, used + 1, columns - used - 2, "↓ more below", tones[ToneTool]);
@@ -2244,6 +2480,7 @@ static void setDraft(const char *text) {
 
 // Up or down in the draft, or from its first or last row on to what was said before.
 static void moveUpOrDown(int isDown) {
+    if (asking) return;
     int columns = x51ScreenColumns() - 6, row, column, lastRow, atRow, atColumn;
     layDraft(draftPlace, columns, &row, &column, -1, 0, 0);
     layDraft(draft.length, columns, &lastRow, &atColumn, -1, 0, 0);
@@ -2312,7 +2549,7 @@ static void useKey(const X51ScreenEvent *event) {
     switch (key) {
     case X51KeyEnter:
         if (event->modifiers & X51_MODIFIER_OPTION) insertDraft("\n");
-        else if (draft.length && x51TextOf(&draft)[strspn(x51TextOf(&draft), " \t\n")]) isQueued = 1;
+        else if (asking || (draft.length && x51TextOf(&draft)[strspn(x51TextOf(&draft), " \t\n")])) isQueued = 1;
         break;
     case X51KeyBackspace: if (draftPlace) removeDraft(letterBefore(draftPlace), draftPlace); break;
     case X51KeyDelete: if (draftPlace < draft.length) removeDraft(draftPlace, letterAfter(draftPlace)); break;
@@ -2324,7 +2561,7 @@ static void useKey(const X51ScreenEvent *event) {
     case X51KeyDown: moveUpOrDown(1); break;
     case X51KeyPageUp: scrolledUp += page > 1 ? page : 1; break;
     case X51KeyPageDown: scrolledUp -= page > 1 ? page : 1; break;
-    case X51KeyEscape: if (isWorking) wasInterrupted = 1; break;
+    case X51KeyEscape: if (isWorking || asking) wasInterrupted = 1; break;
     default:
         if (key >= ' ' && key < X51KeyEnter && !(event->modifiers & X51_MODIFIER_OPTION)) { char bytes[5]; x51WriteLetter(key, bytes); insertDraft(bytes); isQueued = 0; }
         break;
@@ -2362,22 +2599,69 @@ static int askOnScreen(const char *toolName) {
     return choice;
 }
 
-static const char *startNotes = "";      // what is to be told first
+// A question of the agent's own, answered in the box. Whether there was an answer; an empty one is one.
+static int askInBox(const char *text, char *line, int capacity, int isSecret) {
+    X51ScreenEvent event;
+    char *kept = copyOf(x51TextOf(&draft));         // what was being typed waits
+    const int wasQueued = isQueued, wasWorking = isWorking;
+    say(ToneQuiet, "%s\n", text);
+    setDraft("");
+    isQueued = isWorking = wasInterrupted = scrolledUp = 0;
+    asking = 1 + isSecret;
+    while (!isQueued && !wasInterrupted && !isEnding && !wantsEnd) {
+        showAll();
+        if (x51ReadScreenEvent(&event, -1)) takeEvent(&event);
+    }
+    int isRead = isQueued && !wasInterrupted && !isEnding && !wantsEnd;
+    if (isRead) {
+        const char *words = x51TextOf(&draft) + strspn(x51TextOf(&draft), " \t\n");
+        X51Text shown = { 0 };
+        strlcpy(line, words, (size_t)capacity);
+        for (size_t end = strlen(line); end && strchr(" \t\n", line[end - 1]);) line[--end] = 0;
+        for (const char *place = line; isSecret && *place;) { x51ReadLetter(&place); x51AddText(&shown, "•"); }
+        x51AddText(&shown, isSecret ? "" : line);
+        x51AddText(&shown, "\n");
+        if (*line) sayText(ToneUser, &shown); else x51FreeText(&shown);
+    }
+    if (draft.length) memset(draft.bytes, 0, draft.length);
+    setDraft(kept);
+    free(kept);
+    asking = 0;
+    isQueued = wasQueued;
+    isWorking = wasWorking;
+    workBegan = x51Milliseconds();
+    strcpy(activity, "Setting up");
+    showAll();
+    return isRead;
+}
+
+// From here on everything is shown on the whole screen. Whether there is one.
+static int beginScreen(void) {
+    if (x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) < 0) return 0;
+    isFullScreen = isWorking = 1;
+    x51WhileWaiting = tend;
+    workBegan = x51Milliseconds();
+    strcpy(activity, "Starting");
+    showAll();
+    return 1;
+}
+
+static void endScreen(void) {
+    if (!isFullScreen) return;
+    x51CloseScreen();
+    isFullScreen = 0;
+    x51WhileWaiting = NULL;
+}
 
 static void converseOnScreen(void) {
     X51ScreenEvent event;
-    isFullScreen = 1;
-    x51WhileWaiting = tend;
     say(ToneQuiet, "AgentiLoop for X51, at %s.\nSay what you want. /help tells more.\n", service.address);
-    isWorking = 1;
-    workBegan = x51Milliseconds();
     strcpy(activity, "Asking the server");
     showAll();
     learnLimits();
     loadSaid();
-    sayBytes(ToneQuiet, startNotes, strlen(startNotes));
     replay();
-    isWorking = 0;
+    isWorking = wasInterrupted = 0;
     while (!isEnding && !wantsEnd) {
         if (!isQueued) {
             showAll();
@@ -2401,9 +2685,7 @@ static void converseOnScreen(void) {
         wasInterrupted = 0;
         free(words);
     }
-    x51CloseScreen();
-    isFullScreen = 0;
-    x51WhileWaiting = NULL;
+    endScreen();
 }
 
 // MARK: - Start
@@ -2411,12 +2693,12 @@ static void converseOnScreen(void) {
 static const char usageText[] =
     "usage: agent [options] [request ...]\n"
     "Without a request it holds a conversation, and goes on with the last one of this folder.\n"
-    "A request that is - is read from the input.\n"
-    "  -p REQUEST            the same as a request\n"
-    "  -m, --model MODEL     the model to use\n"
+    "Of a request, - is what is read from the input: cat notes | agent \"sum this up\" -\n"
+    "  -p REQUEST            the same as a request; -p with anthropic, openai or omlx is --provider\n"
+    "  -m, --model MODEL     the model to use; as the last time if it is left out\n"
     "  -a ADDRESS            a server with OpenAI's interface\n"
-    "  --provider NAME       anthropic, openai or omlx\n"
-    "  -y, --yes             asks for no permission\n"
+    "  --provider NAME       anthropic, openai or omlx; as the last time if it is left out\n"
+    "  --yes, -y             asks for no permission; never remembered\n"
     "  --allow-tool NAMES    these are not asked about; mcp_* is all that begin so\n"
     "  --deny-tool NAMES     these are never run\n"
     "  --plan                changes nothing, only plans\n"
@@ -2424,12 +2706,16 @@ static const char usageText[] =
     "  -r, --resume ID       goes on with that one\n"
     "  --new                 begins a new one\n"
     "  -C, --cwd FOLDER      works there\n"
-    "  --max-turns N, --max-retries N, --compact-at TOKENS\n"
+    "  --max-turns N         answers of the model to one request; remembered, at first 50\n"
+    "  --max-retries N       of a request that failed for a while; 3 if it is left out\n"
+    "  --compact-at TOKENS   sums the conversation up from there on, 0: never; remembered\n"
     "  --append-system-prompt TEXT\n"
     "  --json, --stream-json the result of a request, or all that happens, as JSON\n"
     "  --no-mcp              starts no MCP servers\n"
-    "  --tui, --plain        with the whole screen, or line by line\n"
-    "  --setup, --reset, --version, --help\n";
+    "  --tui, --no-tui       with the whole screen, or line by line (also --plain); remembered\n"
+    "  --setup, --reset, --version, --help\n"
+    "In the environment: AGENTILOOP_PROVIDER, _MODEL, _YES, _TUI, _PLAN, _MAX_RETRIES, _COMPACT_AT,\n"
+    "_NO_MCP, _APPEND_SYSTEM_PROMPT, _HOME (instead of ~/.agentiloop), _SPEED (tells how fast it was).\n";
 
 static int isOption(const char *option, const char *name, const char *otherName) { return strcmp(option, name) == 0 || (otherName && strcmp(option, otherName) == 0); }
 
@@ -2444,84 +2730,158 @@ static void printResult(int isDone) {
     endEvent(&result);
 }
 
+// Whether a setting of the environment says yes.
+static int isOn(const char *name) {
+    static const char *const words[] = { "0", "false", "no", "off", "n", "f" };
+    const char *value = setting(name);
+    for (int index = 0; value && index < 6; index++) if (strcasecmp(value, words[index]) == 0) return 0;
+    return value != NULL;
+}
+
+// A number from 0 on. -1: it is none.
+static int readNumber(const char *text) { return *text && !text[strspn(text, "0123456789")] && strlen(text) < 10 ? atoi(text) : -1; }
+
+static int stopStart(const char *format, const char *what) {
+    endScreen();
+    fprintf(stderr, format, what);
+    return 1;
+}
+
 int main(int count, char **arguments) {
-    const char *address = NULL, *model = NULL, *provider = NULL, *resumed = NULL, *folder = NULL;
-    int isWrong = 0, isPlain = 0, wantsScreen = 0, isNew = 0, goesOn = 0, setsUp = 0, resets = 0, hasServers = 1, readsInput = 0;
+    const char *address = NULL, *model = NULL, *provider = NULL, *resumed = NULL, *folder = NULL, **words = mustHave(calloc((size_t)count + 1, sizeof *words));
+    int isWrong = 0, isPlain = 0, wantsScreen = 0, isNew = 0, goesOn = 0, setsUp = 0, resets = 0, hasServers = !isOn("AGENTILOOP_NO_MCP"), wordCount = 0, inputCount = 0, areWords = 0, status;
     X51Text prompt = { 0 }, notes = { 0 };
+    retryLimit = turnLimit = -1;
     for (int index = 1; index < count && !isWrong; index++) {
-        const char *option = arguments[index], *value = index + 1 < count ? arguments[index + 1] : NULL;
+        char name[48];
+        const char *option = arguments[index], *value = index + 1 < count ? arguments[index + 1] : NULL, *equals = strncmp(option, "--", 2) == 0 ? strchr(option, '=') : NULL;
         int takesValue = 1;
+        if (areWords || *option != '-' || !option[1]) { inputCount += strcmp(option, "-") == 0 && !areWords; words[wordCount++] = option; continue; }
+        if (strcmp(option, "--") == 0) { areWords = 1; continue; }
+        if (equals && equals - option < (int)sizeof name) { snprintf(name, sizeof name, "%.*s", (int)(equals - option), option); option = name; value = equals + 1; }     // --name=value
         if (isOption(option, "--help", "-h")) { fputs(usageText, stdout); return 0; }
         if (isOption(option, "--version", "-V")) { puts("agent " VERSION " for X51"); return 0; }
-        if (isOption(option, "-p", NULL) && value) x51AddFormat(&prompt, "%s%s", prompt.length ? " " : "", value);
+        if (isOption(option, "-p", NULL) && value) { if (isProvider(value)) provider = value; else words[wordCount++] = value; }
         else if (isOption(option, "-m", "--model") && value) model = value;
         else if (isOption(option, "-a", NULL) && value) address = value;
-        else if (isOption(option, "--provider", NULL) && value) { provider = value; isWrong = strcmp(value, "anthropic") != 0 && strcmp(value, "openai") != 0 && strcmp(value, "omlx") != 0; }
+        else if (isOption(option, "--provider", NULL) && value) provider = value;
         else if (isOption(option, "--allow-tool", NULL) && value) addPatterns(&allowed, value);
         else if (isOption(option, "--deny-tool", NULL) && value) addPatterns(&forbidden, value);
         else if (isOption(option, "-r", "--resume") && value) resumed = value;
         else if (isOption(option, "-C", "--cwd") && value) folder = value;
-        else if (isOption(option, "--max-turns", NULL) && value) isWrong = (turnLimit = atoi(value)) < 1;
-        else if (isOption(option, "--max-retries", NULL) && value) isWrong = (retryLimit = atoi(value)) < 0;
-        else if (isOption(option, "--compact-at", NULL) && value) isWrong = (compactsAt = atoi(value)) < 0;
+        else if (isOption(option, "--max-turns", NULL) && value) isWrong = (turnLimit = readNumber(value)) < 1;
+        else if (isOption(option, "--max-retries", NULL) && value) isWrong = (retryLimit = readNumber(value)) < 0;
+        else if (isOption(option, "--compact-at", NULL) && value) isWrong = (compactsAt = readNumber(value)) < 0;
         else if (isOption(option, "--append-system-prompt", NULL) && value) addedInstructions = value;
         else {
             takesValue = 0;
             if (isOption(option, "--yes", "-y")) allowsAll = 1;
-            else if (isOption(option, "--plain", "--no-tui")) { isPlain = 1; wantsScreen = 0; }
-            else if (isOption(option, "--tui", NULL)) { wantsScreen = 1; isPlain = 0; }
+            else if (isOption(option, "--plain", "--no-tui")) isPlain = 1;
+            else if (isOption(option, "--tui", NULL)) wantsScreen = 1;
             else if (isOption(option, "--plan", NULL)) isPlanning = 1;
             else if (isOption(option, "--continue", "-c")) goesOn = 1;
             else if (isOption(option, "--new", NULL)) isNew = 1;
             else if (isOption(option, "--setup", NULL)) setsUp = 1;
             else if (isOption(option, "--reset", NULL)) resets = 1;
             else if (isOption(option, "--no-mcp", NULL)) hasServers = 0;
-            else if (isOption(option, "--json", NULL)) outputForm = OutputJson;
-            else if (isOption(option, "--stream-json", NULL)) outputForm = OutputEvents;
-            else if (strcmp(option, "-") == 0) {
-                char bytes[4096];
-                X51Text input = { 0 };
-                for (ssize_t length; (length = read(0, bytes, sizeof bytes)) > 0;) x51AddBytes(&input, bytes, (size_t)length);
-                while (input.length && strchr(" \t\r\n", input.bytes[input.length - 1])) input.bytes[--input.length] = 0;
-                x51AddFormat(&prompt, "%s%s", prompt.length ? "\n\n" : "", x51TextOf(&input));
-                x51FreeText(&input);
-                readsInput = 1;
-            } else if (*option != '-') x51AddFormat(&prompt, "%s%s", prompt.length ? " " : "", option);
+            else if (isOption(option, "--json", NULL) && !outputForm) outputForm = OutputJson;
+            else if (isOption(option, "--stream-json", NULL) && !outputForm) outputForm = OutputEvents;
             else isWrong = 1;
+            isWrong |= equals != NULL;
         }
-        index += takesValue;
+        if (!equals) index += takesValue;
     }
-    if (isWrong || (isNew && (goesOn || resumed)) || (goesOn && resumed) || (wantsScreen && prompt.length) || (outputForm && !prompt.length) || (setsUp && resets)) { fputs(usageText, stderr); return 2; }
+    // What was not said may be in the environment.
+    if (!provider && !address) provider = setting("AGENTILOOP_PROVIDER");
+    if (!model) model = setting("AGENTILOOP_MODEL");
+    if (!addedInstructions) addedInstructions = setting("AGENTILOOP_APPEND_SYSTEM_PROMPT");
+    allowsAll |= isOn("AGENTILOOP_YES");
+    isPlanning |= isOn("AGENTILOOP_PLAN");
+    const int isAskedScreen = wantsScreen || (isOn("AGENTILOOP_TUI") && !wordCount && !isPlain);
+    if (retryLimit < 0 && setting("AGENTILOOP_MAX_RETRIES")) isWrong |= (retryLimit = readNumber(setting("AGENTILOOP_MAX_RETRIES"))) < 0;
+    if (compactsAt < 0 && setting("AGENTILOOP_COMPACT_AT")) isWrong |= (compactsAt = readNumber(setting("AGENTILOOP_COMPACT_AT"))) < 0;
+    if (retryLimit < 0) retryLimit = RETRY_LIMIT;
+    if (isWrong || (isNew && (goesOn || resumed)) || (goesOn && resumed) || (wantsScreen && (wordCount || isPlain)) || (outputForm && !wordCount) || (setsUp && (resets || wordCount)) || (resets && wordCount)) { fputs(usageText, stderr); return 2; }
+    if (provider && !isProvider(provider)) {
+        fprintf(stderr, strcmp(provider, "codex") == 0 ? "agent: `%s` is not here: it is for OpenAI's own Codex program; use openai with an API key\n" : "agent: unknown provider `%s` (anthropic, openai or omlx)\n", provider);
+        return 2;
+    }
     if (folder && chdir(folder) < 0) { perror(folder); return 1; }
     if (resets) return resetAll();
-    if (setsUp) return setUp();
-    loadSettings();
-    isInteractive = isatty(0) && !readsInput && !outputForm;
-    if (!chooseService(address, model, provider)) {
-        if (!isInteractive || prompt.length || provider) { fprintf(stderr, "agent: no model is set up; run agent --setup, or name a server with -a\n"); return 1; }
-        if (setUp()) return 1;
+    if (inputCount) {
+        char bytes[4096];
+        X51Text input = { 0 };
+        for (ssize_t length; (length = read(0, bytes, sizeof bytes)) > 0;) x51AddBytes(&input, bytes, (size_t)length);
+        while (input.length && strchr(" \t\r\n", input.bytes[input.length - 1])) input.bytes[--input.length] = 0;
+        if (!input.length) { fprintf(stderr, "agent: `-` asks for the prompt text on stdin, but stdin was empty\n"); return 1; }
+        for (int index = 0; index < wordCount; index++) if (strcmp(words[index], "-") == 0) words[index] = input.bytes;
     }
+    for (int index = 0; index < wordCount; index++) x51AddFormat(&prompt, "%s%s", index ? inputCount ? "\n\n" : " " : "", words[index]);
+    loadSettings();
+    loadLast();
+    if (turnLimit < 1) turnLimit = last.turnLimit > 0 ? last.turnLimit : TURN_LIMIT;
+    if (compactsAt < 0) compactsAt = last.compactsAt;
+    isInteractive = isatty(0) && !inputCount && !outputForm;
+    const int converses = !prompt.length;
+    if (!provider && !address && isProvider(last.provider) && hasCredentials(last.provider)) provider = last.provider;
     signal(SIGINT, noteInterrupt);
+    if (converses && !isPlain && (isAskedScreen || last.screen) && !beginScreen() && wantsScreen) { fprintf(stderr, "agent: --tui needs the whole screen of a Terminal\n"); return 1; }
+    if (setsUp ? setUp() : !chooseService(address, model, provider)) {
+        if (setsUp) return stopStart("agent: setup cancelled; nothing was saved%s\n", "");
+        if (!isInteractive || !converses || provider) return stopStart("agent: no key for %s is set up; run agent --setup, or name a server with -a\n", provider ? provider : "a model");
+        if (setUp()) return stopStart("agent: setup cancelled; nothing was saved%s\n", "");
+    }
+    if (model) strlcpy(service.model, model, sizeof service.model);
+    wasInterrupted = 0;
+    if ((status = x51ControlNetwork(X51NetworkWait, 10000)) < 0) return stopStart("agent: %s\n", strerror(-status));
     beginSession();
     // A conversation goes on with the last one of its folder; a single request only if it is asked to.
-    if (resumed) { int isThere = resumeSession(resumed, &notes); if (!isThere || !outputForm) sayText(isThere ? ToneQuiet : ToneProblem, &notes); if (!isThere) return 1; }
-    else if (goesOn || (!prompt.length && !isNew)) goesOn = continueSession();
-    if ((resumed || goesOn) && !model && session.model[0] && strcmp(session.provider, providerName) == 0) strlcpy(service.model, session.model, sizeof service.model);
-    prepareInstructions(NULL);
+    if (resumed) { if (!resumeSession(resumed, &notes)) return stopStart("agent: %s", x51TextOf(&notes)); x51ClearText(&notes); }
+    else if (goesOn || (converses && !isNew)) {
+        const int isAsked = goesOn;
+        goesOn = continueSession();
+        if (goesOn && !isAsked && strcmp(session.provider, providerName) != 0) { forgetFrom(0); beginSession(); goesOn = 0; }     // it was with another kind of server
+        if (isAsked && !goesOn) x51AddText(&notes, "no previous session for this folder; starting fresh\n");
+    }
+    if (resumed || goesOn) {
+        const char *title = "";
+        if (!model && session.model[0] && strcmp(session.provider, providerName) == 0) strlcpy(service.model, session.model, sizeof service.model);
+        for (int index = messageCount - 1; index >= 0; index--) if (!history[index].isAssistant && history[index].blocks && history[index].blocks->kind == BlockText) title = history[index].blocks->text;
+        x51AddFormat(&notes, "resumed session %s (%d messages): %.*s\n", session.identifier, messageCount, firstLineOf(title, 60), title);
+    }
+    X51Text files = { 0 };
+    prepareInstructions(&files);
+    for (const char *line = x51TextOf(&files); *line; line += strcspn(line, "\n") + 1) x51AddFormat(&notes, "instructions: %.*s\n", (int)strcspn(line + 2, "\n"), line + 2);
+    x51FreeText(&files);
     loadHooks(&notes);
-    int status = x51ControlNetwork(X51NetworkWait, 10000);
-    if (status < 0) { fprintf(stderr, "agent: %s\n", strerror(-status)); return 1; }
-    if (hasServers) startServers();
+    if (countHooks()) x51AddFormat(&notes, "hooks: %d loaded (/hooks lists them)\n", countHooks());
+    if (isPlanning) x51AddText(&notes, "plan mode is on: nothing is changed, the model plans instead (/plan turns it off)\n");
+    sayText(ToneQuiet, &notes);
+    if (hasServers) { strcpy(activity, "Starting the MCP servers"); startServers(); }
     prepareTools();
-    if (countServers()) { X51Text list = { 0 }; x51AddFormat(&notes, "mcp: %d server(s), %d tool(s)\n", countServers(), countServerTools()); listServers(&list); for (const char *line = x51TextOf(&list); *line; line += strcspn(line, "\n") + 1) if (strncmp(line, "✗", 3) == 0) x51AddBytes(&notes, line, strcspn(line, "\n") + 1); x51FreeText(&list); }
-    int hasFailed = 0;
-    if (prompt.length) {
+    if (countServers()) {
+        X51Text list = { 0 };
+        int failedCount = 0;
+        listServers(&list);
+        for (const char *line = x51TextOf(&list); *line; line += strcspn(line, "\n") + 1) if (strncmp(line, "✗", 3) == 0) { failedCount++; x51AddFormat(&notes, "mcp: %.*s\n", (int)strcspn(line, "\n"), line); }
+        say(ToneQuiet, "mcp: %d server(s) connected, %d tool(s)\n", countServers() - failedCount, countServerTools());
+        x51FreeText(&list);
         sayText(ToneProblem, &notes);
+    }
+    // Remembered for the next time: the model always, how it looks only if it was a conversation.
+    if (converses) {
+        if (!isGuest) strlcpy(last.provider, providerName, sizeof last.provider);
+        if (isFullScreen || isPlain) last.screen = isFullScreen;
+        last.turnLimit = turnLimit;
+        last.compactsAt = compactsAt;
+    }
+    keepSettings();
+    int hasFailed = 0;
+    if (!converses) {
         hasFailed = !runRequest(prompt.bytes);
         if (outputForm) printResult(!hasFailed);
-    } else if (!isPlain && x51OpenScreen(X51_SCREEN_MOUSE | X51_SCREEN_SIGNALS) == 0) { startNotes = x51TextOf(&notes); converseOnScreen(); }
-    else if (wantsScreen) { fprintf(stderr, "agent: --tui needs the whole screen of a Terminal\n"); hasFailed = 1; }
-    else { sayText(ToneQuiet, &notes); converse(); }
+    } else if (isFullScreen) converseOnScreen();
+    else converse();
     stopServers();
     return hasFailed;
 }
