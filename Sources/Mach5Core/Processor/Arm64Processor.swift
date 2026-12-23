@@ -248,7 +248,7 @@ private final class Machine {
 /// Fetches the processor out of the guest again and again while it runs, so that the devices
 /// and whoever waits for the end of `run` do not depend on the guest.
 private final class Interrupter {
-    private static let period = UInt64(Arm64Processor.ticksPerSecond / 4000)
+    private static let period = UInt64(Arm64Processor.ticksPerSecond / 1000)
     private let condition = NSCondition()
     private var processor: hv_vcpu_t?, isLeaving = false
 

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "X51.h"
 
 // MARK: - Allocation: one list of free pieces in address order, neighbours joined.
 
@@ -50,6 +51,10 @@ void *malloc(size_t byteCount) {
         grown->byteCount = growth;
         addFree(grown);
     }
+}
+
+void x51ForgetFreeMemory(void) {
+    for (FreeMemory *piece = firstFree; piece; piece = piece->next) if (piece->byteCount >= SMALLEST_GROWTH) x51ForgetMemory(piece + 1, piece->byteCount - sizeof *piece);
 }
 
 void free(void *memory) { if (memory) addFree((FreeMemory *)((char *)memory - HEADER_BYTES)); }

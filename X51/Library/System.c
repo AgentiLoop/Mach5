@@ -148,6 +148,7 @@ int x51VerifyVolume(struct X51VolumeVerification *verification) { return CALL1(X
 int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity) { return CALL2(X51CallListProcesses, processes, capacity); }
 int x51SystemInformation(struct X51SystemInformation *information) { return CALL1(X51CallSystemInformation, information); }
 void x51ReadClock(struct X51Clock *clock) { CALL1(X51CallClock, clock); }
+int x51ForgetMemory(void *memory, size_t byteCount) { return CALL2(X51CallForgetMemory, memory, byteCount); }
 uint32_t x51Milliseconds(void) { struct X51Clock clock; x51ReadClock(&clock); return clock.uptimeSeconds * 1000 + clock.uptimeMicroseconds / 1000; }
 int x51Sleep(uint32_t milliseconds) { return CALL1(X51CallSleep, milliseconds); }
 int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds) { return CALL3(X51CallPoll, entries, count, timeoutMilliseconds); }

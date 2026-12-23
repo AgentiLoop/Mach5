@@ -140,6 +140,25 @@ void destroyAddressSpace(AddressSpace *space) {
     kernelRelease(space, sizeof *space);
 }
 
+static void releaseUserPages(AddressSpace *space, UserAddress address, UserAddress end) {
+    for (; address < end; address += PAGE_SIZE) {
+        PhysicalAddress *entry = entryFor(space, address, 0);
+        if (!entry || !(*entry & ENTRY_PRESENT)) continue;
+        void *page = kernelAddress(entryPage(*entry));
+        *entry = 0;
+        forgetTranslation(space, address);
+        releasePage(page);
+        space->privatePageCount--;
+    }
+}
+
+// The pages that are wholly in there; the heap stays as long as it is.
+int forgetMemory(AddressSpace *space, UserAddress address, uintptr_t byteCount) {
+    if (address < space->heapStart || address > space->heapEnd || byteCount > space->heapEnd - address) return -X51ErrorBadAddress;
+    releaseUserPages(space, ROUND_UP_TO_PAGE(address), (address + byteCount) & ~PAGE_MASK);
+    return 0;
+}
+
 int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
     *oldEnd = space->heapEnd;
     UserAddress newEnd = space->heapEnd + (uintptr_t)difference;
@@ -151,14 +170,7 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
         if (space->regions[index].kind == RegionPrivate && space->regions[index].start == space->heapStart) heap = &space->regions[index];
     }
     if (!heap) return -X51ErrorOutOfMemory;
-    for (UserAddress address = ROUND_UP_TO_PAGE(newEnd); address < heap->end; address += PAGE_SIZE) {
-        PhysicalAddress *entry = entryFor(space, address, 0);
-        if (!entry || !(*entry & ENTRY_PRESENT)) continue;
-        releasePage(kernelAddress(entryPage(*entry)));
-        *entry = 0;
-        space->privatePageCount--;
-        forgetTranslation(space, address);
-    }
+    releaseUserPages(space, ROUND_UP_TO_PAGE(newEnd), heap->end);
     heap->end = ROUND_UP_TO_PAGE(newEnd);
     if (heap->end == heap->start) heap->end = heap->start + PAGE_SIZE;
     space->heapEnd = newEnd;

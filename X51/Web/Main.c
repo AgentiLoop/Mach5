@@ -902,6 +902,9 @@ static void setSize(const struct X51WebMessage *message) {
     tellWindow(scripts, "resize");
 }
 
+static CardHost facet;                 // what draws in space
+static uint32_t facetAim;               // the share of the window, in which it may draw
+
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
     static char *memory;
@@ -911,11 +914,14 @@ static void takePicture(const struct X51WebMessage *message) {
         if (memory) x51UnmapShare(memory);
         share = message->share;
         memory = x51MapShare(share);
+        facet.aim = (uint8_t *)memory;
+        facetAim = share;
         isWhole = 1;
     }
     say(X51WebPictureTaken, 0, "");
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
+    facet.aimBytes = message->byteOffset + (size_t)message->bytesPerRow * (size_t)message->height;
     Patch drawn = { 0, 0, message->width, message->height };
     int isPart = !isWhole && !hasMoved && !choices.rows;        // the scroller stays as it is
     if (isPart) shiftPatches();
@@ -1797,7 +1803,7 @@ static int isIdle(void) {
 // Without StrataSphere it ends when the page is there, or after so many milliseconds.
 static void run(uint32_t limit) {
     static struct X51WebMessage message;
-    uint32_t start = x51Milliseconds(), quiet = 0;
+    uint32_t start = x51Milliseconds(), quiet = 0, forgotten = start;
     int isBusy = 0;
     for (;;) {
         if (wanted.what != WantNothing) { doWanted(); continue; }
@@ -1822,6 +1828,7 @@ static void run(uint32_t limit) {
         fetchForScripts();
         noteStates();
         uint32_t begin = x51Milliseconds();
+        if (begin - forgotten > 3000) { x51ForgetFreeMemory(); forgotten = begin; }      // a page needs much more while it comes than afterwards
         int pause = serveScripts();
         isBusy = x51Milliseconds() - begin > 8;
         if (wanted.what != WantNothing || firstHeard) continue;
@@ -1897,7 +1904,6 @@ static void readSetting(void) {
 
 // MARK: - Drawing in space
 
-static CardHost facet;
 static int facetFile;
 static uint32_t facetShare;
 
@@ -1910,13 +1916,15 @@ static int openFacet(void) {
     return 0;
 }
 
+static void forgetHere(void *memory, size_t byteCount) { x51ForgetMemory(memory, byteCount); }
+
 static int runFacet(uint32_t byteCount, uint32_t commandBytes) {
-    FacetWork work = { facetShare, byteCount, commandBytes, 0 };
+    FacetWork work = { facetShare, byteCount, commandBytes, 0, facet.aim ? facetAim : 0 };
     return write(facetFile, &work, sizeof work) == sizeof work && !work.failed;
 }
 
 int main(int count, char **arguments) {
-    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet };
+    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere };
     if (!getenv("X51_NO_FACET")) cardHost = &facet;
     if (count == 2 && strcmp(arguments[1], "-f") == 0) serveWishes();
     signal(SIGPIPE, SIG_IGN);       // of a program that has ended writing says so

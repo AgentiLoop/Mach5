@@ -137,6 +137,8 @@
 #define FACET_FAILED                0x14    // how many of them could not be done
 #define FACET_CLOSE                 0x18    // writing the number of a context forgets all it had
 #define FACET_BUSY                  0x1C    // 1: it still does them, and its line goes up when they are done; writing takes it down
+#define FACET_AIM_ADDRESS           0x20    // more memory that results may go to,
+#define FACET_AIM_BYTES             0x24    // 0: none
 #define FACET_CONTEXT_COUNT 32u
 
 // Where software finds the registers, if that is not at their own addresses.

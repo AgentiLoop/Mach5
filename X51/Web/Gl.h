@@ -45,7 +45,7 @@ typedef struct {
     uint8_t *stencil;
     // On Facet: its name, 0: none; which part of that it is; whether it is the same there, or newer.
     uint32_t card;
-    int slice, level, isOwner, isSent, isOnCard;
+    int slice, level, isOwner, isSent, isOnCard, uses, isAway;      // uses: how often it was used there since anybody did here; isAway: then the pixels here have been given up
 } Plane;
 
 #define LEVELS 15

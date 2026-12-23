@@ -5,6 +5,7 @@
 #include <string.h>
 #include "Gl.h"
 #include "Paint.h"
+#include "Script.h"
 #include "Facet.h"
 
 const CardHost *cardHost;           // NULL: there is none
@@ -87,8 +88,21 @@ static int movePlane(Plane *plane, int isTaken) {
     return 1;
 }
 
+#define USES_ALONE 300              // after so many the memory here is worth more than to have it here too
+#define BYTES_ALONE (128u << 10)
+
+// Facet has used it once more.
+static void countUse(Plane *plane) {
+    size_t texels = (size_t)plane->width * (size_t)plane->height * (size_t)plane->depth * (size_t)plane->samples;
+    if (plane->isAway || ++plane->uses < USES_ALONE || !cardHost->forget || texels * texelBytes(plane) < BYTES_ALONE) return;
+    plane->isAway = plane->isOnCard = 1;
+    cardHost->forget(plane->data, texels * texelBytes(plane));
+    if (plane->stencil) cardHost->forget(plane->stencil, texels);
+}
+
 // Before the picture is read or changed here.
 void useHere(Plane *plane, int isChanged) {
+    plane->uses = plane->isAway = 0;
     if (plane->isOnCard) { plane->isOnCard = 0; movePlane(plane, 1); }
     if (isChanged) plane->isSent = 0;
 }
@@ -207,6 +221,39 @@ int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
     return 1;
 }
 
+int canShowCanvas(const Image *image) {
+    const Gl *gl = image->board ? image->board->gl : NULL;
+    return gl && cardHost && cardHost->aim && gl->color.isOnCard && gl->color.width == image->bitmap.width && gl->color.height == image->bitmap.height && hasCard();
+}
+
+static int addCanvas(const CanvasPlace *canvas, Area area, uint32_t rowPixels, int isAim, uint32_t place) {
+    const Gl *gl = canvas->image->board->gl;
+    FacetCanvasCommand command = { .name = gl->color.card, .ground = canvas->ground->name, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .shownWidth = (uint32_t)canvas->width, .shownHeight = (uint32_t)canvas->height,
+        .groundPlace = { area.left - canvas->groundArea.left, area.top - canvas->groundArea.top }, .canvasPlace = { area.left - canvas->left, area.top - canvas->top },
+        .clip = { canvas->clip.left - area.left, canvas->clip.top - area.top, canvas->clip.right - area.left, canvas->clip.bottom - area.top },
+        .width = (uint32_t)(area.right - area.left), .height = (uint32_t)(area.bottom - area.top), .rowPixels = rowPixels, .isAim = (uint32_t)isAim, .place = place };
+    ADD(command, FacetShowCanvas);
+    return 1;
+}
+
+int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count, Area aside, const Picture *picture, const Picture *part) {
+    int hasAside = aside.left < aside.right && aside.top < aside.bottom;
+    size_t row = (size_t)(aside.right - aside.left) * 4, bytes = hasAside ? row * (size_t)(aside.bottom - aside.top) : 0;
+    if (!makeRoom((size_t)(count + 1) * sizeof(FacetCanvasCommand), bytes + 16)) return 0;
+    for (int index = 0; index < count; index++) {
+        const Area *area = &straight[index];
+        if (area->left >= area->right || area->top >= area->bottom) continue;
+        const uint8_t *first = (const uint8_t *)(rowAt(picture, area->top) + area->left), *end = (const uint8_t *)(rowAt(picture, area->bottom - 1) + area->right);
+        if (first < cardHost->aim || end > cardHost->aim + cardHost->aimBytes) return 0;
+        addCanvas(canvas, *area, picture->bytesPerRow / 4, 1, (uint32_t)(first - cardHost->aim));
+    }
+    uint32_t place = take(bytes, 16);
+    if (hasAside) addCanvas(canvas, aside, (uint32_t)(row / 4), 0, place);
+    if (!flushCard()) return 0;
+    for (int line = aside.top; hasAside && line < aside.bottom; line++) memcpy(rowAt(part, line) + aside.left, cardHost->memory + place + row * (size_t)(line - aside.top), row);
+    return 1;
+}
+
 // MARK: - Programs
 
 static int32_t put(const void *from, size_t byteCount) { // room for it was made
@@ -309,7 +356,7 @@ static int describeTextures(Gl *gl, GlProgram *program, int side, const Bound *b
         const Looking *looking = bound->looking;
         int base = texture->looking.base, isDepth = texture->levels[0][base].store == StoreDepth;
         if (use->isShadow != (isDepth && use->isShadow) || (use->isShadow && !looking->compares) || !placeTexture(texture) || bound->last >= texture->cardLevels) return 0;
-        for (int face = 0; face < (use->shape == SamplerCube ? 6 : 1); face++) for (int level = base; level <= bound->last; level++) if (!send(&texture->levels[face][level])) return 0;
+        for (int face = 0; face < (use->shape == SamplerCube ? 6 : 1); face++) for (int level = base; level <= bound->last; level++) { if (!send(&texture->levels[face][level])) return 0; countUse(&texture->levels[face][level]); }
         FacetTexture *own = &to[unitOf(shader, index)];
         *own = (FacetTexture){ .name = texture->card, .minimum = (uint32_t)looking->minimum, .magnified = (uint32_t)looking->magnified, .wrap = { (uint32_t)looking->wrap[0], (uint32_t)looking->wrap[1], (uint32_t)looking->wrap[2] }, .compares = (uint32_t)looking->compares,
             .compareFunction = (uint32_t)looking->compareFunction, .base = (uint32_t)base, .last = (uint32_t)bound->last, .leastLevel = looking->leastLevel, .mostLevel = looking->mostLevel };
@@ -376,8 +423,8 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     command.hasStencil = gl->stencils && stencil;
     for (int side = 0; side < 2; side++) { const Stencil *own = &gl->stencil[side]; command.stencils[side] = (FacetStencil){ (uint32_t)own->function, (uint32_t)own->reference & 255, (uint32_t)own->reads & 255, (uint32_t)own->writes & 255, (uint32_t)own->fails, (uint32_t)own->depthFails, (uint32_t)own->passes }; }
     ADD(command, FacetDraw);
-    for (int which = 0; which < COLORS; which++) if (planes[which]) planes[which]->isOnCard = 1;
-    if (depth) depth->isOnCard = 1;
+    for (int which = 0; which < COLORS; which++) if (planes[which]) { planes[which]->isOnCard = 1; countUse(planes[which]); }
+    if (depth) { depth->isOnCard = 1; countUse(depth); }
     if (stencil) stencil->isOnCard = 1;
     return 1;
 }

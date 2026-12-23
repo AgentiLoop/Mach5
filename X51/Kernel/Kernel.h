@@ -99,6 +99,7 @@ int addRegion(AddressSpace *space, RegionKind kind, UserAddress start, UserAddre
 void *pageForAddress(AddressSpace *space, UserAddress address, int forWriting); // of the program's own; not for shares
 int handlePageFault(AddressSpace *space, UserAddress address, int isWrite);
 int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd);
+int forgetMemory(AddressSpace *space, UserAddress address, uintptr_t byteCount);
 int createShare(uint32_t byteCount, uint32_t kind, Share **share);
 uint32_t usedVideoBytes(void);
 Share *findShare(uint32_t identifier);

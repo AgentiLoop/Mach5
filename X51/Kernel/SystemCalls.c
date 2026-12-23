@@ -19,7 +19,11 @@ static int systemInformation(UserAddress address) {
 
 static int readClock(UserAddress address) {
     uint64_t microseconds = readTimeBase() / (timeBaseHertz / 1000000);
-    struct X51Clock clock = { wallClockSeconds(), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
+    // The board's clock is only asked ten times a second: programs that draw look at theirs all the time.
+    static uint64_t askAgain;
+    static uint32_t wallSeconds;
+    if (microseconds >= askAgain) { wallSeconds = wallClockSeconds(); askAgain = microseconds + 100000; }
+    struct X51Clock clock = { wallSeconds, (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
     return copyToUser(address, &clock, sizeof clock);
 }
 
@@ -159,6 +163,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallSynchronize: result = synchronize(); break;
     case X51CallVerifyVolume: result = verifyVolume(a); break;
     case X51CallGrowHeap: result = growHeapCall((intptr_t)a); break;
+    case X51CallForgetMemory: result = forgetMemory(currentProcess->addressSpace, a, b); break;
     case X51CallCreateShare: result = createMappedShare((uint32_t)a, (uint32_t)b, c); break;
     case X51CallMapShare: result = mapExistingShare((uint32_t)a); break;
     case X51CallUnmapShare: result = unmapShare(currentProcess->addressSpace, a); break;

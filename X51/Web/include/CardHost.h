@@ -11,6 +11,9 @@ typedef struct {
     size_t size;
     int (*open)(void);              // 0: there is none
     int (*run)(uint32_t byteCount, uint32_t commandBytes);      // 0: something was not done
+    void (*forget)(void *memory, size_t byteCount);             // nobody needs what is in there any more; or NULL
+    uint8_t *aim;                   // the memory of a window, which Facet can draw in itself; or NULL
+    size_t aimBytes;
 } CardHost;
 extern const CardHost *cardHost;
 

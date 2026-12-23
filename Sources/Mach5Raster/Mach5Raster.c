@@ -357,7 +357,8 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
 #ifdef __APPLE__
     // Large pictures are drawn by several of this Mac's processors, a band of rows each.
     const size_t pixelCount = (size_t)(right - left) * (size_t)(bottom - top);
-    const int bandCount = pixelCount < 4 * PIXELS_IN_BAND || !isApart ? 1 : pixelCount / PIXELS_IN_BAND > LARGEST_BAND_COUNT ? LARGEST_BAND_COUNT : (int)(pixelCount / PIXELS_IN_BAND);
+    // A copy waits for memory, not for a processor: for a few MB waking others takes longer.
+    const int bandCount = pixelCount < (operation == PrismOperationCopy ? 64 : 4) * PIXELS_IN_BAND || !isApart ? 1 : pixelCount / PIXELS_IN_BAND > LARGEST_BAND_COUNT ? LARGEST_BAND_COUNT : (int)(pixelCount / PIXELS_IN_BAND);
     if (bandCount > 1) {
         const int rows = bottom - top;
         dispatch_apply((size_t)bandCount, DISPATCH_APPLY_AUTO, ^(size_t band) {

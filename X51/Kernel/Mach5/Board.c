@@ -211,6 +211,11 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     const Share *share = findShare(work.share);
     if (!share || share->kind != X51ShareMain || surfaceRows(work.share, 0, 4, &place) < 0) return -X51ErrorInvalid;      // only what the program has itself
     if (work.byteCount > share->byteCount || work.byteCount > FACET_LONGEST_WORK || work.commandBytes > work.byteCount) return -X51ErrorInvalid;
+    uint32_t aimPlace = 0;
+    const Share *aim = work.aim ? findShare(work.aim) : NULL;
+    if (work.aim && (!aim || aim->kind != X51ShareVideo || surfaceRows(work.aim, 0, 4, &aimPlace) < 0)) return -X51ErrorInvalid;
+    writeBoardRegister(FACET_BASE, FACET_AIM_ADDRESS, aimPlace);
+    writeBoardRegister(FACET_BASE, FACET_AIM_BYTES, aim ? aim->byteCount : 0);
     writeBoardRegister(FACET_BASE, FACET_WORK_ADDRESS, place);
     writeBoardRegister(FACET_BASE, FACET_WORK_BYTES, work.byteCount);
     writeBoardRegister(FACET_BASE, FACET_COMMAND_BYTES, work.commandBytes);

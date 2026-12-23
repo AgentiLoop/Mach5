@@ -17,16 +17,16 @@ final class FacetContext {
     private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
     private var hasResults = false
     private var takes: [(from: MTLBuffer, place: Int, count: Int)] = []     // results that are not in the guest's memory yet
-    private var ram: MTLBuffer?, ramPlace = 0           // all of the guest's memory, and where the work is in it
+    private var ram: MTLBuffer?, ramPlace = 0, aim = 0..<0      // all of the guest's memory, and where the work is in it
     private var work: MTLBuffer!, memory = UnsafeMutableRawBufferPointer(start: nil, count: 0)
 
     init(_ renderer: FacetRenderer) { self.renderer = renderer }
 
     // MARK: Work
 
-    func run(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, ram: MTLBuffer?, ramPlace: Int) -> (failed: Int, draws: Int, hasWritten: Bool) {
+    func run(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, ram: MTLBuffer?, ramPlace: Int, aim: Range<Int> = 0..<0) -> (failed: Int, draws: Int, hasWritten: Bool) {
         self.memory = memory
-        self.ram = ram; self.ramPlace = ramPlace
+        self.ram = ram; self.ramPlace = ramPlace; self.aim = aim
         defer { self.memory = UnsafeMutableRawBufferPointer(start: nil, count: 0); work = nil }
         // The guest uses its memory again at once, so the GPU has a copy: of all but the places at the
         // end that results go to.
@@ -75,6 +75,7 @@ final class FacetContext {
             let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
             guard size >= 8, place + size <= commandBytes else { break }
             if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetShowLayers.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if kind == FacetShowCanvas.rawValue, size == MemoryLayout<FacetCanvasCommand>.size, memory.load(fromByteOffset: place + size - 8, as: UInt32.self) == 0 { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             place += size
         }
         return max(end, commandBytes)
@@ -94,6 +95,7 @@ final class FacetContext {
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
         case FacetDraw: return command(FacetDrawCommand.self).map(draw) ?? false
         case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
+        case FacetShowCanvas: return command(FacetCanvasCommand.self).map(showCanvas) ?? false
         case FacetShowLayers: return command(FacetLayersCommand.self).map(showLayers) ?? false
         default: return false
         }
@@ -258,6 +260,36 @@ final class FacetContext {
         compute.setBytes(&how, length: how.count * 4, index: 0)
         compute.setBuffer(result.buffer, offset: result.offset, index: 1)
         compute.dispatchThreads(MTLSize(width: width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        compute.endEncoding()
+        return true
+    }
+
+    private func showCanvas(_ command: FacetCanvasCommand) -> Bool {
+        let (width, height, row) = (Int(command.width), Int(command.height), Int(command.rowPixels))
+        guard let texture = textures[command.name], texture.shape == 0, texture.format == FacetBytes.rawValue, let ground = textures[command.ground], ground.shape == 0, ground.samples == 1, ground.format == FacetBytes.rawValue,
+              (1...8192).contains(width), (1...8192).contains(height), (width...16384).contains(row), (1...8192).contains(command.shownWidth), (1...8192).contains(command.shownHeight), command.place & 3 == 0,
+              command.groundPlace.0 >= 0, command.groundPlace.1 >= 0, Int(command.groundPlace.0) + width <= ground.texture.width, Int(command.groundPlace.1) + height <= ground.texture.height,
+              let kernel = renderer.kernel(texture.samples > 1 ? "showCanvasSamples" : "showCanvasPlain") else { return false }
+        let bytes = (row * (height - 1) + width) * 4, target: (buffer: MTLBuffer, offset: Int)
+        if command.isAim != 0 {
+            guard let ram, Int(command.place) + bytes <= aim.count else { return false }
+            hasResults = true
+            target = (ram, aim.lowerBound + Int(command.place))
+        } else {
+            guard isInside(command.place, bytes, isTaken: true), let result = result(command.place, bytes) else { return false }
+            target = result
+        }
+        applyClears(of: command.name); applyClears(of: command.ground)
+        endPass()
+        guard let compute = commandBuffer()?.makeComputeCommandEncoder() else { return false }
+        var own = command
+        var how: [UInt32] = [UInt32(texture.texture.width), UInt32(texture.texture.height), UInt32(texture.samples), command.hasAlpha, command.isWeakened, command.shownWidth, command.shownHeight, 0]
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(texture.texture, index: 0); compute.setTexture(ground.texture, index: 1)
+        compute.setBytes(&how, length: how.count * 4, index: 0)
+        compute.setBuffer(target.buffer, offset: target.offset, index: 1)
+        compute.setBytes(&own, length: MemoryLayout<FacetCanvasCommand>.size, index: 2)
+        compute.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
         compute.endEncoding()
         return true
     }

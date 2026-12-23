@@ -71,7 +71,7 @@ final class FacetRenderer {
     }
     static float4 texel(texture2d<float, access::read> from, uint2 at, constant Shown &how) { return weakened(from.read(at), how); }
     // In another size each pixel is made of those around its place, nearer ones counting more, as resizedPixels in X51 does it.
-    template <typename Picture> static uint shown(Picture from, uint2 at, constant Shown &how) {
+    template <typename Picture> static float4 colorShown(Picture from, uint2 at, constant Shown &how) {
         at.y += how.first;
         float4 color = 0;
         if (how.width == how.toWidth && how.height == how.toHeight) color = texel(from, uint2(at.x, how.height - 1 - at.y), how);
@@ -86,7 +86,10 @@ final class FacetRenderer {
             }
             color /= max(all, 1e-6);
         }
-        uint4 bytes = uint4(color * 255.0 + 0.5);
+        return color;
+    }
+    template <typename Picture> static uint shown(Picture from, uint2 at, constant Shown &how) {
+        uint4 bytes = uint4(colorShown(from, at, how) * 255.0 + 0.5);
         return bytes.a << 24 | bytes.r << 16 | bytes.g << 8 | bytes.b;
     }
     kernel void showSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
@@ -94,6 +97,23 @@ final class FacetRenderer {
     }
     kernel void showPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], constant Shown &how [[buffer(0)]], device uint *to [[buffer(1)]]) {
         to[at.y * how.toWidth + at.x] = shown(from, at, how);
+    }
+    // FacetCanvasCommand in Facet.h.
+    struct Canvas { uint command, wordCount, name, ground, hasAlpha, isWeakened, shownWidth, shownHeight; int groundPlace[2], canvasPlace[2], clip[4]; uint width, height, rowPixels, isAim, place; };
+    template <typename Picture> static uchar4 onGround(Picture from, texture2d<float, access::read> ground, uint2 at, constant Shown &how, constant Canvas &canvas) {
+        float3 color = ground.read(at + uint2(canvas.groundPlace[0], canvas.groundPlace[1])).gba;
+        int2 place = int2(at) + int2(canvas.canvasPlace[0], canvas.canvasPlace[1]);
+        if (int(at.x) >= canvas.clip[0] && int(at.y) >= canvas.clip[1] && int(at.x) < canvas.clip[2] && int(at.y) < canvas.clip[3] && all(place >= 0) && place.x < int(canvas.shownWidth) && place.y < int(canvas.shownHeight)) {
+            float4 own = colorShown(from, uint2(place), how);
+            color = own.rgb + color * (1 - own.a);
+        }
+        return uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
+    }
+    kernel void showCanvasSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]]) {
+        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, canvas);
+    }
+    kernel void showCanvasPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]]) {
+        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, canvas);
     }
     // FacetLayersCommand in Facet.h.
     struct Layers {

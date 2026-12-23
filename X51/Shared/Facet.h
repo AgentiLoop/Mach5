@@ -10,9 +10,9 @@
 
 #include <stdint.h>
 
-typedef struct { uint32_t share, byteCount, commandBytes, failed; } FacetWork;     // the commands are at its start; places in them count from there
+typedef struct { uint32_t share, byteCount, commandBytes, failed, aim; } FacetWork;    // the commands are at its start; places in them count from there. aim: a share of video memory that FacetShowCanvas may draw in, or 0
 
-#define FACET_LONGEST_WORK (16u << 20)
+#define FACET_LONGEST_WORK (8u << 20)
 #define FACET_COLORS 4
 #define FACET_TEXTURES 16           // for each of the two shaders
 #define FACET_ATTRIBUTES 16
@@ -24,7 +24,7 @@ enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as Sa
 enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
-    FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers
+    FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples; } FacetTextureCommand;
@@ -89,5 +89,15 @@ typedef struct {
     float strength;
     uint32_t place;
 } FacetLayersCommand;
+
+// A canvas on what is behind it, as the pixels of a window: straight in the window's own memory.
+typedef struct {
+    uint32_t command, wordCount, name, ground, hasAlpha, isWeakened;
+    uint32_t shownWidth, shownHeight;       // of all of the canvas
+    int32_t groundPlace[2], canvasPlace[2]; // where the result's first pixel is in each of them
+    int32_t clip[4];                        // of the result; nothing of the canvas is seen outside
+    uint32_t width, height, rowPixels;      // of the result
+    uint32_t isAim, place;                  // place: in the aim, or else in the work
+} FacetCanvasCommand;
 
 #endif

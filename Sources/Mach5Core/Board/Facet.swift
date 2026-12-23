@@ -21,7 +21,7 @@ public final class Facet: RegisterDevice {
     /// The guest's memory as the GPU sees it: the same bytes, nothing is copied.
     private lazy var ram: MTLBuffer? = renderer?.device.makeBuffer(bytesNoCopy: bus.ramPointer, length: bus.ramSize, options: .storageModeShared, deallocator: nil)
     private var contexts: [UInt32: FacetContext] = [:]
-    private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0
+    private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0, aimAddress = 0, aimBytes = 0
 
     /// The work is done on a thread of its own while the guest sleeps; whatever contexts and the renderer have is only touched there.
     private static let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
@@ -40,7 +40,7 @@ public final class Facet: RegisterDevice {
     func reset() {
         Self.queue.sync { contexts = [:] }
         settle()
-        address = 0; byteCount = 0; commandBytes = 0; failed = 0; raisesInterrupt = false
+        address = 0; byteCount = 0; commandBytes = 0; failed = 0; aimAddress = 0; aimBytes = 0; raisesInterrupt = false
     }
 
     override func readRegister(_ offset: UInt32) -> UInt32 {
@@ -60,6 +60,8 @@ public final class Facet: RegisterDevice {
         case 0x10: run(value)
         case 0x18: Self.queue.async { self.contexts[value] = nil }
         case 0x1C: raisesInterrupt = false
+        case 0x20: aimAddress = Int(value)
+        case 0x24: aimBytes = Int(value)
         default: break
         }
     }
@@ -67,14 +69,14 @@ public final class Facet: RegisterDevice {
     private func run(_ number: UInt32) {
         failed = 1
         guard !isBusy, number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
-              commandBytes <= byteCount, address + byteCount <= bus.ramSize else { failureCount += 1; return }
+              commandBytes <= byteCount, address + byteCount <= bus.ramSize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.ramSize else { failureCount += 1; return }
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
-        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes = commandBytes, address = address, ram = ram
+        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes = commandBytes, address = address, ram = ram, aim = aimAddress..<aimAddress + aimBytes
         Self.queue.async { [self] in
             let context = contexts[number] ?? FacetContext(renderer)
             contexts[number] = context
-            let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address) }
+            let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address, aim: aim) }
             lock.withLock { outcome = Outcome(failed: result.failed, draws: result.draws, hasWritten: result.hasWritten) }
             done.signal()
         }
@@ -90,7 +92,7 @@ public final class Facet: RegisterDevice {
         drawCount += result.draws
         runCount += 1
         secondsWaited += ProcessInfo.processInfo.systemUptime - started
-        if result.hasWritten { bus.touched(address, byteCount) }
+        if result.hasWritten { bus.touched(address, byteCount); bus.touched(aimAddress, aimBytes) }
     }
 
     /// The processor has nothing to do: until the work is done, or so many seconds.

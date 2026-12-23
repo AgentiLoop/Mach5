@@ -34,6 +34,7 @@ enum X51Call {
     X51CallDraw, X51CallDisplayControl, X51CallPower, X51CallSystemInformation,
     X51CallControlDriver,
     X51CallOpenConnection, X51CallControlNetwork,
+    X51CallForgetMemory,            // whole pages of the heap: they are empty when they are used again
     X51CallCount
 };
 

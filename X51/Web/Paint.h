@@ -82,5 +82,10 @@ void showKept(const Kept *kept, const Flat *look, int right, int down, Area area
 // from its pixels to where the thing, and the shape of its shadow, are if they are straight. 0: it has to be done here.
 typedef struct { const CardPicture *ground, *kept; Area groundArea, keptArea, area, keptSeen, shadowSeen; Flat keptLook, shadowLook; const OtherShadow *shadow; uint32_t strength; } Layers;
 int showLayersOnCard(const Layers *layers, const Picture *picture);
+// GlCard.c: a canvas with what is behind it, as Facet puts them together: the straight parts in the window itself, and one
+// aside, on which something else is still to be drawn. All in pixels of the window; width and height: of all of the canvas.
+typedef struct { const Image *image; const CardPicture *ground; Area groundArea, clip; int left, top, width, height; } CanvasPlace;
+int canShowCanvas(const Image *image);
+int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count, Area aside, const Picture *picture, const Picture *part);     // 0: it has to be done here
 
 #endif

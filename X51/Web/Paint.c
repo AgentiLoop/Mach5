@@ -106,11 +106,11 @@ void drawImage(const Picture *picture, Image *image, int x, int y, int width, in
     }
 }
 
-static void paintImage(const Item *item, double scroll, const Picture *picture) {
+// Where all of the picture is, in pixels, and the shape in which it is seen. 0: there is none.
+static int placeImage(const Item *item, double scroll, int scale, Area *all, Shape *seen) {
     const Style *style = item->style;
     Image *image = item->node->image;
-    if (!image || image->state != ImageHere || item->width <= 0 || item->height <= 0) return;
-    int scale = picture->scale;
+    if (!image || image->state != ImageHere || item->width <= 0 || item->height <= 0) return 0;
     double width = item->width, height = item->height, own[2];
     sizeOfImage(image, item->node->density, &own[0], &own[1]);
     if (style->objectFit != FitFill) {
@@ -125,8 +125,15 @@ static void paintImage(const Item *item, double scroll, const Picture *picture) 
     for (int side = 0; side < 4; side++) { edges[side] = (style->borders[side].isShown ? style->borders[side].width : 0) + pixelsOf(style->padding[side], item->width); widths[side] = edges[side] * scale; }
     Shape outer = shapeOf(style, item->x - edges[SideLeft], item->y - scroll - edges[SideTop], item->width + edges[SideLeft] + edges[SideRight], item->height + edges[SideTop] + edges[SideBottom], scale), shape = insideShape(&outer, widths);
     shape.left = pixelAt(item->x, scale); shape.top = pixelAt(item->y - scroll, scale); shape.right = pixelAt(item->x + item->width, scale); shape.bottom = pixelAt(item->y - scroll + item->height, scale);
-    int left = pixelAt(x, scale), top = pixelAt(y, scale);
-    drawImage(picture, image, left, top, pixelAt(x + width, scale) - left, pixelAt(y + height, scale) - top, &shape, 0, 0);
+    *seen = shape;
+    *all = (Area){ pixelAt(x, scale), pixelAt(y, scale), pixelAt(x + width, scale), pixelAt(y + height, scale) };
+    return 1;
+}
+
+static void paintImage(const Item *item, double scroll, const Picture *picture) {
+    Area all;
+    Shape shape;
+    if (placeImage(item, scroll, picture->scale, &all, &shape)) drawImage(picture, item->node->image, all.left, all.top, all.right - all.left, all.bottom - all.top, &shape, 0, 0);
 }
 
 static void paintGlyph(const Glyph *glyph, const Picture *picture, int x, int y, uint32_t color) {
@@ -965,6 +972,60 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 
+// A canvas that is drawn in space, with what is behind it, by Facet and without a copy here. Only the rows in
+// which something else is over it are put together aside. 0: it is to be done like everything else.
+static int paintCanvas(const Page *page, double scroll, const Picture *picture, Area area) {
+    int next = 0, scale = picture->scale;
+    Area all, clip;
+    Shape shape;
+    paintedPage = page;
+    if (!cardHost || !cardHost->aim || (page->focus && page->hasRing)) return 0;
+    if (page->document) useFonts(page->document);
+    bounds = area;
+    int first = movingVeil(page, scroll, picture) < 0 ? seenCanvas(page, scroll, picture, &next) : -1;
+    const Item *item = first >= 0 ? &page->items[first] : NULL;
+    if (!item || item->turned || !canShowCanvas(item->node->image) || !placeImage(item, scrollFor(item, scroll), scale, &all, &shape) || shape.isRound || all.left >= all.right || all.top >= all.bottom) return 0;
+    clip = (Area){ (int)fmax(all.left, shape.left), (int)fmax(all.top, shape.top), (int)fmin(all.right, shape.right), (int)fmin(all.bottom, shape.bottom) };
+    if (item->clip) {
+        double down = scrollFor(item, scroll);
+        int left = pixelAt(item->clip->left, scale), top = pixelAt(item->clip->top - down, scale), right = pixelAt(item->clip->right, scale), bottom = pixelAt(item->clip->bottom - down, scale);
+        clip = (Area){ clip.left > left ? clip.left : left, clip.top > top ? clip.top : top, clip.right < right ? clip.right : right, clip.bottom < bottom ? clip.bottom : bottom };
+    }
+    if (!findBehind(page, item->node, first, scroll, picture) || !behind.isStill) return 0;     // what changes all the time would have to be sent all the time
+    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, over = area.bottom, overEnd = area.top;
+    for (int index = first + 1, veil = next; index < page->count; index++) {
+        while (veil < page->veilCount && page->veils[veil].first < index) veil++;
+        int isApart = veil < page->veilCount && page->veils[veil].first == index, end = isApart ? page->veils[veil].end : index + 1;
+        for (; index < end; index++) {
+            double edges[4];
+            if (!isSeen(&page->items[index], scroll, picture)) continue;
+            if (isApart) return 0;
+            if (!seenPlace(&page->items[index], scroll, edges)) continue;
+            int from = pixelAt(edges[1], scale) - 2, to = pixelAt(edges[3], scale) + 2;
+            if (from < over) over = from;
+            if (to > overEnd) overEnd = to;
+        }
+        index = end - 1;
+    }
+    if (over < area.top) over = area.top;
+    if (overEnd > area.bottom) overEnd = area.bottom;
+    if (over >= overEnd) over = overEnd = area.bottom;
+    if (!sendToCard(&behind.card, rowAt(&behind.picture, behind.area.top) + behind.area.left, (size_t)width, width, height, behind.unsent - behind.area.top, behind.unsentEnd - behind.area.top)) return 0;
+    behind.unsent = behind.unsentEnd = 0;
+    CanvasPlace canvas = { item->node->image, &behind.card, behind.area, clip, all.left, all.top, all.right - all.left, all.bottom - all.top };
+    Area straight[2] = { { area.left, area.top, area.right, over }, { area.left, overEnd, area.right, area.bottom } }, aside = { area.left, over, area.right, overEnd };
+    Picture part = partOf(picture, aside);
+    if (over < overEnd && !part.pixels) return 0;
+    int isDone = showCanvasOnCard(&canvas, straight, 2, aside, picture, &part);
+    if (isDone && part.pixels) {
+        bounds = aside;
+        paintItems(page, first + 1, page->count, next, 0, scroll, &part);
+        for (int row = over; row < overEnd; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+    }
+    if (part.pixels) freePart(&part, aside);
+    return isDone;
+}
+
 // The same, but the picture gets it all at once: it is in a window, and what is behind something must not
 // be seen there before that is drawn. `more`: how much is drawn for it. 0: there is no memory for that.
 static int paintAside(const Page *page, double scroll, const Picture *picture, Area area, Area more) {
@@ -1189,7 +1250,7 @@ static int paintLoose(const Page *page, double scroll, const Picture *picture, A
 static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
     for (int index = 0; index < regions->count; index++) {
         Area area = regions->list[index], more = largerBy(area, reach, picture);
-        if (area.left >= area.right || area.top >= area.bottom || paintAside(page, scroll, picture, area, more)) continue;
+        if (area.left >= area.right || area.top >= area.bottom || (isAgain && !reach && paintCanvas(page, scroll, picture, area)) || paintAside(page, scroll, picture, area, more)) continue;
         if (reach) { paintPage(page, scroll, picture); return; }
         paintPart(page, scroll, picture, area);
     }
