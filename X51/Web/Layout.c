@@ -444,8 +444,9 @@ static double takeSpace(Container *container, const Style *style, int breaksHere
 
 static void breakIfFull(Container *container) {
     Line *line = &container->line;
-    while (line->used > line->room + 0.01) {
+    while (line->used > line->room - container->less + 0.01) {
         if (line->breakItem >= 0) { wrapLine(container); continue; }
+        if (container->less > 0) return;
         double below = belowFloat(container->flow, placeOf(container->flow));
         if (line->room >= container->width || below <= placeOf(container->flow)) return;    // it is too wide for any line
         settle(container->flow);
@@ -498,7 +499,7 @@ static void addText(Container *container, Node *node) {
     const char *text = node->text;
     if (style->textCase != CaseAsIs) text = inCase(text, style->textCase);
     int keepsSpaces = style->whiteSpace == SpacePre || style->whiteSpace == SpacePreWrap, keepsLines = keepsSpaces || style->whiteSpace == SpacePreLine;
-    double space = advanceOf(&style->font, ' ') + style->letterSpacing;
+    double space = advanceOf(&style->font, ' ') + style->letterSpacing + style->wordSpacing;
     while (*text) {
         if (*text == '\n' && keepsLines) { endLine(container); text++; continue; }
         if (isBlank(*text) && !keepsSpaces) {
@@ -735,6 +736,8 @@ static void addFloat(Container *container, Node *node) {
     double top = placeOf(flow);
     if (line->hasContent && line->used + outer > line->room) top += lineHeightOf(container->style);
     for (int index = 0; index < flow->floats.count; index++) if (flow->floats.list[index].top > top) top = flow->floats.list[index].top;
+    double cleared = belowFloats(flow, node->style->clear);
+    if (cleared > top) top = cleared;
     for (;;) {
         left = container->x;
         right = left + container->width;
@@ -877,6 +880,23 @@ static void placePending(int first, double x, double y, double width, double hei
     }
 }
 
+static void fillLines(Container *container, Node *node) {
+    startLine(container);
+    layOutChildren(container, node);
+    if (container->line.hasContent) finishLine(container); else dropLine(container);
+}
+
+static int linesFrom(int first) {
+    int count = 0;
+    double last = -1e9;
+    for (int index = first; index < layout.count; index++) if (layout.items[index].kind == ItemText && fabs(layout.items[index].y - last) > 4) { last = layout.items[index].y; count++; }
+    return count;
+}
+static int widestFrom(int first, double limit) { // whether a single word is wider than that
+    for (int index = first; index < layout.count; index++) if (layout.items[index].kind == ItemText && layout.items[index].width > limit) return 1;
+    return 0;
+}
+
 double layOutBlock(Flow *flow, Node *node, double x, double available) {
     const Style *style = node->style;
     const Given given = layout.given;
@@ -970,9 +990,24 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         container.needed = wide;
         flow->y += high;
     } else if (style->inside == InsideFlow) {
-        startLine(&container);
-        layOutChildren(&container, node);
-        if (container.line.hasContent) finishLine(&container); else dropLine(&container);
+        const Flow before = *flow;
+        const Container empty = container;
+        int pending = layout.pendingCount;
+        fillLines(&container, node);
+        int lines = style->isBalanced && !layout.isMeasuring && !flow->floats.count && layout.count - firstInside < 200 ? linesFrom(firstInside) : 0;
+        if (lines > 1 && lines < 7) { // as narrow as they can be without one more
+            double least = 0, most = container.width * (1 - 1.0 / lines);
+            for (int turn = 0; turn < 8; turn++) {
+                double less = turn < 7 ? (least + most) / 2 : least;
+                layout.count = firstInside;
+                layout.pendingCount = pending;
+                *flow = before;
+                container = empty;
+                container.less = less;
+                fillLines(&container, node);
+                if (turn < 7) { if (linesFrom(firstInside) > lines || widestFrom(firstInside, container.x + container.width - less)) most = less; else least = less; }
+            }
+        }
     } else if (style->inside == InsideTable) layOutTable(&container, node);
     else if (style->inside == InsideFlex) layOutFlex(&container, node);
     else layOutGrid(&container, node);

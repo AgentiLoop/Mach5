@@ -13,11 +13,11 @@
 // the one around them.
 #define PROPERTIES(X) \
     X(Color, "color", color, 1) X(Font, "font", font, 1) X(FontSize, "font-size", font.size, 1) X(FontWeight, "font-weight", font.weight, 1) \
-    X(FontStyle, "font-style", font.isItalic, 1) X(FontFamily, "font-family", font.family, 1) X(Direction, "direction", isRightToLeft, 1) X(LineHeight, "line-height", lineHeight, 1) \
+    X(FontStyle, "font-style", font.isItalic, 1) X(FontFamily, "font-family", font.family, 1) X(Direction, "direction", isRightToLeft, 1) X(TextWrap, "text-wrap", isBalanced, 1) X(TextWrapStyle, "text-wrap-style", isBalanced, 1) X(LineHeight, "line-height", lineHeight, 1) \
     X(LetterSpacing, "letter-spacing", letterSpacing, 1) X(TextIndent, "text-indent", textIndent, 1) X(TextAlign, "text-align", textAlign, 1) \
     X(WhiteSpaceProperty, "white-space", whiteSpace, 1) X(TextTransform, "text-transform", textCase, 1) X(ListStyleProperty, "list-style", listStyle, 1) \
     X(ListStyleType, "list-style-type", listStyle, 1) X(Visibility, "visibility", isHidden, 1) X(TextDecoration, "text-decoration", decoration, 0) \
-    X(TextDecorationLine, "text-decoration-line", decoration, 0) X(DisplayProperty, "display", display, 0) X(PositionProperty, "position", position, 0) \
+    X(TextDecorationLine, "text-decoration-line", decoration, 0) X(TextDecorationColor, "text-decoration-color", ruling, 0) X(TextDecorationStyle, "text-decoration-style", ruling, 0) X(TextDecorationThickness, "text-decoration-thickness", ruling, 0) X(TextUnderlineOffset, "text-underline-offset", ruling.offset, 1) X(WordSpacing, "word-spacing", wordSpacing, 1) X(DisplayProperty, "display", display, 0) X(PositionProperty, "position", position, 0) \
     X(VerticalAlignProperty, "vertical-align", verticalAlign, 0) X(Background, "background", background, 0) X(BackgroundColor, "background-color", background, 0) \
     X(BackgroundImage, "background-image", backdrop, 0) X(BackgroundPosition, "background-position", backdrop, 0) X(BackgroundPositionX, "background-position-x", backdrop, 0) \
     X(BackgroundPositionY, "background-position-y", backdrop, 0) X(BackgroundSize, "background-size", backdrop, 0) X(BackgroundRepeat, "background-repeat", backdrop, 0) X(BackgroundClip, "background-clip", backdrop, 0) X(BackgroundOrigin, "background-origin", backdrop, 0) \
@@ -733,14 +733,21 @@ static void setFont(Style *style, const char *value, const FontChoice *around) {
     style->font = font;
 }
 
-static void setDecoration(Style *style, const char *value) {
+static void setDecoration(Style *style, const char *value, int isWhole) {
     char *words[WORD_LIMIT];
     int count = splitWords(value, words, 0);
+    if (isWhole) { style->ruling = (Ruling){ 0 }; style->decoration = 0; }
+    style->hasOwnLines = 1;
     for (int index = 0; index < count; index++) {
+        Length length;
+        int line = CHOOSE(words[index], -1, "solid", "dashed", "dotted", "double", "wavy");
         if (strcmp(words[index], "none") == 0) style->decoration = 0;
-        if (strcmp(words[index], "underline") == 0) style->decoration |= DECORATION_UNDER;
-        if (strcmp(words[index], "line-through") == 0) style->decoration |= DECORATION_THROUGH;
-        if (strcmp(words[index], "overline") == 0) style->decoration |= DECORATION_OVER;
+        else if (strcmp(words[index], "underline") == 0) style->decoration |= DECORATION_UNDER;
+        else if (strcmp(words[index], "line-through") == 0) style->decoration |= DECORATION_THROUGH;
+        else if (strcmp(words[index], "overline") == 0) style->decoration |= DECORATION_OVER;
+        else if (line >= 0) style->ruling.line = line == 4 ? LineWavy : (enum LineKind)line;
+        else if (readColor(words[index], &style->ruling.color)) style->ruling.hasColor = 1;
+        else if (readLength(words[index], style->font.size, &length) && !length.isAuto) { style->ruling.hasThickness = 1; style->ruling.thickness = pixelsOf(length, style->font.size); }
     }
 }
 
@@ -1368,6 +1375,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyFont: setFont(style, value, &around->font); break;
     case PropertyFontSize: setFontSize(&style->font, value, &around->font); break;
     case PropertyFontWeight: style->font.weight = weightFor(value, around->font.weight); break;
+    case PropertyTextWrap: case PropertyTextWrapStyle: style->isBalanced = strstr(value, "balance") != NULL; if (strstr(value, "nowrap")) style->whiteSpace = SpaceNoWrap; else if (strcmp(value, "wrap") == 0 && style->whiteSpace == SpaceNoWrap) style->whiteSpace = SpaceNormal; break;
     case PropertyDirection: style->isRightToLeft = strcmp(value, "rtl") == 0; break;
     case PropertyFontStyle: style->font.isItalic = strncmp(value, "normal", 6) != 0; break;
     case PropertyFontFamily: setFamily(&style->font, value); break;
@@ -1379,7 +1387,12 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyTextTransform: style->textCase = (enum TextCase)CHOOSE(value, CaseAsIs, "none", "uppercase", "lowercase", "capitalize"); break;
     case PropertyListStyleProperty: case PropertyListStyleType: style->listStyle = listStyleFor(value, style->listStyle); break;
     case PropertyVisibility: style->isHidden = strcmp(value, "visible") != 0; break;
-    case PropertyTextDecoration: case PropertyTextDecorationLine: setDecoration(style, value); break;
+    case PropertyTextDecoration: setDecoration(style, value, 1); break;
+    case PropertyTextDecorationLine: { Ruling ruling = style->ruling; setDecoration(style, value, 1); style->ruling = ruling; break; }
+    case PropertyTextDecorationColor: case PropertyTextDecorationStyle: if (isSameWord(value, "currentcolor")) style->ruling.hasColor = 0; else { int had = style->hasOwnLines; setDecoration(style, value, 0); style->hasOwnLines = had; } break;
+    case PropertyTextDecorationThickness: { Length length; style->ruling.hasThickness = readLength(value, size, &length) && !length.isAuto; if (style->ruling.hasThickness) style->ruling.thickness = pixelsOf(length, size); break; }
+    case PropertyTextUnderlineOffset: { Length length; style->ruling.hasOffset = readLength(value, size, &length) && !length.isAuto; if (style->ruling.hasOffset) style->ruling.offset = pixelsOf(length, size); break; }
+    case PropertyWordSpacing: { Length length; if (readLength(value, size, &length)) style->wordSpacing = pixelsOf(length, 0); break; }
     case PropertyDisplayProperty: style->display = displayFor(value, style->display); style->inside = insideFor(value); break;
     case PropertyPositionProperty: style->position = (enum Position)CHOOSE(value, PositionStatic, "static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"); if ((int)style->position == 5) style->position = PositionSticky; break;
     case PropertyVerticalAlignProperty: style->verticalAlign = (enum VerticalAlign)CHOOSE(value, VerticalBaseline, "baseline", "sub", "super", "top", "middle", "bottom"); break;
@@ -2017,7 +2030,8 @@ static Style *makeStyle(const Style *around) {
         int isFont = declaration->property >= PropertyFont && declaration->property <= PropertyFontFamily;
         if (declaration->property != PropertyCustom && isFont != isRest) applyFound(style, around, declaration);
     }
-    if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) style->decoration = 0;
+    if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) { if (!style->hasOwnLines) style->decoration = 0; }
+    if (style->hasOwnLines && style->decoration && !style->ruling.hasColor) { style->ruling.hasColor = 1; style->ruling.color = style->color; }
     if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
     return style;
 }

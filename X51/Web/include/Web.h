@@ -323,7 +323,7 @@ typedef struct { double size; int weight, isItalic, family; unsigned scale; } Fo
 #define FONT_SMALL 2                // it is smaller as it is the usual one for programs
 #define FAMILY_SYSTEM 1
 #define FAMILY_FIXED 2
-enum LineKind { LineSolid, LineDashed, LineDotted, LineDouble, LineGroove, LineRidge, LineInset, LineOutset };
+enum LineKind { LineSolid, LineDashed, LineDotted, LineDouble, LineGroove, LineRidge, LineInset, LineOutset, LineWavy };
 typedef struct { double width; uint32_t color; int isShown, hasColor; enum LineKind line; } Edge;   // without a color it is the text's
 
 // How an element stands among the others, and what is in it among itself.
@@ -378,6 +378,8 @@ typedef struct {
     enum BoxKind clip, origin;      // where it is seen, and what its place is in
     enum { JoinsAll, JoinsWithout, JoinsInside, JoinsApart } joins;     // of a mask: how it goes together with those below
 } Backdrop;
+// How lines under, over and through text look. thickness, offset: negative or auto is the usual.
+typedef struct { uint32_t color; int hasColor; enum LineKind line; int hasThickness, hasOffset; double thickness, offset; } Ruling;
 typedef struct { Backdrop *list; int count; } Backdrops;        // the uppermost is first
 
 typedef struct Shadow { double x, y, softness, spread; uint32_t color; int hasColor, isInside; struct Shadow *next; } Shadow;
@@ -428,7 +430,10 @@ typedef struct Style {
     enum ListStyle listStyle;
     int isHidden;
     unsigned decoration;
+    Ruling ruling;
+    double wordSpacing;
     int isRightToLeft;
+    int isBalanced;                 // its lines are about as long as each other
     Customs *customs;
     int alignsBlocks;               // textAlign is for blocks too, as in <center>
     int collapsesBorders;           // of a table's cells
@@ -436,6 +441,7 @@ typedef struct Style {
     const Ink *ink;                 // NULL: black, without lines
     // These are its own.
     enum Display display;
+    int hasOwnLines;                // under its text
     int takesOwn;                   // it has some of these from the element around it (inherit)
     enum Position position;
     enum VerticalAlign verticalAlign;

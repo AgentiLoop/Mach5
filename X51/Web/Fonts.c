@@ -26,8 +26,9 @@ struct FontFile {
     int metricCount, isLongLoca, mapFormat, hasOutlines, isCompact;
     Table map;
     // The weight axis and what the others are when nobody asks: 0.
-    int axisCount, weightAxis, knownWeight;
-    double least, usual, most, place[AXIS_LIMIT];
+    int axisCount, weightAxis, sizeAxis, knownWeight;
+    struct { double least, usual, most; } axes[AXIS_LIMIT];
+    double place[AXIS_LIMIT];
 };
 
 const FontMatrix fontUnmoved = { 1, 0, 0, 1, 0, 0 };
@@ -109,17 +110,16 @@ static int prepare(FontFile *font) {
     font->hasOutlines = font->isCompact || (entryOf(font, "glyf") && entryOf(font, "loca"));
     font->facts.isColored = entryOf(font, "COLR") && entryOf(font, "CPAL");
     chooseMap(font);
-    font->weightAxis = -1;
+    font->weightAxis = font->sizeAxis = -1;
     font->facts.leastWeight = font->facts.mostWeight = (int)wordAt(other, 4);
     if (longAt(axes, 0) == 0x10000 && entryOf(font, "gvar")) {
         size_t at = wordAt(axes, 4), size = wordAt(axes, 10);
         font->axisCount = (int)wordAt(axes, 8);
         if (font->axisCount > AXIS_LIMIT || size < 20) font->axisCount = 0;
-        for (int axis = 0; axis < font->axisCount; axis++, at += size) if (longAt(axes, at) == tagOf("wght")) {
-            font->weightAxis = axis;
-            font->least = (int32_t)longAt(axes, at + 4) / 65536.0; font->usual = (int32_t)longAt(axes, at + 8) / 65536.0; font->most = (int32_t)longAt(axes, at + 12) / 65536.0;
-            font->facts.leastWeight = (int)font->least; font->facts.mostWeight = (int)font->most;
-            font->facts.isVariable = 1;
+        for (int axis = 0; axis < font->axisCount; axis++, at += size) {
+            font->axes[axis].least = (int32_t)longAt(axes, at + 4) / 65536.0; font->axes[axis].usual = (int32_t)longAt(axes, at + 8) / 65536.0; font->axes[axis].most = (int32_t)longAt(axes, at + 12) / 65536.0;
+            if (longAt(axes, at) == tagOf("wght")) { font->weightAxis = axis; font->facts.leastWeight = (int)font->axes[axis].least; font->facts.mostWeight = (int)font->axes[axis].most; font->facts.isVariable = 1; }
+            if (longAt(axes, at) == tagOf("opsz")) { font->sizeAxis = axis; font->facts.goesBySize = font->facts.isVariable = 1; }
         }
     }
     font->knownWeight = -1;
@@ -187,22 +187,23 @@ unsigned glyphOfCharacter(const FontFile *font, unsigned character) {
 // MARK: - Any weight
 
 static void setWeight(FontFile *font, int weight) {
-    if (font->weightAxis < 0 || font->knownWeight == weight) return;
-    double value = weight < font->least ? font->least : weight > font->most ? font->most : weight, place = 0;
-    if (value < font->usual && font->usual > font->least) place = (value - font->usual) / (font->usual - font->least);
-    else if (value > font->usual && font->most > font->usual) place = (value - font->usual) / (font->most - font->usual);
+    if ((font->weightAxis < 0 && font->sizeAxis < 0) || font->knownWeight == weight) return;
     Table bends = fontTable(font, "avar");
     size_t at = 8;
-    for (int axis = 0; bends.length && axis <= font->weightAxis; axis++) {
+    for (int axis = 0; axis < font->axisCount; axis++) {
+        double least = font->axes[axis].least, usual = font->axes[axis].usual, most = font->axes[axis].most, place = 0;
+        double value = axis == font->weightAxis ? weight & WEIGHT_MASK : axis == font->sizeAxis && weight >> 10 ? (weight >> 10) / 4.0 : usual;
+        value = value < least ? least : value > most ? most : value;
+        if (value < usual && usual > least) place = (value - usual) / (usual - least); else if (value > usual && most > usual) place = (value - usual) / (most - usual);
         unsigned count = wordAt(bends, at);
         at += 2;
-        if (axis == font->weightAxis) for (unsigned index = 1; index < count; index++) {
+        for (unsigned index = 1; index < count; index++) {
             double from = signedAt(bends, at + index * 4 - 4) / 16384.0, to = signedAt(bends, at + index * 4) / 16384.0, first = signedAt(bends, at + index * 4 - 2) / 16384.0, last = signedAt(bends, at + index * 4 + 2) / 16384.0;
             if (place >= from && place <= to && to > from) { place = first + (place - from) / (to - from) * (last - first); break; }
         }
         at += count * 4;
+        font->place[axis] = place;
     }
-    font->place[font->weightAxis] = place;
     font->knownWeight = weight;
 }
 
@@ -274,7 +275,7 @@ static double between(double place, double from, double to, double moveFrom, dou
 
 // Moves the points of a glyph to where they are in the chosen weight. The last four are its edges.
 static void movePoints(FontFile *font, unsigned glyph, Point *points, int count, int hasLines) {
-    if (font->weightAxis < 0 || isPlain(font)) return;
+    if (isPlain(font)) return;
     Table all = fontTable(font, "gvar"), shared = partOfTable(all, longAt(all, 8)), data = partOfTable(all, longAt(all, 16));
     unsigned axes = wordAt(all, 4);
     if (glyph >= wordAt(all, 12) || axes != (unsigned)font->axisCount) return;
@@ -300,7 +301,7 @@ static void movePoints(FontFile *font, unsigned glyph, Point *points, int count,
         for (unsigned axis = 0; axis < axes; axis++) {
             double top = signedAt(peak, axis * 2) / 16384.0, first = top < 0 ? top : 0, last = top > 0 ? top : 0;
             if (index & 0x4000) { first = signedAt(data, head + axis * 2) / 16384.0; last = signedAt(data, head + (axes + axis) * 2) / 16384.0; share *= shareOf(font->place[axis], first, top, last); }
-            else if (top != 0) { double place = font->place[axis]; share *= place * top <= 0 ? 0 : fabs(place) >= fabs(top) ? 1 : place / top; }
+            else if (top != 0) { double place = font->place[axis]; share *= place * top <= 0 || fabs(place) > fabs(top) + 1e-6 ? 0 : place / top; }
         }
         if (index & 0x4000) head += axes * 4;
         size_t next = at + size;
@@ -661,7 +662,7 @@ double glyphAdvance(FontFile *font, unsigned glyph, int weight) {
     int advance, left;
     metricsOf(font, glyph, &advance, &left);
     setWeight(font, weight);
-    if (font->weightAxis < 0 || isPlain(font)) return advance * font->unit;
+    if (isPlain(font)) return advance * font->unit;
     Table changes = fontTable(font, "HVAR");
     if (changes.length) {
         unsigned outer = 0, inner = glyph;

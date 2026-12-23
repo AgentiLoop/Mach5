@@ -19,11 +19,14 @@ FontFile *readFontFile(const uint8_t *bytes, size_t length); // makes its own co
 void closeFontFile(FontFile *font);
 Table fontTable(FontFile *font, const char *tag);
 
-typedef struct { double ascent, descent, gap; int isFixed, isVariable, leastWeight, mostWeight, isColored, glyphCount; } FontFacts;     // parts of the size
+typedef struct { double ascent, descent, gap; int isFixed, isVariable, leastWeight, mostWeight, isColored, glyphCount, goesBySize; } FontFacts;     // parts of the size
 const FontFacts *factsOf(const FontFile *font);
 
 unsigned glyphOfCharacter(const FontFile *font, unsigned character);     // 0: it has none
-// All in parts of the size, up is positive. The weight counts for fonts that can have any.
+// All in parts of the size, up is positive. The weight counts for fonts that can have any; for those
+// that also look different in each size (goesBySize) that is in it too.
+#define WEIGHT_MASK 1023
+static inline int withSize(int weight, double size) { return (weight & WEIGHT_MASK) | (int)((size < 1 ? 1 : size > 1000 ? 1000 : size) * 4 + 0.5) << 10; }
 double glyphAdvance(FontFile *font, unsigned glyph, int weight);
 double kerningBetween(FontFile *font, unsigned left, unsigned right);
 

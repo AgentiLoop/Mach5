@@ -49,6 +49,7 @@ typedef struct {                // a block with what is in it
     Line line;
     double needed;              // the width of what is in it; only while measuring
     double indent;              // of its first line
+    double less;                // so much of the room for a line is left empty, for lines of the same length
 } Container;
 
 // Layout.c

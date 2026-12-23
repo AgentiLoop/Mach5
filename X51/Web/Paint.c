@@ -368,6 +368,47 @@ void paintTextsIn(const Node *node, double scroll, const Picture *picture, uint3
     }
 }
 
+// A line along a text. Where letters reach through one below it, it makes room for them.
+static void paintRule(const Item *item, double y, double thick, int makesRoom, int baseline, const Picture *picture) {
+    const Style *style = item->style;
+    const Ruling *ruling = &style->ruling;
+    uint32_t color = ruling->hasColor ? ruling->color : style->color;
+    int scale = picture->scale, left = pixelAt(item->x - item->lead, scale), right = pixelAt(item->x + item->width, scale), top = pixelAt(y, scale), high = pixelAt(thick, scale);
+    if (high < 1) high = 1;
+    Area band = { left < window.left ? window.left : left, top, right > window.right ? window.right : right, top + high * (ruling->line == LineDouble ? 3 : 1) };
+    if (band.left >= band.right || band.bottom <= window.top || band.top >= window.bottom) return;
+    uint8_t *taken = calloc((size_t)(band.right - band.left), 1);
+    if (!taken) return;
+    if (makesRoom) {
+        Picture letters = partOf(picture, band);
+        if (letters.pixels) {
+            Area window_ = window, bounds_ = bounds;
+            for (int row = band.top; row < band.bottom; row++) for (int place = band.left; place < band.right; place++) rowAt(&letters, row)[place] = 0;
+            bounds = window = band;
+            paintLetters(&letters, &style->font, style->letterSpacing, item->text, item->length, item->x, baseline, 0xFFFFFFFF);
+            window = window_; bounds = bounds_;
+            for (int place = band.left; place < band.right; place++) {
+                int isInk = 0;
+                for (int row = band.top; row < band.bottom; row++) isInk |= (inMemory(rowAt(&letters, row)[place]) & 255) > 60;
+                for (int near = place - high; isInk && near <= place + high; near++) if (near >= band.left && near < band.right) taken[near - band.left] = 1;
+            }
+            freePart(&letters, band);
+        }
+    }
+    for (int place = band.left; place < band.right; place++) {
+        if (taken[place - band.left]) continue;
+        int along = place - left, end = place + 1;
+        if (ruling->line == LineSolid || ruling->line == LineDouble) {
+            while (end < band.right && !taken[end - band.left]) end++;
+            fillArea(picture, place, top, end, top + high, color);
+            if (ruling->line == LineDouble) fillArea(picture, place, top + high * 2, end, top + high * 3, color);
+            place = end - 1;
+        } else if (ruling->line == LineWavy) { int down = (int)floor(sin(along * M_PI / (high * 2.5)) * high * 1.2 + 0.5); fillArea(picture, place, top + down, end, top + down + high, color); }
+        else if (along % (high * (ruling->line == LineDashed ? 5 : 2)) < high * (ruling->line == LineDashed ? 3 : 1)) fillArea(picture, place, top, end, top + high, color);
+    }
+    free(taken);
+}
+
 static void paintText(const Item *item, double scroll, const Picture *picture) {
     const Style *style = item->style;
     uint32_t color = style->color;
@@ -376,12 +417,11 @@ static void paintText(const Item *item, double scroll, const Picture *picture) {
     if (style->textShadows) paintTextShadows(item, baseline, picture);
     paintLetters(picture, &style->font, style->letterSpacing, item->text, item->length, item->x, baseline, color);
     if (!style->decoration) return;
-    int left = pixelAt(item->x - item->lead, scale), right = pixelAt(item->x + item->width, scale), thickness = pixelAt(style->font.size / 14, scale);
-    if (thickness < 1) thickness = 1;
-    int under = baseline + pixelAt(style->font.size / 8, scale), through = baseline - pixelAt(style->font.size * 0.26, scale), over = baseline - pixelAt(style->font.size * 0.9, scale);
-    if (style->decoration & DECORATION_UNDER) fillArea(picture, left, under, right, under + thickness, color);
-    if (style->decoration & DECORATION_THROUGH) fillArea(picture, left, through, right, through + thickness, color);
-    if (style->decoration & DECORATION_OVER) fillArea(picture, left, over, right, over + thickness, color);
+    double thick = style->ruling.hasThickness ? fmax(style->ruling.thickness, 1.0 / scale) : fmax(1, style->font.size / 16), line = item->y - scroll, ascent = ascentOf(&style->font);
+    double offset = style->ruling.hasOffset ? style->ruling.offset : fmax(1, ceil(thick / 2));
+    if (style->decoration & DECORATION_UNDER) paintRule(item, line + offset, thick, 1, baseline, picture);
+    if (style->decoration & DECORATION_THROUGH) paintRule(item, line - ascent + ascent * 2 / 3, thick, 0, baseline, picture);
+    if (style->decoration & DECORATION_OVER) paintRule(item, line - ascent, thick, 0, baseline, picture);
 }
 
 // How far from its line a text can be seen, or something from its box.

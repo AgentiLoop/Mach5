@@ -214,9 +214,9 @@ static const struct { const char *name; int isVariable, hasItalic; } files[FileC
 // The families other computers have, and what is used for them. Lines are as high as they are there.
 // isEven: any weight there is; otherwise only normal and bold.
 static const struct { const char *names; int file; double ascent, descent, gap, width; int isRaised, isEven; const Widths *widths; } families[] = {
-    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.967, 0.2412, 0, 1, 0, 1, systemWidths[0] },
+    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.967, 0.222, 0, 1, 0, 1, systemWidths[0] },
     { "helvetica sans-serif", FileArimo, 0.77, 0.23, 0, 1, 1, 0, NULL },
-    { "helvetica neue", FileArimo, 0.952, 0.213, 0.028, 1, 0, 1, NULL },
+    { "helvetica neue", FileArimo, 0.952, 0.213, 0.028, 1, 0, 1, neueWidths },
     { "arial", FileArimo, 0.905, 0.212, 0.033, 1, 0, 0, NULL },
     { "times serif", FileTinos, 0.75, 0.25, 0, 1, 1, 0, NULL },
     { "times new roman", FileTinos, 0.891, 0.216, 0.042, 1, 0, 0, NULL },
@@ -228,7 +228,7 @@ static const struct { const char *names; int file; double ascent, descent, gap, 
     { "sf mono", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL }, { "ui-monospace", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL },
     { "monaco", FileCousine, 1, 0.25, 0.083, 1.0002, 0, 0, NULL },
     { "verdana", FileDejaVu, 1.005, 0.21, 0, 1, 0, 0, verdanaWidths }, { "tahoma", FileDejaVu, 1, 0.207, 0, 0.88, 0, 0, tahomaWidths },
-    { "trebuchet ms", FileArimo, 0.939, 0.222, 0, 1, 0, 0, trebuchetWidths }, { "lucida grande", FileInter, 0.967, 0.211, 0, 1.05, 0, 0, NULL },
+    { "trebuchet ms", FileArimo, 0.939, 0.222, 0, 1, 0, 0, trebuchetWidths }, { "lucida grande", FileDejaVu, 0.967, 0.211, 0, 1, 0, 0, grandeWidths },
     { "palatino", FileGelasio, 0.732, 0.283, 0.333, 1, 0, 0, NULL }, { "avenir next", FileInter, 1, 0.366, 0, 1, 0, 1, NULL }, { "avenir", FileInter, 1, 0.366, 0, 1, 0, 1, NULL }
 };
 #define FAMILY_COUNT (int)(sizeof families / sizeof families[0])
@@ -279,11 +279,12 @@ typedef struct Face {
     const Widths *widths;           // that it is to have, or NULL
 } Face;
 
-#define FACE_LIMIT 12
+#define FACE_LIMIT 13
 typedef struct {
     FontChoice choice;              // of which its size does not count
     unsigned change;                // of the page's fonts
     int isUsed, count, isFixed;
+    int goesBySize;                 // one of them looks different in each size
     Face faces[FACE_LIMIT];
     double ascent, descent, gap;
     int isRaised;
@@ -315,8 +316,9 @@ static void addFace(FaceSet *set, FontFile *font, int file, int weight, int isEv
         int most = facts->isVariable ? facts->mostWeight : own ? own->mostWeight : facts->mostWeight;
         face->isBolder = wanted >= 600 && most < 600;
         face->isSlanted = set->choice.isItalic && !isItalicFile;
+        if (facts->goesBySize) { face->weight = withSize(face->weight, set->choice.size); set->goesBySize = 1; }
     }
-    FontChoice choice = { .weight = wanted };
+    FontChoice choice = { .weight = face->weight };
     face->number = nextFaceNumber(font, &choice, face->isBolder, face->isSlanted);
 }
 
@@ -355,7 +357,7 @@ static void addFamily(FaceSet *set, const char *name) {
     for (const WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0) { int away = distanceTo(font, &set->choice); if (best < 0 || away < best) best = away; }
     if (best >= 0) { // parts of it for different letters are all of the same look
         int before = set->count;
-        for (WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0 && distanceTo(font, &set->choice) == best && set->count < FACE_LIMIT - 5) addFace(set, font->file, -1, set->choice.weight, 1, font->isItalic, 1, font);
+        for (WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0 && distanceTo(font, &set->choice) == best && set->count < FACE_LIMIT - 6) addFace(set, font->file, -1, set->choice.weight, 1, font->isItalic, 1, font);
         const FontFacts *facts = NULL;
         for (int index = before; index < set->count && !facts; index++) if (set->faces[index].font && isIn(set->faces[index].own, ' ')) facts = factsOf(set->faces[index].font);
         if (facts && set->ascent == 0) { set->ascent = facts->ascent; set->descent = facts->descent; set->gap = facts->gap; set->isFixed = facts->isFixed; }
@@ -377,7 +379,7 @@ static FaceSet *setFor(const FontChoice *choice) {
     static unsigned uses;
     static int last;
     static unsigned used[48];
-    #define IS_SAME(set) ((set)->isUsed && (set)->change == fontChange && (set)->choice.family == choice->family && (set)->choice.weight == choice->weight && (set)->choice.isItalic == choice->isItalic)
+    #define IS_SAME(set) ((set)->isUsed && (set)->change == fontChange && (set)->choice.family == choice->family && (set)->choice.weight == choice->weight && (set)->choice.isItalic == choice->isItalic && (!(set)->goesBySize || (set)->choice.size == choice->size))
     if (IS_SAME(&sets[last])) return &sets[last];
     int oldest = 0;
     uses++;
@@ -394,7 +396,7 @@ static FaceSet *setFor(const FontChoice *choice) {
     set->change = fontChange;
     set->isUsed = 1;
     familyNumber("");
-    for (const char *at = familyNamed(choice->family); *at && set->count < FACE_LIMIT - 5;) { // names between commas, some with quotes
+    for (const char *at = familyNamed(choice->family); *at && set->count < FACE_LIMIT - 6;) { // names between commas, some with quotes
         char name[80];
         size_t length = 0;
         while (*at == ' ' || *at == '"' || *at == '\'' || *at == ',') at++;
@@ -407,6 +409,7 @@ static FaceSet *setFor(const FontChoice *choice) {
     if (set->ascent == 0) addFamily(set, "times");
     if (set->ascent == 0 || !openedFile(FileArimo, 0)) { set->ascent = 0.92; set->descent = 0.27; set->gap = 0; set->isRaised = 0; }  // Meridian's
     addFile(set, FileArimo, 0, 1, NULL);
+    addFile(set, FileInter, 0, 1, NULL);
     addFile(set, FileArabic, 0, 1, NULL);
     addFile(set, FileChinese, 0, 1, NULL);
     addFile(set, FileEmoji, 0, 1, NULL);
@@ -414,13 +417,24 @@ static FaceSet *setFor(const FontChoice *choice) {
     return set;
 }
 
+// How far the letters of a font reach above their line. Those of the system's are cut a little differently in each size.
+static double exactAscent(const FaceSet *set, double size) {
+    static const struct { double size, ascent; } known[] = { { 10, 0.977 }, { 12, 1.003 }, { 15, 0.977 }, { 16, 0.941 }, { 18, 0.961 }, { 20, 0.9525 }, { 32, 0.9715 }, { 48, 0.961 } };
+    if (set->ascent != 0.967) return set->ascent * size;
+    int next = 1;
+    while (next < 7 && known[next].size < size) next++;
+    double part = (size - known[next - 1].size) / (known[next].size - known[next - 1].size);
+    part = part < 0 ? 0 : part > 1 ? 1 : part;
+    return (known[next - 1].ascent * (1 - part) + known[next].ascent * part) * size;
+}
+
 double ascentOf(const FontChoice *font) {
     const FaceSet *set = setFor(font);
-    double ascent = floor(set->ascent * font->size + 0.5);
+    double ascent = floor(exactAscent(set, font->size) + 0.5);
     return set->isRaised ? ascent + floor((ascent + floor(set->descent * font->size + 0.5)) * 0.15 + 0.5) : ascent;
 }
 // How much lower the line letters stand on is than whole points say.
-double fineAscent(const FontChoice *font) { const FaceSet *set = setFor(font); double ascent = set->ascent * font->size; return ascent - floor(ascent + 0.5); }
+double fineAscent(const FontChoice *font) { const FaceSet *set = setFor(font); double ascent = exactAscent(set, font->size); return ascent - floor(ascent + 0.5); }
 double descentOf(const FontChoice *font) { return floor(setFor(font)->descent * font->size + 0.5); }
 
 // Pictures are larger beside small letters, as elsewhere: how wide one is, in parts of the size.
@@ -502,7 +516,7 @@ static double widthIn(const Widths *widths, int count, int weight, int letter) {
 // How wide a letter is to be, whatever the font says, in parts of the size.
 static double wantedAdvance(const Face *face, unsigned character, double size, double own) {
     int isKnown = character >= ' ' && character <= '~';
-    if (face->widths != systemWidths[0]) return isKnown ? widthIn(face->widths, 2, face->weight, (int)character - ' ') : own;
+    if (face->widths != systemWidths[0]) return isKnown ? widthIn(face->widths, face->widths == neueWidths ? 4 : 2, face->weight & WEIGHT_MASK, (int)character - ' ') : own;
     enum { SIZE_COUNT = sizeof systemSizes / sizeof systemSizes[0] };
     int next = 1;
     while (next < SIZE_COUNT - 1 && systemSizes[next].size < size) next++;
@@ -511,7 +525,7 @@ static double wantedAdvance(const Face *face, unsigned character, double size, d
     double part = (systemSizes[next - 1].part * (1 - along) + systemSizes[next].part * along) / 1000, more = (systemSizes[next - 1].more * (1 - along) + systemSizes[next].more * along) / 10000;
     if (!isKnown) return own + more - part * 0.02;
     int letter = (int)character - ' ';
-    return widthIn(systemWidths[0], 6, face->weight, letter) * (1 - part) + widthIn(systemWidths[1], 6, face->weight, letter) * part + more;
+    return widthIn(systemWidths[0], 6, face->weight & WEIGHT_MASK, letter) * (1 - part) + widthIn(systemWidths[1], 6, face->weight & WEIGHT_MASK, letter) * part + more;
 }
 
 static double kerning(const Face *face, unsigned left, unsigned right) {
