@@ -64,6 +64,11 @@ int strncmp(const char *left, const char *right, size_t limit) {
     for (; limit--; left++, right++) if (*left != *right || !*left) return (uint8_t)*left - (uint8_t)*right;
     return 0;
 }
+int strncasecmp(const char *left, const char *right, size_t count) {
+    int difference = 0;
+    for (; count && !(difference = tolower((unsigned char)*left) - tolower((unsigned char)*right)) && *left; count--) { left++; right++; }
+    return difference;
+}
 int strcasecmp(const char *left, const char *right) {
     while (*left && tolower(*left) == tolower(*right)) { left++; right++; }
     return tolower((uint8_t)*left) - tolower((uint8_t)*right);

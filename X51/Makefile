@@ -146,6 +146,15 @@ $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o: $(KERNEL_BUILD)/%.o: Strata
 $(BUILD)/Programs/% $(BUILD)/Apps/%: LINK_PROGRAM = $(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) $<
 $(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK_PROGRAM)
+# The agent has its parts in a folder of its own.
+AGENT_OBJECTS := $(patsubst Agent/%.c,$(BUILD)/Agent/%.o,$(wildcard Agent/*.c))
+$(BUILD)/Agent/%.o: Agent/%.c Agent/Agent.h $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Programs/agent.o: PROGRAM_FLAGS += -IAgent
+$(BUILD)/Programs/agent.o: Agent/Agent.h
+$(BUILD)/Programs/agent: $(BUILD)/Programs/agent.o $(AGENT_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld

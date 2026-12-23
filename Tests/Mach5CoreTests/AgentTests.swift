@@ -84,7 +84,7 @@ final class AgentTests: DesktopTestCase {
         let requests = server.requests
         XCTAssertEqual(requests.count, 4)
         XCTAssertEqual(requests[0]["model"] as? String, "small")
-        XCTAssertEqual((requests[0]["tools"] as? [JSON])?.count, 6)
+        XCTAssertEqual((requests[0]["tools"] as? [JSON])?.count, 11)
         let first = try XCTUnwrap(requests[0]["messages"] as? [JSON])
         XCTAssertEqual(first.map { $0["role"] as? String }, ["system", "user"])
         XCTAssertEqual(first[1]["content"] as? String, "Do \"it\"")
@@ -273,5 +273,266 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(results[0]["tool_use_id"] as? String, "toolu_1")
         XCTAssertNotNil(results[0]["cache_control"])
         XCTAssertNotNil((request["tools"] as? [JSON])?[0]["input_schema"])
+    }
+
+    /// Runs the agent once with these replies; what it showed, and the results of the last request.
+    private func run(_ computer: Mach5Computer, _ replies: [ModelServer.Reply], options: String = "--yes", request: String = "go") throws -> (shown: String, results: [String], server: ModelServer) {
+        let server = try ModelServer(replies)
+        let shown = try outputInTime(of: "agent \(options) -a http://10.0.51.1:\(server.server.port)/v1 -p '\(request)'; echo \"status $?\"", computer)
+        return (shown, toolResults(server.requests.last ?? [:]), server)
+    }
+
+    func testItSearches() throws {
+        let computer = try start()
+        let files: [(String, String)] = [("src/a.c", "int main(void) {\n    return answer(42);\n}\n"), ("src/deep/b.h", "int answer(int);\n// Gr\u{f6}\u{df}e\n"), ("notes.md", "ANSWER: yes\nfoo-12\nfoo-x\n"),
+                                         ("build/out.c", "answer\n"), ("src/keep.log", "answer\n"), ("src/other.log", "answer\n"), (".gitignore", "build/\n*.log\n!keep.log\n"), (".git/x.c", "answer\n")]
+        func grep(_ pattern: String, _ more: JSON = [:]) -> (String, JSON) { ("grep", ["pattern": pattern].merging(more) { $1 }) }
+        let searches: [(input: (String, JSON), wanted: String)] = [
+            (("glob", ["pattern": "*.{c,h}"]), "src/a.c\nsrc/deep/b.h"), (("glob", ["pattern": "src/*.c"]), "src/a.c"), (("glob", ["pattern": "src/**/?.h"]), "src/deep/b.h"),
+            (("glob", ["pattern": "*.log"]), "src/keep.log"), (("glob", ["pattern": "*.zip"]), "no matches"), (("glob", ["pattern": "*", "path": "none"]), "/Home/w/none does not exist"),
+            (grep("answer"), "src/a.c:2:    return answer(42);\nsrc/deep/b.h:1:int answer(int);\nsrc/keep.log:1:answer"),
+            (grep("^answer", ["case_insensitive": true]), "notes.md:1:ANSWER: yes\nsrc/keep.log:1:answer"), (grep("(?i)^ANSWER$"), "src/keep.log:1:answer"),
+            (grep(#"foo-\d+$"#), "notes.md:2:foo-12"), (grep(#"\bfoo-(\d{2}|[a-y&&]+x)\b"#), "notes.md:2:foo-12"), (grep("(a|b|yes|no)+$", ["glob": "*.md"]), "notes.md:1:ANSWER: yes"),
+            (grep("Gr..e"), "src/deep/b.h:2:// Gr\u{f6}\u{df}e"), (grep("[^a-z ]{3,}", ["path": "src/deep/b.h"]), "no matches"), (grep("(a*)*b*r"), ""),
+            (grep("main", ["context": 1]), "src/a.c:1:int main(void) {\nsrc/a.c-2-    return answer(42);"), (grep("answer", ["max_results": 1]), "src/a.c:2:    return answer(42);\n\u{2026}[truncated at 1 matches; narrow the pattern or path, or raise max_results]"),
+            (grep("a("), "invalid input: bad regex: a ) is missing"), (grep("*"), "invalid input: bad regex: nothing to repeat"), (grep("[z-a]"), "invalid input: bad regex: a range in [] is the wrong way round")
+        ]
+        let (shown, results, _) = try run(computer, [Self.calls(files.map { ("write_file", ["path": $0.0, "content": $0.1]) }), Self.calls(searches.map { ($0.input.0, $0.input.1) }), Self.says("Found.")])
+        XCTAssertTrue(shown.contains("Found."), shown)
+        XCTAssertEqual(results.count, files.count + searches.count)
+        for (search, result) in zip(searches, results.dropFirst(files.count)) where search.input.1["pattern"] as? String != "(a*)*b*r" { XCTAssertEqual(result, search.wanted, "\(search.input)") }
+        // One that others need for ever for.
+        XCTAssertTrue(results[files.count + 14].hasPrefix("src/a.c"), results[files.count + 14])
+    }
+
+    func testPatchesAreForModelsThatKnowThem() throws {
+        let computer = try start()
+        func patch(_ lines: String...) -> (String, JSON) { ("apply_patch", ["patch": (["*** Begin Patch"] + lines + ["*** End Patch"]).joined(separator: "\n")]) }
+        let (_, results, server) = try run(computer, [
+            Self.calls([("write_file", ["path": "a", "content": "one\ntwo  \nthree\nfour\nfive\n"]), ("write_file", ["path": "gone", "content": "x"])]),
+            Self.calls([patch("*** Update File: a", "@@ one", " two", "-three", "+3", "+3.5", " four", "@@", "-five", "*** Add File: sub/new", "+fresh", "+", "*** Delete File: gone"),
+                        patch("*** Update File: a", "*** Move to: b", "@@", "-one", "+1"),
+                        patch("*** Add File: never", "+x", "*** Update File: b", "@@", "-not there"),
+                        patch("*** Update File: none", "@@", "+x"), ("apply_patch", ["patch": "nothing"])]),
+            Self.says("Patched.")
+        ], options: "--yes -m gpt-test")
+        XCTAssertTrue((server.requests[0]["tools"] as? [JSON] ?? []).contains { ($0["function"] as? JSON)?["name"] as? String == "apply_patch" })
+        XCTAssertEqual(Array(results.dropFirst(2)), ["M a\nA sub/new\nD gone", "R a -> b", "b: hunk does not match:\nnot there", "cannot read none: No such file or directory", "patch must start with '*** Begin Patch'"])
+        let files = try outputInTime(of: "cat b sub/new; ls", computer)
+        XCTAssertTrue(files.contains("1\ntwo  \n3\n3.5\nfour\nfresh\n\n") && !files.contains("gone") && !files.contains("never"), files)
+    }
+
+    func testItReadsTheWeb() throws {
+        let computer = try start()
+        let web = try WebServer { path, _, send in
+            func answer(_ status: String, _ kind: String, _ text: String, _ more: String = "X: y") { send(WebServer.head(status, "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)", more) + Data(text.utf8)) }
+            switch path {
+            case "/a/old": answer("302 Found", "text/plain", "", "Location: page?x=1")
+            case "/a/page?x=1": answer("200 OK", "text/html; charset=utf-8", "<!DOCTYPE html><title>T</title><script>if (a<b) no()</script><style>p{}</style><h1>Big &amp; bold</h1>\n<!-- no --><p>One   <b>two</b>&nbsp;&#8364;<br>x &lt; y</p><div></div><div></div><p>end &unknown;</p>")
+            case "/json": answer("200 OK", "application/json", #"{"a":1}"#)
+            case "/picture": answer("200 OK", "image/png", "xx")
+            default: answer("404 Not Found", "text/plain", "")
+            }
+        }
+        let root = "http://10.0.51.1:\(web.port)"
+        let (_, results, _) = try run(computer, [Self.calls(["/a/old", "/json", "/picture", "/none"].map { ("web_fetch", ["url": root + $0]) } + [("web_fetch", ["url": "ftp://x"]), ("web_fetch", ["url": root + "/json", "max_chars": 3])]), Self.says("Read.")])
+        XCTAssertEqual(results, ["\(root)/a/page?x=1 (200)\n\nT\nBig & bold\n\nOne two \u{20ac}\nx < y\n\nend &unknown;", "\(root)/json (200)\n\n{\"a\":1}", "unsupported content type image/png; web_fetch only reads text",
+                                 "HTTP 404 for \(root)/none", "invalid input: only http and https URLs are supported", "\(root)/json (200)\n\n{\"a\n\u{2026}[truncated at 3 characters]"])
+    }
+
+    func testASubAgentHasAConversationOfItsOwn() throws {
+        let computer = try start()
+        let (shown, results, server) = try run(computer, [
+            Self.calls([("task", ["prompt": "Count the files.", "description": "counting"]), ("todo_write", ["todos": [["content": "Count", "status": "completed"], ["content": "Tell", "status": "in_progress"]]]), ("todo_write", ["todos": [["content": "x", "status": "maybe"]]])]),
+            Self.calls([("list_dir", [:]), ("task", ["prompt": "again"])]), Self.says("There are none."), Self.says("None, it says.")
+        ])
+        XCTAssertTrue(shown.contains("None, it says.") && !shown.contains("There are none."), shown)
+        let own = try XCTUnwrap(server.requests[1]["messages"] as? [JSON])
+        XCTAssertEqual(own.count, 2)
+        XCTAssertEqual(own[1]["content"] as? String, "Count the files.")
+        XCTAssertFalse((server.requests[1]["tools"] as? [JSON] ?? []).contains { ($0["function"] as? JSON)?["name"] as? String == "task" })
+        XCTAssertEqual(toolResults(server.requests[2]), ["(the folder is empty)", "invalid input: unknown tool `task`"])
+        XCTAssertTrue(results[0].hasPrefix("There are none.\n\n[sub-agent: 2 turn(s), 2 tool call(s)"), results[0])
+        XCTAssertEqual(results[1], "todo list (1/2 done):\n[x] Count\n[~] Tell")
+        XCTAssertTrue(results[2].contains("unknown status"), results[2])
+    }
+
+    func testAConversationGoesOnAndCanBeTakenBack() throws {
+        let server = try ModelServer([
+            Self.calls([("write_file", ["path": "a", "content": "first\n"])]), Self.says("Written once."),
+            Self.calls([("edit_file", ["path": "a", "old_string": "first", "new_string": "second"]), ("write_file", ["path": "b", "content": "new"])]), Self.says("Changed."),
+            Self.calls([("edit_file", ["path": "a", "old_string": "first", "new_string": "third"])]), Self.says("Changed again."),
+            Self.says("I remember.")
+        ])
+        let computer = try start(), agent = "agent --yes -a http://10.0.51.1:\(server.server.port)/v1\n"
+        func say(_ words: String, _ wanted: String) throws { computer.console.type(words + "\n"); try wait(for: wanted, computer) }
+        computer.console.type(agent)
+        try wait(for: "\n> ", computer)
+        try say("one", "Written once.")
+        try say("two", "Changed.")
+        try say("/diff", "second")
+        try say("/rewind", "2. two  (2 files changed)")
+        try say("/retry", "Changed again.")
+        // Before it was sent again, all that it had done was undone.
+        let third = try XCTUnwrap(server.requests[4]["messages"] as? [JSON])
+        XCTAssertEqual(third.map { $0["role"] as? String }, ["system", "user", "assistant", "tool", "assistant", "user"])
+        XCTAssertEqual(third.last?["content"] as? String, "two")
+        try say("/undo", "restored /Home/w/a")
+        try say("/plan", "plan mode is on")
+        try say("# always be brief", "noted in /Home/w/AGENTS.md")
+        try say("/context", "last request")
+        try say("/history ON", "one")
+        try say("/export talk.md", "exported the conversation")
+        try say("/nonsense", "unknown command")
+        computer.console.type("/quit\n")
+        let files = try outputInTime(of: "cat a; ls; cat AGENTS.md", computer)
+        XCTAssertTrue(files.contains("first\n") && !files.contains("b\n") && files.contains("- always be brief"), files)
+        XCTAssertTrue(try outputInTime(of: "cat talk.md", computer).contains("## You\n\none\n\n**Tool: `write_file`**"))
+        // Another time it goes on with it.
+        computer.console.type(agent)
+        try wait(for: "Changed again.", computer)
+        try say("three", "I remember.")
+        computer.console.type("/quit\n")
+        let last = try XCTUnwrap(server.requests.last?["messages"] as? [JSON])
+        XCTAssertEqual(last.filter { $0["role"] as? String == "user" }.compactMap { $0["content"] as? String }, ["one", "two", "three"])
+        XCTAssertTrue((last[0]["content"] as? String)?.contains("always be brief") == true)
+        XCTAssertEqual(try outputInTime(of: "ls $HOME/.agentiloop/sessions", computer).components(separatedBy: ".json").count, 2)
+    }
+
+    func testFilesCommandsAndHooksOfTheUsers() throws {
+        let computer = try start()
+        let hooks = #"{"hooks":{"PreToolUse":[{"matcher":"bash","command":"cat > told; echo not that >&2; exit 2"}],"PostToolUse":[{"matcher":"write_*","command":"echo looked at $AGENTILOOP_TOOL; exit 2"}],"Stop":[{"command":"echo over > ended"}]}}"#
+        _ = try run(computer, [Self.calls([("write_file", ["path": ".agentiloop/hooks.json", "content": hooks]), ("write_file", ["path": ".agentiloop/commands/look.md", "content": "# Look\nLook at $1, then $ARGUMENTS."]),
+                                           ("write_file", ["path": "more.md", "content": "Imported."]), ("write_file", ["path": "CLAUDE.md", "content": "Be kind.\n@more.md\n"]), ("write_file", ["path": "x.txt", "content": "alpha\nbeta"])]), Self.says("Ready.")])
+        _ = try outputInTime(of: "printf 'ab' > p.png || echo -n ab > p.png", computer)
+        let server = try ModelServer([Self.calls([("bash", ["command": "echo hi"]), ("write_file", ["path": "y", "content": "z"])]), Self.says("Looked.")])
+        computer.console.type("agent --new --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
+        try wait(for: "\n> ", computer)
+        computer.console.type("/look @x.txt @p.png\n")
+        try wait(for: "Looked.", computer)
+        computer.console.type("/quit\n")
+        let messages = try XCTUnwrap(server.requests[0]["messages"] as? [JSON]), parts = try XCTUnwrap(messages[1]["content"] as? [JSON])
+        XCTAssertEqual(parts[0]["text"] as? String, "# Look\nLook at @x.txt, then @x.txt @p.png.\n\n<file path=\"x.txt\">\n   1\talpha\n   2\tbeta\n</file>")
+        XCTAssertEqual((parts[1]["image_url"] as? JSON)?["url"] as? String, "data:image/png;base64,YWI=")
+        XCTAssertTrue((messages[0]["content"] as? String)?.contains("Be kind.\n[imported from /Home/w/more.md]\nImported.") == true)
+        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: blocked by a PreToolUse hook: not that", "wrote 1 bytes to y\n\n[PostToolUse hook `echo looked at $AGENTILOOP_TOOL; exit 2`]: looked at write_file"])
+        let told = try outputInTime(of: "cat told ended", computer)
+        XCTAssertTrue(told.contains(#"{"event":"PreToolUse","cwd":"/Home/w","tool":"bash","input":{"command":"echo hi"}}"#) && told.contains("over"), told)
+    }
+
+    func testToolsOfOtherServers() throws {
+        let web = try WebServer { path, body, send in
+            let asked = (try? JSONSerialization.jsonObject(with: body)) as? JSON ?? [:], method = asked["method"] as? String ?? ""
+            let results: [String: JSON] = ["initialize": ["serverInfo": ["name": "Web", "version": "2"], "capabilities": ["tools": [:] as JSON]],
+                                           "tools/list": ["tools": [["name": "add", "description": "Adds.", "inputSchema": ["type": "object", "properties": ["a": ["type": "integer"]]], "annotations": ["readOnlyHint": true]] as JSON]],
+                                           "tools/call": ["content": [["type": "text", "text": "it is \(((asked["params"] as? JSON)?["arguments"] as? JSON)?["a"] ?? "?")"]]]]
+            guard let result = results[method], let identifier = asked["id"] else { send(WebServer.head("202 Accepted", "Content-Length: 0")); return }
+            let text = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: \(Self.json(["jsonrpc": "2.0", "id": identifier, "result": result]))\n\n"
+            send(WebServer.head("200 OK", "Content-Type: text/event-stream", "Mcp-Session-Id: s1", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let script = """
+        while read line; do case "$line" in
+        *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"Shell"},"capabilities":{"tools":{},"prompts":{}}}}';;
+        *tools/list*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"say.hi"},{"name":"hello","description":"Says hello."}]}}';;
+        *prompts/list*) echo '{"jsonrpc":"2.0","id":3,"result":{"prompts":[{"name":"ask","arguments":[{"name":"what","required":true}]}]}}';;
+        *tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/message"}'; echo '{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"no hello"}]}}';;
+        esac; done
+        """
+        let settings = Self.json(["mcpServers": ["shell": ["command": "sh", "args": ["${SCRIPT:-server.sh}"]] as JSON, "web": ["url": "http://10.0.51.1:\(web.port)/mcp"], "far": ["url": "http://example.com/mcp"], "off": ["command": "x", "disabled": true] as JSON]])
+        let computer = try start()
+        _ = try run(computer, [Self.calls([("write_file", ["path": "server.sh", "content": script]), ("write_file", ["path": ".mcp.json", "content": settings])]), Self.says("Ready.")])
+        let (shown, results, server) = try run(computer, [Self.calls([("mcp_shell_hello", [:]), ("mcp_web_add", ["a": 7])]), Self.says("Used.")], options: "--allow-tool 'mcp_*'")
+        XCTAssertTrue(shown.contains("Used.") && shown.contains("far") && shown.contains("plain HTTP is only allowed"), shown)
+        let names = (server.requests[0]["tools"] as? [JSON] ?? []).compactMap { ($0["function"] as? JSON)?["name"] as? String }.filter { $0.hasPrefix("mcp") }
+        XCTAssertEqual(names.sorted(), ["mcp_shell_hello", "mcp_web_add"])
+        XCTAssertEqual(results, ["no hello", "it is 7"])
+        XCTAssertFalse(try outputInTime(of: "ps", computer).contains("server.sh"), "the server goes on")
+    }
+
+    func testWhatOtherProgramsAskItFor() throws {
+        let computer = try start()
+        let (text, _, _) = try run(computer, [Self.calls([("list_dir", [:])]), Self.says("The end.", tokens: 11)], options: "--json")
+        let line = try XCTUnwrap(text.components(separatedBy: "\n").first { $0.hasPrefix("{") }), result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON)
+        XCTAssertEqual(result["result"] as? String, "The end.")
+        XCTAssertEqual(result["is_error"] as? Bool, false)
+        XCTAssertEqual((result["usage"] as? JSON)?["requests"] as? Int, 2)
+        let (events, _, _) = try run(computer, [Self.calls([("bash", ["command": "echo x"])]), Self.says("Done.")], options: "--stream-json --deny-tool bash --yes")
+        let kinds = events.components(separatedBy: "\n").compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? JSON)?["type"] as? String }
+        XCTAssertEqual(kinds, ["turn", "tool_call", "tool_result", "text_delta", "turn", "text", "done", "result"], events)
+        XCTAssertTrue(events.contains("permission denied: user declined `bash`"), events)
+        let planned = try run(computer, [Self.calls([("write_file", ["path": "z", "content": ""])]), Self.says("A plan.")], options: "--yes --plan")
+        XCTAssertTrue(planned.results[0].contains("plan mode is on"), "\(planned.results)")
+        let limited = try run(computer, [Self.calls([("list_dir", [:])])], options: "--max-turns 1")
+        XCTAssertTrue(limited.shown.contains("stopped after 1 turns") && limited.shown.contains("status 1"), limited.shown)
+    }
+
+    func testSettingItUpTriesWhetherItWorks() throws {
+        let server = try ModelServer(models: #"{"data":[{"id":"small"},{"id":"large"}]}"#, [Self.says("Hello.")])
+        let computer = try start()
+        computer.console.type("agent --setup\n")
+        func answer(_ question: String, _ words: String) throws { try wait(for: question, computer); computer.console.type(words + "\n") }
+        try answer("Choice [1]: ", "1")
+        try answer("Address [", "http://10.0.51.1:1/v1")
+        try answer("does not show): ", "")
+        try answer("Try again?", "y")
+        try answer("Choice [1]: ", "1")
+        try answer("Address [", "http://10.0.51.1:\(server.server.port)/v1")
+        try answer("does not show): ", "secret")
+        try answer("Model [small]: ", "2")
+        try wait(for: "Kept in", computer)
+        XCTAssertTrue(try outputInTime(of: "agent hello there", computer).contains("Hello."))
+        XCTAssertEqual(server.requests[0]["model"] as? String, "large")
+        XCTAssertEqual((server.requests[0]["messages"] as? [JSON])?.last?["content"] as? String, "hello there")
+        XCTAssertTrue(try outputInTime(of: "agent --reset --yes; ls -a $HOME", computer).contains("as new"))
+        XCTAssertFalse(try outputInTime(of: "ls -a $HOME", computer).contains(".agentiloop"))
+    }
+
+    /// The older kind of server, whose answers all come on one connection that stays open.
+    func testAServerWithAStreamOfEvents() throws {
+        let lock = NSLock()
+        var waiting: [String] = []
+        let web = try WebServer { path, body, send in
+            if path == "/mcp/sse" {
+                send(WebServer.head("200 OK", "Content-Type: text/event-stream", "Transfer-Encoding: chunked"))
+                func event(_ text: String) { send(Data("\(String(text.utf8.count, radix: 16))\r\n\(text)\r\n".utf8)) }
+                event("event: endpoint\ndata: /mcp/messages?s=1\n\n")
+                for _ in 0..<1000 {
+                    for text in lock.withLock({ defer { waiting = [] }; return waiting }) { event("event: message\ndata: \(text)\n\n") }
+                    usleep(10_000)
+                }
+                return
+            }
+            let asked = (try? JSONSerialization.jsonObject(with: body)) as? JSON ?? [:], method = asked["method"] as? String ?? ""
+            let results: [String: JSON] = ["initialize": ["capabilities": ["tools": [:] as JSON, "resources": [:] as JSON]], "tools/list": ["tools": [["name": "old"]]],
+                                           "resources/list": ["resources": [["uri": "note://1", "name": "Note"]]], "resources/read": ["contents": [["text": "What is in it."]]],
+                                           "tools/call": ["content": [["type": "image", "data": "abcd", "mimeType": "image/png"]]]]
+            if path == "/mcp/messages?s=1", let result = results[method], let identifier = asked["id"] { lock.withLock { waiting.append(Self.json(["jsonrpc": "2.0", "id": identifier, "result": result])) } }
+            send(WebServer.head("202 Accepted", "Content-Length: 0"))
+        }
+        let computer = try start()
+        _ = try run(computer, [Self.calls([("write_file", ["path": ".mcp.json", "content": Self.json(["mcpServers": ["old": ["url": "http://10.0.51.1:\(web.port)/mcp/sse"]]])])]), Self.says("Ready.")])
+        let (shown, results, _) = try run(computer, [Self.calls([("mcp_old_old", [:]), ("mcp_read_resource", ["server": "old", "uri": "note://1"])]), Self.says("Used.")])
+        XCTAssertEqual(results, ["[image: image/png, 4 bytes base64]", "What is in it."], shown)
+    }
+
+    func testItsCommandsOnTheWholeScreen() throws {
+        let server = try ModelServer([Self.calls([("write_file", ["path": "/Home/w/a", "content": "x\n"])]), Self.says("Written.")])
+        let computer = try start()
+        _ = try outputInTime(of: "chmod 777 /Home/w", computer)
+        func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<80 { try step(computer) } }
+        try type("agent --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
+        for _ in 0..<200 { try step(computer) }
+        try type("write\n")
+        try wait(until: { server.requests.count == 2 }, computer)
+        for _ in 0..<100 { try step(computer) }
+        for command in ["/diff", "/status", "/context", "/help", "/copy", "/plan", "/rewind 1"] { try type(command + "\n") }
+        try type("/setup\n")
+        try type("9\n")
+        try type("/quit\n")
+        try type("echo back\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertFalse(try outputInTime(of: "ls /Home/w", computer).contains("a\n"))
+        XCTAssertEqual(try outputInTime(of: "cat /Home/.desktop/Clipboard", computer).contains("Written."), true)
+        XCTAssertTrue(try outputInTime(of: "cat /Home/.desktop/Terminals/1", computer).contains("\nback\n"))
     }
 }

@@ -11,6 +11,7 @@ size_t strnlen(const char *text, size_t limit);
 int strcmp(const char *left, const char *right);
 int strncmp(const char *left, const char *right, size_t limit);
 int strcasecmp(const char *left, const char *right);
+int strncasecmp(const char *left, const char *right, size_t count);
 char *strcpy(char *destination, const char *source);
 char *strncpy(char *destination, const char *source, size_t limit);
 char *strcat(char *destination, const char *source);

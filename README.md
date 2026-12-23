@@ -147,18 +147,30 @@ The Terminal knows xterm's codes: a second screen for programs that want all of 
 
 ### The agent
 
-`agent` is AgentiLoop, an AI agent for the Terminal, written anew in C (`X51/Programs/agent.c`). You say what you want; a language model reads and changes X51's files and runs commands with X51's shell to get it done. It asks before it changes anything or runs a command.
+`agent` is AgentiLoop, an AI agent for the Terminal, written anew in C (`X51/Programs/agent.c` and `X51/Agent`). You say what you want; a language model reads and changes X51's files and runs commands with X51's shell to get it done. It asks before it changes anything or runs a command.
 
 ```sh
 agent --setup                                   # where the model is; kept in ~/.agentiloop/env
 agent                                           # a conversation; /help tells more
 agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
-agent --yes -p "count the lines of my notes"    # one request, without questions
+agent --yes "count the lines of my notes"       # one request, without questions
 ```
 
 A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted.
 
-It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks and sub-agents.
+It talks to Anthropic's Messages API, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
+
+* **Tools:** `read_file`, `write_file`, `edit_file`, `list_dir`, `change_dir`, `glob`, `grep`, `bash`, `web_fetch`, `todo_write`, and `task`, which gives a piece of work to a sub-agent with a conversation of its own. GPT models also have `apply_patch`.
+* **Sessions:** every conversation is kept in `~/.agentiloop/sessions`. `agent` goes on with the last one of the folder it is started in, `agent --new` begins another; `/sessions`, `/resume`, `/export`.
+* **Taking back:** `/undo`, `/retry`, `/rewind` and `/diff` know what the file tools have changed, but not what commands have.
+* **Plan mode:** `/plan` or `--plan`: it changes nothing and says what it would do.
+* **Your own:** `AGENTS.md` or `CLAUDE.md` for instructions (`# a note` adds to it), `.agentiloop/commands/NAME.md` for commands, `.agentiloop/hooks.json` for programs that run around tools, `@FILE` in a request to send a file, folder or picture with it.
+* **MCP servers:** `~/.agentiloop/mcp.json` and the folder's `.mcp.json`; programs of X51, or servers on the network. On this Mac they are at `10.0.51.1`.
+* **For scripts:** `--json` and `--stream-json`, `--allow-tool` and `--deny-tool`; `agent --help` lists all options.
+
+A folder's hooks and MCP servers are programs that run as soon as `agent` works there: look at them first if the folder is not yours.
+
+Left out: signing in with a Claude or ChatGPT subscription.
 
 In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 
