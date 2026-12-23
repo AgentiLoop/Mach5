@@ -954,7 +954,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     window->style = message->detail & 0xFFFF;
     strlcpy(window->title, message->text, sizeof window->title);
     window->phaseStart = x51Milliseconds();
-    if (isBare(window) || !systemSettings.hasMovement) window->phase = PhaseSteady;   // it makes its own entrance
+    if (isBare(window) || window->style & WindowStyleAtOnce || !systemSettings.hasMovement) window->phase = PhaseSteady;   // it makes its own entrance
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
         releaseSurface(&window->contents);

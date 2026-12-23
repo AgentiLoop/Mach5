@@ -63,6 +63,9 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private var width = 0, height = 0, scale = 1    // in points, and pixels to one in the picture
     private var observations: [NSKeyValueObservation] = []
     private var timer: Timer?
+    /// A new page is black: until it has drawn something, and its window has finished opening.
+    private enum Showing { case nothing, fading, page }
+    private var showing = Showing.nothing, hasPainted = false, isInSight = false
     private var isPhotographing = false, quietTurns = 0, turns = 0
     private var pointer = (x: 0, y: 0), eventNumber = 0
     private var answer: ((Bool) -> Void)?
@@ -168,9 +171,11 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             Int(Int16(truncatingIfNeeded: Int(message.body[message.body.startIndex + offset]) << 8 | Int(message.body[message.body.startIndex + offset + 1])))
         }
         let covers = stride(from: 0, to: numbers.count - 3, by: 4).map { CGRect(x: numbers[$0], y: numbers[$0 + 1], width: numbers[$0 + 2], height: numbers[$0 + 3]) }
-        let isInSight = message.width != 0, page = CGRect(x: 0, y: 0, width: width * scale, height: height * scale)
+        isInSight = message.width != 0
+        let page = CGRect(x: 0, y: 0, width: width * scale, height: height * scale)
         pane.setPlace(CGPoint(x: message.x, y: message.y), inSight: isInSight ? PagePane.parts(of: page, without: covers) : [],
                       isWhole: isInSight && message.height == 0, cornerRadius: Double(message.value))
+        showIfReady()
         photograph()
     }
 
@@ -253,10 +258,25 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     // MARK: Pictures
 
+    private func notePaint() { hasPainted = true; showIfReady() }
+
+    private func showIfReady() {
+        guard showing == .nothing, hasPainted else { return }
+        guard let pane else { showing = .page; return }
+        guard isInSight else { return }
+        showing = .fading
+        pane.fadeIn { [weak self] in
+            guard let self else { return }
+            showing = .page
+            turns = Self.turnsWhileWhole - 1    // X51 has only black so far
+            photograph()
+        }
+    }
+
     /// Several times a second while things change, less often while they do not or X51's picture
     /// is behind the page itself.
     private func photograph() {
-        guard let web, !isPhotographing else { return }
+        guard let web, showing == .page, !isPhotographing else { return }
         turns += 1
         guard pane?.isWhole != true || turns % Self.turnsWhileWhole == 0 else { return }
         quietTurns += 1
@@ -299,6 +319,16 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         decisionHandler(response.canShowMIMEType ? .allow : .download)
     }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard !hasPainted else { return }
+        webView.callAsyncJavaScript(PageScripts.firstPaint, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            if case .success = result { self?.notePaint() }
+        }
+    }
+
+    /// Also for a page with nothing in it.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { notePaint() }
 
     /// What wants a window of its own opens in this one.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

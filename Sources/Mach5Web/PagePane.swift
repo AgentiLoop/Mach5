@@ -36,12 +36,15 @@ public final class PagePane: NSView {
     private(set) var inSight: [CGRect] = []     // in the page
     /// Nothing of the page is hidden, so that X51's own picture of it is hardly seen.
     private(set) var isWhole = false
+    private static let fadeSeconds = 0.3
 
     init(_ web: PageView) {
         self.web = web
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
+        layer?.backgroundColor = CGColor(gray: 0, alpha: 1)
+        web.alphaValue = 0
         layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         layer?.mask = CAShapeLayer()
         addSubview(web)
@@ -78,6 +81,14 @@ public final class PagePane: NSView {
         (layer?.mask as? CAShapeLayer)?.path = path
         layer?.cornerRadius = cornerRadius * unit
         CATransaction.commit()
+    }
+
+    /// The page is black until this brings it up.
+    func fadeIn(_ whenDone: @escaping () -> Void) {
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Self.fadeSeconds
+            web.animator().alphaValue = 1
+        }, completionHandler: whenDone)
     }
 
     /// Whether the page itself is what is seen at a place in the glass.

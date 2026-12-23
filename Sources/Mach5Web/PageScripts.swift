@@ -3,6 +3,13 @@ enum PageScripts {
     /// A drag of this Mac's would take the mouse away from X51 with its button still down.
     static let noDrags = "addEventListener('dragstart', event => event.preventDefault(), true)"
 
+    /// Ends once the page has drawn something of its own.
+    static let firstPaint = """
+        await new Promise(done => new PerformanceObserver(list => {
+          if (list.getEntriesByName('first-contentful-paint').length) requestAnimationFrame(() => done());
+        }).observe({ type: 'paint', buffered: true }))
+        """
+
     /// Pop-up menus (`<select>`) drawn inside the page. WebKit would show a native Mac menu
     /// beside a window that is on no screen, where the guest can neither see nor click it.
     ///

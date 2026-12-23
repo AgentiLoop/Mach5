@@ -69,7 +69,8 @@ enum WindowStyle {
     WindowStyleAttached = 8,    // a menu hanging from another one until it is torn off
     WindowStylePanel = 16,      // bare contents above the windows, never with the focus; what is clear in them
                                 // (alpha under WINDOW_SOLID) lets the pointer through
-    WindowStyleDesktop = 32     // bare contents over the whole screen, below every window; can have the focus
+    WindowStyleDesktop = 32,    // bare contents over the whole screen, below every window; can have the focus
+    WindowStyleAtOnce = 64      // opens in one step instead of growing, which takes long for a large picture
 };
 // A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.
 

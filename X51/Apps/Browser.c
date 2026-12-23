@@ -59,6 +59,7 @@ static void typeInField(uint32_t usage, uint32_t modifiers) {
 // MARK: - Showing it
 
 static Rectangle arrived;               // the part of the page that is new in the window
+static int hasPicture;                  // the page has been seen; until then it is black
 
 static void takePicture(int isWhole) {
     int scale = window->surface.scale;
@@ -69,7 +70,7 @@ static void takePicture(int isWhole) {
 static void drawBrowser(Window *shown) {
     Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
     if (shown->needsEverything) {
-        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, 0xFFF6F8FB);
+        fill(&shown->surface, 0, TOOLBAR_HEIGHT, shown->width, shown->height - TOOLBAR_HEIGHT, page < 0 || hasPicture ? 0xFFF6F8FB : 0xFF000000);
         if (page < 0) drawText(&textFont, &shown->surface, 24, TOOLBAR_HEIGHT + 24, "No more pages can be opened on this computer.", COLOR_EDGE);
         takePicture(1);
     } else {
@@ -227,6 +228,7 @@ static void hearPage(const struct X51WebMessage *message) {
     case X51WebPictureReady: if (window->isOpen) takePicture(0); break;
     case X51WebPictureTaken:
         if (message->width) {
+            hasPicture = 1;
             int scale = window->surface.scale, left = message->x / scale, top = message->y / scale;
             int right = (message->x + message->width + scale - 1) / scale, bottom = (message->y + message->height + scale - 1) / scale;
             arrived = unionOf(arrived, (Rectangle){ left, top + TOOLBAR_HEIGHT, right - left, bottom - top });
@@ -318,7 +320,7 @@ int main(int count, char **arguments) {
     startApplication("Browser");
     struct X51DisplayInformation display = readDisplay();
     int width = (int)display.width * 3 / 4, height = (int)display.height * 3 / 4;
-    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable);
+    window = createWindow("Browser", width < 1600 ? width : 1600, height < 1100 ? height : 1100, WindowStyleResizable | WindowStyleAtOnce);
     window->smallestWidth = 360;
     window->smallestHeight = 240;
     window->draw = drawBrowser;

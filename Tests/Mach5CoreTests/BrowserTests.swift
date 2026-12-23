@@ -162,6 +162,7 @@ final class BrowserTests: DesktopTestCase {
                 case "/other": ("text/html", Data("<title>Other page</title>".utf8))
                 default: ("text/html; charset=utf-8", Data(Self.page.utf8))
                 }
+                if path == "/slow" { Thread.sleep(forTimeInterval: 4) }
                 let head = Data("HTTP/1.1 200 OK\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
                 connection.send(content: head + body, completion: .contentProcessed { _ in connection.cancel() })
             }
@@ -328,6 +329,32 @@ final class BrowserTests: DesktopTestCase {
         } }
     }
 
+    /// The window opens black; the page comes up once it has something to show.
+    func testAPageIsBlackUntilItHasDrawnSomething() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let glass = Glass(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let window = NSWindow(contentRect: glass.frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = glass
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let computer = try startedComputer()
+        WebPages.attach(to: computer.porthole, glass: glass, remembersVisits: false)
+        try startBrowser(address + "slow", computer)
+        try letPass(1, computer)
+        let shown = try browser(computer), pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        func colors() -> Set<UInt8> { Set(part(picture(computer), x: shown.x + 20, y: shown.y + toolbar + 20, width: 200, height: 200).enumerated().filter { $0.offset % 4 != 0 }.map(\.element)) }
+        XCTAssertFalse(pane.inSight.isEmpty)
+        XCTAssertEqual(pane.web.alphaValue, 0)
+        XCTAssertEqual(colors(), [0], "X51's picture is not black")
+        try wait("the page did not come up", computer) { pane.web.alphaValue == 1 }
+        try wait("X51 has no picture", computer) { colors().count > 1 }
+        try press(0x1A, command: true, computer)
+        try wait("the page is still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
+    }
+
     /// At half the size, so that a mistake in the scale shows.
     func testThePageIsInTheGlassWhereX51HasIt() throws {
         _ = NSApplication.shared
@@ -345,6 +372,7 @@ final class BrowserTests: DesktopTestCase {
         func waitFor(_ title: String) throws { try wait("no window \(title)", computer) { try self.windows(computer).contains { $0.title == title } } }
         try waitFor("Start")
         let shown = try browser(computer), pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        try wait("the page did not come up", computer) { pane.web.alphaValue == 1 }
         func wantedFrame(_ window: ListedWindow) -> NSRect {
             NSRect(x: Double(window.x) / 2, y: 400 - Double(window.bottom) / 2, width: Double(window.width) / 2, height: Double(window.height - toolbar) / 2)
         }
