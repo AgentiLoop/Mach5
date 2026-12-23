@@ -15,7 +15,7 @@ typedef struct {
     double width, height;       // of the window
     Item *items;
     int count, isMeasuring, pendingCount, refitDepth;
-    int level, isInContext, isFixed;    // for the items that follow
+    int isFixed;                // for the items that follow
     Given given;                // for the next block
     // The number or dot of a list's item, until its first line is there.
     struct { const char *text; const Style *style; double right; Node *node; } marker;

@@ -109,17 +109,16 @@ typedef struct { int left, top, right, bottom; double radius; } Area;      // in
 
 // With a `tint` it is only where that color is to be seen, and how much of it.
 // The picture at a place in pixels, inside of `area`, and again and again beside itself or below if it repeats.
-static void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, Area area, unsigned repeat, double opacity, uint32_t tint) {
+static void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, Area area, unsigned repeat, uint32_t tint) {
     int left = area.left > window.left ? area.left : window.left, right = area.right < window.right ? area.right : window.right;
     int top = area.top > window.top ? area.top : window.top, bottom = area.bottom < window.bottom ? area.bottom : window.bottom;
-    if (width < 1 || height < 1 || opacity <= 0) return;
+    if (width < 1 || height < 1) return;
     if (!(repeat & 1)) { if (x > left) left = x; if (x + (int64_t)width < right) right = x + width; }
     if (!(repeat & 2)) { if (y > top) top = y; if (y + (int64_t)height < bottom) bottom = y + height; }
     if (left >= right || top >= bottom) return;
     const uint32_t *pixels = pixelsFor(image, width, height, picture->scale);
     const Bitmap *bitmap = &image->bitmap;
     if (!pixels && !bitmap->pixels) return;
-    uint32_t strength = opacity >= 1 ? 256 : (uint32_t)(opacity * 256);
     double radius = area.radius, most = (area.right - area.left < area.bottom - area.top ? area.right - area.left : area.bottom - area.top) / 2.0;
     if (radius > most) radius = most;
     for (int row = top; row < bottom; row++) {
@@ -128,7 +127,7 @@ static void drawImage(const Picture *picture, Image *image, int x, int y, int wi
         const uint32_t *line = pixels ? pixels + (size_t)from * (size_t)width : bitmap->pixels + (size_t)((int64_t)from * bitmap->rows / height) * (size_t)bitmap->columns;
         int isRound = radius >= 1 && (row < area.top + radius || row >= area.bottom - radius);
         for (int place = left; place < right; place++) {
-            uint32_t color = pixels ? line[column] : line[(int64_t)column * bitmap->columns / width], part = strength;
+            uint32_t color = pixels ? line[column] : line[(int64_t)column * bitmap->columns / width], part = 256;
             if (++column == width) column = 0;
             if (tint) {
                 uint32_t seen = (color >> 24) * (tint >> 24) * part / (255 * 256);
@@ -166,7 +165,7 @@ static void paintImage(const Item *item, double scroll, const Picture *picture) 
     double radius = pixelsOf(style->radius, item->width) - (style->borders[SideLeft].isShown ? style->borders[SideLeft].width : 0);
     Area area = { pixelAt(item->x, scale), pixelAt(item->y - scroll, scale), pixelAt(item->x + item->width, scale), pixelAt(item->y - scroll + item->height, scale), radius * scale };
     int left = pixelAt(x, scale), top = pixelAt(y, scale);
-    drawImage(picture, image, left, top, pixelAt(x + width, scale) - left, pixelAt(y + height, scale) - top, area, 0, style->opacity, 0);
+    drawImage(picture, image, left, top, pixelAt(x + width, scale) - left, pixelAt(y + height, scale) - top, area, 0, 0);
 }
 
 // What is behind an element, or with a `tint` its mask.
@@ -197,12 +196,12 @@ static void paintBackPicture(const Node *node, const Backdrop *backdrop, Image *
     }
     double left = x + pixelsOf(backdrop->place[0], width - size[0]), top = y + pixelsOf(backdrop->place[1], height - size[1]);
     Area area = { pixelAt(x, scale), pixelAt(y, scale), pixelAt(x + width, scale), pixelAt(y + height, scale), pixelsOf(node->style->radius, width) * scale };
-    drawImage(picture, image, pixelAt(left, scale), pixelAt(top, scale), pixelAt(size[0], scale), pixelAt(size[1], scale), area, backdrop->repeat, node->style->opacity, tint);
+    drawImage(picture, image, pixelAt(left, scale), pixelAt(top, scale), pixelAt(size[0], scale), pixelAt(size[1], scale), area, backdrop->repeat, tint);
 }
 
 #define SHADES 512
 // All shades of a gradient whose line is `length` points long, from 0 to `most` of it.
-static void findShades(const Gradient *gradient, double length, double opacity, uint32_t shades[SHADES], double *most) {
+static void findShades(const Gradient *gradient, double length, uint32_t shades[SHADES], double *most) {
     double places[STOP_LIMIT];
     int count = gradient->count;
     for (int index = 0; index < count; index++) {
@@ -231,7 +230,6 @@ static void findShades(const Gradient *gradient, double length, double opacity, 
         double fromAlpha = (from >> 24) * (1 - part), toAlpha = (to >> 24) * part;
         parts[3] = fromAlpha + toAlpha;     // the colors count as much as they are seen
         for (int index = 0; index < 3; index++) parts[index] = parts[3] > 0 ? ((from >> index * 8 & 255) * fromAlpha + (to >> index * 8 & 255) * toAlpha) / parts[3] : 0;
-        parts[3] *= opacity >= 1 ? 1 : opacity < 0 ? 0 : opacity;
         for (int index = 0; index < 4; index++) result |= (uint32_t)(parts[index] + 0.5) << index * 8;
         shades[shade] = result;
     }
@@ -261,7 +259,7 @@ static void paintGradient(const Node *node, double x, double y, double width, do
         acrossY = -cos(angle) / length;
         start = 0.5 - (x + width / 2) * acrossX - (y + height / 2) * acrossY;
     }
-    findShades(gradient, length, node->style->opacity, shades, &most);
+    findShades(gradient, length, shades, &most);
     if (radius > largest) radius = largest;
     for (int row = top > window.top ? top : window.top; row < bottom && row < window.bottom; row++) {
         uint32_t *to = rowAt(picture, row);
@@ -287,13 +285,13 @@ static void paintBackdrop(const Node *node, double x, double y, double width, do
     if (backdrop->gradient && backdrop->isGradientAbove) paintGradient(node, x, y, width, height, picture);
 }
 
-static uint32_t edgeColor(const Style *style, int side) { return faded(style->borders[side].hasColor ? style->borders[side].color : style->color, style->opacity); }
+static uint32_t edgeColor(const Style *style, int side) { return style->borders[side].hasColor ? style->borders[side].color : style->color; }
 
 static void paintBox(const Item *item, double scroll, const Picture *picture) {
     const Style *style = item->style;
     int scale = picture->scale, left = pixelAt(item->x, scale), right = pixelAt(item->x + item->width, scale), top = pixelAt(item->y - scroll, scale), bottom = pixelAt(item->y + item->height - scroll, scale);
     double radius = pixelsOf(style->radius, item->width) * scale;
-    uint32_t background = faded(style->background, style->opacity);
+    uint32_t background = style->background;
     if (item->node->mask) { // only as much of its color is seen as the mask lets through; icons are often made so
         if (background >> 24) paintBackPicture(item->node, style->mask, item->node->mask, item->x, item->y - scroll, item->width, item->height, background, picture);
         return;
@@ -383,9 +381,9 @@ static void paintField(const Item *item, double scroll, const Picture *picture, 
     const Style *style = item->style;
     const Control *control = item->node->control;
     int scale = picture->scale, left = pixelAt(item->x, scale), top = pixelAt(item->y - scroll, scale), right = pixelAt(item->x + item->width, scale), bottom = pixelAt(item->y - scroll + item->height, scale);
-    uint32_t color = faded(style->color, style->opacity);
+    uint32_t color = style->color;
     double y = item->y - scroll, height = fieldLineHeight(style), up = (height + ascentOf(&style->font) - descentOf(&style->font)) / 2;
-    if (control->kind == ControlCheck || control->kind == ControlRadio) { if (style->opacity > 0) paintMark(item, y, control, picture); return; }
+    if (control->kind == ControlCheck || control->kind == ControlRadio) { paintMark(item, y, control, picture); return; }
     if (left > window.left) window.left = left;
     if (top > window.top && control->kind == ControlArea) window.top = top;
     if (right < window.right) window.right = right;
@@ -497,7 +495,7 @@ static void paintRing(const Page *page, double scroll, const Picture *picture) {
 
 static void paintText(const Item *item, double scroll, const Picture *picture) {
     const Style *style = item->style;
-    uint32_t color = faded(style->color, style->opacity);
+    uint32_t color = style->color;
     int scale = picture->scale, baseline = pixelAt(item->y - scroll, scale);
     if (paintedPage->isSelected && item->number >= 0) paintSelection(item, baseline, picture);
     paintLetters(picture, &style->font, style->letterSpacing, item->text, item->length, item->x, baseline, color);
@@ -510,6 +508,85 @@ static void paintText(const Item *item, double scroll, const Picture *picture) {
     if (style->decoration & DECORATION_OVER) fillArea(picture, left, over, right, over + thickness, color);
 }
 
+static double reachOf(const Item *item) { return item->kind == ItemText ? item->style->font.size * 1.5 : 0; }      // how far from its line a text can be seen
+
+static int isSeen(const Item *item, double scroll, const Picture *picture) {
+    double reach = reachOf(item), top = item->isFixed ? 0 : scroll, height = (double)picture->height / picture->scale;
+    return item->kind <= ItemText && !item->style->isHidden && item->y - reach <= top + height && item->y + (item->kind == ItemText ? reach : item->height) >= top;
+}
+
+static void paintItem(const Page *page, const Item *item, double scroll, const Picture *picture) {
+    double top = item->isFixed ? 0 : scroll;
+    int scale = picture->scale;
+    openWindow(picture);
+    if (item->clip) {
+        int left = pixelAt(item->clip->left, scale), right = pixelAt(item->clip->right, scale), upper = pixelAt(item->clip->top - top, scale), lower = pixelAt(item->clip->bottom - top, scale);
+        if (left > 0) window.left = left;
+        if (upper > 0) window.top = upper;
+        if (right < window.right) window.right = right;
+        if (lower < window.bottom) window.bottom = lower;
+    }
+    if (item->kind == ItemText) paintText(item, top, picture); else if (item->kind == ItemImage) paintImage(item, top, picture);
+    else if (item->kind == ItemField) paintField(item, top, picture, item->node == page->focus);
+    else if (item->kind == ItemScroller) fillRound(picture, pixelAt(item->x, scale), pixelAt(item->y - top + 2, scale), pixelAt(item->x + item->width, scale), pixelAt(item->y - top + item->height - 2, scale), 2.5 * scale, 0, 0x80606878);
+    else paintBox(item, top, picture);
+}
+
+// The part of the picture some items are in; 0: they are not in it.
+static int findArea(const Page *page, int first, int end, double scroll, const Picture *picture, Area *area) {
+    double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
+    for (int index = first; index < end; index++) {
+        const Item *item = &page->items[index];
+        if (!isSeen(item, scroll, picture)) continue;
+        double reach = reachOf(item), y = item->y - (item->isFixed ? 0 : scroll);
+        left = fmin(left, item->x - item->lead - reach);
+        right = fmax(right, item->x + item->width + reach);
+        top = fmin(top, y - reach);
+        bottom = fmax(bottom, y + (item->kind == ItemText ? reach : item->height));
+    }
+    int scale = picture->scale;
+    area->left = pixelAt(left, scale) - 1; area->right = pixelAt(right, scale) + 1;
+    area->top = pixelAt(top, scale) - 1; area->bottom = pixelAt(bottom, scale) + 1;
+    if (area->left < 0) area->left = 0;
+    if (area->top < 0) area->top = 0;
+    if (area->right > picture->width) area->right = picture->width;
+    if (area->bottom > picture->height) area->bottom = picture->height;
+    return area->left < area->right && area->top < area->bottom;
+}
+
+#define VEILS_WITHIN 8      // each other; those further in are not seen through
+
+// What is behind a veil is kept while the items are painted over it, and then put back as far as it is
+// seen through them. `veil` is the first that can begin here; gives the first that begins later.
+static int paintItems(const Page *page, int first, int end, int veil, int depth, double scroll, const Picture *picture) {
+    for (int index = first; index < end; index++) {
+        if (veil == page->veilCount || page->veils[veil].first != index) {
+            if (isSeen(&page->items[index], scroll, picture)) paintItem(page, &page->items[index], scroll, picture);
+            continue;
+        }
+        const Veil *one = &page->veils[veil++];
+        uint32_t strength = (uint32_t)(one->opacity * 255 + 0.5);
+        Area area;
+        index = one->end - 1;
+        if (!strength || !findArea(page, one->first, one->end, scroll, picture, &area)) {
+            while (veil < page->veilCount && page->veils[veil].first < one->end) veil++;
+            continue;
+        }
+        int width = area.right - area.left;
+        size_t rowSize = (size_t)width * 4;
+        uint32_t *behind = depth < VEILS_WITHIN ? malloc(rowSize * (size_t)(area.bottom - area.top)) : NULL;
+        if (behind) for (int y = area.top; y < area.bottom; y++) memcpy(behind + (size_t)(y - area.top) * (size_t)width, rowAt(picture, y) + area.left, rowSize);
+        veil = paintItems(page, one->first, one->end, veil, depth + 1, scroll, picture);
+        if (behind) for (int y = area.top; y < area.bottom; y++) {
+            uint32_t *row = rowAt(picture, y) + area.left;
+            const uint32_t *old = behind + (size_t)(y - area.top) * (size_t)width;
+            for (int x = 0; x < width; x++) if (row[x] != old[x]) row[x] = inMemory(mix(inMemory(old[x]), inMemory(row[x]), strength));
+        }
+        free(behind);
+    }
+    return veil;
+}
+
 void paintPage(const Page *page, double scroll, const Picture *picture) {
     double height = (double)picture->height / picture->scale;
     int scale = picture->scale;
@@ -518,23 +595,7 @@ void paintPage(const Page *page, double scroll, const Picture *picture) {
     fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
     if (page->backdrop) paintBackdrop(page->backdrop, 0, -scroll, (double)picture->width / scale, page->height > height ? page->height : height, picture);
-    for (int index = 0; index < page->count; index++) {
-        const Item *item = &page->items[index];
-        double reach = item->kind == ItemText ? item->style->font.size * 1.5 : 0, top = item->isFixed ? 0 : scroll;
-        if (item->kind > ItemText || item->style->isHidden || item->y - reach > top + height || item->y + (item->kind == ItemText ? reach : item->height) < top) continue;
-        openWindow(picture);
-        if (item->clip) {
-            int left = pixelAt(item->clip->left, scale), right = pixelAt(item->clip->right, scale), upper = pixelAt(item->clip->top - top, scale), lower = pixelAt(item->clip->bottom - top, scale);
-            if (left > 0) window.left = left;
-            if (upper > 0) window.top = upper;
-            if (right < window.right) window.right = right;
-            if (lower < window.bottom) window.bottom = lower;
-        }
-        if (item->kind == ItemText) paintText(item, top, picture); else if (item->kind == ItemImage) paintImage(item, top, picture);
-        else if (item->kind == ItemField) paintField(item, top, picture, item->node == page->focus);
-        else if (item->kind == ItemScroller) fillRound(picture, pixelAt(item->x, scale), pixelAt(item->y - top + 2, scale), pixelAt(item->x + item->width, scale), pixelAt(item->y - top + item->height - 2, scale), 2.5 * scale, 0, 0x80606878);
-        else paintBox(item, top, picture);
-    }
+    paintItems(page, 0, page->count, 0, 0, scroll, picture);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
 }
 

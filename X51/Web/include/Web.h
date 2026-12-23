@@ -106,6 +106,7 @@ typedef struct Node {
     double knownHeight;             // of its contents, for heights in percent; negative: not known
     struct Node *wrapper;           // around a text that stands on its own
     struct Clip *clip;              // what is in it is not seen outside of this
+    int layer;                      // what it is drawn with
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
     double density;                 // pixels of that to one of the page
@@ -408,6 +409,8 @@ typedef struct Style {
     enum FloatSide floating;
     unsigned clear;
     int hasLevel, level;            // z-index
+    int isIsolated;                 // the levels of what is in it are only for there
+    int isPassed;                   // pointer-events: none; clicks go to what is behind it
     Length shift[2];                // transform: translate, in percent of its own size
     const char *content;            // of what is generated, as in the sheet
     Length gap[2];                  // between columns, and between rows
@@ -483,13 +486,15 @@ typedef struct Item {
     int isCutLeft, isCutRight;      // it goes on in the line before, or after
     int isPending;                  // an aside that waits for the block it is placed in
     int isFixed;                    // it is placed in the window and does not scroll
-    int level;
     int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
+typedef struct Veil { int first, end; double opacity; } Veil;    // items that are seen through as if they were one picture
 typedef struct Page {
     Item *items;
     int count;
+    Veil *veils;                    // by where they begin; one is in another or beside it
+    int veilCount;
     double width, height;
     uint32_t background;
     Node *backdrop;                 // whose picture is behind all of it, or NULL

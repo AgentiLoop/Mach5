@@ -46,7 +46,7 @@
     X(StrokeDasharray, "stroke-dasharray", ink, 1) X(StrokeDashoffset, "stroke-dashoffset", ink, 1) X(TextAnchor, "text-anchor", ink, 1) \
     X(StopColor, "stop-color", stopColor, 0) X(StopOpacity, "stop-opacity", stopOpacity, 0) X(ClipPath, "clip-path", cut, 0) X(Filter, "filter", filter, 0) \
     X(Mask, "mask", mask, 0) X(MaskImage, "mask-image", mask, 0) X(MaskSize, "mask-size", mask, 0) X(MaskPosition, "mask-position", mask, 0) X(MaskRepeat, "mask-repeat", mask, 0) \
-    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
+    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
     X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
     X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
     X(FlexGrow, "flex-grow", grow, 0) X(FlexShrink, "flex-shrink", shrink, 0) X(FlexBasis, "flex-basis", basis, 0) X(Order, "order", order, 0) \
@@ -1246,6 +1246,8 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyFloat: style->floating = isAmong(value, "left inline-start") ? FloatLeft : isAmong(value, "right inline-end") ? FloatRight : FloatNone; break;
     case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; { double level = strtod(value, NULL); style->level = level > 1e9 ? 1000000000 : level > -1e9 ? (int)level : level < 0 ? -1000000000 : 0; } break;
+    case PropertyIsolation: style->isIsolated = strcmp(value, "isolate") == 0; break;
+    case PropertyPointerEvents: style->isPassed = strcmp(value, "none") == 0; break;
     case PropertyTransform: setShift(style, value); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyStopColor: if (readColor(value, &color)) style->stopColor = color; else if (isSameWord(value, "currentcolor")) style->stopColor = style->color; break;
     case PropertyStopOpacity: style->stopOpacity = readShare(value, 1); break;
@@ -2146,6 +2148,8 @@ int describeStyle(const Node *node, const char *property, Buffer *text) {
     }
     if (strcmp(property, "display") == 0) word = style->display == DisplayBlock && style->inside == InsideFlex ? "flex" : style->display == DisplayBlock && style->inside == InsideGrid ? "grid" : style->display == DisplayBlock && style->inside == InsideTable ? "table" : displays[style->display];
     else if (strcmp(property, "position") == 0) word = positions[style->position];
+    else if (strcmp(property, "isolation") == 0) word = style->isIsolated ? "isolate" : "auto";
+    else if (strcmp(property, "pointer-events") == 0) word = style->isPassed ? "none" : "auto";
     else if (strcmp(property, "visibility") == 0) word = style->isHidden ? "hidden" : "visible";
     else if (strcmp(property, "float") == 0) word = style->floating == FloatLeft ? "left" : style->floating == FloatRight ? "right" : "none";
     else if (strcmp(property, "text-align") == 0) word = aligns[style->textAlign];

@@ -33,7 +33,6 @@ Item *addItem(enum ItemKind kind, Node *node) {
     item->kind = kind;
     item->node = node;
     item->style = node->style;
-    item->level = layout.level;
     item->isFixed = layout.isFixed;
     if ((kind == ItemBox || kind == ItemInline) && !layout.isMeasuring) {
         const Backdrop *mask = node->style->mask;
@@ -784,7 +783,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     double left = edgeAndPadding(style, SideLeft, room), right = edgeAndPadding(style, SideRight, room), top = edgeAndPadding(style, SideTop, room), bottom = edgeAndPadding(style, SideBottom, room);
     double marginLeft = pixelsOf(style->margin[SideLeft], room), marginRight = pixelsOf(style->margin[SideRight], room);
     double inside = style->isBorderBox ? 0 : left + right, width = given.width;
-    int first = layout.count, oldLevel = layout.level, wasInContext = layout.isInContext;
+    int first = layout.count;
     // Something of its own keeps the margins inside from those outside, and is beside floats, not under them.
     int isInput = isField(node), field = -1;
     int isApart = given.isAlone || isPicture || isInput || style->overflow || style->display == DisplayInlineBlock || style->inside != InsideFlow || style->display == DisplayCell, box = -1, clip = -1;
@@ -798,10 +797,6 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     }
     if (width < left + right) width = left + right;
 
-    if (style->position != PositionStatic && !layout.isInContext) {
-        if (style->hasLevel) { layout.level = style->level >= 0 ? style->level + 1 : style->level; layout.isInContext = 1; }
-        else if (layout.level < 1) layout.level = 1;
-    }
     double cleared = belowFloats(flow, style->clear), marginTop = pixelsOf(style->margin[SideTop], room);
     Flow after = *flow;
     addMargin(&after, marginTop);
@@ -934,8 +929,6 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         moveItems(first, layout.count, offsets[SideLeft].isAuto ? -pixelsOf(offsets[SideRight], available) : pixelsOf(offsets[SideLeft], available),
                   offsets[SideTop].isAuto ? (offsets[SideBottom].percent != 0 ? 0 : -offsets[SideBottom].pixels) : offsets[SideTop].percent != 0 ? 0 : offsets[SideTop].pixels);
     }
-    layout.level = oldLevel;
-    layout.isInContext = wasInContext;
     addMargin(flow, pixelsOf(style->margin[SideBottom], room));
     if (!layout.isMeasuring) return 0;
     double needed = !style->width.isAuto && style->width.percent == 0 && !(style->inside == InsideTable && width < container.needed + left + right) ? width : container.needed + left + right;
@@ -944,26 +937,106 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
 
 // MARK: - The page
 
-// In the order they are drawn: by their levels, and in one as they came. What stays in its place
-// is no exception. Only their places are sorted, as they are large.
-typedef struct { int level, index; } Rank;
-static int compareRanks(const void *left, const void *right) {
-    const Rank *one = left, *other = right;
-    if (one->level != other->level) return one->level < other->level ? -1 : 1;
-    return one->index < other->index ? -1 : 1;
+// Elements with a place of their own are drawn after the others around them, in layers, one after
+// another as their z-index says and else as they are in the document. A layer that is closed has all
+// layers of what is in it between its own; those in one that is open are beside it. The page is one too.
+typedef struct {
+    const Node *node;
+    int parent, level;          // parent: the closed one it is in
+    int isClosed;
+    int below, above;           // when its own box is drawn, and when the rest is; between are those with a level under 0
+    int last;                   // when the last thing in it is drawn
+} Layer;
+static struct { Layer *list; int count; } layers;
+
+static int makesLayer(const Node *node, int *isClosed) {
+    const Style *style = node->style;
+    int isPlacedByOther = node->parent && node->parent->style && (node->parent->style->inside == InsideFlex || node->parent->style->inside == InsideGrid), hasLevel = style->hasLevel && (style->position != PositionStatic || isPlacedByOther);
+    *isClosed = hasLevel || style->opacity < 1 || style->turn || style->isIsolated || style->position == PositionFixed || style->position == PositionSticky;
+    return *isClosed || style->position != PositionStatic;
 }
 
-static void sortItems(Page *page) {
-    Rank *ranks = malloc((size_t)page->count * sizeof *ranks);
-    Item *items = malloc((size_t)page->count * sizeof *items);
-    if (ranks && items) {
-        for (int index = 0; index < page->count; index++) ranks[index] = (Rank){ page->items[index].level, index };
-        qsort(ranks, (size_t)page->count, sizeof *ranks, compareRanks);
-        for (int index = 0; index < page->count; index++) items[index] = page->items[ranks[index].index];
+static void findLayers(Node *node, int layer, int closed) {
+    int isClosed;
+    if (node->kind == NodeElement) {
+        if (!node->style || node->style->display == DisplayNone) return;
+        if (node->parent && makesLayer(node, &isClosed)) {
+            Layer *list = growList(layers.list, layers.count, sizeof *list);
+            layers.list = list;
+            layer = layers.count++;
+            list[layer] = (Layer){ node, closed, node->style->hasLevel && isClosed ? node->style->level : 0, isClosed, 0, 0, 0 };
+            if (isClosed) closed = layer;
+        }
+    }
+    node->layer = layer;
+    if (node->wrapper) node->wrapper->layer = layer;
+    for (Node *inside = firstWithin(node); inside; inside = nextBeside(inside)) findLayers(inside, layer, closed);
+}
+
+typedef struct { int parent, level, layer; } Rank;
+static int compareRanks(const void *left, const void *right) {
+    const Rank *one = left, *other = right;
+    if (one->parent != other->parent) return one->parent < other->parent ? -1 : 1;
+    if (one->level != other->level) return one->level < other->level ? -1 : 1;
+    return one->layer < other->layer ? -1 : 1;
+}
+
+// `starts` says where in the ranks the layers in each one begin.
+static int orderLayer(int number, const Rank *ranks, const int *starts, int next) {
+    Layer *layer = &layers.list[number];
+    int rank = starts[number], end = layers.count - 1;
+    layer->below = next++;
+    if (layer->isClosed) for (; rank < end && ranks[rank].parent == number && ranks[rank].level < 0; rank++) next = orderLayer(ranks[rank].layer, ranks, starts, next);
+    layer->above = next++;
+    if (layer->isClosed) for (; rank < end && ranks[rank].parent == number; rank++) next = orderLayer(ranks[rank].layer, ranks, starts, next);
+    layer->last = next - 1;
+    return next;
+}
+
+static int compareVeils(const void *left, const void *right) {
+    const Veil *one = left, *other = right;
+    if (one->first != other->first) return one->first < other->first ? -1 : 1;
+    return one->end > other->end ? -1 : one->end < other->end;
+}
+
+// Puts the items in the order they are drawn, and notes what is seen through as a whole.
+static void orderItems(Document *document, Page *page) {
+    layers.list = growList(NULL, 0, sizeof *layers.list);
+    layers.list[0] = (Layer){ document->root, -1, 0, 1, 0, 0, 0 };
+    layers.count = 1;
+    findLayers(document->root, 0, 0);
+    int count = layers.count, stepCount = count * 2;
+    if (count == 1) { free(layers.list); return; }
+    Rank *ranks = malloc((size_t)count * sizeof *ranks);
+    int *starts = calloc((size_t)count, sizeof *starts), *places = calloc((size_t)stepCount + 1, sizeof *places);
+    Item *items = malloc((size_t)(page->count + 1) * sizeof *items);
+    if (ranks && starts && places && items) {
+        for (int layer = 1; layer < count; layer++) ranks[layer - 1] = (Rank){ layers.list[layer].parent, layers.list[layer].level, layer };
+        qsort(ranks, (size_t)count - 1, sizeof *ranks, compareRanks);
+        for (int rank = count - 2; rank >= 0; rank--) starts[ranks[rank].parent] = rank;
+        orderLayer(0, ranks, starts, 0);
+        #define STEP(item) ((item)->kind == ItemBox && (item)->node == layers.list[(item)->node->layer].node ? layers.list[(item)->node->layer].below : layers.list[(item)->node->layer].above)
+        for (int index = 0; index < page->count; index++) places[STEP(&page->items[index]) + 1]++;
+        for (int step = 0; step < stepCount; step++) places[step + 1] += places[step];
+        // places[step] is where its items begin now, and where those of the next do once they are all there.
+        for (int layer = 0; layer < count; layer++) {
+            const Layer *one = &layers.list[layer];
+            int first = places[one->below], end = places[one->last + 1];
+            double opacity = layer ? one->node->style->opacity : 1;
+            if (opacity >= 1 || first == end) continue;
+            page->veils = growList(page->veils, page->veilCount, sizeof *page->veils);
+            page->veils[page->veilCount++] = (Veil){ first, end, opacity > 0 ? opacity : 0 };
+        }
+        if (page->veilCount > 1) qsort(page->veils, (size_t)page->veilCount, sizeof *page->veils, compareVeils);
+        for (int index = 0; index < page->count; index++) items[places[STEP(&page->items[index])]++] = page->items[index];
+        #undef STEP
         free(page->items);
         page->items = items;
     } else free(items);
+    free(places);
+    free(starts);
     free(ranks);
+    free(layers.list);
 }
 
 // What of the page an item can be seen in: the part all elements around it that cut off what is in them leave.
@@ -1042,6 +1115,7 @@ static void forget(Node *node) {
     node->top = node->knownHeight = -1;
     node->wrapper = NULL;
     node->clip = NULL;
+    node->layer = 0;
 }
 
 void layOutDocument(Document *document, double width, double height, Page *result) {
@@ -1082,26 +1156,25 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     freePage(result);
     *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .background = background, .backdrop = look->backdrop || gradient ? look : NULL,
                       .focus = before.focus, .hasRing = before.hasRing, .selection = { before.selection[0], before.selection[1] }, .isSelected = before.isSelected };
-    int isLayered = 0, textCount = 0;
+    int textCount = 0;
     for (int index = 0; index < layout.count; index++) {
         Item *item = &layout.items[index];
         double bottom = item->y + (item->kind == ItemText ? descentOf(&item->style->font) : item->height), right = item->x + item->width;
         if (item->kind == ItemText) item->number = item->isMarker ? -1 : textCount++;
-        isLayered |= item->level != 0;
         if (item->style->isHidden || item->isFixed || item->kind > ItemText) continue;
         if (item->clip) { if (bottom > item->clip->bottom) bottom = item->clip->bottom; if (right > item->clip->right) right = item->clip->right; }
         if (bottom > result->height) result->height = bottom;
         if (right > result->width) result->width = right;
     }
-    if (isLayered) sortItems(result);
+    orderItems(document, result);
 }
 
-void freePage(Page *result) { free(result->items); memset(result, 0, sizeof *result); }
+void freePage(Page *result) { free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
 
 Node *nodeAt(const Page *shown, double x, double y, double scroll) {
     for (int index = shown->count - 1; index >= 0; index--) {
         const Item *item = &shown->items[index];
-        if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->style->isHidden) continue;
+        if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->style->isHidden || item->style->isPassed) continue;
         double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height, at = item->isFixed ? y - scroll : y;
         if (item->clip && (x < item->clip->left || x >= item->clip->right || at < item->clip->top || at >= item->clip->bottom)) continue;
         if (x >= item->x - item->lead && x < item->x + item->width && at >= top && at < top + height) return item->node;
