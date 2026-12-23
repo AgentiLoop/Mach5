@@ -247,12 +247,11 @@ static int closeCenter(const DeskWindow *window) { return isMenu(window) ? windo
 static void drawMenuTitle(DeskWindow *window) {
     const Surface *frame = &window->frame;
     int isHeld = actedOn == window && action == ActionDrag, hasClose = !(window->style & WindowStyleStays);
-    int isMain = isMainMenu(window);
-    uint32_t top = isMain ? 0xFFF2B95A : 0xFF6A7C98, bottom = isMain ? 0xFFC07F2A : 0xFF46556D;
+    uint32_t top = 0xFF303A4C, bottom = 0xFF222A38;    // as a window's that is not in use
     if (isHeld) { uint32_t swapped = top; top = bottom; bottom = swapped; }
     drawGradient(frame, 0, 0, window->width, MENU_TITLE_HEIGHT, top, bottom);
     fill(frame, 0, MENU_TITLE_HEIGHT - 1, window->width, 1, COLOR_EDGE);
-    drawText(&boldFont, frame, 11, (MENU_TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, isMain ? 0xFF2A1B06 : 0xFFFFFFFF);
+    drawText(&boldFont, frame, 11, (MENU_TITLE_HEIGHT - boldFont.cellHeight) / 2 + isHeld, window->title, COLOR_INK);
     if (hasClose) {
         int isSunk = actedOn == window && action == ActionClose;
         drawDisc(frame, closeCenter(window), MENU_TITLE_HEIGHT / 2, 7, COLOR_EDGE);
