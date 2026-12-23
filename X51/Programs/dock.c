@@ -284,7 +284,7 @@ static void drawShelf(const Surface *surface, int down) {
     shadow->cornerRadius = 40;
     fill(surface, left, top, shelfWidth, SHELF_HEIGHT, 0xE0101722)->cornerRadius = (uint32_t)scaled(24);
     drawGradient(surface, left + 1, top + 1, shelfWidth - 2, SHELF_HEIGHT - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)scaled(24) - 1;
-    fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0x70707070);
+    fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0xFF647796);
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
     fill(surface, dividerCenter() - (isLit ? 2 : 1), top + scaled(16), isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16), isLit ? COLOR_POINTED : 0xFF8593BC)->cornerRadius = isLit ? 2 : 1;
