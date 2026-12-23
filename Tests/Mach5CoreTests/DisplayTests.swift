@@ -181,6 +181,25 @@ final class DisplayTests: DesktopTestCase {
         assertPictureReachesTheEdges(computer)
     }
 
+    /// A copy that takes only what has changed is the same as one of everything.
+    func testOnlyWhatHasChangedIsCopied() throws {
+        let computer = try startedComputer { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
+        try openSettings(computer)
+        try choose(6, computer)
+        try answer(1, computer)
+        computer.display.pointerIsSeparate = true
+        let copied = PrismDisplay.CopiedPicture(), byteCount = computer.display.width * computer.display.height * 4
+        let kept = UnsafeMutablePointer<UInt8>.allocate(capacity: byteCount), whole = UnsafeMutablePointer<UInt8>.allocate(capacity: byteCount)
+        defer { kept.deallocate(); whole.deallocate() }
+        for turn in 0..<4 {
+            if turn > 0 { try move("Settings", toX: 300 * turn, y: 200, button: 1, computer) }
+            try computer.run(Mach5Computer.coreFrequency / 60)
+            computer.display.copyPicture(into: kept, since: copied)
+            computer.display.copyPicture(into: whole)
+            XCTAssertEqual(memcmp(kept, whole, byteCount), 0, "after \(turn) moves")
+        }
+    }
+
     /// Pictures take the room they need and no more, and give all of it back.
     func testMemoryFollowsTheSizeOfTheScreen() throws {
         let computer = try startedComputer()

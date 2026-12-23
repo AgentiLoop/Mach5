@@ -20,8 +20,10 @@ void *memcpy(void *destination, const void *source, size_t count) {
         uint32_t *toWords = (uint32_t *)to;
         const uint32_t *fromWords = (const uint32_t *)from; // the processor loads misaligned words
         for (; count >= 32; count -= 32, toWords += 8, fromWords += 8) {
-            toWords[0] = fromWords[0]; toWords[1] = fromWords[1]; toWords[2] = fromWords[2]; toWords[3] = fromWords[3];
-            toWords[4] = fromWords[4]; toWords[5] = fromWords[5]; toWords[6] = fromWords[6]; toWords[7] = fromWords[7];
+            // All are read before one is written, so that the compiler can take them together.
+            uint32_t a = fromWords[0], b = fromWords[1], c = fromWords[2], d = fromWords[3], e = fromWords[4], f = fromWords[5], g = fromWords[6], h = fromWords[7];
+            toWords[0] = a; toWords[1] = b; toWords[2] = c; toWords[3] = d;
+            toWords[4] = e; toWords[5] = f; toWords[6] = g; toWords[7] = h;
         }
         to = (uint8_t *)toWords; from = (const uint8_t *)fromWords;
     }

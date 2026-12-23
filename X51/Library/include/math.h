@@ -18,10 +18,6 @@ static inline int isinf(double x) { return x == HUGE_VAL || x == -HUGE_VAL; }
 static inline int isfinite(double x) { return x - x == 0; }
 static inline int signbit(double x) { union { double value; unsigned long bits; } number = { x }; return (int)(number.bits >> 63); }
 #endif
-double fabs(double x);
-#ifdef __clang__
-#define fabs(x) __builtin_fabs(x)     // one instruction
-#endif
 double copysign(double x, double sign);
 double floor(double x);
 double ceil(double x);
@@ -36,6 +32,7 @@ double frexp(double x, int *exponent);
 double scalbn(double x, int exponent);      // x * 2^exponent
 double ldexp(double x, int exponent);
 double sqrt(double x);
+double fabs(double x);
 double cbrt(double x);
 double hypot(double x, double y);
 double sin(double x);
@@ -58,4 +55,13 @@ double log1p(double x);
 double log2(double x);
 double log10(double x);
 double pow(double x, double y);
+#ifdef __clang__        // one instruction each
+#define fabs(x) __builtin_fabs(x)
+#ifdef __aarch64__
+#define floor(x) __builtin_floor(x)
+#define ceil(x) __builtin_ceil(x)
+#define fmin(x, y) __builtin_fmin(x, y)
+#define fmax(x, y) __builtin_fmax(x, y)
+#endif
+#endif
 #endif
