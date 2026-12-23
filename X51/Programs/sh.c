@@ -1369,6 +1369,8 @@ static int runInteractively(void) {
         if (needsMoreInput && *line) continue;
         runText(text.text);
         fflush(NULL);
+        // An empty line before the next prompt, but not at the top of a cleared screen.
+        if (text.length > 1 && strcmp(text.text, "clear\n") != 0) writeText("\n");
         text.length = 0;
     }
     return lastStatus;

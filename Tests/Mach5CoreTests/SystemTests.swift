@@ -65,6 +65,23 @@ final class SystemTests: XCTestCase {
         try run(computer, until: "[kept words] [here]")
     }
 
+    func testAnEmptyLineStandsBetweenCommands() throws {
+        let computer = try computer(disk: try copyOfDisk())
+        try run(computer, until: "# ")
+        /// What the shell writes from the typed line's end to its next prompt's.
+        func answer(to line: String) throws -> String {
+            let start = computer.console.transcript.count
+            computer.console.type(line + "\n")
+            for _ in 0..<50 { try computer.run(Mach5Computer.coreFrequency / 100) }
+            return String(decoding: computer.console.transcript[start...], as: UTF8.self)
+        }
+        let prompt = String(try answer(to: "").dropFirst())
+        XCTAssertTrue(prompt.hasSuffix("# ") && !prompt.contains("\n"), "an empty command leaves a gap: \(prompt)")
+        XCTAssertEqual(try answer(to: "echo one"), "echo one\none\n\n" + prompt)
+        XCTAssertEqual(try answer(to: "true"), "true\n\n" + prompt)
+        XCTAssertFalse(try answer(to: "clear").hasSuffix("\n" + prompt), "the cleared screen starts with a gap")
+    }
+
     /// The drive answers at another moment every time; no answer may be missed.
     func testStartingAtManyDifferentMoments() throws {
         for delay in 0..<60 {
