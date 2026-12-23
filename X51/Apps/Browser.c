@@ -160,6 +160,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     tellPage(message);
 }
 
+static void scrollFinely(Window *shown, int lines, int points) { tellPage((struct X51WebMessage){ .kind = X51WebScroll, .value = (uint32_t)lines, .x = points }); }
 static void scrollPage(Window *shown, int lines) { tellPage((struct X51WebMessage){ .kind = X51WebScroll, .value = (uint32_t)lines }); }
 
 // MARK: - Files from the web, into Downloads
@@ -455,7 +456,7 @@ int main(int count, char **arguments) {
     window->resized = takeNewSize;
     window->pointerEvent = usePointer;
     window->keyPressed = pressKey;
-    window->scrolled = scrollPage;
+    if (IS_OWN_ENGINE) window->scrolledFinely = scrollFinely; else window->scrolled = scrollPage;
     window->focusChanged = redrawWindow;
     window->sightChanged = takeSight;
     addButton(window, 10, 8, 32, 28, "Back", pressBack)->drawSign = drawBackSign;

@@ -37,8 +37,11 @@ public final class TouchInput: RegisterDevice {
         append(Event(kind: down ? .buttonDown : .buttonUp, code: number, value: lock.withLock { pointerX << 16 | pointerY & 0xFFFF }))
     }
 
-    /// Positive scrolls towards the end of the document.
-    public func scroll(lines: Int) { append(Event(kind: .scrolled, code: 0, value: UInt32(bitPattern: Int32(lines)))) }
+    /// Positive scrolls towards the end of the document. A trackpad also knows how many `points` that is, and tells
+    /// of them before a line is full.
+    public func scroll(lines: Int, points: Int = 0) {
+        append(Event(kind: .scrolled, code: UInt32(UInt16(bitPattern: Int16(clamping: points))), value: UInt32(bitPattern: Int32(lines))))
+    }
 
     private func append(_ event: Event) {
         lock.withLock { if events.count < Self.longestQueue { events.append(event) } }

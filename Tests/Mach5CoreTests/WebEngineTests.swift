@@ -690,6 +690,49 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// The same with parts drawn before they are in sight, also after something in one of them has changed.
+    func testWhatIsDrawnAheadIsTheSame() {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>p{height:70px;margin:0;border-bottom:3px solid #888}p:nth-child(odd){background:#fc8}</style>
+            <div style='position:sticky;top:0;height:30px;background:rgba(255,0,0,.5);backdrop-filter:blur(3px);z-index:2'>bar</div><div style='position:fixed;right:5px;bottom:5px;width:40px;height:40px;background:#00f'></div>
+            """ + String(repeating: "<p>Some text here</p>", count: 40))
+        let width = 600, height = 300
+        var moved = [UInt32](repeating: 0, count: width * height), whole = moved
+        func draw(_ pixels: inout [UInt32], _ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        forgetAhead()
+        defer { forgetAhead() }
+        var before = 0.0, ahead = 0
+        draw(&moved) { paintPage(&page.page, 0, $0) }
+        for (index, step) in [40.0, 25, 180, -7, 90, -200, 170, 60, -30, 190, 190].enumerated() {
+            let place = before + step
+            draw(&moved) { while paintAhead(&page.page, before - step, before, $0) != 0 { ahead += 1 } }
+            if index % 3 == 1 { forgetAheadAt(100, before, 300, before + 900) }
+            draw(&moved) { paintScrolled(&page.page, before, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            draw(&whole) { paintPage(&page.page, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            XCTAssertEqual(zip(moved, whole).filter { pair in (0..<4).contains { abs(Int(pair.0 >> ($0 * 8) & 255) - Int(pair.1 >> ($0 * 8) & 255)) > 3 } }.count, 0, "at \(place)")
+            before = place
+        }
+        XCTAssertGreaterThan(ahead, 3)
+    }
+
+    /// Text right in a flexible box is above the box around it that blurs what is behind it, and
+    /// what is on a button is in its middle also when the button is made higher.
+    func testTextInFlexibleBoxesAndOnHigherButtons() {
+        func rows(_ page: LaidOut, _ height: Int, _ columns: Range<Int>) -> [Int] {
+            let picture = page.picture(height: height)
+            return (0..<height).filter { row in columns.contains { picture[600 * row + $0] & 0xFFFFFF == 0x0000FF } }
+        }
+        let blurred = LaidOut("<body style='margin:0;background:linear-gradient(#fff,#eee)'><div style='backdrop-filter:blur(14px)'><h3 style='display:flex;margin:0;color:#00f;font-size:40px;line-height:60px'><span style='display:flex'>\u{25A0}</span>\u{25A0}</h3></div>")
+        XCTAssertGreaterThan(rows(blurred, 60, 0..<600).count, 10)
+        XCTAssertGreaterThan(rows(blurred, 60, 22..<600).count, 10)
+        let button = LaidOut("<body style='margin:0;background:#fff'><div style='display:flex'><button style='border:0;padding:0;background:#fff;color:#00f;font-size:40px;line-height:40px'>\u{25A0}</button><i style='height:140px;width:10px'></i></div>")
+        let low = LaidOut("<body style='margin:0;background:#fff'><div style='display:flex'><button style='border:0;padding:0;background:#fff;color:#00f;font-size:40px;line-height:40px'>\u{25A0}</button></div>")
+        XCTAssertEqual(rows(button, 140, 0..<100), rows(low, 140, 0..<100).map { $0 + 50 })
+        XCTAssertFalse(rows(low, 140, 0..<100).isEmpty)
+    }
+
     func testSizesByContainersAndFixedTables() throws {
         try check("*{margin:0;padding:0;box-sizing:border-box}td{padding:5px}", """
             <div style="width:300px;container-type:inline-size"><div id=a class=half style="height:10cqw"></div><style>.half{width:50cqw}@container (max-width:400px){#b{width:77px}}@container (min-width:400px){#b{width:99px}}#b,#c{height:9px}#c{width:max-content}</style><div id=b></div></div>
