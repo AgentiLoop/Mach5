@@ -834,7 +834,7 @@ static void drawTimeline(const Surface *surface, int width, int top, int count, 
         if (index == chosen) fill(surface, x - 11, lineY - 11, 22, 22, 0xFFE8EDF4)->cornerRadius = 11;
         fill(surface, x - radius, lineY - radius, 2 * radius, 2 * radius, index == chosen ? color : (color & 0xFF000000) | (color >> 1 & 0x7F7F7F))->cornerRadius = (uint32_t)radius;
     }
-    int textX = limited(dotX(width, count, chosen) - textWidth(&smallFont, text) / 2, 8, width - 24 - textWidth(&smallFont, text));    // clear of the marks in the corner that resizes the window
+    int textX = limited(dotX(width, count, chosen) - textWidth(&smallFont, text) / 2, 24, width - 24 - textWidth(&smallFont, text));    // clear of the marks in the corners that resize the window
     drawText(&smallFont, surface, textX, top + 28, text, COLOR_INK);
 }
 
