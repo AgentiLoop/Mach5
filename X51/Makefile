@@ -45,7 +45,15 @@ FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridia
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
 
-all: $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
+ifeq ($(PROCESSOR),Arm64)
+# X51's own C compiler: as a program of X51, with the headers and the library it needs there, and
+# as one for this Mac, which makes the same programs.
+COMPILER_SOURCES := $(wildcard Compiler/*.c)
+COMPILER_FOLDER := $(BUILD)/Compiler
+COMPILER := $(BUILD)/Programs/cc $(BUILD)/cc $(COMPILER_FOLDER)/Headers $(COMPILER_FOLDER)/Library
+endif
+
+all: $(COMPILER) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
@@ -129,6 +137,22 @@ $(BUILD)/Library/%.o: Library/%.S $(HEADERS)
 $(BUILD)/Library/%.o: Library/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+
+$(BUILD)/cc: $(COMPILER_SOURCES) Compiler/Compiler.h
+	@mkdir -p $(@D)
+	/usr/bin/clang -std=c11 -O2 -Wall -Wextra -DCOMPILER_FOLDER='"$(CURDIR)/$(COMPILER_FOLDER)"' $(COMPILER_SOURCES) -o $@
+$(BUILD)/CompilerObjects/%.o: Compiler/%.c Compiler/Compiler.h $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COMPILER_SOURCES)) $(LIBRARY_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+$(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
+	@rm -rf $@ && mkdir -p $@
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Strata/include/X51Errors.h Toolkit/*.h $@/
+$(BUILD)/Compiler/Library: $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS)
+	@rm -rf $@ && mkdir -p $@
+	for object in $(LIBRARY_OBJECTS); do cp $$object $@/Library$$(basename $$object); done
+	for object in $(TOOLKIT_OBJECTS); do cp $$object $@/Toolkit$$(basename $$object); done
 
 clean:
 	rm -rf $(BUILD)
