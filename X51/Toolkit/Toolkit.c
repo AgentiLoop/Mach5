@@ -153,7 +153,7 @@ static void drawTab(const Window *window, const Button *button) {
     if (isOpen) {
         fill(surface, frame.x, frame.y, frame.width, frame.height + 20, COLOR_EDGE)->cornerRadius = 9;
         fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height + 20, COLOR_PAPER)->cornerRadius = 8;
-        fill(surface, frame.x + 14, frame.y + 3, frame.width - 28, 3, COLOR_ACCENT_WARM)->cornerRadius = 1;
+        drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 1, 0xFF3A4A64, COLOR_PAPER)->cornerRadius = 8;
     } else if (button->isUnderPointer) {
         fill(surface, frame.x + 3, frame.y + 3, frame.width - 6, frame.height - 8, COLOR_PAPER_RAISED)->cornerRadius = 7;
     }
