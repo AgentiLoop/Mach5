@@ -107,6 +107,70 @@ final class LastDesktopTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "verify", computer).contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"))
     }
 
+    /// Its text, its directory and the commands typed; not after it was closed.
+    func testATerminalComesBackWithItsTextDirectoryAndCommands() throws {
+        func type(_ text: String, _ computer: Mach5Computer) throws {
+            try computer.typeOnKeyboard(text)
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        func text(_ number: Int, _ computer: Mach5Computer) throws -> String { try output(of: "cat /Home/.desktop/Terminals/\(number)", computer) }
+        var computer = try startedComputer()
+        try type("mkdir Work; cd Work; seq 40; echo -n red; ls /System\n", computer)
+        try type("echo first > proof\n", computer)
+        // A second one, narrower, with other text.
+        try press(0x11, command: true, computer)
+        try type("echo the other one\n", computer)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }.count, 2)
+        let second = try XCTUnwrap(try windows(computer).first(where: \.isFocused))
+        try drag((second.right - 6, second.bottom - 6), (second.right - 150, second.bottom - 90), computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let before = try places(computer), firstText = try text(1, computer), secondText = try text(2, computer)
+        XCTAssertTrue(firstText.contains("\n39\n40\n") && firstText.contains("~/Work $ echo first > proof"), firstText)
+        XCTAssertTrue(secondText.contains("$ echo the other one\nthe other one\n"), secondText)
+        let shown = part(picture(computer), x: second.x + 10, y: second.y + 42, width: 400, height: 40)
+
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), before)
+        XCTAssertEqual(try text(1, computer), firstText)
+        XCTAssertEqual(try text(2, computer), secondText)
+        XCTAssertTrue(shown == part(picture(computer), x: second.x + 10, y: second.y + 42, width: 400, height: 40), "the second Terminal shows something else")
+        // Up twice in the second: the last command of all, then the one before it.
+        try press(0x52, computer)
+        try press(0x52, computer)
+        try type("; pwd >> proof\n", computer)
+        XCTAssertEqual(try output(of: "cat /Home/proof", computer).split(separator: "\n").suffix(2), ["first", "/Home"])
+        // Closed, it is forgotten; the first is still in its directory.
+        try press(0x1A, command: true, computer)
+        XCTAssertFalse(try output(of: "ls /Home/.desktop/Terminals", computer).contains("2"))
+        try click(try window("Terminal", computer).handle, computer)
+        try type("pwd > place\n", computer)
+        XCTAssertTrue(try output(of: "cat /Home/Work/place", computer).contains("/Home/Work\n"))
+        // Cleared text does not come back to the screen.
+        try type("clear\n", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Terminals/1 shape", computer).contains("80 25 0"))
+        computer = try quitAndStart(computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Terminals/1 shape", computer).contains("80 25 0"))
+        // A new one after the last was closed is empty.
+        try press(0x1A, command: true, computer)
+        for place in Self.dockSlots.dropLast() where try !windows(computer).contains(where: { $0.title == "Terminal" }) {   // the order is that of use
+            try click(place, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        XCTAssertFalse(try output(of: "cat /Home/.desktop/Terminals/* 2>&1", computer).contains("39"))
+        // In large text it has the same size too, and colours stay.
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        try press(0x17, command: true, computer)
+        computer.console.type("read escape\n\u{1B}\n")
+        _ = try output(of: "echo \"${escape}[31mred ${escape}[7mreversed${escape}[0m plain\" > /Home/colours", computer)
+        try type("cat colours\n", computer)
+        let large = try places(computer), largeText = try text(1, computer)
+        XCTAssertTrue(largeText.contains("\u{1B}[0;31mred \u{1B}[0;7;31mreversed\u{1B}[0;37m plain\n"), largeText)
+        computer = try quitAndStart(computer)
+        XCTAssertEqual(try places(computer), large)
+        XCTAssertEqual(try text(1, computer), largeText)
+    }
+
     func testTheBrowserComesBackToItsPage() throws {
         let address = "https://example.org/" + String(repeating: "a long way/", count: 20) + "end"
         var views: [PortholeView] = [], asked: [String] = []
@@ -149,8 +213,10 @@ final class LastDesktopTests: DesktopTestCase {
         let settings = try window("Settings", computer)
         try showPage(.startup, of: settings, computer)
         try click((settings.x + 40, settings.y + 32 + 294), computer)
+        XCTAssertTrue(try output(of: "ls /Home/.desktop/Terminals", computer).contains("1.directory"))
         XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("remembersDesktop: 0"))
         computer = try quitAndStart(computer)
         XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
+        XCTAssertFalse(try output(of: "ls /Home/.desktop/Terminals; echo", computer).split(separator: "\n").dropFirst().contains("1"), "the text is kept with the setting off")
     }
 }
