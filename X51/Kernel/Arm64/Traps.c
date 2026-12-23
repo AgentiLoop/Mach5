@@ -1,0 +1,93 @@
+// Interrupts, faults and system calls as an Arm64 processor reports them, and the frames
+// programs are started and interrupted with.
+#include "Kernel.h"
+
+#define KIND_FROM_PROGRAM 8u            // the vectors' kinds: from here on, from a program
+enum { EventSynchronous = 0, EventInterrupt = 1 };      // a kind's lowest two bits
+
+// The syndrome's class: what happened.
+#define CLASS_FLOATING_POINT 0x07u
+#define CLASS_SYSTEM_CALL 0x15u
+#define CLASS_FETCH_FROM_PROGRAM 0x20u
+#define CLASS_FETCH_FROM_KERNEL 0x21u
+#define CLASS_DATA_FROM_PROGRAM 0x24u
+#define CLASS_DATA_FROM_KERNEL 0x25u
+#define CLASS_BREAKPOINT 0x3Cu
+#define SYNDROME_WRITE 0x40u
+
+#define STATE_CONDITIONS 0xF0000000u    // all a program has of the state; otherwise 0: a program, interrupts on
+
+static void handleAddressFault(TrapFrame *frame, int fromProgram, int isFetch) {
+    uint32_t reason = frame->syndrome & 0x3C;       // without the level
+    int isMissing = reason == 0x04, isForbidden = reason == 0x0C;
+    int isWrite = !isFetch && frame->syndrome & SYNDROME_WRITE;
+    // What the entry does not allow, it never will: except a write, whose page may only have to be copied first.
+    if ((isMissing || (isForbidden && isWrite)) && currentProcess->addressSpace && handlePageFault(currentProcess->addressSpace, frame->dataAddress, isWrite) == 0) return;
+    if (!fromProgram) panic("bad address %p used at %p, called from %p", (void *)frame->dataAddress, (void *)frame->programCounter, (void *)returnAddressOf(frame));
+    faultInProgram(frame, X51SignalBadAddress, "bad address used");
+}
+
+static void handleSynchronous(TrapFrame *frame, int fromProgram) {
+    uint32_t class = frame->syndrome >> 26 & 63;
+    switch (class) {
+    case CLASS_FETCH_FROM_PROGRAM: case CLASS_FETCH_FROM_KERNEL: handleAddressFault(frame, fromProgram, 1); return;
+    case CLASS_DATA_FROM_PROGRAM: case CLASS_DATA_FROM_KERNEL: handleAddressFault(frame, fromProgram, 0); return;
+    default: break;
+    }
+    if (!fromProgram) panic("trap %x at %p, called from %p", (unsigned)frame->syndrome, (void *)frame->programCounter, (void *)returnAddressOf(frame));
+    switch (class) {
+    case CLASS_SYSTEM_CALL: handleSystemCall(frame); break;
+    case CLASS_FLOATING_POINT:
+        loadFloatingPoint(&currentProcess->floatingPoint);
+        currentProcess->usesFloatingPoint = 1;
+        frame->floatingPointAccess = FLOATING_POINT_ALLOWED;
+        break;
+    case CLASS_BREAKPOINT: faultInProgram(frame, X51SignalTrap, "trap instruction"); break;
+    default: faultInProgram(frame, X51SignalIllegalInstruction, "illegal instruction");
+    }
+}
+
+void handleTrap(TrapFrame *frame) {
+    int fromProgram = frame->kind >= KIND_FROM_PROGRAM;
+    switch (frame->kind & 3) {
+    case EventSynchronous: handleSynchronous(frame, fromProgram); break;
+    case EventInterrupt:
+        if (readBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ACTIVE) & SIGNAL_TIMER) handleTimerInterrupt();
+        handleDeviceInterrupt();
+        break;
+    default: panic("trap of kind %u, %x, at %p", (unsigned)frame->kind, (unsigned)frame->syndrome, (void *)frame->programCounter);
+    }
+    if (fromProgram) prepareToLeaveKernel(frame);
+}
+
+uintptr_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void)) {
+    uint64_t *saved = (uint64_t *)frame - 12;       // x19 ... x30, which switchStacks takes off
+    memset(saved, 0, 12 * sizeof *saved);
+    saved[11] = (uintptr_t)body;
+    return (uintptr_t)saved;
+}
+
+void prepareProgramFrame(TrapFrame *frame, uintptr_t entry, uintptr_t stackPointer, uint32_t argumentCount, uintptr_t arguments, uintptr_t environment) {
+    memset(frame, 0, sizeof *frame);
+    frame->programCounter = entry;
+    frame->stackPointer = stackPointer;
+    frame->x[0] = argumentCount;
+    frame->x[1] = arguments;
+    frame->x[2] = environment;
+}
+
+int prepareSignalFrame(TrapFrame *frame, uintptr_t recordAddress, uintptr_t handler, uint32_t number, uintptr_t trampoline) {
+    frame->stackPointer = recordAddress;
+    frame->x[0] = number;
+    frame->x[30] = trampoline;
+    frame->programCounter = handler;
+    return 0;
+}
+
+uintptr_t signalRecordAddress(const TrapFrame *frame) { return frame->stackPointer; }
+
+void restoreProgramFrame(TrapFrame *frame, const TrapFrame *saved, int usesFloatingPoint) {
+    *frame = *saved;
+    frame->programState &= STATE_CONDITIONS;
+    frame->floatingPointAccess = usesFloatingPoint ? FLOATING_POINT_ALLOWED : 0;
+}

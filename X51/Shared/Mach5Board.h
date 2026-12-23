@@ -10,7 +10,7 @@
 #define KEYSTONE_REVISION           0x04
 #define KEYSTONE_MEMORY_SIZE        0x08
 #define KEYSTONE_TIME_BASE_HERTZ    0x0C
-#define KEYSTONE_CORE_HERTZ         0x10
+#define KEYSTONE_CORE_HERTZ         0x10    // 0: not known
 #define KEYSTONE_WALL_CLOCK         0x14    // seconds since 1970
 #define KEYSTONE_POWER              0x1C
 #define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
@@ -21,11 +21,13 @@
 #define SIGNAL_PENDING              0x00
 #define SIGNAL_ENABLED              0x04
 #define SIGNAL_ACTIVE               0x08
+#define SIGNAL_TIMER_SET            0x0C    // Arm64: writing says that the timer has been set again
 #define SIGNAL_CONSOLE              0x1
 #define SIGNAL_STORAGE              0x2
 #define SIGNAL_DISPLAY              0x4
 #define SIGNAL_INPUT                0x8
 #define SIGNAL_PORTHOLE             0x10
+#define SIGNAL_TIMER                0x20    // Arm64: the processor's own timer, always enabled
 
 #define CONSOLE_BASE        0xF0002000u
 #define CONSOLE_TRANSMIT            0x00
@@ -102,22 +104,32 @@
 #define CHIME_SAMPLES_ADDRESS       0x00    // 16 bits each, one channel, 22050 a second
 #define CHIME_SAMPLE_COUNT          0x04    // writing takes that many and plays them in place of the sound before
 
-// Accesses to the board happen in the order they are written in.
-static inline void keepBoardOrder(void) {
-#if defined(__aarch64__)
-    __asm__ volatile("dsb sy" ::: "memory");
-#else
-    __asm__ volatile("eieio" ::: "memory");
+// Where software finds the registers, if that is not at their own addresses.
+#ifndef BOARD_ADDRESS_OFFSET
+#define BOARD_ADDRESS_OFFSET 0
 #endif
-}
+
+// Accesses to the board happen in the order they are written in.
+#if defined(__aarch64__)
 static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
-    uint32_t value = *(volatile uint32_t *)(uintptr_t)(base + offset);
-    keepBoardOrder();
+    uint32_t value;
+    // A plain load: the virtual machine is not told what one that also moves its pointer wants.
+    __asm__ volatile("ldr %w0, [%1]; dsb sy" : "=r"(value) : "r"((uintptr_t)(base + offset) + BOARD_ADDRESS_OFFSET) : "memory");
     return value;
 }
 static inline void writeBoardRegister(uint32_t base, uint32_t offset, uint32_t value) {
-    *(volatile uint32_t *)(uintptr_t)(base + offset) = value;
-    keepBoardOrder();
+    __asm__ volatile("dsb sy; str %w0, [%1]; dsb sy" :: "r"(value), "r"((uintptr_t)(base + offset) + BOARD_ADDRESS_OFFSET) : "memory");
 }
+#else
+static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
+    uint32_t value = *(volatile uint32_t *)((uintptr_t)(base + offset) + BOARD_ADDRESS_OFFSET);
+    __asm__ volatile("eieio" ::: "memory");
+    return value;
+}
+static inline void writeBoardRegister(uint32_t base, uint32_t offset, uint32_t value) {
+    *(volatile uint32_t *)((uintptr_t)(base + offset) + BOARD_ADDRESS_OFFSET) = value;
+    __asm__ volatile("eieio" ::: "memory");
+}
+#endif
 
 #endif

@@ -100,7 +100,8 @@ static void drawAbout(void) {
     snprintf(text, sizeof text, "%s %s", machine.systemName, machine.release);
     drawFact(0, "System", text);
     drawFact(1, "Computer", machine.machine);
-    snprintf(text, sizeof text, "%u MHz", machine.processorHertz / 1000000);
+    if (machine.processorHertz) snprintf(text, sizeof text, "%u MHz", machine.processorHertz / 1000000);
+    else snprintf(text, sizeof text, "The Mac's own");
     drawFact(2, "Speed", text);
     snprintf(text, sizeof text, "%u of %u MB free", machine.freeMemoryBytes >> 20, machine.memoryBytes >> 20);
     drawFact(3, "Memory", text);

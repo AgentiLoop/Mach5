@@ -5,6 +5,11 @@
 #include "ProgramFile.h"
 #include "StrataFormat.h"
 
+#if defined(__aarch64__)
+#define PROCESSOR_NAME "Arm64"
+#else
+#define PROCESSOR_NAME "PowerPC 750"
+#endif
 #define KERNEL_DIRECTORY "System"
 #define KERNEL_NAME "Kernel"
 #define LARGEST_KERNEL (4u << 20)
@@ -20,8 +25,8 @@ static void printNumber(uint32_t number) {
     if (number >= 10) printNumber(number / 10);
     printCharacter((char)('0' + number % 10));
 }
-static void printHexadecimal(uint32_t number) {
-    for (int shift = 28; shift >= 0; shift -= 4) printCharacter("0123456789abcdef"[number >> shift & 15]);
+static void printHexadecimal(uintptr_t number) {
+    for (int shift = sizeof number * 8 - 4; shift >= 0; shift -= 4) printCharacter("0123456789abcdef"[number >> shift & 15]);
 }
 
 static void stopBooting(const char *reason) {
@@ -31,7 +36,7 @@ static void stopBooting(const char *reason) {
     for (;;) {}
 }
 
-void bootException(uint32_t address, uint32_t dataAddress) {
+void bootException(uintptr_t address, uintptr_t dataAddress) {
     printText("Exception at ");
     printHexadecimal(address);
     printText(", data address ");
@@ -128,9 +133,9 @@ static StrataNode findIn(const StrataNode *directory, const char *name) {
 }
 
 void bootMain(void) {
-    printText("\nMach5 PowerPC 750, ");
-    printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ) / 1000000);
-    printText(" MHz, ");
+    uint32_t megahertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ) / 1000000;
+    printText("\nMach5 " PROCESSOR_NAME ", ");
+    if (megahertz) { printNumber(megahertz); printText(" MHz, "); }
     printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE) >> 20);
     printText(" MB\n");
     if (!readBoardRegister(VAULT_BASE, VAULT_PRESENT)) stopBooting("there is no drive");

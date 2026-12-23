@@ -90,6 +90,9 @@ public final class VaultStorage: RegisterDevice {
         cyclesUntilFinished = Self.cyclesPerCommand + transferred * Self.cyclesPerBlock
     }
 
+    /// How long until there is something new; a second when nothing is under way.
+    var cyclesUntilEvent: Int { commandInProgress == nil ? Mach5Computer.coreFrequency : max(0, cyclesUntilFinished) }
+
     @inline(__always) func advance(_ cycles: Int) {
         guard let command = commandInProgress else { return }
         cyclesUntilFinished -= cycles

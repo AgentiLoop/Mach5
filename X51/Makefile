@@ -1,14 +1,26 @@
-# X51 and the Mach5 boot ROM, built with LLVM's PowerPC compiler: `make` in this directory.
+# X51 and the Mach5 boot ROM, built with LLVM: `make` in this directory, for the PowerPC, or
+# `make PROCESSOR=Arm64`.
 LLVM ?= /opt/homebrew/opt/llvm@18/bin
-BUILD := Build
 # What depends on the processor is in the folder of this name in Kernel, Library and BootROM.
 PROCESSOR := PowerPC
+ifeq ($(PROCESSOR),PowerPC)
+BUILD := Build
 CC := $(LLVM)/clang --target=powerpc-unknown-elf -mcpu=750
+KERNEL_CODE := -msoft-float
+LINK_FORMAT := elf32ppc
+else ifeq ($(PROCESSOR),Arm64)
+BUILD := Build/Arm64
+CC := $(LLVM)/clang --target=aarch64-none-elf -mcpu=cortex-a76
+KERNEL_CODE := -mgeneral-regs-only
+LINK_FORMAT := aarch64elf
+else
+$(error PROCESSOR is PowerPC or Arm64)
+endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
 COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include
-KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -msoft-float -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
+KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
-LINK := $(LLVM)/ld.lld -m elf32ppc --gc-sections -z max-page-size=4096 -z noseparate-code
+LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
 HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_OBJECTS := $(BUILD)/Kernel/$(PROCESSOR)/Entry.o $(patsubst Kernel/%.c,$(BUILD)/Kernel/%.o,$(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.c)) $(BUILD)/Kernel/Strata.o

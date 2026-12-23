@@ -1,19 +1,13 @@
-// Each program's view of memory. The kernel keeps a two-level table for every address space;
-// what the processor itself looks at (Translation.c) is filled from them as addresses miss.
+// Each program's view of memory. The kernel keeps a two-level table for every address space,
+// of entries the processor's Processor.h defines; Translation.c lets the processor see them.
 #include "Kernel.h"
-
-// Entries of the kernel's tables: a physical page and these.
-#define ENTRY_PRESENT       ((uintptr_t)1)
-#define ENTRY_WRITABLE      ((uintptr_t)2)
-#define ENTRY_COPY_ON_WRITE ((uintptr_t)4)
-#define ENTRY_SHARED        ((uintptr_t)8)  // the page belongs to a Share
 
 static Share *allShares;
 static uint32_t nextShareIdentifier = 1;
 
 AddressSpace *createAddressSpace(void) {
     AddressSpace *space = kernelAllocate(sizeof *space);
-    if (space) space->identifier = takeSpaceIdentifier();
+    if (space && prepareTranslation(space) < 0) { kernelRelease(space, sizeof *space); return NULL; }
     return space;
 }
 
@@ -22,6 +16,7 @@ static PhysicalAddress *entryFor(AddressSpace *space, UserAddress address, int m
     PhysicalAddress **table = &space->tables[page / ENTRIES_PER_TABLE];
     if (!*table) {
         if (!makesTable || !(*table = allocatePage())) return NULL;
+        tableAdded(space, page / ENTRIES_PER_TABLE);
     }
     return &(*table)[page % ENTRIES_PER_TABLE];
 }
@@ -54,16 +49,16 @@ static PhysicalAddress *preparePage(AddressSpace *space, UserAddress address, in
         if (!entry) return NULL;
         if (region->kind == RegionShared) {
             uintptr_t offset = (address & ~PAGE_MASK) - region->start;
-            *entry = (region->share->physicalStart + offset) | ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED;
+            *entry = tableEntry(region->share->physicalStart + offset, ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED);
         } else {
             void *page = allocatePage();
             if (!page) return NULL;
             space->privatePageCount++;
-            *entry = physicalAddress(page) | ENTRY_PRESENT | ENTRY_WRITABLE;
+            *entry = tableEntry(physicalAddress(page), ENTRY_PRESENT | ENTRY_WRITABLE);
         }
     } else if (forWriting && !(*entry & ENTRY_WRITABLE)) {
         if (!(*entry & ENTRY_COPY_ON_WRITE)) return NULL;
-        void *page = kernelAddress(*entry & ~PAGE_MASK);
+        void *page = kernelAddress(entryPage(*entry));
         if (pageHoldCount(page) > 1) {
             void *copy = allocatePage();
             if (!copy) return NULL;
@@ -71,21 +66,22 @@ static PhysicalAddress *preparePage(AddressSpace *space, UserAddress address, in
             releasePage(page);
             page = copy;
         }
-        *entry = physicalAddress(page) | ENTRY_PRESENT | ENTRY_WRITABLE;
+        *entry = 0;     // forgotten before it leads elsewhere
         forgetTranslation(space, address);
+        *entry = tableEntry(physicalAddress(page), ENTRY_PRESENT | ENTRY_WRITABLE);
     }
     return entry;
 }
 
 void *pageForAddress(AddressSpace *space, UserAddress address, int forWriting) {
     PhysicalAddress *entry = preparePage(space, address, forWriting);
-    return entry && !(*entry & ENTRY_SHARED) ? kernelAddress(*entry & ~PAGE_MASK) : NULL;
+    return entry && !(*entry & ENTRY_SHARED) ? kernelAddress(entryPage(*entry)) : NULL;
 }
 
 int handlePageFault(AddressSpace *space, UserAddress address, int isWrite) {
     PhysicalAddress *entry = preparePage(space, address, isWrite);
     if (!entry) return -X51ErrorBadAddress;
-    installTranslation(space, address, *entry & ~PAGE_MASK, (*entry & ENTRY_WRITABLE) != 0);
+    installTranslation(space, address, *entry);
     return 0;
 }
 
@@ -102,19 +98,19 @@ AddressSpace *copyAddressSpace(AddressSpace *original) {
         if (!table) continue;
         PhysicalAddress *newTable = copy->tables[tableIndex] = allocatePage();
         if (!newTable) { ranOut = 1; break; }
+        tableAdded(copy, tableIndex);
         for (uint32_t index = 0; index < ENTRIES_PER_TABLE; index++) {
             PhysicalAddress entry = table[index];
             if (!(entry & ENTRY_PRESENT)) continue;
             if (!(entry & ENTRY_SHARED)) {
-                if (entry & ENTRY_WRITABLE) table[index] = entry = (entry & ~ENTRY_WRITABLE) | ENTRY_COPY_ON_WRITE;
-                holdPage(kernelAddress(entry & ~PAGE_MASK));
+                if (entry & ENTRY_WRITABLE) table[index] = entry = tableEntry(entryPage(entry), ENTRY_PRESENT | ENTRY_COPY_ON_WRITE);
+                holdPage(kernelAddress(entryPage(entry)));
             }
             newTable[index] = entry;
         }
     }
     // Every page the original could write is read-only now: start its translations afresh.
-    original->identifier = takeSpaceIdentifier();
-    if (currentProcess && currentProcess->addressSpace == original) useAddressSpace(original);
+    forgetTranslations(original);
     if (ranOut) { destroyAddressSpace(copy); return NULL; }
     return copy;
 }
@@ -131,11 +127,12 @@ void releaseShare(Share *share) {
 }
 
 void destroyAddressSpace(AddressSpace *space) {
+    discardTranslation(space);
     for (uint32_t tableIndex = 0; tableIndex < TABLE_COUNT; tableIndex++) {
         PhysicalAddress *table = space->tables[tableIndex];
         if (!table) continue;
         for (uint32_t index = 0; index < ENTRIES_PER_TABLE; index++) {
-            if ((table[index] & (ENTRY_PRESENT | ENTRY_SHARED)) == ENTRY_PRESENT) releasePage(kernelAddress(table[index] & ~PAGE_MASK));
+            if ((table[index] & (ENTRY_PRESENT | ENTRY_SHARED)) == ENTRY_PRESENT) releasePage(kernelAddress(entryPage(table[index])));
         }
         releasePage(table);
     }
@@ -157,7 +154,7 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
     for (UserAddress address = ROUND_UP_TO_PAGE(newEnd); address < heap->end; address += PAGE_SIZE) {
         PhysicalAddress *entry = entryFor(space, address, 0);
         if (!entry || !(*entry & ENTRY_PRESENT)) continue;
-        releasePage(kernelAddress(*entry & ~PAGE_MASK));
+        releasePage(kernelAddress(entryPage(*entry)));
         *entry = 0;
         space->privatePageCount--;
         forgetTranslation(space, address);

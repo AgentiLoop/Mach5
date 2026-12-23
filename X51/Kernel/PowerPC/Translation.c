@@ -21,18 +21,27 @@ void initializeTranslation(void) {
     __asm__ volatile("sync; mtsdr1 %0; isync" :: "r"(physicalAddress(hashedTable) | 0xF));
 }
 
-uint32_t takeSpaceIdentifier(void) {
+static uint32_t takeSpaceIdentifier(void) {
     if (nextIdentifier == 1u << 20) {
         // They have all been used: forget every translation and number the living again.
         memset(hashedTable, 0, PAGE_SIZE << HASHED_TABLE_ORDER);
         for (uint32_t page = 0; page < 64; page++) dropTranslation(page * PAGE_SIZE);
         nextIdentifier = 1;
         for (Process *process = allProcesses; process; process = process->nextProcess) {
-            if (process->addressSpace) process->addressSpace->identifier = nextIdentifier++;
+            if (process->addressSpace) process->addressSpace->translation.identifier = nextIdentifier++;
         }
         if (currentProcess && currentProcess->addressSpace) useAddressSpace(currentProcess->addressSpace);
     }
     return nextIdentifier++;
+}
+
+int prepareTranslation(AddressSpace *space) { space->translation.identifier = takeSpaceIdentifier(); return 0; }
+void discardTranslation(AddressSpace *space) { (void)space; }
+void tableAdded(AddressSpace *space, uintptr_t tableIndex) { (void)space; (void)tableIndex; }
+
+void forgetTranslations(AddressSpace *space) {
+    space->translation.identifier = takeSpaceIdentifier();
+    if (currentProcess && currentProcess->addressSpace == space) useAddressSpace(space);
 }
 
 static HashedEntry *groupFor(uint32_t segment, uint32_t address, int isSecondary) {
@@ -46,7 +55,7 @@ static uint32_t upperWord(uint32_t segment, uint32_t address, int isSecondary) {
 }
 
 void forgetTranslation(AddressSpace *space, UserAddress address) {
-    uint32_t segment = segmentIdentifier(space->identifier, address);
+    uint32_t segment = segmentIdentifier(space->translation.identifier, address);
     for (int isSecondary = 0; isSecondary < 2; isSecondary++) {
         HashedEntry *group = groupFor(segment, address, isSecondary);
         uint32_t expected = upperWord(segment, address, isSecondary);
@@ -55,9 +64,9 @@ void forgetTranslation(AddressSpace *space, UserAddress address) {
     dropTranslation(address);
 }
 
-void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddress page, int isWritable) {
-    uint32_t segment = segmentIdentifier(space->identifier, address);
-    uint32_t protection = isWritable ? 2 : 3;
+void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddress entry) {
+    uint32_t segment = segmentIdentifier(space->translation.identifier, address);
+    uint32_t protection = entry & ENTRY_WRITABLE ? 2 : 3;
     HashedEntry *chosen = NULL;
     int chosenIsSecondary = 0;
     for (int isSecondary = 0; isSecondary < 2 && !chosen; isSecondary++) {
@@ -68,14 +77,14 @@ void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddres
     }
     if (!chosen) chosen = &groupFor(segment, address, 0)[nextVictim++ & 7];
     chosen->upper = 0;
-    chosen->lower = page | 0x180 | 0x10 | protection; // referenced, changed, coherent
+    chosen->lower = entryPage(entry) | 0x180 | 0x10 | protection; // referenced, changed, coherent
     chosen->upper = upperWord(segment, address, chosenIsSecondary);
     __asm__ volatile("sync" ::: "memory");
 }
 
 void useAddressSpace(AddressSpace *space) {
     for (uint32_t segment = 0; segment < 12; segment++) {
-        uint32_t value = 0x20000000u | segmentIdentifier(space->identifier, segment << 28); // the user key
+        uint32_t value = 0x20000000u | segmentIdentifier(space->translation.identifier, segment << 28); // the user key
         __asm__ volatile("mtsrin %0, %1" :: "r"(value), "r"(segment << 28));
     }
     __asm__ volatile("isync");

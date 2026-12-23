@@ -118,6 +118,8 @@ public final class PrismDisplay: RegisterDevice {
         }
     }
 
+    var cyclesUntilEvent: Int { max(0, Mach5Computer.coreFrequency / Self.framesPerSecond - cyclesIntoFrame) }
+
     @inline(__always) func advance(_ cycles: Int) {
         cyclesIntoFrame += cycles
         let cyclesPerFrame = Mach5Computer.coreFrequency / Self.framesPerSecond

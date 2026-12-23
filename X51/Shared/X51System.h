@@ -101,7 +101,7 @@ struct X51Clock {
 
 struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
-    uint32_t memoryBytes, freeMemoryBytes, processorHertz, processCount;
+    uint32_t memoryBytes, freeMemoryBytes, processorHertz, processCount;    // 0 Hz: not known
     uint32_t videoBytes, freeVideoBytes;
 };
 

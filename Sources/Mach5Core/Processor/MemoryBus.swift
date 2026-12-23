@@ -113,16 +113,17 @@ public final class MemoryBus {
         }
         self.ramSize = ramSize
         // Zeros from the system, which gives this Mac's memory only for the parts that are used.
-        guard let memory = calloc(ramSize, 1) else { throw EmulationError.configuration("This Mac has no \(ramSize >> 20) MB for the Mach5's memory") }
+        guard let memory = mmap(nil, ramSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), memory != MAP_FAILED else { throw EmulationError.configuration("This Mac has no \(ramSize >> 20) MB for the Mach5's memory") }
         ramPointer = memory.assumingMemoryBound(to: UInt8.self)
         pageVersions = .allocate(capacity: (ramSize >> 12) + 1)
         pageVersions.initialize(repeating: 0, count: (ramSize >> 12) + 1)
         self.rom = rom
-        romPointer = .allocate(capacity: rom.count)
+        // On a page of this Mac's, which a virtual machine wants.
+        romPointer = UnsafeMutableRawPointer.allocate(byteCount: rom.count, alignment: Int(getpagesize())).assumingMemoryBound(to: UInt8.self)
         romPointer.initialize(from: rom, count: rom.count)
     }
 
-    deinit { free(ramPointer); romPointer.deallocate(); pageVersions.deallocate() }
+    deinit { munmap(ramPointer, ramSize); romPointer.deallocate(); pageVersions.deallocate() }
     /// One counter per 4 KiB page of RAM, moved by every write into that page, however it
     /// is made (processor stores, DMA, firmware and patches). A compiled block whose page
     /// counter has not moved since its words were last compared need not compare them again.

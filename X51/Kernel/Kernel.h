@@ -8,8 +8,8 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "Mach5Board.h"
 #include "Processor.h"
+#include "Mach5Board.h"
 #include "Strata.h"
 #include "X51System.h"
 
@@ -83,7 +83,7 @@ typedef enum { RegionFree = 0, RegionPrivate, RegionShared } RegionKind;
 typedef struct { RegionKind kind; UserAddress start, end; Share *share; } Region;
 
 typedef struct AddressSpace {
-    uint32_t identifier;        // what the processor knows it by; a new one makes every old translation dead
+    SpaceTranslation translation;   // what the processor has of it
     PhysicalAddress *tables[TABLE_COUNT];
     Region regions[REGION_LIMIT];
     UserAddress heapStart, heapEnd;
@@ -116,11 +116,16 @@ int copyTextFromUser(char *destination, UserAddress address, uint32_t capacity);
 // MARK: Translation.c, the processor's own
 
 void initializeTranslation(void);
-uint32_t takeSpaceIdentifier(void);     // a new one; may give every living space a new one too
+int prepareTranslation(AddressSpace *space);        // 0 or an error
+void discardTranslation(AddressSpace *space);       // before its tables go
 void useAddressSpace(AddressSpace *space);
-// The processor may use this page at the address from now on, or forgets that it could.
-void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddress page, int isWritable);
+// The space has a new table of entries, still empty.
+void tableAdded(AddressSpace *space, uintptr_t tableIndex);
+// The processor may use the entry for this address from now on, forgets what it knew of the
+// address, or of all of the space's.
+void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddress entry);
 void forgetTranslation(AddressSpace *space, UserAddress address);
+void forgetTranslations(AddressSpace *space);
 
 // MARK: Process.c
 

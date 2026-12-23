@@ -379,7 +379,7 @@ void switchPower(uint32_t action) {
 }
 
 void initializeDevices(void) {
-    timeBaseHertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_TIME_BASE_HERTZ);
+    timeBaseHertz = timeBaseFrequency();
     ticksPerTimerInterrupt = timeBaseHertz / TIMER_HERTZ;
     nextTimerInterrupt = readTimeBase();
     startNextTimerPeriod();

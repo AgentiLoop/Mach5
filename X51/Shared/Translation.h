@@ -1,0 +1,24 @@
+// How the boot ROM and the kernel have an Arm64 processor translate addresses: pages of 4 KB,
+// 39-bit addresses, so three levels of tables; the low half for programs, the high half for the
+// kernel. For C and assembly source.
+#ifndef ARM64_TRANSLATION_H
+#define ARM64_TRANSLATION_H
+
+// MAIR: 0 is memory, cached; 1 is the board's registers.
+#define MEMORY_ATTRIBUTES 0x04FF
+
+// TCR: both halves 39 bits and 4 KB pages, tables cached and shared, 36-bit physical addresses,
+// 16-bit space identifiers in TTBR0.
+#define TRANSLATION_CONTROL 0x11B5193519
+#define TRANSLATION_CONTROL_NO_KERNEL 0x800000      // the high half leads nowhere
+
+// SCTLR: translation, caches, stack alignment checks; programs may use dc zva and read the cache's
+// line size.
+#define SYSTEM_CONTROL 0x34D5D81D
+
+#define DESCRIPTOR_TABLE        3
+#define DESCRIPTOR_READ_ONLY    0x80
+#define BLOCK_MEMORY            0x701               // valid, shared, used
+#define BLOCK_BOARD             0x60000000000405    // attribute 1, never executed
+
+#endif

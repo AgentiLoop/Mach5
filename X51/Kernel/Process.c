@@ -213,6 +213,7 @@ static int loadSegments(AddressSpace *space, Location location, const struct Elf
             status = readVolumeNode(location, (uint32_t)segment.offset + loaded, page + (address & PAGE_MASK), portion);
             if (status < 0) return status;
             if ((uint32_t)status != portion) return -X51ErrorNotExecutable;
+            makeExecutable(page + (address & PAGE_MASK), portion);
             loaded += portion;
         }
         if (end > highestEnd) highestEnd = end;

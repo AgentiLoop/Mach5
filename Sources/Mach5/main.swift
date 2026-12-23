@@ -95,7 +95,8 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     }
     if let screenshot { try savePicture(computer.display, to: URL(fileURLWithPath: screenshot)) }
     let elapsed = ProcessInfo.processInfo.systemUptime - started
-    FileHandle.standardError.write(Data("\n\(computer.processorSummary)\n\(String(format: "%.2f guest seconds in %.2f, %.0f million instructions a second", guestSeconds, elapsed, Double(computer.cpu.retired) / elapsed / 1e6))\n".utf8))
+    let instructions = computer.powerPC.map { String(format: ", %.0f million instructions a second", Double($0.retired) / elapsed / 1e6) } ?? ""
+    FileHandle.standardError.write(Data("\n\(computer.processorSummary)\n\(String(format: "%.2f guest seconds in %.2f", guestSeconds, elapsed))\(instructions)\n".utf8))
 }
 
 func runInWindow(_ options: inout CommandLineOptions) throws {

@@ -4,6 +4,7 @@
 #define X51_PROCESSOR_H
 
 #include <stdint.h>
+#include "Mach5Board.h"
 
 #define PROCESSOR_NAME "PowerPC 750"
 #define KERNEL_BASE 0xC0000000u
@@ -37,10 +38,25 @@ static inline uint64_t readTimeBase(void) {
     do __asm__ volatile(".long 0x7C0D42E6 | %0 << 21; .long 0x7C0C42E6 | %1 << 21; .long 0x7C0D42E6 | %2 << 21" : "=r"(upper), "=r"(lower), "=r"(upperAgain)); while (upper != upperAgain);
     return (uint64_t)upper << 32 | lower;
 }
+static inline uint32_t timeBaseFrequency(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_TIME_BASE_HERTZ); }
 // The timer interrupts once that many ticks of the time base have passed.
 static inline void startTimer(uint32_t ticks) { __asm__ volatile("mtdec %0" :: "r"(ticks)); }
 
 // MARK: Memory
+
+// Entries of the kernel's tables: a physical page and these. The processor's own table is a
+// cache of them (Translation.c).
+#define ENTRY_PRESENT       1u
+#define ENTRY_WRITABLE      2u
+#define ENTRY_COPY_ON_WRITE 4u
+#define ENTRY_SHARED        8u  // the page belongs to a Share
+static inline uintptr_t tableEntry(uintptr_t page, uintptr_t flags) { return page | flags; }
+static inline uintptr_t entryPage(uintptr_t entry) { return entry & 0xFFFFF000u; }
+
+typedef struct { uint32_t identifier; } SpaceTranslation;       // picks the segments; a new one makes every old translation dead
+
+// There is a program in these bytes now. The Mach5's 750 sees that by itself.
+static inline void makeExecutable(void *memory, uint32_t byteCount) { (void)memory; (void)byteCount; }
 
 // Whole pages.
 static inline void clearMemory(void *memory, uint32_t byteCount) {

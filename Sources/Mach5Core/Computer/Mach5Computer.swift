@@ -1,6 +1,7 @@
 import Foundation
 
-/// The Mach5: a PowerPC 750, main memory, a boot ROM, and the board's own devices.
+/// The Mach5: a PowerPC 750 or an Arm64 processor, main memory, a boot ROM, and the board's own
+/// devices. The boot ROM is written for one of the two, and that is the one the computer has.
 public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
     public static let coreFrequency = 200_000_000
@@ -10,7 +11,14 @@ public final class Mach5Computer {
     public static let defaultVideoMemorySize = 1024 << 20
 
     public let bus: MemoryBus
-    public let cpu: PowerPC750
+    public enum ProcessorKind { case powerPC, arm64 }
+    public let processorKind: ProcessorKind
+    public let powerPC: PowerPC750?
+    /// The PowerPC, for those who know that the computer has one.
+    public var cpu: PowerPC750 { powerPC! }
+    #if arch(arm64)
+    private var arm64: Arm64Processor?
+    #endif
     public let console = SerialConsole()
     public let storage: VaultStorage
     public let display: PrismDisplay
@@ -28,19 +36,41 @@ public final class Mach5Computer {
 
     public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize) throws {
         bus = try MemoryBus(ramSize: ramSize + videoMemorySize, rom: rom)
-        cpu = PowerPC750(bus: bus)
-        cpu.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
+        processorKind = Self.processorKind(for: rom)
+        powerPC = processorKind == .powerPC ? PowerPC750(bus: bus) : nil
+        powerPC?.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
         display = PrismDisplay(bus: bus, videoMemory: ramSize..<ramSize + videoMemorySize)
         porthole = Porthole(bus: bus)
         chime = Chime(bus: bus)
-        keystone = Keystone(memorySize: ramSize)
+        #if arch(arm64)
+        let timeBaseFrequency = processorKind == .powerPC ? Self.timeBaseFrequency : Arm64Processor.ticksPerSecond
+        #else
+        guard processorKind == .powerPC else { throw EmulationError.configuration("An Arm64 Mach5 runs only on a Mac with Apple silicon") }
+        let timeBaseFrequency = Self.timeBaseFrequency
+        #endif
+        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreFrequency: processorKind == .powerPC ? Self.coreFrequency : 0)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
             (BoardAddress.porthole, porthole), (BoardAddress.chime, chime)
         ]
         for (base, device) in devices { try bus.map(base: base, size: BoardAddress.pageSize, device: device) }
+        #if arch(arm64)
+        if processorKind == .arm64 {
+            arm64 = try Arm64Processor(bus: bus, board: .init(
+                advance: { [unowned self] in advanceDevices($0) },
+                cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent) },
+                raisesInterrupt: { [unowned self] in signalRouter.interruptsProcessor },
+                isStopped: { [unowned self] in isPoweredOff },
+                setTimerIsDue: { [unowned self] in signalRouter.timerIsDue = $0 }))
+        }
+        #endif
+    }
+
+    /// The Arm64 boot ROM begins with a jump over its name; the PowerPC's with the name itself.
+    static func processorKind(for rom: [UInt8]) -> ProcessorKind {
+        rom.dropFirst(4).starts(with: Array("Mach5 Boot ROM for Arm64".utf8)) ? .arm64 : .powerPC
     }
 
     /// Sets the clock the guest reads; tests use a fixed one so that runs repeat exactly.
@@ -49,17 +79,24 @@ public final class Mach5Computer {
     /// Run straight-line guest code as compiled host code (PowerPC750+JIT.swift) instead of
     /// interpreting it. Setting it has no effect on a host that cannot do that.
     public var compilesBlocks: Bool {
-        get { cpu.jit != nil }
-        set { if newValue { cpu.enableJIT() } else { cpu.disableJIT() } }
+        get { powerPC?.jit != nil }
+        set { if newValue { powerPC?.enableJIT() } else { powerPC?.disableJIT() } }
     }
 
     public func reset() {
-        cpu.reset()
+        powerPC?.reset()
+        #if arch(arm64)
+        arm64?.reset()
+        #endif
         keystone.reset(); signalRouter.reset(); console.reset(); storage.reset(); display.reset(); input.reset(); porthole.reset(); chime.reset()
     }
 
     /// Lets `cycleCount` cycles pass; throws when the emulator itself cannot go on.
     public func run(_ cycleCount: Int) throws {
+        #if arch(arm64)
+        if let arm64 { if !isPoweredOff { try arm64.run(cycleCount) }; return }
+        #endif
+        guard let cpu = powerPC else { return }
         var remaining = cycleCount
         while remaining > 0 && !isPoweredOff {
             let slice = min(remaining, Self.sliceLength)
@@ -95,7 +132,10 @@ public final class Mach5Computer {
     /// Time passes that the processor had no chance to use: the host fell behind.
     public func letTimePass(_ cycles: Int) {
         guard cycles > 0, !isPoweredOff else { return }
-        cpu.skipTime(cycles)
+        #if arch(arm64)
+        if let arm64 { arm64.skipTime(cycles); return }     // the devices follow with the next run
+        #endif
+        powerPC?.skipTime(cycles)
         advanceDevices(cycles)
     }
 
@@ -107,12 +147,16 @@ public final class Mach5Computer {
         signalRouter.setLine(.display, display.raisesInterrupt)
         signalRouter.setLine(.input, input.raisesInterrupt)
         signalRouter.setLine(.porthole, porthole.raisesInterrupt)
-        cpu.externalInterrupt = signalRouter.interruptsProcessor
+        powerPC?.externalInterrupt = signalRouter.interruptsProcessor
         if keystone.restartRequested { restartCount += 1; reset() }
     }
 
     /// One line on where the processor is, for reports.
     public var processorSummary: String {
-        "pc \(hex(cpu.pc)) msr \(hex(cpu.msr)) lr \(hex(cpu.lr)) sp \(hex(cpu.gpr[1])) srr0 \(hex(cpu.srr0)) dar \(hex(cpu.dar)), \(cpu.retired) instructions, \(cpu.exceptionCounts.sorted { $0.key < $1.key }.map { "\(hex($0.key))×\($0.value)" }.joined(separator: " "))"
+        #if arch(arm64)
+        if let arm64 { return arm64.summary }
+        #endif
+        guard let cpu = powerPC else { return "" }
+        return "pc \(hex(cpu.pc)) msr \(hex(cpu.msr)) lr \(hex(cpu.lr)) sp \(hex(cpu.gpr[1])) srr0 \(hex(cpu.srr0)) dar \(hex(cpu.dar)), \(cpu.retired) instructions, \(cpu.exceptionCounts.sorted { $0.key < $1.key }.map { "\(hex($0.key))×\($0.value)" }.joined(separator: " "))"
     }
 }
