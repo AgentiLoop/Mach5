@@ -206,27 +206,28 @@ static double placeSegments(const FontChoice *font, unsigned character, int isFi
 // MARK: - X51's fonts for web pages
 
 // Their files are in /System/Fonts. Several are as wide as fonts pages ask for, letter by letter.
-enum { FileArimo, FileTinos, FileCousine, FileInter, FileGelasio, FileDejaVu, FileArabic, FileChinese, FileEmoji, FileCount };
+enum { FileHeros, FileTermes, FileCursor, FileMono, FileArimo, FileTinos, FileCousine, FileInter, FileGelasio, FileDejaVu, FileArabic, FileChinese, FileEmoji, FileCount };
 static const struct { const char *name; int isVariable, hasItalic; } files[FileCount] = {
+    { "texgyreheros", 0, 1 }, { "texgyretermes", 0, 1 }, { "texgyrecursor", 0, 1 }, { "DejaVuMono", 0, 0 },
     { "Arimo", 1, 1 }, { "Tinos", 0, 1 }, { "Cousine", 0, 1 }, { "Inter", 1, 1 }, { "Gelasio", 1, 1 }, { "DejaVu", 0, 0 }, { "NotoArabic", 1, 0 }, { "NotoChinese", 1, 0 }, { "NotoEmoji", 1, 0 }
 };
 
 // The families other computers have, and what is used for them. Lines are as high as they are there.
 // isEven: any weight there is; otherwise only normal and bold.
 static const struct { const char *names; int file; double ascent, descent, gap, width; int isRaised, isEven; const Widths *widths; } families[] = {
-    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.967, 0.222, 0, 1, 0, 1, systemWidths[0] },
-    { "helvetica sans-serif", FileArimo, 0.77, 0.23, 0, 1, 1, 0, NULL },
+    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.9668, 0.2109, 0, 1, 0, 1, systemWidths[0] },
+    { "helvetica sans-serif", FileHeros, 0.77, 0.23, 0, 1, 1, 0, NULL },
     { "helvetica neue", FileArimo, 0.952, 0.213, 0.028, 1, 0, 1, neueWidths },
     { "arial", FileArimo, 0.905, 0.212, 0.033, 1, 0, 0, NULL },
-    { "times serif", FileTinos, 0.75, 0.25, 0, 1, 1, 0, NULL },
+    { "times serif", FileTermes, 0.75, 0.25, 0, 1, 1, 0, NULL },
     { "times new roman", FileTinos, 0.891, 0.216, 0.042, 1, 0, 0, NULL },
     { "ui-serif", FileTinos, 0.952, 0.241, 0, 1, 0, 0, NULL },
     { "georgia", FileGelasio, 0.915, 0.219, 0, 1, 0, 0, NULL },
-    { "courier monospace", FileCousine, 0.754, 0.246, 0, 1, 1, 0, NULL },
+    { "courier monospace", FileCursor, 0.754, 0.246, 0, 1, 1, 0, NULL },
     { "courier new", FileCousine, 0.833, 0.3, 0, 1, 0, 0, NULL },
-    { "menlo", FileCousine, 0.928, 0.236, 0, 1.0033, 0, 0, NULL },
-    { "ui-monospace", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL },
-    { "monaco", FileCousine, 1, 0.25, 0.083, 1.0002, 0, 0, NULL },
+    { "menlo", FileMono, 0.928, 0.236, 0, 1.0, 0, 0, NULL },
+    { "ui-monospace", FileMono, 0.952, 0.241, 0, 1.0267, 0, 0, NULL },
+    { "monaco", FileMono, 1, 0.25, 0.083, 1.0, 0, 0, NULL },
     { "verdana", FileDejaVu, 1.005, 0.21, 0, 1, 0, 0, verdanaWidths }, { "tahoma", FileDejaVu, 1, 0.207, 0, 0.88, 0, 0, tahomaWidths },
     { "trebuchet ms", FileArimo, 0.939, 0.222, 0, 1, 0, 0, trebuchetWidths }, { "lucida grande", FileDejaVu, 0.967, 0.211, 0, 1, 0, 0, grandeWidths },
     { "palatino", FileGelasio, 0.732, 0.283, 0.333, 1, 0, 0, NULL }, { "avenir next", FileInter, 1, 0.366, 0, 1, 0, 1, NULL }, { "avenir", FileInter, 1, 0.366, 0, 1, 0, 1, NULL }
@@ -238,13 +239,14 @@ static struct { FontFile *font; int isTried; } opened[FileCount][4];
 
 // One of them, opened when it is first needed. style: 1 bold, 2 slanted.
 static FontFile *openedFile(int file, int style) {
-    static const char *const endings[4] = { "", "Bold", "Italic", "BoldItalic" };
+    static const char *const endings[4] = { "", "Bold", "Italic", "BoldItalic" }, *const gyres[4] = { "regular", "bold", "italic", "bolditalic" };
     if (files[file].isVariable) style &= ~1;
     if (!files[file].hasItalic) style = 0;
     if (!opened[file][style].isTried) {
         char path[700];
         opened[file][style].isTried = 1;
-        snprintf(path, sizeof path, "%.500s/%s%s.ttf", fontFolder(), files[file].name, endings[style]);
+        if (file <= FileCursor) snprintf(path, sizeof path, "%.500s/%s-%s.otf", fontFolder(), files[file].name, gyres[style]);     // as their makers call them
+        else snprintf(path, sizeof path, "%.500s/%s%s.ttf", fontFolder(), files[file].name, endings[style]);
         opened[file][style].font = openFontFile(path);
     }
     return opened[file][style].font;
@@ -275,12 +277,14 @@ typedef struct Face {
     int file;                       // which of X51's it is, or -1
     int weight, isBolder, isSlanted;    // isBolder: made so, as the font has no such weight
     double width;                   // times what the font says
+    double wide, heavier;           // how much wider its letters are drawn, and how much thicker their strokes, in parts of the size
     WebFont *own;                   // the page's, or NULL
     const Widths *widths;           // that it is to have, or NULL
+    const KnownPair *pairs;         // which letters come closer, instead of what the font says; or NULL
     int isLarge;                    // pictures beside the system's letters are larger than beside others
 } Face;
 
-#define FACE_LIMIT 13
+#define FACE_LIMIT 15
 typedef struct {
     FontChoice choice;              // of which its size does not count
     unsigned change;                // of the page's fonts
@@ -312,7 +316,7 @@ static void addFace(FaceSet *set, FontFile *font, int file, int weight, int isEv
     Face *face = &set->faces[set->count++];
     const FontFacts *facts = font ? factsOf(font) : NULL;
     int wanted = isEven ? weight : weight >= 600 ? 700 : 400;
-    *face = (Face){ .font = font, .file = file, .weight = wanted, .width = width, .own = own };
+    *face = (Face){ .font = font, .file = file, .weight = wanted, .width = width, .wide = width, .own = own };
     if (facts) {
         int most = facts->isVariable ? facts->mostWeight : own ? own->mostWeight : facts->mostWeight;
         face->isBolder = wanted >= 600 && most < 600;
@@ -327,6 +331,9 @@ static void addFile(FaceSet *set, int file, int isEven, double width, const Widt
     int isBold = set->choice.weight >= 600, style = (isBold ? 1 : 0) | (set->choice.isItalic ? 2 : 0);
     FontFile *font = openedFile(file, style);
     if (font) addFace(set, font, file, set->choice.weight, isEven, files[file].hasItalic, width, NULL);
+    static const KnownPair *const gyrePairs[2][4] = { { herosPairs, herosBoldPairs, herosPairs, herosBoldPairs }, { termesPairs, termesBoldPairs, termesItalicPairs, termesBoldItalicPairs } };
+    if (font && file == FileCursor && !isBold) set->faces[set->count - 1].heavier = 0.015;     // that of the Mac is so
+    if (font) set->faces[set->count - 1].pairs = file <= FileTermes ? gyrePairs[file][style] : widths == neueWidths ? neuePairs : NULL;
     if (font) { set->faces[set->count - 1].widths = widths; set->faces[set->count - 1].isLarge = file == FileEmoji && set->faces[0].widths == systemWidths[0]; }
 }
 
@@ -358,7 +365,7 @@ static void addFamily(FaceSet *set, const char *name) {
     for (const WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0) { int away = distanceTo(font, &set->choice); if (best < 0 || away < best) best = away; }
     if (best >= 0) { // parts of it for different letters are all of the same look
         int before = set->count;
-        for (WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0 && distanceTo(font, &set->choice) == best && set->count < FACE_LIMIT - 6) addFace(set, font->file, -1, set->choice.weight, 1, font->isItalic, 1, font);
+        for (WebFont *font = pageFonts; font; font = font->next) if (strcmp(font->family, name) == 0 && distanceTo(font, &set->choice) == best && set->count < FACE_LIMIT - 8) addFace(set, font->file, -1, set->choice.weight, 1, font->isItalic, 1, font);
         const FontFacts *facts = NULL;
         for (int index = before; index < set->count && !facts; index++) if (set->faces[index].font && isIn(set->faces[index].own, ' ')) facts = factsOf(set->faces[index].font);
         if (facts && set->ascent == 0) { set->ascent = facts->ascent; set->descent = facts->descent; set->gap = facts->gap; set->isFixed = facts->isFixed; }
@@ -369,8 +376,10 @@ static void addFamily(FaceSet *set, const char *name) {
         const char *place = strstr(families[index].names, name);
         int isSpaced = strchr(name, ' ') != NULL || (index != 0 && index != 1 && index != 4 && index != 8);     // the others are lists of names
         if (!place || !length || (isSpaced ? strcmp(families[index].names, name) != 0 : (place != families[index].names && place[-1] != ' ') || (place[length] && place[length] != ' '))) continue;
-        if (set->ascent == 0) { set->ascent = families[index].ascent; set->descent = families[index].descent; set->gap = families[index].gap; set->isRaised = families[index].isRaised; set->isFixed = families[index].file == FileCousine; }
+        if (set->ascent == 0) { set->ascent = families[index].ascent; set->descent = families[index].descent; set->gap = families[index].gap; set->isRaised = families[index].isRaised; set->isFixed = families[index].file == FileCousine || families[index].file == FileCursor || families[index].file == FileMono; }
         addFile(set, families[index].file, families[index].isEven, families[index].width, families[index].widths);
+        if (families[index].file == FileTermes) addFile(set, FileTinos, 0, 1, NULL);        // for Greek and Cyrillic
+        if (families[index].file == FileCursor || families[index].file == FileMono) addFile(set, FileCousine, 0, 1, NULL);
         return;
     }
 }
@@ -397,7 +406,7 @@ static FaceSet *setFor(const FontChoice *choice) {
     set->change = fontChange;
     set->isUsed = 1;
     familyNumber("");
-    for (const char *at = familyNamed(choice->family); *at && set->count < FACE_LIMIT - 6;) { // names between commas, some with quotes
+    for (const char *at = familyNamed(choice->family); *at && set->count < FACE_LIMIT - 8;) { // names between commas, some with quotes
         char name[80];
         size_t length = 0;
         while (*at == ' ' || *at == '"' || *at == '\'' || *at == ',') at++;
@@ -418,25 +427,15 @@ static FaceSet *setFor(const FontChoice *choice) {
     return set;
 }
 
-// How far the letters of a font reach above their line. Those of the system's are cut a little differently in each size.
-static double exactAscent(const FaceSet *set, double size) {
-    static const struct { double size, ascent; } known[] = { { 10, 0.977 }, { 12, 1.003 }, { 15, 0.977 }, { 16, 0.941 }, { 18, 0.961 }, { 20, 0.9525 }, { 32, 0.9715 }, { 48, 0.961 } };
-    if (set->ascent != 0.967) return set->ascent * size;
-    int next = 1;
-    while (next < 7 && known[next].size < size) next++;
-    double part = (size - known[next - 1].size) / (known[next].size - known[next - 1].size);
-    part = part < 0 ? 0 : part > 1 ? 1 : part;
-    return (known[next - 1].ascent * (1 - part) + known[next].ascent * part) * size;
-}
-
+// How far the letters of a font reach above and below their line. Lines that are as high as usual are
+// so high as both and the gap are in whole points; everything else is exact.
 double ascentOf(const FontChoice *font) {
     const FaceSet *set = setFor(font);
-    double ascent = floor(exactAscent(set, font->size) + 0.5);
-    return set->isRaised ? ascent + floor((ascent + floor(set->descent * font->size + 0.5)) * 0.15 + 0.5) : ascent;
+    double ascent = set->ascent * font->size;
+    return set->isRaised ? ascent + floor((floor(ascent + 0.5) + floor(set->descent * font->size + 0.5)) * 0.15 + 0.5) : ascent;
 }
-// How much lower the line letters stand on is than whole points say.
-double fineAscent(const FontChoice *font) { const FaceSet *set = setFor(font); double ascent = exactAscent(set, font->size); return ascent - floor(ascent + 0.5); }
-double descentOf(const FontChoice *font) { return floor(setFor(font)->descent * font->size + 0.5); }
+double descentOf(const FontChoice *font) { return setFor(font)->descent * font->size; }
+double usualLineHeight(const FontChoice *font) { return floor(ascentOf(font) + 0.5) + floor(descentOf(font) + 0.5) + floor(setFor(font)->gap * font->size + 0.5); }
 
 // Pictures are larger beside small letters, as elsewhere: how wide one is, in parts of the size.
 static double pictureWidth(const Face *face, double size) {
@@ -446,20 +445,20 @@ static double pictureWidth(const Face *face, double size) {
 }
 static double drawnSize(const Face *face, double size) { return face->file == FileEmoji ? size * pictureWidth(face, size) / 1.2451 : size; }
 
-// How far a text reaches above and below its line, with letters of other fonts than its own in it.
+// How far letters of other fonts than its own in a text reach above and below its line, or 0.
 void reachOfText(const FontChoice *font, const char *text, int length, double *above, double *below) {
     const char *start = text, *end = text + length;
-    *above = ascentOf(font);
-    *below = descentOf(font);
+    *above = *below = 0;
     while (text < end && (unsigned char)*text < 0xD8) text++;
+    int isSystem = setFor(font)->faces[0].widths == systemWidths[0];      // whose lines stay as high as they are
     if (text == end) return;
     for (text = start; text < end;) {
         Letter letter;
         double up = 0, down = 0;
         nextLetter(font, start, &text, end, &letter);
-        if (!letter.face) continue;
+        if (!letter.face || (isSystem && letter.face->file != FileArabic)) continue;
         if (letter.face->file == FileEmoji) { double wide = pictureWidth(letter.face, font->size); up = 0.97 * wide; down = 0.3 * wide; }
-        else if (letter.face->file == FileArabic) { up = 0.968; down = 0.4; }
+        else if (letter.face->file == FileArabic) { up = 0.968; down = isSystem ? 0.28 : 0.4; }
         else if (letter.face->file == FileChinese) { int isSign = letter.character >= 0x3400; up = isSign ? 1.06 : 1.12; down = isSign ? 0.34 : 0.38; }
         else continue;
         up = floor(up * font->size + 0.5); down = floor(down * font->size + 0.5);
@@ -468,7 +467,6 @@ void reachOfText(const FontChoice *font, const char *text, int length, double *a
     }
 }
 
-double lineGapOf(const FontChoice *font) { return floor(setFor(font)->gap * font->size + 0.5); }
 int isFixedFont(const FontChoice *font) { return setFor(font)->isFixed; }
 
 // MARK: - Which glyph it is
@@ -549,12 +547,17 @@ static double systemKerning(int weight, double size, unsigned left, unsigned rig
     return ((small[0] + (small[1] - small[0]) * heavy) * (1 - large) + (big[0] + (big[1] - big[0]) * heavy) * large) / 2048;
 }
 
-static double kerning(const Face *face, unsigned left, unsigned right) {
+static double pairChange(const KnownPair *pairs, unsigned left, unsigned right) {
+    for (; (unsigned)pairs->left < left || ((unsigned)pairs->left == left && (unsigned)pairs->right < right); pairs++) {}
+    return (unsigned)pairs->left == left && (unsigned)pairs->right == right ? pairs->change / 2048.0 : 0;
+}
+
+static double kerning(const Face *face, unsigned left, unsigned right, unsigned leftLetter, unsigned rightLetter) {
     static struct { int face; unsigned left, right; float value; } known[1024];
     unsigned slot = (left * 31 + right * 7 + (unsigned)face->number * 131) & 1023;
     if (known[slot].face != face->number || known[slot].left != left || known[slot].right != right) {
         known[slot].face = face->number; known[slot].left = left; known[slot].right = right;
-        known[slot].value = (float)(kerningBetween(face->font, left, right) * face->width);
+        known[slot].value = (float)(face->pairs ? leftLetter < 127 && rightLetter < 127 ? pairChange(face->pairs, leftLetter, rightLetter) : 0 : kerningBetween(face->font, left, right) * face->width);
     }
     return known[slot].value;
 }
@@ -659,7 +662,7 @@ void nextLetter(const FontChoice *font, const char *start, const char **text, co
     }
     letter->face = face;
     letter->shift = 0;
-    if (face->widths) { double wanted = wantedAdvance(face, measured, font->size, advance); letter->shift = (wanted - own) / 2 * font->size; advance = (float)wanted; }
+    if (face->widths) { double wanted = wantedAdvance(face, measured, font->size, advance); letter->shift = (wanted - own * face->wide) / 2 * font->size; advance = (float)wanted; }
     else if (measured != character) letter->shift = (advance - own) / 2 * font->size;
     letter->advance = face->font ? advance * drawnSize(face, font->size) : strokeAdvance(font, character, set->isFixed);
     if (face->font && !set->isFixed && *text < end && !letter->isJoined) { // how close the next one comes
@@ -667,7 +670,7 @@ void nextLetter(const FontChoice *font, const char *start, const char **text, co
         unsigned next = nextCharacter(&after), other;
         float unused;
         int nextFace;
-        if (next < 0x590 && next > ' ' && character > ' ') { findGlyph(set, next, 0, &nextFace, &other, &unused); if (nextFace == which) letter->advance += (face->widths == systemWidths[0] && next < 127 && character < 127 ? systemKerning(face->weight & WEIGHT_MASK, font->size, character, next) : kerning(face, letter->glyph, other)) * font->size; }
+        if (next < 0x590 && next > ' ' && character > ' ') { findGlyph(set, next, 0, &nextFace, &other, &unused); if (nextFace == which) letter->advance += (face->widths == systemWidths[0] && next < 127 && character < 127 ? systemKerning(face->weight & WEIGHT_MASK, font->size, character, next) : kerning(face, letter->glyph, other, character, next)) * font->size; }
     }
 }
 
@@ -763,9 +766,9 @@ int linesOfLetter(const FontChoice *font, const Letter *letter, LetterLines *lin
     const Face *face = letter->face;
     if (face->font) {
         LineList list = { NULL, 0 };
-        FontMatrix matrix = { font->size * face->width, 0, face->isSlanted ? font->size * 0.25 : 0, -font->size, 0, 0 };
+        FontMatrix matrix = { font->size * face->wide, 0, face->isSlanted ? font->size * 0.25 : 0, -font->size, 0, 0 };
         outlineGlyph(face->font, letter->glyph, face->weight, &matrix, &list);
-        thicken(&list, THICKER * font->size);
+        thicken(&list, (THICKER + face->heavier) * font->size);
         lines->list = (LetterLine *)(void *)list.list;
         return lines->count = list.count;
     }
@@ -821,9 +824,9 @@ const Glyph *glyphFor(const FontChoice *font, const Letter *letter, int scale, i
     if (face->font) {
         if (isColored && colorGlyph(face->font, letter->glyph, size, color, &glyph->colors, &glyph->left, &glyph->top, &glyph->width, &glyph->height)) return glyph;
         LineList lines = { NULL, 0 };
-        FontMatrix matrix = { size * face->width, 0, face->isSlanted ? size * 0.25 : 0, -size, part / 4.0, 0 };
+        FontMatrix matrix = { size * face->wide, 0, face->isSlanted ? size * 0.25 : 0, -size, part / 4.0, 0 };
         outlineGlyph(face->font, letter->glyph, face->weight, &matrix, &lines);
-        thicken(&lines, THICKER * size + (face->isBolder ? size / 60 : 0));
+        thicken(&lines, (THICKER + face->heavier) * size + (face->isBolder ? size / 60 : 0));
         for (int index = 0; index < lines.count; index++) {
             const Line *line = &lines.list[index];
             least[0] = fmin(least[0], fmin(line->fromX, line->toX)); most[0] = fmax(most[0], fmax(line->fromX, line->toX));

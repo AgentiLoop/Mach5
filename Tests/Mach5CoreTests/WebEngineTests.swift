@@ -624,10 +624,10 @@ final class WebEngineTests: DesktopTestCase {
     func testTextIsAsWideAsInOtherBrowsers() throws {
         let text = "The quick brown fox jumps over the lazy dog 0123456789"
         withFonts {
-            for (family, weight, width, height) in [("Helvetica", 400, 410.0, 18.0), ("Helvetica", 700, 435.7, 18), ("Times", 400, 376.4, 18), ("Georgia", 400, 406.3, 19), ("Georgia", 700, 468.9, 19), ("monospace", 400, 518.5, 18), ("system-ui", 400, 421.0, 19), ("system-ui", 700, 447.8, 19)] {
+            for (family, weight, width, height) in [("Helvetica", 400, 410.0, 18.0), ("Helvetica", 700, 435.7, 18), ("Times", 400, 376.4, 18), ("Georgia", 400, 406.3, 19), ("Georgia", 700, 468.9, 19), ("monospace", 400, 518.5, 18), ("system-ui", 400, 421.0, 18), ("system-ui", 700, 447.8, 18)] {
                 var font = FontChoice(size: 16, weight: Int32(weight), isItalic: 0, family: familyNumber(family), scale: 0)
                 XCTAssertEqual(widthOfText(&font, 0, text, Int32(text.utf8.count)), width, accuracy: 2.5, "\(family) \(weight)")
-                XCTAssertEqual(ascentOf(&font) + descentOf(&font) + lineGapOf(&font), height, family)
+                XCTAssertEqual(usualLineHeight(&font), height, family)
             }
         }
     }
@@ -698,6 +698,65 @@ final class WebEngineTests: DesktopTestCase {
             """, ["a": [0, 0, 150, 30], "b": [0, 30, 77, 9], "d": [300, 39, 200, 5], "e": [0, 44, 100, 20], "f": [100, 44, 120, 20], "g": [220, 44, 180, 20]])
         let page = LaidOut("<p style='color:#f00;-webkit-text-fill-color:#00ff00;font-size:60px;margin:0'>\u{25A0}</p>")
         XCTAssertTrue(page.picture(height: 100).contains(0xFF00FF00)); XCTAssertFalse(page.picture(height: 100).contains(0xFFFF0000))
+    }
+
+    func testThingsAreTurnedAndCanBeClickedThere() throws {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>a{position:absolute;display:block;width:100px;height:40px;background:#00f}</style>
+            <a href=turned style='left:50px;top:80px;transform:rotate(90deg)'></a><a href=larger style='left:250px;top:80px;transform:scale(2)'></a>
+            <a href=origin style='left:400px;top:20px;transform:rotate(90deg);transform-origin:0 0'></a><a href=moved style='left:450px;top:150px;transform:translate(10px,50%)'></a>
+            """)
+        let picture = page.picture(height: 300)
+        func isBlue(_ x: Int, _ y: Int) -> Bool { picture[600 * y + x] & 0xFFFFFF == 0x0000FF }
+        XCTAssertEqual([isBlue(100, 55), isBlue(100, 145), isBlue(55, 100), isBlue(145, 100)], [true, true, false, false])
+        XCTAssertEqual([isBlue(205, 65), isBlue(395, 135), isBlue(195, 100)], [true, true, false])
+        XCTAssertEqual([isBlue(365, 115), isBlue(410, 30)], [true, false])
+        XCTAssertEqual([isBlue(465, 175), isBlue(455, 175), isBlue(465, 165)], [true, false, false])
+        XCTAssertEqual(page.link(x: 100, y: 55), "turned"); XCTAssertNil(page.link(x: 55, y: 100))
+        XCTAssertEqual(page.link(x: 205, y: 65), "larger"); XCTAssertEqual(page.link(x: 365, y: 115), "origin"); XCTAssertEqual(page.link(x: 465, y: 175), "moved")
+    }
+
+    /// What is under the pointer looks different after a while, step by step, and only that is drawn again.
+    func testLooksChangeOnTheWay() throws {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>p{margin:20px;width:200px;height:60px;background:#f00;transition:background-color .2s linear}p:hover{background:#00f}p:hover+p{opacity:.5}
+            @keyframes go{from{transform:translateX(0)}to{transform:translateX(300px)}}i{display:block;width:40px;height:40px;background:#0f0;animation:go 1s linear infinite}</style><p id=a></p><p id=b></p><i></i>
+            """)
+        page.document.pointee.hasMovement = 1
+        styleDocument(page.document, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        let width = 600, height = 300
+        var pixels = [UInt32](repeating: 0, count: width * height), patches = Patches()
+        func draw(_ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        func at(_ x: Int, _ y: Int) -> UInt32 { UInt32(bigEndian: pixels[width * y + x]) & 0xFFFFFF }
+        func move(to time: Double) -> Int32 { let next = moveThings(page.document, &page.page, time, 0, Double(height), &patches, nil); draw { paintPatches(&page.page, 0, $0, &patches) }; patches.count = 0; return next }
+        draw { paintPage(&page.page, 0, $0) }
+        XCTAssertEqual(move(to: 1000), 0)
+        XCTAssertEqual([at(100, 50), at(10, 200)], [0xFF0000, 0x00FF00])
+        let first = nodeWithIdentity(page.document, "a")
+        page.document.pointee.hovered = UnsafePointer(first)
+        noteState(page.document, ":hover", nil, first)
+        XCTAssertEqual(updateLooks(page.document, 600, 600), 1, "it was to be laid out again")
+        showLooks(page.document, &page.page, 0, Double(height), &patches)
+        XCTAssertEqual(move(to: 1100), 0)
+        XCTAssertEqual(at(100, 130), 0xFF7F7F, "what is beside it")
+        XCTAssertEqual(at(100, 50), 0xFF0000)               // that begins with this picture
+        _ = move(to: 1200)
+        XCTAssertEqual(at(100, 50), 0x800080)
+        XCTAssertEqual([at(70, 200), at(10, 200)], [0x00FF00, 0xFFFFFF])
+        _ = move(to: 1400)
+        XCTAssertEqual(at(100, 50), 0x0000FF)
+        page.document.pointee.hovered = nil
+        noteState(page.document, ":hover", first, nil)
+        XCTAssertEqual(updateLooks(page.document, 600, 600), 1)
+        showLooks(page.document, &page.page, 0, Double(height), &patches)
+        _ = move(to: 1500); _ = move(to: 1750)
+        XCTAssertEqual([at(100, 50), at(100, 130)], [0xFF0000, 0xFF0000])
+        let moved = pixels
+        draw { paintPage(&page.page, 0, $0) }
+        XCTAssertEqual(moved, pixels)
     }
 
     // MARK: In X51
@@ -778,6 +837,35 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "ps", computer).contains("webpage"))
         try press(0x1A, command: true, computer)
         XCTAssertFalse(try output(of: "ps", computer).split(separator: "\n").contains { $0.contains("webpage") && !$0.contains("grep") })
+    }
+
+    func testWhatIsUnderThePointerChanges() throws {
+        let server = try WebServer { path, _, send in
+            let text = "<title>Hover</title><style>body{margin:0;background:#fff}div{width:300px;height:200px;background:#f00;transition:background-color .5s linear}div:hover{background:#00f}div:active{background:#0f0;transition:none}</style><div></div>"
+            send(WebServer.head("200 OK", "Content-Type: text/html", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Hover", computer), x = window.x + 150, y = window.y + 32 + 44 + 100
+        computer.input.movePointer(x: window.x + 500, y: y)
+        for _ in 0..<60 { try step(computer) }
+        XCTAssertEqual(color(window, x: 100, y: 60, computer), [0xFF, 0, 0])
+        computer.input.movePointer(x: x, y: y)
+        var seen = Set<[UInt8]>()
+        for _ in 0..<40 { try computer.run(Mach5Computer.coreFrequency / 30); seen.insert(color(window, x: 100, y: 60, computer)) }
+        XCTAssertEqual(color(window, x: 100, y: 60, computer), [0, 0, 0xFF])
+        XCTAssertGreaterThan(seen.count, 3, "it did not change little by little: \(seen)")
+        computer.input.button(0, down: true)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(color(window, x: 100, y: 60, computer), [0, 0xFF, 0])
+        computer.input.button(0, down: false)
+        computer.input.movePointer(x: window.x + 500, y: y)
+        try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        XCTAssertEqual(color(window, x: 100, y: 60, computer), [0xFF, 0, 0])
+        // And when it leaves the window.
+        computer.input.movePointer(x: x, y: y); try computer.run(Mach5Computer.coreFrequency)
+        computer.input.movePointer(x: 5, y: 60); try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+        XCTAssertEqual(color(window, x: 100, y: 60, computer), [0xFF, 0, 0])
     }
 
     /// Signing in: typing, Tab, Return, a cookie that comes with being sent on, and going back to a page that wanted a form.

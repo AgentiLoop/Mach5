@@ -44,6 +44,8 @@ for face in ("Regular", "Bold", "Italic", "BoldItalic"):
     for family in ("Tinos", "Cousine"): trim(family + face.replace("Regular", ""), f"{family}-{face}.ttf", letters)
 trim("DejaVu", "DejaVuSans.ttf", letters)
 trim("DejaVuBold", "DejaVuSans-Bold.ttf", letters)
+trim("DejaVuMono", "DejaVuSansMono.ttf", letters)
+trim("DejaVuMonoBold", "DejaVuSansMono-Bold.ttf", letters)
 trim("NotoArabic", "Arabic.ttf", [*range(0x600, 0x700), *range(0x750, 0x780), *range(0x8A0, 0x900), *range(0xFB50, 0xFF00)], {"wdth": 100}, ("mark",))
 trim("NotoChinese", "SC.ttf", sorted(chinese), {"wght": 400}, ())
 emoji = TTFont(f"{source}/Emoji.ttf")

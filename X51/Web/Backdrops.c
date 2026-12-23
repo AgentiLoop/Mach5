@@ -795,7 +795,7 @@ void filterPart(const Filter *filters, Picture *black, const Picture *white, Are
         uint32_t *at = &rowAt(black, row)[place], dark = inMemory(*at), light = white ? inMemory(rowAt(white, row)[place]) : 0xFFFFFF, alpha = 255 - ((light >> 8 & 255) - (dark >> 8 & 255));
         *at = (dark & 0xFFFFFF) | (alpha & 255) << 24;
     }
-    applyFilters(filters, rowAt(black, area.top) + area.left, width, height, scale);
+    if (filters) applyFilters(filters, rowAt(black, area.top) + area.left, width, height, scale);
 }
 
 // What is behind an element that has backdrop-filter.

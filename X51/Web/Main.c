@@ -261,6 +261,15 @@ static int width = 640, height = 480, scale = 1;
 static int isStale = 1, isAnnounced;    // the picture; whether StrataSphere knows
 static int hasMoved;                    // it is only scrolled since it was drawn
 static double drawnScroll;              // where it was then
+static Patches patches;                 // that look different, and where the page was when they were noted
+static double patchScroll;
+static double nextMove = -1;            // when things that move are looked at again; negative: nothing does
+static uint32_t movePause = 16;         // as long as drawing them takes, and some more
+static int hasMovement = 1;             // the user wants things to move
+static int isStateOld;                  // what the pointer is over may be another now
+static int isPointerIn, pointerX, pointerY;
+static Node *elementAt(int x, int y);
+static const Node *heldOn;              // where the button went down
 static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
 static enum Going going;
@@ -296,6 +305,16 @@ static void showAgain(void) {
     isAnnounced = 1;
 }
 
+static void showPatches(void) {
+    if (!patches.count) return;
+    if (!isAnnounced) say(X51WebPictureReady, 0, "");
+    isAnnounced = 1;
+}
+static void shiftPatches(void) { // to where they are now
+    for (int index = 0; index < patches.count; index++) { patches.list[index].top += patchScroll - scroll; patches.list[index].bottom += patchScroll - scroll; }
+    patchScroll = scroll;
+}
+
 static void scrollTo(double place) {
     double most = page.height - height;
     if (place > most) place = most;
@@ -303,7 +322,7 @@ static void scrollTo(double place) {
     place = floor(place + 0.5);
     if (place == scroll) return;
     scroll = place;
-    hasScrolled = 1;
+    hasScrolled = isStateOld = 1;
     int wasStale = isStale;
     showAgain();
     isStale = wasStale;
@@ -315,11 +334,20 @@ static void scrollTo(double place) {
 static int arrange(int isWanted) {
     uint32_t start = x51Milliseconds();
     changeTime = 0;
-    if (!updateStyles(document, width, height) && !isWanted) return 0;
+    int isOther = updateLooks(document, width, height);
+    if (document->moving) nextMove = start;
+    if (isOther == 1 && !isWanted) {
+        shiftPatches();
+        showLooks(document, &page, scroll, height, &patches);
+        showPatches();
+        return 0;
+    }
+    if (!isOther && !isWanted) return 0;
     layoutTime = 0;
     layOutDocument(document, width, height, &page);
     lastLayout = x51Milliseconds() - start;
     lookAgain(scripts);
+    isStateOld = 1;
     return 1;
 }
 
@@ -330,14 +358,55 @@ static void layOut(void) {
 }
 
 // After scripts have run.
-static void showChanges(void) {
+static void showChanges(int isByUser) { // isByUser: only by where the pointer or the keys are; an open list stays
     if (!document->wantsLayout && !document->wantsStyles && !document->hasMovedSheets && !document->hasMovedControls) { changeTime = 0; return; }
     if (page.focus && !isInDocument(document, page.focus)) page.focus = NULL;
-    if (choices.rows) closeChoices(&choices);
+    if (choices.rows && !isByUser) closeChoices(&choices);
     int hasTitle = document->hasMovedSheets, isOther = arrange(0);
     if (isOther) scrollTo(scroll);
     if (hasTitle) { char title[200]; writePlainText(document->title, title, sizeof title); if (title[0]) say(X51WebTitle, 0, title); }
     if (isOther) showAgain();
+}
+
+// Tells the styles what the pointer is over, what is held and where keys go.
+static void noteStates(void) {
+    if (!document || !page.items) return;
+    const Node *over_ = document->hovered, *held = heldOn, *focus = page.focus;
+    int shows = page.hasRing || (focus && focus->control && isTyped(focus->control));
+    if (isStateOld) over_ = isPointerIn && !choices.rows ? elementAt(pointerX, pointerY) : NULL;
+    isStateOld = 0;
+    if (over_ == document->hovered && held == document->pressed && focus == document->focused && shows == document->showsFocus) return;
+    const Node *const old[3] = { document->hovered, document->pressed, document->focused };
+    document->hovered = over_; document->pressed = held; document->focused = focus;
+    if (over_ != old[0]) noteState(document, ":hover", old[0], over_);
+    if (held != old[1]) noteState(document, ":active", old[1], held);
+    if (focus != old[2] || shows != document->showsFocus) {
+        document->showsFocus = shows;
+        noteState(document, ":focus", old[2], focus);
+        noteState(document, ":focus-visible", old[2], focus);
+        noteState(document, ":focus-within", old[2], focus);
+    }
+    if (document->wantsStyles) showChanges(1);
+}
+
+static struct { Node *node; int isAnimation; } arrived[32];
+static int arrivedCount;
+static void noteArrival(Node *node, int isAnimation) { if (arrivedCount < 32) { arrived[arrivedCount].node = node; arrived[arrivedCount++].isAnimation = isAnimation; } }
+
+// The next picture of what is moving. Milliseconds until there is another one, or -1.
+static int showMoves(void) {
+    uint32_t now = x51Milliseconds();
+    if (nextMove < 0 || !document) return -1;
+    int left = (int)((uint32_t)nextMove - now);
+    if (left > 0) return left;
+    if (isAnnounced) return -1;         // the one before has not been drawn yet
+    shiftPatches();
+    arrivedCount = 0;
+    int pause = moveThings(document, &page, now, scroll, height, &patches, noteArrival);
+    nextMove = pause < 0 ? -1 : now + (pause ? (uint32_t)pause : movePause);
+    showPatches();
+    for (int index = 0; index < arrivedCount; index++) if (scripts) tell(arrived[index].node->name[0] ? arrived[index].node : arrived[index].node->parent, arrived[index].isAnimation ? "animationend" : "transitionend");
+    return pause < 0 ? -1 : (int)((uint32_t)nextMove - now);
 }
 
 static void goToMark(const char *address) {
@@ -428,6 +497,9 @@ static void showArriving(void) {
     pictureBytes = 0;
     document = arriving;
     arriving = NULL;
+    heldOn = NULL;
+    patches.count = 0;
+    nextMove = -1;
     isStopped = 0;
     page.focus = NULL;
     page.hasRing = page.isSelected = 0;
@@ -514,6 +586,7 @@ static void stopAll(void) {
 static void takeDocument(Document *taken) {
     char base[ADDRESS_LIMIT];
     arriving = taken;
+    arriving->hasMovement = hasMovement;
     if (!arriving->base || !resolveAddress(arrivingAddress, arriving->base, base, sizeof base)) strcpy(base, arrivingAddress);
     arriving->address = copyToPool(&arriving->pool, base, strlen(base));
     for (SheetSource *sheet = arriving->sheets; sheet; sheet = sheet->next) if (sheet->text) findImports(arriving, sheet);
@@ -805,7 +878,7 @@ static void setSize(const struct X51WebMessage *message) {
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
     static char *memory;
-    int isWhole = isStale || message->value, isWanted = isWhole || hasMoved;
+    int isWhole = isStale || message->value, isWanted = isWhole || hasMoved || patches.count;
     isAnnounced = 0;
     if (!memory || share != message->share) { // a window has one until its size changes
         if (memory) x51UnmapShare(memory);
@@ -817,7 +890,17 @@ static void takePicture(const struct X51WebMessage *message) {
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
     if (isWhole || choices.rows) paintPage(&page, scroll, &picture);     // white, before there is one
-    else paintScrolled(&page, drawnScroll, scroll, &picture);
+    else {
+        uint32_t start = x51Milliseconds();
+        paintScrolled(&page, drawnScroll, scroll, &picture);
+        if (patches.count) {
+            shiftPatches();
+            paintPatches(&page, scroll, &picture, &patches);
+            uint32_t took = x51Milliseconds() - start;
+            movePause = took * 3 < 16 ? 16 : took * 3 > 1000 ? 1000 : took * 3;
+        }
+    }
+    patches.count = 0;
     hasMoved = 0;
     drawnScroll = scroll;
     paintScroller(scrollerOf(&page, scroll, height), &picture);
@@ -829,7 +912,6 @@ static void takePicture(const struct X51WebMessage *message) {
     said->message.height = message->height;
 }
 
-static int pointerX, pointerY;
 
 // Scrolls what is under the pointer in the page, if it can still go that way.
 static int scrollInside(double distance) {
@@ -1121,7 +1203,7 @@ static void pressButton(int x, int y, int clicks) {
         pressedOn = elementAt(x, y);
         tellPointer(pressedOn, "pointerdown", x, y, clicks, NULL);
         if (tellPointer(pressedOn, "mousedown", x, y, clicks, NULL)) return;
-        showChanges();
+        showChanges(0);
     }
     Node *node = thingAt(nodeAt(&page, x, y + scroll, scroll));
     Control *control = node ? node->control : NULL;
@@ -1180,8 +1262,12 @@ static void moveButton(int x, int y) {
 static void usePointer(const struct X51WebMessage *message) {
     pointerX = message->x;
     pointerY = message->y;
+    isPointerIn = pointerX >= 0 && pointerY >= 0;
+    isStateOld = 1;
+    if (message->kind == X51WebButtonUp) heldOn = NULL;
     if (!document) return;
-    if (message->kind == X51WebButtonDown) { pressButton(message->x, message->y, (int)message->value); return; }
+    if (message->kind == X51WebPointerMoved && !isPointerIn) return;
+    if (message->kind == X51WebButtonDown) { heldOn = elementAt(message->x, message->y); pressButton(message->x, message->y, (int)message->value); return; }
     if (message->kind == X51WebPointerMoved) {
         int row = choiceAt(&choices, message->x, message->y);
         if (row >= 0 && row != choices.under) { choices.under = row; showAgain(); }
@@ -1305,7 +1391,7 @@ static int tellKey(uint32_t usage, int modifiers, const char *text) {
     keyUp.key = keyUpKey;
     keyUp.code = keyUpCode;
     hasKeyUp = 1;
-    showChanges();
+    showChanges(0);
     return isTaken;
 }
 
@@ -1424,7 +1510,7 @@ static int isUnwanted(void) {
 }
 
 static void notePage(const char *text) { if (browser < 0) fprintf(stderr, "%s\n", text); }
-static const Page *pageNow(void) { showChanges(); return &page; }
+static const Page *pageNow(void) { showChanges(0); return &page; }
 static void giveView(double *wide, double *high, double *place, int *times) { *wide = width; *high = height; *place = scroll; *times = scale; }
 static void lead(const char *address, int isInstead) { wanted.what = WantLead; wanted.isInstead = isInstead || !isComplete; strlcpy(wanted.address, address, sizeof wanted.address); }
 static void move(int steps) { wanted.what = WantMove; wanted.steps = steps; }
@@ -1617,7 +1703,7 @@ static int serveScripts(void) {
     if (!changeTime && (document->wantsLayout || document->wantsStyles || document->hasMovedSheets || document->hasMovedControls)) changeTime = (now + (lastLayout * 2 > 1000 ? 1000 : lastLayout * 2)) | 1;
     if (changeTime) {
         int left = (int)(changeTime - now);
-        if (left <= 0) { showChanges(); return 0; }
+        if (left <= 0) { showChanges(0); return 0; }
         if (pause < 0 || left < pause) pause = left;
     }
     if (storeTime) { int left = (int)(storeTime - now); if (left <= 0) writeStore(); else if (pause < 0 || left < pause) pause = left; }
@@ -1679,12 +1765,13 @@ static void run(uint32_t limit) {
         }
         if (browser >= 0) { fetchFonts(); fetchPictures(); }
         fetchForScripts();
+        noteStates();
         int pause = serveScripts();
         if (wanted.what != WantNothing || firstHeard) continue;
         if (browser < 0) {
             uint32_t now = x51Milliseconds();
             if (!isIdle()) quiet = now;
-            if (now - start > limit || (isIdle() && (pause < 0 || now - quiet > 500))) { if (document) showChanges(); return; }
+            if (now - start > limit || (isIdle() && (pause < 0 || now - quiet > 500))) { if (document) showChanges(0); return; }
             if (pause < 0 || pause > 100) pause = 100;
         }
         struct X51PollEntry entries[1 + TOGETHER] = { { browser, X51_POLL_READ | (hasMoreToSay() ? X51_POLL_WRITE : 0), 0 } };
@@ -1694,6 +1781,7 @@ static void run(uint32_t limit) {
             if (left <= 0) { makeRoom(); continue; }
             if (pause < 0 || left < pause) pause = left;
         }
+        if (browser >= 0) { int left = showMoves(); if (left >= 0 && (pause < 0 || left < pause)) pause = left; }
         if (moveTime) {
             int left = (int)(moveTime - x51Milliseconds());
             if (left <= 0) { moveTime = 0; selfMoves++; follow(document->nextAddress, document->nextDelay < 5 ? GoingOver : GoingOn); continue; }
@@ -1741,6 +1829,9 @@ static void readSetting(void) {
     snprintf(path, sizeof path, "%.900s/.desktop/StrataSphere", home ? home : "/Home");
     runsScripts = !(x51GetAttribute(path, "scripts", value, sizeof value - 1) > 0 && strncmp(value, "off", 3) == 0);
     pagesHaveScripts = runsScripts;
+    snprintf(path, sizeof path, "%.900s/.desktop/System", home ? home : "/Home");
+    value[0] = 0;
+    hasMovement = !(x51GetAttribute(path, "hasMovement", value, sizeof value - 1) > 0 && value[0] == '0');
 }
 
 int main(int count, char **arguments) {

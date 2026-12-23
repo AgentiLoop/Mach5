@@ -370,7 +370,7 @@ static const char pageScript[] =
     "        return node;\n"
     "    }\n"
     "    webkitMatchesSelector(text) { return this.matches(text); }\n"
-    "    getBoundingClientRect() { const [x, y, width, height] = native.box(this); return box(x, y - window.scrollY, width, height); }\n"
+    "    getBoundingClientRect() { const [x, y, width, height] = native.box(this).slice(10); return box(x, y - window.scrollY, width, height); }\n"
     "    getClientRects() { const own = this.getBoundingClientRect(), list = own.width || own.height ? [own] : []; list.item = index => list[index] ?\? null; return list; }\n"
     "    get clientWidth() { return this === document.documentElement ? window.innerWidth : Math.round(native.box(this)[4] ?\? 0); }\n"
     "    get clientHeight() { return this === document.documentElement || (this === document.body && document.compatMode === \"BackCompat\") ? window.innerHeight : Math.round(native.box(this)[5] ?\? 0); }\n"

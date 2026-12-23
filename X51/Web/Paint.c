@@ -437,11 +437,33 @@ static int isDrawn(const Style *style) {
     return 0;
 }
 
+static const Turned *within;        // what is being drawn is in this one, as if it were straight; NULL: the page
+
+// Where an item is seen, from the window's upper left corner.
+static void seenRect(const Item *item, double scroll, double *left, double *top, double *right, double *bottom) {
+    double reach = reachOf(item), down = scrollFor(item, scroll);
+    *left = item->x - item->lead - reach; *right = item->x + item->width + reach;
+    *top = item->y - reach; *bottom = item->y + (item->kind == ItemText ? 0 : item->height) + reach;
+    for (const Turned *turned = item->turned; turned && turned != within; turned = turned->outer) boundsOnFlat(&turned->forth, left, top, right, bottom);
+    *top -= down; *bottom -= down;
+}
+
+// The same for whoever wants to know what to draw again. 0: there is nothing to see of it.
+int seenPlace(const Item *item, double scroll, double edges[4]) {
+    if (item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) return 0;
+    seenRect(item, scroll, &edges[0], &edges[1], &edges[2], &edges[3]);
+    if (item->clip && !item->turned) {
+        double down = scrollFor(item, scroll);
+        edges[0] = fmax(edges[0], item->clip->left); edges[1] = fmax(edges[1], item->clip->top - down); edges[2] = fmin(edges[2], item->clip->right); edges[3] = fmin(edges[3], item->clip->bottom - down);
+    }
+    return edges[0] < edges[2] && edges[1] < edges[3];
+}
+
 static int isSeen(const Item *item, double scroll, const Picture *picture) {
     if (item->kind > ItemText || item->style->isHidden) return 0;
-    double reach = reachOf(item), y = item->y - scrollFor(item, scroll), one = 1.0 / picture->scale;
-    return y - reach <= bounds.bottom * one && y + (item->kind == ItemText ? 0 : item->height) + reach >= bounds.top * one
-        && item->x - item->lead - reach <= bounds.right * one && item->x + item->width + reach >= bounds.left * one;
+    double left, top, right, bottom, one = 1.0 / picture->scale;
+    seenRect(item, scroll, &left, &top, &right, &bottom);
+    return top <= bounds.bottom * one && bottom >= bounds.top * one && left <= bounds.right * one && right >= bounds.left * one;
 }
 
 static void paintItem(const Page *page, const Item *item, double scroll, const Picture *picture) {
@@ -467,12 +489,11 @@ static int findArea(const Page *page, int first, int end, double more, double sc
     double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
     for (int index = first; index < end; index++) {
         const Item *item = &page->items[index];
+        double edges[4];
         if (!isSeen(item, scroll, picture)) continue;
-        double reach = reachOf(item), y = item->y - scrollFor(item, scroll);
-        left = fmin(left, item->x - item->lead - reach);
-        right = fmax(right, item->x + item->width + reach);
-        top = fmin(top, y - reach);
-        bottom = fmax(bottom, y + (item->kind == ItemText ? 0 : item->height) + reach);
+        seenRect(item, scroll, &edges[0], &edges[1], &edges[2], &edges[3]);
+        left = fmin(left, edges[0]); right = fmax(right, edges[2]);
+        top = fmin(top, edges[1]); bottom = fmax(bottom, edges[3]);
     }
     int scale = picture->scale;
     area->left = pixelAt(left - more, scale) - 1; area->right = pixelAt(right + more, scale) + 1;
@@ -486,6 +507,115 @@ static int findArea(const Page *page, int first, int end, double more, double sc
 
 #define VEILS_WITHIN 8      // each other; those further in are not seen through
 
+static int paintItems(const Page *page, int first, int end, int veil, int depth, double scroll, const Picture *picture);
+static int straightVeil = -1;       // its items are drawn as if they were not turned, as that comes afterwards
+
+static Flat inPixels(const Flat *flat, double scroll, double fromScale, double toScale) { // from pixels of one picture to those of another, both from the window's corner
+    Flat before = { { 1 / fromScale, 0, 0, 0, 1 / fromScale, scroll, 0, 0, 1 } }, after = { { toScale, 0, 0, 0, toScale, -scroll * toScale, 0, 0, 1 } }, both = joinedFlat(flat, &before);
+    return joinedFlat(&after, &both);
+}
+
+// Something that is turned is drawn straight first, on black and on white, which tells how much is
+// seen through it, and then every pixel is looked for there.
+static int paintTurned(const Page *page, int number, int depth, double scroll, const Picture *picture) {
+    const Veil *veil = &page->veils[number];
+    const Turned *turned = veil->node->turned, *outer = within;
+    int next = number + 1, scale = picture->scale, isHurried = turned->isMoving;
+    double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9, down = scroll, more = filterReach(veil->node->style->filters[0]);
+    Area bounds_ = bounds, window_ = window;
+    while (next < page->veilCount && page->veils[next].first < veil->end) next++;
+    if (!turned->isSeen || depth >= VEILS_WITHIN || veil->opacity <= 0) return next;
+    within = turned;
+    for (int index = veil->first; index < veil->end; index++) {
+        const Item *item = &page->items[index];
+        double edges[4];
+        if (item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) continue;
+        down = scrollFor(item, scroll);
+        seenRect(item, scroll, &edges[0], &edges[1], &edges[2], &edges[3]);
+        if (item->clip && item->turned == turned) { edges[0] = fmax(edges[0], item->clip->left); edges[1] = fmax(edges[1], item->clip->top - down); edges[2] = fmin(edges[2], item->clip->right); edges[3] = fmin(edges[3], item->clip->bottom - down); }
+        if (edges[0] >= edges[2] || edges[1] >= edges[3]) continue;
+        left = fmin(left, edges[0]); top = fmin(top, edges[1]); right = fmax(right, edges[2]); bottom = fmax(bottom, edges[3]);
+    }
+    within = outer;
+    if (left >= right) return next;
+    left -= more; top -= more; right += more; bottom += more;
+    // Where it is seen,
+    Flat forth = inPixels(&turned->forth, down, 1, scale);
+    double seen[4] = { left, top, right, bottom };
+    boundsOnFlat(&forth, &seen[0], &seen[1], &seen[2], &seen[3]);
+    Area area = { (int)fmax(bounds.left, floor(seen[0]) - 1), (int)fmax(bounds.top, floor(seen[1]) - 1), (int)fmin(bounds.right, ceil(seen[2]) + 1), (int)fmin(bounds.bottom, ceil(seen[3]) + 1) };
+    if (turned->clip) {
+        int cut[4] = { pixelAt(turned->clip->left, scale), pixelAt(turned->clip->top - down, scale), pixelAt(turned->clip->right, scale), pixelAt(turned->clip->bottom - down, scale) };
+        if (cut[0] > area.left) area.left = cut[0];
+        if (cut[1] > area.top) area.top = cut[1];
+        if (cut[2] < area.right) area.right = cut[2];
+        if (cut[3] < area.bottom) area.bottom = cut[3];
+    }
+    if (area.left >= area.right || area.top >= area.bottom) return next;
+    // what of it that is, and how many pixels it is best drawn with.
+    const double *m = turned->forth.v;
+    double size = sqrt(fabs(m[0] * m[4] - m[1] * m[3])) / fmax(1e-3, fabs(m[8]));
+    if (m[6] != 0 || m[7] != 0) { double wide = right - left, high = bottom - top; size = sqrt((seen[2] - seen[0]) * (seen[3] - seen[1]) / fmax(1, wide * high)) / scale; }
+    int finer = isHurried || size < 0.7 ? 1 : scale > 1 ? (size > 1.3 ? 2 : 1) : size > 1.6 ? 3 : 2;     // small points need no more
+    double from[4] = { area.left, area.top, area.right, area.bottom };
+    Flat back = inPixels(&turned->back, down, scale, 1);
+    boundsOnFlat(&back, &from[0], &from[1], &from[2], &from[3]);
+    from[0] = fmax(from[0], left); from[1] = fmax(from[1], top); from[2] = fmin(from[2], right); from[3] = fmin(from[3], bottom);
+    if (from[0] >= from[2] || from[1] >= from[3]) return next;
+    while (finer > 1 && (from[2] - from[0]) * (from[3] - from[1]) * scale * scale * finer * finer > 12e6) finer--;
+    int fine = scale * finer;
+    Area source = { (int)floor(from[0] * fine) - 2, (int)floor(from[1] * fine) - 2, (int)ceil(from[2] * fine) + 2, (int)ceil(from[3] * fine) + 2 };
+    if ((double)(source.right - source.left) * (source.bottom - source.top) > 40e6) return next;
+    Picture whole = *picture;
+    whole.scale = fine;
+    Picture parts[2] = { partOf(&whole, source), partOf(&whole, source) };
+    if (parts[0].pixels && parts[1].pixels) {
+        int straight = straightVeil;
+        within = turned;
+        straightVeil = number;
+        bounds = source;
+        for (int part = 0; part < 2; part++) {
+            for (int row = source.top; row < source.bottom; row++) { uint32_t *to = rowAt(&parts[part], row); for (int place = source.left; place < source.right; place++) to[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000); }
+            paintItems(page, veil->first, veil->end, number, depth + 1, scroll, &parts[part]);
+        }
+        filterPart(NULL, &parts[0], &parts[1], source, fine);
+        within = outer;
+        straightVeil = straight;
+        bounds = bounds_;
+        window = window_;
+        // Each pixel is the mean of a few places in it.
+        Flat look = inPixels(&turned->back, down, scale, fine);
+        double steps = finer / fmax(size, 0.05);
+        int samples = isHurried ? 1 : steps <= 1.05 ? 1 : steps <= 2.1 ? 2 : steps <= 3.2 ? 3 : 4, wide = source.right - source.left;
+        const double *v = look.v;
+        for (int row = area.top; row < area.bottom; row++) {
+            uint32_t *to = rowAt(picture, row);
+            for (int place = area.left; place < area.right; place++) {
+                uint32_t sums[4] = { 0, 0, 0, 0 };
+                for (int sample = 0; sample < samples * samples; sample++) {
+                    double x = place + (sample % samples + 0.5) / samples, y = row + (sample / samples + 0.5) / samples, w = v[6] * x + v[7] * y + v[8];
+                    if (!(w > 1e-9)) continue;
+                    double atX = (v[0] * x + v[1] * y + v[2]) / w - 0.5 - source.left, atY = (v[3] * x + v[4] * y + v[5]) / w - 0.5;
+                    if (!(atX > 0) || !(atY > source.top) || atX >= wide - 1 || atY >= source.bottom - 1) continue;
+                    int column = (int)atX, line = (int)floor(atY);
+                    uint32_t across = (uint32_t)((atX - column) * 256), below = (uint32_t)((atY - line) * 256);
+                    const uint32_t *one = rowAt(&parts[0], line) + source.left + column, *other = rowAt(&parts[0], line + 1) + source.left + column;
+                    if (!(one[0] | one[1] | other[0] | other[1])) continue;
+                    uint32_t weights[4] = { (256 - across) * (256 - below), across * (256 - below), (256 - across) * below, across * below };
+                    for (int part = 0; part < 4; part++) { int shift = part * 8; sums[part] += ((one[0] >> shift & 255) * weights[0] + (one[1] >> shift & 255) * weights[1] + (other[0] >> shift & 255) * weights[2] + (other[1] >> shift & 255) * weights[3] + 128) >> 8; }
+                }
+                uint32_t divisor = (uint32_t)(samples * samples) * 256, alpha = (sums[3] + divisor / 2) / divisor;
+                if (!alpha) continue;
+                uint32_t under = inMemory(to[place]), kept = 255 - (alpha > 255 ? 255 : alpha), result = 0xFF000000;
+                for (int part = 0; part < 3; part++) { uint32_t sum = (sums[part] + divisor / 2) / divisor + ((under >> part * 8 & 255) * kept + 127) / 255; result |= (sum > 255 ? 255 : sum) << part * 8; }
+                to[place] = inMemory(result);
+            }
+        }
+    }
+    for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], source);
+    return next;
+}
+
 // What is behind a veil is kept while the items are painted over it, and then put back as far as it is
 // seen through them. `veil` is the first that can begin here; gives the first that begins later.
 static int paintItems(const Page *page, int first, int end, int veil, int depth, double scroll, const Picture *picture) {
@@ -494,6 +624,7 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
             if (isSeen(&page->items[index], scroll, picture)) paintItem(page, &page->items[index], scroll, picture);
             continue;
         }
+        if (page->veils[veil].node && page->veils[veil].node->turned && veil != straightVeil) { index = page->veils[veil].end - 1; veil = paintTurned(page, veil, depth, scroll, picture); continue; }
         const Veil *one = &page->veils[veil++];
         const Style *style = one->node ? one->node->style : NULL;
         const Filter *filters = style ? style->filters[0] : NULL;
@@ -613,6 +744,18 @@ static int blurReach(const Page *page, double scroll, const Picture *picture, Ar
     return most > 0 ? pixelAt(most, picture->scale) + 1 : 0;
 }
 
+static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
+    for (int index = 0; index < regions->count; index++) {
+        Area area = regions->list[index], more = largerBy(area, reach, picture);
+        Picture part = reach ? partOf(picture, more) : *picture;
+        if (!part.pixels) { paintPage(page, scroll, picture); return; }
+        paintPart(page, scroll, &part, more);
+        if (!reach) continue;
+        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+        freePart(&part, more);
+    }
+}
+
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture) {
     int scale = picture->scale, distance = pixelAt(scroll - before, scale), width = picture->width, height = picture->height, away = distance < 0 ? -distance : distance;
     Regions regions = { .count = 0 };
@@ -644,14 +787,20 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     size_t rowSize = (size_t)width * 4;
     if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
     else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
+    paintRegions(page, scroll, picture, &regions, reach);
+}
+
+void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {
+    Regions regions = { .count = 0 };
+    int scale = picture->scale;
+    for (int index = 0; index < patches->count; index++) {
+        const Patch *patch = &patches->list[index];
+        addRegion(&regions, (Area){ pixelAt(patch->left, scale) - 2, pixelAt(patch->top, scale) - 2, pixelAt(patch->right, scale) + 2, pixelAt(patch->bottom, scale) + 2 }, picture);
+    }
     for (int index = 0; index < regions.count; index++) {
-        Area area = regions.list[index], more = largerBy(area, reach, picture);
-        Picture part = reach ? partOf(picture, more) : *picture;
-        if (!part.pixels) { paintPage(page, scroll, picture); return; }
-        paintPart(page, scroll, &part, more);
-        if (!reach) continue;
-        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
-        freePart(&part, more);
+        int reach = blurReach(page, scroll, picture, regions.list[index]);
+        Regions one = { .list = { largerBy(regions.list[index], reach, picture) }, .count = 1 };
+        paintRegions(page, scroll, picture, &one, reach);
     }
 }
 

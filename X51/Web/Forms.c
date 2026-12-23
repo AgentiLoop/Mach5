@@ -353,7 +353,7 @@ void fieldLineAt(const Item *item, int from, FieldLine *line) {
 }
 
 double fieldLineHeight(const Style *style) {
-    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font) + lineGapOf(&style->font);
+    if (style->lineHeight.isAuto) return usualLineHeight(&style->font);
     return style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100;
 }
 

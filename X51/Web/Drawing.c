@@ -1341,11 +1341,6 @@ uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double acro
     dotCount = elementCount = 0;
     if (!isNested) work = 0;
     int isBorrowed = borrowSheets(drawing->document);       // in case something in it is seen in another place
-    if (drawing->document == drawing->host && root->style->turn) { // the layout has seen to where it is, but not to how it is turned
-        Matrix turn = readTurn(root->style->turn);
-        turn.e = turn.f = 0;
-        scene.matrix = moved(joined(moved(scene.matrix, across / 2, down / 2), turn), -across / 2, -down / 2);
-    }
     if (drawing->document != drawing->host && !attributeOf(root, "viewBox") && drawing->width > 0 && drawing->height > 0) { // a file without a view is as large as it says
         scene.matrix = scaled(scene.matrix, across / drawing->width, down / drawing->height);
         across = drawing->width;

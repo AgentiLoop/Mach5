@@ -554,6 +554,19 @@ static void noteChange(Document *document, Node *node, enum ChangeKind kind, con
     document->wantsStyles = ChangedSome;
 }
 
+void noteState(Document *document, const char *state, const Node *old, const Node *now) {
+    const char *name = nameIn(document, state, strlen(state));
+    if (!nameOf(name)->isAsked) return;     // no rule is about it
+    int isInside = strcmp(state, ":hover") == 0 || strcmp(state, ":active") == 0 || strcmp(state, ":focus-within") == 0;
+    for (int turn = 0; turn < 2; turn++) for (const Node *node = turn ? now : old; node; node = node->parent) {
+        const Node *other = turn ? old : now;
+        while (other && other != node) other = other->parent;
+        if (other && isInside) break;       // from here on both are in the same
+        noteChange(document, (Node *)node, ChangeName, name);
+        if (!isInside) break;
+    }
+}
+
 void noteStyles(Document *document, Node *node) { noteChange(document, node, ChangeAny, NULL); }
 
 // Those that have come are among these, and rules can be about which one in it an element is.
@@ -868,6 +881,7 @@ void freeDocument(Document *document) {
     emptyPool(&document->sheetPool);
     freeImages(document);
     freeFonts(document);
+    freeMotions(document);
     freeControls(document);
     emptyPool(&document->layoutPool);
     emptyPool(&document->stylePool);
