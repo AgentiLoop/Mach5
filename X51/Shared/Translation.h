@@ -7,9 +7,9 @@
 // MAIR: 0 is memory, cached; 1 is the board's registers.
 #define MEMORY_ATTRIBUTES 0x04FF
 
-// TCR: both halves 39 bits and 4 KB pages, tables cached and shared, 36-bit physical addresses,
+// TCR: both halves 39 bits and 4 KB pages, tables cached and shared, 40-bit physical addresses,
 // 16-bit space identifiers in TTBR0.
-#define TRANSLATION_CONTROL 0x11B5193519
+#define TRANSLATION_CONTROL 0x12B5193519
 #define TRANSLATION_CONTROL_NO_KERNEL 0x800000      // the high half leads nowhere
 
 // SCTLR: translation, caches, stack alignment checks; programs may use dc zva and read the cache's

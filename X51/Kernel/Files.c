@@ -34,10 +34,13 @@ static void commitRegularly(void) {
 // Runs in the first process, since mounting sleeps.
 void initializeFiles(void) {
     uint32_t started = uptimeMilliseconds();
-    int status = strataMount(&vaultDevice, VOLUME_CACHE_BLOCKS, &volume);
+    int status = prepareStorage();
+    if (status < 0) panic("there is no volume: error %d", -status);
+    status = strataMount(&storageDevice, VOLUME_CACHE_BLOCKS, &volume);
     if (status < 0) panic("the volume cannot be mounted: error %d", -status);
     StrataVolumeInformation information;
     strataVolumeInformation(volume, &information);
+    noteTime(information.committedTime);
     kernelPrint("Volume \"%s\", generation %u, %u of %u blocks free, mounted in %u ms\n", information.volumeName, (unsigned)information.generation,
                 (unsigned)information.freeBlockCount, (unsigned)information.blockCount, (unsigned)(uptimeMilliseconds() - started));
     currentProcess->workingDirectory = volumeRoot;

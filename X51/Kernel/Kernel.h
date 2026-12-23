@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "Processor.h"
-#include "Mach5Board.h"
+#include "Board.h"
 #include "Strata.h"
 #include "X51System.h"
 
@@ -196,22 +196,27 @@ extern uint32_t timeBaseHertz;
 uint64_t ticksFromMilliseconds(uint32_t milliseconds);
 uint32_t uptimeMilliseconds(void);
 void initializeDevices(void);
-void handleDeviceInterrupt(void);
 void handleTimerInterrupt(void);
-extern StrataDevice vaultDevice;
+extern StrataDevice storageDevice;
 int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking);
 int inputIsWaiting(void);
+uint32_t nextRandomNumber(void);
+
+// MARK: The board's, besides what is in Board.h
+
+// Blocks of the volume, STRATA_BLOCK_SIZE each. 0 or an error; they sleep.
+int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory);
+int writeBlocks(uint32_t firstBlock, uint32_t blockCount, const void *memory);
+int flushBlocks(void);
 int drawCommands(UserAddress address, uint32_t commandCount);
 int controlDisplay(uint32_t operation, UserAddress argument);
 void releaseDisplay(Process *process);
-uint32_t nextRandomNumber(void);
 int openWebView(void);          // its number
 void closeWebView(uint32_t number);
 int webViewIsWaiting(uint32_t number);
 int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking);
 int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount);
 int playSound(UserAddress address, uint32_t byteCount);
-void switchPower(uint32_t action) __attribute__((noreturn));
 
 // MARK: Streams.c
 

@@ -27,6 +27,8 @@ Mach5 create-volume --from FOLDER --image FILE [--name NAME] [--megabytes N]
 Mach5 update-volume --image FILE --system FILE
     Gives a volume the system of another; everything else on it stays.
 Mach5 verify-volume --image FILE
+Mach5 create-card --boot FOLDER --volume FILE --image FILE
+    Makes an SD card for a Raspberry Pi: the folder's files for its firmware, and the volume.
 Mach5 window --rom FILE --disk FILE
     Runs in a window, with this Mac's keyboard and mouse.
 Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--interpret]
@@ -59,6 +61,13 @@ func verifyVolume(_ options: inout CommandLineOptions) throws -> Bool {
     let result = try volume.verify()
     print("\(result.nodesChecked) nodes, \(result.blocksChecked) blocks checked: \(result.damagedBlocks) damaged blocks, \(result.wrongLinkCounts) wrong link counts, \(result.badDirectoryEntries) bad directory entries")
     return result.damagedBlocks + result.wrongLinkCounts + result.badDirectoryEntries == 0
+}
+
+func createCard(_ options: inout CommandLineOptions) throws {
+    guard let folder = options.value("--boot"), let volume = options.value("--volume"), let image = options.value("--image") else { throw EmulationError.configuration(usage) }
+    try options.finish()
+    let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil, options: .skipsHiddenFiles).sorted { $0.path < $1.path }
+    try CardImage.create(at: URL(fileURLWithPath: image), files: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) }, volume: URL(fileURLWithPath: volume))
 }
 
 func runComputer(_ options: inout CommandLineOptions) throws {
@@ -111,6 +120,7 @@ do {
     case "create-volume": try createVolume(&options)
     case "update-volume": try updateVolume(&options)
     case "verify-volume": if !(try verifyVolume(&options)) { exit(1) }
+    case "create-card": try createCard(&options)
     case "run": try runComputer(&options)
     case "window": try runInWindow(&options)
     case nil:

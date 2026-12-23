@@ -44,7 +44,7 @@ void hangUpTerminal(Terminal *terminal) {
 // Characters the terminal itself shows; dropped when nobody makes room for them.
 static void echo(Terminal *terminal, const char *text, uint32_t count) {
     if (!terminal->output) {
-        while (count--) writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, (uint8_t)*text++);
+        while (count--) printByte((uint8_t)*text++);
         return;
     }
     putInQueue(&terminal->output->queue, (const uint8_t *)text, count);
@@ -116,7 +116,7 @@ int readTerminal(Terminal *terminal, uint8_t *bytes, uint32_t capacity, int isNo
 int writeTerminal(Terminal *terminal, const uint8_t *bytes, uint32_t count, int isNonblocking) {
     if (terminal->isHungUp) return -X51ErrorDevice;
     if (terminal->output) return writePipe(terminal->output, bytes, count, isNonblocking);
-    for (uint32_t index = 0; index < count; index++) writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, bytes[index]);
+    for (uint32_t index = 0; index < count; index++) printByte(bytes[index]);
     return (int)count;
 }
 

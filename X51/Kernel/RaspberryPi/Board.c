@@ -1,0 +1,150 @@
+// The Raspberry Pi as the kernel's board: the serial console, the volume on the card, time, and
+// the power switch. There is no display, input or sound yet.
+#include "Peripherals.h"
+
+const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
+
+// The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
+uint32_t mainMemorySize(void) { return KERNEL_REACHES; }
+uint32_t videoMemorySize(void) { return 0; }
+uintptr_t videoMemoryStart(void) { return 0; }
+uint32_t processorHertz(void) { return 0; }
+void timerWasSet(void) {}           // its line falls by itself
+
+// MARK: - The serial console: a PL011 UART, 115200 bits a second
+
+#define CONSOLE_DATA            (CONSOLE_ADDRESS + 0x00)
+#define CONSOLE_FLAGS           (CONSOLE_ADDRESS + 0x18)
+#define CONSOLE_RATE            (CONSOLE_ADDRESS + 0x24)
+#define CONSOLE_RATE_FRACTION   (CONSOLE_ADDRESS + 0x28)
+#define CONSOLE_LINE            (CONSOLE_ADDRESS + 0x2C)
+#define CONSOLE_CONTROL         (CONSOLE_ADDRESS + 0x30)
+#define CONSOLE_INTERRUPTS      (CONSOLE_ADDRESS + 0x38)
+#define CONSOLE_CLEAR           (CONSOLE_ADDRESS + 0x44)
+#define FLAG_NOTHING_RECEIVED   0x10u
+#define FLAG_SENDING_IS_FULL    0x20u
+#define CONTROL_ON              0x301u      // the UART, sending and receiving
+#define LINE_EIGHT_BITS_QUEUED  0x70u
+#define INTERRUPTS_RECEIVED     0x50u       // half full, or something has been waiting for a while
+
+#define CONSOLE_BITS_PER_SECOND 115200u
+
+static void startConsole(void) {
+    static int isStarted;
+    if (isStarted) return;
+    isStarted = 1;
+    if ((readDevice(CONSOLE_CONTROL) & CONTROL_ON) == CONTROL_ON) return;   // the firmware's setting is right for its clock
+    uint32_t divisor = (CONSOLE_CLOCK * 4u + CONSOLE_BITS_PER_SECOND / 2) / CONSOLE_BITS_PER_SECOND;   // in 64ths
+    writeDevice(CONSOLE_CONTROL, 0);
+    writeDevice(CONSOLE_RATE, divisor >> 6);
+    writeDevice(CONSOLE_RATE_FRACTION, divisor & 63);
+    writeDevice(CONSOLE_LINE, LINE_EIGHT_BITS_QUEUED);
+    writeDevice(CONSOLE_CONTROL, CONTROL_ON);
+}
+
+static void sendByte(uint8_t byte) {
+    while (readDevice(CONSOLE_FLAGS) & FLAG_SENDING_IS_FULL) {}
+    writeDevice(CONSOLE_DATA, byte);
+}
+
+void printByte(uint8_t byte) {
+    startConsole();
+    if (byte == '\n') sendByte('\r');       // whoever is at the other end is a terminal
+    sendByte(byte);
+}
+
+static void handleConsoleInterrupt(void) {
+    writeDevice(CONSOLE_CLEAR, INTERRUPTS_RECEIVED);
+    while (!(readDevice(CONSOLE_FLAGS) & FLAG_NOTHING_RECEIVED)) {
+        uint8_t byte = (uint8_t)readDevice(CONSOLE_DATA);
+        typeAtTerminal(&consoleTerminal, &byte, 1);
+    }
+}
+
+// MARK: - The volume: a partition of the card
+
+#define SECTORS_PER_BLOCK (STRATA_BLOCK_SIZE / 512)
+#define PARTITION_KIND 0x51         // X51's (CardImage.swift)
+
+static uint32_t volumeStart;        // in sectors
+static int cardIsBusy;
+
+static uint32_t littleEndianAt(const uint8_t *bytes) { return bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24; }
+
+int prepareStorage(void) {
+    int status = startCard();
+    if (status < 0) { kernelPrint("The card does not answer.\n"); return status; }
+    uint8_t *sector = kernelAllocate(512);
+    if (!sector) return -X51ErrorOutOfMemory;
+    status = transferSectors(0, 1, sector, 0);
+    if (status == 0) {
+        status = -X51ErrorNotFound;
+        for (const uint8_t *entry = sector + 446; sector[510] == 0x55 && sector[511] == 0xAA && entry < sector + 510; entry += 16) {
+            if (entry[4] != PARTITION_KIND) continue;
+            volumeStart = littleEndianAt(entry + 8);
+            storageDevice.blockCount = littleEndianAt(entry + 12) / SECTORS_PER_BLOCK;
+            status = 0;
+            break;
+        }
+        if (status < 0) kernelPrint("The card has no X51 partition.\n");
+    }
+    kernelRelease(sector, 512);
+    return status;
+}
+
+static int transferBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory, int isWrite) {
+    if (firstBlock > storageDevice.blockCount || blockCount > storageDevice.blockCount - firstBlock) return -X51ErrorInvalid;
+    while (cardIsBusy) sleepOn(&cardIsBusy, 0, 0);
+    cardIsBusy = 1;
+    int status = transferSectors(volumeStart + firstBlock * SECTORS_PER_BLOCK, blockCount * SECTORS_PER_BLOCK, memory, isWrite);
+    cardIsBusy = 0;
+    wakeSleepers(&cardIsBusy);
+    return status;
+}
+
+int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory) { return transferBlocks(firstBlock, blockCount, memory, 0); }
+int writeBlocks(uint32_t firstBlock, uint32_t blockCount, const void *memory) { return transferBlocks(firstBlock, blockCount, (void *)memory, 1); }
+int flushBlocks(void) { return 0; }     // a write is over when the card has it
+
+// MARK: - Time. Nothing here goes on without power: it is as late as the volume's last change.
+
+static uint32_t secondsAtStart;
+
+uint32_t wallClockSeconds(void) { return secondsAtStart + uptimeMilliseconds() / 1000; }
+void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
+
+// MARK: - Power: the watchdog, which is left to bark
+
+#define POWER_RESTART           (POWER_ADDRESS + 0x1C)
+#define POWER_RESTART_KIND      (POWER_ADDRESS + 0x20)
+#define POWER_WATCHDOG          (POWER_ADDRESS + 0x24)
+#define POWER_PASSWORD          0x5A000000u
+#define KIND_STAY_OFF           0x555u      // the firmware sees this and does not start again
+
+void switchPower(uint32_t action) {
+    if (action != X51PowerRestart) writeDevice(POWER_RESTART_KIND, POWER_PASSWORD | readDevice(POWER_RESTART_KIND) | KIND_STAY_OFF);
+    writeDevice(POWER_WATCHDOG, POWER_PASSWORD | 10);
+    writeDevice(POWER_RESTART, POWER_PASSWORD | (readDevice(POWER_RESTART) & ~0x30u) | 0x20);
+    for (;;) {}
+}
+
+// MARK: - What is not there yet
+
+int controlDisplay(uint32_t operation, UserAddress argument) { (void)operation; (void)argument; return -X51ErrorDevice; }
+void releaseDisplay(Process *process) { (void)process; }
+int drawCommands(UserAddress address, uint32_t commandCount) { (void)address; (void)commandCount; return -X51ErrorDevice; }
+void clearVideoMemory(PhysicalAddress physical, uint32_t pages) { (void)physical; (void)pages; }
+int openWebView(void) { return -X51ErrorDevice; }
+void closeWebView(uint32_t number) { (void)number; }
+int webViewIsWaiting(uint32_t number) { (void)number; return 0; }
+int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking) { (void)number; (void)address; (void)byteCount; (void)isNonblocking; return -X51ErrorDevice; }
+int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
+int playSound(UserAddress address, uint32_t byteCount) { (void)address; (void)byteCount; return -X51ErrorDevice; }
+
+// MARK: - Start
+
+void initializeBoard(void) {
+    initializeInterrupts();
+    handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
+    writeDevice(CONSOLE_INTERRUPTS, INTERRUPTS_RECEIVED);
+}

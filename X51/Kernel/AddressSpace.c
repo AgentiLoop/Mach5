@@ -175,7 +175,7 @@ uint32_t usedVideoBytes(void) {
 
 // The first gap that is long enough; 0: there is none.
 static PhysicalAddress findVideoMemory(uint32_t byteCount) {
-    PhysicalAddress start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS), limit = start + readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    PhysicalAddress start = videoMemoryStart(), limit = start + videoMemorySize();
     while (byteCount <= limit - start) {
         PhysicalAddress blockedUntil = 0;
         for (Share *share = allShares; share; share = share->next) {

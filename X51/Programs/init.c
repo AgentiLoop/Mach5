@@ -31,7 +31,9 @@ int main(void) {
     open("/dev/console", O_RDWR);
     dup2(0, 1);
     dup2(0, 2);
-    int shell = startShell(), windows = startWindows();
+    struct X51DisplayInformation display;
+    int hasDisplay = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display) == 0;
+    int shell = startShell(), windows = hasDisplay ? startWindows() : -1;
     for (;;) {
         int status, process = wait(&status);
         if (process == shell) shell = startShell();

@@ -1,5 +1,6 @@
 # X51 and the Mach5 boot ROM, built with LLVM: `make` in this directory, for the PowerPC, or
-# `make PROCESSOR=Arm64`.
+# `make PROCESSOR=Arm64`. `make PROCESSOR=Arm64 BOARD=RaspberryPi5 kernel` makes a kernel for
+# that computer (RaspberryPi4 for the one QEMU has); the programs are the same on all Arm64 ones.
 LLVM ?= /opt/homebrew/opt/llvm@18/bin
 # What depends on the processor is in the folder of this name in Kernel, Library and BootROM.
 PROCESSOR := PowerPC
@@ -10,20 +11,32 @@ KERNEL_CODE := -msoft-float
 LINK_FORMAT := elf32ppc
 else ifeq ($(PROCESSOR),Arm64)
 BUILD := Build/Arm64
-CC := $(LLVM)/clang --target=aarch64-none-elf -mcpu=cortex-a76
+CC := $(LLVM)/clang --target=aarch64-none-elf -march=armv8-a+crc -mtune=cortex-a76
 KERNEL_CODE := -mgeneral-regs-only
 LINK_FORMAT := aarch64elf
 else
 $(error PROCESSOR is PowerPC or Arm64)
 endif
+BOARD := Mach5
+ifeq ($(BOARD),Mach5)
+KERNEL_BUILD := $(BUILD)/Kernel
+KERNEL_LINK := --defsym=IMAGE_START=0
+BOARD_FOLDER := Mach5
+else
+KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
+KERNEL_LINK := --defsym=IMAGE_START=0x200000
+BOARD_FLAGS := -DRASPBERRY_PI=$(BOARD:RaspberryPi%=%)
+BOARD_FOLDER := RaspberryPi
+endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
 COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include
-KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
+KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
-KERNEL_OBJECTS := $(BUILD)/Kernel/$(PROCESSOR)/Entry.o $(patsubst Kernel/%.c,$(BUILD)/Kernel/%.o,$(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.c)) $(BUILD)/Kernel/Strata.o
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
+KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
+KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
@@ -68,15 +81,18 @@ $(BUILD)/BootROM/%.o: BootROM/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 
-$(BUILD)/Kernel.elf: $(KERNEL_OBJECTS) Kernel/$(PROCESSOR)/Kernel.ld
-	$(LINK) -T Kernel/$(PROCESSOR)/Kernel.ld -o $@ $(KERNEL_OBJECTS)
-$(BUILD)/Kernel/%.o: Kernel/%.S $(HEADERS)
+kernel: $(KERNEL_BUILD).img
+$(KERNEL_BUILD).img: $(KERNEL_BUILD).elf
+	$(LLVM)/llvm-objcopy -O binary $< $@
+$(KERNEL_BUILD).elf: $(KERNEL_OBJECTS) Kernel/$(PROCESSOR)/Kernel.ld
+	$(LINK) $(KERNEL_LINK) -T Kernel/$(PROCESSOR)/Kernel.ld -o $@ $(KERNEL_OBJECTS)
+$(KERNEL_BUILD)/%.o: Kernel/%.S $(HEADERS)
 	@mkdir -p $(@D)
-	$(CC) -IShared -c $< -o $@
-$(BUILD)/Kernel/%.o: Kernel/%.c $(HEADERS)
+	$(CC) -IShared -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) -c $< -o $@
+$(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
-$(BUILD)/Kernel/Strata.o: Strata/Strata.c $(HEADERS)
+$(KERNEL_BUILD)/Strata.o: Strata/Strata.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 
@@ -105,5 +121,5 @@ $(BUILD)/Library/%.o: Library/%.c $(HEADERS)
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all kernel clean
 .SECONDARY:

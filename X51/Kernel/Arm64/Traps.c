@@ -51,10 +51,7 @@ void handleTrap(TrapFrame *frame) {
     int fromProgram = frame->kind >= KIND_FROM_PROGRAM;
     switch (frame->kind & 3) {
     case EventSynchronous: handleSynchronous(frame, fromProgram); break;
-    case EventInterrupt:
-        if (readBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ACTIVE) & SIGNAL_TIMER) handleTimerInterrupt();
-        handleDeviceInterrupt();
-        break;
+    case EventInterrupt: handleDeviceInterrupt(); break;
     default: panic("trap of kind %u, %x, at %p", (unsigned)frame->kind, (unsigned)frame->syndrome, (void *)frame->programCounter);
     }
     if (fromProgram) prepareToLeaveKernel(frame);

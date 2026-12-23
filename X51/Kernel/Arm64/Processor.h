@@ -10,6 +10,7 @@
 #define KERNEL_REACHES (512u << 20)     // the most memory the kernel's mapping covers (Entry.S)
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
 #include "Mach5Board.h"
+#include "Board.h"
 
 // MARK: What was interrupted
 
@@ -46,7 +47,7 @@ static inline uint32_t timeBaseFrequency(void) {
 // The timer interrupts once that many ticks of the time base have passed.
 static inline void startTimer(uint32_t ticks) {
     __asm__ volatile("msr cntv_tval_el0, %0; msr cntv_ctl_el0, %1; isb" :: "r"((uint64_t)ticks), "r"((uint64_t)1));
-    writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1);
+    timerWasSet();
 }
 
 // MARK: Memory

@@ -179,8 +179,8 @@ loadFloatingPoint:
     msr     fpcr, x2
     ret
 
-// The boot ROM comes here at the physical address, with memory cached and every address leading
-// to itself.
+// The boot ROM, or the board's own start, comes here at the physical address, with memory cached
+// and every address leading to itself. kernelLevel1, what the kernel can reach, is the board's.
     .section .start, "ax"
     .globl kernelStart
 kernelStart:
@@ -209,25 +209,6 @@ kernelStart:
     isb
     br      x0
     .ltorg
-
-    .data
-    .balign 4096
-kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is physical 0
-    .quad   kernelLevel2Memory - KERNEL_BASE + DESCRIPTOR_TABLE
-    .quad   0, 0
-    .quad   kernelLevel2Board - KERNEL_BASE + DESCRIPTOR_TABLE
-    .fill   508, 8, 0
-kernelLevel2Memory:             // two megabytes each: 512 MB of memory
-    .set    address, 0
-    .rept   256
-    .quad   address + BLOCK_MEMORY
-    .set    address, address + 0x200000
-    .endr
-    .fill   256, 8, 0
-kernelLevel2Board:              // from 0xC0000000: the board's registers
-    .fill   384, 8, 0
-    .quad   0xF0000000 + BLOCK_BOARD
-    .fill   127, 8, 0
 
     .bss
     .balign 16

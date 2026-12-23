@@ -71,7 +71,7 @@ static uint64_t divide(uint64_t dividend, uint64_t divisor, uint64_t *remainder)
 uint64_t __udivdi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; return divide(dividend, divisor, &remainder); }
 uint64_t __umoddi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; divide(dividend, divisor, &remainder); return remainder; }
 
-static void printCharacter(char character) { writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, (uint8_t)character); }
+static void printCharacter(char character) { printByte((uint8_t)character); }
 
 static void printNumber(uintptr_t number, uint32_t base, int minimumDigits) {
     char digits[24];

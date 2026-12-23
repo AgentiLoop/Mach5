@@ -6,20 +6,20 @@ static int systemInformation(UserAddress address) {
     memset(&information, 0, sizeof information);
     copyText(information.systemName, "X51", sizeof information.systemName);
     copyText(information.release, "1.0", sizeof information.release);
-    copyText(information.machine, "Mach5 " PROCESSOR_NAME, sizeof information.machine);
-    copyText(information.hostName, "mach5", sizeof information.hostName);
+    copyText(information.machine, boardName, sizeof information.machine);
+    copyText(information.hostName, boardHostName, sizeof information.hostName);
     information.memoryBytes = memorySize;
     information.freeMemoryBytes = freePageCount() * PAGE_SIZE;
-    information.videoBytes = readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    information.videoBytes = videoMemorySize();
     information.freeVideoBytes = information.videoBytes - usedVideoBytes();
-    information.processorHertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ);
+    information.processorHertz = processorHertz();
     for (Process *process = allProcesses; process; process = process->nextProcess) information.processCount++;
     return copyToUser(address, &information, sizeof information);
 }
 
 static int readClock(UserAddress address) {
     uint64_t microseconds = readTimeBase() / (timeBaseHertz / 1000000);
-    struct X51Clock clock = { readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
+    struct X51Clock clock = { wallClockSeconds(), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
     return copyToUser(address, &clock, sizeof clock);
 }
 

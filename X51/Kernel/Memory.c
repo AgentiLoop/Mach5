@@ -53,7 +53,7 @@ static void freePagesInRow(uint32_t number, uint32_t count) {
 }
 
 void initializeMemory(void) {
-    memorySize = readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE);
+    memorySize = mainMemorySize();
     if (memorySize > KERNEL_REACHES) memorySize = KERNEL_REACHES;
     pageCount = memorySize / PAGE_SIZE;
     pageRecords = (PageRecord *)kernelImageEnd;

@@ -1,0 +1,7 @@
+# For the Raspberry Pi 5's firmware: start X51, and leave RP1, the chip with the USB, as it is set up.
+[pi5]
+kernel=x51pi5.img
+kernel_address=0x200000
+arm_64bit=1
+os_check=0
+pciex4_reset=0

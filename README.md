@@ -41,6 +41,19 @@ It runs on Apple's Hypervisor framework (`Sources/Mach5Core/Processor/Arm64Proce
 
 What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/Kernel`, `X51/Library` and `X51/BootROM`; all else is shared. The Arm64 X51 is little-endian with 64-bit addresses. Pixels, sounds and the volume are the same bytes on both.
 
+## Raspberry Pi 5
+
+The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the shell and passes its own checks.
+
+```sh
+./card.sh                       # after ./build.sh: the card, X51/Build/Arm64/RaspberryPi5/Card.img
+./card.sh RaspberryPi4 run      # the same on QEMU's Pi 4 (brew install qemu); control-A X ends it
+```
+
+The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second.
+
+There are drivers for the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). A display, USB, sound and Ethernet are still to come. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
+
 ## The computer
 
 | Part | What it is |
