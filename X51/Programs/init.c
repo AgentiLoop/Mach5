@@ -1,4 +1,4 @@
-// The first process: gives the console a shell and starts the window server, and takes in
+// The first process: has the drivers loaded, gives the console a shell, starts the window server, and takes in
 // processes whose parents ended.
 #include <fcntl.h>
 #include <stdio.h>
@@ -10,7 +10,7 @@
 
 #define DESKTOP_USER 100        // SystemVolume.swift gives /Home to them
 
-static int start(const char *path, char *name, int user, int takesConsole) {
+static int start(const char *path, char *name, char *argument, int user, int takesConsole) {
     int process = fork();
     if (process != 0) return process;
     setpgid(0, 0);
@@ -19,13 +19,13 @@ static int start(const char *path, char *name, int user, int takesConsole) {
     setenv("PATH", "/System/Programs:/Apps", 1);
     chdir("/Home");
     if (user) setuid(user);
-    execve(path, (char *[]){ name, NULL }, environ);
+    execve(path, (char *[]){ name, argument, NULL }, environ);
     perror(path);
     _exit(1);
 }
 
-static int startShell(void) { return start("/System/Programs/sh", "sh", 0, 1); }
-static int startWindows(void) { return start("/System/Programs/windowserver", "windowserver", DESKTOP_USER, 0); }
+static int startShell(void) { return start("/System/Programs/sh", "sh", NULL, 0, 1); }
+static int startWindows(void) { return start("/System/Programs/windowserver", "windowserver", NULL, DESKTOP_USER, 0); }
 
 int main(void) {
     open("/dev/console", O_RDWR);
@@ -33,6 +33,7 @@ int main(void) {
     dup2(0, 2);
     struct X51DisplayInformation display;
     int hasDisplay = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display) == 0;
+    start("/System/Programs/driver", "driver", "start", 0, 0);
     int shell = startShell(), windows = hasDisplay ? startWindows() : -1;
     for (;;) {
         int status, process = wait(&status);

@@ -87,6 +87,51 @@ final class CompilerTests: XCTestCase {
         XCTAssertTrue(output.contains("320x252   Bounce") || output.contains("   Bounce\n"), output)
     }
 
+    /// A driver made in X51 is the one this Mac makes. The kernel takes it in, its device is used, and
+    /// all of it goes again.
+    func testADriverIsMadeLoadedAndRemovedInX51() throws {
+        let made = try start(compiler, ["-driver", "-o", folder.appendingPathComponent("mac.driver").path, Self.project.appendingPathComponent("X51/Files/System/Examples/note.c").path])
+        XCTAssertEqual(made.status, 0, made.output)
+        let output = try runX51("cd /Home; cc -driver /System/Examples/note.c; cmp note.driver mac.driver && echo as on the Mac; driver load note.driver; echo keep this > /dev/note; cat /dev/note; "
+            + "driver load note.driver; (sleep 1) < /dev/note & sleep 0.1; driver remove note; wait; driver remove note && echo removed; cat /dev/note; driver load Welcome.txt; "
+            + "driver load /System/Drivers/light.driver; driver; verify; shutdown", files: [folder.appendingPathComponent("mac.driver")])
+        for line in ["as on the Mac", "keep this", "driver: note.driver: Already exists", "driver: note: In use", "removed", "/dev/note: No such file or directory",
+                     "driver: Welcome.txt: Not a program X51 can run", "driver: /System/Drivers/light.driver: Not supported", "0 damaged blocks, 0 wrong name counts, 0 bad directory entries"] {
+            XCTAssertTrue(output.contains("\n\(line)\n"), "\(line):\n\(output)")
+        }
+        XCTAssertFalse(output.contains("DEVICES"), "a driver is still there: \(output)")
+    }
+
+    /// The owner's drivers are loaded at the start; one that stops X51 then is left out the next time.
+    func testADriverThatStopsX51IsLeftOutTheNextTime() throws {
+        try "#include \"Driver.h\"\nint startDriver(void) { *(volatile uint32_t *)deviceMemory(0x900000000) = 1; return 0; }\n".write(to: folder.appendingPathComponent("bad.c"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try start(compiler, ["-driver", "bad.c"]).output, "")
+        XCTAssertEqual(try start(compiler, ["-driver", Self.project.appendingPathComponent("X51/Files/System/Examples/note.c").path]).output, "")
+        _ = try runX51("mkdir /Home/Drivers; mv /Home/*.driver /Home/Drivers; shutdown", files: ["bad.driver", "note.driver"].map { folder.appendingPathComponent($0) })
+        func startAgain(_ typed: String, seconds: Int) throws -> String {
+            try start(folder.appendingPathComponent("Mach5").path, ["run", "--rom", Self.build.appendingPathComponent("BootROM.bin").path, "--disk", folder.appendingPathComponent("X51.img").path, "--seconds", "\(seconds)", "--type", typed + "\\n"]).output
+        }
+        let stopped = try startAgain("", seconds: 2)
+        XCTAssertTrue(stopped.contains("The driver bad did this") && stopped.contains("panic"), stopped)
+        let again = try startAgain("sleep 1; echo works > /dev/note; cat /dev/note; shutdown", seconds: 20)
+        XCTAssertTrue(again.contains("bad.driver is left out") && again.contains("\nworks\n"), again)
+        XCTAssertFalse(again.contains("panic"), again)
+    }
+
+    func testMistakesInDriversAreSaid() throws {
+        let mistakes: [(source: String, message: String)] = [
+            ("#include \"Driver.h\"\nint stopDriver(void) { return 0; }\n", "cc: a driver needs a function startDriver"),
+            ("#include \"Driver.h\"\nstatic double half = 0.5;\nint startDriver(void) {\n    return half * 4 > 1;\n}\n", "try.c:4: a driver cannot use floating point"),
+            ("#include \"Driver.h\"\nint puts(const char *text);\nint startDriver(void) { return puts(\"x\"); }\n", "cc: puts is used in try.c but defined nowhere")
+        ]
+        for (source, message) in mistakes {
+            try source.write(to: folder.appendingPathComponent("try.c"), atomically: true, encoding: .utf8)
+            let result = try start(compiler, ["-driver", "try.c"])
+            XCTAssertEqual(result.status, 1, source)
+            XCTAssertEqual(result.output, message + "\n")
+        }
+    }
+
     func testMistakesAreSaidWithTheirPlace() throws {
         let mistakes: [(source: String, message: String)] = [
             ("int main(void) {\n    return total;\n}\n", "try.c:2: total is not declared"),

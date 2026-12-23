@@ -195,6 +195,31 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
     }
 
+    /// The Pi's own drivers, which are loaded when X51 starts, and one that X51 compiles there: with an
+    /// interrupt, a task, and programs that wait for it.
+    func testLoadedDriversWork() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
+        let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/pulse.c"), to: root.appendingPathComponent("Home/pulse.c"))
+        try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
+        try start(mach5, ["create-card", "--boot", build.appendingPathComponent("RaspberryPi4/Boot").path, "--volume", volume.path, "--image", card.path])
+        let output = try use("sleep 1; cat /dev/temperature; echo on > /dev/light; cat /dev/light; echo blink > /dev/light; cat /dev/light; echo 2027-02-28 23:59:59 > /dev/clock; sleep 2; date; "
+            + "cd /Home; cc -driver pulse.c && driver load pulse.driver; cat /dev/pulse; cat /dev/pulse; driver remove pulse light; driver load pulse.driver; cat /dev/pulse; driver remove pulse; ls /dev; verify; shutdown\n")
+        XCTAssertTrue(output.contains("\n25.0\non\nblink\n"), output)
+        XCTAssertTrue(output.contains("Monday, March 01, 2027 00:00:0"), output)
+        let pulses = output.split(separator: "\n").filter { $0.hasPrefix("some ") && $0.hasSuffix(" pulses") }.compactMap { Int($0.split(separator: " ")[1]) }
+        XCTAssertEqual(pulses.count, 3, output)
+        XCTAssertTrue(pulses.count == 3 && pulses[1] > pulses[0] && pulses[2] < 10, "\(pulses)")
+        XCTAssertEqual(output.components(separatedBy: "pulse: the task had 7").count, 3, output)
+        XCTAssertFalse(output.contains("twice"), output)
+        let devices = output.components(separatedBy: "\n").filter { $0.hasPrefix("console") || $0.hasPrefix("clock") || $0.hasPrefix("input") }.joined()
+        XCTAssertTrue(devices.contains("clock") && !devices.contains("pulse") && !devices.contains("light"), output)
+        XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
+    }
+
     /// macOS's own check of the partition the firmware reads.
     func testTheFirmwaresPartitionIsSound() throws {
         let volume = folder.appendingPathComponent("volume.img"), partition = folder.appendingPathComponent("firmware.img")

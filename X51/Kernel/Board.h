@@ -22,6 +22,12 @@ void handleDeviceInterrupt(void);
 void timerWasSet(void);             // the processor's own timer, for the next interrupt
 void switchPower(uint32_t action) __attribute__((noreturn));
 
+// For drivers that are loaded.
+void setWallClock(uint32_t seconds);    // does nothing if the computer has a clock of its own
+// 0 or an error. Without a handler: nobody wants the interrupt any more.
+int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context);
+int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount);     // the answer in their place; 0 or an error
+
 // The display. A picture is rows of pixels in video memory: the bytes alpha, red, green, blue.
 struct X51DisplaySizes;
 struct X51PointerImage;

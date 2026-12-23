@@ -51,9 +51,10 @@ ifeq ($(PROCESSOR),Arm64)
 COMPILER_SOURCES := $(wildcard Compiler/*.c)
 COMPILER_FOLDER := $(BUILD)/Compiler
 COMPILER := $(BUILD)/Programs/cc $(BUILD)/cc $(COMPILER_FOLDER)/Headers $(COMPILER_FOLDER)/Library
+DRIVERS := $(patsubst Drivers/%.c,$(BUILD)/Drivers/%.driver,$(wildcard Drivers/*.c))
 endif
 
-all: $(COMPILER) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
+all: $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
@@ -138,9 +139,9 @@ $(BUILD)/Library/%.o: Library/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 
-$(BUILD)/cc: $(COMPILER_SOURCES) Compiler/Compiler.h
+$(BUILD)/cc: $(COMPILER_SOURCES) Compiler/Compiler.h Shared/DriverKernel.h
 	@mkdir -p $(@D)
-	/usr/bin/clang -std=c11 -O2 -Wall -Wextra -DCOMPILER_FOLDER='"$(CURDIR)/$(COMPILER_FOLDER)"' $(COMPILER_SOURCES) -o $@
+	/usr/bin/clang -std=c11 -O2 -Wall -Wextra -iquote Shared -DCOMPILER_FOLDER='"$(CURDIR)/$(COMPILER_FOLDER)"' $(COMPILER_SOURCES) -o $@
 $(BUILD)/CompilerObjects/%.o: Compiler/%.c Compiler/Compiler.h $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
@@ -148,7 +149,11 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Strata/include/X51Errors.h Toolkit/*.h $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Strata/include/X51Errors.h Toolkit/*.h $@/
+# Drivers that are loaded when X51 starts, made by its own compiler.
+$(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
+	@mkdir -p $(@D)
+	$(BUILD)/cc -driver -o $@ $<
 $(BUILD)/Compiler/Library: $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS)
 	@rm -rf $@ && mkdir -p $@
 	for object in $(LIBRARY_OBJECTS); do cp $$object $@/Library$$(basename $$object); done

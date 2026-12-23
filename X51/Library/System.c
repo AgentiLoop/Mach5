@@ -163,6 +163,9 @@ int x51AcceptPort(int descriptor, int flags) { return CALL2(X51CallAcceptPort, d
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count) { return CALL2(X51CallDraw, commands, count); }
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument) { return CALL2(X51CallDisplayControl, operation, argument); }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
+int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }
+int x51RemoveDriver(const char *name) { return CALL2(X51CallControlDriver, X51DriverRemove, name); }
+int x51DriverAt(uint32_t index, struct X51DriverInformation *information) { return CALL3(X51CallControlDriver, X51DriverAt, index, information); }
 
 time_t time(time_t *result) {
     struct X51Clock clock;

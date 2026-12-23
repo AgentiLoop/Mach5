@@ -154,7 +154,7 @@ struct ObjectFile;
 void parseFile(Token *tokens, struct ObjectFile *object);
 void generateFunction(Function *function);
 uint32_t lowestOne(uint64_t number);    // its place; number is not 0
-extern int avoidsFloatingPoint;         // functions with a variable argument list do not keep its registers
+extern int avoidsFloatingPoint;         // for drivers: it is an error, and nothing touches its registers
 
 // MARK: Objects.c
 
@@ -200,5 +200,6 @@ void dropUnusedSections(ObjectFile *object);    // static functions and texts no
 void writeObject(const ObjectFile *object, const char *path);
 ObjectFile *readObject(const char *path);
 void linkProgram(ObjectFile *objects, const char *path);
+void linkDriver(ObjectFile *objects, const char *path);     // for the running kernel (Driver.h)
 
 #endif

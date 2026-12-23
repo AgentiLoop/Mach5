@@ -354,6 +354,11 @@ static void firstProcessBody(void) {
     enterFrame(currentProcess->trapFrame);
 }
 
+void endKernelProcess(void) {
+    currentProcess->parent = firstProcess;      // which waits for whoever has no other
+    exitProcess(0);
+}
+
 static Process *createKernelProcess(const char *name, void (*body)(void)) {
     Process *process = createProcess();
     if (!process) panic("no memory for %s", name);
@@ -363,7 +368,7 @@ static Process *createKernelProcess(const char *name, void (*body)(void)) {
     return process;
 }
 
-void startKernelProcess(const char *name, void (*body)(void)) { createKernelProcess(name, body); }
+Process *startKernelProcess(const char *name, void (*body)(void)) { return createKernelProcess(name, body); }
 
 void startFirstProcess(const char *path) {
     firstProgramPath = path;

@@ -61,6 +61,21 @@ X51/Build/Arm64/cc -o hello X51/Files/System/Examples/hello.c
 
 The headers and the library are in `/System/Compiler`, the sources of X51's programs, apps, Toolkit and of `cc` itself in `/System/Sources`: `cc` compiles all of them, itself included. `/System` is replaced by every new build, so work in `/Home`. There is no assembly language, no `long double` and no array with a length that is only known while the program runs. X51 itself is still built with LLVM, which makes faster code. The PowerPC has no `cc` yet.
 
+## Drivers
+
+A driver is a C file that `cc -driver` makes part of the running kernel, in X51 or on the Mac; both make the same file. `X51/Shared/Driver.h` has all it can use: registers, interrupts, memory, tasks, the Raspberry Pi's firmware, and devices in `/dev` that programs read and write.
+
+```sh
+cp /System/Examples/note.c /Home; cd /Home
+cc -driver note.c               # on the Mac: X51/Build/Arm64/cc -driver note.c
+driver load note.driver
+echo remember this > /dev/note; cat /dev/note
+driver                          # what is loaded
+driver remove note
+```
+
+X51 loads the drivers in `/System/Drivers` and in `/Home/Drivers` when it starts. A driver can do anything, so a mistake in one stops the whole system; one of your own that does so at the start is left out the next time. Those of the Raspberry Pi are in `X51/Drivers`: its clock (`/dev/clock`), its green light (`/dev/light`) and its temperature (`/dev/temperature`). Those that X51 cannot start without, such as the card's, are in the kernel itself. The PowerPC has no `cc`, and so no drivers.
+
 ## Raspberry Pi 5
 
 The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.

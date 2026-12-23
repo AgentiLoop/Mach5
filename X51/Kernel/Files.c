@@ -321,7 +321,10 @@ void releaseFile(OpenFile *file) {
     if (--file->holdCount) return;
     switch (file->kind) {
     case FileVolumeNode: releaseNode(file->location); break;
-    case FileDevice: if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView); break;
+    case FileDevice:
+        if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView);
+        if (file->driverDevice) closeDriverDevice(file->driverDevice);
+        break;
     case FilePipe: closePipeEnd(file->pipe, (file->flags & X51_OPEN_WRITE) != 0); break;
     case FileTerminal: releaseTerminal(file->terminal); break;
     case FileTerminalController:
@@ -423,11 +426,16 @@ int openFile(UserAddress pathAddress, uint32_t flags, uint32_t permissions) {
             if (status < 0) { kernelRelease(file, sizeof *file); return status; }
             file->webView = (uint32_t)status;
         }
+        if (file->deviceNumber >= X51_FIRST_DRIVER_DEVICE) {
+            status = openDriverDevice(file->deviceNumber, &file->driverDevice);
+            if (status < 0) { kernelRelease(file, sizeof *file); return status; }
+        }
     }
     return finishOpening(file);
 }
 
 static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
+    if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, (file->flags & X51_OPEN_NONBLOCKING) != 0, 0);
     switch (file->deviceNumber) {
     case X51DeviceNull: return 0;
     case X51DeviceZero: memset((void *)address, 0, byteCount); return (int)byteCount;
@@ -513,6 +521,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
         return status;
     }
     case FileDevice:
+        if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, isNonblocking, 1);
         if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
         if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount);
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
@@ -537,6 +546,7 @@ int fileReadiness(OpenFile *file) {
     Terminal *terminal = file->terminal;
     switch (file->kind) {
     case FileDevice:
+        if (file->driverDevice) return driverDeviceReadiness(file->driverDevice);
         if (file->deviceNumber == X51DeviceWeb) return (webViewIsWaiting(file->webView) ? X51_POLL_READ : 0) | X51_POLL_WRITE;
         return (file->deviceNumber != X51DeviceInput || inputIsWaiting() ? X51_POLL_READ : 0) | X51_POLL_WRITE;
     case FilePipe: return file->flags & X51_OPEN_WRITE ? pipeReadiness(NULL, file->pipe) : pipeReadiness(file->pipe, NULL);
@@ -1107,4 +1117,43 @@ int verifyVolume(UserAddress address) {
     unlockVolume();
     _Static_assert(sizeof(StrataVerification) == sizeof(struct X51VolumeVerification), "the same five counts");
     return status < 0 ? status : copyToUser(address, &verification, sizeof verification);
+}
+
+// MARK: - Devices of drivers
+
+// The volume is locked. The number of the device with that name, 0: there is none, or an error.
+static int findDeviceNode(const char *name, uint32_t *directory) {
+    uint32_t node;
+    StrataNodeInformation information;
+    int status = strataLookup(volume, 0, STRATA_ROOT_NODE, "dev", 3, directory);
+    if (status < 0) return status;
+    status = strataLookup(volume, 0, *directory, name, (uint32_t)strlen(name), &node);
+    if (status == -X51ErrorNotFound) return 0;
+    if (status == 0) status = strataNodeInformation(volume, 0, node, &information);
+    if (status < 0) return status;
+    return (information.mode & STRATA_KIND_MASK) == STRATA_KIND_DEVICE ? (int)information.parentOrDevice : -X51ErrorExists;
+}
+
+static int unlinkDevice(uint32_t directory, const char *name) {
+    uint32_t nodeToFree;
+    int status = strataUnlink(volume, directory, name, (uint32_t)strlen(name), &nodeToFree);
+    if (status == 0) freeOrKeep(nodeToFree);
+    return status;
+}
+
+int addDeviceNode(const char *name, uint32_t deviceNumber, uint32_t permissions) {
+    uint32_t directory, node;
+    lockVolume();
+    int status = findDeviceNode(name, &directory);
+    if (status > 0) status = status < X51_FIRST_DRIVER_DEVICE ? -X51ErrorExists : unlinkDevice(directory, name);    // left from an earlier start
+    if (status == 0) status = strataCreate(volume, directory, name, (uint32_t)strlen(name), STRATA_KIND_DEVICE | (permissions & 0777), 0, 0, deviceNumber, &node);
+    unlockVolume();
+    return status;
+}
+
+void removeDeviceNode(const char *name, uint32_t deviceNumber) {
+    uint32_t directory;
+    lockVolume();
+    if (findDeviceNode(name, &directory) == (int)deviceNumber) unlinkDevice(directory, name);
+    unlockVolume();
 }

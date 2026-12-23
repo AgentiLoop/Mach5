@@ -2,6 +2,9 @@
 // of tags in memory; the answers come back in the same places.
 #include "Peripherals.h"
 
+#define ANSWERED                0x80000000u
+#define PATIENCE_MILLISECONDS   1000u
+
 #ifdef MAILBOX_ADDRESS
 #define MAILBOX_READ            (MAILBOX_ADDRESS + 0x00)
 #define MAILBOX_READ_STATUS     (MAILBOX_ADDRESS + 0x18)
@@ -10,8 +13,6 @@
 #define STATUS_FULL             0x80000000u
 #define STATUS_EMPTY            0x40000000u
 #define CHANNEL_TAGS            8u
-#define ANSWERED                0x80000000u
-#define PATIENCE_MILLISECONDS   1000u
 
 // The firmware does not see the processor's cache.
 static void settle(const uint32_t *message) {
@@ -49,6 +50,20 @@ int askFirmware(uint32_t *message) {
     return 0;
 }
 #endif
+
+int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) {
+    if (valueCount == 0 || valueCount > 256) return -X51ErrorInvalid;
+    uint32_t *message = allocatePage();
+    if (!message) return -X51ErrorOutOfMemory;
+    uint32_t place = addTag(message, tag, valueCount, 0, 0);
+    memcpy(message + place, values, valueCount * 4);
+    int status = askFirmware(message);
+    // Each tag says whether it was understood, and how long its answer is.
+    if (status == 0 && message[place - 1] <= ANSWERED) status = -X51ErrorNotSupported;
+    if (status == 0) memcpy(values, message + place, valueCount * 4);
+    releasePage(message);
+    return status;
+}
 
 uint32_t addTag(uint32_t *message, uint32_t tag, uint32_t valueCount, uint32_t first, uint32_t second) {
     uint32_t end = message[0] ? message[0] / 4 - 1 : 2, place = end + 3;

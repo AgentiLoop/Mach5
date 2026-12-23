@@ -10,6 +10,9 @@ uintptr_t videoMemoryStart(void) { return readBoardRegister(PRISM_BASE, PRISM_ME
 uint32_t processorHertz(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ); }
 uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
 void noteTime(uint32_t seconds) { (void)seconds; }
+void setWallClock(uint32_t seconds) { (void)seconds; }
+int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context) { (void)number; (void)handler; (void)context; return -X51ErrorNotSupported; }
+int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }
 void printByte(uint8_t byte) { writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, byte); }
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 

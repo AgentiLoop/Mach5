@@ -1,5 +1,6 @@
 // Object files, and joining them to a program. Both are ELF files for Arm64.
 #include "Compiler.h"
+#include "DriverKernel.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -289,8 +290,7 @@ static void relocate(const Section *section, const Relocation *relocation) {
     }
 }
 
-void linkProgram(ObjectFile *objects, const char *path) {
-    uint32_t missing = 0;
+static void collectDefinitions(ObjectFile *objects) {
     for (ObjectFile *object = objects; object; object = object->next) {
         for (Section *section = object->sections; section; section = section->next) section->isNeeded = 0;
         for (Symbol *symbol = object->symbols; symbol; symbol = symbol->next) {
@@ -300,10 +300,14 @@ void linkProgram(ObjectFile *objects, const char *path) {
             name->definition = symbol;
         }
     }
-    Symbol *start = nameFor("programStart", 12)->definition;
-    if (!start) fail(NULL, "the library is missing");
     waiting = NULL;
-    need(start->section);
+}
+
+static Symbol *definitionNamed(const char *name) { return nameFor(name, (uint32_t)strlen(name))->definition; }
+
+// Finds all that is needed by what is needed already.
+static void findNeeds(ObjectFile *objects) {
+    uint32_t missing = 0;
     followNeeds(1);
     for (ObjectFile *object = objects; object; object = object->next) {
         for (const Section *section = object->sections; section; section = section->next) {
@@ -317,31 +321,45 @@ void linkProgram(ObjectFile *objects, const char *path) {
         }
     }
     if (missing) exit(1);
+}
 
-    uint64_t address = PROGRAM_START, codeEnd = 0, dataStart = 0, dataEnd = 0;
-    for (int kind = SectionCode; kind <= SectionZero; kind++) {
-        if (kind == SectionData) { codeEnd = address; address = dataStart = (address + PAGE - 1) & ~(uint64_t)(PAGE - 1); }
-        if (kind == SectionZero) dataEnd = address;
-        for (ObjectFile *object = objects; object; object = object->next) {
-            for (Section *section = object->sections; section; section = section->next) {
-                if (!section->isNeeded || section->kind != (SectionKind)kind) continue;
-                address = (address + section->alignment - 1) / section->alignment * section->alignment;
-                section->address = address;
-                address += section->size;
-            }
+// Gives the needed sections of one kind their addresses; where the next can begin.
+static uint64_t placeSections(ObjectFile *objects, SectionKind kind, uint64_t address) {
+    for (ObjectFile *object = objects; object; object = object->next) {
+        for (Section *section = object->sections; section; section = section->next) {
+            if (!section->isNeeded || section->kind != kind) continue;
+            address = (address + section->alignment - 1) / section->alignment * section->alignment;
+            section->address = address;
+            address += section->size;
         }
     }
-    Buffer file = { 0 };
-    uint32_t fileSize = PAGE + (uint32_t)(dataEnd - PROGRAM_START);
-    append(&file, NULL, fileSize);
-    memset(file.bytes, 0, fileSize);
+    return address;
+}
+
+// Puts what the sections contain into `bytes`, which begin at the address `start`.
+static void fillImage(ObjectFile *objects, uint8_t *bytes, uint64_t start) {
     for (ObjectFile *object = objects; object; object = object->next) {
         for (const Section *section = object->sections; section; section = section->next) {
             if (!section->isNeeded || section->kind == SectionZero) continue;
             for (uint32_t index = 0; index < section->relocationCount; index++) if (section->relocations[index].kind) relocate(section, &section->relocations[index]);
-            if (section->size) memcpy(file.bytes + PAGE + (section->address - PROGRAM_START), section->bytes, section->size);
+            if (section->size) memcpy(bytes + (section->address - start), section->bytes, section->size);
         }
     }
+}
+
+void linkProgram(ObjectFile *objects, const char *path) {
+    collectDefinitions(objects);
+    Symbol *start = definitionNamed("programStart");
+    if (!start) fail(NULL, "the library is missing");
+    need(start->section);
+    findNeeds(objects);
+    uint64_t codeEnd = placeSections(objects, SectionConstant, placeSections(objects, SectionCode, PROGRAM_START));
+    uint64_t dataStart = (codeEnd + PAGE - 1) & ~(uint64_t)(PAGE - 1), dataEnd = placeSections(objects, SectionData, dataStart), address = placeSections(objects, SectionZero, dataEnd);
+    Buffer file = { 0 };
+    uint32_t fileSize = PAGE + (uint32_t)(dataEnd - PROGRAM_START);
+    append(&file, NULL, fileSize);
+    memset(file.bytes, 0, fileSize);
+    fillImage(objects, file.bytes + PAGE, PROGRAM_START);
     FileHead head = fileHead(FileProgram);
     head.entry = start->section->address + start->value;
     head.segments = sizeof head;
@@ -354,4 +372,50 @@ void linkProgram(ObjectFile *objects, const char *path) {
     memcpy(file.bytes, &head, sizeof head);
     memcpy(file.bytes + sizeof head, segments, sizeof segments);
     writeWholeFile(path, &file, 0755);
+}
+
+void linkDriver(ObjectFile *objects, const char *path) {
+    // The one thing nobody writes: where the kernel puts the address of its functions.
+    ObjectFile *own = makeObject("the driver");
+    Symbol *kernel = addSymbol(own, "driverKernel");
+    kernel->section = addSection(own, ".bss.driverKernel", SectionZero, 8);
+    kernel->section->size = 8;
+    own->next = objects;
+    objects = own;
+
+    collectDefinitions(objects);
+    const Symbol *start = definitionNamed("startDriver"), *stop = definitionNamed("stopDriver");
+    if (!start) fail(NULL, "a driver needs a function startDriver");
+    need(start->section);
+    if (stop) need(stop->section);
+    need(kernel->section);
+    findNeeds(objects);
+    // stopDriver is never at 0, which means that there is none: something is always before it.
+    Buffer file = { 0 };
+    struct X51DriverFile head = { .mark = X51_DRIVER_MARK, .version = X51_DRIVER_VERSION };
+    uint64_t end = placeSections(objects, SectionData, placeSections(objects, SectionConstant, placeSections(objects, SectionCode, 8)));
+    end = (end + 7) & ~(uint64_t)7;
+    head.fileBytes = (uint32_t)end;
+    head.memoryBytes = (uint32_t)placeSections(objects, SectionZero, end);
+    if (head.memoryBytes > X51_LARGEST_DRIVER) fail(NULL, "a driver can have at most %u bytes, not %u", X51_LARGEST_DRIVER, head.memoryBytes);
+    append(&file, NULL, (uint32_t)sizeof head + head.fileBytes);
+    memset(file.bytes, 0, file.size);
+    fillImage(objects, file.bytes + sizeof head, 0);
+    for (const ObjectFile *object = objects; object; object = object->next) {
+        for (const Section *section = object->sections; section; section = section->next) {
+            for (uint32_t index = 0; section->isNeeded && index < section->relocationCount; index++) {
+                const Relocation *relocation = &section->relocations[index];
+                if (relocation->kind == RelocationWord32) fail(NULL, "%s has an address in 32 bits, which a driver cannot", section->name);
+                if (relocation->kind != RelocationWord64) continue;
+                uint32_t place = (uint32_t)section->address + relocation->offset;
+                append(&file, &place, sizeof place);
+                head.fixupCount++;
+            }
+        }
+    }
+    head.start = (uint32_t)(start->section->address + start->value);
+    head.stop = stop ? (uint32_t)(stop->section->address + stop->value) : 0;
+    head.kernelPlace = (uint32_t)kernel->section->address;
+    memcpy(file.bytes, &head, sizeof head);
+    writeWholeFile(path, &file, 0644);
 }

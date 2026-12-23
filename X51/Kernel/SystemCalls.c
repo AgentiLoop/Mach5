@@ -174,6 +174,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallDisplayControl: result = controlDisplay((uint32_t)a, b); break;
     case X51CallPower: result = switchPowerCall((uint32_t)a); break;
     case X51CallSystemInformation: result = systemInformation(a); break;
+    case X51CallControlDriver: result = controlDriver((uint32_t)a, b, c); break;
     default: result = -X51ErrorNotSupported;
     }
     setSystemCallResult(frame, result);

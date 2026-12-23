@@ -26,6 +26,7 @@
 #define TIMER_INTERRUPT 27u     // the processor's virtual timer
 
 static InterruptHandler handlers[HANDLER_LIMIT];
+static struct { void (*handler)(void *context); void *context; } driverHandlers[HANDLER_LIMIT];
 
 static void setByte(PhysicalAddress registers, uint32_t number, uint32_t value) {
     PhysicalAddress address = registers + (number & ~3u);
@@ -38,6 +39,16 @@ void handleInterrupt(uint32_t number, InterruptHandler handler) {
     setByte(DISTRIBUTOR_PRIORITY, number, 0x80);
     if (number >= FIRST_SHARED) setByte(DISTRIBUTOR_TARGET, number, 1);
     writeDevice(DISTRIBUTOR_ENABLE + number / 32 * 4, 1u << number % 32);
+}
+
+int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context) {
+    if (number < FIRST_SHARED || number >= HANDLER_LIMIT) return -X51ErrorInvalid;
+    if (handlers[number] || (handler && driverHandlers[number].handler)) return -X51ErrorBusy;
+    if (!handler) writeDevice(DISTRIBUTOR_DISABLE + number / 32 * 4, 1u << number % 32);
+    driverHandlers[number].handler = handler;
+    driverHandlers[number].context = context;
+    if (handler) handleInterrupt(number, NULL);
+    return 0;
 }
 
 void initializeInterrupts(void) {
@@ -55,6 +66,7 @@ void handleDeviceInterrupt(void) {
         uint32_t taken = readDevice(PROCESSOR_ACKNOWLEDGE), number = taken & 0x3FF;
         if (number >= NO_INTERRUPT) return;
         if (number < HANDLER_LIMIT && handlers[number]) handlers[number]();
+        else if (number < HANDLER_LIMIT && driverHandlers[number].handler) driverHandlers[number].handler(driverHandlers[number].context);
         writeDevice(PROCESSOR_END, taken);
     }
 }

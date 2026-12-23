@@ -34,6 +34,7 @@ size_t strlen(const char *text);
 int strcmp(const char *left, const char *right);
 void copyText(char *destination, const char *source, size_t capacity);
 void kernelPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
+int formatText(char *text, uint32_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));     // the length
 void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
 
 // MARK: Memory.c
@@ -169,7 +170,8 @@ extern Process *allProcesses;
 
 void initializeProcesses(void);
 void startFirstProcess(const char *path);
-void startKernelProcess(const char *name, void (*body)(void));
+Process *startKernelProcess(const char *name, void (*body)(void));
+void endKernelProcess(void) __attribute__((noreturn));  // the running one
 void runIdleLoop(void) __attribute__((noreturn));
 // Sleeps until `channel` is woken. 0; -X51ErrorInterrupted when a signal came first and the
 // sleep may be interrupted; 1 when `wakeTime` (0: none) came first.
@@ -290,6 +292,7 @@ typedef struct OpenFile {
     Port *port;
     Channel *channel;
     uint32_t channelEnd;
+    struct DriverDevice *driverDevice;
 } OpenFile;
 
 void initializeFiles(void);
@@ -340,6 +343,19 @@ int layerAt(uint32_t index, UserAddress address);
 int volumeInformation(UserAddress address);
 int synchronize(void);
 int verifyVolume(UserAddress address);
+// A device's name in /dev, in place of one a driver left there.
+int addDeviceNode(const char *name, uint32_t deviceNumber, uint32_t permissions);
+void removeDeviceNode(const char *name, uint32_t deviceNumber);     // if it is still that device's
+
+// MARK: Drivers.c
+
+typedef struct DriverDevice DriverDevice;
+int controlDriver(uint32_t operation, UserAddress first, UserAddress second);
+int openDriverDevice(uint32_t number, DriverDevice **device);
+void closeDriverDevice(DriverDevice *device);
+int useDriverDevice(DriverDevice *device, UserAddress address, uint32_t byteCount, uint32_t *position, int isNonblocking, int isWrite);
+int driverDeviceReadiness(const DriverDevice *device);
+void nameDriver(uintptr_t address);     // says which driver has its code there, if one has
 
 // MARK: SystemCalls.c
 

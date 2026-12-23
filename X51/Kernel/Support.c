@@ -71,7 +71,13 @@ static uint64_t divide(uint64_t dividend, uint64_t divisor, uint64_t *remainder)
 uint64_t __udivdi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; return divide(dividend, divisor, &remainder); }
 uint64_t __umoddi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; divide(dividend, divisor, &remainder); return remainder; }
 
-static void printCharacter(char character) { printByte((uint8_t)character); }
+static char *textPlace;         // where characters go instead, for formatText
+static uint32_t textLeft;
+
+static void printCharacter(char character) {
+    if (!textPlace) { printByte((uint8_t)character); return; }
+    if (textLeft) { *textPlace++ = character; textLeft--; }
+}
 
 static void printNumber(uintptr_t number, uint32_t base, int minimumDigits) {
     char digits[24];
@@ -107,8 +113,23 @@ void kernelPrint(const char *format, ...) {
     va_end(arguments);
 }
 
+int formatText(char *text, uint32_t capacity, const char *format, ...) {
+    va_list arguments;
+    if (capacity == 0) return 0;
+    textPlace = text;
+    textLeft = capacity - 1;
+    va_start(arguments, format);
+    printWithArguments(format, arguments);
+    va_end(arguments);
+    char *end = textPlace;
+    textPlace = NULL;
+    *end = 0;
+    return (int)(end - text);
+}
+
 void panic(const char *format, ...) {
     va_list arguments;
+    textPlace = NULL;
     kernelPrint("\nX51 kernel panic: ");
     va_start(arguments, format);
     printWithArguments(format, arguments);

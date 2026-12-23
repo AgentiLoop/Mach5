@@ -141,6 +141,8 @@ static uint32_t secondsAtStart;
 uint32_t wallClockSeconds(void) { return secondsAtStart + uptimeMilliseconds() / 1000; }
 void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
 
+void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
+
 // MARK: - Power: the watchdog, which is left to bark
 
 #ifdef POWER_ADDRESS

@@ -570,6 +570,7 @@ static Passing passingOf(const Type *type, Counters *counters) {
         else if (size > 16) passing.isCopied = 1;
         else passing.count = (size + 7) / 8;
     }
+    if (passing.where == InFloating && avoidsFloatingPoint) fail(function->body->token, "a driver cannot use floating point");
     int *used = passing.where == InFloating ? &counters->floating : &counters->general;
     if (*used + (int)passing.count <= 8) { passing.first = *used; *used += (int)passing.count; return passing; }
     *used = 8;
@@ -800,6 +801,7 @@ static void loadReal(int to, double real, const Type *type) {
 static int value(const Node *node, uint32_t level, int wanted) {
     const Type *type = node->type;
     int to = wanted >= 0 ? wanted : levelRegister(level, type), left, right;
+    if (avoidsFloatingPoint && isReal(type)) fail(node->token, "a driver cannot use floating point");
     switch (node->kind) {
     case NodeNumber: loadNumber(to, (uint64_t)node->number, sizeOf(type) == 8); return to;
     case NodeReal: loadReal(to, node->real, type); return to;

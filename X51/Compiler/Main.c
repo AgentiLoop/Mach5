@@ -11,9 +11,10 @@
 #endif
 
 static const char usage[] =
-    "usage: cc [-c] [-o OUTPUT] [-I FOLDER] [-D NAME[=VALUE]] FILE.c ... FILE.o ...\n"
+    "usage: cc [-c] [-driver] [-o OUTPUT] [-I FOLDER] [-D NAME[=VALUE]] FILE.c ... FILE.o ...\n"
     "  Makes a program out of the files, with the name of the first one unless -o says another.\n"
     "  -c  only makes an object file of each C file, to be joined later\n"
+    "  -driver  makes a driver to load into the kernel, NAME.driver; Driver.h tells how to write one\n"
     "  -I  looks for headers there too, before those of X51\n"
     "  -D  defines a macro, as 1 if there is no value\n"
     "  --folder FOLDER  has the headers and the library, in place of " COMPILER_FOLDER "\n";
@@ -140,11 +141,12 @@ static void addLibrary(const char *folder, ObjectFile ***last) {
 
 int main(int count, char **arguments) {
     const char *output = NULL, *folder = COMPILER_FOLDER, **files = make((size_t)count * sizeof *files);
-    int onlyCompiles = 0, fileCount = 0;
+    int onlyCompiles = 0, makesDriver = 0, fileCount = 0;
     for (int index = 1; index < count; index++) {
         const char *argument = arguments[index];
         if (argument[0] != '-' || !argument[1]) { files[fileCount++] = argument; continue; }
         if (strcmp(argument, "-c") == 0) { onlyCompiles = 1; continue; }
+        if (strcmp(argument, "-driver") == 0) { makesDriver = avoidsFloatingPoint = 1; continue; }
         const char *value = argument[2] && argument[1] != '-' ? argument + 2 : index + 1 < count ? arguments[++index] : NULL;
         if (!value) { fputs(usage, stderr); return 2; }
         if (strcmp(argument, "--folder") == 0) folder = value;
@@ -168,6 +170,7 @@ int main(int count, char **arguments) {
         if (onlyCompiles) writeObject(object, output ? output : namedAfter(path, ".o")); else addObject(object, &last);
     }
     if (onlyCompiles) return 0;
+    if (makesDriver) { linkDriver(objects, output ? output : namedAfter(files[0], ".driver")); return 0; }
     addLibrary(folder, &last);
     linkProgram(objects, output ? output : namedAfter(files[0], ""));
     return 0;

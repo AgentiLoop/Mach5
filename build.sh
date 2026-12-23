@@ -26,7 +26,8 @@ for processor in PowerPC Arm64; do
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Compiler} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Compiler,Drivers} $root/System/Sources/
+        cp -R $build/Drivers $root/System/
     else
         rm -r $root/System/Examples
     fi

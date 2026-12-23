@@ -32,6 +32,7 @@ enum X51Call {
     X51CallClock, X51CallSleep, X51CallPoll, X51CallTerminalControl, X51CallOpenTerminalPair,
     X51CallPublishPort, X51CallConnectPort, X51CallAcceptPort,
     X51CallDraw, X51CallDisplayControl, X51CallPower, X51CallSystemInformation,
+    X51CallControlDriver,
     X51CallCount
 };
 
@@ -193,6 +194,17 @@ struct X51InputEvent {
 
 // Device numbers of the nodes in /dev.
 enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8 };
+#define X51_FIRST_DRIVER_DEVICE 1000    // from here on those of loaded drivers, other ones at every start
+
+// Drivers that are loaded into the kernel (Driver.h, the command driver).
+enum X51DriverOperation {
+    X51DriverLoad = 1,      // the path of a .driver file
+    X51DriverRemove = 2,    // its name, which is the file's
+    X51DriverAt = 3         // a number from 0, struct X51DriverInformation; 1, or 0 past the last
+};
+#define X51_LONGEST_DRIVER_NAME 31
+struct X51DriverInformation { char name[X51_LONGEST_DRIVER_NAME + 1]; uint32_t memoryBytes, deviceCount, taskCount, openCount; };
+#define X51_OWNER 100       // the user whose computer it is, who may load drivers as user 0 may
 
 // Each write to /dev/sound is one sound, played in place of the one before: 16-bit samples, one
 // channel, 22050 a second. The writer does not wait for it to end.
