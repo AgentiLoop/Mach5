@@ -54,7 +54,7 @@ static void freePagesInRow(uint32_t number, uint32_t count) {
 
 void initializeMemory(void) {
     memorySize = readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE);
-    if (memorySize > 512u << 20) memorySize = 512u << 20; // what the kernel's mapping reaches
+    if (memorySize > KERNEL_REACHES) memorySize = KERNEL_REACHES;
     pageCount = memorySize / PAGE_SIZE;
     pageRecords = (PageRecord *)kernelImageEnd;
     uint32_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
@@ -82,9 +82,8 @@ static void *takePages(uint32_t order) {
 }
 
 static void *clearPages(void *pages, uint32_t count) {
-    uint8_t *memory = pages;
-    for (uint32_t offset = 0; memory && offset < count * PAGE_SIZE; offset += 32) __asm__ volatile("dcbz 0, %0" :: "r"(memory + offset) : "memory");
-    return memory;
+    if (pages) clearMemory(pages, count * PAGE_SIZE);
+    return pages;
 }
 
 void *allocatePages(uint32_t order) { return clearPages(takePages(order), 1u << order); }

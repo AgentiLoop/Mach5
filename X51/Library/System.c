@@ -10,21 +10,14 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "KernelCall.h"
 #include "X51.h"
 
 int errno;
 char **environ;
 _Static_assert(X51CallReturnFromSignal == 8, "Start.S has this number");
 
-int x51Call(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    register uint32_t callNumber __asm__("r0") = (uint32_t)number;
-    register uint32_t first __asm__("r3") = a;
-    register uint32_t second __asm__("r4") = b;
-    register uint32_t third __asm__("r5") = c;
-    register uint32_t fourth __asm__("r6") = d;
-    __asm__ volatile("sc" : "+r"(first) : "r"(callNumber), "r"(second), "r"(third), "r"(fourth) : "memory");
-    return (int)first;
-}
+int x51Call(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return callKernel(number, a, b, c, d); }
 
 #define CALL1(number, a) x51Call(number, (uint32_t)(a), 0, 0, 0)
 #define CALL2(number, a, b) x51Call(number, (uint32_t)(a), (uint32_t)(b), 0, 0)

@@ -1,5 +1,5 @@
 // Each program's view of memory. The kernel keeps a two-level table for every address space;
-// the processor's hashed page table is only a cache of them, filled as addresses miss.
+// what the processor itself looks at (Translation.c) is filled from them as addresses miss.
 #include "Kernel.h"
 
 // Entries of the kernel's tables: a physical page and these.
@@ -8,92 +8,13 @@
 #define ENTRY_COPY_ON_WRITE 4u
 #define ENTRY_SHARED        8u  // the page belongs to a Share
 
-typedef struct { uint32_t upper, lower; } HashedEntry;
-#define HASHED_TABLE_ORDER 8u   // 1 MiB: 16384 groups of eight
-#define HASHED_GROUP_COUNT 16384u
-#define HASHED_VALID 0x80000000u
-
-static HashedEntry *hashedTable;
-static uint32_t nextIdentifier = 1, nextVictim;
 static Share *allShares;
 static uint32_t nextShareIdentifier = 1;
 
-static uint32_t segmentIdentifier(uint32_t spaceIdentifier, uint32_t address) {
-    return ((spaceIdentifier << 4 | address >> 28) * 0x111u) & 0xFFFFFFu;
-}
-
-static void dropTranslation(uint32_t address) { __asm__ volatile("tlbie %0; sync" :: "r"(address) : "memory"); }
-
-void initializeTranslation(void) {
-    hashedTable = allocatePages(HASHED_TABLE_ORDER);
-    __asm__ volatile("sync; mtsdr1 %0; isync" :: "r"(physicalAddress(hashedTable) | 0xF));
-}
-
-static uint32_t takeIdentifier(void) {
-    if (nextIdentifier == 1u << 20) {
-        // They have all been used: forget every translation and number the living again.
-        memset(hashedTable, 0, PAGE_SIZE << HASHED_TABLE_ORDER);
-        for (uint32_t page = 0; page < 64; page++) dropTranslation(page * PAGE_SIZE);
-        nextIdentifier = 1;
-        for (Process *process = allProcesses; process; process = process->nextProcess) {
-            if (process->addressSpace) process->addressSpace->identifier = nextIdentifier++;
-        }
-        if (currentProcess && currentProcess->addressSpace) useAddressSpace(currentProcess->addressSpace);
-    }
-    return nextIdentifier++;
-}
-
-static HashedEntry *groupFor(uint32_t segment, uint32_t address, int isSecondary) {
-    uint32_t hash = (segment & 0x7FFFF) ^ (address >> 12 & 0xFFFF);
-    if (isSecondary) hash = ~hash;
-    return &hashedTable[(hash & (HASHED_GROUP_COUNT - 1)) * 8];
-}
-
-static uint32_t upperWord(uint32_t segment, uint32_t address, int isSecondary) {
-    return HASHED_VALID | segment << 7 | (uint32_t)isSecondary << 6 | (address >> 22 & 0x3F);
-}
-
-static void forgetTranslation(AddressSpace *space, uint32_t address) {
-    uint32_t segment = segmentIdentifier(space->identifier, address);
-    for (int isSecondary = 0; isSecondary < 2; isSecondary++) {
-        HashedEntry *group = groupFor(segment, address, isSecondary);
-        uint32_t expected = upperWord(segment, address, isSecondary);
-        for (int slot = 0; slot < 8; slot++) if (group[slot].upper == expected) group[slot].upper = 0;
-    }
-    dropTranslation(address);
-}
-
-// Tells the processor about one table entry.
-static void installTranslation(AddressSpace *space, uint32_t address, uint32_t entry) {
-    uint32_t segment = segmentIdentifier(space->identifier, address);
-    uint32_t protection = entry & ENTRY_WRITABLE ? 2 : 3;
-    HashedEntry *chosen = NULL;
-    int chosenIsSecondary = 0;
-    for (int isSecondary = 0; isSecondary < 2 && !chosen; isSecondary++) {
-        HashedEntry *group = groupFor(segment, address, isSecondary);
-        for (int slot = 0; slot < 8; slot++) {
-            if (!(group[slot].upper & HASHED_VALID)) { chosen = &group[slot]; chosenIsSecondary = isSecondary; break; }
-        }
-    }
-    if (!chosen) chosen = &groupFor(segment, address, 0)[nextVictim++ & 7];
-    chosen->upper = 0;
-    chosen->lower = (entry & ~PAGE_MASK) | 0x180 | 0x10 | protection; // referenced, changed, coherent
-    chosen->upper = upperWord(segment, address, chosenIsSecondary);
-    __asm__ volatile("sync" ::: "memory");
-}
-
 AddressSpace *createAddressSpace(void) {
     AddressSpace *space = kernelAllocate(sizeof *space);
-    if (space) space->identifier = takeIdentifier();
+    if (space) space->identifier = takeSpaceIdentifier();
     return space;
-}
-
-void useAddressSpace(AddressSpace *space) {
-    for (uint32_t segment = 0; segment < 12; segment++) {
-        uint32_t value = 0x20000000u | segmentIdentifier(space->identifier, segment << 28); // the user key
-        __asm__ volatile("mtsrin %0, %1" :: "r"(value), "r"(segment << 28));
-    }
-    __asm__ volatile("isync");
 }
 
 static uint32_t *entryFor(AddressSpace *space, uint32_t address, int makesTable) {
@@ -163,7 +84,7 @@ void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
 int handlePageFault(AddressSpace *space, uint32_t address, int isWrite) {
     uint32_t *entry = preparePage(space, address, isWrite);
     if (!entry) return -X51ErrorBadAddress;
-    installTranslation(space, address, *entry);
+    installTranslation(space, address, *entry & ~PAGE_MASK, (*entry & ENTRY_WRITABLE) != 0);
     return 0;
 }
 
@@ -191,7 +112,7 @@ AddressSpace *copyAddressSpace(AddressSpace *original) {
         }
     }
     // Every page the original could write is read-only now: start its translations afresh.
-    original->identifier = takeIdentifier();
+    original->identifier = takeSpaceIdentifier();
     if (currentProcess && currentProcess->addressSpace == original) useAddressSpace(original);
     if (ranOut) { destroyAddressSpace(copy); return NULL; }
     return copy;

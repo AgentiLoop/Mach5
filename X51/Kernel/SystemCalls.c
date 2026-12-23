@@ -1,4 +1,4 @@
-// Every way into the kernel meets here: traps are sorted, system calls sent on.
+// The system calls, sent on to where they are carried out, and the way back to a program.
 #include "Kernel.h"
 
 static int systemInformation(uint32_t address) {
@@ -6,7 +6,7 @@ static int systemInformation(uint32_t address) {
     memset(&information, 0, sizeof information);
     copyText(information.systemName, "X51", sizeof information.systemName);
     copyText(information.release, "1.0", sizeof information.release);
-    copyText(information.machine, "Mach5 PowerPC 750", sizeof information.machine);
+    copyText(information.machine, "Mach5 " PROCESSOR_NAME, sizeof information.machine);
     copyText(information.hostName, "mach5", sizeof information.hostName);
     information.memoryBytes = memorySize;
     information.freeMemoryBytes = freePageCount() * PAGE_SIZE;
@@ -110,9 +110,9 @@ static int switchPowerCall(uint32_t action) {
 }
 
 void handleSystemCall(TrapFrame *frame) {
-    uint32_t a = frame->gpr[3], b = frame->gpr[4], c = frame->gpr[5], d = frame->gpr[6];
+    uint32_t a = systemCallArgument(frame, 0), b = systemCallArgument(frame, 1), c = systemCallArgument(frame, 2), d = systemCallArgument(frame, 3);
     int result;
-    switch (frame->gpr[0]) {
+    switch (systemCallNumber(frame)) {
     case X51CallExit: exitProcess((int32_t)((a & 0xFF) << 8));
     case X51CallFork: result = forkProcess(); break;
     case X51CallExecute:
@@ -176,49 +176,20 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallSystemInformation: result = systemInformation(a); break;
     default: result = -X51ErrorNotSupported;
     }
-    frame->gpr[3] = (uint32_t)result;
+    setSystemCallResult(frame, result);
 }
 
-static void faultInProgram(TrapFrame *frame, uint32_t number, const char *what) {
+void faultInProgram(TrapFrame *frame, uint32_t number, const char *what) {
     if (currentProcess->signalHandlers[number] == X51_SIGNAL_DEFAULT) {
         kernelPrint("%s (%d): %s at %x, data address %x, called from %x\n", currentProcess->name, (int)currentProcess->identifier, what,
-                    (unsigned)frame->programCounter, (unsigned)frame->dataAddress, (unsigned)frame->lr);
+                    (unsigned)frame->programCounter, (unsigned)frame->dataAddress, (unsigned)returnAddressOf(frame));
     } else if (currentProcess->pendingSignals & 1u << number) {
         exitProcess((int32_t)number);
     }
     currentProcess->pendingSignals |= 1u << number;
 }
 
-void handleTrap(TrapFrame *frame) {
-    int fromProgram = (frame->machineState & 0x4000) != 0;
-    switch (frame->vector) {
-    case 0x300: case 0x400: {
-        int isFetch = frame->vector == 0x400;
-        uint32_t address = isFetch ? frame->programCounter : frame->dataAddress;
-        int isWrite = !isFetch && frame->dataStatus & 0x02000000;
-        if (currentProcess->addressSpace && handlePageFault(currentProcess->addressSpace, address, isWrite) == 0) break;
-        if (!fromProgram) panic("bad address %x used at %x, called from %x", (unsigned)address, (unsigned)frame->programCounter, (unsigned)frame->lr);
-        faultInProgram(frame, X51SignalBadAddress, "bad address used");
-        break;
-    }
-    case 0x500: handleDeviceInterrupt(); break;
-    case 0x900: handleTimerInterrupt(); break;
-    case 0xC00:
-        if (!fromProgram) panic("the kernel called itself");
-        handleSystemCall(frame);
-        break;
-    case 0x800:
-        if (!fromProgram) panic("floating point used in the kernel at %x", (unsigned)frame->programCounter);
-        loadFloatingPoint(currentProcess->floatingPoint);
-        currentProcess->usesFloatingPoint = 1;
-        frame->machineState |= 0x2000;
-        break;
-    default:
-        if (!fromProgram) panic("trap %x at %x, called from %x", (unsigned)frame->vector, (unsigned)frame->programCounter, (unsigned)frame->lr);
-        if (frame->vector == 0x700 && frame->machineState & 0x20000) faultInProgram(frame, X51SignalTrap, "trap instruction");
-        else faultInProgram(frame, X51SignalIllegalInstruction, "illegal instruction");
-    }
-    if (!fromProgram) return;
+void prepareToLeaveKernel(TrapFrame *frame) {
     if (rescheduleIsRequested()) yieldProcessor();
     if (currentProcess->pendingSignals) deliverSignals(frame);
 }

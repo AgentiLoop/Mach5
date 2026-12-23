@@ -1,0 +1,16 @@
+// How a program calls the kernel on the PowerPC.
+#ifndef X51_KERNEL_CALL_H
+#define X51_KERNEL_CALL_H
+#include <stdint.h>
+
+static inline int callKernel(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    register uint32_t callNumber __asm__("r0") = (uint32_t)number;
+    register uint32_t first __asm__("r3") = a;
+    register uint32_t second __asm__("r4") = b;
+    register uint32_t third __asm__("r5") = c;
+    register uint32_t fourth __asm__("r6") = d;
+    __asm__ volatile("sc" : "+r"(first) : "r"(callNumber), "r"(second), "r"(third), "r"(fourth) : "memory");
+    return (int)first;
+}
+
+#endif

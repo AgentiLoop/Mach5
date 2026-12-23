@@ -9,10 +9,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "Mach5Board.h"
+#include "Processor.h"
 #include "Strata.h"
 #include "X51System.h"
 
-#define KERNEL_BASE 0xC0000000u
 #define PAGE_SIZE 4096u
 #define PAGE_MASK (PAGE_SIZE - 1)
 #define ROUND_UP_TO_PAGE(value) (((value) + PAGE_MASK) & ~PAGE_MASK)
@@ -77,18 +77,16 @@ typedef enum { RegionFree = 0, RegionPrivate, RegionShared } RegionKind;
 typedef struct { RegionKind kind; uint32_t start, end; Share *share; } Region;
 
 typedef struct AddressSpace {
-    uint32_t identifier;        // picks the segments; a new one makes every old translation dead
+    uint32_t identifier;        // what the processor knows it by; a new one makes every old translation dead
     uint32_t *tables[768];      // one page of entries for each 4 MiB
     Region regions[REGION_LIMIT];
     uint32_t heapStart, heapEnd;
     uint32_t privatePageCount;
 } AddressSpace;
 
-void initializeTranslation(void);
 AddressSpace *createAddressSpace(void);
 AddressSpace *copyAddressSpace(AddressSpace *original);  // pages are shared until written to
 void destroyAddressSpace(AddressSpace *space);
-void useAddressSpace(AddressSpace *space);
 int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end, Share *share);
 // The page at a user address, made if the region allows it; NULL if nothing may be there.
 void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting); // of the program's own; not for shares
@@ -109,16 +107,16 @@ int copyToUser(uint32_t address, const void *source, uint32_t byteCount);
 int copyFromUser(void *destination, uint32_t address, uint32_t byteCount);
 int copyTextFromUser(char *destination, uint32_t address, uint32_t capacity); // the length
 
-// MARK: Process.c
+// MARK: Translation.c, the processor's own
 
-typedef struct TrapFrame {
-    uint32_t header[4];
-    uint32_t gpr[32];
-    uint32_t programCounter, machineState, cr, xer, lr, ctr;
-    uint32_t vector, dataAddress, dataStatus;
-    uint32_t unused[3];
-} TrapFrame;
-_Static_assert(sizeof(TrapFrame) == 192, "Entry.S knows this layout");
+void initializeTranslation(void);
+uint32_t takeSpaceIdentifier(void);     // a new one; may give every living space a new one too
+void useAddressSpace(AddressSpace *space);
+// The processor may use this page at the address from now on, or forgets that it could.
+void installTranslation(AddressSpace *space, uint32_t address, uint32_t page, int isWritable);
+void forgetTranslation(AddressSpace *space, uint32_t address);
+
+// MARK: Process.c
 
 struct OpenFile;
 typedef struct { StrataView view; uint32_t node; } Location;
@@ -134,7 +132,7 @@ typedef struct Process {
     uint32_t savedStackPointer;
     TrapFrame *trapFrame;
     AddressSpace *addressSpace;
-    double floatingPoint[33];
+    FloatingPointState floatingPoint;
     int usesFloatingPoint;
     struct OpenFile *files[X51_OPEN_FILE_LIMIT];
     uint8_t closesOnExecute[X51_OPEN_FILE_LIMIT];
@@ -178,13 +176,12 @@ int sendSignal(int32_t identifier, uint32_t signalNumber);
 void signalProcess(Process *process, uint32_t signalNumber);
 void signalProcessGroup(int32_t processGroup, uint32_t signalNumber);
 void deliverSignals(TrapFrame *frame);
-int returnFromSignal(TrapFrame *frame);
+void returnFromSignal(TrapFrame *frame);
 int listProcesses(uint32_t address, uint32_t capacity);
 
 // MARK: Time and devices (Devices.c)
 
 extern uint32_t timeBaseHertz;
-uint64_t readTimeBase(void);
 uint64_t ticksFromMilliseconds(uint32_t milliseconds);
 uint32_t uptimeMilliseconds(void);
 void initializeDevices(void);
@@ -322,13 +319,12 @@ int volumeInformation(uint32_t address);
 int synchronize(void);
 int verifyVolume(uint32_t address);
 
-// MARK: SystemCalls.c, Entry.S
+// MARK: SystemCalls.c
 
 void handleSystemCall(TrapFrame *frame);
-void returnFromTrap(void);
-void switchStacks(uint32_t *savedStackPointer, uint32_t newStackPointer);
-void waitForInterrupt(void);
-void saveFloatingPoint(double registers[33]);
-void loadFloatingPoint(const double registers[33]);
+// A program did something it may not: it gets a signal.
+void faultInProgram(TrapFrame *frame, uint32_t number, const char *what);
+// Before every return to a program: others' turns, and its signals.
+void prepareToLeaveKernel(TrapFrame *frame);
 
 #endif

@@ -154,7 +154,7 @@ waitForInterrupt:
     isync
     blr
 
-// void saveFloatingPoint(double registers[33]) and back; the last is the status register.
+// void saveFloatingPoint(FloatingPointState *) and back; the last is the status register.
     .globl saveFloatingPoint
 saveFloatingPoint:
     mfmsr   r5

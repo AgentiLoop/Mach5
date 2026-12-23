@@ -10,8 +10,6 @@ static int32_t nextProcessIdentifier = 1;
 static int wantsReschedule;
 static Process *firstProcess;
 
-#define USER_MACHINE_STATE 0xD032u      // interrupts on, program state, machine check, translation
-
 void initializeProcesses(void) {
     copyText(idleProcess.name, "idle", sizeof idleProcess.name);
     idleProcess.state = X51ProcessReady;
@@ -51,10 +49,10 @@ static void switchToNext(void) {
     uint64_t now = readTimeBase();
     previous->processorTime += now - previous->startedRunning;
     next->startedRunning = now;
-    if (previous->usesFloatingPoint) saveFloatingPoint(previous->floatingPoint);
-    if (next->usesFloatingPoint) loadFloatingPoint(next->floatingPoint);
+    if (previous->usesFloatingPoint) saveFloatingPoint(&previous->floatingPoint);
+    if (next->usesFloatingPoint) loadFloatingPoint(&next->floatingPoint);
     if (next->addressSpace) useAddressSpace(next->addressSpace);
-    if (next != &idleProcess) __asm__ volatile("mtsprg0 %0" :: "r"(next->kernelStack + KERNEL_STACK_SIZE));
+    if (next != &idleProcess) useKernelStack(next->kernelStack + KERNEL_STACK_SIZE);
     currentProcess = next;
     switchStacks(&previous->savedStackPointer, next->savedStackPointer);
 }
@@ -118,10 +116,7 @@ static Process *createProcess(void) {
     process->identifier = nextProcessIdentifier++;
     process->processGroup = process->identifier;
     process->trapFrame = (TrapFrame *)(process->kernelStack + KERNEL_STACK_SIZE - sizeof(TrapFrame));
-    // The stack switchStacks finds: it "returns" to returnFromTrap with r1 at the trap frame.
-    uint32_t *switchFrame = (uint32_t *)((uint8_t *)process->trapFrame - 96);
-    switchFrame[25] = (uint32_t)returnFromTrap;
-    process->savedStackPointer = (uint32_t)switchFrame;
+    process->savedStackPointer = prepareFirstSwitch(process->trapFrame, returnFromTrap);
     process->nextProcess = allProcesses;
     allProcesses = process;
     return process;
@@ -138,10 +133,9 @@ static void discardProcess(Process *process) {
 int forkProcess(void) {
     Process *parent = currentProcess, *child = createProcess();
     if (!child) return -X51ErrorOutOfMemory;
-    // switchStacks keeps the return address where the trap frame's first words are.
     *child->trapFrame = *parent->trapFrame;
-    ((uint32_t *)child->savedStackPointer)[25] = (uint32_t)returnFromTrap;
-    child->trapFrame->gpr[3] = 0;
+    child->savedStackPointer = prepareFirstSwitch(child->trapFrame, returnFromTrap); // again: the copy went over it
+    setSystemCallResult(child->trapFrame, 0);
     child->addressSpace = copyAddressSpace(parent->addressSpace);
     if (!child->addressSpace) { discardProcess(child); return -X51ErrorOutOfMemory; }
     child->parent = parent;
@@ -149,7 +143,7 @@ int forkProcess(void) {
     child->user = parent->user; child->group = parent->group;
     copyText(child->name, parent->name, sizeof child->name);
     child->usesFloatingPoint = parent->usesFloatingPoint;
-    if (parent->usesFloatingPoint) saveFloatingPoint(child->floatingPoint);
+    if (parent->usesFloatingPoint) saveFloatingPoint(&child->floatingPoint);
     for (int index = 0; index < X51_OPEN_FILE_LIMIT; index++) {
         child->files[index] = parent->files[index];
         child->closesOnExecute[index] = parent->closesOnExecute[index];
@@ -350,15 +344,8 @@ int executeProgram(const char *path, uint32_t argumentsAddress, uint32_t environ
     }
     for (int number = 0; number < X51SignalLimit; number++) if (process->signalHandlers[number] != X51_SIGNAL_IGNORE) process->signalHandlers[number] = X51_SIGNAL_DEFAULT;
     process->usesFloatingPoint = 0;
-    memset(process->floatingPoint, 0, sizeof process->floatingPoint);
-    TrapFrame *frame = process->trapFrame;
-    memset(frame, 0, sizeof *frame);
-    frame->programCounter = registers[0];
-    frame->machineState = USER_MACHINE_STATE;
-    frame->gpr[1] = registers[1];
-    frame->gpr[3] = argumentCount;
-    frame->gpr[4] = registers[2];
-    frame->gpr[5] = registers[3];
+    memset(&process->floatingPoint, 0, sizeof process->floatingPoint);
+    prepareProgramFrame(process->trapFrame, registers[0], registers[1], argumentCount, registers[2], registers[3]);
     return 0;
 }
 
@@ -368,14 +355,13 @@ static void firstProcessBody(void) {
     initializeFiles();
     int status = executeProgram(firstProgramPath, 0, 0);
     if (status < 0) panic("cannot run %s: error %d", firstProgramPath, -status);
-    __asm__ volatile("mr 1, %0; b returnFromTrap" :: "r"(currentProcess->trapFrame));
-    __builtin_unreachable();
+    enterFrame(currentProcess->trapFrame);
 }
 
 static Process *createKernelProcess(const char *name, void (*body)(void)) {
     Process *process = createProcess();
     if (!process) panic("no memory for %s", name);
-    ((uint32_t *)process->savedStackPointer)[25] = (uint32_t)body;
+    process->savedStackPointer = prepareFirstSwitch(process->trapFrame, body);
     copyText(process->name, name, sizeof process->name);
     addReady(process, 0);
     return process;
@@ -477,7 +463,7 @@ int sendSignal(int32_t identifier, uint32_t number) {
 }
 
 // What a handler interrupts, kept on the program's own stack until it returns.
-typedef struct { TrapFrame frame; double floatingPoint[33]; uint32_t usesFloatingPoint; } SignalRecord;
+typedef struct { TrapFrame frame; FloatingPointState floatingPoint; uint32_t usesFloatingPoint; } SignalRecord;
 
 void deliverSignals(TrapFrame *frame) {
     Process *process = currentProcess;
@@ -491,31 +477,23 @@ void deliverSignals(TrapFrame *frame) {
         if (!record) exitProcess(X51SignalKill);
         record->frame = *frame;
         record->usesFloatingPoint = (uint32_t)process->usesFloatingPoint;
-        if (process->usesFloatingPoint) saveFloatingPoint(record->floatingPoint);
-        uint32_t recordAddress = (frame->gpr[1] - 256 - sizeof *record) & ~15u;
-        uint32_t backChain[4] = { frame->gpr[1], 0, 0, 0 };
+        if (process->usesFloatingPoint) saveFloatingPoint(&record->floatingPoint);
+        uint32_t recordAddress = (stackPointerOf(frame) - 256 - sizeof *record) & ~15u;
         int status = copyToUser(recordAddress, record, sizeof *record);
-        if (status == 0) status = copyToUser(recordAddress - 16, backChain, sizeof backChain);
+        if (status == 0) status = prepareSignalFrame(frame, recordAddress, handler, number, process->signalTrampoline);
         kernelRelease(record, sizeof *record);
         if (status < 0) exitProcess(X51SignalBadAddress);
-        frame->gpr[1] = recordAddress - 16;
-        frame->gpr[3] = number;
-        frame->lr = process->signalTrampoline;
-        frame->programCounter = handler;
         return; // one at a time: the next is delivered on the way back into the handler
     }
 }
 
-int returnFromSignal(TrapFrame *frame) {
+void returnFromSignal(TrapFrame *frame) {
     SignalRecord *record = kernelAllocate(sizeof *record);
     if (!record) exitProcess(X51SignalKill);
-    if (copyFromUser(record, frame->gpr[1] + 16, sizeof *record) < 0) exitProcess(X51SignalBadAddress);
-    *frame = record->frame;
-    frame->machineState = USER_MACHINE_STATE | (frame->machineState & 0x2000);
-    if (record->usesFloatingPoint && currentProcess->usesFloatingPoint) loadFloatingPoint(record->floatingPoint);
-    if (!currentProcess->usesFloatingPoint) frame->machineState = USER_MACHINE_STATE;
+    if (copyFromUser(record, signalRecordAddress(frame), sizeof *record) < 0) exitProcess(X51SignalBadAddress);
+    restoreProgramFrame(frame, &record->frame, currentProcess->usesFloatingPoint);
+    if (record->usesFloatingPoint && currentProcess->usesFloatingPoint) loadFloatingPoint(&record->floatingPoint);
     kernelRelease(record, sizeof *record);
-    return (int)frame->gpr[3];
 }
 
 int listProcesses(uint32_t address, uint32_t capacity) {

@@ -9,13 +9,6 @@ static uint32_t timerInterruptCount;
 #define TIMER_HERTZ 100u
 #define TIMER_INTERRUPTS_PER_TURN 2u
 
-uint64_t readTimeBase(void) {
-    uint32_t upper, lower, upperAgain;
-    // Spelled out: LLVM assembles mftb as an mfspr the 750 does not have.
-    do __asm__ volatile(".long 0x7C0D42E6 | %0 << 21; .long 0x7C0C42E6 | %1 << 21; .long 0x7C0D42E6 | %2 << 21" : "=r"(upper), "=r"(lower), "=r"(upperAgain)); while (upper != upperAgain);
-    return (uint64_t)upper << 32 | lower;
-}
-
 uint64_t ticksFromMilliseconds(uint32_t milliseconds) { return (uint64_t)milliseconds * (timeBaseHertz / 1000); }
 uint32_t uptimeMilliseconds(void) { return (uint32_t)(readTimeBase() / (timeBaseHertz / 1000)); }
 
@@ -23,7 +16,7 @@ static void startNextTimerPeriod(void) {
     uint64_t now = readTimeBase();
     nextTimerInterrupt += ticksPerTimerInterrupt;
     if (nextTimerInterrupt <= now) nextTimerInterrupt = now + ticksPerTimerInterrupt;
-    __asm__ volatile("mtdec %0" :: "r"((uint32_t)(nextTimerInterrupt - now)));
+    startTimer((uint32_t)(nextTimerInterrupt - now));
 }
 
 void handleTimerInterrupt(void) {
