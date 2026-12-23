@@ -729,6 +729,10 @@ typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; }
 // The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
 void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);
+// Rows of the page that are drawn before they are in sight, for paintScrolled.
+int paintAhead(const Page *page, double before, double scroll, const Picture *like);       // one part more, for a picture of that size, first where it was scrolled to; 0: there is no more to do
+void forgetAhead(void);                                                     // after anything about the page has changed,
+void forgetAheadAt(double left, double top, double right, double bottom);   // or only there, in points of the page
 void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
 // The mark at the right that shows how far down the picture is; nothing when all of the page is in it.
 #define SCROLLER_WIDTH 12

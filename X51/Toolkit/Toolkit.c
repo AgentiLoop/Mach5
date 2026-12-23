@@ -397,7 +397,10 @@ static void handleMessage(const struct WindowMessage *message) {
         if (message->detail & X51_MODIFIER_COMMAND && performMenuKey(message->value, message->detail)) break;
         if (window->keyPressed) window->keyPressed(window, message->value, message->detail); break;
     case WindowPointerMoved: case WindowPointerLeft: case WindowButtonDown: case WindowButtonUp: handlePointer(window, message); break;
-    case WindowScrolled: if (window->scrolled) window->scrolled(window, (int)message->value); break;
+    case WindowScrolled:
+        if (window->scrolledFinely) window->scrolledFinely(window, (int)message->value, (int)message->detail);
+        else if (window->scrolled && message->value) window->scrolled(window, (int)message->value);
+        break;
     case WindowFocusChanged:
         window->isFocused = message->value != 0;
         if (window->focusChanged) window->focusChanged(window);

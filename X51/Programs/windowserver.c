@@ -1238,7 +1238,7 @@ static void handleInput(const struct X51InputEvent *event) {
     case X51InputScrolled: {
         DeskWindow *window = windowAt(pointerX, pointerY);
         noteUse(window);
-        sendTo(window, (struct WindowMessage){ .kind = WindowScrolled, .value = event->value });
+        sendTo(window, (struct WindowMessage){ .kind = WindowScrolled, .value = event->value, .detail = (uint32_t)(int32_t)(int16_t)event->code });
         break;
     }
     default: break;

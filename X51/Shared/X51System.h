@@ -210,7 +210,7 @@ enum X51InputKind {
 };
 struct X51InputEvent {
     uint32_t kind;
-    uint32_t code;              // key: USB HID usage; button: its number
+    uint32_t code;              // key: USB HID usage; button: its number; scroll: points, a signed half word, or 0 if only lines are known
     uint32_t value;             // key: modifiers; pointer and button: x << 16 | y; scroll: lines
     uint32_t milliseconds;      // since the machine started
 };
@@ -251,7 +251,7 @@ enum X51WebMessageKind {
     X51WebGoBack, X51WebGoForward, X51WebReload, X51WebStop,
     X51WebPointerMoved,     // x, y; value: 1 while the button is held
     X51WebButtonDown, X51WebButtonUp,   // x, y; value: the number of clicks
-    X51WebScroll,           // value: lines
+    X51WebScroll,           // value: lines; x: the same in points, if that is known
     X51WebKey,              // value: USB HID usage; x: modifiers; text: what it types
     X51WebEdit,             // value: X51WebEditAction
     X51WebInsertText,       // text, as if typed

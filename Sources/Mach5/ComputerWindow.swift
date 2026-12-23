@@ -106,6 +106,7 @@ final class ComputerView: NSView, PageGlass {
     private let pointerView = NSView()
     private var pointer: PrismDisplay.Pointer?
     private let glass: MetalGlass
+    private var pointRemainder = 0.0
     private var scrollRemainder = 0.0
 
     init(computer: Mach5Computer, glass: MetalGlass) {
@@ -181,9 +182,15 @@ final class ComputerView: NSView, PageGlass {
         if let pane = panes.first(where: { $0.isSeen(at: point) }) { pane.scroll(event); return }
         scrollRemainder -= event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 16 : event.scrollingDeltaY
         let lines = Int(scrollRemainder)
-        guard lines != 0 else { return }
+        var points = 0
+        if event.hasPreciseScrollingDeltas {
+            pointRemainder -= event.scrollingDeltaY
+            points = Int(pointRemainder)
+            pointRemainder -= Double(points)
+        }
+        guard lines != 0 || points != 0 else { return }
         scrollRemainder -= Double(lines)
-        input.scroll(lines: lines)
+        input.scroll(lines: lines, points: points)
     }
 
     private func passKey(_ event: NSEvent, down: Bool) {

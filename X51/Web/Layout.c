@@ -1146,7 +1146,7 @@ static void findLayers(Node *node, int layer, int closed) {
         }
     }
     node->layer = layer;
-    if (node->wrapper) node->wrapper->layer = layer;
+    if (node->wrapper) node->wrapper->layer = node->wrapper->first->layer = layer;     // what is drawn is the text in it
     for (Node *inside = firstWithin(node); inside; inside = nextBeside(inside)) findLayers(inside, layer, closed);
 }
 

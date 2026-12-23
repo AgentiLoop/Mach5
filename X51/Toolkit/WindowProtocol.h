@@ -49,7 +49,7 @@ enum WindowMessageKind {
     WindowPointerLeft,
     WindowButtonDown,       // value: button; x, y
     WindowButtonUp,
-    WindowScrolled,         // value: lines
+    WindowScrolled,         // value: lines, maybe none yet; detail: points, or 0 if only lines are known
     WindowFocusChanged,     // value: 1 when keys come here
     WindowCloseWanted,      // to a panel: something else was clicked, so a menu it shows should close
     WindowSizeWanted,       // width, height; answered with WindowContents of any size
