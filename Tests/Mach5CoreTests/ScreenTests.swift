@@ -13,6 +13,15 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "stat /Home/keys", computer).contains("user 100"), "the window's shell is not the desktop user's")
     }
 
+    func testCommandQQuitsTheProgramInFrontAlone() throws {
+        let computer = try startedComputer()
+        XCTAssertTrue(try window("Terminal", computer).isFocused)
+        try press(0x14, command: true, computer)
+        let left = try windows(computer).map(\.title)
+        XCTAssertFalse(left.contains("Terminal"), "Command-Q did not quit it")
+        XCTAssertTrue(left.contains("Clock") && left.contains("Monitor"), "Command-Q quit more than one program")
+    }
+
     func testAWindowMovesWithItsPictureByItsTitleAlone() throws {
         let computer = try startedComputer()
         let before = try window("Terminal", computer)

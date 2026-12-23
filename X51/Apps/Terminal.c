@@ -405,7 +405,7 @@ static void prepareMenu(void) {
     addMenuItem(shell, "Paste", 'v', pasteText);
     addMenuItem(view, "Clear", 'k', clearScreen);
     largeText = addMenuItem(view, "Large Text", 't', switchTextSize);
-    addMenuItem(menu, "Quit", 0, quitTerminal);
+    addMenuItem(menu, "Quit", 'q', quitTerminal);
     takeSettings();
     watchSystemSettings(takeSettings);
     showMainMenu(menu);
