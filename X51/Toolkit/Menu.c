@@ -12,6 +12,7 @@
 #define TEXT_START 13
 #define MARK_SPACE 14       // for the dot before an item that is on
 #define END_SPACE 34        // for a key or an arrow
+#define OPTION_SPACE 20     // for the Option key before it
 
 // What one menu window shows.
 typedef struct { Menu *menu; MenuItem *underPointer; } Panel;
@@ -91,6 +92,11 @@ void redrawMenu(Menu *menu) {
 
 // MARK: - Their windows
 
+static void drawKey(const Surface *surface, int x, int y) {
+    fill(surface, x, y, 18, 17, COLOR_EDGE)->cornerRadius = 4;
+    drawGradient(surface, x + 1, y, 16, 15, 0xFF5A6A84, 0xFF46546B)->cornerRadius = 3;
+}
+
 static void drawMenu(Window *window) {
     const Panel *panel = window->context;
     const Surface *surface = &window->surface;
@@ -110,9 +116,16 @@ static void drawMenu(Window *window) {
             drawLine(surface, right, y + 11.5, right - 5, y + 16, 1.8, ink);
         } else if (item->key) { // a little key with its letter
             char letter[2] = { (char)(item->key - 'a' + 'A'), 0 };
-            fill(surface, right - 14, y + 3, 18, 17, COLOR_EDGE)->cornerRadius = 4;
-            drawGradient(surface, right - 13, y + 3, 16, 15, 0xFF5A6A84, 0xFF46546B)->cornerRadius = 3;
+            drawKey(surface, right - 14, y + 3);
             drawText(&smallFont, surface, right - 5 - textWidth(&smallFont, letter) / 2 + 1, y + 1, letter, COLOR_INK);
+            if (item->needsOption) { // the sign on that key: a line that steps down, and a short one
+                int left = right - 14 - OPTION_SPACE;
+                drawKey(surface, left, y + 3);
+                drawLine(surface, left + 4, y + 7.5, left + 7, y + 7.5, 1.3, COLOR_INK);
+                drawLine(surface, left + 7, y + 7.5, left + 11, y + 13.5, 1.3, COLOR_INK);
+                drawLine(surface, left + 11, y + 13.5, left + 14, y + 13.5, 1.3, COLOR_INK);
+                drawLine(surface, left + 10, y + 7.5, left + 14, y + 7.5, 1.3, COLOR_INK);
+            }
         }
     }
 }
@@ -120,7 +133,7 @@ static void drawMenu(Window *window) {
 static int widthOf(const Menu *menu) {
     int width = textWidth(&boldFont, menu->title) + 44;
     for (const MenuItem *item = menu->items; item; item = item->next) {
-        int needed = TEXT_START + MARK_SPACE + textWidth(&smallFont, item->title) + 12 + (item->submenu || item->key ? END_SPACE : 0);
+        int needed = TEXT_START + MARK_SPACE + textWidth(&smallFont, item->title) + 12 + (item->submenu || item->key ? END_SPACE : 0) + (item->needsOption ? OPTION_SPACE : 0);
         if (needed > width) width = needed;
     }
     return width;
@@ -248,18 +261,19 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     }
 }
 
-static MenuItem *findKey(const Menu *menu, char key) {
+static MenuItem *findKey(const Menu *menu, char key, int hasOption) {
     for (MenuItem *item = menu->items; item; item = item->next) {
-        MenuItem *found = item->submenu ? findKey(item->submenu, key) : item->key == key && !item->isDisabled ? item : NULL;
+        MenuItem *found = item->submenu ? findKey(item->submenu, key, hasOption) : item->key == key && item->needsOption == hasOption && !item->isDisabled ? item : NULL;
         if (found) return found;
     }
     return NULL;
 }
 
-int performMenuKey(uint32_t usage) {
+int performMenuKey(uint32_t usage, uint32_t modifiers) {
     char text[8];
     if (!mainMenu || textForKey(usage, 0, text) != 1) return 0;
-    MenuItem *item = findKey(mainMenu, text[0]);
+    MenuItem *item = modifiers & X51_MODIFIER_OPTION ? findKey(mainMenu, text[0], 1) : NULL;
+    if (!item) item = findKey(mainMenu, text[0], 0);
     if (!item || !item->action) return 0;
     closeAllAttached(mainMenu);
     item->action(item);
@@ -295,11 +309,15 @@ static void showAbout(MenuItem *item) {
     aboutWindow->closeWanted = closeAbout;
 }
 
+static void hideOthers(MenuItem *item) { tellServer(WindowHideOthers, ""); }
+
 Menu *createMainMenu(const char *name, const char *description) {
     strlcpy(programName, name, sizeof programName);
     programDescription = description;
     mainMenu = createMenu(name, NULL);
-    addMenuItem(addSubmenu(mainMenu, "Info"), "About", 0, showAbout);
+    Menu *info = addSubmenu(mainMenu, "Info");
+    addMenuItem(info, "About", 0, showAbout);
+    addMenuItem(info, "Hide Others", 'h', hideOthers)->needsOption = 1; // here, as it would make the main menu too wide
     return mainMenu;
 }
 

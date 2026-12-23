@@ -569,13 +569,14 @@ static void bringFromDock(DeskWindow *window) {
 // Whether it is a window, and not the desktop, of a program with this name.
 static int isOfProgram(const DeskWindow *window, const char *name) { return window->client && layerOf(window) == 0 && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0; }
 
-// Takes every window of the programs with this name off the screen, but not the desktop. They
-// stay joined to each other. Minimized ones stay in the dock.
-static void hideProgram(const char *name) {
+// Takes every window of the programs with this name off the screen, or of all the others, but not
+// the desktop. They stay joined to each other. Minimized ones stay in the dock.
+static void hidePrograms(const char *name, int hidesOthers) {
     if (!name[0] || action != ActionNone || captured) return;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
-        if (!isOfProgram(window, name) || window->isMinimized || window->isAway) continue;
+        const char *program = window->client ? window->client->name : "";
+        if (!program[0] || (strcmp(program, name) == 0) == hidesOthers || !isOfProgram(window, program) || window->isMinimized || window->isAway) continue;
         window->isAway = 1;
         beginLeaving(window);
     }
@@ -1378,7 +1379,8 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     }
     if (message->kind == WindowRemember) return takeArgument(client, window, message);
     if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, message->value); return 0; }
-    if (message->kind == WindowHide) { hideProgram(client->name); return 0; }
+    if (message->kind == WindowHide) { hidePrograms(client->name, 0); return 0; }
+    if (message->kind == WindowHideOthers) { hidePrograms(client->name, 1); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
     if (message->kind == WindowWatchPrograms) {
         programWatcher = client;

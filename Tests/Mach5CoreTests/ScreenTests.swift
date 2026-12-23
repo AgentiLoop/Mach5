@@ -52,6 +52,22 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
     }
 
+    func testCommandOptionHHidesEveryOtherProgram() throws {
+        let computer = try startedComputer()
+        let before = try windows(computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        try press(0x0B, command: true, option: true, computer)
+        XCTAssertEqual(try windows(computer), before.filter { $0.title == "Terminal" })
+        XCTAssertEqual(try menuTitles(computer), ["Terminal"])
+        try click(Self.dockSlots[1], computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Terminal"])
+        // The menu's item does the same.
+        try click(item(0, of: try menu("Clock", computer)), computer)
+        try click(item(1, of: try menu("Info", computer)), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+    }
+
     func testAWindowJoinedToAHiddenOneIsLeftAlone() throws {
         let computer = try startedComputer()
         let clock = try window("Clock", computer)

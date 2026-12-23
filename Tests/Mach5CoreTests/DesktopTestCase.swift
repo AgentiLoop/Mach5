@@ -166,9 +166,10 @@ class DesktopTestCase: XCTestCase {
         try computer.run(Mach5Computer.coreFrequency)
     }
 
-    func press(_ usage: UInt32, command: Bool = false, _ computer: Mach5Computer) throws {
-        computer.input.key(usage: usage, down: true, modifiers: command ? 8 : 0)
-        computer.input.key(usage: usage, down: false, modifiers: command ? 8 : 0)
+    func press(_ usage: UInt32, command: Bool = false, option: Bool = false, _ computer: Mach5Computer) throws {
+        let modifiers: UInt32 = (command ? 8 : 0) | (option ? 4 : 0)
+        computer.input.key(usage: usage, down: true, modifiers: modifiers)
+        computer.input.key(usage: usage, down: false, modifiers: modifiers)
         try computer.run(Mach5Computer.coreFrequency / 2)
     }
 

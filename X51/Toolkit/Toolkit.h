@@ -115,6 +115,7 @@ typedef struct Menu Menu;
 typedef struct MenuItem {
     char title[32];
     char key;                           // with Command; 0: none
+    int needsOption;                    // the key is with Command and Option
     void (*action)(struct MenuItem *item);
     Menu *menu, *submenu;               // the menu it is in; the one it leads to
     int isChecked, isDisabled;
@@ -128,7 +129,7 @@ struct Menu {
     Window *attached, *standing;        // hanging from its parent; the main menu, or torn off
 };
 
-// The main menu, with an Info menu in it that tells about the program.
+// The main menu, with an Info menu in it that tells about the program and hides the others.
 Menu *createMainMenu(const char *programName, const char *description);
 Menu *addSubmenu(Menu *menu, const char *title);
 MenuItem *addMenuItem(Menu *menu, const char *title, char key, void (*action)(MenuItem *item));
@@ -137,7 +138,7 @@ void redrawMenu(Menu *menu);            // after changing an item
 void showMainMenu(Menu *menu);          // adds Hide to it
 void quitProgram(MenuItem *item);       // for a Quit item
 // Performs the item with that key, if there is one. The toolkit's loop calls this.
-int performMenuKey(uint32_t usage);
+int performMenuKey(uint32_t usage, uint32_t modifiers);
 
 // MARK: Settings: attributes of the file .desktop/OWNER in the user's home
 
