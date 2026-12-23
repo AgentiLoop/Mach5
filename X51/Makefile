@@ -56,6 +56,10 @@ endif
 
 # X51's own web pages, for the Browser.
 WEB_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/*.c))
+# QuickJS, which runs their scripts, unchanged (MIT; Web/QuickJS/LICENSE). __DJGPP is how it calls
+# a small system: one without threads. Its clocks and random numbers come from Web/Machine.c.
+SCRIPT_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/QuickJS/*.c))
+SCRIPT_FLAGS := $(COMMON) -w -fno-builtin -fno-strict-aliasing -fwrapv -funsigned-char -DNDEBUG -D__DJGPP -DQJS_DISABLE_OS_CLOCK -Dalloca=__builtin_alloca
 
 all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
 
@@ -141,8 +145,13 @@ $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o: $(KERNEL_BUILD)/%.o: Strata
 $(BUILD)/Programs/% $(BUILD)/Apps/%: LINK_PROGRAM = $(LINK) -T Library/Program.ld -o $@ $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) $<
 $(BUILD)/Programs/%: $(BUILD)/Programs/%.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK_PROGRAM)
-$(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
+$(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+$(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+$(BUILD)/Web/QuickJS/%.o: Web/QuickJS/%.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(SCRIPT_FLAGS) -c $< -o $@
 $(BUILD)/Web/%.o: Web/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -IWeb/include -c $< -o $@

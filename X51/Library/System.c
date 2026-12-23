@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #include "KernelCall.h"
@@ -181,4 +182,11 @@ time_t time(time_t *result) {
     x51ReadClock(&clock);
     if (result) *result = (time_t)clock.wallSeconds;
     return (time_t)clock.wallSeconds;
+}
+int gettimeofday(struct timeval *moment, void *unused) { // the parts of a second are those since the start, which only go forward
+    struct X51Clock clock;
+    x51ReadClock(&clock);
+    moment->tv_sec = (long)clock.wallSeconds;
+    moment->tv_usec = (long)clock.uptimeMicroseconds;
+    return 0;
 }

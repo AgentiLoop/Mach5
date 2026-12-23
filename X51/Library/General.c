@@ -159,6 +159,28 @@ double strtod(const char *text, char **end) {
     while (isspace(*text)) text++;
     int isNegative = *text == '-', digitCount = 0, usedCount = 0, exponent = 0, isMore = 0, isBehindPoint = 0;
     if (*text == '-' || *text == '+') text++;
+    // Most have few digits, and then a double holds them, and the power of ten, exactly.
+    static const double tens[] = { 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+    double few = 0;
+    const char *place = text;
+    for (; digitCount < 16 && (isdigit(*place) || (*place == '.' && !isBehindPoint)); place++) {
+        if (*place == '.') { isBehindPoint = 1; continue; }
+        few = few * 10 + (*place - '0');
+        digitCount++;
+        exponent -= isBehindPoint;
+    }
+    if (digitCount && digitCount < 16) {
+        if ((*place | 32) == 'e' && (isdigit(place[1]) || ((place[1] == '-' || place[1] == '+') && isdigit(place[2])))) {
+            long stated = strtol(place + 1, (char **)&place, 10);
+            exponent += stated > 1000 ? 1000 : stated < -1000 ? -1000 : (int)stated;
+        }
+        if (exponent >= -22 && exponent <= 22) {
+            if (end) *end = (char *)place;
+            few = exponent < 0 ? few / tens[-exponent] : few * tens[exponent];
+            return isNegative ? -few : few;
+        }
+    }
+    digitCount = exponent = isBehindPoint = 0;
     LongNumber digits = { { 0 } };
     for (;; text++) {
         if (*text == '.' && !isBehindPoint) { isBehindPoint = 1; continue; }
@@ -224,6 +246,23 @@ int64_t __moddi3(int64_t dividend, int64_t divisor) {
     uint64_t remainder = __umoddi3(dividend < 0 ? 0 - (uint64_t)dividend : (uint64_t)dividend, divisor < 0 ? 0 - (uint64_t)divisor : (uint64_t)divisor);
     return dividend < 0 ? (int64_t)(0 - remainder) : (int64_t)remainder;
 }
+
+#ifdef __powerpc__
+// Between 64-bit numbers and doubles, which its instructions do not go.
+double __floatundidf(uint64_t number) { return (double)(uint32_t)(number >> 32) * 4294967296.0 + (double)(uint32_t)number; }
+double __floatdidf(int64_t number) { return (double)(int32_t)(number >> 32) * 4294967296.0 + (double)(uint32_t)number; }
+uint64_t __fixunsdfdi(double number) {
+    if (!(number >= 1)) return 0;
+    if (number >= 18446744073709551616.0) return ~0ull;
+    uint32_t high = (uint32_t)(number / 4294967296.0);
+    return (uint64_t)high << 32 | (uint32_t)(number - (double)high * 4294967296.0);
+}
+int64_t __fixdfdi(double number) {
+    if (number >= 9223372036854775808.0) return 0x7FFFFFFFFFFFFFFF;
+    if (number < -9223372036854775808.0) return -0x7FFFFFFFFFFFFFFF - 1;
+    return number < 0 ? (int64_t)(0 - __fixunsdfdi(-number)) : (int64_t)__fixunsdfdi(number);
+}
+#endif
 
 // MARK: - Sorting: a merge sort, so equal items keep their order
 
