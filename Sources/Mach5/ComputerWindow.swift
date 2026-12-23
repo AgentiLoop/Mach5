@@ -337,6 +337,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     computer.compilesBlocks = true
     computer.chime.onPlay = SoundPlayer().play
     computer.causeway.cable = Gateway()
+    MacClipboard.attach(to: computer.satchel)
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()

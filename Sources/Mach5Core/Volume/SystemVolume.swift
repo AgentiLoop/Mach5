@@ -4,7 +4,7 @@ import Foundation
 public enum SystemVolume {
     /// /dev, by name: device number and permissions (X51/Shared/X51System.h).
     static let devices: [(name: String, number: UInt32, permissions: UInt32)] = [
-        ("null", 1, 0o666), ("zero", 2, 0o666), ("console", 3, 0o620), ("tty", 4, 0o666), ("input", 5, 0o666), ("random", 6, 0o666), ("web", 7, 0o666), ("sound", 8, 0o222)
+        ("null", 1, 0o666), ("zero", 2, 0o666), ("console", 3, 0o620), ("tty", 4, 0o666), ("input", 5, 0o666), ("random", 6, 0o666), ("web", 7, 0o666), ("sound", 8, 0o222), ("clipboard", 9, 0o666)
     ]
     /// The user the desktop runs as; /Home and what is in it belong to them.
     public static let desktopUser: UInt32 = 100

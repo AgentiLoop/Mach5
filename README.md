@@ -102,6 +102,7 @@ There are drivers for the display, USB keyboards, mice and hubs, the serial cons
 | Touch | keyboard and pointer events |
 | Chime | short sounds, one at a time: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
 | Causeway | Ethernet: whole frames in and out of memory |
+| Satchel | the Mac's clipboard, for text; `/dev/clipboard` in X51 |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 
@@ -201,6 +202,7 @@ It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completio
 ### Editor and Settings
 
 * A text file opened on the desktop comes up in the Editor. It has undo and redo, find, a clipboard shared with the Terminal, and wraps long lines. Files dropped on it are opened.
+* X51 and the Mac have one clipboard, for text up to 4 MB: what is copied on one is pasted on the other with Cmd-V. In a Terminal `cat FILE > /dev/clipboard` copies a file and `cat /dev/clipboard` shows what is there. X51 looks at the Mac's text only when a program reads it, but any program in X51 may. Without the Mach5's window, and on the Raspberry Pi, X51 has a clipboard of its own.
 * Unsaved text is kept as a draft every second. After quitting, a crash or a power cut it is back the next time the Editor starts. Saving replaces the file in one step.
 * If a file changes while it is open, the Editor follows; if there are unsaved changes too, it asks before writing over it.
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.

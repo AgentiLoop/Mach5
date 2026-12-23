@@ -359,6 +359,7 @@ void releaseFile(OpenFile *file) {
     case FileVolumeNode: releaseNode(file->location); break;
     case FileDevice:
         if (file->deviceNumber == X51DeviceWeb) closeWebView(file->webView);
+        if (file->deviceNumber == X51DeviceClipboard && file->flags & X51_OPEN_WRITE && file->offset) finishClipboard();
         if (file->driverDevice) closeDriverDevice(file->driverDevice);
         break;
     case FilePipe: closePipeEnd(file->pipe, (file->flags & X51_OPEN_WRITE) != 0); break;
@@ -480,6 +481,13 @@ int openFile(UserAddress pathAddress, uint32_t flags, uint32_t permissions) {
     return finishOpening(file);
 }
 
+// Text that is too long is given up as a whole.
+static int useClipboard(OpenFile *file, UserAddress address, uint32_t byteCount, int isWriting) {
+    int status = isWriting ? writeClipboard(address, byteCount, file->offset) : readClipboard(address, byteCount, file->offset);
+    if (status >= 0) file->offset += (uint32_t)status; else file->offset = 0;
+    return status;
+}
+
 static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
     if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, (file->flags & X51_OPEN_NONBLOCKING) != 0, 0);
     switch (file->deviceNumber) {
@@ -488,6 +496,7 @@ static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
     case X51DeviceInput: return readInputEvents(address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
     case X51DeviceRandom: return readRandomBytes((uint8_t *)address, byteCount);
     case X51DeviceWeb: return readWebView(file->webView, address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
+    case X51DeviceClipboard: return useClipboard(file, address, byteCount, 0);
     default: return -X51ErrorDevice;
     }
 }
@@ -576,6 +585,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
         if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, isNonblocking, 1);
         if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
         if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount);
+        if (file->deviceNumber == X51DeviceClipboard) return useClipboard(file, address, byteCount, 1);
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);
     case FileTerminal: return writeTerminal(file->terminal, bytes, byteCount, isNonblocking);

@@ -10,6 +10,7 @@ public enum BoardAddress {
     public static let porthole: UInt32 = 0xF000_6000      // web pages
     public static let chime: UInt32 = 0xF000_7000         // short sounds
     public static let causeway: UInt32 = 0xF000_8000      // Ethernet
+    public static let satchel: UInt32 = 0xF000_9000       // the Mac's clipboard
     public static let pageSize: UInt32 = 0x1000
 }
 

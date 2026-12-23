@@ -117,6 +117,16 @@
 #define CAUSEWAY_RECEIVE            0x18    // writing puts the next frame there; then its length, 0: none
 #define CAUSEWAY_INTERRUPT_ENABLE   0x1C    // the line is up while frames are waiting
 
+#define SATCHEL_BASE        0xF0009000u
+#define SATCHEL_PRESENT             0x00
+#define SATCHEL_BLOCK_ADDRESS       0x04    // SATCHEL_BLOCK_BYTES the text goes through
+#define SATCHEL_OFFSET              0x08    // where in the text the block's bytes are
+#define SATCHEL_RECEIVE             0x0C    // writing puts up to that many bytes there, from offset 0 on the
+                                            // Mac's text of now; then how many there were, 0: the end
+#define SATCHEL_SEND                0x10    // writing takes that many, at offset 0 of a new text
+#define SATCHEL_FINISH              0x14    // what was sent becomes the Mac's text
+#define SATCHEL_BLOCK_BYTES 65536u
+
 // Where software finds the registers, if that is not at their own addresses.
 #ifndef BOARD_ADDRESS_OFFSET
 #define BOARD_ADDRESS_OFFSET 0

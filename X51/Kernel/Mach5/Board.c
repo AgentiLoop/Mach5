@@ -1,5 +1,5 @@
 // The Mach5's own devices: the storage controller, input, the display, web pages, sound,
-// Ethernet and the power switch. The same for both of its processors.
+// the clipboard, Ethernet and the power switch. The same for both of its processors.
 #include "Kernel.h"
 
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
@@ -185,6 +185,34 @@ int playSound(UserAddress address, uint32_t byteCount) {
     return (int)byteCount;
 }
 
+// MARK: - The Mac's clipboard: Satchel
+
+static uint8_t *clipboardBlock;     // the text goes through it; nothing sleeps while it is in use
+
+int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) {
+    if (!readBoardRegister(SATCHEL_BASE, SATCHEL_PRESENT)) return -X51ErrorDevice;
+    writeBoardRegister(SATCHEL_BASE, SATCHEL_OFFSET, offset);
+    writeBoardRegister(SATCHEL_BASE, SATCHEL_RECEIVE, byteCount < SATCHEL_BLOCK_BYTES ? byteCount : SATCHEL_BLOCK_BYTES);
+    uint32_t count = readBoardRegister(SATCHEL_BASE, SATCHEL_RECEIVE);
+    memcpy((void *)address, clipboardBlock, count);
+    return (int)count;
+}
+
+int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) {
+    if (!readBoardRegister(SATCHEL_BASE, SATCHEL_PRESENT)) return -X51ErrorDevice;
+    if (byteCount > X51_LONGEST_CLIPBOARD - offset) return -X51ErrorNoSpace;
+    for (uint32_t done = 0; done < byteCount;) {
+        uint32_t part = byteCount - done < SATCHEL_BLOCK_BYTES ? byteCount - done : SATCHEL_BLOCK_BYTES;
+        memcpy(clipboardBlock, (const uint8_t *)address + done, part);
+        writeBoardRegister(SATCHEL_BASE, SATCHEL_OFFSET, offset + done);
+        writeBoardRegister(SATCHEL_BASE, SATCHEL_SEND, part);
+        done += part;
+    }
+    return (int)byteCount;
+}
+
+void finishClipboard(void) { writeBoardRegister(SATCHEL_BASE, SATCHEL_FINISH, 1); }
+
 // MARK: - Ethernet: Causeway
 
 #define FRAME_BYTES 2048u
@@ -243,8 +271,10 @@ void initializeBoard(void) {
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
     frameBuffers = allocatePage();
-    if (!webMessage || !soundSamples || !frameBuffers) panic("no memory for the devices");
+    clipboardBlock = allocatePages(orderForBytes(SATCHEL_BLOCK_BYTES));
+    if (!webMessage || !soundSamples || !frameBuffers || !clipboardBlock) panic("no memory for the devices");
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
+    writeBoardRegister(SATCHEL_BASE, SATCHEL_BLOCK_ADDRESS, boardAddress(clipboardBlock));
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_TRANSMIT_ADDRESS, boardAddress(frameBuffers));
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_RECEIVE_ADDRESS, boardAddress(frameBuffers + FRAME_BYTES));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, boardAddress(webMessage));
