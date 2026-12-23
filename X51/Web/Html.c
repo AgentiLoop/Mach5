@@ -556,6 +556,7 @@ static void noteChange(Document *document, Node *node, enum ChangeKind kind, con
 
 void noteState(Document *document, const char *state, const Node *old, const Node *now) {
     const char *name = nameIn(document, state, strlen(state));
+    if (!nameOf(name)->isAsked) return;     // no rule is about it
     int isInside = strcmp(state, ":hover") == 0 || strcmp(state, ":active") == 0 || strcmp(state, ":focus-within") == 0;
     for (int turn = 0; turn < 2; turn++) for (const Node *node = turn ? now : old; node; node = node->parent) {
         const Node *other = turn ? old : now;

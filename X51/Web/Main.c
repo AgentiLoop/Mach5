@@ -358,10 +358,10 @@ static void layOut(void) {
 }
 
 // After scripts have run.
-static void showChanges(void) {
+static void showChanges(int isByUser) { // isByUser: only by where the pointer or the keys are; an open list stays
     if (!document->wantsLayout && !document->wantsStyles && !document->hasMovedSheets && !document->hasMovedControls) { changeTime = 0; return; }
     if (page.focus && !isInDocument(document, page.focus)) page.focus = NULL;
-    if (choices.rows) closeChoices(&choices);
+    if (choices.rows && !isByUser) closeChoices(&choices);
     int hasTitle = document->hasMovedSheets, isOther = arrange(0);
     if (isOther) scrollTo(scroll);
     if (hasTitle) { char title[200]; writePlainText(document->title, title, sizeof title); if (title[0]) say(X51WebTitle, 0, title); }
@@ -386,7 +386,7 @@ static void noteStates(void) {
         noteState(document, ":focus-visible", old[2], focus);
         noteState(document, ":focus-within", old[2], focus);
     }
-    if (document->wantsStyles) showChanges();
+    if (document->wantsStyles) showChanges(1);
 }
 
 static struct { Node *node; int isAnimation; } arrived[32];
@@ -1203,7 +1203,7 @@ static void pressButton(int x, int y, int clicks) {
         pressedOn = elementAt(x, y);
         tellPointer(pressedOn, "pointerdown", x, y, clicks, NULL);
         if (tellPointer(pressedOn, "mousedown", x, y, clicks, NULL)) return;
-        showChanges();
+        showChanges(0);
     }
     Node *node = thingAt(nodeAt(&page, x, y + scroll, scroll));
     Control *control = node ? node->control : NULL;
@@ -1391,7 +1391,7 @@ static int tellKey(uint32_t usage, int modifiers, const char *text) {
     keyUp.key = keyUpKey;
     keyUp.code = keyUpCode;
     hasKeyUp = 1;
-    showChanges();
+    showChanges(0);
     return isTaken;
 }
 
@@ -1510,7 +1510,7 @@ static int isUnwanted(void) {
 }
 
 static void notePage(const char *text) { if (browser < 0) fprintf(stderr, "%s\n", text); }
-static const Page *pageNow(void) { showChanges(); return &page; }
+static const Page *pageNow(void) { showChanges(0); return &page; }
 static void giveView(double *wide, double *high, double *place, int *times) { *wide = width; *high = height; *place = scroll; *times = scale; }
 static void lead(const char *address, int isInstead) { wanted.what = WantLead; wanted.isInstead = isInstead || !isComplete; strlcpy(wanted.address, address, sizeof wanted.address); }
 static void move(int steps) { wanted.what = WantMove; wanted.steps = steps; }
@@ -1703,7 +1703,7 @@ static int serveScripts(void) {
     if (!changeTime && (document->wantsLayout || document->wantsStyles || document->hasMovedSheets || document->hasMovedControls)) changeTime = (now + (lastLayout * 2 > 1000 ? 1000 : lastLayout * 2)) | 1;
     if (changeTime) {
         int left = (int)(changeTime - now);
-        if (left <= 0) { showChanges(); return 0; }
+        if (left <= 0) { showChanges(0); return 0; }
         if (pause < 0 || left < pause) pause = left;
     }
     if (storeTime) { int left = (int)(storeTime - now); if (left <= 0) writeStore(); else if (pause < 0 || left < pause) pause = left; }
@@ -1771,7 +1771,7 @@ static void run(uint32_t limit) {
         if (browser < 0) {
             uint32_t now = x51Milliseconds();
             if (!isIdle()) quiet = now;
-            if (now - start > limit || (isIdle() && (pause < 0 || now - quiet > 500))) { if (document) showChanges(); return; }
+            if (now - start > limit || (isIdle() && (pause < 0 || now - quiet > 500))) { if (document) showChanges(0); return; }
             if (pause < 0 || pause > 100) pause = 100;
         }
         struct X51PollEntry entries[1 + TOGETHER] = { { browser, X51_POLL_READ | (hasMoreToSay() ? X51_POLL_WRITE : 0), 0 } };

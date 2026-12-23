@@ -247,6 +247,7 @@ static int readPseudo(Selector *selector, const char **from, const char *end, in
     else if (isAmong(name, "hover active focus focus-visible focus-within")) { // told apart by their names
         Test *test = addTest(selector, TestState);
         test->name = nameIn(sheet.document, *name == 'h' ? ":hover" : *name == 'a' ? ":active" : name[5] == 0 ? ":focus" : name[6] == 'v' ? ":focus-visible" : ":focus-within", *name == 'h' ? 6 : *name == 'a' ? 7 : name[5] == 0 ? 6 : name[6] == 'v' ? 14 : 13);
+        nameOf(test->name)->isAsked = 1;
     }
     else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual && !sheet.isQuery) sheet.document->hasCheckRules = 1; }
     else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);

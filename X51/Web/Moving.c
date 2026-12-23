@@ -409,6 +409,7 @@ static void changeItems(Document *document, Page *page, Node *node, const Style 
                 if (item->kind == ItemClip && own->clip) { Clip *clip = own->clip; clip->left += right; clip->right += right; clip->top += down; clip->bottom += down; }
                 if (own->turned && (item->kind == ItemBox || item->kind == ItemImage) && own != node) order->isTurned = 1;
             }
+            for (Node *own = node; own; own = nodeAfter(own, node)) { own->place.x += right; own->place.y += down; }
             node->shifted[0] = shift[0]; node->shifted[1] = shift[1];
         }
     }
