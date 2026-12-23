@@ -6,7 +6,7 @@ final class FilesTests: DesktopTestCase {
     func testIconsStayWhereTheyArePut() throws {
         let computer = try clearedComputer()
         let start = try place(of: "Welcome.txt", computer)
-        XCTAssertEqual([start.x, start.y], [20, 160])
+        XCTAssertEqual([start.x, start.y], [20, 184])
         try drag(icon(start), (548, 332), computer)
         let moved = try place(of: "Welcome.txt", computer)
         XCTAssertEqual([moved.x, moved.y], [500, 300])
@@ -15,7 +15,7 @@ final class FilesTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency / 5)
         let empty = part(picture(computer), x: 340, y: 300, width: 96, height: 60)
         XCTAssertGreaterThan(Set(part(picture(computer), x: 500, y: 300, width: 96, height: 60)).count, Set(empty).count + 30)
-        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 180, width: 96, height: 60)).count, Set(empty).count + 10)
+        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 204, width: 96, height: 60)).count, Set(empty).count + 10)
 
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
@@ -195,7 +195,7 @@ final class FilesTests: DesktopTestCase {
         let line = try output(of: "ps | grep Files", computer).split(separator: "\n").first { $0.contains("asleep") }
         _ = try output(of: "kill -9 \(try XCTUnwrap(line?.split(separator: " ").first))", computer)
         try computer.run(Mach5Computer.coreFrequency * 2)
-        try doubleClick(icon((20, 160)), computer)
+        try doubleClick(icon((20, 184)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }
 }

@@ -33,7 +33,7 @@ typedef struct {
     char *argument;                 // from WindowRemember, for the window it opens next
 } Client;
 
-typedef enum { PhaseOpening, PhaseSteady, PhaseClosing, PhaseLeaving } Phase;    // leaving: for the dock
+typedef enum { PhaseOpening, PhaseSteady, PhaseClosing, PhaseLeaving } Phase;    // leaving: for the dock, or hidden with its program
 typedef struct DeskWindow {
     Client *client;                 // NULL once it is closing
     uint32_t number, serial;        // the program's number; the server's
@@ -52,6 +52,7 @@ typedef struct DeskWindow {
     int isMarked;
     int isHidden;                   // a menu whose program does not have the focus, or a window that is to come back in another size
     int isMinimized;                // in the dock; hidden too, once it has left
+    int isAway;                     // its program was told to hide; hidden too, once it has left
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
     int watchesSight;
@@ -99,7 +100,7 @@ static int titleHeight(const DeskWindow *window) { return isBare(window) ? 0 : i
 static int fullHeight(const DeskWindow *window) { return window->contents.height + titleHeight(window); }   // rolled up or not
 static int shownHeight(const DeskWindow *window) { return window->height + window->lagHeight; }
 // Whether it is there to be pointed at, snapped to and joined.
-static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden && !window->isMinimized; }
+static int isPresent(const DeskWindow *window) { return window->phase != PhaseClosing && !window->isHidden && !window->isMinimized && !window->isAway; }
 
 static int limited(int value, int least, int most) { return value > most ? most : value < least ? least : value; }
 
@@ -529,8 +530,16 @@ static void focusOn(DeskWindow *window) {
 }
 
 static DeskWindow *frontWindow(void) {
-    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !windows[index]->isMinimized && layerOf(windows[index]) <= 0) return windows[index];
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !windows[index]->isMinimized && !windows[index]->isAway && layerOf(windows[index]) <= 0) return windows[index];
     return NULL;
+}
+
+static void beginLeaving(DeskWindow *window) {
+    window->phase = systemSettings.hasMovement ? PhaseLeaving : PhaseSteady;
+    window->phaseStart = x51Milliseconds();
+    damageWindow(window);
+    window->isHidden = !systemSettings.hasMovement;
+    if (underPointer == window) underPointer = NULL;
 }
 
 // Puts the window in the dock, without those joined to it.
@@ -538,11 +547,7 @@ static void minimizeWindow(DeskWindow *window) {
     playSound(SoundMinimize);
     unlinkWindow(window);
     window->isMinimized = 1;
-    window->phase = systemSettings.hasMovement ? PhaseLeaving : PhaseSteady;
-    window->phaseStart = x51Milliseconds();
-    damageWindow(window);
-    window->isHidden = !systemSettings.hasMovement;
-    if (underPointer == window) underPointer = NULL;
+    beginLeaving(window);
     if (focused == window) focusOn(frontWindow());
     tellMinimized(window);
 }
@@ -561,12 +566,41 @@ static void bringFromDock(DeskWindow *window) {
     tellMinimized(window);
 }
 
+// Whether it is a window, and not the desktop, of a program with this name.
+static int isOfProgram(const DeskWindow *window, const char *name) { return window->client && layerOf(window) == 0 && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0; }
+
+// Takes every window of the programs with this name off the screen, but not the desktop. They
+// stay joined to each other. Minimized ones stay in the dock.
+static void hideProgram(const char *name) {
+    if (!name[0] || action != ActionNone || captured) return;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!isOfProgram(window, name) || window->isMinimized || window->isAway) continue;
+        window->isAway = 1;
+        beginLeaving(window);
+    }
+    for (int index = linkCount - 1; index >= 0; index--) if (links[index].first->isAway != links[index].second->isAway) removeLink(index);
+    if (focused && focused->isAway) focusOn(frontWindow());
+}
+
+static void showProgram(const char *name) {
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (!isOfProgram(window, name) || !window->isAway) continue;
+        window->isAway = window->isHidden = 0;
+        beginOpening(window);
+        damageWindow(window);
+        joinTouching(window);
+    }
+}
+
 // Brings the window forward with everything joined to it, itself in front of them all.
 // Panels and menus stay above the windows.
 static void bringForward(DeskWindow *window) {
     DeskWindow *ordered[WINDOW_LIMIT];
     int count = 0;
     if (window->isMinimized) bringFromDock(window);
+    if (window->isAway) showProgram(window->client->name);
     markGroup(window);
     for (int layer = -1; layer < 3; layer++) {
         for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && !windows[index]->isMarked) ordered[count++] = windows[index];
@@ -612,6 +646,10 @@ static void beginClosing(DeskWindow *window) {
         window->isHidden = 1;
         window->isMinimized = 0;
         tellMinimized(window);
+    }
+    if (window->isAway) {
+        damageWindow(window);
+        window->isHidden = 1;
     }
     window->phase = PhaseClosing;
     window->phaseStart = x51Milliseconds() - (systemSettings.hasMovement ? 0 : CLOSING_MILLISECONDS);
@@ -663,12 +701,15 @@ static void endClient(Client *client) {
 // Brings the windows of every program with this name forward in the order they are in. If
 // one has the focus already, the one furthest back comes to the front instead. A program with
 // only a desktop is asked for a window. Minimized ones stay in the dock unless there are no others.
+// Hidden ones all come back.
 static void activateProgram(const char *name) {
     DeskWindow *found[WINDOW_LIMIT];
-    int count = 0, isInFront = focused && focused->client && strcmp(focused->client->name, name) == 0;
+    int count = 0, wasAway = 0, isInFront = focused && focused->client && strcmp(focused->client->name, name) == 0;
     for (int minimized = 0; minimized < 2 && count == 0; minimized++) for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
-        if (window->client && layerOf(window) == 0 && window->phase != PhaseClosing && window->isMinimized == minimized && strcmp(window->client->name, name) == 0) found[count++] = window;
+        if (!isOfProgram(window, name) || window->isMinimized != minimized) continue;
+        found[count++] = window;
+        wasAway |= window->isAway;
     }
     for (int index = 0; index < windowCount && count == 0; index++) {
         DeskWindow *window = windows[index];
@@ -677,7 +718,7 @@ static void activateProgram(const char *name) {
         sendTo(window, (struct WindowMessage){ .kind = WindowReopenWanted });
         return;
     }
-    if (isInFront && count > 1 && !found[0]->isMinimized) count = 1;
+    if (isInFront && count > 1 && !found[0]->isMinimized && !wasAway) count = 1;
     for (int index = 0; index < count; index++) bringForward(found[index]);
 }
 
@@ -797,7 +838,7 @@ static void finishComingBack(void) {
         DeskWindow *window = lastWindows[index].window;
         free(lastWindows[index].argument);
         if (!window) continue;
-        if (!window->isMinimized) front = window;
+        if (!window->isMinimized && !window->isAway) front = window;
         for (int place = indexOf(window); place + 1 < windowCount && layerOf(windows[place + 1]) <= layerOf(window); place++) {
             windows[place] = windows[place + 1];
             windows[place + 1] = window;
@@ -1337,6 +1378,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     }
     if (message->kind == WindowRemember) return takeArgument(client, window, message);
     if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, message->value); return 0; }
+    if (message->kind == WindowHide) { hideProgram(client->name); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
     if (message->kind == WindowWatchPrograms) {
         programWatcher = client;
@@ -1362,7 +1404,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         // The program has given it up already for one of another scale, which comes next.
         if (status == -X51ErrorNotFound) return 0;
         window->awaitsSize = 0;
-        if (status == 0 && window->isHidden && !window->isMinimized && !isMenu(window)) { // as large as it was the last time
+        if (status == 0 && window->isHidden && !window->isMinimized && !window->isAway && !isMenu(window)) { // as large as it was the last time
             window->isHidden = 0;
             beginOpening(window);
             damageWindow(window);

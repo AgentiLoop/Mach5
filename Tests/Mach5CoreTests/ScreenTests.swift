@@ -22,6 +22,51 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertTrue(left.contains("Clock") && left.contains("Monitor"), "Command-Q quit more than one program")
     }
 
+    func testCommandHHidesTheProgramInFrontAndTheDockBringsItBack() throws {
+        let computer = try startedComputer()
+        try press(0x11, command: true, computer) // another Terminal, a program of its own
+        try computer.run(Mach5Computer.coreFrequency)
+        let before = try windows(computer).filter { $0.title == "Terminal" }
+        XCTAssertEqual(before.count, 2)
+        try press(0x0B, command: true, computer)
+        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor"])
+        let next = try XCTUnwrap(try title(inFront: computer))
+        XCTAssertEqual(try menuTitles(computer), [next])
+        // Both are back where they were, the same in front, and take keys.
+        try click(Self.dockSlots[6], computer)
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Terminal" }, before)
+        try computer.typeOnKeyboard("echo fine > keys\n")
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        XCTAssertTrue(try output(of: "cat /Home/keys", computer).contains("fine\n"))
+        // The menu's item does the same, one program after another, down to the desktop.
+        for _ in 0..<3 {
+            let front = try XCTUnwrap(try title(inFront: computer)), main = try menu(front, computer)
+            try click(item((main.height - 26) / 24 - 2, of: main), computer)
+            XCTAssertFalse(try windows(computer).contains { $0.title == front }, "\(front) is not hidden")
+        }
+        XCTAssertEqual(try windows(computer), [])
+        XCTAssertEqual(try menuTitles(computer), ["Files"])
+        try press(0x0B, command: true, computer) // the desktop itself stays
+        XCTAssertEqual(try menuTitles(computer), ["Files"])
+        try click(Self.dockSlots[1], computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Clock"])
+    }
+
+    func testAWindowJoinedToAHiddenOneIsLeftAlone() throws {
+        let computer = try startedComputer()
+        let clock = try window("Clock", computer)
+        try move("Terminal", toX: clock.right + 5, y: clock.y, computer)
+        XCTAssertEqual(try window("Terminal", computer).group, try window("Clock", computer).group)
+        try press(0x0B, command: true, computer)
+        let alone = try window("Clock", computer)
+        XCTAssertEqual(alone.group, alone.number)
+        try move("Clock", toX: clock.x + 40, y: clock.y + 150, computer)
+        try click(Self.dockSlots[6], computer)
+        let back = try window("Terminal", computer)
+        XCTAssertEqual([back.x, back.y], [clock.right, clock.y], "it was moved while it was hidden")
+        XCTAssertTrue(back.isFocused)
+    }
+
     func testAWindowMovesWithItsPictureByItsTitleAlone() throws {
         let computer = try startedComputer()
         let before = try window("Terminal", computer)
@@ -499,7 +544,7 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(text(), atEnd)
     }
 
-    // Terminal's main menu: Info, Shell (New Terminal, Interrupt, Close), View (Clear, Large Text), Quit.
+    // Terminal's main menu: Info, Shell (New Terminal, Interrupt, Close), View (Clear, Large Text), Hide, Quit.
 
     func testMenusOpenAndTheirItemsWork() throws {
         let computer = try startedComputer()

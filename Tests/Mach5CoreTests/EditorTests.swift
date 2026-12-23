@@ -208,7 +208,7 @@ final class EditorTests: DesktopTestCase {
 
     func testAFileThatMayNotBeChangedIsSavedElsewhere() throws {
         let computer = try clearedComputer("echo locked > note; chmod 644 note")
-        try doubleClick(icon((20, 160)), computer) // the first icon: it could not be given a place of its own
+        try doubleClick(icon((20, 184)), computer) // the first icon: it could not be given a place of its own
         if try windows(computer).map(\.title) != ["note"] { _ = try output(of: "open /Home/note", computer); try computer.run(Mach5Computer.coreFrequency) }
         try computer.typeOnKeyboard("un")
         try press(commandS, modifiers: 8, computer)

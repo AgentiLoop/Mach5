@@ -25,6 +25,7 @@
 #define LABEL_TOP 60
 #define LINE_SPACING (nameFont->cellHeight - 1)
 #define SNAP_REACH 24
+#define ICONS_TOP 184           // on the desktop, clear of the main menu in its corner
 #define AUTOMATIC_GAP 8         // icons nobody has placed stand apart, so that they are not joined
 
 #define HEADER_HEIGHT 38
@@ -305,9 +306,9 @@ static void placeEntry(Entry *entry) {
         return;
     }
     entry->x = 20;
-    entry->y = 160;
+    entry->y = ICONS_TOP;
     for (int column = 0, isPlaced = 0; column < 11 && !isPlaced; column++) {
-        for (int y = 160; y <= areaHeight() - 20 && !isPlaced; y += TILE_HEIGHT + AUTOMATIC_GAP) {
+        for (int y = ICONS_TOP; y <= areaHeight() - 20 && !isPlaced; y += TILE_HEIGHT + AUTOMATIC_GAP) {
             int x = 20 + column * (TILE_WIDTH + AUTOMATIC_GAP);
             if (isFree(x, y, entry, NULL, 0)) { entry->x = x; entry->y = y; isPlaced = 1; }
         }
