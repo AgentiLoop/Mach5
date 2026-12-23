@@ -205,7 +205,7 @@ int isStraight(const Flat *look) {
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture) {
     const Area from = { kept->area.left + right, kept->area.top + down, kept->area.right + right, kept->area.bottom + down };
     const double *v = look->v;
-    int wide = from.right - from.left, high = from.bottom - from.top, isFlat = v[6] == 0 && v[7] == 0;
+    int wide = from.right - from.left, high = from.bottom - from.top;
     size_t rowLength = (size_t)wide;
     const uint32_t *pixels = rowAt(&kept->picture, kept->area.top) + kept->area.left;
     if (isStraight(look)) { // only moved: as sharp as it is
