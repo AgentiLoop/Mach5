@@ -1,4 +1,5 @@
 // Tables, flexible boxes and grids: blocks whose contents share out the room between them.
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "Layout.h"
@@ -79,7 +80,7 @@ typedef struct {
     Part part;
 } Cell;
 typedef struct { Node *node, *group; double top, bottom, least; int box, groupBox; } Row;
-typedef struct { double least, most, percent, fraction, width, left; int isFixed, isUsed; } Column;
+typedef struct { double least, most, percent, fraction, width, left; int isFixed, isUsed, byElement; } Column;    // byElement: a <col> says how wide
 typedef struct {
     Cell *cells;
     Row *rows;
@@ -142,7 +143,7 @@ static double layOutCells(Cells *cells, double y, enum Place across) {
             if (isGrid) {
                 enum Place place = style->justifySelf != PlaceNormal ? style->justifySelf : across;
                 int isLoose = style->margin[SideLeft].isAuto || style->margin[SideRight].isAuto;
-                if (place != PlaceStretch || (isLoose && style->width.isAuto)) {
+                if (place != PlaceStretch || (isLoose && style->width.isAuto) || style->width.isAuto > 1) {
                     double outer = fittingWidth(cell->node, width), spare = width - outer;
                     if (isLoose) place = style->margin[SideLeft].isAuto ? style->margin[SideRight].isAuto ? PlaceCenter : PlaceEnd : PlaceStart;
                     layOutPart(&cell->part, cell->node, left + (place == PlaceCenter ? spare / 2 : place == PlaceEnd ? spare : 0), y, width, outer - marginsOf(style, SideLeft, SideRight, width));
@@ -237,6 +238,7 @@ static int gatherColumns(Cells *cells, Node *parent, int column) {
         for (int span = spanFrom(node, "span"); span > 0 && column < cells->columnCount; span--, column++) {
             Column *one = &cells->columns[column];
             if (width->isAuto) continue;
+            one->byElement = 1;
             if (width->percent != 0) one->percent = width->percent;
             else { one->least = one->most = width->pixels; one->isFixed = 1; }
         }
@@ -285,43 +287,91 @@ static void measureColumns(Cells *cells) {
     }
 }
 
-// Shares `total` out among the columns: what each must have, then what it would like, then the rest.
+// Gives each column of one kind (0: nothing was said about it, 1: a width, 2: a part) of what is left as much
+// as it wants of all they want. isMore: besides what it has; otherwise that is part of it.
+static double shareAmong(Cells *cells, int kind, double left, double sum, int isMore) {
+    for (int index = 0; index < cells->columnCount; index++) {
+        Column *column = &cells->columns[index];
+        double wish = kind == 2 ? column->percent : fmax(column->most, 1), part = sum > 0 ? left * wish / sum : 0;
+        if (!column->isUsed || (column->percent > 0 ? 2 : column->isFixed ? 1 : 0) != kind) continue;
+        if (!isMore && part < column->width) part = column->width;
+        column->width = isMore ? column->width + part : part;
+        left -= part;
+        sum -= wish;
+    }
+    return left;
+}
+
+// Shares `total` out among the columns, in the order other browsers do.
 static void shareWidth(Cells *cells, double total) {
     Column *columns = cells->columns;
-    double left = total, wish = 0, percents = 0, mosts = 0;
-    int count = 0;
+    double shared = cells->gapAcross < 0 ? -cells->gapAcross : 0;       // a border that is one with that of the next column counts once
+    double percents = 0, sums[3] = { 0, 0, 0 }, taken = 0;
+    int counts[3] = { 0, 0, 0 };
     for (int index = 0; index < cells->columnCount; index++) {
         Column *column = &columns[index];
-        column->width = column->least;
-        left -= column->least;
         if (percents + column->percent > 100) column->percent = 100 - percents;
         percents += column->percent;
+        if (column->isUsed && shared > 0) { column->least -= shared; column->most -= shared; total -= shared; }
+        column->width = column->least;
     }
-    for (int index = 0; index < cells->columnCount && left > 0; index++) {
-        double more = total * columns[index].percent / 100 - columns[index].width;
-        if (columns[index].percent <= 0 || more <= 0) continue;
+    double left = total;
+    for (int index = 0; index < cells->columnCount; index++) {
+        const Column *column = &columns[index];
+        int kind = column->percent > 0 ? 2 : column->isFixed ? 1 : 0;
+        left -= column->least;
+        if (!column->isUsed) continue;
+        counts[kind]++;
+        sums[kind] += kind == 2 ? column->percent : fmax(column->most, 1);
+        if (!kind) taken += column->least;
+    }
+    for (int kind = 2; kind > 0; kind--) for (int index = 0; index < cells->columnCount && left > 0; index++) {
+        Column *column = &columns[index];
+        if ((column->percent > 0 ? 2 : column->isFixed ? 1 : 0) != kind) continue;
+        double more = (kind == 2 ? total * column->percent / 100 : column->most) - column->width;
+        if (more <= 0) continue;
         if (more > left) more = left;
-        columns[index].width += more;
+        column->width += more;
         left -= more;
     }
-    for (int index = 0; index < cells->columnCount; index++) if (columns[index].percent <= 0) wish += columns[index].most - columns[index].least;
-    if (left <= 0) return;
-    double part = wish > left ? left / wish : 1;
-    for (int index = 0; index < cells->columnCount; index++) if (columns[index].percent <= 0) columns[index].width += (columns[index].most - columns[index].least) * part;
-    left -= wish * part;
-    if (left < 0.01) return;
-    // Columns nobody gave a width take the rest; without any, all do.
-    for (int isAny = 0; isAny < 2; isAny++) {
-        for (int index = 0; index < cells->columnCount; index++) {
-            if (!columns[index].isUsed || (!isAny && (columns[index].isFixed || columns[index].percent > 0))) continue;
-            mosts += columns[index].width;
-            count++;
-        }
-        for (int index = 0; index < cells->columnCount && count; index++) {
-            if (!columns[index].isUsed || (!isAny && (columns[index].isFixed || columns[index].percent > 0))) continue;
-            columns[index].width += mosts > 0 ? left * columns[index].width / mosts : left / count;
-        }
-        if (count) return;
+    if (left > 0 && counts[0]) left = shareAmong(cells, 0, left + taken, sums[0], 0);
+    if (left > 0.01 && counts[1]) left = shareAmong(cells, 1, left, sums[1], 1);
+    if (left > 0.01 && counts[2] && percents < 100) left = shareAmong(cells, 2, left, sums[2], 1);
+    if (left < -0.01) { // some must have more than their share, and the others give it
+        double beyond = 0;
+        for (int index = 0; index < cells->columnCount; index++) beyond += columns[index].width - columns[index].least;
+        for (int index = 0; index < cells->columnCount && beyond > 0; index++) columns[index].width += fmax(left, -beyond) * (columns[index].width - columns[index].least) / beyond;
+    }
+    int count = counts[0] + counts[1] + counts[2];
+    if (left > 0.01) for (int index = 0; index < cells->columnCount; index++) if (columns[index].isUsed) columns[index].width += left / count;
+    for (int index = 0; index < cells->columnCount; index++) if (columns[index].isUsed && shared > 0) { columns[index].width += shared; columns[index].least += shared; columns[index].most += shared; }
+}
+
+// For table-layout: fixed. What is in the cells does not matter, only what the first row and <col> say.
+static void shareFixed(Cells *cells, double total) {
+    double pixels = 0, percents = 0;
+    int autos = 0, count = cells->columnCount;
+    double *fixed = takeList(count, sizeof *fixed), *percent = takeList(count, sizeof *percent);
+    for (int index = 0; index < cells->cellCount; index++) {
+        const Cell *cell = &cells->cells[index];
+        const Style *style = cell->node->style;
+        if (cell->row != 0 || style->width.isAuto) continue;
+        double wide = pixelsOf(style->width, 0) + (style->isBorderBox || style->width.percent != 0 ? 0 : edgesOf(style, SideLeft, SideRight, 0));
+        for (int column = cell->column; column < cell->column + cell->columnSpan && column < count; column++) if (style->width.percent != 0) percent[column] = style->width.percent / cell->columnSpan; else fixed[column] = wide / cell->columnSpan;
+    }
+    for (int index = 0; index < count; index++) {
+        const Column *column = &cells->columns[index];
+        if (column->byElement && percent[index] <= 0 && column->percent > 0) percent[index] = column->percent;
+        if (column->byElement && fixed[index] <= 0 && percent[index] <= 0 && column->isFixed) fixed[index] = column->most;
+        if (percent[index] > 0) percents += percent[index]; else if (fixed[index] > 0) pixels += fixed[index]; else autos++;
+    }
+    double whole = pixels + percents * total / 100, left = total - pixels;
+    int isScaled = !autos || whole > total;
+    for (int index = 0; index < count; index++) {
+        Column *column = &cells->columns[index];
+        if (percent[index] > 0) column->width = isScaled ? fmax(0, left) * percent[index] / percents : total * percent[index] / 100;
+        else if (fixed[index] > 0) column->width = fixed[index] * (isScaled && percents <= 0 && pixels < total ? total / pixels : 1);
+        else column->width = isScaled ? 0 : (total - whole) / autos;
     }
 }
 
@@ -353,6 +403,11 @@ void layOutTable(Container *container, Node *node) {
         cells->gapAcross = cell && cell->borders[SideLeft].isShown && cell->borders[SideRight].isShown ? -cell->borders[SideLeft].width : 0;
         cells->gapDown = cell && cell->borders[SideTop].isShown && cell->borders[SideBottom].isShown ? -cell->borders[SideTop].width : 0;
     }
+    if (style->collapsesBorders && cells->cellCount && cells->gapDown == 0) { // lines of the rows themselves have room of their own between them
+        const Node *row = cells->cells[cells->cellCount / 2].node->parent;
+        const Style *lines = row ? row->style : NULL;
+        for (int side = SideTop; lines && lines->display == DisplayRow && side <= SideBottom; side += SideBottom - SideTop) if (lines->borders[side].isShown) cells->gapDown = fmax(cells->gapDown, lines->borders[side].width);
+    }
     double outside = style->collapsesBorders ? 0 : 1, gaps = 0, sumLeast = 0, sumMost = 0, highest = 0;    // spacing is around the outermost cells too
     measureColumns(cells);
     int used = 0;
@@ -381,7 +436,7 @@ void layOutTable(Container *container, Node *node) {
     for (Node *caption = node->first; caption; caption = caption->next)
         if (caption->kind == NodeElement && caption->style->display == DisplayCaption && !isGone(caption)) y += layOutAlone(caption, container->x, y, container->width, (Given){ -1, -1, 1 });
     if (cells->cellCount) {
-        shareWidth(cells, container->width - gaps);
+        if (style->hasFixedTable && !style->width.isAuto) shareFixed(cells, container->width - gaps); else shareWidth(cells, container->width - gaps);
         placeColumns(cells, container->x + outside * cells->gapAcross);
         double left = container->x + outside * cells->gapAcross, width = container->width - 2 * outside * cells->gapAcross;
         y += outside * cells->gapDown;
@@ -390,7 +445,6 @@ void layOutTable(Container *container, Node *node) {
             if (hasBoxLook(row->group) && (!index || row->group != cells->rows[index - 1].group)) { row->groupBox = layout.count; addItem(ItemBox, row->group); }
             if (hasBoxLook(row->node)) { row->box = layout.count; addItem(ItemBox, row->node); }
             if (row->node && !row->node->style->height.isAuto && row->node->style->height.percent == 0) row->least = row->node->style->height.pixels;
-            if (style->collapsesBorders && row->node && row->node->style->borders[SideBottom].isShown) row->least += row->node->style->borders[SideBottom].width;
         }
         double bottom = layOutCells(cells, y, PlaceNormal);
         if (container->height >= 0 && bottom + outside * cells->gapDown < container->flow->y + container->height && cells->rowCount) {
@@ -510,7 +564,7 @@ static void layOutColumn(Container *container, Thing *things, int count, double 
         const Style *own = thing->node->style;
         enum Place place = alignOf(thing->node, style);
         int isLoose = own->margin[SideLeft].isAuto || own->margin[SideRight].isAuto;
-        if (place == PlaceStretch && !(isLoose && own->width.isAuto)) layOutPart(&thing->part, thing->node, x, y + total, room, filledWidth(thing->node, room));
+        if (place == PlaceStretch && !(isLoose && own->width.isAuto) && own->width.isAuto < 2) layOutPart(&thing->part, thing->node, x, y + total, room, filledWidth(thing->node, room));
         else {
             double outer = fittingWidth(thing->node, room), spare = room - outer;
             if (isLoose) place = own->margin[SideLeft].isAuto ? own->margin[SideRight].isAuto ? PlaceCenter : PlaceEnd : PlaceStart;
@@ -840,11 +894,13 @@ void layOutGrid(Container *container, Node *node) {
     }
 
     if (layout.isMeasuring) {
-        int isMost = room >= ENDLESS / 2;
+        int isMost = layout.isMost;
         double sum = cells.gapAcross * (columnCount - 1);
+        double share = 0;       // with all the room they want, columns that take shares are as wide as the one that wants most for its share
+        for (int index = 0; isMost && index < columnCount && index < trackCount; index++) if (tracks[index].fraction > 0) { double one = cells.columns[index].most / (tracks[index].fraction > 1 ? tracks[index].fraction : 1); if (one > share) share = one; }
         for (int index = 0; index < columnCount; index++) {
             const Track *track = index < trackCount ? &tracks[index] : NULL;
-            double size = isMost ? cells.columns[index].most : cells.columns[index].least;
+            double size = isMost && track && track->fraction > 0 ? share * track->fraction : isMost ? cells.columns[index].most : cells.columns[index].least;
             if (track && !track->least.isAuto && track->least.percent == 0 && (track->least.pixels > size || track->fraction <= 0)) size = track->least.pixels;
             sum += size;
         }

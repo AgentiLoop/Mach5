@@ -494,6 +494,31 @@ static int stays(unsigned character) { // with what is before it
 }
 static int opens(unsigned character) { static const uint16_t list[] = { 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016, 0xFF08, 0xFF3B, 0xFF5B, 0 }; return isOneOf(character, list); }
 
+// One that may be broken anywhere if there is no other way.
+static void addBrokenWord(Container *container, Node *node, const char *text, int length) {
+    const Style *style = node->style;
+    const char *end = text + length;
+    if (layout.isMeasuring && !layout.isMost && style->breaksWords == 1) { addWord(container, node, text, length); return; }
+    while (text < end) {
+        const Line *line = &container->line;
+        double room = line->room - container->less, used = style->breaksWords == 3 && line->hasContent ? line->used + line->space : 0;
+        if (widthOfText(&style->font, style->letterSpacing, text, (int)(end - text)) <= room - used + 0.01) { addWord(container, node, text, (int)(end - text)); return; }
+        const char *at = text, *fits = text;
+        double wide = 0;
+        while (at < end) {
+            Letter letter;
+            nextLetter(&style->font, text, &at, end, &letter);
+            wide += letter.advance + style->letterSpacing;
+            if (wide > room - used && fits > text) break;
+            fits = at;
+            if (wide > room - used) break;      // a line has at least one
+        }
+        addWord(container, node, text, (int)(fits - text));
+        container->line.mayBreak = 1;
+        text = fits;
+    }
+}
+
 static void addText(Container *container, Node *node) {
     const Style *style = node->style;
     const char *text = node->text;
@@ -529,7 +554,7 @@ static void addText(Container *container, Node *node) {
             }
             if (keepsSpaces) while (*text == ' ' || *text == '\t') text++;
         }
-        addWord(container, node, from, (int)(text - from));
+        if (style->breaksWords && canWrap(style)) addBrokenWord(container, node, from, (int)(text - from)); else addWord(container, node, from, (int)(text - from));
         if (*text && canWrap(style)) container->line.mayBreak = 1;
         if (*text == '\r') text++;
     }
@@ -544,7 +569,7 @@ static int hasPictures(const Backdrops *backdrops) {
 
 static int hasLook(const Style *style) {
     for (int side = 0; side < 4; side++) if (edgeWidth(style, side) > 0) return 1;
-    return style->background >> 24 != 0 || hasPictures(&style->backdrop) || style->shadows || hasPictures(&style->mask) || style->clipShape || style->filters[1] || (style->outline.isShown && style->outline.width > 0);
+    return style->background >> 24 != 0 || hasPictures(&style->backdrop) || style->shadows || hasPictures(&style->mask) || style->clipShape || style->filters[1] || (style->outline.isShown && style->outline.width > 0) || style->position == PositionSticky || style->isContainer;
 }
 
 static const Given nothingGiven = { -1, -1, 0 };
@@ -629,6 +654,7 @@ static void measure(Node *node) {
     const char *marker = layout.marker.text;
     layout.marker.text = NULL;
     layout.isMeasuring++;
+    int wasMost = layout.isMost;
     node->measured = BeingMeasured;
     for (int isMost = 0; isMost < 2; isMost++) {
         Flow flow = { 0 };
@@ -639,6 +665,7 @@ static void measure(Node *node) {
         node->style = &style;
         for (Node *child = node->first; child; child = child->next) if (child->kind == NodeText) child->style = &style;
         layout.given = (Given){ -1, -1, 1 };
+        layout.isMost = isMost;
         widths[isMost] = layOutBlock(&flow, node, 0, isMost ? ENDLESS : 1);
         free(flow.floats.list);
         node->style = own;
@@ -646,10 +673,12 @@ static void measure(Node *node) {
         layout.count = count;
     }
     layout.isMeasuring--;
+    layout.isMost = wasMost;
     layout.marker.text = marker;
     node->measured = IsMeasured;
     node->least = widths[0];
     node->most = widths[1] > widths[0] ? widths[1] : widths[0];
+    if (node->style->isContainer) node->least = node->most = marginsOf(node->style, SideLeft, SideRight, 0) + edgesOf(node->style, SideLeft, SideRight, 0);    // what is in it goes by it, not the other way round
 }
 
 double limited(double value, Length least, Length most, double room, double inside) {
@@ -689,6 +718,8 @@ void widthsOf(Node *node, double room, double *least, double *most) {
 double fittingWidth(Node *node, double room) {
     double least, most;
     widthsOf(node, layout.isMeasuring ? -1 : room, &least, &most);
+    if (node->style->width.isAuto == AUTO_MOST) return most;
+    if (node->style->width.isAuto == AUTO_LEAST) return least;
     return most < room ? most : least > room ? least : room;
 }
 
@@ -859,7 +890,7 @@ static void placePending(int first, double x, double y, double width, double hei
         double margins = marginsOf(style, SideLeft, SideRight, width), room = width - left - right, outer;
         int isBetween = !offsets[SideLeft].isAuto && !offsets[SideRight].isAuto, isBelow = !offsets[SideTop].isAuto && !offsets[SideBottom].isAuto;
         Given given = { -1, -1, 1 };
-        if (style->width.isAuto && isBetween && style->inside != InsideTable && !isPictured(node)) {
+        if (style->width.isAuto == 1 && isBetween && style->inside != InsideTable && !isPictured(node)) {
             double inside = style->isBorderBox ? 0 : edgesOf(style, SideLeft, SideRight, width);
             outer = limited(room - margins, style->leastWidth, style->mostWidth, width, inside) + margins;
         } else if (style->width.isAuto) outer = fittingWidth(node, room > 0 ? room : 0);
@@ -912,7 +943,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     // Something of its own keeps the margins inside from those outside, and is beside floats, not under them.
     int isInput = isField(node), field = -1;
     int isApart = given.isAlone || isPicture || isInput || style->overflow || style->display == DisplayInlineBlock || style->inside != InsideFlow || style->display == DisplayCell, box = -1, clip = -1;
-    int isFitted = (style->inside == InsideTable || isInput || (node->control && node->control->kind > ControlOption)) && style->width.isAuto && node->measured != BeingMeasured;
+    int isFitted = (style->inside == InsideTable || isInput || (node->control && node->control->kind > ControlOption) || (style->width.isAuto > 1 && !isPicture)) && style->width.isAuto && node->measured != BeingMeasured;
     if (isPicture) { sizeOfPicture(node, available, given, &pictureWidth, &pictureHeight); width = pictureWidth + left + right; }
     else if (width < 0) {
         width = style->width.isAuto ? available - marginLeft - marginRight : pixelsOf(style->width, available) + inside;
@@ -1251,7 +1282,36 @@ static void findPlaces(void) {
     }
 }
 
+static int sticks(const Node *node) { return node->kind == NodeElement && node->style && node->style->position == PositionSticky && !node->style->offsets[SideTop].isAuto; }
+
+// What stays in sight, and all that is in it.
+static void findSticks(void) {
+    int count = 0;
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        Node *node = item->node;
+        if (item->kind != ItemBox || !sticks(node) || node->stick || item->isFixed) continue;
+        int isInside = 0;       // of something that is scrolled itself, or cuts it off: it only stays there
+        for (const Node *around = node->parent; around; around = around->parent) isInside |= around->style && around->style->overflow && !isAmong(around->name, "html body");
+        if (isInside) continue;
+        Stick *stick = takeFromPool(&layout.document->layoutPool, sizeof *stick);
+        const Style *style = node->style, *outer = node->parent ? node->parent->style : NULL;
+        double end = 1e9;
+        for (int other = 0; other < layout.count; other++) if (layout.items[other].kind == ItemBox && layout.items[other].node == node->parent) { end = layout.items[other].y + layout.items[other].height - edgeAndPadding(outer, SideBottom, layout.items[other].width); break; }
+        double room = end - item->y - item->height - pixelsOf(style->margin[SideBottom], item->width);
+        *stick = (Stick){ pixelsOf(style->offsets[SideTop], layout.height), item->y, room > 0 ? room : 0 };
+        node->stick = stick;
+        count++;
+    }
+    if (count) for (int index = 0; index < layout.count; index++) {
+        const Node *around = layout.items[index].node;
+        while (around && !around->stick) around = around->parent;
+        if (around) layout.items[index].stick = around->stick;
+    }
+}
+
 static void forget(Node *node) {
+    node->stick = NULL;
     node->place.isKnown = node->place.isBlock = 0;
     node->measured = NotMeasured;
     node->top = node->knownHeight = -1;
@@ -1292,6 +1352,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     findTops();
     if (pagesHaveScripts) findPlaces();
     finishClips();
+    findSticks();
     const Page before = *result;
     freePage(result);
     *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .document = document, .background = background, .backdrop = hasPictures(&backdrop) ? look : NULL,
@@ -1307,6 +1368,22 @@ void layOutDocument(Document *document, double width, double height, Page *resul
         if (right > result->width) result->width = right;
     }
     orderItems(document, result);
+    // Styles that go by the size of an element can be others now, and then so can the sizes.
+    static int turn;
+    int isOther = 0;
+    for (int index = 0; document->hasContainers && turn < 4 && index < result->count; index++) {
+        const Item *item = &result->items[index];
+        Node *node = item->node;
+        if (item->kind != ItemBox || !node->style->isContainer) continue;
+        double across = item->width - edgesOf(node->style, SideLeft, SideRight, item->width), down = item->height - edgesOf(node->style, SideTop, SideBottom, item->width);
+        if (fabs(across - node->roomWidth) > 0.05) isOther = 1;
+        node->roomWidth = across; node->roomHeight = down;
+    }
+    if (!isOther) return;
+    turn++;
+    styleDocument(document, width, height);
+    layOutDocument(document, width, height, result);
+    turn--;
 }
 
 void freePage(Page *result) { free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
@@ -1315,7 +1392,7 @@ Node *nodeAt(const Page *shown, double x, double y, double scroll) {
     for (int index = shown->count - 1; index >= 0; index--) {
         const Item *item = &shown->items[index];
         if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->style->isHidden || item->style->isPassed) continue;
-        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height, at = item->isFixed ? y - scroll : y;
+        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height, at = y - scroll + scrollFor(item, scroll);
         if (item->clip && (x < item->clip->left || x >= item->clip->right || at < item->clip->top || at >= item->clip->bottom)) continue;
         if (x >= item->x - item->lead && x < item->x + item->width && at >= top && at < top + height) return item->node;
     }

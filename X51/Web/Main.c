@@ -259,6 +259,8 @@ static Page page;
 static double scroll;
 static int width = 640, height = 480, scale = 1;
 static int isStale = 1, isAnnounced;    // the picture; whether StrataSphere knows
+static int hasMoved;                    // it is only scrolled since it was drawn
+static double drawnScroll;              // where it was then
 static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
 static enum Going going;
@@ -302,7 +304,10 @@ static void scrollTo(double place) {
     if (place == scroll) return;
     scroll = place;
     hasScrolled = 1;
+    int wasStale = isStale;
     showAgain();
+    isStale = wasStale;
+    hasMoved = 1;
 }
 
 // Lays the page out as it is now. Scripts may have changed it, and then it has no styles yet. Whether
@@ -355,7 +360,7 @@ static void makeRoom(void) {
     double before = 0;
     for (int index = 0; index < page.count && scroll > 0 && !isSettling && !first; index++) {
         const Item *item = &page.items[index];
-        if ((item->kind == ItemText || item->kind == ItemImage) && !item->isFixed && item->y >= scroll) { first = item->node; before = item->y; }
+        if ((item->kind == ItemText || item->kind == ItemImage) && !item->isFixed && !item->stick && item->y >= scroll) { first = item->node; before = item->y; }
     }
     arrange(1);
     if (first) {
@@ -800,17 +805,21 @@ static void setSize(const struct X51WebMessage *message) {
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
     static char *memory;
-    int isWanted = isStale || message->value;
+    int isWhole = isStale || message->value, isWanted = isWhole || hasMoved;
     isAnnounced = 0;
     if (!memory || share != message->share) { // a window has one until its size changes
         if (memory) x51UnmapShare(memory);
         share = message->share;
         memory = x51MapShare(share);
+        isWhole = 1;
     }
     say(X51WebPictureTaken, 0, "");
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
-    paintPage(&page, scroll, &picture);     // white, before there is one
+    if (isWhole || choices.rows) paintPage(&page, scroll, &picture);     // white, before there is one
+    else paintScrolled(&page, drawnScroll, scroll, &picture);
+    hasMoved = 0;
+    drawnScroll = scroll;
     paintScroller(scrollerOf(&page, scroll, height), &picture);
     paintChoices(&choices, &picture);
     isStale = 0;
@@ -838,7 +847,7 @@ static int scrollInside(double distance) {
     }
     for (int index = page.count - 1; index >= 0; index--) {
         const Item *item = &page.items[index];
-        double y = item->isFixed ? pointerY : pointerY + scroll;
+        double y = pointerY + scrollFor(item, scroll);
         if (item->kind != ItemClip || item->node->scrollRange <= 0 || item->style->isHidden || pointerX < item->x || pointerX >= item->x + item->width || y < item->y || y >= item->y + item->height) continue;
         if (item->clip && (pointerX < item->clip->left || pointerX >= item->clip->right || y < item->clip->top || y >= item->clip->bottom)) continue;
         Node *node = item->node;
@@ -893,7 +902,7 @@ static void setFocus(Node *node, int hasRing) {
 }
 
 static void bringIntoSight(const Item *item) {
-    if (!item || item->isFixed) return;
+    if (!item || item->isFixed || item->stick) return;
     double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, tall = item->kind == ItemText ? item->style->font.size * 1.2 : item->height;
     if (top < scroll + 8 || top + tall > scroll + height - 8) scrollTo(top - (height - tall) / 2);
 }
@@ -973,7 +982,7 @@ static void changeLooks(Node *changed, Node *other) { // after a change styles m
 static void openChoice(Control *control) {
     const Item *item = itemOf(control->node);
     if (!item) return;
-    double y = item->isFixed ? item->y : item->y - scroll, edge = 4;
+    double y = item->y - scrollFor(item, scroll), edge = 4;
     openChoices(&choices, control, item->x - 8, y - edge, item->width + 16, item->height + 2 * edge, width, height);
     showAgain();
 }
@@ -1014,7 +1023,7 @@ static void activate(Node *node, int x, int y) {
     case ControlSend: sendForm(form, control, 0, 0); break;
     case ControlPicture: {
         const Item *item = itemOf(node);
-        sendForm(form, control, item ? (int)(x - item->x) : 0, item ? (int)(y - (item->isFixed ? item->y : item->y - scroll)) : 0);
+        sendForm(form, control, item ? (int)(x - item->x) : 0, item ? (int)(y - (item->y - scrollFor(item, scroll))) : 0);
         break;
     }
     case ControlReset: if (form && !tell(form, "reset")) { resetForm(document, form); changeLooks(document->root, NULL); } break;
@@ -1119,7 +1128,7 @@ static void pressButton(int x, int y, int clicks) {
     if (page.isSelected) { page.isSelected = 0; showAgain(); }
     if (control && isField(node) && !isDisabled(node) && (isTyped(control) || control->rows)) {
         const Item *item = itemOf(node);
-        double fromTop = item ? y - (item->isFixed ? item->y : item->y - scroll) : 0;
+        double fromTop = item ? y - (item->y - scrollFor(item, scroll)) : 0;
         setFocus(node, 0);
         if (!item) return;
         if (control->rows) { // the options are in it
@@ -1153,7 +1162,7 @@ static void moveButton(int x, int y) {
     if (hold == HoldField && page.focus) {
         const Item *item = itemOf(page.focus);
         Control *control = page.focus->control;
-        int place = item ? fieldPlaceAt(item, x - item->x, y - (item->isFixed ? item->y : item->y - scroll)) : control->caret;
+        int place = item ? fieldPlaceAt(item, x - item->x, y - (item->y - scrollFor(item, scroll))) : control->caret;
         if (place != control->caret) { control->caret = place; showCaret(item); showAgain(); }
     }
     if (hold == HoldText) {

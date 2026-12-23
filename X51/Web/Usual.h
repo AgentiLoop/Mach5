@@ -8,7 +8,7 @@ static const char usualSheet[] =
     "ul,ol,menu,dir{padding-left:40px;list-style-type:disc}ol{list-style-type:decimal}li{display:list-item}ul ul,ol ul{list-style-type:circle;margin:0}ul ol,ol ol{margin:0}"
     "ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square}"
     "h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
-    "h1,h2,h3,h4,h5,h6,b,strong,th,dt,legend,optgroup{font-weight:bold}dt{font-weight:normal}i,em,cite,var,dfn,address{font-style:italic}"
+    "h1,h2,h3,h4,h5,h6,th,dt,legend,optgroup{font-weight:bold}b,strong{font-weight:bolder}dt{font-weight:normal}i,em,cite,var,dfn,address{font-style:italic}"
     "code,kbd,samp,tt,pre,listing,xmp{font-family:monospace}pre,listing,xmp{white-space:pre}"
     "small,sub,sup{font-size:smaller}big{font-size:larger}sub{vertical-align:sub}sup{vertical-align:super}"
     "u,ins,abbr[title]{text-decoration:underline}s,del,strike{text-decoration:line-through}[dir=rtl]{direction:rtl}[dir=ltr]{direction:ltr}a[href]{color:#00e;text-decoration:underline}"

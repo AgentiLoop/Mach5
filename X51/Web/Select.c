@@ -12,7 +12,7 @@ TextPlace textPlaceAt(const Page *page, double x, double y, double scroll) {
     for (int index = 0; index < page->count; index++) {
         const Item *item = &page->items[index];
         if (!isText(item)) continue;
-        double at = item->isFixed ? y - scroll : y, top = item->y - ascentOf(&item->style->font), bottom = item->y + descentOf(&item->style->font);
+        double at = y - scroll + scrollFor(item, scroll), top = item->y - ascentOf(&item->style->font), bottom = item->y + descentOf(&item->style->font);
         if (item->clip && (item->x >= item->clip->right || item->x + item->width <= item->clip->left || top >= item->clip->bottom || bottom <= item->clip->top)) continue;
         double down = at < top ? top - at : at > bottom ? at - bottom : 0, across = x < item->x ? item->x - x : x > item->x + item->width ? x - item->x - item->width : 0, distance = down * 1000 + across;
         if (!nearest || distance <= least) { nearest = item; least = distance; }

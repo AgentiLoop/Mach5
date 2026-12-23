@@ -15,6 +15,7 @@ typedef struct {
     double width, height;       // of the window
     Item *items;
     int count, isMeasuring, pendingCount, refitDepth;
+    int isMost;                 // it is measured how wide things would like to be, not how wide they must be
     int isFixed;                // for the items that follow
     Given given;                // for the next block
     // The number or dot of a list's item, until its first line is there.

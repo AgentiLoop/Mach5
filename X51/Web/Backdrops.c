@@ -288,9 +288,19 @@ void paintBackdrop(const Node *node, double x, double y, double width, double he
 // MARK: - Shadows
 
 // How much of a bell curve is before a place.
-static double bellBefore(double x) {
+static double exactBell(double x) {
     double size = fabs(x), t = 1 / (1 + 0.2316419 * size), tail = 0.39894228 * exp(-size * size / 2) * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
     return x > 0 ? 1 - tail : tail;
+}
+
+static float bellBefore(double x) {
+    static float known[1025];           // from -4 to 4
+    if (known[1024] == 0) for (int index = 0; index < 1025; index++) known[index] = (float)exactBell((index - 512) / 128.0);
+    double place = (x + 4) * 128;
+    if (place <= 0) return 0;
+    if (place >= 1024) return 1;
+    int index = (int)place;
+    return known[index] + (known[index + 1] - known[index]) * (float)(place - index);
 }
 
 #define SHADOW_SAMPLES 9
@@ -305,10 +315,19 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
     if (!strengths) return;
     for (int sample = 0; sample < SHADOW_SAMPLES; sample++) { double far = (sample - SHADOW_SAMPLES / 2) * 0.62; sum += weights[sample] = exp(-far * far / 2); }
     double before[SHADOW_SAMPLES][2];
-    int hasBefore = 0;
+    int hasBefore = 0, knownSkip = 0, knownEnd = 0;
     for (int row = area.top; row < area.bottom; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5, ends[SHADOW_SAMPLES][2];
+        int skip = area.right, skipEnd = area.right;        // nothing is seen of it from here to there
+        if (without && y > without->top && y < without->bottom) {
+            double from, until;
+            straightPart(without, y, &from, &until);
+            skip = (int)ceil(from - 0.5); skipEnd = (int)ceil(until - 0.5);
+            if (skip < area.left) skip = area.left;
+            if (skipEnd > area.right) skipEnd = area.right;
+            if (skipEnd <= skip) skip = skipEnd = area.right;
+        }
         if (softness >= 0.4) { // each sample is a line above or below, and the curve along it is known exactly
             for (int sample = 0; sample < SHADOW_SAMPLES; sample++) {
                 double at = y + (sample - SHADOW_SAMPLES / 2) * 0.62 * softness, from = shape->left, until = shape->right;
@@ -322,8 +341,10 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
                 ends[sample][1] = until > from ? until : from;
             }
             double upper = bellBefore((y - shape->top) / softness) - bellBefore((y - shape->bottom) / softness);
-            if (!hasBefore || shape->isRound || memcmp(before, ends, sizeof ends) != 0) {
+            if (!hasBefore || memcmp(before, ends, sizeof ends) != 0 || (knownEnd > knownSkip && (skip > knownSkip || skipEnd < knownEnd))) {
+                knownSkip = skip; knownEnd = skipEnd;
                 for (int place = area.left; place < area.right; place++) {
+                    if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
                     double x = place + 0.5, strength = 0;
                     if (!shape->isRound) strength = bellBefore((x - shape->left) / softness) - bellBefore((x - shape->right) / softness);
                     else if (x > shape->left + reach + shape->across[0] && x < shape->right - reach - shape->across[1] && ends[0][0] < x && ends[0][1] > x) strength = 1;
@@ -338,12 +359,14 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
                 hasBefore = 1;
             }
             for (int place = area.left; place < area.right; place++) {
+                if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
                 double strength = strengths[place - area.left] * upper, x = place + 0.5;
                 if (within) strength = (1 - strength) * coverOf(within, x, y); else if (without) strength *= 1 - coverOf(without, x, y);
                 uint32_t part = (uint32_t)(strength * (color >> 24) + 0.5);
                 if (part) to[place] = inMemory(mix(inMemory(to[place]), color, part > 255 ? 255 : part));
             }
         } else for (int place = area.left; place < area.right; place++) {
+            if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
             double x = place + 0.5, strength = coverOf(shape, x, y);
             if (within) strength = (1 - strength) * coverOf(within, x, y); else if (without) strength *= 1 - coverOf(without, x, y);
             uint32_t part = (uint32_t)(strength * (color >> 24) + 0.5);
@@ -624,31 +647,84 @@ uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area 
 
 // MARK: - Filters
 
-// Three boxes one after another are nearly a bell curve. `step` pixels are between two that are beside each other.
-static void blurLine(uint32_t *pixels, uint32_t *copy, int count, ptrdiff_t step, int reach) {
+// Three boxes one after another are nearly a bell curve. What is outside counts as nothing.
+#define PORTION(size) ((1u << 24) / (size) + 1)       // times a sum of so many bytes, its highest byte is their mean
+static void blurAcross(uint8_t *row, uint8_t *copy, int width, int reach) {
+    uint32_t size = (uint32_t)reach * 2 + 1, portion = PORTION(size);
     for (int turn = 0; turn < 3; turn++) {
-        uint32_t sums[4] = { 0, 0, 0, 0 }, size = (uint32_t)reach * 2 + 1;
-        for (int index = 0; index < count; index++) copy[index] = pixels[index * step];
-        #define ADD(index, sign) if ((index) >= 0 && (index) < count) for (int part = 0; part < 4; part++) sums[part] sign copy[index] >> part * 8 & 255
-        for (int index = 0; index < reach && index < count; index++) ADD(index, +=);
-        for (int index = 0; index < count; index++) {
-            ADD(index + reach, +=);
-            uint32_t result = 0;
-            for (int part = 0; part < 4; part++) result |= (sums[part] + size / 2) / size << part * 8;
-            pixels[index * step] = result;
-            ADD(index - reach, -=);
+        memcpy(copy, row, (size_t)width * 4);
+        for (int part = 0; part < 4; part++) {
+            uint32_t sum = size / 2;
+            for (int index = 0; index < reach && index < width; index++) sum += copy[index * 4 + part];
+            for (int index = 0; index < width; index++) {
+                if (index + reach < width) sum += copy[(index + reach) * 4 + part];
+                row[index * 4 + part] = (uint8_t)(sum * portion >> 24);
+                if (index >= reach) sum -= copy[(index - reach) * 4 + part];
+            }
         }
-        #undef ADD
     }
 }
 
-static void blur(uint32_t *pixels, int width, int height, double softness) {
+static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, int height, int reach) { // row by row, as memory is read
+    uint32_t size = (uint32_t)reach * 2 + 1, portion = PORTION(size);
+    size_t rowSize = (size_t)width * 4;
+    for (int turn = 0; turn < 3; turn++) {
+        memcpy(copy, pixels, rowSize * (size_t)height);
+        for (size_t index = 0; index < rowSize; index++) sums[index] = size / 2;
+        for (int row = 0; row < reach && row < height; row++) { const uint8_t *from = copy + (size_t)row * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] += from[index]; }
+        for (int row = 0; row < height; row++) {
+            uint8_t *to = pixels + (size_t)row * rowSize;
+            if (row + reach < height) { const uint8_t *from = copy + (size_t)(row + reach) * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] += from[index]; }
+            for (size_t index = 0; index < rowSize; index++) to[index] = (uint8_t)(sums[index] * portion >> 24);
+            if (row >= reach) { const uint8_t *from = copy + (size_t)(row - reach) * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] -= from[index]; }
+        }
+    }
+}
+
+static void blurAll(uint32_t *pixels, int width, int height, double softness) {
     int reach = (int)((sqrt(4 * softness * softness + 1) - 1) / 2 + 0.5);
-    uint32_t *copy = reach > 0 ? malloc((size_t)(width > height ? width : height) * 4) : NULL;
-    if (!copy) return;
-    for (int row = 0; row < height; row++) blurLine(pixels + (size_t)row * (size_t)width, copy, width, 1, reach);
-    for (int column = 0; column < width; column++) blurLine(pixels + column, copy, height, width, reach);
+    if (reach < 1) return;
+    uint8_t *copy = malloc((size_t)width * (size_t)height * 4);
+    uint32_t *sums = malloc((size_t)width * 4 * sizeof *sums);
+    if (copy && sums) {
+        for (int row = 0; row < height; row++) blurAcross((uint8_t *)(pixels + (size_t)row * (size_t)width), copy, width, reach);
+        blurDown((uint8_t *)pixels, copy, sums, width, height, reach);
+    }
     free(copy);
+    free(sums);
+}
+
+// A strong blur leaves nothing small, so it is made of a smaller picture and that is stretched again.
+static void blur(uint32_t *pixels, int width, int height, double softness) {
+    int less = 1;
+    while (less < 16 && softness / (less * 2) >= 3) less *= 2;
+    int columns = (width + less - 1) / less, rows = (height + less - 1) / less;
+    uint32_t *small = less > 1 ? malloc((size_t)columns * (size_t)rows * 4) : NULL;
+    if (!small) { blurAll(pixels, width, height, softness); return; }
+    for (int row = 0; row < rows; row++) for (int column = 0; column < columns; column++) {
+        uint32_t sums[4] = { 0, 0, 0, 0 }, result = 0;
+        int right = (column + 1) * less < width ? (column + 1) * less : width, bottom = (row + 1) * less < height ? (row + 1) * less : height;
+        uint32_t count = (uint32_t)(right - column * less) * (uint32_t)(bottom - row * less);
+        for (int y = row * less; y < bottom; y++) { const uint32_t *from = pixels + (size_t)y * (size_t)width; for (int x = column * less; x < right; x++) for (int part = 0; part < 4; part++) sums[part] += from[x] >> part * 8 & 255; }
+        for (int part = 0; part < 4; part++) result |= (sums[part] + count / 2) / count << part * 8;
+        small[(size_t)row * (size_t)columns + (size_t)column] = result;
+    }
+    blurAll(small, columns, rows, sqrt(softness * softness - less * less / 4.0) / less);
+    uint32_t *line = malloc((size_t)columns * 4 * sizeof *line);        // between two rows, 256 times as much
+    if (line) for (int y = 0; y < height; y++) {
+        int at = (2 * y + 1 - less) * 128 / less, upper = at < 0 ? 0 : at >> 8, down = at < 0 ? 0 : at & 255, lower = upper + 1 < rows ? upper + 1 : upper;
+        const uint32_t *one = small + (size_t)upper * (size_t)columns, *other = small + (size_t)lower * (size_t)columns;
+        uint32_t *to = pixels + (size_t)y * (size_t)width;
+        for (int column = 0; column < columns; column++) for (int part = 0; part < 4; part++) line[column * 4 + part] = (one[column] >> part * 8 & 255) * (uint32_t)(256 - down) + (other[column] >> part * 8 & 255) * (uint32_t)down;
+        for (int x = 0; x < width; x++) {
+            int along = (2 * x + 1 - less) * 128 / less, left = along < 0 ? 0 : along >> 8, across = along < 0 ? 0 : along & 255, right = left + 1 < columns ? left + 1 : left;
+            uint32_t result = 0;
+            for (int part = 0; part < 4; part++) result |= (line[left * 4 + part] * (uint32_t)(256 - across) + line[right * 4 + part] * (uint32_t)across + 32768) >> 16 << part * 8;
+            to[x] = result;
+        }
+    }
+    free(line);
+    free(small);
 }
 
 static uint32_t changedColor(uint32_t color, const Filter *filter) { // premultiplied
@@ -729,15 +805,29 @@ static void blurBehind(const Filter *filters, const Shape *shape, const Picture 
     more.left = more.left - reach < bounds.left ? bounds.left : more.left - reach; more.top = more.top - reach < bounds.top ? bounds.top : more.top - reach;
     more.right = more.right + reach > bounds.right ? bounds.right : more.right + reach; more.bottom = more.bottom + reach > bounds.bottom ? bounds.bottom : more.bottom + reach;
     if (area.left >= area.right || area.top >= area.bottom) return;
+    // One color everywhere stays as it is, however much it is blurred.
+    int isOne = 1;
+    uint32_t first = rowAt(picture, more.top)[more.left];
+    for (const Filter *filter = filters; filter; filter = filter->next) isOne &= filter->kind == FilterBlur;
+    for (int row = more.top; isOne && row < more.bottom; row++) { const uint32_t *from = rowAt(picture, row); for (int place = more.left; place < more.right; place++) if (from[place] != first) { isOne = 0; break; } }
+    if (isOne) return;
     Picture part = partOf(picture, more);
     if (!part.pixels) return;
     for (int row = more.top; row < more.bottom; row++) for (int place = more.left; place < more.right; place++) rowAt(&part, row)[place] = inMemory(rowAt(picture, row)[place]);
     applyFilters(filters, rowAt(&part, more.top) + more.left, more.right - more.left, more.bottom - more.top, picture->scale);
-    for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) {
-        uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, row + 0.5) * 255 + 0.5), color = rowAt(&part, row)[place], *to = &rowAt(picture, row)[place];
-        uint32_t alpha = color >> 24;      // less than all at the edges of the picture
-        for (int shift = 0; alpha && alpha < 255 && shift < 24; shift += 8) { uint32_t whole = (color >> shift & 255) * 255 / alpha; color = (color & ~(255u << shift)) | (whole > 255 ? 255 : whole) << shift; }
-        if (strength && alpha) *to = inMemory(mix(inMemory(*to), color, strength));
+    for (int row = area.top; row < area.bottom; row++) {
+        const uint32_t *from = rowAt(&part, row);
+        uint32_t *to = rowAt(picture, row);
+        double y = row + 0.5, whole, until;
+        straightPart(shape, y, &whole, &until);
+        for (int place = area.left; place < area.right; place++) {
+            uint32_t color = from[place], alpha = color >> 24;      // less than all at the edges of the picture
+            for (int shift = 0; alpha && alpha < 255 && shift < 24; shift += 8) { uint32_t full = (color >> shift & 255) * 255 / alpha; color = (color & ~(255u << shift)) | (full > 255 ? 255 : full) << shift; }
+            if (!alpha) continue;
+            if (place + 0.5 > whole && place + 0.5 < until) { to[place] = inMemory(color | 0xFF000000); continue; }
+            uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
+            if (strength) to[place] = inMemory(mix(inMemory(to[place]), color, strength));
+        }
     }
     freePart(&part, more);
 }

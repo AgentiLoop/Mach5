@@ -225,7 +225,7 @@ static const struct { const char *names; int file; double ascent, descent, gap, 
     { "courier monospace", FileCousine, 0.754, 0.246, 0, 1, 1, 0, NULL },
     { "courier new", FileCousine, 0.833, 0.3, 0, 1, 0, 0, NULL },
     { "menlo", FileCousine, 0.928, 0.236, 0, 1.0033, 0, 0, NULL },
-    { "sf mono", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL }, { "ui-monospace", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL },
+    { "ui-monospace", FileCousine, 0.952, 0.241, 0, 1.03, 0, 0, NULL },
     { "monaco", FileCousine, 1, 0.25, 0.083, 1.0002, 0, 0, NULL },
     { "verdana", FileDejaVu, 1.005, 0.21, 0, 1, 0, 0, verdanaWidths }, { "tahoma", FileDejaVu, 1, 0.207, 0, 0.88, 0, 0, tahomaWidths },
     { "trebuchet ms", FileArimo, 0.939, 0.222, 0, 1, 0, 0, trebuchetWidths }, { "lucida grande", FileDejaVu, 0.967, 0.211, 0, 1, 0, 0, grandeWidths },
@@ -277,6 +277,7 @@ typedef struct Face {
     double width;                   // times what the font says
     WebFont *own;                   // the page's, or NULL
     const Widths *widths;           // that it is to have, or NULL
+    int isLarge;                    // pictures beside the system's letters are larger than beside others
 } Face;
 
 #define FACE_LIMIT 13
@@ -326,7 +327,7 @@ static void addFile(FaceSet *set, int file, int isEven, double width, const Widt
     int isBold = set->choice.weight >= 600, style = (isBold ? 1 : 0) | (set->choice.isItalic ? 2 : 0);
     FontFile *font = openedFile(file, style);
     if (font) addFace(set, font, file, set->choice.weight, isEven, files[file].hasItalic, width, NULL);
-    if (font) set->faces[set->count - 1].widths = widths;
+    if (font) { set->faces[set->count - 1].widths = widths; set->faces[set->count - 1].isLarge = file == FileEmoji && set->faces[0].widths == systemWidths[0]; }
 }
 
 static int isFixedName(const char *name) {
@@ -438,8 +439,12 @@ double fineAscent(const FontChoice *font) { const FaceSet *set = setFor(font); d
 double descentOf(const FontChoice *font) { return floor(setFor(font)->descent * font->size + 0.5); }
 
 // Pictures are larger beside small letters, as elsewhere: how wide one is, in parts of the size.
-static double pictureWidth(double size) { return size <= 16 ? 1.3125 : size >= 24 ? 1 : 1.3125 - (size - 16) / 8 * 0.3125; }
-static double drawnSize(const Face *face, double size) { return face->file == FileEmoji ? size * pictureWidth(size) / 1.2451 : size; }
+static double pictureWidth(const Face *face, double size) {
+    if (size <= 0) return 1;
+    if (face->isLarge) return ceil((size <= 16 ? size * 1.4 : fmax(15 + size / 2, size * 1.125)) - 0.01) / size;
+    return size <= 16 ? ceil(size * 1.3125 - 0.1) / size : size < 26 ? ceil(13 + size / 2 - 0.01) / size : 1;
+}
+static double drawnSize(const Face *face, double size) { return face->file == FileEmoji ? size * pictureWidth(face, size) / 1.2451 : size; }
 
 // How far a text reaches above and below its line, with letters of other fonts than its own in it.
 void reachOfText(const FontChoice *font, const char *text, int length, double *above, double *below) {
@@ -453,7 +458,7 @@ void reachOfText(const FontChoice *font, const char *text, int length, double *a
         double up = 0, down = 0;
         nextLetter(font, start, &text, end, &letter);
         if (!letter.face) continue;
-        if (letter.face->file == FileEmoji) { double wide = pictureWidth(font->size); up = 0.97 * wide; down = 0.3 * wide; }
+        if (letter.face->file == FileEmoji) { double wide = pictureWidth(letter.face, font->size); up = 0.97 * wide; down = 0.3 * wide; }
         else if (letter.face->file == FileArabic) { up = 0.968; down = 0.4; }
         else if (letter.face->file == FileChinese) { int isSign = letter.character >= 0x3400; up = isSign ? 1.06 : 1.12; down = isSign ? 0.34 : 0.38; }
         else continue;
@@ -526,6 +531,22 @@ static double wantedAdvance(const Face *face, unsigned character, double size, d
     if (!isKnown) return own + more - part * 0.02;
     int letter = (int)character - ' ';
     return widthIn(systemWidths[0], 6, face->weight & WEIGHT_MASK, letter) * (1 - part) + widthIn(systemWidths[1], 6, face->weight & WEIGHT_MASK, letter) * part + more;
+}
+
+// Between letters of the system's font, for text and for large ones.
+static double systemKerning(int weight, double size, unsigned left, unsigned right) {
+    static short changes[2][95][95][2];
+    static int isRead;
+    if (!isRead) {
+        for (size_t index = 0; index < sizeof systemPairsSmall / sizeof systemPairsSmall[0]; index++) { const PairChange *pair = &systemPairsSmall[index]; short *to = changes[0][pair->left - ' '][pair->right - ' ']; to[0] = pair->normal; to[1] = pair->bold; }
+        for (size_t index = 0; index < sizeof systemPairsLarge / sizeof systemPairsLarge[0]; index++) { const PairChange *pair = &systemPairsLarge[index]; short *to = changes[1][pair->left - ' '][pair->right - ' ']; to[0] = pair->normal; to[1] = pair->bold; }
+        isRead = 1;
+    }
+    double heavy = (weight - 400) / 300.0, large = (size - 17) / 9;
+    heavy = heavy < 0 ? 0 : heavy > 1 ? 1 : heavy;
+    large = large < 0 ? 0 : large > 1 ? 1 : large;
+    const short *small = changes[0][left - ' '][right - ' '], *big = changes[1][left - ' '][right - ' '];
+    return ((small[0] + (small[1] - small[0]) * heavy) * (1 - large) + (big[0] + (big[1] - big[0]) * heavy) * large) / 2048;
 }
 
 static double kerning(const Face *face, unsigned left, unsigned right) {
@@ -609,6 +630,14 @@ void nextLetter(const FontChoice *font, const char *start, const char **text, co
     }
     findGlyph(set, character, wantsPicture, &which, &letter->glyph, &advance);
     const Face *face = &set->faces[which];
+    unsigned measured = character;      // the one it is to be as wide as
+    double own = advance;
+    if (font->scale & FONT_TABULAR && character >= '0' && character <= '9' && character != '0') {
+        unsigned zero;
+        int other;
+        findGlyph(set, '0', 0, &other, &zero, &advance);
+        measured = '0';
+    }
     if (wantsPicture && face->font && factsOf(face->font)->isColored) { // signs that are one picture together
         unsigned glyphs[16];
         const char *ends[16];
@@ -630,14 +659,15 @@ void nextLetter(const FontChoice *font, const char *start, const char **text, co
     }
     letter->face = face;
     letter->shift = 0;
-    if (face->widths) { double wanted = wantedAdvance(face, character, font->size, advance); letter->shift = (wanted - advance) / 2 * font->size; advance = (float)wanted; }
+    if (face->widths) { double wanted = wantedAdvance(face, measured, font->size, advance); letter->shift = (wanted - own) / 2 * font->size; advance = (float)wanted; }
+    else if (measured != character) letter->shift = (advance - own) / 2 * font->size;
     letter->advance = face->font ? advance * drawnSize(face, font->size) : strokeAdvance(font, character, set->isFixed);
     if (face->font && !set->isFixed && *text < end && !letter->isJoined) { // how close the next one comes
         const char *after = *text;
         unsigned next = nextCharacter(&after), other;
         float unused;
         int nextFace;
-        if (next < 0x590 && next > ' ' && character > ' ') { findGlyph(set, next, 0, &nextFace, &other, &unused); if (nextFace == which) letter->advance += kerning(face, letter->glyph, other) * font->size; }
+        if (next < 0x590 && next > ' ' && character > ' ') { findGlyph(set, next, 0, &nextFace, &other, &unused); if (nextFace == which) letter->advance += (face->widths == systemWidths[0] && next < 127 && character < 127 ? systemKerning(face->weight & WEIGHT_MASK, font->size, character, next) : kerning(face, letter->glyph, other)) * font->size; }
     }
 }
 

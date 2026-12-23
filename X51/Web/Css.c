@@ -13,7 +13,7 @@
 // the one around them.
 #define PROPERTIES(X) \
     X(Color, "color", color, 1) X(Font, "font", font, 1) X(FontSize, "font-size", font.size, 1) X(FontWeight, "font-weight", font.weight, 1) \
-    X(FontStyle, "font-style", font.isItalic, 1) X(FontFamily, "font-family", font.family, 1) X(Direction, "direction", isRightToLeft, 1) X(TextWrap, "text-wrap", isBalanced, 1) X(TextWrapStyle, "text-wrap-style", isBalanced, 1) X(LineHeight, "line-height", lineHeight, 1) \
+    X(FontStyle, "font-style", font.isItalic, 1) X(FontFamily, "font-family", font.family, 1) X(Direction, "direction", isRightToLeft, 1) X(TextFillColor, "-webkit-text-fill-color", fillColor, 1) X(TableLayout, "table-layout", hasFixedTable, 0) X(ContainerType, "container-type", isContainer, 0) X(ContainerName, "container-name", containerName, 0) X(ContainerProperty, "container", isContainer, 0) X(NumericFont, "font-variant-numeric", font.scale, 1) X(OverflowWrap, "overflow-wrap", breaksWords, 1) X(WordWrap, "word-wrap", breaksWords, 1) X(WordBreak, "word-break", breaksWords, 1) X(TextWrap, "text-wrap", isBalanced, 1) X(TextWrapStyle, "text-wrap-style", isBalanced, 1) X(LineHeight, "line-height", lineHeight, 1) \
     X(LetterSpacing, "letter-spacing", letterSpacing, 1) X(TextIndent, "text-indent", textIndent, 1) X(TextAlign, "text-align", textAlign, 1) \
     X(WhiteSpaceProperty, "white-space", whiteSpace, 1) X(TextTransform, "text-transform", textCase, 1) X(ListStyleProperty, "list-style", listStyle, 1) \
     X(ListStyleType, "list-style-type", listStyle, 1) X(Visibility, "visibility", isHidden, 1) X(TextDecoration, "text-decoration", decoration, 0) \
@@ -40,7 +40,7 @@
     X(BorderBottomStyle, "border-bottom-style", borders[SideBottom], 0) X(BorderLeftStyle, "border-left-style", borders[SideLeft], 0) \
     X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
     X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
-    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(Opacity, "opacity", opacity, 0) X(Appearance, "appearance", hasOwnLook, 0) \
+    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(OverflowX, "overflow-x", cutsAcross, 0) X(Opacity, "opacity", opacity, 0) X(Appearance, "appearance", hasOwnLook, 0) \
     X(Fill, "fill", ink, 1) X(FillOpacity, "fill-opacity", ink, 1) X(FillRule, "fill-rule", ink, 1) X(ClipRule, "clip-rule", ink, 1) X(Stroke, "stroke", ink, 1) X(StrokeOpacity, "stroke-opacity", ink, 1) \
     X(StrokeWidth, "stroke-width", ink, 1) X(StrokeLinecap, "stroke-linecap", ink, 1) X(StrokeLinejoin, "stroke-linejoin", ink, 1) X(StrokeMiterlimit, "stroke-miterlimit", ink, 1) \
     X(StrokeDasharray, "stroke-dasharray", ink, 1) X(StrokeDashoffset, "stroke-dashoffset", ink, 1) X(TextAnchor, "text-anchor", ink, 1) \
@@ -94,7 +94,9 @@ typedef struct Test {
 typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; int generated; struct Selector *before; } Selector;    // generated: 1 before it, 2 after it
 typedef struct SelectorList { Selector *selector; int weight; struct SelectorList *next; } SelectorList;
 #define NEEDED_LIMIT 3
-typedef struct Rule { int neededCount; uint8_t needed[NEEDED_LIMIT]; const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
+// That something around an element is of some size (@container); `known`: how it was the last time.
+typedef struct Condition { const char *name, *text; const struct Condition *outer; const Node *node; double width, height; int holds; } Condition;
+typedef struct Rule { int neededCount; uint8_t needed[NEEDED_LIMIT]; const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; const struct Condition *condition; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
 // Which elements a change of a name can be about: the element it is of, those in it, or those after it
 // and in them. Of these only the ones that have the name `key`, by which a rule is found; NULL: the ones
 // that are as the last part of `selector` says.
@@ -108,6 +110,9 @@ typedef struct Mention { const char *name, *key; const Selector *selector; unsig
 static struct Sheets { // for the document whose styles are being made
     Document *document;
     double width, height, rootSize;
+    const Condition *condition;     // that rules being read are under, or NULL
+    const Node *subject;            // whose style is being made
+    int isGenerated;                // or that of what is put into it
     Rule *rules[RULE_BUCKETS], *others;
     Mention *mentions[MENTION_BUCKETS];
     struct Shared { const Style *around; Style *style; int count; const Declaration **declarations; } shared[256];    // styles that elements with the same rules in the same place have together
@@ -415,8 +420,15 @@ static int matches(const Node *node, const Selector *selector) {
 
 // MARK: - Numbers and lengths
 
+static int choose(const char *word, const char *const *choices, int count, int usual) {
+    for (int index = 0; index < count; index++) if (choices[index] && strcmp(word, choices[index]) == 0) return index;
+    return usual;
+}
+#define CHOOSE(word, usual, ...) choose(word, (const char *const[]){ __VA_ARGS__ }, (int)(sizeof (const char *const[]){ __VA_ARGS__ } / sizeof(char *)), (int)(usual))
+
 typedef struct { const char *place; double fontSize; int isBroken; } Sum;
 
+static const Node *containerOf(const Node *node, int isGenerated, const char *name);
 static double unitPixels(const char *unit, double fontSize) {
     static const struct { const char *name; double pixels; } absolute[] = { { "px", 1 }, { "pt", 4.0 / 3 }, { "pc", 16 }, { "in", 96 }, { "cm", 96 / 2.54 }, { "mm", 96 / 25.4 } };
     for (int index = 0; index < 6; index++) if (strcmp(unit, absolute[index].name) == 0) return absolute[index].pixels;
@@ -424,6 +436,12 @@ static double unitPixels(const char *unit, double fontSize) {
     if (strcmp(unit, "rem") == 0) return sheet.rootSize;
     if (isAmong(unit, "ex ch")) return fontSize / 2;
     if (isAmong(unit, "vw svw lvw dvw vi")) return sheet.width / 100;
+    if (isAmong(unit, "cqw cqi cqh cqb cqmin cqmax")) {
+        const Node *container = containerOf(sheet.subject, sheet.isGenerated, NULL);
+        double across = container && container->roomWidth > 0 ? container->roomWidth : sheet.width, down = container && container->roomHeight > 0 ? container->roomHeight : sheet.height;
+        sheet.document->hasContainers = 1;
+        return (unit[2] == 'w' || unit[2] == 'i' ? across : unit[2] == 'h' || unit[2] == 'b' ? down : (unit[3] == 'i') == (across < down) ? across : down) / 100;
+    }
     if (isAmong(unit, "vh svh lvh dvh vb")) return sheet.height / 100;
     if (strcmp(unit, "vmin") == 0) return (sheet.width < sheet.height ? sheet.width : sheet.height) / 100;
     if (strcmp(unit, "vmax") == 0) return (sheet.width > sheet.height ? sheet.width : sheet.height) / 100;
@@ -518,7 +536,9 @@ static int readAmount(const char *text, double fontSize, Amount *amount) {
 
 static int readLength(const char *text, double fontSize, Length *length) {
     Amount amount;
-    if (isAmong(text, "auto none normal fit-content max-content min-content stretch")) { *length = (Length){ 0, 0, 1 }; return 1; }
+    if (isAmong(text, "auto none normal stretch")) { *length = (Length){ 0, 0, 1 }; return 1; }
+    int content = CHOOSE(text, -1, "max-content", "min-content", "fit-content", "-webkit-max-content", "-webkit-min-content", "-webkit-fit-content");
+    if (content >= 0) { *length = (Length){ 0, 0, AUTO_MOST + content % 3 }; return 1; }
     if (!readAmount(text, fontSize, &amount) || amount.number != 0) return 0;
     *length = (Length){ amount.pixels, amount.percent, 0 };
     return 1;
@@ -616,11 +636,6 @@ static int splitWords(const char *value, char *words[WORD_LIMIT], int splitsSlas
     return count;
 }
 
-static int choose(const char *word, const char *const *choices, int count, int usual) {
-    for (int index = 0; index < count; index++) if (choices[index] && strcmp(word, choices[index]) == 0) return index;
-    return usual;
-}
-#define CHOOSE(word, usual, ...) choose(word, (const char *const[]){ __VA_ARGS__ }, (int)(sizeof (const char *const[]){ __VA_ARGS__ } / sizeof(char *)), (int)(usual))
 
 static void setSides(Length *sides, const char *value, double fontSize) {
     char *words[WORD_LIMIT];
@@ -1376,6 +1391,22 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyFontSize: setFontSize(&style->font, value, &around->font); break;
     case PropertyFontWeight: style->font.weight = weightFor(value, around->font.weight); break;
     case PropertyTextWrap: case PropertyTextWrapStyle: style->isBalanced = strstr(value, "balance") != NULL; if (strstr(value, "nowrap")) style->whiteSpace = SpaceNoWrap; else if (strcmp(value, "wrap") == 0 && style->whiteSpace == SpaceNoWrap) style->whiteSpace = SpaceNormal; break;
+    case PropertyTextFillColor: style->hasFillColor = readColor(value, &style->fillColor); break;
+    case PropertyTableLayout: style->hasFixedTable = strcmp(value, "fixed") == 0; break;
+    case PropertyContainerType: style->isContainer = isAmong(value, "inline-size size"); sheet.document->hasContainers |= style->isContainer; break;
+    case PropertyContainerName: style->containerName = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
+    case PropertyContainerProperty: {
+        const char *slash = strchr(value, '/');
+        size_t length = slash ? (size_t)(slash - value) : strlen(value);
+        while (length && isBlank(value[length - 1])) length--;
+        style->containerName = copyToPool(sheet.pool, value, length);
+        style->isContainer = slash && strstr(slash, "size") != NULL;
+        sheet.document->hasContainers |= style->isContainer;
+        break;
+    }
+    case PropertyNumericFont: if (strstr(value, "tabular-nums")) style->font.scale |= FONT_TABULAR; else style->font.scale &= ~(unsigned)FONT_TABULAR; break;
+    case PropertyOverflowWrap: case PropertyWordWrap: if (style->breaksWords < 3) style->breaksWords = strcmp(value, "anywhere") == 0 ? 2 : strcmp(value, "break-word") == 0; break;
+    case PropertyWordBreak: style->breaksWords = strcmp(value, "break-all") == 0 ? 3 : strcmp(value, "break-word") == 0 ? 2 : style->breaksWords == 3 ? 0 : style->breaksWords; break;
     case PropertyDirection: style->isRightToLeft = strcmp(value, "rtl") == 0; break;
     case PropertyFontStyle: style->font.isItalic = strncmp(value, "normal", 6) != 0; break;
     case PropertyFontFamily: setFamily(&style->font, value); break;
@@ -1435,6 +1466,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyMinHeight: readLength(value, size, &style->leastHeight); break;
     case PropertyMaxHeight: readLength(value, size, &style->mostHeight); break;
     case PropertyBoxSizing: style->isBorderBox = strcmp(value, "border-box") == 0; break;
+    case PropertyOverflowX: style->cutsAcross = strcmp(value, "visible") != 0; break;
     case PropertyOverflow: case PropertyOverflowY: {
         const char *last = strrchr(value, ' ');     // the second is that of what is too high
         last = last ? last + 1 : value;
@@ -1732,6 +1764,7 @@ static void addRules(const char *from, const char *end, Declaration *declaration
         rule->declarations = declarations;
         rule->weight = one->weight + (sheet.isUsual ? 0 : 0x1000000);
         rule->source = sheet.source;
+        rule->condition = sheet.condition;
         rule->number = sheet.ruleCount++;
         addMentions(selector, key, selector, REACHES_OWN);
         noteNeeded(rule);
@@ -1817,7 +1850,19 @@ static void readSheet(const char *from, const char *end, int depth) {
             int isMedia = strncmp(from, "@media", 6) == 0, isSupports = strncmp(from, "@supports", 9) == 0, isLayer = strncmp(from, "@layer", 6) == 0;
             const char *condition = from + 9;
             if (isSupports) while (condition < open && isBlank(*condition)) condition++;
-            if (strncmp(from, "@font-face", 10) == 0 && !sheet.isUsual) readFontFace(inside, last);
+            if (strncmp(from, "@container", 10) == 0 && depth < 16) {
+                const char *text = skipBlanks(from + 10, open), *to = text;
+                Condition *condition = take(sizeof *condition);
+                while (to < open && !isBlank(*to) && *to != '(') to++;
+                int isNamed = *text != '(' && *to != '(' && !isAmong(smallCopy(text, to), "not");
+                *condition = (Condition){ .name = isNamed ? copyToPool(sheet.pool, text, (size_t)(to - text)) : NULL, .outer = sheet.condition };
+                if (isNamed) text = skipBlanks(to, open);
+                condition->text = copyToPool(sheet.pool, text, (size_t)(open - text));
+                const Condition *outer = sheet.condition;
+                sheet.condition = condition;
+                readSheet(inside, last, depth + 1);
+                sheet.condition = outer;
+            } else if (strncmp(from, "@font-face", 10) == 0 && !sheet.isUsual) readFontFace(inside, last);
             else if (depth < 16 && (isLayer || (isMedia && mediaHolds(from + 6, open)) || (isSupports && strncmp(condition, "not", 3) != 0))) readSheet(inside, last, depth + 1);
         } else {
             // Rules inside a rule are left out of it.
@@ -1850,6 +1895,37 @@ static int compareFound(const void *left, const void *right) {
     return one->place < other->place ? -1 : 1;
 }
 
+static int isNamedSo(const char *names, const char *name) {
+    size_t length = strlen(name);
+    for (const char *at = names; at && (at = strstr(at, name)); at += length) if ((at == names || isBlank(at[-1])) && (!at[length] || isBlank(at[length]))) return 1;
+    return 0;
+}
+
+// The element a size in it goes by; NULL: the window.
+static const Node *containerOf(const Node *node, int isGenerated, const char *name) {
+    for (const Node *around = isGenerated ? node : node ? node->parent : NULL; around; around = around->parent)
+        if (around->style && around->style->isContainer && (!name || (around->style->containerName && isNamedSo(around->style->containerName, name)))) return around;
+    return NULL;
+}
+
+static int conditionHolds(const Condition *asked, const Node *node, int isGenerated) {
+    for (; asked; asked = asked->outer) {
+        Condition *condition = (Condition *)asked;
+        const Node *container = containerOf(node, isGenerated, condition->name);
+        if (!container) return 0;
+        double width = container->roomWidth > 0 ? container->roomWidth : sheet.width, height = container->roomHeight > 0 ? container->roomHeight : sheet.height;
+        if (condition->node != container || condition->width != width || condition->height != height) {
+            double windowWidth = sheet.width, windowHeight = sheet.height;
+            sheet.width = width; sheet.height = height;
+            condition->holds = mediaHolds(condition->text, condition->text + strlen(condition->text));
+            sheet.width = windowWidth; sheet.height = windowHeight;
+            condition->node = container; condition->width = width; condition->height = height;
+        }
+        if (!condition->holds) return 0;
+    }
+    return 1;
+}
+
 // Those in the list that are for elements with this name, class or id.
 static void findRules(const Node *node, const Rule *rule, const char *key, int generated) {
     for (; rule; rule = rule->next) {
@@ -1857,6 +1933,7 @@ static void findRules(const Node *node, const Rule *rule, const char *key, int g
         int isInside = 1;
         for (int index = 0; index < rule->neededCount; index++) isInside &= node->around[rule->needed[index] >> 5] >> (rule->needed[index] & 31) & 1;
         if (!isInside || (generated && rule->selector->generated != generated) || !matches(node, rule->selector)) continue;
+        if (rule->condition && !conditionHolds(rule->condition, node, generated)) continue;
         if (rule->selector->generated == generated) addFound(rule->declarations, rule->weight, rule->source ? (int64_t)rule->source->position << 32 | rule->number : rule->number);
         else foundGenerated |= rule->selector->generated;
     }
@@ -2032,6 +2109,7 @@ static Style *makeStyle(const Style *around) {
     }
     if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) { if (!style->hasOwnLines) style->decoration = 0; }
     if (style->hasOwnLines && style->decoration && !style->ruling.hasColor) { style->ruling.hasColor = 1; style->ruling.color = style->color; }
+    if (style->cutsAcross && !style->overflow) style->overflow = OVERFLOW_HIDDEN;      // one way alone is not possible
     if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
     return style;
 }
@@ -2085,6 +2163,7 @@ static const char *readContent(const char *value, const Node *node) {
 // What the sheets put before (0) or after (1) the contents of an element.
 static void generate(Node *node, int which) {
     findAllRules(node, which + 1);
+    sheet.isGenerated = 1;
     Style *style = makeStyle(node->style);
     const char *text = readContent(style->content, node);
     if (!text || style->display == DisplayNone) return;
@@ -2103,6 +2182,8 @@ static void generate(Node *node, int which) {
 static void styleElement(Node *node, const Style *around) {
     const char *own = attributeOf(node, "style");
     foundGenerated = 0;
+    sheet.subject = node;
+    sheet.isGenerated = 0;
     findAllRules(node, 0);
     int count = foundCount;
     addHints(node);

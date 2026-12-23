@@ -310,13 +310,13 @@ static void paintRing(const Page *page, double scroll, const Picture *picture) {
         while (node && node != page->focus) node = node->parent;
         if (!node) continue;
         double upper = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, lower = item->kind == ItemText ? item->y + descentOf(&item->style->font) : item->y + item->height;
-        double shift = item->isFixed ? 0 : scroll;
+        double shift = scrollFor(item, scroll);
         if (item->x < left) left = item->x;
         if (item->x + item->width > right) right = item->x + item->width;
         if (upper - shift < top) top = upper - shift;
         if (lower - shift > bottom) bottom = lower - shift;
     }
-    if (box) { left = box->x; right = box->x + box->width; top = box->y - (box->isFixed ? 0 : scroll); bottom = top + box->height; }
+    if (box) { left = box->x; right = box->x + box->width; top = box->y - scrollFor(box, scroll); bottom = top + box->height; }
     if (right <= left || bottom <= top) return;
     double radius = box ? pixelsOf(box->style->radius[0], box->width) + 2 : 4;
     openWindow();
@@ -411,7 +411,7 @@ static void paintRule(const Item *item, double y, double thick, int makesRoom, i
 
 static void paintText(const Item *item, double scroll, const Picture *picture) {
     const Style *style = item->style;
-    uint32_t color = style->color;
+    uint32_t color = style->hasFillColor ? style->fillColor : style->color;
     int scale = picture->scale, baseline = pixelAt(item->y - scroll, scale);
     if (paintedPage->isSelected && item->number >= 0) paintSelection(item, baseline, picture);
     if (style->textShadows) paintTextShadows(item, baseline, picture);
@@ -430,19 +430,29 @@ static double reachOf(const Item *item) {
     return item->kind == ItemBox || item->kind == ItemInline ? shadowReach(item->style) : 0;
 }
 
+// Whether there is anything to see of a box; scripts have boxes made only to know where things are.
+static int isDrawn(const Style *style) {
+    if (style->background >> 24 || style->backdrop.count || style->shadows || style->filters[1] || style->outline.isShown) return 1;
+    for (int side = 0; side < 4; side++) if (style->borders[side].isShown && style->borders[side].width > 0) return 1;
+    return 0;
+}
+
 static int isSeen(const Item *item, double scroll, const Picture *picture) {
-    double reach = reachOf(item), top = item->isFixed ? 0 : scroll, height = (double)picture->height / picture->scale;
-    return item->kind <= ItemText && !item->style->isHidden && item->y - reach <= top + height && item->y + (item->kind == ItemText ? 0 : item->height) + reach >= top;
+    if (item->kind > ItemText || item->style->isHidden) return 0;
+    double reach = reachOf(item), y = item->y - scrollFor(item, scroll), one = 1.0 / picture->scale;
+    return y - reach <= bounds.bottom * one && y + (item->kind == ItemText ? 0 : item->height) + reach >= bounds.top * one
+        && item->x - item->lead - reach <= bounds.right * one && item->x + item->width + reach >= bounds.left * one;
 }
 
 static void paintItem(const Page *page, const Item *item, double scroll, const Picture *picture) {
-    double top = item->isFixed ? 0 : scroll;
+    double top = scrollFor(item, scroll);
     int scale = picture->scale;
+    if (item->kind == ItemBox && !isDrawn(item->style)) return;
     openWindow();
     if (item->clip) {
         int left = pixelAt(item->clip->left, scale), right = pixelAt(item->clip->right, scale), upper = pixelAt(item->clip->top - top, scale), lower = pixelAt(item->clip->bottom - top, scale);
-        if (left > 0) window.left = left;
-        if (upper > 0) window.top = upper;
+        if (left > window.left) window.left = left;
+        if (upper > window.top) window.top = upper;
         if (right < window.right) window.right = right;
         if (lower < window.bottom) window.bottom = lower;
     }
@@ -458,7 +468,7 @@ static int findArea(const Page *page, int first, int end, double more, double sc
     for (int index = first; index < end; index++) {
         const Item *item = &page->items[index];
         if (!isSeen(item, scroll, picture)) continue;
-        double reach = reachOf(item), y = item->y - (item->isFixed ? 0 : scroll);
+        double reach = reachOf(item), y = item->y - scrollFor(item, scroll);
         left = fmin(left, item->x - item->lead - reach);
         right = fmax(right, item->x + item->width + reach);
         top = fmin(top, y - reach);
@@ -497,7 +507,7 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
         }
         if (depth >= VEILS_WITHIN) { veil = paintItems(page, one->first, one->end, veil, depth + 1, scroll, picture); continue; }
         for (int place = one->first; one->node && place < one->end && !box; place++) if (page->items[place].node == one->node && page->items[place].kind <= ItemImage) box = &page->items[place];
-        double top = box && box->isFixed ? 0 : scroll;
+        double top = box ? scrollFor(box, scroll) : scroll;
         uint8_t *cover = box && hasCover(style) ? coverFor(box, top, picture, area) : NULL;
         if (filters) { // drawn on black and on white, which tells how much is seen through it
             Picture parts[2] = { partOf(picture, area), partOf(picture, area) };
@@ -544,18 +554,105 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
     return veil;
 }
 
-void paintPage(const Page *page, double scroll, const Picture *picture) {
+// All of the page that is in one part of the picture.
+static void paintPart(const Page *page, double scroll, const Picture *picture, Area area) {
     double height = (double)picture->height / picture->scale;
     int scale = picture->scale;
     paintedPage = page;
     if (page->document) useFonts(page->document);
-    bounds = (Area){ 0, 0, picture->width, picture->height };
+    bounds = area;
     openWindow();
     fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
     if (page->backdrop) paintBackdrop(page->backdrop, 0, -scroll, (double)picture->width / scale, page->height > height ? page->height : height, scroll, picture);
     paintItems(page, 0, page->count, 0, 0, scroll, picture);
     if (page->focus && page->hasRing) paintRing(page, scroll, picture);
+}
+
+void paintPage(const Page *page, double scroll, const Picture *picture) { paintPart(page, scroll, picture, (Area){ 0, 0, picture->width, picture->height }); }
+
+// MARK: - After scrolling
+
+#define REGION_LIMIT 8
+typedef struct { Area list[REGION_LIMIT]; int count; } Regions;
+
+static void addRegion(Regions *regions, Area area, const Picture *picture) {
+    if (area.left < 0) area.left = 0;
+    if (area.top < 0) area.top = 0;
+    if (area.right > picture->width) area.right = picture->width;
+    if (area.bottom > picture->height) area.bottom = picture->height;
+    if (area.left >= area.right || area.top >= area.bottom) return;
+    for (int index = 0; index < regions->count; index++) {
+        Area *one = &regions->list[index];
+        if (regions->count < REGION_LIMIT && (area.left > one->right || area.right < one->left || area.top > one->bottom || area.bottom < one->top)) continue;
+        if (area.left < one->left) one->left = area.left;
+        if (area.top < one->top) one->top = area.top;
+        if (area.right > one->right) one->right = area.right;
+        if (area.bottom > one->bottom) one->bottom = area.bottom;
+        return;
+    }
+    regions->list[regions->count++] = area;
+}
+
+static Area largerBy(Area area, int more, const Picture *picture) {
+    area.left = area.left > more ? area.left - more : 0; area.top = area.top > more ? area.top - more : 0;
+    area.right = area.right + more < picture->width ? area.right + more : picture->width; area.bottom = area.bottom + more < picture->height ? area.bottom + more : picture->height;
+    return area;
+}
+
+// How far around a part things matter to it, as something in it is blurred.
+static int blurReach(const Page *page, double scroll, const Picture *picture, Area area) {
+    double most = 0;
+    bounds = area;
+    for (int index = 0; index < page->count; index++) {
+        const Item *item = &page->items[index];
+        if (item->kind > ItemImage || (!item->style->filters[0] && !item->style->filters[1])) continue;
+        double reach = fmax(filterReach(item->style->filters[0]), filterReach(item->style->filters[1]));
+        if (reach > most && isSeen(item, scroll, picture)) most = reach;
+    }
+    return most > 0 ? pixelAt(most, picture->scale) + 1 : 0;
+}
+
+void paintScrolled(const Page *page, double before, double scroll, const Picture *picture) {
+    int scale = picture->scale, distance = pixelAt(scroll - before, scale), width = picture->width, height = picture->height, away = distance < 0 ? -distance : distance;
+    Regions regions = { .count = 0 };
+    Area all = { 0, 0, width, height };
+    if (away >= height * 3 / 4) { paintPage(page, scroll, picture); return; }
+    // What comes into sight. What was blurred beside it did not know yet what comes.
+    int reach = blurReach(page, scroll, picture, all);
+    if (distance) addRegion(&regions, distance > 0 ? (Area){ 0, height - away - reach, width, height } : (Area){ 0, 0, width, away + reach }, picture);
+    // The mark of how far it was scrolled.
+    Scroller old = scrollerOf(page, before, (double)height / scale);
+    if (old.height > 0) addRegion(&regions, (Area){ width - 10 * scale, pixelAt(old.top, scale) - distance, width, pixelAt(old.top + old.height, scale) - distance }, picture);
+    // What does not go along: where it is, and where it has been taken to.
+    bounds = all;
+    for (int index = 0, veil = 0; index < page->count; index++) {
+        const Item *item = &page->items[index];
+        while (veil < page->veilCount && page->veils[veil].first < index) veil++;
+        if (veil < page->veilCount && page->veils[veil].first == index && page->veils[veil].opacity <= 0) { index = page->veils[veil].end - 1; continue; }
+        if ((!item->isFixed && !item->stick) || item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) continue;
+        double old_ = item->y - scrollFor(item, before) - (scroll - before), now = item->y - scrollFor(item, scroll), more = reachOf(item) + filterReach(item->style->filters[0]), tall = item->kind == ItemText ? 0 : item->height;
+        if (fabs(old_ - now) < 0.001) continue;
+        for (int time = 0; time < 2; time++) {
+            double y = time ? now : old_;
+            addRegion(&regions, (Area){ pixelAt(item->x - item->lead - more, scale) - 1, pixelAt(y - more, scale) - 1, pixelAt(item->x + item->width + more, scale) + 1, pixelAt(y + tall + more, scale) + 1 }, picture);
+        }
+    }
+    double work = 0;
+    for (int index = 0; index < regions.count; index++) { Area more = largerBy(regions.list[index], reach, picture); work += (double)(more.right - more.left) * (more.bottom - more.top); }
+    if (work > 0.8 * width * height) { paintPage(page, scroll, picture); return; }
+    size_t rowSize = (size_t)width * 4;
+    if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
+    else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
+    for (int index = 0; index < regions.count; index++) {
+        Area area = regions.list[index], more = largerBy(area, reach, picture);
+        Picture part = reach ? partOf(picture, more) : *picture;
+        if (!part.pixels) { paintPage(page, scroll, picture); return; }
+        paintPart(page, scroll, &part, more);
+        if (!reach) continue;
+        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+        freePart(&part, more);
+    }
 }
 
 Scroller scrollerOf(const Page *page, double scroll, double height) {

@@ -102,9 +102,11 @@ typedef struct Node {
     double top;                     // where it is on the page, once laid out; negative: not known
     enum { NotMeasured, IsMeasured, BeingMeasured } measured;
     double least, most;             // how wide it must be, and would like to be, with its margins
+    double roomWidth, roomHeight;   // of a container, after the last layout; 0: not known
     double knownHeight;             // of its contents, for heights in percent; negative: not known
     struct Node *wrapper;           // around a text that stands on its own
     struct Clip *clip;              // what is in it is not seen outside of this
+    const struct Stick *stick;      // how it stays in sight, or NULL
     int layer;                      // what it is drawn with
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
@@ -180,6 +182,7 @@ typedef struct Document {
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
     WebFont *fonts;
+    int hasContainers;              // something goes by the size of an element
     int isOld;                      // it does not say it is HTML; some things are as they once were
     unsigned fontChange;            // counts how often there were others
     Image *drawings;                // of the <svg> elements in it
@@ -317,10 +320,14 @@ void freeJar(Jar *jar);
 // MARK: Styles (Css.c)
 
 // So many pixels and so much of the room there is, together.
-typedef struct { double pixels, percent; int isAuto; } Length;
+typedef struct { double pixels, percent; int isAuto; } Length;     // isAuto: 1, or as wide as what is in it
+#define AUTO_MOST 2                 // would like to be
+#define AUTO_LEAST 3                // must be
+#define AUTO_FIT 4                  // would like to be, if there is room
 typedef struct { double size; int weight, isItalic, family; unsigned scale; } FontChoice;     // family: of familyNumber
 #define FONT_EXACT 1                // scale: its size was said in pixels
 #define FONT_SMALL 2                // it is smaller as it is the usual one for programs
+#define FONT_TABULAR 4              // all digits are as wide as each other
 #define FAMILY_SYSTEM 1
 #define FAMILY_FIXED 2
 enum LineKind { LineSolid, LineDashed, LineDotted, LineDouble, LineGroove, LineRidge, LineInset, LineOutset, LineWavy };
@@ -433,6 +440,9 @@ typedef struct Style {
     Ruling ruling;
     double wordSpacing;
     int isRightToLeft;
+    uint32_t fillColor;             // of letters, instead of `color`
+    int hasFillColor;
+    int breaksWords;                // 1: where one is too long for a line, 2: and they need no more room than a letter, 3: anywhere
     int isBalanced;                 // its lines are about as long as each other
     Customs *customs;
     int alignsBlocks;               // textAlign is for blocks too, as in <center>
@@ -464,13 +474,16 @@ typedef struct Style {
     Edge borders[4];
     Length radius[4], radiusDown[4];    // left above, right above, right below, left below; across and down
     Length width, height, leastWidth, mostWidth, leastHeight, mostHeight;   // auto: no limit
-    int isBorderBox, overflow;
+    int isBorderBox, overflow, cutsAcross;      // cutsAcross: overflow-x
     double opacity;
     int hasOwnLook;                 // appearance: none; no marks are drawn in it
     enum Inside inside;
     enum FloatSide floating;
     unsigned clear;
     int hasLevel, level;            // z-index
+    int hasFixedTable;              // table-layout: fixed; only the first row says how wide columns are
+    int isContainer;                // sizes in it can go by its own: container-type
+    const char *containerName;      // or NULL
     int isIsolated;                 // the levels of what is in it are only for there
     int isPassed;                   // pointer-events: none; clicks go to what is behind it
     Length shift[2];                // transform: translate, in percent of its own size
@@ -559,6 +572,9 @@ enum ItemKind {
     ItemClip            // the part of the page an element with overflow: hidden may show things in
 };
 typedef struct Clip { double left, top, right, bottom; } Clip;
+// What stays in sight when the page scrolls on (position: sticky): from where it is so far below the
+// window's upper end, for as long as there is room in what it is in.
+typedef struct Stick { double top, y, room; } Stick;
 typedef struct Item {
     enum ItemKind kind;
     double x, y, width, height;     // of a text y is its baseline
@@ -570,6 +586,7 @@ typedef struct Item {
     int isCutLeft, isCutRight;      // it goes on in the line before, or after
     int isPending;                  // an aside that waits for the block it is placed in
     int isFixed;                    // it is placed in the window and does not scroll
+    const struct Stick *stick;      // or it stops scrolling for a while; NULL: it does not
     int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
@@ -592,6 +609,13 @@ typedef struct Page {
 typedef struct TextPlace TextPlace;
 
 void layOutDocument(Document *document, double width, double height, Page *page);    // of the window
+// How far the page is scrolled for this item, whose y is that on the page.
+static inline double scrollFor(const Item *item, double scroll) {
+    if (item->isFixed) return 0;
+    if (!item->stick) return scroll;
+    double shift = scroll + item->stick->top - item->stick->y;
+    return scroll - (shift < 0 ? 0 : shift > item->stick->room ? item->stick->room : shift);
+}
 void freePage(Page *page);
 Node *nodeAt(const Page *page, double x, double y, double scroll);  // what is drawn there last, or NULL; y is that on the page
 
@@ -627,6 +651,8 @@ void moveChoice(ChoiceList *list, int rows);
 // MARK: Drawing (Paint.c)
 
 typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; } Picture;   // size in pixels
+// The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
+void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
 void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
 // The mark at the right that shows how far down the picture is; nothing when all of the page is in it.
 #define SCROLLER_WIDTH 12

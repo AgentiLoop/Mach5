@@ -666,6 +666,40 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(at(550, 50), 0xFFFFFF); XCTAssertGreaterThan(at(550, 2) >> 16, 0xF0); XCTAssertGreaterThan(at(550, 97) & 255, 0xF0)
     }
 
+    /// Scrolling moves what is drawn already; the result has to be what drawing all of it gives, also
+    /// with a bar that stays in sight, something fixed and something blurred.
+    func testScrollingGivesTheSamePicture() {
+        let page = LaidOut("""
+            <body style='margin:0;background:#fff'><style>p{height:70px;margin:0;border-bottom:3px solid #888}p:nth-child(odd){background:#fc8}</style><div style='height:50px;background:#8cf'></div>
+            <div style='position:sticky;top:10px;height:30px;background:#f00;z-index:2'>bar</div><div style='position:fixed;right:5px;bottom:5px;width:40px;height:40px;background:#00f'></div>
+            """ + String(repeating: "<p>Some text here</p>", count: 40) + "<div style='height:90px;backdrop-filter:blur(4px)'>x</div>")
+        let width = 600, height = 300
+        var moved = [UInt32](repeating: 0, count: width * height), whole = moved
+        func draw(_ pixels: inout [UInt32], _ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        var before = 0.0
+        draw(&moved) { paintPage(&page.page, 0, $0) }
+        for step in [40.0, 25, 300, -7, 90, -200, 2000, 60, -30, 0] {
+            let place = max(0, min(before + step, Double(Int(page.page.height)) - Double(height)))
+            draw(&moved) { paintScrolled(&page.page, before, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            draw(&whole) { paintPage(&page.page, place, $0); paintScroller(scrollerOf(&page.page, place, Double(height)), $0) }
+            XCTAssertEqual(zip(moved, whole).filter { $0 != $1 }.count, 0, "at \(place)")
+            if place > 40 { XCTAssertEqual(UInt32(bigEndian: whole[600 * 20 + 300]) & 0xFFFFFF, 0xFF0000, "the bar is not there at \(place)") }
+            before = place
+        }
+    }
+
+    func testSizesByContainersAndFixedTables() throws {
+        try check("*{margin:0;padding:0;box-sizing:border-box}td{padding:5px}", """
+            <div style="width:300px;container-type:inline-size"><div id=a class=half style="height:10cqw"></div><style>.half{width:50cqw}@container (max-width:400px){#b{width:77px}}@container (min-width:400px){#b{width:99px}}#b,#c{height:9px}#c{width:max-content}</style><div id=b></div></div>
+            <div style="display:flex"><div id=d style="margin:0 auto"><div style="display:grid;grid-template-columns:repeat(2,1fr);max-width:900px"><i style="width:100px;height:5px;display:block"></i><i style="width:40px;height:5px;display:block"></i></div></div></div>
+            <table style="table-layout:fixed;width:400px;border-collapse:collapse"><tr><td id=e style="width:100px;height:20px"><td id=f style="width:30%"><td id=g></table>
+            """, ["a": [0, 0, 150, 30], "b": [0, 30, 77, 9], "d": [300, 39, 200, 5], "e": [0, 44, 100, 20], "f": [100, 44, 120, 20], "g": [220, 44, 180, 20]])
+        let page = LaidOut("<p style='color:#f00;-webkit-text-fill-color:#00ff00;font-size:60px;margin:0'>\u{25A0}</p>")
+        XCTAssertTrue(page.picture(height: 100).contains(0xFF00FF00)); XCTAssertFalse(page.picture(height: 100).contains(0xFFFF0000))
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.
