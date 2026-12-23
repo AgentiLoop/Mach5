@@ -2,11 +2,12 @@
 // it may take as long as the numbers make it.
 #include <string.h>
 #include "Cryptography.h"
+#include "LongNumbers.h"
 
 // MARK: - Large numbers, words of 32 bits, the lowest first
 
 #define MOST_WORDS 128      // 4096 bits
-typedef struct { int count; uint32_t words[MOST_WORDS], inverse, square[MOST_WORDS]; } Modulus;    // odd; -1/words[0] modulo 2^32; R^2 modulo it, R being 2^(32 count)
+typedef struct { int count, isCurve; uint32_t words[MOST_WORDS], inverse, square[MOST_WORDS]; } Modulus;    // odd; isCurve: the prime of the curve of that size; -1/words[0] modulo 2^32; R^2 modulo it, R being 2^(32 count)
 
 static int readNumber(uint32_t *words, int count, const uint8_t *bytes, size_t length) { // whether it fits
     while (length && !*bytes) { bytes++; length--; }
@@ -40,39 +41,80 @@ static uint32_t subtractNumbers(uint32_t *result, const uint32_t *a, const uint3
 static void addModulo(uint32_t *result, const uint32_t *a, const uint32_t *b, const Modulus *m) { if (addNumbers(result, a, b, m->count) || compareNumbers(result, m->words, m->count) >= 0) subtractNumbers(result, result, m->words, m->count); }
 static void subtractModulo(uint32_t *result, const uint32_t *a, const uint32_t *b, const Modulus *m) { if (subtractNumbers(result, a, b, m->count)) addNumbers(result, result, m->words, m->count); }
 
-// a times b divided by R (Montgomery's way): numbers are kept multiplied by R.
-static void multiplyModulo(uint32_t *result, const uint32_t *a, const uint32_t *b, const Modulus *m) {
-    uint32_t t[MOST_WORDS + 2] = { 0 };
+// A product divided by R (Montgomery's way): numbers are kept multiplied by R. So many times the
+// modulus is added that the lower half becomes zero.
+static uint32_t reduceAny(uint32_t *result, const uint32_t *product, const Modulus *m) {
+    uint32_t factors[MOST_WORDS];
+    Column sum = { 0, 0, 0 };
     int count = m->count;
-    for (int i = 0; i < count; i++) {
-        uint64_t sum = 0;
-        for (int j = 0; j < count; j++) { sum += (uint64_t)a[j] * b[i] + t[j]; t[j] = (uint32_t)sum; sum >>= 32; }
-        sum += t[count];
-        t[count] = (uint32_t)sum;
-        t[count + 1] = (uint32_t)(sum >> 32);
-        uint32_t factor = t[0] * m->inverse;
-        sum = ((uint64_t)factor * m->words[0] + t[0]) >> 32;
-        for (int j = 1; j < count; j++) { sum += (uint64_t)factor * m->words[j] + t[j]; t[j - 1] = (uint32_t)sum; sum >>= 32; }
-        sum += t[count];
-        t[count - 1] = (uint32_t)sum;
-        t[count] = t[count + 1] + (uint32_t)(sum >> 32);
+    for (int column = 0; column < 2 * count; column++) {
+        int isLow = column < count;
+        for (int index = isLow ? 0 : column - count + 1, end = isLow ? column : count; index < end; index++) addProduct(&sum, factors[index], m->words[column - index]);
+        addWord(&sum, product[column]);
+        if (isLow) { factors[column] = sum.low * m->inverse; addProduct(&sum, factors[column], m->words[0]); }
+        uint32_t word = nextColumn(&sum);
+        if (!isLow) result[column - count] = word;
     }
-    if (t[count] || compareNumbers(t, m->words, count) >= 0) subtractNumbers(t, t, m->words, count);
-    memcpy(result, t, (size_t)count * 4);
+    return sum.low;
+}
+
+// The primes of the curves are a few powers of two, so that times them is only adding and taking
+// away; and the factor of each column is the column itself.
+#define FACTOR(index) (column >= (index) && column - (index) < COUNT ? (int64_t)factors[column - (index)] : 0)
+static uint32_t reduceCurve256(uint32_t *result, const uint32_t *product) { // 2^256 - 2^224 + 2^192 + 2^96 - 1
+    enum { COUNT = 8 };
+    uint32_t factors[COUNT];
+    int64_t sum = 0;
+    #pragma clang loop unroll(full)
+    for (int column = 0; column < 2 * COUNT; column++) {
+        sum += (int64_t)product[column] + FACTOR(3) + FACTOR(6) - FACTOR(7) + FACTOR(8);
+        if (column < COUNT) factors[column] = (uint32_t)sum; else result[column - COUNT] = (uint32_t)sum;
+        sum >>= 32;     // the lowest word less the factor is zero
+    }
+    return (uint32_t)sum;
+}
+static uint32_t reduceCurve384(uint32_t *result, const uint32_t *product) { // 2^384 - 2^128 - 2^96 + 2^32 - 1
+    enum { COUNT = 12 };
+    uint32_t factors[COUNT];
+    int64_t sum = 0;
+    #pragma clang loop unroll(full)
+    for (int column = 0; column < 2 * COUNT; column++) {
+        sum += (int64_t)product[column] + FACTOR(1) - FACTOR(3) - FACTOR(4) + FACTOR(12);
+        if (column < COUNT) factors[column] = (uint32_t)sum; else result[column - COUNT] = (uint32_t)sum;
+        sum >>= 32;
+    }
+    return (uint32_t)sum;
+}
+
+static void multiplyModulo(uint32_t *result, const uint32_t *a, const uint32_t *b, const Modulus *m) {
+    uint32_t product[2 * MOST_WORDS], over;
+    int count = m->count;
+    if (count == 8) { if (a == b) squareWords8(product, a); else multiplyWords8(product, a, b); }
+    else if (count == 12) { if (a == b) squareWords12(product, a); else multiplyWords12(product, a, b); }
+    else if (a == b) squareWords(product, a, count);
+    else multiplyWords(product, a, b, count);
+    over = !m->isCurve ? reduceAny(result, product, m) : count == 8 ? reduceCurve256(result, product) : reduceCurve384(result, product);
+    if (over || compareNumbers(result, m->words, count) >= 0) subtractNumbers(result, result, m->words, count);
 }
 
 static int prepareModulus(Modulus *m, const uint8_t *bytes, size_t length) {
     while (length && !*bytes) { bytes++; length--; }
     m->count = (int)((length + 3) / 4);
+    m->isCurve = 0;
     if (!length || m->count > MOST_WORDS || !(bytes[length - 1] & 1) || (length == 1 && *bytes == 1)) return 0;
     readNumber(m->words, m->count, bytes, length);
     uint32_t inverse = 1;
     for (int round = 0; round < 5; round++) inverse *= 2 - m->words[0] * inverse;
     m->inverse = 0 - inverse;
-    // 1 doubled 64 * count times, taking the modulus away whenever it fits.
+    // R modulo it: the highest bit it has doubled until it is R. Then R times 2 to some power, which
+    // every squaring, dividing by R as it does, makes R times 2 to twice that power, up to R times R.
+    int top = 32 * m->count - 1, power = 32 * m->count, squarings = 0;
+    while (!(m->words[top / 32] >> top % 32 & 1)) top--;
     memset(m->square, 0, sizeof m->square);
-    m->square[0] = 1;
-    for (int bit = 0; bit < 64 * m->count; bit++) addModulo(m->square, m->square, m->square, m);
+    m->square[top / 32] = 1u << top % 32;
+    for (; power % 2 == 0; power /= 2) squarings++;
+    for (int bit = top; bit < 32 * m->count + power; bit++) addModulo(m->square, m->square, m->square, m);
+    while (squarings--) multiplyModulo(m->square, m->square, m->square, m);
     return 1;
 }
 
@@ -87,6 +129,7 @@ static void raiseModulo(uint32_t *result, const uint32_t *a, const uint32_t *exp
     uint32_t base[MOST_WORDS], one[MOST_WORDS] = { 1 }, power[MOST_WORDS];
     memcpy(base, a, (size_t)m->count * 4);
     enter(power, one, m);
+    while (bitCount && !(exponent[(bitCount - 1) / 32] >> (bitCount - 1) % 32 & 1)) bitCount--;
     for (int bit = bitCount - 1; bit >= 0; bit--) {
         multiplyModulo(power, power, power, m);
         if (exponent[bit / 32] >> bit % 32 & 1) multiplyModulo(power, power, base, m);
@@ -244,63 +287,139 @@ static void addPoints(Point *result, const Point *a, const Point *b, const Modul
     subtractModulo(result->y, t, s1, m);
 }
 
-// One divided by it, as its power of the prime less two.
+static void halve(uint32_t *a, uint32_t over, int count) { for (int index = 0; index < count; index++) a[index] = a[index] >> 1 | (index + 1 < count ? a[index + 1] : over) << 31; }
+
+// One divided by it modulo a prime, by Euclid's way in halves. Neither number is in Montgomery's form.
 static void invertModulo(uint32_t *result, const uint32_t *a, const Modulus *m) {
-    uint32_t exponent[CURVE_WORDS], two[CURVE_WORDS] = { 2 };
-    subtractNumbers(exponent, m->words, two, m->count);
-    raiseModulo(result, a, exponent, 32 * m->count, m);
+    uint32_t rest[2][CURVE_WORDS], factor[2][CURVE_WORDS] = { { 1 }, { 0 } };
+    int count = m->count;
+    memcpy(rest[0], a, (size_t)count * 4);
+    memcpy(rest[1], m->words, (size_t)count * 4);
+    while (!isZero(rest[0], count)) {
+        for (int which = 0; which < 2; which++) while (!(rest[which][0] & 1)) {
+            halve(rest[which], 0, count);
+            halve(factor[which], factor[which][0] & 1 ? addNumbers(factor[which], factor[which], m->words, count) : 0, count);
+        }
+        int larger = compareNumbers(rest[0], rest[1], count) < 0;
+        subtractNumbers(rest[larger], rest[larger], rest[!larger], count);
+        subtractModulo(factor[larger], factor[larger], factor[!larger], m);
+    }
+    memcpy(result, factor[1], (size_t)count * 4);
+}
+
+// A number as few digits, each 0 or odd and between -15 and 15, so that only odd multiples of a point are added.
+#define ODD_MULTIPLES 8
+static int findDigits(int8_t *digits, const uint32_t *number, int count) {
+    uint32_t rest[CURVE_WORDS + 1] = { 0 };
+    int length = 0;
+    memcpy(rest, number, (size_t)count * 4);
+    for (; !isZero(rest, count + 1); length++) {
+        int digit = 0;
+        if (rest[0] & 1) {
+            uint32_t change[CURVE_WORDS + 1] = { 0 };
+            digit = rest[0] & 31;
+            if (digit > 15) digit -= 32;
+            change[0] = (uint32_t)(digit < 0 ? -digit : digit);
+            if (digit < 0) addNumbers(rest, rest, change, count + 1); else subtractNumbers(rest, rest, change, count + 1);
+        }
+        digits[length] = (int8_t)digit;
+        halve(rest, 0, count + 1);
+    }
+    return length;
+}
+
+static void findMultiples(Point multiples[ODD_MULTIPLES], const Point *point, const Modulus *m) { // 1, 3, 5... times
+    Point twice;
+    doublePoint(&twice, point, m);
+    multiples[0] = *point;
+    for (int index = 1; index < ODD_MULTIPLES; index++) addPoints(&multiples[index], &multiples[index - 1], &twice, m);
+}
+
+static void addMultiple(Point *sum, const Point multiples[ODD_MULTIPLES], int digit, const Modulus *m) {
+    if (!digit) return;
+    Point point = multiples[(digit < 0 ? -digit : digit) / 2];
+    static const uint32_t zero[CURVE_WORDS];
+    if (digit < 0) subtractModulo(point.y, zero, point.y, m);
+    addPoints(sum, sum, &point, m);
+}
+
+// What is always the same for a curve is found once.
+typedef struct { int isReady; Modulus p, n; uint32_t b[CURVE_WORDS], one[CURVE_WORDS]; Point base[ODD_MULTIPLES]; } Curve;
+
+static const Curve *findCurve(size_t size) {
+    static Curve curves[2];
+    Curve *curve = &curves[size == 48];
+    const CurveNumbers *numbers = size == 32 ? &curve256 : &curve384;
+    if (curve->isReady) return curve;
+    int count = (int)size / 4;
+    uint32_t one[CURVE_WORDS] = { 1 };
+    Point base;
+    prepareModulus(&curve->p, numbers->p, size);
+    prepareModulus(&curve->n, numbers->n, size);
+    curve->p.isCurve = 1;
+    memset(&base, 0, sizeof base);
+    readNumber(base.x, count, numbers->x, size);
+    readNumber(base.y, count, numbers->y, size);
+    readNumber(curve->b, count, numbers->b, size);
+    enter(base.x, base.x, &curve->p);
+    enter(base.y, base.y, &curve->p);
+    enter(curve->b, curve->b, &curve->p);
+    enter(curve->one, one, &curve->p);
+    memcpy(base.z, curve->one, sizeof base.z);
+    findMultiples(curve->base, &base, &curve->p);
+    curve->isReady = 1;
+    return curve;
 }
 
 int isSignedWithCurve(size_t size, const uint8_t *point, const uint8_t *hash, size_t hashLength, const uint8_t *rBytes, size_t rLength, const uint8_t *sBytes, size_t sLength) {
-    static Modulus p, n;
-    const CurveNumbers *curve = size == 32 ? &curve256 : &curve384;
     int count = (int)size / 4;
-    uint32_t r[CURVE_WORDS], s[CURVE_WORDS], number[CURVE_WORDS], first[CURVE_WORDS], second[CURVE_WORDS], one[CURVE_WORDS] = { 1 };
-    uint32_t left[CURVE_WORDS], right[CURVE_WORDS], b[CURVE_WORDS];
-    Point base, key, both, sum;
+    uint32_t r[CURVE_WORDS], s[CURVE_WORDS], number[CURVE_WORDS], first[CURVE_WORDS], second[CURVE_WORDS], left[CURVE_WORDS], right[CURVE_WORDS];
+    int8_t digits[2][32 * CURVE_WORDS + 2] = { { 0 } };
+    Point key, sum, multiples[ODD_MULTIPLES];
     if ((size != 32 && size != 48) || point[0] != 4) return 0;
-    prepareModulus(&p, curve->p, size);
-    prepareModulus(&n, curve->n, size);
+    const Curve *curve = findCurve(size);
+    const Modulus *p = &curve->p, *n = &curve->n;
     if (!readNumber(r, count, rBytes, rLength) || !readNumber(s, count, sBytes, sLength)) return 0;
-    if (isZero(r, count) || isZero(s, count) || compareNumbers(r, n.words, count) >= 0 || compareNumbers(s, n.words, count) >= 0) return 0;
-    memset(&base, 0, sizeof base);
+    if (isZero(r, count) || isZero(s, count) || compareNumbers(r, n->words, count) >= 0 || compareNumbers(s, n->words, count) >= 0) return 0;
     memset(&key, 0, sizeof key);
     readNumber(key.x, count, point + 1, size);
     readNumber(key.y, count, point + 1 + size, size);
-    if (compareNumbers(key.x, p.words, count) >= 0 || compareNumbers(key.y, p.words, count) >= 0) return 0;
-    readNumber(base.x, count, curve->x, size);
-    readNumber(base.y, count, curve->y, size);
-    readNumber(b, count, curve->b, size);
-    uint32_t *all[] = { key.x, key.y, base.x, base.y, b };
-    for (int index = 0; index < 5; index++) enter(all[index], all[index], &p);
-    enter(key.z, one, &p);
-    memcpy(base.z, key.z, sizeof base.z);
+    if (compareNumbers(key.x, p->words, count) >= 0 || compareNumbers(key.y, p->words, count) >= 0) return 0;
+    enter(key.x, key.x, p);
+    enter(key.y, key.y, p);
+    memcpy(key.z, curve->one, sizeof key.z);
     // Only a point of the curve is a key.
-    multiplyModulo(left, key.y, key.y, &p);
-    multiplyModulo(right, key.x, key.x, &p);
-    for (int round = 0; round < 3; round++) subtractModulo(right, right, key.z, &p);
-    multiplyModulo(right, right, key.x, &p);
-    addModulo(right, right, b, &p);
+    multiplyModulo(left, key.y, key.y, p);
+    multiplyModulo(right, key.x, key.x, p);
+    for (int round = 0; round < 3; round++) subtractModulo(right, right, key.z, p);
+    multiplyModulo(right, right, key.x, p);
+    addModulo(right, right, curve->b, p);
     if (compareNumbers(left, right, count) != 0) return 0;
 
     readNumber(number, count, hash, hashLength < size ? hashLength : size);
-    if (compareNumbers(number, n.words, count) >= 0) subtractNumbers(number, number, n.words, count);
-    enter(s, s, &n);
-    invertModulo(s, s, &n);
-    multiplyModulo(first, number, s, &n);       // one factor is in Montgomery's form and the other is not: the result is not
-    multiplyModulo(second, r, s, &n);
-    addPoints(&both, &base, &key, &p);
+    if (compareNumbers(number, n->words, count) >= 0) subtractNumbers(number, number, n->words, count);
+    invertModulo(s, s, n);
+    enter(s, s, n);
+    multiplyModulo(first, number, s, n);        // one factor is in Montgomery's form and the other is not: the result is not
+    multiplyModulo(second, r, s, n);
+    findMultiples(multiples, &key, p);
+    int length = findDigits(digits[0], first, count), other = findDigits(digits[1], second, count);
+    if (other > length) length = other;
     memset(&sum, 0, sizeof sum);
-    for (int bit = 32 * count - 1; bit >= 0; bit--) {
-        int takes = (int)(first[bit / 32] >> bit % 32 & 1) | (int)(second[bit / 32] >> bit % 32 & 1) << 1;
-        doublePoint(&sum, &sum, &p);
-        if (takes) addPoints(&sum, &sum, takes == 1 ? &base : takes == 2 ? &key : &both, &p);
+    for (int place = length - 1; place >= 0; place--) {
+        doublePoint(&sum, &sum, p);
+        addMultiple(&sum, curve->base, digits[0][place], p);
+        addMultiple(&sum, multiples, digits[1][place], p);
     }
     if (isZero(sum.z, count)) return 0;
-    multiplyModulo(number, sum.z, sum.z, &p);
-    invertModulo(number, number, &p);
-    multiplyModulo(number, sum.x, number, &p);
-    leave(number, number, &p);
-    if (compareNumbers(number, n.words, count) >= 0) subtractNumbers(number, number, n.words, count);
-    return compareNumbers(number, r, count) == 0;
+    // Whether x / z^2 is r, or r and n more, without dividing.
+    multiplyModulo(right, sum.z, sum.z, p);
+    for (int round = 0; round < 2; round++) {
+        if (compareNumbers(r, p->words, count) >= 0) return 0;
+        enter(left, r, p);
+        multiplyModulo(left, left, right, p);
+        if (compareNumbers(left, sum.x, count) == 0) return 1;
+        if (addNumbers(r, r, n->words, count)) return 0;
+    }
+    return 0;
 }

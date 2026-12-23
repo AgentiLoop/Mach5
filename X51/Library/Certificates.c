@@ -165,11 +165,36 @@ int isSignedWithKey(const PublicKey *key, enum HashKind kind, const uint8_t *has
     return isSignedWithCurve(key->kind == KeyCurve256 ? 32 : 48, key->point.bytes, hash, hashLength(kind), r.bytes, r.length, s.bytes, s.length);
 }
 
+static void hashPart(Hash *hash, Span part) {
+    uint32_t length = (uint32_t)part.length;        // so that no other parts make the same row of bytes
+    addToHash(hash, &length, sizeof length);
+    addToHash(hash, part.bytes, part.length);
+}
+
+// Many servers have the same few issuers. A program that meets them again remembers which signatures
+// were good, by a hash of the key, of what was signed and of the signature.
+#define REMEMBERED 32
 static int isIssuedBy(const Certificate *certificate, const Certificate *authority) {
-    uint8_t hash[LONGEST_HASH];
-    if (certificate->signsWithRSA ? authority->key.kind != KeyRSA : !certificate->signsWithCurve || authority->key.kind == KeyRSA) return 0;
+    static uint8_t known[REMEMBERED][32];
+    static int knownCount;
+    uint8_t hash[LONGEST_HASH], name[32];
+    const PublicKey *key = &authority->key;
+    uint32_t kinds[2] = { (uint32_t)certificate->hash, (uint32_t)key->kind };
+    Hash all;
+    if (certificate->signsWithRSA ? key->kind != KeyRSA : !certificate->signsWithCurve || key->kind == KeyRSA) return 0;
     hashBytes(certificate->hash, certificate->signedPart.bytes, certificate->signedPart.length, hash);
-    return isSignedWithKey(&authority->key, certificate->hash, hash, certificate->signature, 0);
+    beginHash(&all, Hash256);
+    addToHash(&all, kinds, sizeof kinds);
+    hashPart(&all, key->modulus);
+    hashPart(&all, key->exponent);
+    hashPart(&all, key->point);
+    hashPart(&all, (Span){ hash, hashLength(certificate->hash) });
+    hashPart(&all, certificate->signature);
+    finishHash(&all, name);
+    for (int index = 0; index < knownCount && index < REMEMBERED; index++) if (memcmp(known[index], name, sizeof name) == 0) return 1;
+    if (!isSignedWithKey(key, certificate->hash, hash, certificate->signature, 0)) return 0;
+    memcpy(known[knownCount++ % REMEMBERED], name, sizeof name);
+    return 1;
 }
 
 // MARK: - Names

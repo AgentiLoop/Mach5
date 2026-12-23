@@ -2,6 +2,7 @@
 // memory address from them.
 #include <string.h>
 #include "Cryptography.h"
+#include "LongNumbers.h"
 
 // MARK: - Hashes
 
@@ -24,6 +25,13 @@ static void store32(uint8_t *bytes, uint32_t value) { for (int index = 0; index 
 static uint32_t right32(uint32_t value, int count) { return value >> count | value << (32 - count); }
 static uint64_t right64(uint64_t value, int count) { return value >> count | value << (64 - count); }
 
+// One round. Instead of moving all eight along, the next round has them named one further.
+#define PLACE(index) v[(index - round) & 7]
+#define MIX(right, a, b, c, d, e, f, constant) \
+    PLACE(7) += (right(PLACE(4), a) ^ right(PLACE(4), b) ^ right(PLACE(4), c)) + ((PLACE(4) & PLACE(5)) ^ (~PLACE(4) & PLACE(6))) + constant + w[index + round]; \
+    PLACE(3) += PLACE(7); \
+    PLACE(7) += (right(PLACE(0), d) ^ right(PLACE(0), e) ^ right(PLACE(0), f)) + ((PLACE(0) & PLACE(1)) ^ (PLACE(0) & PLACE(2)) ^ (PLACE(1) & PLACE(2)))
+
 static void mix256(uint32_t state[8], const uint8_t *block) {
     uint32_t w[64], v[8];
     for (int index = 0; index < 16; index++) w[index] = load32(block + index * 4);
@@ -32,12 +40,8 @@ static void mix256(uint32_t state[8], const uint8_t *block) {
         w[index] = w[index - 16] + (right32(early, 7) ^ right32(early, 18) ^ early >> 3) + w[index - 7] + (right32(late, 17) ^ right32(late, 19) ^ late >> 10);
     }
     memcpy(v, state, sizeof v);
-    for (int index = 0; index < 64; index++) {
-        uint32_t first = v[7] + (right32(v[4], 6) ^ right32(v[4], 11) ^ right32(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + (uint32_t)(roundConstants[index] >> 32) + w[index];
-        uint32_t second = (right32(v[0], 2) ^ right32(v[0], 13) ^ right32(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-        memmove(v + 1, v, 7 * sizeof v[0]);
-        v[4] += first;
-        v[0] = first + second;
+    for (int index = 0; index < 64; index += 8) {
+        for (int round = 0; round < 8; round++) { MIX(right32, 6, 11, 25, 2, 13, 22, (uint32_t)(roundConstants[index + round] >> 32)); }
     }
     for (int index = 0; index < 8; index++) state[index] += v[index];
 }
@@ -50,12 +54,8 @@ static void mix512(uint64_t state[8], const uint8_t *block) {
         w[index] = w[index - 16] + (right64(early, 1) ^ right64(early, 8) ^ early >> 7) + w[index - 7] + (right64(late, 19) ^ right64(late, 61) ^ late >> 6);
     }
     memcpy(v, state, sizeof v);
-    for (int index = 0; index < 80; index++) {
-        uint64_t first = v[7] + (right64(v[4], 14) ^ right64(v[4], 18) ^ right64(v[4], 41)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + roundConstants[index] + w[index];
-        uint64_t second = (right64(v[0], 28) ^ right64(v[0], 34) ^ right64(v[0], 39)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-        memmove(v + 1, v, 7 * sizeof v[0]);
-        v[4] += first;
-        v[0] = first + second;
+    for (int index = 0; index < 80; index += 8) {
+        for (int round = 0; round < 8; round++) { MIX(right64, 14, 18, 41, 28, 34, 39, roundConstants[index + round]); }
     }
     for (int index = 0; index < 8; index++) state[index] += v[index];
 }
@@ -168,8 +168,14 @@ int isSame(const uint8_t *left, const uint8_t *right, size_t count) {
 
 // MARK: - ChaCha20 and Poly1305: numbers are little-endian here
 
-static uint32_t loadLittle(const uint8_t *bytes) { return bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24; }
-static void storeLittle(uint8_t *bytes, uint32_t value) { for (int index = 0; index < 4; index++) bytes[index] = (uint8_t)(value >> 8 * index); }
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define LITTLE(value) __builtin_bswap32(value)
+#else
+#define LITTLE(value) (value)
+#endif
+typedef struct { uint32_t value; } __attribute__((packed)) AnyWord;     // at any address
+static inline uint32_t loadLittle(const uint8_t *bytes) { return LITTLE(((const AnyWord *)bytes)->value); }
+static inline void storeLittle(uint8_t *bytes, uint32_t value) { ((AnyWord *)bytes)->value = LITTLE(value); }
 
 #define TURN(value, count) (value = value << count | value >> (32 - count))
 #define QUARTER(a, b, c, d) a += b; d ^= a; TURN(d, 16); c += d; b ^= c; TURN(b, 12); a += b; d ^= a; TURN(d, 8); c += d; b ^= c; TURN(b, 7)
@@ -181,26 +187,25 @@ static void prepareCipher(uint32_t state[16], const uint8_t key[32], const uint8
     for (int index = 0; index < 3; index++) state[13 + index] = loadLittle(nonce + index * 4);
 }
 
-static void nextCipherBlock(uint32_t state[16], uint8_t block[64]) {
+// XORs the next 64 bytes of the cipher over `bytes`.
+static void applyBlock(uint32_t state[16], uint8_t bytes[64]) {
     uint32_t x[16];
     memcpy(x, state, sizeof x);
     for (int round = 0; round < 10; round++) {
         QUARTER(x[0], x[4], x[8], x[12]); QUARTER(x[1], x[5], x[9], x[13]); QUARTER(x[2], x[6], x[10], x[14]); QUARTER(x[3], x[7], x[11], x[15]);
         QUARTER(x[0], x[5], x[10], x[15]); QUARTER(x[1], x[6], x[11], x[12]); QUARTER(x[2], x[7], x[8], x[13]); QUARTER(x[3], x[4], x[9], x[14]);
     }
-    for (int index = 0; index < 16; index++) storeLittle(block + index * 4, x[index] + state[index]);
+    for (int index = 0; index < 16; index++) storeLittle(bytes + index * 4, loadLittle(bytes + index * 4) ^ (x[index] + state[index]));
     state[12]++;
 }
 
 static void applyCipher(uint32_t state[16], uint8_t *bytes, size_t count) {
-    uint8_t block[64];
-    while (count) {
-        size_t portion = count < 64 ? count : 64;
-        nextCipherBlock(state, block);
-        for (size_t index = 0; index < portion; index++) bytes[index] ^= block[index];
-        bytes += portion;
-        count -= portion;
-    }
+    uint8_t last[64];
+    for (; count >= 64; bytes += 64, count -= 64) applyBlock(state, bytes);
+    if (!count) return;
+    memcpy(last, bytes, count);
+    applyBlock(state, last);
+    memcpy(bytes, last, count);
 }
 
 typedef struct { uint32_t r[5], h[5], pad[4]; } Tag;       // five pieces of 26 bits
@@ -232,10 +237,12 @@ static void addToTag(Tag *tag, const uint8_t *bytes, size_t count) {
         h[3] += (t2 >> 14 | t3 << 18) & 0x3FFFFFF;
         h[4] += t3 >> 8 | 1u << 24;
         uint64_t d[5], carry = 0;
-        for (int to = 0; to < 5; to++) {
-            d[to] = 0;
-            for (int from = 0; from < 5; from++) d[to] += (uint64_t)h[from] * (from <= to ? r[to - from] : 5 * r[5 + to - from]);
-        }
+        uint32_t h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3], h4 = h[4], s1 = 5 * r[1], s2 = 5 * r[2], s3 = 5 * r[3], s4 = 5 * r[4];
+        d[0] = (uint64_t)h0 * r[0] + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
+        d[1] = (uint64_t)h0 * r[1] + (uint64_t)h1 * r[0] + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
+        d[2] = (uint64_t)h0 * r[2] + (uint64_t)h1 * r[1] + (uint64_t)h2 * r[0] + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
+        d[3] = (uint64_t)h0 * r[3] + (uint64_t)h1 * r[2] + (uint64_t)h2 * r[1] + (uint64_t)h3 * r[0] + (uint64_t)h4 * s4;
+        d[4] = (uint64_t)h0 * r[4] + (uint64_t)h1 * r[3] + (uint64_t)h2 * r[2] + (uint64_t)h3 * r[1] + (uint64_t)h4 * r[0];
         for (int index = 0; index < 5; index++) {
             d[index] += carry;
             h[index] = (uint32_t)d[index] & 0x3FFFFFF;
@@ -276,9 +283,9 @@ static void finishTag(Tag *tag, uint8_t result[16]) {
 }
 
 static void computeTag(uint32_t state[16], const uint8_t *extra, size_t extraLength, const uint8_t *bytes, size_t count, uint8_t result[16]) {
-    uint8_t block[64], lengths[16] = { 0 };
+    uint8_t block[64] = { 0 }, lengths[16] = { 0 };
     Tag tag;
-    nextCipherBlock(state, block);      // the first block is the tag's key; the text begins with the second
+    applyBlock(state, block);      // the first block is the tag's key; the text begins with the second
     beginTag(&tag, block);
     addToTag(&tag, extra, extraLength);
     addToTag(&tag, bytes, count);
@@ -307,102 +314,117 @@ int unseal(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *extra,
     return 1;
 }
 
-// MARK: - X25519: numbers modulo 2^255 - 19 in ten pieces of 26 and 25 bits by turns
+// MARK: - X25519: numbers modulo 2^255 - 19. They may be anything below 2^256, of which twice the prime is 38 less.
 
-typedef struct { int32_t v[10]; } Element;
+typedef struct { uint32_t v[8]; } Element;
 const uint8_t basePoint[32] = { 9 };
 
-static int widthOf(int index) { return index % 2 ? 25 : 26; }
-
-static void carry(Element *result, int64_t h[10]) {
-    for (int round = 0; round < 2; round++) for (int index = 0; index < 10; index++) {
-        int64_t over = (h[index] + ((int64_t)1 << (widthOf(index) - 1))) >> widthOf(index);
-        h[index] -= over * ((int64_t)1 << widthOf(index));
-        h[(index + 1) % 10] += index == 9 ? over * 19 : over;
+// Adds what went over the top, which counts 38. That can go over again, but only once and by little.
+static void addOver(Element *result, uint32_t over) {
+    for (int round = 0; round < 2; round++) {
+        uint64_t sum = (uint64_t)over * 38;
+        for (int index = 0; index < 8; index++) { sum += result->v[index]; result->v[index] = (uint32_t)sum; sum >>= 32; }
+        over = (uint32_t)sum;
     }
-    for (int index = 0; index < 10; index++) result->v[index] = (int32_t)h[index];
 }
 
-static void addElements(Element *result, const Element *a, const Element *b) { for (int index = 0; index < 10; index++) result->v[index] = a->v[index] + b->v[index]; }
-static void subtractElements(Element *result, const Element *a, const Element *b) { for (int index = 0; index < 10; index++) result->v[index] = a->v[index] - b->v[index]; }
+static void addElements(Element *result, const Element *a, const Element *b) {
+    uint64_t sum = 0;
+    for (int index = 0; index < 8; index++) { sum += (uint64_t)a->v[index] + b->v[index]; result->v[index] = (uint32_t)sum; sum >>= 32; }
+    addOver(result, (uint32_t)sum);
+}
+
+static void subtractElements(Element *result, const Element *a, const Element *b) {
+    int64_t sum = 0;
+    for (int index = 0; index < 8; index++) { sum += (int64_t)a->v[index] - b->v[index]; result->v[index] = (uint32_t)sum; sum >>= 32; }
+    for (int round = 0; round < 2; round++) {
+        sum *= 38;
+        for (int index = 0; index < 8; index++) { sum += result->v[index]; result->v[index] = (uint32_t)sum; sum >>= 32; }
+    }
+}
+
+static void foldProduct(Element *result, const uint32_t product[16]) {
+    uint64_t sum = 0;
+    #pragma clang loop unroll(full)
+    for (int index = 0; index < 8; index++) { sum += (uint64_t)product[index + 8] * 38 + product[index]; result->v[index] = (uint32_t)sum; sum >>= 32; }
+    addOver(result, (uint32_t)sum);
+}
 
 static void multiplyElements(Element *result, const Element *a, const Element *b) {
-    int64_t h[10] = { 0 };
-    for (int i = 0; i < 10; i++) for (int j = 0; j < 10; j++) {
-        // Two pieces of 25 bits make a place that is one bit further; past the end 2^255 counts as 19.
-        int32_t factor = (i % 2 && j % 2 ? 2 : 1) * (i + j >= 10 ? 19 : 1);
-        h[(i + j) % 10] += (int64_t)a->v[i] * (b->v[j] * (int64_t)factor);
-    }
-    carry(result, h);
+    uint32_t product[16];
+    multiplyWords8(product, a->v, b->v);
+    foldProduct(result, product);
 }
 
-static void multiplySmall(Element *result, const Element *a, int32_t factor) {
-    int64_t h[10];
-    for (int index = 0; index < 10; index++) h[index] = (int64_t)a->v[index] * factor;
-    carry(result, h);
+static void squareElement(Element *result, const Element *a, int times) {
+    uint32_t product[16];
+    *result = *a;
+    while (times--) { squareWords8(product, result->v); foldProduct(result, product); }
 }
 
-static void swapElements(Element *a, Element *b, int32_t isSwapped) {
-    for (int index = 0; index < 10; index++) {
-        int32_t difference = (a->v[index] ^ b->v[index]) & -isSwapped;
+static void multiplySmall(Element *result, const Element *a, uint32_t factor) {
+    uint64_t sum = 0;
+    for (int index = 0; index < 8; index++) { sum += (uint64_t)a->v[index] * factor; result->v[index] = (uint32_t)sum; sum >>= 32; }
+    addOver(result, (uint32_t)sum);
+}
+
+static void swapElements(Element *a, Element *b, uint32_t isSwapped) {
+    for (int index = 0; index < 8; index++) {
+        uint32_t difference = (a->v[index] ^ b->v[index]) & (0 - isSwapped);
         a->v[index] ^= difference;
         b->v[index] ^= difference;
     }
 }
 
-static void loadElement(Element *result, const uint8_t bytes[32]) {
-    int64_t h[10];
-    int bit = 0;
-    for (int index = 0; index < 10; bit += widthOf(index++)) {
-        uint64_t window = 0;
-        for (int offset = 0; offset < 5; offset++) if (bit / 8 + offset < 32) window |= (uint64_t)bytes[bit / 8 + offset] << 8 * offset;
-        h[index] = (int64_t)(window >> bit % 8 & (((uint64_t)1 << widthOf(index)) - 1));    // the topmost bit is left out
-    }
-    carry(result, h);
-}
-
 static void storeElement(uint8_t bytes[32], const Element *element) {
-    int32_t h[10];
-    memcpy(h, element->v, sizeof h);
-    // How often 2^255 - 19 has to be taken away: found by adding 19 and seeing what runs over.
-    int32_t over = (19 * h[9] + (1 << 24)) >> 25;
-    for (int index = 0; index < 10; index++) over = (h[index] + over) >> widthOf(index);
-    h[0] += 19 * over;
-    for (int index = 0; index < 10; index++) {
-        int32_t up = h[index] >> widthOf(index);
-        if (index < 9) h[index + 1] += up;
-        h[index] -= up * (1 << widthOf(index));
+    Element h = *element;
+    // The topmost bit counts 19. After that it is the prime at the most a little over, which adding 19 shows.
+    for (int round = 0; round < 2; round++) {
+        uint64_t sum = (uint64_t)(h.v[7] >> 31) * 19;
+        h.v[7] &= 0x7FFFFFFF;
+        for (int index = 0; index < 8; index++) { sum += h.v[index]; h.v[index] = (uint32_t)sum; sum >>= 32; }
     }
-    memset(bytes, 0, 32);
-    int bit = 0;
-    for (int index = 0; index < 10; bit += widthOf(index++)) {
-        uint64_t window = (uint64_t)(uint32_t)h[index] << bit % 8;
-        for (int offset = 0; offset < 5; offset++) if (bit / 8 + offset < 32) bytes[bit / 8 + offset] |= (uint8_t)(window >> 8 * offset);
-    }
+    Element less;
+    uint64_t sum = 19;
+    for (int index = 0; index < 8; index++) { sum += h.v[index]; less.v[index] = (uint32_t)sum; sum >>= 32; }
+    uint32_t takesLess = 0 - (less.v[7] >> 31);
+    less.v[7] &= 0x7FFFFFFF;
+    for (int index = 0; index < 8; index++) storeLittle(bytes + index * 4, (h.v[index] & ~takesLess) | (less.v[index] & takesLess));
 }
 
-// To the power of 2^255 - 21, which is one divided by it.
+// To the power of 2^255 - 21, which is one divided by it: 2^250 - 1 is made of ever longer rows of ones.
 static void invertElement(Element *result, const Element *a) {
-    Element power = *a;
-    for (int bit = 253; bit >= 0; bit--) {
-        multiplyElements(&power, &power, &power);
-        if (bit != 2 && bit != 4) multiplyElements(&power, &power, a);
-    }
-    *result = power;
+    Element a2, a9, a11, ones5, ones10, ones20, ones40, ones50, ones100, t;
+    squareElement(&a2, a, 1);
+    squareElement(&t, &a2, 2);
+    multiplyElements(&a9, &t, a);
+    multiplyElements(&a11, &a9, &a2);
+    squareElement(&t, &a11, 1);
+    multiplyElements(&ones5, &t, &a9);
+    squareElement(&t, &ones5, 5); multiplyElements(&ones10, &t, &ones5);
+    squareElement(&t, &ones10, 10); multiplyElements(&ones20, &t, &ones10);
+    squareElement(&t, &ones20, 20); multiplyElements(&ones40, &t, &ones20);
+    squareElement(&t, &ones40, 10); multiplyElements(&ones50, &t, &ones10);
+    squareElement(&t, &ones50, 50); multiplyElements(&ones100, &t, &ones50);
+    squareElement(&t, &ones100, 100); multiplyElements(&t, &t, &ones100);
+    squareElement(&t, &t, 50); multiplyElements(&t, &t, &ones50);
+    squareElement(&t, &t, 5);
+    multiplyElements(result, &t, &a11);
 }
 
 void multiplyPoint(uint8_t result[32], const uint8_t secret[32], const uint8_t point[32]) {
     static const Element zero = { { 0 } }, one = { { 1 } };
     uint8_t scalar[32];
     Element x1, x2 = one, z2 = zero, x3, z3 = one, a, b, aa, bb, e, c, d;
-    int32_t isSwapped = 0;
+    uint32_t isSwapped = 0;
     memcpy(scalar, secret, 32);
     scalar[0] &= 248;
     scalar[31] = (scalar[31] & 127) | 64;
-    loadElement(&x1, point);
+    for (int index = 0; index < 8; index++) x1.v[index] = loadLittle(point + index * 4);
+    x1.v[7] &= 0x7FFFFFFF;          // the topmost bit is left out
     x3 = x1;
     for (int bit = 254; bit >= 0; bit--) {
-        int32_t isSet = scalar[bit / 8] >> bit % 8 & 1;
+        uint32_t isSet = scalar[bit / 8] >> bit % 8 & 1;
         swapElements(&x2, &x3, isSwapped ^ isSet);
         swapElements(&z2, &z3, isSwapped ^ isSet);
         isSwapped = isSet;
@@ -412,12 +434,12 @@ void multiplyPoint(uint8_t result[32], const uint8_t secret[32], const uint8_t p
         subtractElements(&d, &x3, &z3);
         multiplyElements(&d, &d, &a);
         multiplyElements(&c, &c, &b);
-        multiplyElements(&aa, &a, &a);
-        multiplyElements(&bb, &b, &b);
+        squareElement(&aa, &a, 1);
+        squareElement(&bb, &b, 1);
         addElements(&x3, &d, &c);
         subtractElements(&z3, &d, &c);
-        multiplyElements(&x3, &x3, &x3);
-        multiplyElements(&z3, &z3, &z3);
+        squareElement(&x3, &x3, 1);
+        squareElement(&z3, &z3, 1);
         multiplyElements(&z3, &z3, &x1);
         multiplyElements(&x2, &aa, &bb);
         subtractElements(&e, &aa, &bb);
