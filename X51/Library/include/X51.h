@@ -44,6 +44,8 @@ int x51DriverAt(uint32_t index, struct X51DriverInformation *information);  // 1
 int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags);   // flags: X51_OPEN_NONBLOCKING or 0
 int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument);
 
+int x51Random(void *memory, size_t byteCount);      // bytes nobody can guess, from /dev/random: 0 or an error
+
 // Internet addresses and names (Network.c).
 #define X51_ADDRESS_TEXT 16
 char *x51AddressText(uint32_t address, char text[X51_ADDRESS_TEXT]);

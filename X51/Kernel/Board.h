@@ -12,6 +12,8 @@ uint32_t videoMemorySize(void);     // 0: no display
 uintptr_t videoMemoryStart(void);
 uint32_t processorHertz(void);      // 0: not known
 uint32_t wallClockSeconds(void);    // since 1970
+int32_t clockOffset(void);          // how far that is ahead of universal time
+int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board has no source of them
 // It is at least that late: a computer without a clock that goes on when it is off takes it from there.
 void noteTime(uint32_t seconds);
 

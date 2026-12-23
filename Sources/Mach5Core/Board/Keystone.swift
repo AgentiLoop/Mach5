@@ -14,6 +14,8 @@ final class Keystone: RegisterDevice {
         let now = Date()
         return UInt32(truncatingIfNeeded: Int(now.timeIntervalSince1970) + TimeZone.current.secondsFromGMT(for: now))
     }
+    /// How far that is ahead of universal time.
+    static func secondsAheadOfUniversalTime() -> UInt32 { UInt32(bitPattern: Int32(TimeZone.current.secondsFromGMT())) }
     /// Asked for each time the guest reads the clock.
     var wallClockSeconds: () -> UInt32 = Keystone.localSeconds
     private(set) var powerOffRequested = false
@@ -34,6 +36,8 @@ final class Keystone: RegisterDevice {
         case 0x0C: return timeBaseFrequency
         case 0x10: return coreFrequency
         case 0x14: return wallClockSeconds()
+        case 0x18: return Self.secondsAheadOfUniversalTime()
+        case 0x20: return .random(in: 0 ... .max)      // the Mac's own generator, fit for keys
         default: return 0
         }
     }

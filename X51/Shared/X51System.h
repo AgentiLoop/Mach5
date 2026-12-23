@@ -141,6 +141,7 @@ struct X51NetworkInformation {
     uint32_t leaseSeconds;          // how long the address is still good; 0: for ever
     uint32_t framesReceived, framesSent;
     uint8_t hardwareAddress[6], unused[2];
+    int32_t clockOffset;            // how many seconds the wall clock is ahead of universal time
 };
 enum X51NetworkOperation {
     X51NetworkGetInformation = 1,   // X51NetworkInformation

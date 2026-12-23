@@ -128,10 +128,14 @@ The Ethernet cable leads to a small gateway inside the Mach5 (`Sources/Mach5Netw
 network                 # the address, and who gave it; `network wait` waits for one
 ping example.com
 lookup example.com
-fetch http://example.com/   # -o FILE keeps it, -d TEXT sends something
+fetch https://example.com/  # -o FILE keeps it, -d TEXT sends something
 ```
 
-Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`). There is no https yet. The Raspberry Pi has no Ethernet driver yet.
+Programs open a connection with `x51OpenConnection` and then read, write and poll it like a file (`X51.h`); `x51RequestHttp` asks a web server (`X51Http.h`).
+
+Secure connections (`X51Secure.h`, `X51/Library/Secure.c`) are X51's own TLS 1.3, written from the standards: X25519, ChaCha20-Poly1305, and certificates signed with RSA, P-256 or P-384. Older versions of TLS are not spoken, and neither are servers understood that only have AES. A server has to prove who it is, to one of the authorities this Mac trusts (taken over at build time) or one in the file `X51_CERTIFICATES` names. Whether a certificate has been called back is not asked. The code has been tested against OpenSSL, but no expert has examined it: do not trust it with what must not get out.
+
+The Raspberry Pi has no Ethernet driver yet.
 
 ### The agent
 
@@ -143,6 +147,8 @@ agent                                           # a conversation; /help tells mo
 agent -a http://10.0.51.1:11434/v1 -m qwen3:4b  # Ollama on this Mac
 agent --yes -p "count the lines of my notes"    # one request, without questions
 ```
+
+A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted.
 
 It talks to Anthropic's Messages API and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `bash` and `change_dir`; an `AGENTS.md` in the folder is read as instructions. A conversation that grows too long is summarized. Not taken over from AgentiLoop yet: sessions, MCP, hooks, sub-agents and the full-screen interface.
 

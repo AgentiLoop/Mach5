@@ -164,6 +164,13 @@ int x51Draw(const struct X51DrawCommand *commands, uint32_t count) { return CALL
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument) { return CALL2(X51CallDisplayControl, operation, argument); }
 int x51OpenConnection(enum X51ConnectionKind kind, uint32_t address, uint32_t port, int flags) { return CALL4(X51CallOpenConnection, kind, address, port, flags); }
 int x51ControlNetwork(enum X51NetworkOperation operation, uintptr_t argument) { return CALL2(X51CallControlNetwork, operation, argument); }
+int x51Random(void *memory, size_t byteCount) {
+    int device = CALL3(X51CallOpen, "/dev/random", O_RDONLY | O_CLOEXEC, 0);
+    if (device < 0) return device;
+    int count = CALL3(X51CallRead, device, memory, byteCount);
+    close(device);
+    return count < 0 ? count : count == (int)byteCount ? 0 : -X51ErrorDevice;
+}
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }
 int x51RemoveDriver(const char *name) { return CALL2(X51CallControlDriver, X51DriverRemove, name); }

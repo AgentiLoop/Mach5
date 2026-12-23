@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "Wire.h"
 #include "X51.h"
 
 #define NAME_PORT 53
@@ -110,4 +111,39 @@ int x51LookUpName(const char *name, uint32_t *addresses, int capacity) {
     }
     close(connection);
     return status;
+}
+
+// MARK: - Streams
+
+int waitForConnection(int connection, uint32_t wanted, int patience) {
+    struct X51PollEntry entry = { connection, wanted, 0 };
+    int ready = x51Poll(&entry, 1, patience);
+    if (ready <= 0) return ready ? ready : -X51ErrorTimedOut;
+    if (!(entry.ready & X51_POLL_HANGUP) || wanted == X51_POLL_READ) return 0;
+    char byte;      // a broken connection reads as what broke it, after what it has left
+    int status = (int)x51Call(X51CallRead, (uintptr_t)connection, (uintptr_t)&byte, 1, 0);
+    return status < 0 ? status : -X51ErrorConnectionLost;
+}
+
+int sendToConnection(int connection, const void *memory, size_t count, int patience) {
+    const char *bytes = memory;
+    while (count) {
+        int status = waitForConnection(connection, X51_POLL_WRITE, patience);
+        if (status < 0) return status;
+        int written = (int)x51Call(X51CallWrite, (uintptr_t)connection, (uintptr_t)bytes, count, 0);
+        if (written == -X51ErrorWouldBlock) continue;
+        if (written < 0) return written;
+        bytes += written;
+        count -= (size_t)written;
+    }
+    return 0;
+}
+
+int receiveFromConnection(int connection, void *memory, size_t capacity, int patience) {
+    for (;;) {
+        int status = waitForConnection(connection, X51_POLL_READ, patience);
+        if (status < 0) return status;
+        int count = (int)x51Call(X51CallRead, (uintptr_t)connection, (uintptr_t)memory, capacity, 0);
+        if (count != -X51ErrorWouldBlock) return count;
+    }
 }

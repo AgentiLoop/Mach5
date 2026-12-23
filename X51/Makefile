@@ -36,7 +36,7 @@ KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
@@ -54,7 +54,7 @@ COMPILER := $(BUILD)/Programs/cc $(BUILD)/cc $(COMPILER_FOLDER)/Headers $(COMPIL
 DRIVERS := $(patsubst Drivers/%.c,$(BUILD)/Drivers/%.driver,$(wildcard Drivers/*.c))
 endif
 
-all: $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd
+all: $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c
@@ -72,6 +72,12 @@ $(BUILD)/buildsounds: Tools/buildsounds.c
 $(BUILD)/Sounds/BeepBell.snd: $(BUILD)/buildsounds
 	@rm -rf $(@D) && mkdir -p $(@D)
 	$< $(@D)
+# Whom X51 trusts to say who a server is: whom this Mac trusts. Certificates in their binary form, one after another.
+$(BUILD)/Certificates/Roots: /System/Library/Keychains/SystemRootCertificates.keychain
+	@mkdir -p $(@D)
+	/usr/bin/security find-certificate -a -p $< | sed -e '/-----BEGIN/d' -e 's/-----END.*/./' | while IFS= read -r line; do \
+	    if [ "$$line" = . ]; then printf '%s' "$$text" | base64 -D; text=; else text="$$text$$line"; fi; done > $@
+	@test -s $@
 $(BUILD)/Fonts/Meridian: FONT_SHAPE := 1 1.7 1
 $(BUILD)/Fonts/Meridian2x: FONT_SHAPE := 1 1.7 2
 $(BUILD)/Fonts/MeridianSmall: FONT_SHAPE := 0.8 1.4 1
