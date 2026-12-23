@@ -3,6 +3,7 @@
 // window around it.
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,7 @@
 #include "Toolkit.h"
 
 #define TOOLBAR_HEIGHT 44
-#define FIELD_LEFT 156
+#define FIELD_LEFT 124
 #define GRIP_SIZE 17                    // the marks in the corner that resizes the window
 #define DOUBLE_CLICK_MILLISECONDS 400
 
@@ -38,7 +39,6 @@ static TextField field;
 static char address[X51_LONGEST_PATH];  // of the page in sight
 static int fieldIsActive, replacesAll;  // the next letter takes the place of the whole address
 static int progress = 100;
-static Button *reload;
 
 static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawWindow(window); }
 static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawWindow(window); }
@@ -212,7 +212,6 @@ static void answerPage(int choice) { tellPage((struct X51WebMessage){ .kind = X5
 
 static void setProgress(int percent) {
     progress = percent;
-    strlcpy(reload->label, percent < 100 ? "Stop" : "Reload", sizeof reload->label);
     redrawWindow(window);
 }
 
@@ -310,6 +309,33 @@ static void stopLoading(MenuItem *item) { tellPage((struct X51WebMessage){ .kind
 static void pressBack(Window *shown, Button *button) { goBack(NULL); }
 static void pressForward(Window *shown, Button *button) { goForward(NULL); }
 static void pressReload(Window *shown, Button *button) { if (progress < 100) stopLoading(NULL); else loadAgain(NULL); }
+
+#define SIGN_WIDTH 2
+
+static void drawBackSign(const Surface *surface, const Button *button, double x, double y) {
+    drawLine(surface, x + 2.5, y - 5, x - 2.5, y, SIGN_WIDTH, COLOR_INK);
+    drawLine(surface, x - 2.5, y, x + 2.5, y + 5, SIGN_WIDTH, COLOR_INK);
+}
+
+static void drawForwardSign(const Surface *surface, const Button *button, double x, double y) {
+    drawLine(surface, x - 2.5, y - 5, x + 2.5, y, SIGN_WIDTH, COLOR_INK);
+    drawLine(surface, x + 2.5, y, x - 2.5, y + 5, SIGN_WIDTH, COLOR_INK);
+}
+
+// An arrow in a circle, or a cross while the page loads and the button stops that.
+static void drawReloadSign(const Surface *surface, const Button *button, double x, double y) {
+    if (progress < 100) {
+        drawLine(surface, x - 4, y - 4, x + 4, y + 4, SIGN_WIDTH, COLOR_INK);
+        drawLine(surface, x - 4, y + 4, x + 4, y - 4, SIGN_WIDTH, COLOR_INK);
+        return;
+    }
+    x -= 0.5;
+    drawArc(surface, x, y, 6, M_PI * 0.1, M_PI * 1.75, SIGN_WIDTH, COLOR_INK);
+    drawLine(surface, x + 4.24, y - 4.24, x + 7, y - 1.5, SIGN_WIDTH, COLOR_INK);
+    drawLine(surface, x + 7, y - 6, x + 7, y - 1.5, SIGN_WIDTH, COLOR_INK);
+    drawLine(surface, x + 7, y - 1.5, x + 2.5, y - 1.5, SIGN_WIDTH, COLOR_INK);
+}
+
 static void openAnother(MenuItem *item) { launchProgram("/Apps/Browser"); }
 static void chooseAddress(MenuItem *item) { enterField(); }
 static void closeBrowser(MenuItem *item) { closeWindow(window); }
@@ -395,9 +421,9 @@ int main(int count, char **arguments) {
     window->scrolled = scrollPage;
     window->focusChanged = redrawWindow;
     window->sightChanged = takeSight;
-    addButton(window, 10, 8, 32, 28, "<", pressBack);
-    addButton(window, 46, 8, 32, 28, ">", pressForward);
-    reload = addButton(window, 82, 8, 66, 28, "Reload", pressReload);
+    addButton(window, 10, 8, 32, 28, "Back", pressBack)->drawSign = drawBackSign;
+    addButton(window, 46, 8, 32, 28, "Forward", pressForward)->drawSign = drawForwardSign;
+    addButton(window, 82, 8, 32, 28, "Reload", pressReload)->drawSign = drawReloadSign;
     prepareMenu();
     openPage(count > 1 ? arguments[1] : "");
     ownEngine->isChecked = isOwnEngine;

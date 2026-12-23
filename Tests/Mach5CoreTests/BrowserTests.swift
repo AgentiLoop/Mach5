@@ -126,6 +126,49 @@ final class BrowserTests: DesktopTestCase {
         XCTAssertEqual(closed, 2)
     }
 
+    /// The signs on Back, Forward and Reload are in the middle of their buttons, and so is the one of Stop.
+    func testTheSignsAreInTheMiddleOfTheirButtons() throws {
+        for scale in [1, 2] {
+            let computer = try startedComputer()
+            var views: [PortholeView] = []
+            computer.porthole.onOpen = { views.append($0) }
+            if scale == 2 {
+                _ = try output(of: "mkdir -p /Home/.desktop; touch /Home/.desktop/System; chmod 777 /Home/.desktop; chmod 666 /Home/.desktop/System; attr /Home/.desktop/System displaySize '5120 2880'; sync", computer)
+                computer.console.type("shutdown -r\n")
+                for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+                try computer.run(Mach5Computer.coreFrequency * 3)
+                try click(self.window("Terminal", computer).handle, computer)
+            }
+            XCTAssertEqual(computer.display.scale, scale)
+            try startBrowser("example.org", computer)
+            let window = try browser(computer)
+            func check(_ name: String, _ left: Int) {
+                let pixels = picture(computer), row = computer.display.width, width = 32 * scale, height = 28 * scale
+                var columns: [Int] = [], rows: [Int] = [], look = ""
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let light = pixels[(((window.y + 32 + 8) * scale + y) * row + (window.x + left) * scale + x) * 4 + 1]
+                        if light > 150 { columns.append(x); rows.append(y) }
+                        look += light > 200 ? "#" : light > 150 ? "+" : light > 100 ? "." : " "
+                    }
+                    look += "\n"
+                }
+                let across = (columns.min() ?? 0) + (columns.max() ?? 0) + 1, down = (rows.min() ?? 0) + (rows.max() ?? 0) + 1
+                XCTAssertGreaterThan(columns.count, 10 * scale, name)
+                XCTAssertLessThanOrEqual(abs(across - width), scale, "\(name) at \(scale):\n\(look)")
+                XCTAssertLessThanOrEqual(abs(down - height), scale, "\(name) at \(scale):\n\(look)")
+            }
+            for percent in [100, 50] {
+                views.last?.post(PortholeMessage(.progress, value: UInt32(percent)))
+                try computer.run(Mach5Computer.coreFrequency / 5)
+                check("Back", 10)
+                check("Forward", 46)
+                check(percent == 100 ? "Reload" : "Stop", 82)
+            }
+            computer.discardProcessor()
+        }
+    }
+
     func testABoardWithoutAPortholeHasX51sOwnPages() throws {
         let computer = try startedComputer()
         let said = try output(of: "cat /dev/web", computer)
