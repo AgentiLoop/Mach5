@@ -1460,7 +1460,7 @@ static void setPointerImage(void) {
         int shade = light + inside * 24 / 255;
         image.pixels[row * size + column] = (uint32_t)alpha << 24 | (uint32_t)shade << 16 | (uint32_t)shade << 8 | (uint32_t)shade;
     }
-    int status = x51ControlDisplay(X51DisplaySetPointerImage, (uint32_t)&image);
+    int status = x51ControlDisplay(X51DisplaySetPointerImage, (uintptr_t)&image);
     if (status < 0) stopWith("pointer", status);
 }
 
@@ -1471,7 +1471,7 @@ static struct { int isActive, width, height, scale; uint32_t deadline; } trial; 
 // Of a size in pixels; 0: the display does not have it.
 static int scaleOfSize(int width, int height) {
     struct X51DisplaySizes sizes;
-    if (x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes) < 0) return 0;
+    if (x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes) < 0) return 0;
     for (uint32_t number = 0; number < sizes.count; number++) if ((int)sizes.sizes[number].width == width && (int)sizes.sizes[number].height == height) return (int)sizes.sizes[number].scale;
     return 0;
 }
@@ -1540,7 +1540,7 @@ static int changeDisplay(int width, int height, int scale) {
     prepareBackdrop();
     showStale();
     struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale) };
-    int status = x51ControlDisplay(X51DisplayShow, (uint32_t)&surface);
+    int status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
     if (status < 0) stopWith("display", status);
     displayScale = scale;
     if (scale != scaleBefore) setPointerImage();
@@ -1615,7 +1615,7 @@ static void requestDisplay(int pixelWidth, int pixelHeight, uint32_t trialMillis
 static void prepareDisplay(void) {
     struct X51DisplayInformation display;
     int status = x51ControlDisplay(X51DisplayClaim, 0);
-    if (status == 0) status = x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    if (status == 0) status = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display);
     if (status == 0) status = loadFont(&textFont, "/System/Fonts/Meridian");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("display", status);

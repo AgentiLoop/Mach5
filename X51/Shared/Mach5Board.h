@@ -102,14 +102,22 @@
 #define CHIME_SAMPLES_ADDRESS       0x00    // 16 bits each, one channel, 22050 a second
 #define CHIME_SAMPLE_COUNT          0x04    // writing takes that many and plays them in place of the sound before
 
-static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
-    uint32_t value = *(volatile uint32_t *)(base + offset);
+// Accesses to the board happen in the order they are written in.
+static inline void keepBoardOrder(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
     __asm__ volatile("eieio" ::: "memory");
+#endif
+}
+static inline uint32_t readBoardRegister(uint32_t base, uint32_t offset) {
+    uint32_t value = *(volatile uint32_t *)(uintptr_t)(base + offset);
+    keepBoardOrder();
     return value;
 }
 static inline void writeBoardRegister(uint32_t base, uint32_t offset, uint32_t value) {
-    *(volatile uint32_t *)(base + offset) = value;
-    __asm__ volatile("eieio" ::: "memory");
+    *(volatile uint32_t *)(uintptr_t)(base + offset) = value;
+    keepBoardOrder();
 }
 
 #endif

@@ -13,8 +13,8 @@ static PageRecord *pageRecords;
 static uint32_t pageCount, freePages;
 static FreeRun freeRuns[LARGEST_ORDER + 1];
 
-static uint32_t pageNumber(const void *page) { return physicalAddress(page) / PAGE_SIZE; }
-static void *pageAt(uint32_t number) { return kernelAddress(number * PAGE_SIZE); }
+static uint32_t pageNumber(const void *page) { return (uint32_t)(physicalAddress(page) / PAGE_SIZE); }
+static void *pageAt(uint32_t number) { return kernelAddress((PhysicalAddress)number * PAGE_SIZE); }
 
 static void addFreeRun(uint32_t number, uint32_t order) {
     FreeRun *run = pageAt(number), *list = &freeRuns[order];
@@ -57,7 +57,7 @@ void initializeMemory(void) {
     if (memorySize > KERNEL_REACHES) memorySize = KERNEL_REACHES;
     pageCount = memorySize / PAGE_SIZE;
     pageRecords = (PageRecord *)kernelImageEnd;
-    uint32_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
+    size_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
     for (uint32_t number = 0; number < pageCount; number++) { pageRecords[number].holdCount = 1; pageRecords[number].freeOrder = NOT_FREE; }
     for (uint32_t order = 0; order <= LARGEST_ORDER; order++) freeRuns[order].next = freeRuns[order].previous = &freeRuns[order];
     // In large runs: a free page that is not the first of one is never written to.
@@ -97,7 +97,7 @@ void *allocatePageRow(uint32_t count) {
 
 void releasePageRow(void *pages, uint32_t count) {
     uint32_t number = pageNumber(pages);
-    if (pageRecords[number].holdCount != 1) panic("pages %x released twice", physicalAddress(pages));
+    if (pageRecords[number].holdCount != 1) panic("pages %p released twice", (void *)physicalAddress(pages));
     pageRecords[number].holdCount = 0;
     freePagesInRow(number, count);
 }
@@ -108,7 +108,7 @@ uint32_t pageHoldCount(void *page) { return pageRecords[pageNumber(page)].holdCo
 
 void releasePages(void *pages, uint32_t order) {
     uint32_t number = pageNumber(pages);
-    if (pageRecords[number].holdCount == 0) panic("page %x released twice", physicalAddress(pages));
+    if (pageRecords[number].holdCount == 0) panic("page %p released twice", (void *)physicalAddress(pages));
     if (--pageRecords[number].holdCount == 0) freeRun(number, order);
 }
 void releasePage(void *page) { releasePages(page, 0); }
@@ -130,7 +130,7 @@ static uint32_t sizeClass(size_t byteCount) {
 }
 
 void *kernelAllocate(size_t byteCount) {
-    if (byteCount > 2048) return allocatePageRow(ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE);
+    if (byteCount > 2048) return allocatePageRow((uint32_t)(ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE));
     uint32_t class = sizeClass(byteCount), pieceSize = 32u << class;
     if (!freePieces[class]) {
         uint8_t *page = allocatePage();
@@ -147,7 +147,7 @@ void *kernelAllocate(size_t byteCount) {
 }
 
 void kernelRelease(void *memory, size_t byteCount) {
-    if (byteCount > 2048) { releasePageRow(memory, ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE); return; }
+    if (byteCount > 2048) { releasePageRow(memory, (uint32_t)(ROUND_UP_TO_PAGE(byteCount) / PAGE_SIZE)); return; }
     uint32_t class = sizeClass(byteCount);
     FreePiece *piece = memory;
     piece->next = freePieces[class];

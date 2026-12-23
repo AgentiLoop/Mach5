@@ -10,9 +10,9 @@ void *memcpy(void *destination, const void *source, size_t count) {
     uint8_t *to = destination;
     const uint8_t *from = source;
     if (count >= 32) {
-        while ((uint32_t)to & 3) { *to++ = *from++; count--; }
+        while ((uintptr_t)to & 3) { *to++ = *from++; count--; }
         uint32_t *toWords = (uint32_t *)to;
-        const uint32_t *fromWords = (const uint32_t *)from; // the 750 loads misaligned words
+        const uint32_t *fromWords = (const uint32_t *)from; // the processor loads misaligned words
         for (; count >= 32; count -= 32, toWords += 8, fromWords += 8) {
             toWords[0] = fromWords[0]; toWords[1] = fromWords[1]; toWords[2] = fromWords[2]; toWords[3] = fromWords[3];
             toWords[4] = fromWords[4]; toWords[5] = fromWords[5]; toWords[6] = fromWords[6]; toWords[7] = fromWords[7];
@@ -23,7 +23,7 @@ void *memcpy(void *destination, const void *source, size_t count) {
     return destination;
 }
 void *memmove(void *destination, const void *source, size_t count) {
-    if ((uint32_t)destination - (uint32_t)source >= count) return memcpy(destination, source, count);
+    if ((uintptr_t)destination - (uintptr_t)source >= count) return memcpy(destination, source, count);
     uint8_t *to = (uint8_t *)destination + count;
     const uint8_t *from = (const uint8_t *)source + count;
     while (count--) *--to = *--from;
@@ -32,7 +32,7 @@ void *memmove(void *destination, const void *source, size_t count) {
 void *memset(void *destination, int value, size_t count) {
     uint8_t *to = destination;
     uint32_t pattern = (uint8_t)value * 0x01010101u;
-    while (count && (uint32_t)to & 3) { *to++ = (uint8_t)value; count--; }
+    while (count && (uintptr_t)to & 3) { *to++ = (uint8_t)value; count--; }
     uint32_t *words = (uint32_t *)to;
     for (; count >= 16; count -= 16, words += 4) { words[0] = pattern; words[1] = pattern; words[2] = pattern; words[3] = pattern; }
     to = (uint8_t *)words;

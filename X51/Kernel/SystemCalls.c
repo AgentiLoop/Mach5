@@ -1,7 +1,7 @@
 // The system calls, sent on to where they are carried out, and the way back to a program.
 #include "Kernel.h"
 
-static int systemInformation(uint32_t address) {
+static int systemInformation(UserAddress address) {
     struct X51SystemInformation information;
     memset(&information, 0, sizeof information);
     copyText(information.systemName, "X51", sizeof information.systemName);
@@ -17,7 +17,7 @@ static int systemInformation(uint32_t address) {
     return copyToUser(address, &information, sizeof information);
 }
 
-static int readClock(uint32_t address) {
+static int readClock(UserAddress address) {
     uint64_t microseconds = readTimeBase() / (timeBaseHertz / 1000000);
     struct X51Clock clock = { readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
     return copyToUser(address, &clock, sizeof clock);
@@ -59,7 +59,7 @@ static int setProcessGroup(int32_t identifier, int32_t processGroup) {
     return -X51ErrorNoSuchProcess;
 }
 
-static int setSignalAction(uint32_t number, uint32_t handler, uint32_t trampoline) {
+static int setSignalAction(uint32_t number, UserAddress handler, UserAddress trampoline) {
     if (number == 0 || number >= X51SignalLimit || number == X51SignalKill) return -X51ErrorInvalid;
     if (handler > X51_SIGNAL_IGNORE && handler >= USER_ADDRESS_LIMIT) return -X51ErrorBadAddress;
     currentProcess->signalHandlers[number] = handler;
@@ -67,9 +67,9 @@ static int setSignalAction(uint32_t number, uint32_t handler, uint32_t trampolin
     return 0;
 }
 
-static int createMappedShare(uint32_t byteCount, uint32_t kind, uint32_t identifierAddress) {
+static intptr_t createMappedShare(uint32_t byteCount, uint32_t kind, UserAddress identifierAddress) {
     Share *share;
-    uint32_t address;
+    UserAddress address;
     int status = createShare(byteCount, kind, &share);
     if (status < 0) return status;
     uint32_t identifier = share->identifier;
@@ -77,18 +77,18 @@ static int createMappedShare(uint32_t byteCount, uint32_t kind, uint32_t identif
     status = mapShare(currentProcess->addressSpace, share, &address);
     if (status == 0) status = copyToUser(identifierAddress, &identifier, 4);
     releaseShare(share);
-    return status < 0 ? status : (int)address;
+    return status < 0 ? status : (intptr_t)address;
 }
 
-static int mapExistingShare(uint32_t identifier) {
-    uint32_t address;
+static intptr_t mapExistingShare(uint32_t identifier) {
+    UserAddress address;
     Share *share = findShare(identifier);
     if (!share) return -X51ErrorNotFound;
     int status = mapShare(currentProcess->addressSpace, share, &address);
-    return status < 0 ? status : (int)address;
+    return status < 0 ? status : (intptr_t)address;
 }
 
-static int executeCall(uint32_t pathAddress, uint32_t arguments, uint32_t environment) {
+static int executeCall(UserAddress pathAddress, UserAddress arguments, UserAddress environment) {
     char *path = kernelAllocate(X51_LONGEST_PATH);
     if (!path) return -X51ErrorOutOfMemory;
     int status = copyTextFromUser(path, pathAddress, X51_LONGEST_PATH);
@@ -97,10 +97,10 @@ static int executeCall(uint32_t pathAddress, uint32_t arguments, uint32_t enviro
     return status;
 }
 
-static int growHeapCall(int32_t difference) {
-    uint32_t oldEnd;
+static intptr_t growHeapCall(intptr_t difference) {
+    UserAddress oldEnd;
     int status = growHeap(currentProcess->addressSpace, difference, &oldEnd);
-    return status < 0 ? status : (int)oldEnd;
+    return status < 0 ? status : (intptr_t)oldEnd;
 }
 
 static int switchPowerCall(uint32_t action) {
@@ -110,8 +110,8 @@ static int switchPowerCall(uint32_t action) {
 }
 
 void handleSystemCall(TrapFrame *frame) {
-    uint32_t a = systemCallArgument(frame, 0), b = systemCallArgument(frame, 1), c = systemCallArgument(frame, 2), d = systemCallArgument(frame, 3);
-    int result;
+    uintptr_t a = systemCallArgument(frame, 0), b = systemCallArgument(frame, 1), c = systemCallArgument(frame, 2), d = systemCallArgument(frame, 3);
+    intptr_t result;
     switch (systemCallNumber(frame)) {
     case X51CallExit: exitProcess((int32_t)((a & 0xFF) << 8));
     case X51CallFork: result = forkProcess(); break;
@@ -119,60 +119,60 @@ void handleSystemCall(TrapFrame *frame) {
         result = executeCall(a, b, c);
         if (result == 0) return;    // the frame is the new program's
         break;
-    case X51CallWait: result = waitForChild((int32_t)a, b, c); break;
-    case X51CallProcessIdentity: result = processIdentity(a); break;
-    case X51CallSendSignal: result = sendSignal((int32_t)a, b); break;
-    case X51CallSetSignalAction: result = setSignalAction(a, b, c); break;
+    case X51CallWait: result = waitForChild((int32_t)a, b, (uint32_t)c); break;
+    case X51CallProcessIdentity: result = processIdentity((uint32_t)a); break;
+    case X51CallSendSignal: result = sendSignal((int32_t)a, (uint32_t)b); break;
+    case X51CallSetSignalAction: result = setSignalAction((uint32_t)a, b, c); break;
     case X51CallReturnFromSignal: returnFromSignal(frame); return;
-    case X51CallSetIdentity: result = setIdentity(a, b); break;
+    case X51CallSetIdentity: result = setIdentity((uint32_t)a, (uint32_t)b); break;
     case X51CallSetProcessGroup: result = setProcessGroup((int32_t)a, (int32_t)b); break;
-    case X51CallListProcesses: result = listProcesses(a, b); break;
-    case X51CallOpen: result = openFile(a, b, c); break;
+    case X51CallListProcesses: result = listProcesses(a, (uint32_t)b); break;
+    case X51CallOpen: result = openFile(a, (uint32_t)b, (uint32_t)c); break;
     case X51CallClose: result = closeDescriptor((int32_t)a); break;
-    case X51CallRead: result = readDescriptor((int32_t)a, b, c); break;
-    case X51CallWrite: result = writeDescriptor((int32_t)a, b, c); break;
-    case X51CallSeek: result = seekDescriptor((int32_t)a, (int32_t)b, c); break;
+    case X51CallRead: result = readDescriptor((int32_t)a, b, (uint32_t)c); break;
+    case X51CallWrite: result = writeDescriptor((int32_t)a, b, (uint32_t)c); break;
+    case X51CallSeek: result = seekDescriptor((int32_t)a, (int32_t)b, (uint32_t)c); break;
     case X51CallDuplicate: result = duplicateDescriptor((int32_t)a, (int32_t)b); break;
     case X51CallPipe: result = openPipe(a); break;
-    case X51CallFileInformation: result = fileInformation(a, b, c); break;
+    case X51CallFileInformation: result = fileInformation(a, b, (uint32_t)c); break;
     case X51CallDescriptorInformation: result = descriptorInformation((int32_t)a, b); break;
-    case X51CallReadDirectory: result = readDirectory((int32_t)a, b, c); break;
-    case X51CallMakeDirectory: result = makeDirectory(a, b); break;
-    case X51CallRemove: result = removeName(a, b); break;
+    case X51CallReadDirectory: result = readDirectory((int32_t)a, b, (uint32_t)c); break;
+    case X51CallMakeDirectory: result = makeDirectory(a, (uint32_t)b); break;
+    case X51CallRemove: result = removeName(a, (uint32_t)b); break;
     case X51CallRename: result = renameFile(a, b); break;
     case X51CallLink: result = linkFile(a, b); break;
     case X51CallMakeSymbolicLink: result = makeSymbolicLink(a, b); break;
-    case X51CallReadSymbolicLink: result = readSymbolicLink(a, b, c); break;
+    case X51CallReadSymbolicLink: result = readSymbolicLink(a, b, (uint32_t)c); break;
     case X51CallSetWorkingDirectory: result = setWorkingDirectory(a); break;
-    case X51CallWorkingDirectory: result = workingDirectory(a, b); break;
-    case X51CallResizeFile: result = resizeFile((int32_t)a, b); break;
-    case X51CallSetPermissions: result = setFilePermissions(a, b); break;
-    case X51CallSetOwner: result = setFileOwner(a, b, c); break;
-    case X51CallSetModifiedTime: result = setFileModifiedTime(a, b); break;
-    case X51CallGetAttribute: result = getFileAttribute(a, b, c, d); break;
-    case X51CallSetAttribute: result = setFileAttribute(a, b, c, d); break;
+    case X51CallWorkingDirectory: result = workingDirectory(a, (uint32_t)b); break;
+    case X51CallResizeFile: result = resizeFile((int32_t)a, (uint32_t)b); break;
+    case X51CallSetPermissions: result = setFilePermissions(a, (uint32_t)b); break;
+    case X51CallSetOwner: result = setFileOwner(a, (uint32_t)b, (uint32_t)c); break;
+    case X51CallSetModifiedTime: result = setFileModifiedTime(a, (uint32_t)b); break;
+    case X51CallGetAttribute: result = getFileAttribute(a, b, c, (uint32_t)d); break;
+    case X51CallSetAttribute: result = setFileAttribute(a, b, c, (uint32_t)d); break;
     case X51CallRemoveAttribute: result = removeFileAttribute(a, b); break;
-    case X51CallListAttributes: result = listFileAttributes(a, b, c); break;
-    case X51CallChangeLayer: result = changeLayer(a, b); break;
-    case X51CallLayerAt: result = layerAt(a, b); break;
+    case X51CallListAttributes: result = listFileAttributes(a, b, (uint32_t)c); break;
+    case X51CallChangeLayer: result = changeLayer((uint32_t)a, b); break;
+    case X51CallLayerAt: result = layerAt((uint32_t)a, b); break;
     case X51CallVolumeInformation: result = volumeInformation(a); break;
     case X51CallSynchronize: result = synchronize(); break;
     case X51CallVerifyVolume: result = verifyVolume(a); break;
-    case X51CallGrowHeap: result = growHeapCall((int32_t)a); break;
-    case X51CallCreateShare: result = createMappedShare(a, b, c); break;
-    case X51CallMapShare: result = mapExistingShare(a); break;
+    case X51CallGrowHeap: result = growHeapCall((intptr_t)a); break;
+    case X51CallCreateShare: result = createMappedShare((uint32_t)a, (uint32_t)b, c); break;
+    case X51CallMapShare: result = mapExistingShare((uint32_t)a); break;
     case X51CallUnmapShare: result = unmapShare(currentProcess->addressSpace, a); break;
     case X51CallClock: result = readClock(a); break;
-    case X51CallSleep: result = sleepFor(a); break;
-    case X51CallPoll: result = pollDescriptors(a, b, (int32_t)c); break;
-    case X51CallTerminalControl: result = terminalControl((int32_t)a, b, c); break;
+    case X51CallSleep: result = sleepFor((uint32_t)a); break;
+    case X51CallPoll: result = pollDescriptors(a, (uint32_t)b, (int32_t)c); break;
+    case X51CallTerminalControl: result = terminalControl((int32_t)a, (uint32_t)b, c); break;
     case X51CallOpenTerminalPair: result = openTerminalPair(a); break;
     case X51CallPublishPort: result = publishPort(a); break;
     case X51CallConnectPort: result = connectPort(a); break;
-    case X51CallAcceptPort: result = acceptPort((int32_t)a, b); break;
-    case X51CallDraw: result = drawCommands(a, b); break;
-    case X51CallDisplayControl: result = controlDisplay(a, b); break;
-    case X51CallPower: result = switchPowerCall(a); break;
+    case X51CallAcceptPort: result = acceptPort((int32_t)a, (uint32_t)b); break;
+    case X51CallDraw: result = drawCommands(a, (uint32_t)b); break;
+    case X51CallDisplayControl: result = controlDisplay((uint32_t)a, b); break;
+    case X51CallPower: result = switchPowerCall((uint32_t)a); break;
     case X51CallSystemInformation: result = systemInformation(a); break;
     default: result = -X51ErrorNotSupported;
     }
@@ -181,8 +181,8 @@ void handleSystemCall(TrapFrame *frame) {
 
 void faultInProgram(TrapFrame *frame, uint32_t number, const char *what) {
     if (currentProcess->signalHandlers[number] == X51_SIGNAL_DEFAULT) {
-        kernelPrint("%s (%d): %s at %x, data address %x, called from %x\n", currentProcess->name, (int)currentProcess->identifier, what,
-                    (unsigned)frame->programCounter, (unsigned)frame->dataAddress, (unsigned)returnAddressOf(frame));
+        kernelPrint("%s (%d): %s at %p, data address %p, called from %p\n", currentProcess->name, (int)currentProcess->identifier, what,
+                    (void *)frame->programCounter, (void *)frame->dataAddress, (void *)returnAddressOf(frame));
     } else if (currentProcess->pendingSignals & 1u << number) {
         exitProcess((int32_t)number);
     }

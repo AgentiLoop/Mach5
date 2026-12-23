@@ -33,6 +33,9 @@ uint32_t nextRandomNumber(void) {
     return mixed ^ mixed >> 13;
 }
 
+// The board's registers and lists hold 32-bit addresses: all of its memory is below 4 GB.
+static uint32_t boardAddress(const void *memory) { return (uint32_t)physicalAddress(memory); }
+
 // MARK: - Storage
 
 static int vaultIsBusy;
@@ -44,7 +47,7 @@ static int runVaultCommand(uint32_t command, uint32_t firstBlock, uint32_t block
     vaultResult = 0;
     writeBoardRegister(VAULT_BASE, VAULT_BLOCK_NUMBER, firstBlock);
     writeBoardRegister(VAULT_BASE, VAULT_TRANSFER_COUNT, blockCount);
-    writeBoardRegister(VAULT_BASE, VAULT_MEMORY_ADDRESS, memory ? physicalAddress(memory) : 0);
+    writeBoardRegister(VAULT_BASE, VAULT_MEMORY_ADDRESS, memory ? boardAddress(memory) : 0);
     writeBoardRegister(VAULT_BASE, VAULT_COMMAND, command);
     while (!vaultResult) sleepOn((const void *)&vaultResult, 0, 0);
     int status = vaultResult & VAULT_STATUS_FAILED ? -X51ErrorDevice : 0;
@@ -103,7 +106,7 @@ static void handleTouchInterrupt(void) {
 
 int inputIsWaiting(void) { return inputCount != 0; }
 
-int readInputEvents(uint32_t address, uint32_t byteCount, int isNonblocking) {
+int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking) {
     uint32_t capacity = byteCount / sizeof(struct X51InputEvent), copied = 0;
     if (capacity == 0) return -X51ErrorInvalid;
     while (inputCount == 0) {
@@ -149,7 +152,7 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
         if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
         writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
         writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
-        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, share->physicalStart + byteOffset);
+        writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)share->physicalStart + byteOffset);
     }
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, share != NULL);
     if (shownShare) releaseShare(shownShare);
@@ -163,7 +166,7 @@ void releaseDisplay(Process *process) {
     displayOwner = NULL;
 }
 
-int controlDisplay(uint32_t operation, uint32_t argument) {
+int controlDisplay(uint32_t operation, UserAddress argument) {
     int status;
     switch (operation) {
     case X51DisplayGetInformation: {
@@ -206,12 +209,12 @@ int controlDisplay(uint32_t operation, uint32_t argument) {
         if (status < 0) return status;
         writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, (pointerImage->hotSpotX & 63) << 16 | (pointerImage->hotSpotY & 63));
         writeBoardRegister(PRISM_BASE, PRISM_POINTER_SIZE, pointerImage->size);
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, physicalAddress(pointerImage->pixels));
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_IMAGE, boardAddress(pointerImage->pixels));
         writeBoardRegister(PRISM_BASE, PRISM_POINTER_ENABLE, 1);
         return 0;
     case X51DisplayMovePointer:
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_X, argument >> 16);
-        writeBoardRegister(PRISM_BASE, PRISM_POINTER_Y, argument & 0xFFFF);
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_X, (uint32_t)argument >> 16);
+        writeBoardRegister(PRISM_BASE, PRISM_POINTER_Y, (uint32_t)argument & 0xFFFF);
         return 0;
     default: return -X51ErrorInvalid;
     }
@@ -224,7 +227,7 @@ static int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32
         const Region *region = &space->regions[index];
         if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
         if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
-        *address = region->share->physicalStart + byteOffset;
+        *address = (uint32_t)region->share->physicalStart + byteOffset;
         uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
         return rows > 32767 ? 32767 : (int32_t)rows;
     }
@@ -260,27 +263,27 @@ static int prepareDrawCommand(struct X51DrawCommand *command) {
     return 0;
 }
 
-int drawCommands(uint32_t address, uint32_t commandCount) {
+int drawCommands(UserAddress address, uint32_t commandCount) {
     if (commandCount == 0) return 0;
     if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;
     int status = copyFromUser(drawList, address, commandCount * sizeof *drawList);
     for (uint32_t index = 0; index < commandCount && status == 0; index++) status = prepareDrawCommand(&drawList[index]);
     if (status < 0) return status;
-    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, physicalAddress(drawList));
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(drawList));
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
     return 0;
 }
 
 // Prism does it: a surface with a page to a row, filled with nothing.
-void clearVideoMemory(uint32_t physical, uint32_t pages) {
+void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
     memset(drawList, 0, sizeof *drawList);
     drawList->operation = X51DrawFill;
-    drawList->destinationShare = physical;
+    drawList->destinationShare = (uint32_t)physical;
     drawList->destinationBytesPerRow = PAGE_SIZE;
     drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
     drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576
     drawList->opacity = 255;
-    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, physicalAddress(drawList));
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(drawList));
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, 1);
 }
 
@@ -312,7 +315,7 @@ void closeWebView(uint32_t number) {
 
 int webViewIsWaiting(uint32_t number) { return (readBoardRegister(PORTHOLE_BASE, PORTHOLE_WAITING) >> number & 1) != 0; }
 
-int readWebView(uint32_t number, uint32_t address, uint32_t byteCount, int isNonblocking) {
+int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking) {
     if (byteCount < sizeof *webMessage) return -X51ErrorInvalid;
     for (;;) {
         writeBoardRegister(PORTHOLE_BASE, PORTHOLE_RECEIVE, number);
@@ -325,7 +328,7 @@ int readWebView(uint32_t number, uint32_t address, uint32_t byteCount, int isNon
     return sizeof *webMessage;
 }
 
-int writeWebView(uint32_t number, uint32_t address, uint32_t byteCount) {
+int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) {
     if (byteCount != sizeof *webMessage) return -X51ErrorInvalid;
     memcpy(webMessage, (const void *)address, sizeof *webMessage);
     if (webMessage->kind == X51WebTakePicture) {
@@ -347,7 +350,7 @@ static void handlePortholeInterrupt(void) {
 
 static void *soundSamples;      // where Chime takes them from, at once
 
-int playSound(uint32_t address, uint32_t byteCount) {
+int playSound(UserAddress address, uint32_t byteCount) {
     if (byteCount > X51_LONGEST_SOUND || byteCount % 2) return -X51ErrorInvalid;
     memcpy(soundSamples, (const void *)address, byteCount);
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLE_COUNT, byteCount / 2);
@@ -386,8 +389,8 @@ void initializeDevices(void) {
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
     if (!drawList || !pointerImage || !webMessage || !soundSamples) panic("no memory for the devices");
-    writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, physicalAddress(soundSamples));
-    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, physicalAddress(webMessage));
+    writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
+    writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, boardAddress(webMessage));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(VAULT_BASE, VAULT_STATUS, VAULT_STATUS_FINISHED | VAULT_STATUS_FAILED);
     writeBoardRegister(VAULT_BASE, VAULT_INTERRUPT_ENABLE, 1);

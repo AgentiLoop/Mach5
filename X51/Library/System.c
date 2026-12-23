@@ -17,12 +17,13 @@ int errno;
 char **environ;
 _Static_assert(X51CallReturnFromSignal == 8, "Start.S has this number");
 
-int x51Call(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return callKernel(number, a, b, c, d); }
+intptr_t x51Call(int number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) { return callKernel(number, a, b, c, d); }
 
-#define CALL1(number, a) x51Call(number, (uint32_t)(a), 0, 0, 0)
-#define CALL2(number, a, b) x51Call(number, (uint32_t)(a), (uint32_t)(b), 0, 0)
-#define CALL3(number, a, b, c) x51Call(number, (uint32_t)(a), (uint32_t)(b), (uint32_t)(c), 0)
-#define CALL4(number, a, b, c, d) x51Call(number, (uint32_t)(a), (uint32_t)(b), (uint32_t)(c), (uint32_t)(d))
+// The result is a small number or an error; calls that give an address use x51Call itself.
+#define CALL1(number, a) (int)x51Call(number, (uintptr_t)(a), 0, 0, 0)
+#define CALL2(number, a, b) (int)x51Call(number, (uintptr_t)(a), (uintptr_t)(b), 0, 0)
+#define CALL3(number, a, b, c) (int)x51Call(number, (uintptr_t)(a), (uintptr_t)(b), (uintptr_t)(c), 0)
+#define CALL4(number, a, b, c, d) (int)x51Call(number, (uintptr_t)(a), (uintptr_t)(b), (uintptr_t)(c), (uintptr_t)(d))
 
 // The Unix way: -1, and the reason in errno.
 static int unixResult(int result) {
@@ -46,7 +47,7 @@ int dup(int descriptor) { return unixResult(CALL2(X51CallDuplicate, descriptor, 
 int dup2(int descriptor, int wanted) { return unixResult(CALL2(X51CallDuplicate, descriptor, wanted)); }
 int pipe(int descriptors[2]) { return unixResult(CALL1(X51CallPipe, descriptors)); }
 int ftruncate(int descriptor, long size) { return unixResult(CALL2(X51CallResizeFile, descriptor, size)); }
-pid_t fork(void) { return unixResult(x51Call(X51CallFork, 0, 0, 0, 0)); }
+pid_t fork(void) { return unixResult((int)x51Call(X51CallFork, 0, 0, 0, 0)); }
 int execve(const char *path, char *const arguments[], char *const environment[]) { return unixResult(CALL3(X51CallExecute, path, arguments, environment)); }
 pid_t getpid(void) { return CALL1(X51CallProcessIdentity, X51IdentityProcess); }
 pid_t getppid(void) { return CALL1(X51CallProcessIdentity, X51IdentityParent); }
@@ -76,7 +77,7 @@ void _exit(int status) { CALL1(X51CallExit, status); for (;;) {} }
 unsigned sleep(unsigned seconds) { x51Sleep(seconds * 1000); return 0; }
 int usleep(unsigned microseconds) { return unixResult(x51Sleep((microseconds + 999) / 1000)); }
 void sync(void) { x51Call(X51CallSynchronize, 0, 0, 0, 0); }
-void *sbrk(intptr_t difference) { int result = CALL1(X51CallGrowHeap, difference); return result < 0 ? (void *)-1 : (void *)result; }
+void *sbrk(intptr_t difference) { intptr_t result = x51Call(X51CallGrowHeap, (uintptr_t)difference, 0, 0, 0); return result < 0 ? (void *)-1 : (void *)result; }
 
 int isatty(int descriptor) {
     struct X51TerminalSettings settings;
@@ -153,14 +154,14 @@ int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings)
 int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalSetSettings, settings); }
 int x51TakeTerminal(int descriptor) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalTakeControl, 0); }
 int x51OpenTerminalPair(int descriptors[2]) { return CALL1(X51CallOpenTerminalPair, descriptors); }
-void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share) { int result = CALL3(X51CallCreateShare, byteCount, kind, share); return result < 0 ? NULL : (void *)result; }
-void *x51MapShare(uint32_t share) { int result = CALL1(X51CallMapShare, share); return result < 0 ? NULL : (void *)result; }
+void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share) { intptr_t result = x51Call(X51CallCreateShare, byteCount, kind, (uintptr_t)share, 0); return result < 0 ? NULL : (void *)result; }
+void *x51MapShare(uint32_t share) { intptr_t result = x51Call(X51CallMapShare, share, 0, 0, 0); return result < 0 ? NULL : (void *)result; }
 int x51UnmapShare(void *memory) { return CALL1(X51CallUnmapShare, memory); }
 int x51PublishPort(const char *name) { return CALL1(X51CallPublishPort, name); }
 int x51ConnectPort(const char *name) { return CALL1(X51CallConnectPort, name); }
 int x51AcceptPort(int descriptor, int flags) { return CALL2(X51CallAcceptPort, descriptor, flags); }
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count) { return CALL2(X51CallDraw, commands, count); }
-int x51ControlDisplay(enum X51DisplayOperation operation, uint32_t argument) { return CALL2(X51CallDisplayControl, operation, argument); }
+int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument) { return CALL2(X51CallDisplayControl, operation, argument); }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 
 time_t time(time_t *result) {

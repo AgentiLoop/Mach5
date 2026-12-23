@@ -269,7 +269,7 @@ int main(void) {
     for (int index = 0; index < startCount; index++) {
         startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
     }
-    x51ControlDisplay(X51DisplayGetSizes, (uint32_t)&sizes);
+    x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes);
     struct X51DisplayInformation display = readDisplay();
     shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale) };
     for (uint32_t index = 0; index < sizes.count; index++) {

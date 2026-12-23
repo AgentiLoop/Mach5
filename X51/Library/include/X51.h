@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "X51System.h"
 
-int x51Call(int number, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+intptr_t x51Call(int number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d);
 
 int x51FileInformation(const char *path, struct X51FileInformation *information, int followsLinks);
 int x51DescriptorInformation(int descriptor, struct X51FileInformation *information);
@@ -36,6 +36,6 @@ int x51PublishPort(const char *name);
 int x51ConnectPort(const char *name);
 int x51AcceptPort(int descriptor, int flags);     // flags: X51_OPEN_NONBLOCKING or 0
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
-int x51ControlDisplay(enum X51DisplayOperation operation, uint32_t argument);
+int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument);
 int x51SwitchPower(enum X51PowerAction action);
 #endif

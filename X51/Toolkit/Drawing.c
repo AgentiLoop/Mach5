@@ -17,7 +17,7 @@ int displayScale = 1;
 
 struct X51DisplayInformation readDisplay(void) {
     struct X51DisplayInformation display = { 0, 0, 0, 1 };
-    x51ControlDisplay(X51DisplayGetInformation, (uint32_t)&display);
+    x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display);
     displayScale = (int)display.scale;
     display.width /= display.scale;
     display.height /= display.scale;

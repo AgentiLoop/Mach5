@@ -120,7 +120,7 @@ int writeTerminal(Terminal *terminal, const uint8_t *bytes, uint32_t count, int 
     return (int)count;
 }
 
-int controlTerminal(Terminal *terminal, uint32_t operation, uint32_t argument) {
+int controlTerminal(Terminal *terminal, uint32_t operation, UserAddress argument) {
     struct X51TerminalSettings settings;
     int status;
     switch (operation) {

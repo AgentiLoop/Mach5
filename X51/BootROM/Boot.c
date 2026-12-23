@@ -2,13 +2,14 @@
 // starts it. It reads the volume with a small reader of its own and never writes.
 #include <stdint.h>
 #include "Mach5Board.h"
+#include "ProgramFile.h"
 #include "StrataFormat.h"
 
 #define KERNEL_DIRECTORY "System"
 #define KERNEL_NAME "Kernel"
 #define LARGEST_KERNEL (4u << 20)
 
-void enterKernel(uint32_t entryAddress) __attribute__((noreturn));
+void enterKernel(uintptr_t entryAddress) __attribute__((noreturn));
 
 static uint8_t kernelFile[LARGEST_KERNEL] __attribute__((section(".bss"), aligned(4096)));
 #undef LARGEST_KERNEL
@@ -53,7 +54,7 @@ void *memset(void *destination, int value, __SIZE_TYPE__ count) {
 static int readBlock(uint32_t blockNumber, void *memory) {
     writeBoardRegister(VAULT_BASE, VAULT_BLOCK_NUMBER, blockNumber);
     writeBoardRegister(VAULT_BASE, VAULT_TRANSFER_COUNT, 1);
-    writeBoardRegister(VAULT_BASE, VAULT_MEMORY_ADDRESS, (uint32_t)memory);
+    writeBoardRegister(VAULT_BASE, VAULT_MEMORY_ADDRESS, (uint32_t)(uintptr_t)memory);
     writeBoardRegister(VAULT_BASE, VAULT_COMMAND, VAULT_COMMAND_READ);
     uint32_t status;
     do status = readBoardRegister(VAULT_BASE, VAULT_STATUS); while (status & VAULT_STATUS_BUSY);
@@ -126,14 +127,6 @@ static StrataNode findIn(const StrataNode *directory, const char *name) {
     return *directory;
 }
 
-struct ElfHeader {
-    uint8_t identification[16];
-    uint16_t type, machine;
-    uint32_t version, entry, programHeaderOffset, sectionHeaderOffset, flags;
-    uint16_t headerSize, programHeaderSize, programHeaderCount;
-};
-struct ElfProgramHeader { uint32_t type, offset, virtualAddress, physicalAddress, fileSize, memorySize, flags, alignment; };
-
 void bootMain(void) {
     printText("\nMach5 PowerPC 750, ");
     printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ) / 1000000);
@@ -154,11 +147,11 @@ void bootMain(void) {
         else memset(kernelFile + offset, 0, STRATA_BLOCK_SIZE);
     }
     const struct ElfHeader *header = (const struct ElfHeader *)kernelFile;
-    if (size < sizeof *header || *(const uint32_t *)kernelFile != 0x7F454C46u || header->machine != 20) stopBooting("the kernel is not a PowerPC program");
-    uint32_t entryAddress = header->entry;
+    if (size < sizeof *header || !isProgramFile(header)) stopBooting("the kernel is not a program for this processor");
+    uintptr_t entryAddress = header->entry;
     for (uint32_t index = 0; index < header->programHeaderCount; index++) {
         const struct ElfProgramHeader *segment = (const struct ElfProgramHeader *)(kernelFile + header->programHeaderOffset + index * header->programHeaderSize);
-        if (segment->type != 1) continue;
+        if (segment->type != ELF_SEGMENT_LOADED) continue;
         memcpy((void *)segment->physicalAddress, kernelFile + segment->offset, segment->fileSize);
         memset((uint8_t *)segment->physicalAddress + segment->fileSize, 0, segment->memorySize - segment->fileSize);
         if (header->entry >= segment->virtualAddress && header->entry - segment->virtualAddress < segment->memorySize) {

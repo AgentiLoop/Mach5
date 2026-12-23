@@ -1,6 +1,7 @@
 // Processes: making them, running them in turn, putting them to sleep, ending them, and
 // the signals between them.
 #include "Kernel.h"
+#include "ProgramFile.h"
 
 Process *currentProcess;
 Process *allProcesses;
@@ -161,14 +162,6 @@ int forkProcess(void) {
 
 // MARK: - Programs
 
-struct ElfHeader {
-    uint8_t identification[16];
-    uint16_t type, machine;
-    uint32_t version, entry, programHeaderOffset, sectionHeaderOffset, flags;
-    uint16_t headerSize, programHeaderSize, programHeaderCount;
-};
-struct ElfProgramHeader { uint32_t type, offset, virtualAddress, physicalAddress, fileSize, memorySize, flags, alignment; };
-
 #define ARGUMENT_LIMIT 256
 #define ARGUMENT_BYTES (64u * 1024)
 
@@ -185,10 +178,10 @@ static int addArgumentText(ProgramArguments *arguments, const char *text) {
     return 0;
 }
 
-static int addArgumentList(ProgramArguments *arguments, uint32_t listAddress, uint32_t *count) {
+static int addArgumentList(ProgramArguments *arguments, UserAddress listAddress, uint32_t *count) {
     for (uint32_t index = 0; listAddress; index++) {
-        uint32_t textAddress;
-        int status = copyFromUser(&textAddress, listAddress + index * 4, 4);
+        UserAddress textAddress;
+        int status = copyFromUser(&textAddress, listAddress + index * sizeof textAddress, sizeof textAddress);
         if (status < 0) return status;
         if (!textAddress) break;
         if (*count == ARGUMENT_LIMIT) return -X51ErrorArgumentsTooLong;
@@ -201,22 +194,23 @@ static int addArgumentList(ProgramArguments *arguments, uint32_t listAddress, ui
 }
 
 static int loadSegments(AddressSpace *space, Location location, const struct ElfHeader *header) {
-    uint32_t highestEnd = USER_IMAGE_START;
+    UserAddress highestEnd = USER_IMAGE_START;
     for (uint32_t index = 0; index < header->programHeaderCount; index++) {
         struct ElfProgramHeader segment;
-        int status = readVolumeNode(location, header->programHeaderOffset + index * header->programHeaderSize, &segment, sizeof segment);
+        int status = readVolumeNode(location, (uint32_t)header->programHeaderOffset + index * header->programHeaderSize, &segment, sizeof segment);
         if (status != (int)sizeof segment) return -X51ErrorNotExecutable;
-        if (segment.type != 1 || segment.memorySize == 0) continue;
-        uint32_t start = segment.virtualAddress, end = start + segment.memorySize;
+        if (segment.type != ELF_SEGMENT_LOADED || segment.memorySize == 0) continue;
+        UserAddress start = segment.virtualAddress, end = start + segment.memorySize;
         if (start < USER_IMAGE_START || end < start || end > USER_SHARE_START || segment.fileSize > segment.memorySize) return -X51ErrorNotExecutable;
         status = addRegion(space, RegionPrivate, start & ~PAGE_MASK, ROUND_UP_TO_PAGE(end), NULL);
         if (status < 0) return status;
         for (uint32_t loaded = 0; loaded < segment.fileSize;) {
-            uint32_t address = start + loaded, portion = PAGE_SIZE - (address & PAGE_MASK);
-            if (portion > segment.fileSize - loaded) portion = segment.fileSize - loaded;
+            UserAddress address = start + loaded;
+            uint32_t portion = PAGE_SIZE - (uint32_t)(address & PAGE_MASK);
+            if (portion > segment.fileSize - loaded) portion = (uint32_t)segment.fileSize - loaded;
             uint8_t *page = pageForAddress(space, address, 1);
             if (!page) return -X51ErrorOutOfMemory;
-            status = readVolumeNode(location, segment.offset + loaded, page + (address & PAGE_MASK), portion);
+            status = readVolumeNode(location, (uint32_t)segment.offset + loaded, page + (address & PAGE_MASK), portion);
             if (status < 0) return status;
             if ((uint32_t)status != portion) return -X51ErrorNotExecutable;
             loaded += portion;
@@ -229,10 +223,10 @@ static int loadSegments(AddressSpace *space, Location location, const struct Elf
     return status;
 }
 
-static int putOnStack(AddressSpace *space, uint32_t address, const void *source, uint32_t byteCount) {
+static int putOnStack(AddressSpace *space, UserAddress address, const void *source, uint32_t byteCount) {
     const uint8_t *from = source;
     while (byteCount) {
-        uint32_t portion = PAGE_SIZE - (address & PAGE_MASK);
+        uint32_t portion = PAGE_SIZE - (uint32_t)(address & PAGE_MASK);
         if (portion > byteCount) portion = byteCount;
         uint8_t *page = pageForAddress(space, address, 1);
         if (!page) return -X51ErrorOutOfMemory;
@@ -243,30 +237,31 @@ static int putOnStack(AddressSpace *space, uint32_t address, const void *source,
 }
 
 // Strings at the top of the stack, below them argv and envp, below them a first frame.
-static int prepareStack(AddressSpace *space, const ProgramArguments *arguments, uint32_t *stackPointer, uint32_t *argumentList, uint32_t *environmentList) {
-    uint32_t textAddress = (USER_STACK_TOP - arguments->textLength) & ~15u;
+static int prepareStack(AddressSpace *space, const ProgramArguments *arguments, UserAddress *stackPointer, UserAddress *argumentList, UserAddress *environmentList) {
+    UserAddress textAddress = ((UserAddress)USER_STACK_TOP - arguments->textLength) & ~(UserAddress)15;
     uint32_t count = arguments->argumentCount + arguments->environmentCount + 2;
-    uint32_t listAddress = (textAddress - count * 4) & ~15u;
+    UserAddress listAddress = (textAddress - count * sizeof(UserAddress)) & ~(UserAddress)15;
     int status = putOnStack(space, textAddress, arguments->text, arguments->textLength);
-    uint32_t position = 0, slot = listAddress;
+    uint32_t position = 0;
+    UserAddress slot = listAddress;
     *argumentList = slot;
     for (uint32_t index = 0; index < count && status == 0; index++) {
-        uint32_t pointer = 0;
-        if (index == arguments->argumentCount) *environmentList = slot + 4;
+        UserAddress pointer = 0;
+        if (index == arguments->argumentCount) *environmentList = slot + sizeof pointer;
         else if (index != count - 1) {
             pointer = textAddress + position;
             position += (uint32_t)strlen(arguments->text + position) + 1;
         }
-        status = putOnStack(space, slot, &pointer, 4);
-        slot += 4;
+        status = putOnStack(space, slot, &pointer, sizeof pointer);
+        slot += sizeof pointer;
     }
     *stackPointer = listAddress - 16;
     return status;
 }
 
 // Builds the program at `path` into a new address space. `depth` counts scripts' interpreters.
-static int buildProgram(const char *path, uint32_t argumentsAddress, uint32_t environmentAddress, ProgramArguments *arguments,
-                        AddressSpace **result, uint32_t registers[4]) {
+static int buildProgram(const char *path, UserAddress argumentsAddress, UserAddress environmentAddress, ProgramArguments *arguments,
+                        AddressSpace **result, UserAddress registers[4]) {
     Location location;
     StrataNodeInformation information;
     char interpreter[256] = "";
@@ -291,7 +286,7 @@ static int buildProgram(const char *path, uint32_t argumentsAddress, uint32_t en
         if (status == 0) status = addArgumentText(arguments, path);
         if (status < 0) goto finished;
         arguments->argumentCount = 2;
-        if (argumentsAddress) argumentsAddress += 4; // the script's own name for itself
+        if (argumentsAddress) argumentsAddress += sizeof(UserAddress); // the script's own name for itself
         releaseNode(location);
         status = openVolumeNode(start, &location, &information);
         if (status < 0) return status;
@@ -299,7 +294,7 @@ static int buildProgram(const char *path, uint32_t argumentsAddress, uint32_t en
     }
     if (status < 0) goto finished;
     status = -X51ErrorNotExecutable;
-    if (memcmp(header.identification, "\177ELF\1\2", 6) != 0 || header.machine != 20 || header.type != 2) goto finished;
+    if (!isProgramFile(&header)) goto finished;
 
     if (argumentsAddress) status = addArgumentList(arguments, argumentsAddress, &arguments->argumentCount);
     else if (arguments->argumentCount == 0) { status = addArgumentText(arguments, path); arguments->argumentCount = 1; }
@@ -320,11 +315,11 @@ finished:
     return status;
 }
 
-int executeProgram(const char *path, uint32_t argumentsAddress, uint32_t environmentAddress) {
+int executeProgram(const char *path, UserAddress argumentsAddress, UserAddress environmentAddress) {
     ProgramArguments arguments = { kernelAllocate(ARGUMENT_BYTES), 0, 0, 0 };
     if (!arguments.text) return -X51ErrorOutOfMemory;
     AddressSpace *space = NULL;
-    uint32_t registers[4];
+    UserAddress registers[4];
     int status = buildProgram(path, argumentsAddress, environmentAddress, &arguments, &space, registers);
     uint32_t argumentCount = arguments.argumentCount;
     kernelRelease(arguments.text, ARGUMENT_BYTES);
@@ -404,7 +399,7 @@ void exitProcess(int32_t waitStatus) {
     panic("a finished process ran");
 }
 
-int waitForChild(int32_t identifier, uint32_t statusAddress, uint32_t options) {
+int waitForChild(int32_t identifier, UserAddress statusAddress, uint32_t options) {
     for (;;) {
         int hasChildren = 0;
         for (Process *process = allProcesses; process; process = process->nextProcess) {
@@ -431,7 +426,7 @@ int waitForChild(int32_t identifier, uint32_t statusAddress, uint32_t options) {
 // MARK: - Signals
 
 static int isIgnored(const Process *process, uint32_t number) {
-    uint32_t handler = process->signalHandlers[number];
+    UserAddress handler = process->signalHandlers[number];
     if (handler == X51_SIGNAL_IGNORE) return 1;
     return handler == X51_SIGNAL_DEFAULT && (number == X51SignalChildChanged || number == X51SignalWindowChanged);
 }
@@ -470,7 +465,7 @@ void deliverSignals(TrapFrame *frame) {
     while (process->pendingSignals) {
         uint32_t number = (uint32_t)__builtin_ctz(process->pendingSignals);
         process->pendingSignals &= ~(1u << number);
-        uint32_t handler = process->signalHandlers[number];
+        UserAddress handler = process->signalHandlers[number];
         if (isIgnored(process, number)) continue;
         if (handler == X51_SIGNAL_DEFAULT || number == X51SignalKill) exitProcess((int32_t)number);
         SignalRecord *record = kernelAllocate(sizeof *record);
@@ -478,7 +473,7 @@ void deliverSignals(TrapFrame *frame) {
         record->frame = *frame;
         record->usesFloatingPoint = (uint32_t)process->usesFloatingPoint;
         if (process->usesFloatingPoint) saveFloatingPoint(&record->floatingPoint);
-        uint32_t recordAddress = (stackPointerOf(frame) - 256 - sizeof *record) & ~15u;
+        UserAddress recordAddress = (stackPointerOf(frame) - 256 - sizeof *record) & ~(UserAddress)15;
         int status = copyToUser(recordAddress, record, sizeof *record);
         if (status == 0) status = prepareSignalFrame(frame, recordAddress, handler, number, process->signalTrampoline);
         kernelRelease(record, sizeof *record);
@@ -496,7 +491,7 @@ void returnFromSignal(TrapFrame *frame) {
     kernelRelease(record, sizeof *record);
 }
 
-int listProcesses(uint32_t address, uint32_t capacity) {
+int listProcesses(UserAddress address, uint32_t capacity) {
     uint32_t count = 0;
     for (Process *process = allProcesses; process && count < capacity; process = process->nextProcess) {
         struct X51ProcessInformation information;

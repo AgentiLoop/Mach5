@@ -45,7 +45,7 @@ static uint32_t upperWord(uint32_t segment, uint32_t address, int isSecondary) {
     return HASHED_VALID | segment << 7 | (uint32_t)isSecondary << 6 | (address >> 22 & 0x3F);
 }
 
-void forgetTranslation(AddressSpace *space, uint32_t address) {
+void forgetTranslation(AddressSpace *space, UserAddress address) {
     uint32_t segment = segmentIdentifier(space->identifier, address);
     for (int isSecondary = 0; isSecondary < 2; isSecondary++) {
         HashedEntry *group = groupFor(segment, address, isSecondary);
@@ -55,7 +55,7 @@ void forgetTranslation(AddressSpace *space, uint32_t address) {
     dropTranslation(address);
 }
 
-void installTranslation(AddressSpace *space, uint32_t address, uint32_t page, int isWritable) {
+void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddress page, int isWritable) {
     uint32_t segment = segmentIdentifier(space->identifier, address);
     uint32_t protection = isWritable ? 2 : 3;
     HashedEntry *chosen = NULL;

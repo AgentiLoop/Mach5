@@ -727,7 +727,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
         if (other != entry && isAtRest(other) && areJoined(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
     }
     state = state * 31 + (uint32_t)(entry->isSelected | entry->isCarried << 1 | (strcmp(view->hoverName, entry->name) == 0) << 2 | joints << 3);
-    state = (state * 31 + (uint32_t)entry->icon) * 31 + (uint32_t)nameFont->cellHeight;
+    state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)nameFont->cellHeight;
     for (const char *letter = entry->name; *letter; letter++) state = state * 31 + (uint8_t)*letter;
     if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) {
         state = state * 31 + 7 + (uint32_t)view->caret;

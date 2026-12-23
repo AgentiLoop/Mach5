@@ -262,7 +262,7 @@ static void format(Output *output, const char *pattern, va_list arguments) {
             if (*pattern == '-') isLeft = 1; else if (*pattern == '0') isZeroed = 1; else if (*pattern == '+') showsPlus = 1;
             else if (*pattern == ' ') showsSpace = 1; else if (*pattern == '#') isAlternate = 1; else break;
         }
-        int width = 0, precision = -1, longCount = 0;
+        int width = 0, precision = -1, longCount = 0;    // long and size_t are as wide as each other
         if (*pattern == '*') { width = va_arg(arguments, int); pattern++; if (width < 0) { isLeft = 1; width = -width; } }
         else while (*pattern >= '0' && *pattern <= '9') width = width * 10 + (*pattern++ - '0');
         if (*pattern == '.') {
@@ -271,18 +271,18 @@ static void format(Output *output, const char *pattern, va_list arguments) {
             if (*pattern == '*') { precision = va_arg(arguments, int); pattern++; }
             else while (*pattern >= '0' && *pattern <= '9') precision = precision * 10 + (*pattern++ - '0');
         }
-        while (*pattern == 'l' || *pattern == 'h' || *pattern == 'z') if (*pattern++ == 'l') longCount++;
+        while (*pattern == 'l' || *pattern == 'h' || *pattern == 'z') if (*pattern++ != 'h') longCount++;
         char conversion = *pattern++, body[340];
         const char *sign = "";
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
             uint64_t value;
             if (conversion == 'd' || conversion == 'i') {
-                int64_t number = longCount > 1 ? va_arg(arguments, long long) : va_arg(arguments, int);
+                int64_t number = longCount > 1 ? va_arg(arguments, long long) : longCount ? va_arg(arguments, long) : va_arg(arguments, int);
                 sign = number < 0 ? "-" : showsPlus ? "+" : showsSpace ? " " : "";
                 value = number < 0 ? 0 - (uint64_t)number : (uint64_t)number;
             } else {
-                value = longCount > 1 ? va_arg(arguments, unsigned long long) : va_arg(arguments, unsigned);
+                value = conversion == 'p' ? (uintptr_t)va_arg(arguments, void *) : longCount > 1 ? va_arg(arguments, unsigned long long) : longCount ? va_arg(arguments, unsigned long) : va_arg(arguments, unsigned);
             }
             uint32_t base = conversion == 'x' || conversion == 'X' || conversion == 'p' ? 16 : conversion == 'o' ? 8 : 10;
             if (conversion == 'p' || (isAlternate && base == 16 && value)) sign = "0x";

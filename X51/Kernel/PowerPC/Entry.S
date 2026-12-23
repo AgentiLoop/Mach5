@@ -120,7 +120,7 @@ returnFromTrap:
     lwz     r1, FRAME_GPR+4(r1)
     rfi
 
-// void switchStacks(uint32_t *savedStackPointer, uint32_t newStackPointer)
+// void switchStacks(uintptr_t *savedStackPointer, uintptr_t newStackPointer)
     .globl switchStacks
 switchStacks:
     stwu    r1, -96(r1)

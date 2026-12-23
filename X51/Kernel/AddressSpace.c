@@ -3,10 +3,10 @@
 #include "Kernel.h"
 
 // Entries of the kernel's tables: a physical page and these.
-#define ENTRY_PRESENT       1u
-#define ENTRY_WRITABLE      2u
-#define ENTRY_COPY_ON_WRITE 4u
-#define ENTRY_SHARED        8u  // the page belongs to a Share
+#define ENTRY_PRESENT       ((uintptr_t)1)
+#define ENTRY_WRITABLE      ((uintptr_t)2)
+#define ENTRY_COPY_ON_WRITE ((uintptr_t)4)
+#define ENTRY_SHARED        ((uintptr_t)8)  // the page belongs to a Share
 
 static Share *allShares;
 static uint32_t nextShareIdentifier = 1;
@@ -17,15 +17,16 @@ AddressSpace *createAddressSpace(void) {
     return space;
 }
 
-static uint32_t *entryFor(AddressSpace *space, uint32_t address, int makesTable) {
-    uint32_t **table = &space->tables[address >> 22];
+static PhysicalAddress *entryFor(AddressSpace *space, UserAddress address, int makesTable) {
+    uintptr_t page = address / PAGE_SIZE;
+    PhysicalAddress **table = &space->tables[page / ENTRIES_PER_TABLE];
     if (!*table) {
         if (!makesTable || !(*table = allocatePage())) return NULL;
     }
-    return &(*table)[address >> 12 & 1023];
+    return &(*table)[page % ENTRIES_PER_TABLE];
 }
 
-static Region *regionFor(AddressSpace *space, uint32_t address) {
+static Region *regionFor(AddressSpace *space, UserAddress address) {
     for (uint32_t index = 0; index < REGION_LIMIT; index++) {
         Region *region = &space->regions[index];
         if (region->kind != RegionFree && address >= region->start && address < region->end) return region;
@@ -33,7 +34,7 @@ static Region *regionFor(AddressSpace *space, uint32_t address) {
     return NULL;
 }
 
-int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end, Share *share) {
+int addRegion(AddressSpace *space, RegionKind kind, UserAddress start, UserAddress end, Share *share) {
     for (uint32_t index = 0; index < REGION_LIMIT; index++) {
         if (space->regions[index].kind != RegionFree) continue;
         space->regions[index] = (Region){ kind, start, end, share };
@@ -43,16 +44,16 @@ int addRegion(AddressSpace *space, RegionKind kind, uint32_t start, uint32_t end
 }
 
 // Sees to it that there is a page at the address; its entry, or NULL.
-static uint32_t *preparePage(AddressSpace *space, uint32_t address, int forWriting) {
+static PhysicalAddress *preparePage(AddressSpace *space, UserAddress address, int forWriting) {
     if (address >= USER_ADDRESS_LIMIT) return NULL;
-    uint32_t *entry = entryFor(space, address, 0);
+    PhysicalAddress *entry = entryFor(space, address, 0);
     if (!entry || !(*entry & ENTRY_PRESENT)) {
         Region *region = regionFor(space, address);
         if (!region) return NULL;
         entry = entryFor(space, address, 1);
         if (!entry) return NULL;
         if (region->kind == RegionShared) {
-            uint32_t offset = (address & ~PAGE_MASK) - region->start;
+            uintptr_t offset = (address & ~PAGE_MASK) - region->start;
             *entry = (region->share->physicalStart + offset) | ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED;
         } else {
             void *page = allocatePage();
@@ -76,13 +77,13 @@ static uint32_t *preparePage(AddressSpace *space, uint32_t address, int forWriti
     return entry;
 }
 
-void *pageForAddress(AddressSpace *space, uint32_t address, int forWriting) {
-    uint32_t *entry = preparePage(space, address, forWriting);
+void *pageForAddress(AddressSpace *space, UserAddress address, int forWriting) {
+    PhysicalAddress *entry = preparePage(space, address, forWriting);
     return entry && !(*entry & ENTRY_SHARED) ? kernelAddress(*entry & ~PAGE_MASK) : NULL;
 }
 
-int handlePageFault(AddressSpace *space, uint32_t address, int isWrite) {
-    uint32_t *entry = preparePage(space, address, isWrite);
+int handlePageFault(AddressSpace *space, UserAddress address, int isWrite) {
+    PhysicalAddress *entry = preparePage(space, address, isWrite);
     if (!entry) return -X51ErrorBadAddress;
     installTranslation(space, address, *entry & ~PAGE_MASK, (*entry & ENTRY_WRITABLE) != 0);
     return 0;
@@ -96,13 +97,13 @@ AddressSpace *copyAddressSpace(AddressSpace *original) {
     copy->privatePageCount = original->privatePageCount;
     for (uint32_t index = 0; index < REGION_LIMIT; index++) if (copy->regions[index].kind == RegionShared) holdShare(copy->regions[index].share);
     int ranOut = 0;
-    for (uint32_t tableIndex = 0; tableIndex < 768 && !ranOut; tableIndex++) {
-        uint32_t *table = original->tables[tableIndex];
+    for (uint32_t tableIndex = 0; tableIndex < TABLE_COUNT && !ranOut; tableIndex++) {
+        PhysicalAddress *table = original->tables[tableIndex];
         if (!table) continue;
-        uint32_t *newTable = copy->tables[tableIndex] = allocatePage();
+        PhysicalAddress *newTable = copy->tables[tableIndex] = allocatePage();
         if (!newTable) { ranOut = 1; break; }
-        for (uint32_t index = 0; index < 1024; index++) {
-            uint32_t entry = table[index];
+        for (uint32_t index = 0; index < ENTRIES_PER_TABLE; index++) {
+            PhysicalAddress entry = table[index];
             if (!(entry & ENTRY_PRESENT)) continue;
             if (!(entry & ENTRY_SHARED)) {
                 if (entry & ENTRY_WRITABLE) table[index] = entry = (entry & ~ENTRY_WRITABLE) | ENTRY_COPY_ON_WRITE;
@@ -130,10 +131,10 @@ void releaseShare(Share *share) {
 }
 
 void destroyAddressSpace(AddressSpace *space) {
-    for (uint32_t tableIndex = 0; tableIndex < 768; tableIndex++) {
-        uint32_t *table = space->tables[tableIndex];
+    for (uint32_t tableIndex = 0; tableIndex < TABLE_COUNT; tableIndex++) {
+        PhysicalAddress *table = space->tables[tableIndex];
         if (!table) continue;
-        for (uint32_t index = 0; index < 1024; index++) {
+        for (uint32_t index = 0; index < ENTRIES_PER_TABLE; index++) {
             if ((table[index] & (ENTRY_PRESENT | ENTRY_SHARED)) == ENTRY_PRESENT) releasePage(kernelAddress(table[index] & ~PAGE_MASK));
         }
         releasePage(table);
@@ -142,19 +143,19 @@ void destroyAddressSpace(AddressSpace *space) {
     kernelRelease(space, sizeof *space);
 }
 
-int growHeap(AddressSpace *space, int32_t difference, uint32_t *oldEnd) {
+int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
     *oldEnd = space->heapEnd;
-    uint32_t newEnd = space->heapEnd + (uint32_t)difference;
+    UserAddress newEnd = space->heapEnd + (uintptr_t)difference;
     if (difference == 0) return 0;
     if (difference > 0 ? newEnd < space->heapEnd || newEnd > USER_SHARE_START : newEnd > space->heapEnd || newEnd < space->heapStart) return -X51ErrorOutOfMemory;
-    if (difference > 0 && (uint32_t)difference / PAGE_SIZE > freePageCount()) return -X51ErrorOutOfMemory;
+    if (difference > 0 && (uintptr_t)difference / PAGE_SIZE > freePageCount()) return -X51ErrorOutOfMemory;
     Region *heap = NULL;
     for (uint32_t index = 0; index < REGION_LIMIT; index++) {
         if (space->regions[index].kind == RegionPrivate && space->regions[index].start == space->heapStart) heap = &space->regions[index];
     }
     if (!heap) return -X51ErrorOutOfMemory;
-    for (uint32_t address = ROUND_UP_TO_PAGE(newEnd); address < heap->end; address += PAGE_SIZE) {
-        uint32_t *entry = entryFor(space, address, 0);
+    for (UserAddress address = ROUND_UP_TO_PAGE(newEnd); address < heap->end; address += PAGE_SIZE) {
+        PhysicalAddress *entry = entryFor(space, address, 0);
         if (!entry || !(*entry & ENTRY_PRESENT)) continue;
         releasePage(kernelAddress(*entry & ~PAGE_MASK));
         *entry = 0;
@@ -176,12 +177,12 @@ uint32_t usedVideoBytes(void) {
 }
 
 // The first gap that is long enough; 0: there is none.
-static uint32_t findVideoMemory(uint32_t byteCount) {
-    uint32_t start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS), limit = start + readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+static PhysicalAddress findVideoMemory(uint32_t byteCount) {
+    PhysicalAddress start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS), limit = start + readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
     while (byteCount <= limit - start) {
-        uint32_t blockedUntil = 0;
+        PhysicalAddress blockedUntil = 0;
         for (Share *share = allShares; share; share = share->next) {
-            uint32_t end = share->physicalStart + share->byteCount;
+            PhysicalAddress end = share->physicalStart + share->byteCount;
             if (share->kind == X51ShareVideo && share->physicalStart < start + byteCount && start < end && end > blockedUntil) blockedUntil = end;
         }
         if (!blockedUntil) return start;
@@ -194,7 +195,7 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
     if (byteCount == 0 || byteCount > 96u << 20 || kind > X51ShareVideo) return -X51ErrorInvalid;
     Share *share = kernelAllocate(sizeof *share);
     if (!share) return -X51ErrorOutOfMemory;
-    share->byteCount = ROUND_UP_TO_PAGE(byteCount);
+    share->byteCount = (uint32_t)ROUND_UP_TO_PAGE(byteCount);
     share->creator = currentProcess->identifier;
     share->kind = kind;
     uint32_t pages = share->byteCount / PAGE_SIZE;
@@ -219,10 +220,10 @@ Share *findShare(uint32_t identifier) {
     return share;
 }
 
-int mapShare(AddressSpace *space, Share *share, uint32_t *result) {
-    uint32_t start = USER_SHARE_START;
+int mapShare(AddressSpace *space, Share *share, UserAddress *result) {
+    UserAddress start = USER_SHARE_START;
     for (;;) { // the first gap that is long enough
-        uint32_t end = start + share->byteCount, blockedUntil = 0;
+        UserAddress end = start + share->byteCount, blockedUntil = 0;
         if (end > USER_SHARE_END) return -X51ErrorOutOfMemory;
         for (uint32_t index = 0; index < REGION_LIMIT; index++) {
             Region *region = &space->regions[index];
@@ -238,11 +239,11 @@ int mapShare(AddressSpace *space, Share *share, uint32_t *result) {
     return 0;
 }
 
-int unmapShare(AddressSpace *space, uint32_t address) {
+int unmapShare(AddressSpace *space, UserAddress address) {
     Region *region = regionFor(space, address);
     if (!region || region->kind != RegionShared || region->start != address) return -X51ErrorInvalid;
-    for (uint32_t page = region->start; page < region->end; page += PAGE_SIZE) {
-        uint32_t *entry = entryFor(space, page, 0);
+    for (UserAddress page = region->start; page < region->end; page += PAGE_SIZE) {
+        PhysicalAddress *entry = entryFor(space, page, 0);
         if (!entry || !(*entry & ENTRY_PRESENT)) continue;
         *entry = 0;
         forgetTranslation(space, page);
@@ -255,30 +256,30 @@ int unmapShare(AddressSpace *space, uint32_t address) {
 
 // MARK: - Programs' memory, from the kernel
 
-int prepareUserMemory(uint32_t address, uint32_t byteCount, int forWriting) {
+int prepareUserMemory(UserAddress address, uint32_t byteCount, int forWriting) {
     if (byteCount == 0) return 0;
     if (address + byteCount < address || address + byteCount > USER_ADDRESS_LIMIT) return -X51ErrorBadAddress;
-    for (uint32_t page = address & ~PAGE_MASK; page < address + byteCount; page += PAGE_SIZE) {
+    for (UserAddress page = address & ~PAGE_MASK; page < address + byteCount; page += PAGE_SIZE) {
         if (!preparePage(currentProcess->addressSpace, page, forWriting)) return -X51ErrorBadAddress;
     }
     return 0;
 }
 
-int copyToUser(uint32_t address, const void *source, uint32_t byteCount) {
+int copyToUser(UserAddress address, const void *source, uint32_t byteCount) {
     int status = prepareUserMemory(address, byteCount, 1);
     if (status == 0) memcpy((void *)address, source, byteCount);
     return status;
 }
 
-int copyFromUser(void *destination, uint32_t address, uint32_t byteCount) {
+int copyFromUser(void *destination, UserAddress address, uint32_t byteCount) {
     int status = prepareUserMemory(address, byteCount, 0);
     if (status == 0) memcpy(destination, (const void *)address, byteCount);
     return status;
 }
 
-int copyTextFromUser(char *destination, uint32_t address, uint32_t capacity) {
+int copyTextFromUser(char *destination, UserAddress address, uint32_t capacity) {
     for (uint32_t length = 0; length < capacity; length++) {
-        uint32_t position = address + length;
+        UserAddress position = address + length;
         if (length == 0 || (position & PAGE_MASK) == 0) {
             int status = prepareUserMemory(position, 1, 0);
             if (status < 0) return status;

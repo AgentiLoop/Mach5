@@ -211,7 +211,7 @@ static int findPath(const char *path, int followsLastLink, FoundPath *found) {
     return status;
 }
 
-static int findUserPath(uint32_t pathAddress, int followsLastLink, FoundPath *found) {
+static int findUserPath(UserAddress pathAddress, int followsLastLink, FoundPath *found) {
     char *path = kernelAllocate(X51_LONGEST_PATH);
     if (!path) return -X51ErrorOutOfMemory;
     int status = copyTextFromUser(path, pathAddress, X51_LONGEST_PATH);
@@ -230,7 +230,7 @@ static int mayChangeDirectory(Location directory) {
 }
 
 // Finds where a new name goes. The name must not exist.
-static int findNewName(uint32_t pathAddress, FoundPath *found) {
+static int findNewName(UserAddress pathAddress, FoundPath *found) {
     int status = findUserPath(pathAddress, 0, found);
     if (status == 0) return -X51ErrorExists;
     if (status != -X51ErrorNotFound || found->parent.view == NO_VIEW) return status;
@@ -238,7 +238,7 @@ static int findNewName(uint32_t pathAddress, FoundPath *found) {
 }
 
 // Finds something whose contents or attributes are to be changed.
-static int findToChange(uint32_t pathAddress, FoundPath *found) {
+static int findToChange(UserAddress pathAddress, FoundPath *found) {
     int status = findUserPath(pathAddress, 1, found);
     if (status < 0) return status;
     if (found->location.view != 0 || found->location.node == LAYERS_NODE) return -X51ErrorReadOnly;
@@ -369,7 +369,7 @@ int duplicateDescriptor(int32_t descriptor, int32_t wantedDescriptor) {
 }
 
 // The volume is locked. Makes a file or changes an old one as `flags` say.
-static int openInVolume(uint32_t pathAddress, uint32_t flags, uint32_t permissions, FoundPath *found) {
+static int openInVolume(UserAddress pathAddress, uint32_t flags, uint32_t permissions, FoundPath *found) {
     int changes = (flags & (X51_OPEN_WRITE | X51_OPEN_TRUNCATE)) != 0;
     int status = findUserPath(pathAddress, 1, found);
     if (status == -X51ErrorNotFound && flags & X51_OPEN_CREATE && found->parent.view != NO_VIEW) {
@@ -392,7 +392,7 @@ static int openInVolume(uint32_t pathAddress, uint32_t flags, uint32_t permissio
     return status;
 }
 
-int openFile(uint32_t pathAddress, uint32_t flags, uint32_t permissions) {
+int openFile(UserAddress pathAddress, uint32_t flags, uint32_t permissions) {
     FoundPath found;
     if (!(flags & (X51_OPEN_READ | X51_OPEN_WRITE))) return -X51ErrorInvalid;
     OpenFile *file = createFile(FileDevice, flags);
@@ -424,7 +424,7 @@ int openFile(uint32_t pathAddress, uint32_t flags, uint32_t permissions) {
     return finishOpening(file);
 }
 
-static int readDevice(OpenFile *file, uint32_t address, uint32_t byteCount) {
+static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
     switch (file->deviceNumber) {
     case X51DeviceNull: return 0;
     case X51DeviceZero: memset((void *)address, 0, byteCount); return (int)byteCount;
@@ -450,7 +450,7 @@ static int readController(OpenFile *file, uint8_t *bytes, uint32_t capacity, int
     return (int)count;
 }
 
-int readDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount) {
+int readDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount) {
     OpenFile *file;
     int status = fileFromDescriptor(descriptor, &file);
     if (status < 0) return status;
@@ -487,7 +487,7 @@ int readDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount) {
     }
 }
 
-int writeDescriptor(int32_t descriptor, uint32_t address, uint32_t byteCount) {
+int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount) {
     OpenFile *file;
     int status = fileFromDescriptor(descriptor, &file);
     if (status < 0) return status;
@@ -582,7 +582,7 @@ int resizeFile(int32_t descriptor, uint32_t size) {
 }
 
 // Puts two descriptors in the program's array, or neither.
-static int openTwo(OpenFile *first, OpenFile *second, uint32_t descriptorsAddress) {
+static int openTwo(OpenFile *first, OpenFile *second, UserAddress descriptorsAddress) {
     int32_t descriptors[2];
     descriptors[0] = finishOpening(first);
     if (descriptors[0] < 0) { if (second) releaseFile(second); return descriptors[0]; }
@@ -595,7 +595,7 @@ static int openTwo(OpenFile *first, OpenFile *second, uint32_t descriptorsAddres
     return status;
 }
 
-int openPipe(uint32_t descriptorsAddress) {
+int openPipe(UserAddress descriptorsAddress) {
     Pipe *pipe;
     OpenFile *reader = createFile(FilePipe, X51_OPEN_READ), *writer = createFile(FilePipe, X51_OPEN_WRITE);
     if (!reader || !writer || createPipe(&pipe) < 0) {
@@ -608,7 +608,7 @@ int openPipe(uint32_t descriptorsAddress) {
 }
 
 // The controller's descriptor first, then the terminal's own.
-int openTerminalPair(uint32_t descriptorsAddress) {
+int openTerminalPair(UserAddress descriptorsAddress) {
     Terminal *terminal;
     OpenFile *controller = createFile(FileTerminalController, X51_OPEN_READ | X51_OPEN_WRITE | X51_OPEN_CLOSE_ON_EXECUTE);
     OpenFile *program = createFile(FileTerminal, X51_OPEN_READ | X51_OPEN_WRITE);
@@ -622,7 +622,7 @@ int openTerminalPair(uint32_t descriptorsAddress) {
     return openTwo(controller, program, descriptorsAddress);
 }
 
-int terminalControl(int32_t descriptor, uint32_t operation, uint32_t argument) {
+int terminalControl(int32_t descriptor, uint32_t operation, UserAddress argument) {
     OpenFile *file;
     int status = fileFromDescriptor(descriptor, &file);
     if (status < 0) return status;
@@ -632,7 +632,7 @@ int terminalControl(int32_t descriptor, uint32_t operation, uint32_t argument) {
 
 // MARK: - Ports: a name other programs connect to
 
-static int findPort(uint32_t nameAddress, char name[48], Port **result) {
+static int findPort(UserAddress nameAddress, char name[48], Port **result) {
     int status = copyTextFromUser(name, nameAddress, 48);
     if (status < 0) return status;
     if (status == 0) return -X51ErrorInvalid;
@@ -642,7 +642,7 @@ static int findPort(uint32_t nameAddress, char name[48], Port **result) {
     return 0;
 }
 
-int publishPort(uint32_t nameAddress) {
+int publishPort(UserAddress nameAddress) {
     char name[48];
     Port *port;
     int status = findPort(nameAddress, name, &port);
@@ -662,7 +662,7 @@ int publishPort(uint32_t nameAddress) {
     return finishOpening(file);
 }
 
-int connectPort(uint32_t nameAddress) {
+int connectPort(UserAddress nameAddress) {
     char name[48];
     Port *port;
     int status = findPort(nameAddress, name, &port);
@@ -728,7 +728,7 @@ static void describeNode(const StrataNodeInformation *information, StrataView vi
     result->attributeBytes = information->attributeBytes;
 }
 
-int fileInformation(uint32_t pathAddress, uint32_t address, uint32_t followsLinks) {
+int fileInformation(UserAddress pathAddress, UserAddress address, uint32_t followsLinks) {
     FoundPath found;
     struct X51FileInformation result;
     lockVolume();
@@ -739,7 +739,7 @@ int fileInformation(uint32_t pathAddress, uint32_t address, uint32_t followsLink
     return copyToUser(address, &result, sizeof result);
 }
 
-int descriptorInformation(int32_t descriptor, uint32_t address) {
+int descriptorInformation(int32_t descriptor, UserAddress address) {
     OpenFile *file;
     struct X51FileInformation result;
     int status = fileFromDescriptor(descriptor, &file);
@@ -791,7 +791,7 @@ static int nextDirectoryEntry(OpenFile *file, struct X51DirectoryEntry *entry) {
     return status;
 }
 
-int readDirectory(int32_t descriptor, uint32_t address, uint32_t capacity) {
+int readDirectory(int32_t descriptor, UserAddress address, uint32_t capacity) {
     OpenFile *file;
     int status = fileFromDescriptor(descriptor, &file);
     if (status < 0) return status;
@@ -809,7 +809,7 @@ int readDirectory(int32_t descriptor, uint32_t address, uint32_t capacity) {
     return status < 0 ? status : (int)count;
 }
 
-int setWorkingDirectory(uint32_t pathAddress) {
+int setWorkingDirectory(UserAddress pathAddress) {
     FoundPath found;
     lockVolume();
     int status = findUserPath(pathAddress, 1, &found);
@@ -824,7 +824,7 @@ int setWorkingDirectory(uint32_t pathAddress) {
     return 0;
 }
 
-int workingDirectory(uint32_t address, uint32_t capacity) {
+int workingDirectory(UserAddress address, uint32_t capacity) {
     char *path = kernelAllocate(X51_LONGEST_PATH), name[STRATA_LONGEST_NAME + 1];
     if (!path) return -X51ErrorOutOfMemory;
     uint32_t start = X51_LONGEST_PATH - 1;  // built from the end
@@ -865,7 +865,7 @@ int workingDirectory(uint32_t address, uint32_t capacity) {
 
 // MARK: - Names
 
-int makeDirectory(uint32_t pathAddress, uint32_t permissions) {
+int makeDirectory(UserAddress pathAddress, uint32_t permissions) {
     FoundPath found;
     uint32_t node;
     lockVolume();
@@ -876,7 +876,7 @@ int makeDirectory(uint32_t pathAddress, uint32_t permissions) {
     return status;
 }
 
-int makeSymbolicLink(uint32_t targetAddress, uint32_t pathAddress) {
+int makeSymbolicLink(UserAddress targetAddress, UserAddress pathAddress) {
     char *target = kernelAllocate(X51_LONGEST_PATH);
     if (!target) return -X51ErrorOutOfMemory;
     FoundPath found;
@@ -895,7 +895,7 @@ int makeSymbolicLink(uint32_t targetAddress, uint32_t pathAddress) {
     return status;
 }
 
-int readSymbolicLink(uint32_t pathAddress, uint32_t address, uint32_t capacity) {
+int readSymbolicLink(UserAddress pathAddress, UserAddress address, uint32_t capacity) {
     FoundPath found;
     lockVolume();
     int status = findUserPath(pathAddress, 0, &found);
@@ -906,7 +906,7 @@ int readSymbolicLink(uint32_t pathAddress, uint32_t address, uint32_t capacity) 
     return status;
 }
 
-int removeName(uint32_t pathAddress, uint32_t expectsDirectory) {
+int removeName(UserAddress pathAddress, uint32_t expectsDirectory) {
     FoundPath found;
     uint32_t nodeToFree;
     lockVolume();
@@ -922,7 +922,7 @@ int removeName(uint32_t pathAddress, uint32_t expectsDirectory) {
     return status;
 }
 
-int renameFile(uint32_t fromPath, uint32_t toPath) {
+int renameFile(UserAddress fromPath, UserAddress toPath) {
     FoundPath from, to;
     uint32_t nodeToFree;
     lockVolume();
@@ -941,7 +941,7 @@ int renameFile(uint32_t fromPath, uint32_t toPath) {
     return status;
 }
 
-int linkFile(uint32_t existingPath, uint32_t newPath) {
+int linkFile(UserAddress existingPath, UserAddress newPath) {
     FoundPath existing, added;
     lockVolume();
     int status = findUserPath(existingPath, 0, &existing);
@@ -952,7 +952,7 @@ int linkFile(uint32_t existingPath, uint32_t newPath) {
     return status;
 }
 
-int setFilePermissions(uint32_t pathAddress, uint32_t permissions) {
+int setFilePermissions(UserAddress pathAddress, uint32_t permissions) {
     FoundPath found;
     lockVolume();
     int status = findToChange(pathAddress, &found);
@@ -962,7 +962,7 @@ int setFilePermissions(uint32_t pathAddress, uint32_t permissions) {
     return status;
 }
 
-int setFileOwner(uint32_t pathAddress, uint32_t owner, uint32_t group) {
+int setFileOwner(UserAddress pathAddress, uint32_t owner, uint32_t group) {
     FoundPath found;
     if (currentProcess->user != 0) return -X51ErrorNotPermitted;
     lockVolume();
@@ -972,7 +972,7 @@ int setFileOwner(uint32_t pathAddress, uint32_t owner, uint32_t group) {
     return status;
 }
 
-int setFileModifiedTime(uint32_t pathAddress, uint32_t modifiedTime) {
+int setFileModifiedTime(UserAddress pathAddress, uint32_t modifiedTime) {
     FoundPath found;
     lockVolume();
     int status = findToChange(pathAddress, &found);
@@ -984,7 +984,7 @@ int setFileModifiedTime(uint32_t pathAddress, uint32_t modifiedTime) {
 
 // MARK: - Attributes
 
-int getFileAttribute(uint32_t pathAddress, uint32_t nameAddress, uint32_t address, uint32_t capacity) {
+int getFileAttribute(UserAddress pathAddress, UserAddress nameAddress, UserAddress address, uint32_t capacity) {
     FoundPath found;
     char name[STRATA_LONGEST_NAME + 1];
     int status = copyTextFromUser(name, nameAddress, sizeof name);
@@ -999,7 +999,7 @@ int getFileAttribute(uint32_t pathAddress, uint32_t nameAddress, uint32_t addres
     return status;
 }
 
-int setFileAttribute(uint32_t pathAddress, uint32_t nameAddress, uint32_t address, uint32_t byteCount) {
+int setFileAttribute(UserAddress pathAddress, UserAddress nameAddress, UserAddress address, uint32_t byteCount) {
     FoundPath found;
     char name[STRATA_LONGEST_NAME + 1];
     int status = copyTextFromUser(name, nameAddress, sizeof name);
@@ -1014,7 +1014,7 @@ int setFileAttribute(uint32_t pathAddress, uint32_t nameAddress, uint32_t addres
     return status;
 }
 
-int removeFileAttribute(uint32_t pathAddress, uint32_t nameAddress) {
+int removeFileAttribute(UserAddress pathAddress, UserAddress nameAddress) {
     FoundPath found;
     char name[STRATA_LONGEST_NAME + 1];
     int status = copyTextFromUser(name, nameAddress, sizeof name);
@@ -1027,7 +1027,7 @@ int removeFileAttribute(uint32_t pathAddress, uint32_t nameAddress) {
     return status;
 }
 
-int listFileAttributes(uint32_t pathAddress, uint32_t address, uint32_t capacity) {
+int listFileAttributes(UserAddress pathAddress, UserAddress address, uint32_t capacity) {
     FoundPath found;
     if (capacity > STRATA_BLOCK_SIZE) capacity = STRATA_BLOCK_SIZE;
     lockVolume();
@@ -1041,7 +1041,7 @@ int listFileAttributes(uint32_t pathAddress, uint32_t address, uint32_t capacity
 
 // MARK: - The volume
 
-int changeLayer(uint32_t operation, uint32_t nameAddress) {
+int changeLayer(uint32_t operation, UserAddress nameAddress) {
     char name[STRATA_LONGEST_LAYER_NAME + 1];
     int status = copyTextFromUser(name, nameAddress, sizeof name);
     if (status < 0) return status;
@@ -1061,7 +1061,7 @@ int changeLayer(uint32_t operation, uint32_t nameAddress) {
     return status;
 }
 
-int layerAt(uint32_t index, uint32_t address) {
+int layerAt(uint32_t index, UserAddress address) {
     StrataLayerInformation layer;
     struct X51LayerInformation result;
     lockVolume();
@@ -1075,7 +1075,7 @@ int layerAt(uint32_t index, uint32_t address) {
     return status < 0 ? status : 1;
 }
 
-int volumeInformation(uint32_t address) {
+int volumeInformation(UserAddress address) {
     StrataVolumeInformation information;
     struct X51VolumeInformation result;
     strataVolumeInformation(volume, &information);
@@ -1097,7 +1097,7 @@ int synchronize(void) {
     return status;
 }
 
-int verifyVolume(uint32_t address) {
+int verifyVolume(UserAddress address) {
     StrataVerification verification;
     lockVolume();
     int status = strataVerify(volume, &verification);

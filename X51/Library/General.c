@@ -27,7 +27,7 @@ static void addFree(FreeMemory *added) {
 
 void *malloc(size_t byteCount) {
     if (byteCount > 0x40000000) { errno = ENOMEM; return NULL; }
-    size_t needed = (byteCount + HEADER_BYTES + 15) & ~15u;
+    size_t needed = (byteCount + HEADER_BYTES + 15) & ~(size_t)15;
     for (int hasGrown = 0;; hasGrown = 1) {
         for (FreeMemory **link = &firstFree; *link; link = &(*link)->next) {
             FreeMemory *piece = *link;

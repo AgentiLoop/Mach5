@@ -24,10 +24,10 @@ _Static_assert(sizeof(TrapFrame) == 192, "Entry.S knows this layout");
 #define MACHINE_STATE_FLOATING_POINT 0x2000u
 
 static inline uint32_t systemCallNumber(const TrapFrame *frame) { return frame->gpr[0]; }
-static inline uint32_t systemCallArgument(const TrapFrame *frame, uint32_t index) { return frame->gpr[3 + index]; }
-static inline void setSystemCallResult(TrapFrame *frame, int32_t result) { frame->gpr[3] = (uint32_t)result; }
-static inline uint32_t stackPointerOf(const TrapFrame *frame) { return frame->gpr[1]; }
-static inline uint32_t returnAddressOf(const TrapFrame *frame) { return frame->lr; }
+static inline uintptr_t systemCallArgument(const TrapFrame *frame, uint32_t index) { return frame->gpr[3 + index]; }
+static inline void setSystemCallResult(TrapFrame *frame, intptr_t result) { frame->gpr[3] = (uint32_t)result; }
+static inline uintptr_t stackPointerOf(const TrapFrame *frame) { return frame->gpr[1]; }
+static inline uintptr_t returnAddressOf(const TrapFrame *frame) { return frame->lr; }
 
 // MARK: Time
 
@@ -53,13 +53,13 @@ typedef struct { double registers[33]; } FloatingPointState;    // the last is t
 void saveFloatingPoint(FloatingPointState *state);
 void loadFloatingPoint(const FloatingPointState *state);
 
-void switchStacks(uint32_t *savedStackPointer, uint32_t newStackPointer);
+void switchStacks(uintptr_t *savedStackPointer, uintptr_t newStackPointer);
 void returnFromTrap(void);
 void waitForInterrupt(void);
 
 // Prepares the kernel stack below `frame` so that switchStacks "returns" to `body`; the stack
 // pointer to switch to. The frame's first words are written to.
-uint32_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void));
+uintptr_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void));
 // Traps from programs go on this stack from now on.
 static inline void useKernelStack(uint8_t *top) { __asm__ volatile("mtsprg0 %0" :: "r"(top)); }
 // Leaves the kernel for what the frame describes.
@@ -69,12 +69,12 @@ static inline void __attribute__((noreturn)) enterFrame(TrapFrame *frame) {
 }
 
 // Makes `frame` that of a program about to begin.
-void prepareProgramFrame(TrapFrame *frame, uint32_t entry, uint32_t stackPointer, uint32_t argumentCount, uint32_t arguments, uint32_t environment);
+void prepareProgramFrame(TrapFrame *frame, uintptr_t entry, uintptr_t stackPointer, uint32_t argumentCount, uintptr_t arguments, uintptr_t environment);
 // Makes `frame` call a signal's handler, with its stack below `recordAddress`, where what it
 // interrupts is kept. 0 or an error.
-int prepareSignalFrame(TrapFrame *frame, uint32_t recordAddress, uint32_t handler, uint32_t number, uint32_t trampoline);
+int prepareSignalFrame(TrapFrame *frame, uintptr_t recordAddress, uintptr_t handler, uint32_t number, uintptr_t trampoline);
 // Where that record is, when the handler has returned.
-uint32_t signalRecordAddress(const TrapFrame *frame);
+uintptr_t signalRecordAddress(const TrapFrame *frame);
 // Goes back to a frame the program had in its hands: it may not have become more than a program.
 void restoreProgramFrame(TrapFrame *frame, const TrapFrame *saved, int usesFloatingPoint);
 

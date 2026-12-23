@@ -40,13 +40,13 @@ void handleTrap(TrapFrame *frame) {
 
 #define SWITCH_FRAME_SIZE 96u   // what switchStacks takes off the stack
 
-uint32_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void)) {
+uintptr_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void)) {
     uint32_t *switchFrame = (uint32_t *)((uint8_t *)frame - SWITCH_FRAME_SIZE);
     switchFrame[SWITCH_FRAME_SIZE / 4 + 1] = (uint32_t)body;    // the caller's place for the return address
-    return (uint32_t)switchFrame;
+    return (uintptr_t)switchFrame;
 }
 
-void prepareProgramFrame(TrapFrame *frame, uint32_t entry, uint32_t stackPointer, uint32_t argumentCount, uint32_t arguments, uint32_t environment) {
+void prepareProgramFrame(TrapFrame *frame, uintptr_t entry, uintptr_t stackPointer, uint32_t argumentCount, uintptr_t arguments, uintptr_t environment) {
     memset(frame, 0, sizeof *frame);
     frame->programCounter = entry;
     frame->machineState = USER_MACHINE_STATE;
@@ -56,7 +56,7 @@ void prepareProgramFrame(TrapFrame *frame, uint32_t entry, uint32_t stackPointer
     frame->gpr[5] = environment;
 }
 
-int prepareSignalFrame(TrapFrame *frame, uint32_t recordAddress, uint32_t handler, uint32_t number, uint32_t trampoline) {
+int prepareSignalFrame(TrapFrame *frame, uintptr_t recordAddress, uintptr_t handler, uint32_t number, uintptr_t trampoline) {
     uint32_t backChain[4] = { frame->gpr[1], 0, 0, 0 };
     int status = copyToUser(recordAddress - sizeof backChain, backChain, sizeof backChain);
     if (status < 0) return status;
@@ -67,7 +67,7 @@ int prepareSignalFrame(TrapFrame *frame, uint32_t recordAddress, uint32_t handle
     return 0;
 }
 
-uint32_t signalRecordAddress(const TrapFrame *frame) { return frame->gpr[1] + 16; }
+uintptr_t signalRecordAddress(const TrapFrame *frame) { return frame->gpr[1] + 16; }
 
 void restoreProgramFrame(TrapFrame *frame, const TrapFrame *saved, int usesFloatingPoint) {
     *frame = *saved;

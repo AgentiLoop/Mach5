@@ -101,7 +101,7 @@ void notifyStream(const void *channel) {
 
 #define LONGEST_POLL 64u
 
-int pollDescriptors(uint32_t address, uint32_t entryCount, int32_t timeoutMilliseconds) {
+int pollDescriptors(UserAddress address, uint32_t entryCount, int32_t timeoutMilliseconds) {
     struct X51PollEntry entries[LONGEST_POLL];
     if (entryCount > LONGEST_POLL) return -X51ErrorInvalid;
     int status = copyFromUser(entries, address, entryCount * sizeof entries[0]);
