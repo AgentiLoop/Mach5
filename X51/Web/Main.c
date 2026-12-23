@@ -221,7 +221,7 @@ static const char startPage[] =
     "<div class=card><p>Type an address above, words to search for, or the path of a file on this computer.</div>"
     "<ul><li><a href=\"https://example.com/\">example.com</a><li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">The first web page there was</a>"
     "<li><a href=\"https://frogfind.com/\">FrogFind</a>, a search engine for small browsers</ul>"
-    "<p class=quiet>Pages can have text, links, lists and style sheets. Pictures, tables, forms and scripts are still to come.</p>";
+    "<p class=quiet>Pages can have text, links, lists, tables and style sheets. Pictures, forms and scripts are still to come.</p>";
 
 typedef struct { char address[ADDRESS_LIMIT]; double scroll; } Visit;
 enum Going { GoingOn, GoingBack, GoingForward, GoingAgain };
@@ -255,7 +255,7 @@ static void scrollTo(double place) {
 
 static void layOut(void) {
     styleDocument(document, width, height);
-    layOutDocument(document, width, &page);
+    layOutDocument(document, width, height, &page);
 }
 
 static void goToMark(const char *address) {
@@ -518,12 +518,12 @@ static void usePointer(const struct X51WebMessage *message) {
         if (scroller.height > 0 && message->x >= width - SCROLLER_WIDTH) {
             if (message->y >= scroller.top && message->y < scroller.top + scroller.height) grip = message->y - scroller.top;
             else scrollTo(scroll + (message->y < scroller.top ? -0.9 : 0.9) * height);
-        } else pressed = linkAround(nodeAt(&page, message->x, message->y + scroll));
+        } else pressed = linkAround(nodeAt(&page, message->x, message->y + scroll, scroll));
     } else if (message->kind == X51WebPointerMoved) {
         if (message->value && grip >= 0 && height > scroller.height) scrollTo((message->y - grip) / (height - scroller.height) * (page.height - height));
     } else {
         grip = -1;
-        if (pressed && linkAround(nodeAt(&page, message->x, message->y + scroll)) == pressed) { Node *link = pressed; pressed = NULL; follow(link); }
+        if (pressed && linkAround(nodeAt(&page, message->x, message->y + scroll, scroll)) == pressed) { Node *link = pressed; pressed = NULL; follow(link); }
         pressed = NULL;
     }
 }

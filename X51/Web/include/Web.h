@@ -47,9 +47,14 @@ typedef struct Node {
     int classCount;
     struct Node *parent, *first, *last, *previous, *next;
     struct Style *style;
-    double top;                     // where it is on the page, once laid out
-    int isMeasured;
-    double least, most;             // how wide it must be, and would like to be
+    struct Node *generated[2];      // what style sheets put before and after its contents; there if it has a style
+    // For the layout:
+    double top;                     // where it is on the page, once laid out; negative: not known
+    enum { NotMeasured, IsMeasured, BeingMeasured } measured;
+    double least, most;             // how wide it must be, and would like to be, with its margins
+    double knownHeight;             // of its contents, for heights in percent; negative: not known
+    struct Node *wrapper;           // around a text that stands on its own
+    struct Clip *clip;              // what is in it is not seen outside of this
 } Node;
 
 typedef struct SheetSource { const char *text; Node *link; struct SheetSource *next; } SheetSource;  // text is NULL until a linked one is here
@@ -83,17 +88,31 @@ typedef struct { double pixels, percent; int isAuto; } Length;
 typedef struct { double size; int isBold, isItalic, isFixed; } FontChoice;
 typedef struct { double width; uint32_t color; int isShown, hasColor; } Edge;   // without a color it is the text's
 
-enum Display { DisplayInline, DisplayBlock, DisplayInlineBlock, DisplayListItem, DisplayContents, DisplayNone };
+// How an element stands among the others, and what is in it among itself.
+enum Display { DisplayInline, DisplayBlock, DisplayInlineBlock, DisplayListItem, DisplayContents, DisplayNone,
+               DisplayRowGroup, DisplayRow, DisplayCell, DisplayCaption, DisplayColumn };
+enum Inside { InsideFlow, InsideFlex, InsideGrid, InsideTable };
+enum Place { PlaceNormal, PlaceStart, PlaceCenter, PlaceEnd, PlaceStretch, PlaceBetween, PlaceAround, PlaceEvenly };
+enum FloatSide { FloatNone, FloatLeft, FloatRight };
+#define CLEAR_LEFT 1
+#define CLEAR_RIGHT 2
+#define OVERFLOW_HIDDEN 1
+#define OVERFLOW_SCROLLED 2         // there is no scrolling inside a page yet: all of it is shown
 enum Side { SideTop, SideRight, SideBottom, SideLeft };
 enum TextAlign { AlignLeft, AlignCenter, AlignRight };
 enum WhiteSpace { SpaceNormal, SpaceNoWrap, SpacePre, SpacePreWrap, SpacePreLine };
 enum TextCase { CaseAsIs, CaseUpper, CaseLower, CaseCapitals };
 enum ListStyle { ListDisc, ListCircle, ListSquare, ListDecimal, ListLowerLetters, ListUpperLetters, ListLowerRoman, ListUpperRoman, ListNone };
 enum VerticalAlign { VerticalBaseline, VerticalSub, VerticalSuper, VerticalTop, VerticalMiddle, VerticalBottom };
-enum Position { PositionStatic, PositionRelative, PositionAbsolute, PositionFixed };
+enum Position { PositionStatic, PositionRelative, PositionAbsolute, PositionFixed, PositionSticky };
 #define DECORATION_UNDER 1
 #define DECORATION_THROUGH 2
 #define DECORATION_OVER 4
+
+// A column or row of a grid.
+typedef struct { Length least, most; double fraction; enum { RepeatOnce, RepeatFill, RepeatFit } repeat; } Track;
+typedef struct { Track *tracks; int count; } Tracks;
+typedef struct { int start, end, span; } Lines;     // from 1, or from the end if negative; 0: not said
 
 typedef struct CustomProperty { const char *name, *value; struct CustomProperty *next; } CustomProperty;
 
@@ -111,6 +130,9 @@ typedef struct Style {
     int isHidden;
     unsigned decoration;
     CustomProperty *customs;
+    int alignsBlocks;               // textAlign is for blocks too, as in <center>
+    int collapsesBorders;           // of a table's cells
+    double spacing[2];              // between them, across and down
     // These are its own.
     enum Display display;
     enum Position position;
@@ -120,8 +142,22 @@ typedef struct Style {
     Edge borders[4];
     Length radius;
     Length width, height, leastWidth, mostWidth, leastHeight, mostHeight;   // auto: no limit
-    int isBorderBox, hidesOverflow;
+    int isBorderBox, overflow;
     double opacity;
+    enum Inside inside;
+    enum FloatSide floating;
+    unsigned clear;
+    int hasLevel, level;            // z-index
+    Length shift[2];                // transform: translate, in percent of its own size
+    const char *content;            // of what is generated, as in the sheet
+    Length gap[2];                  // between columns, and between rows
+    int isColumn, isReversed, wraps, order;     // a flexible box; its items have the rest
+    double grow, shrink;
+    Length basis;
+    enum Place justifyContent, alignContent, justifyItems, alignItems, justifySelf, alignSelf;
+    Tracks columns, rows;
+    const char *areas, *area;       // names of the parts of a grid, and which one this is in
+    Lines columnLines, rowLines;
 } Style;
 
 // Gives every element its style, for a window of this size.
@@ -149,8 +185,11 @@ enum ItemKind {
     ItemBox,            // a background and borders
     ItemInline,         // the same, of a part of a line
     ItemText,
-    ItemAtom            // stands for the next `span` items while a line is made; nothing to draw
+    ItemAtom,           // stands for the next `span` items while a line is made; nothing to draw
+    ItemAside,          // likewise, but they are not in the line: a float, or something with a place of its own
+    ItemClip            // the part of the page an element with overflow: hidden may show things in
 };
+typedef struct Clip { double left, top, right, bottom; } Clip;
 typedef struct Item {
     enum ItemKind kind;
     double x, y, width, height;     // of a text y is its baseline
@@ -160,12 +199,16 @@ typedef struct Item {
     int length, span;
     double lead;                    // the space before a text, for lines under it
     int isCutLeft, isCutRight;      // it goes on in the line before, or after
+    int isPending;                  // an aside that waits for the block it is placed in
+    int isFixed;                    // it is placed in the window and does not scroll
+    int level, order;
+    const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn
 typedef struct Page { Item *items; int count; double width, height; uint32_t background; } Page;
 
-void layOutDocument(Document *document, double width, Page *page);
+void layOutDocument(Document *document, double width, double height, Page *page);    // of the window
 void freePage(Page *page);
-Node *nodeAt(const Page *page, double x, double y);     // what is drawn there last, or NULL
+Node *nodeAt(const Page *page, double x, double y, double scroll);  // what is drawn there last, or NULL; y is that on the page
 
 // MARK: Drawing (Paint.c)
 

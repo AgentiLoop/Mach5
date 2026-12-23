@@ -20,7 +20,7 @@ final class WebEngineTests: DesktopTestCase {
                 buffer.withMemoryRebound(to: CChar.self) { readDocument($0.baseAddress, $0.count, charset) }
             }
             styleDocument(document, Double(width), 600)
-            layOutDocument(document, Double(width), &page)
+            layOutDocument(document, Double(width), 600, &page)
         }
         deinit { freePage(&page); freeDocument(document) }
 
@@ -40,7 +40,7 @@ final class WebEngineTests: DesktopTestCase {
         }
         func style(_ wanted: String, file: StaticString = #filePath, line: UInt = #line) throws -> Style { try word(wanted, file: file, line: line).style.pointee }
         func box(_ identity: String) throws -> Item { try XCTUnwrap(items.first { $0.kind == ItemBox && $0.node.pointee.identity.map { String(cString: $0) } == identity }, "no box \(identity)") }
-        func link(x: Double, y: Double) -> String? { linkAround(nodeAt(&page, x, y)).flatMap { attributeOf($0, "href") }.map { String(cString: $0) } }
+        func link(x: Double, y: Double, scroll: Double = 0) -> String? { linkAround(nodeAt(&page, x, y, scroll)).flatMap { attributeOf($0, "href") }.map { String(cString: $0) } }
 
         func picture(height: Int, scale: Int = 1, scroll: Double = 0) -> [UInt32] {
             var pixels = [UInt32](repeating: 0, count: width * scale * height * scale)
@@ -122,6 +122,82 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(page.link(x: two.x - 6, y: two.y - 3), "two")
     }
 
+    /// Boxes of known sizes, without text: `expected` are left, top, width and height, which WebKit gives too.
+    private func check(_ css: String, _ html: String, _ expected: [String: [Int]], width: Int = 800, line: UInt = #line) throws {
+        let page = LaidOut("<!DOCTYPE html><style>*{box-sizing:border-box}body{margin:0;font-size:0;line-height:0}[id]{background:#eee}.b{width:50px;height:30px}\(css)</style>\(html)", width: width)
+        for (identity, frame) in expected.sorted(by: { $0.key < $1.key }) {
+            let box = try page.box(identity)
+            XCTAssertEqual([box.x, box.y, box.width, box.height].map { Int($0.rounded()) }, frame, identity, line: line)
+        }
+    }
+
+    func testFloatsStandAsideAndTextGoesAroundThem() throws {
+        try check(".cf::after{content:'';display:table;clear:both}", """
+            <div id=w class=cf><div id=a style="float:left;width:100px;height:50px"></div><div id=b style="float:right;width:80px;height:70px"></div><div id=c style="float:left;width:650px;height:20px"></div></div>
+            <div id=x style="height:10px"></div><div id=l style="float:left;width:200px;height:40px"></div><div id=o style="overflow:hidden;height:10px"></div><div id=y style="clear:both;height:5px"></div>
+            """, ["w": [0, 0, 800, 70], "a": [0, 0, 100, 50], "b": [720, 0, 80, 70], "c": [0, 50, 650, 20], "x": [0, 70, 800, 10], "l": [0, 80, 200, 40], "o": [200, 80, 600, 10], "y": [0, 120, 800, 5]])
+        let page = LaidOut("<body style='margin:0'><div id=f style='float:right;width:200px;height:60px;background:red'></div>" + String(repeating: "word ", count: 120), width: 500)
+        for word in page.words { XCTAssertLessThanOrEqual(word.x + word.width, word.y < 60 ? 300 : 500) }
+        XCTAssertTrue(page.words.contains { $0.y > 80 && $0.x > 310 }, "no line is under the float")
+    }
+
+    func testFlexibleBoxesShareTheRoom() throws {
+        try check("", """
+            <div id=w style="display:flex;gap:10px"><div id=a class=b></div><div id=b style="flex:1;height:20px"></div><div id=c style="flex:2"></div></div>
+            <div style="display:flex;width:300px"><div id=e style="width:200px;height:10px"></div><div id=f style="width:200px;height:10px"></div><div id=g style="width:200px;height:10px;flex-shrink:0"></div></div>
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;width:500px"><div id=h style="width:200px;height:30px"></div><div id=i style="width:200px;height:50px"></div><div id=j style="width:200px;height:20px"></div></div>
+            <div style="display:flex;flex-direction:column;height:200px"><div id=k class=b></div><div id=l style="flex:1"></div><div id=m style="height:30px"></div></div>
+            <div style="display:flex;align-items:center;justify-content:center;height:100px"><div id=n class=b></div></div>
+            """, ["w": [0, 0, 800, 30], "a": [0, 0, 50, 30], "b": [60, 0, 243, 20], "c": [313, 0, 487, 30], "e": [0, 30, 50, 10], "f": [50, 30, 50, 10], "g": [100, 30, 200, 10],
+                  "h": [0, 40, 200, 30], "i": [300, 40, 200, 50], "j": [0, 90, 200, 20], "k": [0, 110, 50, 30], "l": [0, 140, 800, 140], "m": [0, 280, 800, 30], "n": [375, 345, 50, 30]])
+    }
+
+    func testGrids() throws {
+        try check("", """
+            <div style="display:grid;grid-template-columns:200px 1fr 2fr;gap:10px 20px"><div id=a class=b></div><div id=b style="height:40px"></div><div id=c></div><div id=d style="grid-column:span 2;height:15px"></div><div id=e style="height:25px"></div><div id=f style="grid-column:1/-1;height:12px"></div></div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:15px"><div id=g style="height:40px"></div><div id=h></div><div></div><div></div><div id=i style="height:30px"></div></div>
+            <div style="display:grid;grid-template-columns:150px 1fr;grid-template-areas:'h h' 's m';grid-template-rows:50px 1fr;height:300px"><div id=j style="grid-area:m"></div><div id=k style="grid-area:h"></div><div id=l style="grid-area:s"></div></div>
+            """, ["a": [0, 0, 50, 30], "b": [220, 0, 187, 40], "c": [427, 0, 373, 40], "d": [0, 50, 407, 15], "e": [427, 50, 373, 25], "f": [0, 85, 800, 12],
+                  "g": [0, 97, 189, 40], "h": [204, 97, 189, 40], "i": [0, 152, 189, 30], "j": [150, 232, 650, 250], "k": [0, 182, 800, 50], "l": [0, 232, 150, 250]])
+    }
+
+    func testTables() throws {
+        try check("table{border-spacing:4px}td{padding:0}", """
+            <table id=t style="width:500px"><tr><td id=a style="width:100px;height:20px"></td><td id=b><div class=b></div></td><td id=c rowspan=2 style="width:20%"></td></tr><tr><td id=d colspan=2 style="height:44px"></td></tr></table>
+            <center><table id=u cellspacing=0><tr><td id=e><div class=b></div></table></center>
+            """, ["t": [0, 0, 500, 86], "a": [4, 4, 100, 30], "c": [399, 4, 97, 78], "d": [4, 38, 391, 44], "u": [371, 86, 58, 38], "e": [375, 90, 50, 30]])
+        XCTAssertEqual(LaidOut("<table><tr><td>one<td>two<tr><td>three<td>four</table>").lines, ["one two", "three four"])
+    }
+
+    func testThingsWithAPlaceOfTheirOwn() throws {
+        try check("", """
+            <div id=w style="position:relative;height:200px;margin:20px;border:3px solid red"><div id=a class=b style="position:absolute;right:10px;bottom:5px"></div><div id=b style="position:absolute;inset:10px 20px auto 30px;height:20px"></div>
+            <div id=c class=b style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)"></div><div id=d style="height:10px"></div></div>
+            <div id=f class=b style="position:fixed;bottom:0;right:0"></div><div id=g class=b style="position:relative;left:15px;top:-5px"></div><div id=h class=b></div>
+            """, ["w": [20, 20, 760, 200], "a": [717, 182, 50, 30], "b": [53, 33, 704, 20], "c": [375, 105, 50, 30], "d": [23, 23, 754, 10], "f": [750, 570, 50, 30], "g": [15, 235, 50, 30], "h": [0, 270, 50, 30]])
+        // What is fixed stays while the page scrolls, is above the rest and is clicked where it is seen; what is cut off is not seen.
+        let page = LaidOut("""
+            <body style='margin:0'><a href=bar style='position:fixed;top:0;left:0;right:0;height:40px;background:#0000ff'></a><div style='height:100px;overflow:hidden'><a href=cut style='display:block;height:300px;background:#00ff00'></a></div>
+            <div style='position:relative;z-index:2;height:50px;background:#ff0000'></div><div style='margin-top:-50px;height:2000px;background:#ffff00'></div>
+            """)
+        let top = page.picture(height: 200), later = page.picture(height: 200, scroll: 500)
+        XCTAssertEqual([top[600 * 20 + 9], top[600 * 60 + 9], top[600 * 120 + 9], top[600 * 160 + 9]], [0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFF00])
+        XCTAssertEqual([later[600 * 20 + 9], later[600 * 60 + 9]], [0xFF0000FF, 0xFFFFFF00])
+        XCTAssertEqual(page.link(x: 9, y: 520, scroll: 500), "bar")
+        XCTAssertEqual(page.link(x: 9, y: 60), "cut")
+        XCTAssertNil(page.link(x: 9, y: 160))
+        XCTAssertEqual(page.page.height, 2100)
+    }
+
+    func testWhatStyleSheetsPutIn() throws {
+        let page = LaidOut("<style>p::before{content:'\\201C' attr(title) ' '}p:after{content:' end';color:red}b::before{color:red}i::before{content:none}</style><p title=said>word</p><q>x</q> <b>y</b> <i>z</i>")
+        XCTAssertEqual(page.lines, ["\u{201C}said word end", "\u{201C} x \u{201D} y z"])
+        XCTAssertEqual(try page.style("end").color, 0xFFFF0000)
+        styleDocument(page.document, 600, 600)      // once more, as after a change of size
+        layOutDocument(page.document, 600, 600, &page.page)
+        XCTAssertEqual(page.lines.first, "\u{201C}said word end")
+    }
+
     func testAPictureIsTheSamePartByPart() throws {
         let page = LaidOut("<body style='margin:0;background:#102030'><div style='height:50px;background:red'></div><p style='color:white'>Letters \u{E9} \u{416}</p><div style='height:900px;border:3px solid lime;border-radius:9px'>x</div>")
         let whole = page.picture(height: 400)
@@ -152,11 +228,12 @@ final class WebEngineTests: DesktopTestCase {
     /// Whatever a page consists of, it is laid out and drawn, and soon.
     func testDamagedPages() {
         var random = SystemRandomNumberGenerator()
-        let pieces = ["<p>", "</p>", "<div style='", "'>", "<b>", "</b>", "<table><tr><td>", "</table>", "<li>", "<ul>", "</ul>", "<style>", "</style>", "{", "}", "(", "calc(1px + ", "var(--a)", "--a:var(--a);", "display:inline-block;", "width:1e9px;",
+        let pieces = ["<p>", "</p>", "<div style='", "'>", "<b>", "</b>", "<table><tr><td>", "</table>", "<td rowspan=3 colspan=2>", "float:left;", "float:right;", "clear:both;", "display:flex;", "display:grid;", "flex-direction:column;", "position:absolute;", "position:relative;", "overflow:hidden;height:20px;", "height:100%;", "bottom:0;", "grid-template-columns:repeat(auto-fit,minmax(50px,1fr));", "z-index:-1;", "<li>", "<ul>", "</ul>", "<style>", "</style>", "{", "}", "(", "calc(1px + ", "var(--a)", "--a:var(--a);", "display:inline-block;", "width:1e9px;",
                       "font-size:9999px;", "white-space:pre;", "background:red;", "padding:3px;", "<br>", "&#x", "\"", "'", "<!--", "-->", "text ", "more words here ", "\u{E9}", "<select><option>x", "</select>", "<img alt='a b'>", "@media (", ":not(", "\\", "<a href=x>", "</a>"]
         for _ in 0..<400 { _ = LaidOut((0..<60).map { _ in pieces.randomElement(using: &random)! }.joined(), width: [64, 300, 900].randomElement(using: &random)!).picture(height: 60) }
         let start = Date()
         _ = LaidOut(String(repeating: "<span style='display:inline-block;padding:1px'>x ", count: 60))
+        for box in ["<table><tr><td>", "<div style='display:flex'><div>", "<div style='display:grid;height:900px'>", "<div style='float:left'>", "<div style='position:absolute;top:0;bottom:0'>"] { _ = LaidOut(String(repeating: box, count: 60) + "x") }
         _ = LaidOut(String(repeating: "<div>", count: 5000) + "x" + String(repeating: "<b style='background:red'>", count: 3000) + "y")
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }

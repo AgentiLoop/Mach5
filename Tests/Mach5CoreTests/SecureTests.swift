@@ -98,7 +98,7 @@ final class SecureTests: DesktopTestCase {
         XCTAssertTrue(try outputInTime(of: "fetch https://10.0.51.1:\(relay.port)/page.txt | wc -c", computer, seconds: 30).contains("36000"))
         relay.changesAfter = 20000
         let said = try outputInTime(of: "fetch https://10.0.51.1:\(relay.port)/page.txt | wc -c", computer, seconds: 30)
-        XCTAssertTrue(said.contains("fetch: https") && !said.contains("broke the connection"), said)
+        XCTAssertTrue(said.contains("something was changed on the way"), said)
         XCTAssertFalse(said.contains("36000"), said)
         XCTAssertFalse(relay.passed.range(of: Data("secret text".utf8)) != nil, "it was not encrypted")
         relay.changesAfter = nil

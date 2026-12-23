@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "Web.h"
@@ -24,7 +25,7 @@
     X(Padding, "padding", padding, 0) X(PaddingTop, "padding-top", padding[SideTop], 0) X(PaddingRight, "padding-right", padding[SideRight], 0) \
     X(PaddingBottom, "padding-bottom", padding[SideBottom], 0) X(PaddingLeft, "padding-left", padding[SideLeft], 0) \
     X(PaddingBlock, "padding-block", padding, 0) X(PaddingInline, "padding-inline", padding, 0) \
-    X(Inset, "inset", offsets, 0) X(Top, "top", offsets[SideTop], 0) X(Right, "right", offsets[SideRight], 0) X(Bottom, "bottom", offsets[SideBottom], 0) X(Left, "left", offsets[SideLeft], 0) \
+    X(Inset, "inset", offsets, 0) X(InsetInline, "inset-inline", offsets, 0) X(InsetBlock, "inset-block", offsets, 0) X(Top, "top", offsets[SideTop], 0) X(Right, "right", offsets[SideRight], 0) X(Bottom, "bottom", offsets[SideBottom], 0) X(Left, "left", offsets[SideLeft], 0) \
     X(Border, "border", borders, 0) X(BorderTop, "border-top", borders[SideTop], 0) X(BorderRight, "border-right", borders[SideRight], 0) \
     X(BorderBottom, "border-bottom", borders[SideBottom], 0) X(BorderLeft, "border-left", borders[SideLeft], 0) \
     X(BorderWidth, "border-width", borders, 0) X(BorderStyle, "border-style", borders, 0) X(BorderColor, "border-color", borders, 0) \
@@ -36,12 +37,34 @@
     X(BorderBottomStyle, "border-bottom-style", borders[SideBottom], 0) X(BorderLeftStyle, "border-left-style", borders[SideLeft], 0) \
     X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
     X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
-    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", hidesOverflow, 0) X(OverflowY, "overflow-y", hidesOverflow, 0) X(Opacity, "opacity", opacity, 0)
+    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(Opacity, "opacity", opacity, 0) \
+    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Transform, "transform", shift, 0) X(Content, "content", content, 0) \
+    X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
+    X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
+    X(FlexGrow, "flex-grow", grow, 0) X(FlexShrink, "flex-shrink", shrink, 0) X(FlexBasis, "flex-basis", basis, 0) X(Order, "order", order, 0) \
+    X(JustifyContent, "justify-content", justifyContent, 0) X(AlignContent, "align-content", alignContent, 0) X(PlaceContent, "place-content", alignContent, 0) \
+    X(JustifyItems, "justify-items", justifyItems, 0) X(AlignItems, "align-items", alignItems, 0) X(PlaceItems, "place-items", alignItems, 0) \
+    X(JustifySelf, "justify-self", justifySelf, 0) X(AlignSelf, "align-self", alignSelf, 0) X(PlaceSelf, "place-self", alignSelf, 0) \
+    X(Gap, "gap", gap, 0) X(GridGap, "grid-gap", gap, 0) X(ColumnGap, "column-gap", gap[0], 0) X(GridColumnGap, "grid-column-gap", gap[0], 0) X(RowGap, "row-gap", gap[1], 0) X(GridRowGap, "grid-row-gap", gap[1], 0) \
+    X(GridTemplate, "grid-template", areas, 0) X(GridTemplateAreas, "grid-template-areas", areas, 0) X(GridTemplateColumns, "grid-template-columns", columns, 0) X(GridTemplateRows, "grid-template-rows", rows, 0) \
+    X(GridArea, "grid-area", area, 0) X(GridColumn, "grid-column", columnLines, 0) X(GridRow, "grid-row", rowLines, 0) \
+    X(GridColumnStart, "grid-column-start", columnLines.start, 0) X(GridColumnEnd, "grid-column-end", columnLines.end, 0) \
+    X(GridRowStart, "grid-row-start", rowLines.start, 0) X(GridRowEnd, "grid-row-end", rowLines.end, 0)
 
 #define NUMBER(identifier, name, member, isInherited) Property##identifier,
 enum Property { PROPERTIES(NUMBER) PropertyCount, PropertyCustom };
 #define DESCRIPTION(identifier, name, member, isInherited) { name, offsetof(Style, member), sizeof(((Style *)0)->member), isInherited },
 static const struct { const char *name; size_t offset, size; int isInherited; } properties[] = { PROPERTIES(DESCRIPTION) };
+
+// Names for sides and sizes that go by the direction of the text, which is always from left to right here.
+static const struct { const char *name, *usual; } aliases[] = {
+    { "margin-inline-start", "margin-left" }, { "margin-inline-end", "margin-right" }, { "margin-block-start", "margin-top" }, { "margin-block-end", "margin-bottom" },
+    { "padding-inline-start", "padding-left" }, { "padding-inline-end", "padding-right" }, { "padding-block-start", "padding-top" }, { "padding-block-end", "padding-bottom" },
+    { "inset-inline-start", "left" }, { "inset-inline-end", "right" }, { "inset-block-start", "top" }, { "inset-block-end", "bottom" },
+    { "border-inline-start", "border-left" }, { "border-inline-end", "border-right" }, { "border-block-start", "border-top" }, { "border-block-end", "border-bottom" },
+    { "inline-size", "width" }, { "block-size", "height" }, { "min-inline-size", "min-width" }, { "max-inline-size", "max-width" }, { "min-block-size", "min-height" }, { "max-block-size", "max-height" },
+    { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }
+};
 
 typedef struct Declaration { enum Property property; const char *name, *value; int isImportant; struct Declaration *next; } Declaration;
 
@@ -54,7 +77,7 @@ typedef struct Test {
     struct Test *next;
 } Test;
 // What one element must be, and how the one before in the selector is placed to it.
-typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; struct Selector *before; } Selector;
+typedef struct Selector { const char *name, *identity; const char **classes; int classCount; Test *tests; char relation; int generated; struct Selector *before; } Selector;    // generated: 1 before it, 2 after it
 typedef struct SelectorList { Selector *selector; int weight; struct SelectorList *next; } SelectorList;
 typedef struct Rule { Selector *selector; Declaration *declarations; int weight, order; struct Rule *next; } Rule;
 
@@ -165,9 +188,12 @@ static Test *addTest(Selector *selector, enum TestKind kind) {
 
 // After a colon. 0 if it is something that is not known, or a part no element is.
 static int readPseudo(Selector *selector, const char **from, const char *end, int *weight) {
-    if (*from < end && **from == ':') return 0;
+    int isPart = *from < end && **from == ':';
+    *from += isPart;
     const char *name = readName(from, end), *inside = *from, *close = *from;
     if (*from < end && **from == '(') { *from = skipPiece(*from, end); inside++; close = *from - 1; }
+    if (isAmong(name, "before after")) { selector->generated = *name == 'b' ? 1 : 2; *weight += 1; return 1; }
+    if (isPart) return 0;
     *weight += 0x100;
     if (isAmong(name, "link any-link")) addTest(selector, TestLink);
     else if (isAmong(name, "root")) addTest(selector, TestRoot);
@@ -681,14 +707,156 @@ static void setBackground(Style *style, const char *value) {
     }
 }
 
+static enum Inside insideFor(const char *value) {
+    return strstr(value, "flex") || strstr(value, "-box") ? InsideFlex : strstr(value, "grid") ? InsideGrid : isAmong(value, "table inline-table") ? InsideTable : InsideFlow;
+}
+
 static enum Display displayFor(const char *value, enum Display usual) {
     if (isAmong(value, "none")) return DisplayNone;
     if (isAmong(value, "inline")) return DisplayInline;
     if (isAmong(value, "contents")) return DisplayContents;
     if (isAmong(value, "list-item")) return DisplayListItem;
-    if (isAmong(value, "inline-block inline-flex inline-grid inline-table")) return DisplayInlineBlock;
-    if (isAmong(value, "block flex grid flow-root table table-row table-cell table-row-group table-header-group table-footer-group table-caption -webkit-box")) return DisplayBlock;
+    if (isAmong(value, "inline-block inline-flex inline-grid inline-table -webkit-inline-box")) return DisplayInlineBlock;
+    if (isAmong(value, "block flex grid flow-root table -webkit-box -webkit-flex")) return DisplayBlock;
+    if (isAmong(value, "table-row-group table-header-group table-footer-group")) return DisplayRowGroup;
+    if (isAmong(value, "table-row")) return DisplayRow;
+    if (isAmong(value, "table-cell")) return DisplayCell;
+    if (isAmong(value, "table-caption")) return DisplayCaption;
+    if (isAmong(value, "table-column table-column-group")) return DisplayColumn;
     return usual;
+}
+
+static enum Place placeFor(const char *value) {
+    const char *last = strrchr(value, ' ');
+    if (last) value = last + 1;             // "safe center"
+    if (isAmong(value, "start flex-start self-start left baseline")) return PlaceStart;
+    if (isAmong(value, "center")) return PlaceCenter;
+    if (isAmong(value, "end flex-end self-end right")) return PlaceEnd;
+    if (isAmong(value, "stretch")) return PlaceStretch;
+    if (isAmong(value, "space-between")) return PlaceBetween;
+    if (isAmong(value, "space-around")) return PlaceAround;
+    return isAmong(value, "space-evenly") ? PlaceEvenly : PlaceNormal;
+}
+
+static void setTwoPlaces(enum Place *down, enum Place *across, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    if (count) { *down = placeFor(words[0]); *across = placeFor(words[count - 1]); }
+}
+
+static void setFlex(Style *style, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0), numbers = 0;
+    if (count == 1 && isAmong(value, "none auto")) { style->grow = style->shrink = *value == 'a'; style->basis = (Length){ 0, 0, 1 }; return; }
+    style->grow = style->shrink = 1;
+    style->basis = (Length){ 0, 0, 0 };
+    for (int index = 0; index < count; index++) {
+        Amount amount;
+        int isNumber = readAmount(words[index], style->font.size, &amount) && amount.pixels == 0 && amount.percent == 0 && !strpbrk(words[index], "%p");
+        if (isNumber && numbers < 2) { if (numbers++) style->shrink = amount.number; else style->grow = amount.number; }
+        else readLength(words[index], style->font.size, &style->basis);
+    }
+}
+
+static void setFlow(Style *style, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    for (int index = 0; index < count; index++) {
+        if (strstr(words[index], "wrap")) style->wraps = strcmp(words[index], "nowrap") != 0;
+        else { style->isColumn = strncmp(words[index], "column", 6) == 0; style->isReversed = strstr(words[index], "reverse") != NULL; }
+    }
+}
+
+// The columns or rows of a grid.
+static void readTracks(Tracks *tracks, const char *value, double fontSize, int depth) {
+    for (const char *end = value + strlen(value), *from = value; from < end;) {
+        while (from < end && isBlank(*from)) from++;
+        const char *start = from;
+        while (from < end && !isBlank(*from)) from = skipPiece(from, end);
+        if (from == start || *start == '[') continue;
+        char *word = copyToPool(&sheet.document->stylePool, start, (size_t)(from - start)), *inside = strchr(word, '(');
+        Track track = { { 0, 0, 1 }, { 0, 0, 1 }, 0, RepeatOnce };
+        if (inside && (strncmp(word, "repeat(", 7) == 0 || strncmp(word, "minmax(", 7) == 0)) {
+            char *last = word + strlen(word) - 1, *comma = (char *)findOutside(++inside, last, ",");
+            if (comma == last) continue;
+            *last = *comma++ = 0;
+            while (isBlank(*inside)) inside++;
+            while (isBlank(*comma)) comma++;
+            for (char *blank = comma + strlen(comma); blank > comma && isBlank(blank[-1]);) *--blank = 0;
+            for (char *blank = inside + strlen(inside); blank > inside && isBlank(blank[-1]);) *--blank = 0;
+            if (word[0] == 'r') {
+                int isFit = strcmp(inside, "auto-fit") == 0, isFill = strcmp(inside, "auto-fill") == 0, before = tracks->count;
+                for (int times = isFit || isFill ? 1 : atoi(inside); times > 0 && depth < 2 && tracks->count < 200; times--) readTracks(tracks, comma, fontSize, depth + 1);
+                if (isFit || isFill) for (int index = before; index < tracks->count; index++) tracks->tracks[index].repeat = isFit ? RepeatFit : RepeatFill;
+                continue;
+            }
+            readLength(inside, fontSize, &track.least);
+            if (strlen(comma) > 2 && strcmp(comma + strlen(comma) - 2, "fr") == 0) track.fraction = strtod(comma, NULL); else readLength(comma, fontSize, &track.most);
+        } else if (strlen(word) > 2 && strcmp(word + strlen(word) - 2, "fr") == 0) track.fraction = strtod(word, NULL);
+        else if (readLength(word, fontSize, &track.least)) track.most = track.least;
+        else if (!isAmong(word, "auto") && !inside) continue;
+        if (tracks->count % 16 == 0) {
+            Track *longer = take((size_t)(tracks->count + 16) * sizeof *longer);
+            if (tracks->count) memcpy(longer, tracks->tracks, (size_t)tracks->count * sizeof *longer);
+            tracks->tracks = longer;
+        }
+        tracks->tracks[tracks->count++] = track;
+    }
+}
+
+static void setTracks(Tracks *tracks, const char *value, double fontSize) { *tracks = (Tracks){ NULL, 0 }; if (!isAmong(value, "none")) readTracks(tracks, value, fontSize, 0); }
+
+static void setLine(Lines *lines, const char *word, int isEnd) {
+    while (isBlank(*word)) word++;
+    if (strncmp(word, "span", 4) == 0) lines->span = atoi(word + 4); else if (isEnd) lines->end = atoi(word); else lines->start = atoi(word);
+}
+
+static void setLines(Lines *lines, const char *value) { // 1 / 3, or 2 / span 2
+    const char *slash = strchr(value, '/');
+    *lines = (Lines){ 0, 0, 0 };
+    setLine(lines, value, 0);
+    if (slash) setLine(lines, slash + 1, 1);
+}
+
+static void setTemplate(Style *style, const char *value) { // rows / columns, or the names of the parts / columns
+    const char *end = value + strlen(value), *slash = findOutside(value, end, "/");
+    char *rows = copyToPool(&sheet.document->stylePool, value, (size_t)(slash - value));
+    style->areas = strpbrk(rows, "\"'") ? rows : NULL;
+    setTracks(&style->rows, style->areas ? "none" : rows, style->font.size);
+    setTracks(&style->columns, slash < end ? slash + 1 : "none", style->font.size);
+}
+
+static void setArea(Style *style, const char *value) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 1);
+    if (count == 1 && !isdigit((unsigned char)*words[0]) && *words[0] != '-') { style->area = words[0]; return; }
+    Lines *lines[] = { &style->rowLines, &style->columnLines };
+    for (int index = 0; index < count && index < 4 && !strstr(value, "span"); index++) setLine(lines[index % 2], words[index], index > 1);
+}
+
+static void setShift(Style *style, const char *value) { // only the moves
+    style->shift[0] = style->shift[1] = (Length){ 0, 0, 0 };
+    for (const char *place = value; (place = strstr(place, "translate"));) {
+        const char *open = strchr(place, '(');
+        if (!open) return;
+        const char *close = skipPiece(open, open + strlen(open)) - 1, *comma = findOutside(open + 1, close, ","), *second = skipBlanks(comma < close ? comma + 1 : close, close);
+        char *first = copyToPool(&sheet.document->stylePool, skipBlanks(open + 1, comma), (size_t)(comma - skipBlanks(open + 1, comma)));
+        char axis = place[9];
+        if (axis == 'Y') readLength(first, style->font.size, &style->shift[1]);
+        else if (axis != 'Z') {
+            readLength(first, style->font.size, &style->shift[0]);
+            const char *third = findOutside(second, close, ",");
+            if (second < close) readLength(copyToPool(&sheet.document->stylePool, second, (size_t)(third - second)), style->font.size, &style->shift[1]);
+        }
+        place = close;
+    }
+    for (int axis = 0; axis < 2; axis++) if (style->shift[axis].isAuto) style->shift[axis] = (Length){ 0, 0, 0 };
+}
+
+static void setTwoLengths(Length *first, Length *second, const char *value, double fontSize) {
+    char *words[WORD_LIMIT];
+    int count = splitWords(value, words, 0);
+    if (count) { readLength(words[0], fontSize, first); readLength(words[count - 1], fontSize, second); }
 }
 
 static enum ListStyle listStyleFor(const char *value, enum ListStyle usual) {
@@ -710,7 +878,8 @@ static void takeInherited(Style *style, const Style *from, enum Property propert
 static const Style plainStyle = {
     .color = 0xFF000000, .font = { 16, 0, 0, 0 }, .lineHeight = { 0, 0, 1 }, .width = { 0, 0, 1 }, .height = { 0, 0, 1 }, .leastWidth = { 0, 0, 1 }, .mostWidth = { 0, 0, 1 },
     .leastHeight = { 0, 0, 1 }, .mostHeight = { 0, 0, 1 }, .offsets = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } },
-    .borders = { { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 } }, .opacity = 1
+    .borders = { { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 }, { 3, 0, 0, 0 } }, .opacity = 1,
+    .shrink = 1, .basis = { 0, 0, 1 }
 };
 
 static void apply(Style *style, const Style *around, enum Property property, const char *value) {
@@ -732,14 +901,14 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyLineHeight: setLineHeight(&style->lineHeight, value, size); break;
     case PropertyLetterSpacing: { Length length; if (readLength(value, size, &length)) style->letterSpacing = length.pixels; break; }
     case PropertyTextIndent: readLength(value, size, &style->textIndent); break;
-    case PropertyTextAlign: style->textAlign = strstr(value, "center") ? AlignCenter : isAmong(value, "right end -webkit-right") ? AlignRight : AlignLeft; break;
+    case PropertyTextAlign: style->alignsBlocks = strncmp(value, "-webkit-", 8) == 0; style->textAlign = strstr(value, "center") ? AlignCenter : isAmong(value, "right end -webkit-right") ? AlignRight : AlignLeft; break;
     case PropertyWhiteSpaceProperty: style->whiteSpace = (enum WhiteSpace)CHOOSE(value, SpaceNormal, "normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"); if ((int)style->whiteSpace == 5) style->whiteSpace = SpacePreWrap; break;
     case PropertyTextTransform: style->textCase = (enum TextCase)CHOOSE(value, CaseAsIs, "none", "uppercase", "lowercase", "capitalize"); break;
     case PropertyListStyleProperty: case PropertyListStyleType: style->listStyle = listStyleFor(value, style->listStyle); break;
     case PropertyVisibility: style->isHidden = strcmp(value, "visible") != 0; break;
     case PropertyTextDecoration: case PropertyTextDecorationLine: setDecoration(style, value); break;
-    case PropertyDisplayProperty: style->display = displayFor(value, style->display); break;
-    case PropertyPositionProperty: style->position = (enum Position)CHOOSE(value, PositionStatic, "static", "relative", "absolute", "fixed"); break;
+    case PropertyDisplayProperty: style->display = displayFor(value, style->display); style->inside = insideFor(value); break;
+    case PropertyPositionProperty: style->position = (enum Position)CHOOSE(value, PositionStatic, "static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"); if ((int)style->position == 5) style->position = PositionSticky; break;
     case PropertyVerticalAlignProperty: style->verticalAlign = (enum VerticalAlign)CHOOSE(value, VerticalBaseline, "baseline", "sub", "super", "top", "middle", "bottom"); break;
     case PropertyBackground: setBackground(style, value); break;
     case PropertyBackgroundColor: if (readColor(value, &color)) style->background = color; else if (isSameWord(value, "currentcolor")) style->background = style->color; break;
@@ -750,6 +919,8 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyPaddingBlock: setTwoSides(style->padding, SideTop, SideBottom, value, size); break;
     case PropertyPaddingInline: setTwoSides(style->padding, SideLeft, SideRight, value, size); break;
     case PropertyInset: setSides(style->offsets, value, size); break;
+    case PropertyInsetInline: setTwoSides(style->offsets, SideLeft, SideRight, value, size); break;
+    case PropertyInsetBlock: setTwoSides(style->offsets, SideTop, SideBottom, value, size); break;
     case PropertyMarginTop: case PropertyMarginRight: case PropertyMarginBottom: case PropertyMarginLeft: readLength(value, size, &style->margin[property - PropertyMarginTop]); break;
     case PropertyPaddingTop: case PropertyPaddingRight: case PropertyPaddingBottom: case PropertyPaddingLeft: readLength(value, size, &style->padding[property - PropertyPaddingTop]); break;
     case PropertyTop: case PropertyRight: case PropertyBottom: case PropertyLeft: readLength(value, size, &style->offsets[property - PropertyTop]); break;
@@ -767,13 +938,64 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyMinHeight: readLength(value, size, &style->leastHeight); break;
     case PropertyMaxHeight: readLength(value, size, &style->mostHeight); break;
     case PropertyBoxSizing: style->isBorderBox = strcmp(value, "border-box") == 0; break;
-    case PropertyOverflow: case PropertyOverflowY: style->hidesOverflow = strncmp(value, "visible", 7) != 0; break;
+    case PropertyOverflow: case PropertyOverflowY: {
+        const char *last = strrchr(value, ' ');     // the second is that of what is too high
+        last = last ? last + 1 : value;
+        style->overflow = isAmong(last, "hidden clip") ? OVERFLOW_HIDDEN : isAmong(last, "auto scroll overlay") ? OVERFLOW_SCROLLED : 0;
+        break;
+    }
+    case PropertyFloat: style->floating = isAmong(value, "left inline-start") ? FloatLeft : isAmong(value, "right inline-end") ? FloatRight : FloatNone; break;
+    case PropertyClear: style->clear = strcmp(value, "both") == 0 ? CLEAR_LEFT | CLEAR_RIGHT : isAmong(value, "left inline-start") ? CLEAR_LEFT : isAmong(value, "right inline-end") ? CLEAR_RIGHT : 0; break;
+    case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; style->level = atoi(value); break;
+    case PropertyTransform: setShift(style, value); break;
+    case PropertyContent: style->content = copyToPool(&sheet.document->stylePool, value, strlen(value)); break;
+    case PropertyBorderCollapse: style->collapsesBorders = strcmp(value, "collapse") == 0; break;
+    case PropertyBorderSpacing: { Length across = { 0, 0, 0 }, down = across; setTwoLengths(&across, &down, value, size); style->spacing[0] = across.pixels; style->spacing[1] = down.pixels; break; }
+    case PropertyFlexDirection: case PropertyFlexWrap: case PropertyFlexFlow: setFlow(style, value); break;
+    case PropertyFlex: setFlex(style, value); break;
+    case PropertyFlexGrow: style->grow = strtod(value, NULL); break;
+    case PropertyFlexShrink: style->shrink = strtod(value, NULL); break;
+    case PropertyFlexBasis: readLength(value, size, &style->basis); break;
+    case PropertyOrder: style->order = atoi(value); break;
+    case PropertyJustifyContent: style->justifyContent = placeFor(value); break;
+    case PropertyAlignContent: style->alignContent = placeFor(value); break;
+    case PropertyPlaceContent: setTwoPlaces(&style->alignContent, &style->justifyContent, value); break;
+    case PropertyJustifyItems: style->justifyItems = placeFor(value); break;
+    case PropertyAlignItems: style->alignItems = placeFor(value); break;
+    case PropertyPlaceItems: setTwoPlaces(&style->alignItems, &style->justifyItems, value); break;
+    case PropertyJustifySelf: style->justifySelf = placeFor(value); break;
+    case PropertyAlignSelf: style->alignSelf = placeFor(value); break;
+    case PropertyPlaceSelf: setTwoPlaces(&style->alignSelf, &style->justifySelf, value); break;
+    case PropertyGap: case PropertyGridGap: setTwoLengths(&style->gap[1], &style->gap[0], value, size); break;
+    case PropertyColumnGap: case PropertyGridColumnGap: readLength(value, size, &style->gap[0]); break;
+    case PropertyRowGap: case PropertyGridRowGap: readLength(value, size, &style->gap[1]); break;
+    case PropertyGridTemplate: setTemplate(style, value); break;
+    case PropertyGridTemplateAreas: style->areas = strpbrk(value, "\"'") ? copyToPool(&sheet.document->stylePool, value, strlen(value)) : NULL; break;
+    case PropertyGridTemplateColumns: setTracks(&style->columns, value, size); break;
+    case PropertyGridTemplateRows: setTracks(&style->rows, value, size); break;
+    case PropertyGridArea: setArea(style, value); break;
+    case PropertyGridColumn: setLines(&style->columnLines, value); break;
+    case PropertyGridRow: setLines(&style->rowLines, value); break;
+    case PropertyGridColumnStart: case PropertyGridColumnEnd: setLine(&style->columnLines, value, property == PropertyGridColumnEnd); break;
+    case PropertyGridRowStart: case PropertyGridRowEnd: setLine(&style->rowLines, value, property == PropertyGridRowEnd); break;
     case PropertyOpacity: if (readAmount(value, size, &amount)) style->opacity = amount.percent != 0 ? amount.percent / 100 : amount.number; break;
     default: break;
     }
 }
 
 // MARK: - Reading a sheet
+
+static char *withoutNotes(char *value) {
+    char *to = value;
+    for (const char *from = value, *end = value + strlen(value); from < end;) {
+        const char *next = from[0] == '/' && from[1] == '*' ? skipPiece(from, end) : *from == '"' || *from == '\'' ? skipPiece(from, end) : from + 1;
+        if (*from == '/' && from[1] == '*') *to++ = ' ';
+        else { memmove(to, from, (size_t)(next - from)); to += next - from; }
+        from = next;
+    }
+    *to = 0;
+    return value;
+}
 
 static Declaration *readDeclarations(const char *from, const char *end) {
     Declaration *first = NULL, **place = &first;
@@ -794,6 +1016,7 @@ static Declaration *readDeclarations(const char *from, const char *end) {
             }
             int isCustom = nameEnd - from > 2 && from[0] == '-' && from[1] == '-';
             const char *name = isCustom ? nameIn(sheet.document, from, (size_t)(nameEnd - from)) : smallCopy(from, nameEnd);
+            for (size_t alias = 0; alias < sizeof aliases / sizeof aliases[0]; alias++) if (strcmp(name, aliases[alias].name) == 0) name = aliases[alias].usual;
             int property = 0;
             while (property < PropertyCount && strcmp(name, properties[property].name) != 0) property++;
             if ((isCustom || property < PropertyCount) && (valueEnd > value || isCustom)) {
@@ -802,8 +1025,8 @@ static Declaration *readDeclarations(const char *from, const char *end) {
                 declaration->name = name;
                 declaration->isImportant = isImportant;
                 // Words of CSS are the same in capitals; names of its variables are not.
-                int keepsCase = isCustom || findOutside(value, valueEnd, "-") < valueEnd || memchr(value, '(', (size_t)(valueEnd - value)) != NULL;
-                declaration->value = keepsCase ? copyToPool(&sheet.document->stylePool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd);
+                int keepsCase = isCustom || declaration->property == PropertyContent || strncmp(name, "grid", 4) == 0 || findOutside(value, valueEnd, "-") < valueEnd || memchr(value, '(', (size_t)(valueEnd - value)) != NULL;
+                declaration->value = withoutNotes(keepsCase ? copyToPool(&sheet.document->stylePool, value, (size_t)(valueEnd - value)) : smallCopy(value, valueEnd));
                 place = &declaration->next;
             }
         }
@@ -922,7 +1145,7 @@ static void readSheet(const char *from, const char *end, int depth) {
 
 typedef struct { const Declaration *declaration; int weight, order, place; } Found;
 static Found *found;
-static int foundCount;
+static int foundCount, foundGenerated;      // the latter: a bit for each kind there are rules for
 
 static void addFound(const Declaration *declarations, int weight, int order) {
     for (const Declaration *declaration = declarations; declaration; declaration = declaration->next) {
@@ -939,8 +1162,25 @@ static int compareFound(const void *left, const void *right) {
     return one->place < other->place ? -1 : 1;
 }
 
-static void findRules(const Node *node, const Rule *rule) {
-    for (; rule; rule = rule->next) if (matches(node, rule->selector)) addFound(rule->declarations, rule->weight, rule->order);
+static void findRules(const Node *node, const Rule *rule, int generated) {
+    for (; rule; rule = rule->next) {
+        if ((generated && rule->selector->generated != generated) || !matches(node, rule->selector)) continue;
+        if (rule->selector->generated == generated) addFound(rule->declarations, rule->weight, rule->order);
+        else foundGenerated |= rule->selector->generated;
+    }
+}
+
+static void findAllRules(const Node *node, int generated) {
+    foundCount = 0;
+    findRules(node, sheet.others, generated);
+    findRules(node, *bucketOf(node->name), generated);
+    if (node->identity && bucketOf(node->identity) != bucketOf(node->name)) findRules(node, *bucketOf(node->identity), generated);
+    for (int index = 0; index < node->classCount; index++) {
+        Rule **bucket = bucketOf(node->classes[index]);
+        int isNew = bucket != bucketOf(node->name) && !(node->identity && bucket == bucketOf(node->identity));
+        for (int earlier = 0; earlier < index; earlier++) if (bucketOf(node->classes[earlier]) == bucket) isNew = 0;
+        if (isNew) findRules(node, *bucket, generated);
+    }
 }
 
 // What the attributes of old pages say about looks: more than the usual, less than a style sheet.
@@ -950,12 +1190,23 @@ static void addHints(const Node *node) {
         const char *name = attribute->name, *value = attribute->value, *property = NULL;
         size_t digits = strspn(value, "0123456789"), hexadecimal = strspn(value, "0123456789abcdefABCDEF");
         const char *before = "", *after = "";
-        if (!*value) continue;
+        if (!*value && strcmp(name, "nowrap") != 0) continue;
         if (strcmp(name, "bgcolor") == 0 || (isAmong(name, "color text") && isAmong(node->name, "font body"))) {
             property = *name == 'b' ? "background-color" : "color";
             if (hexadecimal == 6 && !value[6]) before = "#";
-        } else if (strcmp(name, "align") == 0 && !isAmong(node->name, "img table hr")) property = "text-align";
-        else if (isAmong(name, "width height") && digits && (isAmong(node->name, "table td th hr") || (isAmong(node->name, "img") && !node->first))) {
+        } else if (strcmp(name, "align") == 0 && isAmong(node->name, "img table")) {
+            property = isSameWord(value, "center") ? "margin-left:auto;margin-right" : isAmong(value, "left right") ? "float" : NULL;
+            if (isSameWord(value, "center")) value = "auto";
+        } else if (strcmp(name, "align") == 0 && strcmp(node->name, "hr") != 0) {
+            property = "text-align";
+            if (isAmong(value, "center right middle") && strcmp(node->name, "caption") != 0) { before = "-webkit-"; if (*value == 'm') value = "center"; }
+        }
+        else if (strcmp(name, "valign") == 0) property = "vertical-align";
+        else if (strcmp(name, "nowrap") == 0) { property = "white-space"; value = "nowrap"; }
+        else if (strcmp(name, "clear") == 0 && strcmp(node->name, "br") == 0) { property = "clear"; if (isSameWord(value, "all")) value = "both"; }
+        else if (strcmp(name, "cellspacing") == 0 && digits) { property = "border-spacing"; if (!value[digits]) after = "px"; }
+        else if (strcmp(name, "border") == 0 && strcmp(node->name, "table") == 0 && *value != '0') { property = "border"; value = "1px solid #8a93a3"; }
+        else if (isAmong(name, "width height") && digits && (isAmong(node->name, "table td th tr col hr") || (isAmong(node->name, "img") && !node->first))) {
             property = name;
             if (!value[digits]) after = "px";
         } else if (strcmp(name, "size") == 0 && strcmp(node->name, "font") == 0) {
@@ -971,6 +1222,15 @@ static void addHints(const Node *node) {
         if (!property || strpbrk(value, ";{}")) continue;
         const char *parts[] = { property, ":", before, value, after, ";" };
         for (int index = 0; index < 6; index++) addToBuffer(&text, parts[index], strlen(parts[index]));
+    }
+    if (isAmong(node->name, "td th")) { // some things are said about all cells at once
+        const Node *row = node->parent, *table = row;
+        while (table && strcmp(table->name, "table") != 0) table = table->parent;
+        const char *padding = table ? attributeOf(table, "cellpadding") : NULL, *border = table ? attributeOf(table, "border") : NULL, *align = row ? attributeOf(row, "valign") : NULL;
+        char written[64];
+        if (padding && isdigit((unsigned char)*padding)) { snprintf(written, sizeof written, "padding:%dpx;", atoi(padding)); addToBuffer(&text, written, strlen(written)); }
+        if (border && *border && *border != '0') addToBuffer(&text, "border:1px solid #8a93a3;", 25);
+        if (align && isAmong(align, "top middle bottom baseline") && !attributeOf(node, "valign")) { snprintf(written, sizeof written, "vertical-align:%s;", align); addToBuffer(&text, written, strlen(written)); }
     }
     if (text.length) { const char *kept = copyToPool(&sheet.document->stylePool, text.bytes, text.length); addFound(readDeclarations(kept, kept + text.length), 0xFFFFFF, 0); }
     freeBuffer(&text);
@@ -1014,23 +1274,11 @@ static void applyFound(Style *style, const Style *around, const Declaration *dec
     freeBuffer(&filled);
 }
 
-static void styleElement(Node *node, const Style *around) {
-    Style *style = node->style = take(sizeof *style);
-    const char *own = attributeOf(node, "style");
+// The style that follows from the rules that were found.
+static Style *makeStyle(const Style *around) {
+    Style *style = take(sizeof *style);
     *style = plainStyle;
     memcpy(style, around, offsetof(Style, display));    // what it gets from around it is first in a style
-    foundCount = 0;
-    findRules(node, sheet.others);
-    findRules(node, *bucketOf(node->name));
-    if (node->identity && bucketOf(node->identity) != bucketOf(node->name)) findRules(node, *bucketOf(node->identity));
-    for (int index = 0; index < node->classCount; index++) {
-        Rule **bucket = bucketOf(node->classes[index]);
-        int isNew = bucket != bucketOf(node->name) && !(node->identity && bucket == bucketOf(node->identity));
-        for (int earlier = 0; earlier < index; earlier++) if (bucketOf(node->classes[earlier]) == bucket) isNew = 0;
-        if (isNew) findRules(node, *bucket);
-    }
-    addHints(node);
-    if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
     if (foundCount > 1) qsort(found, (size_t)foundCount, sizeof *found, compareFound);
     // Variables first, then the font's size, which other lengths depend on.
     for (int index = 0; index < foundCount; index++) {
@@ -1045,8 +1293,69 @@ static void styleElement(Node *node, const Style *around) {
         int isFont = declaration->property >= PropertyFont && declaration->property <= PropertyFontFamily;
         if (declaration->property != PropertyCustom && isFont != isRest) applyFound(style, around, declaration);
     }
-    if (!node->parent) sheet.rootSize = style->font.size;
-    if (style->display == DisplayInlineBlock) style->decoration = 0;
+    if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) style->decoration = 0;
+    if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
+    return style;
+}
+
+// The text of a `content`; NULL: there is to be nothing.
+static const char *readContent(const char *value, const Node *node) {
+    Buffer text = { 0 };
+    if (!value || isAmong(value, "none normal")) return NULL;
+    addToBuffer(&text, "", 0);
+    for (const char *end = value + strlen(value); value < end && *value != '/';) {
+        const char *next = skipPiece(value, end);
+        if (*value == '"' || *value == '\'') {
+            for (const char *from = value + 1; from < next - 1;) {
+                if (*from != '\\') { addToBuffer(&text, from++, 1); continue; }
+                unsigned character = 0;
+                int digits = 0;
+                for (from++; digits < 6 && from < next - 1 && isxdigit((unsigned char)*from); digits++, from++) character = character * 16 + (unsigned)(isdigit((unsigned char)*from) ? *from - '0' : (*from | 32) - 'a' + 10);
+                if (digits) { addCharacter(&text, character && character < 0x110000 ? character : 0xFFFD); if (from < next - 1 && isBlank(*from)) from++; }
+                else if (from < next - 1) addToBuffer(&text, from++, 1);
+            }
+        } else if (strncmp(value, "attr(", 5) == 0) {
+            next = skipPiece(value + 4, end);
+            const char *from = skipBlanks(value + 5, next), *found = attributeOf(node, readName(&from, next));
+            if (found) addToBuffer(&text, found, strlen(found));
+        }
+        value = next;
+    }
+    const char *copy = copyToPool(&sheet.document->stylePool, text.bytes, text.length);
+    freeBuffer(&text);
+    return copy;
+}
+
+// What the sheets put before (0) or after (1) the contents of an element.
+static void generate(Node *node, int which) {
+    findAllRules(node, which + 1);
+    Style *style = makeStyle(node->style);
+    const char *text = readContent(style->content, node);
+    if (!text || style->display == DisplayNone) return;
+    Node *made = node->generated[which];
+    if (!made) {
+        made = node->generated[which] = takeFromPool(&sheet.document->pool, sizeof *made);
+        made->name = "";
+        made->parent = node;
+        made->first = made->last = takeFromPool(&sheet.document->pool, sizeof *made);
+        *made->first = (Node){ .kind = NodeText, .name = "", .parent = made };
+    }
+    made->style = made->first->style = style;
+    made->first->text = text;
+}
+
+static void styleElement(Node *node, const Style *around) {
+    const char *own = attributeOf(node, "style");
+    foundGenerated = 0;
+    findAllRules(node, 0);
+    addHints(node);
+    if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
+    node->style = makeStyle(around);
+    if (!node->parent) sheet.rootSize = node->style->font.size;
+    for (int which = 0; which < 2; which++) {
+        if (node->generated[which]) node->generated[which]->style = NULL;
+        if (foundGenerated & 1 << which && node->style->display != DisplayNone) generate(node, which);
+    }
 }
 
 void styleDocument(Document *document, double width, double height) {

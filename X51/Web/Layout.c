@@ -7,23 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "Web.h"
+#include "Layout.h"
 
-#define ENDLESS 1e6             // room for a line that is not to be broken
-#define OPEN_LIMIT 32
-
-static struct {
-    Document *document;
-    Item *items;
-    int count, isMeasuring;
-    // The number or dot of a list's item, until its first line is there.
-    struct { const char *text; const Style *style; double right; Node *node; } marker;
-} page;
-
-// Going down a page. Margins that meet are one; whether they do is only known at the next thing
-// that is really there, and that is also when it is known where the blocks around it begin.
-typedef struct Start { double top; int isKnown; struct Start *outer; } Start;
-typedef struct { double y, most, least; Start *starts; } Flow;
+Layout layout;
 
 static void addMargin(Flow *flow, double margin) {
     if (margin > flow->most) flow->most = margin;
@@ -36,57 +22,144 @@ static void settle(Flow *flow) {
     for (Start *start = flow->starts; start && !start->isKnown; start = start->outer) { start->top = flow->y; start->isKnown = 1; }
 }
 
-typedef struct {
-    int start;                  // its first item
-    double used;                // how far it is filled
-    int hasContent, mayBreak;
-    int breakItem;              // it can end before this item; -1: nowhere
-    double breakUsed, breakNext;    // how far it is filled then, and where the rest begins
-    double space;               // seen, but not there until something follows
-    int open[OPEN_LIMIT], openCount;    // items of the elements the end of the line is in
-} Line;
-
-typedef struct {                // a block with what is in it
-    Flow *flow;
-    double x, width;
-    const Style *style;
-    Line line;
-    double needed;              // the width of what is in it
-    double indent;              // of its first line
-} Container;
+static double placeOf(const Flow *flow) { return flow->y + flow->most + flow->least; }
 
 static void layOutChildren(Container *container, Node *parent);
-static double layOutBlock(Flow *flow, Node *node, double x, double available);
 
-static Item *addItem(enum ItemKind kind, Node *node) {
-    page.items = growList(page.items, page.count, sizeof *page.items);
-    Item *item = &page.items[page.count++];
+Item *addItem(enum ItemKind kind, Node *node) {
+    layout.items = growList(layout.items, layout.count, sizeof *layout.items);
+    Item *item = &layout.items[layout.count++];
     memset(item, 0, sizeof *item);
     item->kind = kind;
     item->node = node;
     item->style = node->style;
-    item->span = 0;
+    item->level = layout.level;
+    item->isFixed = layout.isFixed;
     return item;
+}
+
+void moveItems(int from, int to, double right, double down) {
+    for (int index = from; index < to; index++) { layout.items[index].x += right; layout.items[index].y += down; }
+}
+
+// MARK: - The document as it is laid out
+
+static Node *generatedIn(const Node *node, int which) { return node->generated[which] && node->generated[which]->style ? node->generated[which] : NULL; }
+
+Node *firstWithin(Node *node) {
+    Node *before = generatedIn(node, 0);
+    return before ? before : node->first ? node->first : generatedIn(node, 1);
+}
+
+Node *nextBeside(Node *node) {
+    const Node *parent = node->parent;
+    if (node == parent->generated[1]) return NULL;
+    Node *next = node == parent->generated[0] ? parent->first : node->next;
+    return next ? next : generatedIn(parent, 1);
+}
+
+int isPlaced(const Style *style) { return style->position == PositionAbsolute || style->position == PositionFixed; }
+
+// What pages take out of sight, though not out of the document.
+static int isOutOfSight(const Style *style) {
+    if (style->overflow && ((!style->height.isAuto && style->height.pixels <= 1 && style->height.percent == 0) || (!style->mostHeight.isAuto && style->mostHeight.pixels <= 1 && style->mostHeight.percent == 0))) return 1;
+    if (!isPlaced(style)) return 0;
+    for (int side = 0; side < 4; side++) if (!style->offsets[side].isAuto && (style->offsets[side].pixels <= -500 || style->offsets[side].percent <= -100)) return 1;
+    return style->opacity == 0 || style->isHidden;
+}
+
+int isGone(const Node *node) { return node->kind == NodeElement && (node->style->display == DisplayNone || isOutOfSight(node->style)); }
+
+int isEmptyText(const Node *node) {
+    if (node->kind != NodeText) return 0;
+    for (const char *text = node->text; *text; text++) if (!isBlank(*text)) return 0;
+    return 1;
+}
+
+Node *wrapperOf(Node *text) {
+    if (text->wrapper) return text->wrapper;
+    Pool *pool = &layout.document->stylePool;
+    Node *wrapper = text->wrapper = takeFromPool(pool, sizeof *wrapper), *copy = takeFromPool(pool, sizeof *copy);
+    Style *style = takeFromPool(pool, sizeof *style);
+    *style = *text->style;
+    // What the element around it has for itself is not for this.
+    for (int side = 0; side < 4; side++) { style->margin[side] = style->padding[side] = (Length){ 0, 0, 0 }; style->borders[side].isShown = 0; }
+    style->width = style->height = style->leastWidth = style->mostWidth = style->leastHeight = style->mostHeight = style->basis = (Length){ 0, 0, 1 };
+    style->display = DisplayBlock;
+    style->inside = InsideFlow;
+    style->position = PositionStatic;
+    style->background = 0;
+    style->overflow = style->grow = style->order = 0;
+    style->shrink = 1;
+    style->shift[0] = style->shift[1] = (Length){ 0, 0, 0 };
+    style->alignSelf = style->justifySelf = PlaceNormal;
+    style->area = NULL;
+    style->columnLines = style->rowLines = (Lines){ 0, 0, 0 };
+    *copy = (Node){ .kind = NodeText, .name = "", .text = text->text, .parent = wrapper, .style = style };
+    *wrapper = (Node){ .kind = NodeElement, .name = "", .parent = text->parent, .style = style, .first = copy, .last = copy };
+    return wrapper;
 }
 
 static double edgeWidth(const Style *style, int side) { return style->borders[side].isShown ? style->borders[side].width : 0; }
 static double edgeAndPadding(const Style *style, int side, double room) { return edgeWidth(style, side) + pixelsOf(style->padding[side], room); }
+
+double edgesOf(const Style *style, int first, int second, double room) { return edgeAndPadding(style, first, room) + edgeAndPadding(style, second, room); }
+double marginsOf(const Style *style, int first, int second, double room) { return pixelsOf(style->margin[first], room) + pixelsOf(style->margin[second], room); }
 
 static double lineHeightOf(const Style *style) {
     if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font);
     return style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100;
 }
 
+// MARK: - Floats
+
+// What is free from `top` to `bottom` between two sides.
+static void findRoom(const Flow *flow, double top, double bottom, double *left, double *right) {
+    for (int index = 0; index < flow->floats.count; index++) {
+        const Float *one = &flow->floats.list[index];
+        if (one->bottom <= top || one->top >= bottom || one->right <= *left || one->left >= *right) continue;
+        if (one->isRight) *right = one->left; else *left = one->right;
+    }
+}
+
+// The next lower end of a float below `y`; `y` itself if there is none.
+static double belowFloat(const Flow *flow, double y) {
+    double next = y;
+    for (int index = 0; index < flow->floats.count; index++) {
+        double bottom = flow->floats.list[index].bottom;
+        if (bottom > y + 0.01 && (next == y || bottom < next)) next = bottom;
+    }
+    return next;
+}
+
+static double belowFloats(const Flow *flow, unsigned sides) {
+    double bottom = -ENDLESS;
+    for (int index = 0; index < flow->floats.count; index++) {
+        const Float *one = &flow->floats.list[index];
+        if (sides & (one->isRight ? CLEAR_RIGHT : CLEAR_LEFT) && one->bottom > bottom) bottom = one->bottom;
+    }
+    return bottom;
+}
+
 // MARK: - Lines
+
+static void boundLine(Container *container) {
+    Line *line = &container->line;
+    double left = container->x, right = left + container->width, top = placeOf(container->flow);
+    if (container->flow->floats.count) findRoom(container->flow, top, top + lineHeightOf(container->style), &left, &right);
+    line->left = left - container->x;
+    line->room = right - left;
+}
 
 static void startLine(Container *container) {
     Line *line = &container->line;
-    line->start = page.count;
+    line->start = layout.count;
     line->used = container->indent;
     line->hasContent = line->mayBreak = 0;
     line->breakItem = -1;
     line->space = 0;
     container->indent = 0;
+    boundLine(container);
 }
 
 // How far above and below the baseline of a line something in it reaches.
@@ -106,27 +179,23 @@ static double riseOfNode(const Node *node, const Style *line) {
     return rise;
 }
 
-static void moveItems(int from, int to, double right, double down) {
-    for (int index = from; index < to; index++) { page.items[index].x += right; page.items[index].y += down; }
-}
-
 // The baseline of what an atom stands for: that of its last text, or its lower end.
 static double baselineOf(int atom) {
-    const Item *item = &page.items[atom];
-    for (int index = atom + item->span; index > atom; index--) if (page.items[index].kind == ItemText) return page.items[index].y - item->y;
+    const Item *item = &layout.items[atom];
+    for (int index = atom + item->span; index > atom; index--) if (layout.items[index].kind == ItemText) return layout.items[index].y - item->y;
     return item->height;
 }
 
 static void placeMarker(double baseline) {
-    if (!page.marker.text) return;
-    Item *item = addItem(ItemText, page.marker.node);
-    item->style = page.marker.style;
-    item->text = page.marker.text;
+    if (!layout.marker.text) return;
+    Item *item = addItem(ItemText, layout.marker.node);
+    item->style = layout.marker.style;
+    item->text = layout.marker.text;
     item->length = (int)strlen(item->text);
     item->width = widthOfText(&item->style->font, 0, item->text, item->length);
-    item->x = page.marker.right - item->width;
+    item->x = layout.marker.right - item->width;
     item->y = baseline;
-    page.marker.text = NULL;
+    layout.marker.text = NULL;
 }
 
 // Gives the line its height, even an empty one, and everything in it its place.
@@ -135,8 +204,8 @@ static void finishLine(Container *container) {
     double above, below;
     settle(container->flow);
     reachOf(container->style, &above, &below);
-    for (int index = line->start; index < page.count; index++) {
-        Item *item = &page.items[index];
+    for (int index = line->start; index < layout.count; index++) {
+        Item *item = &layout.items[index];
         double itemAbove, itemBelow, rise = riseOfNode(item->node, container->style);
         if (item->kind == ItemText) { reachOf(item->style, &itemAbove, &itemBelow); itemAbove += rise; itemBelow -= rise; }
         else if (item->kind == ItemAtom) {
@@ -146,16 +215,18 @@ static void finishLine(Container *container) {
             else if (style->verticalAlign == VerticalTop) itemAbove = above > item->height ? above : item->height;
             itemBelow = item->height - itemAbove;
             index += item->span;
-        } else continue;
+        } else { if (item->kind == ItemAside) index += item->span; continue; }
         if (itemAbove > above) above = itemAbove;
         if (itemBelow > below) below = itemBelow;
     }
-    double room = container->width - line->used, left = container->x, baseline = container->flow->y + above;
+    double room = line->room - line->used, left = container->x + line->left, baseline = container->flow->y + above;
     if (room > 0 && container->width < ENDLESS / 2) left += container->style->textAlign == AlignCenter ? room / 2 : container->style->textAlign == AlignRight ? room : 0;
-    if (line->used > container->needed) container->needed = line->used;
-    for (int index = line->start; index < page.count; index++) {
-        Item *item = &page.items[index];
+    double needed = line->used + (container->width >= ENDLESS / 2 ? container->width - line->room : 0);
+    if (needed > container->needed) container->needed = needed;
+    for (int index = line->start; index < layout.count; index++) {
+        Item *item = &layout.items[index];
         double rise = riseOfNode(item->node, container->style);
+        if (item->kind == ItemAside) { index += item->span; continue; }
         if (item->kind == ItemAtom) {
             const Style *style = item->style;
             double top = baseline - baselineOf(index);
@@ -187,13 +258,13 @@ static int isOpenIn(const Line *line, int index) {
 // elements that go on are cut there.
 static void wrapLine(Container *container) {
     Line *line = &container->line;
-    int breakItem = line->breakItem, tailCount = page.count - breakItem, tailStart = 0, wasOpen[OPEN_LIMIT], openCount = line->openCount;
+    int breakItem = line->breakItem, tailCount = layout.count - breakItem, tailStart = 0, wasOpen[OPEN_LIMIT], openCount = line->openCount;
     double next = line->breakNext, used = line->used;
     Item *tail = NULL;
     for (int index = line->start; index < breakItem; index++) {
-        Item *item = &page.items[index];
+        Item *item = &layout.items[index];
         int open = isOpenIn(line, index);
-        if (item->kind == ItemAtom) { index += item->span; continue; }
+        if (item->kind == ItemAtom || item->kind == ItemAside) { index += item->span; continue; }
         if (item->kind != ItemInline || (open < 0 && item->x + item->width <= line->breakUsed)) continue;
         tail = growList(tail, tailStart, sizeof *tail);
         tail[tailStart] = *item;
@@ -209,16 +280,18 @@ static void wrapLine(Container *container) {
         int open = isOpenIn(line, breakItem + index);
         if (open >= 0) wasOpen[open] = tailStart + index;
         tail = growList(tail, tailStart + index, sizeof *tail);
-        tail[tailStart + index] = page.items[breakItem + index];
+        tail[tailStart + index] = layout.items[breakItem + index];
     }
-    page.count = breakItem;
+    layout.count = breakItem;
     line->used = line->breakUsed;
     finishLine(container);
     startLine(container);
+    int asides = 0;         // how many of the next are not in the line
     for (int index = 0; index < tailStart + tailCount; index++) {
-        page.items = growList(page.items, page.count, sizeof *page.items);
-        page.items[page.count] = tail[index];
-        page.items[page.count++].x -= next;
+        layout.items = growList(layout.items, layout.count, sizeof *layout.items);
+        layout.items[layout.count] = tail[index];
+        if (asides) asides--; else if (tail[index].kind == ItemAside) asides = tail[index].span; else layout.items[layout.count].x -= next;
+        layout.count++;
     }
     line->openCount = openCount;
     for (int open = 0; open < openCount; open++) line->open[open] = line->start + wasOpen[open];
@@ -230,18 +303,33 @@ static void wrapLine(Container *container) {
 // Ends the line here, whatever is in it.
 static void endLine(Container *container) {
     Line *line = &container->line;
-    line->breakItem = page.count;
+    line->breakItem = layout.count;
     line->breakUsed = line->breakNext = line->used;
     wrapLine(container);
 }
+
+// Gives up a line with nothing in it but what was opened there; floats and the like stay.
+static void dropLine(Container *container) {
+    int to = container->line.start;
+    for (int index = to; index < layout.count; index++) {
+        if (layout.items[index].kind != ItemAside) continue;
+        int span = layout.items[index].span + 1;
+        memmove(&layout.items[to], &layout.items[index], (size_t)span * sizeof *layout.items);
+        to += span;
+        index += span - 1;
+    }
+    layout.count = to;
+}
+
+static int canWrap(const Style *style) { return style->whiteSpace != SpaceNoWrap && style->whiteSpace != SpacePre; }
 
 // Before something is put into the line: the space it was waiting for, and a place to break.
 // The space's width.
 static double takeSpace(Container *container, const Style *style, int breaksHere) {
     Line *line = &container->line;
     double space = line->hasContent ? line->space : 0;
-    if (line->hasContent && (line->mayBreak || breaksHere) && style->whiteSpace != SpaceNoWrap && style->whiteSpace != SpacePre) {
-        line->breakItem = page.count;
+    if (line->hasContent && (line->mayBreak || (breaksHere && canWrap(style)))) {
+        line->breakItem = layout.count;
         line->breakUsed = line->used;
         line->breakNext = line->used + space;
     }
@@ -253,7 +341,14 @@ static double takeSpace(Container *container, const Style *style, int breaksHere
 
 static void breakIfFull(Container *container) {
     Line *line = &container->line;
-    if (line->used > container->width + 0.01 && line->breakItem >= 0) wrapLine(container);
+    while (line->used > line->room + 0.01) {
+        if (line->breakItem >= 0) { wrapLine(container); continue; }
+        double below = belowFloat(container->flow, placeOf(container->flow));
+        if (line->room >= container->width || below <= placeOf(container->flow)) return;    // it is too wide for any line
+        settle(container->flow);
+        container->flow->y = below;
+        boundLine(container);
+    }
 }
 
 static void addWord(Container *container, Node *node, const char *text, int length) {
@@ -273,7 +368,7 @@ static void addWord(Container *container, Node *node, const char *text, int leng
 
 static const char *inCase(const char *text, enum TextCase textCase) {
     size_t length = strlen(text);
-    char *changed = copyToPool(&page.document->stylePool, text, length);
+    char *changed = copyToPool(&layout.document->stylePool, text, length);
     for (size_t index = 0; index < length; index++) {
         unsigned char character = (unsigned char)text[index];
         int isFirst = index == 0 || isBlank(text[index - 1]);
@@ -296,7 +391,7 @@ static void addText(Container *container, Node *node) {
         if (*text == '\n' && keepsLines) { endLine(container); text++; continue; }
         if (isBlank(*text) && !keepsSpaces) {
             if (container->line.hasContent && container->line.space == 0) container->line.space = space;
-            container->line.mayBreak = 1;
+            container->line.mayBreak |= canWrap(style);
             text++;
             continue;
         }
@@ -312,7 +407,7 @@ static void addText(Container *container, Node *node) {
             if (keepsSpaces) while (*text == ' ' || *text == '\t') text++;
         }
         addWord(container, node, from, (int)(text - from));
-        if (*text && style->whiteSpace != SpacePre) container->line.mayBreak = 1;
+        if (*text && canWrap(style)) container->line.mayBreak = 1;
         if (*text == '\r') text++;
     }
 }
@@ -334,13 +429,13 @@ static void addInline(Container *container, Node *node) {
     if (isBox) {
         Item *item = addItem(ItemInline, node);
         item->x = line->used;
-        line->open[line->openCount++] = page.count - 1;
+        line->open[line->openCount++] = layout.count - 1;
     }
     line->used += before;
     layOutChildren(container, node);
     line->used += after;
     if (isBox) {
-        Item *item = &page.items[line->open[open]];
+        Item *item = &layout.items[line->open[open]];
         item->width = line->used - item->x;
         line->openCount = open;
     }
@@ -348,12 +443,17 @@ static void addInline(Container *container, Node *node) {
     if (after + right > 0) breakIfFull(container);
 }
 
-// How narrow and how wide a block of its own would be: everything in it broken wherever it can be, and nowhere.
+static const Given nothingGiven = { -1, -1, 0 };
+
+// Everything in it is broken wherever it can be, and then nowhere.
 static void measure(Node *node) {
-    if (node->isMeasured) return;
-    int count = page.count;
+    if (node->measured == IsMeasured) return;
+    int count = layout.count;
     double widths[2];
-    page.isMeasuring++;
+    const char *marker = layout.marker.text;
+    layout.marker.text = NULL;
+    layout.isMeasuring++;
+    node->measured = BeingMeasured;
     for (int isMost = 0; isMost < 2; isMost++) {
         Flow flow = { 0 };
         Style style = *node->style, *own = node->style;
@@ -362,99 +462,159 @@ static void measure(Node *node) {
         for (int side = 0; side < 4; side++) if (style.margin[side].isAuto) style.margin[side] = (Length){ 0, 0, 0 };
         node->style = &style;
         for (Node *child = node->first; child; child = child->next) if (child->kind == NodeText) child->style = &style;
+        layout.given = (Given){ -1, -1, 1 };
         widths[isMost] = layOutBlock(&flow, node, 0, isMost ? ENDLESS : 1);
+        free(flow.floats.list);
         node->style = own;
         for (Node *child = node->first; child; child = child->next) if (child->kind == NodeText) child->style = own;
-        page.count = count;
+        layout.count = count;
     }
-    page.isMeasuring--;
-    node->isMeasured = 1;
+    layout.isMeasuring--;
+    layout.marker.text = marker;
+    node->measured = IsMeasured;
     node->least = widths[0];
-    node->most = widths[1];
+    node->most = widths[1] > widths[0] ? widths[1] : widths[0];
+}
+
+double limited(double value, Length least, Length most, double room, double inside) {
+    if (!most.isAuto && (room >= 0 || most.percent == 0) && value > pixelsOf(most, room) + inside) value = pixelsOf(most, room) + inside;
+    if (!least.isAuto && (room >= 0 || least.percent == 0) && value < pixelsOf(least, room) + inside) value = pixelsOf(least, room) + inside;
+    return value;
+}
+
+void widthsOf(Node *node, double room, double *least, double *most) {
+    const Style *style = node->style;
+    double known = room < 0 ? 0 : room, margins = marginsOf(style, SideLeft, SideRight, known), edges = edgesOf(style, SideLeft, SideRight, known), inside = style->isBorderBox ? 0 : edges;
+    double outer = marginsOf(style, SideLeft, SideRight, 0);
+    measure(node);
+    *least = node->least - outer;
+    *most = node->most - outer;
+    if (!style->width.isAuto && (style->width.percent == 0 || room >= 0)) {
+        double width = pixelsOf(style->width, known) + inside;
+        // A table is never narrower than what is in it.
+        *most = style->inside == InsideTable && width < *least ? *least : width < edges ? edges : width;
+        *least = *most;
+    }
+    *least = limited(*least, style->leastWidth, style->mostWidth, room, inside) + margins;
+    *most = limited(*most, style->leastWidth, style->mostWidth, room, inside) + margins;
+}
+
+double fittingWidth(Node *node, double room) {
+    double least, most;
+    widthsOf(node, layout.isMeasuring ? -1 : room, &least, &most);
+    return most < room ? most : least > room ? least : room;
+}
+
+double layOutAlone(Node *node, double x, double y, double available, Given given) {
+    Flow flow = { .y = y };
+    const char *marker = layout.marker.text;
+    layout.marker.text = NULL;
+    layout.given = given;
+    layout.given.isAlone = 1;
+    layOutBlock(&flow, node, x, available);
+    settle(&flow);
+    free(flow.floats.list);
+    layout.marker.text = marker;
+    return flow.y - y;
 }
 
 static void addAtom(Container *container, Node *node) {
-    const Style *style = node->style;
-    double margins = pixelsOf(style->margin[SideLeft], container->width) + pixelsOf(style->margin[SideRight], container->width), room = container->width, width = room;
-    if (style->width.isAuto) {
-        double most;
-        const char *marker = page.marker.text;
-        page.marker.text = NULL;
-        measure(node);
-        page.marker.text = marker;
-        most = node->most;
-        width = most < room ? most : node->least > room ? node->least : room;
-    }
+    double outer = fittingWidth(node, container->width), margins = marginsOf(node->style, SideLeft, SideRight, container->width), height = 0;
     takeSpace(container, node->parent->style, 1);
-    // It is laid out as a page of its own and then moved to its place in the line.
-    const char *marker = page.marker.text;
-    int atom = page.count;
-    Flow flow = { 0 };
-    page.marker.text = NULL;
+    // It is laid out by itself and then moved to its place in the line.
+    int atom = layout.count;
     addItem(ItemAtom, node);
-    // To know how wide it is it need not be laid out again: that would double with every one inside another.
-    double needed = page.isMeasuring && style->width.isAuto ? width : layOutBlock(&flow, node, 0, width);
-    settle(&flow);
-    page.marker.text = marker;
-    Item *item = &page.items[atom];
+    if (!layout.isMeasuring) height = layOutAlone(node, 0, 0, container->width, (Given){ outer - margins, -1, 1 });
+    Item *item = &layout.items[atom];
     Line *line = &container->line;
-    item->span = page.count - atom - 1;
-    item->width = style->width.isAuto ? width : needed;
-    if (item->width < margins) item->width = margins;
-    item->height = flow.y;
-    moveItems(atom, page.count, line->used, 0);
-    line->used += item->width;
+    item->span = layout.count - atom - 1;
+    item->width = outer;
+    item->height = height;
+    moveItems(atom, layout.count, line->used, 0);
+    line->used += outer;
     line->hasContent = 1;
     breakIfFull(container);
-    line->mayBreak = 1;
+    line->mayBreak = canWrap(node->parent->style);
 }
 
-// What pages take out of sight, though not out of the document.
-static int isOutOfSight(const Style *style) {
-    if (style->hidesOverflow && ((!style->height.isAuto && style->height.pixels <= 1 && style->height.percent == 0) || (!style->mostHeight.isAuto && style->mostHeight.pixels <= 1 && style->mostHeight.percent == 0))) return 1;
-    if (style->position != PositionAbsolute && style->position != PositionFixed) return 0;
-    for (int side = 0; side < 4; side++) if (!style->offsets[side].isAuto && (style->offsets[side].pixels <= -500 || style->offsets[side].percent <= -100)) return 1;
-    return style->opacity == 0 || style->isHidden;
+static void addFloat(Container *container, Node *node) {
+    Flow *flow = container->flow;
+    Line *line = &container->line;
+    double outer = fittingWidth(node, container->width), margins = marginsOf(node->style, SideLeft, SideRight, container->width), height = 20, left, right;
+    int aside = layout.count, isRight = node->style->floating == FloatRight;
+    addItem(ItemAside, node);
+    if (!layout.isMeasuring) height = layOutAlone(node, 0, 0, container->width, (Given){ outer - margins, -1, 1 });
+    layout.items[aside].span = layout.count - aside - 1;
+    // As high as it can be: beside this line if there is room, and not above an earlier one.
+    double top = placeOf(flow);
+    if (line->hasContent && line->used + outer > line->room) top += lineHeightOf(container->style);
+    for (int index = 0; index < flow->floats.count; index++) if (flow->floats.list[index].top > top) top = flow->floats.list[index].top;
+    for (;;) {
+        left = container->x;
+        right = left + container->width;
+        findRoom(flow, top, top + (height > 1 ? height : 1), &left, &right);
+        double below = belowFloat(flow, top);
+        if (right - left >= outer - 0.01 || below <= top) break;
+        top = below;
+    }
+    double x = isRight ? right - outer : left;
+    moveItems(aside, layout.count, x, top);
+    flow->floats.list = growList(flow->floats.list, flow->floats.count, sizeof *flow->floats.list);
+    if (height > 0 && outer > 0) flow->floats.list[flow->floats.count++] = (Float){ x, x + outer, top, top + height, isRight };
+    double needed = container->width >= ENDLESS / 2 ? (isRight ? container->width - (x - container->x) : x + outer - container->x) : outer;
+    if (needed > container->needed) container->needed = needed;
+    boundLine(container);
+}
+
+void addPlaceholder(Node *node, double x, double y) {
+    if (layout.isMeasuring) return;
+    Item *item = addItem(ItemAside, node);
+    item->x = x;
+    item->y = y;
+    item->isPending = 1;
+    layout.pendingCount++;
 }
 
 static void layOutChildren(Container *container, Node *parent) {
-    for (Node *node = parent->first; node; node = node->next) {
+    for (Node *node = firstWithin(parent); node; node = nextBeside(node)) {
         const Style *style = node->style;
-        node->top = container->flow->y + container->flow->most + container->flow->least;
+        Line *line = &container->line;
         if (node->kind == NodeText) { addText(container, node); continue; }
-        if (style->display == DisplayNone || isOutOfSight(style)) continue;
-        if (strcmp(node->name, "br") == 0) { endLine(container); continue; }
-        if (strcmp(node->name, "wbr") == 0) { container->line.mayBreak = 1; continue; }
-        if (style->display == DisplayContents) layOutChildren(container, node);
+        if (isGone(node)) continue;
+        if (strcmp(node->name, "br") == 0) {
+            endLine(container);
+            double below = belowFloats(container->flow, style->clear);
+            if (below > placeOf(container->flow)) { settle(container->flow); container->flow->y = below; boundLine(container); }
+            continue;
+        }
+        if (strcmp(node->name, "wbr") == 0) { line->mayBreak = 1; continue; }
+        if (isPlaced(style)) {
+            int isInLine = style->display == DisplayInline || style->display == DisplayInlineBlock;
+            addPlaceholder(node, container->x + line->left + (isInLine ? line->used : 0), placeOf(container->flow) + (!isInLine && line->hasContent ? lineHeightOf(container->style) : 0));
+        } else if (style->floating) addFloat(container, node);
+        else if (style->display == DisplayContents) layOutChildren(container, node);
         else if (style->display == DisplayInline) addInline(container, node);
         else if (style->display == DisplayInlineBlock) addAtom(container, node);
         else {
             // A block may be inside elements of a line, which end before it and go on after it.
-            Line *line = &container->line;
             Node *around[OPEN_LIMIT];
             int openCount = line->openCount;
-            for (int open = 0; open < openCount; open++) around[open] = page.items[line->open[open]].node;
+            for (int open = 0; open < openCount; open++) around[open] = layout.items[line->open[open]].node;
             if (line->hasContent) endLine(container);
-            page.count = line->start;
+            dropLine(container);
             line->openCount = 0;
             double needed = layOutBlock(container->flow, node, container->x, container->width);
             if (needed > container->needed) container->needed = needed;
             startLine(container);
             for (; line->openCount < openCount; line->openCount++) {
                 addItem(ItemInline, around[line->openCount])->isCutLeft = 1;
-                line->open[line->openCount] = page.count - 1;
+                line->open[line->openCount] = layout.count - 1;
             }
         }
     }
 }
 
 // MARK: - Blocks
-
-static double limited(double value, Length least, Length most, double room, double inside) { // inside: borders and padding that do not count
-    if (!most.isAuto && value > pixelsOf(most, room) + inside) value = pixelsOf(most, room) + inside;
-    if (!least.isAuto && value < pixelsOf(least, room) + inside) value = pixelsOf(least, room) + inside;
-    return value;
-}
 
 static void writeRoman(int number, char *text) {
     static const struct { int value; const char *letters; } parts[] = { { 1000, "m" }, { 900, "cm" }, { 500, "d" }, { 400, "cd" }, { 100, "c" }, { 90, "xc" }, { 50, "l" }, { 40, "xl" }, { 10, "x" }, { 9, "ix" }, { 5, "v" }, { 4, "iv" }, { 1, "i" } };
@@ -481,80 +641,264 @@ static void prepareMarker(Node *node, double left) {
     }
     Style *style = node->style;
     if (kind == ListCircle || kind == ListSquare) { // these two are too large as letters
-        Style *small = takeFromPool(&page.document->stylePool, sizeof *small);
+        Style *small = takeFromPool(&layout.document->stylePool, sizeof *small);
         *small = *style;
         small->font.size *= 0.55;
         style = small;
     }
-    page.marker.text = copyToPool(&page.document->stylePool, text, strlen(text));
-    page.marker.style = style;
-    page.marker.node = node;
-    page.marker.right = left - node->style->font.size * 0.5;
+    layout.marker.text = copyToPool(&layout.document->stylePool, text, strlen(text));
+    layout.marker.style = style;
+    layout.marker.node = node;
+    layout.marker.right = left - node->style->font.size * 0.5;
 }
 
-// Lays a block out below what is there. The width it needs, margins and all.
-static double layOutBlock(Flow *flow, Node *node, double x, double available) {
-    const Style *style = node->style;
-    double left = edgeAndPadding(style, SideLeft, available), right = edgeAndPadding(style, SideRight, available), top = edgeAndPadding(style, SideTop, available), bottom = edgeAndPadding(style, SideBottom, available);
-    double marginLeft = pixelsOf(style->margin[SideLeft], available), marginRight = pixelsOf(style->margin[SideRight], available);
-    double inside = style->isBorderBox ? 0 : left + right, width = style->width.isAuto ? available - marginLeft - marginRight : pixelsOf(style->width, available) + inside;
-    width = limited(width, style->leastWidth, style->mostWidth, available, inside);
-    if (width < left + right) width = left + right;
-    double over = available - width - marginLeft - marginRight;
-    if (over > 0 && available < ENDLESS / 2) { // what is left goes to margins that take it
-        int leftTakes = style->margin[SideLeft].isAuto, rightTakes = style->margin[SideRight].isAuto;
-        if (leftTakes) marginLeft += rightTakes ? over / 2 : over;
-        else if (!rightTakes && node->parent && attributeOf(node->parent, "align") && node->parent->style->textAlign == AlignCenter) marginLeft += over / 2;
+// Puts what waits for it into the block whose items begin at `first`. The place is that inside its borders.
+static void placePending(int first, double x, double y, double width, double height, int isPage) {
+    for (int index = first; index < layout.count && layout.pendingCount; index++) {
+        if (!layout.items[index].isPending) continue;
+        Node *node = layout.items[index].node;
+        const Style *style = node->style;
+        int isFixed = style->position == PositionFixed, wasFixed = layout.isFixed;
+        if (isFixed && !isPage) continue;
+        double staticX = layout.items[index].x, staticY = layout.items[index].y;
+        layout.items[index].isPending = 0;
+        layout.pendingCount--;
+        if (isFixed) { x = y = 0; width = layout.width; height = layout.height; layout.isFixed = 1; }
+        const Length *offsets = style->offsets;
+        double left = pixelsOf(offsets[SideLeft], width), right = pixelsOf(offsets[SideRight], width), top = pixelsOf(offsets[SideTop], height), bottom = pixelsOf(offsets[SideBottom], height);
+        double margins = marginsOf(style, SideLeft, SideRight, width), room = width - left - right, outer;
+        int isBetween = !offsets[SideLeft].isAuto && !offsets[SideRight].isAuto, isBelow = !offsets[SideTop].isAuto && !offsets[SideBottom].isAuto;
+        Given given = { -1, -1, 1 };
+        if (style->width.isAuto && isBetween && style->inside != InsideTable) {
+            double inside = style->isBorderBox ? 0 : edgesOf(style, SideLeft, SideRight, width);
+            outer = limited(room - margins, style->leastWidth, style->mostWidth, width, inside) + margins;
+        } else if (style->width.isAuto) outer = fittingWidth(node, room > 0 ? room : 0);
+        else { double least; widthsOf(node, width, &least, &outer); }
+        given.width = outer - margins > 0 ? outer - margins : 0;
+        double marginsDown = marginsOf(style, SideTop, SideBottom, width);
+        if (style->height.isAuto && isBelow) given.height = height - top - bottom - marginsDown;
+        else if (!style->height.isAuto && style->height.percent != 0) given.height = pixelsOf(style->height, height) + (style->isBorderBox ? 0 : edgesOf(style, SideTop, SideBottom, width));
+        int aside = layout.count;
+        addItem(ItemAside, node);
+        double tall = layOutAlone(node, 0, 0, width, given);
+        layout.items[aside].span = layout.count - aside - 1;
+        int isCentered = isBetween && style->margin[SideLeft].isAuto && style->margin[SideRight].isAuto, isMiddle = isBelow && style->margin[SideTop].isAuto && style->margin[SideBottom].isAuto;
+        double toX = isCentered && room > outer ? x + left + (room - outer) / 2 : !offsets[SideLeft].isAuto ? x + left : !offsets[SideRight].isAuto ? x + width - right - outer : staticX;
+        double spare = height - top - bottom - tall, toY = isMiddle && spare > 0 ? y + top + spare / 2 : !offsets[SideTop].isAuto ? y + top : !offsets[SideBottom].isAuto ? y + height - bottom - tall : staticY;
+        moveItems(aside, layout.count, toX, toY);
+        layout.isFixed = wasFixed;
     }
-    x += marginLeft;
-    // Something of its own keeps the margins inside from those outside.
-    int isApart = style->hidesOverflow || style->display == DisplayInlineBlock, box = -1;
-    addMargin(flow, pixelsOf(style->margin[SideTop], available));
+}
+
+// A height with borders; negative: not known.
+static double heightFrom(Length length, double around, double inside) {
+    return length.isAuto || (length.percent != 0 && around < 0) ? -1 : pixelsOf(length, around) + inside;
+}
+
+double layOutBlock(Flow *flow, Node *node, double x, double available) {
+    const Style *style = node->style;
+    const Given given = layout.given;
+    layout.given = nothingGiven;
+    double room = layout.isMeasuring ? 0 : available;       // for what is in percent
+    double left = edgeAndPadding(style, SideLeft, room), right = edgeAndPadding(style, SideRight, room), top = edgeAndPadding(style, SideTop, room), bottom = edgeAndPadding(style, SideBottom, room);
+    double marginLeft = pixelsOf(style->margin[SideLeft], room), marginRight = pixelsOf(style->margin[SideRight], room);
+    double inside = style->isBorderBox ? 0 : left + right, width = given.width;
+    int first = layout.count, oldLevel = layout.level, wasInContext = layout.isInContext;
+    // Something of its own keeps the margins inside from those outside, and is beside floats, not under them.
+    int isApart = given.isAlone || style->overflow || style->display == DisplayInlineBlock || style->inside != InsideFlow || style->display == DisplayCell, box = -1, clip = -1;
+    int isFitted = style->inside == InsideTable && style->width.isAuto && node->measured != BeingMeasured;
+    if (width < 0) {
+        width = style->width.isAuto ? available - marginLeft - marginRight : pixelsOf(style->width, available) + inside;
+        if (isFitted) width = fittingWidth(node, available) - marginLeft - marginRight;
+        width = limited(width, style->leastWidth, style->mostWidth, available, inside);
+        if (style->inside == InsideTable && !style->width.isAuto && node->measured != BeingMeasured) { double least, most; widthsOf(node, available, &least, &most); if (width < least - marginLeft - marginRight) width = least - marginLeft - marginRight; }
+    }
+    if (width < left + right) width = left + right;
+
+    if (style->position != PositionStatic && !layout.isInContext) {
+        if (style->hasLevel) { layout.level = style->level >= 0 ? style->level + 1 : style->level; layout.isInContext = 1; }
+        else if (layout.level < 1) layout.level = 1;
+    }
+    double cleared = belowFloats(flow, style->clear), marginTop = pixelsOf(style->margin[SideTop], room);
+    Flow after = *flow;
+    addMargin(&after, marginTop);
+    if (cleared > placeOf(&after)) { settle(flow); flow->y = cleared; } else addMargin(flow, marginTop);
     Start start = { 0, 0, flow->starts };
     flow->starts = &start;
     if (top > 0 || isApart) settle(flow);
-    if (hasLook(style)) {
-        Item *item = addItem(ItemBox, node);
-        box = page.count - 1;
-        item->x = x;
-        item->width = width;
+
+    double from = x, to = x + available;
+    if (isApart && !given.isAlone && flow->floats.count) {
+        double least = width + marginLeft + marginRight, most;
+        if (style->width.isAuto && !isFitted) { widthsOf(node, available, &least, &most); if (least > available) least = available; }
+        for (;;) {
+            from = x;
+            to = x + available;
+            findRoom(flow, flow->y, flow->y + 1, &from, &to);
+            double below = belowFloat(flow, flow->y);
+            if (to - from >= least || below <= flow->y) break;
+            flow->y = below;
+        }
+        start.top = flow->y;
+        if (style->width.isAuto && !isFitted && width > to - from - marginLeft - marginRight) width = to - from - marginLeft - marginRight;
+        if (width < left + right) width = left + right;
     }
+    double over = to - from - width - marginLeft - marginRight;
+    if (over > 0 && available < ENDLESS / 2 && given.width < 0) { // what is left goes to margins that take it
+        int leftTakes = style->margin[SideLeft].isAuto, rightTakes = style->margin[SideRight].isAuto;
+        if (leftTakes) marginLeft += rightTakes ? over / 2 : over;
+        else if (!rightTakes && node->parent && node->parent->style->alignsBlocks) marginLeft += node->parent->style->textAlign == AlignCenter ? over / 2 : node->parent->style->textAlign == AlignRight ? over : 0;
+    }
+    x = from + marginLeft;
+
+    // Heights that are known already.
+    double around = node->parent ? node->parent->knownHeight : layout.height, insideDown = style->isBorderBox ? 0 : top + bottom;
+    double wanted = given.height >= 0 ? given.height : heightFrom(style->height, around, insideDown), least = heightFrom(style->leastHeight, around, insideDown), most = heightFrom(style->mostHeight, around, insideDown);
+    if (wanted >= 0 && most >= 0 && wanted > most) wanted = most;
+    if (wanted >= 0 && wanted < least) wanted = least;
+    node->knownHeight = wanted >= 0 ? wanted - top - bottom : -1;
+    if (node->knownHeight < 0) node->knownHeight = -1;
+
+    if (style->overflow == OVERFLOW_HIDDEN && !isAmong(node->name, "html body")) { clip = layout.count; addItem(ItemClip, node); }
+    if (hasLook(style)) { box = layout.count; addItem(ItemBox, node); }
     flow->y += top;
     if (style->display == DisplayListItem) prepareMarker(node, x + left);
+    Floats outerFloats = flow->floats;
+    if (isApart) flow->floats = (Floats){ NULL, 0 };
     Container container = { .flow = flow, .x = x + left, .width = width - left - right, .style = style, .indent = pixelsOf(style->textIndent, width) };
-    startLine(&container);
-    layOutChildren(&container, node);
-    if (container.line.hasContent) finishLine(&container); else page.count = container.line.start;
-    if (style->display == DisplayListItem && page.marker.text && page.marker.node == node) { startLine(&container); finishLine(&container); } // nothing in it but the dot
+    container.height = (wanted > least ? wanted : least) - top - bottom;
+    if (style->inside == InsideFlow) {
+        startLine(&container);
+        layOutChildren(&container, node);
+        if (container.line.hasContent) finishLine(&container); else dropLine(&container);
+    } else if (style->inside == InsideTable) layOutTable(&container, node);
+    else if (style->inside == InsideFlex) layOutFlex(&container, node);
+    else layOutGrid(&container, node);
+    if (style->display == DisplayListItem && layout.marker.text && layout.marker.node == node) { startLine(&container); finishLine(&container); } // nothing in it but the dot
     if (bottom > 0 || isApart) settle(flow);
-    if (!style->height.isAuto || !style->leastHeight.isAuto) {
-        // Percentages are of a height that is seldom known. What does not fit makes the block higher.
-        double insideHeight = style->isBorderBox ? 0 : top + bottom, wanted = !style->height.isAuto && style->height.percent == 0 ? style->height.pixels + insideHeight : 0;
-        if (!style->leastHeight.isAuto && style->leastHeight.percent == 0 && style->leastHeight.pixels + insideHeight > wanted) wanted = style->leastHeight.pixels + insideHeight;
-        if (wanted > 0) {
-            settle(flow);
-            if (flow->y + bottom < start.top + wanted) flow->y = start.top + wanted - bottom;
-        }
+    if (isApart) {
+        double below = belowFloats(flow, CLEAR_LEFT | CLEAR_RIGHT);
+        if (below > flow->y) flow->y = below;
+        free(flow->floats.list);
+        flow->floats = outerFloats;
+    }
+    if (wanted >= 0 || least > 0 || (clip >= 0 && most >= 0)) {
+        // What does not fit makes the block higher, unless it is to be cut off.
+        settle(flow);
+        double natural = flow->y + bottom - start.top, height = natural;
+        if (wanted >= 0 && (natural < wanted || clip >= 0)) height = wanted;
+        if (clip >= 0 && most >= 0 && height > most) height = most;
+        if (height < least) height = least;
+        flow->y = start.top + height - bottom;
     }
     flow->y += bottom;
-    if (!start.isKnown) start.top = flow->y;
+    if (!start.isKnown) start.top = placeOf(flow);
     flow->starts = start.outer;
-    if (box >= 0) { page.items[box].y = start.top; page.items[box].height = flow->y - start.top; }
-    node->top = start.isKnown ? start.top : flow->y + flow->most + flow->least;
-    addMargin(flow, pixelsOf(style->margin[SideBottom], available));
-    double needed = container.needed + left + right;
-    if (!style->width.isAuto && style->width.percent == 0) needed = width;
-    return limited(needed, style->leastWidth.percent == 0 ? style->leastWidth : (Length){ 0, 0, 1 }, style->mostWidth.percent == 0 ? style->mostWidth : (Length){ 0, 0, 1 }, available, inside)
-        + pixelsOf(style->margin[SideLeft], 0) + pixelsOf(style->margin[SideRight], 0);
+    double height = start.isKnown ? flow->y - start.top : 0;
+    for (int index = 0; index < 2; index++) {
+        int item = index ? box : clip;
+        if (item < 0) continue;
+        layout.items[item].x = x;
+        layout.items[item].y = start.top;
+        layout.items[item].width = width;
+        layout.items[item].height = height;
+    }
+    int isMoved = style->shift[0].pixels != 0 || style->shift[0].percent != 0 || style->shift[1].pixels != 0 || style->shift[1].percent != 0;
+    if (layout.pendingCount && (style->position != PositionStatic || isMoved || !node->parent)) {
+        double borders[4];
+        for (int side = 0; side < 4; side++) borders[side] = edgeWidth(style, side);
+        double tall = node->parent || height > layout.height ? height : layout.height;
+        placePending(first, x + borders[SideLeft], start.top + borders[SideTop], width - borders[SideLeft] - borders[SideRight], tall - borders[SideTop] - borders[SideBottom], !node->parent);
+    }
+    if (isMoved) moveItems(first, layout.count, pixelsOf(style->shift[0], width), pixelsOf(style->shift[1], height));
+    if (style->position == PositionRelative) {
+        const Length *offsets = style->offsets;
+        moveItems(first, layout.count, offsets[SideLeft].isAuto ? -pixelsOf(offsets[SideRight], available) : pixelsOf(offsets[SideLeft], available),
+                  offsets[SideTop].isAuto ? (offsets[SideBottom].percent != 0 ? 0 : -offsets[SideBottom].pixels) : offsets[SideTop].percent != 0 ? 0 : offsets[SideTop].pixels);
+    }
+    layout.level = oldLevel;
+    layout.isInContext = wasInContext;
+    addMargin(flow, pixelsOf(style->margin[SideBottom], room));
+    if (!layout.isMeasuring) return 0;
+    double needed = !style->width.isAuto && style->width.percent == 0 && !(style->inside == InsideTable && width < container.needed + left + right) ? width : container.needed + left + right;
+    return limited(needed, style->leastWidth, style->mostWidth, -1, inside) + marginLeft + marginRight;
 }
 
 // MARK: - The page
 
-void layOutDocument(Document *document, double width, Page *result) {
+static int compareItems(const void *left, const void *right) {
+    const Item *one = left, *other = right;
+    if (one->isFixed != other->isFixed) return one->isFixed - other->isFixed;
+    if (one->level != other->level) return one->level < other->level ? -1 : 1;
+    return one->order < other->order ? -1 : 1;
+}
+
+// What of the page an item can be seen in: the part all elements around it that cut off what is in them leave.
+static const Clip *clipFor(const Item *item) {
+    const Node *node = item->node;
+    // A thing that has a place of its own is only cut off by what it is placed in.
+    for (int isFree = 0; node; node = node->parent) {
+        if (node != item->node && node->clip && !isFree) return node->clip;
+        if (node->kind == NodeElement && (node == item->node || !isFree || node->style->position != PositionStatic)) {
+            isFree = node->style->position == PositionAbsolute;
+            if (node->style->position == PositionFixed) return NULL;
+        }
+    }
+    return NULL;
+}
+
+static void finishClips(void) {
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        if (item->kind != ItemClip) continue;
+        Clip *clip = takeFromPool(&layout.document->stylePool, sizeof *clip);
+        const Clip *outer = clipFor(item);
+        *clip = (Clip){ item->x, item->y, item->x + item->width, item->y + item->height };
+        if (outer) {
+            if (outer->left > clip->left) clip->left = outer->left;
+            if (outer->top > clip->top) clip->top = outer->top;
+            if (outer->right < clip->right) clip->right = outer->right;
+            if (outer->bottom < clip->bottom) clip->bottom = outer->bottom;
+        }
+        item->node->clip = clip;
+    }
+    for (int index = 0; index < layout.count; index++) layout.items[index].clip = clipFor(&layout.items[index]);
+}
+
+// Where links to a part of the page lead: to the first thing that is drawn of it, or after it.
+static void findTops(void) {
+    for (int index = 0; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        if (item->isFixed || item->kind == ItemAtom || item->kind == ItemAside) continue;
+        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y;
+        for (Node *node = item->node; node && node->top < 0; node = node->parent) node->top = top > 0 ? top : 0;
+    }
+    Node *unknown = NULL, *root = layout.document->root;
+    for (Node *node = root; node; node = nodeAfter(node, root)) {
+        if (node->top < 0) { if (!unknown) unknown = node; continue; }
+        for (; unknown && unknown != node; unknown = nodeAfter(unknown, root)) unknown->top = node->top;
+        unknown = NULL;
+    }
+}
+
+static void forget(Node *node) {
+    node->measured = NotMeasured;
+    node->top = node->knownHeight = -1;
+    node->wrapper = NULL;
+    node->clip = NULL;
+}
+
+void layOutDocument(Document *document, double width, double height, Page *result) {
     Flow flow = { 0 };
-    memset(&page, 0, sizeof page);
-    page.document = document;
-    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) node->isMeasured = 0;
+    memset(&layout, 0, sizeof layout);
+    layout.document = document;
+    layout.width = width;
+    layout.height = height;
+    layout.given = nothingGiven;
+    for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
+        forget(node);
+        for (int which = 0; which < 2; which++) if (node->generated[which]) { forget(node->generated[which]); forget(node->generated[which]->first); }
+    }
     // The background of the page is that of its root, or else its body's.
     Node *look = document->root->style->background >> 24 ? document->root : document->body;
     uint32_t background = look->style->background;
@@ -562,25 +906,34 @@ void layOutDocument(Document *document, double width, Page *result) {
     if (document->root->style->display != DisplayNone) layOutBlock(&flow, document->root, 0, width);
     look->style->background = background;
     settle(&flow);
+    free(flow.floats.list);
+    findTops();
+    finishClips();
     freePage(result);
-    *result = (Page){ page.items, page.count, width, flow.y, background };
-    for (int index = 0; index < page.count; index++) {
-        const Item *item = &page.items[index];
+    *result = (Page){ layout.items, layout.count, width, flow.y, background };
+    int isLayered = 0;
+    for (int index = 0; index < layout.count; index++) {
+        Item *item = &layout.items[index];
         double bottom = item->y + (item->kind == ItemText ? descentOf(&item->style->font) : item->height), right = item->x + item->width;
-        if (item->style->isHidden) continue;
+        item->order = index;
+        isLayered |= item->level != 0 || item->isFixed;
+        if (item->style->isHidden || item->isFixed || item->kind > ItemText) continue;
+        if (item->clip) { if (bottom > item->clip->bottom) bottom = item->clip->bottom; if (right > item->clip->right) right = item->clip->right; }
         if (bottom > result->height) result->height = bottom;
         if (right > result->width) result->width = right;
     }
+    if (isLayered) qsort(result->items, (size_t)result->count, sizeof *result->items, compareItems);
 }
 
 void freePage(Page *result) { free(result->items); memset(result, 0, sizeof *result); }
 
-Node *nodeAt(const Page *shown, double x, double y) {
+Node *nodeAt(const Page *shown, double x, double y, double scroll) {
     for (int index = shown->count - 1; index >= 0; index--) {
         const Item *item = &shown->items[index];
-        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height;
-        if (item->kind == ItemAtom || item->style->isHidden) continue;
-        if (x >= item->x - item->lead && x < item->x + item->width && y >= top && y < top + height) return item->node;
+        if (item->kind == ItemAtom || item->kind == ItemAside || item->kind == ItemClip || item->style->isHidden) continue;
+        double top = item->kind == ItemText ? item->y - ascentOf(&item->style->font) : item->y, height = item->kind == ItemText ? ascentOf(&item->style->font) + descentOf(&item->style->font) : item->height, at = item->isFixed ? y - scroll : y;
+        if (item->clip && (x < item->clip->left || x >= item->clip->right || at < item->clip->top || at >= item->clip->bottom)) continue;
+        if (x >= item->x - item->lead && x < item->x + item->width && at >= top && at < top + height) return item->node;
     }
     return NULL;
 }

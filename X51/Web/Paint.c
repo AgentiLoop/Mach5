@@ -12,6 +12,9 @@ static inline uint32_t inMemory(uint32_t color) {
 #endif
 }
 
+// Nothing is drawn outside of this, in pixels.
+static struct { int left, top, right, bottom; } window;
+
 static uint32_t *rowAt(const Picture *picture, int y) { return (uint32_t *)((char *)picture->pixels + (uint32_t)y * picture->bytesPerRow); }
 
 static uint32_t mix(uint32_t under, uint32_t color, uint32_t strength) { // 0 to 255
@@ -25,10 +28,10 @@ static uint32_t faded(uint32_t color, double opacity) { return opacity >= 1 ? co
 // Places are in pixels of the picture and may be outside it.
 static void fillArea(const Picture *picture, int left, int top, int right, int bottom, uint32_t color) {
     uint32_t alpha = color >> 24, solid = inMemory(color);
-    if (left < 0) left = 0;
-    if (top < 0) top = 0;
-    if (right > picture->width) right = picture->width;
-    if (bottom > picture->height) bottom = picture->height;
+    if (left < window.left) left = window.left;
+    if (top < window.top) top = window.top;
+    if (right > window.right) right = window.right;
+    if (bottom > window.bottom) bottom = window.bottom;
     if (!alpha) return;
     for (int y = top; y < bottom; y++) {
         uint32_t *row = rowAt(picture, y);
@@ -50,9 +53,9 @@ static double insideOf(double x, double y, double left, double top, double right
 static void fillRound(const Picture *picture, int left, int top, int right, int bottom, double radius, double width, uint32_t color) {
     double most = (right - left < bottom - top ? right - left : bottom - top) / 2.0;
     if (radius > most) radius = most;
-    for (int y = top < 0 ? 0 : top; y < bottom && y < picture->height; y++) {
+    for (int y = top < window.top ? window.top : top; y < bottom && y < window.bottom; y++) {
         uint32_t *row = rowAt(picture, y);
-        for (int x = left < 0 ? 0 : left; x < right && x < picture->width; x++) {
+        for (int x = left < window.left ? window.left : left; x < right && x < window.right; x++) {
             double covered = insideOf(x + 0.5, y + 0.5, left, top, right, bottom, radius);
             if (width > 0) covered -= insideOf(x + 0.5, y + 0.5, left + width, top + width, right - width, bottom - width, radius > width ? radius - width : 0);
             uint32_t strength = (uint32_t)(covered * (color >> 24));
@@ -93,10 +96,10 @@ static void paintBox(const Item *item, double scroll, const Picture *picture) {
 static void paintGlyph(const Glyph *glyph, const Picture *picture, int x, int y, uint32_t color) {
     uint32_t alpha = color >> 24;
     x += glyph->left; y += glyph->top;
-    for (int row = y < 0 ? -y : 0; row < glyph->height && y + row < picture->height; row++) {
+    for (int row = y < window.top ? window.top - y : 0; row < glyph->height && y + row < window.bottom; row++) {
         uint32_t *pixels = rowAt(picture, y + row);
         const uint8_t *coverage = glyph->coverage + row * glyph->width;
-        for (int column = x < 0 ? -x : 0; column < glyph->width && x + column < picture->width; column++) {
+        for (int column = x < window.left ? window.left - x : 0; column < glyph->width && x + column < window.right; column++) {
             if (coverage[column]) pixels[x + column] = inMemory(mix(inMemory(pixels[x + column]), color, coverage[column] * alpha / 255));
         }
     }
@@ -122,16 +125,27 @@ static void paintText(const Item *item, double scroll, const Picture *picture) {
     if (style->decoration & DECORATION_OVER) fillArea(picture, left, over, right, over + thickness, color);
 }
 
+static void openWindow(const Picture *picture) { window.left = window.top = 0; window.right = picture->width; window.bottom = picture->height; }
+
 void paintPage(const Page *page, double scroll, const Picture *picture) {
-    double bottom = scroll + (double)picture->height / picture->scale;
+    double height = (double)picture->height / picture->scale;
+    int scale = picture->scale;
+    openWindow(picture);
     fillArea(picture, 0, 0, picture->width, picture->height, 0xFFFFFFFF);
     fillArea(picture, 0, 0, picture->width, picture->height, page->background);
     for (int index = 0; index < page->count; index++) {
         const Item *item = &page->items[index];
-        double reach = item->kind == ItemText ? item->style->font.size * 1.5 : 0;
-        if (item->style->isHidden || item->y - reach > bottom || item->y + (item->kind == ItemText ? reach : item->height) < scroll) continue;
-        if (item->kind == ItemText) paintText(item, scroll, picture);
-        else if (item->kind != ItemAtom) paintBox(item, scroll, picture);
+        double reach = item->kind == ItemText ? item->style->font.size * 1.5 : 0, top = item->isFixed ? 0 : scroll;
+        if (item->kind > ItemText || item->style->isHidden || item->y - reach > top + height || item->y + (item->kind == ItemText ? reach : item->height) < top) continue;
+        openWindow(picture);
+        if (item->clip) {
+            int left = pixelAt(item->clip->left, scale), right = pixelAt(item->clip->right, scale), upper = pixelAt(item->clip->top - top, scale), lower = pixelAt(item->clip->bottom - top, scale);
+            if (left > 0) window.left = left;
+            if (upper > 0) window.top = upper;
+            if (right < window.right) window.right = right;
+            if (lower < window.bottom) window.bottom = lower;
+        }
+        if (item->kind == ItemText) paintText(item, top, picture); else paintBox(item, top, picture);
     }
 }
 
@@ -147,5 +161,6 @@ Scroller scrollerOf(const Page *page, double scroll, double height) {
 void paintScroller(Scroller scroller, const Picture *picture) {
     int scale = picture->scale;
     if (scroller.height <= 0) return;
+    openWindow(picture);
     fillRound(picture, picture->width - 9 * scale, pixelAt(scroller.top + 2, scale), picture->width - 3 * scale, pixelAt(scroller.top + scroller.height - 2, scale), 3 * scale, 0, 0x80404858);
 }

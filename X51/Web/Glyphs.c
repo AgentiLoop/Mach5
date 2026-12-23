@@ -73,7 +73,8 @@ static const char unknownLetter[] = "01818b0b01";
 static const char *strokesFor(unsigned character, const char **mark, int *isCapital) {
     *mark = NULL;
     *isCapital = 0;
-    if (character <= ' ' || character == 0xA0 || character == 0xAD || (character >= 0x2000 && character <= 0x200F) || character == 0x202F || character == 0x2060 || character == 0xFEFF || (character >= 0xFE00 && character <= 0xFE0F)) return NULL;
+    if (character <= ' ' || character == 0xA0 || character == 0xAD || (character >= 0x2000 && character <= 0x200F) || character == 0x202F || character == 0x2060 || character == 0xFEFF || (character >= 0xFE00 && character <= 0xFE0F)
+        || (character >= 0xE000 && character < 0xF900)) return NULL;      // the last are pictures in fonts of the page's own
     if (character < 127) return meridianGlyphs[character - ' '];
     for (size_t index = 0; index < sizeof alike / sizeof alike[0]; index++) if (alike[index][0] == character) { character = alike[index][1]; break; }
     if (character < 127) return meridianGlyphs[character - ' '];
