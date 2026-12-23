@@ -81,10 +81,12 @@ void drawImage(const Picture *picture, Image *image, int x, int y, int width, in
         uint32_t *to = rowAt(picture, row);
         int from = (int)((((int64_t)row - y) % height + height) % height), column = (int)((((int64_t)left - x) % width + width) % width);
         const uint32_t *line = pixels ? pixels + (size_t)from * (size_t)width : bitmap->pixels + (size_t)((int64_t)from * bitmap->rows / height) * (size_t)bitmap->columns;
+        double whole, wholeEnd;
+        straightPart(shape, row + 0.5, &whole, &wholeEnd);
         for (int place = left; place < right; place++) {
             uint32_t color = pixels ? line[column] : line[(int64_t)column * bitmap->columns / width], part = 256;
             if (++column == width) column = 0;
-            if (shape->isRound) part = (uint32_t)(part * coverOf(shape, place + 0.5, row + 0.5));
+            if (shape->isRound && (place + 0.5 < whole || place + 0.5 >= wholeEnd)) part = (uint32_t)(part * coverOf(shape, place + 0.5, row + 0.5));
             if (tint) {
                 uint32_t seen = (color >> 24) * (tint >> 24) * part / (255 * 256);
                 if (seen) to[place] = inMemory(mix(inMemory(to[place]), tint, seen));
@@ -426,6 +428,7 @@ static void paintText(const Item *item, double scroll, const Picture *picture) {
 
 // How far from its line a text can be seen, or something from its box.
 static double reachOf(const Item *item) {
+    if (item->node == withoutShadow && item->kind != ItemText) return item->style->outline.isShown ? item->style->outline.width + fmax(0, item->style->outlineOffset) : 0;
     if (item->kind == ItemText) { double more = 0; for (const Shadow *shadow = item->style->textShadows; shadow; shadow = shadow->next) more = fmax(more, fabs(shadow->y) + fabs(shadow->x) + shadow->softness * 1.5); return item->style->font.size * 1.5 + more; }
     return item->kind == ItemBox || item->kind == ItemInline ? shadowReach(item->style) : 0;
 }
@@ -521,8 +524,26 @@ static Flat inPixels(const Flat *flat, double scroll, double fromScale, double t
 #define KEPT_WHOLE 6000000.0         // pixels; of what is larger only what is in sight and some more is drawn
 #define KEPT_AROUND 256
 
-// Something on its way, whose picture is kept. Gives the first veil that begins later, or -1 if it has to be drawn anew.
-static int paintKept(const Page *page, int number, int depth, double scroll, const Picture *picture) {
+static const Item *boxOfVeil(const Page *page, const Veil *veil) {
+    for (int index = veil->first; index < veil->end; index++) if (page->items[index].node == veil->node && page->items[index].kind == ItemBox) return &page->items[index];
+    return NULL;
+}
+
+// The shadow of something whose picture is kept without it, where that is seen.
+static void paintShadowOf(const Item *box, const Turned *turned, const Flat *forth, const Flat *look, double down, uint32_t strength, const Picture *picture) {
+    if (!box || box->style->isHidden) return;
+    int scale = picture->scale;
+    double reach = shadowReach(box->style), left = box->x - reach, top = box->y - down - reach, right = box->x + box->width + reach, bottom = box->y - down + box->height + reach;
+    const Clip *clip = turned ? turned->clip : box->clip;
+    boundsOnFlat(forth, &left, &top, &right, &bottom);
+    Area area = { (int)fmax(bounds.left, floor(left)), (int)fmax(bounds.top, floor(top)), (int)fmin(bounds.right, ceil(right)), (int)fmin(bounds.bottom, ceil(bottom)) };
+    if (clip) area = (Area){ (int)fmax(area.left, pixelAt(clip->left, scale)), (int)fmax(area.top, pixelAt(clip->top - down, scale)), (int)fmin(area.right, pixelAt(clip->right, scale)), (int)fmin(area.bottom, pixelAt(clip->bottom - down, scale)) };
+    if (area.left >= area.right || area.top >= area.bottom) return;
+    Shape shape = shapeOf(box->style, box->x, box->y - down, box->width, box->height, scale);
+    paintOtherShadow(box->style, &shape, look, area, strength, picture);
+}
+
+static int paintKeptPart(const Page *page, int number, int depth, double scroll, const Picture *picture) {
     const Veil *veil = &page->veils[number];
     const Item *first = &page->items[veil->first];
     const Turned *turned = veil->node->turned, *outer = within;
@@ -544,7 +565,7 @@ static int paintKept(const Page *page, int number, int depth, double scroll, con
         left = fmin(left, edges[0]); top = fmin(top, edges[1]); right = fmax(right, edges[2]); bottom = fmax(bottom, edges[3]);
     }
     within = outer;
-    if (left >= right) return next;
+    if (left >= right && !withoutShadow) return next;
     // What is to be drawn of the picture, and what of the thing is seen there.
     static const Flat still = { { 1, 0, 0, 0, 1, 0, 0, 0, 1 } };
     Flat forth = inPixels(turned ? &turned->forth : &still, down, 1, scale), look = inPixels(turned ? &turned->back : &still, down, scale, scale);
@@ -559,17 +580,19 @@ static int paintKept(const Page *page, int number, int depth, double scroll, con
         if (cut[2] < area.right) area.right = cut[2];
         if (cut[3] < area.bottom) area.bottom = cut[3];
     }
-    if (area.left >= area.right || area.top >= area.bottom) return next;
+    const Item *box = withoutShadow ? boxOfVeil(page, veil) : NULL;
+    if (left >= right || area.left >= area.right || area.top >= area.bottom) { paintShadowOf(box, turned, &forth, &look, down, strength, picture); return next; }
     double from[4] = { area.left, area.top, area.right, area.bottom };
     boundsOnFlat(&look, &from[0], &from[1], &from[2], &from[3]);
     Area source = { (int)fmax(whole.left, floor(from[0]) - 2), (int)fmax(whole.top, floor(from[1]) - 2), (int)fmin(whole.right, ceil(from[2]) + 2), (int)fmin(whole.bottom, ceil(from[3]) + 2) };
-    if (source.left >= source.right || source.top >= source.bottom) return next;
+    if (source.left >= source.right || source.top >= source.bottom) { paintShadowOf(box, turned, &forth, &look, down, strength, picture); return next; }
     Kept *kept = keptOf(veil->node);
     if (!kept) return -1;
     double across = (first->x - kept->x) * scale, along = (first->y - kept->y - down + kept->down) * scale;
     int stepRight = (int)floor(across + 0.5), stepDown = (int)floor(along + 0.5);
-    if (!kept->picture.pixels || kept->picture.scale != scale || fabs(across - stepRight) > 0.01 || fabs(along - stepDown) > 0.01
-        || source.left < kept->area.left + stepRight || source.top < kept->area.top + stepDown || source.right > kept->area.right + stepRight || source.bottom > kept->area.bottom + stepDown) {
+    // What it is in may have moved it by a part of a pixel; there is nothing in the outermost ones.
+    if (!kept->picture.pixels || kept->picture.scale != scale
+        || source.left + 1 < kept->area.left + stepRight || source.top + 1 < kept->area.top + stepDown || source.right - 1 > kept->area.right + stepRight || source.bottom - 1 > kept->area.bottom + stepDown) {
         Area all = whole;
         if ((double)(whole.right - whole.left) * (whole.bottom - whole.top) > KEPT_WHOLE) all = (Area){ (int)fmax(whole.left, source.left - KEPT_AROUND), (int)fmax(whole.top, source.top - KEPT_AROUND), (int)fmin(whole.right, source.right + KEPT_AROUND), (int)fmin(whole.bottom, source.bottom + KEPT_AROUND) };
         if (!makeRoomToKeep(kept, all)) return -1;
@@ -594,12 +617,25 @@ static int paintKept(const Page *page, int number, int depth, double scroll, con
             keep(kept, parts[0], all);
             kept->x = first->x; kept->y = first->y; kept->down = down;
             stepRight = stepDown = 0;
+            across = along = 0;
         } else if (parts[0].pixels) freePart(&parts[0], all);
         if (parts[1].pixels) freePart(&parts[1], all);
         if (!isMade) return -1;
     }
     kept->uses++;
+    paintShadowOf(box, turned, &forth, &look, down, strength, picture);
+    const Flat rest = { { 1, 0, stepRight - across, 0, 1, stepDown - along, 0, 0, 1 } };
+    look = joinedFlat(&rest, &look);
     showKept(kept, &look, stepRight, stepDown, area, strength, picture);
+    return next;
+}
+
+// Something on its way, whose picture is kept. Gives the first veil that begins later, or -1 if it has to be drawn anew.
+static int paintKept(const Page *page, int number, int depth, double scroll, const Picture *picture) {
+    const Node *before = withoutShadow, *node = page->veils[number].node;
+    withoutShadow = node->style->hasOtherShadow ? node : NULL;
+    int next = paintKeptPart(page, number, depth, scroll, picture);
+    withoutShadow = before;
     return next;
 }
 

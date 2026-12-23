@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Paint.h"
+#if defined(__clang__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#endif
 
 Area window, bounds;
 
@@ -66,8 +69,7 @@ static Area seenOf(const Shape *shape) {
     return area;
 }
 
-// The places in a row where a shape may be less than whole: before the first, and from the second on.
-static void straightPart(const Shape *shape, double y, double *from, double *to) {
+void straightPart(const Shape *shape, double y, double *from, double *to) {
     *from = shape->left; *to = shape->right;
     if (!shape->isRound) return;
     if (y < shape->top + shape->down[0] && shape->left + shape->across[0] > *from) *from = shape->left + shape->across[0];
@@ -395,6 +397,26 @@ static const KeptShadow *keptShadow(const Shape *shape, double softness, const d
     return NULL;
 }
 
+// Pixels beside each other, of one color, each as strong as it says; the same as mix.
+static void mixRow(uint32_t *to, const uint8_t *strengths, int count, uint32_t color) {
+    int place = 0;
+#if defined(__clang__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const uint8x8_t parts[3] = { vdup_n_u8((uint8_t)(color >> 16)), vdup_n_u8((uint8_t)(color >> 8)), vdup_n_u8((uint8_t)color) };
+    for (; place + 8 <= count; place += 8) {
+        uint8x8_t strength = vld1_u8(strengths + place), kept = vmvn_u8(strength);
+        if (!vget_lane_u64(vreinterpret_u64_u8(strength), 0)) continue;
+        uint8x8x4_t under = vld4_u8((const uint8_t *)(to + place));       // alpha, red, green, blue
+        under.val[0] = vdup_n_u8(255);
+        for (int part = 0; part < 3; part++) {
+            uint16x8_t sum = vaddq_u16(vmlal_u8(vmull_u8(parts[part], strength), under.val[part + 1], kept), vdupq_n_u16(127));
+            under.val[part + 1] = vshrn_n_u16(vaddq_u16(vsraq_n_u16(sum, sum, 8), vdupq_n_u16(1)), 8);
+        }
+        vst4_u8((uint8_t *)(to + place), under);
+    }
+#endif
+    for (; place < count; place++) if (strengths[place]) to[place] = inMemory(mix(inMemory(to[place]), color, strengths[place]));
+}
+
 // The shadow of a shape, only outside of `without` or, for one inside, only inside of `within`.
 static void paintShadow(const Shape *shape, double softness, const Shape *without, const Shape *within, uint32_t color, const Picture *picture) {
     double reach = softness * 3, weights[SHADOW_SAMPLES], sum = 0;
@@ -402,8 +424,9 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
     larger.left -= reach; larger.top -= reach; larger.right += reach; larger.bottom += reach;
     Area area = seenOf(within ? within : &larger);
     if (area.left >= area.right || area.top >= area.bottom) return;
-    float *strengths = malloc((size_t)(area.right - area.left) * sizeof *strengths);
+    float *strengths = malloc((size_t)(area.right - area.left) * (sizeof *strengths + 1));
     if (!strengths) return;
+    uint8_t *parts = (uint8_t *)(strengths + (area.right - area.left));
     for (int sample = 0; sample < SHADOW_SAMPLES; sample++) { double far = (sample - SHADOW_SAMPLES / 2) * 0.62; sum += weights[sample] = exp(-far * far / 2); }
     int keptLeft = (int)floor(larger.left), keptTop = (int)floor(larger.top);
     const KeptShadow *kept = softness >= 0.4 && !within ? keptShadow(shape, softness, weights, sum, keptLeft, keptTop) : NULL;
@@ -443,10 +466,21 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
                 memcpy(before, ends, sizeof ends);
                 hasBefore = 1;
             }
-            for (int place = area.left; place < area.right; place++) {
+            if (!within) { // but for the edges of what is above it, one row is as easy as another
+                float most = (float)(upper * (color >> 24));
+                int hasSkip = skipEnd > skip, ends_[2][2] = { { area.left, hasSkip ? skip : area.right }, { hasSkip ? skipEnd : area.right, area.right } };
+                for (int side = 0; side < 2; side++) {
+                    int first = ends_[side][0], count = ends_[side][1] - first;
+                    const float *from = strengths + (first - area.left);
+                    if (count <= 0) continue;
+                    for (int place = 0; place < count; place++) { int part = (int)(from[place] * most + 0.5f); parts[place] = (uint8_t)(part > 255 ? 255 : part); }
+                    if (!isBeside) for (int place = (int)fmax(first, floor(without->left - 1.5)), last = (int)fmin(first + count, ceil(without->right + 1.5)); place < last; place++) parts[place - first] = (uint8_t)(from[place - first] * most * (1 - coverOf(without, place + 0.5, y)) + 0.5);
+                    mixRow(to + first, parts, count, color);
+                }
+            } else for (int place = area.left; place < area.right; place++) {
                 if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
                 double strength = strengths[place - area.left] * upper, x = place + 0.5;
-                if (within) strength = (1 - strength) * coverOf(within, x, y); else if (!isBeside && x > without->left - 1 && x < without->right + 1) strength *= 1 - coverOf(without, x, y);
+                strength = (1 - strength) * coverOf(within, x, y);
                 uint32_t part = (uint32_t)(strength * (color >> 24) + 0.5);
                 if (part) to[place] = inMemory(mix(inMemory(to[place]), color, part > 255 ? 255 : part));
             }
@@ -461,9 +495,9 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
     free(strengths);
 }
 
-static void paintShadows(const Style *style, const Shape *shape, const Shape *padding, int isInside, const Picture *picture) {
+static void paintShadows(const Style *style, const Shape *shape, const Shape *padding, int isInside, double scale, int isWhole, const Picture *picture) { // isWhole: also where the shape is
     const Shadow *shadows[16];
-    int count = 0, scale = picture->scale;
+    int count = 0;
     for (const Shadow *shadow = style->shadows; shadow && count < 16; shadow = shadow->next) if (shadow->isInside == isInside) shadows[count++] = shadow;
     while (count--) { // the first is above the others
         const Shadow *shadow = shadows[count];
@@ -474,7 +508,7 @@ static void paintShadows(const Style *style, const Shape *shape, const Shape *pa
         if (moved.right < moved.left) moved.right = moved.left = (moved.left + moved.right) / 2;
         if (moved.bottom < moved.top) moved.bottom = moved.top = (moved.top + moved.bottom) / 2;
         for (int corner = 0; corner < 4; corner++) if (moved.across[corner] > 0) { moved.across[corner] = fmax(0, moved.across[corner] + spread); moved.down[corner] = fmax(0, moved.down[corner] + spread); }
-        paintShadow(&moved, shadow->softness * scale / 2, isInside ? NULL : shape, isInside ? padding : NULL, shadow->hasColor ? shadow->color : style->color, picture);
+        paintShadow(&moved, shadow->softness * scale / 2, isInside || isWhole ? NULL : shape, isInside ? padding : NULL, shadow->hasColor ? shadow->color : style->color, picture);
     }
 }
 
@@ -482,6 +516,38 @@ double shadowReach(const Style *style) {
     double most = 0;
     for (const Shadow *shadow = style->shadows; shadow; shadow = shadow->next) if (!shadow->isInside) most = fmax(most, fmax(fabs(shadow->x), fabs(shadow->y)) + shadow->softness * 1.5 + fmax(0, shadow->spread));
     return most + (style->outline.isShown ? style->outline.width + fmax(0, style->outlineOffset) : 0);
+}
+
+const Node *withoutShadow;
+#define SHADOW_STEP 16              // pixels that are one of a shadow, at most; what is blurred has nothing small in it
+
+void paintOtherShadow(const Style *style, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
+    double scale = picture->scale, least = 1e9, reach = shadowReach(style) * scale + 2, from[4] = { area.left, area.top, area.right, area.bottom };
+    for (const Shadow *shadow = style->shadows; shadow; shadow = shadow->next) least = fmin(least, shadow->softness * scale / 2);
+    if (!style->shadows || !strength) return;
+    int step = least >= SHADOW_STEP * 4 ? SHADOW_STEP : least >= 8 ? (int)(least / 4) : 1;
+    boundsOnFlat(look, &from[0], &from[1], &from[2], &from[3]);
+    Area part = { (int)floor(fmax(from[0], shape->left - reach) / step) - 2, (int)floor(fmax(from[1], shape->top - reach) / step) - 2, (int)ceil(fmin(from[2], shape->right + reach) / step) + 2, (int)ceil(fmin(from[3], shape->bottom + reach) / step) + 2 };
+    if (part.left >= part.right || part.top >= part.bottom) return;
+    Shape small = *shape;
+    small.left /= step; small.top /= step; small.right /= step; small.bottom /= step;
+    for (int corner = 0; corner < 4; corner++) { small.across[corner] /= step; small.down[corner] /= step; }
+    Picture parts[2] = { partOf(picture, part), partOf(picture, part) };
+    if (parts[0].pixels && parts[1].pixels) {
+        Area bounds_ = bounds, window_ = window;
+        bounds = window = part;
+        for (int which = 0; which < 2; which++) {
+            for (int row = part.top; row < part.bottom; row++) { uint32_t *to = rowAt(&parts[which], row); for (int place = part.left; place < part.right; place++) to[place] = inMemory(which ? 0xFFFFFFFF : 0xFF000000); }
+            paintShadows(style, &small, NULL, 0, scale / step, 1, &parts[which]);
+        }
+        filterPart(NULL, &parts[0], &parts[1], part, picture->scale);
+        bounds = bounds_; window = window_;
+        // It goes on under the edge, of which some pixels are only partly there.
+        const double edge[4] = { 1, 1, 1, 1 };
+        Shape inside = insideShape(shape, edge);
+        showShadow(&parts[0], part, step, &inside, look, area, strength, picture);
+    }
+    for (int which = 0; which < 2; which++) if (parts[which].pixels) freePart(&parts[which], part);
 }
 
 // MARK: - Borders
@@ -589,7 +655,7 @@ void paintBox(const Item *item, double scroll, const Picture *picture) {
     }
     if (style->filters[1]) blurBehind(style->filters[1], &shape, picture);
     Shape padding = insideShape(&shape, widths);
-    if (style->shadows) paintShadows(style, &shape, &padding, 0, picture);
+    if (style->shadows && item->node != withoutShadow) paintShadows(style, &shape, &padding, 0, scale, 0, picture);
     int isText = isForText(style), hasLayers = style->backdrop.count > 0;
     if (style->background >> 24 || hasLayers) {
         if (!isText) {
@@ -617,7 +683,7 @@ void paintBox(const Item *item, double scroll, const Picture *picture) {
             if (part.pixels) freePart(&part, area);
         }
     }
-    if (style->shadows) paintShadows(style, &shape, &padding, 1, picture);
+    if (style->shadows) paintShadows(style, &shape, &padding, 1, scale, 0, picture);
     paintEdges(style, &shape, widths, style->borders, picture);
     if (style->outline.isShown && style->outline.width > 0) {
         double out = (style->outlineOffset + style->outline.width) * scale, around[4] = { -out, -out, -out, -out };

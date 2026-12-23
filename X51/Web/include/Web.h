@@ -547,6 +547,7 @@ typedef struct Style {
     const TurnSteps *ownMoves[3];   // these three alone
     int isTurned;                   // they do more than to move it
     int isKept;                     // only where it is and how much is seen through it is on its way: it is drawn once (Kept.c)
+    int hasOtherShadow;             // and its shadow, which is then drawn for every picture
     Length shift[2];                // where they only move it: how far, in percent of its own size
     Length origin[2], eye[2];       // transform-origin and perspective-origin
     double perspective;             // for what is in it; 0: none
@@ -586,6 +587,7 @@ typedef struct { double left, top, right, bottom; } Patch;      // of the window
 typedef struct { Patch list[PATCH_LIMIT]; int count; } Patches;
 void beginTransitions(Document *document, Node *node, const Style *old, const Style *now);
 void holdMotions(Document *document);
+int hasTransitions(const Document *document);       // under way, so it is over soon
 void goOnWithMotions(Document *document);
 void loseMotionStyles(Document *document);
 void freeMotions(Document *document);
