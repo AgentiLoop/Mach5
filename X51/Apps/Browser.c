@@ -125,6 +125,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     static uint32_t lastPress;
     static int isHeld, clickCount, pressX, pressY;
     struct X51WebMessage message = { .x = x, .y = y - TOOLBAR_HEIGHT };
+    if (kind == WindowPointerLeft && IS_OWN_ENGINE && !isHeld) { tellPage((struct X51WebMessage){ .kind = X51WebPointerMoved, .x = -1, .y = -1 }); return; }
     if (kind == WindowPointerMoved && (isHeld || y >= TOOLBAR_HEIGHT)) {
         message.kind = X51WebPointerMoved;
         message.value = (uint32_t)isHeld;

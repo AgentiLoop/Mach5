@@ -27,6 +27,14 @@ static double placeOf(const Flow *flow) { return flow->y + flow->most + flow->le
 
 static void layOutChildren(Container *container, Node *parent);
 
+void findBackdrops(Document *document, Node *node) {
+    Backdrops *const both[] = { &node->style->backdrop, &node->style->mask };
+    for (int kind = 0; kind < 2; kind++) for (int index = 0; index < both[kind]->count; index++) {
+        Backdrop *layer = &both[kind]->list[index];
+        layer->image = layer->picture ? imageAt(document, layer->base, layer->picture) : NULL;
+    }
+}
+
 Item *addItem(enum ItemKind kind, Node *node) {
     layout.items = growList(layout.items, layout.count, sizeof *layout.items);
     Item *item = &layout.items[layout.count++];
@@ -36,11 +44,7 @@ Item *addItem(enum ItemKind kind, Node *node) {
     item->style = node->style;
     item->isFixed = layout.isFixed;
     if ((kind == ItemBox || kind == ItemInline) && !layout.isMeasuring) {
-        Backdrops *const both[] = { &node->style->backdrop, &node->style->mask };
-        for (int kind = 0; kind < 2; kind++) for (int index = 0; index < both[kind]->count; index++) {
-            Backdrop *layer = &both[kind]->list[index];
-            layer->image = layer->picture ? imageAt(layout.document, layer->base, layer->picture) : NULL;
-        }
+        findBackdrops(layout.document, node);
     }
     return item;
 }
@@ -1211,7 +1215,7 @@ void orderItems(Document *document, Page *page) {
             int isChanged = layer && (hasPictures(&one->node->style->mask) || one->node->style->clipShape || one->node->style->filters[0] || one->node->turned);
             if ((opacity >= 1 && !isChanged) || first == end) continue;
             page->veils = growList(page->veils, page->veilCount, sizeof *page->veils);
-            page->veils[page->veilCount++] = (Veil){ first, end, opacity >= 1 ? 1 : opacity > 0 ? opacity : 0, isChanged ? (Node *)one->node : NULL };
+            page->veils[page->veilCount++] = (Veil){ first, end, opacity >= 1 ? 1 : opacity > 0 ? opacity : 0, isChanged ? (Node *)one->node : NULL, (Node *)one->node };
         }
         if (page->veilCount > 1) qsort(page->veils, (size_t)page->veilCount, sizeof *page->veils, compareVeils);
         for (int index = 0; index < page->count; index++) items[places[STEP(&page->items[index])]++] = page->items[index];
@@ -1446,6 +1450,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
         if (right > result->width) result->width = right;
     }
     orderItems(document, result);
+    forgetLooks(document);
     // Styles that go by the size of an element can be others now, and then so can the sizes.
     static int turn;
     int isOther = 0;

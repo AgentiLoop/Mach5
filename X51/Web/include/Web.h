@@ -171,6 +171,8 @@ typedef struct WebFont {
 // attribute with that name, what is in it, or anything, also for what comes after it.
 #define CHANGED_LIMIT 200
 typedef struct NodeChange { struct Node *node; const char *name; enum ChangeKind { ChangeOwn, ChangeName, ChangeContents, ChangeAny } kind; } NodeChange;
+#define LOOKS_LIMIT 64
+typedef struct NodeLooks NodeLooks;
 typedef struct Document {
     Pool pool;                      // everything but the styles
     Pool stylePool, sheetPool;
@@ -197,6 +199,13 @@ typedef struct Document {
     enum { ChangedNothing, ChangedSome, ChangedAll } wantsStyles;
     int wantsLayout, hasMovedSheets, hasMovedControls, hasNewScripts;
     NodeChange changed[CHANGED_LIMIT];
+    const Node *hovered, *pressed, *focused;    // what the pointer is over, the button is held on, and keys go to; or NULL
+    int showsFocus;                 // to somebody who uses keys
+    struct NodeLooks { Node *node; struct Style *old; } looks[LOOKS_LIMIT];     // that only look different now
+    int looksCount;
+    int hasMovement, hasAnimations; // hasMovement: things may move; else they are at once where they end
+    double motionTime;              // of the last picture
+    struct Moving *moving, *gone;
     int changedCount;
     unsigned version;               // another one after every change
     struct Control *looseControls;  // of elements that are not in the page now
@@ -391,6 +400,16 @@ typedef struct {
 typedef struct { uint32_t color; int hasColor; enum LineKind line; int hasThickness, hasOffset; double thickness, offset; } Ruling;
 typedef struct { Backdrop *list; int count; } Backdrops;        // the uppermost is first
 
+// How something gets from one look to another. duration, delay: in milliseconds.
+typedef struct { double x1, y1, x2, y2; int steps, jumpsFirst; } Ease;     // steps: 0 for a curve
+#define FILL_AFTER 1
+#define FILL_BEFORE 2
+typedef struct { const char *name; unsigned groups; double duration, delay, times; Ease ease; int direction, fill, isPaused; } Motion;    // name: of an animation; groups: what a transition is about; direction: 0 as it is, 1 back, 2 and 3 there and back
+typedef struct { Motion *list; int count; } Motions;
+// What can be on its way.
+enum LookGroup { GroupOpacity = 1, GroupTurn = 2, GroupColor = 4, GroupBackground = 8, GroupPictures = 16, GroupEdges = 32, GroupShadows = 64, GroupTextShadows = 128, GroupFilters = 256, GroupOutline = 512, GroupCorners = 1024, GroupSight = 2048, GroupEnd = 4096 };
+typedef struct { double place; unsigned groups; const struct Style *style; Ease ease; int hasEase; } MotionFrame;
+typedef struct Moving Moving;
 typedef struct Shadow { double x, y, softness, spread; uint32_t color; int hasColor, isInside; struct Shadow *next; } Shadow;
 enum FilterKind { FilterBlur, FilterBrightness, FilterContrast, FilterGray, FilterInvert, FilterSaturate, FilterSepia, FilterTurn, FilterOpacity, FilterShadow };
 typedef struct Filter { enum FilterKind kind; double amount, x, y; uint32_t color; struct Filter *next; } Filter;
@@ -473,6 +492,7 @@ typedef struct Style {
     const char *cut;                // clip-path: #id, or NULL
     const char *filter;             // #id, or NULL
     const char *turn;               // transform, as it was written, or NULL
+    Motions transitions, animations;
     uint32_t stopColor;             // of a <stop>
     double stopOpacity;
     enum ObjectFit objectFit;       // of a picture in the room it has
@@ -524,7 +544,22 @@ const TurnSteps *mixedSteps(const TurnSteps *from, const TurnSteps *to, double s
 void styleDocument(Document *document, double width, double height);
 void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
 int updateStyles(Document *document, double width, double height);    // after changes by scripts; whether it has to be laid out again
+int updateLooks(Document *document, double width, double height);
+void noteState(Document *document, const char *state, const Node *old, const Node *now);     // ":hover" and the like: from what to what
+int isOnlyLooks(const Style *old, const Style *now);
+int readFrames(Document *document, Node *node, const char *name, const Style *style, MotionFrame *frames, int limit, Pool *pool);
 void forgetStyles(const Document *document);
+
+// Moving.c:
+typedef struct { double left, top, right, bottom; } Patch;      // of the window, in points
+#define PATCH_LIMIT 8
+typedef struct { Patch list[PATCH_LIMIT]; int count; } Patches;
+void beginTransitions(Document *document, Node *node, const Style *old, const Style *now);
+void holdMotions(Document *document);
+void goOnWithMotions(Document *document);
+void loseMotionStyles(Document *document);
+void freeMotions(Document *document);
+void forgetLooks(Document *document);
 void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
 // For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
 int borrowSheets(Document *document);           // 1: another one's were in use and have to be given back
@@ -600,6 +635,7 @@ typedef struct Stick { double top, y, room; } Stick;
 typedef struct Turned {
     Flat forth, back;               // from where it is laid out on the page to where it is seen, or to where it is in the next one it is in
     int isSeen;                     // it has a side to be seen from
+    int isMoving;                   // it is drawn fast
     const struct Turned *outer;     // that it is in, or NULL
     const Clip *clip;               // what cuts it off, or NULL
 } Turned;
@@ -621,7 +657,7 @@ typedef struct Item {
     int laid;                       // which one it was before they were put in order
 } Item;                             // in the order they are drawn
 // Items that are drawn as if they were one picture, of which less is seen, or something else is made.
-typedef struct Veil { int first, end; double opacity; Node *node; } Veil;    // node: whose mask or filters they have, or NULL
+typedef struct Veil { int first, end; double opacity; Node *node, *owner; } Veil;    // node: whose mask or filters they have, or NULL; owner: whose they are
 typedef struct Page {
     Item *items;
     int count;
@@ -647,6 +683,11 @@ static inline double scrollFor(const Item *item, double scroll) {
     return scroll - (shift < 0 ? 0 : shift > item->stick->room ? item->stick->room : shift);
 }
 void orderItems(Document *document, Page *page);
+void findBackdrops(Document *document, Node *node);
+int seenPlace(const Item *item, double scroll, double edges[4]);     // Paint.c
+void showLooks(Document *document, Page *page, double scroll, double height, Patches *patches);      // after updateLooks said 1: where it has to be drawn again
+// Everything as it is at that time, in milliseconds. When it is to be called again: 0 for the next picture, -1 for not at all.
+int moveThings(Document *document, Page *page, double now, double scroll, double height, Patches *patches, void (*ended)(Node *node, int isAnimation));
 void renewTurns(Document *document, Page *page);
 int placeInTurned(const Turned *turned, double *x, double *y);
 void placeTurned(Node *node, const Item *box, const Item *around);   // after something about how it is turned is another
@@ -687,6 +728,7 @@ void moveChoice(ChoiceList *list, int rows);
 typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; } Picture;   // size in pixels
 // The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
+void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);
 void paintPage(const Page *page, double scroll, const Picture *picture);    // the part that begins `scroll` points down
 // The mark at the right that shows how far down the picture is; nothing when all of the page is in it.
 #define SCROLLER_WIDTH 12

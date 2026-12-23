@@ -49,7 +49,10 @@
     X(BoxShadow, "box-shadow", shadows, 0) X(TextShadow, "text-shadow", textShadows, 1) X(BackdropFilter, "backdrop-filter", filters[1], 0) \
     X(Outline, "outline", outline, 0) X(OutlineWidth, "outline-width", outline, 0) X(OutlineStyle, "outline-style", outline, 0) X(OutlineColor, "outline-color", outline, 0) X(OutlineOffset, "outline-offset", outlineOffset, 0) \
     X(BorderTopLeftRadius, "border-top-left-radius", radius[0], 0) X(BorderTopRightRadius, "border-top-right-radius", radius[1], 0) X(BorderBottomRightRadius, "border-bottom-right-radius", radius[2], 0) X(BorderBottomLeftRadius, "border-bottom-left-radius", radius[3], 0) \
-    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", moves, 0) X(Translate, "translate", ownMoves[0], 0) X(Rotate, "rotate", ownMoves[1], 0) X(Scale, "scale", ownMoves[2], 0) X(TransformOrigin, "transform-origin", origin, 0) X(Perspective, "perspective", perspective, 0) X(PerspectiveOrigin, "perspective-origin", eye, 0) X(Content, "content", content, 0) \
+    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", moves, 0) X(Translate, "translate", ownMoves[0], 0) X(Rotate, "rotate", ownMoves[1], 0) X(Scale, "scale", ownMoves[2], 0) X(Transition, "transition", transitions, 0) X(TransitionProperty, "transition-property", transitions, 0) X(TransitionDuration, "transition-duration", transitions, 0) X(TransitionDelay, "transition-delay", transitions, 0) X(TransitionEase, "transition-timing-function", transitions, 0) \
+    X(Animation, "animation", animations, 0) X(AnimationName, "animation-name", animations, 0) X(AnimationDuration, "animation-duration", animations, 0) X(AnimationDelay, "animation-delay", animations, 0) X(AnimationEase, "animation-timing-function", animations, 0) \
+    X(AnimationTimes, "animation-iteration-count", animations, 0) X(AnimationDirection, "animation-direction", animations, 0) X(AnimationFill, "animation-fill-mode", animations, 0) X(AnimationState, "animation-play-state", animations, 0) \
+    X(TransformOrigin, "transform-origin", origin, 0) X(Perspective, "perspective", perspective, 0) X(PerspectiveOrigin, "perspective-origin", eye, 0) X(Content, "content", content, 0) \
     X(BorderCollapse, "border-collapse", collapsesBorders, 1) X(BorderSpacing, "border-spacing", spacing, 1) \
     X(FlexDirection, "flex-direction", isColumn, 0) X(FlexWrap, "flex-wrap", wraps, 0) X(FlexFlow, "flex-flow", wraps, 0) X(Flex, "flex", grow, 0) \
     X(FlexGrow, "flex-grow", grow, 0) X(FlexShrink, "flex-shrink", shrink, 0) X(FlexBasis, "flex-basis", basis, 0) X(Order, "order", order, 0) \
@@ -74,7 +77,7 @@ static const struct { const char *name, *usual; } aliases[] = {
     { "inset-inline-start", "left" }, { "inset-inline-end", "right" }, { "inset-block-start", "top" }, { "inset-block-end", "bottom" },
     { "border-inline-start", "border-left" }, { "border-inline-end", "border-right" }, { "border-block-start", "border-top" }, { "border-block-end", "border-bottom" },
     { "inline-size", "width" }, { "block-size", "height" }, { "min-inline-size", "min-width" }, { "max-inline-size", "max-width" }, { "min-block-size", "min-height" }, { "max-block-size", "max-height" },
-    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }, { "-webkit-transform-origin", "transform-origin" }, { "-webkit-perspective", "perspective" },
+    { "-webkit-appearance", "appearance" }, { "-moz-appearance", "appearance" }, { "-webkit-box-flex", "flex-grow" }, { "-webkit-flex", "flex" }, { "-webkit-align-items", "align-items" }, { "-webkit-justify-content", "justify-content" }, { "-webkit-transform", "transform" }, { "-webkit-transform-origin", "transform-origin" }, { "-webkit-perspective", "perspective" }, { "-webkit-transition", "transition" }, { "-webkit-animation", "animation" }, { "-webkit-animation-name", "animation-name" }, { "-webkit-animation-duration", "animation-duration" }, { "-webkit-animation-delay", "animation-delay" }, { "-webkit-animation-iteration-count", "animation-iteration-count" }, { "-webkit-animation-timing-function", "animation-timing-function" }, { "-webkit-animation-fill-mode", "animation-fill-mode" }, { "-webkit-animation-direction", "animation-direction" },
     { "-webkit-mask", "mask" }, { "-webkit-mask-image", "mask-image" }, { "-webkit-mask-size", "mask-size" }, { "-webkit-mask-position", "mask-position" }, { "-webkit-mask-repeat", "mask-repeat" }, { "-webkit-mask-clip", "mask-clip" }, { "-webkit-mask-origin", "mask-origin" }, { "-webkit-mask-composite", "mask-composite" }, { "-webkit-background-clip", "background-clip" }, { "-webkit-background-origin", "background-origin" }, { "-webkit-background-size", "background-size" },
     { "-webkit-box-shadow", "box-shadow" }, { "-moz-box-shadow", "box-shadow" }, { "-webkit-border-radius", "border-radius" }, { "-moz-border-radius", "border-radius" }, { "-webkit-filter", "filter" }, { "-webkit-backdrop-filter", "backdrop-filter" },
     { "border-start-start-radius", "border-top-left-radius" }, { "border-start-end-radius", "border-top-right-radius" }, { "border-end-end-radius", "border-bottom-right-radius" }, { "border-end-start-radius", "border-bottom-left-radius" }, { "-webkit-clip-path", "clip-path" }
@@ -82,7 +85,7 @@ static const struct { const char *name, *usual; } aliases[] = {
 
 typedef struct Declaration { int hasVariables, isWord; enum Property property; const char *name, *value, *base; int isImportant; struct Declaration *next; } Declaration;
 
-enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly, TestScope };
+enum TestKind { TestPresent, TestEqual, TestWord, TestDash, TestStart, TestEnd, TestInside, TestLink, TestRoot, TestEmpty, TestNth, TestNthLast, TestAny, TestNone, TestChecked, TestDisabled, TestEnabled, TestRequired, TestReadOnly, TestScope, TestState };
 typedef struct Test {
     enum TestKind kind;
     const char *name, *value;
@@ -96,6 +99,9 @@ typedef struct SelectorList { Selector *selector; int weight; struct SelectorLis
 #define NEEDED_LIMIT 3
 // That something around an element is of some size (@container); `known`: how it was the last time.
 typedef struct Condition { const char *name, *text; const struct Condition *outer; const Node *node; double width, height; int holds; } Condition;
+// @keyframes: what an animation is made of.
+typedef struct Frame { double place; const Declaration *declarations; struct Frame *next; } Frame;
+typedef struct Frames { const char *name; Frame *first; struct Frames *next; } Frames;
 typedef struct Rule { int neededCount; uint8_t needed[NEEDED_LIMIT]; const char *key; Selector *selector; Declaration *declarations; const SheetSource *source; const struct Condition *condition; int weight, number; struct Rule *next; } Rule;      // source: NULL for the usual ones
 // Which elements a change of a name can be about: the element it is of, those in it, or those after it
 // and in them. Of these only the ones that have the name `key`, by which a rule is found; NULL: the ones
@@ -115,6 +121,7 @@ static struct Sheets { // for the document whose styles are being made
     int isGenerated;                // or that of what is put into it
     Rule *rules[RULE_BUCKETS], *others;
     Mention *mentions[MENTION_BUCKETS];
+    Frames *frames;                 // the last one is first
     struct Shared { const Style *around; Style *style; int count; const Declaration **declarations; } shared[256];    // styles that elements with the same rules in the same place have together
     const char *nameEmpty, *namePlace;      // what stands for these among the names: whether anything is in an element, and which one it is
     const SheetSource *source;      // that is read
@@ -237,6 +244,10 @@ static int readPseudo(Selector *selector, const char **from, const char *end, in
     else if (isAmong(name, "root")) addTest(selector, TestRoot);
     else if (isAmong(name, "empty")) addTest(selector, TestEmpty);
     else if (isAmong(name, "scope")) addTest(selector, TestScope);
+    else if (isAmong(name, "hover active focus focus-visible focus-within")) { // told apart by their names
+        Test *test = addTest(selector, TestState);
+        test->name = nameIn(sheet.document, *name == 'h' ? ":hover" : *name == 'a' ? ":active" : name[5] == 0 ? ":focus" : name[6] == 'v' ? ":focus-visible" : ":focus-within", *name == 'h' ? 6 : *name == 'a' ? 7 : name[5] == 0 ? 6 : name[6] == 'v' ? 14 : 13);
+    }
     else if (isAmong(name, "checked")) { addTest(selector, TestChecked); if (!sheet.isUsual && !sheet.isQuery) sheet.document->hasCheckRules = 1; }
     else if (isAmong(name, "disabled")) addTest(selector, TestDisabled);
     else if (isAmong(name, "enabled")) addTest(selector, TestEnabled);
@@ -356,6 +367,15 @@ static int placeAmong(const Node *node, int fromEnd, int isOfType) {
     return place;
 }
 
+static int isInState(const Node *node, const char *state) {
+    const Document *document = sheet.document;
+    const Node *thing = state[1] == 'h' ? document->hovered : state[1] == 'a' ? document->pressed : document->focused;
+    if (state[1] == 'f' && state[6] != '-') return node == thing;
+    if (state[1] == 'f' && state[7] == 'v') return node == thing && document->showsFocus;
+    while (thing && thing != node) thing = thing->parent;
+    return thing != NULL;
+}
+
 static int passes(const Node *node, const Test *test) {
     if (test->kind <= TestInside) {
         const char *value = attributeOf(node, test->name), *wanted = test->value;
@@ -375,6 +395,7 @@ static int passes(const Node *node, const Test *test) {
         }
     }
     switch (test->kind) {
+    case TestState: return isInState(node, test->name);
     case TestScope: return sheet.scope ? node == sheet.scope : !node->parent;
     case TestLink: return strcmp(node->name, "a") == 0 && attributeOf(node, "href");
     case TestRoot: return !node->parent;
@@ -766,7 +787,7 @@ static void setDecoration(Style *style, const char *value, int isWhole) {
     }
 }
 
-static int readAngle(const char *text, double *angle) {
+static int readWholeAngle(const char *text, double *angle) { // also more than once around
     char *end;
     double value = strtod(text, &end);
     if (end == text) return 0;
@@ -774,7 +795,12 @@ static int readAngle(const char *text, double *angle) {
     else if (strcmp(end, "rad") == 0) value *= 180 / M_PI;
     else if (strcmp(end, "grad") == 0) value *= 0.9;
     else if (strcmp(end, "deg") != 0) return 0;
-    *angle = fmod(fmod(value, 360) + 360, 360);
+    *angle = value;
+    return 1;
+}
+static int readAngle(const char *text, double *angle) {
+    if (!readWholeAngle(text, angle)) return 0;
+    *angle = fmod(fmod(*angle, 360) + 360, 360);
     return 1;
 }
 
@@ -1263,7 +1289,7 @@ static const TurnSteps *readMoves(const char *value, double fontSize) {
             char *part = copyToPool(sheet.pool, skipBlanks(from, comma), (size_t)(comma - skipBlanks(from, comma)));
             for (size_t last = strlen(part); last && isBlank(part[last - 1]);) part[--last] = 0;
             Amount amount;
-            if (isAngle(part)) readAngle(part, &n[parts]);
+            if (isAngle(part)) readWholeAngle(part, &n[parts]);
             else if (readAmount(part, fontSize, &amount)) { n[parts] = amount.percent != 0 ? amount.percent / 100 : amount.number != 0 ? amount.number : amount.pixels; if (parts < 4) lengths[parts] = (Length){ amount.pixels, amount.percent, 0 }; }
             from = comma + 1;
         }
@@ -1313,6 +1339,118 @@ static const TurnSteps *readOwnMove(enum Property property, const char *value, d
         else snprintf(text, sizeof text, "rotate%s(%.60s)", axis == 0 ? "X" : axis == 1 ? "Y" : "", words[count - 1]);
     }
     return readMoves(text, fontSize);
+}
+
+// Which group a property is in that can be on its way; 0: none, it is at once as it is to be.
+static unsigned groupOf(enum Property property) {
+    switch (property) {
+    case PropertyOpacity: return GroupOpacity;
+    case PropertyTransform: case PropertyTranslate: case PropertyRotate: case PropertyScale: case PropertyTransformOrigin: return GroupTurn;
+    case PropertyColor: case PropertyTextFillColor: case PropertyTextDecorationColor: return GroupColor;
+    case PropertyBackground: return GroupBackground | GroupPictures;
+    case PropertyBackgroundColor: return GroupBackground;
+    case PropertyBackgroundImage: case PropertyBackgroundPosition: case PropertyBackgroundPositionX: case PropertyBackgroundPositionY: case PropertyBackgroundSize: return GroupPictures;
+    case PropertyBorder: case PropertyBorderTop: case PropertyBorderRight: case PropertyBorderBottom: case PropertyBorderLeft: case PropertyBorderColor: case PropertyBorderTopColor: case PropertyBorderRightColor: case PropertyBorderBottomColor: case PropertyBorderLeftColor: return GroupEdges;
+    case PropertyBoxShadow: return GroupShadows;
+    case PropertyTextShadow: return GroupTextShadows;
+    case PropertyFilter: case PropertyBackdropFilter: return GroupFilters;
+    case PropertyOutline: case PropertyOutlineColor: case PropertyOutlineOffset: return GroupOutline;
+    case PropertyBorderRadius: case PropertyBorderTopLeftRadius: case PropertyBorderTopRightRadius: case PropertyBorderBottomRightRadius: case PropertyBorderBottomLeftRadius: return GroupCorners;
+    case PropertyVisibility: return GroupSight;
+    default: return 0;
+    }
+}
+
+static int readTime(const char *word, double *time) {
+    char *end;
+    double value = strtod(word, &end);
+    if (end == word || (strcmp(end, "s") != 0 && strcmp(end, "ms") != 0)) return 0;
+    *time = *end == 's' ? value * 1000 : value;
+    return 1;
+}
+
+static int readEase(const char *word, Ease *ease) {
+    static const Ease named[] = { { 0.25, 0.1, 0.25, 1, 0, 0 }, { 0, 0, 1, 1, 0, 0 }, { 0.42, 0, 1, 1, 0, 0 }, { 0, 0, 0.58, 1, 0, 0 }, { 0.42, 0, 0.58, 1, 0, 0 }, { 0, 0, 1, 1, 1, 1 }, { 0, 0, 1, 1, 1, 0 } };
+    int which = CHOOSE(word, -1, "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end");
+    if (which >= 0) { *ease = named[which]; return 1; }
+    const char *open = strchr(word, '(');
+    if (!open) return 0;
+    double numbers[4] = { 0, 0, 1, 1 };
+    int count = 0;
+    for (const char *at = open + 1; count < 4 && *at;) { char *end; numbers[count] = strtod(at, &end); if (end == at) break; count++; at = end; while (*at == ',' || isBlank(*at)) at++; }
+    if (strncmp(word, "cubic-bezier", 12) == 0 && count == 4) { *ease = (Ease){ fmax(0, fmin(1, numbers[0])), numbers[1], fmax(0, fmin(1, numbers[2])), numbers[3], 0, 0 }; return 1; }
+    if (strncmp(word, "steps", 5) == 0 && count) { *ease = (Ease){ 0, 0, 1, 1, numbers[0] < 1 ? 1 : numbers[0] > 1000 ? 1000 : (int)numbers[0], strstr(word, "start") != NULL }; return 1; }
+    *ease = named[1];       // linear(...) and others
+    return 1;
+}
+
+static const Motion usualMotion = { NULL, GroupEnd - 1, 0, 0, 1, { 0.25, 0.1, 0.25, 1, 0, 0 }, 0, 0, 0 };
+
+static unsigned groupsNamed(const char *word) {
+    if (strcmp(word, "all") == 0) return GroupEnd - 1;
+    const char *known = word[0] == '-' ? NULL : word;
+    for (size_t index = 0; !known && index < sizeof aliases / sizeof aliases[0]; index++) if (strcmp(aliases[index].name, word) == 0) known = aliases[index].usual;
+    for (int property = 0; known && property < PropertyCount; property++) if (strcmp(properties[property].name, known) == 0) return groupOf((enum Property)property);
+    return 0;
+}
+
+static int setMotionWord(Motion *motion, const char *word, int isAnimation, int *times) {
+    double time;
+    static const char *const directions[] = { "normal", "reverse", "alternate", "alternate-reverse" }, *const fills[] = { "none", "forwards", "backwards", "both" };
+    int which;
+    if (readTime(word, &time)) { if ((*times)++) motion->delay = time; else motion->duration = fmax(0, time); return 1; }
+    if (readEase(word, &motion->ease)) return 1;
+    if (!isAnimation) { if (strcmp(word, "allow-discrete") != 0 && strcmp(word, "normal") != 0) motion->groups = groupsNamed(word); return 1; }
+    if (strcmp(word, "infinite") == 0) { motion->times = 1e9; return 1; }
+    if ((which = choose(word, directions, 4, -1)) >= 0) { motion->direction = which; return 1; }
+    if (which < 0 && (which = choose(word, fills, 4, -1)) > 0) { motion->fill = which; return 1; }
+    if (isAmong(word, "running paused")) { motion->isPaused = *word == 'p'; return 1; }
+    if (isdigit((unsigned char)*word) || *word == '.') { motion->times = strtod(word, NULL); return 1; }
+    if (strcmp(word, "none") != 0) { motion->name = *word == '"' || *word == '\'' ? copyToPool(sheet.pool, word + 1, strlen(word) > 1 ? strlen(word) - 2 : 0) : copyToPool(sheet.pool, word, strlen(word)); sheet.document->hasAnimations = 1; }
+    return 1;
+}
+
+static void setMotions(Motions *motions, enum Property property, const char *value) {
+    int isAnimation = property >= PropertyAnimation, isWhole = property == PropertyAnimation || property == PropertyTransition, parts = countParts(value), old = isWhole ? 0 : motions->count, count = parts > old ? parts : old;
+    if (isWhole && strcmp(value, "none") == 0) { *motions = (Motions){ NULL, 0 }; return; }
+    if (!parts || count > 32) return;
+    Motion *list = take((size_t)count * sizeof *list);
+    const char *from = value, *end = value + strlen(value);
+    for (int index = 0; index < count; index++) {
+        list[index] = old ? motions->list[index % old] : usualMotion;
+        if (from >= end) from = value;
+        char *words[WORD_LIMIT];
+        int size = splitWords(firstPart(skipBlanks(from, end)), words, 0), times = 0;
+        from = findOutside(from, end, ",") + 1;
+        double time;
+        if (isWhole) for (int word = 0; word < size; word++) setMotionWord(&list[index], words[word], isAnimation, &times);
+        else if (!size) continue;
+        else if (property == PropertyTransitionProperty) list[index].groups = groupsNamed(words[0]);
+        else if (property == PropertyAnimationName) { list[index].name = NULL; setMotionWord(&list[index], words[0], 1, &times); }
+        else if (property == PropertyTransitionDuration || property == PropertyAnimationDuration) { if (readTime(words[0], &time)) list[index].duration = fmax(0, time); }
+        else if (property == PropertyTransitionDelay || property == PropertyAnimationDelay) { if (readTime(words[0], &time)) list[index].delay = time; }
+        else setMotionWord(&list[index], words[0], isAnimation, &times);
+        if (property == PropertyAnimationFill && strcmp(words[0], "none") == 0) list[index].fill = 0;
+    }
+    *motions = (Motions){ list, count };
+}
+
+static void keepMotions(Style *style, const Style *old) {
+    Motions *now[2] = { &style->transitions, &style->animations };
+    const Motions *before[2] = { &old->transitions, &old->animations };
+    for (int kind = 0; kind < 2; kind++) {
+        int index = 0;
+        if (now[kind]->count != before[kind]->count) continue;
+        for (; index < now[kind]->count; index++) {
+            Motion alike;
+            const Motion *other = &before[kind]->list[index];
+            memcpy(&alike, &now[kind]->list[index], sizeof alike);
+            if (alike.name != other->name && (!alike.name || !other->name || strcmp(alike.name, other->name) != 0)) break;
+            alike.name = other->name;
+            if (memcmp(&alike, other, sizeof alike) != 0) break;
+        }
+        if (index == now[kind]->count) now[kind]->list = before[kind]->list;
+    }
 }
 
 // All that turns an element, in the order it counts.
@@ -1546,6 +1684,8 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyZIndex: style->hasLevel = strcmp(value, "auto") != 0; { double level = strtod(value, NULL); style->level = level > 1e9 ? 1000000000 : level > -1e9 ? (int)level : level < 0 ? -1000000000 : 0; } break;
     case PropertyIsolation: style->isIsolated = strcmp(value, "isolate") == 0; break;
     case PropertyPointerEvents: style->isPassed = strcmp(value, "none") == 0; break;
+    case PropertyTransition: case PropertyTransitionProperty: case PropertyTransitionDuration: case PropertyTransitionDelay: case PropertyTransitionEase: setMotions(&style->transitions, property, value); break;
+    case PropertyAnimation: case PropertyAnimationName: case PropertyAnimationDuration: case PropertyAnimationDelay: case PropertyAnimationEase: case PropertyAnimationTimes: case PropertyAnimationDirection: case PropertyAnimationFill: case PropertyAnimationState: setMotions(&style->animations, property, value); break;
     case PropertyTranslate: case PropertyRotate: case PropertyScale: style->ownMoves[property - PropertyTranslate] = readOwnMove(property, value, size); break;
     case PropertyTransformOrigin: case PropertyPerspectiveOrigin: { char *words[WORD_LIMIT]; int count = splitWords(value, words, 0); setPlace(property == PropertyTransformOrigin ? style->origin : style->eye, words, count > 2 ? 2 : count, size); break; }
     case PropertyPerspective: { Length length; style->perspective = readLength(value, size, &length) && !length.isAuto ? length.pixels : 0; break; }
@@ -1676,7 +1816,7 @@ static int mediaPartHolds(const char *from, const char *end) {
             return readLength(value, 16, &limit) && (text[1] == 'i' ? size >= limit.pixels : size <= limit.pixels);
         }
         if (strcmp(text, "orientation") == 0) return (strcmp(value, "landscape") == 0) == (sheet.width >= sheet.height);
-        return isAmong(text, "prefers-color-scheme hover any-hover pointer any-pointer prefers-reduced-motion scripting") && isAmong(value, "light hover fine reduce none") && !(strcmp(value, "none") == 0 && !strstr(text, "scripting"));
+        return isAmong(text, "prefers-color-scheme hover any-hover pointer any-pointer prefers-reduced-motion scripting") && isAmong(value, sheet.document->hasMovement ? "light hover fine no-preference none" : "light hover fine reduce none") && !(strcmp(value, "none") == 0 && !strstr(text, "scripting"));
     }
     if (compare && !strpbrk(compare + 1 + (compare[1] == '='), "<>=")) { // width >= 600px, or the other way round
         int orEqual = compare[1] == '=', isMore = *compare == '>';
@@ -1920,7 +2060,32 @@ static void readSheet(const char *from, const char *end, int depth) {
             int isMedia = strncmp(from, "@media", 6) == 0, isSupports = strncmp(from, "@supports", 9) == 0, isLayer = strncmp(from, "@layer", 6) == 0;
             const char *condition = from + 9;
             if (isSupports) while (condition < open && isBlank(*condition)) condition++;
-            if (strncmp(from, "@container", 10) == 0 && depth < 16) {
+            const char *keyframes = strncmp(from, "@keyframes", 10) == 0 ? from + 10 : strncmp(from, "@-webkit-keyframes", 18) == 0 ? from + 18 : NULL;
+            if (keyframes) {
+                Frames *frames = take(sizeof *frames);
+                const char *name = skipBlanks(keyframes, open), *to = open;
+                while (to > name && isBlank(to[-1])) to--;
+                if (to - name >= 2 && (*name == '"' || *name == '\'')) { name++; to--; }
+                *frames = (Frames){ copyToPool(sheet.pool, name, (size_t)(to > name ? to - name : 0)), NULL, sheet.frames };
+                sheet.frames = frames;
+                for (const char *at = inside; (at = skipBlanks(at, last)) < last;) {
+                    const char *begin = findOutside(at, last, "{");
+                    if (begin == last) break;
+                    const char *stop = skipPiece(begin, last);
+                    const Declaration *declarations = readDeclarations(begin + 1, stop > begin + 1 && stop[-1] == '}' ? stop - 1 : stop);
+                    for (const char *part = at; part < begin;) { // several places can have the same
+                        const char *comma = findOutside(part, begin, ",");
+                        const char *word = smallCopy(skipBlanks(part, comma), comma);
+                        double place = strncmp(word, "from", 4) == 0 ? 0 : strncmp(word, "to", 2) == 0 ? 1 : strtod(word, NULL) / 100;
+                        Frame *frame = take(sizeof *frame), **where = &frames->first;
+                        while (*where && (*where)->place <= place) where = &(*where)->next;
+                        *frame = (Frame){ place, declarations, *where };
+                        *where = frame;
+                        part = comma + 1;
+                    }
+                    at = stop;
+                }
+            } else if (strncmp(from, "@container", 10) == 0 && depth < 16) {
                 const char *text = skipBlanks(from + 10, open), *to = text;
                 Condition *condition = take(sizeof *condition);
                 while (to < open && !isBlank(*to) && *to != '(') to++;
@@ -2274,8 +2439,95 @@ static void styleElement(Node *node, const Style *around) {
     }
 }
 
+// The frames of an animation, each with the style an element has in it.
+int readFrames(Document *document, Node *node, const char *name, const Style *style, MotionFrame *frames, int limit, Pool *pool) {
+    if (sheet.document != document) return 0;
+    const Frames *all = sheet.frames;
+    while (all && strcmp(all->name, name) != 0) all = all->next;
+    Pool *before = sheet.pool;
+    const Style *around = node->parent && node->parent->style ? node->parent->style : &plainStyle;
+    int count = 0;
+    sheet.pool = pool;
+    sheet.subject = node;
+    for (const Frame *frame = all ? all->first : NULL; frame && count < limit; frame = frame->next) {
+        MotionFrame *one = &frames[count++];
+        Style *own = take(sizeof *own);
+        *own = *style;
+        *one = (MotionFrame){ .place = frame->place, .style = own };
+        for (const Declaration *declaration = frame->declarations; declaration; declaration = declaration->next) {
+            if (declaration->property == PropertyCustom) continue;
+            if (declaration->property == PropertyAnimationEase) { one->hasEase = readEase(declaration->value, &one->ease); continue; }
+            unsigned groups = groupOf(declaration->property);
+            if (!groups) continue;
+            if (declaration->property == PropertyTransform) own->moves = NULL;
+            one->groups |= groups;
+            applyFound(own, around, declaration);
+        }
+        if (one->groups & GroupTurn) joinMoves(own);
+    }
+    sheet.pool = before;
+    return count;
+}
+
 #define CHANGED_INHERITED 1
 #define CHANGED_OWN 2
+
+// Lists are made anew with every style. Where they say the same the old ones are kept, so that styles can be compared as they are.
+static int isSameGradient(const Gradient *one, const Gradient *other) { return one == other || (one && other && memcmp(one, other, sizeof *one) == 0); }
+static int isSameText(const char *one, const char *other) { return one == other || (one && other && strcmp(one, other) == 0); }
+
+static void keepBackdrops(Backdrops *now, const Backdrops *old) {
+    if (now->count != old->count) return;
+    for (int index = 0; index < now->count; index++) {
+        Backdrop *one = &now->list[index], *other = &old->list[index];
+        if (!isSameGradient(one->gradient, other->gradient) || !isSameText(one->picture, other->picture) || one->base != other->base) return;
+        Backdrop alike;
+        memcpy(&alike, one, sizeof alike);
+        alike.gradient = other->gradient; alike.picture = other->picture; alike.image = other->image;
+        if (memcmp(&alike, other, sizeof alike) != 0) return;
+    }
+    now->list = old->list;
+}
+#define KEEP_LIST(kind, member) { const kind *one = style->member, *other = old->member; for (; one && other; one = one->next, other = other->next) { kind alike; memcpy(&alike, one, sizeof alike); alike.next = other->next; if (memcmp(&alike, other, sizeof alike) != 0) break; } if (!one && !other) style->member = old->member; }
+#define KEEP_TEXT(member) if (isSameText(style->member, old->member)) style->member = old->member
+static void keepAlike(Style *style, const Style *old) {
+    keepBackdrops(&style->backdrop, &old->backdrop);
+    keepBackdrops(&style->mask, &old->mask);
+    KEEP_LIST(Shadow, shadows) KEEP_LIST(Shadow, textShadows) KEEP_LIST(Filter, filters[0]) KEEP_LIST(Filter, filters[1])
+    KEEP_TEXT(turn); KEEP_TEXT(content); KEEP_TEXT(containerName); KEEP_TEXT(areas); KEEP_TEXT(area); KEEP_TEXT(cut); KEEP_TEXT(filter);
+    #define KEEP_STEPS(member) if (style->member && old->member && style->member->count == old->member->count && memcmp(style->member->steps, old->member->steps, (size_t)style->member->count * sizeof style->member->steps[0]) == 0) style->member = old->member
+    KEEP_STEPS(moves); KEEP_STEPS(ownMoves[0]); KEEP_STEPS(ownMoves[1]); KEEP_STEPS(ownMoves[2]);
+    if (style->clipShape && old->clipShape && style->clipShape->count == old->clipShape->count && memcmp(style->clipShape, old->clipShape, sizeof *style->clipShape + (style->clipShape->kind == ClipPolygon ? (size_t)style->clipShape->count * sizeof style->clipShape->points[0] : 0)) == 0) style->clipShape = old->clipShape;
+    if (style->columns.count == old->columns.count && style->columns.count && memcmp(style->columns.tracks, old->columns.tracks, (size_t)style->columns.count * sizeof *style->columns.tracks) == 0) style->columns.tracks = old->columns.tracks;
+    if (style->rows.count == old->rows.count && style->rows.count && memcmp(style->rows.tracks, old->rows.tracks, (size_t)style->rows.count * sizeof *style->rows.tracks) == 0) style->rows.tracks = old->rows.tracks;
+    keepMotions(style, old);
+}
+
+static int hasEdges(const Style *style) { for (int side = 0; side < 4; side++) if (style->borders[side].isShown && style->borders[side].width > 0) return 1; return 0; }
+
+// Whether another style only makes something look different, and everything stays where it is.
+int isOnlyLooks(const Style *old, const Style *now) {
+    Style one, other;
+    memcpy(&one, old, sizeof one);
+    memcpy(&other, now, sizeof other);
+    int hadBox = old->background >> 24 || old->backdrop.count || old->shadows || old->outline.isShown || hasEdges(old), hasBox = now->background >> 24 || now->backdrop.count || now->shadows || now->outline.isShown || hasEdges(now);
+    if (hadBox != hasBox && (!pagesHaveScripts || now->display == DisplayInline)) return 0;     // it has no box yet to be drawn
+    if ((old->mask.count > 0) != (now->mask.count > 0) || (!old->turn != !now->turn && !pagesHaveScripts)) return 0;
+    #define SAME(member) memcpy(&one.member, &other.member, sizeof one.member)
+    SAME(color); SAME(fillColor); SAME(hasFillColor); SAME(decoration); SAME(ruling); SAME(hasOwnLines); SAME(background); SAME(backdrop); SAME(mask); SAME(shadows); SAME(textShadows); SAME(clipShape); SAME(filters); SAME(filter);
+    SAME(outline); SAME(outlineOffset); SAME(radius); SAME(radiusDown); SAME(opacity); SAME(turn); SAME(moves); SAME(ownMoves); SAME(isTurned); SAME(shift); SAME(origin); SAME(eye); SAME(perspective); SAME(hasLevel); SAME(level); SAME(isIsolated); SAME(isPassed); SAME(isHidden);
+    SAME(transitions); SAME(animations);
+    if (old->customs != now->customs) SAME(customs);        // what they change is seen in the rest
+    for (int side = 0; side < 4; side++) { SAME(borders[side].color); SAME(borders[side].hasColor); SAME(borders[side].line); }
+    #undef SAME
+    return memcmp(&one, &other, sizeof one) == 0;
+}
+
+static void noteLooks(Node *node, Style *old) {
+    Document *document = sheet.document;
+    if (!isOnlyLooks(old, node->style) || document->looksCount == LOOKS_LIMIT) { document->wantsLayout = 1; return; }
+    document->looks[document->looksCount++] = (NodeLooks){ node, old };
+}
 
 static int haveSameCustoms(const Customs *one, const Customs *other) {
     if (one == other) return 1;
@@ -2285,19 +2537,35 @@ static int haveSameCustoms(const Customs *one, const Customs *other) {
 
 // Makes the style of an element once more. What is another about it; if nothing is, it has the old one still.
 static unsigned styleAgain(Node *node) {
-    Style *old = node->needsStyle ? NULL : node->style;
-    int hadGenerated = 0;
-    for (int which = 0; which < 2; which++) hadGenerated |= node->generated[which] && node->generated[which]->style;
+    Style *old = node->needsStyle ? NULL : node->style, *oldParts[2] = { NULL, NULL };
+    const char *oldTexts[2] = { NULL, NULL };
+    int isNew = node->needsStyle || !old;
+    for (int which = 0; which < 2; which++) if (node->generated[which] && node->generated[which]->style) { oldParts[which] = node->generated[which]->style; oldTexts[which] = node->generated[which]->first->text; }
     sheet.base = NULL;
     styleElement(node, node->parent && node->parent->style ? node->parent->style : &plainStyle);
-    for (int which = 0; which < 2; which++) if (hadGenerated || (node->generated[which] && node->generated[which]->style)) sheet.document->wantsLayout = 1;
+    for (int which = 0; which < 2; which++) {
+        Node *part = node->generated[which];
+        Style *now = part ? part->style : NULL;
+        if (!now && !oldParts[which]) continue;
+        if (!now || !oldParts[which] || !isSameText(part->first->text, oldTexts[which])) { sheet.document->wantsLayout = 1; continue; }
+        part->first->text = oldTexts[which];
+        keepAlike(now, oldParts[which]);
+        if (haveSameCustoms(oldParts[which]->customs, now->customs)) now->customs = oldParts[which]->customs;
+        if (memcmp(now, oldParts[which], sizeof *now) == 0) { part->style = part->first->style = oldParts[which]; continue; }
+        beginTransitions(sheet.document, part, oldParts[which], now);
+        noteLooks(part, oldParts[which]);
+    }
     node->needsStyle = 0;
-    if (!old) return CHANGED_INHERITED | CHANGED_OWN;
+    if (isNew) { sheet.document->wantsLayout = 1; return CHANGED_INHERITED | CHANGED_OWN; }
     Style *style = node->style;
     if (haveSameCustoms(old->customs, style->customs)) style->customs = old->customs;
     if (old->ink && style->ink && memcmp(old->ink, style->ink, sizeof *style->ink) == 0) style->ink = old->ink;
+    keepAlike(style, old);
     unsigned change = (memcmp(old, style, offsetof(Style, display)) != 0 ? CHANGED_INHERITED : 0) | (memcmp((char *)old + offsetof(Style, display), (char *)style + offsetof(Style, display), sizeof *style - offsetof(Style, display)) != 0 ? CHANGED_OWN : 0);
-    if (!change) node->style = old;
+    if (!change) { node->style = old; return 0; }
+    if (node->isSvg) sheet.document->wantsLayout = 1;       // drawings are made anew with it
+    beginTransitions(sheet.document, node, old, style);
+    noteLooks(node, old);
     return change;
 }
 
@@ -2319,13 +2587,13 @@ static void restyleWithin(Node *top, unsigned round, int isAll, int isTop) {
     for (Node *node = top; node; node = nodeAfter(node, top)) {
         unsigned around = node == top ? 0 : node->parent->styleChange;
         if (node->kind == NodeText) {
-            if (around || node->needsStyle || !node->style) { node->style = node->parent->style; node->needsStyle = 0; sheet.document->wantsLayout = 1; }
+            if (node->needsStyle || !node->style) sheet.document->wantsLayout = 1;
+            if (around || node->needsStyle || !node->style) { node->style = node->parent->style; node->needsStyle = 0; }
             continue;
         }
         int isWanted = isAll || (isTop && node == top) || node->needsStyle || !node->style || around & CHANGED_INHERITED || (around && node->style->takesOwn) || (round && (hasMark(node, round) || isKeyless(node)));
         findAround(node, node != top);
         node->styleChange = isWanted ? styleAgain(node) : 0;
-        if (node->styleChange) sheet.document->wantsLayout = 1;
     }
 }
 
@@ -2433,6 +2701,8 @@ static int readMoreSheets(Document *document) {
 static int areSheetsFor(const Document *document, double width, double height) { return sheet.document == document && sheet.width == width && sheet.height == height; }
 
 static void styleAll(Document *document) {
+    loseMotionStyles(document);
+    document->looksCount = 0;
     emptyPool(&document->stylePool);
     memset(sheet.shared, 0, sizeof sheet.shared);
     sheet.pool = &document->stylePool;
@@ -2443,6 +2713,7 @@ static void styleAll(Document *document) {
         node->needsStyle = 0;
     }
     document->stylePieces = document->stylePool.pieceCount;
+    if (document->hasAnimations || document->moving) goOnWithMotions(document);
 }
 
 void styleDocument(Document *document, double width, double height) {
@@ -2493,7 +2764,10 @@ Style *styleUnder(Node *node, const Style *around, Pool *pool) {
     return style;
 }
 
-int updateStyles(Document *document, double width, double height) {
+// 0: nothing is another now, 1: only looks (document->looks), 2: it has to be laid out.
+int updateLooks(Document *document, double width, double height) {
+    int isAny = document->wantsStyles || document->hasOtherSheets || document->hasMovedSheets || document->hasMovedControls;
+    if (isAny) holdMotions(document);       // styles are compared as they are to be, not as they are seen on their way there
     if (document->hasMovedSheets) renewSheets(document);
     if (document->hasMovedControls) { renewControls(document); document->wantsLayout = 1; }
     double rootSize = sheet.rootSize;
@@ -2506,11 +2780,15 @@ int updateStyles(Document *document, double width, double height) {
         if (!isAll && isInDocument(document, change->node)) restyleFor(change);
     }
     if (isAll || sheet.rootSize != rootSize) { styleDocument(document, width, height); document->wantsLayout = 1; }
-    int isOther = document->wantsLayout;
+    if (isAny) goOnWithMotions(document);
+    int isOther = document->wantsLayout ? 2 : document->looksCount > 0;
+    if (isOther == 2) document->looksCount = 0;
     document->changedCount = document->wantsLayout = 0;
     document->wantsStyles = ChangedNothing;
     return isOther;
 }
+
+int updateStyles(Document *document, double width, double height) { int isOther = updateLooks(document, width, height); document->looksCount = 0; return isOther > 0; }
 
 void forgetStyles(const Document *document) { if (sheet.document == document) memset(&sheet, 0, sizeof sheet); }
 
@@ -2534,7 +2812,7 @@ Query *readQuery(Document *document, const char *text) {
     sheet.document = styled;
     sheet.pool = before;
     sheet.isQuery = wasQuery;
-    static const char *const never[] = { ":hover", ":focus", ":active", ":target", ":valid", ":invalid", ":visited", ":indeterminate", ":placeholder-shown", ":autofill", ":-webkit-", ":-moz-", ":has(", "::", ":lang(", ":modal", ":fullscreen", ":default", ":optional", ":popover-open", ":defined" };
+    static const char *const never[] = { ":target", ":valid", ":invalid", ":visited", ":indeterminate", ":placeholder-shown", ":autofill", ":-webkit-", ":-moz-", ":has(", "::", ":lang(", ":modal", ":fullscreen", ":default", ":optional", ":popover-open", ":defined" };
     for (size_t index = 0; count < parts && index < sizeof never / sizeof never[0]; index++) if (strstr(text, never[index])) return query;  // as if nothing were so
     if (count < parts) { freeQuery(query); return NULL; }
     return query;

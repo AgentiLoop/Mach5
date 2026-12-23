@@ -448,6 +448,17 @@ static void seenRect(const Item *item, double scroll, double *left, double *top,
     *top -= down; *bottom -= down;
 }
 
+// The same for whoever wants to know what to draw again. 0: there is nothing to see of it.
+int seenPlace(const Item *item, double scroll, double edges[4]) {
+    if (item->kind > ItemText || item->style->isHidden || (item->kind == ItemBox && !isDrawn(item->style))) return 0;
+    seenRect(item, scroll, &edges[0], &edges[1], &edges[2], &edges[3]);
+    if (item->clip && !item->turned) {
+        double down = scrollFor(item, scroll);
+        edges[0] = fmax(edges[0], item->clip->left); edges[1] = fmax(edges[1], item->clip->top - down); edges[2] = fmin(edges[2], item->clip->right); edges[3] = fmin(edges[3], item->clip->bottom - down);
+    }
+    return edges[0] < edges[2] && edges[1] < edges[3];
+}
+
 static int isSeen(const Item *item, double scroll, const Picture *picture) {
     if (item->kind > ItemText || item->style->isHidden) return 0;
     double left, top, right, bottom, one = 1.0 / picture->scale;
@@ -498,7 +509,6 @@ static int findArea(const Page *page, int first, int end, double more, double sc
 
 static int paintItems(const Page *page, int first, int end, int veil, int depth, double scroll, const Picture *picture);
 static int straightVeil = -1;       // its items are drawn as if they were not turned, as that comes afterwards
-int isHurried;
 
 static Flat inPixels(const Flat *flat, double scroll, double fromScale, double toScale) { // from pixels of one picture to those of another, both from the window's corner
     Flat before = { { 1 / fromScale, 0, 0, 0, 1 / fromScale, scroll, 0, 0, 1 } }, after = { { toScale, 0, 0, 0, toScale, -scroll * toScale, 0, 0, 1 } }, both = joinedFlat(flat, &before);
@@ -510,7 +520,7 @@ static Flat inPixels(const Flat *flat, double scroll, double fromScale, double t
 static int paintTurned(const Page *page, int number, int depth, double scroll, const Picture *picture) {
     const Veil *veil = &page->veils[number];
     const Turned *turned = veil->node->turned, *outer = within;
-    int next = number + 1, scale = picture->scale;
+    int next = number + 1, scale = picture->scale, isHurried = turned->isMoving;
     double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9, down = scroll, more = filterReach(veil->node->style->filters[0]);
     Area bounds_ = bounds, window_ = window;
     while (next < page->veilCount && page->veils[next].first < veil->end) next++;
@@ -734,6 +744,18 @@ static int blurReach(const Page *page, double scroll, const Picture *picture, Ar
     return most > 0 ? pixelAt(most, picture->scale) + 1 : 0;
 }
 
+static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
+    for (int index = 0; index < regions->count; index++) {
+        Area area = regions->list[index], more = largerBy(area, reach, picture);
+        Picture part = reach ? partOf(picture, more) : *picture;
+        if (!part.pixels) { paintPage(page, scroll, picture); return; }
+        paintPart(page, scroll, &part, more);
+        if (!reach) continue;
+        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+        freePart(&part, more);
+    }
+}
+
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture) {
     int scale = picture->scale, distance = pixelAt(scroll - before, scale), width = picture->width, height = picture->height, away = distance < 0 ? -distance : distance;
     Regions regions = { .count = 0 };
@@ -765,14 +787,20 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     size_t rowSize = (size_t)width * 4;
     if (distance >= 0) for (int row = 0; distance && row < height - away; row++) memcpy(rowAt(picture, row), rowAt(picture, row + away), rowSize);
     else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
+    paintRegions(page, scroll, picture, &regions, reach);
+}
+
+void paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {
+    Regions regions = { .count = 0 };
+    int scale = picture->scale;
+    for (int index = 0; index < patches->count; index++) {
+        const Patch *patch = &patches->list[index];
+        addRegion(&regions, (Area){ pixelAt(patch->left, scale) - 2, pixelAt(patch->top, scale) - 2, pixelAt(patch->right, scale) + 2, pixelAt(patch->bottom, scale) + 2 }, picture);
+    }
     for (int index = 0; index < regions.count; index++) {
-        Area area = regions.list[index], more = largerBy(area, reach, picture);
-        Picture part = reach ? partOf(picture, more) : *picture;
-        if (!part.pixels) { paintPage(page, scroll, picture); return; }
-        paintPart(page, scroll, &part, more);
-        if (!reach) continue;
-        for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
-        freePart(&part, more);
+        int reach = blurReach(page, scroll, picture, regions.list[index]);
+        Regions one = { .list = { largerBy(regions.list[index], reach, picture) }, .count = 1 };
+        paintRegions(page, scroll, picture, &one, reach);
     }
 }
 
