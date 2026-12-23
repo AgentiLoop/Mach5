@@ -972,7 +972,7 @@ static void prepareMenu(void) {
     addMenuItem(search, "Find", 'f', chooseFind);
     addMenuItem(search, "Find Next", 'g', findNext);
     largeText = addMenuItem(view, "Large Text", 't', switchTextSize);
-    addMenuItem(menu, "Quit", 0, quitKeeping);
+    addMenuItem(menu, "Quit", 'q', quitKeeping);
     takeSettings();
     watchSystemSettings(takeSettings);
     showMainMenu(menu);

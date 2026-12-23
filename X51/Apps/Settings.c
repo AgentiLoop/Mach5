@@ -364,7 +364,7 @@ int main(void) {
     showSettings();
     watchSystemSettings(showSettings);
     Menu *menu = createMainMenu("Settings", "How the desktop looks and behaves.");
-    addMenuItem(menu, "Quit", 0, quitProgram);
+    addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     repeatEvery(3000, readMachineAgain);
     repeatEvery(250, countDown);
