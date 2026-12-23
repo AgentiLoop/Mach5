@@ -51,6 +51,7 @@ typedef struct Image {
     const char *address;            // where it is, or all of it, if it begins with data:
     enum ImageState state;
     Bitmap bitmap;
+    int tries;                      // to fetch it
     int isContent;                  // of an <img>, which shows something else if there is no picture
     int movesPage;                  // the layout will be another one when it is here
     uint32_t *shown;                // in the size it was drawn in last
@@ -91,7 +92,8 @@ typedef struct SheetSource {
     const char *text;               // NULL until one that is somewhere else is here
     const char *address, *media;    // address: where that is, written out; NULL: in the document, or not looked for yet
     const Node *link;               // that names it, unless another sheet does
-    int isTried, depth;             // whoever fetches them has tried to; how many sheets led to it
+    int tries, depth;               // how often somebody has tried to fetch it; how many sheets led to it
+    int isLoading, isLost;          // isLost: the last try broke off
     struct SheetSource *next;
 } SheetSource;
 

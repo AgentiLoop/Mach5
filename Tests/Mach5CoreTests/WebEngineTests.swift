@@ -434,11 +434,15 @@ final class WebEngineTests: DesktopTestCase {
             <img src="data:image/png;base64,\(red.base64EncodedString())" style="display:block;width:100px"><div class=back></div><img src=missing.png alt=""><img src=damaged.png alt=""><img src=drawing.svg alt="">
             <div id=low style="background:#ff00ff;height:40px"></div>
             """
+        let lock = NSLock()
+        var asked: Set<String> = []
+        func isFirst(_ path: String) -> Bool { lock.withLock { asked.insert(path).inserted } }
         let server = try WebServer { path, _, send in
             func answer(_ kind: String, _ data: Data) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(data.count)") + data) }
             switch path {
             case "/": answer("text/html", Data(html.utf8))
             case "/css/a.css": answer("text/css", Data("@import 'b.css';.back{background:url(../blue.jpg)}".utf8))
+            case "/css/b.css" where isFirst(path), "/red.png" where isFirst(path): return      // the server hangs up; the next time it answers
             case "/css/b.css": answer("text/css", Data("body{margin:0;line-height:0}.back{height:60px;background:#ff0000}".utf8))
             case "/red.png": answer("image/png", red)
             case "/green.gif": Thread.sleep(forTimeInterval: 0.3); answer("image/gif", green)

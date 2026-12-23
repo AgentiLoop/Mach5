@@ -25,6 +25,7 @@
 #define ADDRESS_LIMIT 2300
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
+#define TRY_LIMIT 2                 // for each, if a server breaks off
 #define PICTURE_LIMIT 400           // of one page
 #define PICTURE_BYTES (144u << 20)  // all of them together
 #define LAYOUT_PAUSE 200            // milliseconds in which pictures gather before the page makes room for them
@@ -84,6 +85,7 @@ static void sendOne(void) {
 typedef struct { int status; uint32_t size; char address[ADDRESS_LIMIT], kind[128], problem[128]; } Answer;     // size: of the contents, 0: not known
 typedef struct { int pipe, process; Answer answer; size_t answerCount; Buffer bytes; SheetSource *sheet; Image *image; } Load;
 static Load loads[TOGETHER];        // pipe 0: not in use
+static int together = TOGETHER;     // how many of them are used
 static struct { int output, isAnswered, isFile, isPicture; Buffer picture; Answer answer; char movedTo[ADDRESS_LIMIT]; } fetching;    // in the program that fetches
 
 static void writeAll(const void *memory, size_t count) {
@@ -208,10 +210,19 @@ static void fetchAll(const char *address, int isGuess) {
     if (fetching.isPicture) answerWithPicture(status < 0 || status >= 200 ? status : -X51ErrorInvalid); else answerWith(status);
 }
 
+// Every secure connection has the processor calculate for a while. On a slow one many at a time
+// would all take so long that servers give up on them.
+static void findPace(void) {
+    volatile uint32_t number = 1;
+    uint32_t start = x51Milliseconds();
+    for (int turn = 0; turn < 500000; turn++) number = number * 69069 + 1;
+    if (x51Milliseconds() - start > 5) together = 2;
+}
+
 static Load *startLoad(const char *address, SheetSource *sheet, Image *image, int isGuess) {
     int ends[2], index = 0;
-    while (index < TOGETHER && loads[index].pipe) index++;
-    if (index == TOGETHER || pipe(ends) < 0) return NULL;
+    while (index < together && loads[index].pipe) index++;
+    if (index == together || pipe(ends) < 0) return NULL;
     Load *load = &loads[index];
     int process = fork();
     if (process == 0) {
@@ -418,7 +429,7 @@ static void finishPicture(Load *load) {
     Image *image = load->image;
     size_t length = load->bytes.length;
     Bitmap bitmap;
-    image->state = ImageFailed;
+    image->state = load->answer.status == -X51ErrorConnectionLost && ++image->tries < TRY_LIMIT ? ImageWanted : ImageFailed;
     if (load->answer.status == 200 && length > sizeof bitmap && length == load->answer.size) {
         memcpy(&bitmap, load->bytes.bytes + length - sizeof bitmap, sizeof bitmap);
         bitmap.pixels = (uint32_t *)load->bytes.bytes;      // which are its beginning, and now the picture's
@@ -439,8 +450,8 @@ static void fetchSheets(void) {
     char address[ADDRESS_LIMIT];
     int count = 0;
     for (SheetSource *sheet = arriving->sheets; sheet; sheet = sheet->next) {
-        count += sheet->isTried;
-        if (sheet->text || sheet->isTried || count >= LOAD_LIMIT || (sheet->media && isSameWord(sheet->media, "print"))) continue;
+        count += sheet->tries > 0;
+        if (sheet->text || sheet->isLoading || sheet->tries >= TRY_LIMIT || (sheet->tries && !sheet->isLost) || count >= LOAD_LIMIT || (sheet->media && isSameWord(sheet->media, "print"))) continue;
         if (sheet->address) strcpy(address, sheet->address);
         else if (!resolveAddress(arriving->address, attributeOf(sheet->link, "href"), address, sizeof address)) continue;
         // A page that came safely takes nothing that did not.
@@ -448,8 +459,8 @@ static void fetchSheets(void) {
         if (!isWeb && !(strncmp(address, "file:", 5) == 0 && strncmp(arrivingAddress, "file:", 5) == 0)) continue;
         if (!startLoad(address, sheet, NULL, 0)) return;        // when one of the others is here
         sheet->address = copyToPool(&arriving->pool, address, strlen(address));
-        sheet->isTried = 1;
-        count++;
+        sheet->isLoading = 1;
+        sheet->tries++;
     }
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) return;
     showArriving();
@@ -532,6 +543,8 @@ static void finishLoad(Load *load) {
     int status = load->answer.status;
     if (load->image) { finishPicture(load); return; }
     if (load->sheet) {
+        load->sheet->isLoading = 0;
+        load->sheet->isLost = status == -X51ErrorConnectionLost;
         if (status == 200) {
             load->sheet->text = copyToPool(&arriving->pool, load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
             if (load->answer.address[0]) load->sheet->address = copyToPool(&arriving->pool, load->answer.address, strlen(load->answer.address));
@@ -767,6 +780,7 @@ int main(int count, char **arguments) {
     if (count != 2) { fprintf(stderr, "usage: webpage -t address [width]\n"); return 2; }
     browser = x51ConnectPort(arguments[1]);
     if (browser < 0) { fprintf(stderr, "webpage: %s: %s\n", arguments[1], strerror(-browser)); return 1; }
+    findPace();
     for (;;) {
         fetchPictures();
         struct X51PollEntry entries[1 + TOGETHER] = { { browser, X51_POLL_READ | (hasMoreToSay() ? X51_POLL_WRITE : 0), 0 } };
