@@ -207,6 +207,8 @@ void beginTransitions(Document *document, Node *node, const Style *old, const St
     }
 }
 
+int hasTransitions(const Document *document) { for (const Moving *moving = document->moving; moving; moving = moving->next) if (moving->passageCount) return 1; return 0; }
+
 void holdMotions(Document *document) { for (Moving *moving = document->moving; moving; moving = moving->next) if (moving->aim && moving->node->style == moving->shown) setStyle(moving->node, moving->aim); }
 
 void loseMotionStyles(Document *document) { // all styles are made anew
@@ -276,6 +278,21 @@ static void applyShow(Moving *moving, const Show *show, double place, Pool *pool
     }
 }
 
+static int isOnlyMoved(const Moving *moving) { // never turned, or made larger
+    if (moving->aim->isTurned) return 0;
+    for (int index = 0; index < moving->passageCount; index++) if (moving->passages[index].from->isTurned) return 0;
+    for (int index = 0; index < moving->showCount; index++) for (int frame = 0; frame < moving->shows[index].frameCount; frame++) if (moving->shows[index].frames[frame].style->isTurned) return 0;
+    return 1;
+}
+
+static int hasMovingIn(const Document *document, const Node *node) {
+    for (const Moving *moving = document->moving; moving; moving = moving->next) {
+        if (!moving->passageCount && !moving->showCount) continue;
+        for (const Node *around = moving->node->parent; around; around = around->parent) if (around == node) return 1;
+    }
+    return 0;
+}
+
 // Makes the style it has now. Whether there is more to come.
 static int makeShown(const Document *document, Moving *moving, double now) {
     int isMoving = 0;
@@ -301,7 +318,13 @@ static int makeShown(const Document *document, Moving *moving, double now) {
     for (int index = 0; index < moving->passageCount; index++) groups |= moving->passages[index].group;
     for (int index = 0; index < moving->showCount; index++) for (int frame = 0; frame < moving->shows[index].frameCount; frame++) groups |= moving->shows[index].frames[frame].groups;
     Style *shown = moving->shown;
+    shown->hasOtherShadow = isMoving && groups & GroupShadows && groups & (GroupOpacity | GroupTurn) && !shown->filters[0] && !shown->mask.count && !shown->clipShape;
+    for (const Shadow *shadow = shown->shadows; shadow; shadow = shadow->next) if (shadow->isInside) shown->hasOtherShadow = 0;
+    if (shown->hasOtherShadow) groups &= ~(unsigned)GroupShadows;
     shown->isKept = isMoving && groups && !(groups & ~(unsigned)(GroupOpacity | GroupTurn | GroupSight));
+    // While something in it is on its way too it would be drawn anew for every picture; moving it straight is less work.
+    if (shown->isKept && !(groups & GroupOpacity) && isOnlyMoved(moving) && hasMovingIn(document, moving->node)) shown->isKept = 0;
+    if (!shown->isKept) shown->hasOtherShadow = 0;
     if (shown->isKept && groups & GroupTurn) { shown->turn = ""; shown->isTurned = 1; shown->shift[0] = shown->shift[1] = (Length){ 0, 0, 0 }; }
     return isMoving;
 }
@@ -512,7 +535,7 @@ int moveThings(Document *document, Page *page, double now, double scroll, double
         }
         for (int index = 0; index < moving->showCount; index++) if (moving->shows[index].isOver && !moving->shows[index].hasTold) { moving->shows[index].hasTold = 1; if (ended) ended(node, 1); }
         changeItems(document, page, node, &old, moving->shown, &order);
-        forgetKeptAround(node, !old.isKept || !moving->shown->isKept || old.isHidden != moving->shown->isHidden);
+        forgetKeptAround(node, !old.isKept || !moving->shown->isKept || old.isHidden != moving->shown->isHidden || old.hasOtherShadow != moving->shown->hasOtherShadow);
         if (node->turned) node->turned->isMoving = isMoving;
         moving->isOutOfSight = before.bottom <= 0 || before.top >= height || before.left >= before.right;
         if (moving->isOutOfSight) moving->nextLook = now + 250; else isSeen = 1;

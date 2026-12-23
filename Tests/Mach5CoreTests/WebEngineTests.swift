@@ -850,6 +850,49 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// A tilted thing that lands flat, with a shadow that changes, on a card that rises: only its shadow is drawn for every picture, and that must look as if all of it were.
+    func testAThingLandsWithItsShadow() throws {
+        let page = LaidOut("""
+            <body style='margin:0;background:linear-gradient(#fff,#ccf)'><style>#card{position:absolute;left:40px;top:40px;width:400px;height:300px;background:#224;border-radius:20px;transform:translateY(0);transition:transform .1s}
+            #card:hover{transform:translateY(-3px)}#room{perspective:900px;padding:60px}#thing{height:180px;background:#fa0;border-radius:14px;transform:rotateX(20deg) scale(.95);transform-origin:50% 100%;
+            box-shadow:0 20px 40px #f00,0 5px 20px #000;transition:transform .5s,box-shadow .5s}#card:hover #thing{transform:rotateX(0) scale(1.01);box-shadow:0 30px 60px #00f,0 9px 30px #000}</style>
+            <div id=card><div id=room><div id=thing>Some words</div></div></div>
+            """)
+        page.document.pointee.hasMovement = 1
+        styleDocument(page.document, 600, 600)
+        layOutDocument(page.document, 600, 600, &page.page)
+        let width = 500, height = 400, thing = try XCTUnwrap(nodeWithIdentity(page.document, "thing"))
+        var pixels = [UInt32](repeating: 0, count: width * height), patches = Patches()
+        func draw(_ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 1); body(&picture) }
+        }
+        draw { paintPage(&page.page, 0, $0) }
+        noteState(page.document, ":hover", nil, thing)
+        page.document.pointee.hovered = UnsafePointer(thing)
+        XCTAssertEqual(updateLooks(page.document, 600, 600), 1)
+        showLooks(page.document, &page.page, 0, Double(height), &patches)
+        XCTAssertEqual(hasTransitions(page.document), 1)
+        for time in stride(from: 1000.0, through: 1480, by: 40) {
+            XCTAssertEqual(moveThings(page.document, &page.page, time, 0, Double(height), &patches, nil), 0)
+            draw { paintPatches(&page.page, 0, $0, &patches) }
+            patches.count = 0
+            XCTAssertEqual(thing.pointee.style.pointee.isKept, 1)
+            XCTAssertEqual(thing.pointee.style.pointee.hasOtherShadow, 1)
+            let shown = pixels
+            draw { paintPage(&page.page, 0, $0) }
+            XCTAssertTrue(shown == pixels, "nothing is left of the picture before, at \(time)")
+            if time > 1000 && time < 1140 { continue }     // the card is between two pixels, where what is drawn anew has other edges
+            thing.pointee.style.pointee.isKept = 0
+            draw { paintPage(&page.page, 0, $0) }
+            thing.pointee.style.pointee.isKept = 1
+            var most = 0
+            for (one, other) in zip(shown, pixels) where one != other { for shift in [8, 16, 24] { most = max(most, abs(Int(one >> UInt32(shift) & 255) - Int(other >> UInt32(shift) & 255))) } }
+            XCTAssertLessThan(most, 32, "at \(time)")
+        }
+        _ = moveThings(page.document, &page.page, 1600, 0, Double(height), &patches, nil)
+        XCTAssertEqual(hasTransitions(page.document), 0)
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.
@@ -1277,6 +1320,37 @@ final class WebEngineTests: DesktopTestCase {
         _ = try waitForWindow("Dragged 180", computer)
         for _ in 0..<40 { try step(computer) }
         XCTAssertEqual(color(window, x: 150, y: 30, computer), [0xFF, 0xFF, 0])
+    }
+
+    /// What a canvas shows is over what is behind it at every moment, also while it is drawn again and other things move.
+    func testACanvasThatMovesDoesNotFlicker() throws {
+        let text = """
+            <title>Moving</title><style>body{margin:0;background:#000}div{position:relative;width:600px;height:400px;background:radial-gradient(#3a3a3a,#000)}canvas{position:absolute;inset:0;width:100%;height:100%}p{width:300px;height:20px;background:#00f;animation:go 3s linear infinite}@keyframes go{to{transform:translateX(200px)}}</style>
+            <div><canvas width=600 height=400></canvas></div><p></p><script>
+            const pen = document.querySelector("canvas").getContext("2d"); let turn = 0;
+            const show = () => { pen.clearRect(0, 0, 600, 400); pen.fillStyle = "rgb(200, 200, " + turn++ % 50 + ")"; pen.fillRect(50, 50, 500, 300); requestAnimationFrame(show); }; show();
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Moving", computer)
+        for _ in 0..<2000 where color(window, x: 500, y: 200, computer)[0] != 200 { try step(computer) }     // the PowerPC takes longer
+        for _ in 0..<60 { try step(computer) }
+        var wrong = 0, shades = Set<UInt8>()
+        for _ in 0..<1500 {
+            try computer.run(Mach5Computer.coreFrequency / 700)
+            let seen = picture(computer)
+            var isWhole = true
+            for y in stride(from: 60, to: 340, by: 20) {
+                let place = ((window.y + 76 + y) * 1280 + window.x + 500) * 4
+                if seen[place + 1] != 200 { isWhole = false }
+                shades.insert(seen[place + 3])
+            }
+            if !isWhole { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0, "times what is behind it was seen")
+        XCTAssertGreaterThan(shades.count, 1, "it did not move")
     }
 
     func testAPageThatAnswersTheUser() throws {

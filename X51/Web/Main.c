@@ -929,7 +929,8 @@ static void takePicture(const struct X51WebMessage *message) {
             Patch part = paintPatches(&page, scroll, &picture, &patches);
             if (isPart) drawn = part;
             uint32_t took = x51Milliseconds() - start;
-            movePause = took * 2 < 16 ? 16 : took * 2 > 1000 ? 1000 : took * 2;
+            if (!hasTransitions(document)) took *= 2;       // what goes on and on leaves time for others
+            movePause = took < 16 ? 16 : took > 1000 ? 1000 : took;
         }
     }
     patches.count = 0;
