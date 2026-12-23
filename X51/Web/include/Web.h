@@ -483,7 +483,7 @@ typedef struct Item {
     int isCutLeft, isCutRight;      // it goes on in the line before, or after
     int isPending;                  // an aside that waits for the block it is placed in
     int isFixed;                    // it is placed in the window and does not scroll
-    int level, order;
+    int level;
     int isMarker, number;           // of a text: which one it is; -1: it is not to be copied
     const Clip *clip;               // or NULL
 } Item;                             // in the order they are drawn

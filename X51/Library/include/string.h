@@ -25,4 +25,11 @@ char *strpbrk(const char *text, const char *wanted);
 char *strdup(const char *text);
 char *strndup(const char *text, size_t limit);
 char *strerror(int error);
+#ifdef __clang__    // which writes out short copies where they are, but only if it is asked by these names
+#define memcpy(destination, source, count) __builtin_memcpy(destination, source, count)
+#define memmove(destination, source, count) __builtin_memmove(destination, source, count)
+#define memset(destination, value, count) __builtin_memset(destination, value, count)
+#define memcmp(left, right, count) __builtin_memcmp(left, right, count)
+#define strlen(text) __builtin_strlen(text)
+#endif
 #endif

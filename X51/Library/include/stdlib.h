@@ -21,6 +21,9 @@ void qsort(void *items, size_t count, size_t size, int (*compare)(const void *, 
 int rand(void);
 void srand(unsigned seed);
 int abs(int value);
+#ifdef __clang__
+#define abs(value) __builtin_abs(value)
+#endif
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int replaces);
 int unsetenv(const char *name);

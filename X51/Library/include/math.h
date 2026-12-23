@@ -19,6 +19,9 @@ static inline int isfinite(double x) { return x - x == 0; }
 static inline int signbit(double x) { union { double value; unsigned long bits; } number = { x }; return (int)(number.bits >> 63); }
 #endif
 double fabs(double x);
+#ifdef __clang__
+#define fabs(x) __builtin_fabs(x)     // one instruction
+#endif
 double copysign(double x, double sign);
 double floor(double x);
 double ceil(double x);

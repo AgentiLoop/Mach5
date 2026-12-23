@@ -189,6 +189,13 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(page.link(x: 9, y: 60), "cut")
         XCTAssertNil(page.link(x: 9, y: 160))
         XCTAssertEqual(page.page.height, 2100)
+        // But what has a higher level, or the same and comes later, is above what is fixed.
+        let levels = LaidOut("""
+            <body style='margin:0'><style>p{margin:0;width:50px;height:50px;position:absolute;top:0;background:#00ff00}.f{position:fixed;background:#0000ff}</style>
+            <p class=f style='left:0'></p><p style='left:0;z-index:5'></p><p class=f style='left:100px'></p><p style='left:100px'></p>
+            <p class=f style='left:200px;z-index:-1'></p><p style='left:200px'></p><p class=f style='left:300px;z-index:9'></p><p style='left:300px;z-index:7'></p>
+            """).picture(height: 100)
+        XCTAssertEqual([levels[600 * 20 + 9], levels[600 * 20 + 109], levels[600 * 20 + 209], levels[600 * 20 + 309]], [0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF0000FF])
     }
 
     func testWhatStyleSheetsPutIn() throws {

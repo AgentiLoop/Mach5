@@ -212,6 +212,7 @@ double strtod(const char *text, char **end) {
     return isNegative ? -value : value;
 }
 double atof(const char *text) { return strtod(text, NULL); }
+#undef abs
 int abs(int value) { return value < 0 ? -value : value; }
 
 static uint32_t randomState = 1;

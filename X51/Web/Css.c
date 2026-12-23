@@ -653,10 +653,9 @@ static void setEdgeWord(Edge *edge, const char *word, double fontSize) {
 static void setEdges(Edge *edges, int count, const char *value, double fontSize) {
     char *words[WORD_LIMIT];
     int wordCount = splitWords(value, words, 0);
-    for (int index = 0; index < count; index++) {
-        edges[index] = (Edge){ 3, 0, 0, 0 };
-        for (int word = 0; word < wordCount; word++) setEdgeWord(&edges[index], words[word], fontSize);
-    }
+    Edge edge = { 3, 0, 0, 0 };
+    for (int word = 0; word < wordCount; word++) setEdgeWord(&edge, words[word], fontSize);
+    for (int index = 0; index < count; index++) edges[index] = edge;
 }
 
 static void setEdgeWords(Edge *edges, const char *value, double fontSize) { // one thing of up to four sides

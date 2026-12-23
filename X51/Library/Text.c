@@ -5,6 +5,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+// Here they are made.
+#undef memcpy
+#undef memmove
+#undef memset
+#undef memcmp
+#undef strlen
 
 void *memcpy(void *destination, const void *source, size_t count) {
     uint8_t *to = destination;

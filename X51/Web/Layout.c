@@ -944,11 +944,26 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
 
 // MARK: - The page
 
-static int compareItems(const void *left, const void *right) {
-    const Item *one = left, *other = right;
-    if (one->isFixed != other->isFixed) return one->isFixed - other->isFixed;
+// In the order they are drawn: by their levels, and in one as they came. What stays in its place
+// is no exception. Only their places are sorted, as they are large.
+typedef struct { int level, index; } Rank;
+static int compareRanks(const void *left, const void *right) {
+    const Rank *one = left, *other = right;
     if (one->level != other->level) return one->level < other->level ? -1 : 1;
-    return one->order < other->order ? -1 : 1;
+    return one->index < other->index ? -1 : 1;
+}
+
+static void sortItems(Page *page) {
+    Rank *ranks = malloc((size_t)page->count * sizeof *ranks);
+    Item *items = malloc((size_t)page->count * sizeof *items);
+    if (ranks && items) {
+        for (int index = 0; index < page->count; index++) ranks[index] = (Rank){ page->items[index].level, index };
+        qsort(ranks, (size_t)page->count, sizeof *ranks, compareRanks);
+        for (int index = 0; index < page->count; index++) items[index] = page->items[ranks[index].index];
+        free(page->items);
+        page->items = items;
+    } else free(items);
+    free(ranks);
 }
 
 // What of the page an item can be seen in: the part all elements around it that cut off what is in them leave.
@@ -1071,15 +1086,14 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     for (int index = 0; index < layout.count; index++) {
         Item *item = &layout.items[index];
         double bottom = item->y + (item->kind == ItemText ? descentOf(&item->style->font) : item->height), right = item->x + item->width;
-        item->order = index;
         if (item->kind == ItemText) item->number = item->isMarker ? -1 : textCount++;
-        isLayered |= item->level != 0 || item->isFixed;
+        isLayered |= item->level != 0;
         if (item->style->isHidden || item->isFixed || item->kind > ItemText) continue;
         if (item->clip) { if (bottom > item->clip->bottom) bottom = item->clip->bottom; if (right > item->clip->right) right = item->clip->right; }
         if (bottom > result->height) result->height = bottom;
         if (right > result->width) result->width = right;
     }
-    if (isLayered) qsort(result->items, (size_t)result->count, sizeof *result->items, compareItems);
+    if (isLayered) sortItems(result);
 }
 
 void freePage(Page *result) { free(result->items); memset(result, 0, sizeof *result); }
