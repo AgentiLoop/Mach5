@@ -624,10 +624,10 @@ final class WebEngineTests: DesktopTestCase {
     func testTextIsAsWideAsInOtherBrowsers() throws {
         let text = "The quick brown fox jumps over the lazy dog 0123456789"
         withFonts {
-            for (family, weight, width, height) in [("Helvetica", 400, 410.0, 18.0), ("Helvetica", 700, 435.7, 18), ("Times", 400, 376.4, 18), ("Georgia", 400, 406.3, 19), ("Georgia", 700, 468.9, 19), ("monospace", 400, 518.5, 18), ("system-ui", 400, 421.0, 19), ("system-ui", 700, 447.8, 19)] {
+            for (family, weight, width, height) in [("Helvetica", 400, 410.0, 18.0), ("Helvetica", 700, 435.7, 18), ("Times", 400, 376.4, 18), ("Georgia", 400, 406.3, 19), ("Georgia", 700, 468.9, 19), ("monospace", 400, 518.5, 18), ("system-ui", 400, 421.0, 18), ("system-ui", 700, 447.8, 18)] {
                 var font = FontChoice(size: 16, weight: Int32(weight), isItalic: 0, family: familyNumber(family), scale: 0)
                 XCTAssertEqual(widthOfText(&font, 0, text, Int32(text.utf8.count)), width, accuracy: 2.5, "\(family) \(weight)")
-                XCTAssertEqual(ascentOf(&font) + descentOf(&font) + lineGapOf(&font), height, family)
+                XCTAssertEqual(usualLineHeight(&font), height, family)
             }
         }
     }

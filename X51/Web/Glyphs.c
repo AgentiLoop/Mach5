@@ -214,7 +214,7 @@ static const struct { const char *name; int isVariable, hasItalic; } files[FileC
 // The families other computers have, and what is used for them. Lines are as high as they are there.
 // isEven: any weight there is; otherwise only normal and bold.
 static const struct { const char *names; int file; double ascent, descent, gap, width; int isRaised, isEven; const Widths *widths; } families[] = {
-    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.967, 0.222, 0, 1, 0, 1, systemWidths[0] },
+    { "system-ui -apple-system blinkmacsystemfont ui-sans-serif", FileInter, 0.9668, 0.2109, 0, 1, 0, 1, systemWidths[0] },
     { "helvetica sans-serif", FileArimo, 0.77, 0.23, 0, 1, 1, 0, NULL },
     { "helvetica neue", FileArimo, 0.952, 0.213, 0.028, 1, 0, 1, neueWidths },
     { "arial", FileArimo, 0.905, 0.212, 0.033, 1, 0, 0, NULL },
@@ -418,25 +418,15 @@ static FaceSet *setFor(const FontChoice *choice) {
     return set;
 }
 
-// How far the letters of a font reach above their line. Those of the system's are cut a little differently in each size.
-static double exactAscent(const FaceSet *set, double size) {
-    static const struct { double size, ascent; } known[] = { { 10, 0.977 }, { 12, 1.003 }, { 15, 0.977 }, { 16, 0.941 }, { 18, 0.961 }, { 20, 0.9525 }, { 32, 0.9715 }, { 48, 0.961 } };
-    if (set->ascent != 0.967) return set->ascent * size;
-    int next = 1;
-    while (next < 7 && known[next].size < size) next++;
-    double part = (size - known[next - 1].size) / (known[next].size - known[next - 1].size);
-    part = part < 0 ? 0 : part > 1 ? 1 : part;
-    return (known[next - 1].ascent * (1 - part) + known[next].ascent * part) * size;
-}
-
+// How far the letters of a font reach above and below their line. Lines that are as high as usual are
+// so high as both and the gap are in whole points; everything else is exact.
 double ascentOf(const FontChoice *font) {
     const FaceSet *set = setFor(font);
-    double ascent = floor(exactAscent(set, font->size) + 0.5);
-    return set->isRaised ? ascent + floor((ascent + floor(set->descent * font->size + 0.5)) * 0.15 + 0.5) : ascent;
+    double ascent = set->ascent * font->size;
+    return set->isRaised ? ascent + floor((floor(ascent + 0.5) + floor(set->descent * font->size + 0.5)) * 0.15 + 0.5) : ascent;
 }
-// How much lower the line letters stand on is than whole points say.
-double fineAscent(const FontChoice *font) { const FaceSet *set = setFor(font); double ascent = exactAscent(set, font->size); return ascent - floor(ascent + 0.5); }
-double descentOf(const FontChoice *font) { return floor(setFor(font)->descent * font->size + 0.5); }
+double descentOf(const FontChoice *font) { return setFor(font)->descent * font->size; }
+double usualLineHeight(const FontChoice *font) { return floor(ascentOf(font) + 0.5) + floor(descentOf(font) + 0.5) + floor(setFor(font)->gap * font->size + 0.5); }
 
 // Pictures are larger beside small letters, as elsewhere: how wide one is, in parts of the size.
 static double pictureWidth(const Face *face, double size) {
@@ -446,20 +436,20 @@ static double pictureWidth(const Face *face, double size) {
 }
 static double drawnSize(const Face *face, double size) { return face->file == FileEmoji ? size * pictureWidth(face, size) / 1.2451 : size; }
 
-// How far a text reaches above and below its line, with letters of other fonts than its own in it.
+// How far letters of other fonts than its own in a text reach above and below its line, or 0.
 void reachOfText(const FontChoice *font, const char *text, int length, double *above, double *below) {
     const char *start = text, *end = text + length;
-    *above = ascentOf(font);
-    *below = descentOf(font);
+    *above = *below = 0;
     while (text < end && (unsigned char)*text < 0xD8) text++;
+    int isSystem = setFor(font)->faces[0].widths == systemWidths[0];      // whose lines stay as high as they are
     if (text == end) return;
     for (text = start; text < end;) {
         Letter letter;
         double up = 0, down = 0;
         nextLetter(font, start, &text, end, &letter);
-        if (!letter.face) continue;
+        if (!letter.face || (isSystem && letter.face->file != FileArabic)) continue;
         if (letter.face->file == FileEmoji) { double wide = pictureWidth(letter.face, font->size); up = 0.97 * wide; down = 0.3 * wide; }
-        else if (letter.face->file == FileArabic) { up = 0.968; down = 0.4; }
+        else if (letter.face->file == FileArabic) { up = 0.968; down = isSystem ? 0.28 : 0.4; }
         else if (letter.face->file == FileChinese) { int isSign = letter.character >= 0x3400; up = isSign ? 1.06 : 1.12; down = isSign ? 0.34 : 0.38; }
         else continue;
         up = floor(up * font->size + 0.5); down = floor(down * font->size + 0.5);
@@ -468,7 +458,6 @@ void reachOfText(const FontChoice *font, const char *text, int length, double *a
     }
 }
 
-double lineGapOf(const FontChoice *font) { return floor(setFor(font)->gap * font->size + 0.5); }
 int isFixedFont(const FontChoice *font) { return setFor(font)->isFixed; }
 
 // MARK: - Which glyph it is

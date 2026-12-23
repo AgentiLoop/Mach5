@@ -121,7 +121,7 @@ double edgesOf(const Style *style, int first, int second, double room) { return 
 double marginsOf(const Style *style, int first, int second, double room) { return pixelsOf(style->margin[first], room) + pixelsOf(style->margin[second], room); }
 
 static double lineHeightOf(const Style *style) {
-    if (style->lineHeight.isAuto) return ascentOf(&style->font) + descentOf(&style->font) + lineGapOf(&style->font);
+    if (style->lineHeight.isAuto) return usualLineHeight(&style->font);
     return style->lineHeight.pixels + style->lineHeight.percent * style->font.size / 100;
 }
 
@@ -179,8 +179,8 @@ static void startLine(Container *container) {
 // How far above and below the baseline of a line something in it reaches.
 static void reachOf(const Style *style, double *above, double *below) {
     double ascent = ascentOf(&style->font), descent = descentOf(&style->font), more = (lineHeightOf(style) - ascent - descent) / 2;
-    *above = ascent + more;
-    *below = descent + more;
+    *above = floor((ascent + more) * 64) / 64;      // other browsers count in these parts, which adds up over a long page
+    *below = floor((descent + more) * 64) / 64;
 }
 
 static double riseOf(const Style *style, const Style *around) { // of small letters above or below the others
@@ -342,7 +342,7 @@ static void finishLine(Container *container) {
             continue;
         }
         item->x += left;
-        if (item->kind == ItemText) { item->y = baseline - rise + fineAscent(&item->style->font); continue; }
+        if (item->kind == ItemText) { item->y = baseline - rise; continue; }
         const Style *style = item->style;
         double ascent = ascentOf(&style->font) + edgeAndPadding(style, SideTop, container->width);
         item->y = baseline - rise - ascent;
