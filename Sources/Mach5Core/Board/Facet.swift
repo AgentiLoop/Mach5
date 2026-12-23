@@ -11,6 +11,8 @@ public final class Facet: RegisterDevice {
     public var isEnabled = true
     /// For reports: draws done so far, and commands that made no sense or could not be done.
     public private(set) var drawCount = 0, failureCount = 0
+    /// How often the guest had it do something, and the seconds of this Mac it waited for that.
+    public private(set) var runCount = 0, secondsWaited = 0.0
 
     private let bus: MemoryBus
     private lazy var renderer: FacetRenderer? = FacetRenderer()
@@ -42,6 +44,8 @@ public final class Facet: RegisterDevice {
 
     private func run(_ number: UInt32) {
         failed = 1
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { runCount += 1; secondsWaited += ProcessInfo.processInfo.systemUptime - started }
         guard number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
               commandBytes <= byteCount, address + byteCount <= bus.ramSize else { failureCount += 1; return }
         let context = contexts[number] ?? FacetContext(renderer)
