@@ -7,7 +7,7 @@ final class Keystone: RegisterDevice {
     static let powerOffRequest: UInt32 = 0x4F46_4621     // 'OFF!'
     static let restartRequest: UInt32 = 0x5253_4554      // 'RSET'
 
-    private let memorySize: UInt32, timeBaseFrequency: UInt32, coreFrequency: UInt32
+    private let memorySize: UInt32, timeBaseFrequency: UInt32, coreMegahertz: UInt32
     /// The clock on the wall, as seconds since the start of 1970 read off the same wall: the
     /// machine knows no time zones.
     public static func localSeconds() -> UInt32 {
@@ -19,9 +19,9 @@ final class Keystone: RegisterDevice {
     private(set) var powerOffRequested = false
     var restartRequested = false
 
-    /// `coreFrequency` is 0 when nobody can tell.
-    init(memorySize: Int, timeBaseFrequency: Int, coreFrequency: Int) {
-        self.memorySize = UInt32(memorySize); self.timeBaseFrequency = UInt32(timeBaseFrequency); self.coreFrequency = UInt32(coreFrequency)
+    /// `coreMegahertz` is 0 when nobody can tell.
+    init(memorySize: Int, timeBaseFrequency: Int, coreMegahertz: Int) {
+        self.memorySize = UInt32(memorySize); self.timeBaseFrequency = UInt32(timeBaseFrequency); self.coreMegahertz = UInt32(coreMegahertz)
     }
 
     func reset() { powerOffRequested = false; restartRequested = false }
@@ -32,7 +32,7 @@ final class Keystone: RegisterDevice {
         case 0x04: return Self.hardwareRevision
         case 0x08: return memorySize
         case 0x0C: return timeBaseFrequency
-        case 0x10: return coreFrequency
+        case 0x10: return coreMegahertz
         case 0x14: return wallClockSeconds()
         default: return 0
         }

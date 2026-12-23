@@ -133,7 +133,7 @@ static StrataNode findIn(const StrataNode *directory, const char *name) {
 }
 
 void bootMain(void) {
-    uint32_t megahertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_HERTZ) / 1000000;
+    uint32_t megahertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_MEGAHERTZ);
     printText("\nMach5 " PROCESSOR_NAME ", ");
     if (megahertz) { printNumber(megahertz); printText(" MHz, "); }
     printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE) >> 20);

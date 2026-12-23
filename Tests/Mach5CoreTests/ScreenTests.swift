@@ -209,7 +209,7 @@ final class ScreenTests: DesktopTestCase {
         func choose(_ x: Int, _ y: Int) throws { try click((settings.x + x, settings.y + 32 + y), computer) }
         try showPage(.sound, of: settings, computer)
         for (number, name) in ["Bell", "Drop", "Chirp", "Knock", "Chime", "Horn"].enumerated() {
-            try choose(20 + number % 3 * 164 + 60, 132 + number / 3 * 36 + 14)
+            try choose(20 + number % 3 * 191 + 60, 132 + number / 3 * 36 + 14)
             try expect("Beep" + name)
         }
         // Half the volume is a quarter of the samples.

@@ -218,7 +218,10 @@ static void drawMenu(const Surface *surface) {
 
 static void drawLabel(const Surface *surface, const Item *item, int centerX, int bottom) {
     const char *label = item->serial ? item->title : item->name;
+    label = fittedText(&boldFont, label, surface->width - 40);
     int width = textWidth(&boldFont, label) + 24, height = 26, left = centerX - width / 2, top = bottom - height;
+    if (left + width > surface->width - 8) left = surface->width - 8 - width;
+    if (left < 8) left = 8;
     fill(surface, left, top, width, height, 0xF00B111A)->cornerRadius = 13;
     drawGradient(surface, left + 1, top + 1, width - 2, height - 2, 0xFF3D4D67, 0xFF243046)->cornerRadius = 12;
     drawText(&boldFont, surface, left + 12, top + (height - boldFont.cellHeight) / 2, label, COLOR_INK);

@@ -1179,10 +1179,68 @@ static char *history[HISTORY_LIMIT];
 static int historyCount;
 static struct X51TerminalSettings usualSettings;
 
-static void remember(const char *line) {
-    if (!*line || (historyCount && strcmp(history[historyCount - 1], line) == 0)) return;
+static int remember(const char *line) {
+    if (!*line || (historyCount && strcmp(history[historyCount - 1], line) == 0)) return 0;
     if (historyCount == HISTORY_LIMIT) { free(history[0]); memmove(history, history + 1, (HISTORY_LIMIT - 1) * sizeof history[0]); historyCount--; }
     history[historyCount++] = copyOf(line);
+    return 1;
+}
+
+// The lines typed are kept in .sh_history in the user's home, for every later shell. The
+// console's shell is the superuser's, in the same home, and keeps none.
+static char historyPath[X51_LONGEST_PATH];
+
+static void loadHistory(void) {
+    const char *home = variableValue("HOME");
+    if (!home || getuid() == 0 || snprintf(historyPath, sizeof historyPath, "%s/.sh_history", home) >= (int)sizeof historyPath - 4) { historyPath[0] = 0; return; }
+    FILE *file = fopen(historyPath, "r");
+    if (!file) return;
+    char *line = NULL;
+    size_t capacity = 0;
+    long length, lineCount = 0;
+    for (; (length = getline(&line, &capacity, file)) > 0; lineCount++) {
+        if (line[length - 1] == '\n') line[length - 1] = 0;
+        remember(line);
+    }
+    free(line);
+    int hasFailed = ferror(file);
+    fclose(file);
+    if (hasFailed || lineCount < 5 * HISTORY_LIMIT) return;
+    // It has grown long: only what is remembered stays.
+    char newPath[X51_LONGEST_PATH];
+    snprintf(newPath, sizeof newPath, "%s.new", historyPath);
+    int descriptor = open(newPath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    file = descriptor < 0 ? NULL : fdopen(descriptor, "w");
+    if (!file) return;
+    for (int index = 0; index < historyCount; index++) fprintf(file, "%s\n", history[index]);
+    hasFailed = ferror(file);
+    if (fclose(file) != 0 || hasFailed) unlink(newPath); else rename(newPath, historyPath);
+}
+
+static void keepLine(const char *line) {
+    if (!remember(line) || !historyPath[0]) return;
+    int descriptor = open(historyPath, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (descriptor < 0) return;
+    TextBuffer text = { 0 };
+    appendText(&text, line);
+    appendCharacter(&text, '\n');
+    write(descriptor, text.text, text.length);      // at once: other shells add to it too
+    close(descriptor);
+    free(text.text);
+}
+
+// Terminal starts its next shell in the directory it finds in this file.
+static char *directoryFile;
+
+static void keepDirectory(void) {
+    static char kept[X51_LONGEST_PATH];
+    char path[X51_LONGEST_PATH];
+    if (!directoryFile || !getcwd(path, sizeof path) || strcmp(path, kept) == 0) return;
+    int descriptor = open(directoryFile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor < 0) return;
+    write(descriptor, path, strlen(path));
+    close(descriptor);
+    strcpy(kept, path);
 }
 
 typedef struct { char text[1024]; int length, cursor; const char *prompt; } EditedLine;
@@ -1352,12 +1410,16 @@ static int runInteractively(void) {
     isInteractive = 1;
     signal(SIGINT, noteInterruption);
     signal(SIGQUIT, SIG_IGN);
+    loadHistory();
+    const char *file = getenv("X51_DIRECTORY_FILE");
+    if (file) { directoryFile = copyOf(file); unsetenv("X51_DIRECTORY_FILE"); }     // not for shells started from this one
     for (;;) {
         wasInterrupted = 0;
+        keepDirectory();
         if (text.length) strcpy(prompt, "> "); else makePrompt(prompt, sizeof prompt);
         char *line = editLine(prompt);
         if (!line) { if (text.length) { text.length = 0; continue; } break; }
-        remember(line);
+        keepLine(line);
         appendText(&text, line);
         appendCharacter(&text, '\n');
         // Try it: if it stops in the middle of something, ask for the rest.

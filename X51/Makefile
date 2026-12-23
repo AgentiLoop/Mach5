@@ -63,9 +63,20 @@ $(BUILD)/buildfont: Tools/buildfont.c
 $(BUILD)/buildicons: Tools/buildicons.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@
-$(BUILD)/Icons/Program: $(BUILD)/buildicons
+$(BUILD)/buildemblem: Tools/buildemblem.c
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -Wall -Wextra $< -framework ImageIO -framework CoreGraphics -framework CoreFoundation -o $@
+$(BUILD)/Icons/Program: $(BUILD)/buildicons $(BUILD)/buildemblem
 	@rm -rf $(@D) && mkdir -p $(@D)
+	$(BUILD)/buildemblem $(@D)/X51 64 47
+	$(BUILD)/buildemblem $(@D)/X512x 128 47
 	$< $(@D)
+# The Mac app's icon, in every size the Mac shows it.
+$(BUILD)/Mach5.icns: $(BUILD)/buildemblem
+	@rm -rf $(BUILD)/Mach5.iconset && mkdir -p $(BUILD)/Mach5.iconset
+	for size in 16 32 128 256 512; do $< $(BUILD)/Mach5.iconset/icon_$${size}x$$size.png $$size 98 && \
+	    $< $(BUILD)/Mach5.iconset/icon_$${size}x$$size@2x.png $$((size * 2)) 98 || exit 1; done
+	/usr/bin/iconutil -c icns $(BUILD)/Mach5.iconset -o $@
 $(BUILD)/buildsounds: Tools/buildsounds.c
 	@mkdir -p $(@D)
 	/usr/bin/clang -O2 -Wall -Wextra $< -o $@

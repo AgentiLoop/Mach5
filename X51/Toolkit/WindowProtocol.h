@@ -1,5 +1,5 @@
 // What programs and the window server say to each other over the port "windows". Every
-// message is 64 bytes, which divides a pipe's size, so a message is written whole or not at
+// message is 256 bytes, which divides a pipe's size, so a message is written whole or not at
 // all. A window's contents are a share both sides map: the program draws, says what changed,
 // and draws again once the server has answered WindowShown.
 #ifndef WINDOW_PROTOCOL_H
@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #define WINDOW_PORT "windows"
-#define WINDOW_LONGEST_TITLE 31
+#define WINDOW_LONGEST_TITLE 223
 
 // Places and sizes are in points. A picture has 1 or 2 pixels to a point each way, its scale;
 // where a message names a picture's share, the high half of `height` is the scale.
@@ -98,9 +98,9 @@ struct WindowMessage {
     int32_t x, y, width, height;
     char text[WINDOW_LONGEST_TITLE + 1];
 };
-_Static_assert(sizeof(struct WindowMessage) == 64, "message size");
+_Static_assert(sizeof(struct WindowMessage) == 256, "message size");
 
 struct WindowCover { int16_t x, y, width, height; };
-#define WINDOW_COVER_LIMIT 4    // as many as `text` holds; the last one spans all there are beyond that
+#define WINDOW_COVER_LIMIT 4    // the last one spans all there are beyond that
 
 #endif
