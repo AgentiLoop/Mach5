@@ -18,7 +18,8 @@ void loadSystemSettings(void) {
     systemSettings.backdrop = settingNumber("backdrop", 0, 0, BACKDROP_COUNT - 1);
     systemSettings.snapReach = settingNumber("snapReach", 14, 0, 60);
     systemSettings.hasLargeText = settingNumber("hasLargeText", 0, 0, 1);
-    systemSettings.iconTextSize = settingNumber("iconTextSize", 0, 0, 2);
+    systemSettings.iconTextSize = settingNumber("iconTextSize", 0, -1, 2);
+    systemSettings.iconNameWidth = settingNumber("iconNameWidth", 0, 0, 2);
     systemSettings.hasMovement = settingNumber("hasMovement", 1, 0, 1);
     systemSettings.dockOrder = settingNumber("dockOrder", settingNumber("dockIsByName", DockByUse, DockByUse, DockByName), DockByUse, DockByYou); // the older name knew two
     systemSettings.dockIconSize = settingNumber("dockIconSize", DOCK_USUAL_ICON, DOCK_SMALLEST_ICON, DOCK_LARGEST_ICON);

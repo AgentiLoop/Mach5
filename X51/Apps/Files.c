@@ -19,8 +19,7 @@
 #define LAYERS_PATH "/" X51_LAYERS_DIRECTORY
 #define VERSIONS_PATH "/" X51_VERSIONS_DIRECTORY
 
-#define TILE_WIDTH 96
-#define TILE_HEIGHT 100
+#define TILE_HEIGHT 100         // with a name of up to two lines; each further line adds to it
 #define ICON_SIZE 52
 #define ICON_TOP 6
 #define LABEL_TOP 60
@@ -30,6 +29,12 @@
 #define AUTOMATIC_GAP 8         // icons nobody has placed stand apart, so that they are not joined
 
 #define HEADER_HEIGHT 38
+#define PATH_LEFT 150           // in the header, after its buttons
+#define LIST_HEAD 22            // what the columns of a list are, below the header
+#define ROW_NAME 32             // where the name begins in a row, after a small icon
+#define ROW_ICON 18
+#define ROW_END 24              // for the arrow of a folder
+#define LINE_LIMIT NAME_SIZE
 #define STRIP_HEIGHT 48         // the line of layers along the bottom
 #define CONTENT_MARGIN 10
 #define APPEAR_MILLISECONDS 170
@@ -37,8 +42,9 @@
 
 #define BASKET_ENTRY "Basket/"  // its name among the entries, which no file can have
 
-static Font fineFont, middleFont;
-static const Font *nameFont = &smallFont;   // for the names under icons
+static Font tinyFont, fineFont, middleFont;
+static const Font *nameFont = &smallFont;   // for the names of files
+static int tileWidth = 96;                  // of an icon with its name
 
 typedef enum { SameAsNow, ChangedSince, GoneSince } Difference;
 
@@ -46,7 +52,8 @@ typedef struct {
     char name[NAME_SIZE];
     uint32_t kind, node, size, modifiedTime, permissions;
     int isBasket;               // the basket, which stands on the desktop
-    int x, y;                   // its tile's corner
+    int x, y;                   // its tile's corner, or its row's
+    int width, height, lineCount;   // of the tile or row; how many lines the name has
     double shownX, shownY;      // on the way there
     uint32_t appearStart;       // 0: fully there
     int isSelected, isCarried;
@@ -56,7 +63,18 @@ typedef struct {
     Rectangle drawnFrame;
 } Entry;
 
-typedef struct { int x, y; } Place;
+typedef struct { int x, y, height; } Place;
+
+typedef enum { ShowIcons, ShowList, ShowColumns } Shape;   // how a folder window shows what is in it
+
+// A folder on the way to the one a window shows: a column to the left of it.
+typedef struct {
+    char path[PATH_SIZE];       // whole, with the layer
+    Entry *entries;             // the next one on the way is selected
+    int count;
+    int left, width, height;    // the height of all its rows
+    int scroll, isNew;
+} Trail;
 #define GHOST_LIMIT 48
 
 typedef struct View {
@@ -69,7 +87,17 @@ typedef struct View {
     int count;
     double scroll;
     int wantedScroll;
-    Button *upButton;
+    int contentHeight;
+    Button *shapeButtons[3];
+
+    Shape shape;
+    Trail *trails;              // as columns: the folders above this one, from the topmost
+    int trailCount, firstTrail; // the ones before have no room
+    int left;                   // where this folder's own column begins
+    char scrolledPath[PATH_SIZE];   // how far down the folder shown before was
+    int scrolledTo;
+    int pointerX, pointerY;
+    uint32_t openedTime;        // a folder, by a click
 
     // The held button.
     enum { HoldNothing, HoldEntry, HoldGroup, HoldBand, HoldKnob } hold;
@@ -78,6 +106,7 @@ typedef struct View {
     int holdX, holdY, bandX, bandY, isDoubleClick;
 
     char hoverName[NAME_SIZE];  // the folder something is held over
+    int hoverColumn;            // the trail it is in, or -1
     Place ghosts[GHOST_LIMIT];  // where it would go on the desktop
     int ghostCount;
 
@@ -110,6 +139,9 @@ static Look *allLooks;
 static char home[PATH_SIZE], basket[PATH_SIZE];
 static int basketIsFull;
 static uint32_t lastChangeCount;
+static Shape usualShape;        // of the next window: as the last one was made
+static enum { SortByName, SortByTime, SortBySize, SortByKind } sortOrder;   // of lists
+static int sortsBackward;
 static struct X51LayerInformation layers[10];
 static int layerCount;
 
@@ -199,36 +231,81 @@ static const Surface *iconFor(const char *directory, const Entry *entry) {
     return findIcon(entry->kind == X51KindFile && entry->permissions & 0111 ? "Program" : "Document");
 }
 
+// MARK: - Names, which are always whole
+
+static int letterWidth(char letter) { char text[2] = { letter, 0 }; return textWidth(nameFont, text); }
+
+// Where each line of a name begins if none is wider than `width`, and after them its end; how many there are.
+static int wrapName(const char *name, int width, int starts[LINE_LIMIT + 1]) {
+    int count = 0, at = 0;
+    do {
+        int end = at, breakAt = 0, used = 0;
+        starts[count++] = at;
+        for (; name[end]; end++) {
+            used += letterWidth(name[end]);
+            if (used > width && end > at) break;
+            if (end > at && (name[end] == ' ' || name[end] == '-' || name[end] == '.' || name[end] == '_')) breakAt = end + (name[end] != '.');
+        }
+        at = name[end] && breakAt > at && breakAt - at >= (end - at) / 2 ? breakAt : end;
+    } while (name[at]);
+    starts[count] = at;
+    return count;
+}
+
+// One of these lines, without the space it was broken at.
+static void lineOfName(const char *name, const int *starts, int line, char text[NAME_SIZE]) {
+    int length = starts[line + 1] - starts[line];
+    if (length > 1 && name[starts[line + 1]] && name[starts[line + 1] - 1] == ' ') length--;
+    snprintf(text, NAME_SIZE, "%.*s", length, name + starts[line]);
+}
+
+static const char *labelOf(const Entry *entry) { return entry->isBasket ? "Basket" : entry->name; }
+
+// Of the tile for an icon of that name.
+static int tileHeight(const char *name) {
+    int starts[LINE_LIMIT + 1], count = wrapName(name, tileWidth - 10, starts);
+    return TILE_HEIGHT + (count > 2 ? (count - 2) * LINE_SPACING : 0);
+}
+
+static void measureTile(Entry *entry) {
+    int starts[LINE_LIMIT + 1];
+    entry->lineCount = wrapName(labelOf(entry), tileWidth - 10, starts);
+    entry->width = tileWidth;
+    entry->height = tileHeight(labelOf(entry));
+}
+
 // MARK: - The desktop's places
 
-static int areaWidth(void) { return desktop->window->width - TILE_WIDTH; }
-static int areaHeight(void) { return desktop->window->height - TILE_HEIGHT; }
+static int areaWidth(void) { return desktop->window->width - tileWidth; }
+static int areaHeight(int height) { return desktop->window->height - height; }     // for a tile of that height
 static int limited(int value, int least, int most) { return value > most ? most : value < least ? least : value; }
 
-static int tilesOverlap(int x, int y, int otherX, int otherY) { return abs(x - otherX) < TILE_WIDTH && abs(y - otherY) < TILE_HEIGHT; }
+static int tilesOverlap(Place place, int x, int y, int height) { return abs(place.x - x) < tileWidth && place.y < y + height && y < place.y + place.height; }
 
 // An icon that stays where it is while others are carried.
 static int isObstacle(const Entry *entry, const Entry *placed) { return entry != placed && !entry->isCarried; }
 
-static int isFree(int x, int y, const Entry *placed, const Place *others, int otherCount) {
+static int isFree(Place place, const Entry *placed, const Place *others, int otherCount) {
     for (int index = 0; index < desktop->count; index++) {
         const Entry *entry = &desktop->entries[index];
-        if (isObstacle(entry, placed) && tilesOverlap(x, y, entry->x, entry->y)) return 0;
+        if (isObstacle(entry, placed) && tilesOverlap(place, entry->x, entry->y, entry->height)) return 0;
     }
-    for (int index = 0; index < otherCount; index++) if (tilesOverlap(x, y, others[index].x, others[index].y)) return 0;
+    for (int index = 0; index < otherCount; index++) if (tilesOverlap(place, others[index].x, others[index].y, others[index].height)) return 0;
     return 1;
 }
+
+static int isInArea(Place place) { return place.x >= 0 && place.y >= 0 && place.x <= areaWidth() && place.y <= areaHeight(place.height); }
 
 // The free place nearest to `place`; it stays as it is if there is none.
 static Place nearestFree(Place place, const Entry *placed, const Place *others, int otherCount) {
     place.x = limited(place.x, 0, areaWidth());
-    place.y = limited(place.y, 0, areaHeight());
-    if (isFree(place.x, place.y, placed, others, otherCount)) return place;
-    Place best = place;
+    place.y = limited(place.y, 0, areaHeight(place.height));
+    if (isFree(place, placed, others, otherCount)) return place;
+    Place best = place, tried = place;
     int bestDistance = 0x7FFFFFFF;
-    for (int y = 0; y <= areaHeight(); y += 10) for (int x = 0; x <= areaWidth(); x += 12) {
-        int distance = (x - place.x) * (x - place.x) + (y - place.y) * (y - place.y);
-        if (distance < bestDistance && isFree(x, y, placed, others, otherCount)) { bestDistance = distance; best = (Place){ x, y }; }
+    for (tried.y = 0; tried.y <= areaHeight(place.height); tried.y += 10) for (tried.x = 0; tried.x <= areaWidth(); tried.x += 12) {
+        int distance = (tried.x - place.x) * (tried.x - place.x) + (tried.y - place.y) * (tried.y - place.y);
+        if (distance < bestDistance && isFree(tried, placed, others, otherCount)) { bestDistance = distance; best = tried; }
     }
     return best;
 }
@@ -240,14 +317,14 @@ static void snapPlaces(Place *places, int count) {
     for (int moved = 0; moved < count; moved++) for (int index = 0; index < desktop->count; index++) {
         const Entry *entry = &desktop->entries[index];
         if (!isObstacle(entry, NULL)) continue;
-        static const Place sides[4] = { { TILE_WIDTH, 0 }, { -TILE_WIDTH, 0 }, { 0, TILE_HEIGHT }, { 0, -TILE_HEIGHT } };
+        const int sides[4][2] = { { tileWidth, 0 }, { -tileWidth, 0 }, { 0, entry->height }, { 0, -places[moved].height } };
         for (int side = 0; side < 4; side++) {
-            int moveX = entry->x + sides[side].x - places[moved].x, moveY = entry->y + sides[side].y - places[moved].y, distance = abs(moveX) + abs(moveY);
+            int moveX = entry->x + sides[side][0] - places[moved].x, moveY = entry->y + sides[side][1] - places[moved].y, distance = abs(moveX) + abs(moveY);
             if (abs(moveX) > SNAP_REACH || abs(moveY) > SNAP_REACH || distance >= bestDistance) continue;
             int fits = 1;
             for (int other = 0; other < count && fits; other++) {
-                int x = places[other].x + moveX, y = places[other].y + moveY;
-                fits = x >= 0 && y >= 0 && x <= areaWidth() && y <= areaHeight() && isFree(x, y, NULL, NULL, 0);
+                Place place = { places[other].x + moveX, places[other].y + moveY, places[other].height };
+                fits = isInArea(place) && isFree(place, NULL, NULL, 0);
             }
             if (fits) { bestDistance = distance; bestX = moveX; bestY = moveY; }
         }
@@ -260,10 +337,10 @@ static void snapPlaces(Place *places, int count) {
 }
 
 static int areJoined(const Entry *a, const Entry *b) {
-    return (a->y == b->y && abs(a->x - b->x) == TILE_WIDTH) || (a->x == b->x && abs(a->y - b->y) == TILE_HEIGHT);
+    return (a->y == b->y && abs(a->x - b->x) == tileWidth) || (a->x == b->x && (a->y + a->height == b->y || b->y + b->height == a->y));
 }
 
-static Place basketCorner(void) { return (Place){ areaWidth() - 16, areaHeight() - 16 }; }
+static Place basketCorner(void) { return (Place){ areaWidth() - 16, areaHeight(TILE_HEIGHT) - 16, TILE_HEIGHT }; }
 
 static void savePlace(const Entry *entry) {
     char text[32], path[PATH_SIZE];
@@ -290,20 +367,20 @@ static int loadPlace(const Entry *entry, Place *place) {
     if (length <= 0) return 0;
     place->x = (int)strtol(text, &end, 10);
     place->y = (int)strtol(end, NULL, 10);
+    place->height = entry->height;
     return 1;
 }
 
-static int isInArea(Place place) { return place.x >= 0 && place.y >= 0 && place.x <= areaWidth() && place.y <= areaHeight(); }
-
 // Gives an icon its place: where it was put, or the first gap at the left. One put where the
-// screen does not reach is shown in it for now and keeps its place for a larger one.
-static void placeEntry(Entry *entry) {
+// screen does not reach is shown in it for now and keeps its place for a larger one, and so
+// does one that has to make room, unless `keeps`.
+static void placeEntry(Entry *entry, int keeps) {
     Place place;
     if (loadPlace(entry, &place)) {
         Place found = nearestFree(place, entry, NULL, 0);
         entry->x = found.x;
         entry->y = found.y;
-        if (isInArea(place) && (found.x != place.x || found.y != place.y)) savePlace(entry);
+        if (keeps && isInArea(place) && (found.x != place.x || found.y != place.y)) savePlace(entry);
         return;
     }
     if (entry->isBasket) { // in the corner, until it is put elsewhere
@@ -314,10 +391,9 @@ static void placeEntry(Entry *entry) {
     }
     entry->x = 20;
     entry->y = ICONS_TOP;
-    for (int column = 0, isPlaced = 0; column < 11 && !isPlaced; column++) {
-        for (int y = ICONS_TOP; y <= areaHeight() - 20 && !isPlaced; y += TILE_HEIGHT + AUTOMATIC_GAP) {
-            int x = 20 + column * (TILE_WIDTH + AUTOMATIC_GAP);
-            if (isFree(x, y, entry, NULL, 0)) { entry->x = x; entry->y = y; isPlaced = 1; }
+    for (int x = 20, isPlaced = 0; x <= areaWidth() && !isPlaced; x += tileWidth + AUTOMATIC_GAP) {
+        for (int y = ICONS_TOP; y <= areaHeight(entry->height) - 20 && !isPlaced; y += 4) {
+            if (isFree((Place){ x, y - AUTOMATIC_GAP, entry->height + 2 * AUTOMATIC_GAP }, entry, NULL, 0)) { entry->x = x; entry->y = y; isPlaced = 1; }
         }
     }
     savePlace(entry);
@@ -325,25 +401,30 @@ static void placeEntry(Entry *entry) {
 
 // Places the icons that have shownX below 0: first those whose place is on the screen, so
 // that the others go around them.
-static void placeNewEntries(View *view) {
-    for (int index = 0; index < view->count; index++) if (view->entries[index].shownX < 0) view->entries[index].x = view->entries[index].y = -4 * TILE_WIDTH;
+static void placeNewEntries(View *view, int keeps) {
+    for (int index = 0; index < view->count; index++) if (view->entries[index].shownX < 0) view->entries[index].x = view->entries[index].y = -4 * tileWidth;
     for (int isSecondTime = 0; isSecondTime < 2; isSecondTime++) for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
         Place place;
-        if (entry->shownX < 0 && entry->x < 0 && (isSecondTime || (loadPlace(entry, &place) && isInArea(place)))) placeEntry(entry);
+        if (entry->shownX < 0 && entry->x < 0 && (isSecondTime || (loadPlace(entry, &place) && isInArea(place)))) placeEntry(entry, keeps);
     }
 }
 
-// The screen has another size: every icon goes where it belongs on it, from where it is.
+// The screen or the icons have another size: every icon goes where it belongs, from where it is.
 static void placeAgain(Window *window) {
     for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX -= 100000;
-    placeNewEntries(desktop);
+    placeNewEntries(desktop, 0);
     for (int index = 0; index < desktop->count; index++) desktop->entries[index].shownX += 100000;
 }
 
 // MARK: - Reading folders
 
-static int compareEntries(const void *left, const void *right) {
+static const char *kindOf(const Entry *entry) {
+    if (entry->kind == X51KindDirectory) return "Folder";
+    return entry->kind != X51KindFile ? "Device" : entry->permissions & 0111 ? "Program" : "Document";
+}
+
+static int compareNames(const void *left, const void *right) {
     const Entry *first = left, *second = right;
     int firstIsFolder = first->kind == X51KindDirectory, secondIsFolder = second->kind == X51KindDirectory;
     if (firstIsFolder != secondIsFolder) return secondIsFolder - firstIsFolder;
@@ -351,27 +432,119 @@ static int compareEntries(const void *left, const void *right) {
     return order ? order : strcmp(first->name, second->name);
 }
 
+// As the head of a list says; folders stay first.
+static int compareInList(const void *left, const void *right) {
+    const Entry *first = left, *second = right;
+    int order = 0;
+    if ((first->kind == X51KindDirectory) != (second->kind == X51KindDirectory)) return compareNames(left, right);
+    if (sortOrder == SortByTime) order = (first->modifiedTime > second->modifiedTime) - (first->modifiedTime < second->modifiedTime);
+    if (sortOrder == SortBySize) order = (first->size > second->size) - (first->size < second->size);
+    if (sortOrder == SortByKind) order = strcmp(kindOf(first), kindOf(second));
+    if (!order) order = sortOrder == SortByName ? compareNames(left, right) : 0;
+    if (!order) return compareNames(left, right);
+    return sortsBackward ? -order : order;
+}
+
 static Entry *findEntry(const View *view, const char *name) {
     for (int index = 0; index < view->count && name[0]; index++) if (strcmp(view->entries[index].name, name) == 0) return &view->entries[index];
     return NULL;
 }
 
-static int columnsOf(const View *view) { int columns = (view->window->width - 2 * CONTENT_MARGIN - 8) / TILE_WIDTH; return columns > 0 ? columns : 1; }
-static int contentHeight(const View *view) { return (view->count + columnsOf(view) - 1) / columnsOf(view) * TILE_HEIGHT + 2 * CONTENT_MARGIN; }
-static int visibleHeight(const View *view) { return view->window->height - HEADER_HEIGHT - STRIP_HEIGHT; }
+static int columnsOf(const View *view) { int columns = (view->window->width - 2 * CONTENT_MARGIN - 8) / tileWidth; return columns > 0 ? columns : 1; }
+static int contentTop(const View *view) { return view->isDesktop ? 0 : HEADER_HEIGHT + (view->shape == ShowList ? LIST_HEAD : 0); }
+static int visibleHeight(const View *view) { return view->window->height - contentTop(view) - STRIP_HEIGHT; }
 
 static void scrollTo(View *view, int position) {
-    int most = contentHeight(view) - visibleHeight(view);
+    int most = view->contentHeight - visibleHeight(view);
     view->wantedScroll = limited(position, 0, most > 0 ? most : 0);
     redrawWindow(view->window);
 }
 
+// Where the columns of a list are. The name has the most room; when there is little the others go.
+typedef struct { int nameEnd, timeLeft, sizeEnd, kindLeft; } ListColumns;  // 0: not there
+
+static ListColumns listColumns(const View *view) {
+    ListColumns columns = { view->window->width - 14, 0, 0, 0 };
+    int time = textWidth(nameFont, "30 Nov 2026 20:00") + 20, size = textWidth(nameFont, "1023 bytes") + 20, kind = textWidth(nameFont, "Document") + 20;
+    int spare = columns.nameEnd - ROW_NAME - 150;
+    int hasSize = spare >= size, hasTime = spare >= size + time, hasKind = spare >= size + time + kind;
+    if (hasKind) { columns.nameEnd -= kind; columns.kindLeft = columns.nameEnd + 20; }
+    if (hasSize) { columns.sizeEnd = columns.nameEnd; columns.nameEnd -= size; }
+    if (hasTime) { columns.nameEnd -= time; columns.timeLeft = columns.nameEnd + 20; }
+    return columns;
+}
+
+// Puts entries one under the other, each as high as its name needs; how high all are.
+static int stackRows(Entry *entries, int count, int left, int width, int nameWidth) {
+    int top = 4, starts[LINE_LIMIT + 1];
+    for (int index = 0; index < count; index++) {
+        Entry *entry = &entries[index];
+        entry->lineCount = wrapName(labelOf(entry), nameWidth, starts);
+        entry->x = left;
+        entry->y = top;
+        entry->width = width;
+        entry->height = entry->lineCount * LINE_SPACING + 7;
+        if (entry->height < ROW_ICON + 4) entry->height = ROW_ICON + 4;
+        top += entry->height;
+    }
+    return top + 4;
+}
+
+// As wide as its longest name, if that leaves room for the others.
+static int columnWidth(const View *view, const Entry *entries, int count) {
+    int widest = 0;
+    for (int index = 0; index < count; index++) { int width = textWidth(nameFont, labelOf(&entries[index])); if (width > widest) widest = width; }
+    return limited(ROW_NAME + widest + ROW_END, 130, view->window->width * 6 / 10);
+}
+
+static void scrollTrail(const View *view, Trail *trail, int position) {
+    int most = trail->height - visibleHeight(view);
+    trail->scroll = limited(position, 0, most > 0 ? most : 0);
+}
+
+// This folder's column stands at the right end, and before it those above it that there is room for.
+static void placeColumns(View *view) {
+    int room = view->window->width - columnWidth(view, view->entries, view->count), first = view->trailCount;
+    for (int index = 0; index < view->trailCount; index++) view->trails[index].width = columnWidth(view, view->trails[index].entries, view->trails[index].count);
+    while (first > 0 && room >= view->trails[first - 1].width) room -= view->trails[--first].width;
+    view->firstTrail = first;
+    view->left = 0;
+    for (int index = first; index < view->trailCount; index++) {
+        Trail *trail = &view->trails[index];
+        trail->left = view->left;
+        trail->height = stackRows(trail->entries, trail->count, trail->left, trail->width, trail->width - ROW_NAME - ROW_END);
+        view->left += trail->width;
+        scrollTrail(view, trail, trail->scroll);
+        for (int row = 0; row < trail->count && trail->isNew; row++) {
+            const Entry *entry = &trail->entries[row];
+            if (!entry->isSelected) continue;
+            if (entry->y < trail->scroll) scrollTrail(view, trail, entry->y - 4);
+            if (entry->y + entry->height > trail->scroll + visibleHeight(view)) scrollTrail(view, trail, entry->y + entry->height + 4 - visibleHeight(view));
+        }
+        trail->isNew = 0;
+    }
+}
+
 static void layOut(View *view) {
     if (view->isDesktop) return;
-    int columns = columnsOf(view);
-    for (int index = 0; index < view->count; index++) {
-        view->entries[index].x = CONTENT_MARGIN + index % columns * TILE_WIDTH;
-        view->entries[index].y = CONTENT_MARGIN + index / columns * TILE_HEIGHT;
+    int width = view->window->width;
+    view->left = 0;
+    if (view->shape == ShowList) {
+        view->contentHeight = stackRows(view->entries, view->count, 0, width, listColumns(view).nameEnd - ROW_NAME);
+    } else if (view->shape == ShowColumns) {
+        placeColumns(view);
+        view->contentHeight = stackRows(view->entries, view->count, view->left, width - view->left, width - view->left - ROW_NAME - ROW_END);
+    } else {
+        int columns = columnsOf(view), top = CONTENT_MARGIN, tallest = 0;
+        for (int index = 0; index < view->count; index++) {
+            Entry *entry = &view->entries[index];
+            if (index % columns == 0) { top += tallest; tallest = 0; }
+            measureTile(entry);
+            entry->x = CONTENT_MARGIN + index % columns * tileWidth;
+            entry->y = top;
+            if (entry->height > tallest) tallest = entry->height;
+        }
+        view->contentHeight = top + tallest + CONTENT_MARGIN;
     }
     scrollTo(view, view->wantedScroll);
 }
@@ -385,11 +558,70 @@ static Difference compareWithNow(const View *view, const Entry *entry) {
     return now.size != entry->size || now.modifiedTime != entry->modifiedTime || now.kind != entry->kind ? ChangedSince : SameAsNow;
 }
 
+// What is under that name in the folder; 0 if it cannot be known.
+static int readEntry(const char *directory, const char *name, Entry *entry) {
+    char path[PATH_SIZE];
+    struct X51FileInformation information;
+    *entry = (Entry){ 0 };
+    strlcpy(entry->name, name, sizeof entry->name);
+    joinPath(path, directory, entry->name);
+    if (x51FileInformation(path, &information, 1) < 0 && x51FileInformation(path, &information, 0) < 0) return 0;
+    entry->kind = information.kind;
+    entry->node = information.node;
+    entry->size = information.size;
+    entry->modifiedTime = information.modifiedTime;
+    entry->permissions = information.permissions;
+    return 1;
+}
+
+static void freeTrails(Trail *trails, int count) {
+    for (int index = 0; index < count; index++) free(trails[index].entries);
+    free(trails);
+}
+
+// Reads the folders above the one in sight. Those that were there stay scrolled as they were.
+static void readTrails(View *view) {
+    Trail *before = view->trails;
+    int countBefore = view->trailCount, count = 0;
+    char path[PATH_SIZE], whole[PATH_SIZE], next[NAME_SIZE];
+    for (const char *letter = view->path; view->shape == ShowColumns && view->path[1] && *letter; letter++) count += *letter == '/';
+    view->trails = count ? calloc((size_t)count, sizeof *view->trails) : NULL;
+    view->trailCount = view->trails ? count : 0;
+    directoryPath(view, whole);
+    strlcpy(path, view->path, sizeof path);
+    for (int index = view->trailCount - 1; index >= 0; index--) {
+        Trail *trail = &view->trails[index];
+        char parent[PATH_SIZE];
+        strlcpy(next, nameIn(path), sizeof next);
+        directoryOf(path, parent);
+        strlcpy(path, parent, sizeof path);
+        if (view->layer[0]) snprintf(trail->path, PATH_SIZE, LAYERS_PATH "/%s%s", view->layer, path[1] ? path : "");
+        else strlcpy(trail->path, path, PATH_SIZE);
+        trail->isNew = 1;
+        for (int old = 0; old < countBefore; old++) if (strcmp(before[old].path, trail->path) == 0) { trail->scroll = before[old].scroll; trail->isNew = 0; }
+        if (trail->isNew && strcmp(view->scrolledPath, trail->path) == 0) trail->scroll = view->scrolledTo;
+        DIR *opened = opendir(trail->path);
+        for (struct dirent *listed; opened && (listed = readdir(opened));) {
+            Entry entry;
+            if (listed->d_name[0] == '.' || !readEntry(trail->path, listed->d_name, &entry)) continue;
+            entry.icon = iconFor(trail->path, &entry);
+            entry.isSelected = strcmp(entry.name, next) == 0;
+            Entry *grown = realloc(trail->entries, (size_t)(trail->count + 1) * sizeof *grown);
+            if (!grown) break;
+            trail->entries = grown;
+            grown[trail->count++] = entry;
+        }
+        if (opened) closedir(opened);
+        if (trail->count) qsort(trail->entries, (size_t)trail->count, sizeof *trail->entries, compareNames);
+    }
+    freeTrails(before, countBefore);
+}
+
 // Reads the folder again. Icons that were there stay as they were; new ones grow in.
 static void scan(View *view) {
-    char directory[PATH_SIZE], path[PATH_SIZE];
+    char directory[PATH_SIZE];
     Entry *found = NULL;
-    int count = 0, hasChanged = 0, wasMissing = view->isMissing;
+    int count = 0, hadAny = view->count != 0, hasChanged = view->shape == ShowColumns, wasMissing = view->isMissing;
     uint32_t now = x51Milliseconds();
     directoryPath(view, directory);
     DIR *opened = opendir(directory);
@@ -405,16 +637,9 @@ static void scan(View *view) {
         } else {
             if (!opened || !(listed = readdir(opened))) break;
             if (listed->d_name[0] == '.') continue;
-            struct X51FileInformation information;
-            strlcpy(entry.name, listed->d_name, sizeof entry.name);
-            joinPath(path, directory, entry.name);
-            if (x51FileInformation(path, &information, 1) < 0 && x51FileInformation(path, &information, 0) < 0) continue;
-            entry.kind = information.kind;
-            entry.node = information.node;
-            entry.size = information.size;
-            entry.modifiedTime = information.modifiedTime;
-            entry.permissions = information.permissions;
+            if (!readEntry(directory, listed->d_name, &entry)) continue;
         }
+        if (view->isDesktop) measureTile(&entry);
         const Entry *before = findEntry(view, entry.name);
         for (int index = 0; index < view->count && !before && entry.node; index++) if (view->entries[index].node == entry.node) before = &view->entries[index]; // renamed
         entry.icon = iconFor(directory, &entry);
@@ -427,7 +652,7 @@ static void scan(View *view) {
             entry.appearStart = before->appearStart;
             entry.isSelected = before->isSelected; entry.isCarried = before->isCarried;
             entry.drawnState = before->drawnState; entry.drawnFrame = before->drawnFrame;
-            if (view->isDesktop && before->node != entry.node) entry.shownX = -1; // another file under the name: find its place
+            if (view->isDesktop && (before->node != entry.node || before->height != entry.height)) entry.shownX = -1; // another file under the name, or a longer name: find its place
         } else {
             hasChanged = 1;
             entry.shownX = -1;
@@ -439,13 +664,14 @@ static void scan(View *view) {
         found[count++] = entry;
     }
     if (opened) closedir(opened);
-    if (count) qsort(found, (size_t)count, sizeof *found, compareEntries);
+    if (count) qsort(found, (size_t)count, sizeof *found, view->shape == ShowList ? compareInList : compareNames);
     for (int index = 0; index < view->count; index++) view->dirty = unionOf(view->dirty, view->entries[index].drawnFrame);
     hasChanged |= count != view->count || wasMissing != view->isMissing;
     free(view->entries);
     view->entries = found;
     view->count = count;
-    if (view->isDesktop) placeNewEntries(view);
+    readTrails(view);
+    if (view->isDesktop) placeNewEntries(view, hadAny);
     layOut(view);
     for (int index = 0; index < count; index++) if (found[index].shownX < 0) { found[index].shownX = found[index].x; found[index].shownY = found[index].y; }
     if (hasChanged) redrawWindow(view->window);
@@ -511,7 +737,7 @@ static void addToTransfer(const char *path, const Place *place) {
     TransferItem *grown = realloc(transfer.items, (size_t)(transfer.count + 1) * sizeof *grown);
     if (!grown) return;
     transfer.items = grown;
-    transfer.items[transfer.count++] = (TransferItem){ strdup(path), place != NULL, place ? *place : (Place){ 0, 0 } };
+    transfer.items[transfer.count++] = (TransferItem){ strdup(path), place != NULL, place ? *place : (Place){ 0, 0, 0 } };
 }
 
 // A name like it that is not taken: "note.txt", "note 2.txt", "note 3.txt".
@@ -618,69 +844,94 @@ static void runTransfer(int choice) {
 
 // MARK: - Drawing icons
 
-// The name in one or two lines no wider than a tile.
-static void wrapName(const char *name, char lines[2][NAME_SIZE]) {
-    const int width = TILE_WIDTH - 10;
-    int length = 0, breakAt = 0;
-    lines[1][0] = 0;
-    for (; name[length]; length++) {
-        snprintf(lines[0], NAME_SIZE, "%.*s", length + 1, name);
-        if (textWidth(nameFont, lines[0]) > width) break;
-        if (name[length] == ' ' || name[length] == '-' || name[length] == '.' || name[length] == '_') breakAt = length + (name[length] != '.');
-    }
-    if (!name[length]) { strlcpy(lines[0], name, NAME_SIZE); return; }
-    if (breakAt < length / 2) breakAt = length;
-    snprintf(lines[0], NAME_SIZE, "%.*s", breakAt, name);
-    strlcpy(lines[1], name + breakAt + (name[breakAt] == ' '), NAME_SIZE);
-    for (int kept = (int)strlen(lines[1]); textWidth(nameFont, lines[1]) > width && kept > 1; kept--) snprintf(lines[1], NAME_SIZE, "%.*s...", kept - 1, name + breakAt + (name[breakAt] == ' '));
-}
-
-static void drawTypedName(const Surface *surface, const View *view, int left, int top) {
-    int offset = 0, width = TILE_WIDTH - 4;
+static void drawTypedName(const Surface *surface, const View *view, Rectangle field) {
+    int offset = 0, width = field.width;
     char beforeCaret[NAME_SIZE];
     snprintf(beforeCaret, sizeof beforeCaret, "%.*s", view->caret, view->typedName);
     int caretX = textWidth(nameFont, beforeCaret);
     if (caretX > width - 14) offset = caretX - width + 14;
-    fill(surface, left + 2, top + LABEL_TOP - 1, width, LINE_SPACING + 4, COLOR_ACCENT_WARM)->cornerRadius = 5;
-    fill(surface, left + 3, top + LABEL_TOP, width - 2, LINE_SPACING + 2, 0xFFF6F8FB)->cornerRadius = 4;
+    fill(surface, field.x, field.y, width, field.height, COLOR_ACCENT_WARM)->cornerRadius = 5;
+    fill(surface, field.x + 1, field.y + 1, width - 2, field.height - 2, 0xFFF6F8FB)->cornerRadius = 4;
     // The parts before and after the field are drawn over by nobody: the text starts later instead.
     const char *text = view->typedName;
     int skipped = 0;
-    while (offset > skipped && *text) { char letter[2] = { *text++, 0 }; skipped += textWidth(nameFont, letter); }
+    while (offset > skipped && *text) skipped += letterWidth(*text++);
     char shown[NAME_SIZE];
     strlcpy(shown, text, sizeof shown);
     while (textWidth(nameFont, shown) > width - 8 && shown[0]) shown[strlen(shown) - 1] = 0;
-    drawText(nameFont, surface, left + 7, top + LABEL_TOP + 1, shown, COLOR_EDGE);
-    fill(surface, left + 6 + caretX - skipped, top + LABEL_TOP + 2, 2, LINE_SPACING - 2, 0xFF2F62A8);
+    drawText(nameFont, surface, field.x + 5, field.y + 2, shown, COLOR_EDGE);
+    fill(surface, field.x + 4 + caretX - skipped, field.y + 3, 2, field.height - 6, 0xFF2F62A8);
 }
 
+static void drawIcon(const Surface *surface, const Entry *entry, int left, int top, int size) {
+    if (size <= 0) return;
+    struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, entry->icon, surface, left, top);
+    picture->destinationWidth = picture->destinationHeight = (int16_t)size;
+    picture->opacity = entry->isCarried ? 80 : 255;
+}
+
+static int isRenamed(const View *view, const Entry *entry) { return view->isRenaming && strcmp(view->renamedName, entry->name) == 0; }
+
 static void drawTile(const Surface *surface, const View *view, const Entry *entry, int left, int top, int scale) {
-    int size = ICON_SIZE * scale / 256, isTarget = view->hoverName[0] && strcmp(view->hoverName, entry->name) == 0;
-    int centerX = left + TILE_WIDTH / 2, iconTop = top + ICON_TOP + (ICON_SIZE - size) / 2;
+    int size = ICON_SIZE * scale / 256, isTarget = view->hoverName[0] && view->hoverColumn < 0 && strcmp(view->hoverName, entry->name) == 0;
+    int centerX = left + tileWidth / 2, iconTop = top + ICON_TOP + (ICON_SIZE - size) / 2;
     if (isTarget) {
-        fill(surface, left + 13, top + 1, TILE_WIDTH - 26, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
-        fill(surface, left + 15, top + 3, TILE_WIDTH - 30, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
+        fill(surface, left + 13, top + 1, tileWidth - 26, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
+        fill(surface, left + 15, top + 3, tileWidth - 30, ICON_SIZE + 5, 0xFF3A3226)->cornerRadius = 12;
     } else if (entry->isSelected) {
-        fill(surface, left + 14, top + 2, TILE_WIDTH - 28, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
+        fill(surface, left + 14, top + 2, tileWidth - 28, ICON_SIZE + 7, 0xFF3F6EA3)->cornerRadius = 13;
     }
-    if (size > 0) {
-        struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, entry->icon, surface, centerX - size / 2, iconTop);
-        picture->destinationWidth = picture->destinationHeight = (int16_t)size;
-        picture->opacity = entry->isCarried ? 80 : 255;
-    }
+    drawIcon(surface, entry, centerX - size / 2, iconTop, size);
     if (entry->difference != SameAsNow) {
         fill(surface, centerX + 14, top + ICON_TOP - 2, 16, 16, COLOR_EDGE)->cornerRadius = 8;
         fill(surface, centerX + 16, top + ICON_TOP, 12, 12, entry->difference == GoneSince ? 0xFFE8685F : COLOR_ACCENT_WARM)->cornerRadius = 6;
     }
-    if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) { drawTypedName(surface, view, left, top); return; }
-    char lines[2][NAME_SIZE];
-    wrapName(entry->isBasket ? "Basket" : entry->name, lines);
-    for (int line = 0; line < 2 && lines[line][0]; line++) {
-        int width = textWidth(nameFont, lines[line]), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
+    if (isRenamed(view, entry)) { drawTypedName(surface, view, (Rectangle){ left + 2, top + LABEL_TOP - 1, tileWidth - 4, LINE_SPACING + 4 }); return; }
+    char text[NAME_SIZE];
+    int starts[LINE_LIMIT + 1], count = wrapName(labelOf(entry), tileWidth - 10, starts);
+    for (int line = 0; line < count; line++) {
+        lineOfName(labelOf(entry), starts, line, text);
+        int width = textWidth(nameFont, text), x = centerX - width / 2, y = top + LABEL_TOP + line * LINE_SPACING;
         if (entry->isSelected) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0xFF3F86CF)->cornerRadius = 6;
         else if (view->isDesktop) fill(surface, x - 5, y, width + 9, LINE_SPACING, 0x78060A12)->cornerRadius = 6;
-        drawText(nameFont, surface, x, y - 1, lines[line], entry->isCarried ? COLOR_INK_QUIET : COLOR_INK);
+        drawText(nameFont, surface, x, y - 1, text, entry->isCarried ? COLOR_INK_QUIET : COLOR_INK);
     }
+}
+
+// An entry as a row of a list or of a column; `column` is its trail, or -1.
+static void drawRow(const Surface *surface, const View *view, const Entry *entry, int column, int top, int scale) {
+    int left = entry->x, isTarget = view->hoverName[0] && view->hoverColumn == column && strcmp(view->hoverName, entry->name) == 0;
+    int size = ROW_ICON * scale / 256, textTop = top + (entry->height - entry->lineCount * LINE_SPACING) / 2;
+    uint32_t ink = entry->isCarried ? COLOR_INK_QUIET : COLOR_INK, quietInk = entry->isSelected ? COLOR_INK : COLOR_INK_QUIET;
+    Rectangle back = { left + 4, top, entry->width - (column < 0 ? 16 : 8), entry->height - 1 };
+    if (isTarget) {
+        fill(surface, back.x, back.y, back.width, back.height, COLOR_ACCENT_WARM)->cornerRadius = 5;
+        fill(surface, back.x + 1, back.y + 1, back.width - 2, back.height - 2, 0xFF3A3226)->cornerRadius = 4;
+    } else if (entry->isSelected) {
+        fill(surface, back.x, back.y, back.width, back.height, column < 0 ? 0xFF3F6EA3 : 0xFF3A4A62)->cornerRadius = 5;
+    }
+    drawIcon(surface, entry, left + 9 + (ROW_ICON - size) / 2, top + (entry->height - 1 - size) / 2, size);
+    if (entry->difference != SameAsNow) fill(surface, left + 20, top + 2, 8, 8, entry->difference == GoneSince ? 0xFFE8685F : COLOR_ACCENT_WARM)->cornerRadius = 4;
+    ListColumns columns = view->shape == ShowList ? listColumns(view) : (ListColumns){ left + entry->width - ROW_END, 0, 0, 0 };
+    if (column < 0 && isRenamed(view, entry)) {
+        drawTypedName(surface, view, (Rectangle){ left + ROW_NAME - 5, textTop - 1, columns.nameEnd - left - ROW_NAME + 5, LINE_SPACING + 4 });
+    } else {
+        char text[NAME_SIZE];
+        int starts[LINE_LIMIT + 1], count = wrapName(labelOf(entry), columns.nameEnd - left - ROW_NAME, starts);
+        for (int line = 0; line < count; line++) {
+            lineOfName(labelOf(entry), starts, line, text);
+            drawText(nameFont, surface, left + ROW_NAME, textTop + line * LINE_SPACING - 1, text, ink);
+        }
+    }
+    if (view->shape == ShowColumns && entry->kind == X51KindDirectory) {
+        double right = left + entry->width - (column < 0 ? 18 : 12), middle = top + (entry->height - 1) / 2.0;
+        drawLine(surface, right - 4, middle - 4, right, middle, 1.5, quietInk);
+        drawLine(surface, right, middle, right - 4, middle + 4, 1.5, quietInk);
+    }
+    char text[32];
+    if (columns.timeLeft) { describeTime(text, sizeof text, entry->modifiedTime); drawText(nameFont, surface, columns.timeLeft, textTop - 1, text, quietInk); }
+    if (columns.sizeEnd && entry->kind == X51KindFile) { describeSize(text, entry->size); drawText(nameFont, surface, columns.sizeEnd - textWidth(nameFont, text), textTop - 1, text, quietInk); }
+    if (columns.kindLeft) drawText(nameFont, surface, columns.kindLeft, textTop - 1, kindOf(entry), quietInk);
 }
 
 // Moves an icon on towards its place; whether it is still on its way.
@@ -725,7 +976,7 @@ static void drawBand(const Surface *surface, Rectangle band) {
 // The clasp that holds two joined icons together; dragging it moves the whole group.
 static Rectangle claspBetween(const Entry *a, const Entry *b) {
     if (a->y == b->y) return (Rectangle){ (a->x > b->x ? a->x : b->x) - CLASP_SHORT / 2, a->y + ICON_TOP + (ICON_SIZE - CLASP_LONG) / 2, CLASP_SHORT, CLASP_LONG };
-    return (Rectangle){ a->x + (TILE_WIDTH - CLASP_LONG) / 2, (a->y > b->y ? a->y : b->y) - CLASP_SHORT / 2 - 1, CLASP_LONG, CLASP_SHORT };
+    return (Rectangle){ a->x + (tileWidth - CLASP_LONG) / 2, (a->y > b->y ? a->y : b->y) - CLASP_SHORT / 2 - 1, CLASP_LONG, CLASP_SHORT };
 }
 
 static int isAtRest(const Entry *entry) { return entry->shownX == entry->x && entry->shownY == entry->y && !entry->isCarried; }
@@ -738,7 +989,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
         if (other != entry && isAtRest(other) && areJoined(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
     }
     state = state * 31 + (uint32_t)(entry->isSelected | entry->isCarried << 1 | (strcmp(view->hoverName, entry->name) == 0) << 2 | joints << 3);
-    state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)nameFont->cellHeight;
+    state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)(nameFont->cellHeight << 8 ^ tileWidth);
     for (const char *letter = entry->name; *letter; letter++) state = state * 31 + (uint8_t)*letter;
     if (view->isRenaming && strcmp(view->renamedName, entry->name) == 0) {
         state = state * 31 + 7 + (uint32_t)view->caret;
@@ -749,7 +1000,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
 
 static Rectangle ghostFrame(const View *view) {
     Rectangle frame = { 0, 0, 0, 0 };
-    for (int index = 0; index < view->ghostCount; index++) frame = unionOf(frame, (Rectangle){ view->ghosts[index].x, view->ghosts[index].y, TILE_WIDTH, TILE_HEIGHT });
+    for (int index = 0; index < view->ghostCount; index++) frame = unionOf(frame, (Rectangle){ view->ghosts[index].x, view->ghosts[index].y, tileWidth, view->ghosts[index].height });
     return frame;
 }
 
@@ -768,7 +1019,7 @@ static void drawDesktop(Window *window) {
         Entry *entry = &view->entries[index];
         uint32_t state = stateOf(view, entry, scaleOf(entry, now, &isMoving));
         if (state == entry->drawnState) continue;
-        Rectangle frame = { (int)entry->shownX - 6, (int)entry->shownY - 6, TILE_WIDTH + 12, TILE_HEIGHT + 12 };
+        Rectangle frame = { (int)entry->shownX - 6, (int)entry->shownY - 6, tileWidth + 12, entry->height + 12 };
         view->dirty = unionOf(view->dirty, unionOf(entry->drawnFrame, frame));
         entry->drawnState = state;
         entry->drawnFrame = frame;
@@ -789,14 +1040,14 @@ static void drawDesktop(Window *window) {
     setClip(dirty);
     fill(surface, 0, 0, window->width, window->height, 0);
     for (int index = 0; index < view->ghostCount; index++) {
-        fill(surface, view->ghosts[index].x + 3, view->ghosts[index].y + 2, TILE_WIDTH - 6, TILE_HEIGHT - 4, 0x90907040)->cornerRadius = 15;
-        fill(surface, view->ghosts[index].x + 5, view->ghosts[index].y + 4, TILE_WIDTH - 10, TILE_HEIGHT - 8, 0x60152030)->cornerRadius = 13;
+        fill(surface, view->ghosts[index].x + 3, view->ghosts[index].y + 2, tileWidth - 6, view->ghosts[index].height - 4, 0x90907040)->cornerRadius = 15;
+        fill(surface, view->ghosts[index].x + 5, view->ghosts[index].y + 4, tileWidth - 10, view->ghosts[index].height - 8, 0x60152030)->cornerRadius = 13;
     }
     for (int index = 0; index < view->count; index++) { // a common ground for the joined
         const Entry *entry = &view->entries[index];
         int isJoined = 0;
         for (int other = 0; other < view->count && isAtRest(entry); other++) isJoined |= other != index && isAtRest(&view->entries[other]) && areJoined(entry, &view->entries[other]);
-        if (isJoined) fill(surface, entry->x + 1, entry->y + 1, TILE_WIDTH - 2, TILE_HEIGHT - 2, 0x58101A28)->cornerRadius = 14;
+        if (isJoined) fill(surface, entry->x + 1, entry->y + 1, tileWidth - 2, entry->height - 2, 0x58101A28)->cornerRadius = 14;
     }
     for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
@@ -853,7 +1104,48 @@ static void drawStrip(const View *view, const Surface *surface) {
     drawTimeline(surface, width, top, layerCount, chosen, text);
 }
 
-static int knobHeight(const View *view) { int visible = visibleHeight(view); return limited(visible * visible / contentHeight(view), 24, visible); }
+static int knobHeight(const View *view) { int visible = visibleHeight(view); return limited(visible * visible / view->contentHeight, 24, visible); }
+
+// A bar that shows how much of it is in sight.
+static void drawKnob(const Surface *surface, int right, int top, int visible, int whole, double scroll, uint32_t color) {
+    if (whole <= visible) return;
+    int height = limited(visible * visible / whole, 24, visible);
+    fill(surface, right - 10, top + 3 + (int)(scroll * (visible - height - 6) / (whole - visible)), 7, height, color)->cornerRadius = 3;
+}
+
+// A folder above the one in sight.
+static void drawTrail(const Surface *surface, const View *view, int number) {
+    const Trail *trail = &view->trails[number];
+    int start = contentTop(view), visible = visibleHeight(view);
+    setClip((Rectangle){ trail->left, start, trail->width, visible });
+    fill(surface, trail->left, start, trail->width, visible, view->layer[0] ? 0xFF241F1A : 0xFF17202D);
+    for (int index = 0; index < trail->count; index++) {
+        const Entry *entry = &trail->entries[index];
+        int top = start + entry->y - trail->scroll;
+        if (top > start - entry->height && top < start + visible) drawRow(surface, view, entry, number, top, 256);
+    }
+    drawKnob(surface, trail->left + trail->width, start, visible, trail->height, trail->scroll, 0xFF3A4860);
+    fill(surface, trail->left + trail->width - 1, start, 1, visible, COLOR_EDGE);
+    clearClip();
+}
+
+// What the columns of a list are; the one it is in the order of is lit, with an arrow.
+static void drawListHead(const Surface *surface, const View *view) {
+    static const char *const names[] = { "Name", "Changed", "Size", "Kind" };
+    ListColumns columns = listColumns(view);
+    const int places[] = { ROW_NAME, columns.timeLeft, columns.sizeEnd - textWidth(nameFont, names[2]), columns.kindLeft }, isThere[] = { 1, columns.timeLeft, columns.sizeEnd, columns.kindLeft };
+    int textTop = HEADER_HEIGHT + (LIST_HEAD - nameFont->cellHeight) / 2;
+    fill(surface, 0, HEADER_HEIGHT, view->window->width, LIST_HEAD, view->layer[0] ? 0xFF3A2F20 : 0xFF202B3C);
+    fill(surface, 0, HEADER_HEIGHT + LIST_HEAD - 1, view->window->width, 1, COLOR_EDGE);
+    for (int index = 0; index < 4; index++) {
+        if (!isThere[index]) continue;
+        drawText(nameFont, surface, places[index], textTop, names[index], (int)sortOrder == index ? COLOR_INK : COLOR_INK_QUIET);
+        if ((int)sortOrder != index) continue;
+        double x = places[index] - 8, y = HEADER_HEIGHT + LIST_HEAD / 2.0, tip = sortsBackward ? 2 : -2;
+        drawLine(surface, x - 3.5, y - tip, x, y + tip, 1.5, COLOR_ACCENT_WARM);
+        drawLine(surface, x, y + tip, x + 3.5, y - tip, 1.5, COLOR_ACCENT_WARM);
+    }
+}
 
 static void drawFolder(Window *window) {
     View *view = window->context;
@@ -862,36 +1154,35 @@ static void drawFolder(Window *window) {
     int isMoving = advance(&view->scroll, view->wantedScroll), isPast = view->layer[0] != 0, selected = 0;
     char text[PATH_SIZE + 32], size[24];
     uint32_t selectedBytes = 0;
-    fill(surface, 0, HEADER_HEIGHT, window->width, visibleHeight(view), isPast ? 0xFF2B2620 : COLOR_PAPER);
-    setClip((Rectangle){ 0, HEADER_HEIGHT, window->width, visibleHeight(view) });
+    const int contentStart = contentTop(view);
+    fill(surface, 0, HEADER_HEIGHT, window->width, window->height - HEADER_HEIGHT - STRIP_HEIGHT, isPast ? 0xFF2B2620 : COLOR_PAPER);
+    for (int number = view->firstTrail; number < view->trailCount; number++) drawTrail(surface, view, number);
+    setClip((Rectangle){ view->left, contentStart, window->width - view->left, visibleHeight(view) });
     for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
         isMoving |= advance(&entry->shownX, entry->x);
         isMoving |= advance(&entry->shownY, entry->y);
-        int top = HEADER_HEIGHT + (int)entry->shownY - (int)view->scroll, scale = scaleOf(entry, now, &isMoving);
+        int top = contentStart + (int)entry->shownY - (int)view->scroll, scale = scaleOf(entry, now, &isMoving);
         if (entry->isSelected) { selected++; selectedBytes += entry->kind == X51KindFile ? entry->size : 0; }
-        if (top > -TILE_HEIGHT && top < window->height) drawTile(surface, view, entry, (int)entry->shownX, top, scale);
+        if (top <= contentStart - entry->height || top >= window->height) continue;
+        if (view->shape == ShowIcons) drawTile(surface, view, entry, (int)entry->shownX, top, scale); else drawRow(surface, view, entry, -1, top, scale);
     }
     if (view->count == 0) {
         const char *note = view->isMissing ? isPast ? "This folder was not there then." : "This folder cannot be read." : "Nothing here";
-        drawText(&smallFont, surface, (window->width - textWidth(&smallFont, note)) / 2, HEADER_HEIGHT + visibleHeight(view) / 2 - 10, note, COLOR_INK_QUIET);
+        drawText(&smallFont, surface, (window->width + view->left - textWidth(&smallFont, note)) / 2, contentStart + visibleHeight(view) / 2 - 10, note, COLOR_INK_QUIET);
     }
     drawBand(surface, bandOf(view));
-    if (contentHeight(view) > visibleHeight(view)) {
-        int height = knobHeight(view), travel = visibleHeight(view) - height - 6;
-        int top = HEADER_HEIGHT + 3 + (int)(view->scroll * travel / (contentHeight(view) - visibleHeight(view)));
-        fill(surface, window->width - 10, top, 7, height, view->hold == HoldKnob ? 0xFF93A1B5 : 0xFF55647C)->cornerRadius = 3;
-    }
+    drawKnob(surface, window->width, contentStart, visibleHeight(view), view->contentHeight, view->scroll, view->hold == HoldKnob ? 0xFF93A1B5 : 0xFF55647C);
     clearClip();
+    if (view->shape == ShowList) drawListHead(surface, view);
     fill(surface, 0, 0, window->width, HEADER_HEIGHT, isPast ? 0xFF4A3A22 : COLOR_PAPER_RAISED);
     fill(surface, 0, HEADER_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     if (selected) { describeSize(size, selectedBytes); snprintf(text, sizeof text, "%d selected, %s", selected, size); }
     else snprintf(text, sizeof text, "%d item%s", view->count, view->count == 1 ? "" : "s");
     int statusX = window->width - 12 - textWidth(&smallFont, text);
+    if (selected && statusX < PATH_LEFT) { snprintf(text, sizeof text, "%d selected", selected); statusX = window->width - 12 - textWidth(&smallFont, text); }
     drawText(&smallFont, surface, statusX, 10, text, COLOR_INK_QUIET);
-    setClip((Rectangle){ 0, 0, statusX - 8, HEADER_HEIGHT });
-    drawText(&boldFont, surface, 64, 10, fittedText(&boldFont, strcmp(view->path, basket) == 0 ? "Basket" : view->path, statusX - 8 - 64), COLOR_INK);
-    clearClip();
+    if (statusX - 8 - PATH_LEFT > 30) drawText(&boldFont, surface, PATH_LEFT, 10, fittedText(&boldFont, strcmp(view->path, basket) == 0 ? "Basket" : view->path, statusX - 8 - PATH_LEFT), COLOR_INK);
     drawStrip(view, surface);
     window->isAnimating = isMoving;
 }
@@ -906,6 +1197,7 @@ static void openFile(const char *path);
 static void closeView(Window *window) {
     View *view = window->context;
     for (View **link = &allViews; *link; link = &(*link)->next) if (*link == view) { *link = view->next; break; }
+    freeTrails(view->trails, view->trailCount);
     free(view->entries);
     free(view);
     closeWindow(window);
@@ -921,6 +1213,8 @@ static void showInView(View *view, const char *path, const char *layer) {
     strlcpy(newPath, path, sizeof newPath);
     strlcpy(newLayer, layer, sizeof newLayer);
     int isOtherFolder = strcmp(newPath, view->path) != 0;
+    directoryPath(view, view->scrolledPath);
+    view->scrolledTo = view->wantedScroll;
     strcpy(view->path, newPath);
     strcpy(view->layer, newLayer);
     view->isRenaming = 0;
@@ -948,6 +1242,44 @@ static void goUp(View *view) {
 
 static void pressUp(Window *window, Button *button) { goUp(window->context); }
 
+// Shows what is in the folder the other way from now on, and in the windows still to come.
+static void showAs(View *view, Shape shape) {
+    char text[8];
+    if (view->isDesktop) return;
+    usualShape = view->shape = shape;
+    snprintf(text, sizeof text, "%d", (int)shape);
+    saveSetting("Files", "shape", text);
+    for (int index = 0; index < 3; index++) view->shapeButtons[index]->isOn = index == (int)shape;
+    scan(view);
+    for (int index = 0; index < view->count; index++) { view->entries[index].shownX = view->entries[index].x; view->entries[index].shownY = view->entries[index].y; }
+    view->scroll = view->wantedScroll;
+    redrawWindow(view->window);
+}
+
+static void pressShape(Window *window, Button *button) { showAs(window->context, (Shape)button->tag); }
+
+static void drawShapeSign(const Surface *surface, const Button *button, double centerX, double centerY) {
+    int x = (int)centerX, y = (int)centerY;
+    for (int row = 0; row < 3; row++) {
+        if (button->tag == ShowIcons && row < 2) { fill(surface, x - 6, y - 6 + row * 7, 5, 5, COLOR_INK)->cornerRadius = 1; fill(surface, x + 1, y - 6 + row * 7, 5, 5, COLOR_INK)->cornerRadius = 1; }
+        if (button->tag == ShowList) { fill(surface, x - 7, y - 5 + row * 5, 2, 2, COLOR_INK); fill(surface, x - 3, y - 5 + row * 5, 10, 2, COLOR_INK); }
+        if (button->tag == ShowColumns) fill(surface, x - 7 + row * 5, y - 6, 4, 12, COLOR_INK)->cornerRadius = 1;
+    }
+}
+
+// The head of a list: its order, or the other way round if it is that already.
+static void pressListHead(View *view, int x) {
+    ListColumns columns = listColumns(view);
+    int chosen = columns.kindLeft && x >= columns.kindLeft - 14 ? SortByKind : columns.sizeEnd && x >= columns.sizeEnd - textWidth(nameFont, "1023 bytes") ? SortBySize
+        : columns.timeLeft && x >= columns.timeLeft - 14 ? SortByTime : SortByName;
+    char text[8];
+    sortsBackward = chosen == (int)sortOrder ? !sortsBackward : chosen == SortByTime || chosen == SortBySize;   // the newest and largest first
+    sortOrder = chosen;
+    snprintf(text, sizeof text, "%d %d", chosen, sortsBackward);
+    saveSetting("Files", "sort", text);
+    for (View *other = allViews; other; other = other->next) if (other->shape == ShowList) scan(other);
+}
+
 static void openEntry(View *view, const Entry *entry) {
     char path[PATH_SIZE], directory[PATH_SIZE];
     entryPath(view, entry, path);
@@ -969,9 +1301,9 @@ static void openEntry(View *view, const Entry *entry) {
 
 // MARK: - The pointer
 
-static Place toContent(const View *view, int x, int y) { return view->isDesktop ? (Place){ x, y } : (Place){ x, y - HEADER_HEIGHT + (int)view->scroll }; }
+static Place toContent(const View *view, int x, int y) { return view->isDesktop ? (Place){ x, y, 0 } : (Place){ x, y - contentTop(view) + (int)view->scroll, 0 }; }
 
-static int isInContent(const View *view, int y) { return view->isDesktop || (y >= HEADER_HEIGHT && y < view->window->height - STRIP_HEIGHT); }
+static int isInContent(const View *view, int y) { return view->isDesktop || (y >= contentTop(view) && y < view->window->height - STRIP_HEIGHT); }
 
 static Entry *entryAt(const View *view, int x, int y) {
     if (!isInContent(view, y)) return NULL;
@@ -979,10 +1311,25 @@ static Entry *entryAt(const View *view, int x, int y) {
     for (int index = view->count - 1; index >= 0; index--) {
         Entry *entry = &view->entries[index];
         int inX = place.x - entry->x, inY = place.y - entry->y;
-        if (inX >= 14 && inX < TILE_WIDTH - 14 && inY >= 2 && inY < LABEL_TOP) return entry;
-        if (inX >= 4 && inX < TILE_WIDTH - 4 && inY >= LABEL_TOP && inY < LABEL_TOP + 2 * LINE_SPACING) return entry;
+        if (view->shape != ShowIcons) { if (inX >= 0 && inY >= 0 && inY < entry->height) return entry; continue; }
+        if (inX >= 14 && inX < tileWidth - 14 && inY >= 2 && inY < LABEL_TOP) return entry;
+        if (inX >= 4 && inX < tileWidth - 4 && inY >= LABEL_TOP && inY < LABEL_TOP + (entry->lineCount > 2 ? entry->lineCount : 2) * LINE_SPACING) return entry;
     }
     return NULL;
+}
+
+// The trail at that place, or -1, and what is in it there.
+static int trailAt(const View *view, int x, int y, const Entry **found) {
+    *found = NULL;
+    if (view->isDesktop || !isInContent(view, y)) return -1;
+    for (int number = view->firstTrail; number < view->trailCount; number++) {
+        const Trail *trail = &view->trails[number];
+        if (x < trail->left || x >= trail->left + trail->width) continue;
+        int inside = y - contentTop(view) + trail->scroll;
+        for (int index = 0; index < trail->count; index++) if (inside >= trail->entries[index].y && inside < trail->entries[index].y + trail->entries[index].height) *found = &trail->entries[index];
+        return number;
+    }
+    return -1;
 }
 
 static int inside(Rectangle rectangle, int x, int y) { return x >= rectangle.x && x < rectangle.x + rectangle.width && y >= rectangle.y && y < rectangle.y + rectangle.height; }
@@ -1019,13 +1366,27 @@ static void pressInView(View *view, int x, int y) {
         }
         return;
     }
+    if (view->shape == ShowList && y >= HEADER_HEIGHT && y < contentTop(view)) { pressListHead(view, x); return; }
     if (!isInContent(view, y)) return;
+    if (x51Milliseconds() - view->openedTime < DOUBLE_CLICK_MILLISECONDS && view->openedTime && abs(x - view->holdX) < 5 && abs(y - view->holdY) < 5) return; // it is open already
+    const Entry *passed;
+    int number = trailAt(view, x, y, &passed);
+    char passedName[NAME_SIZE] = "";
+    if (number >= 0) { // a folder above becomes the one in sight, and what was pressed is chosen in it
+        char path[PATH_SIZE], layer[48];
+        int scroll = view->trails[number].scroll;
+        if (passed) strlcpy(passedName, passed->name, sizeof passedName);
+        splitLayer(view->trails[number].path, path, layer);
+        showInView(view, path, layer);
+        scrollTo(view, scroll);
+        view->scroll = view->wantedScroll;
+    }
     Place place = toContent(view, x, y);
     view->holdX = view->bandX = view->isDesktop ? place.x : x;
     view->holdY = view->bandY = view->isDesktop ? place.y : y;
-    if (!view->isDesktop && x >= window->width - 13 && contentHeight(view) > visibleHeight(view)) { view->hold = HoldKnob; view->bandY = view->wantedScroll; redrawWindow(window); return; }
+    if (number < 0 && !view->isDesktop && x >= window->width - 13 && view->contentHeight > visibleHeight(view)) { view->hold = HoldKnob; view->bandY = view->wantedScroll; redrawWindow(window); return; }
     if (takeGroup(view, x, y)) { view->hold = HoldGroup; return; }
-    Entry *entry = entryAt(view, x, y);
+    Entry *entry = number >= 0 ? findEntry(view, passedName) : entryAt(view, x, y);
     if (!entry) { clearSelection(view); view->hold = HoldBand; view->clickedName[0] = 0; return; }
     uint32_t now = x51Milliseconds();
     view->isDoubleClick = strcmp(entry->name, view->clickedName) == 0 && now - view->clickedTime < DOUBLE_CLICK_MILLISECONDS;
@@ -1039,6 +1400,14 @@ static void pressInView(View *view, int x, int y) {
 
 #define PICTURE_LIMIT 640
 
+// Where the icon of a selected entry is from the pointer that carries it. Rows become icons, four
+// beside each other.
+static Place carriedPlace(const View *view, const Entry *entry, int number, Place pointer) {
+    int height = tileHeight(labelOf(entry));
+    if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
+    return (Place){ number % 4 * tileWidth - tileWidth / 2, number / 4 * TILE_HEIGHT - ICON_TOP - ICON_SIZE / 2, height };
+}
+
 // Hands the selected icons to the pointer.
 static void carrySelection(View *view, int x, int y) {
     static char payload[WINDOW_PAYLOAD_BYTES];
@@ -1046,22 +1415,25 @@ static void carrySelection(View *view, int x, int y) {
     if (!view->isDesktop) pointer = toContent(view, view->holdX, view->holdY);
     Rectangle bounds = { 0, 0, 0, 0 };
     size_t length = 0;
-    for (int index = 0; index < view->count; index++) {
+    for (int index = 0, number = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
         char path[PATH_SIZE];
         if (!entry->isSelected) continue;
         entryPath(view, entry, path);
-        int added = snprintf(payload + length, sizeof payload - length, "%d %d %s\n", entry->x - pointer.x, entry->y - pointer.y, path);
+        Place place = carriedPlace(view, entry, number++, pointer);
+        int added = snprintf(payload + length, sizeof payload - length, "%d %d %s\n", place.x, place.y, path);
         if (length + (size_t)added >= sizeof payload) { showNotice("Too much at once", "Carry fewer files, or the folder they are in."); view->hold = HoldNothing; return; }
         length += (size_t)added;
-        bounds = unionOf(bounds, (Rectangle){ entry->x - pointer.x, entry->y - pointer.y, TILE_WIDTH, TILE_HEIGHT });
+        bounds = unionOf(bounds, (Rectangle){ place.x, place.y, tileWidth, place.height });
     }
     bounds = intersection(bounds, (Rectangle){ -PICTURE_LIMIT / 2, -PICTURE_LIMIT / 2, PICTURE_LIMIT, PICTURE_LIMIT });
     Surface picture = isEmpty(bounds) ? (Surface){ 0 } : createSurface(bounds.width, bounds.height, 4);
     if (!picture.memory) { view->hold = HoldNothing; return; }
-    for (int index = 0; index < view->count; index++) {
+    for (int index = 0, number = 0; index < view->count; index++) {
         const Entry *entry = &view->entries[index];
-        if (entry->isSelected) drawTile(&picture, view, entry, entry->x - pointer.x - bounds.x, entry->y - pointer.y - bounds.y, 256);
+        if (!entry->isSelected) continue;
+        Place place = carriedPlace(view, entry, number++, pointer);
+        drawTile(&picture, view, entry, place.x - bounds.x, place.y - bounds.y, 256);
     }
     finishDrawing();
     for (int index = 0; index < view->count; index++) view->entries[index].isCarried = view->entries[index].isSelected;
@@ -1072,21 +1444,24 @@ static void carrySelection(View *view, int x, int y) {
 
 static void selectInBand(View *view) {
     Rectangle band = bandOf(view);
-    if (!view->isDesktop) band.y += (int)view->scroll - HEADER_HEIGHT;
+    if (!view->isDesktop) band.y += (int)view->scroll - contentTop(view);
     for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
-        entry->isSelected = !isEmpty(intersection(band, (Rectangle){ entry->x + 14, entry->y + 4, TILE_WIDTH - 28, LABEL_TOP + LINE_SPACING - 8 }));
+        entry->isSelected = !isEmpty(intersection(band, view->shape == ShowIcons ? (Rectangle){ entry->x + 14, entry->y + 4, tileWidth - 28, LABEL_TOP + LINE_SPACING - 8 }
+                                                                                 : (Rectangle){ entry->x, entry->y, entry->width, entry->height }));
     }
 }
 
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     View *view = window->context;
+    view->pointerX = x;
+    view->pointerY = y;
     if (kind == WindowButtonDown && button == 0) { pressInView(view, x, y); return; }
     if (view->hold == HoldNothing) return;
     if (kind == WindowPointerMoved) {
         if (view->hold == HoldKnob) {
             int travel = visibleHeight(view) - knobHeight(view) - 6;
-            if (travel > 0) scrollTo(view, view->bandY + (y - view->holdY) * (contentHeight(view) - visibleHeight(view)) / travel);
+            if (travel > 0) scrollTo(view, view->bandY + (y - view->holdY) * (view->contentHeight - visibleHeight(view)) / travel);
         } else if (view->hold == HoldBand) {
             view->bandX = x;
             view->bandY = y;
@@ -1098,11 +1473,12 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
             carrySelection(view, x, y);
         }
     } else if (kind == WindowButtonUp && button == 0) {
-        int opens = view->hold == HoldEntry && view->isDoubleClick;
+        int opens = view->hold == HoldEntry && view->isDoubleClick, opensColumn = view->hold == HoldEntry && view->shape == ShowColumns;
         view->hold = HoldNothing;
         redrawWindow(window);
-        const Entry *entry = opens ? findEntry(view, view->heldName) : NULL;
-        if (entry) { view->clickedName[0] = 0; openEntry(view, entry); }
+        const Entry *entry = findEntry(view, view->heldName);
+        if (entry && opensColumn && entry->kind == X51KindDirectory) { view->openedTime = x51Milliseconds(); opens = 1; }  // one click is enough
+        if (entry && opens) { view->clickedName[0] = 0; openEntry(view, entry); }
     }
 }
 
@@ -1116,14 +1492,19 @@ static void endCarry(Window *window) {
 
 // MARK: - Things carried over a folder
 
-// The folder in the view that what is carried would go into, unless it is itself carried.
-static Entry *folderUnder(const View *view, int x, int y, const char *payload) {
-    Entry *entry = entryAt(view, x, y);
-    char path[PATH_SIZE], carried[PATH_SIZE];
+// Where what is carried would go: into the folder it is over, unless that is itself carried, which
+// is what is returned; otherwise into the one the window or the column shows.
+static const Entry *folderUnder(const View *view, int x, int y, const char *payload, char target[PATH_SIZE], int *column) {
+    char directory[PATH_SIZE], path[PATH_SIZE], carried[PATH_SIZE];
+    const Entry *entry;
     int ignoredX, ignoredY;
+    *column = trailAt(view, x, y, &entry);
+    if (*column < 0) { entry = entryAt(view, x, y); directoryPath(view, directory); } else strlcpy(directory, view->trails[*column].path, sizeof directory);
+    strlcpy(target, directory, PATH_SIZE);
     if (!entry || entry->kind != X51KindDirectory) return NULL;
-    entryPath(view, entry, path);
+    if (entry->isBasket) strlcpy(path, basket, sizeof path); else joinPath(path, directory, entry->name);
     while ((payload = nextCarried(payload, &ignoredX, &ignoredY, carried))) if (strcmp(carried, path) == 0) return NULL;
+    strlcpy(target, path, PATH_SIZE);
     return entry;
 }
 
@@ -1137,7 +1518,7 @@ static int findPlaces(int x, int y, const char *payload, Place *places) {
         directoryOf(path, directory);
         Entry *entry = strcmp(directory, home) == 0 ? findEntry(desktop, strcmp(path, basket) == 0 ? BASKET_ENTRY : nameIn(path)) : NULL;
         if (entry) entry->isCarried = 1;
-        if (count < GHOST_LIMIT) places[count++] = (Place){ x + offsetX, y + offsetY };
+        if (count < GHOST_LIMIT) places[count++] = (Place){ x + offsetX, y + offsetY, tileHeight(strcmp(path, basket) == 0 ? "Basket" : nameIn(path)) };
     }
     snapPlaces(places, count);
     for (int index = 0; index < desktop->count && index < 256; index++) desktop->entries[index].isCarried = wasCarried[index];
@@ -1146,7 +1527,8 @@ static int findPlaces(int x, int y, const char *payload, Place *places) {
 
 static void showCarried(Window *window, int x, int y, const char *payload) {
     View *view = window->context;
-    const Entry *folder = folderUnder(view, x, y, payload);
+    char target[PATH_SIZE];
+    const Entry *folder = folderUnder(view, x, y, payload, target, &view->hoverColumn);
     strlcpy(view->hoverName, folder ? folder->name : "", sizeof view->hoverName);
     view->ghostCount = view->isDesktop && !folder ? findPlaces(x, y, payload, view->ghosts) : 0;
     redrawWindow(window);
@@ -1161,12 +1543,11 @@ static void forgetCarried(Window *window) {
 
 static void takeDropped(Window *window, int x, int y, const char *payload) {
     View *view = window->context;
-    const Entry *folder = folderUnder(view, x, y, payload);
     Place places[GHOST_LIMIT];
     char target[PATH_SIZE], path[PATH_SIZE];
+    const Entry *folder = folderUnder(view, x, y, payload, target, &view->hoverColumn);
     int placeCount = view->isDesktop && !folder ? findPlaces(x, y, payload, places) : 0, index = 0, offsetX, offsetY;
     forgetCarried(window);
-    if (folder) entryPath(view, folder, target); else directoryPath(view, target);
     if (isWithin(target, LAYERS_PATH)) {
         int isFromHere = 1;     // let go again where it came from
         char directory[PATH_SIZE];
@@ -1240,7 +1621,7 @@ static void chooseOnly(View *view, Entry *entry) {
     entry->isSelected = 1;
     if (view->isDesktop) return;
     if (entry->y < view->wantedScroll) scrollTo(view, entry->y - CONTENT_MARGIN);
-    else if (entry->y + TILE_HEIGHT > view->wantedScroll + visibleHeight(view)) scrollTo(view, entry->y + TILE_HEIGHT + CONTENT_MARGIN - visibleHeight(view));
+    else if (entry->y + entry->height > view->wantedScroll + visibleHeight(view)) scrollTo(view, entry->y + entry->height + CONTENT_MARGIN - visibleHeight(view));
 }
 
 // The nearest icon in that direction from the selected one, or the first there is.
@@ -1276,10 +1657,20 @@ static void pressKey(Window *window, uint32_t usage, uint32_t modifiers) {
         if (usage == 0x50) travel(view, -1);
         if (usage == 0x4F) travel(view, 1);
         if (usage == 0x2A) removeSelected();
+        if (usage >= 0x1E && usage <= 0x20) showAs(view, (Shape)(usage - 0x1E));   // 1 to 3
         if (usage != 0x51) return;
         usage = 0x28;
     }
     char text[8];
+    if (view->shape == ShowColumns && usage == 0x50) { goUp(view); return; }
+    if (view->shape == ShowColumns && usage == 0x4F) { // into the chosen folder, or to the first there is
+        const Entry *chosen = NULL;
+        for (int index = 0; index < view->count && !chosen; index++) if (view->entries[index].isSelected) chosen = &view->entries[index];
+        if (chosen && chosen->kind != X51KindDirectory) return;
+        if (chosen) openEntry(view, chosen);
+        if (view->count) chooseOnly(view, &view->entries[0]);
+        return;
+    }
     switch (usage) {
     case 0x28: for (int index = 0; index < view->count; index++) if (view->entries[index].isSelected) { openEntry(view, &view->entries[index]); return; } return;
     case 0x29: clearSelection(view); return;
@@ -1298,13 +1689,20 @@ static void pressKey(Window *window, uint32_t usage, uint32_t modifiers) {
     }
 }
 
-static void scrollView(Window *window, int lines) { View *view = window->context; if (!view->isDesktop) scrollTo(view, view->wantedScroll + lines * 30); }
+static void scrollView(Window *window, int lines) {
+    View *view = window->context;
+    const Entry *ignored;
+    int number = trailAt(view, view->pointerX, view->pointerY, &ignored);
+    if (number >= 0) { scrollTrail(view, &view->trails[number], view->trails[number].scroll + lines * 30); redrawWindow(window); }
+    else if (!view->isDesktop) scrollTo(view, view->wantedScroll + lines * 30);
+}
 static void resizeView(Window *window) { View *view = window->context; if (window->isOpen) layOut(view); }
 
 static View *createView(Window *window) {
     View *view = calloc(1, sizeof *view);
     if (!view) { fprintf(stderr, "Files: out of memory\n"); exit(1); }
     view->window = window;
+    view->hoverColumn = -1;
     window->context = view;
     window->pointerEvent = followPointer;
     window->keyPressed = pressKey;
@@ -1321,14 +1719,22 @@ static View *createView(Window *window) {
 static void openFolder(const char *whole) {
     char path[PATH_SIZE], layer[48];
     splitLayer(whole, path, layer);
-    Window *window = createWindow("Files", 2 * CONTENT_MARGIN + 8 + 4 * TILE_WIDTH, HEADER_HEIGHT + 2 * CONTENT_MARGIN + 5 * TILE_HEIGHT / 2 + STRIP_HEIGHT, WindowStyleResizable);
+    Window *window = createWindow("Files", usualShape == ShowIcons ? 2 * CONTENT_MARGIN + 8 + 4 * tileWidth : 720, HEADER_HEIGHT + 2 * CONTENT_MARGIN + 5 * TILE_HEIGHT / 2 + STRIP_HEIGHT, WindowStyleResizable);
     View *view = createView(window);
-    window->smallestWidth = 2 * CONTENT_MARGIN + 8 + 2 * TILE_WIDTH;
+    window->smallestWidth = 300;
     window->smallestHeight = HEADER_HEIGHT + STRIP_HEIGHT + TILE_HEIGHT;
     window->draw = drawFolder;
     window->resized = resizeView;
     window->closeWanted = closeView;
-    view->upButton = addButton(window, 8, 6, 46, 26, "Up", pressUp);
+    view->shape = usualShape;
+    addButton(window, 8, 6, 46, 26, "Up", pressUp);
+    for (int index = 0; index < 3; index++) {
+        Button *button = view->shapeButtons[index] = addButton(window, 60 + index * 28, 6, 26, 26, "", pressShape);
+        button->kind = ButtonChoice;
+        button->tag = index;
+        button->isOn = index == (int)usualShape;
+        button->drawSign = drawShapeSign;
+    }
     showInView(view, path, layer);
 }
 
@@ -1909,9 +2315,17 @@ static void hearFromOthers(int port) { // the program open, and Files started a 
 static void takeDisplay(int width, int height) { resizeWindow(desktop->window, width, height); }
 
 static void takeSettings(void) {
-    const Font *const fonts[] = { &fineFont, &middleFont, &smallFont };
-    nameFont = fonts[systemSettings.iconTextSize];
-    for (View *view = allViews; view; view = view->next) redrawWindow(view->window);
+    const Font *const fonts[] = { &tinyFont, &fineFont, &middleFont, &smallFont };
+    static const int widths[] = { 96, 144, 192 };
+    const Font *font = fonts[systemSettings.iconTextSize + 1];
+    int width = widths[systemSettings.iconNameWidth], isOther = font != nameFont || width != tileWidth;
+    nameFont = font;
+    tileWidth = width;
+    for (View *view = allViews; view && isOther; view = view->next) {
+        for (int index = 0; view->isDesktop && index < view->count; index++) measureTile(&view->entries[index]);
+        if (view->isDesktop) placeAgain(view->window); else layOut(view);
+        redrawWindow(view->window);
+    }
 }
 
 static void openHome(Window *window) { openFolder(home); }
@@ -1931,10 +2345,14 @@ int main(int count, char **arguments) {
     struct X51DisplayInformation display = readDisplay();
     rename(oldBasket, basket);
     mkdir(basket, 0755);
-    int status = loadFont(&fineFont, "/System/Fonts/MeridianFine");
+    int status = loadFont(&tinyFont, "/System/Fonts/MeridianTiny");
+    if (status == 0) status = loadFont(&fineFont, "/System/Fonts/MeridianFine");
     if (status == 0) status = loadFont(&middleFont, "/System/Fonts/MeridianMiddle");
     if (status < 0) { fprintf(stderr, "Files: fonts: %s\n", strerror(-status)); return 1; }
     takeSettings();
+    char kept[16], *end;
+    if (loadSetting("Files", "shape", kept, sizeof kept) > 0) usualShape = (Shape)limited(atoi(kept), ShowIcons, ShowColumns);
+    if (loadSetting("Files", "sort", kept, sizeof kept) > 0) { sortOrder = limited((int)strtol(kept, &end, 10), SortByName, SortByKind); sortsBackward = strtol(end, NULL, 10) != 0; }
     watchSystemSettings(takeSettings);
 
     Window *window = createWindow("Desktop", (int)display.width, (int)display.height, WindowStyleDesktop | WindowStyleStays);

@@ -142,7 +142,7 @@ final class FilesTests: DesktopTestCase {
         let settings = try window("Settings", computer)
         var rows = [small.rows]
         for size in 1...2 {
-            try click((settings.x + 190 + size * 104 + 49, settings.y + 32 + 352), computer)
+            try click((settings.x + 190 + (size + 1) * 98 + 46, settings.y + 32 + 352), computer)
             rows.append(name().rows)
         }
         XCTAssertEqual(rows, rows.sorted())
@@ -247,5 +247,124 @@ final class FilesTests: DesktopTestCase {
         _ = try output(of: "echo three >> log", computer)
         XCTAssertEqual(try contents("/Home/log", computer), "[one\ntwo\nthree]")
         XCTAssertTrue(try output(of: "echo [$(versions show log)]", computer).contains("[one two]"))
+    }
+
+    private func keepPicture(_ name: String, _ computer: Mach5Computer) throws {
+        guard let folder = ProcessInfo.processInfo.environment["MACH5_PICTURES"] else { return }
+        try Data(picture(computer)).write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".raw"))
+    }
+
+    /// Light pixels, those of text, in a part of the screen.
+    private func ink(_ computer: Mach5Computer, x: Int, y: Int, width: Int, height: Int) -> Int {
+        let pixels = part(picture(computer), x: x, y: y, width: width, height: height)
+        return stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0 + 1] > 190 }.count
+    }
+
+    private static let longNames = ["80524c11-92ee-42b6-a0a2-5fb9eaad2b67.txt", "MacXT-0.1.21-universal-with-everything.dmg"]
+
+    /// A long name is whole under its icon, which takes the room it needs; smaller letters and wider lines need less.
+    func testLongNamesAreWholeInAnyWidth() throws {
+        let computer = try clearedComputer(Self.longNames.map { "echo x > \($0); chmod 666 \($0)" }.joined(separator: "; "))
+        let first = try place(of: Self.longNames[0], computer), second = try place(of: Self.longNames[1], computer)
+        try keepPicture("names-narrow", computer)
+        XCTAssertEqual([first.x, first.y], [20, 292])
+        XCTAssertGreaterThan(second.y, first.y + 100, "the second is in the first one's name")
+        XCTAssertGreaterThan(ink(computer, x: first.x, y: first.y + 60 + 14 * 3, width: 96, height: 14), 20, "there is no fourth line")
+        // The icon with the long name is joined to one below it by its own height.
+        try drag(icon(first), (548, 232), computer)
+        try drag(icon(second), (548 + 6, 232 + 142 + 9), computer)
+        let above = try place(of: Self.longNames[0], computer), below = try place(of: Self.longNames[1], computer)
+        XCTAssertEqual([below.x, below.y - above.y], [above.x, 142], "two further lines of 14 each")
+
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try click((settings.x + 190 + 46, settings.y + 32 + 352), computer)             // Tiny
+        try click((settings.x + 190 + 2 * 98 + 46, settings.y + 32 + 386), computer)    // Widest
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconTextSize: -1"))
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("iconNameWidth: 2"))
+        try keepPicture("names-widest", computer)
+        try click((settings.x + 18, settings.y + 16), computer)
+        // Now two lines are enough, over more than the width there was.
+        XCTAssertGreaterThan(ink(computer, x: above.x, y: above.y + 60, width: 192, height: 24), 60)
+        XCTAssertEqual(ink(computer, x: above.x, y: above.y + 60 + 24, width: 192, height: 10), 0)
+        try keepPicture("names-widest-2", computer)
+        // Icons go back to where they were put when there is room again.
+        XCTAssertEqual(try place(of: Self.longNames[1], computer).y, below.y)
+    }
+
+    /// The same folder as a list: whole names, sizes and times, in the order the head is clicked for.
+    func testAFolderAsAList() throws {
+        let computer = try clearedComputer("mkdir Work; cd Work; mkdir Box; echo 1 > a; echo 12345678 > b; echo 123 > \(Self.longNames[0]); cd ..; chmod -R 777 Work; chmod 777 Work Work/*")
+        try doubleClick(icon(try place(of: "Work", computer)), computer)
+        try move("Work", toX: 180, y: 100, computer)
+        let folder = try window("Work", computer)
+        try click((folder.x + 60 + 28 + 13, folder.y + 32 + 19), computer)
+        try computer.dragPointer(from: (folder.right - 5, folder.bottom - 5), to: (folder.right + 330, folder.bottom - 5))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("shape: 1"))
+        try keepPicture("list", computer)
+        func row(_ index: Int) -> (x: Int, y: Int) { (folder.x + 60, folder.y + 32 + 38 + 22 + 4 + index * 22 + 10) }
+        // Box, the long name, a, b. By size, the largest first: Box, b, the long name, a.
+        let columns = try window("Work", computer).right - 14
+        try click((columns - 90, folder.y + 32 + 38 + 10), computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("sort: 2 1"))
+        try keepPicture("list-size", computer)
+        try click(row(1), computer)
+        try press(0x08, command: true, computer) // e
+        try computer.typeOnKeyboard("ig\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try contents("/Home/Work/big", computer), "[12345678]")
+        // A row dropped on the row of a folder goes into it, and one on the desktop stands there.
+        try drag(row(3), row(0), computer)
+        XCTAssertEqual(try contents("/Home/Work/Box/a", computer), "[1]")
+        try drag(row(1), (1000, 300), computer)
+        XCTAssertEqual(try contents("/Home/big", computer), "[12345678]")
+        let dropped = try place(of: "big", computer)
+        XCTAssertEqual([dropped.x, dropped.y], [952, 268])
+        // The next window is a list too. Command with 1 makes icons of it.
+        try doubleClick(row(0), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Box"])
+        try press(0x1E, command: true, computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Files", computer).contains("shape: 0"))
+    }
+
+    /// Folders beside each other: a click opens one in the next column, and those above stay in sight.
+    func testAFolderAsColumns() throws {
+        let computer = try clearedComputer("mkdir -p Work/Box/Deep; echo 1 > Work/Box/one; echo 2 > Work/two; echo 3 > \"Work/Box/\(Self.longNames[0])\"; chmod 777 Work Work/Box Work/Box/Deep; chmod 666 Work/two Work/Box/one Work/Box/8*")
+        try doubleClick(icon(try place(of: "Work", computer)), computer)
+        try move("Work", toX: 300, y: 100, computer)
+        try press(0x20, command: true, computer)
+        var folder = try window("Work", computer)
+        try computer.dragPointer(from: (folder.right - 5, folder.bottom - 5), to: (folder.right + 480, folder.bottom + 60))
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        folder = try window("Work", computer)
+        let top = folder.y + 32 + 38 + 4 + 10
+        // The volume, Home, and Work, each 130 wide or more: Work's Box is first in the third.
+        func columnOf(_ index: Int) -> Int { folder.x + index * 130 + 60 }
+        try keepPicture("columns", computer)
+        try click((columnOf(2), top), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Box"])
+        try keepPicture("columns-box", computer)
+        // From the column in sight, one, below Deep and the long name, into the folder Work a column before it.
+        try drag((columnOf(3), top + 2 * 22), (columnOf(2), top + 5 * 22), computer)
+        XCTAssertEqual(try contents("/Home/Work/one", computer), "[1]")
+        // The arrows go in and out: Deep, and back to Work, where Box is chosen.
+        try press(0x4F, computer)
+        try press(0x4F, computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Deep"])
+        try press(0x50, computer)
+        try press(0x50, computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Work"])
+        try press(0x08, command: true, computer) // e
+        try computer.typeOnKeyboard("es\n")
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertTrue(try output(of: "ls /Home/Work", computer).contains("Boxes"))
+        // A file pressed in a column above is chosen there.
+        try click((columnOf(2), top), computer)
+        try click((columnOf(2), top + 2 * 22), computer)
+        XCTAssertEqual(try windows(computer).map(\.title), ["Work"])
+        try press(0x2A, command: true, computer)
+        XCTAssertEqual(try contents("/Home/.Basket/two", computer), "[2]")
     }
 }
