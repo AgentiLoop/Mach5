@@ -86,7 +86,7 @@ Prism draws on the CPU: at 1920 × 1200 a frame takes about half a millisecond, 
 ### Browser
 
 * Web pages in an X51 window: an address field that also searches, Back, Forward, Reload, links, forms, copy and paste. Files are saved in `/Home/Downloads` (up to 64 MB).
-* X51 has no web engine and no network of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page in a hidden window (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets the picture. The window, its controls and its menus are X51's.
+* X51 has no web engine and no network of its own. The board has a device, the Porthole (`Sources/Mach5Core/Board/Porthole.swift`), behind which the Mac's own WebKit draws the page (`Sources/Mach5Web`). X51 sees it as `/dev/web`: it sends keys and clicks and gets pictures of it. In the Mach5's window the page itself is shown live, exactly where X51 has it; where something is in front of it, and while windows are moved, X51's picture is seen instead. X51's pointer is above both. Without a window the page is in a hidden one. The window, its controls and its menus are X51's.
 * Only web addresses open; the Mac's files are out of reach. There are no tabs, a link that wants a new window opens in the same one, and files cannot be uploaded.
 * The pop-up menus inside pages (`PageScripts.swift`) come from MacXT's GuestBrowserHost, under the MIT licence in `Sources/Mach5Web/LICENSE-GuestBrowserHost`.
 
