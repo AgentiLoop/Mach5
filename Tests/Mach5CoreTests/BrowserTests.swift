@@ -334,7 +334,7 @@ final class BrowserTests: DesktopTestCase {
         let (server, address) = try startServer()
         defer { server.cancel() }
         let glass = Glass(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
-        let window = NSWindow(contentRect: glass.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: glass.frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = glass
         window.orderFrontRegardless()
