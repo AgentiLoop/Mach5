@@ -420,6 +420,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil, measuredSeconds: Doub
     if computer.processorKind == .arm64 { Facet.prepare() }
     computer.causeway.cable = Gateway()
     MacClipboard.attach(to: computer.satchel)
+    computer.antenna.radio = MacRadio.find()
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()

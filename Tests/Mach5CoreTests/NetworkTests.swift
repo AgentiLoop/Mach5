@@ -124,6 +124,62 @@ final class NetworkTests: DesktopTestCase {
         XCTAssertTrue(try state() == connected, "not shown as connected again")
     }
 
+    /// In place of the Mac's Wi-Fi, which the tests leave alone.
+    private final class PretendedRadio: WirelessRadio {
+        var state = WirelessState(), isPermitted = true, orders: [String] = []
+        func look() {
+            orders.append("look")
+            state.trouble = isPermitted ? .none : .notPermitted
+            state.found = isPermitted ? [.init(name: Array("Attic".utf8), signal: -44, channel: 149, isSecret: true), .init(name: Array("Cellar".utf8), signal: -71, channel: 6, isSecret: false)] : []
+        }
+        func join(_ name: [UInt8], password: String) {
+            orders.append("join \(String(decoding: name, as: UTF8.self)) \(password)")
+            state.trouble = name == Array("Attic".utf8) && password != "correct horse" ? .accessDenied : .none
+            if state.trouble == .none { state.joined = name }
+        }
+        func leave() { orders.append("leave"); state.joined = nil; state.trouble = .none }
+    }
+
+    func testTheMacsWirelessNetworks() throws {
+        let radio = PretendedRadio(), computer = try startedComputer { $0.antenna.radio = radio }
+        radio.state.joined = Array("Cellar".utf8)
+        XCTAssertTrue(try output(of: "wifi", computer).contains("In the network Cellar."))
+        XCTAssertEqual(radio.orders, [], "nothing is joined or left at the start")
+        let list = try output(of: "wifi scan", computer)
+        XCTAssertTrue(list.contains(" -44 dBm  channel 149  password  Attic\n -71 dBm  channel   6  open      Cellar\n"), list)
+        // A wrong password: the Mac sees to where it goes back, and is not told to leave.
+        XCTAssertTrue(try output(of: "echo wrong horse > /Home/w; wifi join Attic < /Home/w", computer).contains("wifi: the password is not right"))
+        XCTAssertTrue(try output(of: "echo correct horse > /Home/w; wifi join Attic < /Home/w; wifi", computer).contains("In the network Attic."))
+        XCTAssertEqual(radio.orders, ["look", "join Attic wrong horse", "join Attic correct horse"])
+        XCTAssertFalse(try output(of: "ls /Home/.desktop", computer).contains("Wireless"), "the password was kept")
+        XCTAssertTrue(try output(of: "wifi leave; wifi", computer).contains("In no network."))
+        radio.isPermitted = false
+        XCTAssertTrue(try output(of: "wifi scan", computer).contains("Location Services"))
+    }
+
+    func testTheMacsWirelessNetworksInSettings() throws {
+        let radio = PretendedRadio(), computer = try startedComputer { $0.antenna.radio = radio }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        XCTAssertEqual(settings.width, 660)
+        try click((settings.x + 430, settings.y + 56), computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(radio.orders, ["look"])
+        try click((settings.x + 200, settings.y + 159), computer)
+        try computer.typeOnKeyboard("correct horse\n")
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(radio.orders, ["look", "join Attic correct horse"])
+        try click((settings.x + 479, settings.y + 104), computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(radio.orders.last, "leave")
+    }
+
+    func testWithoutWirelessThereIsNone() throws {
+        XCTAssertTrue(try output(of: "wifi scan", startedComputer()).contains("this computer has no Wi-Fi"))
+    }
+
     func testComputersAnswerOrDoNot() throws {
         let cable = TappedCable(), computer = try connectedComputer(cable)
         XCTAssertTrue(try output(of: "network wait; ping -c 3 10.0.51.1", computer).contains("3 of 3 answered"))

@@ -167,6 +167,7 @@ struct X51Radio {
     uint32_t state, error;          // error: why it does not work, or why joining failed the last time
     char name[X51_LONGEST_RADIO_NAME + 4];
     uint32_t foundCount;
+    uint32_t isRemembered;          // the computer underneath keeps networks and passwords, and goes back to them itself
     struct X51RadioFound found[X51_RADIO_FOUND_LIMIT];
 };
 

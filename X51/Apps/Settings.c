@@ -264,7 +264,8 @@ static void drawRadioState(void) {
     } else switch (radio.state) {
     case X51RadioJoined:
         snprintf(title, sizeof title, "Connected to %s", radio.name);
-        if (!network.isRadio) strcpy(note, "The cable is used as long as it is plugged in.");
+        if (radio.isRemembered) strcpy(note, "X51 shares this Mac's connection.");
+        else if (!network.isRadio) strcpy(note, "The cable is used as long as it is plugged in.");
         else if (network.address) snprintf(note, sizeof note, "Address %s", x51AddressText(network.address, text));
         else strcpy(note, "Asking for an address");
         break;

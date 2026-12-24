@@ -12,6 +12,7 @@ public enum BoardAddress {
     public static let causeway: UInt32 = 0xF000_8000      // Ethernet
     public static let satchel: UInt32 = 0xF000_9000       // the Mac's clipboard
     public static let facet: UInt32 = 0xF000_A000         // drawing in space
+    public static let antenna: UInt32 = 0xF000_B000       // the Mac's Wi-Fi
     public static let pageSize: UInt32 = 0x1000
 }
 

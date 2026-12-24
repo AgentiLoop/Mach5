@@ -140,6 +140,17 @@
 struct FacetRun { uint32_t workAddress, workBytes, commandBytes, aimAddress, aimBytes, context; volatile uint32_t isBusy, failed; };
 #define FACET_CONTEXT_COUNT 32u
 
+#define ANTENNA_BASE        0xF000B000u
+#define ANTENNA_PRESENT             0x00
+#define ANTENNA_BLOCK_ADDRESS       0x04    // room for a struct X51Radio (X51System.h)
+#define ANTENNA_READ                0x08    // writing puts one there, as things are now
+#define ANTENNA_COMMAND             0x0C    // for joining, a struct X51RadioNetwork is in the block
+#define ANTENNA_BUSY                0x10    // 1 until the command is done
+#define ANTENNA_ERROR               0x14    // then what went wrong, an X51Error; 0: nothing
+#define ANTENNA_COMMAND_LOOK        1
+#define ANTENNA_COMMAND_JOIN        2
+#define ANTENNA_COMMAND_LEAVE       3
+
 // Where software finds the registers, if that is not at their own addresses.
 #ifndef BOARD_ADDRESS_OFFSET
 #define BOARD_ADDRESS_OFFSET 0

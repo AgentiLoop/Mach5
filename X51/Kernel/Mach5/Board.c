@@ -310,11 +310,46 @@ uint32_t receiveFrame(uint8_t *frame) {
 }
 
 void listenForFrames(void) { writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 1); }
-int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
 
 static void handleCausewayInterrupt(void) {
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 0);    // until they have been taken
     framesHaveArrived();
+}
+
+// MARK: - The Mac's Wi-Fi: Antenna
+
+static uint8_t *radioBlock;     // what is told and asked goes through it; nothing sleeps while it is in use
+_Static_assert(sizeof(struct X51Radio) <= PAGE_SIZE, "one page");
+
+int controlRadio(uint32_t operation, uintptr_t address) {
+    static const char channel;
+    if (!readBoardRegister(ANTENNA_BASE, ANTENNA_PRESENT)) return -X51ErrorNotSupported;
+    if (operation == X51NetworkGetRadio) {
+        writeBoardRegister(ANTENNA_BASE, ANTENNA_READ, 1);
+        return copyToUser(address, radioBlock, sizeof(struct X51Radio));
+    }
+    if (operation == X51NetworkJoinRadio) {
+        struct X51RadioNetwork wanted;
+        int status = copyFromUser(&wanted, address, sizeof wanted);
+        if (status < 0) return status;
+        wanted.name[X51_LONGEST_RADIO_NAME] = wanted.password[X51_LONGEST_RADIO_PASSWORD] = 0;
+        uint32_t length = (uint32_t)strlen(wanted.password);
+        if (!wanted.name[0] || (length && length < 8)) return -X51ErrorInvalid;
+        memcpy(radioBlock, &wanted, sizeof wanted);
+        writeBoardRegister(ANTENNA_BASE, ANTENNA_COMMAND, ANTENNA_COMMAND_JOIN);
+        memset(radioBlock, 0, sizeof wanted);
+        memset(&wanted, 0, sizeof wanted);
+        return 0;
+    }
+    // The Mac may first ask its user whether X51 may know the networks.
+    uint64_t limit = readTimeBase() + (uint64_t)60 * timeBaseHertz;
+    writeBoardRegister(ANTENNA_BASE, ANTENNA_COMMAND, operation == X51NetworkScanRadio ? ANTENNA_COMMAND_LOOK : ANTENNA_COMMAND_LEAVE);
+    while (readBoardRegister(ANTENNA_BASE, ANTENNA_BUSY)) {
+        int status = sleepOn(&channel, 1, readTimeBase() + ticksFromMilliseconds(50));
+        if (status < 0) return status;
+        if (readTimeBase() > limit) return -X51ErrorTimedOut;
+    }
+    return -(int)readBoardRegister(ANTENNA_BASE, ANTENNA_ERROR);
 }
 
 // MARK: - Interrupts, power, start
@@ -347,10 +382,12 @@ void initializeBoard(void) {
     frameBuffers = allocatePage();
     clipboardBlock = allocatePages(orderForBytes(SATCHEL_BLOCK_BYTES));
     facetRun = allocatePage();
-    if (!webMessage || !soundSamples || !frameBuffers || !clipboardBlock || !facetRun) panic("no memory for the devices");
+    radioBlock = allocatePage();
+    if (!webMessage || !soundSamples || !frameBuffers || !clipboardBlock || !facetRun || !radioBlock) panic("no memory for the devices");
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
     writeBoardRegister(SATCHEL_BASE, SATCHEL_BLOCK_ADDRESS, boardAddress(clipboardBlock));
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_TRANSMIT_ADDRESS, boardAddress(frameBuffers));
+    writeBoardRegister(ANTENNA_BASE, ANTENNA_BLOCK_ADDRESS, boardAddress(radioBlock));
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_RECEIVE_ADDRESS, boardAddress(frameBuffers + FRAME_BYTES));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_MESSAGE_ADDRESS, boardAddress(webMessage));
     writeBoardRegister(PORTHOLE_BASE, PORTHOLE_INTERRUPT_ENABLE, 1);

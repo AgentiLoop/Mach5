@@ -107,6 +107,7 @@ There are drivers for the display, USB keyboards, mice and hubs, Ethernet, Wi-Fi
 | Chime | short sounds, one at a time: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
 | Causeway | Ethernet: whole frames in and out of memory |
 | Satchel | the Mac's clipboard, for text; `/dev/clipboard` in X51 |
+| Antenna | the Mac's Wi-Fi: the networks in reach, and joining and leaving them |
 
 Registers: `X51/Shared/Mach5Board.h`, `Sources/Mach5Core/Board`.
 
@@ -237,7 +238,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * Settings has a tab for each subject. Its Screen tab changes the display's resolution at once, and the Mac window with it. Unless it is kept within 15 seconds the old size comes back, with the windows where they were.
 * Its Sound tab has the volume of all sounds, the beep, one of six, and a switch for each kind of sound: beeps, linking and unlinking, minimizing and expanding, and the window shade. Notices beep, and so does the bell character in a Terminal. Except for the window shade's the sounds are made at build time (`X51/Tools/buildsounds.c`). What a web page plays has its own volume.
 * Its Network tab shows whether the Ethernet is connected, the addresses DHCP gave, and the frames received and sent.
-* On a computer with Wi-Fi the window is wider and has a Wi-Fi tab: the networks in reach with how strong they are and which want a password, and buttons to join one, to leave it, and to look again. If joining fails, X51 goes back to the network it was in before.
+* On a computer with Wi-Fi the window is wider and has a Wi-Fi tab: the networks in reach with how strong they are and which want a password, and buttons to join one, to leave it, and to look again. If joining fails, X51 goes back to the network it was in before. **In the Mach5's window this is the Mac's own Wi-Fi:** joining or leaving a network there does so for the whole Mac. macOS asks once whether Mach5 may use the location, without which it tells no app the names of networks. The Mac remembers its networks itself, so X51 keeps no password there and joins nothing by itself at the start.
 * The other tabs have the backdrop, how far windows snap, the dock in the order of use, of names or your own, large text, the size and width of the names of files, whether things glide, and which programs a fresh desktop starts with. Changes take effect at once.
 * The desktop is remembered: the windows open at the end come back at the next start, in the same places, sizes and order, with their folders, texts and web pages. A Terminal comes back with its text, what had scrolled away included, and a new shell in the same directory; a program that was running in it is not started again. The up arrow finds the commands of earlier times, which are in `/Home/.sh_history`. "Remember the desktop" on the Startup tab turns this off; then the programs chosen there start instead. The list is `/Home/.desktop/Desktop`. The Mach5's own window on the Mac comes back where it was too.
 

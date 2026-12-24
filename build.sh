@@ -60,6 +60,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSLocationWhenInUseUsageDescription</key><string>macOS only shows Wi-Fi networks to apps that may know your location. Mach5 uses it for the Wi-Fi tab in X51's Settings, and for nothing else.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>Mach5ROM</key><string>$PWD/$build/BootROM.bin</string>
 <key>Mach5System</key><string>$PWD/$build/X51.img</string>

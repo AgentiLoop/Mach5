@@ -1,5 +1,6 @@
 // wifi: the networks in the air, and which of them X51 is in. The one that was joined last is kept, with its
-// password, in /Home/.desktop/Wireless, and joined again when X51 starts (init runs `wifi start`).
+// password, in /Home/.desktop/Wireless, and joined again when X51 starts (init runs `wifi start`). In the Mach5
+// it is the Mac's Wi-Fi, and the Mac remembers its networks itself.
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,8 @@ static int fail(int status) {
     if (status == -X51ErrorNotSupported) fprintf(stderr, "wifi: this computer has no Wi-Fi\n");
     else if (status == -X51ErrorNotFound) fprintf(stderr, "wifi: there is no such network, or the chip's files are missing\n");
     else if (status == -X51ErrorAccessDenied) fprintf(stderr, "wifi: the password is not right\n");
+    else if (status == -X51ErrorNotPermitted) fprintf(stderr, "wifi: allow Mach5 in macOS: Privacy & Security, Location Services\n");
+    else if (status == -X51ErrorNoNetwork) fprintf(stderr, "wifi: this Mac's Wi-Fi is switched off\n");
     else if (status == -X51ErrorInvalid) fprintf(stderr, "wifi: a password has 8 to 63 letters\n");
     else fprintf(stderr, "wifi: %s\n", strerror(-status));
     return 1;
@@ -80,6 +83,8 @@ static int keep(const struct X51RadioNetwork *network) {
 // Joins the one that was kept, and does not wait for it.
 static int start(void) {
     struct X51RadioNetwork network;
+    struct X51Radio radio;
+    if (readRadio(&radio) < 0 || radio.isRemembered) return 0;
     char text[sizeof network + 4];
     int file = open(KEPT, O_RDONLY), length = file < 0 ? -1 : (int)read(file, text, sizeof text - 1);
     if (file >= 0) close(file);
@@ -98,21 +103,24 @@ static int start(void) {
 
 static int join(struct X51RadioNetwork *network) {
     struct X51Radio radio;
+    memset(&radio, 0, sizeof radio);
     int status = x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)network);
     for (int waited = 0; status == 0 && waited < PATIENCE_SECONDS * 5; waited++) {
         status = readRadio(&radio);
-        if (status < 0 || radio.state == X51RadioJoined) break;
+        if (status < 0) break;
         if (radio.error) status = -(int)radio.error;
+        else if (radio.state == X51RadioJoined) break;
         else usleep(200000);
     }
     if (status == 0 && radio.state != X51RadioJoined) status = -X51ErrorTimedOut;
+    if (status < 0 && radio.isRemembered) return fail(status);
     if (status < 0) {               // back to the one before, if there is one
         x51ControlNetwork(X51NetworkLeaveRadio, 0);
         start();
         return fail(status);
     }
     printf("In the network %s.\n", network->name);
-    if (keep(network) < 0) fprintf(stderr, "wifi: it could not be kept for the next start\n");
+    if (!radio.isRemembered && keep(network) < 0) fprintf(stderr, "wifi: it could not be kept for the next start\n");
     return 0;
 }
 
