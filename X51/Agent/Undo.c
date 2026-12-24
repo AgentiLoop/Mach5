@@ -97,23 +97,21 @@ void rewindTo(unsigned epoch, int number, X51Text *output) {
 // MARK: - What has changed
 
 #define AROUND 3                // lines shown before and after a change
-#define LARGEST_TABLE 4000000   // larger than this, everything between the first change and the last counts as one
+#define LARGEST_TABLE 4000000   // for more than this the lines are compared the other way,
+#define MOST_CHANGES 2000       // and with more changes than this everything between the first and the last counts as one
 #define MOST_SHOWN 400          // lines of a file, for /diff
 
-typedef struct { const char *text; int length; } Line;
-static Line *readLines(const char *text, int *count) {
-    Line *lines = NULL;
+FileLine *readLines(const char *text, int *count, int withEnds) {
+    FileLine *lines = NULL;
     for (*count = 0; *text; (*count)++) {
-        int length = (int)strcspn(text, "\n");
+        int length = (int)strcspn(text, "\n"), whole = length + (text[length] == '\n');
         if (*count % 256 == 0) lines = mustHave(realloc(lines, (size_t)(*count + 256) * sizeof *lines));
-        lines[*count] = (Line){ text, length };
-        text += length + (text[length] == '\n');
+        lines[*count] = (FileLine){ text, withEnds ? whole : length };
+        text += whole;
     }
     return lines;
 }
-static int isSame(const Line *left, const Line *right) { return left->length == right->length && memcmp(left->text, right->text, (size_t)left->length) == 0; }
-
-typedef struct { char sign; int number; Line line; } Step;     // from the old file to the new one; number: in the one it is from
+int isSameLine(const FileLine *left, const FileLine *right) { return left->length == right->length && memcmp(left->text, right->text, (size_t)left->length) == 0; }
 
 static const char *countLines(int count, char text[32]) { snprintf(text, 32, "%d line%s", count, count == 1 ? "" : "s"); return text; }
 
@@ -136,32 +134,76 @@ static void addStep(Rows *rows, const Step *step, const char *ending) {
     free(text);
 }
 
-Difference addDifference(Rows *rows, const char *path, const char *old, const char *new, int limit, int hasHeader) {
-    int oldCount, newCount, start = 0, oldEnd, newEnd, stepCount = 0;
-    Difference difference = { 0, 0 };
-    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path, *ending = strrchr(name, '.') ? strrchr(name, '.') + 1 : "";
-    Line *oldLines = readLines(old ? old : "", &oldCount), *newLines = readLines(new, &newCount);
-    while (start < oldCount && start < newCount && isSame(&oldLines[start], &newLines[start])) start++;
-    for (oldEnd = oldCount, newEnd = newCount; oldEnd > start && newEnd > start && isSame(&oldLines[oldEnd - 1], &newLines[newEnd - 1]); oldEnd--) newEnd--;
-    const int across = oldEnd - start, down = newEnd - start, first = start > AROUND ? start - AROUND : 0;
-    Step *steps = mustHave(malloc((size_t)(across + down + 2 * AROUND + 1) * sizeof *steps));
+// For long files with few changes (Myers, "An O(ND) Difference Algorithm"): how far one gets with so many changes, on
+// each diagonal. Marks the lines that are in both files; whether that was possible.
+static int markSame(const FileLine *old, int oldCount, const FileLine *new, int newCount, char *isKept) {
+    const int most = oldCount + newCount < MOST_CHANGES ? oldCount + newCount : MOST_CHANGES;
+    int **steps = mustHave(calloc((size_t)most + 1, sizeof *steps)), found = -1;
+    int *far = mustHave(calloc((size_t)(2 * most) + 3, sizeof *far)), *middle = far + most + 1;
+    for (int changes = 0; changes <= most && found < 0; changes++) {
+        for (int diagonal = -changes; diagonal <= changes; diagonal += 2) {
+            int row = diagonal == -changes || (diagonal != changes && middle[diagonal - 1] < middle[diagonal + 1]) ? middle[diagonal + 1] : middle[diagonal - 1] + 1;
+            while (row < oldCount && row - diagonal < newCount && row - diagonal >= 0 && isSameLine(&old[row], &new[row - diagonal])) row++;
+            middle[diagonal] = row;
+            if (row >= oldCount && row - diagonal >= newCount) found = changes;
+        }
+        steps[changes] = mustHave(malloc((size_t)(2 * changes + 1) * sizeof **steps));
+        memcpy(steps[changes], middle - changes, (size_t)(2 * changes + 1) * sizeof **steps);
+    }
+    for (int row = oldCount, column = newCount, changes = found; changes >= 0; changes--) {       // the way back
+        const int diagonal = row - column, *before = changes ? steps[changes - 1] + changes - 1 : NULL;
+        int start = 0;
+        if (changes) {
+            const int isNew = diagonal == -changes || (diagonal != changes && (diagonal - 1 < 1 - changes ? -1 : before[diagonal - 1]) < (diagonal + 1 > changes - 1 ? -1 : before[diagonal + 1]));
+            start = isNew ? before[diagonal + 1] : before[diagonal - 1] + 1;
+            while (row > start) isKept[--row] = 1;
+            row = isNew ? start : start - 1;
+            column = row - (isNew ? diagonal + 1 : diagonal - 1);
+        } else while (row > 0) isKept[--row] = 1;
+    }
+    for (int index = 0; index <= most; index++) free(steps[index]);
+    free(steps);
+    free(far);
+    return found >= 0;
+}
+
+Step *findSteps(const FileLine *oldLines, int oldCount, const FileLine *newLines, int newCount, int around, int *stepCount, Difference *difference) {
+    int start = 0, oldEnd, newEnd, count = 0;
+    while (start < oldCount && start < newCount && isSameLine(&oldLines[start], &newLines[start])) start++;
+    for (oldEnd = oldCount, newEnd = newCount; oldEnd > start && newEnd > start && isSameLine(&oldLines[oldEnd - 1], &newLines[newEnd - 1]); oldEnd--) newEnd--;
+    const int across = oldEnd - start, down = newEnd - start;
+    Step *steps = mustHave(malloc((size_t)(across + down + 2 * around + 1) * sizeof *steps));
     if (across || down) {
         // How many lines are the same from here on: the longest way through both.
         int *table = (long long)(across + 1) * (down + 1) <= LARGEST_TABLE ? mustHave(calloc((size_t)((across + 1) * (down + 1)), sizeof *table)) : NULL;
+        char *isKept = table ? NULL : mustHave(calloc((size_t)across + 1, 1));
+        const int isMarked = isKept && markSame(oldLines + start, across, newLines + start, down, isKept);
         #define AT(row, column) table[(row) * (down + 1) + (column)]
         for (int row = across - 1; table && row >= 0; row--) for (int column = down - 1; column >= 0; column--) {
-            AT(row, column) = isSame(&oldLines[start + row], &newLines[start + column]) ? AT(row + 1, column + 1) + 1 : AT(row + 1, column) > AT(row, column + 1) ? AT(row + 1, column) : AT(row, column + 1);
+            AT(row, column) = isSameLine(&oldLines[start + row], &newLines[start + column]) ? AT(row + 1, column + 1) + 1 : AT(row + 1, column) > AT(row, column + 1) ? AT(row + 1, column) : AT(row, column + 1);
         }
-        for (int index = first; index < start; index++) steps[stepCount++] = (Step){ ' ', index + 1, newLines[index] };
+        for (int index = start > around ? start - around : 0; index < start; index++) steps[count++] = (Step){ ' ', index + 1, newLines[index] };
         for (int row = 0, column = 0; row < across || column < down;) {
-            if (table && row < across && column < down && isSame(&oldLines[start + row], &newLines[start + column])) { steps[stepCount++] = (Step){ ' ', start + column + 1, newLines[start + column] }; row++; column++; }
-            else if (row < across && (column == down || !table || AT(row + 1, column) >= AT(row, column + 1))) { steps[stepCount++] = (Step){ '-', start + row + 1, oldLines[start + row] }; row++; difference.removed++; }
-            else { steps[stepCount++] = (Step){ '+', start + column + 1, newLines[start + column] }; column++; difference.added++; }
+            const int isBoth = row < across && column < down && (table || (isMarked && isKept[row])) && isSameLine(&oldLines[start + row], &newLines[start + column]);
+            if (isBoth) { steps[count++] = (Step){ ' ', start + column + 1, newLines[start + column] }; row++; column++; }
+            else if (row < across && (column == down || (table ? AT(row + 1, column) >= AT(row, column + 1) : !isMarked || !isKept[row]))) { steps[count++] = (Step){ '-', start + row + 1, oldLines[start + row] }; row++; if (difference) difference->removed++; }
+            else { steps[count++] = (Step){ '+', start + column + 1, newLines[start + column] }; column++; if (difference) difference->added++; }
         }
         #undef AT
+        free(isKept);
         free(table);
-        for (int index = newEnd; index < newEnd + AROUND && index < newCount; index++) steps[stepCount++] = (Step){ ' ', index + 1, newLines[index] };
+        for (int index = newEnd; index < newEnd + around && index < newCount; index++) steps[count++] = (Step){ ' ', index + 1, newLines[index] };
     }
+    *stepCount = count;
+    return steps;
+}
+
+Difference addDifference(Rows *rows, const char *path, const char *old, const char *new, int limit, int hasHeader) {
+    int oldCount, newCount, stepCount;
+    Difference difference = { 0, 0 };
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path, *ending = strrchr(name, '.') ? strrchr(name, '.') + 1 : "";
+    FileLine *oldLines = readLines(old ? old : "", &oldCount, 0), *newLines = readLines(new, &newCount, 0);
+    Step *steps = findSteps(oldLines, oldCount, newLines, newCount, AROUND, &stepCount, &difference);
     const X51ScreenStyle dim = { X51_PALETTE(8), 0, 0 }, plain = { 0, 0, 0 };
     if (hasHeader) {
         char addedText[32], removedText[32];
