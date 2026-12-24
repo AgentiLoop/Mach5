@@ -16,11 +16,11 @@ final class AgentTests: DesktopTestCase {
         var requestHeads: [String] { lock.withLock { heads } }
         var remaining: Int { lock.withLock { replies.count } }
 
-        init(models: String = #"{"data":[{"id":"small","context_length":100000}]}"#, _ replies: [Reply]) throws {
+        init(models: String = #"{"data":[{"id":"small","context_length":100000}]}"#, one: String = "{}", _ replies: [Reply]) throws {
             self.replies = replies
             server = try WebServer { [unowned self] path, body, send in
                 func answer(_ status: String, _ text: String) { send(WebServer.head(status, "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
-                if path.contains("/models") { answer("200 OK", models); return }
+                if path.contains("/models") { answer("200 OK", path.contains("/models/") ? one : models); return }
                 guard path.hasSuffix("/chat/completions") || path.hasSuffix("/messages") || path.hasSuffix("/responses") else { answer("404 Not Found", ""); return }
                 let reply: Reply? = lock.withLock {
                     asked.append((try? JSONSerialization.jsonObject(with: body)) as? JSON ?? ["broken": String(decoding: body, as: UTF8.self)])
@@ -92,13 +92,13 @@ final class AgentTests: DesktopTestCase {
         let results = toolResults(requests[3])
         XCTAssertEqual(results.count, 11, "\(results)")
         guard results.count == 11 else { return }
-        XCTAssertEqual(results[0], "wrote 30 bytes to sub/note.txt")
+        XCTAssertEqual(results[0], "wrote 30 bytes to /Home/w/sub/note.txt")
         XCTAssertEqual(results[1], "sub/\n")
         XCTAssertEqual(results[2], "    1|one\n    2|two \"quoted\" \\ back\n    3|three\n")
-        XCTAssertEqual(results[3], "replaced 1 occurrence(s) in sub/note.txt")
+        XCTAssertEqual(results[3], "replaced 1 occurrence(s) in /Home/w/sub/note.txt")
         XCTAssertTrue(results[4].hasPrefix("old_string matched 3 times"), results[4])
         XCTAssertTrue(results[5].contains("3") && results[5].contains("problem") && results[5].hasSuffix("[exit status: 1]"), results[5])
-        XCTAssertEqual(results[6], "now in /Home/w/sub")
+        XCTAssertEqual(results[6], "working directory is now /Home/w/sub")
         XCTAssertEqual(results[7], "note.txt\n")
         XCTAssertEqual(results[8], "invalid input: unknown tool `fly`")
         XCTAssertEqual(results[9], "none: No such file or directory")
@@ -146,8 +146,8 @@ final class AgentTests: DesktopTestCase {
         ])
         let computer = try start(), agent = "agent --yes -a http://10.0.51.1:\(server.server.port)/v1 -p go; echo \"status $?\""
         let first = try outputInTime(of: agent, computer)
-        XCTAssertTrue(first.contains("503: busy; trying again") && first.contains("429: slow down") && first.contains("At last.") && first.contains("status 0"), first)
-        for wanted in ["401: who are you (the key", "it broke", "not JSON", "the answer was too long and broke off within a bash call"] {
+        XCTAssertTrue(first.contains("[retry 1/3 in 1 s: openai 503: busy]") && first.contains("[retry 2/3 in 2 s: openai 429: slow down]") && first.contains("At last.") && first.contains("status 0"), first)
+        for wanted in ["openai 401 (auth): who are you (the key", "it broke", "not JSON", "the answer was too long and broke off within a bash call"] {
             let text = try outputInTime(of: agent, computer)
             XCTAssertTrue(text.contains(wanted) && text.contains("status 1"), text)
         }
@@ -386,10 +386,13 @@ final class AgentTests: DesktopTestCase {
         try say("/usage", "context: 100 of 100000 tokens (0%)")
         try say("/history ON", "one")
         try say("/export talk.md", "exported the conversation")
+        try say("/status", "usage:         6 request(s)")
+        try say("/resume 1", "): one")
         try say("/nonsense", "unknown command")
         computer.console.type("/quit\n")
         let files = try outputInTime(of: "cat a; ls; cat AGENTS.md", computer)
         XCTAssertTrue(files.contains("first\n") && !files.contains("b\n") && files.contains("- always be brief"), files)
+        XCTAssertTrue(try outputInTime(of: "cat talk.md", computer).contains("# one\n\n- Session: "))
         XCTAssertTrue(try outputInTime(of: "cat talk.md", computer).contains("## You\n\none\n\n**Tool: `write_file`**"))
         // Another time it goes on with it.
         computer.console.type(agent)
@@ -418,7 +421,7 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(parts[0]["text"] as? String, "# Look\nLook at @x.txt, then @x.txt @p.png.\n\n<file path=\"x.txt\">\n   1\talpha\n   2\tbeta\n</file>")
         XCTAssertEqual((parts[1]["image_url"] as? JSON)?["url"] as? String, "data:image/png;base64,YWI=")
         XCTAssertTrue((messages[0]["content"] as? String)?.contains("Be kind.\n[imported from /Home/w/more.md]\nImported.") == true)
-        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: blocked by a PreToolUse hook (`cat > told; echo not that >&2; exit 2`): not that", "wrote 1 bytes to y\n\n[PostToolUse hook `echo looked at $AGENTILOOP_TOOL; exit 2`]: looked at write_file"])
+        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: blocked by a PreToolUse hook (`cat > told; echo not that >&2; exit 2`): not that", "wrote 1 bytes to /Home/w/y\n\n[PostToolUse hook `echo looked at $AGENTILOOP_TOOL; exit 2`]: looked at write_file"])
         let told = try outputInTime(of: "cat told ended", computer)
         XCTAssertTrue(told.contains(#"{"event":"PreToolUse","cwd":"/Home/w","tool":"bash","input":{"command":"echo hi"}}"#) && told.contains("over"), told)
     }
@@ -437,8 +440,8 @@ final class AgentTests: DesktopTestCase {
         while read line; do case "$line" in
         *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"Shell"},"capabilities":{"tools":{},"prompts":{}}}}';;
         *tools/list*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"say.hi"},{"name":"hello","description":"Says hello."}]}}';;
-        *prompts/list*) echo '{"jsonrpc":"2.0","id":3,"result":{"prompts":[{"name":"ask","arguments":[{"name":"what","required":true}]}]}}';;
-        *tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/message"}'; echo '{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"no hello"}]}}';;
+        *prompts/list*) echo '{"jsonrpc":"2.0","id":3,"result":{"prompts":[{"name":"ask","arguments":[{"name":"what","required":true},{"name":"how"}]}]}}';;
+        *tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/message"}'; echo '{"jsonrpc":"2.0","id":"4","result":{"isError":true,"content":[{"type":"text","text":"no hello"}]}}';;
         esac; done
         """
         let settings = Self.json(["mcpServers": ["shell": ["command": "sh", "args": ["${SCRIPT:-server.sh}"]] as JSON, "web": ["url": "http://10.0.51.1:\(web.port)/mcp"], "far": ["url": "http://example.com/mcp"], "off": ["command": "x", "disabled": true] as JSON]])
@@ -450,6 +453,10 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(names.sorted(), ["mcp_shell_hello", "mcp_web_add"])
         XCTAssertEqual(results, ["no hello", "it is 7"])
         XCTAssertFalse(try outputInTime(of: "ps", computer).contains("server.sh"), "the server goes on")
+        computer.console.type("agent --new --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
+        try wait(for: "\n> ", computer)
+        for (line, wanted) in [("/mcp", "/mcp__shell__ask <what> [how]"), ("/mcp__shell__ask", "missing required argument `what`. Usage: <what> [how]")] { computer.console.type(line + "\n"); try wait(for: wanted, computer) }
+        computer.console.type("/quit\n")
     }
 
     func testWhatOtherProgramsAskItFor() throws {
@@ -650,12 +657,82 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(request["max_output_tokens"] as? Int, 12345)
         XCTAssertEqual(request["store"] as? Bool, false)
         XCTAssertTrue((request["instructions"] as? String)?.contains("AgentiLoop") == true)
-        XCTAssertEqual((request["tools"] as? [JSON])?.first?["name"] as? String, "read_file")
+        XCTAssertEqual((request["tools"] as? [JSON])?.first?["name"] as? String, "apply_patch")
         XCTAssertEqual(input.map { $0["type"] as? String }, ["message", "message", "function_call", "function_call_output"])
         XCTAssertEqual(((input[1]["content"] as? [JSON])?.first)?["type"] as? String, "output_text")
         XCTAssertEqual(input[2]["call_id"] as? String, "call_9")
         XCTAssertEqual(input[3]["output"] as? String, "(the folder is empty)")
         XCTAssertTrue(try outputInTime(of: agent, computer).contains("it broke"))
+    }
+
+    func testWhatItAsksAndWhatCountsAsAnAnswer() throws {
+        let server = try ModelServer([
+            Self.calls([("write_file", ["path": "a", "content": "x"])]), Self.says("Not that."),
+            Self.calls([("write_file", ["path": "b", "content": "x"])]), Self.calls([("write_file", ["path": "c", "content": "x"])]), Self.says("Both."),
+            Self.calls([("write_file", ["path": "d", "content": "x"])]), Self.says("As JSON.")
+        ])
+        let computer = try start(), agent = "agent -a http://10.0.51.1:\(server.server.port)/v1"
+        computer.console.type(agent + "\n")
+        try wait(for: "\n> ", computer)
+        for (words, answer, end) in [("first", "abort", "Not that."), ("second", " Always ", "Both.")] {        // the other word that begins with a
+            computer.console.type(words + "\n")
+            try wait(for: "Allow?", computer)
+            computer.console.type(answer + "\n")
+            try wait(for: end, computer)
+        }
+        // Where nothing is going on, control-C is the end.
+        computer.console.type("\u{3}")
+        let after = try outputInTime(of: "echo out; echo *", computer)
+        XCTAssertTrue(after.contains("out\nb c\n"), after)
+        // It asks on the terminal while the answer goes to a file.
+        computer.console.type("\(agent) --json make d > result\n")
+        try wait(for: "Allow?", computer)
+        computer.console.type("yes\n")
+        try wait(until: { server.remaining == 0 }, computer)
+        let kept = try outputInTime(of: "cat result d", computer)
+        XCTAssertTrue(kept.contains(#"{"result":"As JSON.","is_error":false"#) && !kept.contains("Allow?"), kept)
+        let empty = try outputInTime(of: "echo | \(agent) --json -; echo \"status $?\"", computer)
+        XCTAssertTrue(empty.contains(#""is_error":true"#) && empty.contains(#""error":"`-` asks for"#) && empty.contains("status 1"), empty)
+        XCTAssertTrue(try outputInTime(of: "agent --nonsense; echo", computer).contains("`--nonsense` is no option"))
+        XCTAssertEqual(server.requests.count, 7)
+    }
+
+    func testAnswersAsServersGiveThem() throws {
+        let computer = try start()
+        // A quota that is used up is not tried again; a server that is overloaded within its answer is.
+        let quota = try run(computer, [.status(429, #"{"error":{"type":"insufficient","message":"Usage limit reached"}}"#), Self.says("Never.")])
+        XCTAssertTrue(quota.shown.contains("openai 429 (insufficient): Usage limit reached") && quota.shown.contains("status 1") && quota.server.remaining == 1, quota.shown)
+        let busy = try run(computer, [.events([#"{"error":{"type":"overloaded_error","message":"wait"}}"#]), Self.says("Then.")])
+        XCTAssertTrue(busy.shown.contains("[retry 1/3 in 1 s: overloaded_error: wait]") && busy.shown.contains("Then."), busy.shown)
+        // The input is kept with its names in order, and numbers as they were written.
+        let input = #"{"path":"n","content":"x","extra":{"b":1.50,"a":[{"d":1,"c":2}]}}"#
+        let call = Self.chunk(["tool_calls": [["index": 0, "id": "c", "function": ["name": "write_file", "arguments": input]]]])
+        let sorted = try run(computer, [.events([call, Self.chunk([:], finish: "stop"), "[DONE]"]), Self.says("Kept.")])
+        let calls = try XCTUnwrap((sorted.server.requests[1]["messages"] as? [JSON])?[2]["tool_calls"] as? [JSON])
+        XCTAssertEqual((calls[0]["function"] as? JSON)?["arguments"] as? String, #"{"content":"x","extra":{"a":[{"c":2,"d":1}],"b":1.50},"path":"n"}"#)
+        XCTAssertTrue(sorted.shown.contains(#"[write_file {"content":"x","extra""#), sorted.shown)
+        let tools = (sorted.server.requests[0]["tools"] as? [JSON] ?? []).compactMap { ($0["function"] as? JSON)?["name"] as? String }
+        XCTAssertEqual(tools, tools.sorted())
+        // What a sub-agent said before its last calls is its answer if nothing came after them.
+        let silent = ModelServer.Reply.events([Self.chunk([:], finish: "stop"), "[DONE]"])
+        let spoke = ModelServer.Reply.events([Self.chunk(["content": " It is 7. "]), Self.chunk(["tool_calls": [["index": 0, "id": "c", "function": ["name": "list_dir", "arguments": "{}"]]]]), Self.chunk([:], finish: "tool_calls"), "[DONE]"])
+        let task = try run(computer, [Self.calls([("task", ["prompt": "Find it."]), ("task", ["prompt": " "])]), spoke, silent, Self.says("So 7.")])
+        XCTAssertTrue(task.results[0].hasPrefix("It is 7.\n\n[sub-agent: 2 turn(s), 1 tool call(s)"), task.results[0])
+        XCTAssertEqual(task.results[1], "invalid input: prompt is empty")
+    }
+
+    /// A model that Anthropic's list does not have by this name, from settings as people write them.
+    func testAModelByAnotherName() throws {
+        func event(_ value: JSON) -> String { Self.json(value) }
+        let server = try ModelServer(models: #"{"data":[{"id":"claude-other","max_input_tokens":1000000,"max_tokens":9}]}"#, one: #"{"id":"claude-x","max_input_tokens":200000,"max_tokens":4321}"#, [
+            .events([event(["type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""]]), event(["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "Good."]]),
+                     event(["type": "message_delta", "delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 3]])])
+        ])
+        let computer = try start()
+        _ = try outputInTime(of: "mkdir $HOME/.agentiloop; echo ' export ANTHROPIC_API_KEY = \"sk-test\" ' > $HOME/.agentiloop/env; echo 'ANTHROPIC_BASE_URL= http://10.0.51.1:\(server.server.port)' >> $HOME/.agentiloop/env", computer)
+        let shown = try outputInTime(of: "ANTHROPIC_API_KEY= AGENTILOOP_LOG=debug agent -m claude-x -p Anthropic hello", computer)
+        XCTAssertTrue(shown.contains("Good.") && shown.contains("DEBUG turn") && shown.contains("stop_reason=end_turn"), shown)
+        XCTAssertEqual(server.requests.first?["max_tokens"] as? Int, 4321)
     }
 
     /// The first time, in a window: the questions are asked on the whole screen, and the key is not to be seen.
@@ -711,6 +788,7 @@ final class AgentTests: DesktopTestCase {
         computer.console.type("agent --new --yes -a http://10.0.51.1:\(server.server.port)/v1\n")
         try wait(for: "\n> ", computer)
         XCTAssertTrue(computer.console.transcriptText.contains("mcp: 3 server(s) connected, 3 tool(s)"))
+        XCTAssertTrue(computer.console.transcriptText.contains("failed to launch `no-such-program`"))
         computer.console.type("/mcp__c__ask\n")
         try wait(for: "Used.", computer)
         computer.console.type("/quit\n")
