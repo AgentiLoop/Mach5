@@ -539,9 +539,9 @@ static void shiftGroup(DeskWindow *window, int moveX, int moveY) {
     }
 }
 
-// A program may take a little less than all, such as a Terminal for whole lines.
+// A program may take a little less than all, such as a Terminal for whole lines. The desktop has no title to keep clear.
 static int fillsScreen(const DeskWindow *window) {
-    return !window->x && !window->y && window->width <= glass.width && window->width > glass.width - 40 && fullHeight(window) <= glass.height && fullHeight(window) > glass.height - 60;
+    return layerOf(window) == 0 && !window->x && !window->y && window->width <= glass.width && window->width > glass.width - 40 && fullHeight(window) <= glass.height && fullHeight(window) > glass.height - 60;
 }
 
 #define MENU_CLEARANCE 84           // below the title of a window that fills the screen, and what most have under it
