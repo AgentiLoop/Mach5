@@ -67,6 +67,7 @@ enum { ResultSuccess = 1, ResultShort = 13 };
 #define LARGEST_CONTEXT 64u
 #define CONTROL_ENDPOINT 1u
 #define PORTS_EVERY 12u             // looks
+#define PORTS_TOLD_AT 500u          // the look, some seconds after the start
 
 // What a device has in the memory the controller sees: two pages.
 struct SharedDevice {
@@ -349,6 +350,9 @@ static void lookAtRootPort(Controller *controller, uint32_t port) {
 
 void lookAtUsbControllers(uint32_t look) {
     for (uint32_t index = 0; index < controllerCount; index++) {
+        for (uint32_t port = 1; look == PORTS_TOLD_AT && port <= controllers[index].portCount; port++) {
+            tellUsb("USB: controller %u, status %x, port %u: %x\n", (unsigned)index + 1, readDevice(controllers[index].operation + OPERATION_STATUS), (unsigned)port, readDevice(portAddress(&controllers[index], port)));
+        }
         for (uint32_t port = 1; look % PORTS_EVERY == 0 && port <= controllers[index].portCount; port++) lookAtRootPort(&controllers[index], port);
         lookAtUsbDevices(controllers[index].devices);
     }
@@ -423,14 +427,41 @@ static int startController(Controller *controller, PhysicalAddress base) {
 }
 
 #ifdef PCI_EXPRESS_ADDRESS
-// RP1 is a device on PCI Express, which the firmware has set up and left as it is (config.txt).
+// RP1 is a device on PCI Express. The firmware leaves the link to it up (config.txt), but neither
+// the buses numbered nor RP1 at an address, and its windows are not where the device tree has them.
+#define LINK_CONTROL            (PCI_EXPRESS_ADDRESS + 0x4008)
+#define LINK_CONTROL_BITS       0x3480u     // devices reach memory; what is not there reads as ones
 #define LINK_STATUS             (PCI_EXPRESS_ADDRESS + 0x4068)
 #define LINK_IS_UP              0x30u
+#define LINK_ERRORS             (PCI_EXPRESS_ADDRESS + 0x40A4)
+#define LINK_ERRORS_HIDDEN      (1u << 13 | 1u << 19)   // otherwise a read that fails stops the processor
+#define LINK_ERROR_VALUE        (PCI_EXPRESS_ADDRESS + 0x4170)
 #define CONFIGURATION_INDEX     (PCI_EXPRESS_ADDRESS + 0x9000)
 #define CONFIGURATION_DATA      (PCI_EXPRESS_ADDRESS + 0x8000)
 #define FIRST_BUS               (1u << 20)
 #define RP1_IDENTIFIER          0x00011DE4u
-#define MAY_ANSWER_AND_ASK      6u          // for memory
+
+// In the head every PCI device has, the link's own end (at PCI_EXPRESS_ADDRESS) and RP1.
+#define HEAD_COMMAND            0x04u
+#define HEAD_ADDRESSES          0x10u
+#define HEAD_BUSES              0x18u
+#define HEAD_MEMORY             0x20u
+#define HEAD_FAST_MEMORY        0x24u
+#define MAY_ANSWER              2u          // for memory
+#define MAY_ASK                 4u
+
+// From the processor to PCI: from RP1_ADDRESS on it is PCI's address 0, 4 GB.
+#define WINDOW_OUT              (PCI_EXPRESS_ADDRESS + 0x400C)
+#define WINDOW_OUT_RANGE        (PCI_EXPRESS_ADDRESS + 0x4070)
+#define WINDOW_OUT_START_HIGH   (PCI_EXPRESS_ADDRESS + 0x4080)
+#define WINDOW_OUT_END_HIGH     (PCI_EXPRESS_ADDRESS + 0x4084)
+// And back, ten of them.
+#define WINDOW_IN(number)       (PCI_EXPRESS_ADDRESS + ((number) <= 3 ? 0x402C + 8 * ((number) - 1) : 0x40D4 + 8 * ((number) - 4)))
+#define WINDOW_IN_TARGET(number) (PCI_EXPRESS_ADDRESS + ((number) <= 3 ? 0x40AC + 8 * ((number) - 1) : 0x410C + 8 * ((number) - 4)))
+#define WINDOW_IN_COUNT         10u
+#define WINDOW_IS_OPEN          1u
+#define SIZE_4_MEGABYTES        7u
+#define SIZE_64_GIGABYTES       21u
 
 #define RP1_PIN_CONTROL(pin)    (RP1_ADDRESS + 0xD8000 + ((pin) - 34) * 8 + 4)      // the third bank, from pin 34
 #define RP1_PIN_PAD(pin)        (RP1_ADDRESS + 0xF8000 + ((pin) - 34) * 4 + 4)
@@ -438,15 +469,97 @@ static int startController(Controller *controller, PhysicalAddress base) {
 #define PAD_IS_INPUT            0x40u
 #define PAD_NO_OUTPUT           0x80u
 
+#define DWC3_RESET              (1u << 11)
+
+static void changeDevice(PhysicalAddress address, uint32_t cleared, uint32_t set) { writeDevice(address, (readDevice(address) & ~cleared) | set); }
+
+static void tellWindows(const char *when) {
+    kernelPrint("USB: %s: buses %x, out %x %x %x %x %x\n", when, readDevice(PCI_EXPRESS_ADDRESS + HEAD_BUSES), readDevice(WINDOW_OUT), readDevice(WINDOW_OUT + 4),
+                readDevice(WINDOW_OUT_RANGE), readDevice(WINDOW_OUT_START_HIGH), readDevice(WINDOW_OUT_END_HIGH));
+    for (uint32_t number = 1; number <= 3; number++) {
+        kernelPrint("USB:   in %u: %x %x to %x %x\n", (unsigned)number, readDevice(WINDOW_IN(number)), readDevice(WINDOW_IN(number) + 4), readDevice(WINDOW_IN_TARGET(number)), readDevice(WINDOW_IN_TARGET(number) + 4));
+    }
+}
+
+static void openWindowIn(uint32_t number, uint64_t from, uint32_t size, uint64_t to) {
+    writeDevice(WINDOW_IN(number), (uint32_t)from | size);
+    writeDevice(WINDOW_IN(number) + 4, (uint32_t)(from >> 32));
+    writeDevice(WINDOW_IN_TARGET(number), (uint32_t)to | WINDOW_IS_OPEN);
+    writeDevice(WINDOW_IN_TARGET(number) + 4, (uint32_t)(to >> 32));
+}
+
+// As the device tree has them.
+static void setWindows(void) {
+    uint32_t start = (uint32_t)(RP1_ADDRESS >> 20), end = start + 0xFFF;
+    changeDevice(LINK_CONTROL, 0, LINK_CONTROL_BITS);
+    writeDevice(WINDOW_OUT, 0);
+    writeDevice(WINDOW_OUT + 4, 0);
+    changeDevice(WINDOW_OUT_RANGE, 0xFFF0FFF0u, (end & 0xFFF) << 20 | (start & 0xFFF) << 4);
+    changeDevice(WINDOW_OUT_START_HIGH, 0xFF, start >> 12);
+    changeDevice(WINDOW_OUT_END_HIGH, 0xFF, end >> 12);
+    openWindowIn(1, 0, SIZE_4_MEGABYTES, RP1_ADDRESS);
+    openWindowIn(2, USB_MEMORY_OFFSET, SIZE_64_GIGABYTES, 0);
+    for (uint32_t number = 3; number <= WINDOW_IN_COUNT; number++) {
+        changeDevice(WINDOW_IN(number), 31, 0);
+        changeDevice(WINDOW_IN_TARGET(number), WINDOW_IS_OPEN, 0);
+    }
+}
+
+// The firmware may have left it running, and then it does not always stop when told to: its core is
+// reset, and gets back what the firmware had set for the bus and the wires.
+static void quietController(PhysicalAddress base) {
+    static const uint16_t kept[] = { 0xC100, 0xC104, 0xC12C, 0xC200, 0xC2C0, 0xC630 };
+    uint32_t values[sizeof kept / sizeof *kept], identifier = readDevice(base + DWC3_IDENTIFIER);
+    if (identifier >> 16 != DWC3_IDENTIFIER_OLD) return;
+    PhysicalAddress operation = base + (readDevice(base) & 0xFF);
+    if (readDevice(operation + OPERATION_STATUS) & STATUS_HALTED) return;
+    writeDevice(operation + OPERATION_COMMAND, readDevice(operation + OPERATION_COMMAND) & ~COMMAND_RUN);
+    if (waitForBits(operation + OPERATION_STATUS, STATUS_HALTED, STATUS_HALTED) == 0) return;
+    for (uint32_t index = 0; index < sizeof kept / sizeof *kept; index++) values[index] = readDevice(base + kept[index]);
+    changeDevice(base + DWC3_CONTROL, 0, DWC3_RESET);
+    sleepMilliseconds(20);
+    changeDevice(base + DWC3_CONTROL, DWC3_RESET | DWC3_ROLE_MASK, DWC3_ROLE_HOST);
+    sleepMilliseconds(100);
+    for (uint32_t index = 0; index < sizeof kept / sizeof *kept; index++) writeDevice(base + kept[index], values[index]);
+    kernelPrint("USB: a controller was running and was reset: status %x\n", readDevice(operation + OPERATION_STATUS));
+}
+
 static int reachRP1(void) {
+    static const PhysicalAddress controllerAddresses[] = USB_ADDRESSES;
     uint32_t value;
-    if (!readDeviceSafely(LINK_STATUS, &value) || (value & LINK_IS_UP) != LINK_IS_UP) { kernelPrint("USB: RP1 cannot be reached\n"); return 0; }
+    if (!readDeviceSafely(LINK_STATUS, &value) || (value & LINK_IS_UP) != LINK_IS_UP) { kernelPrint("USB: RP1 cannot be reached: link %x\n", value); return 0; }
+    kernelPrint("USB: link %x\n", value);
+    tellWindows("found");
+    changeDevice(LINK_ERRORS, 0, LINK_ERRORS_HIDDEN);
+    writeDevice(LINK_ERROR_VALUE, ~0u);
+
+    writeDevice(PCI_EXPRESS_ADDRESS + HEAD_BUSES, 0x00010100);      // RP1 is alone on bus 1
     writeDevice(CONFIGURATION_INDEX, FIRST_BUS);
-    if (readDevice(CONFIGURATION_DATA) == RP1_IDENTIFIER) writeDevice(CONFIGURATION_DATA + 4, (readDevice(CONFIGURATION_DATA + 4) & 0xFFFF) | MAY_ANSWER_AND_ASK);
+    if (!readDeviceSafely(CONFIGURATION_DATA, &value) || value != RP1_IDENTIFIER) { kernelPrint("USB: RP1 is not on its bus: %x\n", value); return 0; }
+    kernelPrint("USB: RP1 found: command %x, at %x %x %x\n", readDevice(CONFIGURATION_DATA + HEAD_COMMAND), readDevice(CONFIGURATION_DATA + HEAD_ADDRESSES),
+                readDevice(CONFIGURATION_DATA + HEAD_ADDRESSES + 4), readDevice(CONFIGURATION_DATA + HEAD_ADDRESSES + 8));
+
+    // Nothing may be under way while the addresses change. The second is that of the devices, 4 MB.
+    writeDevice(CONFIGURATION_DATA + HEAD_COMMAND, 0);
+    setWindows();
+    writeDevice(CONFIGURATION_DATA + HEAD_ADDRESSES + 4, 0);
+    writeDevice(CONFIGURATION_DATA + HEAD_ADDRESSES + 8, 0x400000);
+    writeDevice(CONFIGURATION_DATA + HEAD_ADDRESSES, 0x410000);
+    writeDevice(PCI_EXPRESS_ADDRESS + HEAD_MEMORY, 0x00400000);     // PCI's first 5 MB are behind the link
+    writeDevice(PCI_EXPRESS_ADDRESS + HEAD_FAST_MEMORY, 0x0000FFF0);    // and nothing else
+    changeDevice(PCI_EXPRESS_ADDRESS + HEAD_COMMAND, 0xFFFF0000, MAY_ANSWER | MAY_ASK);
+    writeDevice(CONFIGURATION_DATA + HEAD_COMMAND, MAY_ANSWER);
+    tellWindows("set");
+    if (!readDeviceSafely(RP1_ADDRESS, &value) || value == ~0u) { kernelPrint("USB: RP1 does not answer\n"); return 0; }
+    kernelPrint("USB: RP1 answers: %x\n", value);
+
+    for (uint32_t index = 0; index < sizeof controllerAddresses / sizeof *controllerAddresses; index++) quietController(controllerAddresses[index]);
+    writeDevice(CONFIGURATION_DATA + HEAD_COMMAND, MAY_ANSWER | MAY_ASK);
     for (uint32_t pin = 42; pin <= 43; pin++) {
-        if (!readDeviceSafely(RP1_PIN_CONTROL(pin), &value)) { kernelPrint("USB: RP1 does not answer\n"); return 0; }
-        writeDevice(RP1_PIN_PAD(pin), (readDevice(RP1_PIN_PAD(pin)) & ~PAD_NO_OUTPUT) | PAD_IS_INPUT);
-        writeDevice(RP1_PIN_CONTROL(pin), (value & ~0xF01Fu) | PIN_USB_POWER);
+        uint32_t control = readDevice(RP1_PIN_CONTROL(pin)), pad = readDevice(RP1_PIN_PAD(pin));
+        writeDevice(RP1_PIN_PAD(pin), (pad & ~PAD_NO_OUTPUT) | PAD_IS_INPUT);
+        writeDevice(RP1_PIN_CONTROL(pin), (control & ~0xF01Fu) | PIN_USB_POWER);
+        kernelPrint("USB: power pin %u: %x %x, now %x %x, state %x\n", (unsigned)pin, control, pad, readDevice(RP1_PIN_CONTROL(pin)), readDevice(RP1_PIN_PAD(pin)), readDevice(RP1_PIN_CONTROL(pin) - 4));
     }
     return 1;
 }
@@ -459,7 +572,7 @@ int startUsbControllers(void) {
     if (!reachRP1()) return 0;
     for (uint32_t index = 0; index < CONTROLLER_LIMIT; index++) {
         int status = startController(&controllers[controllerCount], addresses[index]);
-        if (status == 0) controllerCount++;
+        if (status == 0) { tellUsb("USB: controller %u runs, %u ports\n", (unsigned)index + 1, (unsigned)controllers[controllerCount].portCount); controllerCount++; }
         else { kernelPrint("USB: controller %u does not start: error %d\n", (unsigned)index + 1, -status); memset(&controllers[controllerCount], 0, sizeof controllers[0]); }
     }
     return controllerCount != 0;

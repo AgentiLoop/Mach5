@@ -7,7 +7,11 @@ const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 // The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
 uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
 uint32_t processorMegahertz(void) { return 0; }
+#if RASPBERRY_PI == 5
+uint32_t startHoldMilliseconds(void) { return 90000; }  // to read, or photograph, what is said of the USB
+#else
 uint32_t startHoldMilliseconds(void) { return 0; }
+#endif
 void timerWasSet(void) {}           // its line falls by itself
 
 // MARK: - The serial console: a PL011 UART, 115200 bits a second

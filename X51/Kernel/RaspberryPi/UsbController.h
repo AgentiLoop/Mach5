@@ -39,6 +39,13 @@ struct UsbDevice {
     Ring control, readerRings[USB_READER_LIMIT];
 };
 
+// What only somebody who looks for a fault wants to know: on the Pi 5, which nothing here can be instead of.
+#ifdef PCI_EXPRESS_ADDRESS
+#define tellUsb(...) kernelPrint(__VA_ARGS__)
+#else
+#define tellUsb(...) ((void)0)
+#endif
+
 // MARK: - Usb.c
 
 void *takeUsbMemory(uint32_t pageCount);    // that the controller sees; it is never given back

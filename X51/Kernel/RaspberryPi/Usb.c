@@ -212,7 +212,12 @@ UsbDevice *addUsbDevice(UsbController *controller, UsbDevice *hub, uint32_t port
     device->hubPort = port;
     device->depth = hub ? hub->depth + 1 : 0;
     if (openUsbDevice(device) < 0) { kernelRelease(device, sizeof *device); return NULL; }
-    if (prepareDevice(device) == 0) return device;
+    int status = prepareDevice(device);
+    uint32_t readerCount = 0;
+    for (uint32_t number = 0; number < USB_READER_LIMIT; number++) if (device->readers[number].endpoint) readerCount++;
+    tellUsb("USB: port %u%s, speed %u: error %d, %u in use, %u ports\n", (unsigned)port, hub ? " of a hub" : "", (unsigned)speed, -status, (unsigned)readerCount, (unsigned)device->portCount);
+    (void)readerCount;
+    if (status == 0) return device;
     removeUsbDevice(device);
     return NULL;
 }
