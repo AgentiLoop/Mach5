@@ -354,7 +354,12 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         input.movePointer(x: display.width / 2, y: display.height * 3 / 5)
         print("\nIn the window, behind the others: the display is \(display.width) x \(display.height), \(display.scale) pixels to a point; processor \(computer.processorKind)")
         func next() {
-            guard !phases.isEmpty else { ProcessInfo.processInfo.endActivity(activity); NSApp.terminate(nil); return }
+            guard !phases.isEmpty else {
+                ProcessInfo.processInfo.endActivity(activity)
+                // Not from here, a block of the main queue: the queue would stand still while the app waits for `onStop`, which comes by it.
+                RunLoop.main.perform { NSApp.terminate(nil) }
+                return
+            }
             let phase = phases.removeFirst()
             takeMeasure { [self] before in
                 var frame = 0
