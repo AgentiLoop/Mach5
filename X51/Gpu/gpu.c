@@ -88,7 +88,7 @@ static uint32_t length;
 static uint32_t *table, *picture;
 static uint8_t *list, *shapes, *tiles, *states, *faultPage;
 static uint32_t listLength;
-static int isOn, isTesting;
+static int isOn, isTesting, isHanging;
 
 // MARK: - Errors of the bus. What goes wrong with a write is told some time later, and stops X51 in whatever runs
 // then. This processor (its RAS extension) can take such an error off right away, so it is asked after each access.
@@ -394,6 +394,15 @@ static int switchOn(void) {
         if (!waitFor(POWER_GRAPHICS, 16, 16, 1)) { say("power: its memory is not ready: %x\n", readRegister(POWER_GRAPHICS)); return 0; }
         changePower(POWER_GRAPHICS, 0, 32);
     }
+    // Once held in reset for long it does not wake up again (seen on a real one), so it is left on after its first start.
+    if (!(readRegister(POWER_RESET) & POWER_NOT_RESET)) { say("it is held in reset, from which it does not wake: restart the Pi\n"); return 0; }
+    uint32_t mapped = 0;
+    if ((readRegister(SLEEP) & 15) == 0 && tryRegister(MAP_CONTROL, &mapped) && mapped & 1 && !errorCount && (readRegister(HUB_IDENTITY(1)) & 0xFF) == 0x17) {
+        say("it is still on from the last time\n");
+        isOn = 1;
+        return !errorCount;
+    }
+    errorCount = 0;                             // it was only a question
     changePower(POWER_RESET, POWER_NOT_RESET, 0);
     waitMicroseconds(10);
     changePower(POWER_RESET, 0, POWER_NOT_RESET);
@@ -421,10 +430,11 @@ static int switchOn(void) {
     return !errorCount;
 }
 
-static void switchOff(void) {
+// It stays on, and rests. Only one that hangs is stopped, since the memory it may still write to is given back.
+static void leave(int isHanging) {
     if (!isOn) return;
     writeRegister(CORE_CAUSES_HIDE, ~0u);
-    changePower(POWER_RESET, POWER_NOT_RESET, 0);
+    if (isHanging) { changePower(POWER_RESET, POWER_NOT_RESET, 0); say("it hangs and was stopped: restart the Pi before the next try\n"); }
     isOn = 0;
 }
 
@@ -484,6 +494,7 @@ static int fill(uint32_t color) {
     writeRegister(LIST_START, LIST_ADDRESS + FIRST_COMMAND);
     writeRegister(LIST_END, LIST_ADDRESS + listLength);
     int isDone = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 500);
+    isHanging = !isDone;
     uint32_t taken = (uint32_t)(uptimeMicroseconds() - start);
     settleMemory(picture, PICTURE_BYTES + GUARD_BYTES);
 
@@ -533,12 +544,13 @@ static int drawTriangle(void) {
     writeRegister(SORT_STATES, STATES_ADDRESS | 2);
     writeRegister(SORT_START, LIST_ADDRESS + FIRST_SORT_COMMAND);
     writeRegister(SORT_END, LIST_ADDRESS + sortEnd);
-    if (!waitFor(CORE_CAUSES, CAUSE_SORTING_DONE, CAUSE_SORTING_DONE, 500)) { say("triangle: the shapes are NOT sorted into the tiles\n"); tellTrouble(); return 0; }
+    if (!waitFor(CORE_CAUSES, CAUSE_SORTING_DONE, CAUSE_SORTING_DONE, 500)) { isHanging = 1; say("triangle: the shapes are NOT sorted into the tiles\n"); tellTrouble(); return 0; }
     uint32_t sorted = (uint32_t)(uptimeMicroseconds() - start);
     forgetCaches();
     writeRegister(LIST_START, LIST_ADDRESS + FIRST_COMMAND);
     writeRegister(LIST_END, LIST_ADDRESS + listLength);
     int isDone = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 500);
+    isHanging = !isDone;
     uint32_t taken = (uint32_t)(uptimeMicroseconds() - start);
     settleMemory(picture, PICTURE_BYTES + GUARD_BYTES);
 
@@ -581,6 +593,7 @@ static int drawTriangle(void) {
 static void test(void) {
     static const uint32_t colors[ROUNDS] = { 0xFF3366CC, 0xFF10E080, 0x80FF0102 };
     length = errorCount = 0;
+    isHanging = 0;
     if (!isBoard("Raspberry Pi 5")) { say("This is a %s, not a Raspberry Pi 5.\n", driverKernel->boardName); return; }
     table = allocate(TABLE_BYTES);
     picture = allocate(PICTURE_BYTES + GUARD_BYTES);
@@ -600,7 +613,7 @@ static void test(void) {
             while (right < ROUNDS && fill(colors[right])) right++;
             if (right == ROUNDS) isTriangleRight = drawTriangle();
         }
-        switchOff();
+        leave(isHanging);
     }
     if (table) release(table, TABLE_BYTES);
     if (picture) release(picture, PICTURE_BYTES + GUARD_BYTES);
