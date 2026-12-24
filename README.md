@@ -85,7 +85,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on 
 ./card.sh RaspberryPi4 run      # the same on QEMU's Pi 4 (brew install qemu); control-A X ends it
 ```
 
-The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second.
+The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too.
 
 There are drivers for the display, USB keyboards, mice and hubs, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound, Ethernet and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis; that driver is tested on another computer QEMU has (`./card.sh UsbBench run`). What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 

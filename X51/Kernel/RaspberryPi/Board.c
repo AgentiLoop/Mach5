@@ -42,11 +42,14 @@ static void startConsole(void) {
 }
 
 static void sendByte(uint8_t byte) {
-    while (readDevice(CONSOLE_FLAGS) & FLAG_SENDING_IS_FULL) {}
+    // A letter takes a tenth of a millisecond. If nothing moves, X51 starts without the console.
+    uint64_t limit = readTimeBase() + timeBaseFrequency() / 100;
+    while (readDevice(CONSOLE_FLAGS) & FLAG_SENDING_IS_FULL) if (readTimeBase() > limit) return;
     writeDevice(CONSOLE_DATA, byte);
 }
 
 void printByte(uint8_t byte) {
+    showMessage(byte);
     startConsole();
     if (byte == '\n') sendByte('\r');       // whoever is at the other end is a terminal
     sendByte(byte);
@@ -71,6 +74,7 @@ static void listenToConsole(void) { writeDevice(CONSOLE_INTERRUPTS, INTERRUPTS_R
 #define CONSOLE_DATA            (CONSOLE_ADDRESS + 0x30)
 
 void printByte(uint8_t byte) {
+    showMessage(byte);
     writeDevice(CONSOLE_CONTROL, 0x14);     // sending and receiving
     while (readDevice(CONSOLE_FLAGS) & 0x10) {}
     writeDevice(CONSOLE_DATA, byte);

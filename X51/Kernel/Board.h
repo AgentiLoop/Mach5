@@ -18,6 +18,7 @@ int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board h
 void noteTime(uint32_t seconds);
 
 void printByte(uint8_t byte);       // on the serial console; works from the start
+void prepareToPanic(void);          // what is printed next is the last there is: it should be seen
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);

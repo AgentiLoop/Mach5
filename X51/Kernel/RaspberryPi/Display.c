@@ -108,6 +108,22 @@ static void bringToGlass(Area area) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+// MARK: - Without a picture: the kernel's messages (Messages.c)
+
+void readGlassSize(uint32_t *width, uint32_t *height) { *width = (uint32_t)glass.width; *height = (uint32_t)glass.height; }
+void clearGlass(void) {
+    picture = NULL;
+    pointer = NULL;
+    bringToGlass(wholeGlass());
+}
+void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray) {
+    uint8_t *place = glass.memory + (size_t)y * glass.bytesPerRow + (size_t)x * glass.bytesPerPixel;
+    if (glass.bytesPerPixel == 2) *(volatile uint16_t *)place = (uint16_t)(gray >> 3 << 11 | gray >> 2 << 5 | gray >> 3);
+    else *(volatile uint32_t *)place = gray * 0x010101u;
+}
+
+void prepareToPanic(void) { if (glass.memory) startMessages(); }
+
 // MARK: - What the kernel asks for
 
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) {
@@ -121,6 +137,7 @@ uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) {
 
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     (void)sizeNumber;
+    stopMessages();
     picture = kernelAddress(address);
     pictureBytesPerRow = bytesPerRow;
     bringToGlass(wholeGlass());
@@ -247,7 +264,7 @@ void startDisplay(void) {
     glass.width = (int)width;
     glass.height = (int)height;
     glass.redIsLow = message[order] != COLOR_ORDER_RED_HIGH;
-    bringToGlass(wholeGlass());
+    startMessages();
     kernelPrint("Display: %u x %u, %u bits a pixel\n", (unsigned)width, (unsigned)height, (unsigned)bytesPerPixel * 8);
 finished:
     releasePage(message);

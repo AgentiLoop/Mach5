@@ -220,6 +220,49 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
     }
 
+    /// Without a cable for the console, the monitor has to tell why X51 did not start: here the card has
+    /// no volume.
+    func testTheMonitorTellsWhyItDoesNotStart() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4"), screen = folder.appendingPathComponent("screen.ppm"), serial = folder.appendingPathComponent("serial.txt")
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        let file = try FileHandle(forWritingTo: card)
+        try file.seek(toOffset: 446 + 16 + 4)       // the kind of the second partition
+        try file.write(contentsOf: Data([0]))
+        try file.close()
+
+        let process = Process(), monitor = Pipe()
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "raspi4b", "-display", "none", "-serial", "file:\(serial.path)", "-monitor", "stdio", "-kernel", build.appendingPathComponent("Kernel.img").path, "-drive", "file=\(card.path),if=sd,format=raw"]
+        process.standardInput = monitor; process.standardOutput = Pipe(); process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit() }
+        // QEMU crashes if it is asked for the picture while X51 is choosing the picture's size.
+        for _ in 0..<150 {
+            if let said = try? Data(contentsOf: serial), String(decoding: said, as: UTF8.self).contains("kernel panic: ") { break }
+            usleep(200_000)
+        }
+        /// How much ink there is in each line of text; Meridian's are 23 pixels high, below a margin of 16.
+        func inkInLines() -> [Int] {
+            monitor.fileHandleForWriting.write(Data("screendump \(screen.path)\n".utf8))
+            usleep(300_000)
+            let head = Data("P6\n1280 800\n255\n".utf8)
+            guard let shown = try? Data(contentsOf: screen), shown.starts(with: head), shown.count == head.count + 1280 * 800 * 3 else { return [] }
+            return (0..<8).map { line in
+                (0..<23 * 1280).filter { shown[head.count + ((16 + line * 23) * 1280 + $0) * 3] > 127 }.count
+            }
+        }
+        var ink: [Int] = []
+        for _ in 0..<30 {
+            ink = inkInLines()
+            if ink.count == 8, ink[5] > 0 { break }
+            usleep(200_000)
+        }
+        // The name, the display, the missing partition, an empty line, the panic, and in what.
+        XCTAssertEqual(ink.prefix(6).map { $0 > 50 }, [true, true, true, false, true, true], "\(ink)")
+    }
+
     /// macOS's own check of the partition the firmware reads.
     func testTheFirmwaresPartitionIsSound() throws {
         let volume = folder.appendingPathComponent("volume.img"), partition = folder.appendingPathComponent("firmware.img")
