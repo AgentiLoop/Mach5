@@ -41,6 +41,7 @@ final class ComputerRunner {
     var onStop: ((String?) -> Void)?
     private let lock = NSLock()
     private var isStopping = false
+    private var asked: (() -> Void)?
 
     init(_ computer: Mach5Computer, glass: MetalGlass) { self.computer = computer; self.glass = glass; computer.display.pointerIsSeparate = true }
 
@@ -57,6 +58,9 @@ final class ComputerRunner {
 
     func stop() { lock.withLock { isStopping = true } }
 
+    /// For measuring: `work` is done on the computer's thread once, between two of its runs.
+    func betweenRuns(_ work: @escaping () -> Void) { lock.withLock { asked = work } }
+
     private func showPointer(_ shown: inout PrismDisplay.Pointer?) {
         let pointer = computer.display.pointer
         guard pointer != shown else { return }
@@ -72,7 +76,9 @@ final class ComputerRunner {
         var pacing = HostClockPacing(hostTime: ProcessInfo.processInfo.systemUptime)
         var shownFrame: UInt32 = .max, shownState: PrismDisplay.PictureState?, shownSize = NSSize.zero, shownPointer: PrismDisplay.Pointer?
         while !computer.isPoweredOff {
-            if lock.withLock({ isStopping }) {
+            let (stops, work) = lock.withLock { defer { asked = nil }; return (isStopping, asked) }
+            work?()
+            if stops {
                 // X51 saves its volume every three seconds; let it do that once more.
                 try computer.run(Mach5Computer.coreFrequency * 7 / 2)
                 return
@@ -225,12 +231,12 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     private var hasStopped = false, isQuitting = false
     /// The size of the display in points, which the window's shape follows.
     private var pictureSize = NSSize.zero
-    /// For measuring: the window stays behind the others and forgets its place, X51 has `startSeconds` to start, and then
-    /// the app says what so many seconds in which nothing happens cost this Mac, and quits.
-    private let idleSeconds: Double?
+    /// For measuring: the window stays behind the others and forgets its place, X51 has `startSeconds` to start, and
+    /// then the app says what the time after that costs this Mac, and quits.
+    private let measuredSeconds: Double?
     private static let startSeconds = 30.0
 
-    init(runner: ComputerRunner, glass: MetalGlass, idleSeconds: Double?) { self.runner = runner; self.glass = glass; self.idleSeconds = idleSeconds }
+    init(runner: ComputerRunner, glass: MetalGlass, measuredSeconds: Double?) { self.runner = runner; self.glass = glass; self.measuredSeconds = measuredSeconds }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let view = ComputerView(computer: runner.computer, glass: glass)
@@ -244,18 +250,9 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.center()
         window.makeFirstResponder(view)
         self.window = window
-        if let idleSeconds {
+        if let measuredSeconds {
             window.orderBack(nil)
-            // An app nobody can see is given less of the processor and later timers: not this one.
-            let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Measuring")
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.startSeconds) {
-                let before = ProcessUse(), started = ProcessInfo.processInfo.systemUptime
-                DispatchQueue.main.asyncAfter(deadline: .now() + idleSeconds) {
-                    if let before, let after = ProcessUse() { print("Nothing happens in the window: " + after.line(since: before, seconds: ProcessInfo.processInfo.systemUptime - started)) }
-                    ProcessInfo.processInfo.endActivity(activity)
-                    NSApp.terminate(nil)
-                }
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.startSeconds) { self.measure(seconds: measuredSeconds) }
         } else {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -301,7 +298,7 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     }
 
     private func keepWindow() {
-        guard idleSeconds == nil, let window, !window.styleMask.contains(.fullScreen) else { return }
+        guard measuredSeconds == nil, let window, !window.styleMask.contains(.fullScreen) else { return }
         UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
         UserDefaults.standard.set(NSStringFromSize(pictureSize), forKey: Self.pictureKey)
     }
@@ -330,10 +327,53 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         return .terminateLater
     }
 
-    /// For whoever started the app from a terminal: what the draw lists and the glass cost this Mac.
+    /// For whoever started the app from a terminal: what the draw lists and the glass have cost this Mac since the start.
     func applicationWillTerminate(_ notification: Notification) {
-        let display = runner.computer.display
+        let display = runner.computer.display, counts = glass.counts
+        print("\nSince the start, \(counts.shown) pictures reached the screen and \(counts.missed) did not:")
         print(display.measure.lines(picturePixels: display.width * display.height).joined(separator: "\n"))
+    }
+
+    /// What the display has counted, taken where the computer runs; `then` is told here.
+    private func takeMeasure(_ then: @escaping (PrismDisplay.DrawingMeasure) -> Void) {
+        let display = runner.computer.display
+        runner.betweenRuns { let measure = display.measure; DispatchQueue.main.async { then(measure) } }
+    }
+
+    /// The page X51 shows as it stands, scrolled down and up again, and with the pointer moving over it, `seconds` each:
+    /// what each costs this Mac, said to whoever started the app from a terminal. Then the app quits.
+    private func measure(seconds: Double) {
+        let computer = runner.computer, display = computer.display, input = computer.input
+        // An app nobody can see is given less of the processor and later timers: not this one.
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Measuring")
+        var phases: [(name: String, each: ((Int) -> Void)?)] = [
+            ("The page as it stands", nil),
+            ("The page is scrolled down", { _ in input.scroll(lines: 2, points: 32) }),
+            ("The page is scrolled up again", { _ in input.scroll(lines: -2, points: -32) }),
+            ("The pointer moves over the page", { frame in input.movePointer(x: display.width / 4 + frame % 120 * 20, y: display.height / 3 + frame % 90 * 10) })]
+        input.movePointer(x: display.width / 2, y: display.height * 3 / 5)
+        print("\nIn the window, behind the others: the display is \(display.width) x \(display.height), \(display.scale) pixels to a point; processor \(computer.processorKind)")
+        func next() {
+            guard !phases.isEmpty else { ProcessInfo.processInfo.endActivity(activity); NSApp.terminate(nil); return }
+            let phase = phases.removeFirst()
+            takeMeasure { [self] before in
+                var frame = 0
+                let use = ProcessUse(), shown = glass.counts, started = ProcessInfo.processInfo.systemUptime
+                let timer = phase.each.map { each in Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in each(frame); frame += 1 } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
+                    timer?.invalidate()
+                    let time = ProcessInfo.processInfo.systemUptime - started, counts = glass.counts
+                    takeMeasure { after in
+                        print(String(format: "\n== %@, %.0f seconds", phase.name, time))
+                        print(String(format: "   %.1f pictures a second reached the screen, %.1f did not", Double(counts.shown - shown.shown) / time, Double(counts.missed - shown.missed) / time))
+                        if let use, let now = ProcessUse() { print("   " + now.line(since: use, seconds: time)) }
+                        for line in after.lines(since: before, picturePixels: display.width * display.height) { print("   " + line) }
+                        next()
+                    }
+                }
+            }
+        }
+        next()
     }
 }
 
@@ -350,7 +390,7 @@ private func attachDisk(_ disk: URL, system: URL?, to computer: Mach5Computer) t
 }
 
 /// Starts the computer in a window; returns only by ending the program.
-func showComputer(rom: URL, disk: URL, system: URL? = nil, idleSeconds: Double? = nil) throws {
+func showComputer(rom: URL, disk: URL, system: URL? = nil, measuredSeconds: Double? = nil) throws {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
@@ -382,7 +422,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil, idleSeconds: Double? 
     menuBar.addItem(applicationItem)
     if let processorItem = ProcessorMenu.shared.makeItem(running: computer.processorKind) { menuBar.addItem(processorItem) }
     application.mainMenu = menuBar
-    let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass, idleSeconds: idleSeconds)
+    let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass, measuredSeconds: measuredSeconds)
     application.delegate = controller
     withExtendedLifetime(controller) { application.run() }
 }

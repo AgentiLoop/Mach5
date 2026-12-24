@@ -1137,7 +1137,16 @@ static int stripsFor(const Picture *picture) { // how many there may be
     return count > STRIP_LIMIT ? STRIP_LIMIT : (int)count;
 }
 
-// NULL: there is no memory for it. The one farthest from what is in sight makes room for it.
+static int stripsGoUp;          // the way the page was last scrolled
+
+// How far a strip is from those in sight, `first` to `last`. Where the page comes from is farther than the same distance where it goes.
+static int farOf(int number, int first, int last) {
+    int far = number < first ? first - number : number > last ? number - last : 0;
+    return far * 2 + (far && (number < first) != stripsGoUp);
+}
+
+// NULL: there is no memory for it. The one farthest from what is in sight makes room for it, but only for one that is
+// nearer: or two that are as far would take each other's place for ever.
 static Strip *makeStrip(const Page *page, int number, double scroll, const Picture *like) {
     int scale = like->scale, width = like->width, most = stripsFor(like), count = 0, top = pixelAt(scroll, scale), first = top / STRIP_HEIGHT, screen = (top + like->height - 1) / STRIP_HEIGHT, mostFar = -1;
     Strip *strip = NULL, *farthest = NULL;
@@ -1145,10 +1154,13 @@ static Strip *makeStrip(const Page *page, int number, double scroll, const Pictu
         Strip *one = &strips.list[index];
         if (!one->pixels) { if (!strip) strip = one; continue; }
         count++;
-        int far = one->number < first ? first - one->number : one->number > screen ? one->number - screen : 0;
+        int far = farOf(one->number, first, screen);
         if (far > mostFar) { farthest = one; mostFar = far; }
     }
-    if (count >= most && farthest) { free(farthest->pixels); farthest->pixels = NULL; strip = farthest; }
+    if (count >= most) {
+        if (!farthest || mostFar <= farOf(number, first, screen)) return NULL;
+        free(farthest->pixels); farthest->pixels = NULL; strip = farthest;
+    }
     if (!strip) return NULL;
     // What is blurred in it has to know what is around it.
     int reach, upper = number * STRIP_HEIGHT, last = (int)ceil(page->height * scale), end = upper + STRIP_HEIGHT;
@@ -1182,6 +1194,7 @@ int paintAhead(const Page *page, double before, double scroll, const Picture *li
     if (!canPaintAhead(page, scroll, like)) return 0;
     int top = pixelAt(scroll, like->scale), first = top / STRIP_HEIGHT, last = (top + like->height - 1) / STRIP_HEIGHT, end = ((int)ceil(page->height * like->scale) - 1) / STRIP_HEIGHT, isUp = scroll < before;
     int screen = last - first + 1, spare = stripsFor(like) - screen, behind = spare / 4, most = spare - behind;
+    stripsGoUp = isUp;
     if (most > screen) most = screen;      // of them where it goes, and fewer where it comes from
     for (int far = 0; far <= most; far++) for (int turn = 0; turn < (far <= behind ? 2 : 1); turn++) {
         int number = (turn == 0) == isUp ? first - far : last + far;
@@ -1265,6 +1278,7 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     int reach = blurReach(page, scroll, picture, all);
     Area fresh = distance > 0 ? (Area){ 0, height - away - reach, width, height } : (Area){ 0, 0, width, away + reach };
     int hasStrips = distance && away + reach < height && canPaintAhead(page, scroll, picture);
+    if (distance) stripsGoUp = distance < 0;
     if (distance && !hasStrips) addRegion(&regions, fresh, picture);
     // The mark of how far it was scrolled.
     Scroller old = scrollerOf(page, before, (double)height / scale);

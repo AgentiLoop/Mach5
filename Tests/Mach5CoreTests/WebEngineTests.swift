@@ -718,6 +718,33 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertGreaterThan(ahead, 3)
     }
 
+    /// A page that fills the largest screen, 5120 pixels wide: there is room for few parts beside those in sight. Drawing
+    /// ahead ends, and does not throw away one part for another that is as far away, on and on.
+    func testDrawingAheadEndsOnTheLargestScreen() {
+        let page = LaidOut("<body style='margin:0;background:#fff'><style>p{height:70px;margin:0;border-bottom:3px solid #888}p:nth-child(odd){background:#fc8}</style>" + String(repeating: "<p>Some text here</p>", count: 200), width: 2560)
+        let width = 5120, height = 2816
+        var moved = [UInt32](repeating: 0, count: width * height), whole = moved
+        func draw(_ pixels: inout [UInt32], _ body: (UnsafePointer<WebEngine.Picture>) -> Void) {
+            pixels.withUnsafeMutableBytes { var picture = WebEngine.Picture(pixels: $0.baseAddress, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 2); body(&picture) }
+        }
+        page.document.pointee.scale = 2
+        forgetAhead()
+        defer { forgetAhead() }
+        var before = 1000.0
+        draw(&moved) { paintPage(&page.page, before, $0) }
+        for step in [Double](repeating: 100, count: 24) + [37, -500, -100, -100, 300] {
+            let place = before + step
+            var ahead = 0
+            draw(&moved) { while ahead < 60 && paintAhead(&page.page, before - step, before, $0) != 0 { ahead += 1 } }
+            XCTAssertLessThan(ahead, 60, "at \(before)")
+            draw(&moved) { paintScrolled(&page.page, before, place, $0) }
+            draw(&whole) { paintPage(&page.page, place, $0) }
+            XCTAssertTrue(moved == whole, "at \(place)")
+            before = place
+        }
+    }
+
+
     /// Text right in a flexible box is above the box around it that blurs what is behind it, and
     /// what is on a button is in its middle also when the button is made higher.
     func testTextInFlexibleBoxesAndOnHigherButtons() {

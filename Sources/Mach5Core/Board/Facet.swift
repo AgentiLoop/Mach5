@@ -21,7 +21,8 @@ public final class Facet: RegisterDevice {
     /// The guest's memory as the GPU sees it: the same bytes, nothing is copied.
     private lazy var ram: MTLBuffer? = renderer?.device.makeBuffer(bytesNoCopy: bus.ramPointer, length: bus.ramSize, options: .storageModeShared, deallocator: nil)
     private var contexts: [UInt32: FacetContext] = [:]
-    private var address = 0, byteCount = 0, commandBytes = 0, failed: UInt32 = 0, aimAddress = 0, aimBytes = 0
+    private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
+    private var runAddress = 0          // where the guest has what it asks for, and reads how it went
 
     /// The work is done on a thread of its own while the guest sleeps; whatever contexts and the renderer have is only touched there.
     private static let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
@@ -40,39 +41,39 @@ public final class Facet: RegisterDevice {
     func reset() {
         Self.queue.sync { contexts = [:] }
         settle()
-        address = 0; byteCount = 0; commandBytes = 0; failed = 0; aimAddress = 0; aimBytes = 0; raisesInterrupt = false
+        address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
 
-    override func readRegister(_ offset: UInt32) -> UInt32 {
-        switch offset {
-        case 0x00: return isEnabled && bus.isLittleEndian && renderer != nil ? 1 : 0
-        case 0x14: return failed
-        case 0x1C: settle(); return isBusy ? 1 : 0
-        default: return 0
-        }
-    }
+    override func readRegister(_ offset: UInt32) -> UInt32 { offset == 0 && isEnabled && bus.isLittleEndian && renderer != nil ? 1 : 0 }
 
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
-        case 0x04: address = Int(value)
-        case 0x08: byteCount = Int(value)
-        case 0x0C: commandBytes = Int(value)
-        case 0x10: run(value)
+        case 0x10: run(Int(value))
         case 0x18: Self.queue.async { self.contexts[value] = nil }
         case 0x1C: raisesInterrupt = false
-        case 0x20: aimAddress = Int(value)
-        case 0x24: aimBytes = Int(value)
         default: break
         }
     }
 
-    private func run(_ number: UInt32) {
-        failed = 1
-        guard !isBusy, number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
-              commandBytes <= byteCount, address + byteCount <= bus.ramSize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.ramSize else { failureCount += 1; return }
+    private func word(_ number: Int) -> Int { Int(UInt32(littleEndian: UnsafeRawPointer(bus.ramPointer + runAddress).loadUnaligned(fromByteOffset: number * 4, as: UInt32.self))) }
+    private func answer(failed: Int) {
+        let words = UnsafeMutableRawPointer(bus.ramPointer + runAddress)
+        words.storeBytes(of: UInt32(failed).littleEndian, toByteOffset: 28, as: UInt32.self)
+        words.storeBytes(of: 0, toByteOffset: 24, as: UInt32.self)
+        bus.touched(runAddress, 32)
+    }
+
+    /// A FacetRun (Mach5Board.h) at that address says what is to be done. Its isBusy falls when it is, and the line goes up.
+    private func run(_ place: Int) {
+        guard !isBusy, place & 3 == 0, place + 32 <= bus.ramSize else { failureCount += 1; return }
+        runAddress = place
+        (address, byteCount, aimAddress, aimBytes) = (word(0), word(1), word(3), word(4))
+        let commandBytes = word(2), number = UInt32(word(5))
+        guard number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
+              commandBytes <= byteCount, address + byteCount <= bus.ramSize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.ramSize else { failureCount += 1; answer(failed: 1); raisesInterrupt = true; return }
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
-        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), commandBytes = commandBytes, address = address, ram = ram, aim = aimAddress..<aimAddress + aimBytes
+        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), address = address, ram = ram, aim = aimAddress..<aimAddress + aimBytes
         Self.queue.async { [self] in
             let context = contexts[number] ?? FacetContext(renderer)
             contexts[number] = context
@@ -87,7 +88,7 @@ public final class Facet: RegisterDevice {
         guard isBusy, let result = lock.withLock({ () -> Outcome? in defer { outcome = nil }; return outcome }) else { return }
         isBusy = false
         raisesInterrupt = true
-        failed = UInt32(result.failed)
+        answer(failed: result.failed)
         failureCount += result.failed
         drawCount += result.draws
         runCount += 1

@@ -53,6 +53,18 @@ final class SystemTests: XCTestCase {
         }
     }
 
+    /// Every test makes computers: what one of them had must not stay until all tests are over.
+    func testAComputerNobodyUsesGivesItsMemoryBack() throws {
+        weak var bus: MemoryBus?
+        try autoreleasepool {
+            let computer = try computer(disk: try copyOfDisk())
+            bus = computer.bus
+            try run(computer, until: "# ")
+        }
+        for _ in 0..<200 where bus != nil { usleep(10_000) }    // an Arm64 processor's thread has it until it has ended
+        XCTAssertNil(bus)
+    }
+
     func testWhatIsWrittenIsThereAfterRestarting() throws {
         let disk = try copyOfDisk(), computer = try computer(disk: disk)
         try run(computer, until: "# ")

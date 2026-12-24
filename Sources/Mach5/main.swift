@@ -30,10 +30,11 @@ Mach5 update-volume --image FILE --system FILE
 Mach5 verify-volume --image FILE
 Mach5 create-card --boot FOLDER --volume FILE --image FILE
     Makes an SD card for a Raspberry Pi: the folder's files for its firmware, and the volume.
-Mach5 window --rom FILE --disk FILE [--idle N]
+Mach5 window --rom FILE --disk FILE [--measure N]
     Runs in a window, with this Mac's keyboard and mouse.
-    --idle is for measuring: the window stays behind the others, X51 has 30 seconds to start, and
-    what the N seconds after them cost this Mac is printed before the window closes by itself.
+    --measure: the window stays behind the others, X51 has 30 seconds to start, and what its page
+    then costs this Mac is printed: as it stands, scrolled down and up, and with the pointer
+    moving over it, N seconds each. Then the window closes by itself.
 Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--interpret]
           [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE] [--hold N]
     Runs without a window; the serial console is this terminal. --type types TEXT at the
@@ -121,9 +122,9 @@ func runComputer(_ options: inout CommandLineOptions) throws {
 
 func runInWindow(_ options: inout CommandLineOptions) throws {
     guard let rom = options.value("--rom"), let disk = options.value("--disk") else { throw EmulationError.configuration(usage) }
-    let idleSeconds = options.value("--idle").flatMap(Double.init)
+    let measuredSeconds = options.value("--measure").flatMap(Double.init)
     try options.finish()
-    try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), idleSeconds: idleSeconds)
+    try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), measuredSeconds: measuredSeconds)
 }
 
 var options = CommandLineOptions(Array(CommandLine.arguments.dropFirst()))

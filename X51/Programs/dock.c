@@ -385,7 +385,11 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
     int size = iconSize + (int)(grown + 0.5), centerX = (int)(item->x + SLOT_WIDTH / 2.0 + 0.5);
     int left = centerX - size / 2, top = ICON_TOP + down + (iconSize - size) / 2 - (int)(item->lift + rise + 0.5) + (isSunk ? 3 : 0);
     int lineTop = SHELF_TOP + SHELF_HEIGHT - scaled(11) + down, lineHeight = scaled(4);
-    if (item->isInFront) fill(surface, centerX - scaled(33), SHELF_TOP + scaled(5) + down, 2 * scaled(33), SHELF_HEIGHT - 2 * scaled(5), 0x2A2A2A2A)->cornerRadius = (uint32_t)scaled(17);
+    if (item->isInFront) {      // a light on the shelf; with all its opacity a fill would take the shelf's place and leave a hole
+        struct X51DrawCommand *light = fill(surface, centerX - scaled(33), SHELF_TOP + scaled(5) + down, 2 * scaled(33), SHELF_HEIGHT - 2 * scaled(5), 0xFFFFFFFF);
+        light->cornerRadius = (uint32_t)scaled(17);
+        light->opacity = 42;
+    }
     if (item->signalStart) {
         uint32_t elapsed = now - item->signalStart;
         if (elapsed >= START_PATIENCE) item->signalStart = 0;
@@ -403,7 +407,9 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
     if (item->serial) drawKept(surface, item, left, top, size); else drawIcon(surface, item, left, top, size);
     if (position >= appCount) return isMoving;
     int length = scaled(6 + (mostPoints > 0 ? (int)(item->points / mostPoints * 34) : 0));
-    fill(surface, centerX - scaled(20), lineTop, 2 * scaled(20), lineHeight, 0x80060A10)->cornerRadius = (uint32_t)lineHeight / 2;
+    struct X51DrawCommand *groove = fill(surface, centerX - scaled(20), lineTop, 2 * scaled(20), lineHeight, 0xFF0C1420);
+    groove->cornerRadius = (uint32_t)lineHeight / 2;
+    groove->opacity = 128;      // on the shelf, not in its place
     fill(surface, centerX - scaled(20), lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
     return isMoving;
 }

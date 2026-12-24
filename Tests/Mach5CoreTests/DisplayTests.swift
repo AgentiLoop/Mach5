@@ -1,5 +1,6 @@
 import XCTest
 @testable import Mach5Core
+@testable import Mach5Network
 
 /// The size of the screen, changed in Settings with the mouse.
 final class DisplayTests: DesktopTestCase {
@@ -352,31 +353,64 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertLessThan(sameCount, 235)
     }
 
-    /// What measure.sh prints is counted: the draw lists by operation, the guest's frames, and what the glass has to copy.
+    /// What measure.sh prints is counted where it measures: StrataSphere fills the largest screen with a page, which is scrolled.
     func testWhatDrawingCostsIsCounted() throws {
-        let computer = try startedComputer()
-        computer.display.pointerIsSeparate = true
+        let text = "<title>Measured</title><body style='margin:0;background:#204060'><div style='height:900px;background:#ff8000'></div><div style='height:9000px;background:linear-gradient(#0040ff,#40ff00)'></div>"
+        let server = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Type: text/html", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
+        let computer = try startedComputer { $0.causeway.cable = Gateway() }, display = computer.display
+        _ = try output(of: "network wait", computer)
+        try openSettings(computer)
+        try choose(5, computer)
+        try answer(1, computer)
+        XCTAssertEqual([display.width, display.height, display.scale], [5120, 2880, 2])
+        try click(dockSlot(6, computer), computer)  // the Terminal in front, for the keys
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        var small: ListedWindow?
+        for _ in 0..<60 where small == nil {
+            for _ in 0..<100 { try step(computer) }
+            small = try windows(computer).first { $0.title == "Measured" }
+        }
+        let opened = try XCTUnwrap(small, "StrataSphere has no page: \(String(computer.console.transcriptText.suffix(300)))")
+        try click((opened.x + 42, opened.y + 16), computer)     // the button that makes it fill the screen
+        for _ in 0..<400 { try step(computer) }
+        let window = try self.window("Measured", computer)
+        XCTAssertEqual([window.x, window.y, window.width], [0, 0, 2560])
+        display.pointerIsSeparate = true
+        computer.input.movePointer(x: 2560, y: 1700)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let orange = part(picture(computer), x: 2560, y: 1000, width: 1, height: 1)
+        XCTAssertEqual(Array(orange[1...]), [0xFF, 0x80, 0], "the page is not there")
+
         let copied = PrismDisplay.CopiedPicture()
-        _ = computer.display.changedPart(since: copied)
-        let before = computer.display.measure
-        computer.console.type("open /Home\n")
-        try computer.run(Mach5Computer.coreFrequency)
-        let part = computer.display.changedPart(since: copied), after = computer.display.measure
-        XCTAssertEqual(after.frames - before.frames, 60)
+        _ = display.changedPart(since: copied)
+        let before = display.measure
+        for _ in 0..<60 {
+            computer.input.scroll(lines: 2, points: 32)
+            try computer.run(Mach5Computer.coreFrequency / 60)
+        }
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertNotEqual(part(picture(computer), x: 2560, y: 1000, width: 1, height: 1), orange, "the page was not scrolled")
+        let changedPart = display.changedPart(since: copied), after = display.measure
+        XCTAssertEqual(after.frames - before.frames, 90)
         XCTAssertGreaterThan(after.lists, before.lists)
         XCTAssertGreaterThan(after.seconds, before.seconds)
+        XCTAssertLessThanOrEqual(after.glassWaitSeconds - before.glassWaitSeconds, after.seconds - before.seconds)
         XCTAssertEqual(after.commands[0], 0, "commands that made no sense")
-        let changed = (1...8).filter { after.commands[$0] > before.commands[$0] }
-        XCTAssertTrue(changed.contains(1) && changed.contains(3), "fills and blends: \(changed)")
-        for slot in changed { XCTAssertGreaterThan(after.pixels[slot], before.pixels[slot], PrismDisplay.DrawingMeasure.operationNames[slot]) }
-        if let part {   // nil on a Mac without a GPU
-            XCTAssertGreaterThan(part.width * part.height, 0)
+        let changed = (0...8).filter { after.commands[$0] > before.commands[$0] }
+        XCTAssertFalse(changed.isEmpty)
+        // The window is brought to the glass again and again: more pixels than it has, by far.
+        XCTAssertGreaterThan(zip(after.pixels, before.pixels).map(-).reduce(0, +), 2 * 5120 * 2880)
+        if let changedPart {    // nil on a Mac without a GPU
+            XCTAssertGreaterThan(changedPart.width * changedPart.height, 5120 * 2000)
             XCTAssertEqual(after.glassFrames, before.glassFrames + 1)
-            XCTAssertEqual(after.glassPixels - before.glassPixels, part.width * part.height)
+            XCTAssertEqual(after.glassPixels - before.glassPixels, changedPart.width * changedPart.height)
+            XCTAssertEqual(after.largestGlassPixels, 5120 * 2880, "the first copy is of everything")
         }
-        let lines = after.lines(since: before, picturePixels: computer.display.width * computer.display.height)
+        let lines = after.lines(since: before, picturePixels: display.width * display.height)
         XCTAssertEqual(lines.count, changed.count + 2, lines.joined(separator: "\n"))
         XCTAssertTrue(lines[0].hasPrefix("\(after.lists - before.lists) draw lists, "), lines[0])
+        XCTAssertTrue(lines.last?.contains("the whole picture is 14.75") == true, lines.last ?? "")
+        XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 
     /// A pointer that is shown separately is not in the picture, and moving it does not change that.

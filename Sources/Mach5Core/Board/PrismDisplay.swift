@@ -17,6 +17,8 @@ public final class PrismDisplay: RegisterDevice {
     /// Nil on a Mac without a GPU.
     public private(set) lazy var copier = PictureCopier(bus)
     private var hasCopier = false
+    /// After this the GPU does nothing more in the guest's memory, until the next draw list.
+    func finishCopies() { if hasCopier { copier?.finish() } }
     /// The sizes the display can have in pixels, smallest first, and how many pixels wide and
     /// high a point should be drawn at each. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
@@ -42,7 +44,9 @@ public final class PrismDisplay: RegisterDevice {
     public private(set) var commandsDrawn: UInt64 = 0
     /// For measuring only: what the draw lists cost this Mac, and what whoever shows the picture has to copy of it.
     public struct DrawingMeasure {
-        public var frames = 0, lists = 0, seconds = 0.0, processorSeconds = 0.0, glassWaitSeconds = 0.0
+        public var frames = 0, lists = 0, seconds = 0.0, processorSeconds = 0.0
+        /// Of `seconds`, what was spent waiting until the GPU had done its copies in the guest's memory, the glass's and the large ones of the lists.
+        public var glassWaitSeconds = 0.0
         /// By operation, 1 ... 7; 8 is a large copy the GPU did, 0 a command that made no sense.
         public var commands = [Int](repeating: 0, count: 9), pixels = [Int](repeating: 0, count: 9), operationSeconds = [Double](repeating: 0, count: 9)
         /// How often `changedPart` found something new, and how many pixels of the picture that was: all together, and at most.
@@ -54,8 +58,8 @@ public final class PrismDisplay: RegisterDevice {
         /// copied to the glass at once is not since then, but since somebody set it to 0.
         public func lines(since before: DrawingMeasure = DrawingMeasure(), picturePixels: Int) -> [String] {
             let guestFrames = Double(max(frames - before.frames, 1)), drawing = (seconds - before.seconds) * 1000, drawingProcessor = (processorSeconds - before.processorSeconds) * 1000
-            var lines = [String(format: "%d draw lists, %d commands: %.1f ms inside them, %.1f ms of processor time (%.2f and %.2f ms per guest frame; %.1f and %.1f ms for each second of the guest)",
-                                lists - before.lists, zip(commands, before.commands).map(-).reduce(0, +), drawing, drawingProcessor, drawing / guestFrames, drawingProcessor / guestFrames, drawing / guestFrames * 60, drawingProcessor / guestFrames * 60)]
+            var lines = [String(format: "%d draw lists, %d commands: %.1f ms inside them, %.1f of that waiting for the GPU's copies, %.1f ms of processor time (%.2f and %.2f ms per guest frame; %.1f and %.1f ms for each second of the guest)",
+                                lists - before.lists, zip(commands, before.commands).map(-).reduce(0, +), drawing, (glassWaitSeconds - before.glassWaitSeconds) * 1000, drawingProcessor, drawing / guestFrames, drawingProcessor / guestFrames, drawing / guestFrames * 60, drawingProcessor / guestFrames * 60)]
             for slot in 0..<9 where commands[slot] != before.commands[slot] {
                 let count = commands[slot] - before.commands[slot], drawn = pixels[slot] - before.pixels[slot], milliseconds = (operationSeconds[slot] - before.operationSeconds[slot]) * 1000
                 lines.append(String(format: "%@ %8d commands %9.2f Mpixels %9.2f ms  %6.2f ns a pixel  %7.0f pixels a command", Self.operationNames[slot].padding(toLength: 14, withPad: " ", startingAt: 0),
@@ -178,8 +182,7 @@ public final class PrismDisplay: RegisterDevice {
             measure.seconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
             measure.processorSeconds += Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processorStart) / 1e9
         }
-        if hasCopier { copier?.finishReading() }
-        measure.glassWaitSeconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
+        var isCopying = false
         for index in 0..<commandCount {
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
             func word(_ number: Int) -> UInt32 {
@@ -204,7 +207,7 @@ public final class PrismDisplay: RegisterDevice {
             (command.clipX, command.clipY) = pair(13)
             (command.clipWidth, command.clipHeight) = pair(14)
             var firstChangedByte = 0, changedByteCount = 0
-            let commandStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            var commandStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let seenWidth = min(Int(command.destinationX) + Int(command.destinationWidth), Int(command.clipX) + Int(command.clipWidth)) - max(Int(command.destinationX), Int(command.clipX), 0)
             let seenHeight = min(Int(command.destinationY) + Int(command.destinationHeight), Int(command.clipY) + Int(command.clipHeight)) - max(Int(command.destinationY), Int(command.clipY), 0)
             let seenPixels = max(0, seenWidth) * max(0, seenHeight)
@@ -212,7 +215,13 @@ public final class PrismDisplay: RegisterDevice {
                 measure.commands[slot] += 1; measure.pixels[slot] += seenPixels
                 measure.operationSeconds[slot] += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - commandStart) / 1e9
             }
-            if copyLarge(command) { note(8); continue }
+            if copyLarge(command) { isCopying = true; note(8); continue }
+            if hasCopier && (isCopying || index == 0) {     // the GPU's copies, and the glass taking the picture, come first
+                copier?.finish(); isCopying = false
+                let waitEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                measure.glassWaitSeconds += Double(waitEnd - commandStart) / 1e9
+                commandStart = waitEnd
+            }
             if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
             note(command.operation >= 1 && command.operation <= 7 ? Int(command.operation) : 0)
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
@@ -356,6 +365,7 @@ public final class PrismDisplay: RegisterDevice {
     /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
+        if hasCopier { copier?.finish() }
         let rowBytes = width * 4
         guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,
               Int(shownAddress) + Int(shownBytesPerRow) * (height - 1) + rowBytes <= bus.ramSize else {
