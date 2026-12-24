@@ -18,8 +18,6 @@ public final class Facet: RegisterDevice {
     private let bus: MemoryBus
     private static let sharedRenderer = FacetRenderer()
     private var renderer: FacetRenderer? { Self.sharedRenderer }
-    /// The guest's memory as the GPU sees it: the same bytes, nothing is copied.
-    private lazy var ram: MTLBuffer? = renderer?.device.makeBuffer(bytesNoCopy: bus.ramPointer, length: bus.ramSize, options: .storageModeShared, deallocator: nil)
     private var contexts: [UInt32: FacetContext] = [:]
     private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
     private var runAddress = 0          // where the guest has what it asks for, and reads how it went
@@ -73,7 +71,7 @@ public final class Facet: RegisterDevice {
               commandBytes <= byteCount, address + byteCount <= bus.ramSize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.ramSize else { failureCount += 1; answer(failed: 1); raisesInterrupt = true; return }
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
-        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), address = address, ram = ram, aim = aimAddress..<aimAddress + aimBytes
+        let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), address = address, ram = bus.gpuMemory?.buffer, aim = aimAddress..<aimAddress + aimBytes
         Self.queue.async { [self] in
             let context = contexts[number] ?? FacetContext(renderer)
             contexts[number] = context

@@ -143,6 +143,10 @@ final class PageMeasurement {
         if let pictureFile { try savePicture(to: pictureFile) }
         let total = computer.display.measure
         print(String(format: "\nSince the start: %d lists, %.1f ms in them, %.1f of that waiting for the GPU's copies, %.1f ms of processor time; %d commands made no sense", total.lists, total.seconds * 1000, total.glassWaitSeconds * 1000, total.processorSeconds * 1000, total.commands[0]))
+        if let pipelines = SharedGPU.board?.pipelines {
+            pipelines.save()
+            print("The GPU's programs: \(pipelines.counts.found) came from the disk, \(pipelines.counts.compiled) were compiled")
+        }
         // The desktop is kept as it is now: whoever starts X51 from this volume next finds StrataSphere filling the screen.
         computer.input.movePointer(x: 2560, y: 1700)
         try wait(seconds: 1)

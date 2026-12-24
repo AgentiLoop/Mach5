@@ -4,10 +4,11 @@ import Metal
 
 /// What all contexts share: the GPU, and the small programs that are not the guest's.
 final class FacetRenderer {
-    let device: MTLDevice, queue: MTLCommandQueue
+    let board: SharedGPU
+    var device: MTLDevice { board.device }
     private let ownLibrary: MTLLibrary
     private var ownPipelines: [String: MTLRenderPipelineState] = [:], ownKernels: [String: MTLComputePipelineState] = [:]
-    private var functions: [String: MTLFunction] = [:]
+    private var functions: [String: MTL4LibraryFunctionDescriptor] = [:]
     private struct SamplerKey: Hashable { let minimum, magnified, across, down, deep, least, most, compared: UInt32 }
     private var samplers: [SamplerKey: MTLSamplerState] = [:], depthStates: [String: MTLDepthStencilState] = [:]
     /// So many blocks of work may be waiting for the GPU.
@@ -15,9 +16,8 @@ final class FacetRenderer {
     private let kernelLock = NSLock()
 
     init?() {
-        guard let device = SharedGPU.device, let queue = SharedGPU.queue,
-              let library = try? device.makeLibrary(source: Self.ownSource, options: nil) else { return nil }
-        self.device = device; self.queue = queue; ownLibrary = library
+        guard let board = SharedGPU.board, let library = try? board.device.makeLibrary(source: Self.ownSource, options: nil) else { return nil }
+        self.board = board; ownLibrary = library
     }
 
     private static let ownSource = """
@@ -175,7 +175,7 @@ final class FacetRenderer {
         kernelLock.lock()        // Facet.prepare asks from a thread of its own
         defer { kernelLock.unlock() }
         if let known = ownKernels[name] { return known }
-        guard let function = ownLibrary.makeFunction(name: name), let made = try? device.makeComputePipelineState(function: function) else { return nil }
+        guard let made = board.pipelines.compute(MTL4LibraryFunctionDescriptor(name, in: ownLibrary)) else { return nil }
         ownKernels[name] = made
         return made
     }
@@ -184,29 +184,27 @@ final class FacetRenderer {
     func pipeline(_ name: String, format: MTLPixelFormat, samples: Int, mask: MTLColorWriteMask = .all) -> MTLRenderPipelineState? {
         let key = "\(name) \(format.rawValue) \(samples) \(mask.rawValue)"
         if let known = ownPipelines[key] { return known }
-        let description = MTLRenderPipelineDescriptor()
-        description.vertexFunction = ownLibrary.makeFunction(name: "cover")
-        description.fragmentFunction = ownLibrary.makeFunction(name: name)
+        let description = MTL4RenderPipelineDescriptor()
+        description.vertexFunctionDescriptor = MTL4LibraryFunctionDescriptor("cover", in: ownLibrary)
+        description.fragmentFunctionDescriptor = MTL4LibraryFunctionDescriptor(name, in: ownLibrary)
         description.rasterSampleCount = samples
-        if format == .depth32Float || format == .depth32Float_stencil8 {
-            description.depthAttachmentPixelFormat = format
-            if format == .depth32Float_stencil8 { description.stencilAttachmentPixelFormat = format }
-        } else {
+        if format != .depth32Float && format != .depth32Float_stencil8 {
             description.colorAttachments[0].pixelFormat = format
             description.colorAttachments[0].writeMask = mask
         }
-        guard let made = try? device.makeRenderPipelineState(descriptor: description) else { return nil }
+        guard let made = board.pipelines.render(description) else { return nil }
         ownPipelines[key] = made
         return made
     }
 
     /// Compiles what FacetProgram wrote. The same program is often wanted again.
-    func function(_ source: String) -> MTLFunction? {
+    func function(_ source: String) -> MTL4LibraryFunctionDescriptor? {
         if let known = functions[source] { return known }
         let options = MTLCompileOptions()
         options.fastMathEnabled = false
         options.preserveInvariance = true
-        guard let library = try? device.makeLibrary(source: source, options: options), let made = library.makeFunction(name: "go") else { return nil }
+        guard let library = try? device.makeLibrary(source: source, options: options), library.functionNames.contains("go") else { return nil }
+        let made = MTL4LibraryFunctionDescriptor("go", in: library)
         if functions.count > 1000 { functions = [:] }
         functions[source] = made
         return made
@@ -224,6 +222,7 @@ final class FacetRenderer {
         description.lodMinClamp = max(0, texture.leastLevel.isFinite ? texture.leastLevel : 0)
         description.lodMaxClamp = max(description.lodMinClamp, texture.mostLevel.isFinite ? texture.mostLevel : 1000)
         if isCompared { description.compareFunction = Self.compare(texture.compareFunction) }
+        description.supportArgumentBuffers = true       // Metal 4 names it by its number
         guard let made = device.makeSamplerState(descriptor: description) else { return nil }
         if samplers.count > 500 { samplers = [:] }
         samplers[key] = made
@@ -287,7 +286,7 @@ final class FacetProgram {
     let corner: Side, pixel: Side
     let units: [[Int: Unit]]
     private let inputs: [[Int32]], isFlat: [Bool]
-    private var vertexSources: [String: MTLFunction] = [:], fragmentSources: [String: MTLFunction] = [:]
+    private var vertexSources: [String: MTL4LibraryFunctionDescriptor] = [:], fragmentSources: [String: MTL4LibraryFunctionDescriptor] = [:]
     var pipelines: [String: MTLRenderPipelineState] = [:]
 
     init?(_ command: FacetProgramCommand, work: UnsafeRawBufferPointer) {
@@ -410,7 +409,7 @@ final class FacetProgram {
 
     func usesAttribute(_ index: Int) -> Bool { inputs[index].contains { $0 >= 0 } }
 
-    func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTLFunction? {
+    func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTL4LibraryFunctionDescriptor? {
         let used = attributes.indices.filter(usesAttribute), key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + (isPoints ? " points" : "")
         if let known = vertexSources[key] { return known }
         var text = ShaderSteps.helpers + linkFields + (isPoints ? "float size [[point_size]];\n" : "") + "};\nstruct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
@@ -456,7 +455,7 @@ final class FacetProgram {
     }
 
     /// kinds: of each color it draws to; nil where there is none, true for whole numbers.
-    func fragmentFunction(_ kinds: [Bool?], isPoints: Bool, writesDepth: Bool, _ renderer: FacetRenderer) -> MTLFunction? {
+    func fragmentFunction(_ kinds: [Bool?], isPoints: Bool, writesDepth: Bool, _ renderer: FacetRenderer) -> MTL4LibraryFunctionDescriptor? {
         let shader = pixel.shader, deep = writesDepth && shader.depth >= 0
         let key = kinds.map { $0.map { $0 ? "w" : "f" } ?? "-" }.joined() + (isPoints ? " points" : "") + (deep ? " deep" : "")
         if let known = fragmentSources[key] { return known }

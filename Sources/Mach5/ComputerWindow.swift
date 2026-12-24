@@ -332,6 +332,9 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         let display = runner.computer.display, counts = glass.counts
         print("\nSince the start, \(counts.shown) pictures reached the screen and \(counts.missed) did not:")
         print(display.measure.lines(picturePixels: display.width * display.height).joined(separator: "\n"))
+        guard let pipelines = SharedGPU.board?.pipelines else { return }
+        pipelines.save()
+        print("the GPU's programs: \(pipelines.counts.found) came from the disk, \(pipelines.counts.compiled) were compiled")
     }
 
     /// What the display has counted, taken where the computer runs; `then` is told here.

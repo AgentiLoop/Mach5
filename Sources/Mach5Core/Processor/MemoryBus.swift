@@ -126,7 +126,10 @@ public final class MemoryBus {
         romPointer.initialize(from: rom, count: rom.count)
     }
 
-    deinit { munmap(ramPointer, ramSize); romPointer.deallocate(); pageVersions.deallocate() }
+    /// All of the RAM for the GPU; nil on a Mac without one.
+    private(set) lazy var gpuMemory = GuestMemory(ramPointer, ramSize)
+
+    deinit { gpuMemory = nil; munmap(ramPointer, ramSize); romPointer.deallocate(); pageVersions.deallocate() }
     /// One counter per 4 KiB page of RAM, moved by every write into that page, however it
     /// is made (processor stores, DMA, firmware and patches). A compiled block whose page
     /// counter has not moved since its words were last compared need not compare them again.

@@ -22,7 +22,8 @@ first began; tests of other projects ran at the end of the first and during the 
 | Part of it waiting for the GPU's copies | 91 / 89 % | 83 / 82 % | 85 / 83 % | 89 / 82 % |
 | Copied to the glass, Mpixels a picture | 2.04 / 2.02 | 10.35 / 10.29 | 11.23 / 11.27 | 2.03 / 2.03 |
 
-The whole picture is 14.75 Mpixels. The page never rests: something on it moves in every picture.
+The whole picture is 14.75 Mpixels. The page never rests: something on it moves in every picture. The processor's
+milliseconds depend on the speed macOS lets it run at, up to five times between runs: compare only runs made in turns.
 
 ### Without a window
 
@@ -46,3 +47,20 @@ The whole picture is 14.75 Mpixels. The page never rests: something on it moves 
 | Waiting for the GPU's copies | | | 899.1 |
 
 So most of the time in the draw lists is spent waiting until the GPU has copied, not drawing.
+
+## One Metal 4 queue: 2026-12-23, step 2
+
+The glass, the large copies and Facet share one device and one MTL4CommandQueue; the GPU's programs are kept on the disk.
+Measured in turns with e197f2b, the version before. Other programs were busy during some of the runs.
+
+| In the window, each run | stands | scrolled down | scrolled up | pointer moves |
+|---|---|---|---|---|
+| Pictures a second, before | 60.0 / 60.0 / 59.9 | 52.8 / 56.2 / 54.7 | 56.2 / 55.7 / 58.1 | 60.0 / 60.0 / 60.0 |
+| Pictures a second, Metal 4 | 59.8 / 59.5 | 57.4 / 56.4 | 58.1 / 57.3 | 59.8 / 59.9 |
+| Processor, ms a second, before | 446 / 349 / 90 | 514 / 520 / 215 | 480 / 507 / 270 | 141 / 381 / 98 |
+| Processor, ms a second, Metal 4 | 162 / 215 | 285 / 231 | 345 / 282 | 183 / 123 |
+| In draw lists, ms a guest frame, before | 0.86 / 0.61 / 0.37 | 4.37 / 3.68 / 2.69 | 4.24 / 3.99 / 2.93 | 0.16 / 0.42 / 0.45 |
+| In draw lists, ms a guest frame, Metal 4 | 0.57 / 1.05 | 3.21 / 2.94 | 3.32 / 2.95 | 0.39 / 0.38 |
+
+No difference larger than that between two runs of the same version: the processor still waits for the same copies.
+The first launch compiles 15 programs, and one more in the window; the launches after that compile none.

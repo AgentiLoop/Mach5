@@ -6,7 +6,7 @@ import QuartzCore
 /// changed of the picture is copied once, and that is the GPU's work like all the rest, colours and scaling included.
 final class MetalGlass: @unchecked Sendable {
     let layer = CAMetalLayer()
-    private let device: MTLDevice, commandQueue: MTLCommandQueue, pipeline: MTLRenderPipelineState
+    private let board: SharedGPU, pipeline: MTLRenderPipelineState
     /// Where drawables are waited for, so that the computer never has to.
     private let presentingQueue = DispatchQueue(label: "Mach5 glass", qos: .userInteractive)
 
@@ -35,23 +35,24 @@ final class MetalGlass: @unchecked Sendable {
     """
 
     init() throws {
-        guard let device = SharedGPU.device, let commandQueue = SharedGPU.queue else {
-            throw EmulationError.configuration("This Mac has no Metal device to show the Mach5's screen with")
+        guard let board = SharedGPU.board else {
+            throw EmulationError.configuration("The Mach5's screen needs a Mac with Metal 4")
         }
-        self.device = device
-        self.commandQueue = commandQueue
-        let library = try device.makeLibrary(source: Self.shaderSource, options: nil), description = MTLRenderPipelineDescriptor()
-        description.vertexFunction = library.makeFunction(name: "coverGlass")
-        description.fragmentFunction = library.makeFunction(name: "showPicture")
+        self.board = board
+        let library = try board.device.makeLibrary(source: Self.shaderSource, options: nil), description = MTL4RenderPipelineDescriptor()
+        description.vertexFunctionDescriptor = MTL4LibraryFunctionDescriptor("coverGlass", in: library)
+        description.fragmentFunctionDescriptor = MTL4LibraryFunctionDescriptor("showPicture", in: library)
         description.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipeline = try device.makeRenderPipelineState(descriptor: description)
-        layer.device = device
+        guard let pipeline = board.pipelines.render(description) else { throw EmulationError.configuration("The GPU does not take the program for the Mach5's screen") }
+        self.pipeline = pipeline
+        layer.device = board.device
         layer.pixelFormat = .bgra8Unorm
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.isOpaque = true
         layer.backgroundColor = CGColor(gray: 0, alpha: 1)
         // One drawable pixel for one of the Mach5's; the layer is scaled to the window.
         layer.contentsGravity = .resize
+        board.add(layer.residencySet)
     }
 
     /// Whether a frame that was handed over never got to the screen; asking forgets it.
@@ -71,7 +72,7 @@ final class MetalGlass: @unchecked Sendable {
         let description = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
         description.storageMode = .private
         description.usage = .shaderRead
-        guard let texture = device.makeTexture(descriptor: description) else { return nil }
+        guard let texture = board.device.makeTexture(descriptor: description) else { return nil }
         return Frame(texture: texture, width: width, height: height)
     }
 
@@ -92,23 +93,25 @@ final class MetalGlass: @unchecked Sendable {
     /// nothing is drawn until it has.
     private func take(_ display: PrismDisplay, into frame: Frame) -> Bool {
         autoreleasepool {
-            let queue = commandQueue, part = display.changedPart(since: frame.copied)
+            let part = display.changedPart(since: frame.copied)
             if let part, part.width == 0 { return true }
-            guard let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder() else { return false }
+            guard let work = board.makeWork(), let blit = work.compute() else { return false }
+            work.use(frame.texture)
             func copy(from buffer: MTLBuffer, _ offset: Int, _ x: Int, _ y: Int, _ width: Int, _ height: Int) {
-                blit.copy(from: buffer, sourceOffset: offset, sourceBytesPerRow: frame.width * 4, sourceBytesPerImage: frame.width * 4 * height, sourceSize: MTLSize(width: width, height: height, depth: 1),
-                          to: frame.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: x, y: y, z: 0))
+                blit.copy(sourceBuffer: buffer, sourceOffset: offset, sourceBytesPerRow: frame.width * 4, sourceBytesPerImage: frame.width * 4 * height, sourceSize: MTLSize(width: width, height: height, depth: 1),
+                          destinationTexture: frame.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: x, y: y, z: 0))
             }
             if let part, let copier = display.copier {
                 copy(from: copier.ram, part.address + part.y * part.bytesPerRow + part.x * 4, part.x, part.y, part.width, part.height)
             } else {
-                guard let whole = device.makeBuffer(length: frame.width * frame.height * 4, options: .storageModeShared) else { blit.endEncoding(); return false }
+                guard let whole = board.device.makeBuffer(length: frame.width * frame.height * 4, options: .storageModeShared) else { blit.endEncoding(); return false }
+                work.use(whole)
                 display.copyPicture(into: whole.contents().assumingMemoryBound(to: UInt8.self))
                 copy(from: whole, 0, 0, 0, frame.width, frame.height)
             }
             blit.endEncoding()
-            commands.commit()
-            if part != nil { display.copier?.reads(commands) }
+            work.commit()
+            if part != nil { display.copier?.reads(work) }
             return true
         }
     }
@@ -117,19 +120,18 @@ final class MetalGlass: @unchecked Sendable {
         autoreleasepool {
             let size = CGSize(width: frame.width, height: frame.height)
             if layer.drawableSize != size { layer.drawableSize = size }
-            guard let drawable = layer.nextDrawable(), let commands = commandQueue.makeCommandBuffer() else { giveBack(frame, wasShown: false); return }
-            let pass = MTLRenderPassDescriptor()
+            guard let drawable = layer.nextDrawable(), let work = board.makeWork() else { giveBack(frame, wasShown: false); return }
+            let pass = MTL4RenderPassDescriptor()
             pass.colorAttachments[0].texture = drawable.texture
             pass.colorAttachments[0].loadAction = .dontCare
             pass.colorAttachments[0].storeAction = .store
-            guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { giveBack(frame, wasShown: false); return }
+            guard let encoder = work.render(pass) else { giveBack(frame, wasShown: false); return }
+            work.use(frame.texture); work.keep(drawable)
             encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentTexture(frame.texture, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            work.pixels.setTexture(frame.texture.gpuResourceID, index: 0)
+            encoder.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
-            commands.addCompletedHandler { self.giveBack(frame, wasShown: $0.status == .completed) }
-            commands.present(drawable)
-            commands.commit()
+            work.commit(showing: drawable) { self.giveBack(frame, wasShown: $0) }
         }
     }
 }

@@ -8,7 +8,7 @@ let releaseSpeedFlags: [SwiftSetting] = [
 
 let package = Package(
     name: "Mach5",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("27.0")],
     products: [
         .library(name: "Mach5Core", targets: ["Mach5Core"]),
         .executable(name: "Mach5", targets: ["Mach5"])
