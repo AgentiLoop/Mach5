@@ -14,7 +14,7 @@ Websites: [mach5.xcf.ai](https://mach5.xcf.ai) for the computer and its emulator
 
 The computer starts X51 from its own volume to a desktop of several programs' windows, which snap to each other and to the screen's edges and then move as one. Menus tear off and stay where they are put. A dock keeps the programs in the order of their use, and the files in `/Home` are icons on the desktop. Text is written in the Editor, and Settings changes how it all looks and behaves.
 
-![X51 on the Mach5](<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/11d368dd-244f-49a8-a3fa-b679869dacde" />)
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/11d368dd-244f-49a8-a3fa-b679869dacde" />
 
 ## Build and run
 
