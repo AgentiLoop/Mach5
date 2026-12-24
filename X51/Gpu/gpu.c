@@ -1,6 +1,6 @@
-// The Raspberry Pi 5's GPU, a VideoCore VII ("V3D 7.1"): the first step of a Facet for the Pi. Reading
-// /dev/gpu switches it on, has it fill a picture of 1920 x 1080 with one color, three times, looks at every pixel, and
-// tells how it went. ../../gpu.sh brings this driver to a Pi over the network.
+// The Raspberry Pi 5's GPU, a VideoCore VII ("V3D 7.1"): the first steps of a Facet for the Pi. Reading
+// /dev/gpu switches it on, has it fill a picture of 1920 x 1080 with one color, three times, and draw a triangle
+// with a color at each corner, looks at every pixel, and tells how it went. ../../gpu.sh brings this driver to a Pi over the network.
 //
 //   driver load gpu.driver; cat /dev/gpu
 //
@@ -38,6 +38,15 @@
 #define CORE_CAUSES_CLEAR       (CORE + 0x58)
 #define CORE_CAUSES_HIDE        (CORE + 0x60)
 #define CAUSE_PICTURE_DONE      1u
+#define CAUSE_SORTING_DONE      2u
+#define SORT_STATE              (CORE + 0x100)
+#define SORT_PLACE              (CORE + 0x110)
+#define SORT_STATES             (CORE + 0x15C)
+#define SORT_START              (CORE + 0x160)
+#define SORT_END                (CORE + 0x168)  // writing it starts the sorting of shapes into tiles
+#define SORT_TILES              (CORE + 0x170)
+#define SORT_TILES_BYTES        (CORE + 0x174)
+#define SORT_MORE_BYTES         (CORE + 0x30C)
 #define LIST_STATE              (CORE + 0x104)
 #define LIST_PLACE              (CORE + 0x114)
 #define LIST_START              (CORE + 0x164)
@@ -56,24 +65,28 @@
 #define TABLE_BYTES             (4u << 20)      // an entry for each page of the GPU's 4 GB
 #define ENTRY_USABLE            0x30000000u     // to be read and written
 #define LIST_ADDRESS            0x00100000u     // where the GPU sees them; 0 means nothing to it
-#define TILES_ADDRESS           0x00200000u
+#define SHAPES_ADDRESS          0x00180000u     // programs, their numbers and the corners
+#define TILES_ADDRESS           0x00200000u     // which shapes are in which tile
+#define STATES_ADDRESS          0x00400000u     // what it notes about the tiles while it finds that out
 #define PICTURE_ADDRESS         0x01000000u
 
 #define WIDTH 1920u
 #define HEIGHT 1080u
 #define PICTURE_BYTES           (WIDTH * HEIGHT * 4)
 #define GUARD_BYTES             PAGE_BYTES      // behind the picture: nothing may be written there
-#define TILES_BYTES             (64u << 10)
+#define LIST_BYTES              (2 * PAGE_BYTES)
+#define TILES_BYTES             (1u << 20)
+#define STATES_BYTES            (256u << 10)
 #define BEFORE                  0x13579BDFu
 #define ROUNDS 3u
 
-static char text[3000];
+static char text[6000];
 static uint32_t length;
 // Also on the console, where it can still be read if X51 stops.
 #define say(...) do { uint32_t before = length; length += (uint32_t)formatText(text + length, sizeof text - length, __VA_ARGS__); print("GPU: %s", text + before); } while (0)
 
 static uint32_t *table, *picture;
-static uint8_t *list, *tiles, *faultPage;
+static uint8_t *list, *shapes, *tiles, *states, *faultPage;
 static uint32_t listLength;
 static int isOn, isTesting;
 
@@ -126,19 +139,26 @@ static void put(uint32_t byteCount, uint32_t first, uint32_t width, uint32_t val
 }
 
 // Every tile of 64 x 64 pixels begins with this color and goes into the picture.
-static void makeList(uint32_t color) {
+static void makeList(uint32_t color, int hasShapes) {
     uint32_t across = (WIDTH + 63) / 64, down = (HEIGHT + 63) / 64, wide = 2, high = 2;    // tiles are given out in squares of four
     uint32_t acrossSquares = (across + wide - 1) / wide, downSquares = (down + high - 1) / high;
     listLength = 0;
     // What is done for each tile, called from the list below.
     beginCommand(125, 1);                       // the tile whose turn it is
     beginCommand(26, 1);                        // nothing to be loaded
+    if (hasShapes) {
+        beginCommand(56, 2);                    // the sorted lists begin with triangles
+        put(2, 0, 6, 2);
+        beginCommand(54, 5);
+        beginCommand(21, 2);                    // and here is what is in this tile
+    }
     beginCommand(29, 13);                       // store
     put(13, 0, 4, 0);                           // the first color
     put(13, 4, 3, 0);                           // as rows
     put(13, 12, 6, 27);                         // 4 bytes: red, green, blue, alpha
     put(13, 28, 20, WIDTH * 4);
     put(13, 64, 32, PICTURE_ADDRESS);
+    beginCommand(25, 1);                        // clear it for the next
     beginCommand(27, 1);                        // the tile is finished
     beginCommand(18, 1);                        // back
     uint32_t tileEnd = listLength;
@@ -191,6 +211,143 @@ static void makeList(uint32_t color) {
     beginCommand(13, 1);                        // the end
 }
 #define FIRST_COMMAND 64u                       // behind what is done for each tile
+
+// MARK: - A triangle: its corners, and three programs. What they do was written in GLSL (the place and the color of a
+// corner go on as they are, a pixel gets what is between the corners) and made by Mesa's compiler for this GPU.
+
+static const uint64_t pixelProgram[] = {
+    0x39013186BB03F000,     // nop ; nop ; ldvary.rf4
+    0x5501D146BB103000,     // nop ; fmul rf5, rf4, rf3 ; ldvary.rf7
+    0x55228206051C3005,     // fadd rf6, rf0, rf5 ; fmul rf8, rf7, rf3 ; thrsw; ldvary.rf10
+    0x552342C905283008,     // fadd rf9, rf0, rf8 ; fmul rf11, rf10, rf3 ; thrsw; ldvary.rf13
+    0x5400038C0534300B,     // fadd rf12, rf0, rf11 ; fmul rf14, rf13, rf3
+    0x3800218F0503F00E,     // fadd rf15, rf0, rf14 ; nop
+    0x382031873503F189,     // vfpack tlb, rf6, rf9 ; nop ; thrsw
+    0x380031873503F30F,     // vfpack tlb, rf12, rf15 ; nop
+    0x38003186BB03F000,     // nop ; nop
+};
+static const uint64_t cornerProgram[] = {
+    0x39813186BB03F000,     // nop ; nop ; ldunifrf.rf4 (vp_x_scale)
+    0x38403186BB03F000,     // nop ; nop ; ldunif (0x00000000 / 0.000000)
+    0x38402185BC03F000,     // ldvpmv_in rf5, rf0 ; nop ; ldunif (0x00000001 / 0.000000)
+    0x54400446BC144000,     // ldvpmv_in rf6, rf0 ; fmul rf17, rf5, rf4 ; ldunif (0x00000002 / 0.000000)
+    0x38402187BC03F000,     // ldvpmv_in rf7, rf0 ; nop ; ldunif (0x00000003 / 0.000000)
+    0x39826188BC03F000,     // ldvpmv_in rf8, rf0 ; nop ; ldunifrf.rf9 (0x00000004 / 0.000000)
+    0x3982E18ABC03F240,     // ldvpmv_in rf10, rf9 ; nop ; ldunifrf.rf11 (0x00000005 / 0.000000)
+    0x3983618CBC03F2C0,     // ldvpmv_in rf12, rf11 ; nop ; ldunifrf.rf13 (0x00000006 / 0.000000)
+    0x3983E18EBC03F340,     // ldvpmv_in rf14, rf13 ; nop ; ldunifrf.rf15 (0x00000007 / 0.000000)
+    0x38402190BC03F3C0,     // ldvpmv_in rf16, rf15 ; nop ; ldunif (vp_y_scale)
+    0x544004D2BC180220,     // recip rf18, rf8 ; fmul rf19, rf6, rf0 ; ldunif (vp_z_scale)
+    0x55860580BE1C024A,     // stvpmv rf9, rf10 ; fmul rf22, rf7, rf0 ; ldunifrf.rf24 (vp_z_offset)
+    0x54400500BE4522CC,     // stvpmv rf11, rf12 ; fmul rf20, rf17, rf18 ; ldunif (0x00000000 / 0.000000)
+    0x54000540BE4D234E,     // stvpmv rf13, rf14 ; fmul rf21, rf19, rf18
+    0x54000657F5592507,     // ftoin rf23, rf20 ; fmul rf25, rf22, rf18
+    0x38002180BE03F3D0,     // stvpmv rf15, rf16 ; nop
+    0x38402180BE03F017,     // stvpmv rf0, rf23 ; nop ; ldunif (0x00000001 / 0.000000)
+    0x3800219AF503F547,     // ftoin rf26, rf21 ; nop
+    0x38402180BE03F01A,     // stvpmv rf0, rf26 ; nop ; ldunif (0x00000002 / 0.000000)
+    0x3800219B0503F619,     // fadd rf27, rf24, rf25 ; nop
+    0x38602180BE03F01B,     // stvpmv rf0, rf27 ; nop ; thrsw; ldunif (0x00000003 / 0.000000)
+    0x38002180BE03F012,     // stvpmv rf0, rf18 ; nop
+    0x38003186BB03F000,     // nop ; nop
+};
+static const uint64_t sortProgram[] = {
+    0x39813186BB03F000,     // nop ; nop ; ldunifrf.rf4 (vp_x_scale)
+    0x39817186BB03F000,     // nop ; nop ; ldunifrf.rf5 (0x00000000 / 0.000000)
+    0x3981E186BC03F140,     // ldvpmv_in rf6, rf5 ; nop ; ldunifrf.rf7 (0x00000001 / 0.000000)
+    0x55824348BC1841C0,     // ldvpmv_in rf8, rf7 ; fmul rf13, rf6, rf4 ; ldunifrf.rf9 (0x00000002 / 0.000000)
+    0x3982E18ABC03F240,     // ldvpmv_in rf10, rf9 ; nop ; ldunifrf.rf11 (0x00000003 / 0.000000)
+    0x3840218CBC03F2C0,     // ldvpmv_in rf12, rf11 ; nop ; ldunif (vp_y_scale)
+    0x544003CEBC200320,     // recip rf14, rf12 ; fmul rf15, rf8, rf0 ; ldunif (0x00000004 / 0.000000)
+    0x38002180BE03F146,     // stvpmv rf5, rf6 ; nop
+    0x54000400BE34E1C8,     // stvpmv rf7, rf8 ; fmul rf16, rf13, rf14
+    0x54000440BE3CE24A,     // stvpmv rf9, rf10 ; fmul rf17, rf15, rf14
+    0x38002192F503F407,     // ftoin rf18, rf16 ; nop
+    0x38002180BE03F2CC,     // stvpmv rf11, rf12 ; nop
+    0x38602180BE03F012,     // stvpmv rf0, rf18 ; nop ; thrsw; ldunif (0x00000005 / 0.000000)
+    0x38002193F503F447,     // ftoin rf19, rf17 ; nop
+    0x38002180BE03F013,     // stvpmv rf0, rf19 ; nop
+};
+
+#define ONE 0x3F800000u
+#define HALF 0x3F000000u
+#define MINUS_HALF 0xBF000000u
+#define HALF_WIDTH 0x47700000u      // 1920 / 2 in 64ths of a pixel
+#define HALF_HEIGHT 0x47070000u
+static const uint32_t cornerNumbers[] = { HALF_WIDTH, 0, 1, 2, 3, 4, 5, 6, 7, HALF_HEIGHT, HALF, HALF, 0, 1, 2, 3 };
+static const uint32_t sortNumbers[] = { HALF_WIDTH, 0, 1, 2, 3, HALF_HEIGHT, 4, 5 };
+static const uint32_t corners[3][8] = {     // x, y, z, w; red, green, blue, alpha
+    { MINUS_HALF, MINUS_HALF, 0, ONE, ONE, 0, 0, ONE }, { HALF, MINUS_HALF, 0, ONE, 0, ONE, 0, ONE }, { 0, HALF, 0, ONE, 0, 0, ONE, ONE }
+};
+enum { PixelPlace = 0, CornerPlace = 0x80, SortPlace = 0x180, CornerNumbersPlace = 0x400, SortNumbersPlace = 0x480, RecordPlace = 0x500, CornersPlace = 0x600 };
+
+static void makeShapes(void) {
+    const uint32_t record[] = {
+        0x04041002, 0x00010001,             // clipped; 4 numbers go from corners to pixels; how much room they take
+        SHAPES_ADDRESS + PixelPlace + 1, SHAPES_ADDRESS + CornerNumbersPlace, SHAPES_ADDRESS + CornerPlace + 3, SHAPES_ADDRESS + CornerNumbersPlace,
+        SHAPES_ADDRESS + SortPlace + 3, SHAPES_ADDRESS + SortNumbersPlace,
+        SHAPES_ADDRESS + CornersPlace, 0x4408, 32, 0xFFFFFF,        // the places: 4 floats, for both programs
+        SHAPES_ADDRESS + CornersPlace + 16, 0x4008, 32, 0xFFFFFF    // the colors, not for sorting
+    };
+    memset(shapes, 0, PAGE_BYTES);
+    memcpy(shapes + PixelPlace, pixelProgram, sizeof pixelProgram);
+    memcpy(shapes + CornerPlace, cornerProgram, sizeof cornerProgram);
+    memcpy(shapes + SortPlace, sortProgram, sizeof sortProgram);
+    memcpy(shapes + CornerNumbersPlace, cornerNumbers, sizeof cornerNumbers);
+    memcpy(shapes + SortNumbersPlace, sortNumbers, sizeof sortNumbers);
+    memcpy(shapes + RecordPlace, record, sizeof record);
+    memcpy(shapes + CornersPlace, corners, sizeof corners);
+}
+
+static void put32(uint32_t byteCount, uint32_t first, uint32_t second) { put(byteCount, 0, 32, first); if (byteCount == 9) put(9, 32, 32, second); }
+
+#define FIRST_SORT_COMMAND PAGE_BYTES
+// What sorts the shapes into the tiles. Its end.
+static uint32_t makeSortList(void) {
+    listLength = FIRST_SORT_COMMAND;
+    beginCommand(119, 2);                       // one picture
+    beginCommand(120, 9);                       // tiles of 64 x 64
+    put(9, 8, 3, 3);
+    put(9, 11, 3, 3);
+    put(9, 32, 16, WIDTH - 1);
+    put(9, 48, 16, HEIGHT - 1);
+    beginCommand(19, 1);
+    beginCommand(92, 5);                        // nothing is counted
+    beginCommand(6, 1);                         // begin
+    beginCommand(107, 9);                       // nothing is drawn outside of
+    put(9, 32, 16, WIDTH);
+    put(9, 48, 16, HEIGHT);
+    beginCommand(96, 4);                        // both sides are seen, always, and depth goes from -1 to 1
+    put(4, 0, 2, 3);
+    put(4, 12, 3, 7);
+    put(4, 22, 2, 1);
+    beginCommand(104, 5); put32(5, ONE, 0);     // the size of points
+    beginCommand(105, 5); put32(5, ONE, 0);     // and lines
+    beginCommand(110, 9); put32(9, HALF_WIDTH, HALF_HEIGHT);
+    beginCommand(111, 9); put32(9, HALF, HALF);
+    beginCommand(109, 9); put32(9, 0, ONE);
+    beginCommand(108, 9);                       // the middle, in 256ths of a pixel
+    put(9, 0, 22, WIDTH / 2 * 256);
+    put(9, 32, 22, HEIGHT / 2 * 256);
+    beginCommand(83, 2);                        // nothing is mixed
+    beginCommand(87, 5);                        // all channels are written
+    beginCommand(86, 9);
+    beginCommand(97, 1);                        // all goes over from corner to corner, in perspective
+    beginCommand(99, 1);
+    beginCommand(88, 1);
+    beginCommand(74, 2);
+    beginCommand(91, 5);                        // all samples
+    put(5, 0, 4, 15);
+    put(5, 16, 16, ONE >> 16);
+    beginCommand(71, 2);
+    put(2, 0, 8, 0x44);
+    beginCommand(64, 5); put32(5, SHAPES_ADDRESS + RecordPlace + 2, 0);    // with two attributes
+    beginCommand(36, 10);                       // triangles, of three corners
+    put(10, 0, 8, 4);
+    put(10, 8, 32, 3);
+    beginCommand(4, 1);                         // the end
+    return listLength;
+}
 
 // MARK: - The GPU
 
@@ -278,7 +435,9 @@ static void map(uint32_t address, const void *memory, uint32_t byteCount) {
 
 static int startMap(void) {
     memset(table, 0, TABLE_BYTES);
-    map(LIST_ADDRESS, list, PAGE_BYTES);
+    map(LIST_ADDRESS, list, LIST_BYTES);
+    map(SHAPES_ADDRESS, shapes, PAGE_BYTES);
+    map(STATES_ADDRESS, states, STATES_BYTES);
     map(TILES_ADDRESS, tiles, TILES_BYTES);
     map(PICTURE_ADDRESS, picture, PICTURE_BYTES);
     settleMemory(table, TABLE_BYTES);
@@ -294,24 +453,33 @@ static int startMap(void) {
 }
 
 static void tellTrouble(void) {
+    say("sorting: state %x at %x\n", readRegister(SORT_STATE), readRegister(SORT_PLACE));
     say("list: state %x at %x of %x, causes %x, errors %x\n", readRegister(LIST_STATE), readRegister(LIST_PLACE), LIST_ADDRESS + listLength, readRegister(CORE_CAUSES), readRegister(CORE_ERRORS));
     say("map: %x, fault at %x by %x, hub causes %x\n", readRegister(MAP_CONTROL), readRegister(MAP_FAULT_ADDRESS), readRegister(MAP_FAULT_PART), readRegister(HUB_CAUSES));
 }
 
-static int fill(uint32_t color) {
-    makeList(color);
-    for (uint32_t index = 0; index < (PICTURE_BYTES + GUARD_BYTES) / 4; index++) picture[index] = BEFORE;
-    settleMemory(list, PAGE_BYTES);
-    settleMemory(picture, PICTURE_BYTES + GUARD_BYTES);
+static void forgetCaches(void) {
     writeRegister(CORE_CACHE_START, 0);
     writeRegister(CORE_CACHE_END, ~0u);
     writeRegister(CORE_CACHE, 1);               // forget what was read before
     writeRegister(CORE_SLICE_CACHES, 0x0F0F0F0F);
+}
+
+static void prepare(void) {
+    for (uint32_t index = 0; index < (PICTURE_BYTES + GUARD_BYTES) / 4; index++) picture[index] = BEFORE;
+    settleMemory(list, LIST_BYTES);
+    settleMemory(shapes, PAGE_BYTES);
+    settleMemory(picture, PICTURE_BYTES + GUARD_BYTES);
     writeRegister(CORE_CAUSES_HIDE, ~0u);       // it is asked, and does not interrupt
     writeRegister(HUB_CAUSES_HIDE, ~0u);
     writeRegister(CORE_CAUSES_CLEAR, ~0u);
     writeRegister(HUB_CAUSES_CLEAR, ~0u);
+    forgetCaches();
+}
 
+static int fill(uint32_t color) {
+    makeList(color, 0);
+    prepare();
     uint64_t start = uptimeMicroseconds();
     writeRegister(LIST_START, LIST_ADDRESS + FIRST_COMMAND);
     writeRegister(LIST_END, LIST_ADDRESS + listLength);
@@ -332,29 +500,116 @@ static int fill(uint32_t color) {
     return isRight;
 }
 
+#define BEHIND 0xFF996633u          // the triangle
+#define AREA (2 * 960 * 540)
+
+static uint32_t difference(uint32_t one, uint32_t other) {
+    uint32_t most = 0;
+    for (uint32_t shift = 0; shift < 32; shift += 8) {
+        int by = (int)(one >> shift & 255) - (int)(other >> shift & 255);
+        if (by < 0) by = -by;
+        if ((uint32_t)by > most) most = (uint32_t)by;
+    }
+    return most;
+}
+
+// The corners are at 480, 270 and 1440, 270 and 960, 810. How much of each there is in the middle of a pixel, in parts of AREA.
+static void findShares(int x, int y, int shares[3]) {
+    int right = 2 * x + 1 - 2 * 480, up = 2 * y + 1 - 2 * 270;     // in half pixels
+    shares[2] = up * 960;
+    shares[1] = (right * 540 - up * 480);
+    shares[0] = AREA - shares[1] - shares[2];
+}
+
+static int drawTriangle(void) {
+    makeShapes();
+    uint32_t sortEnd = makeSortList();
+    makeList(BEHIND, 1);
+    prepare();
+    writeRegister(SORT_MORE_BYTES, 0);
+    uint64_t start = uptimeMicroseconds();
+    writeRegister(SORT_TILES, TILES_ADDRESS);
+    writeRegister(SORT_TILES_BYTES, TILES_BYTES);
+    writeRegister(SORT_STATES, STATES_ADDRESS | 2);
+    writeRegister(SORT_START, LIST_ADDRESS + FIRST_SORT_COMMAND);
+    writeRegister(SORT_END, LIST_ADDRESS + sortEnd);
+    if (!waitFor(CORE_CAUSES, CAUSE_SORTING_DONE, CAUSE_SORTING_DONE, 500)) { say("triangle: the shapes are NOT sorted into the tiles\n"); tellTrouble(); return 0; }
+    uint32_t sorted = (uint32_t)(uptimeMicroseconds() - start);
+    forgetCaches();
+    writeRegister(LIST_START, LIST_ADDRESS + FIRST_COMMAND);
+    writeRegister(LIST_END, LIST_ADDRESS + listLength);
+    int isDone = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 500);
+    uint32_t taken = (uint32_t)(uptimeMicroseconds() - start);
+    settleMemory(picture, PICTURE_BYTES + GUARD_BYTES);
+
+    uint32_t inside = 0, insideWrong = 0, outsideWrong = 0, edge = 0, most = 0, beyond = 0, firstWrong = ~0u;
+    for (int y = 0; y < (int)HEIGHT; y++) for (int x = 0; x < (int)WIDTH; x++) {
+        int shares[3], least = AREA;
+        uint32_t pixel = picture[y * (int)WIDTH + x], wanted = 0xFF000000u, isWrong = 0;
+        findShares(x, y, shares);
+        for (int corner = 0; corner < 3; corner++) if (shares[corner] < least) least = shares[corner];
+        if (least > -2000 && least < 2000) { edge++; continue; }     // about a pixel from an edge: either is right
+        if (least < 0) { if (pixel != BEHIND) { outsideWrong++; isWrong = 1; } }
+        else {
+            for (int corner = 0; corner < 3; corner++) wanted |= (uint32_t)(((uint64_t)shares[corner] * 255 + AREA / 2) / AREA) << corner * 8;
+            uint32_t by = difference(pixel, wanted);
+            inside++;
+            if (by > most) most = by;
+            if (by > 2) { insideWrong++; isWrong = 1; }
+        }
+        if (isWrong && firstWrong == ~0u) firstWrong = (uint32_t)(y * (int)WIDTH + x);
+    }
+    for (uint32_t index = 0; index < GUARD_BYTES / 4; index++) if (picture[WIDTH * HEIGHT + index] != BEFORE) beyond++;
+    int isRight = isDone && !insideWrong && !outsideWrong && !beyond && !errorCount;
+    say("triangle: %s after %u microseconds, sorted after %u; inside %u, of them wrong %u, colors differ by at most %u; outside wrong %u, at the edges %u, beyond %u\n",
+        isDone ? "done" : "NOT done", taken, sorted, inside, insideWrong, most, outsideWrong, edge, beyond);
+    if (firstWrong != ~0u) say("the first that is not right: x %u, y %u, %x\n", firstWrong % WIDTH, firstWrong / WIDTH, picture[firstWrong]);
+    // What it looks like: the strongest color, from the top.
+    for (int row = 13; row >= 0; row--) {
+        char line[50];
+        for (int column = 0; column < 48; column++) {
+            uint32_t pixel = picture[(row * 77 + 38) * (int)WIDTH + column * 40 + 20], red = pixel & 255, green = pixel >> 8 & 255, blue = pixel >> 16 & 255;
+            line[column] = pixel == BEHIND ? '.' : pixel == BEFORE ? '?' : red >= green && red >= blue ? 'R' : green >= blue ? 'G' : 'B';
+        }
+        line[48] = 0;
+        say("%s\n", line);
+    }
+    if (!isRight) tellTrouble();
+    return isRight;
+}
+
 static void test(void) {
     static const uint32_t colors[ROUNDS] = { 0xFF3366CC, 0xFF10E080, 0x80FF0102 };
     length = errorCount = 0;
     if (!isBoard("Raspberry Pi 5")) { say("This is a %s, not a Raspberry Pi 5.\n", driverKernel->boardName); return; }
     table = allocate(TABLE_BYTES);
     picture = allocate(PICTURE_BYTES + GUARD_BYTES);
-    list = allocate(PAGE_BYTES);
+    list = allocate(LIST_BYTES);
+    shapes = allocate(PAGE_BYTES);
+    states = allocate(STATES_BYTES);
     tiles = allocate(TILES_BYTES);
     faultPage = allocate(PAGE_BYTES);
     uint32_t right = 0;
-    if (!table || !picture || !list || !tiles || !faultPage) say("there is not enough memory\n");
+    int isTriangleRight = 0;
+    if (!table || !picture || !list || !shapes || !tiles || !states || !faultPage) say("there is not enough memory\n");
     else {
         settleMemory(tiles, TILES_BYTES);
+        settleMemory(states, STATES_BYTES);
         settleMemory(faultPage, PAGE_BYTES);
-        if (switchOn() && startMap()) while (right < ROUNDS && fill(colors[right])) right++;
+        if (switchOn() && startMap()) {
+            while (right < ROUNDS && fill(colors[right])) right++;
+            if (right == ROUNDS) isTriangleRight = drawTriangle();
+        }
         switchOff();
     }
     if (table) release(table, TABLE_BYTES);
     if (picture) release(picture, PICTURE_BYTES + GUARD_BYTES);
-    if (list) release(list, PAGE_BYTES);
+    if (list) release(list, LIST_BYTES);
+    if (shapes) release(shapes, PAGE_BYTES);
+    if (states) release(states, STATES_BYTES);
     if (tiles) release(tiles, TILES_BYTES);
     if (faultPage) release(faultPage, PAGE_BYTES);
-    say(right == ROUNDS ? "The GPU draws.\n" : "The GPU does not draw yet.\n");
+    say(isTriangleRight ? "The GPU draws triangles with programs.\n" : right == ROUNDS ? "The GPU fills, but the triangle is not right yet.\n" : "The GPU does not draw yet.\n");
 }
 
 static int readGpu(void *context, DeviceRequest *request) {
