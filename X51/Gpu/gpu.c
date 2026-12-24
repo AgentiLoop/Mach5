@@ -48,6 +48,7 @@
 
 #define CLOCK_GPU 5u
 #define TAG_CLOCK_ON            0x00038001u
+#define TAG_CLOCK_STATE         0x00030001u
 #define TAG_CLOCK_MOST          0x00030004u
 #define TAG_CLOCK_SET           0x00038002u
 #define TAG_CLOCK_MEASURED      0x00030047u
@@ -69,12 +70,48 @@
 
 static char text[3000];
 static uint32_t length;
-#define say(...) (length += (uint32_t)formatText(text + length, sizeof text - length, __VA_ARGS__))
+// Also on the console, where it can still be read if X51 stops.
+#define say(...) do { uint32_t before = length; length += (uint32_t)formatText(text + length, sizeof text - length, __VA_ARGS__); print("GPU: %s", text + before); } while (0)
 
 static uint32_t *table, *picture;
 static uint8_t *list, *tiles, *faultPage;
 static uint32_t listLength;
 static int isOn, isTesting;
+
+// MARK: - Errors of the bus. What goes wrong with a write is told some time later, and stops X51 in whatever runs
+// then. This processor (its RAS extension) can take such an error off right away, so it is asked after each access.
+
+static const uint32_t takeErrorCode[] = {
+    0xD5033F9F,     // dsb sy
+    0xD503221F,     // esb: an error that waits goes into disr_el1
+    0xD538C120,     // mrs x0, disr_el1
+    0xD518C13F,     // msr disr_el1, xzr
+    0xD538C101,     // mrs x1, isr_el1: is one still waiting?
+    0x92780021,     // and x1, x1, #0x100
+    0xAA018000,     // orr x0, x0, x1, lsl #32
+    0xD65F03C0      // ret
+};
+#define ERROR_LIMIT 4u
+static uint32_t errorCount;
+
+static void checkBus(const char *what, uint64_t address, uint32_t value) {
+    uint64_t error = ((uint64_t (*)(void))(uintptr_t)takeErrorCode)();
+    if (!(error >> 31)) return;
+    errorCount++;
+    say("BUS ERROR %u: %s %x%x, value %x: %x%s\n", errorCount, what, (uint32_t)(address >> 32), (uint32_t)address, value, (uint32_t)error, error >> 32 ? ", and it stays" : "");
+}
+static uint32_t readChecked(uint64_t address) {
+    uint32_t value = readRegister(address);
+    checkBus("reading", address, value);
+    return value;
+}
+static void writeChecked(uint64_t address, uint32_t value) {
+    writeRegister(address, value);
+    waitMicroseconds(3);
+    checkBus("writing", address, value);
+}
+#define readRegister readChecked
+#define writeRegister writeChecked
 
 // MARK: - The commands: a byte that says which, and then numbers of so many bits, one after another
 
@@ -162,6 +199,7 @@ static void makeList(uint32_t color) {
 static int waitFor(uint64_t address, uint32_t bits, uint32_t wanted, uint32_t milliseconds) {
     uint64_t start = uptimeMicroseconds();
     while ((readRegister(address) & bits) != wanted) {
+        if (errorCount >= ERROR_LIMIT) return 0;
         uint64_t passed = uptimeMicroseconds() - start;
         if (passed > (uint64_t)milliseconds * 1000) return 0;
         if (passed > 20000) sleepMilliseconds(10); else waitMicroseconds(2);
@@ -174,15 +212,18 @@ static void changePower(uint64_t address, uint32_t cleared, uint32_t set) {
 }
 
 static int switchOn(void) {
-    uint32_t clock[3] = { CLOCK_GPU, 1, 0 }, most[2] = { CLOCK_GPU, 0 };
+    uint32_t clock[3] = { CLOCK_GPU, 1, 0 }, most[2] = { CLOCK_GPU, 0 }, found[2] = { CLOCK_GPU, 0 };
+    checkBus("before", 0, 0);
+    askFirmware(TAG_CLOCK_STATE, found, 2);
     int status = askFirmware(TAG_CLOCK_ON, clock, 2);
     if (status == 0) status = askFirmware(TAG_CLOCK_MOST, most, 2);
     if (status < 0) { say("clock: error %d\n", -status); return 0; }
     clock[0] = CLOCK_GPU; clock[1] = most[1]; clock[2] = 0;
     status = askFirmware(TAG_CLOCK_SET, clock, 3);
-    uint32_t measured[2] = { CLOCK_GPU, 0 };
+    uint32_t measured[2] = { CLOCK_GPU, 0 }, state[2] = { CLOCK_GPU, 0 };
+    askFirmware(TAG_CLOCK_STATE, state, 2);
     askFirmware(TAG_CLOCK_MEASURED, measured, 2);
-    say("clock: at most %u MHz, now %u MHz, error %d\n", most[1] / 1000000, measured[1] / 1000000, -status);
+    say("clock: was %x, now %x, at most %u MHz, set to %u, measured %u, error %d\n", found[1], state[1], most[1] / 1000000, clock[1] / 1000000, measured[1] / 1000000, -status);
 
     say("power: found %x, reset %x\n", readRegister(POWER_GRAPHICS), readRegister(POWER_RESET));
     if (!(readRegister(POWER_GRAPHICS) & 1)) {
@@ -203,22 +244,25 @@ static int switchOn(void) {
     waitMicroseconds(10);
     say("power: now %x, reset %x\n", readRegister(POWER_GRAPHICS), readRegister(POWER_RESET));
 
-    uint32_t state = 0, identity = 0;
-    if (!tryRegister(SLEEP + 0x400, &state)) { say("it does not answer\n"); return 0; }
+    uint32_t slept = 0, identity = 0;
+    if (errorCount) return 0;
+    say("asking it\n");
+    if (!tryRegister(SLEEP + 0x400, &slept)) { say("it does not answer\n"); return 0; }
     writeRegister(SLEEP + 0x400, 1u << 29);     // awake
     int isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
     writeRegister(SLEEP, 4);                    // and begins anew
     uint64_t start = uptimeMicroseconds();
     while ((readRegister(SLEEP) & 15) == 10 || (readRegister(SLEEP) & 15) == 11) if (uptimeMicroseconds() - start > 100000) break;
-    say("sleep: was %x, awake %d, now %x %x\n", state, isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP));
+    say("sleep: was %x, awake %d, now %x %x\n", slept, isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP));
     isOn = 1;
+    if (errorCount) return 0;
     if (!tryRegister(HUB_IDENTITY(0), &identity)) { say("its hub does not answer\n"); return 0; }
     uint32_t second = readRegister(HUB_IDENTITY(1));
     say("identity: %x %x %x %x, core %x %x %x, map %x\n", identity, second, readRegister(HUB_IDENTITY(2)), readRegister(HUB_IDENTITY(3)),
         readRegister(CORE_IDENTITY(0)), readRegister(CORE_IDENTITY(1)), readRegister(CORE_IDENTITY(2)), readRegister(MAP_INFORMATION));
     say("version %u.%u, %u core\n", second & 15, second >> 4 & 15, second >> 8 & 15);
     if ((second & 0xFF) != 0x17) { say("that is not the one this driver is for\n"); return 0; }
-    return 1;
+    return !errorCount;
 }
 
 static void switchOff(void) {
@@ -247,7 +291,7 @@ static int startMap(void) {
     writeRegister(MAP_CACHE, 3);
     int isEmpty = waitFor(MAP_CACHE, 4, 0, 100);
     writeRegister(MAP_CONTROL, readRegister(MAP_CONTROL) | 4);
-    if (isEmpty && waitFor(MAP_CONTROL, 0x80, 0, 100)) return 1;
+    if (isEmpty && waitFor(MAP_CONTROL, 0x80, 0, 100)) { say("its map is taken\n"); return !errorCount; }
     say("its map is not taken: %x %x\n", readRegister(MAP_CACHE), readRegister(MAP_CONTROL));
     return 0;
 }
@@ -284,7 +328,7 @@ static int fill(uint32_t color) {
         else { if (picture[index] == BEFORE) untouched++; else wrong++; if (firstWrong == ~0u) firstWrong = index; }
     }
     for (uint32_t index = 0; index < GUARD_BYTES / 4; index++) if (picture[WIDTH * HEIGHT + index] != BEFORE) beyond++;
-    int isRight = isDone && right == WIDTH * HEIGHT && !beyond;
+    int isRight = isDone && right == WIDTH * HEIGHT && !beyond && !errorCount;
     say("%x: %s after %u microseconds; %u of %u pixels right, %u untouched, %u wrong, %u beyond\n", color, isDone ? "done" : "NOT done", taken, right, WIDTH * HEIGHT, untouched, wrong, beyond);
     if (firstWrong != ~0u) say("the first that is not right: x %u, y %u, %x\n", firstWrong % WIDTH, firstWrong / WIDTH, picture[firstWrong]);
     if (!isRight) tellTrouble();
@@ -293,7 +337,7 @@ static int fill(uint32_t color) {
 
 static void test(void) {
     static const uint32_t colors[ROUNDS] = { 0xFF3366CC, 0xFF10E080, 0x80FF0102 };
-    length = 0;
+    length = errorCount = 0;
     if (!isBoard("Raspberry Pi 5")) { say("This is a %s, not a Raspberry Pi 5.\n", driverKernel->boardName); return; }
     table = allocate(TABLE_BYTES);
     picture = allocate(PICTURE_BYTES + GUARD_BYTES);
