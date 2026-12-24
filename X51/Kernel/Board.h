@@ -55,6 +55,7 @@ void listenForFrames(void);         // framesHaveArrived is called once there ar
 
 // What boards hand to the rest (Devices.c, Display.c, Network.c).
 void framesHaveArrived(void);
+void cableHasChanged(int isPluggedIn);  // a board that never says so has its cable plugged in
 void frameHasStarted(void);
 struct X51InputEvent;
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value);

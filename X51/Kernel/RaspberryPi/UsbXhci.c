@@ -524,6 +524,8 @@ static void quietController(PhysicalAddress base) {
     kernelPrint("USB: a controller was running and was reset: status %x\n", readDevice(operation + OPERATION_STATUS));
 }
 
+int rp1Answers;
+
 static int reachRP1(void) {
     static const PhysicalAddress controllerAddresses[] = USB_ADDRESSES;
     uint32_t value;
@@ -552,6 +554,7 @@ static int reachRP1(void) {
     tellWindows("set");
     if (!readDeviceSafely(RP1_ADDRESS, &value) || value == ~0u) { kernelPrint("USB: RP1 does not answer\n"); return 0; }
     kernelPrint("USB: RP1 answers: %x\n", value);
+    rp1Answers = 1;
 
     for (uint32_t index = 0; index < sizeof controllerAddresses / sizeof *controllerAddresses; index++) quietController(controllerAddresses[index]);
     writeDevice(CONFIGURATION_DATA + HEAD_COMMAND, MAY_ANSWER | MAY_ASK);

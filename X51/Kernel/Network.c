@@ -497,6 +497,18 @@ void framesHaveArrived(void) {
     wakeSleepers(&networkChannel);
 }
 
+void cableHasChanged(int isPluggedIn) {
+    network.isUnplugged = !isPluggedIn;
+    if (isPluggedIn) {
+        if (network.address) {      // this may be another network: anyone there may say whether the address is still right
+            secondsToWait = 0;
+            nextQuestion = rebindingTime = readTimeBase();
+        } else searchForAddress();
+        wakeSleepers(&networkChannel);
+    }
+    notifyStream(&network);
+}
+
 static void runNetwork(void) {
     searchForAddress();
     for (;;) {

@@ -24,7 +24,8 @@ int main(int count, char **arguments) {
     if (!network.isPresent) { puts("There is no network cable."); return 1; }
     const uint8_t *hardware = network.hardwareAddress;
     printf("%-12s %02x:%02x:%02x:%02x:%02x:%02x\n", "Ethernet", hardware[0], hardware[1], hardware[2], hardware[3], hardware[4], hardware[5]);
-    if (network.state != X51NetworkReady) { puts("Asking for an address."); return 1; }
+    if (network.isUnplugged) puts("No cable is plugged in.");
+    if (network.state != X51NetworkReady) { if (!network.isUnplugged) puts("Asking for an address."); return 1; }
     show("Address", network.address);
     show("Mask", network.mask);
     show("Router", network.router);

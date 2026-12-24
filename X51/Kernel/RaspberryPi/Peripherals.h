@@ -21,6 +21,7 @@
 #define PCI_EXPRESS_ADDRESS 0x1000120000        // the link to RP1, the chip with the USB sockets
 #define RP1_ADDRESS         0x1F00000000
 #define USB_ADDRESSES       { RP1_ADDRESS + 0x200000, RP1_ADDRESS + 0x300000 }
+#define ETHERNET_ADDRESS    (RP1_ADDRESS + 0x100000)
 #define USB_MEMORY_OFFSET   0x1000000000        // RP1 finds memory there
 #define CONSOLE_INTERRUPT   (32 + 121)
 
@@ -42,7 +43,7 @@
 
 #elif RASPBERRY_PI == 0
 // No Pi at all, but a Xilinx ZCU102, another computer QEMU can be: it has the Pi 5's kind of USB
-// controller, twice, which QEMU's Pi 4 has not. Only for testing that.
+// controller, twice, and of Ethernet, which QEMU's Pi 4 has not. Only for testing those.
 #define BOARD_NAME          "USB test bench"
 #define CONSOLE_ADDRESS     0xFF000000
 #define CONSOLE_IS_CADENCE
@@ -53,6 +54,7 @@
 #define CARD_INTERRUPT      (32 + 48)
 #define CONSOLE_INTERRUPT   (32 + 21)
 #define USB_ADDRESSES       { 0xFE200000, 0xFE300000 }
+#define ETHERNET_ADDRESS    0xFF0B0000
 #define USB_MEMORY_OFFSET   0
 
 #else
@@ -104,6 +106,15 @@ void stopMessages(void);
 
 // Usb.c
 void startUsb(void);                // may sleep
+#ifdef PCI_EXPRESS_ADDRESS
+extern int rp1Answers;              // since startUsb
+#endif
+
+// Ethernet.c
+void startEthernet(void);           // after startUsb, whose memory it uses
+void sendEthernetFrame(const uint8_t *frame, uint32_t length);
+uint32_t receiveEthernetFrame(uint8_t *frame);
+void listenForEthernetFrames(void);
 
 // Card.c
 void sleepMilliseconds(uint32_t milliseconds);

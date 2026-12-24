@@ -80,7 +80,7 @@ X51 loads the drivers in `/System/Drivers` and in `/Home/Drivers` when it starts
 
 ## Raspberry Pi 5
 
-The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on a real one yet.** QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.
+The Arm64 X51 is on its way to the Raspberry Pi 5. It starts on a real one to the desktop, with a keyboard and a trackpad on its USB. QEMU has no Pi 5; its Pi 4 has the same kinds of devices at other places, and there X51 starts from an SD card to the desktop, which looks as on the Mach5 pixel by pixel, and passes its own checks.
 
 ```sh
 ./card.sh                       # after ./build.sh: the card, X51/Build/Arm64/RaspberryPi5/Card.img
@@ -90,7 +90,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on 
 
 The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too.
 
-There are drivers for the display, USB keyboards, mice and hubs, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound, Ethernet and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`). What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
+There are drivers for the display, USB keyboards, mice and hubs, Ethernet, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`), and so is its kind of Ethernet, which has not been tried with a real cable yet. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 
 ## The computer
 
@@ -140,7 +140,7 @@ Programs open a connection with `x51OpenConnection` and then read, write and pol
 
 Secure connections (`X51Secure.h`, `X51/Library/Secure.c`) are X51's own TLS 1.3, written from the standards: X25519, ChaCha20-Poly1305, and certificates signed with RSA, P-256 or P-384. Older versions of TLS are not spoken, and neither are servers understood that only have AES. A server has to prove who it is, to one of the authorities this Mac trusts (taken over at build time) or one in the file `X51_CERTIFICATES` names. Whether a certificate has been called back is not asked. The code has been tested against OpenSSL, but no expert has examined it: do not trust it with what must not get out.
 
-The Raspberry Pi has no Ethernet driver yet; it has a generator of random numbers, whose driver has not run on a real one.
+The Raspberry Pi 5's Ethernet is the Pi's own (`X51/Kernel/RaspberryPi/Ethernet.c`); a cable can be plugged in at any time. Its generator of random numbers has a driver that has not run on a real one.
 
 ### Programs with the whole screen
 

@@ -257,6 +257,61 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
     }
 
+    /// The Pi 5's kind of Ethernet, which that computer has too: an address, a large file, and a cable
+    /// that is pulled out and plugged in again.
+    func testTheNetworkIsReachedByCable() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        let numbers = Data((1...400_000).map { "\($0)\n" }.joined().utf8)
+        let server = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Length: \(numbers.count)")); send(numbers) }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench")
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "mon:stdio", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-nic", "user"]
+        process.standardInput = input; process.standardOutput = output; process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+        func waitFor(_ wanted: String, from start: Int) throws -> String {
+            let limit = Date(timeIntervalSinceNow: 60)
+            while Date() < limit {
+                let part = String(lock.withLock { text }.dropFirst(start))
+                if part.contains(wanted) { return part }
+                usleep(20_000)
+            }
+            throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+        }
+        func ask(_ command: String) throws -> String {
+            let start = lock.withLock { text.count }
+            input.fileHandleForWriting.write(Data((command + "; echo fin''ished\n").utf8))
+            return try waitFor("finished\n", from: start)
+        }
+        func plug(_ state: String, _ told: String) throws {
+            let start = lock.withLock { text.count }
+            input.fileHandleForWriting.write(Data("\u{1}cset_link cadence_gem.0 \(state)\n".utf8))
+            _ = try waitFor(told, from: start)
+            input.fileHandleForWriting.write(Data("\u{1}c".utf8))
+            usleep(200_000)
+        }
+        _ = try waitFor("# ", from: 0)
+        XCTAssertTrue(try ask("network wait").contains("Address      10.0.2.15\n"))
+        XCTAssertTrue(try ask("ping -c 2 10.0.2.2").contains("2 of 2 answered"))
+        let same = try ask("seq 1 400000 > /Home/wanted; fetch -o /Home/big http://10.0.2.2:\(server.port)/ && cmp /Home/wanted /Home/big && echo the same")
+        XCTAssertTrue(same.contains("\nthe same\n"), same)
+        try plug("off", "the cable is unplugged")
+        XCTAssertTrue(try ask("network").contains("No cable is plugged in."))
+        try plug("on", "1000 megabits a second")
+        let again = try ask("sleep 1; network; ping -c 2 10.0.2.2")
+        XCTAssertTrue(again.contains("2 of 2 answered") && !again.contains("No cable"), again)
+        XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
     /// The Pi's own drivers, which are loaded when X51 starts, and one that X51 compiles there: with an
     /// interrupt, a task, and programs that wait for it.
     func testLoadedDriversWork() throws {

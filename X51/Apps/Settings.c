@@ -146,7 +146,7 @@ static void drawNetwork(void) {
     char text[96];
     const uint8_t *hardware = network.hardwareAddress;
     if (!network.isPresent) { drawFact(0, "Ethernet", "There is no network cable."); return; }
-    drawFact(0, "Ethernet", network.state == X51NetworkReady ? "Connected" : "Asking for an address");
+    drawFact(0, "Ethernet", network.isUnplugged ? "No cable is plugged in" : network.state == X51NetworkReady ? "Connected" : "Asking for an address");
     drawAddress(1, "Address", network.address);
     drawAddress(2, "Mask", network.mask);
     drawAddress(3, "Router", network.router);

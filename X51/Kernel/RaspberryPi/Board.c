@@ -126,6 +126,11 @@ int prepareStorage(void) {
     }
     kernelRelease(sector, 512);
     if (status == 0) startUsb();
+#ifdef PCI_EXPRESS_ADDRESS
+    if (status == 0 && rp1Answers) startEthernet();
+#elif defined ETHERNET_ADDRESS
+    if (status == 0) startEthernet();
+#endif
     return status;
 }
 
@@ -221,10 +226,29 @@ int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (v
 int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 void finishClipboard(void) {}
 
+// MARK: - The network
+
+#ifdef ETHERNET_ADDRESS
+int readEthernetAddress(uint8_t address[6]) {
+    static const uint8_t ofNobody[6] = { 0x02, 'X', '5', '1', 0, 1 };   // where there is no firmware to know one
+    static uint8_t own[8];
+    if (!own[0] && !own[5]) {
+        uint32_t values[2] = { 0, 0 };
+        if (askBoardFirmware(0x00010003, values, 2) == 0) memcpy(own, values, 6);
+        if (!own[0] && !own[5]) memcpy(own, ofNobody, 6);
+    }
+    memcpy(address, own, 6);
+    return 1;
+}
+void sendFrame(const uint8_t *frame, uint32_t length) { sendEthernetFrame(frame, length); }
+uint32_t receiveFrame(uint8_t *frame) { return receiveEthernetFrame(frame); }
+void listenForFrames(void) { listenForEthernetFrames(); }
+#else
 int readEthernetAddress(uint8_t address[6]) { (void)address; return 0; }
 void sendFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
 uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
 void listenForFrames(void) {}
+#endif
 
 // MARK: - Start
 
