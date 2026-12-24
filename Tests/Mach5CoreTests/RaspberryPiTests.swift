@@ -106,6 +106,68 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertEqual(different, 0, "places that differ")
     }
 
+    /// QEMU's Pi 4 with the keyboard and the pointer ./card.sh gives it: the Mac's, when it has a window.
+    func testTheDesktopIsUsedOnThePi4() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4"), control = folder.appendingPathComponent("control").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        for end in [".in", ".out"] { XCTAssertEqual(mkfifo(control + end, 0o600), 0) }
+        let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "raspi4b", "-display", "none", "-serial", "stdio", "-monitor", "none", "-qmp", "pipe:\(control)", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-device", "usb-kbd", "-device", "usb-tablet"]
+        process.standardInput = input; process.standardOutput = output; process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+
+        func waitFor(_ wanted: String, from start: Int) throws -> String {
+            let limit = Date(timeIntervalSinceNow: 30)
+            while Date() < limit {
+                let part = String(lock.withLock { text }.dropFirst(start))
+                if part.contains(wanted) { return part }
+                usleep(20_000)
+            }
+            throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+        }
+        func ask(_ command: String) throws -> String {
+            let start = lock.withLock { text.count }
+            input.fileHandleForWriting.write(Data((command + "; echo fin''ished\n").utf8))
+            return try waitFor("finished\n", from: start)
+        }
+        _ = try waitFor("# ", from: 0)
+        let events = try XCTUnwrap(FileHandle(forUpdatingAtPath: control + ".in"))
+        func send(_ line: String, pause: UInt32 = 100_000) { events.write(Data((line + "\n").utf8)); usleep(pause) }
+        func sendInput(_ list: String) { send(#"{"execute":"input-send-event","arguments":{"events":[\#(list)]}}"#) }
+        func point(_ x: Int, _ y: Int) {
+            sendInput(#"{"type":"abs","data":{"axis":"x","value":\#((x * 32767 + 640) / 1279)}},{"type":"abs","data":{"axis":"y","value":\#((y * 32767 + 400) / 799)}}"#)
+        }
+        func press(_ isDown: Bool) { sendInput(#"{"type":"btn","data":{"down":\#(isDown),"button":"left"}}"#) }
+        send(#"{"execute":"qmp_capabilities"}"#)
+        for _ in 0..<40 {
+            if try ask("windows").split(separator: "\n").contains(where: { $0.hasPrefix("*") && $0.hasSuffix(" Terminal") }) { break }
+            usleep(250_000)
+        }
+        sleep(2)
+        for keys in "e c h o spc u s b spc shift+dot spc slash shift+h o m e slash o n e ret".split(separator: " ") {
+            let list = keys.split(separator: "+").map { #"{"type":"qcode","data":"\#($0)"}"# }.joined(separator: ",")
+            send(#"{"execute":"send-key","arguments":{"keys":[\#(list)],"hold-time":30}}"#)
+        }
+        usleep(500_000)
+        let one = try ask("cat /Home/one")
+        XCTAssertTrue(one.contains("\nusb\n"), one)
+        point(1015, 56); press(true); point(900, 150); point(715, 256); press(false)
+        usleep(400_000)
+        let windows = try ask("windows")
+        XCTAssertTrue(windows.split(separator: "\n").contains { $0.hasSuffix(" Clock") && $0.contains(" 600,240 ") }, windows)
+        XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
     /// A keyboard behind a hub and a mouse, on the Pi 5's kind of USB controller, which QEMU has only
     /// in another computer (UsbBench in X51/Kernel/RaspberryPi/Peripherals.h).
     func testTheDesktopIsUsedThroughUSB() throws {

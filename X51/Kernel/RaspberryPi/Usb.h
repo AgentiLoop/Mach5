@@ -1,4 +1,4 @@
-// USB: what the controller's driver (Usb.c) and those of the devices know of each other. All of it
+// USB: what Usb.c and the drivers of the devices know of each other. All of it
 // runs in one kernel process, so nothing here happens at the same time as anything else.
 #ifndef X51_USB_H
 #define X51_USB_H
@@ -21,7 +21,7 @@ struct UsbReader {
     void (*leave)(UsbReader *reader);   // the device is gone; or NULL
     void *state;                    // the driver's, kernelAllocate(stateSize)
     uint32_t stateSize;
-    uint32_t nextTransfer;          // Usb.c's
+    uint32_t nextTransfer;          // the controller's driver's
 };
 
 // A request on the device's control endpoint. How many bytes it is asked for or given is

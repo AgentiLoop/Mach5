@@ -36,6 +36,8 @@
 #define CARD_ADDRESS        0xFE300000          // where QEMU has the card; a real Pi 4 has it at 0xFE340000
 #define CARD_CLOCK          100000000
 #define CARD_INTERRUPT      (32 + 126)
+#define USB_DWC2_ADDRESS    0xFE980000          // all QEMU has; a real Pi 4's sockets are another chip's
+#define USB_MEMORY_OFFSET   0xC0000000          // it finds memory there
 #define CONSOLE_INTERRUPT   (32 + 121)
 
 #elif RASPBERRY_PI == 0
