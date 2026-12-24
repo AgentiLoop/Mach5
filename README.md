@@ -30,6 +30,8 @@ swift test -c release           # after ./build.sh
 
 The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and gives it each new build's `/System`, `/Apps` and `/dev`; everything else on it stays. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
 
+While X51 starts, the display shows what it says, the same as the serial console gets (`X51/Kernel/Mach5/Messages.c`). In the window that stays for three seconds before the desktop comes, and any key in that time keeps the console alone: a shell for the superuser on the display, which the Mac's keyboard types at. `exit` there starts the desktop. Without a window nobody looks, and nothing waits unless `run` is told to with `--hold SECONDS`.
+
 ## Arm64
 
 `./build.sh` makes both computers; the Arm64 one's boot ROM and system are in `X51/Build/Arm64`. In the app, choose it in the Processor menu: X51 saves its volume and the app opens again as the other computer. Both use the same volume, `X51/Build/Desktop.img`, so files, settings and the desktop are the same; at a change the app gives it the other processor's `/System` and `/Apps`. Without a window:
