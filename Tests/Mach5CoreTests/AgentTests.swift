@@ -18,12 +18,14 @@ final class AgentTests: DesktopTestCase {
 
         init(models: String = #"{"data":[{"id":"small","context_length":100000}]}"#, one: String = "{}", _ replies: [Reply]) throws {
             self.replies = replies
-            server = try WebServer { [unowned self] path, body, send in
+            server = try WebServer(givesHeads: true) { [unowned self] head, body, send in
                 func answer(_ status: String, _ text: String) { send(WebServer.head(status, "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
+                let path = String(head.split(separator: " ")[1]), route = path.split(separator: "?")[0]
                 if path.contains("/models") { answer("200 OK", path.contains("/models/") ? one : models); return }
-                guard path.hasSuffix("/chat/completions") || path.hasSuffix("/messages") || path.hasSuffix("/responses") else { answer("404 Not Found", ""); return }
+                guard route.hasSuffix("/chat/completions") || route.hasSuffix("/messages") || route.hasSuffix("/responses") else { answer("404 Not Found", ""); return }
                 let reply: Reply? = lock.withLock {
                     asked.append((try? JSONSerialization.jsonObject(with: body)) as? JSON ?? ["broken": String(decoding: body, as: UTF8.self)])
+                    heads.append(head)
                     return self.replies.isEmpty ? nil : self.replies.removeFirst()
                 }
                 switch reply {
@@ -280,6 +282,78 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(results[0]["tool_use_id"] as? String, "toolu_1")
         XCTAssertNotNil(results[0]["cache_control"])
         XCTAssertNotNil((request["tools"] as? [JSON])?[0]["input_schema"])
+    }
+
+    /// A token of `claude setup-token` goes as Claude Code sends it, as in AgentiLoop.
+    func testATokenOfClaudeCode() throws {
+        func event(_ value: JSON) -> String { Self.json(value) }
+        let server = try ModelServer(models: #"{"data":[{"id":"claude-sonnet-5","max_input_tokens":200000,"max_tokens":64000}]}"#, [
+            .events([event(["type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""]]),
+                     event(["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "Hello there."]]),
+                     event(["type": "message_delta", "delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 3]])])
+        ])
+        let computer = try start()
+        _ = try outputInTime(of: "mkdir $HOME/.agentiloop; echo 'ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-test' > $HOME/.agentiloop/env; echo ANTHROPIC_BASE_URL=http://10.0.51.1:\(server.server.port) >> $HOME/.agentiloop/env", computer)
+        let shown = try outputInTime(of: "agent hello", computer)
+        XCTAssertTrue(shown.contains("Hello there."), shown)
+        let head = try XCTUnwrap(server.requestHeads.first), system = try XCTUnwrap(server.requests.first?["system"] as? [JSON])
+        for line in ["Authorization: Bearer sk-ant-oat01-test", "anthropic-beta: claude-code-20250219,oauth-2025-04-20,", "User-Agent: claude-cli/2.1.999 (external, cli)", "x-app: cli"] { XCTAssertTrue(head.contains(line), head) }
+        XCTAssertFalse(head.contains("x-api-key"), head)
+        XCTAssertEqual(system.count, 3)
+        XCTAssertTrue((system[0]["text"] as? String)?.hasPrefix("x-anthropic-billing-header:") == true)
+        XCTAssertEqual(system[1]["text"] as? String, "You are Claude Code, Anthropic's official CLI for Claude.")
+        XCTAssertNotNil(system[2]["cache_control"])
+    }
+
+    /// A JSON web token that says only these claims.
+    private static func webToken(_ claims: JSON) -> String {
+        func part(_ data: Data) -> String { data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+        return part(Data(#"{"alg":"none"}"#.utf8)) + "." + part(try! JSONSerialization.data(withJSONObject: claims)) + ".signature"
+    }
+
+    /// The ChatGPT plan by the tokens of `codex login`: refreshed when they end or are refused, and written back.
+    func testTheChatGPTPlanOfCodex() throws {
+        func item(_ index: Int, _ value: JSON) -> String { Self.json(["type": "response.output_item.done", "output_index": index, "item": value]) }
+        let old = Self.webToken(["exp": 1]), new = Self.webToken(["exp": 4102444800, "https://api.openai.com/auth": ["chatgpt_account_id": "account-2"]])
+        let server = try ModelServer(models: #"{"models":[{"slug":"gpt-hidden","visibility":"hide","priority":0},{"slug":"gpt-9-codex","display_name":"GPT-9 Codex","visibility":"list","priority":1,"context_window":200000}]}"#, [
+            .status(401, #"{"detail":"expired"}"#),
+            .events([item(0, ["type": "message", "content": [["type": "output_text", "text": "Done with the plan."]]]), Self.json(["type": "response.completed", "response": ["usage": ["input_tokens": 20, "output_tokens": 4]]])])
+        ])
+        let refreshes = try WebServer { path, _, send in
+            let text = Self.json(["access_token": new, "refresh_token": "refresh-2", "id_token": "identity-2"])
+            send(WebServer.head(path == "/oauth/token" ? "200 OK" : "404 Not Found", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try start()
+        let auth = Self.json(["OPENAI_API_KEY": NSNull(), "last_refresh": "kept", "tokens": ["access_token": old, "refresh_token": "refresh-1", "account_id": "account-1", "id_token": "identity-1"]])
+        _ = try outputInTime(of: "mkdir $HOME/.codex; echo '\(auth)' > $HOME/.codex/auth.json", computer)
+        let shown = try outputInTime(of: "AGENTILOOP_CODEX_URL=http://10.0.51.1:\(server.server.port) AGENTILOOP_CODEX_TOKEN_URL=http://10.0.51.1:\(refreshes.port)/oauth/token agent --provider codex hello", computer)
+        XCTAssertTrue(shown.contains("Done with the plan."), shown)
+        // Once because it had ended, once more because the server refused it.
+        let asked = refreshes.receivedBodies.compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? JSON }
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(asked.first?["grant_type"] as? String, "refresh_token")
+        XCTAssertEqual(asked.first?["refresh_token"] as? String, "refresh-1")
+        XCTAssertEqual(asked.first?["client_id"] as? String, "app_EMoamEEZ73f0CkXaXp7hrann")
+        guard server.requests.count == 2 else { return XCTFail("\(server.requests.count) requests: \(shown)") }
+        let head = server.requestHeads[1], request = server.requests[1]
+        for line in ["POST /responses?client_version=0.154.0 ", "Authorization: Bearer \(new)", "chatgpt-account-id: account-2", "openai-beta: responses=v1", "User-Agent: codex_cli_rs/0.154.0"] { XCTAssertTrue(head.contains(line), head) }
+        XCTAssertEqual(request["model"] as? String, "gpt-9-codex")
+        XCTAssertTrue((request["instructions"] as? String)?.hasPrefix("You are Codex, based on GPT-5.") == true)
+        XCTAssertEqual((request["reasoning"] as? JSON)?["effort"] as? String, "medium")
+        XCTAssertEqual(request["store"] as? Bool, false)
+        XCTAssertNil(request["max_output_tokens"])
+        let tools = try XCTUnwrap(request["tools"] as? [JSON])
+        XCTAssertEqual(tools.last?["type"] as? String, "web_search")
+        XCTAssertTrue(tools.contains { $0["name"] as? String == "apply_patch" })
+        // Written back with all that was in it.
+        let kept = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try outputInTime(of: "cat $HOME/.codex/auth.json", computer).components(separatedBy: "\n").first { $0.hasPrefix("{") }!.utf8)) as? JSON)
+        let tokens = try XCTUnwrap(kept["tokens"] as? JSON)
+        XCTAssertEqual(kept["last_refresh"] as? String, "kept")
+        XCTAssertTrue(kept["OPENAI_API_KEY"] is NSNull)
+        XCTAssertEqual(tokens["access_token"] as? String, new)
+        XCTAssertEqual(tokens["refresh_token"] as? String, "refresh-2")
+        XCTAssertEqual(tokens["account_id"] as? String, "account-2")
+        XCTAssertEqual(tokens["id_token"] as? String, "identity-2")
     }
 
     /// Runs the agent once with these replies; what it showed, and the results of the last request.
@@ -639,7 +713,7 @@ final class AgentTests: DesktopTestCase {
         XCTAssertTrue(planned.contains("Planned.") && toolResults(server.requests[4])[0].contains("plan mode is on"), planned)
         XCTAssertEqual((server.requests[3]["messages"] as? [JSON])?.last?["content"] as? String, "plan it")
         XCTAssertTrue(try outputInTime(of: "AGENTILOOP_MAX_RETRIES=x agent hello", computer).contains("usage:"))
-        XCTAssertTrue(try outputInTime(of: "agent --provider codex hello", computer).contains("is not here"))
+        XCTAssertTrue(try outputInTime(of: "agent --provider codex hello", computer).contains("not signed in — run `codex login` first"))
     }
 
     func testOpenAIsResponses() throws {

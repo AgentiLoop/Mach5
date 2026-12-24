@@ -160,7 +160,7 @@ agent --yes "count the lines of my notes"       # one request, without questions
 
 A key for Claude or OpenAI is kept in a file only its owner can read, but not encrypted. The setup tries whether it works first. The model, the kind of server, the limits and whether it has the whole screen are remembered for the next time (`~/.agentiloop/settings.json`); `agent --reset` deletes all of that folder.
 
-It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. A conversation that grows too long is summarized. What it has of AgentiLoop:
+It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, and to servers with OpenAI's Chat Completions: Ollama, LM Studio, oMLX. As in AgentiLoop, a subscription works too. For Claude, give the setup a Claude Code token (`sk-ant-oat01-…`, from `claude setup-token`) in place of the key, or set `ANTHROPIC_OAUTH_TOKEN`. For a ChatGPT Plus or Pro plan, sign in with `codex login` on the Mac, copy its `~/.codex/auth.json` to `~/.codex` in X51 (or to `$CODEX_HOME`), and use `--provider codex` or choice 5 of the setup; its tokens are refreshed when they run out and written back to that file, and `CODEX_REASONING_EFFORT` says how hard it thinks (low, medium, high, xhigh). Both are sent as the vendor's own program sends them, which is how the servers take them. A conversation that grows too long is summarized. What it has of AgentiLoop:
 
 * **Tools:** `read_file`, `write_file`, `edit_file`, `list_dir`, `change_dir`, `glob`, `grep`, `bash`, `web_fetch`, `todo_write`, and `task`, which gives a piece of work to a sub-agent with a conversation of its own. GPT models also have `apply_patch`.
 * **Sessions:** every conversation is kept in `~/.agentiloop/sessions`. `agent` goes on with the last one of the folder it is started in, `agent --new` begins another; `/sessions`, `/resume`, `/export`.
@@ -172,8 +172,6 @@ It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, an
 * **For scripts:** `--json` and `--stream-json`, `--allow-tool` and `--deny-tool`; `agent --help` lists all options.
 
 A folder's hooks and MCP servers are programs that run as soon as `agent` works there: look at them first if the folder is not yours.
-
-Left out: signing in with a Claude or ChatGPT subscription.
 
 In a Terminal it has the whole screen: the conversation, a box to type in, and a line with the model and the tokens so far. Enter sends and Option-Enter begins a new line; what is sent while it works waits until it is done. Escape stops it, Page Up and the wheel scroll, and its questions are answered with a key or a click. Answers are shown as the Markdown they are, with tables and the colours of code; a click opens a link, and dragging copies text. What the tools have changed is shown line by line, and in a window of 100 columns or more all changed files are listed beside the conversation (control-F hides them). Control-C ends. That is the usual way there, and `--tui` asks for it by name; `--plain`, and the serial console, have it line by line.
 

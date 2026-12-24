@@ -2,8 +2,8 @@
 // with tools on X51's files, and asks before it changes anything. It is AgentiLoop
 // (AgentiLoopGo, and its twin in Rust) written anew in C for X51.
 //
-// The model runs elsewhere: at Anthropic, or at any server with OpenAI's Chat Completions, such as
-// Ollama, LM Studio or oMLX on the Mac underneath, which is 10.0.51.1 from here.
+// The model runs elsewhere: at Anthropic, at OpenAI (also with the ChatGPT plan of Codex), or at any server
+// with OpenAI's Chat Completions, such as Ollama, LM Studio or oMLX on the Mac underneath, which is 10.0.51.1 from here.
 //
 // Its tools for searching, patches and the web, the sessions, notes, hooks and the servers of
 // others are in the folder Agent.
@@ -143,7 +143,8 @@ static void answerOpenCalls(void) {
 
 // MARK: - Settings: the environment, and lines NAME=VALUE in ~/.agentiloop/env, as AgentiLoop has them
 
-typedef struct { int isAnthropic, hasResponses, outputTokens, windowTokens, compactsAt; char address[512], key[1024], model[256]; } Service;
+// isOAuth: Anthropic with a token of Claude Code; isCodex: OpenAI's backend of Codex, with the ChatGPT plan.
+typedef struct { int isAnthropic, isOAuth, isCodex, hasResponses, outputTokens, windowTokens, compactsAt; char address[512], key[1024], model[256]; } Service;
 static Service service;
 static const char *providerName = "openai";
 static int isGuest;                 // of a server that was named with -a: nothing of it is remembered
@@ -258,15 +259,156 @@ static int readOmlxSettings(int *port, char *key, size_t capacity) {
     return isThere;
 }
 
+// MARK: - Subscriptions: Claude's by a token of Claude Code (`claude setup-token`), ChatGPT's by `codex login`
+//
+// With such a token it is sent as the vendor's own program is, as AgentiLoop does: the server takes it no other way.
+
+#define CLAUDE_CODE_TOKEN "sk-ant-oat01-"
+#define CLAUDE_CODE_BETA "claude-code-20250219,oauth-2025-04-20,prompt-caching-2024-07-31,extended-cache-ttl-2025-04-11"
+#define CLAUDE_CODE_AGENT "claude-cli/2.1.999 (external, cli)"      // an older one is turned away for newer models
+static const char claudeCodeBilling[] = "x-anthropic-billing-header: cc_version=2.1.999.391; cc_entrypoint=sdk-cli;";
+static const char claudeCodeIdentity[] = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+#define CODEX_ADDRESS "https://chatgpt.com/backend-api/codex"
+#define CODEX_TOKEN_ADDRESS "https://auth.openai.com/oauth/token"
+#define CODEX_CLIENT "app_EMoamEEZ73f0CkXaXp7hrann"     // OpenAI's public client of the Codex CLI
+#define CODEX_VERSION "0.154.0"                         // the backend wants one with every call
+static const char codexIdentity[] = "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.";
+
+static struct { char access[8192], refresh[2048], account[256]; } codex;     // the tokens of `codex login`
+static char serverProblem[600];     // why the last question to the server gave nothing
+static int takeWhole(void *context, const char *bytes, size_t count);
+
+static const char *anthropicKey(void) { return setting("ANTHROPIC_API_KEY") ? setting("ANTHROPIC_API_KEY") : setting("ANTHROPIC_OAUTH_TOKEN"); }
+
+// $CODEX_HOME/auth.json, or ~/.codex/auth.json. X51 does not see the Mac's: this is for a copy of it.
+static const char *codexAuthPath(char path[X51_LONGEST_PATH]) {
+    char wanted[X51_LONGEST_PATH];
+    snprintf(wanted, sizeof wanted, "%s/auth.json", setting("CODEX_HOME") ? setting("CODEX_HOME") : "~/.codex");
+    makeAbsolute(wanted, path);
+    return path;
+}
+
+static X51Json *readCodexAuth(void) {
+    char path[X51_LONGEST_PATH];
+    X51Text text = { 0 };
+    X51Json *root = readWholeFile(codexAuthPath(path), &text) == 0 ? x51ReadJson(x51TextOf(&text), text.length) : NULL;
+    x51FreeText(&text);
+    return root;
+}
+
+// Whether there are tokens; they are then in `codex`.
+static int loadCodexTokens(void) {
+    X51Json *root = readCodexAuth();
+    const X51Json *tokens = x51JsonMember(root, "tokens");
+    const char *access = x51JsonTextOf(tokens, "access_token"), *refresh = x51JsonTextOf(tokens, "refresh_token"), *account = x51JsonTextOf(tokens, "account_id");
+    int isThere = access && *access && refresh && *refresh && account && *account;
+    if (isThere) { strlcpy(codex.access, access, sizeof codex.access); strlcpy(codex.refresh, refresh, sizeof codex.refresh); strlcpy(codex.account, account, sizeof codex.account); }
+    x51FreeJson(root);
+    if (!isThere) { char path[X51_LONGEST_PATH]; snprintf(serverProblem, sizeof serverProblem, "%s not found or not signed in — run `codex login` first", codexAuthPath(path)); }
+    return isThere;
+}
+
+// What a JSON web token says about itself, in its middle part (base64url).
+static X51Json *readTokenClaims(const char *token) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const char *start = strchr(token, '.'), *end = start ? strchr(start + 1, '.') : NULL;
+    if (!end || strchr(end + 1, '.')) return NULL;
+    X51Text decoded = { 0 };
+    unsigned bits = 0, count = 0;
+    for (const char *place = start + 1; place < end && *place != '='; place++) {
+        const char *found = strchr(alphabet, *place);
+        if (!found) { x51FreeText(&decoded); return NULL; }
+        bits = (bits << 6 | (unsigned)(found - alphabet)) & 0xFFFFFF;
+        if ((count += 6) >= 8) { char byte = (char)(bits >> (count -= 8)); x51AddBytes(&decoded, &byte, 1); }
+    }
+    X51Json *claims = decoded.length ? x51ReadJson(x51TextOf(&decoded), decoded.length) : NULL;
+    x51FreeText(&decoded);
+    return claims;
+}
+
+// New tokens for the refresh token. They are written back to auth.json with all else that is in it, so that
+// Codex itself stays signed in. Whether that worked; why not is the server's problem.
+static int refreshCodexTokens(void) {
+    char path[X51_LONGEST_PATH];
+    X51Text body = { 0 }, answer = { 0 }, kept = { 0 };
+    x51AddText(&body, "{\"client_id\":\"" CODEX_CLIENT "\",\"grant_type\":\"refresh_token\",\"refresh_token\":"); x51AddJsonText(&body, codex.refresh);
+    x51AddText(&body, ",\"scope\":\"openid profile email offline_access\"}");
+    X51HttpRequest request = { .address = setting("AGENTILOOP_CODEX_TOKEN_URL") ? setting("AGENTILOOP_CODEX_TOKEN_URL") : CODEX_TOKEN_ADDRESS, .headers = "Content-Type: application/json\r\n",
+                               .body = x51TextOf(&body), .bodyLength = body.length, .patience = 15000, .context = &answer, .bodyReceived = takeWhole };
+    int status = x51RequestHttp(&request);
+    X51Json *said = status == 200 ? x51ReadJson(x51TextOf(&answer), answer.length) : NULL, *root = NULL;
+    const char *access = x51JsonTextOf(said, "access_token"), *refresh = x51JsonTextOf(said, "refresh_token"), *identity = x51JsonTextOf(said, "id_token");
+    x51FreeText(&body);
+    x51FreeText(&answer);
+    if (status < 0) snprintf(serverProblem, sizeof serverProblem, "refreshing Codex token: %s", status == -X51ErrorNotSecure ? x51SecureProblem() : strerror(-status));
+    else if (status != 200) snprintf(serverProblem, sizeof serverProblem, "codex token refresh failed (%d) — run `codex login` again", status);
+    else if (!access || !*access) snprintf(serverProblem, sizeof serverProblem, "token refresh returned no access_token");
+    if (status != 200 || !access || !*access) { x51FreeJson(said); return 0; }
+    strlcpy(codex.access, access, sizeof codex.access);
+    if (refresh && *refresh) strlcpy(codex.refresh, refresh, sizeof codex.refresh);
+    X51Json *claims = readTokenClaims(codex.access);
+    const char *account = x51JsonTextOf(x51JsonMember(claims, "https://api.openai.com/auth"), "chatgpt_account_id");
+    if (account && *account) strlcpy(codex.account, account, sizeof codex.account);
+    x51FreeJson(claims);
+    root = readCodexAuth();
+    const X51Json *tokens = x51JsonMember(root, "tokens");
+    x51AddText(&kept, "{");
+    for (const X51Json *member = root && root->kind == X51JsonObject ? root->first : NULL; member; member = member->next) {
+        if (strcmp(member->name, "tokens") == 0) continue;
+        x51AddJsonText(&kept, member->name); x51AddText(&kept, ":"); x51AddJson(&kept, member); x51AddText(&kept, ",");
+    }
+    x51AddText(&kept, "\"tokens\":{");
+    for (const X51Json *member = tokens && tokens->kind == X51JsonObject ? tokens->first : NULL; member; member = member->next) {
+        if (strcmp(member->name, "access_token") == 0 || strcmp(member->name, "refresh_token") == 0 || strcmp(member->name, "account_id") == 0 || (identity && strcmp(member->name, "id_token") == 0)) continue;
+        x51AddJsonText(&kept, member->name); x51AddText(&kept, ":"); x51AddJson(&kept, member); x51AddText(&kept, ",");
+    }
+    if (identity) { x51AddText(&kept, "\"id_token\":"); x51AddJsonText(&kept, identity); x51AddText(&kept, ","); }
+    x51AddText(&kept, "\"access_token\":"); x51AddJsonText(&kept, codex.access);
+    x51AddText(&kept, ",\"refresh_token\":"); x51AddJsonText(&kept, codex.refresh);
+    x51AddText(&kept, ",\"account_id\":"); x51AddJsonText(&kept, codex.account);
+    x51AddText(&kept, "}}\n");
+    int error = writeWholeFile(codexAuthPath(path), x51TextOf(&kept), kept.length);
+    if (error) snprintf(serverProblem, sizeof serverProblem, "writing %s: %s", path, strerror(error));
+    x51FreeText(&kept);
+    x51FreeJson(root);
+    x51FreeJson(said);
+    return !error;
+}
+
+// The tokens for the next call, refreshed first if the access token ends within five minutes.
+static int prepareCodexTokens(void) {
+    if (!loadCodexTokens()) return 0;
+    X51Json *claims = readTokenClaims(codex.access);
+    const X51Json *end = x51JsonMember(claims, "exp");
+    int isEnding = end && end->kind == X51JsonNumber && end->number < (double)time(NULL) + 300;
+    x51FreeJson(claims);
+    return !isEnding || refreshCodexTokens();
+}
+
+// What the Codex backend says went wrong.
+static void describeCodexProblem(int status, const X51Text *text, X51Text *problem) {
+    X51Json *said = text->length ? x51ReadJson(text->bytes, text->length) : NULL;
+    const X51Json *error = x51JsonMember(said, "error"), *where = x51JsonTextOf(error, "type") || x51JsonTextOf(error, "message") ? error : said;
+    const char *kind = x51JsonTextOf(where, "type"), *words = x51JsonTextOf(where, "message");
+    if (!words || !*words) words = x51JsonTextOf(said, "detail");
+    if (kind && strcmp(kind, "usage_limit_reached") == 0) {
+        unsigned tenths = (unsigned)(x51JsonNumberOf(where, "resets_in_seconds", 0) / 360);
+        x51AddFormat(problem, "codex %d: ChatGPT plan usage limit reached; resets in ~%u.%uh", status, tenths / 10, tenths % 10);
+    } else x51AddFormat(problem, "codex %d: %.500s%s", status, words && *words ? words : x51TextOf(text), status == 401 ? " — run `codex login` again" : "");
+    x51FreeJson(said);
+}
+
 // As it is written here, NULL if it is none.
 static const char *isProvider(const char *name) {
-    static const char *const names[] = { "anthropic", "openai", "omlx" };
-    for (int index = 0; index < 3; index++) if (strcasecmp(name, names[index]) == 0) return names[index];
+    static const char *const names[] = { "anthropic", "openai", "omlx", "codex" };
+    for (int index = 0; index < 4; index++) if (strcasecmp(name, names[index]) == 0) return names[index];
     return NULL;
 }
 static int hasCredentials(const char *provider) {
-    if (strcmp(provider, "anthropic") == 0) return setting("ANTHROPIC_API_KEY") != NULL;
+    if (strcmp(provider, "anthropic") == 0) return anthropicKey() != NULL;
     if (strcmp(provider, "openai") == 0) return setting("OPENAI_API_KEY") || setting("OPENAI_BASE_URL");
+    if (strcmp(provider, "codex") == 0) return loadCodexTokens();
     return strcmp(provider, "omlx") == 0;
 }
 
@@ -275,8 +417,8 @@ static int chooseService(const char *address, const char *model, const char *pro
     const char *key = NULL, *place = address;
     char port[64], omlxKey[256];
     // An address that is given is taken for a server with OpenAI's interface.
-    if (provider ? strcmp(provider, "anthropic") == 0 : !address && setting("ANTHROPIC_API_KEY")) {
-        if (!(key = setting("ANTHROPIC_API_KEY"))) return 0;
+    if (provider ? strcmp(provider, "anthropic") == 0 : !address && anthropicKey()) {
+        if (!(key = anthropicKey())) return 0;
         providerName = "anthropic";
         if (!place) place = setting("ANTHROPIC_BASE_URL") ? setting("ANTHROPIC_BASE_URL") : "https://api.anthropic.com";
     } else if (provider ? strcmp(provider, "omlx") == 0 : !address && !setting("OPENAI_API_KEY") && !setting("OPENAI_BASE_URL") && (setting("OMLX_BASE_URL") || setting("OMLX_PORT") || setting("OMLX_API_KEY"))) {
@@ -286,6 +428,10 @@ static int chooseService(const char *address, const char *model, const char *pro
         key = setting("OMLX_API_KEY") ? setting("OMLX_API_KEY") : omlxKey;
         if (setting("OMLX_PORT")) snprintf(port, sizeof port, "http://10.0.51.1:%.8s/v1", setting("OMLX_PORT")); else snprintf(port, sizeof port, "http://10.0.51.1:%d/v1", number ? number : 8000);
         if (!place) place = setting("OMLX_BASE_URL") ? setting("OMLX_BASE_URL") : port;
+    } else if (provider ? strcmp(provider, "codex") == 0 : !address && !setting("OPENAI_API_KEY") && !setting("OPENAI_BASE_URL") && loadCodexTokens()) {
+        if (!loadCodexTokens()) return 0;
+        providerName = "codex";
+        if (!place) place = setting("AGENTILOOP_CODEX_URL") ? setting("AGENTILOOP_CODEX_URL") : CODEX_ADDRESS;
     } else if (address || setting("OPENAI_API_KEY") || setting("OPENAI_BASE_URL")) {
         providerName = "openai";
         key = setting("OPENAI_API_KEY");
@@ -294,16 +440,19 @@ static int chooseService(const char *address, const char *model, const char *pro
     memset(&service, 0, sizeof service);
     isGuest = address != NULL;
     service.isAnthropic = strcmp(providerName, "anthropic") == 0;
+    service.isCodex = strcmp(providerName, "codex") == 0;
     strlcpy(service.address, place, sizeof service.address);
     for (size_t length = strlen(service.address); length && service.address[length - 1] == '/';) service.address[--length] = 0;
     // OpenAI's newer models take tools only by its Responses. Others may have them too, but not all do.
     int isOpenAI = strcmp(providerName, "openai") == 0 && strncmp(service.address, "https://api.openai.com", 22) == 0;
-    service.hasResponses = isOpenAI || (!service.isAnthropic && setting("AGENTILOOP_RESPONSES"));
+    service.hasResponses = isOpenAI || service.isCodex || (!service.isAnthropic && setting("AGENTILOOP_RESPONSES"));
     for (size_t length = 0; key && *key && length + 1 < sizeof service.key; key++) if (*key > ' ') service.key[length++] = *key;   // without what pasting may have put in it
+    service.isOAuth = service.isAnthropic && strncmp(service.key, CLAUDE_CODE_TOKEN, strlen(CLAUDE_CODE_TOKEN)) == 0;
     X51Json *settings = readSettings();
     if (!model && !address) model = x51JsonTextOf(x51JsonMember(settings, "models"), providerName);
     if (!model && !address && service.isAnthropic) model = x51JsonTextOf(settings, "model");
     if (!model) model = setting("AGENTILOOP_MODEL");
+    // Which models Codex has depends on the plan: the first of its list, then.
     strlcpy(service.model, model ? model : service.isAnthropic ? "claude-sonnet-5" : isOpenAI ? "gpt-4o-mini" : "", sizeof service.model);
     x51FreeJson(settings);
     return 1;
@@ -480,22 +629,34 @@ static int takeBytes(void *context, const char *bytes, size_t count) {
 
 static int takeWhole(void *context, const char *bytes, size_t count) { x51AddBytes(context, bytes, count); return wasInterrupted || ((X51Text *)context)->length > LARGEST_FILE; }
 
-static char *serviceHeaders(void) {
-    static char headers[1400];
-    if (service.isAnthropic) snprintf(headers, sizeof headers, "Content-Type: application/json\r\nanthropic-version: 2023-06-01\r\nx-api-key: %s\r\n", service.key);
+// isMessages: for the conversation itself, not for what else the server is asked.
+static char *serviceHeaders(int isMessages) {
+    static char headers[10000];
+    if (service.isCodex) snprintf(headers, sizeof headers, "Authorization: Bearer %s\r\nchatgpt-account-id: %s\r\nopenai-beta: responses=v1\r\nUser-Agent: codex_cli_rs/" CODEX_VERSION "\r\n%s",
+                                  codex.access, codex.account, isMessages ? "Content-Type: application/json\r\nAccept: text/event-stream\r\n" : "");
+    else if (service.isOAuth) snprintf(headers, sizeof headers, "Content-Type: application/json\r\nanthropic-version: 2023-06-01\r\nAuthorization: Bearer %s\r\nanthropic-beta: %s\r\n%s", service.key, isMessages ? CLAUDE_CODE_BETA : "oauth-2025-04-20",
+                                       isMessages ? "User-Agent: " CLAUDE_CODE_AGENT "\r\nx-app: cli\r\nAccept: application/json\r\nanthropic-dangerous-direct-browser-access: true\r\n" : "");
+    else if (service.isAnthropic) snprintf(headers, sizeof headers, "Content-Type: application/json\r\nanthropic-version: 2023-06-01\r\nx-api-key: %s\r\n", service.key);
     else snprintf(headers, sizeof headers, "Content-Type: application/json\r\n%s%s%s", service.key[0] ? "Authorization: Bearer " : "", service.key, service.key[0] ? "\r\n" : "");
     return headers;
 }
 
 // Something else the server knows, NULL if it does not. The caller frees it.
-static char serverProblem[600];     // why the last one gave nothing
 static X51Json *askServer(const char *address, const char *body) {
     X51Text answer = { 0 };
-    X51HttpRequest request = { .address = address, .headers = serviceHeaders(), .body = body, .bodyLength = body ? strlen(body) : 0, .patience = 15000, .context = &answer, .bodyReceived = takeWhole };
-    int status = x51RequestHttp(&request);
+    int status = 0;
+    // Codex's tokens are refreshed once when the server no longer takes them.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (service.isCodex && !(attempt ? refreshCodexTokens() : prepareCodexTokens())) { x51FreeText(&answer); return NULL; }
+        x51ClearText(&answer);
+        X51HttpRequest request = { .address = address, .headers = serviceHeaders(0), .body = body, .bodyLength = body ? strlen(body) : 0, .patience = 15000, .context = &answer, .bodyReceived = takeWhole };
+        status = x51RequestHttp(&request);
+        if (!service.isCodex || status != 401) break;
+    }
     X51Json *result = answer.length ? x51ReadJson(answer.bytes, answer.length) : NULL;
     const char *words = x51JsonTextOf(x51JsonMember(result, "error"), "message");
     if (status < 0) snprintf(serverProblem, sizeof serverProblem, "%s: %s", address, status == -X51ErrorNotFound ? "there is no such computer" : status == -X51ErrorNotSecure ? x51SecureProblem() : strerror(-status));
+    else if (status != 200 && service.isCodex) { X51Text said = { 0 }; describeCodexProblem(status, &answer, &said); snprintf(serverProblem, sizeof serverProblem, "%s", x51TextOf(&said)); x51FreeText(&said); }
     else if (status != 200) snprintf(serverProblem, sizeof serverProblem, "the server said %d: %.500s", status, words ? words : x51TextOf(&answer));
     else snprintf(serverProblem, sizeof serverProblem, "%s", result ? "" : "the server sent something that is not JSON");
     if (status != 200) { x51FreeJson(result); result = NULL; }
@@ -505,7 +666,7 @@ static X51Json *askServer(const char *address, const char *body) {
 
 static X51Json *listModels(void) {
     char address[600];
-    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/models?limit=100" : "/models");
+    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/models?limit=100" : service.isCodex ? "/models?client_version=" CODEX_VERSION : "/models");
     return askServer(address, NULL);
 }
 
@@ -526,9 +687,19 @@ static void addModel(const char *name, const char *title) {
 // The server's list. Whether it gave one, which can be empty.
 static int readModels(void) {
     X51Json *answer = listModels();
-    const X51Json *list = x51JsonMember(answer, "data");
+    const X51Json *list = x51JsonMember(answer, service.isCodex ? "models" : "data");
+    int position = 0;
     while (modelCount) { free(models[--modelCount].name); free(models[modelCount].title); }
-    for (const X51Json *one = list ? list->first : NULL; one; one = one->next) {
+    if (answer && service.isCodex && (!list || list->kind != X51JsonList)) { snprintf(serverProblem, sizeof serverProblem, "Codex /models reply has no `models` array"); x51FreeJson(answer); return 0; }
+    for (const X51Json *one = list ? list->first : NULL; one; one = one->next, position++) {
+        if (service.isCodex) {      // only those it may choose, by the server's order of them
+            const char *slug = x51JsonTextOf(one, "slug"), *seen = x51JsonTextOf(one, "visibility");
+            if (!slug || !*slug || !seen || strcmp(seen, "list") != 0) continue;
+            addModel(slug, x51JsonTextOf(one, "display_name") && *x51JsonTextOf(one, "display_name") ? x51JsonTextOf(one, "display_name") : slug);
+            models[modelCount - 1].created = -(x51JsonNumberOf(one, "priority", 1e12) * 1e5 + position);
+            models[modelCount - 1].window = x51JsonNumberOf(one, "context_window", 0);
+            continue;
+        }
         if (!x51JsonTextOf(one, "id")) continue;
         addModel(x51JsonTextOf(one, "id"), x51JsonTextOf(one, "display_name"));
         Model *model = &models[modelCount - 1];
@@ -621,7 +792,7 @@ static void learnLimits(void) {
         x51FreeJson(shown);
         x51FreeText(&body);
     }
-    if (!service.isAnthropic && (!window || !output)) readPublishedLimits(&window, &output);
+    if (!service.isAnthropic && !service.isCodex && (!window || !output)) readPublishedLimits(&window, &output);
     service.windowTokens = window >= 1024 && window < 1e9 ? (int)window : 0;
     service.outputTokens = output >= 1 && output < 1e9 ? (int)output : USUAL_OUTPUT_TOKENS;
     service.compactsAt = compactsAt > 0 ? compactsAt : compactsAt == 0 ? 0x7FFFFFFF : service.windowTokens ? (int)(service.windowTokens * 0.8) : USUAL_COMPACTION;
@@ -978,7 +1149,7 @@ static void prepareTools(void) {
 // A sub-agent has no others; patches are for the models that have learned them.
 static int isOffered(const Tool *tool) {
     if (tool->call == runTaskTool) return !isSubAgent;
-    return tool->call != patchTool || strncmp(service.model, "gpt", 3) == 0 || strstr(service.model, "codex") != NULL;
+    return tool->call != patchTool || service.isCodex || strncmp(service.model, "gpt", 3) == 0 || strstr(service.model, "codex") != NULL;
 }
 
 // MARK: - The request
@@ -1074,17 +1245,24 @@ static void addResponsesInput(X51Text *body) {
 // 0 if there is no room left for an answer.
 static int writeRequest(X51Text *body, const char *system, int hasTools, int outputTokens) {
     X51Text rest = { 0 };
-    if (service.hasResponses) { x51AddText(&rest, ",\"instructions\":"); x51AddJsonText(&rest, system); }
+    int count = 0;
+    if (service.hasResponses) {
+        x51AddText(&rest, ",\"instructions\":");
+        if (service.isCodex) { X51Text whole = { 0 }; x51AddFormat(&whole, "%s\n\n%s", codexIdentity, system); x51AddJsonText(&rest, x51TextOf(&whole)); x51FreeText(&whole); }
+        else x51AddJsonText(&rest, system);
+    }
     x51AddText(&rest, service.hasResponses ? ",\"input\":[" : ",\"messages\":[");
     if (service.hasResponses) addResponsesInput(&rest);
     else if (service.isAnthropic) addAnthropicMessages(&rest);
     else { x51AddText(&rest, "{\"role\":\"system\",\"content\":"); x51AddJsonText(&rest, system); x51AddText(&rest, "}"); addOpenAIMessages(&rest); }
     x51AddText(&rest, "]");
     if (service.isAnthropic) {
-        x51AddText(&rest, ",\"system\":[{\"type\":\"text\",\"text\":"); x51AddJsonText(&rest, system);
+        x51AddText(&rest, ",\"system\":[");
+        if (service.isOAuth) { x51AddText(&rest, "{\"type\":\"text\",\"text\":"); x51AddJsonText(&rest, claudeCodeBilling); x51AddText(&rest, "},{\"type\":\"text\",\"text\":"); x51AddJsonText(&rest, claudeCodeIdentity); x51AddText(&rest, "},"); }
+        x51AddText(&rest, "{\"type\":\"text\",\"text\":"); x51AddJsonText(&rest, system);
         x51AddText(&rest, ",\"cache_control\":{\"type\":\"ephemeral\"}}]");
     }
-    for (int index = 0, count = 0; hasTools && index < toolCount; index++) {
+    for (int index = 0; hasTools && index < toolCount; index++) {
         if (!isOffered(&tools[index])) continue;
         x51AddText(&rest, count++ ? "," : ",\"tools\":[");
         if (!service.isAnthropic && !service.hasResponses) x51AddText(&rest, "{\"type\":\"function\",\"function\":");
@@ -1093,16 +1271,23 @@ static int writeRequest(X51Text *body, const char *system, int hasTools, int out
         x51AddText(&rest, tools[index].schema);
         x51AddText(&rest, service.isAnthropic || service.hasResponses ? "}" : "}}");
     }
-    if (hasTools) x51AddText(&rest, "]");
+    if (service.isCodex) x51AddText(&rest, count++ ? ",{\"type\":\"web_search\"}" : ",\"tools\":[{\"type\":\"web_search\"}");     // OpenAI's own, paid for by the plan
+    if (count) x51AddText(&rest, "]");
     // A token is at least a byte or so, and mostly three or four: this errs on the safe side.
     int input = (int)(rest.length / 3) + 256, hasRoom = !service.windowTokens || input + 256 < service.windowTokens;
     if (outputTokens > service.outputTokens) outputTokens = service.outputTokens;
     if (service.windowTokens && outputTokens > service.windowTokens - input) outputTokens = service.windowTokens - input;
     x51AddText(body, "{\"model\":");
     x51AddJsonText(body, service.model);
-    x51AddFormat(body, ",\"%s\":%d,\"stream\":true", service.hasResponses ? "max_output_tokens" : "max_tokens", outputTokens);
-    if (service.hasResponses) { x51AddText(body, ",\"store\":false,\"prompt_cache_key\":"); x51AddJsonText(body, session.identifier); }
-    else if (!service.isAnthropic) x51AddText(body, ",\"stream_options\":{\"include_usage\":true}");
+    // The ChatGPT plan takes no limit of the answer, and thinks as hard as it is told.
+    if (service.isCodex) {
+        char effort[16];
+        snprintf(effort, sizeof effort, "%s", setting("CODEX_REASONING_EFFORT") ? setting("CODEX_REASONING_EFFORT") : "medium");
+        for (char *letter = effort; *letter; letter++) *letter = (char)tolower((unsigned char)*letter);
+        x51AddText(body, ",\"stream\":true,\"store\":false,\"reasoning\":{\"effort\":"); x51AddJsonText(body, effort); x51AddText(body, "}");
+    } else x51AddFormat(body, ",\"%s\":%d,\"stream\":true", service.hasResponses ? "max_output_tokens" : "max_tokens", outputTokens);
+    if (service.hasResponses && !service.isCodex) { x51AddText(body, ",\"store\":false,\"prompt_cache_key\":"); x51AddJsonText(body, session.identifier); }
+    else if (!service.isAnthropic && !service.isCodex) x51AddText(body, ",\"stream_options\":{\"include_usage\":true}");
     x51AddBytes(body, x51TextOf(&rest), rest.length);
     x51AddText(body, "}");
     if (rest.hasFailed) body->hasFailed = 1;
@@ -1134,10 +1319,12 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
     memset(answer, 0, sizeof *answer);
     if (!writeRequest(&body, system, hasTools, outputTokens)) x51AddFormat(&answer->problem, "request input exceeds the model's context of %d tokens; /compact or /clear the conversation, reduce the prompt or tools, or use a model with a larger context", service.windowTokens);
     if (body.hasFailed) x51AddText(&answer->problem, "out of memory");
-    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/messages" : service.hasResponses ? "/responses" : "/chat/completions");
-    for (int attempt = 1; !answer->problem.length; attempt++) {
+    snprintf(address, sizeof address, "%s%s", service.address, service.isAnthropic ? "/v1/messages" : service.isCodex ? "/responses?client_version=" CODEX_VERSION : service.hasResponses ? "/responses" : "/chat/completions");
+    // Codex's tokens: fresh before the first try, refreshed once when the server no longer takes them.
+    if (!answer->problem.length && service.isCodex && !prepareCodexTokens()) x51AddText(&answer->problem, serverProblem);
+    for (int attempt = 1, hasRefreshed = 0; !answer->problem.length; attempt++) {
         const int seconds = attempt > 5 ? 30 : 1 << (attempt - 1);
-        X51HttpRequest request = { .address = address, .headers = serviceHeaders(), .body = x51TextOf(&body), .bodyLength = body.length, .patience = 600000,
+        X51HttpRequest request = { .address = address, .headers = serviceHeaders(1), .body = x51TextOf(&body), .bodyLength = body.length, .patience = 600000,
                                    .context = answer, .answered = noteStatus, .bodyReceived = takeBytes };
         answer->isShown = isShown;
         answer->begun = begun;
@@ -1145,9 +1332,17 @@ static void askModel(const char *system, int hasTools, int outputTokens, int isS
         int status = x51RequestHttp(&request);
         if (status == 200 && answer->line.length && !wasInterrupted) takeLine(answer);        // the last one may have no end
         if (wasInterrupted || (status == 200 && !answer->problem.length)) break;
+        if (status == 401 && service.isCodex && !hasRefreshed) {
+            hasRefreshed = 1;
+            attempt--;
+            freeAnswer(answer);
+            if (!refreshCodexTokens()) x51AddText(&answer->problem, serverProblem);
+            continue;
+        }
         if (status == 200) {}
         else if (status < 0 && answer->problem.length) {}
         else if (status < 0) x51AddFormat(&answer->problem, "%s: %s", service.address, status == -X51ErrorNotFound ? "there is no such computer" : status == -X51ErrorNotSecure ? x51SecureProblem() : strerror(-status));
+        else if (service.isCodex) describeCodexProblem(status, &answer->other, &answer->problem);
         else {
             X51Json *said = answer->other.length ? x51ReadJson(answer->other.bytes, answer->other.length) : NULL;
             const X51Json *error = x51JsonMember(said, "error");
@@ -1664,17 +1859,18 @@ static int saysYes(const char *question) {      // which is also what no answer 
 
 // Asks, tries whether it works, and only then keeps it. Whether that was not to be.
 static int setUp(void) {
-    static const char *const names[] = { "", "openai", "anthropic", "openai", "omlx" };
-    static const char *const keyNames[] = { "", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OMLX_API_KEY" };
+    static const char *const names[] = { "", "openai", "anthropic", "openai", "omlx", "codex" };
+    static const char *const keyNames[] = { "", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OMLX_API_KEY", "" };     // Codex keeps its own tokens
     char choice[16], address[400], key[1024], model[256], path[X51_LONGEST_PATH], question[600], omlxKey[256];
     int status = x51ControlNetwork(X51NetworkWait, 10000), port;
     if (status < 0) { say(ToneProblem, "agent: %s\n", strerror(-status)); return 1; }
     say(ToneQuiet, "Welcome to AgentiLoop! Let's set things up (about a minute).\nSettings are kept in %s. `agent --setup` or /setup does this again, `agent --reset` removes them.\n", agentPath("", path));
     for (;;) {
-        say(ToneQuiet, "\nWhere does the language model run?\n  1  Ollama, LM Studio or another server with OpenAI's interface (on this Mac: 10.0.51.1)\n  2  Claude (Anthropic), with an API key from console.anthropic.com\n  3  OpenAI, with an API key from platform.openai.com\n  4  oMLX on this Mac\n");
+        say(ToneQuiet, "\nWhere does the language model run?\n  1  Ollama, LM Studio or another server with OpenAI's interface (on this Mac: 10.0.51.1)\n  2  Claude (Anthropic), with an API key from console.anthropic.com or a Claude Code token\n  3  OpenAI, with an API key from platform.openai.com\n  4  oMLX on this Mac\n"
+            "  5  Codex: your ChatGPT Plus/Pro plan (sign in first with `codex login`, and copy its auth.json to ~/.codex here)\n");
         if (!readAnswerLine("Choice [1]: ", choice, sizeof choice)) return 1;
         int kind = choice[0] ? choice[0] - '0' : 1, isLocal = kind == 1 || kind == 4;
-        if (kind < 1 || kind > 4 || choice[1]) { say(ToneProblem, "Please enter a number from 1 to 4.\n"); continue; }
+        if (kind < 1 || kind > 5 || choice[1]) { say(ToneProblem, "Please enter a number from 1 to 5.\n"); continue; }
         address[0] = key[0] = 0;
         // What oMLX says about itself needs no questions.
         if (isLocal && (kind == 1 || !readOmlxSettings(&port, omlxKey, sizeof omlxKey))) {
@@ -1683,16 +1879,15 @@ static int setUp(void) {
             if (!readAnswerLine(question, address, sizeof address)) return 1;
             if (!address[0]) strlcpy(address, usual, sizeof address);
         }
-        if ((!isLocal || address[0]) && !readSecret(isLocal ? "Key, if it wants one (it does not show): " : "Key (it does not show): ", key, sizeof key)) return 1;
-        if (!key[0] && !isLocal) { say(ToneProblem, "The key is empty.\n"); continue; }
-        if (key[0]) setenv(keyNames[kind], key, 1); else unsetenv(keyNames[kind]);
+        if (kind != 5 && (!isLocal || address[0]) && !readSecret(isLocal ? "Key, if it wants one (it does not show): " : kind == 2 ? "Key: an API key (sk-ant-api…) or a Claude Code token (sk-ant-oat01…, from `claude setup-token`); it does not show: " : "Key (it does not show): ", key, sizeof key)) return 1;
+        if (!key[0] && !isLocal && kind != 5) { say(ToneProblem, "The key is empty.\n"); continue; }
+        if (key[0]) setenv(keyNames[kind], key, 1); else if (*keyNames[kind]) unsetenv(keyNames[kind]);
         if (address[0]) setenv(kind == 4 ? "OMLX_BASE_URL" : "OPENAI_BASE_URL", address, 1); else if (kind == 3) unsetenv("OPENAI_BASE_URL");
-        chooseService(NULL, NULL, names[kind]);
+        int isReady = chooseService(NULL, NULL, names[kind]);
         say(ToneQuiet, "Checking the connection...\n");
-        if (!readModels()) {
+        if (!isReady || !readModels()) {
             say(ToneProblem, "Connection failed.\n  %s\n", serverProblem);
-            if (strncmp(key, "sk-ant-oat", 10) == 0) say(ToneProblem, "  This is a token of a Claude subscription, for Claude Code. agent needs an API key, which begins with sk-ant-api.\n");
-            unsetenv(keyNames[kind]);
+            if (*keyNames[kind]) unsetenv(keyNames[kind]);
             if (saysYes("Try again? [Y/n] ")) continue;
             say(ToneQuiet, "Nothing was saved.\n");
             return 1;
@@ -2906,10 +3101,11 @@ static const char usageText[] =
     "usage: agent [options] [request ...]\n"
     "Without a request it holds a conversation, and goes on with the last one of this folder.\n"
     "Of a request, - is what is read from the input: cat notes | agent \"sum this up\" -\n"
-    "  -p REQUEST            the same as a request; -p with anthropic, openai or omlx is --provider\n"
+    "  -p REQUEST            the same as a request; -p with anthropic, openai, omlx or codex is --provider\n"
     "  -m, --model MODEL     the model to use; as the last time if it is left out\n"
     "  -a ADDRESS            a server with OpenAI's interface\n"
-    "  --provider NAME       anthropic, openai or omlx; as the last time if it is left out\n"
+    "  --provider NAME       anthropic, openai, omlx or codex (the ChatGPT plan of `codex login`);\n"
+    "                        as the last time if it is left out\n"
     "  --yes, -y             asks for no permission; never remembered\n"
     "  --allow-tool NAMES    these are not asked about; mcp_* is all that begin so\n"
     "  --deny-tool NAMES     these are never run\n"
@@ -3024,7 +3220,7 @@ int main(int count, char **arguments) {
         return 2;
     }
     if (provider && !isProvider(provider)) {
-        fprintf(stderr, strcmp(provider, "codex") == 0 ? "agent: `%s` is not here: it is for OpenAI's own Codex program; use openai with an API key\n" : "agent: unknown provider `%s` (anthropic, openai or omlx)\n", provider);
+        fprintf(stderr, "agent: unknown provider `%s` (anthropic, openai, omlx or codex)\n", provider);
         return 2;
     }
     if (provider) provider = isProvider(provider);
@@ -3053,6 +3249,7 @@ int main(int count, char **arguments) {
     if (converses && !isPlain && (isAskedScreen || last.screen) && !beginScreen() && wantsScreen) { fprintf(stderr, "agent: --tui needs the whole screen of a Terminal\n"); return 1; }
     if (setsUp ? setUp() : !chooseService(address, model, provider)) {
         if (setsUp) return stopStart("agent: setup cancelled; nothing was saved%s\n", "");
+        if (provider && strcmp(provider, "codex") == 0) return stopStart("agent: %s\n", serverProblem);
         if (!isInteractive || !converses || provider) return stopStart("agent: no key for %s is set up; run agent --setup, or name a server with -a\n", provider ? provider : "a model");
         if (setUp()) return stopStart("agent: setup cancelled; nothing was saved%s\n", "");
     }
