@@ -1,15 +1,15 @@
 // Settings: how the desktop looks and behaves. Every change is kept and takes effect at once.
 #include <dirent.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "Toolkit.h"
 
 #define MARGIN 20
-#define WINDOW_WIDTH 600
 #define WINDOW_HEIGHT 414
-#define COLUMN_WIDTH 178        // three of them with a gap between fill the window
-#define COLUMN_SPACING 191
 #define HEADING_TOP 58
 #define NOTE_TOP 80
 #define SWATCH_HEIGHT 72
@@ -25,8 +25,10 @@
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
 
-enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageStartup, PageAbout };
-static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Startup", "About" };
+enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Startup", "About" };
+static int hasRadio;            // without one there is no such page, and those after it are one tab further left
+static int windowWidth = 600, columnWidth = 178, columnSpacing = 191;     // three columns with a gap between fill the window
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
@@ -56,10 +58,268 @@ static Surface emblem;
 static struct X51VolumeInformation volume;
 static struct X51NetworkInformation network;
 
+static int tabOf(int page) { return page - (!hasRadio && page > PageRadio); }
+static int pageInSight(void) { return window->page + (!hasRadio && window->page >= PageRadio); }
+
 static void changeNumber(const char *name, int number) {
     char text[16];
     snprintf(text, sizeof text, "%d", number);
     changeSystemSetting(name, text);
+}
+
+static void drawHeading(int y, const char *text) { drawText(&boldFont, &window->surface, MARGIN, y, text, COLOR_INK); }
+static void drawNote(int y, const char *text) { drawText(&smallFont, &window->surface, MARGIN, y, text, COLOR_INK_QUIET); }
+
+// MARK: - The Wi-Fi
+//
+// The program `wifi` does what takes time, and keeps the last network for the next start; what goes wrong it tells in a pipe.
+
+#define NETWORKS_TOP 112
+#define NETWORK_HEIGHT 30
+#define NETWORK_ROWS 8
+#define PASSWORD_TOP 368
+#define PASSWORD_LEFT 104
+
+enum RadioTask { TaskNone, TaskLook, TaskJoin, TaskLeave };
+static struct X51Radio radio;
+static struct X51RadioFound found[X51_RADIO_FOUND_LIMIT];       // the one that is joined, then the strongest first
+static int foundCount, firstFound;
+static char chosenName[X51_LONGEST_RADIO_NAME + 4], joiningName[X51_LONGEST_RADIO_NAME + 4];
+static char radioTrouble[160];          // what went wrong the last time
+static TextField password;
+static Button *lookButton, *leaveButton, *joinButton, *showButton;
+static enum RadioTask runningTask, nextTask;
+static int radioProcess, radioOutput, hasLooked;
+static char radioSaid[256];
+static int radioSaidLength;
+
+static const struct X51RadioFound *chosenNetwork(void) {
+    for (int index = 0; index < foundCount; index++) if (strcmp(found[index].name, chosenName) == 0) return &found[index];
+    return NULL;
+}
+static int isJoined(const char *name) { return radio.state == X51RadioJoined && strcmp(radio.name, name) == 0; }
+static int needsPassword(const struct X51RadioFound *chosen) { return chosen && chosen->isSecret && !isJoined(chosen->name); }
+
+static int compareNetworks(const void *left, const void *right) {
+    const struct X51RadioFound *one = left, *other = right;
+    int joined = isJoined(other->name) - isJoined(one->name);
+    return joined ? joined : one->signal != other->signal ? other->signal - one->signal : strcmp(one->name, other->name);
+}
+
+static void scrollNetworksTo(int first) {
+    int last = foundCount > NETWORK_ROWS ? foundCount - NETWORK_ROWS : 0;
+    firstFound = first < 0 ? 0 : first > last ? last : first;
+}
+
+// Takes over what the kernel knows. While X51 looks again, the list stays until it is no longer than the new one.
+static void updateRadio(void) {
+    x51ControlNetwork(X51NetworkGetRadio, (uintptr_t)&radio);
+    if (runningTask != TaskLook || (int)radio.foundCount >= foundCount) {
+        foundCount = (int)radio.foundCount;
+        memcpy(found, radio.found, sizeof found);
+    }
+    if (foundCount) qsort(found, (size_t)foundCount, sizeof found[0], compareNetworks);
+    scrollNetworksTo(firstFound);
+    const struct X51RadioFound *chosen = chosenNetwork();
+    enum { Nowhere = -1 };
+    joinButton->page = chosen && !isJoined(chosen->name) ? tabOf(PageRadio) : Nowhere;
+    showButton->page = needsPassword(chosen) ? tabOf(PageRadio) : Nowhere;
+    leaveButton->page = radio.name[0] ? tabOf(PageRadio) : Nowhere;
+    redrawWindow(window);
+}
+
+static void startNextTask(void);
+
+static void hearRadio(int descriptor) {
+    int status = 0, count = (int)read(descriptor, radioSaid + radioSaidLength, sizeof radioSaid - 1 - (size_t)radioSaidLength);
+    if (count > 0) { radioSaidLength += count; return; }
+    watchDescriptor(descriptor, NULL);
+    close(descriptor);
+    waitpid(radioProcess, &status, 0);
+    radioSaid[radioSaidLength] = 0;
+    const char *trouble = strstr(radioSaid, "wifi: ");
+    if (trouble && nextTask == TaskNone) {
+        trouble += 6;
+        snprintf(radioTrouble, sizeof radioTrouble, "%s%s%.*s", runningTask == TaskJoin ? joiningName : "", runningTask == TaskJoin ? ": " : "", (int)strcspn(trouble, "\n"), trouble);
+    }
+    if (runningTask == TaskJoin && status == 0) { setField(&password, ""); showButton->isOn = 0; }
+    runningTask = TaskNone;
+    startNextTask();
+    updateRadio();
+}
+
+static void startNextTask(void) {
+    static const char *const operations[] = { NULL, "scan", "join", "leave" };
+    char typed[X51_LONGEST_RADIO_PASSWORD + 4];
+    int input[2], output[2];
+    enum RadioTask task = nextTask;
+    nextTask = TaskNone;
+    if (task == TaskNone) return;
+    if (pipe(input) < 0) return;
+    if (pipe(output) < 0) { close(input[0]); close(input[1]); return; }
+    radioProcess = fork();
+    if (radioProcess == 0) {
+        dup2(input[0], 0);
+        dup2(output[1], 1);
+        dup2(output[1], 2);
+        close(input[0]); close(input[1]); close(output[0]); close(output[1]);
+        setpgid(0, 0);
+        signal(SIGPIPE, SIG_DFL);
+        execve("/System/Programs/wifi", (char *[]){ "wifi", (char *)operations[task], task == TaskJoin ? joiningName : NULL, NULL }, environ);
+        _exit(1);
+    }
+    close(input[0]);
+    close(output[1]);
+    if (radioProcess > 0 && task == TaskJoin) {
+        int length = snprintf(typed, sizeof typed, "%s\n", needsPassword(chosenNetwork()) ? password.text : "");
+        write(input[1], typed, (size_t)length);
+        memset(typed, 0, sizeof typed);
+    }
+    close(input[1]);
+    if (radioProcess < 0) { close(output[0]); strcpy(radioTrouble, "There is not enough memory."); return; }
+    radioTrouble[0] = 0;
+    radioSaidLength = 0;
+    runningTask = task;
+    radioOutput = output[0];
+    watchDescriptor(radioOutput, hearRadio);
+}
+
+// One at a time: looking is waited for, but who tries to join may think again.
+static void doWithRadio(enum RadioTask task) {
+    nextTask = task;
+    if (runningTask == TaskNone) startNextTask();
+    else if (runningTask == TaskJoin) kill(radioProcess, SIGTERM);
+    updateRadio();
+}
+
+static void lookAgain(Window *shown, Button *button) { if (runningTask == TaskNone) doWithRadio(TaskLook); }
+static void leaveNetwork(Window *shown, Button *button) { doWithRadio(TaskLeave); }
+static void showPassword(Window *shown, Button *button) { button->isOn = !button->isOn; }
+
+static void joinNetwork(Window *shown, Button *button) {
+    const struct X51RadioFound *chosen = chosenNetwork();
+    size_t length = strlen(password.text);
+    if (!chosen || isJoined(chosen->name)) return;
+    if (needsPassword(chosen) && (length < 8 || length > X51_LONGEST_RADIO_PASSWORD)) { strcpy(radioTrouble, "A password has 8 to 63 letters."); redrawWindow(window); return; }
+    strlcpy(joiningName, chosen->name, sizeof joiningName);
+    doWithRadio(TaskJoin);
+}
+
+static void choose(int index) {
+    if (index < 0 || index >= foundCount) return;
+    if (strcmp(chosenName, found[index].name) != 0) { setField(&password, ""); showButton->isOn = 0; radioTrouble[0] = 0; }
+    strlcpy(chosenName, found[index].name, sizeof chosenName);
+    if (index < firstFound) scrollNetworksTo(index);
+    if (index >= firstFound + NETWORK_ROWS) scrollNetworksTo(index - NETWORK_ROWS + 1);
+    updateRadio();
+}
+
+static void chooseNetwork(int x, int y) {
+    if (x < MARGIN || x >= windowWidth - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
+    choose(firstFound + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
+}
+
+static void scrollNetworks(Window *shown, int lines) {
+    if (pageInSight() != PageRadio) return;
+    scrollNetworksTo(firstFound + lines);
+    redrawWindow(shown);
+}
+
+// Whether the key was for this page: the arrows go through the list, and what is typed is the password.
+static int useRadioKey(uint32_t usage, uint32_t modifiers) {
+    const struct X51RadioFound *chosen = chosenNetwork();
+    if (usage == 0x51 || usage == 0x52) { choose(!chosen ? 0 : (int)(chosen - found) + (usage == 0x51 ? 1 : -1)); return 1; }
+    if (usage == 0x28 || usage == 0x58) { joinNetwork(window, joinButton); return 1; }
+    if (!needsPassword(chosen) || ((usage == 0x4F || usage == 0x50) && !password.text[0])) return 0;
+    if (!editField(&password, usage, modifiers)) return 0;
+    radioTrouble[0] = 0;
+    redrawWindow(window);
+    return 1;
+}
+
+// The first time the page is seen X51 looks around, unless it is just joining a network.
+static void tendRadio(void) {
+    if (pageInSight() != PageRadio) return;
+    updateRadio();
+    if (hasLooked || runningTask != TaskNone || radio.state == X51RadioStarting || (radio.state == X51RadioJoining && !radio.error)) return;
+    hasLooked = 1;
+    doWithRadio(TaskLook);
+}
+
+static void drawSignal(const Surface *surface, int x, int y, int signal) {
+    int strength = signal >= -55 ? 4 : signal >= -67 ? 3 : signal >= -78 ? 2 : 1;
+    for (int bar = 0; bar < 4; bar++) fill(surface, x + bar * 6, y + 12 - bar * 4, 4, 4 + bar * 4, bar < strength ? COLOR_INK : 0xFF3A4A62)->cornerRadius = 1;
+}
+
+static void drawLock(const Surface *surface, int x, int y) {
+    drawArc(surface, x + 6, y + 6, 3.5, 3.14159265, 6.2831853, 1.8, COLOR_INK_QUIET);
+    fill(surface, x, y + 6, 12, 9, COLOR_INK_QUIET)->cornerRadius = 2;
+}
+
+static void drawRadioState(void) {
+    char title[96], note[200] = "", text[X51_ADDRESS_TEXT];
+    if (runningTask == TaskJoin || nextTask == TaskJoin) {
+        snprintf(title, sizeof title, "Joining %s", joiningName);
+        strcpy(note, "This can take some seconds.");
+    } else switch (radio.state) {
+    case X51RadioJoined:
+        snprintf(title, sizeof title, "Connected to %s", radio.name);
+        if (!network.isRadio) strcpy(note, "The cable is used as long as it is plugged in.");
+        else if (network.address) snprintf(note, sizeof note, "Address %s", x51AddressText(network.address, text));
+        else strcpy(note, "Asking for an address");
+        break;
+    case X51RadioJoining:
+        snprintf(title, sizeof title, "Joining %s", radio.name);
+        if (radio.error) snprintf(note, sizeof note, "%s. It is tried again.", radio.error == X51ErrorNotFound ? "It is not in reach" : radio.error == X51ErrorAccessDenied ? "The password is not right" : strerror((int)radio.error));
+        break;
+    case X51RadioFailed:
+        strcpy(title, "The Wi-Fi does not work");
+        snprintf(note, sizeof note, "%s", strerror((int)radio.error));
+        break;
+    case X51RadioStarting: strcpy(title, "The Wi-Fi is starting"); break;
+    default: strcpy(title, "Not connected");
+    }
+    if (runningTask == TaskLook && radio.state != X51RadioFailed) strcpy(note, "Looking for networks");
+    int room = (leaveButton->page > 0 ? leaveButton : lookButton)->frame.x - MARGIN - 12;
+    drawText(&boldFont, &window->surface, MARGIN, 58, fittedText(&boldFont, title, room), COLOR_INK);
+    drawText(&smallFont, &window->surface, MARGIN, 82, fittedText(&smallFont, radioTrouble[0] ? radioTrouble : note, room), radioTrouble[0] ? COLOR_ACCENT_WARM : COLOR_INK_QUIET);
+}
+
+static void drawRadio(const Surface *surface) {
+    int width = windowWidth - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
+    drawRadioState();
+    fill(surface, MARGIN - 1, NETWORKS_TOP - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 7;
+    fill(surface, MARGIN, NETWORKS_TOP, width, height, 0xFF121A26)->cornerRadius = 6;
+    for (int row = 0; row < NETWORK_ROWS && firstFound + row < foundCount; row++) {
+        const struct X51RadioFound *shown = &found[firstFound + row];
+        int top = NETWORKS_TOP + row * NETWORK_HEIGHT, middle = top + (NETWORK_HEIGHT - smallFont.cellHeight) / 2, right = MARGIN + width;
+        if (strcmp(shown->name, chosenName) == 0) fill(surface, MARGIN + 2, top + 2, width - 4, NETWORK_HEIGHT - 4, 0xFF2F5F96)->cornerRadius = 5;
+        if (isJoined(shown->name)) {
+            drawLine(surface, MARGIN + 12, top + 15, MARGIN + 16, top + 19, 2, COLOR_ACCENT_WARM);
+            drawLine(surface, MARGIN + 16, top + 19, MARGIN + 24, top + 10, 2, COLOR_ACCENT_WARM);
+        }
+        drawText(&smallFont, surface, MARGIN + 34, middle, fittedText(&smallFont, shown->name, width - 130), COLOR_INK);
+        if (shown->isSecret) drawLock(surface, right - 74, top + 7);
+        drawSignal(surface, right - 44, top + 7, shown->signal);
+    }
+    if (!foundCount) drawText(&smallFont, surface, MARGIN + 34, NETWORKS_TOP + 7, runningTask == TaskLook || !hasLooked ? "Looking for networks" : "No network is in reach.", COLOR_INK_QUIET);
+    if (foundCount > NETWORK_ROWS) {
+        int length = height * NETWORK_ROWS / foundCount;
+        fill(surface, MARGIN + width - 7, NETWORKS_TOP + 3 + (height - 6 - length) * firstFound / (foundCount - NETWORK_ROWS), 4, length, 0xFF53647F)->cornerRadius = 2;
+    }
+
+    const struct X51RadioFound *chosen = chosenNetwork();
+    if (needsPassword(chosen)) {
+        static TextField hidden;
+        const TextField *field = &password;
+        if (!showButton->isOn) {
+            hidden = password;
+            memset(hidden.text, '*', strlen(password.text));
+            field = &hidden;
+        }
+        drawHeading(PASSWORD_TOP + 5, "Password");
+        drawField(surface, (Rectangle){ PASSWORD_LEFT, PASSWORD_TOP, showButton->frame.x - PASSWORD_LEFT - 14, 28 }, field, window->isFocused, 0);
+    } else drawNote(PASSWORD_TOP + 5, !chosen ? "Choose a network to join it." : isJoined(chosen->name) ? "This is the network X51 is in." : "An open network: others can listen in.");
 }
 
 // MARK: - Showing what is set
@@ -87,11 +347,8 @@ static void showSettings(void) {
     redrawWindow(window);
 }
 
-static void drawHeading(int y, const char *text) { drawText(&boldFont, &window->surface, MARGIN, y, text, COLOR_INK); }
-static void drawNote(int y, const char *text) { drawText(&smallFont, &window->surface, MARGIN, y, text, COLOR_INK_QUIET); }
-
 static Rectangle swatchFrame(int index) {
-    return (Rectangle){ MARGIN + index % 3 * COLUMN_SPACING, SWATCH_TOP + index / 3 * SWATCH_SPACING, COLUMN_WIDTH, SWATCH_HEIGHT };
+    return (Rectangle){ MARGIN + index % 3 * columnSpacing, SWATCH_TOP + index / 3 * SWATCH_SPACING, columnWidth, SWATCH_HEIGHT };
 }
 
 static void drawLook(const Surface *surface) {
@@ -110,7 +367,7 @@ static void drawLook(const Surface *surface) {
 
 static void drawFact(int row, const char *label, const char *value) {
     int y = HEADING_TOP + 6 + row * 34;
-    if (row) fill(&window->surface, MARGIN, y - 9, WINDOW_WIDTH - 2 * MARGIN - (row == 1 && window->page == PageAbout ? 76 : 0), 1, COLOR_PAPER_RAISED);
+    if (row) fill(&window->surface, MARGIN, y - 9, windowWidth - 2 * MARGIN - (row == 1 && pageInSight() == PageAbout ? 76 : 0), 1, COLOR_PAPER_RAISED);
     drawText(&boldFont, &window->surface, MARGIN, y, label, COLOR_INK);
     drawText(&smallFont, &window->surface, 150, y, value, COLOR_INK_QUIET);
 }
@@ -120,7 +377,7 @@ static void drawAbout(void) {
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
     snprintf(text, sizeof text, "%s %s", machine.systemName, machine.release);
     drawFact(0, "System", text);
-    if (emblem.memory) placeSurface(X51DrawBlend, &emblem, &window->surface, WINDOW_WIDTH - MARGIN - 64, HEADING_TOP - 3);     // beside the first two
+    if (emblem.memory) placeSurface(X51DrawBlend, &emblem, &window->surface, windowWidth - MARGIN - 64, HEADING_TOP - 3);     // beside the first two
     drawFact(1, "Computer", machine.machine);
     if (machine.processorMegahertz >= 1000) snprintf(text, sizeof text, "%u.%02u GHz", machine.processorMegahertz / 1000, machine.processorMegahertz % 1000 / 10);
     else if (machine.processorMegahertz) snprintf(text, sizeof text, "%u MHz", machine.processorMegahertz);
@@ -177,7 +434,7 @@ static void drawSound(const Surface *surface) {
 static void drawSettings(Window *shown) {
     static const char *const orderNotes[] = { "What you use most comes first.", "From A to Z.", "Drag the icons in the dock to where you want them." };
     fill(&shown->surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
-    switch (shown->page) {
+    switch (pageInSight()) {
     case PageLook: drawLook(&shown->surface); break;
     case PageWindows:
         drawHeading(66, "Windows snap");
@@ -192,6 +449,7 @@ static void drawSettings(Window *shown) {
         drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "2x draws everything with twice the detail, not smaller." : "You are asked to keep it, or it goes back.");
         break;
     case PageNetwork: drawNetwork(); break;
+    case PageRadio: drawRadio(&shown->surface); break;
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
         drawNote(NOTE_TOP, "These open by themselves when X51 starts.");
@@ -205,7 +463,7 @@ static void drawSettings(Window *shown) {
 // MARK: - Changing it
 
 static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
-    if (kind != WindowButtonDown || button != 0 || shown->page != PageLook) return;
+    if (kind != WindowButtonDown || button != 0 || pageInSight() != PageLook) return;
     for (int index = 0; index < BACKDROP_COUNT; index++) {
         if (!isEmpty(intersection(swatchFrame(index), (Rectangle){ x, y, 1, 1 }))) changeNumber("backdrop", index);
     }
@@ -214,7 +472,8 @@ static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, in
 // The volume follows the held pointer, and is set and heard when that lets go.
 static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     chooseBackdrop(shown, kind, x, y, button);
-    if (kind == WindowButtonDown && button == 0 && shown->page == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageRadio) chooseNetwork(x, y);
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
     if (!isSettingVolume || kind == WindowPointerLeft) return;
     int volume = ((x - CHOICES_LEFT) * 100 + VOLUME_WIDTH / 2) / VOLUME_WIDTH;
     shownVolume = x < CHOICES_LEFT ? 0 : volume > 100 ? 100 : volume;
@@ -229,6 +488,7 @@ static void chooseBeep(Window *shown, Button *button) { changeNumber("beep", but
 static void switchSound(Window *shown, Button *button) { changeNumber(soundKinds[button->tag].name, !button->isOn); }
 
 static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
+    if (pageInSight() == PageRadio && useRadioKey(usage, modifiers)) return;
     if (usage == 0x4F) showPage(shown, shown->page + 1);
     if (usage == 0x50) showPage(shown, shown->page - 1);
 }
@@ -312,7 +572,7 @@ static int compareNames(const void *left, const void *right) { return strcmp(lef
 
 static Button *addControl(int page, enum ButtonKind kind, int x, int y, int width, const char *label, int tag, void (*action)(Window *shown, Button *button)) {
     Button *button = addButton(window, x, y, width, 28, label, action);
-    button->page = page;
+    button->page = tabOf(page);
     button->kind = kind;
     button->tag = tag;
     return button;
@@ -328,33 +588,47 @@ int main(void) {
         if (entry->d_type == X51KindFile && strcmp(entry->d_name, "Files") != 0 && strlen(entry->d_name) < sizeof names[0]) strlcpy(names[startCount++], entry->d_name, sizeof names[0]);
     }
     if (directory) closedir(directory);
+    hasRadio = x51ControlNetwork(X51NetworkGetRadio, (uintptr_t)&radio) == 0;
+    if (hasRadio) { windowWidth = 660; columnWidth = 198; columnSpacing = 211; }
     if (startCount) qsort(names, (size_t)startCount, sizeof names[0], compareNames);
     for (int index = 0; index < BACKDROP_COUNT; index++) {
-        swatches[index] = createSurface(COLUMN_WIDTH, SWATCH_HEIGHT, 4);
+        swatches[index] = createSurface(columnWidth, SWATCH_HEIGHT, 4);
         if (!swatches[index].memory) { fprintf(stderr, "Settings: out of memory\n"); return 1; }
         drawBackdrop(&swatches[index], index);
     }
     finishDrawing();
     emblem = loadIcon("X51");
-    window = createWindow("Settings", WINDOW_WIDTH, WINDOW_HEIGHT, 0);
+    window = createWindow("Settings", windowWidth, WINDOW_HEIGHT, 0);
     rememberWindow(window, "");
     window->x = 280;
     window->y = 90;
     window->draw = drawSettings;
     window->pointerEvent = followPointer;
     window->keyPressed = turnPage;
-    addTabs(window, pageNames, PageAbout);
+    window->scrolled = scrollNetworks;
+    window->focusChanged = redrawWindow;
+    const char *tabs[PageAbout];
+    for (int page = PageLook; page <= PageAbout; page++) if (page != PageRadio || hasRadio) tabs[tabOf(page) - 1] = pageNames[page - 1];
+    addTabs(window, tabs, tabOf(PageAbout));
     largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
     for (int index = 0; index < 4; index++) nameButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 338, 92, nameLabels[index], index - 1, chooseNameSize);
     for (int index = 0; index < 3; index++) widthButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 372, 92, widthLabels[index], index, chooseNameWidth);
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
-    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * COLUMN_SPACING, BEEP_TOP + index / 3 * 36, COLUMN_WIDTH, beepName(index), index, chooseBeep);
+    for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * columnSpacing, BEEP_TOP + index / 3 * 36, columnWidth, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);
     remembering = addControl(PageStartup, ButtonSwitch, MARGIN, REMEMBER_TOP, 400, "Remember the desktop", 0, switchRemembering);
     for (int index = 0; index < startCount; index++) {
-        startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * COLUMN_SPACING, GRID_TOP + index / 3 * 38, COLUMN_WIDTH, names[index], index, switchStart);
+        startSwitches[index] = addControl(PageStartup, ButtonSwitch, MARGIN + index % 3 * columnSpacing, GRID_TOP + index / 3 * 38, columnWidth, names[index], index, switchStart);
+    }
+    if (hasRadio) {
+        lookButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 110, 58, 110, "Look Again", 0, lookAgain);
+        leaveButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 206, 58, 90, "Leave", 0, leaveNetwork);
+        joinButton = addControl(PageRadio, ButtonPush, windowWidth - MARGIN - 100, PASSWORD_TOP, 100, "Join", 0, joinNetwork);
+        showButton = addControl(PageRadio, ButtonSwitch, windowWidth - MARGIN - 212, PASSWORD_TOP, 100, "Show", 0, showPassword);
+        updateRadio();
+        repeatEvery(500, tendRadio);
     }
     x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes);
     struct X51DisplayInformation display = readDisplay();
@@ -362,7 +636,7 @@ int main(void) {
     for (uint32_t index = 0; index < sizes.count; index++) {
         char label[32];
         snprintf(label, sizeof label, "%u x %u%s", sizes.sizes[index].width, sizes.sizes[index].height, sizes.sizes[index].scale == 2 ? " (2x)" : "");
-        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * COLUMN_SPACING, GRID_TOP + (int)index / 3 * 38, COLUMN_WIDTH, label, (int)index, chooseSize);
+        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * columnSpacing, GRID_TOP + (int)index / 3 * 38, columnWidth, label, (int)index, chooseSize);
     }
     watchDisplay(takeDisplay);
     readMachine();

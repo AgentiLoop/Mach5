@@ -335,6 +335,87 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse((first + second).contains("panic"), first + second)
     }
 
+    /// The same by the mouse and the keyboard, on the Wi-Fi tab Settings has there.
+    func testANetworkIsJoinedInSettings() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench"), control = folder.appendingPathComponent("control").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        for end in [".in", ".out"] { XCTAssertEqual(mkfifo(control + end, 0o600), 0) }
+        let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "stdio", "-monitor", "none", "-qmp", "pipe:\(control)", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-nic", "user", "-device", "usb-tablet,bus=usb-bus.0", "-device", "usb-kbd,bus=usb-bus.1"]
+        process.standardInput = input; process.standardOutput = output; process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+        func waitFor(_ wanted: String, from start: Int) throws -> String {
+            let limit = Date(timeIntervalSinceNow: 30)
+            while Date() < limit {
+                let part = String(lock.withLock { text }.dropFirst(start))
+                if part.contains(wanted) { return part }
+                usleep(20_000)
+            }
+            throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+        }
+        func ask(_ command: String) throws -> String {
+            let start = lock.withLock { text.count }
+            input.fileHandleForWriting.write(Data((command + "; echo fin''ished\n").utf8))
+            return try waitFor("finished\n", from: start)
+        }
+        /// Asks until the answer has this in it, or for 15 seconds.
+        func answer(to command: String, has wanted: String) throws -> Bool {
+            for _ in 0..<60 {
+                if try ask(command).contains(wanted) { return true }
+                usleep(250_000)
+            }
+            return false
+        }
+        _ = try waitFor("# ", from: 0)
+        let events = try XCTUnwrap(FileHandle(forUpdatingAtPath: control + ".in"))
+        func send(_ line: String) { events.write(Data((line + "\n").utf8)); usleep(100_000) }
+        func sendInput(_ list: String) { send(#"{"execute":"input-send-event","arguments":{"events":[\#(list)]}}"#) }
+        func click(_ x: Int, _ y: Int) {
+            sendInput(#"{"type":"abs","data":{"axis":"x","value":\#((x * 32767 + 640) / 1279)}},{"type":"abs","data":{"axis":"y","value":\#((y * 32767 + 400) / 799)}}"#)
+            for isDown in [true, false] { sendInput(#"{"type":"btn","data":{"down":\#(isDown),"button":"left"}}"#) }
+            usleep(300_000)
+        }
+        func press(_ keys: String) {
+            for key in keys.split(separator: " ") { send(#"{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"\#(key)"}],"hold-time":30}}"#) }
+        }
+        send(#"{"execute":"qmp_capabilities"}"#)
+        XCTAssertTrue(try answer(to: "windows", has: " Terminal\n"))
+        sleep(3)
+        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        XCTAssertTrue(try answer(to: "windows", has: " 660x446   Settings\n"))
+        // The tab, on which X51 looks around by itself, and the strongest network.
+        click(280 + 430, 90 + 56)
+        XCTAssertTrue(try answer(to: "wifi", has: "In no network."))
+        sleep(2)
+        click(280 + 200, 90 + 159)
+        press("w r o n g spc h o r s e ret")
+        sleep(2)
+        XCTAssertTrue(try ask("wifi").contains("In no network."))
+        press(Array(repeating: "backspace", count: 11).joined(separator: " ") + " c o r r e c t spc h o r s e")
+        click(280 + 590, 90 + 414)
+        XCTAssertTrue(try answer(to: "wifi", has: "In the network Bench."))
+        XCTAssertTrue(try ask("network wait; ping -c 1 10.0.2.2").contains("1 of 1 answered"))
+        // Another one that does not work out: the first is there again. Then the open one.
+        XCTAssertTrue(try ask("echo wrong > /Home/w; wifi join Nowhere < /Home/w; echo").contains("wifi: "))
+        XCTAssertTrue(try answer(to: "wifi", has: "In the network Bench."))
+        press("down ret")
+        XCTAssertTrue(try answer(to: "wifi", has: "In the network Open."))
+        click(280 + 479, 90 + 104)
+        XCTAssertTrue(try answer(to: "wifi", has: "In no network."))
+        XCTAssertFalse(try ask("ls /Home/.desktop").contains("Wireless"))
+        XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
     /// The Pi's own drivers, which are loaded when X51 starts, and one that X51 compiles there: with an
     /// interrupt, a task, and programs that wait for it.
     func testLoadedDriversWork() throws {

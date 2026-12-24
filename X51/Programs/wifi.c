@@ -77,22 +77,6 @@ static int keep(const struct X51RadioNetwork *network) {
     return isWritten && rename(KEPT ".new", KEPT) == 0 ? 0 : -1;
 }
 
-static int join(struct X51RadioNetwork *network) {
-    struct X51Radio radio;
-    int status = x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)network);
-    for (int waited = 0; status == 0 && waited < PATIENCE_SECONDS * 5; waited++) {
-        status = readRadio(&radio);
-        if (status < 0 || radio.state == X51RadioJoined) break;
-        if (radio.error) status = -(int)radio.error;
-        else usleep(200000);
-    }
-    if (status == 0 && radio.state != X51RadioJoined) status = -X51ErrorTimedOut;
-    if (status < 0) { x51ControlNetwork(X51NetworkLeaveRadio, 0); return fail(status); }
-    printf("In the network %s.\n", network->name);
-    if (keep(network) < 0) fprintf(stderr, "wifi: it could not be kept for the next start\n");
-    return 0;
-}
-
 // Joins the one that was kept, and does not wait for it.
 static int start(void) {
     struct X51RadioNetwork network;
@@ -110,6 +94,26 @@ static int start(void) {
     strlcpy(network.name, text, sizeof network.name);
     strlcpy(network.password, password, sizeof network.password);
     return x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)&network) < 0;
+}
+
+static int join(struct X51RadioNetwork *network) {
+    struct X51Radio radio;
+    int status = x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)network);
+    for (int waited = 0; status == 0 && waited < PATIENCE_SECONDS * 5; waited++) {
+        status = readRadio(&radio);
+        if (status < 0 || radio.state == X51RadioJoined) break;
+        if (radio.error) status = -(int)radio.error;
+        else usleep(200000);
+    }
+    if (status == 0 && radio.state != X51RadioJoined) status = -X51ErrorTimedOut;
+    if (status < 0) {               // back to the one before, if there is one
+        x51ControlNetwork(X51NetworkLeaveRadio, 0);
+        start();
+        return fail(status);
+    }
+    printf("In the network %s.\n", network->name);
+    if (keep(network) < 0) fprintf(stderr, "wifi: it could not be kept for the next start\n");
+    return 0;
 }
 
 int main(int count, char **arguments) {
