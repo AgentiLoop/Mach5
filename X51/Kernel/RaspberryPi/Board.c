@@ -161,6 +161,16 @@ void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtSta
 
 void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
 
+void readSerialNumber(uint32_t serial[2]) {
+    static uint32_t known[2];
+    static int isAsked;
+    if (!isAsked) {
+        isAsked = 1;
+        if (askBoardFirmware(0x00010004, known, 2) < 0) known[0] = known[1] = 0;
+    }
+    memcpy(serial, known, sizeof known);
+}
+
 // MARK: - Random numbers
 
 #ifdef RANDOM_ADDRESS
@@ -252,7 +262,14 @@ void readCableAddress(uint8_t address[6]) {
     if (!own[0] && !own[5]) {
         uint32_t values[2] = { 0, 0 };
         if (askBoardFirmware(0x00010003, values, 2) == 0) memcpy(own, values, 6);
-        if (!own[0] && !own[5]) memcpy(own, ofNobody, 6);
+        // The Pi 5's firmware does not tell. Then it is one that is given out locally (02), made of the serial number;
+        // the last is even, since the Wi-Fi's is the next.
+        if (!own[0] && !own[5]) {
+            readSerialNumber(values);
+            uint64_t mixed = ((uint64_t)values[1] << 32 | values[0]) * 0x9E3779B97F4A7C15u;
+            if (values[0] | values[1]) { own[0] = 2; for (int index = 1; index < 6; index++) own[index] = (uint8_t)(mixed >> (64 - 8 * index)); own[5] &= 0xFE; }
+            else memcpy(own, ofNobody, 6);
+        }
     }
     memcpy(address, own, 6);
 }

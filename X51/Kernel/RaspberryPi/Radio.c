@@ -242,8 +242,13 @@ static int loadProgram(void) {
     }
     if (status >= 0) {
         uint32_t count = condense(buffer, length);
-        count += (uint32_t)formatText((char *)buffer + count, 32, "macaddr=%x%x:%x%x:%x%x:%x%x:%x%x:%x%x", ownAddress[0] >> 4, ownAddress[0] & 15, ownAddress[1] >> 4, ownAddress[1] & 15,
-                                      ownAddress[2] >> 4, ownAddress[2] & 15, ownAddress[3] >> 4, ownAddress[3] & 15, ownAddress[4] >> 4, ownAddress[4] & 15, ownAddress[5] >> 4, ownAddress[5] & 15) + 1;
+        memcpy(buffer + count, "macaddr=", 8);
+        count += 8;
+        for (int index = 0; index < 6; index++) {
+            buffer[count++] = (uint8_t)"0123456789abcdef"[ownAddress[index] >> 4];
+            buffer[count++] = (uint8_t)"0123456789abcdef"[ownAddress[index] & 15];
+            buffer[count++] = index < 5 ? ':' : 0;
+        }
         buffer[count++] = 0;
         while (count & 3) buffer[count++] = 0;
         // At the very end of its memory, and behind them how many words they are, twice.

@@ -330,6 +330,11 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(first.contains("wifi: the password is not right"), first)
         XCTAssertTrue(first.contains("\nIn the network Bench.\n") && first.contains("\nWi-Fi        "), first)
         XCTAssertTrue(first.contains("\nthe same\n") && first.contains("\n-rw------- "), first)
+        XCTAssertTrue(first.contains("\nWi-Fi        02:58:35:31:00:02\n"), "the chip has another address:\n" + first)
+        // The volume does not hold the password anywhere, but for the file it was typed into here.
+        let whole = try Data(contentsOf: card, options: .alwaysMapped)
+        XCTAssertNil(whole.range(of: Data("Bench\ncorrect horse".utf8)))
+        XCTAssertNil(whole.range(of: Data("Bench".utf8) + Data(count: 31) + Data("correct horse".utf8)))
         let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; wifi leave; sleep 1; wifi; shutdown\n")
         XCTAssertTrue(second.contains("\nIn the network Bench.\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
         XCTAssertFalse((first + second).contains("panic"), first + second)
@@ -405,6 +410,7 @@ final class RaspberryPiTests: DesktopTestCase {
         click(280 + 590, 90 + 414)
         XCTAssertTrue(try answer(to: "wifi", has: "In the network Bench."))
         XCTAssertTrue(try ask("network wait; ping -c 1 10.0.2.2").contains("1 of 1 answered"))
+        XCTAssertTrue(try answer(to: "ls /Home/.desktop", has: "Wireless"))      // kept, a moment after it was joined
         // Another one that does not work out: the first is there again. Then the open one.
         XCTAssertTrue(try ask("echo wrong > /Home/w; wifi join Nowhere < /Home/w; echo").contains("wifi: "))
         XCTAssertTrue(try answer(to: "wifi", has: "In the network Bench."))

@@ -1,5 +1,6 @@
 // wifi: the networks in the air, and which of them X51 is in. The one that was joined last is kept, with its
-// password, in /Home/.desktop/Wireless, and joined again when X51 starts (init runs `wifi start`). In the Mach5
+// password, in /Home/.desktop/Wireless, sealed with a key made of this computer's serial number, which is not
+// on the card: whoever only has the card or a copy of it cannot read it. It is joined again when X51 starts (init runs `wifi start`). In the Mach5
 // it is the Mac's Wi-Fi, and the Mac remembers its networks itself.
 #include <fcntl.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "X51.h"
+#include "../Library/Cryptography.h"
 
 #define KEPT "/Home/.desktop/Wireless"
 #define PATIENCE_SECONDS 45
@@ -70,35 +72,56 @@ static void readLine(const char *question, char *line, int capacity) {
     if (isTerminal) { x51SetTerminalSettings(0, &usual); write(2, "\n", 1); }
 }
 
+// What is in the file: a mark, a number that is used once, the sealed network, and the seal's tag.
+typedef struct { uint8_t mark[4], nonce[12]; struct X51RadioNetwork network; uint8_t tag[16]; } KeptNetwork;
+static const uint8_t keptMark[4] = { 1, 'W', 'i', '1' };
+
+static void makeKey(uint8_t key[32]) {
+    struct X51SystemInformation system;
+    memset(&system, 0, sizeof system);
+    x51SystemInformation(&system);
+    authenticate(Hash256, (const uint8_t *)system.serialNumber, sizeof system.serialNumber, "X51 Wi-Fi", 9, key);
+}
+
 static int keep(const struct X51RadioNetwork *network) {
+    KeptNetwork kept = { .network = *network };
+    uint8_t key[32];
     if (mkdir("/Home/.desktop", 0755) == 0 && getuid() == 0) chown("/Home/.desktop", DESKTOP_USER, DESKTOP_USER);     // before the first desktop
-    char text[sizeof *network + 4];
-    int length = snprintf(text, sizeof text, "%s\n%s\n", network->name, network->password), file = open(KEPT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    memcpy(kept.mark, keptMark, sizeof kept.mark);
+    makeKey(key);
+    // Another number every time, also where there is no source of random ones.
+    struct { uint8_t random[32]; struct X51Clock clock; int process; } parts;
+    uint8_t mixed[32];
+    memset(&parts, 0, sizeof parts);
+    x51Random(parts.random, sizeof parts.random);
+    x51ReadClock(&parts.clock);
+    parts.process = getpid();
+    authenticate(Hash256, key, sizeof key, &parts, sizeof parts, mixed);
+    memcpy(kept.nonce, mixed, sizeof kept.nonce);
+    seal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.network, sizeof kept.network, kept.tag);
+    int file = open(KEPT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (file < 0) return -1;
-    int isWritten = write(file, text, (size_t)length) == length;
+    int isWritten = write(file, &kept, sizeof kept) == (int)sizeof kept;
     close(file);
     return isWritten && rename(KEPT ".new", KEPT) == 0 ? 0 : -1;
 }
 
 // Joins the one that was kept, and does not wait for it.
 static int start(void) {
-    struct X51RadioNetwork network;
+    KeptNetwork kept;
     struct X51Radio radio;
+    uint8_t key[32];
     if (readRadio(&radio) < 0 || radio.isRemembered) return 0;
-    char text[sizeof network + 4];
-    int file = open(KEPT, O_RDONLY), length = file < 0 ? -1 : (int)read(file, text, sizeof text - 1);
+    int file = open(KEPT, O_RDONLY), length = file < 0 ? -1 : (int)read(file, &kept, sizeof kept);
     if (file >= 0) close(file);
-    if (length <= 0) return 0;
-    text[length] = 0;
-    memset(&network, 0, sizeof network);
-    char *end = strchr(text, '\n');
-    if (!end) return 1;
-    *end = 0;
-    char *password = end + 1;
-    password[strcspn(password, "\n")] = 0;
-    strlcpy(network.name, text, sizeof network.name);
-    strlcpy(network.password, password, sizeof network.password);
-    return x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)&network) < 0;
+    if (length < 0) return 0;
+    makeKey(key);
+    if (length != (int)sizeof kept || memcmp(kept.mark, keptMark, sizeof kept.mark) != 0
+        || !unseal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.network, sizeof kept.network, kept.tag)) {
+        fprintf(stderr, "wifi: the network that was kept is another computer's; join it again\n");
+        return 1;
+    }
+    return x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)&kept.network) < 0;
 }
 
 static int join(struct X51RadioNetwork *network) {

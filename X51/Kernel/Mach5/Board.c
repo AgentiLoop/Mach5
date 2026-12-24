@@ -14,6 +14,7 @@ uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTO
 int32_t clockOffset(void) { return (int32_t)readBoardRegister(KEYSTONE_BASE, KEYSTONE_CLOCK_OFFSET); }
 int readRandomWord(uint32_t *word) { *word = readBoardRegister(KEYSTONE_BASE, KEYSTONE_RANDOM); return 1; }
 void noteTime(uint32_t seconds) { (void)seconds; }
+void readSerialNumber(uint32_t serial[2]) { serial[0] = serial[1] = 0; }
 void setWallClock(uint32_t seconds) { (void)seconds; }
 int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context) { (void)number; (void)handler; (void)context; return -X51ErrorNotSupported; }
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }

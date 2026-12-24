@@ -25,6 +25,7 @@ static uint32_t firstAnswer, answerCount, answerPlace;
 static uint8_t taken[2048], number, sentNumber;
 static uint32_t takenCount;
 static char password[65];
+static uint8_t givenAddress[6];
 static uint32_t wsec, supplicant, wpa;
 
 int startRadioBus(void) {
@@ -95,7 +96,7 @@ static void obey(uint8_t *message) {
         else if (strcmp(name, "sup_wpa") == 0) supplicant = word;
         else if (strcmp(name, "wpa_auth") == 0) wpa = word;
         else if (strcmp(name, "ver") == 0) copyText((char *)message + 16, "a chip that is only made up\n", 64);
-        else if (strcmp(name, "cur_etheraddr") == 0) readCableAddress(message + 16);
+        else if (strcmp(name, "cur_etheraddr") == 0) memcpy(message + 16, givenAddress, 6);
         else if (strcmp(name, "escan") == 0) { put(0, message, 16, message + 16, length); tellFound("Bench", -61, 1, 11); tellFound("Open", -70, 0, 6); tellFound("Bench", -48, 1, 1); tell(69, 0, 0, 0, NULL, 0); return; }
         else if (strcmp(name, "clmload") && strcmp(name, "bus:txglom") && strcmp(name, "roam_off") && strcmp(name, "event_msgs")) head[3] = (uint32_t)-23;
     }
@@ -122,6 +123,13 @@ static void takeSent(const uint8_t *bytes, uint32_t count) {
 static void beginProgram(void) {
     uint32_t check = *(uint32_t *)(memory + MEMORY_BYTES - 4), words = check & 0xFFFF;
     if ((check >> 16 ^ words) != 0xFFFF || beginning != *(uint32_t *)memory || memcmp(memory + MEMORY_BYTES - 4 - words * 4, "NVRAM", 5) != 0) panic("the bench's radio was given a damaged program");
+    const char *address = (const char *)memory + MEMORY_BYTES - 4 - words * 4;
+    while (*address && memcmp(address, "macaddr=", 8) != 0) address += strlen(address) + 1;
+    for (int index = 0; index < 12; index++) {
+        char letter = address[8 + index / 2 * 3 + index % 2];
+        givenAddress[index / 2] = (uint8_t)(givenAddress[index / 2] << 4 | (letter >= 'a' ? letter - 'a' + 10 : letter - '0'));
+    }
+    if (strlen(address) != 25) panic("the bench's radio was given a damaged address");
     isRunning = 1;
 }
 

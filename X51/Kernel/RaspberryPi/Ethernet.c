@@ -305,7 +305,12 @@ static int startController(void) {
     writeDevice(RECEIVE_STATUS, ~0u);
     writeDevice(RECEIVE_EARLY, 0);
     uint32_t width = readDevice(DESIGN_1) >> 25 & 7;
-    writeDevice(NETWORK_SETTINGS, SETTING_1536_BYTES | SETTING_NO_CHECKSUM | SETTING_CHIP_CLOCK | SETTING_BUS_WIDTH(width == 4 ? 2u : width == 2 ? 1u : 0u));
+#if defined HAS_RADIO && !defined RADIO_ADDRESS
+    uint32_t all = 1u << 4;                 // the made-up Wi-Fi is behind it too, with an address of its own
+#else
+    uint32_t all = 0;
+#endif
+    writeDevice(NETWORK_SETTINGS, all | SETTING_1536_BYTES | SETTING_NO_CHECKSUM | SETTING_CHIP_CLOCK | SETTING_BUS_WIDTH(width == 4 ? 2u : width == 2 ? 1u : 0u));
     writeDevice(MEMORY_SETTINGS, MEMORY_BURSTS | MEMORY_ALL_BUFFERS | BUFFER_BYTES / 64 << 16 | MEMORY_DROP_WHEN_FULL | MEMORY_WIDE_ADDRESSES);
 #ifdef RP1_ADDRESS
     writeDevice(BUS_PIPES, 0x10808);        // the device tree's: 8 reads and 8 writes under way

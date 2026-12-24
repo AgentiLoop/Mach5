@@ -18,7 +18,7 @@ mkdir -p $here/X51/Build
 if [[ ! -x $tool || $here/X51/Tools/remote.c -nt $tool || $here/X51/Library/Remote.h -nt $tool || $here/X51/Library/Cryptography.c -nt $tool ]]; then
     /usr/bin/clang -O2 -o $tool $here/X51/Tools/remote.c $here/X51/Library/Cryptography.c
 fi
-answers() { /usr/bin/nc -z -G 1 $1 $port > /dev/null 2>&1; }
+answers() { /usr/bin/nc -z -G 4 $1 $port > /dev/null 2>&1; }
 if [[ -z $address ]]; then
     [[ ! -f $folder/address ]] || address=$(<$folder/address)
     if [[ -z $address ]] || ! answers $address; then
