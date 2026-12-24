@@ -4,6 +4,9 @@
 //
 //   driver load gpu.driver; cat /dev/gpu
 //
+// /dev/gpujob draws what Tools/gpushaders.c on the Mac has prepared: all of it is written there, and then its first
+// page and the results are read. The GPU can only reach what was written, wherever its commands point.
+//
 // Commands and registers are those of Mesa's description of the hardware (src/broadcom, MIT licence).
 #include "Driver.h"
 
@@ -430,11 +433,23 @@ static int switchOn(void) {
     return !errorCount;
 }
 
-// It stays on, and rests. Only one that hangs is stopped, since the memory it may still write to is given back.
-static void leave(int isHanging) {
+// It stays on, and rests. One that hangs is reset, since the memory it may still write to is given back; right after
+// that it wakes up again.
+static void leave(int hangs) {
     if (!isOn) return;
     writeRegister(CORE_CAUSES_HIDE, ~0u);
-    if (isHanging) { changePower(POWER_RESET, POWER_NOT_RESET, 0); say("it hangs and was stopped: restart the Pi before the next try\n"); }
+    if (hangs) {
+        writeRegister(MAP_CONTROL, 0);
+        changePower(POWER_RESET, POWER_NOT_RESET, 0);
+        waitMicroseconds(10);
+        changePower(POWER_RESET, 0, POWER_NOT_RESET);
+        waitMicroseconds(10);
+        writeRegister(SLEEP + 0x400, 1u << 29);
+        int isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
+        writeRegister(SLEEP, 4);
+        waitMicroseconds(100);
+        say("it hung and was reset: awake %d, %x %x, version %x\n", isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP), readRegister(HUB_IDENTITY(1)));
+    }
     isOn = 0;
 }
 
@@ -444,12 +459,6 @@ static void map(uint32_t address, const void *memory, uint32_t byteCount) {
 }
 
 static int startMap(void) {
-    memset(table, 0, TABLE_BYTES);
-    map(LIST_ADDRESS, list, LIST_BYTES);
-    map(SHAPES_ADDRESS, shapes, PAGE_BYTES);
-    map(STATES_ADDRESS, states, STATES_BYTES);
-    map(TILES_ADDRESS, tiles, TILES_BYTES);
-    map(PICTURE_ADDRESS, picture, PICTURE_BYTES);
     settleMemory(table, TABLE_BYTES);
     writeRegister(MAP_TABLE, (uint32_t)(physicalAddress(table) / PAGE_BYTES));
     writeRegister(MAP_CONTROL, MAP_SETTINGS);
@@ -609,6 +618,12 @@ static void test(void) {
         settleMemory(tiles, TILES_BYTES);
         settleMemory(states, STATES_BYTES);
         settleMemory(faultPage, PAGE_BYTES);
+        memset(table, 0, TABLE_BYTES);
+        map(LIST_ADDRESS, list, LIST_BYTES);
+        map(SHAPES_ADDRESS, shapes, PAGE_BYTES);
+        map(STATES_ADDRESS, states, STATES_BYTES);
+        map(TILES_ADDRESS, tiles, TILES_BYTES);
+        map(PICTURE_ADDRESS, picture, PICTURE_BYTES);
         if (switchOn() && startMap()) {
             while (right < ROUNDS && fill(colors[right])) right++;
             if (right == ROUNDS) isTriangleRight = drawTriangle();
@@ -637,5 +652,105 @@ static int readGpu(void *context, DeviceRequest *request) {
 
 static const DeviceCalls calls = { .read = readGpu };
 
-int startDriver(void) { return publishDevice("gpu", 0666, &calls, NULL); }
-int stopDriver(void) { return isTesting ? -X51ErrorBusy : 0; }
+// MARK: - Jobs. The first page says what is to be drawn, and how it went is written there.
+
+#define ARENA_BYTES             (16u << 20)
+#define ARENA_ADDRESS           0x00100000u     // the page is there, and what was written behind it
+#define JOB_MARK                0x4A555047u
+#define JOB_LIMIT               100u
+
+typedef struct { uint32_t sortStart, sortEnd, tiles, tilesBytes, states, listStart, listEnd, status, microseconds, unused[1]; } Drawing;     // status: 1 done, 2 not sorted, 3 not drawn
+typedef struct { uint32_t mark, count, results, resultBytes, version, errors, unused[2]; Drawing drawings[JOB_LIMIT]; } Job;
+
+static uint8_t *arena;
+static uint32_t arenaBytes;
+
+static void draw(Drawing *drawing) {
+    uint64_t start = uptimeMicroseconds();
+    writeRegister(CORE_CAUSES_HIDE, ~0u);
+    writeRegister(CORE_CAUSES_CLEAR, ~0u);
+    writeRegister(HUB_CAUSES_CLEAR, ~0u);
+    forgetCaches();
+    if (drawing->sortEnd > drawing->sortStart) {
+        writeRegister(SORT_MORE_BYTES, 0);
+        writeRegister(SORT_TILES, drawing->tiles);
+        writeRegister(SORT_TILES_BYTES, drawing->tilesBytes);
+        writeRegister(SORT_STATES, drawing->states | 2);
+        writeRegister(SORT_START, drawing->sortStart);
+        writeRegister(SORT_END, drawing->sortEnd);
+        if (!waitFor(CORE_CAUSES, CAUSE_SORTING_DONE, CAUSE_SORTING_DONE, 500)) { drawing->status = 2; return; }
+        forgetCaches();
+    }
+    writeRegister(LIST_START, drawing->listStart);
+    writeRegister(LIST_END, drawing->listEnd);
+    drawing->status = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 1000) ? 1 : 3;
+    drawing->microseconds = (uint32_t)(uptimeMicroseconds() - start);
+}
+
+static void runJob(void) {
+    Job *job = (Job *)arena;
+    length = errorCount = 0;
+    isHanging = 0;
+    if (job->mark != JOB_MARK || job->count > JOB_LIMIT || !isBoard("Raspberry Pi 5")) return;
+    table = allocate(TABLE_BYTES);
+    faultPage = allocate(PAGE_BYTES);
+    if (table && faultPage) {
+        settleMemory(faultPage, PAGE_BYTES);
+        settleMemory(arena, ARENA_BYTES);
+        map(ARENA_ADDRESS + PAGE_BYTES, arena + PAGE_BYTES, ARENA_BYTES - PAGE_BYTES);
+        if (switchOn() && startMap()) for (uint32_t index = 0; index < job->count && !isHanging; index++) {
+            Drawing drawing = job->drawings[index];
+            draw(&drawing);
+            job->drawings[index] = drawing;
+            if (drawing.status != 1) { isHanging = 1; say("drawing %u: status %u\n", index, drawing.status); listLength = 0; tellTrouble(); say("sorting: at %x of %x\n", readRegister(SORT_PLACE), drawing.sortEnd); }
+        }
+        job->version = readRegister(HUB_IDENTITY(1));
+        leave(isHanging);
+        settleMemory(arena + PAGE_BYTES, ARENA_BYTES - PAGE_BYTES);
+        job->errors = errorCount;
+    }
+    if (table) release(table, TABLE_BYTES);
+    if (faultPage) release(faultPage, PAGE_BYTES);
+    table = NULL;
+}
+
+static int writeJob(void *context, DeviceRequest *request) {
+    if (isTesting) return -X51ErrorBusy;
+    if (!arena && !(arena = allocate(ARENA_BYTES))) return -X51ErrorOutOfMemory;
+    if (*request->position == 0) memset(arena, 0, ARENA_BYTES);
+    if (request->byteCount > ARENA_BYTES - *request->position) return -X51ErrorNoSpace;
+    memcpy(arena + *request->position, request->bytes, request->byteCount);
+    *request->position += request->byteCount;
+    arenaBytes = *request->position;
+    return (int)request->byteCount;
+}
+
+static int readJob(void *context, DeviceRequest *request) {
+    const Job *job = (const Job *)arena;
+    if (!arena || arenaBytes < PAGE_BYTES) return -X51ErrorInvalid;
+    if (*request->position == 0) {
+        if (isTesting) return -X51ErrorBusy;
+        isTesting = 1;
+        runJob();
+        isTesting = 0;
+    }
+    if (job->results < ARENA_ADDRESS || job->results - ARENA_ADDRESS > ARENA_BYTES || job->resultBytes > ARENA_BYTES - (job->results - ARENA_ADDRESS)) return -X51ErrorInvalid;
+    uint32_t at = *request->position, isResult = at >= PAGE_BYTES, end = isResult ? PAGE_BYTES + job->resultBytes : PAGE_BYTES, count = end - at;
+    if (count > request->byteCount) count = request->byteCount;
+    memcpy(request->bytes, isResult ? arena + (job->results - ARENA_ADDRESS) + (at - PAGE_BYTES) : arena + at, count);
+    *request->position += count;
+    return (int)count;
+}
+
+static const DeviceCalls jobCalls = { .read = readJob, .write = writeJob };
+
+int startDriver(void) {
+    int status = publishDevice("gpu", 0666, &calls, NULL);
+    return status < 0 ? status : publishDevice("gpujob", 0600, &jobCalls, NULL);
+}
+int stopDriver(void) {
+    if (isTesting) return -X51ErrorBusy;
+    if (arena) release(arena, ARENA_BYTES);
+    arena = NULL;
+    return 0;
+}

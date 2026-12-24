@@ -1,0 +1,792 @@
+// From the steps of Shader.c to instructions of the VideoCore VII. Each of its processors does one instruction for 16
+// pixels (four squares) or corners at once, and an instruction has two halves: one that adds and one that multiplies.
+//
+// First every step becomes operations on registers without end (Op), then those get real registers, 32 or 64, then
+// neighbours that do not depend on each other share an instruction, and then the words are written. Which bits mean
+// what is known from Mesa's description of the hardware (src/broadcom/qpu, MIT licence).
+#include <stdlib.h>
+#include <string.h>
+#include "GpuCode.h"
+
+// MARK: - Operations
+
+typedef enum { // of the half that adds, and from Multiply on of the other
+    OpNothing, OpAddFloat, OpSubtractFloat, OpLeastFloat, OpMostFloat, OpCompareFloat, OpAdd, OpSubtract, OpLeast, OpMost, OpLeastUnsigned, OpMostUnsigned,
+    OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack,
+    OpInverse, OpInverseRoot, OpExponential, OpLogarithm, OpSine, OpReadCorner, OpWriteCorner,
+    OpRound, OpToNearest, OpTruncate, OpToWhole, OpFloor, OpToUnsigned, OpCeiling, OpAcross, OpDown, OpFromWhole, OpFromUnsigned,
+    OpMove, OpAbsolute, OpHalfLow, OpHalfHigh, OpPackHalves,
+    OpMultiply, OpMultiplyHigh, OpMultiplyLow, OpMoveToo, OpAddToo, OpSubtractToo,
+    // Not of either half:
+    OpLoad, OpVarying, OpBranch, OpLabel
+} Operation;
+
+enum { AnyOrder, Ascending, Descending };   // two operations are the same number and differ by which operand comes first
+
+// b: what stands where the second operand would be, if there is none; -1: there is one.
+static const struct { uint8_t code; int8_t b; uint8_t operands, order; } operations[] = {
+    [OpNothing] = { 187, 0, 0, 0 }, [OpAddFloat] = { 5, -1, 2, Ascending }, [OpSubtractFloat] = { 69, -1, 2, 0 }, [OpLeastFloat] = { 133, -1, 2, Ascending }, [OpMostFloat] = { 133, -1, 2, Descending },
+    [OpCompareFloat] = { 197, -1, 2, 0 }, [OpAdd] = { 56, -1, 2, 0 }, [OpSubtract] = { 60, -1, 2, 0 }, [OpLeast] = { 120, -1, 2, 0 }, [OpMost] = { 121, -1, 2, 0 },
+    [OpLeastUnsigned] = { 122, -1, 2, 0 }, [OpMostUnsigned] = { 123, -1, 2, 0 }, [OpLeft] = { 124, -1, 2, 0 }, [OpRight] = { 125, -1, 2, 0 }, [OpRightSigned] = { 126, -1, 2, 0 },
+    [OpAnd] = { 181, -1, 2, 0 }, [OpOr] = { 182, -1, 2, 0 }, [OpXor] = { 183, -1, 2, 0 }, [OpNot] = { 186, 0, 1, 0 }, [OpNegate] = { 186, 1, 1, 0 }, [OpSetMask] = { 186, 6, 1, 0 },
+    [OpPlaceX] = { 187, 32, 0, 0 }, [OpPlaceY] = { 187, 36, 0, 0 }, [OpIsBack] = { 187, 11, 0, 0 },
+    [OpInverse] = { 188, 32, 1, 0 }, [OpInverseRoot] = { 188, 33, 1, 0 }, [OpExponential] = { 188, 34, 1, 0 }, [OpLogarithm] = { 188, 35, 1, 0 }, [OpSine] = { 188, 36, 1, 0 },
+    [OpReadCorner] = { 188, 0, 1, 0 }, [OpWriteCorner] = { 190, -1, 2, 0 },
+    [OpRound] = { 245, 4, 1, 0 }, [OpToNearest] = { 245, 7, 1, 0 }, [OpTruncate] = { 245, 20, 1, 0 }, [OpToWhole] = { 245, 23, 1, 0 }, [OpFloor] = { 245, 36, 1, 0 },
+    [OpToUnsigned] = { 245, 39, 1, 0 }, [OpCeiling] = { 245, 52, 1, 0 }, [OpAcross] = { 246, 4, 1, 0 }, [OpDown] = { 246, 20, 1, 0 }, [OpFromWhole] = { 246, 32, 1, 0 }, [OpFromUnsigned] = { 246, 36, 1, 0 },
+    [OpMove] = { 249, 3, 1, 0 }, [OpAbsolute] = { 249, 0, 1, 0 }, [OpHalfLow] = { 249, 8, 1, 0 }, [OpHalfHigh] = { 249, 12, 1, 0 }, [OpPackHalves] = { 53, -1, 2, 0 },
+    [OpMultiply] = { 21, -1, 2, 0 }, [OpMultiplyHigh] = { 10, -1, 2, 0 }, [OpMultiplyLow] = { 3, -1, 2, 0 }, [OpMoveToo] = { 14, 3, 1, 0 }, [OpAddToo] = { 1, -1, 2, 0 }, [OpSubtractToo] = { 2, -1, 2, 0 }
+};
+static int isOfMultiplier(Operation op) { return op >= OpMultiply && op <= OpSubtractToo; }
+
+// What an operand or a result is: a register of the steps or one made here (0 and up), a real one, one of 48
+// small numbers that need no register, or a place results go to.
+#define NONE (-1)
+#define REAL(number) (-100 - (number))
+#define SMALL(number) (-200 - (number))
+#define TO_NOTHING (-306)           // these are -300 minus the hardware's number
+#define TO_TILE (-307)
+#define TO_TILE_AS_SAID (-308)      // and a number from outside says what comes
+#define IS_REAL(operand) ((operand) <= -100 && (operand) > -200)
+#define IS_SMALL(operand) ((operand) <= -200 && (operand) > -300)
+#define IS_PLACE(operand) ((operand) <= -300)
+
+enum When { Always, WhenSet, WhenNotSet };      // the flag of each lane
+enum Sets { SetsNothing, SetsIfZero, SetsIfNegative, SetsIfCarry };
+enum Jump { JumpIfNone, JumpIfAny };            // has its flag set
+typedef struct {
+    uint8_t op, when, sets, isFixed;            // isFixed: it stays where it is, and alone
+    int to, a, b;
+    int target;                                 // of a branch: which label; of a label: its number
+    GpuNumber number;                           // of OpLoad, and of what goes to TO_TILE_AS_SAID
+    int partner;                                // the one that shares its instruction, or NONE
+    int isTaken;                                // it is another one's partner
+} Op;
+
+static struct {
+    const Shader *shader;
+    Op *ops;
+    int count, room, registers, labels;
+    int flagsOf, flagsAreTurned;                // which register's truth is in the flags; NONE: another thing
+    int *spreadOf;                              // for each register of the steps: which one of `spread` it is, or -1
+    int isPixels, turns;
+    const char *problem;
+} g;
+
+static Op *add(Operation op, int to, int a, int b) {
+    static Op spare;
+    if (g.count == g.room) {
+        int room = g.room ? g.room * 2 : 1024;
+        Op *ops = realloc(g.ops, (size_t)room * sizeof *ops);
+        if (!ops) { g.problem = "there is no memory for it"; return &spare; }
+        g.ops = ops;
+        g.room = room;
+    }
+    Op *made = &g.ops[g.count++];
+    *made = (Op){ .op = (uint8_t)op, .to = to, .a = a, .b = b, .partner = NONE };
+    if (to >= 0 && to == g.flagsOf) g.flagsOf = NONE;
+    return made;
+}
+static int fresh(void) { return g.registers++; }
+static uint32_t bitsOf(float value) { Word word; word.f = value; return word.u; }
+
+static int loadNumber(enum GpuNumberKind kind, uint32_t value) {
+    int to = fresh();
+    add(OpLoad, to, NONE, NONE)->number = (GpuNumber){ kind, value };
+    return to;
+}
+static int smallNumber(uint32_t bits) { // which one of the 48, or -1
+    if (bits < 16) return (int)bits;
+    if (bits >= 0xFFFFFFF0u) return (int)(bits + 32);
+    if (!(bits & 0x7FFFFF) && bits >= 0x3B800000 && bits <= 0x43000000) return 32 + (int)((bits - 0x3B800000) >> 23);
+    return -1;
+}
+static int constant(uint32_t bits) {
+    int small = smallNumber(bits);
+    return small >= 0 ? SMALL(small) : loadNumber(GpuConstant, bits);
+}
+static int number(float value) { return constant(bitsOf(value)); }
+
+// An instruction has room for one small number.
+static int do2(Operation op, int to, int a, int b) {
+    if (IS_SMALL(a) && IS_SMALL(b)) { int moved = fresh(); add(OpMove, moved, a, NONE); a = moved; }
+    add(op, to, a, b);
+    return to;
+}
+static int do1(Operation op, int to, int a) { add(op, to, a, NONE); return to; }
+static int new2(Operation op, int a, int b) { return do2(op, fresh(), a, b); }
+static int new1(Operation op, int a) { return do1(op, fresh(), a); }
+
+// What a step's register holds. What is the same everywhere comes from outside each time.
+static int from(int which) {
+    int spread = g.spreadOf[which];
+    if (spread < 0) return which;
+    int same = g.shader->spread[spread].same;
+    return same < g.shader->sameCount - g.shader->beforeCount ? constant(g.shader->sameStart[same].u) : loadNumber(GpuSame, (uint32_t)same);
+}
+
+// MARK: - Truths, which are all bits or none, and the flags
+
+static void compare(Operation op, enum Sets sets, int a, int b) { do2(op, TO_NOTHING, a, b); g.ops[g.count - 1].sets = (uint8_t)sets; g.flagsOf = NONE; }
+static void makeTruth(int to, int isTurned) {
+    add(OpMove, to, SMALL(0), NONE);
+    add(OpMove, to, SMALL(31), NONE)->when = isTurned ? WhenNotSet : WhenSet;
+    g.flagsOf = to;
+    g.flagsAreTurned = isTurned;
+}
+static void needFlags(int truth) {
+    if (truth >= 0 && g.flagsOf == truth) return;
+    add(OpMove, TO_NOTHING, truth, NONE)->sets = SetsIfZero;
+    g.flagsOf = truth;
+    g.flagsAreTurned = 1;
+}
+static enum When whenTrue(void) { return g.flagsAreTurned ? WhenNotSet : WhenSet; }
+
+static void place(int label) { add(OpLabel, NONE, NONE, NONE)->target = label; g.flagsOf = NONE; }
+
+// MARK: - Mathematics
+
+static int multiply(int a, int b) { return new2(OpMultiply, a, b); }
+static int plus(int a, int b) { return new2(OpAddFloat, a, b); }
+static int minus(int a, int b) { return new2(OpSubtractFloat, a, b); }
+static int times(int a, float b) { return multiply(a, number(b)); }
+static int root(int x) { return new1(OpInverse, new1(OpInverseRoot, new2(OpMostFloat, x, SMALL(0)))); }
+static int logarithm2(int x) { return new2(OpMostFloat, new1(OpLogarithm, x), number(-1e30f)); }
+static int choose(int isTurned, int yes, int no) { // by the flags
+    int to = fresh();
+    add(OpMove, to, no, NONE);
+    add(OpMove, to, yes, NONE)->when = isTurned ? WhenNotSet : WhenSet;
+    return to;
+}
+
+static int wave(int x, int isCosine) { // the hardware's goes from a quarter turn back to one on
+    int turns = times(x, 0.318309886f);
+    if (isCosine) turns = plus(turns, number(0.5f));
+    int whole = new1(OpRound, turns), wave = new1(OpSine, minus(turns, whole));
+    return new2(OpXor, wave, new2(OpLeft, new1(OpToNearest, whole), SMALL(31)));
+}
+
+static int arcTangent2(int y, int x) { // as in ShaderRun.c
+    static const float parts[] = { 0.00286623f, -0.01616574f, 0.04290961f, -0.07528964f, 0.10656264f, -0.14208899f, 0.19993551f, -0.33333145f };
+    int wide = new1(OpAbsolute, x), high = new1(OpAbsolute, y), least = new2(OpLeastFloat, wide, high), most = new2(OpMostFloat, new2(OpMostFloat, wide, high), number(1e-37f));
+    int t = multiply(least, new1(OpInverse, most)), s = multiply(t, t), sum = number(parts[0]);
+    for (int index = 1; index < 8; index++) sum = plus(multiply(sum, s), number(parts[index]));
+    int angle = plus(t, multiply(multiply(t, s), sum)), other = minus(number(1.57079633f), angle);
+    compare(OpCompareFloat, SetsIfNegative, wide, high);
+    angle = choose(0, other, angle);
+    other = minus(number(3.14159265f), angle);
+    compare(OpCompareFloat, SetsIfNegative, x, SMALL(0));
+    angle = choose(0, other, angle);
+    return new2(OpXor, angle, new2(OpAnd, y, constant(0x80000000u)));
+}
+static int besideOne(int x) { return root(multiply(minus(SMALL(40), x), plus(x, SMALL(40)))); }     // the other side of a triangle whose longest is 1
+static int withinOne(int x) { return new2(OpLeastFloat, new2(OpMostFloat, x, number(-1)), SMALL(40)); }
+
+// a / b and what is left, for whole numbers without a sign: by estimates that are never too large.
+static void divide(int a, int b, int *quotient, int *rest) {
+    int inverse = times(new1(OpInverse, new1(OpFromUnsigned, b)), 0.9999990f), left = a, sum = SMALL(0);
+    for (int turn = 0; turn < 3; turn++) {
+        int part = new1(OpToUnsigned, multiply(new1(OpFromUnsigned, left), inverse)), product = fresh();
+        add(OpMultiplyHigh, TO_NOTHING, part, b);
+        add(OpMultiplyLow, product, part, b);
+        sum = turn ? new2(OpAdd, sum, part) : part;
+        left = new2(OpSubtract, left, product);
+    }
+    for (int turn = 0; turn < 2; turn++) {
+        int more = new2(OpAdd, sum, SMALL(1)), less = new2(OpSubtract, left, b);
+        compare(OpSubtract, SetsIfCarry, left, b);
+        int newSum = choose(1, more, sum), newLeft = fresh();
+        add(OpMove, newLeft, left, NONE);
+        add(OpMove, newLeft, less, NONE)->when = WhenNotSet;
+        sum = newSum;
+        left = newLeft;
+    }
+    // By nothing: 0.
+    add(OpMove, TO_NOTHING, b, NONE)->sets = SetsIfZero;
+    g.flagsOf = NONE;
+    add(OpMove, sum, SMALL(0), NONE)->when = WhenSet;
+    add(OpMove, left, SMALL(0), NONE)->when = WhenSet;
+    *quotient = sum;
+    *rest = left;
+}
+
+static void divideSigned(int to, int a, int b, int isRest) {
+    int quotient, rest, signA = new2(OpRightSigned, a, SMALL(31)), signB = new2(OpRightSigned, b, SMALL(31));      // all bits or none
+    divide(new2(OpSubtract, new2(OpXor, a, signA), signA), new2(OpSubtract, new2(OpXor, b, signB), signB), &quotient, &rest);
+    int sign = isRest ? signA : new2(OpXor, signA, signB);
+    do2(OpSubtract, to, new2(OpXor, isRest ? rest : quotient, sign), sign);
+}
+
+// MARK: - Steps
+
+static void translateStep(const Step *step) {
+    int to = step->to, a = 0, b = 0, c = 0, quotient, rest;
+    int count = step->doing >= DoAdd && step->doing <= DoCopy ? 1 : 0;
+    if (step->doing == DoUniformAt || step->doing == DoAcross || step->doing == DoDown || count) a = step->doing > DoChoose && step->doing != DoKeep && step->doing != DoCopy ? 0 : from(step->a);
+    switch (step->doing) {      // those with more than one
+    case DoMultiplyAdd: case DoChoose: c = from(step->c);   // and:
+    case DoAdd: case DoSubtract: case DoMultiply: case DoDivide: case DoLeast: case DoMost: case DoModulo: case DoArcTangent2: case DoPower:
+    case DoLess: case DoLessEqual: case DoEqual: case DoDifferent: case DoAddWhole: case DoSubtractWhole: case DoMultiplyWhole: case DoDivideWhole: case DoDivideUnsigned:
+    case DoRestWhole: case DoRestUnsigned: case DoLeastWhole: case DoMostWhole: case DoLeastUnsigned: case DoMostUnsigned: case DoLessWhole: case DoLessEqualWhole:
+    case DoLessUnsigned: case DoLessEqualUnsigned: case DoEqualWhole: case DoDifferentWhole: case DoAnd: case DoOr: case DoXor: case DoLeft: case DoRightWhole: case DoRightUnsigned:
+    case DoPackHalf: b = from(step->b); break;
+    case DoKeep: b = step->b; break;
+    default: break;
+    }
+    switch (step->doing) {
+    case DoAdd: do2(OpAddFloat, to, a, b); break;
+    case DoSubtract: do2(OpSubtractFloat, to, a, b); break;
+    case DoMultiply: do2(OpMultiply, to, a, b); break;
+    case DoDivide: do2(OpMultiply, to, a, new1(OpInverse, b)); break;
+    case DoMultiplyAdd: do2(OpAddFloat, to, multiply(a, b), c); break;
+    case DoNegate: do2(OpXor, to, a, constant(0x80000000u)); break;
+    case DoAbsolute: do2(OpAnd, to, a, constant(0x7FFFFFFFu)); break;
+    case DoSign: {
+        int less = number(-1);
+        compare(OpCompareFloat, SetsIfNegative, SMALL(0), a);
+        add(OpMove, to, SMALL(0), NONE);
+        add(OpMove, to, SMALL(40), NONE)->when = WhenSet;
+        compare(OpCompareFloat, SetsIfNegative, a, SMALL(0));
+        add(OpMove, to, less, NONE)->when = WhenSet;
+        break;
+    }
+    case DoFloor: do1(OpFloor, to, a); break;
+    case DoCeiling: do1(OpCeiling, to, a); break;
+    case DoTruncate: do1(OpTruncate, to, a); break;
+    case DoRound: do1(OpFloor, to, plus(a, number(0.5f))); break;
+    case DoFraction: do2(OpSubtractFloat, to, a, new1(OpFloor, a)); break;
+    case DoLeast: do2(OpLeastFloat, to, a, b); break;
+    case DoMost: do2(OpMostFloat, to, a, b); break;
+    case DoModulo: do2(OpSubtractFloat, to, a, multiply(b, new1(OpFloor, multiply(a, new1(OpInverse, b))))); break;
+    case DoRoot: do1(OpMove, to, root(a)); break;
+    case DoInverseRoot: do1(OpInverseRoot, to, new2(OpMostFloat, a, number(1e-38f))); break;
+    case DoSine: do1(OpMove, to, wave(a, 0)); break;
+    case DoCosine: do1(OpMove, to, wave(a, 1)); break;
+    case DoTangent: do2(OpMultiply, to, wave(a, 0), new1(OpInverse, wave(a, 1))); break;
+    case DoArcSine: a = withinOne(a); do1(OpMove, to, arcTangent2(a, besideOne(a))); break;
+    case DoArcCosine: a = withinOne(a); do1(OpMove, to, arcTangent2(besideOne(a), a)); break;
+    case DoArcTangent: do1(OpMove, to, arcTangent2(a, new1(OpMove, SMALL(40)))); break;
+    case DoArcTangent2: do1(OpMove, to, arcTangent2(a, b)); break;
+    case DoSineH: case DoCosineH: {
+        int power = new1(OpExponential, times(a, 1.44269504f)), other = new1(OpInverse, power);
+        do2(OpMultiply, to, new2(step->doing == DoSineH ? OpSubtractFloat : OpAddFloat, power, other), number(0.5f));
+        break;
+    }
+    case DoTangentH: {
+        int power = new1(OpExponential, times(new2(OpLeastFloat, new2(OpMostFloat, a, number(-9)), number(9)), 2.88539008f));
+        do2(OpMultiply, to, minus(power, SMALL(40)), new1(OpInverse, plus(power, SMALL(40))));
+        break;
+    }
+    case DoArcSineH: {
+        int size = new1(OpAbsolute, a), result = times(logarithm2(plus(size, root(plus(multiply(a, a), SMALL(40))))), 0.69314718f);
+        do2(OpXor, to, result, new2(OpAnd, a, constant(0x80000000u)));
+        break;
+    }
+    case DoArcCosineH: do2(OpMultiply, to, logarithm2(plus(a, root(minus(multiply(a, a), SMALL(40))))), number(0.69314718f)); break;
+    case DoArcTangentH: do2(OpMultiply, to, logarithm2(multiply(plus(a, SMALL(40)), new1(OpInverse, minus(SMALL(40), a)))), number(0.5f * 0.69314718f)); break;
+    case DoPower: do1(OpExponential, to, multiply(logarithm2(a), b)); break;
+    case DoExponential: do1(OpExponential, to, times(a, 1.44269504f)); break;
+    case DoLogarithm: do2(OpMultiply, to, logarithm2(a), number(0.69314718f)); break;
+    case DoExponential2: do1(OpExponential, to, a); break;
+    case DoLogarithm2: do1(OpMove, to, logarithm2(a)); break;
+    case DoLess: compare(OpCompareFloat, SetsIfNegative, a, b); makeTruth(to, 0); break;
+    case DoLessEqual: compare(OpCompareFloat, SetsIfCarry, a, b); makeTruth(to, 0); break;
+    case DoEqual: compare(OpCompareFloat, SetsIfZero, a, b); makeTruth(to, 0); break;
+    case DoDifferent: compare(OpCompareFloat, SetsIfZero, a, b); makeTruth(to, 1); break;
+    case DoIsNan: { int size = new2(OpAnd, a, constant(0x7FFFFFFFu)), most = constant(0x7F800000u); compare(OpSubtract, SetsIfCarry, most, size); makeTruth(to, 0); break; }
+    case DoIsInfinite: { int size = new2(OpAnd, a, constant(0x7FFFFFFFu)), most = constant(0x7F800000u); compare(OpXor, SetsIfZero, most, size); makeTruth(to, 0); break; }
+    case DoAddWhole: do2(OpAdd, to, a, b); break;
+    case DoSubtractWhole: do2(OpSubtract, to, a, b); break;
+    case DoMultiplyWhole:
+        if (IS_SMALL(a) && IS_SMALL(b)) a = new1(OpMove, a);
+        add(OpMultiplyHigh, TO_NOTHING, a, b);
+        add(OpMultiplyLow, to, a, b);
+        break;
+    case DoDivideWhole: divideSigned(to, a, b, 0); break;
+    case DoRestWhole: divideSigned(to, a, b, 1); break;
+    case DoDivideUnsigned: case DoRestUnsigned:
+        if (IS_SMALL(a)) a = new1(OpMove, a);
+        if (IS_SMALL(b)) b = new1(OpMove, b);
+        divide(a, b, &quotient, &rest);
+        do1(OpMove, to, step->doing == DoDivideUnsigned ? quotient : rest);
+        break;
+    case DoNegateWhole: do1(OpNegate, to, a); break;
+    case DoAbsoluteWhole: do2(OpMost, to, a, new1(OpNegate, a)); break;
+    case DoSignWhole: do2(OpMost, to, new2(OpLeast, a, SMALL(1)), SMALL(31)); break;
+    case DoLeastWhole: do2(OpLeast, to, a, b); break;
+    case DoMostWhole: do2(OpMost, to, a, b); break;
+    case DoLeastUnsigned: do2(OpLeastUnsigned, to, a, b); break;
+    case DoMostUnsigned: do2(OpMostUnsigned, to, a, b); break;
+    case DoLessWhole: compare(OpLeast, SetsIfCarry, b, a); makeTruth(to, 0); break;
+    case DoLessEqualWhole: compare(OpLeast, SetsIfCarry, a, b); makeTruth(to, 1); break;
+    case DoLessUnsigned: compare(OpSubtract, SetsIfCarry, a, b); makeTruth(to, 0); break;
+    case DoLessEqualUnsigned: compare(OpSubtract, SetsIfCarry, b, a); makeTruth(to, 1); break;
+    case DoEqualWhole: compare(OpXor, SetsIfZero, a, b); makeTruth(to, 0); break;
+    case DoDifferentWhole: compare(OpXor, SetsIfZero, a, b); makeTruth(to, 1); break;
+    case DoAnd: do2(OpAnd, to, a, b); break;
+    case DoOr: do2(OpOr, to, a, b); break;
+    case DoXor: do2(OpXor, to, a, b); break;
+    case DoNot: do1(OpNot, to, a); break;
+    case DoLeft: do2(OpLeft, to, a, b); break;
+    case DoRightWhole: do2(OpRightSigned, to, a, b); break;
+    case DoRightUnsigned: do2(OpRight, to, a, b); break;
+    case DoToWhole: do1(OpToWhole, to, a); break;
+    case DoToUnsigned: do1(OpToUnsigned, to, new2(OpMostFloat, a, SMALL(0))); break;
+    case DoFromWhole: do1(OpFromWhole, to, a); break;
+    case DoFromUnsigned: do1(OpFromUnsigned, to, a); break;
+    case DoPackHalf: do2(OpPackHalves, to, a, b); break;
+    case DoUnpackLow: do1(OpHalfLow, to, a); break;
+    case DoUnpackHigh: do1(OpHalfHigh, to, a); break;
+    case DoChoose: {
+        needFlags(a);
+        enum When when = whenTrue();
+        int kept = g.flagsOf, isTurned = g.flagsAreTurned;
+        add(OpMove, to, c, NONE);
+        add(OpMove, to, b, NONE)->when = (uint8_t)when;
+        if (kept != to) { g.flagsOf = kept; g.flagsAreTurned = isTurned; }
+        break;
+    }
+    case DoKeep: {
+        needFlags(from(b));
+        int kept = g.flagsOf;
+        add(OpMove, to, a, NONE)->when = (uint8_t)whenTrue();
+        if (kept != to) g.flagsOf = kept;
+        break;
+    }
+    case DoCopy: do1(OpMove, to, a); break;
+    case DoAcross: if (g.isPixels) do1(OpAcross, to, a); else do1(OpMove, to, SMALL(0)); break;
+    case DoDown: if (g.isPixels) do1(OpDown, to, a); else do1(OpMove, to, SMALL(0)); break;
+    case DoUniformAt: {
+        int many = (int)(step->c | (uint32_t)step->d << 16);
+        if (many > 64) { g.problem = "a large array of uniforms"; break; }
+        int index = new2(OpLeast, new2(OpMost, a, SMALL(0)), constant((uint32_t)many - 1));
+        do1(OpMove, to, loadNumber(GpuUniform, (uint32_t)step->extra));
+        for (int one = 1; one < many; one++) {
+            int value = loadNumber(GpuUniform, (uint32_t)(step->extra + one)), which = constant((uint32_t)one);
+            compare(OpXor, SetsIfZero, index, which);
+            add(OpMove, to, value, NONE)->when = WhenSet;
+        }
+        break;
+    }
+    case DoTexture: g.problem = "textures"; break;
+    default: g.problem = "an unknown step"; break;
+    }
+}
+
+// Labels are numbered by the step that comes after them.
+static void translateSteps(void) {
+    const Shader *shader = g.shader;
+    int hasLoops = 0;
+    for (int index = 0; index < shader->stepCount; index++) hasLoops |= shader->steps[index].doing == DoLoop;
+    if (hasLoops) { g.turns = fresh(); add(OpMove, g.turns, SMALL(0), NONE); }
+    for (int index = 0; index < shader->stepCount && !g.problem; index++) {
+        const Step *step = &shader->steps[index];
+        switch (step->doing) {
+        case DoFinish: return;
+        case DoLoop: case DoEnd: place(index); break;
+        case DoIf: case DoWhile: {
+            needFlags(from(step->a));
+            Op *branch = add(OpBranch, NONE, NONE, NONE);
+            branch->target = step->doing == DoIf ? step->extra : step->extra + 1;
+            branch->when = whenTrue() == WhenSet ? WhenSet : WhenNotSet;
+            branch->b = JumpIfNone;
+            break;
+        }
+        case DoAgain: {
+            // No program may go round for ever.
+            int most = constant(65536);
+            add(OpAdd, g.turns, g.turns, SMALL(1));
+            compare(OpSubtract, SetsIfNegative, g.turns, most);
+            Op *branch = add(OpBranch, NONE, NONE, NONE);
+            branch->target = step->extra;
+            branch->when = WhenSet;
+            branch->b = JumpIfAny;
+            place(index + 1);
+            break;
+        }
+        default: translateStep(step); break;
+        }
+    }
+}
+
+// MARK: - Registers
+
+static uint32_t *liveBefore;        // for each operation a bit for each register, and one for the flags
+static int liveWords;
+#define HAS(set, bit) ((set)[(bit) / 32] >> (bit) % 32 & 1)
+#define PUT(set, bit) ((set)[(bit) / 32] |= 1u << (bit) % 32)
+#define TAKE(set, bit) ((set)[(bit) / 32] &= ~(1u << (bit) % 32))
+static uint32_t *setAt(int index) { return liveBefore + (size_t)index * (size_t)liveWords; }
+static int usesFlags(const Op *op) { return op->when != Always; }
+static int hasEffect(const Op *op) { return op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpSetMask || op->op == OpWriteCorner || op->op == OpReadCorner || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed; }
+
+static int labelPlace(int label) { for (int index = 0; index < g.count; index++) if (g.ops[index].op == OpLabel && g.ops[index].target == label) return index; return -1; }
+
+// What is still wanted before each operation; those whose result nobody wants are taken out. 0: there is no memory.
+static int findLive(void) {
+    int flags = g.registers;
+    for (int again = 1; again;) {
+        again = 0;
+        liveWords = flags / 32 + 1;
+        free(liveBefore);
+        liveBefore = calloc((size_t)(g.count + 1) * (size_t)liveWords, 4);
+        uint32_t *now = calloc((size_t)liveWords, 4);
+        if (!liveBefore || !now) { free(now); return 0; }
+        for (int isChanged = 1; isChanged;) {
+            isChanged = 0;
+            memset(now, 0, (size_t)liveWords * 4);
+            for (int index = g.count - 1; index >= 0; index--) {
+                const Op *op = &g.ops[index];
+                if (op->op == OpBranch) { const uint32_t *there = setAt(labelPlace(op->target)); for (int word = 0; word < liveWords; word++) now[word] |= there[word]; }
+                if (op->to >= 0 && op->when == Always) TAKE(now, op->to);
+                if (op->sets) TAKE(now, flags);
+                if (op->to >= 0 && op->when != Always) PUT(now, op->to);
+                if (usesFlags(op)) PUT(now, flags);
+                if (op->a >= 0) PUT(now, op->a);
+                if (op->b >= 0 && op->op != OpBranch) PUT(now, op->b);
+                uint32_t *before = setAt(index);
+                for (int word = 0; word < liveWords; word++) if (now[word] & ~before[word]) { isChanged = 1; before[word] |= now[word]; }
+                memcpy(now, before, (size_t)liveWords * 4);
+            }
+        }
+        free(now);
+        int kept = 0;
+        for (int index = 0; index < g.count; index++) {
+            const Op *op = &g.ops[index];
+            const uint32_t *after = setAt(index + 1);
+            int isWanted = hasEffect(op) || (op->to >= 0 && HAS(after, op->to)) || (op->sets && HAS(after, flags));
+            if (!isWanted && op->op == OpMultiplyHigh) isWanted = g.ops[index + 1].op == OpMultiplyLow && HAS(setAt(index + 2), g.ops[index + 1].to);
+            if (isWanted) g.ops[kept++] = *op; else again = 1;
+        }
+        g.count = kept;
+    }
+    // Where some lanes' way leaves out a part, what is wanted before and after it keeps its place in there.
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        if (op->op != OpBranch) continue;
+        int end = labelPlace(op->target), start = index;
+        if (end < index) { start = end; end = index; }
+        for (int word = 0; word < liveWords; word++) {
+            uint32_t both = setAt(start)[word] & (start == index ? setAt(end)[word] : ~0u);
+            for (int one = start; both && one <= end; one++) setAt(one)[word] |= both;
+        }
+    }
+    return 1;
+}
+
+// Gives every register a real one. How many were needed, or 0 if there are not enough.
+static int giveRegisters(int available, int firstFree) {
+    int *real = malloc((size_t)(g.registers + 1) * sizeof *real), owner[64], most = 0, prologue = 0;
+    if (!real) return 0;
+    for (int index = 0; index < g.registers; index++) real[index] = -1;
+    for (int index = 0; index < 64; index++) owner[index] = NONE;
+    for (int index = 0; index < g.count; index++) if (g.ops[index].isFixed) prologue = index + 1;
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        const uint32_t *before = setAt(index), *after = setAt(index + 1);
+        int lowest = index < prologue ? firstFree : 0, wanted[3] = { op->a, op->op == OpBranch ? NONE : op->b, op->to };
+        for (int one = 0; one < available; one++) if (owner[one] != NONE && !HAS(before, owner[one])) { real[owner[one]] = -1; owner[one] = NONE; }
+        for (int which = 0; which < 3; which++) {
+            int one = wanted[which];
+            if (one < 0 || real[one] >= 0) continue;
+            int place = -1;
+            for (int free = lowest; free < available && place < 0; free++) if (owner[free] == NONE || (which == 2 && !HAS(after, owner[free]) && owner[free] != op->to && op->op != OpMultiplyHigh)) place = free;
+            if (place < 0) { free(real); return 0; }
+            if (owner[place] != NONE && owner[place] != one) { // its last use is right here: both operands are read before
+                int last = owner[place];
+                if (g.ops[index].a == last) g.ops[index].a = REAL(place);
+                if (op->op != OpBranch && g.ops[index].b == last) g.ops[index].b = REAL(place);
+                real[last] = -1;
+            }
+            owner[place] = one;
+            real[one] = place;
+            if (place + 1 > most) most = place + 1;
+        }
+        Op *changed = &g.ops[index];
+        if (changed->a >= 0) changed->a = REAL(real[changed->a]);
+        if (changed->b >= 0 && changed->op != OpBranch) changed->b = REAL(real[changed->b]);
+        if (changed->to >= 0) changed->to = REAL(real[changed->to]);
+    }
+    free(real);
+    return most;
+}
+
+// MARK: - Two in one instruction
+
+static int isLoad(const Op *op) { return op->op == OpLoad; }
+static int takesNumber(const Op *op) { return op->op == OpLoad || op->to == TO_TILE_AS_SAID || op->op == OpBranch; }
+static int hasSmall(const Op *op) { return op->op != OpBranch && (IS_SMALL(op->a) || IS_SMALL(op->b)); }
+static int stays(const Op *op) { return op->isFixed || op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpWriteCorner || op->op == OpReadCorner || op->op == OpSetMask || op->op == OpMultiplyHigh || op->op == OpMultiplyLow || op->to == TO_TILE || op->to == TO_TILE_AS_SAID; }
+
+// Whether `later` may be done before or together with `earlier`, which stays in front of it otherwise.
+static int isFreeOf(const Op *later, const Op *earlier, int isTogether) {
+    if (IS_REAL(earlier->to) && (later->a == earlier->to || later->b == earlier->to || later->to == earlier->to)) return 0;
+    if (IS_REAL(later->to) && !isTogether && (earlier->a == later->to || earlier->b == later->to)) return 0;
+    if (IS_REAL(later->to) && earlier->when != Always && earlier->to == later->to) return 0;
+    if (earlier->sets && (later->when != Always || later->sets)) return 0;
+    if (later->sets && ((earlier->when != Always && !isTogether) || earlier->sets)) return 0;
+    return 1;
+}
+
+// The same for the other half, if there is one.
+static int otherHalf(int op) { return op == OpMove ? OpMoveToo : op == OpAdd ? OpAddToo : op == OpSubtract ? OpSubtractToo : NONE; }
+
+static int canShare(Op *first, Op *second) {
+    if (takesNumber(first) && takesNumber(second)) return 0;
+    if (isLoad(first) || isLoad(second)) { // it takes the bits that would say what is done with the flags, and which number is small
+        const Op *other = isLoad(first) ? second : first;
+        return other->when == Always && !other->sets && !hasSmall(other);
+    }
+    if (hasSmall(first) && hasSmall(second)) return 0;
+    if ((first->when != Always || first->sets) && (second->when != Always || second->sets)) {
+        if (first->sets && second->sets) return 0;
+        if (first->sets || second->sets) return 0;      // rare; and then the order matters
+    }
+    if (isOfMultiplier(first->op) != isOfMultiplier(second->op)) return 1;
+    if (isOfMultiplier(first->op)) return 0;
+    if (otherHalf(second->op) != NONE) { second->op = (uint8_t)otherHalf(second->op); return 1; }
+    if (otherHalf(first->op) != NONE) { first->op = (uint8_t)otherHalf(first->op); return 1; }
+    return 0;
+}
+
+#define LOOKS_AHEAD 16
+static void share(void) {
+    for (int index = 0; index < g.count; index++) {
+        Op *first = &g.ops[index];
+        if (first->isTaken || stays(first)) continue;
+        for (int one = index + 1; one < g.count && one <= index + LOOKS_AHEAD; one++) {
+            Op *second = &g.ops[one];
+            if (second->op == OpBranch || second->op == OpLabel) break;
+            if (second->isTaken || stays(second) || second->partner != NONE) continue;
+            int isFree = isFreeOf(second, first, 1);
+            for (int between = index + 1; between < one && isFree; between++) if (!g.ops[between].isTaken) isFree = isFreeOf(second, &g.ops[between], 0);
+            if (!isFree || !canShare(first, second)) continue;
+            first->partner = one;
+            second->isTaken = 1;
+            break;
+        }
+    }
+}
+
+// MARK: - Words
+
+static uint32_t realPlace(int operand) { return IS_REAL(operand) ? (uint32_t)(-100 - operand) : IS_SMALL(operand) ? (uint32_t)(-200 - operand) : 0; }
+
+#define WORD_NOTHING 0x38003186BB03F000ull
+enum { SignalSwitch = 1, SignalVarying = 8, SignalLoad = 12, SignalSmallA = 14, SignalSmallB = 15, SignalBranch = 16, SignalSmallC = 30, SignalSmallD = 31 };
+
+static uint64_t putOperation(uint64_t word, const Op *op, uint32_t *signal) {
+    int isMultiplier = isOfMultiplier(op->op), a = op->a, b = op->b, small = NONE;
+    uint32_t code = operations[op->op].code, to = IS_PLACE(op->to) ? (uint32_t)(-300 - op->to) : realPlace(op->to), isPlace = IS_PLACE(op->to);
+    if (operations[op->op].order) {
+        int first = (int)realPlace(a) + (IS_SMALL(a) ? 256 : 0), second = (int)realPlace(b) + (IS_SMALL(b) ? 256 : 0);
+        if (operations[op->op].order == Ascending ? first > second : first <= second) { int other = a; a = b; b = other; }
+    }
+    uint32_t left = realPlace(a), right = operations[op->op].b >= 0 ? (uint32_t)operations[op->op].b : realPlace(b);
+    if (IS_SMALL(a)) small = 0;
+    if (IS_SMALL(b)) small = 1;
+    if (op->op == OpWriteCorner) { to = 0; isPlace = 0; }
+    if (isMultiplier) {
+        word = (word & ~(0xFFFull << 12 | 63ull << 58 | 0x3Full << 38 | 1ull << 45)) | (uint64_t)left << 18 | (uint64_t)right << 12 | (uint64_t)code << 58 | (uint64_t)to << 38 | (uint64_t)isPlace << 45;
+        if (small != NONE) *signal = small ? SignalSmallD : SignalSmallC;
+    } else {
+        word = (word & ~(0xFFFull | 255ull << 24 | 0x3Full << 32 | 1ull << 44)) | (uint64_t)left << 6 | (uint64_t)right | (uint64_t)code << 24 | (uint64_t)to << 32 | (uint64_t)isPlace << 44;
+        if (small != NONE) *signal = small ? SignalSmallB : SignalSmallA;
+    }
+    return word;
+}
+
+static uint32_t flagBits(const Op *adder, const Op *multiplier) {
+    uint32_t whenAdd = adder && adder->when ? adder->when == WhenSet ? 0 : 2 : 9, whenMultiply = multiplier && multiplier->when ? multiplier->when == WhenSet ? 0 : 2 : 9;
+    if (whenAdd != 9 && whenMultiply != 9) return 1u << 6 | whenMultiply << 4 | whenAdd;
+    if (whenAdd != 9) return 1u << 5 | whenAdd << 2;
+    if (whenMultiply != 9) return 3u << 4 | whenMultiply << 2;
+    if (adder && adder->sets) return adder->sets;
+    if (multiplier && multiplier->sets) return 1u << 4 | multiplier->sets;
+    return 0;
+}
+
+static int writeWords(GpuCode *code) {
+    int *wordOf = malloc((size_t)(g.count + 1) * sizeof *wordOf), *numberOf = malloc((size_t)(g.count + 1) * sizeof *numberOf), words = 0, numbers = 0;
+    size_t most = (size_t)g.count * 4 + 8;
+    code->words = malloc(most * sizeof *code->words);
+    code->numbers = malloc((size_t)(g.count + 1) * sizeof *code->numbers);
+    if (!wordOf || !numberOf || !code->words || !code->numbers) { free(wordOf); free(numberOf); return 0; }
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        wordOf[index] = words;
+        numberOf[index] = numbers;
+        if (op->isTaken || op->op == OpLabel) continue;
+        if (op->op == OpBranch) {
+            code->numbers[numbers++] = (GpuNumber){ GpuConstant, 0 };
+            for (int one = 0; one < 4; one++) code->words[words++] = WORD_NOTHING;      // the three after it are done in any case
+            continue;
+        }
+        const Op *both[2] = { op, op->partner != NONE ? &g.ops[op->partner] : NULL }, *adder = NULL, *multiplier = NULL, *load = NULL;
+        uint64_t word = WORD_NOTHING;
+        uint32_t signal = 0, bits = 0;
+        for (int one = 0; one < 2 && both[one]; one++) {
+            const Op *half = both[one];
+            if (takesNumber(half)) code->numbers[numbers++] = half->number;
+            if (half->op == OpLoad || half->op == OpVarying) { load = half; signal = half->op == OpLoad ? SignalLoad : SignalVarying; continue; }
+            word = putOperation(word, half, &signal);
+            if (isOfMultiplier(half->op)) multiplier = half; else adder = half;
+        }
+        bits = load ? realPlace(load->to) : flagBits(adder, multiplier);
+        code->words[words++] = (word & ~(31ull << 53 | 127ull << 46)) | (uint64_t)signal << 53 | (uint64_t)bits << 46;
+    }
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        if (op->op != OpBranch) continue;
+        int there = labelPlace(op->target);
+        uint32_t distance = (uint32_t)((wordOf[there] - (wordOf[index] + 4)) * 8);
+        // Of the lanes that have a pixel: none has its flag set (or, turned, all have), or any has.
+        uint64_t which = op->b == JumpIfNone ? (op->when == WhenSet ? 7 : 4) : op->when == WhenSet ? 6 : 5;
+        code->words[wordOf[index]] = (uint64_t)SignalBranch << 53 | which << 32 | (uint64_t)(distance >> 3 & 0x1FFFFF) << 35 | (uint64_t)(distance >> 24) << 24 | (uint64_t)(g.isPixels ? 2 : 1) << 21 | 1ull << 15 | 1ull << 14 | 1ull << 12;
+        code->numbers[numberOf[index]].value = (uint32_t)((numberOf[there] - (numberOf[index] + 1)) * 4);
+    }
+    code->words[words++] = WORD_NOTHING | (uint64_t)SignalSwitch << 53;    // the end, after two more
+    code->words[words++] = WORD_NOTHING;
+    code->words[words++] = WORD_NOTHING;
+    code->wordCount = words;
+    code->numberCount = numbers;
+    free(wordOf);
+    free(numberOf);
+    return 1;
+}
+
+// MARK: - All of it
+
+static int begin(const Shader *shader, int isPixels) {
+    memset(&g, 0, sizeof g);
+    g.shader = shader;
+    g.isPixels = isPixels;
+    g.registers = shader->registerCount;
+    g.flagsOf = NONE;
+    g.spreadOf = malloc((size_t)(shader->registerCount + 1) * sizeof *g.spreadOf);
+    if (!g.spreadOf) return 0;
+    for (int index = 0; index < shader->registerCount; index++) g.spreadOf[index] = -1;
+    for (int index = 0; index < shader->spreadCount; index++) g.spreadOf[shader->spread[index].to] = index;
+    return 1;
+}
+
+static void finish(GpuCode *code, int firstFree) {
+    if (!g.problem) {
+        int count = 0;
+        Op *kept = NULL;
+        if (!findLive() || !(kept = malloc((size_t)(g.count + 1) * sizeof *kept))) g.problem = "there is no memory for it";
+        else {
+            memcpy(kept, g.ops, (size_t)g.count * sizeof *kept);
+            count = giveRegisters(32, firstFree);
+            code->isFourWay = count != 0;
+            if (!count) { memcpy(g.ops, kept, (size_t)g.count * sizeof *kept); count = giveRegisters(64, firstFree); }
+            code->registerCount = count;
+            if (!count && g.count) g.problem = "too many registers";
+        }
+        free(kept);
+    }
+    if (!g.problem) {
+        share();
+        if (!writeWords(code)) g.problem = "there is no memory for it";
+    }
+    code->problem = g.problem;
+    free(liveBefore);
+    liveBefore = NULL;
+    free(g.ops);
+    free(g.spreadOf);
+    g.ops = NULL;
+    g.spreadOf = NULL;
+}
+
+// Between the corners a number is `share` * w + rf0, which comes an instruction later than the share.
+static void readLink(int to, int isFlat) {
+    int part = fresh(), product = fresh();
+    add(OpVarying, part, NONE, NONE)->isFixed = 1;
+    if (isFlat) {
+        add(OpNothing, TO_NOTHING, NONE, NONE)->isFixed = 1;
+        add(OpMove, to, REAL(0), NONE)->isFixed = 1;
+        return;
+    }
+    add(OpMultiply, product, part, REAL(3))->isFixed = 1;
+    add(OpAddFloat, to, product, REAL(0))->isFixed = 1;
+}
+
+GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount) {
+    GpuCode code = { 0 };
+    if (!begin(shader, 1)) { code.problem = "there is no memory for it"; return code; }
+    // At the start rf1 to rf3 have what the pixel is: w at its middle, its depth, and w.
+    if (shader->pointPlace[0] >= 0 || shader->pointPlace[1] >= 0) {
+        code.readsPoint = 1;
+        for (int axis = 0; axis < 2; axis++) readLink(shader->pointPlace[axis] >= 0 ? shader->pointPlace[axis] : fresh(), 0);
+    }
+    for (int index = 0; index < linkCount; index++) readLink(links[index], isFlat[index]);
+    int w = fresh();
+    if (shader->fragPlace[2] >= 0) add(OpMove, shader->fragPlace[2], REAL(2), NONE)->isFixed = 1;
+    if (shader->fragPlace[3] >= 0) add(OpMove, w, REAL(3), NONE)->isFixed = 1;
+    if (shader->fragPlace[0] >= 0) add(OpPlaceX, shader->fragPlace[0], NONE, NONE);
+    if (shader->fragPlace[1] >= 0) add(OpPlaceY, shader->fragPlace[1], NONE, NONE);
+    if (shader->fragPlace[3] >= 0) add(OpInverse, shader->fragPlace[3], w, NONE);
+    if (shader->isFront >= 0) do2(OpAdd, shader->isFront, new1(OpIsBack, NONE), SMALL(31));
+    translateSteps();
+    #define RESULT(which) ((which) >= 0 ? from(which) : SMALL(0))
+    if (!g.problem) {
+        // All that is wanted is made ready first: nothing may come between what is written to the tile.
+        int results[GPU_COLORS * 4], deep = shader->depth >= 0 ? RESULT(shader->depth) : NONE;
+        for (int index = 0; index < targetCount * 4; index++) results[index] = targets[index / 4] == GpuNoTarget ? NONE : RESULT(index < shader->outputWords ? shader->outputRegisters[index] : -1);
+        if (shader->discarded >= 0) {
+            needFlags(from(shader->discarded));
+            add(OpSetMask, TO_NOTHING, SMALL(0), NONE)->when = (uint8_t)whenTrue();
+        }
+        code.writesDepth = shader->discarded >= 0 || shader->depth >= 0;
+        if (code.writesDepth) add(OpMove, TO_TILE_AS_SAID, deep == NONE ? REAL(0) : deep, NONE)->number = (GpuNumber){ GpuConstant, 0xFFFFFF84u };
+        for (int which = 0; which < targetCount; which++) {
+            const int *color = &results[which * 4];
+            uint32_t kind = 0xFFFFFF04u | (uint32_t)(7 - which) << 3;
+            if (targets[which] == GpuFloatTarget) for (int channel = 0; channel < 4; channel++) {
+                add(OpMove, channel ? TO_TILE : TO_TILE_AS_SAID, color[channel], NONE)->number = (GpuNumber){ GpuConstant, kind | 3 };
+            }
+            if (targets[which] == GpuHalfTarget) for (int half = 0; half < 2; half++) {
+                do2(OpPackHalves, half ? TO_TILE : TO_TILE_AS_SAID, color[half * 2], color[half * 2 + 1]);
+                g.ops[g.count - 1].number = (GpuNumber){ GpuConstant, kind | 3 << 6 | 3 };
+            }
+        }
+    }
+    finish(&code, 4);
+    return code;
+}
+
+GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting) {
+    GpuCode code = { 0 };
+    if (!begin(shader, 0)) { code.problem = "there is no memory for it"; return code; }
+    int at = 0;
+    if (shader->instance >= 0) { do1(OpReadCorner, shader->instance, constant((uint32_t)at++)); code.readsInstance = 1; }
+    if (shader->number >= 0) { do1(OpReadCorner, shader->number, constant((uint32_t)at++)); code.readsNumber = 1; }
+    for (int index = 0; index < inputCount; index++, at++) if (inputs[index] >= 0) do1(OpReadCorner, inputs[index], constant((uint32_t)at));
+    code.inputWords = at;
+    translateSteps();
+    if (!g.problem) {
+        int out = 0, corner[4], seen[2];
+        for (int axis = 0; axis < 4; axis++) corner[axis] = shader->place[axis] >= 0 ? from(shader->place[axis]) : axis == 3 ? SMALL(40) : SMALL(0);
+        int inverse = new1(OpInverse, corner[3]);
+        for (int axis = 0; axis < 2; axis++) seen[axis] = new1(OpToNearest, multiply(multiply(corner[axis], loadNumber(axis ? GpuScaleY : GpuScaleX, 0)), inverse));
+        #define WRITE(value) do { int written = (value); do2(OpWriteCorner, NONE, constant((uint32_t)out++), written); } while (0)
+        if (isSorting) for (int axis = 0; axis < 4; axis++) WRITE(corner[axis]);
+        WRITE(seen[0]);
+        WRITE(seen[1]);
+        if (hasPointSize) WRITE(shader->pointSize >= 0 ? from(shader->pointSize) : SMALL(40));
+        if (!isSorting) {
+            WRITE(plus(multiply(multiply(corner[2], loadNumber(GpuScaleZ, 0)), inverse), loadNumber(GpuOffsetZ, 0)));
+            WRITE(inverse);
+            for (int index = 0; index < linkCount; index++) WRITE(links[index] >= 0 ? from(links[index]) : SMALL(0));
+        }
+        code.outputWords = out;
+    }
+    finish(&code, 0);
+    return code;
+}
+
+void freeGpuCode(GpuCode *code) {
+    free(code->words);
+    free(code->numbers);
+    *code = (GpuCode){ 0 };
+}
