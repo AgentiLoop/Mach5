@@ -330,17 +330,20 @@ static float bellBefore(double x) {
 
 // The strength of a blurred shape in a row, for `count` places from `left` on, without those from `skip` to `skipEnd`.
 static void shadowRow(const Shape *shape, double softness, const double weights[SHADOW_SAMPLES], double sum, double ends[SHADOW_SAMPLES][2], int left, int count, int skip, int skipEnd, float *strengths) {
-    double reach = softness * 3;
+    double reach = softness * 3, shares[SHADOW_SAMPLES];
+    int firsts[SHADOW_SAMPLES], runCount = 0;       // samples that end at the same places count once, with the weight of them all
+    for (int sample = 0; sample < SHADOW_SAMPLES; sample++) {
+        if (sample && ends[sample][0] == ends[sample - 1][0] && ends[sample][1] == ends[sample - 1][1]) { shares[runCount - 1] += weights[sample]; continue; }
+        firsts[runCount] = sample;
+        shares[runCount++] = weights[sample];
+    }
+    for (int run = 0; run < runCount; run++) shares[run] /= sum;
     for (int place = left; place < left + count; place++) {
         if (place == skip && skipEnd > skip) { place = skipEnd - 1; continue; }
         double x = place + 0.5, strength = 0;
         if (!shape->isRound) strength = bellBefore((x - shape->left) / softness) - bellBefore((x - shape->right) / softness);
         else if (x > shape->left + reach + shape->across[0] && x < shape->right - reach - shape->across[1] && ends[0][0] < x && ends[0][1] > x) strength = 1;
-        else for (int sample = 0; sample < SHADOW_SAMPLES; sample++) if (sample == 0 || memcmp(ends[sample], ends[sample - 1], sizeof ends[0]) != 0) {
-            double weight = weights[sample];
-            for (int next = sample + 1; next < SHADOW_SAMPLES && memcmp(ends[next], ends[sample], sizeof ends[0]) == 0; next++) weight += weights[next];
-            strength += weight / sum * (bellBefore((x - ends[sample][0]) / softness) - bellBefore((x - ends[sample][1]) / softness));
-        }
+        else for (int run = 0; run < runCount; run++) strength += shares[run] * (bellBefore((x - ends[firsts[run]][0]) / softness) - bellBefore((x - ends[firsts[run]][1]) / softness));
         strengths[place - left] = (float)strength;
     }
 }

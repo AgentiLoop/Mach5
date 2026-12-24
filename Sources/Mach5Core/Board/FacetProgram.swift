@@ -15,7 +15,7 @@ final class FacetRenderer {
     private let kernelLock = NSLock()
 
     init?() {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+        guard let device = SharedGPU.device, let queue = SharedGPU.queue,
               let library = try? device.makeLibrary(source: Self.ownSource, options: nil) else { return nil }
         self.device = device; self.queue = queue; ownLibrary = library
     }

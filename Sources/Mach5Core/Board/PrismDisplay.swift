@@ -17,6 +17,8 @@ public final class PrismDisplay: RegisterDevice {
     /// Nil on a Mac without a GPU.
     public private(set) lazy var copier = PictureCopier(bus)
     private var hasCopier = false
+    /// After this the GPU does nothing more in the guest's memory, until the next draw list.
+    func finishCopies() { if hasCopier { copier?.finish() } }
     /// The sizes the display can have in pixels, smallest first, and how many pixels wide and
     /// high a point should be drawn at each. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
@@ -143,7 +145,7 @@ public final class PrismDisplay: RegisterDevice {
         guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
               Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
         let isLittleEndian = bus.isLittleEndian
-        if hasCopier { copier?.finishReading() }
+        var isCopying = false
         for index in 0..<commandCount {
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
             func word(_ number: Int) -> UInt32 {
@@ -168,7 +170,8 @@ public final class PrismDisplay: RegisterDevice {
             (command.clipX, command.clipY) = pair(13)
             (command.clipWidth, command.clipHeight) = pair(14)
             var firstChangedByte = 0, changedByteCount = 0
-            if copyLarge(command) { continue }
+            if copyLarge(command) { isCopying = true; continue }
+            if hasCopier && (isCopying || index == 0) { copier?.finish(); isCopying = false }
             if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
@@ -307,6 +310,7 @@ public final class PrismDisplay: RegisterDevice {
     /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
+        if hasCopier { copier?.finish() }
         let rowBytes = width * 4
         guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,
               Int(shownAddress) + Int(shownBytesPerRow) * (height - 1) + rowBytes <= bus.ramSize else {

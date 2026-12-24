@@ -12,8 +12,6 @@ final class MetalGlass: @unchecked Sendable {
 
     private struct Frame { let texture: MTLTexture, width: Int, height: Int, copied = PrismDisplay.CopiedPicture() }
     private static let frameLimit = 3
-    private let event: MTLEvent?
-    private var value: UInt64 = 0       // of the last frame that is being filled
     private let lock = NSLock()
     private var freeFrames: [Frame] = []
     private var framesInUse = 0
@@ -34,12 +32,11 @@ final class MetalGlass: @unchecked Sendable {
     """
 
     init() throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let commandQueue = device.makeCommandQueue() else {
+        guard let device = SharedGPU.device, let commandQueue = SharedGPU.queue else {
             throw EmulationError.configuration("This Mac has no Metal device to show the Mach5's screen with")
         }
         self.device = device
         self.commandQueue = commandQueue
-        event = device.makeEvent()
         let library = try device.makeLibrary(source: Self.shaderSource, options: nil), description = MTLRenderPipelineDescriptor()
         description.vertexFunction = library.makeFunction(name: "coverGlass")
         description.fragmentFunction = library.makeFunction(name: "showPicture")
@@ -84,8 +81,7 @@ final class MetalGlass: @unchecked Sendable {
     func show(_ display: PrismDisplay) -> Bool {
         guard let frame = takeFrame(width: display.width, height: display.height) else { return false }
         guard take(display, into: frame) else { giveBack(frame, wasShown: false); return false }
-        let value = value
-        presentingQueue.async { self.present(frame, after: value) }
+        presentingQueue.async { self.present(frame) }
         return true
     }
 
@@ -93,7 +89,7 @@ final class MetalGlass: @unchecked Sendable {
     /// nothing is drawn until it has.
     private func take(_ display: PrismDisplay, into frame: Frame) -> Bool {
         autoreleasepool {
-            let queue = display.copier?.queue ?? commandQueue, part = display.changedPart(since: frame.copied)
+            let queue = commandQueue, part = display.changedPart(since: frame.copied)
             if let part, part.width == 0 { return true }
             guard let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder() else { return false }
             func copy(from buffer: MTLBuffer, _ offset: Int, _ x: Int, _ y: Int, _ width: Int, _ height: Int) {
@@ -108,19 +104,17 @@ final class MetalGlass: @unchecked Sendable {
                 copy(from: whole, 0, 0, 0, frame.width, frame.height)
             }
             blit.endEncoding()
-            if let event { value += 1; commands.encodeSignalEvent(event, value: value) }
             commands.commit()
             if part != nil { display.copier?.reads(commands) }
             return true
         }
     }
 
-    private func present(_ frame: Frame, after value: UInt64) {
+    private func present(_ frame: Frame) {
         autoreleasepool {
             let size = CGSize(width: frame.width, height: frame.height)
             if layer.drawableSize != size { layer.drawableSize = size }
             guard let drawable = layer.nextDrawable(), let commands = commandQueue.makeCommandBuffer() else { giveBack(frame, wasShown: false); return }
-            if let event { commands.encodeWaitForEvent(event, value: value) }     // the frame is filled on another queue
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = drawable.texture
             pass.colorAttachments[0].loadAction = .dontCare

@@ -83,6 +83,8 @@ private final class Machine {
     private var ticks: UInt64 = 0, offset: UInt64 = 0
     /// How far the clock may go, and how far the devices have come.
     private var endTicks: UInt64 = 0, deviceCycles: UInt64 = 0
+    /// The guest waits for an interrupt, and until when at most: then its timer is due. While it does, it is not entered at all.
+    private var isResting = false, restEnd = UInt64.max
 
     init(bus: MemoryBus, board: Arm64Processor.Board) throws {
         self.bus = bus
@@ -149,11 +151,13 @@ private final class Machine {
 
     private func run(_ cycles: Int) throws {
         endTicks += Self.ticks(in: cycles)
-        interrupter.start(processor)
-        defer { interrupter.stop() }
+        var isInterrupted = false
+        defer { if isInterrupted { interrupter.stop() } }
         startClock()
         while ticks < endTicks && !board.isStopped() {
-            if needsReset { try reset() }
+            if needsReset { try reset(); isResting = false }
+            if isResting { rest(); if isResting { continue } }
+            if !isInterrupted { isInterrupted = true; interrupter.start(processor) }
             hv_vcpu_set_pending_interrupt(processor, HV_INTERRUPT_TYPE_IRQ, board.raisesInterrupt())
             try check(hv_vcpu_run(processor), "go on")
             // The clock runs on while a register is seen to, as it does for a slow device.
@@ -199,7 +203,7 @@ private final class Machine {
     private func handleException(_ exception: hv_vcpu_exit_exception_t) throws {
         switch exception.syndrome >> 26 & 63 {
         case 0x24: try accessBoard(exception)
-        case 0x01: rest()
+        case 0x01: beginRest()
         default: throw EmulationError.configuration("The processor did something the Mach5 has no answer to: \(state)")
         }
         hv_vcpu_set_reg(processor, HV_REG_PC, register(HV_REG_PC) + 4)
@@ -222,17 +226,27 @@ private final class Machine {
         }
     }
 
-    /// wfi: the clock goes straight to the next thing that can happen.
-    private func rest() {
-        passTime()
-        guard !board.raisesInterrupt() else { return }
-        var next = min(endTicks, ticks + Self.ticks(in: board.cyclesUntilEvent()) + 1)
+    /// wfi. Its timer cannot change while the guest stands still.
+    private func beginRest() {
         let control = systemRegister(HV_SYS_REG_CNTV_CTL_EL0)
-        if control & 3 == 1 { next = min(next, systemRegister(HV_SYS_REG_CNTV_CVAL_EL0)) }
-        guard next > ticks else { return }
-        if board.waitForWork(Double(next - ticks) / Double(Arm64Processor.ticksPerSecond)) { passTime(); return }
-        ticks = next
-        startClock()
+        restEnd = control & 3 == 1 ? systemRegister(HV_SYS_REG_CNTV_CVAL_EL0) : .max
+        isResting = true
+        passTime()
+        rest()
+    }
+
+    /// The clock goes straight from one thing that can happen to the next, and the devices with it, until one of them
+    /// wants the processor. Only then, or for its own timer, the guest is entered again.
+    private func rest() {
+        while true {
+            if board.raisesInterrupt() || board.isStopped() || needsReset || ticks >= restEnd { isResting = false; return }
+            let next = min(endTicks, ticks + Self.ticks(in: board.cyclesUntilEvent()) + 1, restEnd)
+            guard next > ticks else { return }      // the time it was given is over; it rests on in the next
+            if board.waitForWork(Double(next - ticks) / Double(Arm64Processor.ticksPerSecond)) { passTime(); continue }
+            ticks = next
+            startClock()
+            advanceDevices()
+        }
     }
 
     // MARK: Reports

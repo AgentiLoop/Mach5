@@ -80,23 +80,35 @@ static void handleTouchInterrupt(void) {
 
 // MARK: - Display: Prism
 
+// The sizes a display has do not change while the computer runs, and which one it shows only here: the board is asked once.
+static struct X51DisplaySizes displaySizes;
+static uint32_t shownSize;
+static int hasDisplaySizes;
+
 uint32_t readDisplaySizes(struct X51DisplaySizes *result) {
-    result->count = readBoardRegister(PRISM_BASE, PRISM_SIZE_COUNT);
-    if (result->count > X51_DISPLAY_SIZE_LIMIT) result->count = X51_DISPLAY_SIZE_LIMIT;
-    for (uint32_t number = 0; number < result->count; number++) {
-        uint32_t size = readBoardRegister(PRISM_BASE, PRISM_SIZES + number * 4);
-        result->sizes[number].width = size >> 16 & 0x7FFF;
-        result->sizes[number].scale = 1 + (size >> 31);
-        result->sizes[number].height = size & 0xFFFF;
+    if (!hasDisplaySizes) {
+        displaySizes.count = readBoardRegister(PRISM_BASE, PRISM_SIZE_COUNT);
+        if (displaySizes.count > X51_DISPLAY_SIZE_LIMIT) displaySizes.count = X51_DISPLAY_SIZE_LIMIT;
+        for (uint32_t number = 0; number < displaySizes.count; number++) {
+            uint32_t size = readBoardRegister(PRISM_BASE, PRISM_SIZES + number * 4);
+            displaySizes.sizes[number].width = size >> 16 & 0x7FFF;
+            displaySizes.sizes[number].scale = 1 + (size >> 31);
+            displaySizes.sizes[number].height = size & 0xFFFF;
+        }
+        shownSize = readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER);
+        hasDisplaySizes = 1;
     }
-    return readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER);
+    *result = displaySizes;
+    return shownSize;
 }
 
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     stopMessages();
     // Off while the parts change: a frame may start between any two of them.
-    if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
+    struct X51DisplaySizes sizes;
+    if (sizeNumber != readDisplaySizes(&sizes)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
     writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
+    shownSize = sizeNumber;
     writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
     writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)address);
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 1);
@@ -186,10 +198,11 @@ static void handlePortholeInterrupt(void) {
 
 static uint32_t openFacets;         // a bit for each context
 static int facetIsBusy;
+static struct FacetRun *facetRun;
 static const char facetWork;        // whoever waits for it sleeps on this
 
 static void handleFacetInterrupt(void) {
-    writeBoardRegister(FACET_BASE, FACET_BUSY, 0);
+    writeBoardRegister(FACET_BASE, FACET_DONE, 0);
     wakeSleepers(&facetWork);
 }
 
@@ -221,18 +234,14 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     uint32_t aimPlace = 0;
     const Share *aim = work.aim ? findShare(work.aim) : NULL;
     if (work.aim && (!aim || aim->kind != X51ShareVideo || surfaceRows(work.aim, 0, 4, &aimPlace) < 0)) return -X51ErrorInvalid;
-    writeBoardRegister(FACET_BASE, FACET_AIM_ADDRESS, aimPlace);
-    writeBoardRegister(FACET_BASE, FACET_AIM_BYTES, aim ? aim->byteCount : 0);
-    writeBoardRegister(FACET_BASE, FACET_WORK_ADDRESS, place);
-    writeBoardRegister(FACET_BASE, FACET_WORK_BYTES, work.byteCount);
-    writeBoardRegister(FACET_BASE, FACET_COMMAND_BYTES, work.commandBytes);
-    writeBoardRegister(FACET_BASE, FACET_RUN, number);
     // No signal ends this: the results come straight into the program's memory.
     facetIsBusy = 1;
-    while (readBoardRegister(FACET_BASE, FACET_BUSY)) sleepOn(&facetWork, 0, 0);
+    *facetRun = (struct FacetRun){ place, work.byteCount, work.commandBytes, aimPlace, aim ? aim->byteCount : 0, number, 1, 0 };
+    writeBoardRegister(FACET_BASE, FACET_RUN, boardAddress(facetRun));
+    while (facetRun->isBusy) sleepOn(&facetWork, 0, 0);
+    work.failed = facetRun->failed;
     facetIsBusy = 0;
     wakeSleepers(&facetIsBusy);
-    work.failed = readBoardRegister(FACET_BASE, FACET_FAILED);
     status = copyToUser(address, &work, sizeof work);
     return status < 0 ? status : (int)byteCount;
 }
@@ -336,7 +345,8 @@ void initializeBoard(void) {
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
     frameBuffers = allocatePage();
     clipboardBlock = allocatePages(orderForBytes(SATCHEL_BLOCK_BYTES));
-    if (!webMessage || !soundSamples || !frameBuffers || !clipboardBlock) panic("no memory for the devices");
+    facetRun = allocatePage();
+    if (!webMessage || !soundSamples || !frameBuffers || !clipboardBlock || !facetRun) panic("no memory for the devices");
     writeBoardRegister(CHIME_BASE, CHIME_SAMPLES_ADDRESS, boardAddress(soundSamples));
     writeBoardRegister(SATCHEL_BASE, SATCHEL_BLOCK_ADDRESS, boardAddress(clipboardBlock));
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_TRANSMIT_ADDRESS, boardAddress(frameBuffers));
