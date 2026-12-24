@@ -18,7 +18,7 @@ typedef enum { // of the half that adds, and from Multiply on of the other
     OpMove, OpAbsolute, OpHalfLow, OpHalfHigh, OpPackHalves,
     OpMultiply, OpMultiplyHigh, OpMultiplyLow, OpMoveToo, OpAddToo, OpSubtractToo,
     // Not of either half:
-    OpLoad, OpVarying, OpBranch, OpLabel
+    OpLoad, OpVarying, OpBranch, OpLabel, OpConfigure, OpResult
 } Operation;
 
 enum { AnyOrder, Ascending, Descending };   // two operations are the same number and differ by which operand comes first
@@ -47,6 +47,9 @@ static int isOfMultiplier(Operation op) { return op >= OpMultiply && op <= OpSub
 #define TO_NOTHING (-306)           // these are -300 minus the hardware's number
 #define TO_TILE (-307)
 #define TO_TILE_AS_SAID (-308)      // and a number from outside says what comes
+#define TO_TEXTURE(which) (-300 - (which))  // of these the last that is written begins the lookup
+enum { LookT = 34, LookR, LookSlice, LookLevel, LookCompared, LookS = 33, LookSOfCube = 40, LookSOfTexel, LookSAtLevel };
+#define IS_TO_TEXTURE(operand) ((operand) <= TO_TEXTURE(32) && (operand) >= TO_TEXTURE(46))
 #define IS_REAL(operand) ((operand) <= -100 && (operand) > -200)
 #define IS_SMALL(operand) ((operand) <= -200 && (operand) > -300)
 #define IS_PLACE(operand) ((operand) <= -300)
@@ -61,6 +64,7 @@ typedef struct {
     GpuNumber number;                           // of OpLoad, and of what goes to TO_TILE_AS_SAID
     int partner;                                // the one that shares its instruction, or NONE
     int isTaken;                                // it is another one's partner
+    int isSwitch;                               // two instructions later others go on, until what was looked up is there
 } Op;
 
 static struct {
@@ -69,7 +73,7 @@ static struct {
     int count, room, registers, labels;
     int flagsOf, flagsAreTurned;                // which register's truth is in the flags; NONE: another thing
     int *spreadOf;                              // for each register of the steps: which one of `spread` it is, or -1
-    int isPixels, turns;
+    int isPixels, turns, isInParts, needsRoom;  // needsRoom: only two may be at it at the same time
     const char *problem;
 } g;
 
@@ -215,6 +219,90 @@ static void divideSigned(int to, int a, int b, int isRest) {
     divide(new2(OpSubtract, new2(OpXor, a, signA), signA), new2(OpSubtract, new2(OpXor, b, signB), signB), &quotient, &rest);
     int sign = isRest ? signA : new2(OpXor, signA, signB);
     do2(OpSubtract, to, new2(OpXor, isRest ? rest : quotient, sign), sign);
+}
+
+// MARK: - Textures
+
+static int numberOfTexture(enum GpuNumberKind kind, const TextureUse *use, uint32_t bits) { return loadNumber(kind, (uint32_t)use->number << 4 | bits); }
+
+static int offsetOf(int which) { // it has to be known now
+    int spread = g.spreadOf[which], same = spread < 0 ? -1 : g.shader->spread[spread].same;
+    if (same < 0 || same >= g.shader->sameCount - g.shader->beforeCount) { g.problem = "a texture's offset that is not constant"; return 0; }
+    return g.shader->sameStart[same].i;
+}
+
+// The level for how fast the place moves from pixel to pixel.
+static int levelOfSlopes(const TextureUse *use) {
+    int sizes[3], most = NONE, axes = use->shape == SamplerCube || use->shape == SamplerDeep ? 3 : 2;
+    for (int axis = 0; axis < axes; axis++) sizes[axis] = use->shape == SamplerCube && axis ? sizes[0] : new1(OpFromWhole, numberOfTexture(GpuTextureSize, use, (uint32_t)axis));
+    for (int side = 0; side < 2; side++) {
+        int sum = NONE;
+        for (int axis = 0; axis < axes; axis++) {
+            int by = multiply(from(use->slopes[side * 3 + axis]), sizes[axis]), square = multiply(by, by);
+            sum = sum == NONE ? square : plus(sum, square);
+        }
+        most = most == NONE ? sum : new2(OpMostFloat, most, sum);
+    }
+    int level = times(logarithm2(most), 0.5f);
+    return use->shape == SamplerCube ? minus(level, SMALL(40)) : level;
+}
+
+static void lookUp(const TextureUse *use) {
+    int isCube = use->shape == SamplerCube, isTexel = use->kind == LookTexel, writes[6][2], writeCount = 0;
+    if (use->kind == LookSize) {
+        for (int axis = 0; axis < (use->shape == SamplerFlat || isCube ? 2 : 3); axis++) if (use->to[axis] >= 0) {
+            int size = numberOfTexture(GpuTextureSize, use, (uint32_t)axis);
+            if (axis == 2 && use->shape == SamplerLayers) do1(OpMove, use->to[axis], size);
+            else do2(OpMost, use->to[axis], new2(OpRight, size, from(use->level)), SMALL(1));
+        }
+        return;
+    }
+    uint32_t wanted = 0, bits = 15u << 20;
+    for (int channel = 0; channel < 4; channel++) if (use->to[channel] >= 0) wanted |= 1u << channel;
+    if (!wanted) return;
+    int place[3] = { from(use->place[0]), from(use->place[1]), use->shape == SamplerFlat ? NONE : from(use->place[2]) }, level = NONE, start = LookS;
+    if (use->offset[0] >= 0) for (int axis = 0; axis < 3; axis++) if (use->offset[axis] >= 0 && place[axis] != NONE) {
+        int by = offsetOf(use->offset[axis]);
+        if (isTexel) place[axis] = new2(OpAdd, place[axis], constant((uint32_t)by)); else bits |= (uint32_t)(by & 15) << (8 + axis * 4);
+    }
+    if (use->kind == LookAt || isTexel) level = from(use->level);
+    else if (use->kind == LookSlopes) level = levelOfSlopes(use);
+    else if (!g.isPixels) level = new1(OpMove, SMALL(0));           // corners have no neighbours
+    int isSaid = level != NONE;
+    if (!isSaid && use->hasBias) level = from(use->level);
+    if (isCube) {
+        int most = new2(OpMostFloat, new2(OpMostFloat, new1(OpAbsolute, place[0]), new1(OpAbsolute, place[1])), new1(OpAbsolute, place[2])), inverse = new1(OpInverse, most);
+        for (int axis = 0; axis < 3; axis++) place[axis] = multiply(place[axis], inverse);
+        start = LookSOfCube;
+        if (isSaid) bits |= 2;
+    } else if (isTexel) start = LookSOfTexel; else if (isSaid) start = LookSAtLevel;
+    #define GIVE(where, what) do { writes[writeCount][0] = (where); writes[writeCount++][1] = (what); } while (0)
+    GIVE(LookT, place[1]);
+    if (use->shape == SamplerLayers) GIVE(LookSlice, isTexel ? place[2] : new1(OpRound, place[2])); else if (place[2] != NONE) GIVE(LookR, place[2]);
+    if (level != NONE) GIVE(LookLevel, level);
+    if (use->isShadow) GIVE(LookCompared, from(use->place[3]));
+    GIVE(start, place[0]);
+    #undef GIVE
+    for (int index = 0; index < writeCount; index++) if (IS_SMALL(writes[index][1])) writes[index][1] = new1(OpMove, writes[index][1]);
+    if (writeCount > 4) g.needsRoom = 1;        // it has 16 places for all that are at it
+    // Nothing comes between these. What comes back are always 32 bits a channel.
+    add(OpConfigure, NONE, NONE, NONE)->number = (GpuNumber){ GpuTexture, (uint32_t)use->number << 4 | wanted };
+    add(OpConfigure, NONE, NONE, NONE)->number = isTexel ? (GpuNumber){ GpuConstant, 1 } : (GpuNumber){ GpuSampler, (uint32_t)use->number << 4 | 1 };
+    if (bits != 15u << 20) add(OpConfigure, NONE, NONE, NONE)->number = (GpuNumber){ GpuConstant, bits };
+    for (int index = 0; index < writeCount; index++) add(OpMove, TO_TEXTURE(writes[index][0]), writes[index][1], NONE);
+    if (!g.problem) g.ops[g.count - 3].isSwitch = 1;
+    for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) add(OpResult, use->to[channel], NONE, NONE);
+    g.flagsOf = NONE;
+    g.isInParts = 1;
+}
+
+// What a program makes may only be given out in its last part, which begins with two switches in a row, on every way through it.
+static void beginLastPart(void) {
+    int last = g.count - 1;
+    if (!g.isInParts || g.problem) return;
+    while (last >= 0 && !g.ops[last].isSwitch && g.ops[last].op != OpLabel && g.ops[last].op != OpBranch) last--;
+    if (g.ops[last].isSwitch) { g.ops[last + 1].isSwitch = 1; return; }
+    for (int index = 0; index < 3; index++) add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = index < 2 ? 1 : 2;
 }
 
 // MARK: - Steps
@@ -368,7 +456,7 @@ static void translateStep(const Step *step) {
         }
         break;
     }
-    case DoTexture: g.problem = "textures"; break;
+    case DoTexture: lookUp(&g.shader->textures[step->extra]); break;
     default: g.problem = "an unknown step"; break;
     }
 }
@@ -418,7 +506,8 @@ static int liveWords;
 #define TAKE(set, bit) ((set)[(bit) / 32] &= ~(1u << (bit) % 32))
 static uint32_t *setAt(int index) { return liveBefore + (size_t)index * (size_t)liveWords; }
 static int usesFlags(const Op *op) { return op->when != Always; }
-static int hasEffect(const Op *op) { return op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpSetMask || op->op == OpWriteCorner || op->op == OpReadCorner || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed; }
+static int isOfLookup(const Op *op) { return op->isSwitch || op->op == OpConfigure || op->op == OpResult || IS_TO_TEXTURE(op->to); }
+static int hasEffect(const Op *op) { return op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpSetMask || op->op == OpWriteCorner || op->op == OpReadCorner || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed || isOfLookup(op); }
 
 static int labelPlace(int label) { for (int index = 0; index < g.count; index++) if (g.ops[index].op == OpLabel && g.ops[index].target == label) return index; return -1; }
 
@@ -474,6 +563,69 @@ static int findLive(void) {
     return 1;
 }
 
+static int staysWithEarlier(int index) { // nothing may be put in front of it
+    const Op *op = &g.ops[index];
+    if (op->op == OpMultiplyLow) return 1;
+    if (op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed) return index > 0;
+    return isOfLookup(op) && !(op->op == OpConfigure && (!index || g.ops[index - 1].op != OpConfigure));
+}
+
+// Where there are too few registers: what was calculated long before it is wanted is moved down to there, if what it is
+// made of is still kept anyway. So never more registers are needed.
+static int canMove(const Op *op) { return op->to >= 0 && op->when == Always && !op->sets && !hasEffect(op) && op->op != OpMultiplyHigh && op->op != OpMultiplyLow && !IS_REAL(op->a) && !IS_REAL(op->b); }
+static void moveDown(void) {
+    for (int index = g.count - 2; index >= 0; index--) {
+        Op op = g.ops[index];
+        if (!canMove(&op)) continue;
+        int end = index + 1;
+        for (; end < g.count; end++) {
+            const Op *next = &g.ops[end];
+            if (next->op == OpLabel || next->op == OpBranch || next->a == op.to || next->b == op.to || next->to == op.to) break;
+            if (next->to >= 0 && (next->to == op.a || next->to == op.b)) break;
+            if ((op.a >= 0 && !HAS(setAt(end + 1), op.a)) || (op.b >= 0 && !HAS(setAt(end + 1), op.b))) break;
+        }
+        while (end > index + 1 && end < g.count && staysWithEarlier(end)) end--;
+        if (end <= index + 1) continue;
+        // The registers wanted in front of each of them move along, and it is wanted no longer in between.
+        for (int one = index; one < end - 1; one++) {
+            g.ops[one] = g.ops[one + 1];
+            memcpy(setAt(one), setAt(one + 1), (size_t)liveWords * 4);
+            TAKE(setAt(one), op.to);
+        }
+        g.ops[end - 1] = op;
+        uint32_t *before = setAt(end - 1);
+        memcpy(before, setAt(end), (size_t)liveWords * 4);
+        TAKE(before, op.to);
+        if (op.a >= 0) PUT(before, op.a);
+        if (op.b >= 0) PUT(before, op.b);
+    }
+}
+
+// And what uses up two and makes one of them is moved up, to where both are there.
+static void moveUp(void) {
+    for (int index = 1; index < g.count; index++) {
+        Op op = g.ops[index];
+        const uint32_t *after = setAt(index + 1);
+        if (!canMove(&op) || op.a < 0 || op.b < 0 || op.a == op.b || (HAS(after, op.a) && op.to != op.a) || (HAS(after, op.b) && op.to != op.b)) continue;
+        int start = index;
+        for (; start > 0; start--) {
+            const Op *earlier = &g.ops[start - 1];
+            if (earlier->op == OpLabel || earlier->op == OpBranch || earlier->to == op.a || earlier->to == op.b || earlier->to == op.to) break;
+            if (earlier->a == op.a || earlier->a == op.b || earlier->a == op.to || earlier->b == op.a || earlier->b == op.b || earlier->b == op.to) break;
+        }
+        while (start < index && staysWithEarlier(start)) start++;
+        if (start == index) continue;
+        for (int one = index; one > start; one--) {
+            g.ops[one] = g.ops[one - 1];
+            memcpy(setAt(one), setAt(one - 1), (size_t)liveWords * 4);
+            TAKE(setAt(one), op.a);
+            TAKE(setAt(one), op.b);
+            PUT(setAt(one), op.to);
+        }
+        g.ops[start] = op;
+    }
+}
+
 // Gives every register a real one. How many were needed, or 0 if there are not enough.
 static int giveRegisters(int available, int firstFree) {
     int *real = malloc((size_t)(g.registers + 1) * sizeof *real), owner[64], most = 0, prologue = 0;
@@ -514,15 +666,16 @@ static int giveRegisters(int available, int firstFree) {
 // MARK: - Two in one instruction
 
 static int isLoad(const Op *op) { return op->op == OpLoad; }
-static int takesNumber(const Op *op) { return op->op == OpLoad || op->to == TO_TILE_AS_SAID || op->op == OpBranch; }
+static int takesNumber(const Op *op) { return op->op == OpLoad || op->op == OpConfigure || op->to == TO_TILE_AS_SAID || op->op == OpBranch; }
 static int hasSmall(const Op *op) { return op->op != OpBranch && (IS_SMALL(op->a) || IS_SMALL(op->b)); }
-static int stays(const Op *op) { return op->isFixed || op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpWriteCorner || op->op == OpReadCorner || op->op == OpSetMask || op->op == OpMultiplyHigh || op->op == OpMultiplyLow || op->to == TO_TILE || op->to == TO_TILE_AS_SAID; }
+static int stays(const Op *op) { return op->isFixed || op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpWriteCorner || op->op == OpReadCorner || op->op == OpSetMask || op->op == OpMultiplyHigh || op->op == OpMultiplyLow || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || isOfLookup(op); }
 
 // Whether `later` may be done before or together with `earlier`, which stays in front of it otherwise.
 static int isFreeOf(const Op *later, const Op *earlier, int isTogether) {
     if (IS_REAL(earlier->to) && (later->a == earlier->to || later->b == earlier->to || later->to == earlier->to)) return 0;
     if (IS_REAL(later->to) && !isTogether && (earlier->a == later->to || earlier->b == later->to)) return 0;
     if (IS_REAL(later->to) && earlier->when != Always && earlier->to == later->to) return 0;
+    if (later->sets && earlier->isSwitch) return 0;     // the flags are not kept
     if (earlier->sets && (later->when != Always || later->sets)) return 0;
     if (later->sets && ((earlier->when != Always && !isTogether) || earlier->sets)) return 0;
     return 1;
@@ -573,7 +726,7 @@ static void share(void) {
 static uint32_t realPlace(int operand) { return IS_REAL(operand) ? (uint32_t)(-100 - operand) : IS_SMALL(operand) ? (uint32_t)(-200 - operand) : 0; }
 
 #define WORD_NOTHING 0x38003186BB03F000ull
-enum { SignalSwitch = 1, SignalVarying = 8, SignalLoad = 12, SignalSmallA = 14, SignalSmallB = 15, SignalBranch = 16, SignalSmallC = 30, SignalSmallD = 31 };
+enum { SignalSwitch = 1, SignalResult = 4, SignalConfigure = 18, SignalSwitchAndConfigure = 19, SignalVarying = 8, SignalLoad = 12, SignalSmallA = 14, SignalSmallB = 15, SignalBranch = 16, SignalSmallC = 30, SignalSmallD = 31 };
 
 static uint64_t putOperation(uint64_t word, const Op *op, uint32_t *signal) {
     int isMultiplier = isOfMultiplier(op->op), a = op->a, b = op->b, small = NONE;
@@ -628,8 +781,10 @@ static int writeWords(GpuCode *code) {
         for (int one = 0; one < 2 && both[one]; one++) {
             const Op *half = both[one];
             if (takesNumber(half)) code->numbers[numbers++] = half->number;
-            if (half->op == OpLoad || half->op == OpVarying) { load = half; signal = half->op == OpLoad ? SignalLoad : SignalVarying; continue; }
+            if (half->op == OpLoad || half->op == OpVarying || half->op == OpResult) { load = half; signal = half->op == OpLoad ? SignalLoad : half->op == OpVarying ? SignalVarying : SignalResult; continue; }
+            if (half->op == OpConfigure) { signal = half->isSwitch ? SignalSwitchAndConfigure : SignalConfigure; continue; }
             word = putOperation(word, half, &signal);
+            if (half->isSwitch == 1) signal = SignalSwitch;
             if (isOfMultiplier(half->op)) multiplier = half; else adder = half;
         }
         bits = load ? realPlace(load->to) : flagBits(adder, multiplier);
@@ -677,9 +832,15 @@ static void finish(GpuCode *code, int firstFree) {
         if (!findLive() || !(kept = malloc((size_t)(g.count + 1) * sizeof *kept))) g.problem = "there is no memory for it";
         else {
             memcpy(kept, g.ops, (size_t)g.count * sizeof *kept);
-            count = giveRegisters(32, firstFree);
-            code->isFourWay = count != 0;
-            if (!count) { memcpy(g.ops, kept, (size_t)g.count * sizeof *kept); count = giveRegisters(64, firstFree); }
+            // Four at a time need no more than 32 registers each, two may have 64.
+            for (int turn = 0; turn < 4 && !count; turn++) {
+                if (turn < 2 && g.needsRoom) continue;
+                memcpy(g.ops, kept, (size_t)g.count * sizeof *kept);
+                if (turn && !findLive()) break;
+                if (turn & 1) { moveDown(); moveUp(); if (!findLive()) break; }
+                count = giveRegisters(turn < 2 ? 32 : 64, firstFree);
+                code->isFourWay = turn < 2;
+            }
             code->registerCount = count;
             if (!count && g.count) g.problem = "too many registers";
         }
@@ -690,6 +851,7 @@ static void finish(GpuCode *code, int firstFree) {
         if (!writeWords(code)) g.problem = "there is no memory for it";
     }
     code->problem = g.problem;
+    code->isInParts = g.isInParts;
     free(liveBefore);
     liveBefore = NULL;
     free(g.ops);
@@ -733,6 +895,8 @@ GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *i
         // All that is wanted is made ready first: nothing may come between what is written to the tile.
         int results[GPU_COLORS * 4], deep = shader->depth >= 0 ? RESULT(shader->depth) : NONE;
         for (int index = 0; index < targetCount * 4; index++) results[index] = targets[index / 4] == GpuNoTarget ? NONE : RESULT(index < shader->outputWords ? shader->outputRegisters[index] : -1);
+        beginLastPart();
+        g.flagsOf = NONE;
         if (shader->discarded >= 0) {
             needFlags(from(shader->discarded));
             add(OpSetMask, TO_NOTHING, SMALL(0), NONE)->when = (uint8_t)whenTrue();
@@ -769,6 +933,7 @@ GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount
         for (int axis = 0; axis < 4; axis++) corner[axis] = shader->place[axis] >= 0 ? from(shader->place[axis]) : axis == 3 ? SMALL(40) : SMALL(0);
         int inverse = new1(OpInverse, corner[3]);
         for (int axis = 0; axis < 2; axis++) seen[axis] = new1(OpToNearest, multiply(multiply(corner[axis], loadNumber(axis ? GpuScaleY : GpuScaleX, 0)), inverse));
+        beginLastPart();
         #define WRITE(value) do { int written = (value); do2(OpWriteCorner, NONE, constant((uint32_t)out++), written); } while (0)
         if (isSorting) for (int axis = 0; axis < 4; axis++) WRITE(corner[axis]);
         WRITE(seen[0]);
