@@ -130,6 +130,7 @@ int formatText(char *text, uint32_t capacity, const char *format, ...) {
 void panic(const char *format, ...) {
     va_list arguments;
     textPlace = NULL;
+    prepareToPanic();
     kernelPrint("\nX51 kernel panic: ");
     va_start(arguments, format);
     printWithArguments(format, arguments);

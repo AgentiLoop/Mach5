@@ -30,7 +30,7 @@ swift test -c release           # after ./build.sh
 
 The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and gives it each new build's `/System`, `/Apps` and `/dev`; everything else on it stays. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
 
-While X51 starts, the display shows what it says, the same as the serial console gets (`X51/Kernel/Mach5/Messages.c`). In the window that stays for three seconds before the desktop comes, and any key in that time keeps the console alone: a shell for the superuser on the display, which the Mac's keyboard types at. `exit` there starts the desktop. Without a window nobody looks, and nothing waits unless `run` is told to with `--hold SECONDS`.
+While X51 starts, the display shows what it says, the same as the serial console gets (`X51/Kernel/Mach5/Messages.c`); if the kernel stops, why it did is there too. In the window that stays for three seconds before the desktop comes, and any key in that time keeps the console alone: a shell for the superuser on the display, which the Mac's keyboard types at. `exit` there starts the desktop. Without a window nobody looks, and nothing waits unless `run` is told to with `--hold SECONDS`.
 
 ## Arm64
 
@@ -87,7 +87,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. **It has not been started on 
 ./card.sh RaspberryPi4 run      # the same on QEMU's Pi 4 (brew install qemu); control-A X ends it
 ```
 
-The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second.
+The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too.
 
 There are drivers for the display, USB keyboards, mice and hubs, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound, Ethernet and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis; that driver is tested on another computer QEMU has (`./card.sh UsbBench run`). What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 

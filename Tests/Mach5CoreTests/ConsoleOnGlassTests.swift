@@ -7,10 +7,15 @@ final class ConsoleOnGlassTests: DesktopTestCase {
     private static let waiting = "The desktop starts in a moment; any key keeps the console alone "
 
     /// A computer that somebody looks at, a second after it was switched on.
-    private func watchedComputer() throws -> Mach5Computer {
+    private func watchedComputer(_ changeVolume: ((VolumeImage) throws -> Void)? = nil) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("X51.img"), to: copy)
         disk = copy
+        if let changeVolume {
+            let volume = try VolumeImage(mounting: FileVolumeMedium(url: copy))
+            try changeVolume(volume)
+            try volume.commit()
+        }
         let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: Self.buildFolder.appendingPathComponent("BootROM.bin"))))
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
@@ -118,5 +123,15 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency / 2)
         XCTAssertFalse(computer.console.transcriptText.contains("for the window"))
         XCTAssertEqual(try computer.bus.read(BoardAddress.prism + 0x48), 0, "Prism could not draw something")
+    }
+
+    /// The kernel cannot go on without its first program: the display tells why it stopped, as the serial console does.
+    func testWhyTheKernelStoppedIsOnTheGlass() throws {
+        let computer = try watchedComputer { volume in try volume.remove("init", from: volume.node(at: "System/Programs")) }
+        let lines = try XCTUnwrap(linesOnGlass(computer)).map { $0.replacingOccurrences(of: "█", with: "") }.filter { !$0.isEmpty }
+        XCTAssertEqual(lines, computer.console.transcriptText.split(separator: "\n").map(String.init))
+        XCTAssertEqual(lines.filter { $0.hasPrefix("X51 kernel panic: ") }.count, 1, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("X51 kernel panic: cannot run /System/Programs/init: error ") }, "\(lines)")
+        XCTAssertTrue(lines.contains("while running starting (1)"), "\(lines)")
     }
 }

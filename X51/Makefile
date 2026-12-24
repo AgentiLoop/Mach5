@@ -27,7 +27,7 @@ BOARD_FOLDER := Mach5
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x200000
-BOARD_FLAGS := -DRASPBERRY_PI=$(if $(filter UsbBench,$(BOARD)),0,$(BOARD:RaspberryPi%=%)) -I$(RASTER)/include
+BOARD_FLAGS := -DRASPBERRY_PI=$(if $(filter UsbBench,$(BOARD)),0,$(BOARD:RaspberryPi%=%)) -I$(RASTER)/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
 BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o
 BOARD_FOLDER := RaspberryPi
 endif
@@ -131,13 +131,13 @@ $(KERNEL_BUILD).img: $(KERNEL_BUILD).elf
 	$(LLVM)/llvm-objcopy -O binary $< $@
 $(KERNEL_BUILD).elf: $(KERNEL_OBJECTS) Kernel/$(PROCESSOR)/Kernel.ld
 	$(LINK) $(KERNEL_LINK) -T Kernel/$(PROCESSOR)/Kernel.ld -o $@ $(KERNEL_OBJECTS)
-$(KERNEL_BUILD)/Mach5/Font.o: $(BUILD)/Fonts/Meridian
 $(KERNEL_BUILD)/%.o: Kernel/%.S $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) -IShared -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) -c $< -o $@
 $(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
+$(KERNEL_BUILD)/$(BOARD_FOLDER)/Font.o: $(BUILD)/Fonts/Meridian
 # Prism's drawing, for a kernel that has to do it itself. The only part with floating point.
 $(KERNEL_BUILD)/Mach5Raster.o: $(RASTER)/Mach5Raster.c $(RASTER)/include/Mach5Raster.h
 	@mkdir -p $(@D)

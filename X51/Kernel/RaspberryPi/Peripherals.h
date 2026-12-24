@@ -91,6 +91,14 @@ int askFirmware(uint32_t *message); // 0 or an error
 
 // Display.c
 void startDisplay(void);
+void readGlassSize(uint32_t *width, uint32_t *height);
+void clearGlass(void);
+void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray);
+
+// Messages.c
+void showMessage(uint8_t byte);     // on the monitor, if messages are shown there now
+void startMessages(void);           // with the last ones there were
+void stopMessages(void);
 
 // Usb.c
 void startUsb(void);                // may sleep
