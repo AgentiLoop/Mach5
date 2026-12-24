@@ -506,6 +506,18 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try title(inFront: computer), "Monitor")
     }
 
+    func testNothingIsSeenThroughTheShelfUnderTheProgramInFront() throws {
+        let computer = try startedComputer(), slot = Self.dockSlots[6]
+        // The Terminal, which is in front and dark, goes behind the dock, under its own place there.
+        try move("Terminal", toX: 400, y: 400, computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        XCTAssertGreaterThan(try window("Terminal", computer).bottom, slot.y)
+        func color(_ x: Int) -> [UInt8] { Array(part(picture(computer), x: x, y: slot.y, width: 1, height: 1)[1...]) }
+        // Beside its icon the shelf is lit, so it is lighter there than further out, where it is not.
+        let lit = color(slot.x - 31), plain = color(slot.x - 35)
+        for part in 0..<3 { XCTAssertGreaterThan(lit[part], plain[part], "lit \(lit), plain \(plain)") }
+    }
+
     func testAWindowIsMinimizedIntoTheDockAndComesBack() throws {
         let computer = try startedComputer()
         // With one window in it the dock is a slot wider, and everything moves half a slot left.
