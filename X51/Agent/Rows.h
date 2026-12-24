@@ -24,5 +24,11 @@ void addMarkdown(Rows *rows, const char *text, int width);                  // M
 int addCode(Rows *rows, const char *code, const char *language);
 // Undo.c: the lines that are not the same, with some around them. `old` is NULL for a new file, `limit` the most lines shown.
 typedef struct { int added, removed; } Difference;
+typedef struct { const char *text; int length; } FileLine;
+FileLine *readLines(const char *text, int *count, int withEnds);                // withEnds: each has its \n in it, which the last one may lack
+int isSameLine(const FileLine *left, const FileLine *right);
+typedef struct { char sign; int number; FileLine line; } Step;                  // from the old file to the new one; number: in the one it is from
+// All from the first change to the last, and up to `around` lines before and after. The caller frees them.
+Step *findSteps(const FileLine *old, int oldCount, const FileLine *new, int newCount, int around, int *stepCount, Difference *difference);
 Difference addDifference(Rows *rows, const char *path, const char *old, const char *new, int limit, int hasHeader);
 #endif

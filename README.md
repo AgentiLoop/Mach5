@@ -164,7 +164,8 @@ It talks to Anthropic's Messages API and OpenAI's Responses, with an API key, an
 
 * **Tools:** `read_file`, `write_file`, `edit_file`, `list_dir`, `change_dir`, `glob`, `grep`, `bash`, `web_fetch`, `todo_write`, and `task`, which gives a piece of work to a sub-agent with a conversation of its own. GPT models also have `apply_patch`.
 * **Sessions:** every conversation is kept in `~/.agentiloop/sessions`. `agent` goes on with the last one of the folder it is started in, `agent --new` begins another; `/sessions`, `/resume`, `/export`.
-* **Taking back:** `/undo`, `/retry`, `/rewind` and `/diff` know what the file tools have changed, but not what commands have.
+* **Taking back:** `/undo`, `/retry` and `/rewind` know what the file tools have changed, but not what commands have.
+* **What has changed:** `/diff` shows what git would: `git status --short` and `git diff HEAD`. X51 has no git; the agent reads the repository itself (`X51/Agent/Git.c`) and never writes to it. Renamed files are shown as one gone and one new, and split or sparse indexes and SHA-256 repositories are refused. Where there is no repository, it shows what the file tools have changed.
 * **Plan mode:** `/plan` or `--plan`: it changes nothing and says what it would do.
 * **Your own:** `AGENTS.md` or `CLAUDE.md` for instructions (`# a note` adds to it), `.agentiloop/commands/NAME.md` for commands, `.agentiloop/hooks.json` for programs that run around tools, `@FILE` in a request to send a file, folder or picture with it.
 * **MCP servers:** `~/.agentiloop/mcp.json` and the folder's `.mcp.json`; programs of X51, or servers on the network. On this Mac they are at `10.0.51.1`.

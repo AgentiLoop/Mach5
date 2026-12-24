@@ -39,6 +39,9 @@ void rewindTo(unsigned epoch, int number, X51Text *output);
 void clearUndo(void);
 void addChanges(X51Text *output);           // what the files that were recorded are now, against what they were first
 
+// Git.c: what git would say has changed in the repository of the working directory. 0: there is none.
+int addRepositoryChanges(X51Text *output);
+
 // The conversation (agent.c).
 enum BlockKind { BlockText, BlockCall, BlockResult, BlockImage };
 typedef struct Block {

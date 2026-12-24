@@ -109,6 +109,13 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(last[3]["tool_call_id"] as? String, "c0")
     }
 
+    func testChangesLineByLineHaveTheirColours() throws {
+        let server = try ModelServer([Self.calls([("write_file", ["path": "a", "content": "one\ntwo\n"]), ("edit_file", ["path": "a", "old_string": "two", "new_string": "2"])]), Self.says("Done.")])
+        let shown = try outputInTime(of: "TERM=xterm agent --yes -a http://10.0.51.1:\(server.server.port)/v1 go", try start())
+        XCTAssertTrue(shown.contains("   ✓ replaced 1 occurrence(s) in /Home/w/a\n   ⎿ a: Added 1 line, removed 1 line\n\u{1b}[2m    1   one\u{1b}[0m\n"), shown)
+        XCTAssertTrue(shown.contains("\u{1b}[48;2;75;18;18m\u{1b}[38;2;255;123;114m    2 - two\u{1b}[K\u{1b}[0m\n\u{1b}[48;2;18;61;22m\u{1b}[38;2;126;231;135m    2 + 2\u{1b}[K"), shown)
+    }
+
     func testItAsksBeforeItChangesAnything() throws {
         let server = try ModelServer([
             Self.calls([("write_file", ["path": "a", "content": "x"])]), Self.says("Then not."),
@@ -348,7 +355,7 @@ final class AgentTests: DesktopTestCase {
             Self.calls([("task", ["prompt": "Count the files.", "description": "counting"]), ("todo_write", ["todos": [["content": "Count", "status": "completed"], ["content": "Tell", "status": "in_progress"]]]), ("todo_write", ["todos": [["content": "x", "status": "maybe"]]])]),
             Self.calls([("list_dir", [:]), ("task", ["prompt": "again"])]), Self.says("There are none."), Self.says("None, it says.")
         ])
-        XCTAssertTrue(shown.contains("None, it says.") && shown.contains("There are none.\r\n  \r\n  [sub-agent") || shown.contains("There are none.\n  \n  [sub-agent"), shown)
+        XCTAssertTrue(shown.contains("None, it says.") && shown.contains("   ✓ There are none.\n   \n   [sub-agent"), shown)
         let own = try XCTUnwrap(server.requests[1]["messages"] as? [JSON])
         XCTAssertEqual(own.count, 2)
         XCTAssertEqual(own[1]["content"] as? String, "Count the files.")
@@ -576,14 +583,15 @@ final class AgentTests: DesktopTestCase {
         let rows = (window.bottom - window.y - 32 - 20) / 18, columns = (window.right - window.x - 20) / 9
         XCTAssertGreaterThanOrEqual(columns, 100)
         let shown = try copied((0, 1), (rows - 5, 60)), text = shown.joined(separator: "\n")
-        for wanted in ["> go", "✓ wrote 14 bytes to /Home/w/new.c", "⎿ w/new.c: Added 2 lines", "1 + int a;", "✓     1|int a;", "Report\n\nSome bold words, `code` and a link.\n\n1. one\n2. two\n• inner\n\n┌──────┬──────┐\n│ Name │ Size │\n├──────┼──────┤\n│ a.c  │ 12   │\n└──────┴──────┘\n\n▎c\n▎ int x = 1; // one"] {
+        for wanted in ["✓ wrote 14 bytes to /Home/w/new.c", "⎿ w/new.c: Added 2 lines", "1 + int a;", "✓     1|int a;", "Report\n\nSome bold words, `code` and a link.\n\n1. one\n2. two\n• inner\n\n┌──────┬──────┐\n│ Name │ Size │\n├──────┼──────┤\n│ a.c  │ 12   │\n└──────┴──────┘\n\n▎c\n▎ int x = 1; // one"] {
             XCTAssertTrue(text.contains(wanted), "\(wanted) is not in:\n\(text)")
         }
         let beside = columns - columns * 2 / 5
         let files = try copied((0, beside + 1), (rows - 5, columns - 1)).joined(separator: "\n")
         XCTAssertTrue(files.contains("1 file changed +2 -0") && files.contains("2 + int b;"), files)
         // A click on the link starts a browser with it.
-        let line = try XCTUnwrap(shown.firstIndex { $0.hasPrefix("Some bold") })
+        // The code is in the last row; empty ones at the top were not copied.
+        let line = rows - 5 - (try XCTUnwrap(shown.firstIndex { $0.hasPrefix("▎ int x") }) - (try XCTUnwrap(shown.firstIndex { $0.hasPrefix("Some bold") })))
         let column = 1 + "Some bold words, `code` and ".count + 2
         try click(place(line, column), computer)
         try wait(until: { (try? self.windows(computer).contains { !["Monitor", "Clock", "Terminal"].contains($0.title) }) == true }, computer)
@@ -733,6 +741,123 @@ final class AgentTests: DesktopTestCase {
         let shown = try outputInTime(of: "ANTHROPIC_API_KEY= AGENTILOOP_LOG=debug agent -m claude-x -p Anthropic hello", computer)
         XCTAssertTrue(shown.contains("Good.") && shown.contains("DEBUG turn") && shown.contains("stop_reason=end_turn"), shown)
         XCTAssertEqual(server.requests.first?["max_tokens"] as? Int, 4321)
+    }
+
+    /// What a tool wants to do is in a box that goes away; each thing that is told stands for itself; commands are not repeated.
+    func testTheQuestionAndTheEntriesOnTheWholeScreen() throws {
+        let long = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        let write = Self.calls([("write_file", ["path": "/Home/w/long", "content": long])])
+        let server = try ModelServer([write, Self.says("Then not."), Self.says("Good.")])
+        let computer = try start()
+        _ = try outputInTime(of: "chmod 777 /Home/w", computer)
+        func type(_ text: String) throws { try computer.typeOnKeyboard(text); for _ in 0..<80 { try step(computer) } }
+        try move("Terminal", toX: 170, y: 60, computer)
+        var window = try window("Terminal", computer)
+        try drag((window.right - 6, window.bottom - 6), (window.x + 20 + 9 * 90, window.y + 32 + 20 + 18 * 34), computer)
+        window = try self.window("Terminal", computer)
+        let rows = (window.bottom - window.y - 32 - 20) / 18, columns = (window.right - window.x - 20) / 9
+        func place(_ row: Int, _ column: Int) -> (Int, Int) { (window.x + 10 + 9 * column + 4, window.y + 32 + 10 + 18 * row + 9) }
+        func shown() throws -> [String] {
+            try drag(place(0, 1), place(rows - 5, columns - 3), computer)
+            for _ in 0..<40 { try step(computer) }
+            return try outputInTime(of: "cat /Home/.desktop/Clipboard; echo", computer).components(separatedBy: "\n")
+        }
+        try type("agent -a http://10.0.51.1:\(server.server.port)/v1\n")
+        for _ in 0..<200 { try step(computer) }
+        try type("go\n")
+        try wait(until: { server.requests.count == 1 }, computer)
+        for _ in 0..<100 { try step(computer) }
+        let asked = try shown(), box = asked.joined(separator: "\n")
+        XCTAssertTrue(box.contains("⚠ write_file wants to run") && box.contains("content: line 1 ") && box.contains(" line 12 ") && !box.contains("│     line 13"), box)
+        XCTAssertTrue(box.contains("… 29 more lines"), box)
+        let row = try XCTUnwrap(asked.firstIndex { $0.contains(" Yes ") && $0.contains(" Always ") }), line = asked[row]
+        // What was copied begins with the cat's own line, and with column 1.
+        try click(place(row - 1, line.distance(from: line.startIndex, to: try XCTUnwrap(line.range(of: " No ")).lowerBound) + 2), computer)
+        try wait(until: { server.requests.count == 2 }, computer)
+        for _ in 0..<100 { try step(computer) }
+        try type("/plan\n")
+        try type("/Home/w is where\n")
+        try wait(until: { server.requests.count == 3 }, computer)
+        for _ in 0..<100 { try step(computer) }
+        let text = try shown().joined(separator: "\n")
+        XCTAssertFalse(text.contains("wants to run") || text.contains("line 12\n"), text)
+        XCTAssertTrue(text.contains("> go\n\n  [write_file {\"content\":\"line 1"), text)
+        XCTAssertTrue(text.contains("\n\n  ✖ permission denied: user declined `write_file`\n\nThen not.\n\n· plan mode is on"), text)
+        XCTAssertTrue(text.contains("\n\n> /Home/w is where\n\nGood.") && !text.contains("> /plan"), text)
+        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: user declined `write_file`"])
+        try type("/quit\n")
+    }
+
+    /// X51 has no git; /diff reads the repository itself, and says what git would.
+    func testWhatHasChangedInAGitRepository() throws {
+        let manager = FileManager.default, folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder.appendingPathComponent("sub/deep"), withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        func git(_ words: String...) throws -> String {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", folder.path, "-c", "user.name=a", "-c", "user.email=a@b", "-c", "core.abbrev=7", "-c", "status.renames=false", "-c", "diff.renames=false", "-c", "gc.auto=0"] + words
+            process.environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "HOME": folder.path, "PATH": "/usr/bin:/bin"]
+            process.standardOutput = pipe
+            try process.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "git \(words)")
+            return String(decoding: output, as: UTF8.self)
+        }
+        func write(_ name: String, _ text: String) throws { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        let lines = (1...60).map { "line \($0)" }
+        _ = try git("init", "-q", "--template=")
+        try write("many.c", (["int start(void) {"] + lines).joined(separator: "\n") + "\n")
+        try write("sub/gone", "it was here\n")
+        try write("sub/deep/kept", "as it was\n")
+        try write(".gitignore", "*.log\n")
+        _ = try git("add", "-A"); _ = try git("commit", "-q", "-m", "first")
+        try write("many.c", (["int start(void) {"] + lines + ["the end"]).joined(separator: "\n") + "\n")
+        _ = try git("commit", "-q", "-a", "-m", "second")
+        _ = try git("gc", "-q")                     // now all is in a pack, some of it as differences
+        try write("loose", "one\ntwo")
+        _ = try git("add", "loose"); _ = try git("commit", "-q", "-m", "third")
+        var changed = lines
+        changed[29] = "another"; changed.remove(at: 50)
+        try write("many.c", (["int start(void) {"] + changed + ["the end"]).joined(separator: "\n") + "\n")
+        try write("loose", "one\ntwo\nthree")
+        try write("staged", "new\n"); _ = try git("add", "staged")
+        try manager.removeItem(at: folder.appendingPathComponent("sub/gone"))
+        try manager.createDirectory(at: folder.appendingPathComponent("other"), withIntermediateDirectories: true)
+        for name in ["other/x", "x.log", "sub/new file"] { try write(name, "y\n") }
+
+        // All of it goes over to X51.
+        let names = try XCTUnwrap(manager.subpaths(atPath: folder.path)).sorted(), web = try WebServer { path, _, send in
+            let bytes = Int(path.dropFirst()).flatMap { try? Data(contentsOf: folder.appendingPathComponent(names[$0])) } ?? Data()
+            send(WebServer.head("200 OK", "Content-Length: \(bytes.count)") + bytes)
+        }
+        let computer = try start()
+        for (number, name) in names.enumerated() {
+            var isFolder: ObjCBool = false
+            _ = manager.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isFolder)
+            _ = try outputInTime(of: isFolder.boolValue ? "mkdir '\(name)'" : "fetch -o '\(name)' http://10.0.51.1:\(web.port)/\(number)", computer)
+        }
+        let server = try ModelServer([]), agent = "agent --new -a http://10.0.51.1:\(server.server.port)/v1\n"
+        func shown(_ command: String) throws -> String {
+            let start = computer.console.transcript.count
+            computer.console.type(command)
+            try wait(for: "\n> ", computer)
+            computer.console.type("/diff\n")
+            try wait(for: "\n> ", computer)
+            computer.console.type("/quit\n")
+            _ = try outputInTime(of: "cd /Home/w", computer)
+            return String(decoding: computer.console.transcript[start...], as: UTF8.self)
+        }
+        let status = try git("status", "--short"), wanted = status + "\n" + (try git("diff", "HEAD", "--no-color"))
+        XCTAssertTrue(status.contains(" M many.c\n") && status.contains("A  staged\n") && status.contains("?? other/\n") && wanted.contains("@@ -28,7 +28,7 @@ line 26"), wanted)
+        let all = try shown(agent)
+        XCTAssertTrue(all.contains(wanted), "\(all)\n--- is not\n\(wanted)")
+        // From a folder in it the paths are other ones.
+        let below = try shown("cd sub; " + agent)
+        XCTAssertTrue(below.contains(" D gone\n") && below.contains(" M ../many.c\n") && below.contains("?? \"new file\"\n"), below)
+        _ = try outputInTime(of: "mkdir /Home/plain", computer)
+        XCTAssertTrue(try shown("cd /Home/plain; " + agent).contains("no git repository here"))
     }
 
     /// The first time, in a window: the questions are asked on the whole screen, and the key is not to be seen.
