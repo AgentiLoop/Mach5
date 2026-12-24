@@ -310,6 +310,7 @@ uint32_t receiveFrame(uint8_t *frame) {
 }
 
 void listenForFrames(void) { writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 1); }
+int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
 
 static void handleCausewayInterrupt(void) {
     writeBoardRegister(CAUSEWAY_BASE, CAUSEWAY_INTERRUPT_ENABLE, 0);    // until they have been taken

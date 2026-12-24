@@ -1,6 +1,6 @@
 // The Raspberry Pi as the kernel's board: the serial console, the volume on the card, time, and
 // the power switch. There is no sound yet.
-#include "Peripherals.h"
+#include "Radio.h"
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 
@@ -229,7 +229,11 @@ void finishClipboard(void) {}
 // MARK: - The network
 
 #ifdef ETHERNET_ADDRESS
-int readEthernetAddress(uint8_t address[6]) {
+static int cableIsUp, radioIsUp;
+static uint32_t link;               // the one in use
+static int isLinkTold;
+
+void readCableAddress(uint8_t address[6]) {
     static const uint8_t ofNobody[6] = { 0x02, 'X', '5', '1', 0, 1 };   // where there is no firmware to know one
     static uint8_t own[8];
     if (!own[0] && !own[5]) {
@@ -238,16 +242,34 @@ int readEthernetAddress(uint8_t address[6]) {
         if (!own[0] && !own[5]) memcpy(own, ofNobody, 6);
     }
     memcpy(address, own, 6);
+}
+
+void linkHasChanged(uint32_t changed, int isUp) {
+    if (changed == LinkCable) cableIsUp = isUp; else radioIsUp = isUp;
+#ifdef RADIO_ADDRESS
+    uint32_t best = cableIsUp ? LinkCable : radioIsUp ? LinkRadio : LinkNone;
+#else   // what the bench's radio sends goes over its cable
+    uint32_t best = radioIsUp ? LinkRadio : cableIsUp ? LinkCable : LinkNone;
+#endif
+    if (isLinkTold && best == link) return;
+    isLinkTold = 1;
+    link = best;
+    cableHasChanged(link != LinkNone, link == LinkRadio);
+}
+
+int readEthernetAddress(uint8_t address[6]) {
+    if (link == LinkRadio) readRadioAddress(address); else readCableAddress(address);
     return 1;
 }
-void sendFrame(const uint8_t *frame, uint32_t length) { sendEthernetFrame(frame, length); }
-uint32_t receiveFrame(uint8_t *frame) { return receiveEthernetFrame(frame); }
-void listenForFrames(void) { listenForEthernetFrames(); }
+void sendFrame(const uint8_t *frame, uint32_t length) { if (link == LinkRadio) sendRadioFrame(frame, length); else sendEthernetFrame(frame, length); }
+uint32_t receiveFrame(uint8_t *frame) { return link == LinkRadio ? receiveRadioFrame(frame) : receiveEthernetFrame(frame); }
+void listenForFrames(void) { if (link == LinkRadio) listenForRadioFrames(); else listenForEthernetFrames(); }
 #else
 int readEthernetAddress(uint8_t address[6]) { (void)address; return 0; }
 void sendFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
 uint32_t receiveFrame(uint8_t *frame) { (void)frame; return 0; }
 void listenForFrames(void) {}
+int controlRadio(uint32_t operation, uintptr_t address) { (void)operation; (void)address; return -X51ErrorNotSupported; }
 #endif
 
 // MARK: - Start

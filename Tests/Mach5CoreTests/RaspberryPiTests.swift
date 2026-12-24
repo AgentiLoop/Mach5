@@ -32,7 +32,7 @@ final class RaspberryPiTests: DesktopTestCase {
         var isTyped = false
         while process.isRunning && Date() < limit {
             usleep(20_000)
-            if let typing, !isTyped, lock.withLock({ text }).hasSuffix("# ") { input.fileHandleForWriting.write(Data(typing.utf8)); isTyped = true }
+            if let typing, !isTyped, lock.withLock({ text }).contains("~ # ") { input.fileHandleForWriting.write(Data(typing.utf8)); isTyped = true }
         }
         XCTAssertFalse(process.isRunning, "\(path) did not end:\n\(lock.withLock { text })")
         process.terminate()
@@ -310,6 +310,29 @@ final class RaspberryPiTests: DesktopTestCase {
         let again = try ask("sleep 1; network; ping -c 2 10.0.2.2")
         XCTAssertTrue(again.contains("2 of 2 answered") && !again.contains("No cable"), again)
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
+    /// The Wi-Fi's driver, with a chip that is only made up (RadioBench.c): what is in the air, a wrong
+    /// password and the right one, a file, and the same network again after a restart.
+    func testANetworkIsJoinedWithoutACable() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        let numbers = Data((1...200_000).map { "\($0)\n" }.joined().utf8)
+        let server = try WebServer { _, _, send in send(WebServer.head("200 OK", "Content-Length: \(numbers.count)")); send(numbers) }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench")
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        let arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "stdio", "-monitor", "none", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                         "-drive", "file=\(card.path),if=sd,format=raw", "-nic", "user", "-no-reboot"]
+        // What is typed ahead waits, so the passwords come from a file, where nobody has to ask for them.
+        let first = try start(Self.qemu, arguments, typing: "wifi scan; echo wrong horse > /Home/w; wifi join Bench < /Home/w; echo correct horse > /Home/w; wifi join Bench < /Home/w; "
+            + "sleep 1; network wait; seq 1 200000 > /Home/a; fetch -o /Home/b http://10.0.2.2:\(server.port)/ && cmp /Home/a /Home/b && echo the same; ls -l /Home/.desktop/Wireless; shutdown\n")
+        XCTAssertTrue(first.contains("\n -48 dBm  channel   1  password  Bench\n -70 dBm  channel   6  open      Open\n"), first)
+        XCTAssertTrue(first.contains("wifi: the password is not right"), first)
+        XCTAssertTrue(first.contains("\nIn the network Bench.\n") && first.contains("\nWi-Fi        "), first)
+        XCTAssertTrue(first.contains("\nthe same\n") && first.contains("\n-rw------- "), first)
+        let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; wifi leave; sleep 1; wifi; shutdown\n")
+        XCTAssertTrue(second.contains("\nIn the network Bench.\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
+        XCTAssertFalse((first + second).contains("panic"), first + second)
     }
 
     /// The Pi's own drivers, which are loaded when X51 starts, and one that X51 compiles there: with an

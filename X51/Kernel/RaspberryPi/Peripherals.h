@@ -22,6 +22,10 @@
 #define RP1_ADDRESS         0x1F00000000
 #define USB_ADDRESSES       { RP1_ADDRESS + 0x200000, RP1_ADDRESS + 0x300000 }
 #define ETHERNET_ADDRESS    (RP1_ADDRESS + 0x100000)
+#define HAS_RADIO
+#define RADIO_ADDRESS       0x1001100000        // a second card controller, with the Wi-Fi chip for a card
+#define RADIO_SETUP_ADDRESS 0x1001100400
+#define RADIO_CLOCK         200000000
 #define USB_MEMORY_OFFSET   0x1000000000        // RP1 finds memory there
 #define CONSOLE_INTERRUPT   (32 + 121)
 
@@ -55,6 +59,7 @@
 #define CONSOLE_INTERRUPT   (32 + 21)
 #define USB_ADDRESSES       { 0xFE200000, 0xFE300000 }
 #define ETHERNET_ADDRESS    0xFF0B0000
+#define HAS_RADIO                               // a made-up one, RadioBench.c
 #define USB_MEMORY_OFFSET   0
 
 #else
@@ -115,6 +120,11 @@ void startEthernet(void);           // after startUsb, whose memory it uses
 void sendEthernetFrame(const uint8_t *frame, uint32_t length);
 uint32_t receiveEthernetFrame(uint8_t *frame);
 void listenForEthernetFrames(void);
+
+// Board.c: the network goes over the cable, or over the Wi-Fi if there is no cable.
+enum { LinkNone = 0, LinkCable = 1, LinkRadio = 2 };
+void linkHasChanged(uint32_t link, int isUp);
+void readCableAddress(uint8_t address[6]);
 
 // Card.c
 void sleepMilliseconds(uint32_t milliseconds);

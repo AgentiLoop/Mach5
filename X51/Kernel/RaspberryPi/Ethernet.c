@@ -242,7 +242,7 @@ static void lookAtCable(void) {
         kernelPrint("Ethernet: the cable is unplugged\n");
     }
     isPluggedIn = speed != 0;
-    cableHasChanged(isPluggedIn);
+    linkHasChanged(LinkCable, isPluggedIn);
 }
 
 // Sending stops at a frame that failed, and may miss being told of one more just as it ends.
@@ -310,7 +310,7 @@ static int startController(void) {
 #ifdef RP1_ADDRESS
     writeDevice(BUS_PIPES, 0x10808);        // the device tree's: 8 reads and 8 writes under way
 #endif
-    readEthernetAddress(own);
+    readCableAddress(own);
     writeDevice(OWN_ADDRESS_LOW, own[0] | (uint32_t)own[1] << 8 | (uint32_t)own[2] << 16 | (uint32_t)own[3] << 24);
     writeDevice(OWN_ADDRESS_HIGH, own[4] | (uint32_t)own[5] << 8);
     writeDevice(NETWORK_CONTROL, CONTROL_CABLE_CHIP);
@@ -323,7 +323,7 @@ static int startController(void) {
 
 static void runEthernet(void) {
     uint64_t nextLook = 0;
-    cableHasChanged(0);
+    linkHasChanged(LinkCable, 0);
     if (!startController()) endKernelProcess();
     for (;;) {
         uint64_t now = readTimeBase();

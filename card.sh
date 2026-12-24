@@ -11,7 +11,25 @@ rm -rf $boot
 mkdir -p $boot
 cp $build/$board/Kernel.img $boot/x51${${board/RaspberryPi/pi}/UsbBench/usb}.img
 cp X51/Kernel/RaspberryPi/config.txt $boot/
-.build/release/Mach5 create-card --boot $boot --volume $build/X51.img --image $build/$board/Card.img
+volume=$build/X51.img
+if [[ $board = RaspberryPi5 || $board = UsbBench ]]; then   # with the program of the Wi-Fi's chip
+    firmware=$build/$board/Firmware root=$build/$board/Root volume=$build/$board/Volume.img
+    mkdir -p $firmware
+    if [[ $board = UsbBench ]]; then    # whose chip is made up, and only sees that it gets all of it
+        [[ -f $firmware/Radio ]] || { head -c 300001 /dev/urandom > $firmware/Radio; printf '# not real\nNVRAMRev=1\r\n\nmacaddr=00:00:00:00:00:00\nboardtype=0x6e4\n' > $firmware/RadioSettings; head -c 2676 /dev/urandom > $firmware/RadioChannels; }
+    elif [[ ! -f $firmware/RadioChannels ]]; then
+        # Cypress's, for use with its chips only (binary-redist-Cypress in the same place's debian/copyright), so not in this repository.
+        # The "minimal" program is the one that can do WPA by itself.
+        from=https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/bookworm/debian/config/brcm80211
+        curl -sfL -o $firmware/Radio $from/cypress/cyfmac43455-sdio-minimal.bin && curl -sfL -o $firmware/RadioSettings $from/brcm/brcmfmac43455-sdio.txt &&
+            curl -sfL -o $firmware/RadioChannels $from/cypress/cyfmac43455-sdio.clm_blob || { rm -rf $firmware; echo "without Wi-Fi: its chip's program could not be fetched" >&2; }
+    fi
+    rm -rf $root
+    cp -cR $build/Root $root
+    [[ ! -d $firmware ]] || cp -R $firmware $root/System/Firmware
+    .build/release/Mach5 create-volume --from $root --image $volume > /dev/null
+fi
+.build/release/Mach5 create-card --boot $boot --volume $volume --image $build/$board/Card.img
 echo "$PWD/$build/$board/Card.img"
 [[ ${2:-} = (run|window) ]] || exit 0
 [[ $board = UsbBench ]] && exec qemu-system-aarch64 -M xlnx-zcu102 -m 1G -display none -serial mon:stdio -kernel $build/$board/Kernel.img -drive file=$build/$board/Card.img,if=sd,format=raw -device usb-kbd,bus=usb-bus.0 -device usb-mouse,bus=usb-bus.0

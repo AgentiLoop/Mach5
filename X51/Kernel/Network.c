@@ -497,8 +497,13 @@ void framesHaveArrived(void) {
     wakeSleepers(&networkChannel);
 }
 
-void cableHasChanged(int isPluggedIn) {
+void cableHasChanged(int isPluggedIn, int isRadio) {
+    uint8_t before[6];
+    memcpy(before, network.hardwareAddress, 6);
     network.isUnplugged = !isPluggedIn;
+    network.isRadio = (uint8_t)isRadio;
+    readEthernetAddress(network.hardwareAddress);
+    if (network.address && memcmp(before, network.hardwareAddress, 6) != 0) loseAddress();     // it was given to the other
     if (isPluggedIn) {
         if (network.address) {      // this may be another network: anyone there may say whether the address is still right
             secondsToWait = 0;
@@ -538,6 +543,7 @@ int controlNetwork(uint32_t operation, UserAddress address) {
         network.clockOffset = clockOffset();
         return copyToUser(address, &network, sizeof network);
     }
+    if (operation >= X51NetworkGetRadio && operation <= X51NetworkLeaveRadio) return controlRadio(operation, address);
     if (!network.isPresent) return -X51ErrorNoNetwork;
     if (operation == X51NetworkWait) {      // for an address, so many milliseconds
         uint64_t wakeTime = readTimeBase() + ticksFromMilliseconds((uint32_t)address);

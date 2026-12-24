@@ -145,13 +145,29 @@ struct X51NetworkInformation {
     uint32_t address, mask, router, nameServer, server;     // 0: none; server: the one that gave the address
     uint32_t leaseSeconds;          // how long the address is still good; 0: for ever
     uint32_t framesReceived, framesSent;
-    uint8_t hardwareAddress[6], isUnplugged, unused;
+    uint8_t hardwareAddress[6], isUnplugged, isRadio;
     int32_t clockOffset;            // how many seconds the wall clock is ahead of universal time
 };
 enum X51NetworkOperation {
     X51NetworkGetInformation = 1,   // X51NetworkInformation
     X51NetworkWait = 2,             // until there is an address, so many milliseconds at most
-    X51NetworkRenew = 3             // gives the address up and asks for one anew
+    X51NetworkRenew = 3,            // gives the address up and asks for one anew
+    X51NetworkGetRadio = 4,         // X51Radio: the Wi-Fi, if this computer has one
+    X51NetworkScanRadio = 5,        // looks for networks and waits for them; then they are in X51Radio
+    X51NetworkJoinRadio = 6,        // X51RadioNetwork: this one from now on; X51Radio tells what becomes of it
+    X51NetworkLeaveRadio = 7
+};
+#define X51_LONGEST_RADIO_NAME      32
+#define X51_LONGEST_RADIO_PASSWORD  64
+#define X51_RADIO_FOUND_LIMIT       40
+enum X51RadioState { X51RadioOff = 0, X51RadioStarting = 1, X51RadioIdle = 2, X51RadioJoining = 3, X51RadioJoined = 4, X51RadioFailed = 5 };
+struct X51RadioNetwork { char name[X51_LONGEST_RADIO_NAME + 4], password[X51_LONGEST_RADIO_PASSWORD + 4]; };     // no password: an open one
+struct X51RadioFound { char name[X51_LONGEST_RADIO_NAME + 4]; int32_t signal; uint32_t channel, isSecret; };     // signal: in dBm
+struct X51Radio {
+    uint32_t state, error;          // error: why it does not work, or why joining failed the last time
+    char name[X51_LONGEST_RADIO_NAME + 4];
+    uint32_t foundCount;
+    struct X51RadioFound found[X51_RADIO_FOUND_LIMIT];
 };
 
 // Terminals.

@@ -59,6 +59,7 @@ int main(void) {
     struct X51DisplayInformation display;
     int hasDisplay = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display) == 0;
     start("/System/Programs/driver", "driver", "start", 0, 0);
+    start("/System/Programs/wifi", "wifi", "start", 0, 0);
     struct X51SystemInformation system;
     int isConsoleAlone = hasDisplay && x51SystemInformation(&system) == 0 && waitToBeRead(system.startHoldMilliseconds);
     int shell = startShell(), windows = hasDisplay && !isConsoleAlone ? startWindows() : -1;

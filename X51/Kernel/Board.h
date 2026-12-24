@@ -52,10 +52,11 @@ int readEthernetAddress(uint8_t address[6]);        // 0: there is no Ethernet, 
 void sendFrame(const uint8_t *frame, uint32_t length);  // which is the caller's again on return
 uint32_t receiveFrame(uint8_t *frame);              // its length, 0: none is waiting. There is room for 2048 bytes
 void listenForFrames(void);         // framesHaveArrived is called once there are any, at once if there are
+int controlRadio(uint32_t operation, uintptr_t address);    // the X51Network...Radio operations
 
 // What boards hand to the rest (Devices.c, Display.c, Network.c).
 void framesHaveArrived(void);
-void cableHasChanged(int isPluggedIn);  // a board that never says so has its cable plugged in
+void cableHasChanged(int isPluggedIn, int isRadio);     // or the board's address; one that never says so has its cable plugged in
 void frameHasStarted(void);
 struct X51InputEvent;
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value);
