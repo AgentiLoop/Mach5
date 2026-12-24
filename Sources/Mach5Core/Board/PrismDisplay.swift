@@ -40,11 +40,32 @@ public final class PrismDisplay: RegisterDevice {
     private var pointerImageAddress: UInt32 = 0, pointerEnabled = false, pointerSize = 32
     private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
     public private(set) var commandsDrawn: UInt64 = 0
-    /// For measuring only: what the draw lists cost this Mac.
+    /// For measuring only: what the draw lists cost this Mac, and what whoever shows the picture has to copy of it.
     public struct DrawingMeasure {
-        public var lists = 0, seconds = 0.0, processorSeconds = 0.0, glassWaitSeconds = 0.0
+        public var frames = 0, lists = 0, seconds = 0.0, processorSeconds = 0.0, glassWaitSeconds = 0.0
         /// By operation, 1 ... 7; 8 is a large copy the GPU did, 0 a command that made no sense.
         public var commands = [Int](repeating: 0, count: 9), pixels = [Int](repeating: 0, count: 9), operationSeconds = [Double](repeating: 0, count: 9)
+        /// How often `changedPart` found something new, and how many pixels of the picture that was: all together, and at most.
+        public var glassFrames = 0, glassPixels = 0, largestGlassPixels = 0
+        public static let operationNames = ["no sense", "Fill", "Copy (CPU)", "Blend", "ScaleBlend", "GradientBlend", "TintCoverage", "SoftShadow", "Copy (GPU)"]
+        public init() {}
+
+        /// What has come to it since `before`, in lines to print; the whole picture has `picturePixels`. The most that was
+        /// copied to the glass at once is not since then, but since somebody set it to 0.
+        public func lines(since before: DrawingMeasure = DrawingMeasure(), picturePixels: Int) -> [String] {
+            let guestFrames = Double(max(frames - before.frames, 1)), drawing = (seconds - before.seconds) * 1000, drawingProcessor = (processorSeconds - before.processorSeconds) * 1000
+            var lines = [String(format: "%d draw lists, %d commands: %.1f ms inside them, %.1f ms of processor time (%.2f and %.2f ms per guest frame; %.1f and %.1f ms for each second of the guest)",
+                                lists - before.lists, zip(commands, before.commands).map(-).reduce(0, +), drawing, drawingProcessor, drawing / guestFrames, drawingProcessor / guestFrames, drawing / guestFrames * 60, drawingProcessor / guestFrames * 60)]
+            for slot in 0..<9 where commands[slot] != before.commands[slot] {
+                let count = commands[slot] - before.commands[slot], drawn = pixels[slot] - before.pixels[slot], milliseconds = (operationSeconds[slot] - before.operationSeconds[slot]) * 1000
+                lines.append(String(format: "%@ %8d commands %9.2f Mpixels %9.2f ms  %6.2f ns a pixel  %7.0f pixels a command", Self.operationNames[slot].padding(toLength: 14, withPad: " ", startingAt: 0),
+                                    count, Double(drawn) / 1e6, milliseconds, milliseconds * 1e6 / Double(max(drawn, 1)), Double(drawn) / Double(count)))
+            }
+            let copies = glassFrames - before.glassFrames
+            lines.append(String(format: "the glass: %d frames with something new, %.2f Mpixels to copy in each on average, %.2f at most (the whole picture is %.2f)",
+                                copies, Double(glassPixels - before.glassPixels) / Double(max(copies, 1)) / 1e6, Double(largestGlassPixels) / 1e6, Double(picturePixels) / 1e6))
+            return lines
+        }
     }
     public var measure = DrawingMeasure()
     /// Whoever shows the picture puts the pointer above it: the picture is then without it.
@@ -139,6 +160,7 @@ public final class PrismDisplay: RegisterDevice {
         let frames = cyclesIntoFrame / cyclesPerFrame
         cyclesIntoFrame -= frames * cyclesPerFrame
         frameCount &+= UInt32(truncatingIfNeeded: frames)
+        measure.frames += frames
         shownAddress = frameBufferAddress; shownBytesPerRow = bytesPerRow; shownEnabled = isEnabled
         if isEnabled { (width, height, scale) = sizes[sizeNumber] }
         interruptCauses |= InterruptCause.frameStart
@@ -279,9 +301,11 @@ public final class PrismDisplay: RegisterDevice {
         guard shownEnabled, Int(shownBytesPerRow) == rowBytes, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate, copier != nil else { copied.address = -1; return nil }
         hasCopier = true
         let versions = bus.pageVersions + (address >> 12), pageCount = (byteCount + 4095) >> 12
+        func noteCopy(_ pixels: Int) { measure.glassFrames += 1; measure.glassPixels += pixels; measure.largestGlassPixels = max(measure.largestGlassPixels, pixels) }
         if copied.address != address || copied.byteCount != byteCount {
             copied.address = address; copied.byteCount = byteCount
             copied.versions = Array(UnsafeBufferPointer(start: versions, count: pageCount))
+            noteCopy(width * height)
             return (address, rowBytes, 0, 0, width, height)
         }
         var left = rowBytes, right = 0, top = height, bottom = 0
@@ -293,7 +317,9 @@ public final class PrismDisplay: RegisterDevice {
                 if row == last { left = min(left, start - row * rowBytes); right = max(right, end - row * rowBytes) } else { left = 0; right = rowBytes }
             }
         }
-        return top < bottom ? (address, rowBytes, left / 4, top, (right - left) / 4, bottom - top) : (address, rowBytes, 0, 0, 0, 0)
+        guard top < bottom else { return (address, rowBytes, 0, 0, 0, 0) }
+        noteCopy((right - left) / 4 * (bottom - top))
+        return (address, rowBytes, left / 4, top, (right - left) / 4, bottom - top)
     }
 
     /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.

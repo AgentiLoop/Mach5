@@ -11,8 +11,6 @@ final class DesktopMeasurement {
     let computer: Mach5Computer
     private let second = Mach5Computer.coreFrequency
     private let copiedByTheGlass = PrismDisplay.CopiedPicture()
-    private var glassFrames = 0, glassPixels = 0, largestGlassPixels = 0
-    private static let operationNames = ["no sense", "Fill", "Copy (CPU)", "Blend", "ScaleBlend", "GradientBlend", "TintCoverage", "SoftShadow", "Copy (GPU)"]
 
     init(rom: URL, disk: URL) throws {
         computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
@@ -25,10 +23,7 @@ final class DesktopMeasurement {
     func run(seconds: Double) throws {
         for _ in 0..<Int((seconds * 60).rounded()) {
             try computer.run(second / 60)
-            guard let part = computer.display.changedPart(since: copiedByTheGlass), part.width > 0 else { continue }
-            glassFrames += 1
-            glassPixels += part.width * part.height
-            largestGlassPixels = max(largestGlassPixels, part.width * part.height)
+            _ = computer.display.changedPart(since: copiedByTheGlass)
         }
     }
 
@@ -74,25 +69,15 @@ final class DesktopMeasurement {
     }
 
     func phase(_ name: String, _ work: () throws -> Void) rethrows {
-        let before = computer.display.measure, framesBefore = computer.display.frameCount
+        computer.display.measure.largestGlassPixels = 0
+        let before = computer.display.measure
         let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), processorStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-        glassFrames = 0; glassPixels = 0; largestGlassPixels = 0
         try work()
         let wall = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - wallStart) / 1e9, processor = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processorStart) / 1e9
-        let after = computer.display.measure, frames = Int(computer.display.frameCount &- framesBefore)
-        let lists = after.lists - before.lists, drawing = (after.seconds - before.seconds) * 1000, drawingProcessor = (after.processorSeconds - before.processorSeconds) * 1000
+        let after = computer.display.measure, frames = after.frames - before.frames
         print("\n== \(name)")
         print(String(format: "   %d guest frames (%.2f s of the guest) in %.2f s of this Mac; the whole process used %.2f s of its processors", frames, Double(frames) / 60, wall, processor))
-        print(String(format: "   %d draw lists, %d commands: %.1f ms inside them, %.1f ms of processor time (%.2f and %.2f ms per guest frame; %.1f and %.1f ms for each second of the guest)",
-                     lists, zip(after.commands, before.commands).map(-).reduce(0, +), drawing, drawingProcessor, drawing / Double(max(frames, 1)), drawingProcessor / Double(max(frames, 1)),
-                     drawing / Double(max(frames, 1)) * 60, drawingProcessor / Double(max(frames, 1)) * 60))
-        for slot in 0..<9 where after.commands[slot] != before.commands[slot] {
-            let commands = after.commands[slot] - before.commands[slot], pixels = after.pixels[slot] - before.pixels[slot], milliseconds = (after.operationSeconds[slot] - before.operationSeconds[slot]) * 1000
-            print(String(format: "   %@ %8d commands %9.2f Mpixels %9.2f ms  %6.2f ns a pixel  %7.0f pixels a command", Self.operationNames[slot].padding(toLength: 14, withPad: " ", startingAt: 0),
-                         commands, Double(pixels) / 1e6, milliseconds, milliseconds * 1e6 / Double(max(pixels, 1)), Double(pixels) / Double(commands)))
-        }
-        print(String(format: "   the glass: %d frames with something new, %.2f Mpixels to copy in each on average, %.2f at most (the whole picture is %.2f)",
-                     glassFrames, Double(glassPixels) / Double(max(glassFrames, 1)) / 1e6, Double(largestGlassPixels) / 1e6, Double(computer.display.width * computer.display.height) / 1e6))
+        for line in after.lines(since: before, picturePixels: computer.display.width * computer.display.height) { print("   " + line) }
     }
 
     func measure() throws {

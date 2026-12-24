@@ -352,6 +352,33 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertLessThan(sameCount, 235)
     }
 
+    /// What measure.sh prints is counted: the draw lists by operation, the guest's frames, and what the glass has to copy.
+    func testWhatDrawingCostsIsCounted() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        let copied = PrismDisplay.CopiedPicture()
+        _ = computer.display.changedPart(since: copied)
+        let before = computer.display.measure
+        computer.console.type("open /Home\n")
+        try computer.run(Mach5Computer.coreFrequency)
+        let part = computer.display.changedPart(since: copied), after = computer.display.measure
+        XCTAssertEqual(after.frames - before.frames, 60)
+        XCTAssertGreaterThan(after.lists, before.lists)
+        XCTAssertGreaterThan(after.seconds, before.seconds)
+        XCTAssertEqual(after.commands[0], 0, "commands that made no sense")
+        let changed = (1...8).filter { after.commands[$0] > before.commands[$0] }
+        XCTAssertTrue(changed.contains(1) && changed.contains(3), "fills and blends: \(changed)")
+        for slot in changed { XCTAssertGreaterThan(after.pixels[slot], before.pixels[slot], PrismDisplay.DrawingMeasure.operationNames[slot]) }
+        if let part {   // nil on a Mac without a GPU
+            XCTAssertGreaterThan(part.width * part.height, 0)
+            XCTAssertEqual(after.glassFrames, before.glassFrames + 1)
+            XCTAssertEqual(after.glassPixels - before.glassPixels, part.width * part.height)
+        }
+        let lines = after.lines(since: before, picturePixels: computer.display.width * computer.display.height)
+        XCTAssertEqual(lines.count, changed.count + 2, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines[0].hasPrefix("\(after.lists - before.lists) draw lists, "), lines[0])
+    }
+
     /// A pointer that is shown separately is not in the picture, and moving it does not change that.
     func testThePointerCanBeSeparate() throws {
         let computer = try startedComputer(), display = computer.display

@@ -225,8 +225,12 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     private var hasStopped = false, isQuitting = false
     /// The size of the display in points, which the window's shape follows.
     private var pictureSize = NSSize.zero
+    /// For measuring: the window stays behind the others and forgets its place, X51 has `startSeconds` to start, and then
+    /// the app says what so many seconds in which nothing happens cost this Mac, and quits.
+    private let idleSeconds: Double?
+    private static let startSeconds = 30.0
 
-    init(runner: ComputerRunner, glass: MetalGlass) { self.runner = runner; self.glass = glass }
+    init(runner: ComputerRunner, glass: MetalGlass, idleSeconds: Double?) { self.runner = runner; self.glass = glass; self.idleSeconds = idleSeconds }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let view = ComputerView(computer: runner.computer, glass: glass)
@@ -238,10 +242,24 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         self.window = window
-        NSApp.activate(ignoringOtherApps: true)
+        if let idleSeconds {
+            window.orderBack(nil)
+            // An app nobody can see is given less of the processor and later timers: not this one.
+            let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Measuring")
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.startSeconds) {
+                let before = ProcessUse(), started = ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.asyncAfter(deadline: .now() + idleSeconds) {
+                    if let before, let after = ProcessUse() { print("Nothing happens in the window: " + after.line(since: before, seconds: ProcessInfo.processInfo.systemUptime - started)) }
+                    ProcessInfo.processInfo.endActivity(activity)
+                    NSApp.terminate(nil)
+                }
+            }
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         pictureSize = view.pictureSize
         var kept = keptWindow()
         func putBack() {    // X51 starts at the power-on size and then takes its own
@@ -283,7 +301,7 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
     }
 
     private func keepWindow() {
-        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        guard idleSeconds == nil, let window, !window.styleMask.contains(.fullScreen) else { return }
         UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
         UserDefaults.standard.set(NSStringFromSize(pictureSize), forKey: Self.pictureKey)
     }
@@ -311,6 +329,12 @@ private final class ApplicationController: NSObject, NSApplicationDelegate, NSWi
         runner.stop()
         return .terminateLater
     }
+
+    /// For whoever started the app from a terminal: what the draw lists and the glass cost this Mac.
+    func applicationWillTerminate(_ notification: Notification) {
+        let display = runner.computer.display
+        print(display.measure.lines(picturePixels: display.width * display.height).joined(separator: "\n"))
+    }
 }
 
 /// Attaches the owner's disk, made from `system` the first time and given its system files
@@ -326,7 +350,7 @@ private func attachDisk(_ disk: URL, system: URL?, to computer: Mach5Computer) t
 }
 
 /// Starts the computer in a window; returns only by ending the program.
-func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
+func showComputer(rom: URL, disk: URL, system: URL? = nil, idleSeconds: Double? = nil) throws {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
@@ -358,7 +382,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
     menuBar.addItem(applicationItem)
     if let processorItem = ProcessorMenu.shared.makeItem(running: computer.processorKind) { menuBar.addItem(processorItem) }
     application.mainMenu = menuBar
-    let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass)
+    let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass, idleSeconds: idleSeconds)
     application.delegate = controller
     withExtendedLifetime(controller) { application.run() }
 }
