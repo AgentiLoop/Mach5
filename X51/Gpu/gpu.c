@@ -42,8 +42,7 @@
 #define LIST_PLACE              (CORE + 0x114)
 #define LIST_START              (CORE + 0x164)
 #define LIST_END                (CORE + 0x16C)  // writing it starts the drawing
-#define BUS_STATE               (CORE + 0x600)
-#define BUS_SETTINGS            (CORE + 0x604)
+// Never read CORE + 0x600, which should tell whether its bus rests: on a real Pi 5 that is an error of the bus.
 #define CORE_ERRORS             (CORE + 0xF20)
 
 #define CLOCK_GPU 5u
@@ -268,8 +267,6 @@ static int switchOn(void) {
 static void switchOff(void) {
     if (!isOn) return;
     writeRegister(CORE_CAUSES_HIDE, ~0u);
-    writeRegister(BUS_SETTINGS, 2);             // nothing more goes to memory
-    if (!waitFor(BUS_STATE, 0x7F7F0008, 0, 100)) say("the bus does not rest: %x\n", readRegister(BUS_STATE));
     changePower(POWER_RESET, POWER_NOT_RESET, 0);
     isOn = 0;
 }
@@ -298,7 +295,7 @@ static int startMap(void) {
 
 static void tellTrouble(void) {
     say("list: state %x at %x of %x, causes %x, errors %x\n", readRegister(LIST_STATE), readRegister(LIST_PLACE), LIST_ADDRESS + listLength, readRegister(CORE_CAUSES), readRegister(CORE_ERRORS));
-    say("map: %x, fault at %x by %x, hub causes %x, bus %x\n", readRegister(MAP_CONTROL), readRegister(MAP_FAULT_ADDRESS), readRegister(MAP_FAULT_PART), readRegister(HUB_CAUSES), readRegister(BUS_STATE));
+    say("map: %x, fault at %x by %x, hub causes %x\n", readRegister(MAP_CONTROL), readRegister(MAP_FAULT_ADDRESS), readRegister(MAP_FAULT_PART), readRegister(HUB_CAUSES));
 }
 
 static int fill(uint32_t color) {
