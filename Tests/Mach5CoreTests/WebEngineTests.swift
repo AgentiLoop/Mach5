@@ -933,7 +933,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: WebEngineTests.facetMemory, count: Int(bytes)), commandBytes: Int(commands), ram: nil, ramPlace: 0)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: nil, aimBytes: 0)
+        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canDraw: nil)
         let width = 1600, height = 1200
         /// Every picture of a page that moves, and what of it is new.
         func pictures(_ body: String, times: [Double]) throws -> [[UInt32]] {

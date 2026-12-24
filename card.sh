@@ -28,6 +28,8 @@ if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   #
     rm -rf $root
     cp -cR $build/Root $root
     [[ ! -d $firmware ]] || cp -R $firmware $root/System/Firmware
+    # The GPU's driver, for WebGL: only this computer has that GPU.
+    [[ $board != RaspberryPi5 ]] || X51/Build/Arm64/cc -driver -o $root/System/Drivers/gpu.driver X51/Gpu/gpu.c
     # The key for ./remote.sh: whoever has it, or a card with it, can do anything on that computer.
     keys="$HOME/Library/Application Support/Mach5"
     mkdir -p $keys

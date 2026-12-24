@@ -377,6 +377,28 @@ static void changePower(uint64_t address, uint32_t cleared, uint32_t set) {
     writeRegister(address, POWER_PASSWORD | (((readRegister(address) & 0xFFFFFF) & ~cleared) | set));
 }
 
+// What lets it sleep has to be ready with its own part first: in the middle of that a reset leaves it isolated for good.
+static int isResetting(void) { uint32_t state = readRegister(SLEEP) & 15; return state == 10 || state == 11; }
+static int reset(void) {
+    uint32_t slept = 0;
+    int isAwake = 1;
+    if (!tryRegister(SLEEP + 0x400, &slept)) { say("it does not answer\n"); return 0; }
+    for (int turn = 0; turn < 3; turn++) {
+        writeRegister(SLEEP, 4);                // begins anew
+        for (uint64_t start = uptimeMicroseconds(); isResetting() && uptimeMicroseconds() - start < 100000;) waitMicroseconds(5);
+        changePower(POWER_RESET, POWER_NOT_RESET, 0);
+        waitMicroseconds(10);
+        changePower(POWER_RESET, 0, POWER_NOT_RESET);
+        waitMicroseconds(10);
+        writeRegister(SLEEP + 0x400, 1u << 29); // awake
+        isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
+        if (isAwake && !isResetting() && (readRegister(HUB_IDENTITY(1)) & 0xFF) == 0x17) break;
+        say("reset %u: %x %x\n", turn, readRegister(SLEEP + 0x400), readRegister(SLEEP));
+    }
+    say("sleep: was %x, awake %d, now %x %x, power %x %x\n", slept, isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP), readRegister(POWER_GRAPHICS), readRegister(POWER_RESET));
+    return isAwake && !errorCount;
+}
+
 static int switchOn(void) {
     uint32_t clock[3] = { CLOCK_GPU, 1, 0 }, most[2] = { CLOCK_GPU, 0 }, found[2] = { CLOCK_GPU, 0 };
     checkBus("before", 0, 0);
@@ -413,22 +435,8 @@ static int switchOn(void) {
         return !errorCount;
     }
     errorCount = 0;                             // it was only a question
-    changePower(POWER_RESET, POWER_NOT_RESET, 0);
-    waitMicroseconds(10);
-    changePower(POWER_RESET, 0, POWER_NOT_RESET);
-    waitMicroseconds(10);
-    say("power: now %x, reset %x\n", readRegister(POWER_GRAPHICS), readRegister(POWER_RESET));
-
-    uint32_t slept = 0, identity = 0;
-    if (errorCount) return 0;
-    say("asking it\n");
-    if (!tryRegister(SLEEP + 0x400, &slept)) { say("it does not answer\n"); return 0; }
-    writeRegister(SLEEP + 0x400, 1u << 29);     // awake
-    int isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
-    writeRegister(SLEEP, 4);                    // and begins anew
-    uint64_t start = uptimeMicroseconds();
-    while ((readRegister(SLEEP) & 15) == 10 || (readRegister(SLEEP) & 15) == 11) if (uptimeMicroseconds() - start > 100000) break;
-    say("sleep: was %x, awake %d, now %x %x\n", slept, isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP));
+    uint32_t identity = 0;
+    if (!reset()) return 0;
     isOn = 1;
     if (errorCount) return 0;
     if (!tryRegister(HUB_IDENTITY(0), &identity)) { say("its hub does not answer\n"); return 0; }
@@ -447,15 +455,8 @@ static void leave(int hangs) {
     writeRegister(CORE_CAUSES_HIDE, ~0u);
     if (hangs) {
         writeRegister(MAP_CONTROL, 0);
-        changePower(POWER_RESET, POWER_NOT_RESET, 0);
-        waitMicroseconds(10);
-        changePower(POWER_RESET, 0, POWER_NOT_RESET);
-        waitMicroseconds(10);
-        writeRegister(SLEEP + 0x400, 1u << 29);
-        int isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
-        writeRegister(SLEEP, 4);
-        waitMicroseconds(100);
-        say("it hung and was reset: awake %d, %x %x, version %x\n", isAwake, readRegister(SLEEP + 0x400), readRegister(SLEEP), readRegister(HUB_IDENTITY(1)));
+        int isBack = reset();
+        say("it hung and was reset: %d, version %x\n", isBack, readRegister(HUB_IDENTITY(1)));
     }
     isOn = 0;
 }

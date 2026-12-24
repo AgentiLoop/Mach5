@@ -238,7 +238,9 @@ static uint32_t clearWord(const Texture *texture, const uint32_t color[4], int w
     }
 }
 
-// Runs the pass. If `picture` is the first color, that also goes to pictureBlock as words 0xAARRGGBB, the highest row first.
+#define ROWS_BEHIND 64u                 // of pictureBlock: room for all of the highest tiles
+
+// Runs the pass. If a picture is wanted, the first color also goes to pictureBlock as words 0xAARRGGBB, the lowest row first.
 static int endPass(int isPictureWanted) {
     if (!pass.isOpen) return 1;
     uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
@@ -280,12 +282,10 @@ static int endPass(int isPictureWanted) {
     }
     if (isPictureWanted) {
         begin(StoreTile, 13);
-        bits(7, 1, 1);                      // the last row first
         bits(10, 2, pass.samples > 1 ? 1 : 0);
         bits(12, 6, 27);
         bits(20, 1, 1);                     // blue where red was
         bits(28, 20, (uint32_t)pass.width * 4);
-        bits(48, 16, (uint32_t)pass.height);
         bits(64, 32, pictureBlock.address);
     }
     if (!hasStores) { begin(StoreTile, 13); bits(0, 4, NothingOfTile); }
@@ -480,12 +480,17 @@ static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint3
     if (!texture || texture->shape != FacetFlat || texture->format != FacetBytes || (int)command->width != texture->width || (int)command->height != texture->height || command->rowCount > command->height || command->firstRow > command->height - command->rowCount || row * command->rowCount > room) return 0;
     if (!command->firstRow) { // the others come from the same
         Target target = { command->name, 0, 0 };
-        if (pictureBlock.byteCount < row * command->height) { endPass(0); if (!growBlock(&pictureBlock, row * command->height)) return 0; }
+        uint32_t bytesWanted = row * (command->height + ROWS_BEHIND);
+        if (pictureBlock.byteCount < bytesWanted) { endPass(0); if (!growBlock(&pictureBlock, bytesWanted)) return 0; }
         if (!pass.isOpen || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
         if (!endPass(1)) return 0;
     }
-    if (!takeMemory(pictureBlock.address + command->firstRow * row, bytes, command->rowCount * row)) return 0;
+    if (!takeMemory(pictureBlock.address + (command->height - command->firstRow - command->rowCount) * row, bytes, command->rowCount * row)) return 0;
     uint32_t *pixels = (uint32_t *)(void *)bytes;
+    for (uint32_t low = 0, high = command->rowCount; low + 1 < high; low++) { // a page has the highest row first
+        uint32_t *one = pixels + low * command->width, *other = pixels + --high * command->width;
+        for (uint32_t x = 0; x < command->width; x++) { uint32_t pixel = one[x]; one[x] = other[x]; other[x] = pixel; }
+    }
     if (!command->hasAlpha) for (uint32_t index = 0; index < command->width * command->rowCount; index++) pixels[index] |= 0xFF000000;
     else for (uint32_t index = 0; index < command->width * command->rowCount; index++) {
         uint32_t pixel = pixels[index], alpha = pixel >> 24, red = pixel >> 16 & 255, green = pixel >> 8 & 255, blue = pixel & 255;
