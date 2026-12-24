@@ -926,7 +926,7 @@ static void takeBehind(const Picture *picture, int left, int top, int right, int
 // Something kept with what is behind it, by Facet. Gives the first veil that begins later, or -1 if it is to be done here.
 static int paintOnCard(const Page *page, int veil, double scroll, const Picture *picture) {
     Seen seen = { .kept = NULL };
-    if (!cardHost || !behind.isStill) return -1;        // what changes all the time would have to be sent all the time
+    if (!cardHost || cardHost->isDirect || !behind.isStill) return -1;        // what changes all the time would have to be sent all the time
     wanted = &seen;
     int next = paintKept(page, veil, 0, scroll, picture);
     wanted = NULL;

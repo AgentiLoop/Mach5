@@ -14,8 +14,11 @@ typedef struct {
     void (*forget)(void *memory, size_t byteCount);             // nobody needs what is in there any more; or NULL
     uint8_t *aim;                   // the memory of a window, which Facet can draw in itself; or NULL
     size_t aimBytes;
+    int isDirect;                   // this program has the GPU itself (GpuCard.c): it only draws for canvases, and keeps halves of floats
+    int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
 } CardHost;
 extern const CardHost *cardHost;
+int openGpu(CardHost *host);        // GpuCard.c: the Raspberry Pi 5's GPU instead of Facet. 0: it is not there
 
 // A picture that is on Facet too.
 typedef struct { uint32_t name; int width, height; } CardPicture;      // name 0: it is not

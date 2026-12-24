@@ -22,18 +22,19 @@ static uint32_t blocksToAdd(uint32_t rows) {
     return beyond > CACHE_ROWS - 6 ? CACHE_ROWS - beyond : 0;
 }
 
-GpuLayout layoutTexture(int width, int height, int depth, int slices, int levels, int texelBytes) {
+GpuLayout layoutTexture(int width, int height, int depth, int slices, int levels, int texelBytes, int isColumns) {
     GpuLayout layout = { .width = width, .height = height, .depth = depth, .slices = slices, .levels = levels, .texelBytes = texelBytes };
     uint32_t wide = tileWidth(texelBytes), high = tileHeight(texelBytes), offset = 0;
     uint32_t evenWidth = twiceNextPower(smaller((uint32_t)width, 1)), evenHeight = twiceNextPower(smaller((uint32_t)height, 1)), evenDepth = twiceNextPower(smaller((uint32_t)depth, 1));
     for (int index = levels - 1; index >= 0; index--) {
         GpuLevel *level = &layout.level[index];
         uint32_t across = smaller(index < 2 ? (uint32_t)width : evenWidth, index), up = smaller(index < 2 ? (uint32_t)height : evenHeight, index), deep = smaller(index < 1 ? (uint32_t)depth : evenDepth, index);
-        if (across <= wide || up <= high) { level->tiling = GpuTiles; across = upTo(across, wide); up = upTo(up, high); }
+        int isFree = index || !isColumns;
+        if (isFree && (across <= wide || up <= high)) { level->tiling = GpuTiles; across = upTo(across, wide); up = upTo(up, high); }
         else {
             up = upTo(up, high * 2);
-            if (across <= wide * 2) { level->tiling = GpuOneColumn; across = wide * 2; }
-            else if (across <= wide * 4) { level->tiling = GpuTwoColumns; across = wide * 4; }
+            if (isFree && across <= wide * 2) { level->tiling = GpuOneColumn; across = wide * 2; }
+            else if (isFree && across <= wide * 4) { level->tiling = GpuTwoColumns; across = wide * 4; }
             else {
                 uint32_t added = blocksToAdd(up / (high * 2));
                 across = upTo(across, wide * 8);
@@ -59,6 +60,8 @@ GpuLayout layoutTexture(int width, int height, int depth, int slices, int levels
     }
     return layout;
 }
+
+uint32_t blockRows(const GpuLayout *layout, int level) { return layout->level[level].height / (tileHeight(layout->texelBytes) * 2); }
 
 uint32_t placeOfTexel(const GpuLayout *layout, int which, int slice, int x, int y) {
     const GpuLevel *level = &layout->level[which];

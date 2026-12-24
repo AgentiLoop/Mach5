@@ -62,7 +62,8 @@ void forgetProgramOnCard(GlProgram *program) {
 // MARK: - Pictures
 
 static size_t texelBytes(const Plane *plane) { return plane->store == StoreFloats || plane->store == StoreWholes ? 16 : 4; }
-static uint32_t formatOf(const Plane *plane) { return plane->store == StoreFloats ? FacetFloats : plane->store == StoreWholes ? FacetWholes : plane->store == StoreDepth ? plane->stencil ? FacetDepthStencil : FacetDepth : plane->isCurved ? FacetCurvedBytes : FacetBytes; }
+static int needsAllBits(int format) { return format < 0x8000 || format == 0x8814 || format == 0x8815 || format == 0x8230 || format == 0x822E; }      // floats of 32 bits, or not said
+static uint32_t formatOf(const Plane *plane) { return plane->store == StoreFloats ? cardHost->isDirect && !needsAllBits(plane->format) ? FacetHalves : FacetFloats : plane->store == StoreWholes ? FacetWholes : plane->store == StoreDepth ? plane->stencil ? FacetDepthStencil : FacetDepth : plane->isCurved ? FacetCurvedBytes : FacetBytes; }
 
 // Moves all of a picture one way or the other, as many rows at a time as there is room for.
 static int movePlane(Plane *plane, int isTaken) {
@@ -279,6 +280,7 @@ static int describeShader(const GlProgram *program, int side, FacetShader *to) {
     int links = 0, tables = 0;
     for (int index = 0; index < pixel->inputWords; index++) links += pixel->inputRegisters[index] >= 0;
     size_t bytes = (size_t)(shader->spreadCount * 2 + links) * 4 + (size_t)shader->textureCount * sizeof(FacetLook);
+    int constantCount = shader->sameCount - shader->beforeCount;
     int32_t *table = malloc(bytes + 4);
     if (!table || links > 124) { free(table); return 0; }
     for (int index = 0; index < shader->spreadCount; index++) { table[tables++] = shader->spread[index].same; table[tables++] = shader->spread[index].to; }
@@ -294,7 +296,8 @@ static int describeShader(const GlProgram *program, int side, FacetShader *to) {
     }
     *to = (FacetShader){ .steps = put(shader->steps, (size_t)shader->stepCount * sizeof(Step)), .stepCount = shader->stepCount, .registerCount = shader->registerCount, .uniformCount = shader->uniformWords, .sameCount = shader->sameCount,
         .tables = put(table, bytes), .spreadCount = shader->spreadCount, .linkCount = links, .lookCount = shader->textureCount, .pointSize = shader->pointSize, .depth = side ? shader->depth : -1, .discarded = shader->discarded,
-        .isFront = shader->isFront, .pointPlace = { shader->pointPlace[0], shader->pointPlace[1] }, .number = shader->number, .instance = shader->instance };
+        .isFront = shader->isFront, .pointPlace = { shader->pointPlace[0], shader->pointPlace[1] }, .number = shader->number, .instance = shader->instance,
+        .constants = put(shader->sameStart, (size_t)constantCount * 4), .constantCount = constantCount };
     for (int axis = 0; axis < 4; axis++) { to->place[axis] = shader->place[axis]; to->fragPlace[axis] = shader->fragPlace[axis]; }
     for (int index = 0; index < FACET_COLORS * 4; index++) to->outputs[index] = side && index < shader->outputWords ? shader->outputRegisters[index] : -1;
     free(table);
@@ -307,7 +310,7 @@ static int placeProgram(GlProgram *program) {
     if (program->card) return 1;
     if (program->isRefused) return 0;
     program->isRefused = 1;
-    for (int side = 0; side < 2; side++) { const Shader *shader = program->shaders[side]; bytes += (size_t)shader->stepCount * sizeof(Step) + (size_t)(shader->spreadCount * 2 + 128) * 4 + (size_t)shader->textureCount * sizeof(FacetLook); }
+    for (int side = 0; side < 2; side++) { const Shader *shader = program->shaders[side]; bytes += (size_t)shader->stepCount * sizeof(Step) + (size_t)(shader->spreadCount * 2 + shader->sameCount + 128) * 4 + (size_t)shader->textureCount * sizeof(FacetLook); }
     flushCard();
     if (!makeRoom(sizeof command, bytes) || !describeShader(program, 0, &command.shaders[0]) || !describeShader(program, 1, &command.shaders[1])) return 0;
     memset(command.inputs, -1, sizeof command.inputs);
@@ -400,16 +403,6 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
         }
     }
     if (elementType) { command.elements = placeBuffer(gl->arrays->elements); if (!command.elements) return 0; }
-    size_t bytes = 1024;
-    for (int side = 0; side < 2; side++) bytes += (size_t)(program->shaders[side]->uniformWords + program->shaders[side]->sameCount + 2) * 4 + 512;
-    if (!makeRoom(sizeof command, bytes)) return 0;
-    for (int side = 0; side < 2; side++) {
-        size_t uniforms = (size_t)(program->shaders[side]->uniformWords + 1) * 4, same = (size_t)(program->shaders[side]->sameCount + 1) * 4;
-        command.uniforms[side] = take(uniforms, 256);
-        memcpy(cardHost->memory + command.uniforms[side], program->uniforms[side], uniforms);
-        command.same[side] = take(same, 256);
-        memcpy(cardHost->memory + command.same[side], program->same[side], same);
-    }
     command.program = program->card;
     command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
     command.elementType = (uint32_t)elementType; command.elementOffset = (uint32_t)offset;
@@ -422,6 +415,17 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     for (int part = 0; part < 2; part++) { command.blendEquation[part] = (uint32_t)gl->blendEquation[part]; command.blendFrom[part] = (uint32_t)gl->blendFrom[part]; command.blendTo[part] = (uint32_t)gl->blendTo[part]; }
     command.hasStencil = gl->stencils && stencil;
     for (int side = 0; side < 2; side++) { const Stencil *own = &gl->stencil[side]; command.stencils[side] = (FacetStencil){ (uint32_t)own->function, (uint32_t)own->reference & 255, (uint32_t)own->reads & 255, (uint32_t)own->writes & 255, (uint32_t)own->fails, (uint32_t)own->depthFails, (uint32_t)own->passes }; }
+    if (cardHost->canDraw && (!flushCard() || !cardHost->canDraw(&command))) return 0;
+    size_t bytes = 1024;
+    for (int side = 0; side < 2; side++) bytes += (size_t)(program->shaders[side]->uniformWords + program->shaders[side]->sameCount + 2) * 4 + 512;
+    if (!makeRoom(sizeof command, bytes)) return 0;
+    for (int side = 0; side < 2; side++) {
+        size_t uniforms = (size_t)(program->shaders[side]->uniformWords + 1) * 4, same = (size_t)(program->shaders[side]->sameCount + 1) * 4;
+        command.uniforms[side] = take(uniforms, 256);
+        memcpy(cardHost->memory + command.uniforms[side], program->uniforms[side], uniforms);
+        command.same[side] = take(same, 256);
+        memcpy(cardHost->memory + command.same[side], program->same[side], same);
+    }
     ADD(command, FacetDraw);
     for (int which = 0; which < COLORS; which++) if (planes[which]) { planes[which]->isOnCard = 1; countUse(planes[which]); }
     if (depth) { depth->isOnCard = 1; countUse(depth); }

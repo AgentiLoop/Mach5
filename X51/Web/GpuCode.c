@@ -301,7 +301,7 @@ static void beginLastPart(void) {
     int last = g.count - 1;
     if (!g.isInParts || g.problem) return;
     while (last >= 0 && !g.ops[last].isSwitch && g.ops[last].op != OpLabel && g.ops[last].op != OpBranch) last--;
-    if (g.ops[last].isSwitch) { g.ops[last + 1].isSwitch = 1; return; }
+    if (last >= 0 && g.ops[last].isSwitch) { g.ops[last + 1].isSwitch = 1; return; }
     for (int index = 0; index < 3; index++) add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = index < 2 ? 1 : 2;
 }
 
@@ -660,7 +660,7 @@ static int giveRegisters(int available, int firstFree) {
         if (changed->to >= 0) changed->to = REAL(real[changed->to]);
     }
     free(real);
-    return most;
+    return most ? most : 1;
 }
 
 // MARK: - Two in one instruction
@@ -895,19 +895,22 @@ GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *i
         // All that is wanted is made ready first: nothing may come between what is written to the tile.
         int results[GPU_COLORS * 4], deep = shader->depth >= 0 ? RESULT(shader->depth) : NONE;
         for (int index = 0; index < targetCount * 4; index++) results[index] = targets[index / 4] == GpuNoTarget ? NONE : RESULT(index < shader->outputWords ? shader->outputRegisters[index] : -1);
+        g.isInParts = 1;            // at its last part a pixel waits for those before it at the same place
         beginLastPart();
         g.flagsOf = NONE;
         if (shader->discarded >= 0) {
             needFlags(from(shader->discarded));
             add(OpSetMask, TO_NOTHING, SMALL(0), NONE)->when = (uint8_t)whenTrue();
         }
-        code.writesDepth = shader->discarded >= 0 || shader->depth >= 0;
-        if (code.writesDepth) add(OpMove, TO_TILE_AS_SAID, deep == NONE ? REAL(0) : deep, NONE)->number = (GpuNumber){ GpuConstant, 0xFFFFFF84u };
+        int isSeen = 0;             // it has to write something
+        for (int which = 0; which < targetCount; which++) isSeen |= targets[which] != GpuNoTarget;
+        code.writesDepth = shader->discarded >= 0 || shader->depth >= 0 || !isSeen;
+        if (code.writesDepth) add(OpMove, TO_TILE_AS_SAID, deep == NONE ? REAL(0) : deep, NONE)->number = (GpuNumber){ GpuConstant, deep == NONE ? 0xFFFFFF84u : 0xFFFFFF8Cu };     // the pixel's own depth, or this
         for (int which = 0; which < targetCount; which++) {
             const int *color = &results[which * 4];
             uint32_t kind = 0xFFFFFF04u | (uint32_t)(7 - which) << 3;
-            if (targets[which] == GpuFloatTarget) for (int channel = 0; channel < 4; channel++) {
-                add(OpMove, channel ? TO_TILE : TO_TILE_AS_SAID, color[channel], NONE)->number = (GpuNumber){ GpuConstant, kind | 3 };
+            if (targets[which] == GpuFloatTarget || targets[which] == GpuWholeTarget) for (int channel = 0; channel < 4; channel++) {
+                add(OpMove, channel ? TO_TILE : TO_TILE_AS_SAID, color[channel], NONE)->number = (GpuNumber){ GpuConstant, kind | (targets[which] == GpuWholeTarget ? 1u << 6 : 0) | 3 };
             }
             if (targets[which] == GpuHalfTarget) for (int half = 0; half < 2; half++) {
                 do2(OpPackHalves, half ? TO_TILE : TO_TILE_AS_SAID, color[half * 2], color[half * 2 + 1]);
@@ -938,10 +941,12 @@ GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount
         if (isSorting) for (int axis = 0; axis < 4; axis++) WRITE(corner[axis]);
         WRITE(seen[0]);
         WRITE(seen[1]);
-        if (hasPointSize) WRITE(shader->pointSize >= 0 ? from(shader->pointSize) : SMALL(40));
         if (!isSorting) {
             WRITE(plus(multiply(multiply(corner[2], loadNumber(GpuScaleZ, 0)), inverse), loadNumber(GpuOffsetZ, 0)));
             WRITE(inverse);
+        }
+        if (hasPointSize) WRITE(shader->pointSize >= 0 ? from(shader->pointSize) : SMALL(40));
+        if (!isSorting) {
             for (int index = 0; index < linkCount; index++) WRITE(links[index] >= 0 ? from(links[index]) : SMALL(0));
         }
         code.outputWords = out;

@@ -201,7 +201,7 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Strata/include/X51Errors.h Toolkit/*.h $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Toolkit/*.h $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
 $(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)

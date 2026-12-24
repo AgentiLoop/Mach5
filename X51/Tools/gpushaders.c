@@ -86,7 +86,7 @@ static void makeSamples(void) {
     for (int which = 0; which < SAMPLES; which++) {
         Sample *one = &samples[which];
         int faces = one->shape == SamplerCube ? 6 : 1, texelBytes = one->format == GpuWords ? 16 : one->format == GpuHalves ? 8 : 4, slices = one->shape == SamplerLayers ? one->depth : faces;
-        GpuLayout layout = layoutTexture(one->width, one->height, one->shape == SamplerDeep ? one->depth : 1, slices, one->levels, texelBytes);
+        GpuLayout layout = layoutTexture(one->width, one->height, one->shape == SamplerDeep ? one->depth : 1, slices, one->levels, texelBytes, 0);
         uint32_t place = take(layout.bytes, PAGE), state[6];
         one->texture.looking = (Looking){ .minimum = one->minimum, .magnified = one->magnified, .wrap = { one->wrap[0], one->wrap[1], one->wrap[2] }, .compares = 1, .compareFunction = one->compareFunction, .most = 1000, .leastLevel = -1000, .mostLevel = 1000 };
         for (int face = 0; face < faces; face++) for (int level = 0; level < one->levels; level++) {
@@ -265,6 +265,8 @@ static void addDrawing(Program *program, const float (*corners)[8], uint32_t cor
     listEnd = drawing->listStart = take(0, 64);
     begin(121, 9); bits(8, 16, WIDTH); bits(24, 16, HEIGHT); bits(46, 1, 1); bits(52, 3, 1); bits(55, 3, 1);
     begin(121, 9); bits(0, 3, 2); bits(18, 7, 16 * 4 / 2 - 1); bits(25, 2, 2); bits(27, 5, 10); bits(32, 32, bitsOf(-7));    // cleared to -7, 0, 0, 0
+    begin(121, 9); bits(0, 3, 3);       // the rest of that color, or what was last drawn left one here
+    begin(121, 9); bits(0, 3, 4);
     begin(121, 9); bits(0, 4, 1); bits(16, 32, bitsOf(1));
     begin(126, 2); bits(2, 1, 1);
     begin(123, 5); bits(0, 32, tiles);

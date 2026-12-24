@@ -1,0 +1,1056 @@
+// Facet's commands (Facet.h), which GlCard.c writes, for the VideoCore VII of the Raspberry Pi 5: this program makes the
+// lists of commands for the GPU itself, and Gpu/gpu.c runs them. What is drawn into the same pictures is one pass: a list
+// that sorts all its shapes into tiles, and one that draws tile after tile. A pass is only run when somebody wants to
+// see what it made, or when there is no room for more of it.
+//
+// Rows of pictures begin at the bottom, as WebGL has them. Which bits of a command mean what is known from Mesa's
+// description of the hardware (src/broadcom, MIT licence).
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "Gl.h"
+#include "Facet.h"
+#include "Gpu.h"
+#include "GpuCode.h"
+#include "GpuTexture.h"
+
+// MARK: - The GPU's memory
+
+typedef struct { uint32_t address, byteCount; } Block;      // address 0: there is none
+#define PAGES (GPU_MEMORY_END / GPU_PAGE)
+#define PIECES (GPU_MEMORY_END / GPU_PIECE)
+#define PIECE_PAGES (GPU_PIECE / GPU_PAGE)
+#define EMPTY_PIECES 128                // that are kept for the next who wants some
+
+static int file = -1, hasFailed;
+static struct { uint8_t isUsed[PAGES], isKept[PIECES]; uint8_t pagesIn[PIECES]; uint32_t next; int emptyCount; } memory;
+static Block *leaving;                  // those that what is not drawn yet may still look into
+static int leavingCount, leavingRoom;
+static int isDrawing(void);
+
+static int give(const GpuOrder *order) { return !hasFailed && write(file, order, sizeof *order) == sizeof *order; }
+
+static int movePart(uint32_t kind, uint32_t address, void *bytes, uint32_t byteCount) {
+    GpuOrder order = { .kind = kind, .address = address, .byteCount = byteCount };
+    if (!byteCount) return 1;
+    if (!give(&order)) return 0;
+    for (uint32_t done = 0; done < byteCount;) {
+        ssize_t count = kind == GpuPut ? write(file, (uint8_t *)bytes + done, byteCount - done) : read(file, (uint8_t *)bytes + done, byteCount - done);
+        if (count <= 0) return 0;
+        done += (uint32_t)count;
+    }
+    return 1;
+}
+static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount) { return movePart(GpuPut, address, (void *)(uintptr_t)bytes, byteCount); }
+static int takeMemory(uint32_t address, void *bytes, uint32_t byteCount) { return movePart(GpuTake, address, bytes, byteCount); }
+
+static void freePages(Block block) {
+    uint32_t first = block.address / GPU_PAGE, count = (block.byteCount + GPU_PAGE - 1) / GPU_PAGE;
+    for (uint32_t page = first; page < first + count; page++) {
+        memory.isUsed[page] = 0;
+        if (!--memory.pagesIn[page / PIECE_PAGES] && memory.isKept[page / PIECE_PAGES]) memory.emptyCount++;
+    }
+    if (memory.emptyCount <= EMPTY_PIECES) return;
+    for (uint32_t piece = 0; piece < PIECES; piece++) {
+        uint32_t end = piece;
+        while (end < PIECES && memory.isKept[end] && !memory.pagesIn[end]) memory.isKept[end++] = 0;
+        if (end == piece) continue;
+        give(&(GpuOrder){ .kind = GpuGiveBack, .address = piece * GPU_PIECE, .byteCount = (end - piece) * GPU_PIECE });
+        piece = end;
+    }
+    memory.emptyCount = 0;
+}
+
+static Block takeBlock(uint32_t byteCount) {
+    uint32_t count = (byteCount + GPU_PAGE - 1) / GPU_PAGE;
+    if (!byteCount || count > PAGES) return (Block){ 0, 0 };
+    for (int turn = 0; turn < 2; turn++) {
+        uint32_t page = turn ? 1 : memory.next ? memory.next : 1, free = 0;     // 0 means nothing to the GPU
+        for (; page < PAGES && free < count; page++) free = memory.isUsed[page] ? 0 : free + 1;
+        if (free < count) continue;
+        uint32_t first = page - count;
+        for (uint32_t piece = first / PIECE_PAGES; piece <= (page - 1) / PIECE_PAGES; piece++) {
+            if (memory.isKept[piece]) continue;
+            uint32_t end = piece;
+            while (end <= (page - 1) / PIECE_PAGES && !memory.isKept[end]) end++;
+            if (!give(&(GpuOrder){ .kind = GpuKeep, .address = piece * GPU_PIECE, .byteCount = (end - piece) * GPU_PIECE })) return (Block){ 0, 0 };
+            for (uint32_t one = piece; one < end; one++) { memory.isKept[one] = 1; memory.emptyCount++; }
+            piece = end - 1;
+        }
+        for (uint32_t one = first; one < page; one++) { memory.isUsed[one] = 1; if (!memory.pagesIn[one / PIECE_PAGES]++) memory.emptyCount--; }
+        memory.next = page < PAGES ? page : 1;
+        return (Block){ first * GPU_PAGE, byteCount };
+    }
+    return (Block){ 0, 0 };
+}
+
+static void giveBlock(Block *block) {
+    if (!block->address) return;
+    if (!isDrawing()) freePages(*block);
+    else {
+        if (leavingCount == leavingRoom) {
+            int room = leavingRoom ? leavingRoom * 2 : 64;
+            Block *grown = realloc(leaving, (size_t)room * sizeof *grown);
+            if (!grown) return;         // then it stays
+            leaving = grown;
+            leavingRoom = room;
+        }
+        leaving[leavingCount++] = *block;
+    }
+    *block = (Block){ 0, 0 };
+}
+
+// MARK: - What there is
+
+typedef struct {
+    uint32_t name, format;
+    int shape, width, height, depth, levels, samples, slices;
+    GpuLayout layout, stencilLayout;
+    Block block, stencils;
+} Texture;
+
+typedef struct Variant { uint32_t kind; GpuCode codes[3]; uint32_t addresses[3]; Block block; const char *problem; struct Variant *next; } Variant;      // for pixels, corners, and corners when they are sorted
+typedef struct {
+    Shader shaders[2];                  // of corners, and of pixels
+    int *links[2], linkCount, units[2][64];
+    uint8_t *flat;
+    int inputs[FACET_ATTRIBUTES][4], isUsed[FACET_ATTRIBUTES];
+    void *memory[2][5];
+    Variant *variants;
+} Program;
+
+enum { NoThing, TextureThing, BufferThing, ProgramThing };
+typedef struct { int kind; union { Texture *texture; Program *program; Block buffer; }; } Named;
+static Named *things;                   // by their names
+static uint32_t thingRoom;
+
+static Named *thingOf(uint32_t name, int kind) { return name && name < thingRoom && things[name].kind == kind ? &things[name] : NULL; }
+static Texture *textureOf(uint32_t name) { Named *thing = thingOf(name, TextureThing); return thing ? thing->texture : NULL; }
+static Named *placeFor(uint32_t name) {
+    if (!name || name > 1u << 24) return NULL;
+    if (name >= thingRoom) {
+        uint32_t room = (name + 1024) * 3 / 2;
+        Named *grown = realloc(things, room * sizeof *grown);
+        if (!grown) return NULL;
+        memset(grown + thingRoom, 0, (room - thingRoom) * sizeof *grown);
+        things = grown;
+        thingRoom = room;
+    }
+    return &things[name];
+}
+
+// MARK: - Lists of commands: a byte that says which, and then numbers of so many bits
+
+#define SORT_ROOM (1u << 20)            // for the commands that sort,
+#define DRAFT_ROOM (5u << 20)           // and what they look at
+static uint8_t *draft;                  // of what the GPU will find at draftBlock
+static Block draftBlock, tileBlock, stateBlock, pictureBlock;
+static uint32_t sortEnd, dataEnd = SORT_ROOM;
+static uint8_t *command;
+static uint32_t *listEnd;
+
+static void begin(uint32_t code, uint32_t byteCount) { command = draft + *listEnd; memset(command, 0, byteCount); command[0] = (uint8_t)code; *listEnd += byteCount; }
+static void bits(uint32_t first, uint32_t width, uint32_t value) {
+    uint8_t *to = command + 1 + first / 8;
+    if (first % 8 == 0 && width % 8 == 0) { memcpy(to, &value, width / 8); return; }
+    for (uint32_t bit = 0; bit < width; bit++) if (value >> bit & 1) command[1 + (first + bit) / 8] |= (uint8_t)(1u << (first + bit) % 8);
+}
+static uint32_t bitsOf(float value) { Word word; word.f = value; return word.u; }
+static void number(uint32_t first, float value) { bits(first, 32, bitsOf(value)); }
+
+static uint32_t takeData(uint32_t byteCount, uint32_t step) { // room for it was made
+    uint32_t place = (dataEnd + step - 1) / step * step;
+    dataEnd = place + byteCount;
+    return place;
+}
+static uint32_t addressOf(uint32_t place) { return draftBlock.address + place; }
+static uint32_t putData(const void *bytes, uint32_t byteCount, uint32_t step) { uint32_t place = takeData(byteCount, step); memcpy(draft + place, bytes, byteCount); return addressOf(place); }
+
+// MARK: - Passes
+
+typedef struct { uint32_t name, slice, level; } Target;
+typedef struct { Target colors[FACET_COLORS], depth; } Targets;
+typedef struct { Target target; int what; uint32_t color[4]; float depth; uint32_t stencil; } Clear;    // of all of a picture; what: as in FacetClearCommand
+#define CLEARS 64
+static Clear clears[CLEARS];            // those that are done when a pass begins
+static int clearCount;
+
+static struct {
+    int isOpen, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
+    Targets targets;
+    Clear clears[FACET_COLORS + 1];     // what of them is cleared, instead of loaded
+} pass;
+static int isDrawing(void) { return pass.isOpen; }
+
+static int isSame(Target one, Target other) { return one.name == other.name && one.slice == other.slice && one.level == other.level; }
+static int isDepth(const Texture *texture) { return texture->format == FacetDepth || texture->format == FacetDepthStencil; }
+static int smaller(int size, uint32_t level) { return size >> level ? size >> level : 1; }
+
+static const struct { int texelBytes; enum GpuFormat format; uint32_t stored, inside, wide; enum GpuTarget target; } formats[] = {    // stored: in memory; inside: in a tile, where it is 4 << wide bytes
+    [FacetBytes] = { 4, GpuBytes, 27, 8, 0, GpuHalfTarget }, [FacetCurvedBytes] = { 4, GpuBytes, 0, 9, 1, GpuHalfTarget }, [FacetFloats] = { 16, GpuWords, 9, 10, 2, GpuFloatTarget },
+    [FacetWholes] = { 16, GpuWords, 12, 2, 2, GpuWholeTarget }, [FacetDepth] = { 4, GpuDepths, 40, 0, 0, GpuNoTarget }, [FacetDepthStencil] = { 4, GpuDepths, 40, 0, 0, GpuNoTarget }, [FacetHalves] = { 8, GpuHalves, 18, 9, 1, GpuHalfTarget }
+};
+
+enum { StoreTile = 29, LoadTile = 30, DepthOfTile = 9, StencilOfTile = 10, NothingOfTile = 8 };
+static void moveTile(uint32_t code, uint32_t buffer, const Texture *texture, const GpuLayout *layout, Block block, Target target, uint32_t format) {
+    const GpuLevel *level = &layout->level[target.level];
+    begin(code, 13);
+    bits(0, 4, buffer);
+    bits(4, 3, (uint32_t)level->tiling + 1);
+    bits(10, 2, texture->samples > 1 ? 3 : 0);
+    bits(12, 6, format);
+    bits(28, 20, blockRows(layout, (int)target.level));
+    bits(64, 32, block.address + placeOfTexel(layout, (int)target.level, (int)target.slice, 0, 0));
+}
+
+static int log2Of(int size) { int power = 0; while (1 << (power + 1) <= size) power++; return power; }
+
+static void chooseTiles(void) { // as large as its tiles' memory allows: 16 KB of colors and 16 KB of depths, or 32 and 8
+    static const uint8_t sizes[][2] = { { 64, 64 }, { 64, 32 }, { 32, 32 }, { 32, 16 }, { 16, 16 }, { 16, 8 }, { 8, 8 } };
+    int colors = 0, depth = 4 * pass.samples;
+    for (int which = 0; which < pass.colorCount; which++) { const Texture *texture = textureOf(pass.targets.colors[which].name); if (texture) colors += 4 << formats[texture->format].wide; }
+    colors *= pass.samples;
+    for (int index = 0; index < 7; index++) {
+        int pixels = sizes[index][0] * sizes[index][1];
+        pass.tileWidth = sizes[index][0];
+        pass.tileHeight = sizes[index][1];
+        if ((pixels * depth <= 8192 && pixels * colors <= 32768) || (pixels * depth <= 16384 && pixels * colors <= 16384)) return;
+    }
+}
+
+static int growBlock(Block *block, uint32_t byteCount) {
+    if (block->byteCount >= byteCount) return 1;
+    if (block->address) freePages(*block);
+    *block = takeBlock(byteCount);
+    return block->address != 0;
+}
+
+static uint32_t clearWord(const Texture *texture, const uint32_t color[4], int word) {
+    Word value[4];
+    for (int channel = 0; channel < 4; channel++) value[channel].u = color[channel];
+    switch (texture->format) {
+    case FacetBytes: return word ? 0 : byteOf(value[0].f) | byteOf(value[1].f) << 8 | byteOf(value[2].f) << 16 | byteOf(value[3].f) << 24;
+    case FacetCurvedBytes: for (int channel = 0; channel < 4; channel++) value[channel].f = value[channel].f > 0 ? value[channel].f < 1 ? value[channel].f : 1 : 0;       // and the same:
+    case FacetHalves: return word > 1 ? 0 : (floatToHalf(value[word * 2].f) & 0xFFFF) | floatToHalf(value[word * 2 + 1].f) << 16;
+    default: return color[word];
+    }
+}
+
+// Runs the pass. If `picture` is the first color, that also goes to pictureBlock as words 0xAARRGGBB, the highest row first.
+static int endPass(int isPictureWanted) {
+    if (!pass.isOpen) return 1;
+    uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
+    const Texture *depth = textureOf(pass.targets.depth.name);
+    const Clear *clearsDepth = &pass.clears[FACET_COLORS];
+    int hasClears = 0, hasStores = 0;
+    if (pass.drawCount) { listEnd = &sortEnd; begin(4, 1); }
+    dataEnd = (dataEnd + 63) / 64 * 64;
+    listEnd = &dataEnd;
+    // What is done for each tile, called from the list below.
+    uint32_t tileStart = dataEnd;
+    begin(125, 1);
+    for (int which = 0; which < pass.colorCount; which++) {
+        const Texture *texture = textureOf(pass.targets.colors[which].name);
+        if (!texture) continue;
+        if (pass.clears[which].what) hasClears = 1;
+        else moveTile(LoadTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
+    }
+    if (depth) {
+        if (depth->format == FacetDepthStencil) { if (clearsDepth->what & 4) hasClears = 1; else moveTile(LoadTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44); }
+        if (clearsDepth->what & 2) hasClears = 1; else moveTile(LoadTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
+    }
+    begin(26, 1);
+    if (pass.drawCount) {
+        begin(56, 2); bits(0, 6, 2);        // the sorted lists begin with triangles
+        begin(54, 5);
+        begin(21, 2);                       // and here is what is in this tile
+    }
+    for (int which = 0; which < pass.colorCount; which++) {
+        const Texture *texture = textureOf(pass.targets.colors[which].name);
+        if (!texture) continue;
+        moveTile(StoreTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
+        hasStores = 1;
+    }
+    if (depth) {
+        moveTile(StoreTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
+        if (depth->format == FacetDepthStencil) moveTile(StoreTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44);
+        hasStores = 1;
+    }
+    if (isPictureWanted) {
+        begin(StoreTile, 13);
+        bits(7, 1, 1);                      // the last row first
+        bits(10, 2, pass.samples > 1 ? 1 : 0);
+        bits(12, 6, 27);
+        bits(20, 1, 1);                     // blue where red was
+        bits(28, 20, (uint32_t)pass.width * 4);
+        bits(48, 16, (uint32_t)pass.height);
+        bits(64, 32, pictureBlock.address);
+    }
+    if (!hasStores) { begin(StoreTile, 13); bits(0, 4, NothingOfTile); }
+    if (hasClears) begin(25, 1);
+    begin(27, 1);
+    begin(18, 1);
+    uint32_t tileEnd = dataEnd;
+
+    dataEnd = (dataEnd + 63) / 64 * 64;
+    uint32_t drawStart = dataEnd, base = 0;
+    begin(121, 9);
+    bits(4, 4, pass.colorCount ? (uint32_t)pass.colorCount - 1 : 0); bits(8, 16, (uint32_t)pass.width); bits(24, 16, (uint32_t)pass.height);
+    bits(42, 1, pass.samples > 1); bits(46, 1, 1); bits(52, 3, (uint32_t)log2Of(pass.tileWidth) - 3); bits(55, 3, (uint32_t)log2Of(pass.tileHeight) - 3);
+    for (int which = 0; which < (pass.colorCount ? pass.colorCount : 1); which++) {
+        const Texture *texture = pass.colorCount ? textureOf(pass.targets.colors[which].name) : NULL;
+        const uint32_t *color = pass.clears[which].color;
+        begin(121, 9); bits(0, 3, 2); bits(3, 3, (uint32_t)which);
+        if (!texture) { bits(18, 7, 0); continue; }
+        uint32_t wide = formats[texture->format].wide, step = (uint32_t)pass.tileWidth * (1u << wide) / 2, words[4];
+        for (int word = 0; word < 4; word++) words[word] = clearWord(texture, color, word);
+        bits(7, 11, base); bits(18, 7, step - 1); bits(25, 2, wide); bits(27, 5, formats[texture->format].inside); bits(32, 32, words[0]);
+        if (wide > 0) { begin(121, 9); bits(0, 3, 3); bits(3, 3, (uint32_t)which); bits(24, 32, words[1]); bits(56, 8, words[2] & 255); }
+        if (wide > 1) { begin(121, 9); bits(0, 3, 4); bits(3, 3, (uint32_t)which); bits(8, 24, words[2] >> 8); bits(32, 32, words[3]); }
+        base += (uint32_t)pass.tileHeight * step / 8;
+    }
+    begin(121, 9); bits(0, 4, 1); bits(8, 8, clearsDepth->stencil); number(16, clearsDepth->what & 2 ? clearsDepth->depth : 1);
+    begin(126, 2); bits(2, 1, 1);
+    begin(123, 5); bits(0, 32, tiles);
+    uint32_t wide = 1, high = 1, wideCount, highCount;      // tiles are given out in groups, of which there may be 256
+    for (;; ) {
+        wideCount = (across + wide - 1) / wide; highCount = (down + high - 1) / high;
+        if (wideCount < 256 && highCount < 256 && wideCount * highCount <= 256) break;
+        if (wide < high) wide++; else high++;
+    }
+    begin(122, 9); bits(0, 8, wide - 1); bits(8, 8, high - 1); bits(16, 8, wideCount); bits(24, 8, highCount); bits(32, 12, across); bits(44, 12, down);
+    for (int turn = 0; turn < 2; turn++) { // twice a tile that is not stored: it is cleared, and takes its new settings
+        begin(124, 4);
+        begin(26, 1);
+        begin(StoreTile, 13); bits(0, 4, NothingOfTile);
+        if (!turn) begin(25, 1);
+        begin(27, 1);
+    }
+    begin(19, 1);
+    begin(20, 9); bits(0, 32, addressOf(tileStart)); bits(32, 32, addressOf(tileEnd));
+    for (uint32_t y = 0; y < highCount; y++) for (uint32_t x = 0; x < wideCount; x++) { begin(23, 3); bits(0, 8, x); bits(8, 8, y); }
+    begin(13, 1);
+
+    GpuOrder order = { .kind = GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = addressOf(drawStart), .listEnd = addressOf(dataEnd) };
+    if (pass.drawCount) { order.sortStart = addressOf(0); order.sortEnd = addressOf(sortEnd); }
+    int isDone = (!pass.drawCount || putMemory(addressOf(0), draft, sortEnd)) && putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM) && give(&order);
+    if (!isDone) hasFailed = 1;
+    pass.isOpen = 0;
+    sortEnd = 0;
+    dataEnd = SORT_ROOM;
+    for (int index = 0; index < leavingCount; index++) freePages(leaving[index]);
+    leavingCount = 0;
+    return isDone;
+}
+
+static Clear takeClear(Target target) {
+    for (int index = 0; index < clearCount; index++) if (isSame(clears[index].target, target)) { Clear found = clears[index]; clears[index] = clears[--clearCount]; return found; }
+    return (Clear){ .what = 0 };
+}
+
+#define LISTS_ROOM (64u << 10)          // for what endPass adds
+static int beginPass(const Targets *targets) {
+    if (pass.isOpen && memcmp(&pass.targets, targets, sizeof *targets) == 0) return 1;
+    if (!endPass(0)) return 0;
+    memset(&pass, 0, sizeof pass);
+    pass.targets = *targets;
+    for (int which = 0; which <= FACET_COLORS; which++) {
+        Target target = which < FACET_COLORS ? targets->colors[which] : targets->depth;
+        const Texture *texture = textureOf(target.name);
+        if (!texture) continue;
+        if (which < FACET_COLORS) pass.colorCount = which + 1;
+        pass.width = smaller(texture->width, target.level);
+        pass.height = smaller(texture->height, target.level);
+        pass.samples = texture->samples;
+        pass.clears[which] = takeClear(target);
+    }
+    chooseTiles();
+    uint32_t tiles = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth * ((pass.height + pass.tileHeight - 1) / pass.tileHeight));
+    if (!growBlock(&tileBlock, tiles * 64 + (512u << 10)) || !growBlock(&stateBlock, tiles * 256)) return 0;
+    pass.isOpen = 1;
+    listEnd = &sortEnd;
+    begin(119, 2);                              // one picture
+    begin(120, 9); bits(8, 3, (uint32_t)log2Of(pass.tileWidth) - 3); bits(11, 3, (uint32_t)log2Of(pass.tileHeight) - 3); bits(32, 16, (uint32_t)pass.width - 1); bits(48, 16, (uint32_t)pass.height - 1);
+    begin(19, 1);
+    begin(92, 5);
+    begin(6, 1);
+    return 1;
+}
+
+// A clear that still waits is done now.
+static void applyClear(Target target) {
+    int isWaiting = 0;
+    for (int index = 0; index < clearCount; index++) isWaiting |= isSame(clears[index].target, target);
+    if (!isWaiting) return;
+    Targets targets = { 0 };
+    if (isDepth(textureOf(target.name))) targets.depth = target; else targets.colors[0] = target;
+    beginPass(&targets);
+    endPass(0);
+}
+static void applyClears(uint32_t name) { for (int index = 0; index < clearCount;) if (clears[index].target.name == name) { applyClear(clears[index].target); index = 0; } else index++; }
+
+static int isUsedByPass(uint32_t name) {
+    if (!pass.isOpen || !name) return 0;
+    for (int which = 0; which < FACET_COLORS; which++) if (pass.targets.colors[which].name == name) return 1;
+    return pass.targets.depth.name == name;
+}
+
+// MARK: - Textures
+
+static void forgetTexture(uint32_t name) {
+    Named *thing = thingOf(name, TextureThing);
+    if (!thing) return;
+    if (isUsedByPass(name)) endPass(0);
+    for (int index = 0; index < clearCount;) if (clears[index].target.name == name) clears[index] = clears[--clearCount]; else index++;
+    giveBlock(&thing->texture->block);
+    giveBlock(&thing->texture->stencils);
+    free(thing->texture);
+    *thing = (Named){ .kind = NoThing };
+}
+
+static int makeTexture(const FacetTextureCommand *command) {
+    forgetTexture(command->name);
+    Named *thing = placeFor(command->name);
+    int isDeep = command->shape == FacetDeep, samples = (int)command->samples, wide = samples > 1 ? 2 : 1;
+    if (!thing || command->format < FacetBytes || command->format > FacetHalves || !command->width || !command->height || command->width > 4096 || command->height > 4096 || !command->levels || command->levels > LEVELS || (samples != 1 && samples != 4)) return 0;
+    Texture *made = calloc(1, sizeof *made);
+    if (!made) return 0;
+    *made = (Texture){ .name = command->name, .format = command->format, .shape = (int)command->shape, .width = (int)command->width, .height = (int)command->height, .depth = isDeep ? (int)command->depth : 1, .levels = (int)command->levels, .samples = samples,
+        .slices = command->shape == FacetCube ? 6 : command->shape == FacetLayers ? (int)command->depth : 1 };
+    made->layout = layoutTexture(made->width * wide, made->height * wide, made->depth, made->slices, made->levels, formats[made->format].texelBytes, samples > 1);
+    made->block = takeBlock(made->layout.bytes);
+    int isRight = made->block.address != 0;
+    if (made->format == FacetDepthStencil) {
+        made->stencilLayout = layoutTexture(made->width * wide, made->height * wide, made->depth, made->slices, made->levels, 1, samples > 1);
+        made->stencils = takeBlock(made->stencilLayout.bytes);
+        isRight = isRight && made->stencils.address;
+    }
+    if (!isRight) { giveBlock(&made->block); giveBlock(&made->stencils); free(made); return 0; }
+    *thing = (Named){ .kind = TextureThing, .texture = made };
+    return 1;
+}
+
+// Between rows of texels, as X51 has them, and the GPU's order. A texel here is `ownBytes` large; of several samples all are together.
+static void moveRows(const Texture *texture, const GpuLayout *layout, uint32_t level, uint8_t *there, uint8_t *here, int ownBytes, int first, int count, int isTaken) {
+    int width = smaller(texture->width, level), bytes = layout->texelBytes, samples = texture->samples, run = samples > 1 ? 1 : bytes >= 8 ? 2 : 4;
+    uint32_t start = placeOfTexel(layout, (int)level, 0, 0, 0);
+    for (int row = 0; row < count; row++) for (int x = 0; x < width; x += run) for (int sample = 0; sample < samples; sample++) {
+        int wide = samples > 1 ? x * 2 + (sample & 1) : x, high = samples > 1 ? (first + row) * 2 + (sample >> 1) : first + row, part = width - x < run ? width - x : run;
+        uint8_t *gpu = there + (placeOfTexel(layout, (int)level, 0, wide, high) - start), *own = here + ((size_t)row * (size_t)width + (size_t)x) * (size_t)(samples * ownBytes) + sample * ownBytes;
+        if (bytes == ownBytes) { if (isTaken) memcpy(own, gpu, (size_t)(part * bytes)); else memcpy(gpu, own, (size_t)(part * bytes)); continue; }
+        for (int one = 0; one < part * 4; one++) { // halves
+            uint16_t half;
+            Word value;
+            if (isTaken) { memcpy(&half, gpu + one * 2, 2); value.f = halfToFloat(half); memcpy(own + one * 4, &value, 4); }
+            else { memcpy(&value, own + one * 4, 4); half = (uint16_t)floatToHalf(value.f); memcpy(gpu + one * 2, &half, 2); }
+        }
+    }
+}
+
+static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_t room, int isTaken) {
+    Texture *texture = textureOf(command->name);
+    if (!texture || command->level >= (uint32_t)texture->levels) return 0;
+    int width = smaller(texture->width, command->level), height = smaller(texture->height, command->level), count = (int)command->rowCount, first = (int)command->firstRow;
+    int slices = texture->shape == FacetDeep ? smaller(texture->depth, command->level) : texture->slices, ownBytes = texture->format == FacetHalves ? 16 : formats[texture->format].texelBytes;
+    size_t texels = (size_t)width * (size_t)count * (size_t)texture->samples, own = texels * (size_t)ownBytes, stencils = texture->format == FacetDepthStencil ? texels : 0;
+    if (command->slice >= (uint32_t)slices || count < 1 || first < 0 || first + count > height || own + stencils > room) return 0;
+    Target target = { command->name, command->slice, command->level };
+    int isWhole = !isTaken && first == 0 && count == height;
+    if (isWhole) takeClear(target); else applyClear(target);
+    if (pass.isOpen) endPass(0);        // it may look at it, or make it
+    for (int part = 0; part < (stencils ? 2 : 1); part++) {
+        const GpuLayout *layout = part ? &texture->stencilLayout : &texture->layout;
+        uint32_t size = layout->level[command->level].sliceBytes, address = (part ? texture->stencils.address : texture->block.address) + placeOfTexel(layout, (int)command->level, (int)command->slice, 0, 0);
+        uint8_t *there = calloc(1, size);
+        int isRight = there && (isWhole || takeMemory(address, there, size));
+        if (isRight) moveRows(texture, layout, command->level, there, bytes + (part ? own : 0), part ? 1 : ownBytes, first, count, isTaken);
+        if (isRight && !isTaken) isRight = putMemory(address, there, size);
+        free(there);
+        if (!isRight) return 0;
+    }
+    return 1;
+}
+
+static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint32_t room) {
+    Texture *texture = textureOf(command->name);
+    uint32_t row = command->width * 4;
+    // In another size it is made of what is fetched.
+    if (!texture || texture->shape != FacetFlat || texture->format != FacetBytes || (int)command->width != texture->width || (int)command->height != texture->height || command->rowCount > command->height || command->firstRow > command->height - command->rowCount || row * command->rowCount > room) return 0;
+    if (!command->firstRow) { // the others come from the same
+        Target target = { command->name, 0, 0 };
+        if (pictureBlock.byteCount < row * command->height) { endPass(0); if (!growBlock(&pictureBlock, row * command->height)) return 0; }
+        if (!pass.isOpen || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
+        if (!endPass(1)) return 0;
+    }
+    if (!takeMemory(pictureBlock.address + command->firstRow * row, bytes, command->rowCount * row)) return 0;
+    uint32_t *pixels = (uint32_t *)(void *)bytes;
+    if (!command->hasAlpha) for (uint32_t index = 0; index < command->width * command->rowCount; index++) pixels[index] |= 0xFF000000;
+    else for (uint32_t index = 0; index < command->width * command->rowCount; index++) {
+        uint32_t pixel = pixels[index], alpha = pixel >> 24, red = pixel >> 16 & 255, green = pixel >> 8 & 255, blue = pixel & 255;
+        if (alpha == 255) continue;
+        if (!command->isWeakened) { red = (red * alpha + 127) / 255; green = (green * alpha + 127) / 255; blue = (blue * alpha + 127) / 255; }
+        if (red > alpha) red = alpha;           // it would be brighter than it can be
+        if (green > alpha) green = alpha;
+        if (blue > alpha) blue = alpha;
+        pixels[index] = alpha << 24 | red << 16 | green << 8 | blue;
+    }
+    return 1;
+}
+
+// MARK: - Buffers
+
+#define BEHIND 64                       // it may read a little further than it needs
+static int putBuffer(const FacetBufferCommand *command, const uint8_t *bytes) {
+    Named *thing = placeFor(command->name);
+    if (!thing || !command->size || command->offset > command->size || command->byteCount > command->size - command->offset) return 0;
+    if (thing->kind != BufferThing) *thing = (Named){ .kind = BufferThing };
+    if (!command->offset && (pass.isOpen || thing->buffer.byteCount != command->size + BEHIND)) {     // something may still be drawn with what was there
+        giveBlock(&thing->buffer);
+        thing->buffer = takeBlock(command->size + BEHIND);
+    }
+    return thing->buffer.address && putMemory(thing->buffer.address + command->offset, bytes, command->byteCount);
+}
+
+// MARK: - Programs
+
+static void forgetVariants(Program *program) {
+    while (program->variants) {
+        Variant *variant = program->variants;
+        program->variants = variant->next;
+        for (int which = 0; which < 3; which++) freeGpuCode(&variant->codes[which]);
+        giveBlock(&variant->block);
+        free(variant);
+    }
+}
+static void freeProgram(Program *program) {
+    forgetVariants(program);
+    for (int side = 0; side < 2; side++) for (int which = 0; which < 5; which++) free(program->memory[side][which]);
+    free(program->flat);
+    free(program);
+}
+
+static void *copyOf(const void *bytes, size_t byteCount) { void *made = malloc(byteCount + 4); if (made && byteCount) memcpy(made, bytes, byteCount); return made; }
+
+static int isInWork(int32_t place, size_t byteCount, uint32_t room) { return place >= 0 && byteCount <= room && (uint32_t)place <= room - byteCount; }
+
+#define MOST_LINKS 64                   // numbers from a corner to a pixel, by the hardware
+static int readShaderOf(Program *program, int side, const FacetShader *from, const uint8_t *work, uint32_t room) {
+    Shader *shader = &program->shaders[side];
+    size_t looks = (size_t)from->lookCount * sizeof(FacetLook), tables = (size_t)(from->spreadCount * 2 + from->linkCount) * 4 + looks;
+    if (from->lookCount > 64 || from->linkCount > MOST_LINKS || !isInWork(from->steps, (size_t)from->stepCount * sizeof(Step), room) || !isInWork(from->tables, tables, room) || !isInWork(from->constants, (size_t)from->constantCount * 4, room)) return 0;
+    const int32_t *table = (const int32_t *)(const void *)(work + from->tables);
+    void **memory = program->memory[side];
+    uint16_t *spread = memory[0] = malloc((size_t)from->spreadCount * sizeof shader->spread[0] + 4);
+    TextureUse *uses = memory[1] = calloc((size_t)from->lookCount + 1, sizeof *uses);
+    memory[2] = copyOf(work + from->steps, (size_t)from->stepCount * sizeof(Step));
+    memory[3] = copyOf(work + from->constants, (size_t)from->constantCount * 4);
+    memory[4] = copyOf(table + from->spreadCount * 2, (size_t)from->linkCount * 4);
+    if (!spread || !uses || !memory[2] || !memory[3] || !memory[4]) return 0;
+    for (int index = 0; index < from->spreadCount * 2; index++) spread[index] = (uint16_t)table[index];
+    for (int index = 0; index < from->lookCount; index++) {
+        FacetLook look;
+        memcpy(&look, (const uint8_t *)(table + from->spreadCount * 2 + from->linkCount) + (size_t)index * sizeof look, sizeof look);
+        uses[index] = (TextureUse){ .number = index, .shape = (enum SamplerShape)look.shape, .kind = (enum LookKind)look.kind, .isShadow = look.isShadow, .hasBias = look.hasBias, .isWhole = look.isWhole, .level = look.level };
+        memcpy(uses[index].place, look.place, sizeof look.place); memcpy(uses[index].slopes, look.slopes, sizeof look.slopes);
+        memcpy(uses[index].offset, look.offset, sizeof look.offset); memcpy(uses[index].to, look.to, sizeof look.to);
+        program->units[side][index] = look.unit;
+    }
+    *shader = (Shader){ .isFragment = side, .isModern = 1, .uniformWords = from->uniformCount, .outputWords = FACET_COLORS * 4, .pointSize = from->pointSize, .depth = from->depth, .discarded = from->discarded, .isFront = from->isFront,
+        .number = from->number, .instance = from->instance, .steps = memory[2], .stepCount = from->stepCount, .sameCount = from->sameCount, .beforeCount = from->sameCount - from->constantCount, .registerCount = from->registerCount,
+        .sameStart = memory[3], .spread = memory[0], .spreadCount = from->spreadCount, .textures = uses, .textureCount = from->lookCount };
+    for (int axis = 0; axis < 4; axis++) { shader->place[axis] = from->place[axis]; shader->fragPlace[axis] = from->fragPlace[axis]; }
+    for (int axis = 0; axis < 2; axis++) shader->pointPlace[axis] = from->pointPlace[axis];
+    program->links[side] = memory[4];
+    program->linkCount = from->linkCount;
+    return 1;
+}
+
+#define POINTS 256u                     // of a Variant's kind: it draws points; the bits below: two for each color's enum GpuTarget
+static Variant *variantFor(Program *program, uint32_t kind) {
+    for (Variant *variant = program->variants; variant; variant = variant->next) if (variant->kind == kind) return variant->problem ? NULL : variant;
+    Variant *made = calloc(1, sizeof *made);
+    if (!made) return NULL;
+    enum GpuTarget targets[FACET_COLORS];
+    int inputs[FACET_ATTRIBUTES * 4], inputCount = 0;
+    for (int which = 0; which < FACET_COLORS; which++) targets[which] = (enum GpuTarget)(kind >> which * 2 & 3);
+    for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) for (int one = 0; one < 4; one++) inputs[inputCount++] = program->inputs[attribute][one];
+    made->kind = kind;
+    made->codes[0] = translatePixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS);
+    for (int isSorting = 0; isSorting < 2; isSorting++) made->codes[1 + isSorting] = translateCorners(&program->shaders[0], inputs, inputCount, program->links[0], isSorting ? 0 : program->linkCount, (kind & POINTS) != 0, isSorting);
+    uint32_t place = 0, places[3];
+    for (int which = 0; which < 3; which++) {
+        if (made->codes[which].problem) made->problem = made->codes[which].problem;
+        places[which] = place;
+        place += ((uint32_t)made->codes[which].wordCount * 8 + 63) / 64 * 64 + 256;       // it reads ahead
+    }
+    if (!made->problem) {
+        made->block = takeBlock(place);
+        if (!made->block.address) made->problem = "there is no memory for it";
+    }
+    for (int which = 0; which < 3 && !made->problem; which++) {
+        made->addresses[which] = made->block.address + places[which];
+        if (!putMemory(made->addresses[which], made->codes[which].words, (uint32_t)made->codes[which].wordCount * 8)) made->problem = "it cannot be sent";
+    }
+    made->next = program->variants;
+    program->variants = made;
+    return made->problem ? NULL : made;
+}
+
+static int makeProgram(const FacetProgramCommand *command, const uint8_t *work, uint32_t room) {
+    Named *thing = placeFor(command->name);
+    Program *made = calloc(1, sizeof *made);
+    if (!thing || !made) { free(made); return 0; }
+    made->flat = calloc(MOST_LINKS, 1);
+    int isRight = made->flat && readShaderOf(made, 0, &command->shaders[0], work, room) && readShaderOf(made, 1, &command->shaders[1], work, room);
+    if (isRight) {
+        // Shader.c knows a pixel's colors by their number; here they are always as many.
+        made->shaders[1].outputRegisters = copyOf(command->shaders[1].outputs, sizeof command->shaders[1].outputs);
+        for (int link = 0; link < made->linkCount; link++) made->flat[link] = command->flat[link / 32] >> link % 32 & 1;
+        for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) for (int one = 0; one < 4; one++) { made->inputs[attribute][one] = command->inputs[attribute][one]; if (command->inputs[attribute][one] >= 0) made->isUsed[attribute] = 1; }
+        isRight = made->shaders[1].outputRegisters && variantFor(made, GpuHalfTarget) != NULL;
+    }
+    if (!isRight) { free(made->shaders[1].outputRegisters); freeProgram(made); return 0; }
+    *thing = (Named){ .kind = ProgramThing, .program = made };
+    return 1;
+}
+
+// MARK: - Drawing
+
+enum { Always = 7 };
+static uint32_t testOf(uint32_t function) { return function >= GL_NEVER && function <= GL_ALWAYS ? function - GL_NEVER : Always; }
+static uint32_t factorOf(uint32_t factor) {
+    switch (factor) {
+    case 0: return 0;
+    case 0x300: return 2; case 0x301: return 3; case 0x302: return 6; case 0x303: return 7; case 0x304: return 8; case 0x305: return 9; case 0x306: return 4; case 0x307: return 5; case 0x308: return 14;
+    case 0x8001: return 10; case 0x8002: return 11; case 0x8003: return 12; case 0x8004: return 13;
+    default: return 1;
+    }
+}
+static uint32_t equationOf(uint32_t equation) { return equation == 0x800A ? 1 : equation == 0x800B ? 2 : equation == 0x8007 ? 3 : equation == 0x8008 ? 4 : 0; }
+static uint32_t changeOf(uint32_t change) { // of a stencil
+    switch (change) { case 0: return 0; case 0x1E01: return 2; case 0x1E02: return 3; case 0x1E03: return 4; case 0x150A: return 5; case 0x8507: return 6; case 0x8508: return 7; default: return 1; }
+}
+static int typeBytes(uint32_t type) { return type == GL_BYTE || type == GL_UNSIGNED_BYTE ? 1 : type == GL_SHORT || type == GL_UNSIGNED_SHORT || type == GL_HALF_FLOAT ? 2 : 4; }
+
+static Target targetOf(FacetTarget target) { return (Target){ target.name, target.slice, target.level }; }
+static int isTarget(Target target, const Texture *texture) { return texture && target.level < (uint32_t)texture->levels && target.slice < (uint32_t)(texture->shape == FacetDeep ? smaller(texture->depth, target.level) : texture->slices); }
+
+typedef struct { Targets targets; Variant *variant; int width, height; } Plan;
+// Whether it can be drawn. If not, X51 does it by itself.
+static int makePlan(const FacetDrawCommand *command, Program *program, Plan *plan) {
+    int samples = 0, isWide = 0;
+    uint32_t kind = command->mode == GL_POINTS ? POINTS : 0;
+    memset(plan, 0, sizeof *plan);
+    for (int which = 0; which <= FACET_COLORS; which++) {
+        Target target = targetOf(which < FACET_COLORS ? command->colors[which] : command->depth.name ? command->depth : command->stencil);
+        const Texture *texture = textureOf(target.name);
+        if (!target.name) continue;
+        if (!isTarget(target, texture) || isDepth(texture) != (which == FACET_COLORS)) return 0;
+        int width = smaller(texture->width, target.level), height = smaller(texture->height, target.level);
+        if (samples && (samples != texture->samples || plan->width != width || plan->height != height)) return 0;
+        samples = texture->samples; plan->width = width; plan->height = height;
+        if (which < FACET_COLORS) { plan->targets.colors[which] = target; kind |= (uint32_t)formats[texture->format].target << which * 2; isWide |= formats[texture->format].wide == 2; }
+        else plan->targets.depth = target;
+    }
+    if (!samples || (command->fadesByAlpha && samples > 1) || (command->blends && isWide)) return 0;
+    const Shader *pixel = &program->shaders[1];
+    if ((pixel->pointPlace[0] >= 0 || pixel->pointPlace[1] >= 0) && command->mode != GL_POINTS) return 0;
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) {
+        const TextureUse *use = &program->shaders[side].textures[index];
+        const FacetTexture *looked = &command->textures[side][program->units[side][index]];
+        const Texture *texture = textureOf(looked->name);
+        if (!looked->name) continue;
+        int isSmooth = looked->magnified != GL_NEAREST || (looked->minimum != GL_NEAREST && looked->minimum != GL_NEAREST_MIPMAP_NEAREST);
+        if (!texture || texture->samples > 1 || texture->shape != (int)use->shape || looked->last >= (uint32_t)texture->levels || (texture->format == FacetFloats && isSmooth && use->kind != LookTexel)) return 0;
+        for (int which = 0; which <= FACET_COLORS; which++) if ((which < FACET_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
+    }
+    for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) {
+        const FacetAttribute *own = &command->attributes[attribute];
+        if (!program->isUsed[attribute] || !own->buffer) continue;
+        const Named *buffer = thingOf(own->buffer, BufferThing);
+        if (!buffer || !buffer->buffer.address || own->offset + (uint32_t)typeBytes(own->type) * own->size > buffer->buffer.byteCount - BEHIND || own->divisor > 0xFFFF) return 0;
+    }
+    if (command->elements) { const Named *buffer = thingOf(command->elements, BufferThing); if (!buffer || !buffer->buffer.address) return 0; }
+    plan->variant = variantFor(program, kind);
+    return plan->variant != NULL;
+}
+
+// What is looked at where there is no texture: black, not to be seen through; or a depth of 0.
+static uint32_t emptyTexture(int isShadow, int isWhole) {
+    static Block block;
+    if (!block.address) {
+        uint32_t *words = calloc(1, GPU_PAGE * 2);
+        block = takeBlock(GPU_PAGE * 2);
+        if (!words || !block.address) { free(words); return 0; }
+        for (int slice = 0; slice < 6; slice++) for (int texel = 0; texel < 16; texel++) words[slice * 16 + texel] = 0xFF000000;
+        for (int slice = 0; slice < 6; slice++) for (int texel = 0; texel < 4; texel++) words[GPU_PAGE / 4 + slice * 16 + texel * 4 + 3] = 1;
+        putMemory(block.address, words, GPU_PAGE * 2);
+        free(words);
+    }
+    return block.address + (isShadow ? 1024 : isWhole ? GPU_PAGE : 0);
+}
+
+static void describeLook(const FacetTexture *looked, const TextureUse *use, uint32_t *state, uint32_t *sampler) {
+    const Texture *texture = textureOf(looked->name);
+    uint32_t words[6];
+    if (texture) describeTexture(&texture->layout, texture->block.address, formats[texture->format].format, texture->format == FacetCurvedBytes, (int)looked->base, (int)looked->last, words);
+    else {
+        GpuLayout layout = layoutTexture(1, 1, 1, use->shape == SamplerCube ? 6 : 1, 1, use->isWhole ? 16 : 4, 0);
+        layout.level[0].offset = 0;
+        describeTexture(&layout, emptyTexture(use->isShadow, use->isWhole), use->isShadow ? GpuDepths : use->isWhole ? GpuWords : GpuBytes, 0, 0, 0, words);
+    }
+    *state = putData(words, sizeof words, 32);
+    Looking looking = { .minimum = (int)looked->minimum, .magnified = (int)looked->magnified, .wrap = { (int)looked->wrap[0], (int)looked->wrap[1], (int)looked->wrap[2] }, .compares = (int)looked->compares, .compareFunction = (int)looked->compareFunction, .leastLevel = looked->leastLevel, .mostLevel = looked->mostLevel };
+    if (!texture || (isDepth(texture) && !use->isShadow)) looking.minimum = looking.magnified = GL_NEAREST;
+    describeSampler(&looking, use->shape, words);
+    *sampler = putData(words, sizeof words, 32);
+}
+
+static float *viewScale(const FacetDrawCommand *command) { // half of its width and height, how depths go, and its middle
+    static float scale[6];
+    scale[0] = (float)command->viewport[2] / 2; scale[1] = (float)command->viewport[3] / 2;
+    scale[2] = (command->depthRange[1] - command->depthRange[0]) / 2; scale[3] = (command->depthRange[1] + command->depthRange[0]) / 2;
+    scale[4] = (float)command->viewport[0] + scale[0]; scale[5] = (float)command->viewport[1] + scale[1];
+    return scale;
+}
+
+static uint32_t putNumbers(const GpuCode *code, const Program *program, int side, const FacetDrawCommand *command, const uint32_t *uniforms, const uint32_t *same, const uint32_t (*looks)[2]) {
+    uint32_t place = takeData((uint32_t)(code->numberCount + 1) * 4, 16), *to = (uint32_t *)(void *)(draft + place);
+    const float *scale = viewScale(command);
+    for (int index = 0; index < code->numberCount; index++) {
+        uint32_t value = code->numbers[index].value, bits = 0;
+        switch (code->numbers[index].kind) {
+        case GpuConstant: bits = value; break;
+        case GpuSame: bits = same[value]; break;
+        case GpuUniform: bits = uniforms[value]; break;
+        case GpuScaleX: bits = bitsOf(scale[0] * 64); break;
+        case GpuScaleY: bits = bitsOf(scale[1] * 64); break;
+        case GpuScaleZ: bits = bitsOf(scale[2]); break;
+        case GpuOffsetZ: bits = bitsOf(scale[3]); break;
+        case GpuTexture: bits = looks[value >> 4][0] | (value & 15); break;
+        case GpuSampler: bits = looks[value >> 4][1] | (value & 15); break;
+        case GpuTextureSize: {
+            const FacetTexture *looked = &command->textures[side][program->units[side][value >> 4]];
+            const Texture *texture = textureOf(looked->name);
+            if (texture) bits = (uint32_t)((value & 15) == 0 ? smaller(texture->width, looked->base) : (value & 15) == 1 ? smaller(texture->height, looked->base) : texture->shape == FacetDeep ? smaller(texture->depth, looked->base) : texture->slices);
+            break;
+        }
+        }
+        to[index] = bits;
+    }
+    return addressOf(place);
+}
+
+static uint32_t least(uint32_t one, uint32_t other) { return one < other ? one : other; }
+static uint32_t most(uint32_t one, uint32_t other) { return one > other ? one : other; }
+
+// What a corner is given: where it lies, how it is made of bytes, and how far the next is.
+static int putAttributes(const FacetDrawCommand *command, const Program *program, uint32_t (*records)[4], int *isInstanced) {
+    int count = 0;
+    for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) {
+        const FacetAttribute *own = &command->attributes[attribute];
+        if (!program->isUsed[attribute]) continue;
+        uint32_t *record = records[count++];
+        if (!own->buffer) { // the same everywhere, as bits
+            record[0] = putData(own->fixed, 16, 16); record[1] = 6u << 2 | 1u << 7 | 0x4400; record[2] = 0; record[3] = 0xFFFFFF;
+            continue;
+        }
+        const Block *buffer = &thingOf(own->buffer, BufferThing)->buffer;
+        uint32_t type = own->type == GL_FLOAT ? 2 : own->type == GL_HALF_FLOAT ? 1 : typeBytes(own->type) == 1 ? 4 : typeBytes(own->type) == 2 ? 5 : 6, size = (uint32_t)typeBytes(own->type) * own->size;
+        int isSigned = own->type == GL_BYTE || own->type == GL_SHORT || own->type == GL_INT;
+        record[0] = buffer->address + own->offset;
+        record[1] = (own->size & 3) | type << 2 | (uint32_t)isSigned << 5 | (uint32_t)(own->isNormal != 0) << 6 | (uint32_t)(own->isWhole != 0) << 7 | 0x4400 | own->divisor << 16;
+        record[2] = own->stride;
+        record[3] = own->stride ? (buffer->byteCount - BEHIND - own->offset - size) / own->stride : 0xFFFFFF;
+        *isInstanced |= own->divisor != 0;
+    }
+    if (count) return count;
+    // It wants to have one at least.
+    static const uint32_t nothing[4];
+    records[0][0] = putData(nothing, 16, 16); records[0][1] = 1 | 2u << 2 | 0x1100; records[0][2] = 0; records[0][3] = 0xFFFFFF;
+    return 1;
+}
+
+static void putStencil(const FacetStencil *own, int isBack) {
+    begin(80, 6);
+    bits(0, 8, own->reference); bits(8, 8, own->reads); bits(16, 3, testOf(own->function)); bits(19, 3, changeOf(own->fails)); bits(22, 3, changeOf(own->depthFails)); bits(25, 3, changeOf(own->passes));
+    bits(28 + (uint32_t)isBack, 1, 1); bits(32, 8, own->writes);
+}
+
+static void putMiddle(float middle, uint32_t *fine, uint32_t *coarse) { // coarse: in 64 pixels, for what is below 0
+    int blocks = middle < 0 ? (int)(-middle / 64) + 1 : 0;
+    *fine = (uint32_t)((middle + 64 * (float)blocks) * 256 + 0.5f);
+    *coarse = (uint32_t)-blocks & 1023;
+}
+
+static int draw(const FacetDrawCommand *command, Program *program, const uint32_t *const uniforms[2], const uint32_t *const same[2]) {
+    Plan plan;
+    if (!makePlan(command, program, &plan)) return 0;
+    const float *scale = viewScale(command);
+    // Nothing is drawn outside of the picture, the viewport, and what WebGL says.
+    int left = command->area[0] > command->viewport[0] ? command->area[0] : command->viewport[0], low = command->area[1] > command->viewport[1] ? command->area[1] : command->viewport[1];
+    int right = command->area[2] < command->viewport[0] + command->viewport[2] ? command->area[2] : command->viewport[0] + command->viewport[2], high = command->area[3] < command->viewport[1] + command->viewport[3] ? command->area[3] : command->viewport[1] + command->viewport[3];
+    if (left < 0) left = 0;
+    if (low < 0) low = 0;
+    if (right > plan.width) right = plan.width;
+    if (high > plan.height) high = plan.height;
+    int isTriangles = command->mode >= GL_TRIANGLES, linkCount = program->linkCount;
+    if (left >= right || low >= high || !command->count || !command->copies || (isTriangles && command->culls == 0x408)) return 1;
+    // What it looks at has to be finished.
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) {
+        uint32_t name = command->textures[side][program->units[side][index]].name;
+        applyClears(name);
+        if (isUsedByPass(name) && !endPass(0)) return 0;
+    }
+    const GpuCode *codes = plan.variant->codes;
+    uint32_t room = LISTS_ROOM + 8192;
+    for (int which = 0; which < 3; which++) room += (uint32_t)codes[which].numberCount * 4 + 64;
+    for (int side = 0; side < 2; side++) room += (uint32_t)program->shaders[side].textureCount * 64;
+    if (pass.isOpen && (dataEnd + room > DRAFT_ROOM || sortEnd + 1024 > SORT_ROOM) && !endPass(0)) return 0;
+    if (room > DRAFT_ROOM - SORT_ROOM || !beginPass(&plan.targets)) return 0;
+
+    uint32_t looks[2][64][2], record[8 + FACET_ATTRIBUTES * 4], attributes[FACET_ATTRIBUTES][4], sizes[2];
+    int isInstanced = command->copies > 1;
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) describeLook(&command->textures[side][program->units[side][index]], &program->shaders[side].textures[index], &looks[side][index][0], &looks[side][index][1]);
+    int attributeCount = putAttributes(command, program, attributes, &isInstanced);
+    for (int which = 0; which < 2; which++) sizes[which] = most(((uint32_t)attributeCount * 4 + (uint32_t)codes[1 + which].readsNumber + (uint32_t)codes[1 + which].readsInstance + 7) / 8, ((uint32_t)codes[1 + which].outputWords + 7) / 8);
+    record[0] = (uint32_t)(command->mode == GL_POINTS) | 1u << 1 | (uint32_t)codes[2].readsNumber << 2 | (uint32_t)codes[2].readsInstance << 3 | (uint32_t)codes[1].readsNumber << 5 | (uint32_t)codes[1].readsInstance << 6
+        | (codes[0].writesDepth ? 3u << 8 : 0) | 1u << 12 | (codes[0].readsPoint ? 0 : 1u << 18) | (uint32_t)linkCount << 24;
+    record[1] = sizes[1] | sizes[0] << 16;
+    for (int which = 0; which < 3; which++) {
+        int side = which == 0;
+        record[2 + which * 2] = plan.variant->addresses[which] | (uint32_t)codes[which].isFourWay | (codes[which].isInParts ? 0 : 2);
+        record[3 + which * 2] = putNumbers(&codes[which], program, side, command, uniforms[side], same[side], (const uint32_t (*)[2])looks[side]);
+    }
+    memcpy(record + 8, attributes, (size_t)attributeCount * 16);
+    uint32_t recordAddress = putData(record, 32 + (uint32_t)attributeCount * 16, 32), fine, coarse;
+
+    listEnd = &sortEnd;
+    begin(107, 9); bits(0, 16, (uint32_t)left); bits(16, 16, (uint32_t)low); bits(32, 16, (uint32_t)(right - left)); bits(48, 16, (uint32_t)(high - low));
+    begin(96, 4);
+    bits(0, 1, !isTriangles || command->culls != 0x404); bits(1, 1, !isTriangles || command->culls != 0x405); bits(2, 1, command->front == 0x900); bits(3, 1, command->offsets && isTriangles); bits(6, 2, pass.samples > 1);
+    int isTested = command->depth.name && command->depthFunction;
+    bits(12, 3, isTested ? testOf(command->depthFunction) : Always); bits(15, 1, isTested && command->writesDepth);
+    bits(18, 1, command->hasStencil != 0); bits(19, 1, command->blends != 0); bits(22, 2, 1);
+    if (command->offsets && isTriangles) { begin(106, 9); bits(0, 16, bitsOf(command->offsetFactor) >> 16); bits(16, 16, bitsOf(command->offsetUnits) >> 16); }
+    begin(104, 5); number(0, 1);
+    begin(105, 5); number(0, 1);
+    begin(110, 9); number(0, scale[0] * 64); number(32, scale[1] * 64);
+    begin(111, 9); number(0, scale[2]); number(32, scale[3]);
+    begin(109, 9); number(0, leastOf(command->depthRange[0], command->depthRange[1])); number(32, mostOf(command->depthRange[0], command->depthRange[1]));
+    begin(108, 9);
+    putMiddle(scale[4], &fine, &coarse); bits(0, 22, fine); bits(22, 10, coarse);
+    putMiddle(scale[5], &fine, &coarse); bits(32, 22, fine); bits(54, 10, coarse);
+    begin(83, 2); bits(0, 8, command->blends ? 255 : 0);
+    if (command->blends) {
+        uint32_t color = equationOf(command->blendEquation[0]), alpha = equationOf(command->blendEquation[1]);
+        begin(84, 5);
+        bits(0, 4, alpha); bits(4, 4, alpha > 2 ? 1 : factorOf(command->blendFrom[1])); bits(8, 4, alpha > 2 ? 1 : factorOf(command->blendTo[1]));
+        bits(12, 4, color); bits(16, 4, color > 2 ? 1 : factorOf(command->blendFrom[0])); bits(20, 4, color > 2 ? 1 : factorOf(command->blendTo[0]));
+        bits(24, 8, 255);
+        begin(86, 9); for (uint32_t channel = 0; channel < 4; channel++) bits(channel * 16, 16, floatToHalf(command->blendColor[channel]) & 0xFFFF);
+    }
+    begin(87, 5); bits(0, 32, ~command->colorMask);
+    if (command->hasStencil) { putStencil(&command->stencils[0], 0); putStencil(&command->stencils[1], 1); }
+    int hasFlat = 0;
+    for (uint32_t group = 0; group * 24 < MOST_LINKS; group++) {
+        uint32_t flat = 0;
+        for (int link = 0; link < 24 && (int)group * 24 + link < linkCount; link++) flat |= (uint32_t)program->flat[group * 24 + (uint32_t)link] << link;
+        if (!flat) continue;
+        begin(98, 5); bits(0, 4, group); bits(4, 2, hasFlat || !group ? 0 : 1); bits(6, 2, hasFlat ? 0 : 1); bits(8, 24, flat);
+        hasFlat = 1;
+    }
+    if (!hasFlat) begin(97, 1);
+    begin(99, 1);
+    begin(88, 1);
+    begin(74, 2);
+    begin(91, 5); bits(0, 4, 15); bits(16, 16, bitsOf(1) >> 16);
+    begin(71, 2);
+    for (uint32_t which = 0; which < 2; which++) { uint32_t batches = 16 / sizes[1 - which]; bits(which * 4, 4, most(2, least(4, batches ? batches - 1 : 0))); }
+    begin(64, 5); bits(0, 32, recordAddress | (uint32_t)attributeCount);
+    if (command->elements) {
+        const Block *buffer = &thingOf(command->elements, BufferThing)->buffer;
+        uint32_t type = command->elementType == GL_UNSIGNED_BYTE ? 0 : command->elementType == GL_UNSIGNED_SHORT ? 1 : 2;
+        begin(44, 9); bits(0, 32, buffer->address); bits(32, 32, buffer->byteCount - BEHIND);
+        begin(isInstanced ? 34 : 32, isInstanced ? 14 : 10);
+        bits(0, 6, command->mode); bits(6, 2, type); bits(8, 31, command->count); bits(39, 1, 1);
+        if (isInstanced) bits(40, 32, command->copies);
+        bits(isInstanced ? 72 : 40, 32, command->elementOffset);
+    } else {
+        begin(isInstanced ? 38 : 36, isInstanced ? 14 : 10);
+        bits(0, 8, command->mode); bits(8, 32, command->count);
+        if (isInstanced) bits(40, 32, command->copies);
+        bits(isInstanced ? 72 : 40, 32, command->first);
+    }
+    pass.drawCount++;
+    return 1;
+}
+
+// MARK: - Clearing a part of a picture, or not all its channels: a triangle over all of it
+
+static Program *clearingProgram(int isWhole) {
+    static Program *made[2];
+    static const char corners[] = "#version 300 es\nuniform highp float depth; void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, depth, 1.0); }";
+    static const char *const pixels[2] = { "#version 300 es\nuniform highp vec4 c; layout(location = 0) out highp vec4 o; void main() { o = c; }", "#version 300 es\nuniform highp ivec4 c; layout(location = 0) out highp ivec4 o; void main() { o = c; }" };
+    if (made[isWhole]) return made[isWhole];
+    Program *program = calloc(1, sizeof *program);
+    Shader *read[2] = { readShader(corners, 0, 1), readShader(pixels[isWhole], 1, 1) };
+    if (!program || read[0]->problem || read[1]->problem) { free(program); return NULL; }
+    for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
+    program->flat = calloc(MOST_LINKS, 1);
+    made[isWhole] = program;
+    return program;
+}
+
+static int clearPart(const FacetClearCommand *command, const Texture *texture, Target target, const int area[4]) {
+    int width = smaller(texture->width, target.level), height = smaller(texture->height, target.level), isWhole = texture->format == FacetWholes;
+    Program *program = clearingProgram(isWhole);
+    if (!program) return 0;
+    float depth = (command->depth > 0 ? command->depth < 1 ? command->depth : 1 : 0) * 2 - 1;
+    const uint32_t cornerUniforms[1] = { bitsOf(depth) }, *uniforms[2] = { cornerUniforms, command->color }, *same[2];
+    Word *numbers[2];
+    for (int side = 0; side < 2; side++) {
+        const Shader *shader = &program->shaders[side];
+        Word (*registers)[LANES] = calloc((size_t)shader->registerCount + 1, sizeof *registers);
+        numbers[side] = calloc((size_t)shader->sameCount + 1, sizeof(Word));
+        if (!registers || !numbers[side]) { free(registers); return 0; }
+        prepareShader(shader, (const Word *)(const void *)uniforms[side], numbers[side], registers);
+        same[side] = &numbers[side][0].u;
+        free(registers);
+    }
+    static FacetDrawCommand made;
+    memset(&made, 0, sizeof made);
+    made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1;
+    made.viewport[2] = width; made.viewport[3] = height;
+    memcpy(made.area, area, sizeof made.area);
+    if (command->what & 1) { made.colors[0] = command->target; made.colorMask = command->mask & 15; }
+    else {
+        made.depth = command->target;
+        made.depthFunction = command->what & 2 ? GL_ALWAYS : 0;
+        made.writesDepth = 1;
+        if (command->what & 4 && texture->format == FacetDepthStencil) {
+            made.stencil = command->target;
+            made.hasStencil = 1;
+            for (int side = 0; side < 2; side++) made.stencils[side] = (FacetStencil){ GL_ALWAYS, command->stencil & 255, 255, command->stencilMask & 255, 0x1E01, 0x1E01, 0x1E01 };
+        }
+    }
+    int isDone = draw(&made, program, uniforms, same);
+    free(numbers[0]);
+    free(numbers[1]);
+    return isDone;
+}
+
+static int clear(const FacetClearCommand *command) {
+    Target target = targetOf(command->target);
+    Texture *texture = textureOf(target.name);
+    if (!isTarget(target, texture) || isDepth(texture) != ((command->what & 6) != 0)) return 0;
+    int width = smaller(texture->width, target.level), height = smaller(texture->height, target.level), area[4];
+    memcpy(area, command->area, sizeof area);
+    if (area[0] < 0) area[0] = 0;
+    if (area[1] < 0) area[1] = 0;
+    if (area[2] > width) area[2] = width;
+    if (area[3] > height) area[3] = height;
+    if (area[0] >= area[2] || area[1] >= area[3]) return 1;
+    int isWhole = !area[0] && !area[1] && area[2] == width && area[3] == height;
+    if (!isWhole || (command->what & 1 && (command->mask & 15) != 15) || (command->what & 4 && (command->stencilMask & 255) != 255)) return clearPart(command, texture, target, area);
+    if (isUsedByPass(target.name) && !endPass(0)) return 0;
+    Clear made = takeClear(target);
+    if (clearCount == CLEARS) applyClear(clears[0].target);
+    made.target = target;
+    made.what |= (int)command->what;
+    if (command->what & 1) memcpy(made.color, command->color, sizeof made.color);
+    if (command->what & 2) made.depth = command->depth > 0 ? command->depth < 1 ? command->depth : 1 : 0;
+    if (command->what & 4) made.stencil = command->stencil & 255;
+    clears[clearCount++] = made;
+    return 1;
+}
+
+// MARK: - The commands
+
+#define WORK_BYTES FACET_LONGEST_WORK
+static uint8_t *work;
+
+static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
+    #define IS(type) (byteCount == sizeof(type))
+    switch (kind) {
+    case FacetMakeTexture: return IS(FacetTextureCommand) && makeTexture(bytes);
+    case FacetForgetTexture: if (IS(FacetForgetCommand)) forgetTexture(((const FacetForgetCommand *)bytes)->name); return 1;
+    case FacetPutTexels: case FacetTakeTexels: {
+        const FacetTexelsCommand *command = bytes;
+        return IS(FacetTexelsCommand) && command->place < WORK_BYTES && moveTexels(command, work + command->place, WORK_BYTES - command->place, kind == FacetTakeTexels);
+    }
+    case FacetPutBuffer: {
+        const FacetBufferCommand *command = bytes;
+        return IS(FacetBufferCommand) && isInWork((int32_t)command->place, command->byteCount, WORK_BYTES) && putBuffer(command, work + command->place);
+    }
+    case FacetForgetBuffer: {
+        Named *thing = IS(FacetForgetCommand) ? thingOf(((const FacetForgetCommand *)bytes)->name, BufferThing) : NULL;
+        if (thing) { giveBlock(&thing->buffer); *thing = (Named){ .kind = NoThing }; }
+        return 1;
+    }
+    case FacetMakeProgram: return IS(FacetProgramCommand) && makeProgram(bytes, work, WORK_BYTES);
+    case FacetForgetProgram: {
+        Named *thing = IS(FacetForgetCommand) ? thingOf(((const FacetForgetCommand *)bytes)->name, ProgramThing) : NULL;
+        if (thing) { free(thing->program->shaders[1].outputRegisters); freeProgram(thing->program); *thing = (Named){ .kind = NoThing }; }
+        return 1;
+    }
+    case FacetClear: return IS(FacetClearCommand) && clear(bytes);
+    case FacetDraw: {
+        const FacetDrawCommand *command = bytes;
+        Named *thing = IS(FacetDrawCommand) ? thingOf(command->program, ProgramThing) : NULL;
+        if (!thing) return 0;
+        const uint32_t *uniforms[2], *same[2];
+        for (int side = 0; side < 2; side++) {
+            const Shader *shader = &thing->program->shaders[side];
+            if (!isInWork((int32_t)command->uniforms[side], (size_t)shader->uniformWords * 4, WORK_BYTES) || !isInWork((int32_t)command->same[side], (size_t)shader->sameCount * 4, WORK_BYTES)) return 0;
+            uniforms[side] = (const uint32_t *)(const void *)(work + command->uniforms[side]);
+            same[side] = (const uint32_t *)(const void *)(work + command->same[side]);
+        }
+        return draw(command, thing->program, uniforms, same);
+    }
+    case FacetTakePicture: {
+        const FacetPictureCommand *command = bytes;
+        return IS(FacetPictureCommand) && command->place < WORK_BYTES && takePicture(command, work + command->place, WORK_BYTES - command->place);
+    }
+    default: return 0;
+    }
+    #undef IS
+}
+
+static int runCommands(uint32_t byteCount, uint32_t commandBytes) {
+    int isDone = 1;
+    (void)byteCount;
+    for (uint32_t place = 0; place + 8 <= commandBytes;) {
+        const uint32_t *head = (const uint32_t *)(const void *)(work + place);
+        uint32_t size = head[1] * 4;
+        if (size < 8 || size > commandBytes - place) return 0;
+        if (!perform(head[0], head, size)) isDone = 0;
+        place += size;
+    }
+    return isDone && !hasFailed;
+}
+
+static int canDraw(const void *bytes) {
+    const FacetDrawCommand *command = bytes;
+    Named *thing = thingOf(command->program, ProgramThing);
+    Plan plan;
+    return thing && !hasFailed && makePlan(command, thing->program, &plan);
+}
+
+int openGpu(CardHost *host) {
+    for (int index = 0; index < GPU_CONTEXTS && file < 0; index++) {
+        char path[16] = "/dev/gpu0";
+        path[8] = (char)('0' + index);
+        file = open(path, O_RDWR | O_CLOEXEC);
+        if (file < 0 && errno != EBUSY) return 0;
+    }
+    if (file < 0) return 0;
+    work = calloc(1, WORK_BYTES);
+    draft = malloc(DRAFT_ROOM);
+    if (work && draft) draftBlock = takeBlock(DRAFT_ROOM);
+    if (!draftBlock.address) { close(file); file = -1; free(work); free(draft); return 0; }
+    *host = (CardHost){ .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canDraw = canDraw };
+    return 1;
+}

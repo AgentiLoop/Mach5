@@ -33,7 +33,7 @@ typedef struct {
     int readsNumber, readsInstance; // of corners
 } GpuCode;
 
-enum GpuTarget { GpuNoTarget, GpuHalfTarget, GpuFloatTarget };   // what a color is written as: 16 bits a channel, or 32
+enum GpuTarget { GpuNoTarget, GpuHalfTarget, GpuFloatTarget, GpuWholeTarget };   // what a color is written as: 16 bits a channel, 32, or a whole number
 
 // `links`: for each number that goes from corners to pixels its register in the pixels' program. isFlat: all of a
 // triangle have that of its last corner.

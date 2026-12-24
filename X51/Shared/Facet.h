@@ -17,7 +17,7 @@ typedef struct { uint32_t share, byteCount, commandBytes, failed, aim; } FacetWo
 #define FACET_TEXTURES 16           // for each of the two shaders
 #define FACET_ATTRIBUTES 16
 
-enum FacetFormat { FacetBytes = 1, FacetCurvedBytes, FacetFloats, FacetWholes, FacetDepth, FacetDepthStencil };
+enum FacetFormat { FacetBytes = 1, FacetCurvedBytes, FacetFloats, FacetWholes, FacetDepth, FacetDepthStencil, FacetHalves };      // FacetHalves: floats of which 16 bits are enough; only where cardHost says so
 enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as SamplerShape in Shader.h
 
 // Each command begins with these two; wordCount is of all of it. Names are the program's own numbers.
@@ -41,6 +41,7 @@ typedef struct {
     int32_t steps, stepCount, registerCount, uniformCount, sameCount, tables, spreadCount, linkCount, lookCount;
     int32_t place[4], pointSize, depth, discarded, fragPlace[4], isFront, pointPlace[2], number, instance;
     int32_t outputs[FACET_COLORS * 4];      // of a pixel's colors
+    int32_t constants, constantCount;       // the first numbers of `same`, which never change
 } FacetShader;
 // unit: which of the textures of a draw it looks into; kind: as LookKind in Shader.h.
 typedef struct { int32_t unit, shape, kind, isShadow, hasBias, isWhole, place[4], level, slopes[6], offset[3], to[4]; } FacetLook;

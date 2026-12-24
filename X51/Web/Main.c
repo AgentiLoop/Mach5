@@ -914,7 +914,7 @@ static void takePicture(const struct X51WebMessage *message) {
         if (memory) x51UnmapShare(memory);
         share = message->share;
         memory = x51MapShare(share);
-        facet.aim = (uint8_t *)memory;
+        if (!facet.isDirect) facet.aim = (uint8_t *)memory;
         facetAim = share;
         isWhole = 1;
     }
@@ -1909,7 +1909,7 @@ static uint32_t facetShare;
 
 static int openFacet(void) {
     facetFile = open("/dev/facet", O_RDWR | O_CLOEXEC);
-    if (facetFile < 0) return 0;
+    if (facetFile < 0) return openGpu(&facet);
     facet.memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &facetShare);
     if (facet.memory) return 1;
     close(facetFile);
