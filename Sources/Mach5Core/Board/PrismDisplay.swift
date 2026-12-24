@@ -40,6 +40,13 @@ public final class PrismDisplay: RegisterDevice {
     private var pointerImageAddress: UInt32 = 0, pointerEnabled = false, pointerSize = 32
     private var drawListAddress: UInt32 = 0, drawFailures: UInt32 = 0
     public private(set) var commandsDrawn: UInt64 = 0
+    /// For measuring only: what the draw lists cost this Mac.
+    public struct DrawingMeasure {
+        public var lists = 0, seconds = 0.0, processorSeconds = 0.0, glassWaitSeconds = 0.0
+        /// By operation, 1 ... 7; 8 is a large copy the GPU did, 0 a command that made no sense.
+        public var commands = [Int](repeating: 0, count: 9), pixels = [Int](repeating: 0, count: 9), operationSeconds = [Double](repeating: 0, count: 9)
+    }
+    public var measure = DrawingMeasure()
     /// Whoever shows the picture puts the pointer above it: the picture is then without it.
     public var pointerIsSeparate = false
 
@@ -143,7 +150,14 @@ public final class PrismDisplay: RegisterDevice {
         guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
               Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
         let isLittleEndian = bus.isLittleEndian
+        let listStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), processorStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        defer {
+            measure.lists += 1
+            measure.seconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
+            measure.processorSeconds += Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processorStart) / 1e9
+        }
         if hasCopier { copier?.finishReading() }
+        measure.glassWaitSeconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
         for index in 0..<commandCount {
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
             func word(_ number: Int) -> UInt32 {
@@ -168,8 +182,17 @@ public final class PrismDisplay: RegisterDevice {
             (command.clipX, command.clipY) = pair(13)
             (command.clipWidth, command.clipHeight) = pair(14)
             var firstChangedByte = 0, changedByteCount = 0
-            if copyLarge(command) { continue }
+            let commandStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let seenWidth = min(Int(command.destinationX) + Int(command.destinationWidth), Int(command.clipX) + Int(command.clipWidth)) - max(Int(command.destinationX), Int(command.clipX), 0)
+            let seenHeight = min(Int(command.destinationY) + Int(command.destinationHeight), Int(command.clipY) + Int(command.clipHeight)) - max(Int(command.destinationY), Int(command.clipY), 0)
+            let seenPixels = max(0, seenWidth) * max(0, seenHeight)
+            func note(_ slot: Int) {
+                measure.commands[slot] += 1; measure.pixels[slot] += seenPixels
+                measure.operationSeconds[slot] += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - commandStart) / 1e9
+            }
+            if copyLarge(command) { note(8); continue }
             if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
+            note(command.operation >= 1 && command.operation <= 7 ? Int(command.operation) : 0)
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
         commandsDrawn &+= UInt64(commandCount)
