@@ -130,6 +130,8 @@ int prepareStorage(void) {
     if (status == 0 && rp1Answers) startEthernet();
 #elif defined ETHERNET_ADDRESS
     if (status == 0) startEthernet();
+#elif defined HAS_RADIO
+    if (status == 0) linkHasChanged(LinkCable, 0);
 #endif
     return status;
 }
@@ -228,7 +230,7 @@ void finishClipboard(void) {}
 
 // MARK: - The network
 
-#ifdef ETHERNET_ADDRESS
+#if defined ETHERNET_ADDRESS || defined HAS_RADIO
 static int cableIsUp, radioIsUp;
 static uint32_t link;               // the one in use
 static int isLinkTold;

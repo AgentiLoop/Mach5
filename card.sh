@@ -2,6 +2,7 @@
 # Makes an SD card's image for the Raspberry Pi 5, X51/Build/Arm64/RaspberryPi5/Card.img, after
 # ./build.sh: the kernel for that computer, and the Arm64 volume. `./card.sh RaspberryPi4` makes one
 # for the computer QEMU has, UsbBench one to test the USB driver on; `./card.sh RaspberryPi4 run` also starts it there, with the console here, and `window` in place of `run` in a window too.
+# `./card.sh RaspberryPi4Radio window` is that with a made-up Wi-Fi, to see the Wi-Fi tab of Settings; nothing is behind its networks.
 set -euo pipefail
 cd "$(dirname "$0")"
 board=${1:-RaspberryPi5} build=X51/Build/Arm64
@@ -9,13 +10,13 @@ make -C X51 -j8 PROCESSOR=Arm64 BOARD=$board kernel > /dev/null
 boot=$build/$board/Boot
 rm -rf $boot
 mkdir -p $boot
-cp $build/$board/Kernel.img $boot/x51${${board/RaspberryPi/pi}/UsbBench/usb}.img
+cp $build/$board/Kernel.img $boot/x51${${${board/RaspberryPi/pi}/UsbBench/usb}/Radio/w}.img
 cp X51/Kernel/RaspberryPi/config.txt $boot/
 volume=$build/X51.img
-if [[ $board = RaspberryPi5 || $board = UsbBench ]]; then   # with the program of the Wi-Fi's chip
+if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   # with the program of the Wi-Fi's chip
     firmware=$build/$board/Firmware root=$build/$board/Root volume=$build/$board/Volume.img
     mkdir -p $firmware
-    if [[ $board = UsbBench ]]; then    # whose chip is made up, and only sees that it gets all of it
+    if [[ $board != RaspberryPi5 ]]; then    # whose chip is made up, and only sees that it gets all of it
         [[ -f $firmware/Radio ]] || { head -c 300001 /dev/urandom > $firmware/Radio; printf '# not real\nNVRAMRev=1\r\n\nmacaddr=00:00:00:00:00:00\nboardtype=0x6e4\n' > $firmware/RadioSettings; head -c 2676 /dev/urandom > $firmware/RadioChannels; }
     elif [[ ! -f $firmware/RadioChannels ]]; then
         # Cypress's, for use with its chips only (binary-redist-Cypress in the same place's debian/copyright), so not in this repository.

@@ -336,4 +336,8 @@ static void runEthernet(void) {
 
 void startEthernet(void) { startKernelProcess("Ethernet", runEthernet); }
 
+#elif defined HAS_RADIO     // RaspberryPi4Radio: the made-up Wi-Fi, with nothing behind it
+void sendEthernetFrame(const uint8_t *frame, uint32_t length) { (void)frame; (void)length; }
+uint32_t receiveEthernetFrame(uint8_t *frame) { (void)frame; return 0; }
+void listenForEthernetFrames(void) {}
 #endif

@@ -86,6 +86,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. It starts on a real one to th
 ./card.sh                       # after ./build.sh: the card, X51/Build/Arm64/RaspberryPi5/Card.img
 ./card.sh RaspberryPi4 run      # the same on QEMU's Pi 4 (brew install qemu); control-A X ends it
 ./card.sh RaspberryPi4 window   # and with its screen in a window, for the Mac's keyboard and trackpad
+./card.sh RaspberryPi4Radio window  # and with a made-up Wi-Fi, for the Wi-Fi tab of Settings: join "Bench" with "correct horse"
 ```
 
 The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too.
