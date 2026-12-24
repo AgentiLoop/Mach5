@@ -127,8 +127,10 @@ static int sendRequest(Exchange *exchange, const X51HttpRequest *request) {
     if (!head) return -X51ErrorOutOfMemory;
     if (address->port != (address->isSecure ? 443 : 80)) snprintf(port, sizeof port, ":%d", address->port);
     if (request->body) snprintf(bodyLength, sizeof bodyLength, "Content-Length: %u\r\n", (unsigned)request->bodyLength);
-    int length = snprintf(head, capacity, "%s %s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: X51/1.0\r\nAccept-Encoding: identity\r\nConnection: %s\r\n%s%s\r\n",
-                          method, address->path, address->host, port, request->keeper ? "keep-alive" : "close", bodyLength, headers);
+    int isNamed = 0;        // by the program itself, in its headers
+    for (const char *line = headers; *line && !isNamed; line += strcspn(line, "\n"), line += *line == '\n') isNamed = strncasecmp(line, "User-Agent:", 11) == 0;
+    int length = snprintf(head, capacity, "%s %s HTTP/1.1\r\nHost: %s%s\r\n%sAccept-Encoding: identity\r\nConnection: %s\r\n%s%s\r\n",
+                          method, address->path, address->host, port, isNamed ? "" : "User-Agent: X51/1.0\r\n", request->keeper ? "keep-alive" : "close", bodyLength, headers);
     int status = sendAll(exchange, head, (size_t)length);
     free(head);
     return status < 0 || !request->body ? status : sendAll(exchange, request->body, request->bodyLength);

@@ -1236,7 +1236,7 @@ static void callTool(const Block *call, X51Text *output, int *hasFailed) {
     else if (!mayRun(index, input)) x51AddFormat(output, isInteractive || patternsMatch(&forbidden, call->name) ? "permission denied: user declined `%s`" : "permission denied: `%s` changes things, and nobody is there to ask; the user can allow it with --yes", call->name);
     else {
         X51Text words = { 0 };
-        if (runHooksBefore(call->name, call->text, &words)) x51AddFormat(output, "permission denied: blocked by a PreToolUse hook: %s", x51TextOf(&words));
+        if (runHooksBefore(call->name, call->text, &words)) x51AddFormat(output, "permission denied: blocked by a PreToolUse hook %s", x51TextOf(&words));
         else {
             showsChange = path && (tools[index].call == writeFileTool || tools[index].call == editFileTool);
             if (showsChange) { int status = readWholeFile(path, &before); wasThere = !status; showsChange = !status || status == ENOENT; }

@@ -295,7 +295,9 @@ final class AgentTests: DesktopTestCase {
             (grep(#"foo-\d+$"#), "notes.md:2:foo-12"), (grep(#"\bfoo-(\d{2}|[a-y&&]+x)\b"#), "notes.md:2:foo-12"), (grep("(a|b|yes|no)+$", ["glob": "*.md"]), "notes.md:1:ANSWER: yes"),
             (grep("Gr..e"), "src/deep/b.h:2:// Gr\u{f6}\u{df}e"), (grep("[^a-z ]{3,}", ["path": "src/deep/b.h"]), "no matches"), (grep("(a*)*b*r"), ""),
             (grep("main", ["context": 1]), "src/a.c:1:int main(void) {\nsrc/a.c-2-    return answer(42);"), (grep("answer", ["max_results": 1]), "src/a.c:2:    return answer(42);\n\u{2026}[truncated at 1 matches; narrow the pattern or path, or raise max_results]"),
-            (grep("a("), "invalid input: bad regex: a ) is missing"), (grep("*"), "invalid input: bad regex: nothing to repeat"), (grep("[z-a]"), "invalid input: bad regex: a range in [] is the wrong way round")
+            (grep("a("), "invalid input: bad regex: a ) is missing"), (grep("*"), "invalid input: bad regex: nothing to repeat"), (grep("[z-a]"), "invalid input: bad regex: a range in [] is the wrong way round"),
+            // As RE2 has them: letters as they are written, a letter by its number in eights, and what a class is not.
+            (grep(#"\Qfoo-\E\d"#), "notes.md:2:foo-12"), (grep(#"\146oo-1"#), "notes.md:2:foo-12"), (grep(#"^[[:^digit:]]+\d\d$"#), "notes.md:2:foo-12"), (grep("^[[:print:]]+-x$"), "notes.md:3:foo-x")
         ]
         let (shown, results, _) = try run(computer, [Self.calls(files.map { ("write_file", ["path": $0.0, "content": $0.1]) }), Self.calls(searches.map { ($0.input.0, $0.input.1) }), Self.says("Found.")])
         XCTAssertTrue(shown.contains("Found."), shown)
@@ -337,7 +339,7 @@ final class AgentTests: DesktopTestCase {
         let root = "http://10.0.51.1:\(web.port)"
         let (_, results, _) = try run(computer, [Self.calls(["/a/old", "/json", "/picture", "/none"].map { ("web_fetch", ["url": root + $0]) } + [("web_fetch", ["url": "ftp://x"]), ("web_fetch", ["url": root + "/json", "max_chars": 3])]), Self.says("Read.")])
         XCTAssertEqual(results, ["\(root)/a/page?x=1 (200)\n\nT\nBig & bold\n\nOne two \u{20ac}\nx < y\n\nend &unknown;", "\(root)/json (200)\n\n{\"a\":1}", "unsupported content type image/png; web_fetch only reads text",
-                                 "HTTP 404 for \(root)/none", "invalid input: only http and https URLs are supported", "\(root)/json (200)\n\n{\"a\n\u{2026}[truncated at 3 characters]"])
+                                 "HTTP 404 for \(root)/none", "invalid input: only http and https URLs are supported, not \"ftp\"", "\(root)/json (200)\n\n{\"a\n\u{2026}[truncated at 3 characters]"])
     }
 
     func testASubAgentHasAConversationOfItsOwn() throws {
@@ -416,7 +418,7 @@ final class AgentTests: DesktopTestCase {
         XCTAssertEqual(parts[0]["text"] as? String, "# Look\nLook at @x.txt, then @x.txt @p.png.\n\n<file path=\"x.txt\">\n   1\talpha\n   2\tbeta\n</file>")
         XCTAssertEqual((parts[1]["image_url"] as? JSON)?["url"] as? String, "data:image/png;base64,YWI=")
         XCTAssertTrue((messages[0]["content"] as? String)?.contains("Be kind.\n[imported from /Home/w/more.md]\nImported.") == true)
-        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: blocked by a PreToolUse hook: not that", "wrote 1 bytes to y\n\n[PostToolUse hook `echo looked at $AGENTILOOP_TOOL; exit 2`]: looked at write_file"])
+        XCTAssertEqual(toolResults(server.requests[1]), ["permission denied: blocked by a PreToolUse hook (`cat > told; echo not that >&2; exit 2`): not that", "wrote 1 bytes to y\n\n[PostToolUse hook `echo looked at $AGENTILOOP_TOOL; exit 2`]: looked at write_file"])
         let told = try outputInTime(of: "cat told ended", computer)
         XCTAssertTrue(told.contains(#"{"event":"PreToolUse","cwd":"/Home/w","tool":"bash","input":{"command":"echo hi"}}"#) && told.contains("over"), told)
     }

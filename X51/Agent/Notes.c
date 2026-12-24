@@ -30,7 +30,7 @@ static void addImports(X51Text *text, const char *source, const char *folder, co
         while (end > start && strchr(" \t\r", end[-1])) end--;
         if (strncmp(start, "```", 3) == 0 || strncmp(start, "~~~", 3) == 0) isCode = !isCode;
         int isDone = 0;
-        if (*start == '@' && end > start + 1 && !isCode && depth < IMPORT_DEPTH && end - start < X51_LONGEST_PATH && !memchr(start, ' ', (size_t)(end - start))) {
+        if (*start == '@' && end > start + 1 && !isCode && depth < IMPORT_DEPTH && end - start < X51_LONGEST_PATH && !memchr(start, ' ', (size_t)(end - start)) && !memchr(start, '\t', (size_t)(end - start)) && !memchr(start, '\r', (size_t)(end - start))) {
             char name[2 * X51_LONGEST_PATH], path[X51_LONGEST_PATH];
             X51Text other = { 0 };
             snprintf(name, sizeof name, "%s%s%.*s", start[1] == '/' || start[1] == '~' ? "" : folder, start[1] == '/' || start[1] == '~' ? "" : "/", (int)(end - start - 1), start + 1);
@@ -47,7 +47,8 @@ static void addImports(X51Text *text, const char *source, const char *folder, co
                     *strrchr(inside, '/') = 0;
                     x51AddFormat(text, "[imported from %s]\n", path);
                     addImports(text, x51TextOf(&other), inside, next, depth + 1);
-                    if (text->length && text->bytes[text->length - 1] != '\n') x51AddText(text, "\n");
+                    while (text->length && strchr(" \t\r\n", text->bytes[text->length - 1])) text->bytes[--text->length] = 0;
+                    if (source[length] == '\n') x51AddText(text, "\n");
                     isDone = 1;
                 }
             }
@@ -58,20 +59,23 @@ static void addImports(X51Text *text, const char *source, const char *folder, co
     }
 }
 
-// Those of one folder. Whether there are any.
-static int addThoseIn(const char *folder, X51Text *prompt, X51Text *listing) {
+// Those of one folder. Whether there are any; -1: the one that is `already` there, which is not added again.
+static int addThoseIn(const char *folder, X51Text *prompt, X51Text *listing, char already[X51_LONGEST_PATH]) {
     for (int index = 0; index < 2; index++) {
         char path[X51_LONGEST_PATH];
         X51Text source = { 0 }, text = { 0 };
         const char *stack[] = { path };
         if (!isThere(folder, instructionNames[index], path) || readWholeFile(path, &source) || isBlank(x51TextOf(&source))) { x51FreeText(&source); continue; }
+        if (strcmp(already, path) == 0) { x51FreeText(&source); return -1; }
+        strlcpy(already, path, X51_LONGEST_PATH);
         addImports(&text, x51TextOf(&source), folder, stack, 0);
         x51FreeText(&source);
         const char *words = x51TextOf(&text);
-        size_t length = text.length > LONGEST_INSTRUCTIONS ? cutAt(words, LONGEST_INSTRUCTIONS) : text.length;
+        size_t length = text.length > LONGEST_INSTRUCTIONS ? cutAt(words, LONGEST_INSTRUCTIONS) : text.length, kept = length;
+        while (kept == text.length && kept && strchr(" \t\r\n", words[kept - 1])) kept--;      // the prompt has it without the empty end
         if (prompt) {
             x51AddFormat(prompt, "\n\n# Instructions from %s\nThe user keeps these instructions for their projects. Follow them.\n\n", path);
-            x51AddBytes(prompt, words, length);
+            x51AddBytes(prompt, words, kept);
             if (length < text.length) x51AddText(prompt, "\n…[truncated]");
         }
         int lineCount = 0;
@@ -93,11 +97,12 @@ static int goUp(char folder[X51_LONGEST_PATH]) {
 }
 
 int addInstructions(X51Text *prompt, X51Text *listing) {
-    char folder[X51_LONGEST_PATH], own[X51_LONGEST_PATH];
-    int count = addThoseIn(agentPath("", own), prompt, listing);
+    char folder[X51_LONGEST_PATH], own[X51_LONGEST_PATH], full[X51_LONGEST_PATH], already[X51_LONGEST_PATH] = "";
+    makeAbsolute(agentPath("", own), full);
+    int count = addThoseIn(full, prompt, listing, already), found = 0;
     if (!getcwd(folder, sizeof folder)) return count;
-    do if (addThoseIn(folder, prompt, listing)) return count + 1; while (goUp(folder));
-    return count;
+    do found = addThoseIn(folder, prompt, listing, already); while (!found && goUp(folder));
+    return count + (found > 0);
 }
 
 static void addTemplate(X51Text *text) {
@@ -220,7 +225,7 @@ static int addFolder(const char *path, const char *name, X51Text *text) {
 void addMentions(Message *message, const char *words, X51Text *shown) {
     X51Text text = { 0 };
     Message images = { 0, NULL };
-    char *seen[32];
+    char **seen = NULL;
     int seenCount = 0;
     x51AddText(&text, words);
     for (const char *place = words; *(place += strspn(place, " \t\r\n"));) {
@@ -232,10 +237,11 @@ void addMentions(Message *message, const char *words, X51Text *shown) {
         while (word < end && strchr("([{\"'<", *word)) word++;
         if (word == end || *word++ != '@') continue;
         while (end > word && strchr(",.;:)]}\"'?!>", end[-1])) end--;
-        if (end == word || *word == '@' || end - word >= X51_LONGEST_PATH - 1 || seenCount == 32) continue;
+        if (end == word || *word == '@' || end - word >= X51_LONGEST_PATH - 1) continue;
         char *name = mustHave(strndup(word, (size_t)(end - word)));
         int isNew = 1;
         for (int index = 0; index < seenCount; index++) isNew &= strcmp(seen[index], name) != 0;
+        if (seenCount % 32 == 0) seen = mustHave(realloc(seen, (size_t)(seenCount + 32) * sizeof *seen));
         seen[seenCount++] = name;
         makeAbsolute(name, path);
         if (!isNew || x51FileInformation(path, &information, 1) < 0) continue;
@@ -265,6 +271,7 @@ void addMentions(Message *message, const char *words, X51Text *shown) {
         x51FreeText(&bytes);
     }
     while (seenCount) free(seen[--seenCount]);
+    free(seen);
     addBlock(message, BlockText, x51TextOf(&text), NULL, NULL, 0)->next = images.blocks;
     x51FreeText(&text);
 }
@@ -316,7 +323,8 @@ char *ownCommand(const char *line) {
     }
     while (result.length && strchr(" \t\r\n", result.bytes[result.length - 1])) result.bytes[--result.length] = 0;
     if (!hasPlace && *rest) x51AddFormat(&result, "\n\n%s", rest);
-    char *request = copyOf(x51TextOf(&result));
+    const char *whole = x51TextOf(&result);
+    char *request = copyOf(hasPlace || !*rest ? whole + strspn(whole, " \t\r\n") : whole);
     x51FreeText(&text);
     x51FreeText(&result);
     return request;
@@ -347,7 +355,9 @@ void listOwnCommands(X51Text *output) {
         if (readCommand(names[index], strlen(names[index]), &text)) {
             const char *line = x51TextOf(&text) + strspn(x51TextOf(&text), "# \t\r\n"), *end = line;
             for (int letters = 0; *end && *end != '\n' && letters < 70; letters++) x51ReadLetter(&end);
-            x51AddFormat(output, "/%-14s %.*s\n", names[index], (int)(end - line), line);
+            const char *last = line + strcspn(line, "\n");
+            while (last > line && strchr(" \t\r", last[-1])) last--;
+            x51AddFormat(output, "/%-14s %.*s%s\n", names[index], (int)((end < last ? end : last) - line), line, end < last ? "…" : "");
         }
         x51FreeText(&text);
         free(names[index]);

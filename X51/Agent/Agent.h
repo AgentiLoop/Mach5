@@ -65,6 +65,7 @@ void saveSession(X51Text *problem);
 int resumeSession(const char *which, X51Text *output);      // an identifier or a number of the list; whether it could
 int continueSession(void);                                  // the last one of this folder; whether there is one
 void listSessions(X51Text *output);
+void addSessionTitle(X51Text *text);        // the first line of its first request, cut to 60 letters
 void exportConversation(const char *path, X51Text *output); // NULL: a file named for the session
 const char *replyFromEnd(int number, X51Text *text);        // 1 is the last one; NULL: there is none
 
@@ -77,13 +78,13 @@ char *ownCommand(const char *line);                         // the request it st
 void listOwnCommands(X51Text *output);
 
 // Hooks.c: commands of the user's that are run before and after tools, and at the end.
-typedef struct { char *patterns[32]; int count; } ToolPatterns;     // names, with a * at the end for all that begin so
+typedef struct { char **patterns; int count; } ToolPatterns;        // names, with a * at the end for all that begin so
 void addPatterns(ToolPatterns *patterns, const char *text);
 int patternsMatch(const ToolPatterns *patterns, const char *tool);
 void loadHooks(X51Text *problems);
 int countHooks(void);
 void listHooks(X51Text *output);
-int runHooksBefore(const char *tool, const char *input, X51Text *message);  // whether one of them forbids it
+int runHooksBefore(const char *tool, const char *input, X51Text *message);  // whether one of them forbids it: "(`COMMAND`): what it said"
 void runHooksAfter(const char *tool, const char *input, int isError, X51Text *output);
 void runHooksAtEnd(const char *reason);
 

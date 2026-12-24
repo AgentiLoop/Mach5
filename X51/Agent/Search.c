@@ -25,6 +25,7 @@ typedef struct {
     int *marks, *now, *next, *waiting, mark;    // for running it
 } Expression;
 #define LONGEST_CODE 20000
+#define LARGEST_SEARCHED (2u << 20)  // files larger than this are not searched
 
 static void insertCode(Expression *expression, int at, Instruction instruction) {
     if (expression->length >= LONGEST_CODE) { expression->problem = "it is too long"; return; }
@@ -69,6 +70,11 @@ static uint32_t readEscaped(Expression *expression) {
         if (!count || (isLong && *expression->place++ != '}')) expression->problem = "bad \\x";
         return value;
     }
+    if (name == '0' || (name >= '1' && name <= '7' && expression->place[1] >= '0' && expression->place[1] <= '7')) {    // in eights, up to three digits
+        uint32_t value = 0;
+        for (int count = 0; count < 3 && *expression->place >= '0' && *expression->place <= '7'; count++) value = value * 8 + (uint32_t)(*expression->place++ - '0');
+        return value;
+    }
     static const char names[] = "ntrfva", values[] = "\n\t\r\f\v\a";
     const char *found = name ? strchr(names, name) : NULL;
     if (found) { expression->place++; return (uint32_t)values[found - names]; }
@@ -87,17 +93,25 @@ static void readSet(Expression *expression) {       // after the [
     static const struct { const char *name; Span spans[4]; } named[] = {
         { "[:alpha:]", { { 'A', 'Z' }, { 'a', 'z' } } }, { "[:digit:]", { { '0', '9' } } }, { "[:alnum:]", { { '0', '9' }, { 'A', 'Z' }, { 'a', 'z' } } },
         { "[:upper:]", { { 'A', 'Z' } } }, { "[:lower:]", { { 'a', 'z' } } }, { "[:space:]", { { 9, 13 }, { ' ', ' ' } } }, { "[:blank:]", { { 9, 9 }, { ' ', ' ' } } },
-        { "[:punct:]", { { '!', '/' }, { ':', '@' }, { '[', '`' }, { '{', '~' } } }, { "[:xdigit:]", { { '0', '9' }, { 'A', 'F' }, { 'a', 'f' } } }, { "[:word:]", { { '0', '9' }, { 'A', 'Z' }, { '_', '_' }, { 'a', 'z' } } }
+        { "[:punct:]", { { '!', '/' }, { ':', '@' }, { '[', '`' }, { '{', '~' } } }, { "[:xdigit:]", { { '0', '9' }, { 'A', 'F' }, { 'a', 'f' } } }, { "[:word:]", { { '0', '9' }, { 'A', 'Z' }, { '_', '_' }, { 'a', 'z' } } },
+        { "[:ascii:]", { { 0, 0x7F } } }, { "[:cntrl:]", { { 0, 0x1F }, { 0x7F, 0x7F } } }, { "[:graph:]", { { '!', '~' } } }, { "[:print:]", { { ' ', '~' } } }
     };
     int number = addSet(expression), isFirst = 1;
     Set *set = &expression->sets[number];
     if (*expression->place == '^') { set->isNegated = 1; expression->place++; }
     for (; *expression->place && (*expression->place != ']' || isFirst) && !expression->problem; isFirst = 0) {
         size_t index = 0;
-        for (; index < sizeof named / sizeof named[0]; index++) if (strncmp(expression->place, named[index].name, strlen(named[index].name)) == 0) break;
+        const int isOpposite = strncmp(expression->place, "[:^", 3) == 0;      // [:^alpha:] is all that [:alpha:] is not
+        for (; index < sizeof named / sizeof named[0]; index++) if (strncmp(expression->place, "[:", 2) == 0 && strncmp(expression->place + 2 + isOpposite, named[index].name + 2, strlen(named[index].name) - 2) == 0) break;
         if (index < sizeof named / sizeof named[0]) {
-            for (int span = 0; span < 4 && named[index].spans[span].last; span++) addSpan(set, named[index].spans[span].first, named[index].spans[span].last);
-            expression->place += strlen(named[index].name);
+            uint32_t next = 0;
+            for (int span = 0; span < 4 && named[index].spans[span].last; span++) {
+                const Span *one = &named[index].spans[span];
+                if (!isOpposite) addSpan(set, one->first, one->last);
+                else { if (one->first > next) addSpan(set, next, one->first - 1); next = one->last + 1; }
+            }
+            if (isOpposite) addSpan(set, next, 0x10FFFF);
+            expression->place += strlen(named[index].name) + (size_t)isOpposite;
             continue;
         }
         if (*expression->place == '\\' && expression->place[1] && addClass(set, expression->place[1])) { expression->place += 2; continue; }
@@ -158,6 +172,11 @@ static int readAtom(Expression *expression) {
             addClass(&expression->sets[number], name);
             expression->place += 2;
             addCode(expression, StepSet, number, 0);
+            return 1;
+        }
+        if (name == 'Q') {         // as it is written, up to \E
+            for (expression->place += 2; *expression->place && strncmp(expression->place, "\\E", 2) != 0;) addCode(expression, StepLetter, (int)x51ReadLetter(&expression->place), expression->ignoresCase);
+            if (*expression->place) expression->place += 2;
             return 1;
         }
         expression->place++;
@@ -246,11 +265,32 @@ static const char *readExpression(Expression *expression, const char *text, int 
     return NULL;
 }
 
-static uint32_t foldCase(uint32_t letter) { return (letter >= 'A' && letter <= 'Z') || (letter >= 0xC0 && letter <= 0xDE && letter != 0xD7) ? letter + 32 : letter; }
+// The small letter of a capital and the other way round, for the alphabets that files here are
+// likely to have: Latin with its accents, Greek and Cyrillic.
+static uint32_t foldCase(uint32_t letter) {
+    if (letter < 0x80) return letter >= 'A' && letter <= 'Z' ? letter + 32 : letter;
+    if (letter >= 0xC0 && letter <= 0xDE && letter != 0xD7) return letter + 32;
+    if ((letter >= 0x100 && letter <= 0x137) || (letter >= 0x14A && letter <= 0x177)) return letter == 0x130 ? letter : letter | 1;
+    if ((letter >= 0x139 && letter <= 0x148) || (letter >= 0x179 && letter <= 0x17E)) return letter & 1 ? letter + 1 : letter;
+    if (letter == 0x178) return 0xFF;
+    if ((letter >= 0x391 && letter <= 0x3A9 && letter != 0x3A2) || (letter >= 0x410 && letter <= 0x42F)) return letter + 32;
+    if (letter >= 0x400 && letter <= 0x40F) return letter + 80;
+    return letter;
+}
+static uint32_t capitalOf(uint32_t letter) {
+    if (letter < 0x80) return letter >= 'a' && letter <= 'z' ? letter - 32 : letter;
+    if (letter >= 0xE0 && letter <= 0xFE && letter != 0xF7) return letter - 32;
+    if (letter == 0xFF) return 0x178;
+    if ((letter >= 0x100 && letter <= 0x137) || (letter >= 0x14A && letter <= 0x177)) return letter == 0x131 ? letter : letter & ~1u;
+    if ((letter >= 0x139 && letter <= 0x148) || (letter >= 0x179 && letter <= 0x17E)) return letter & 1 ? letter : letter - 1;
+    if ((letter >= 0x3B1 && letter <= 0x3C9 && letter != 0x3C2) || (letter >= 0x430 && letter <= 0x44F)) return letter - 32;
+    if (letter >= 0x450 && letter <= 0x45F) return letter - 80;
+    return letter;
+}
 static int isWordLetter(uint32_t letter) { return letter == '_' || (letter >= '0' && letter <= '9') || ((letter | 32) >= 'a' && (letter | 32) <= 'z'); }
 
 static int isInSet(const Set *set, uint32_t letter, int ignoresCase) {
-    uint32_t low = foldCase(letter), high = ignoresCase && low == letter && ((low >= 'a' && low <= 'z') || (low >= 0xE0 && low <= 0xFE)) ? low - 32 : letter;
+    uint32_t low = foldCase(letter), high = capitalOf(letter);
     int isIn = 0;
     for (int index = 0; index < set->count && !isIn; index++) {
         const Span *span = &set->spans[index];
@@ -524,7 +564,12 @@ static int visitText(void *context, const char *path, const char *relative) {
     char **lines = NULL;
     int lineCount = 0, shownUpTo = 0, foundHere = 0, lastMatch = -1;
     if (hits->filter && !nameMatches(hits->filter, relative, 1)) return 1;
-    if (readWholeFile(path, &text) || !text.length) { x51FreeText(&text); return !tend(); }     // not text, or too large
+    int status = readFileUpTo(path, &text, LARGEST_SEARCHED);
+    if (status == X51ErrorNotExecutable && !memchr(text.bytes, 0, text.length < 8000 ? text.length : 8000)) {       // text with a stray zero byte further on
+        for (size_t index = 0; index < text.length; index++) if (!text.bytes[index]) text.bytes[index] = '?';
+        status = 0;
+    }
+    if (status || !text.length) { x51FreeText(&text); return !tend(); }     // not text, or too large
     for (char *place = text.bytes; *place;) {
         if (lineCount % 256 == 0) lines = mustHave(realloc(lines, (size_t)(lineCount + 256) * sizeof *lines));
         lines[lineCount++] = place;

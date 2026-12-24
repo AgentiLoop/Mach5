@@ -10,7 +10,8 @@
 
 #define MOST_BYTES (2u << 20)
 #define MOST_REDIRECTS 10
-typedef struct { X51Text body; char kind[128], target[2048]; int isCut; } Page;
+#define FETCH_MILLISECONDS 30000
+typedef struct { X51Text body; char kind[128], target[2048]; int isCut, isLate; uint32_t end; } Page;      // end: when it has taken too long
 
 static void takeHeader(void *context, const char *name, const char *value) {
     Page *page = context;
@@ -22,7 +23,8 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     size_t room = MOST_BYTES - page->body.length;
     if (count > room) { count = room; page->isCut = 1; }
     x51AddBytes(&page->body, bytes, count);
-    return page->isCut || tend();
+    if ((int)(page->end - x51Milliseconds()) <= 0) page->isLate = 1;
+    return page->isCut || page->isLate || tend();
 }
 
 // Where a redirection leads, from the address that gave it.
@@ -109,16 +111,23 @@ int fetchTool(const X51Json *input, X51Text *output) {
     Page page = { 0 };
     if (!wanted) return missing(output, "url");
     wanted += strspn(wanted, " \t\n");
-    if (strncasecmp(wanted, "http://", 7) != 0 && strncasecmp(wanted, "https://", 8) != 0) { x51AddText(output, "invalid input: only http and https URLs are supported"); return 1; }
+    if (strncasecmp(wanted, "http://", 7) != 0 && strncasecmp(wanted, "https://", 8) != 0) {
+        size_t length = strspn(wanted, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.");
+        x51AddFormat(output, "invalid input: only http and https URLs are supported, not \"%.*s\"", wanted[length] == ':' ? (int)length : 0, wanted);
+        return 1;
+    }
     if (strlcpy(address, wanted, sizeof address) >= sizeof address) { x51AddText(output, "invalid input: the url is too long"); return 1; }
     address[strcspn(address, " \t\r\n")] = 0;
     limit = limit < 1 ? 1 : limit > 100000 ? 100000 : limit;
+    page.end = x51Milliseconds() + FETCH_MILLISECONDS;      // for all of it, however many places it leads to
     for (int count = 0;; count++) {
-        X51HttpRequest request = { .address = address, .headers = "User-Agent: agentiloop\r\n", .patience = 30000, .context = &page, .headerReceived = takeHeader, .bodyReceived = takeBody };
+        int remaining = (int)(page.end - x51Milliseconds());
+        X51HttpRequest request = { .address = address, .headers = "User-Agent: agentiloop\r\n", .patience = remaining, .context = &page, .headerReceived = takeHeader, .bodyReceived = takeBody };
         x51ClearText(&page.body);
         page.kind[0] = page.target[0] = 0;
         page.isCut = 0;
-        status = x51RequestHttp(&request);
+        status = remaining > 0 ? x51RequestHttp(&request) : -X51ErrorTimedOut;
+        if (page.isLate) status = -X51ErrorTimedOut;
         if (status < 300 || status > 399 || status == 304 || !page.target[0] || count == MOST_REDIRECTS) break;
         resolve(address, page.target, next, sizeof next);
         if (strncasecmp(address, "https:", 6) == 0 && strncasecmp(next, "https:", 6) != 0) { x51AddFormat(output, "%s leads to %s, which is not secure", address, next); x51FreeText(&page.body); return 1; }

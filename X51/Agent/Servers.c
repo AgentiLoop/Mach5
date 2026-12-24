@@ -17,6 +17,9 @@
 
 #define START_MILLISECONDS 90000
 #define CALL_MILLISECONDS 600000
+#define SLOW_CALL_MILLISECONDS 900000   // of a program or a stream, which may ask the user something meanwhile
+#define STREAM_POST_MILLISECONDS 180000
+#define LONGEST_ARGUMENTS (1u << 20)
 #define LONGEST_LINE (10u << 20)
 #define LONGEST_PART (1u << 20)
 #define MOST_PAGES 20
@@ -30,6 +33,8 @@ typedef struct {
     char *problem;                      // why it is not there
     int process, input, output;         // of a program; of a stream, the process that listens to it
     X51Text received;                   // what came of a line that is not complete
+    X51Text event;                      // of a stream: the data of the event that is coming
+    int isOtherEvent;                   // which is not a message
     char address[2048], sessionName[256];
     X51Text headers;
     X51Json *resources, *prompts;       // the answers with their lists
@@ -72,10 +77,17 @@ static void beginMessage(X51Text *text, const char *method) { x51AddFormat(text,
 
 // Whether this is the answer to that question.
 static int isAnswer(const X51Json *message, int identifier) {
-    return x51JsonNumberOf(message, "id", -1) == identifier && (x51JsonMember(message, "result") || x51JsonMember(message, "error"));
+    const X51Json *name = x51JsonMember(message, "id");
+    double number = x51JsonNumberOf(message, "id", -1);
+    if (name && name->kind == X51JsonText) {        // some give the number back as text
+        char *end;
+        long written = strtol(name->text, &end, 10);
+        number = end != name->text && !*end ? (double)written : -1;
+    }
+    return number == identifier && (x51JsonMember(message, "result") || x51JsonMember(message, "error"));
 }
 
-typedef struct { Server *server; int identifier, status, isStream; X51Text body; X51Json *answer; } Reply;
+typedef struct { Server *server; int identifier, status, isStream; X51Text body; X51Json *answer, *last; } Reply;    // last: a message that is not the answer by its number
 
 static void takeStatus(void *context, int status) { ((Reply *)context)->status = status; }
 static void takeHeader(void *context, const char *name, const char *value) {
@@ -101,7 +113,9 @@ static void readEvents(Reply *reply, int isEnd) {
             length += line[length] == '\n';
         }
         X51Json *message = data.length ? x51ReadJson(data.bytes, data.length) : NULL;
-        if (isAnswer(message, reply->identifier)) reply->answer = message; else x51FreeJson(message);
+        if (isAnswer(message, reply->identifier)) reply->answer = message;
+        else if (message && message->kind == X51JsonObject) { x51FreeJson(reply->last); reply->last = message; }
+        else x51FreeJson(message);
         x51FreeText(&data);
         if (!*end) { place = end; break; }
         place = end + (*end == '\r' ? 2 : 1);
@@ -126,14 +140,17 @@ static int post(Server *server, const char *body, size_t length, int identifier,
     x51AddText(&headers, "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n");
     x51AddText(&headers, x51TextOf(&server->headers));
     if (server->sessionName[0]) x51AddFormat(&headers, "Mcp-Session-Id: %s\r\n", server->sessionName);
-    X51HttpRequest request = { .method = "POST", .address = server->address, .headers = x51TextOf(&headers), .body = body, .bodyLength = length, .patience = identifier ? CALL_MILLISECONDS : 30000,
+    X51HttpRequest request = { .method = "POST", .address = server->address, .headers = x51TextOf(&headers), .body = body, .bodyLength = length, .patience = server->kind == ServerStream ? STREAM_POST_MILLISECONDS : identifier ? CALL_MILLISECONDS : 30000,
                                .context = &reply, .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
     int status = x51RequestHttp(&request), isGood = status >= 200 && status < 300;
-    if (isGood && reply.isStream && !reply.answer) readEvents(&reply, 1);
-    else if (isGood && !reply.isStream && reply.body.length) {
+    if (isGood && reply.isStream && !reply.answer) {
+        readEvents(&reply, 1);
+        if (!reply.answer && server->kind == ServerWeb) { reply.answer = reply.last; reply.last = NULL; }   // a server that does not give the number back
+    } else if (isGood && !reply.isStream && reply.body.length) {
         X51Json *message = x51ReadJson(reply.body.bytes, reply.body.length);
-        if (isAnswer(message, identifier)) reply.answer = message; else x51FreeJson(message);
+        if (isAnswer(message, identifier) || (message && message->kind == X51JsonObject && server->kind == ServerWeb)) reply.answer = message; else x51FreeJson(message);
     }
+    x51FreeJson(reply.last);
     if (reply.answer) isGood = 1;       // the rest of the stream was not waited for
     if (!isGood) {
         if (status == 404 && server->sessionName[0]) { x51AddText(problem, "MCP session expired (404)"); server->sessionName[0] = 0; }
@@ -194,12 +211,27 @@ static int sendQuestion(Server *server, const char *method, const char *paramete
     return isSent ? identifier : 0;
 }
 
+// A stream gives its messages as events: lines of data, which may be several, and an empty line after them.
+// The message that this line ends, NULL if it ends none.
+static X51Json *takeEventLine(Server *server, const char *line) {
+    X51Json *message = NULL;
+    if (*line) {
+        if (strncmp(line, "event:", 6) == 0) server->isOtherEvent = strcmp(line + 6 + strspn(line + 6, " "), "message") != 0;
+        else if (strncmp(line, "data:", 5) == 0) { if (server->event.length) x51AddText(&server->event, "\n"); x51AddText(&server->event, line + 5 + (line[5] == ' ')); }
+        return NULL;
+    }
+    if (server->event.length && !server->isOtherEvent) message = x51ReadJson(server->event.bytes, server->event.length);
+    x51ClearText(&server->event);
+    server->isOtherEvent = 0;
+    return message;
+}
+
 static X51Json *awaitAnswer(Server *server, int identifier, uint32_t patience, X51Text *problem) {
     uint32_t begun = x51Milliseconds();
     if (server->kind == ServerWeb) { x51AddText(problem, "it sent no answer"); return NULL; }
+    if (patience == CALL_MILLISECONDS) patience = SLOW_CALL_MILLISECONDS;
     for (char *line; (line = readLine(server, begun, patience)); free(line)) {
-        const char *text = server->kind == ServerProgram ? line : strncmp(line, "data:", 5) == 0 ? line + 5 : "";
-        X51Json *message = *text ? x51ReadJson(text, strlen(text)) : NULL;
+        X51Json *message = server->kind == ServerStream ? takeEventLine(server, line) : *line ? x51ReadJson(line, strlen(line)) : NULL;
         if (isAnswer(message, identifier)) { free(line); return message; }
         x51FreeJson(message);
     }
@@ -228,13 +260,32 @@ static void tell(Server *server, const char *method) {
 
 // MARK: - Starting
 
+// Whether there is such a program, where execvp looks for it.
+static int isProgramThere(const char *name) {
+    struct X51FileInformation information;
+    const char *path = getenv("PATH") ? getenv("PATH") : "/System/Programs";
+    if (strchr(name, '/')) return x51FileInformation(name, &information, 1) == 0;
+    while (*path) {
+        char candidate[X51_LONGEST_PATH];
+        size_t length = strcspn(path, ":");
+        if ((size_t)snprintf(candidate, sizeof candidate, "%.*s/%s", (int)length, path, name) < sizeof candidate && x51FileInformation(candidate, &information, 1) == 0) return 1;
+        path += length + (path[length] == ':');
+    }
+    return 0;
+}
+
 static int startProgram(Server *server, const X51Json *settings) {
     const X51Json *list = x51JsonMember(settings, "args"), *environment = x51JsonMember(settings, "env");
-    int in[2], out[2], count = 0;
-    char *arguments[66] = { expand(x51JsonTextOf(settings, "command")) };
-    for (const X51Json *argument = list ? list->first : NULL; argument && count < 64; argument = argument->next) if (argument->kind == X51JsonText) arguments[++count] = expand(argument->text);
-    if (pipe(in) < 0) return 0;
-    if (pipe(out) < 0) { close(in[0]); close(in[1]); return 0; }
+    int in[2], out[2], count = 0, capacity = 2;
+    for (const X51Json *argument = list ? list->first : NULL; argument; argument = argument->next) capacity++;
+    char **arguments = mustHave(calloc((size_t)capacity, sizeof *arguments));
+    arguments[0] = expand(x51JsonTextOf(settings, "command"));
+    for (const X51Json *argument = list ? list->first : NULL; argument; argument = argument->next) if (argument->kind == X51JsonText) arguments[++count] = expand(argument->text);
+    int isReady = isProgramThere(arguments[0]);
+    if (!isReady) errno = ENOENT;
+    if (isReady && pipe(in) < 0) isReady = 0;
+    if (isReady && pipe(out) < 0) { int error = errno; close(in[0]); close(in[1]); errno = error; isReady = 0; }
+    if (!isReady) { int error = errno; while (count >= 0) free(arguments[count--]); free(arguments); errno = error; return 0; }
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) {
@@ -253,12 +304,22 @@ static int startProgram(Server *server, const X51Json *settings) {
     server->input = in[1];
     server->output = out[0];
     server->process = child;
+    int error = errno;
     if (child > 0) setpgid(child, child); else { close(in[1]); close(out[0]); }
     while (count >= 0) free(arguments[count--]);
+    free(arguments);
+    errno = error;
     return child > 0;
 }
 
-static int passOn(void *context, const char *bytes, size_t count) { return !writeAll(*(int *)context, bytes, count); }
+typedef struct { int descriptor, status; X51Text refused; } Passage;
+static void notePassage(void *context, int status) { ((Passage *)context)->status = status; }
+static int passOn(void *context, const char *bytes, size_t count) {
+    Passage *passage = context;
+    if (passage->status >= 200 && passage->status < 300) return !writeAll(passage->descriptor, bytes, count);
+    if (passage->refused.length < 500) x51AddBytes(&passage->refused, bytes, count);
+    return 0;
+}
 
 // The older kind: one connection that brings all answers, which a process of its own listens to.
 static int startStream(Server *server, X51Text *problem) {
@@ -274,8 +335,18 @@ static int startStream(Server *server, X51Text *problem) {
         signal(SIGPIPE, SIG_DFL);
         x51WhileWaiting = NULL;
         x51AddFormat(&headers, "Accept: text/event-stream\r\n%s", x51TextOf(&server->headers));
-        X51HttpRequest request = { .address = server->address, .headers = x51TextOf(&headers), .patience = 0x7FFFFFFF, .context = &out[1], .bodyReceived = passOn };
-        x51RequestHttp(&request);
+        Passage passage = { .descriptor = out[1] };
+        X51HttpRequest request = { .address = server->address, .headers = x51TextOf(&headers), .patience = 0x7FFFFFFF, .context = &passage, .answered = notePassage, .bodyReceived = passOn };
+        int status = x51RequestHttp(&request);
+        if (status < 200 || status >= 300) {        // as an event of its own, which says why there will be no others
+            X51Text told = { 0 };
+            x51AddText(&told, "event: http-error\ndata: ");
+            if (status < 0) x51AddText(&told, status == -X51ErrorNotFound ? "there is no such computer" : status == -X51ErrorNotSecure ? x51SecureProblem() : strerror(-status));
+            else x51AddFormat(&told, "HTTP %d: ", status);
+            for (size_t index = 0; status > 0 && index < passage.refused.length && index < 500; index++) x51AddBytes(&told, (unsigned char)passage.refused.bytes[index] < ' ' ? " " : &passage.refused.bytes[index], 1);
+            x51AddText(&told, "\n\n");
+            writeAll(out[1], x51TextOf(&told), told.length);
+        }
         _exit(0);
     }
     close(out[1]);
@@ -288,10 +359,11 @@ static int startStream(Server *server, X51Text *problem) {
 
 // Its first event says where the questions go.
 static int awaitEndpoint(Server *server, X51Text *problem) {
-    int isNext = 0;
+    int isNext = 0, hasFailed = 0;
     uint32_t begun = x51Milliseconds();
     for (char *line; (line = readLine(server, begun, 30000)); free(line)) {
-        if (strncmp(line, "event:", 6) == 0) isNext = strcmp(line + 6 + strspn(line + 6, " "), "endpoint") == 0;
+        if (strncmp(line, "event:", 6) == 0) { const char *name = line + 6 + strspn(line + 6, " "); isNext = strcmp(name, "endpoint") == 0; hasFailed = strcmp(name, "http-error") == 0; }
+        if (hasFailed && strncmp(line, "data:", 5) == 0) { x51AddText(problem, line + 5 + strspn(line + 5, " ")); free(line); return 0; }
         if (!isNext || strncmp(line, "data:", 5) != 0) continue;
         const char *target = line + 5 + strspn(line + 5, " "), *host = strstr(server->address, "://"), *path = strchr(host + 3, '/');
         char address[sizeof server->address];
@@ -303,7 +375,7 @@ static int awaitEndpoint(Server *server, X51Text *problem) {
         free(line);
         return 1;
     }
-    x51AddText(problem, "SSE stream closed before the `endpoint` event");
+    x51AddText(problem, wasInterrupted ? "interrupted" : server->isAlive ? "timed out after 30s waiting for the `endpoint` event" : "SSE stream closed before the `endpoint` event");
     return 0;
 }
 
@@ -483,8 +555,10 @@ static void finishServer(int number) {
     if (server->problem) return;
     if (server->kind == ServerWeb) readHelper(server, &found, &problem);
     else {
-        if (server->kind == ServerProgram) found.answer = awaitAnswer(server, server->asked, START_MILLISECONDS, &problem);
-        else if (awaitEndpoint(server, &problem)) found.answer = ask(server, "initialize", greeting, START_MILLISECONDS, &problem);
+        if (server->kind == ServerProgram) {
+            found.answer = awaitAnswer(server, server->asked, START_MILLISECONDS, &problem);
+            if (!found.answer && server->isAlive && !wasInterrupted) { x51ClearText(&problem); x51AddText(&problem, "initialization timed out after 90 seconds"); }
+        } else if (awaitEndpoint(server, &problem)) found.answer = ask(server, "initialize", greeting, START_MILLISECONDS, &problem);
         readLists(server, &found);
     }
     const X51Json *result = x51JsonMember(found.answer, "result"), *about = x51JsonMember(result, "serverInfo");
@@ -600,6 +674,7 @@ int callServerTool(int index, const X51Json *input, X51Text *output) {
     x51AddText(&parameters, "{\"name\":"); x51AddJsonText(&parameters, tool->remoteName);
     x51AddText(&parameters, ",\"arguments\":"); x51AddJson(&parameters, input);
     x51AddText(&parameters, "}");
+    if (parameters.length > LONGEST_ARGUMENTS) { x51FreeText(&parameters); x51AddText(output, "invalid input: arguments exceed 1 MB limit"); return 1; }
     X51Json *answer = ask(&servers[tool->server], "tools/call", parameters.bytes, CALL_MILLISECONDS, &problem);
     const X51Json *result = x51JsonMember(answer, "result"), *error = x51JsonMember(answer, "error");
     int hasFailed = !result || x51JsonIsTrue(result, "isError");
@@ -618,6 +693,15 @@ static int firstLine(const char *text, int limit) {     // its length
     return (int)(place - text);
 }
 
+// The arguments of a prompt: <one that must be there> [one that need not].
+static void addUsage(const X51Json *prompt, const char *before, X51Text *output) {
+    const X51Json *list = x51JsonMember(prompt, "arguments");
+    for (const X51Json *argument = list ? list->first : NULL; argument; argument = argument->next) {
+        const char *name = x51JsonTextOf(argument, "name");
+        if (name) x51AddFormat(output, "%s%s%s%s", before, x51JsonIsTrue(argument, "required") ? "<" : "[", name, x51JsonIsTrue(argument, "required") ? ">" : "]");
+    }
+}
+
 void listServers(X51Text *output) {
     static const char *const kinds[] = { "stdio", "http", "sse" };
     if (!serverCount) x51AddText(output, "no MCP servers configured (add `mcpServers` to ~/.agentiloop/mcp.json or ./.mcp.json)\n");
@@ -628,7 +712,10 @@ void listServers(X51Text *output) {
         for (int number = 0; number < serverToolCount; number++) if (serverTools[number].server == index) x51AddFormat(output, "    %s  %.*s\n", serverTools[number].name, firstLine(serverTools[number].description, 80), serverTools[number].description);
         for (const X51Json *prompt = server->prompts ? server->prompts->first : NULL; prompt; prompt = prompt->next) {
             const char *name = x51JsonTextOf(prompt, "name"), *about = x51JsonTextOf(prompt, "description") ? x51JsonTextOf(prompt, "description") : "";
-            if (name && isPlainName(name)) x51AddFormat(output, "    /mcp__%s__%s  %.*s\n", server->name, name, firstLine(about, 60), about);
+            if (!name || !isPlainName(name)) continue;
+            x51AddFormat(output, "    /mcp__%s__%s", server->name, name);
+            addUsage(prompt, " ", output);
+            x51AddFormat(output, "  %.*s\n", firstLine(about, 60), about);
         }
     }
 }
@@ -637,10 +724,11 @@ void listServers(X51Text *output) {
 static int addArguments(const X51Json *prompt, const char *words, X51Text *parameters, X51Text *problem) {
     const X51Json *list = x51JsonMember(prompt, "arguments");
     X51Text rest = { 0 };
-    char *given[16];
-    int count = 0, addedCount = 0, openCount = 0;
-    const X51Json *all[16], *open[16];
-    for (const X51Json *argument = list ? list->first : NULL; argument && count < 16; argument = argument->next) if (x51JsonTextOf(argument, "name")) { all[count] = argument; given[count++] = NULL; }
+    int count = 0, addedCount = 0, openCount = 0, capacity = 1;
+    for (const X51Json *argument = list ? list->first : NULL; argument; argument = argument->next) capacity++;
+    char **given = mustHave(calloc((size_t)capacity, sizeof *given));
+    const X51Json **all = mustHave(calloc((size_t)capacity, sizeof *all)), **open = mustHave(calloc((size_t)capacity, sizeof *open));
+    for (const X51Json *argument = list ? list->first : NULL; argument; argument = argument->next) if (x51JsonTextOf(argument, "name")) { all[count] = argument; given[count++] = NULL; }
     while (*(words += strspn(words, " \t\n"))) {
         size_t length = strcspn(words, " \t\n"), nameLength = strcspn(words, "= \t\n");
         int number = 0;
@@ -662,11 +750,12 @@ static int addArguments(const X51Json *prompt, const char *words, X51Text *param
     for (int number = 0; number < count; number++) {
         const char *name = x51JsonTextOf(all[number], "name");
         if (given[number]) { x51AddText(parameters, addedCount++ ? "," : ""); x51AddJsonText(parameters, name); x51AddText(parameters, ":"); x51AddJsonText(parameters, given[number]); }
-        else if (x51JsonIsTrue(all[number], "required") && isGood) { x51AddFormat(problem, "missing required argument `%s`", name); isGood = 0; }
+        else if (x51JsonIsTrue(all[number], "required") && isGood) { x51AddFormat(problem, "missing required argument `%s`. Usage:", name); addUsage(prompt, " ", problem); isGood = 0; }
         free(given[number]);
     }
     x51AddText(parameters, "}");
     x51FreeText(&rest);
+    free(given); free(all); free(open);
     return isGood;
 }
 
@@ -680,7 +769,8 @@ int askServerPrompt(const char *line, X51Text *text) {
         snprintf(name, sizeof name, "/mcp__%s__%s", servers[index].name, x51JsonTextOf(prompt, "name"));
         if (strlen(name) != length || strncmp(name, line, length) != 0) continue;
         X51Json *answer = NULL;
-        if (addArguments(prompt, line + length, &arguments, &problem)) {
+        int isAsked = addArguments(prompt, line + length, &arguments, &problem);
+        if (isAsked) {
             x51AddText(&parameters, "{\"name\":"); x51AddJsonText(&parameters, x51JsonTextOf(prompt, "name"));
             x51AddFormat(&parameters, ",\"arguments\":%s}", arguments.bytes);
             answer = ask(&servers[index], "prompts/get", parameters.bytes, CALL_MILLISECONDS, &problem);
@@ -695,7 +785,9 @@ int askServerPrompt(const char *line, X51Text *text) {
             else for (const X51Json *part = content->first; part; part = part->next) if (x51JsonTextOf(part, "text")) x51AddFormat(text, "%s\n", x51JsonTextOf(part, "text"));
         }
         int isGood = text->length > 0;
-        if (!isGood) x51AddFormat(text, "%s", problem.length ? problem.bytes : x51JsonTextOf(x51JsonMember(answer, "error"), "message") ? x51JsonTextOf(x51JsonMember(answer, "error"), "message") : "the MCP prompt returned no text");
+        const char *refusal = x51JsonTextOf(x51JsonMember(answer, "error"), "message");
+        if (!isGood && isAsked && (problem.length || refusal)) x51AddFormat(text, "MCP prompt failed: %s", problem.length ? problem.bytes : refusal);
+        else if (!isGood) x51AddText(text, problem.length ? problem.bytes : "the MCP prompt returned no text");
         x51FreeJson(answer);
         x51FreeText(&parameters); x51FreeText(&arguments); x51FreeText(&problem);
         return isGood ? 1 : -1;

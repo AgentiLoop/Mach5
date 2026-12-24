@@ -114,6 +114,7 @@ int patchTool(const X51Json *input, X51Text *output) {
         Change change = { NULL, NULL, { 0 }, 0 };
         if ((path = restAfter(line, "*** Add File:"))) {
             for (; at < lines.count && !isHeader(lines.items[at]); at++) x51AddFormat(&change.text, "%s\n", lines.items[at] + (lines.items[at][0] == '+'));
+            if (!change.text.length) x51AddText(&change.text, "\n");       // a file with nothing in it is one empty line
             x51AddFormat(&summary, "A %s\n", path);
         } else if ((path = restAfter(line, "*** Delete File:"))) {
             struct X51FileInformation information;

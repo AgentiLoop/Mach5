@@ -100,6 +100,22 @@ static void addTitle(const X51Json *value, char title[256]) {
     snprintf(title, 256, "%.*s%s", (int)(text ? place - text : 0), text ? text : "", count == 60 && *place && *place != '\n' ? "…" : "");
 }
 
+// The first line of the first request of the conversation that is here now, at most 60 letters of it.
+void addSessionTitle(X51Text *text) {
+    const char *first = NULL;
+    for (int index = 0; index < messageCount && !first; index++) {
+        if (history[index].isAssistant) continue;
+        for (const Block *block = history[index].blocks; block && !first; block = block->next) if (block->kind == BlockText) first = block->text;
+    }
+    if (!first) return;
+    first += strspn(first, " \t\r");
+    const char *end = first + strcspn(first, "\n"), *place = first;
+    while (end > first && strchr(" \t\r", end[-1])) end--;
+    for (int count = 0; place < end && count < 60; count++) x51ReadLetter(&place);
+    x51AddBytes(text, first, (size_t)(place - first));
+    if (place < end) x51AddText(text, "…");
+}
+
 static int compareSessions(const void *left, const void *right) {
     const Session *first = &((const Listed *)left)->session, *second = &((const Listed *)right)->session;
     if (first->updated != second->updated) return first->updated < second->updated ? 1 : -1;
@@ -195,7 +211,9 @@ int resumeSession(const char *which, X51Text *output) {
         if (number < 1 || number > count) { x51AddFormat(output, "no session #%d\n", number); return 0; }
     }
     if (!useSession(identifier)) { x51AddFormat(output, "there is no session %s that can be read\n", identifier); return 0; }
-    x51AddFormat(output, "resumed session %s (%d messages, model %s)\n", session.identifier, messageCount, session.model);
+    x51AddFormat(output, "resumed session %s (%d messages, model %s): ", session.identifier, messageCount, session.model);
+    addSessionTitle(output);
+    x51AddText(output, "\n");
     return 1;
 }
 
@@ -228,12 +246,17 @@ void exportConversation(const char *path, X51Text *output) {
     if (!messageCount) { x51AddText(output, "nothing to export yet\n"); return; }
     snprintf(name, sizeof name, "agentiloop-%s.md", session.identifier);
     if (!path || !*path) path = name;
-    x51AddFormat(&text, "# AgentiLoop session\n\n- Session: %s\n- Provider: %s · Model: %s\n- Directory: %s\n", session.identifier, session.provider, session.model, session.folder);
+    x51AddText(&text, "# ");
+    addSessionTitle(&text);
+    if (text.length == 2) x51AddText(&text, "AgentiLoop session");
+    x51AddFormat(&text, "\n\n- Session: %s\n- Provider: %s · Model: %s\n- Directory: %s\n", session.identifier, session.provider, session.model, session.folder);
     for (int index = 0; index < messageCount; index++) for (const Block *block = history[index].blocks; block; block = block->next) {
         if (block->kind == BlockText) {
             if (section != history[index].isAssistant) x51AddText(&text, history[index].isAssistant ? "\n## AgentiLoop\n" : "\n## You\n");
             section = history[index].isAssistant;
-            x51AddFormat(&text, "\n%s\n", block->text);
+            size_t length = strlen(block->text);
+            while (length && strchr(" \t\r\n", block->text[length - 1])) length--;
+            x51AddFormat(&text, "\n%.*s\n", (int)length, block->text);
         } else if (block->kind == BlockCall) { x51AddFormat(&text, "\n**Tool: `%s`**\n\n", block->name); addFenced(&text, "json", block->text); }
         else if (block->kind == BlockImage) x51AddFormat(&text, "\n*[image %s]*\n", block->name);
         else {

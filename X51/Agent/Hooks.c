@@ -22,9 +22,11 @@ static Hook *hooks;
 static int hookCount;
 
 void addPatterns(ToolPatterns *patterns, const char *text) {
-    while (text && *(text += strspn(text, ", \t"))) {
-        size_t length = strcspn(text, ", \t");
-        if (patterns->count < 32) patterns->patterns[patterns->count++] = mustHave(strndup(text, length));
+    while (text && *(text += strspn(text, ", \t\n"))) {
+        size_t length = strcspn(text, ","), kept = length;
+        while (kept && strchr(" \t\n", text[kept - 1])) kept--;
+        patterns->patterns = mustHave(realloc(patterns->patterns, (size_t)(patterns->count + 1) * sizeof *patterns->patterns));
+        patterns->patterns[patterns->count++] = mustHave(strndup(text, kept));
         text += length;
     }
 }
@@ -52,7 +54,7 @@ static void readHooks(const char *path, X51Text *problems) {
             const char *command = x51JsonTextOf(entry, "command");
             if (!command || !command[strspn(command, " \t\n")]) { x51AddFormat(problems, "%s: %s hook with an empty command\n", path, member->name); continue; }
             hooks = mustHave(realloc(hooks, (size_t)(hookCount + 1) * sizeof *hooks));
-            hooks[hookCount] = (Hook){ (enum HookEvent)event, { { NULL }, 0 }, copyOf(command), copyOf(path) };
+            hooks[hookCount] = (Hook){ (enum HookEvent)event, { NULL, 0 }, copyOf(command), copyOf(path) };
             addPatterns(&hooks[hookCount++].tools, x51JsonTextOf(entry, "matcher"));
         }
     }
@@ -162,8 +164,11 @@ int runHooksBefore(const char *tool, const char *input, X51Text *message) {
         beginPayload(&payload, HookBefore);
         x51AddText(&payload, ",\"tool\":"); x51AddJsonText(&payload, tool);
         x51AddFormat(&payload, ",\"input\":%s}", input);
-        int forbids = runHook(&hooks[index], tool, &payload, message);
+        X51Text words = { 0 };
+        int forbids = runHook(&hooks[index], tool, &payload, &words);
+        if (forbids) x51AddFormat(message, "(`%s`): %s", hooks[index].command, x51TextOf(&words));
         x51FreeText(&payload);
+        x51FreeText(&words);
         if (forbids) return 1;
     }
     return 0;
