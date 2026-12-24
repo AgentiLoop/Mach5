@@ -258,4 +258,18 @@ final class CoreTests: XCTestCase {
             }
         }
     }
+
+    /// The bus knows its devices and they know the bus: a computer nobody has any more must not leave them to keep one another,
+    /// with all of its memory.
+    func testAComputerNobodyHasGivesItsMemoryBack() throws {
+        weak var bus: MemoryBus?, display: PrismDisplay?, storage: VaultStorage?
+        do {
+            let computer = try Mach5Computer(rom: [UInt8](repeating: 0, count: MemoryBus.romSize), ramSize: 1 << 20, videoMemorySize: 0)
+            computer.compilesBlocks = true
+            (bus, display, storage) = (computer.bus, computer.display, computer.storage)
+        }
+        XCTAssertNil(bus)
+        XCTAssertNil(display)
+        XCTAssertNil(storage)
+    }
 }

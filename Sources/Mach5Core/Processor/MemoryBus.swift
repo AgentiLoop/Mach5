@@ -175,6 +175,10 @@ public final class MemoryBus {
         devices.append(Mapping(base: base, size: size, device: device))
     }
 
+    /// No device is at any address any more. A device knows the bus it reads and writes memory through, and
+    /// the bus its devices: whoever made them calls this at its end, or neither would ever be given back.
+    public func unmapDevices() { devices.removeAll() }
+
     private func endAddress(_ address: UInt32, _ width: Int, write: Bool) throws -> UInt64 {
         guard width == 1 || width == 2 || width == 4, UInt64(address) + UInt64(width) <= 0x1_0000_0000 else {
             throw EmulationError.bus(address: address, width: width, write: write)
