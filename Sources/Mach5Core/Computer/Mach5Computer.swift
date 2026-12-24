@@ -77,6 +77,9 @@ public final class Mach5Computer {
         #endif
     }
 
+    /// The bus and the devices are given back with the computer: the memory, above all.
+    deinit { bus.unmapDevices() }
+
     /// The Arm64 boot ROM begins with a jump over its name; the PowerPC's with the name itself.
     static func processorKind(for rom: [UInt8]) -> ProcessorKind {
         rom.dropFirst(4).starts(with: Array("Mach5 Boot ROM for Arm64".utf8)) ? .arm64 : .powerPC
