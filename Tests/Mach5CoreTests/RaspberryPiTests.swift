@@ -416,6 +416,102 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
     }
 
+    /// From another computer: ./remote.sh with the key on the card runs commands, one with another key does not.
+    func testItIsUsedFromAnotherComputer() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench"), log = folder.appendingPathComponent("console.txt")
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        let port = 20_000 + Int(getpid()) % 20_000
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "file:\(log.path)", "-monitor", "none", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-nic", "user,hostfwd=tcp:127.0.0.1:\(port)-:5151"]
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit() }
+        for _ in 0..<200 {
+            if let said = try? Data(contentsOf: log), String(decoding: said, as: UTF8.self).contains("this computer is 10.0.2.15") { break }
+            usleep(100_000)
+        }
+        func remote(_ command: String, input: Data? = nil, seconds: Int = 30) throws -> (output: String, status: Int32) {
+            let client = Process(), output = Pipe(), given = folder.appendingPathComponent("input")
+            client.executableURL = Self.project.appendingPathComponent("remote.sh")
+            client.arguments = ["-a", "127.0.0.1", "-p", "\(port)", "-t", "\(seconds)"] + (input == nil ? [] : ["-i"]) + [command]
+            if let input { try input.write(to: given); client.standardInput = try FileHandle(forReadingFrom: given) }
+            client.standardOutput = output; client.standardError = output
+            try client.run()
+            let said = output.fileHandleForReading.readDataToEndOfFile()
+            client.waitUntilExit()
+            return (String(decoding: said, as: UTF8.self), client.terminationStatus)
+        }
+        let first = try remote("uname -a; echo trouble >&2; exit 7")
+        XCTAssertTrue(first.output.contains("USB test bench") && first.output.hasSuffix("trouble\n") && first.status == 7, "\(first)")
+        let numbers = (1...200_000).map { "\($0)\n" }.joined()
+        XCTAssertEqual(try remote("cat > /Home/numbers", input: Data(numbers.utf8)).status, 0)
+        XCTAssertTrue(try remote("cat /Home/numbers").output == numbers, "the file is not the same")
+        XCTAssertTrue(try remote("cat /dev/messages").output.hasPrefix("X51 1.0\n"))
+        // What takes too long is ended there too, and several can be asked for at once.
+        XCTAssertEqual(try remote("sleep 60", seconds: 1).status, 124)
+        let answers = NSCountedSet(), lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: 5) { number in let said = try? remote("sleep 1; echo \(number)").output; lock.withLock { answers.add(said ?? "nothing") } }
+        XCTAssertEqual(Set(answers.compactMap { $0 as? String }), Set((0..<5).map { "\($0)\n" }))
+        XCTAssertFalse(try remote("ps").output.contains("  sleep\n"))
+
+        let other = folder.appendingPathComponent("key"), client = Process(), output = Pipe()
+        try Data((0..<32).map { _ in UInt8.random(in: 0...255) }).write(to: other)
+        client.executableURL = Self.project.appendingPathComponent("X51/Build/remote")
+        client.arguments = [other.path, "127.0.0.1", "\(port)", "10", "0", "echo done > /Home/done"]
+        client.standardOutput = output; client.standardError = output
+        try client.run()
+        client.waitUntilExit()
+        XCTAssertEqual(client.terminationStatus, 125)
+        XCTAssertFalse(try remote("ls /Home").output.contains("done"))
+    }
+
+    /// As on the Pi 5: a count from 10 to the shell, which the keyboard types at, or with a key to the desktop.
+    func testItCountsDownToTheShell() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4Radio"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4Radio")
+        for presses in [false, true] {
+            try? FileManager.default.removeItem(at: card)
+            try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+            let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+            var text = ""
+            process.executableURL = URL(fileURLWithPath: Self.qemu)
+            process.arguments = ["-M", "raspi4b", "-display", "none", "-serial", "mon:stdio", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                                 "-drive", "file=\(card.path),if=sd,format=raw", "-device", "usb-kbd"]
+            process.standardInput = input; process.standardOutput = output; process.standardError = output
+            output.fileHandleForReading.readabilityHandler = { file in
+                let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+                lock.withLock { text += part }
+            }
+            try process.run()
+            defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+            func waitFor(_ wanted: String) throws {
+                let limit = Date(timeIntervalSinceNow: 30)
+                while Date() < limit { if lock.withLock({ text }).contains(wanted) { return }; usleep(20_000) }
+                throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+            }
+            func press(_ keys: String) {
+                input.fileHandleForWriting.write(Data("\u{1}c".utf8))
+                for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(80_000) }
+                input.fileHandleForWriting.write(Data("\u{1}c".utf8))
+            }
+            try waitFor("starts in 8 ")
+            if presses { press("spc") } else { for left in 0..<8 { try waitFor("starts in \(7 - left) ") }; try waitFor("The console alone") }
+            try waitFor("~ # ")
+            XCTAssertEqual(lock.withLock { text }.contains("starts in 0 "), !presses)
+            if !presses { press("e c h o spc k e y s spc shift-dot spc slash shift-h o m e slash k ret") }
+            sleep(3)
+            input.fileHandleForWriting.write(Data("ps; cat /Home/k; echo fin''ished\n".utf8))
+            try waitFor("\nfinished")
+            XCTAssertEqual(lock.withLock { text }.contains(" windowserver"), presses)
+            XCTAssertEqual(lock.withLock { text }.contains("\nkeys\n"), !presses)
+        }
+    }
+
     /// The Pi's own drivers, which are loaded when X51 starts, and one that X51 compiles there: with an
     /// interrupt, a task, and programs that wait for it.
     func testLoadedDriversWork() throws {

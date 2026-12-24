@@ -7,11 +7,12 @@ const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 // The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
 uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
 uint32_t processorMegahertz(void) { return 0; }
-#if RASPBERRY_PI == 5
-uint32_t startHoldMilliseconds(void) { return 90000; }  // to read, or photograph, what is said of the USB
+#if RASPBERRY_PI == 5 || (RASPBERRY_PI == 4 && defined HAS_RADIO)     // the second for trying it on the Mac
+uint32_t startHoldMilliseconds(void) { return 10000; }
 #else
 uint32_t startHoldMilliseconds(void) { return 0; }
 #endif
+int holdEndsInConsole(void) { return 1; }
 void timerWasSet(void) {}           // its line falls by itself
 
 // MARK: - The serial console: a PL011 UART, 115200 bits a second
@@ -212,6 +213,16 @@ void switchPower(uint32_t action) {
     for (;;) {}
 }
 #endif
+
+// Whoever is far away cannot press a button: X51 starts again by itself, when there was time to read why it stopped.
+#define PANIC_SECONDS 60u
+
+void endPanic(void) {
+    kernelPrint("X51 starts again in a minute.\n");
+    uint64_t limit = readTimeBase() + (uint64_t)PANIC_SECONDS * timeBaseFrequency();
+    while (readTimeBase() < limit) {}
+    switchPower(X51PowerRestart);
+}
 
 // MARK: - What is not there yet
 

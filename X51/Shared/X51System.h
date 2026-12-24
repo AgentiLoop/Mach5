@@ -120,6 +120,7 @@ struct X51SystemInformation {
     uint32_t memoryBytes, freeMemoryBytes, processorMegahertz, processCount;    // 0 MHz: not known
     uint32_t videoBytes, freeVideoBytes;
     uint32_t startHoldMilliseconds;     // how long what was said while starting should stay to be read; 0: nobody looks
+    uint32_t holdEndsInConsole;         // after it the console is left alone, unless a key was pressed; 0: the other way round
 };
 
 enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
@@ -135,6 +136,7 @@ struct X51PollEntry { int32_t descriptor; uint32_t wanted, ready; };
 enum X51ConnectionKind {
     X51ConnectionDatagrams = 1,     // UDP, with one port of one computer
     X51ConnectionEcho = 2,          // what is written comes back from the other computer, if it answers pings
+    X51ConnectionWaiting = 4,       // a stream another computer of this network opens to the port: opening it waits for that. For user 0
     X51ConnectionStream = 3         // TCP. Opening it waits until the other side has answered; one that is opened
                                     // nonblocking can be written once it has, or then reads as the error
 };
@@ -240,7 +242,7 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9, X51DeviceFacet = 10 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9, X51DeviceFacet = 10, X51DeviceMessages = 11 };
 #define X51_FIRST_DRIVER_DEVICE 1000    // from here on those of loaded drivers, other ones at every start
 
 // Drivers that are loaded into the kernel (Driver.h, the command driver).

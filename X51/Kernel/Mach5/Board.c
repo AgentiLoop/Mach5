@@ -22,6 +22,8 @@ void printByte(uint8_t byte) {
     showMessage(byte);
 }
 void prepareToPanic(void) { startMessages(); }
+void endPanic(void) { for (;;) {} }
+int holdEndsInConsole(void) { return 0; }
 uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 

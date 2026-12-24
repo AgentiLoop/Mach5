@@ -35,6 +35,7 @@ int strcmp(const char *left, const char *right);
 void copyText(char *destination, const char *source, size_t capacity);
 void kernelPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
 int formatText(char *text, uint32_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));     // the length
+int readMessages(uint8_t *bytes, uint32_t capacity, uint32_t *position);    // the last the kernel has said; how many
 void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
 
 // MARK: Memory.c

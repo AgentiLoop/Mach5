@@ -28,6 +28,11 @@ if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   #
     rm -rf $root
     cp -cR $build/Root $root
     [[ ! -d $firmware ]] || cp -R $firmware $root/System/Firmware
+    # The key for ./remote.sh: whoever has it, or a card with it, can do anything on that computer.
+    keys="$HOME/Library/Application Support/Mach5"
+    mkdir -p $keys
+    [[ -s $keys/remote.key ]] || (umask 077; head -c 32 /dev/urandom > $keys/remote.key)
+    install -m 600 $keys/remote.key $root/System/Remote
     .build/release/Mach5 create-volume --from $root --image $volume > /dev/null
 fi
 .build/release/Mach5 create-card --boot $boot --volume $volume --image $build/$board/Card.img

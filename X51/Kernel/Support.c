@@ -74,8 +74,20 @@ uint64_t __umoddi3(uint64_t dividend, uint64_t divisor) { uint64_t remainder; di
 static char *textPlace;         // where characters go instead, for formatText
 static uint32_t textLeft;
 
+// What the kernel itself has said last, for /dev/messages.
+#define KEPT_MESSAGES 16384u
+static uint8_t keptMessages[KEPT_MESSAGES];
+static uint32_t messageBytes;           // of all that was ever said
+
+int readMessages(uint8_t *bytes, uint32_t capacity, uint32_t *position) {
+    if (messageBytes > KEPT_MESSAGES && *position < messageBytes - KEPT_MESSAGES) *position = messageBytes - KEPT_MESSAGES;
+    uint32_t count = 0;
+    while (count < capacity && *position < messageBytes) bytes[count++] = keptMessages[(*position)++ % KEPT_MESSAGES];
+    return (int)count;
+}
+
 static void printCharacter(char character) {
-    if (!textPlace) { printByte((uint8_t)character); return; }
+    if (!textPlace) { keptMessages[messageBytes++ % KEPT_MESSAGES] = (uint8_t)character; printByte((uint8_t)character); return; }
     if (textLeft) { *textPlace++ = character; textLeft--; }
 }
 
@@ -142,5 +154,5 @@ void panic(const char *format, ...) {
         kernelPrint("  %p\n", (void *)frame[1]);
         frame = (uintptr_t *)frame[0];
     }
-    for (;;) {}
+    endPanic();
 }

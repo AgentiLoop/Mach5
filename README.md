@@ -30,7 +30,7 @@ swift test -c release           # after ./build.sh
 
 The app's volume is `X51/Build/Desktop.img`. The app makes it the first time and gives it each new build's `/System`, `/Apps` and `/dev`; everything else on it stays. `run` also takes `--keys`, `--drag` and `--screenshot` to use the display without a window.
 
-While X51 starts, the display shows what it says, the same as the serial console gets (`X51/Kernel/Mach5/Messages.c`); if the kernel stops, why it did is there too. In the window that stays for three seconds before the desktop comes, and any key in that time keeps the console alone: a shell for the superuser on the display, which the Mac's keyboard types at. `exit` there starts the desktop. Without a window nobody looks, and nothing waits unless `run` is told to with `--hold SECONDS`.
+While X51 starts, the display shows what it says, the same as the serial console gets (`X51/Kernel/Mach5/Messages.c`); if the kernel stops, why it did is there too. In the window that stays for three seconds before the desktop comes, and any key in that time keeps the console alone: a shell for the superuser on the display, which the Mac's keyboard types at. `exit` there starts the desktop. Without a window nobody looks, and nothing waits unless `run` is told to with `--hold SECONDS`. What the kernel itself has said is in `/dev/messages`.
 
 ## Arm64
 
@@ -89,7 +89,11 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. It starts on a real one to th
 ./card.sh RaspberryPi4Radio window  # and with a made-up Wi-Fi, for the Wi-Fi tab of Settings: join "Bench" with "correct horse"
 ```
 
-The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too.
+The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too. If it stops it starts again after a minute.
+
+When X51 has started there, it counts down from 10. Any key in that time brings the desktop; otherwise there is a shell on the monitor, which the USB keyboard types at, and `exit` starts the desktop.
+
+`./remote.sh 'COMMAND'` runs a command on a Pi in the same network from the Mac, as the superuser, and prints what it says; with `-i` it gets input, so `./remote.sh -i 'cat > /Home/a' < a` brings a file there. `./card.sh` makes a key for this, which is on the card and in `~/Library/Application Support/Mach5`: whoever has the key or the card can do anything on that Pi, so do not give the image away. Without the key nothing can be asked for, only computers of the same network are answered at all, and everything is encrypted (`X51/Library/Remote.h`). Like X51's TLS no expert has examined it. A volume without a key, as in the Mach5, has nothing open. `rm /System/Remote` and a restart close it on a Pi.
 
 There are drivers for the display, USB keyboards, mice and hubs, Ethernet, Wi-Fi, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`), and so is its kind of Ethernet, which has not been tried with a real cable yet. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 

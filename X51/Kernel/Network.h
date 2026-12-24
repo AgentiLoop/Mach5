@@ -45,7 +45,7 @@ void discardConnection(Connection *connection);
 
 // MARK: Transmission.c
 
-int openTransmission(Connection *connection, int isNonblocking);    // on an error the connection is still the caller's
+int openTransmission(Connection *connection, int isNonblocking, int isWaiting);     // isWaiting: another computer opens it. On an error the connection is still the caller's
 void closeTransmission(Connection *connection);     // the program is done with it; what it wrote is still sent
 int readTransmission(Connection *connection, uint8_t *bytes, uint32_t capacity, int isNonblocking);
 int writeTransmission(Connection *connection, const uint8_t *bytes, uint32_t count, int isNonblocking);

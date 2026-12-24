@@ -20,7 +20,9 @@ void noteTime(uint32_t seconds);
 void printByte(uint8_t byte);       // on the serial console; works from the start
 // How long what was said while starting should stay to be read, before the desktop takes the display. 0: nobody looks.
 uint32_t startHoldMilliseconds(void);
+int holdEndsInConsole(void);        // then without the desktop, which a key brings; otherwise it is the other way round
 void prepareToPanic(void);          // what is printed next is the last there is: it should be seen
+void endPanic(void) __attribute__((noreturn));  // it has all been printed
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);

@@ -194,12 +194,21 @@ static Connection *findConnection(enum X51ConnectionKind kind, uint32_t ownPort)
 
 int openConnection(uint32_t kind, uint32_t address, uint32_t port, int isNonblocking, Connection **result) {
     if (!network.address) return -X51ErrorNoNetwork;
+    int isWaiting = kind == X51ConnectionWaiting;
+    if (isWaiting) {
+        if (currentProcess->user != 0) return -X51ErrorNotPermitted;
+        kind = X51ConnectionStream;
+        address = 0;
+    }
     if (kind != X51ConnectionDatagrams && kind != X51ConnectionEcho && kind != X51ConnectionStream) return -X51ErrorNotSupported;
     if (kind != X51ConnectionEcho && (port == 0 || port > 0xFFFF)) return -X51ErrorInvalid;
     uint32_t firstByte = address >> 24;
-    if (firstByte == 0 || firstByte == 127 || firstByte >= 224 || address == network.address) return -X51ErrorUnreachable;
+    if (!isWaiting && (firstByte == 0 || firstByte == 127 || firstByte >= 224 || address == network.address)) return -X51ErrorUnreachable;
     uint32_t ownPort = FIRST_OWN_PORT + nextRandomNumber() % OWN_PORT_COUNT, tried = 0;
-    while (findConnection(kind, ownPort)) {
+    if (isWaiting) {      // several may, and each gets another
+        ownPort = port;
+        port = 0;
+    } else while (findConnection(kind, ownPort)) {
         if (++tried == OWN_PORT_COUNT) return -X51ErrorTooManyFiles;
         ownPort = FIRST_OWN_PORT + (ownPort + 1) % OWN_PORT_COUNT;
     }
@@ -211,7 +220,7 @@ int openConnection(uint32_t kind, uint32_t address, uint32_t port, int isNonbloc
     connection->ownPort = ownPort;
     connection->next = allConnections;
     allConnections = connection;
-    int status = kind == X51ConnectionStream ? openTransmission(connection, isNonblocking) : 0;
+    int status = kind == X51ConnectionStream ? openTransmission(connection, isNonblocking, isWaiting) : 0;
     if (status < 0) { discardConnection(connection); return status; }
     *result = connection;
     return 0;

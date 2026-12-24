@@ -1,5 +1,6 @@
 // Streams between computers: TCP (RFC 793), with the times of RFC 6298 and a careful start
-// (RFC 5681). Only this computer opens them. What arrives out of order is not kept; the other
+// (RFC 5681). Other computers can only
+// open one that a program waits for. What arrives out of order is not kept; the other
 // side sends it again.
 #include "Network.h"
 
@@ -15,7 +16,7 @@
 #define ABANDONED_SECONDS   60u     // for the other side to end it too
 
 enum SegmentFlag { FlagFinish = 1, FlagSynchronize = 2, FlagReset = 4, FlagPush = 8, FlagAcknowledge = 16 };
-enum Phase { PhaseOpening, PhaseOpen, PhaseOver };
+enum Phase { PhaseWaiting, PhaseAnswering, PhaseOpening, PhaseOpen, PhaseOver };   // the first two: another computer opens it
 
 typedef struct Transmission {
     enum Phase phase;
@@ -89,7 +90,7 @@ static void advance(Transmission *stream, uint32_t count) {
 
 static void sendOpening(Connection *connection) {
     connection->transmission->nextToSend = connection->transmission->firstUnacknowledged;
-    sendSegment(connection, FlagSynchronize, connection->transmission->nextToSend, 0, 0);
+    sendSegment(connection, FlagSynchronize | (connection->transmission->phase == PhaseAnswering ? FlagAcknowledge : 0), connection->transmission->nextToSend, 0, 0);
     advance(connection->transmission, 1);
 }
 
@@ -117,7 +118,7 @@ static void transmit(Connection *connection) {
         }
         if (!stream->repeatTime && stream->outbound.count) startRepeatTimer(stream);    // the news that there is room may get lost
     }
-    if (stream->phase != PhaseOpening && stream->owesAcknowledgment) sendSegment(connection, FlagAcknowledge, stream->nextToSend, 0, 0);
+    if (stream->phase >= PhaseOpen && stream->owesAcknowledgment) sendSegment(connection, FlagAcknowledge, stream->nextToSend, 0, 0);
 }
 
 static void finish(Transmission *stream, uint32_t seconds) {
@@ -143,10 +144,10 @@ static void abortTransmission(Connection *connection, int error) {
 static void repeat(Connection *connection) {
     Transmission *stream = connection->transmission;
     uint32_t onTheirWay = stream->nextToSend - stream->firstUnacknowledged;
-    if (++stream->tryCount > (stream->phase == PhaseOpening ? OPENING_TRY_LIMIT : TRY_LIMIT)) { abortTransmission(connection, -X51ErrorTimedOut); return; }
+    if (++stream->tryCount > (stream->phase < PhaseOpen ? OPENING_TRY_LIMIT : TRY_LIMIT)) { abortTransmission(connection, -X51ErrorTimedOut); return; }
     stream->timeout = stream->timeout * 2 < LONGEST_TIMEOUT ? stream->timeout * 2 : LONGEST_TIMEOUT;
     stream->timedSince = stream->repeatTime = 0;
-    if (stream->phase == PhaseOpening) { sendOpening(connection); return; }
+    if (stream->phase < PhaseOpen) { sendOpening(connection); return; }
     if (onTheirWay) {
         stream->congestionLimit = onTheirWay / 2 > 2 * stream->segmentLimit ? onTheirWay / 2 : 2 * stream->segmentLimit;
         stream->congestionWindow = stream->segmentLimit;
@@ -262,6 +263,31 @@ static void refuse(uint32_t destination, const uint8_t *segment, uint32_t conten
     sendPacket(destination, PROTOCOL_STREAM, sizeof reply);
 }
 
+// Now that the other side has said what it takes.
+static void beginStream(Connection *connection, uint32_t acknowledgment, uint32_t window) {
+    Transmission *stream = connection->transmission;
+    stream->firstUnacknowledged = acknowledgment;
+    stream->window = window;
+    stream->congestionWindow = FIRST_SEGMENTS * stream->segmentLimit;
+    stream->congestionLimit = 65535;
+    if (!stream->tryCount && stream->timedSince) learnTime(stream);
+    resetTimeout(stream);
+    stream->timedSince = stream->repeatTime = 0;
+    stream->phase = PhaseOpen;
+    notifyStream(connection);
+}
+
+static uint32_t waitedPort;             // the last a program waited at: it will do so again in a moment
+
+// Another computer opens a stream. The one that waits for it, if there is one and it is a computer of this network.
+static Connection *findWaiting(uint32_t source, uint32_t port, uint32_t flags) {
+    if ((flags & (FlagSynchronize | FlagAcknowledge | FlagReset | FlagFinish)) != FlagSynchronize || (source ^ network.address) & network.mask) return NULL;
+    for (Connection *connection = allConnections; connection; connection = connection->next) {
+        if (connection->transmission && connection->transmission->phase == PhaseWaiting && connection->ownPort == port) return connection;
+    }
+    return NULL;
+}
+
 void receiveSegment(uint32_t source, uint32_t destination, const uint8_t *segment, uint32_t length) {
     if (length < SEGMENT_HEADER || transportChecksum(source, destination, PROTOCOL_STREAM, segment, length)) return;
     uint32_t headerLength = (uint32_t)(segment[12] >> 4) * 4, flags = segment[13], sequence = read32(segment + 4), acknowledgment = read32(segment + 8), window = read16(segment + 14);
@@ -271,7 +297,24 @@ void receiveSegment(uint32_t source, uint32_t destination, const uint8_t *segmen
     Connection *connection = allConnections;
     while (connection && !(connection->kind == X51ConnectionStream && connection->ownPort == read16(segment + 2) && connection->remotePort == read16(segment) && connection->remoteAddress == source)) connection = connection->next;
     Transmission *stream = connection ? connection->transmission : NULL;
+    if (!stream && (connection = findWaiting(source, read16(segment + 2), flags))) {
+        stream = connection->transmission;
+        connection->remoteAddress = source;
+        connection->remotePort = read16(segment);
+        stream->nextExpected = sequence + 1;
+        stream->segmentLimit = segmentLimitIn(segment + SEGMENT_HEADER, headerLength - SEGMENT_HEADER);
+        stream->phase = PhaseAnswering;
+        sendOpening(connection);
+        return;
+    }
+    if (!stream && flags == FlagSynchronize && waitedPort && read16(segment + 2) == waitedPort) return;     // it asks again by itself
     if (!stream || (stream->phase == PhaseOver && connection->error)) { refuse(source, segment, count); return; }
+
+    if (stream->phase == PhaseAnswering) {
+        if (flags & FlagReset) { if (sequence == stream->nextExpected) breakTransmission(connection, -X51ErrorConnectionLost); return; }
+        if (flags & FlagSynchronize || !(flags & FlagAcknowledge) || acknowledgment != stream->nextToSend) return;     // the answer is repeated by itself
+        beginStream(connection, acknowledgment, window);
+    }
 
     if (stream->phase == PhaseOpening) {
         int answersThis = flags & FlagAcknowledge && acknowledgment == stream->nextToSend;
@@ -279,16 +322,8 @@ void receiveSegment(uint32_t source, uint32_t destination, const uint8_t *segmen
         if (!(flags & FlagSynchronize) || !answersThis) return;
         stream->nextExpected = sequence + 1;
         stream->segmentLimit = segmentLimitIn(segment + SEGMENT_HEADER, headerLength - SEGMENT_HEADER);
-        stream->firstUnacknowledged = acknowledgment;
-        stream->window = window;
-        stream->congestionWindow = FIRST_SEGMENTS * stream->segmentLimit;
-        stream->congestionLimit = 65535;
-        if (!stream->tryCount && stream->timedSince) learnTime(stream);
-        resetTimeout(stream);
-        stream->timedSince = stream->repeatTime = 0;
-        stream->phase = PhaseOpen;
+        beginStream(connection, acknowledgment, window);
         stream->owesAcknowledgment = 1;
-        notifyStream(connection);
         return;
     }
     if (flags & FlagReset) {
@@ -330,15 +365,16 @@ static void discardTransmission(Connection *connection) {
     connection->transmission = NULL;
 }
 
-int openTransmission(Connection *connection, int isNonblocking) {
+int openTransmission(Connection *connection, int isNonblocking, int isWaiting) {
     Transmission *stream = connection->transmission = kernelAllocate(sizeof *stream);
     if (!stream) return -X51ErrorOutOfMemory;
     if (initializeQueue(&stream->inbound) < 0 || initializeQueue(&stream->outbound) < 0) { discardTransmission(connection); return -X51ErrorOutOfMemory; }
     stream->firstUnacknowledged = stream->nextToSend = stream->highestSent = nextRandomNumber();
     stream->segmentLimit = USUAL_SEGMENT;
     resetTimeout(stream);
-    sendOpening(connection);
-    while (!isNonblocking && stream->phase == PhaseOpening) {
+    stream->phase = isWaiting ? PhaseWaiting : PhaseOpening;
+    if (isWaiting) waitedPort = connection->ownPort; else sendOpening(connection);
+    while (!isNonblocking && stream->phase < PhaseOpen) {
         int status = sleepOn(connection, 1, 0);
         if (status < 0) { discardTransmission(connection); return status; }
     }
@@ -352,7 +388,7 @@ void closeTransmission(Connection *connection) {
     int isFirstTime = !stream->isAbandoned;
     stream->isAbandoned = 1;
     // Broken, never open, or already forgotten: nothing is left to say.
-    if (connection->error || stream->phase == PhaseOpening || !isFirstTime) {
+    if (connection->error || stream->phase < PhaseOpen || !isFirstTime) {
         discardTransmission(connection);
         discardConnection(connection);
         return;
@@ -383,7 +419,7 @@ int writeTransmission(Connection *connection, const uint8_t *bytes, uint32_t cou
     uint32_t written = 0;
     while (written < count) {
         if (connection->error) return written ? (int)written : connection->error;
-        uint32_t portion = stream->phase == PhaseOpening ? 0 : putInQueue(&stream->outbound, bytes + written, count - written);
+        uint32_t portion = stream->phase < PhaseOpen ? 0 : putInQueue(&stream->outbound, bytes + written, count - written);
         written += portion;
         if (portion) { transmit(connection); continue; }
         if (isNonblocking) return written ? (int)written : -X51ErrorWouldBlock;
@@ -396,5 +432,5 @@ int writeTransmission(Connection *connection, const uint8_t *bytes, uint32_t cou
 int transmissionReadiness(const Connection *connection) {
     const Transmission *stream = connection->transmission;
     if (connection->error) return X51_POLL_READ | X51_POLL_WRITE | X51_POLL_HANGUP;
-    return (stream->inbound.count || stream->otherHasFinished ? X51_POLL_READ : 0) | (stream->phase != PhaseOpening && queueSpace(&stream->outbound) ? X51_POLL_WRITE : 0);
+    return (stream->inbound.count || stream->otherHasFinished ? X51_POLL_READ : 0) | (stream->phase >= PhaseOpen && queueSpace(&stream->outbound) ? X51_POLL_WRITE : 0);
 }
