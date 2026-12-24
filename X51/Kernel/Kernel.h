@@ -281,6 +281,8 @@ typedef struct Terminal {
 } Terminal;
 
 extern Terminal consoleTerminal;
+extern int consoleHasKeyboard;      // the board says so: the console is on the display, and the keyboard types at it
+void typeKeyAtConsole(uint32_t usage, uint32_t modifiers);
 void initializeTerminals(void);
 int createTerminal(Terminal **terminal);
 void releaseTerminal(Terminal *terminal);

@@ -91,6 +91,10 @@ static struct X51InputEvent inputEvents[INPUT_QUEUE_LENGTH];
 static uint32_t inputStart, inputCount;
 
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value) {
+    if (consoleHasKeyboard && (kind == X51InputKeyDown || kind == X51InputKeyUp)) {     // no program is there for them
+        if (kind == X51InputKeyDown) typeKeyAtConsole(code, value);
+        return;
+    }
     if (inputCount < INPUT_QUEUE_LENGTH) inputEvents[(inputStart + inputCount++) % INPUT_QUEUE_LENGTH] = (struct X51InputEvent){ kind, code, value, uptimeMilliseconds() };
 }
 void inputWasAdded(void) { notifyStream(inputEvents); }

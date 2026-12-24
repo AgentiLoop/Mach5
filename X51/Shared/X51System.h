@@ -119,6 +119,7 @@ struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
     uint32_t memoryBytes, freeMemoryBytes, processorMegahertz, processCount;    // 0 MHz: not known
     uint32_t videoBytes, freeVideoBytes;
+    uint32_t startHoldMilliseconds;     // how long what was said while starting should stay to be read; 0: nobody looks
 };
 
 enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };

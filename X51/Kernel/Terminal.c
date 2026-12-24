@@ -141,3 +141,43 @@ int controlTerminal(Terminal *terminal, uint32_t operation, UserAddress argument
     default: return -X51ErrorInvalid;
     }
 }
+
+// MARK: - The keyboard, where the console is on the display
+
+int consoleHasKeyboard;
+
+// What a key of a US keyboard types, as terminals send it. (Toolkit.c has the same for programs with windows.)
+void typeKeyAtConsole(uint32_t usage, uint32_t modifiers) {
+    static const char digits[] = "1234567890", shiftedDigits[] = "!@#$%^&*()";
+    static const char marks[] = "-=[]\\\\;'`,./", shiftedMarks[] = "_+{}||:\"~<>?"; // usages 2d ... 38
+    static const char keypad[] = "/*-+\r1234567890.";                            // usages 54 ... 63
+    int isShifted = (modifiers & X51_MODIFIER_SHIFT) != 0;
+    const char *sequence = NULL;
+    char letter = 0;
+    if (modifiers & X51_MODIFIER_COMMAND) return;
+    if (usage >= 0x04 && usage <= 0x1D) {
+        letter = (char)('a' + usage - 0x04);
+        if (modifiers & X51_MODIFIER_CONTROL) letter -= 'a' - 1;
+        else if (isShifted != ((modifiers & X51_MODIFIER_CAPS_LOCK) != 0)) letter -= 'a' - 'A';
+    }
+    else if (usage >= 0x1E && usage <= 0x27) letter = (isShifted ? shiftedDigits : digits)[usage - 0x1E];
+    else if (usage >= 0x2D && usage <= 0x38) letter = (isShifted ? shiftedMarks : marks)[usage - 0x2D];
+    else if (usage >= 0x54 && usage <= 0x63) letter = keypad[usage - 0x54];
+    else switch (usage) {
+    case 0x28: letter = '\r'; break;
+    case 0x29: letter = 0x1B; break;
+    case 0x2A: letter = 0x7F; break;
+    case 0x2B: letter = '\t'; break;
+    case 0x2C: letter = ' '; break;
+    case 0x4A: sequence = "\x1b[H"; break;
+    case 0x4C: sequence = "\x1b[3~"; break;
+    case 0x4D: sequence = "\x1b[F"; break;
+    case 0x4F: sequence = "\x1b[C"; break;
+    case 0x50: sequence = "\x1b[D"; break;
+    case 0x51: sequence = "\x1b[B"; break;
+    case 0x52: sequence = "\x1b[A"; break;
+    default: return;
+    }
+    if (sequence) typeAtTerminal(&consoleTerminal, (const uint8_t *)sequence, (uint32_t)strlen(sequence));
+    else typeAtTerminal(&consoleTerminal, (const uint8_t *)&letter, 1);
+}

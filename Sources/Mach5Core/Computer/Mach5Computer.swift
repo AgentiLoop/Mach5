@@ -82,6 +82,14 @@ public final class Mach5Computer {
         rom.dropFirst(4).starts(with: Array("Mach5 Boot ROM for Arm64".utf8)) ? .arm64 : .powerPC
     }
 
+    /// For somebody who looks at the display while the computer starts: X51 leaves what it says there on the
+    /// glass for so many milliseconds before the desktop, and a key in that time keeps the console alone.
+    /// 0, as it is unless set: the desktop comes at once.
+    public var startHoldMilliseconds: UInt32 {
+        get { keystone.startHoldMilliseconds }
+        set { keystone.startHoldMilliseconds = newValue }
+    }
+
     /// Sets the clock the guest reads; tests use a fixed one so that runs repeat exactly.
     public func setWallClock(_ seconds: @escaping () -> UInt32) { keystone.wallClockSeconds = seconds }
 

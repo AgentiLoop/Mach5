@@ -15,6 +15,8 @@
 #define KEYSTONE_CLOCK_OFFSET       0x18    // how many seconds the wall clock is ahead of universal time, signed
 #define KEYSTONE_POWER              0x1C
 #define KEYSTONE_RANDOM             0x20    // another number each time, which nobody can guess
+#define KEYSTONE_START_HOLD         0x24    // milliseconds for which what is said while starting should stay to be
+                                            // read; 0: nobody looks at the display
 #define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
 #define KEYSTONE_POWER_OFF          0x4F464621u
 #define KEYSTONE_RESTART            0x52534554u

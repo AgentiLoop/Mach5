@@ -18,6 +18,8 @@ int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board h
 void noteTime(uint32_t seconds);
 
 void printByte(uint8_t byte);       // on the serial console; works from the start
+// How long what was said while starting should stay to be read, before the desktop takes the display. 0: nobody looks.
+uint32_t startHoldMilliseconds(void);
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);

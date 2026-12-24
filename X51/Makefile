@@ -22,6 +22,7 @@ RASTER := ../Sources/Mach5Raster
 ifeq ($(BOARD),Mach5)
 KERNEL_BUILD := $(BUILD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0
+BOARD_FLAGS := -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
 BOARD_FOLDER := Mach5
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
@@ -130,6 +131,7 @@ $(KERNEL_BUILD).img: $(KERNEL_BUILD).elf
 	$(LLVM)/llvm-objcopy -O binary $< $@
 $(KERNEL_BUILD).elf: $(KERNEL_OBJECTS) Kernel/$(PROCESSOR)/Kernel.ld
 	$(LINK) $(KERNEL_LINK) -T Kernel/$(PROCESSOR)/Kernel.ld -o $@ $(KERNEL_OBJECTS)
+$(KERNEL_BUILD)/Mach5/Font.o: $(BUILD)/Fonts/Meridian
 $(KERNEL_BUILD)/%.o: Kernel/%.S $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) -IShared -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) -c $< -o $@

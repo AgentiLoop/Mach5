@@ -18,6 +18,8 @@ final class Keystone: RegisterDevice {
     static func secondsAheadOfUniversalTime() -> UInt32 { UInt32(bitPattern: Int32(TimeZone.current.secondsFromGMT())) }
     /// Asked for each time the guest reads the clock.
     var wallClockSeconds: () -> UInt32 = Keystone.localSeconds
+    /// How long the guest should let what it says while it starts be read, in milliseconds. 0: nobody looks.
+    var startHoldMilliseconds: UInt32 = 0
     private(set) var powerOffRequested = false
     var restartRequested = false
 
@@ -38,6 +40,7 @@ final class Keystone: RegisterDevice {
         case 0x14: return wallClockSeconds()
         case 0x18: return Self.secondsAheadOfUniversalTime()
         case 0x20: return .random(in: 0 ... .max)      // the Mac's own generator, fit for keys
+        case 0x24: return startHoldMilliseconds
         default: return 0
         }
     }

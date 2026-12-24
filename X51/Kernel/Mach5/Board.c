@@ -2,6 +2,7 @@
 // the clipboard, Ethernet and the power switch. The same for both of its processors.
 #include "Kernel.h"
 #include "Facet.h"
+#include "Messages.h"
 
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
 
@@ -16,7 +17,11 @@ void noteTime(uint32_t seconds) { (void)seconds; }
 void setWallClock(uint32_t seconds) { (void)seconds; }
 int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *context) { (void)number; (void)handler; (void)context; return -X51ErrorNotSupported; }
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) { (void)tag; (void)values; (void)valueCount; return -X51ErrorNotSupported; }
-void printByte(uint8_t byte) { writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, byte); }
+void printByte(uint8_t byte) {
+    writeBoardRegister(CONSOLE_BASE, CONSOLE_TRANSMIT, byte);
+    showMessage(byte);
+}
+uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 
 // The board's registers and lists hold 32-bit addresses: all of its memory is below 4 GB.
@@ -87,6 +92,7 @@ uint32_t readDisplaySizes(struct X51DisplaySizes *result) {
 }
 
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
+    stopMessages();
     // Off while the parts change: a frame may start between any two of them.
     if (sizeNumber != readBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER)) writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0);
     writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
@@ -342,4 +348,6 @@ void initializeBoard(void) {
     writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
     writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
     writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE | SIGNAL_ETHERNET | SIGNAL_FACET);
+    prepareMessages();
+    startMessages();
 }

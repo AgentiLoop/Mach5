@@ -33,13 +33,15 @@ Mach5 create-card --boot FOLDER --volume FILE --image FILE
 Mach5 window --rom FILE --disk FILE
     Runs in a window, with this Mac's keyboard and mouse.
 Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--interpret]
-          [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE]
+          [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE] [--hold N]
     Runs without a window; the serial console is this terminal. --type types TEXT at the
     console once it asks for something, --until stops when TEXT has been printed.
     One second in, --keys types TEXT on the keyboard and --drag then drags the pointer;
     An open web page, or a question to the network, slows the machine to the speed of the
     clock on the wall.
     --screenshot saves what the display shows at the end as a PNG.
+    --hold makes X51 wait N seconds before the desktop, as in a window, with what it said while
+    it started on the display; a key in that time keeps the console alone.
 """
 
 func createVolume(_ options: inout CommandLineOptions) throws {
@@ -79,10 +81,12 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     let drag = options.value("--drag").map { $0.split(separator: ",").compactMap { Int($0) } }
     if let drag, drag.count != 4 { throw EmulationError.configuration("--drag takes four numbers: from x,y to x,y") }
     let stopText = options.value("--until"), interprets = options.flag("--interpret")
+    let hold = options.value("--hold").flatMap(Double.init) ?? 0
     try options.finish()
     let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: URL(fileURLWithPath: rom))))
     try computer.storage.attach(image: URL(fileURLWithPath: disk))
     computer.compilesBlocks = !interprets
+    computer.startHoldMilliseconds = UInt32(max(0, min(hold, 3600)) * 1000)
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
     _ = NSApplication.shared
     WebPages.attach(to: computer.porthole, remembersVisits: false)

@@ -343,6 +343,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil) throws {
         throw error
     }
     computer.compilesBlocks = true
+    computer.startHoldMilliseconds = 3000   // somebody looks at this one
     computer.chime.onPlay = SoundPlayer().play
     if computer.processorKind == .arm64 { Facet.prepare() }
     computer.causeway.cable = Gateway()
