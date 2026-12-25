@@ -592,7 +592,7 @@ void linkGl(Gl *gl, GlProgram *program) {
         if (side && isCompute) { program->shaders[1] = calloc(1, sizeof(Shader)); if (!program->shaders[1]) { glFail(gl, GL_OUT_OF_MEMORY); return; } continue; }
         if (!shader || !shader->shader || shader->shader->problem) { linkProblem(program, "A shader is missing or was not compiled", ""); return; }
         // The first program that wants it gets what was read; another one has it read again.
-        if (shader->isKept) { program->shaders[side] = readShader(shader->source, shader->type == GL_COMPUTE_SHADER ? ComputeShader : side ? PixelShader : CornerShader, gl->isSecond + gl->isLatest); if (!program->shaders[side]) { glFail(gl, GL_OUT_OF_MEMORY); return; } }
+        if (shader->isKept) { program->shaders[side] = readShader(shader->source, shader->type == GL_COMPUTE_SHADER ? ComputeShader : side ? PixelShader : CornerShader, gl->isDesktop ? 3 : gl->isSecond + gl->isLatest); if (!program->shaders[side]) { glFail(gl, GL_OUT_OF_MEMORY); return; } }
         else { program->shaders[side] = shader->shader; shader->shader = calloc(1, sizeof(Shader)); if (!shader->shader) { glFail(gl, GL_OUT_OF_MEMORY); return; } shader->isKept = 1; }
     }
     Shader *corner = program->shaders[0], *pixel = program->shaders[1];
@@ -605,7 +605,7 @@ void linkGl(Gl *gl, GlProgram *program) {
         int size = field->rows * field->columns * field->count;
         while (from && strcmp(from->name, field->name) != 0) from = from->next;
         if (!from && field->isUsed) { linkProblem(program, "The vertex shader does not declare the varying ", field->name); return; }
-        if (from && (from->kind != field->kind || from->rows != field->rows || from->columns != field->columns || from->count != field->count)) { linkProblem(program, "Types of a varying do not match: ", field->name); return; }
+        if (from && (from->kind != field->kind || from->rows != field->rows || from->columns != field->columns || (from->count != field->count && !(strcmp(field->name, "gl_TexCoord") == 0 && field->count < from->count)))) { linkProblem(program, "Types of a varying do not match: ", field->name); return; }
         for (int index = 0; index < size; index++) { program->sources[field->slot + index] = from ? from->slot + index : -1; program->isFlat[field->slot + index] = field->isFlat || field->kind != KindFloat; }
     }
     if (!findCaptures(program)) return;
@@ -646,6 +646,8 @@ void linkGl(Gl *gl, GlProgram *program) {
         const Shader *shader = program->shaders[side];
         size_t bytes = (size_t)shader->registerCount * sizeof(Word[LANES]);
         program->uniforms[side] = calloc((size_t)shader->uniformWords + 1, sizeof(Word));
+        for (const ShaderStart *start = shader->starts; start && program->uniforms[side]; start = start->next) memcpy(program->uniforms[side] + start->slot, start->words, (size_t)start->count * sizeof(Word));
+        program->stateSeen = 0;
         for (const ShaderField *field = shader->uniforms; field && program->uniforms[side]; field = field->next) if (field->kind == KindSampler && field->binding >= 0) for (int one = 0; one < field->count; one++) program->uniforms[side][field->slot + one].i = field->binding + one;
         program->same[side] = calloc((size_t)shader->sameCount + 1, sizeof(Word));
         program->memory[side] = calloc(1, bytes + 64);

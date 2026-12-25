@@ -97,6 +97,29 @@ final class CompilerTests: XCTestCase {
     /// The same of compute shaders.
     func testProgramsCalculateInSpace() throws { try saysTheSameWithoutFacet("compute") }
 
+    /// Desktop OpenGL: what Apple's draws (Tests/opengl.sh).
+    func testProgramsUseDesktopOpenGL() throws {
+        let tests = Self.project.appendingPathComponent("Tests")
+        let output = try runX51("cd /Home; for how in with without; do ./desktop 2> $how; echo $how $?; export X51_NO_FACET=1; done; cat with without; shutdown", files: [try made("desktop")], seconds: 100)
+        let parts = output.components(separatedBy: "desktop done\n")
+        guard parts.count >= 3 else { return XCTFail(output) }
+        XCTAssertTrue(output.contains("X51, Facet, 2.1 (X51)\nX51, on the processor, 2.1 (X51)\n"), output)
+        XCTAssertTrue(output.contains(" 0 commands not done"), output)
+        for (name, part) in zip(["Facet", "processor"], parts) {
+            let file = folder.appendingPathComponent(name)
+            try (part + "desktop done\n").write(to: file, atomically: true, encoding: .utf8)
+            let compared = try start(tests.appendingPathComponent("opengl.sh").path, ["compare", file.path])
+            XCTAssertEqual(compared.output, "", name)
+            XCTAssertEqual(compared.status, 0)
+        }
+    }
+    /// One of Tests/Compiler, by the cc of this Mac.
+    private func made(_ name: String) throws -> URL {
+        let program = folder.appendingPathComponent(name), result = try start(compiler, ["-o", program.path, Self.project.appendingPathComponent("Tests/Compiler/\(name).c").path])
+        XCTAssertEqual(result.output, "")
+        return program
+    }
+
     private func saysTheSameWithoutFacet(_ name: String) throws {
         let source = Self.project.appendingPathComponent("Tests/Compiler/\(name).c")
         let output = try runX51("cd /Home; cc \(name).c && ./\(name); echo with $?; export X51_NO_FACET=1; ./\(name); echo without $?; shutdown", files: [source])

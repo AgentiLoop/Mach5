@@ -55,6 +55,10 @@ if (!gl) console.log("there is no WebGL here"); else {
         for (let index = 0; index < 1024; index += 4) { const parts = all[index] / whole * 4; if (Math.abs(parts - Math.round(parts)) > 0.1) odd++; } // only samples of the two
         isSo("slopes where triangles meet: " + odd, odd === 0); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     }
+    { // What is flat is what the last corner of a shape says.
+        const four = gl.createBuffer(), order = gl.createBuffer(); program("#version 300 es\nin vec3 place; flat out vec3 c; void main() { c = vec3(gl_VertexID == 0, gl_VertexID == 1, gl_VertexID == 2); gl_Position = vec4(place.xy, 0.0, 1.0); }", "#version 300 es\nprecision highp float; flat in vec3 c; out vec4 o; void main() { o = vec4(c, 1.0); }"); gl.bindBuffer(gl.ARRAY_BUFFER, four); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), gl.STATIC_DRAW); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); same("the first of a strip", pixel(3, 3), [0, 0, 255, 255], 0); same("the second", pixel(13, 13), [0, 0, 0, 255], 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([3, 2, 0, 3, 0, 1]), gl.STATIC_DRAW); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0); same("the first by numbers", pixel(3, 13), [255, 0, 0, 255], 0); same("and the second", pixel(13, 3), [0, 255, 0, 255], 0); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    }
     show("matrices", "void main() { mat3 m = mat3(2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 1.0, 0.0, 1.0); vec3 p = inverse(m) * vec3(1.0, 1.0, 0.5); o = vec4(p.xy, transpose(m)[0][2], 1.0); }", [64, 64, 255, 255], 1);
     show("macros", "#define TWICE(a) ((a) * 2.0)\n#if defined(TWICE) && __VERSION__ == 300\n#define SHARE TWICE(0.2)\n#else\n#define SHARE 0.0\n#endif\nvoid main() { o = vec4(SHARE); }", [102, 102, 102, 102], 1);
     // Uniforms, also in a block.

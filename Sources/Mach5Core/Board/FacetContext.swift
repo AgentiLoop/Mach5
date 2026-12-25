@@ -563,14 +563,15 @@ final class FacetContext {
         return made
     }
 
-    /// The corners in an order Metal knows: it has no fans and no lines that close.
-    private func order(_ command: FacetDrawCommand) -> (buffer: MTLBuffer, offset: Int, count: Int, isLong: Bool)?? {
+    /// The corners in an order Metal knows: it has no fans and no lines that close. And what is flat it takes from the first corner of a
+    /// shape, not from the last: so with `isFlat` they are triangles or lines one by one, turned round until the last is the first.
+    private func order(_ command: FacetDrawCommand, isFlat: Bool) -> (buffer: MTLBuffer, offset: Int, count: Int, isLong: Bool)?? {
         let count = Int(command.count), isFan = command.mode == 6, isLoop = command.mode == 2
         var numbers: [UInt32] = []
         if command.elements != 0 {
             guard let buffer = buffers[command.elements], let size = FacetProgram.byteCount(command.elementType), [0x1401, 0x1403, 0x1405].contains(command.elementType),
                   Int(command.elementOffset) % size == 0, Int(command.elementOffset) + count * size <= buffer.length else { return nil }
-            if size > 1 && !isFan && !isLoop && command.elementOffset & 3 == 0 { return .some((buffer, Int(command.elementOffset), count, size == 4)) }
+            if size > 1 && !isFan && !isLoop && !isFlat && command.elementOffset & 3 == 0 { return .some((buffer, Int(command.elementOffset), count, size == 4)) }
             let from = buffer.contents() + Int(command.elementOffset)
             numbers.reserveCapacity(count)
             for index in 0..<count {
@@ -581,10 +582,26 @@ final class FacetContext {
                 }
             }
         } else {
-            if !isFan && !isLoop { return .some(nil) }
+            if !isFan && !isLoop && !isFlat { return .some(nil) }
             numbers = (0..<UInt32(count)).map { command.first &+ $0 }
         }
-        if isFan || isLoop {
+        if isFlat {
+            var made: [UInt32] = []
+            made.reserveCapacity(numbers.count * 3)
+            for part in numbers.split(separator: 0xFFFF_FFFF, omittingEmptySubsequences: true) {
+                let first = part.startIndex, count = part.count
+                switch command.mode {
+                case 1: for index in stride(from: first, to: first + count - 1, by: 2) { made += [part[index + 1], part[index]] }
+                case 2, 3:
+                    for index in stride(from: first, to: first + count - 1, by: 1) { made += [part[index + 1], part[index]] }
+                    if isLoop && count > 2 { made += [part[first], part[first + count - 1]] }
+                case 4: for index in stride(from: first, to: first + count - 2, by: 3) { made += [part[index + 2], part[index], part[index + 1]] }
+                case 5: for index in stride(from: first, to: first + count - 2, by: 1) { let isOdd = (index - first) & 1; made += [part[index + 2], part[index + isOdd], part[index + 1 - isOdd]] }
+                default: for index in stride(from: first + 1, to: first + count - 1, by: 1) { made += [part[index + 1], part[first], part[index]] }
+                }
+            }
+            numbers = made
+        } else if isFan || isLoop {
             var made: [UInt32] = []
             for part in numbers.split(separator: 0xFFFF_FFFF) {
                 if isFan { if part.count > 2 { for index in part.indices.dropFirst().dropLast() { made += [part.first!, part[index], part[index + 1]] } } }
@@ -632,7 +649,8 @@ final class FacetContext {
                 looked.append((side, index, texture, sampler))
             }
         }
-        guard let ordered = order(command), let pipeline = pipeline(command, program, attributes, targets, samples: samples) else { return false }
+        let isFlat = program.hasFlat && command.mode >= 1
+        guard let ordered = order(command, isFlat: isFlat), let pipeline = pipeline(command, program, attributes, targets, samples: samples) else { return false }
         if let ordered, ordered.count == 0 { return true }
         let hasStencil = command.hasStencil != 0 && command.stencil.name != 0
         guard let depthState = renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), let pass = beginPass(targets), let gpu else { return false }
@@ -660,7 +678,7 @@ final class FacetContext {
             gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture); gpu.keep(one.sampler)
             table.setTexture(one.texture.gpuResourceID, index: one.index); table.setSamplerState(one.sampler.gpuResourceID, index: one.index)
         }
-        let kind: MTLPrimitiveType = [.point, .line, .lineStrip, .lineStrip, .triangle, .triangleStrip, .triangle][Int(command.mode)]
+        let kind: MTLPrimitiveType = [.point, .line, .lineStrip, .lineStrip, .triangle, .triangleStrip, .triangle][isFlat ? command.mode < 4 ? 1 : 4 : Int(command.mode)]
         if let ordered {
             gpu.use(ordered.buffer)
             pass.drawIndexedPrimitives(primitiveType: kind, indexCount: ordered.count, indexType: ordered.isLong ? .uint32 : .uint16, indexBuffer: ordered.buffer.gpuAddress + UInt64(ordered.offset),

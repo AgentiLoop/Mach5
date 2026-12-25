@@ -412,6 +412,8 @@ final class FacetProgram {
     static func layout(_ attribute: FacetAttribute) -> String { attribute.buffer == 0 ? "-" : "\(attribute.type).\(attribute.size).\(attribute.isNormal != 0 ? 1 : 0)\(attribute.isWhole != 0 ? 1 : 0)" }
     static func byteCount(_ type: UInt32) -> Int? { [0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140B: 2][type] }
 
+    /// Something in it is the same all over a shape: what its last corner says.
+    var hasFlat: Bool { isFlat.contains(true) }
     func usesAttribute(_ index: Int) -> Bool { inputs[index].contains { $0 >= 0 } }
 
     func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTL4LibraryFunctionDescriptor? {

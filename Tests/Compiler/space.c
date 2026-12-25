@@ -143,6 +143,14 @@ static void useTextures(void) {
     glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_3D, texture); glBindTexture(GL_TEXTURE_2D, texture); failed("one of another shape", GL_INVALID_OPERATION); glDeleteTextures(1, &texture);
 }
 
+static void useOwnMemory(void) { // corners and indices that are in no buffer
+    static const struct { float x, y; unsigned char color[4]; } all[] = { { 9, 9, { 0 } }, { -1, -1, { 255, 0, 0, 255 } }, { 1, -1, { 255, 0, 0, 255 } }, { -1, 1, { 255, 0, 0, 255 } }, { 1, 1, { 0, 0, 255, 255 } } }; static const unsigned short order[] = { 2, 4, 3 };
+    GLuint program = programOf("in vec2 place; layout(location = 1) in vec4 color; flat out vec4 c; void main() { c = color + vec4(0.0, float(gl_VertexID) * 0.125, 0.0, 0.0); gl_Position = vec4(place, 0.0, 1.0); }", "flat in vec4 c; out vec4 o; void main() { o = c; }", 0, NULL); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof all[0], &all[0].x); glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof all[0], all[0].color);
+    glDrawArrays(GL_TRIANGLES, 1, 3); seen("from memory", 5, 5, 255, 96, 0); seen("not there", 28, 28, 0, 0, 0); glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, order); seen("by numbers in memory", 28, 28, 255, 96, 0);
+    GLuint array; glGenVertexArrays(1, &array); glBindVertexArray(array); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, all); failed("in an array that has a name", GL_INVALID_OPERATION); glBindVertexArray(0); glDeleteVertexArrays(1, &array); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, NULL); glDisableVertexAttribArray(0); glDisableVertexAttribArray(1); glDeleteProgram(program); failed("own memory", 0);
+}
+
 static void useTheRest(void) {
     // What corners give to a buffer, with uniforms from another.
     static const char *const varyings[] = { "sum" };
@@ -177,7 +185,7 @@ static void makeAndForget(void) { // no name lasts longer than its thing, and me
     isSo("nothing is bound", stateOf(GL_TEXTURE_BINDING_2D) + stateOf(GL_ARRAY_BUFFER_BINDING), 0); failed("many things", 0);
 }
 
-static void useAll(void) { drawPlainly(); breakStrips(); useTextures(); useTheRest(); makeAndForget(); }
+static void useAll(void) { drawPlainly(); breakStrips(); useTextures(); useOwnMemory(); useTheRest(); makeAndForget(); }
 
 int main(void) {
 #ifdef USES_ANGLE

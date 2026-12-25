@@ -14,7 +14,7 @@
 
 static int hasLevels(int filter) { return filter >= GL_NEAREST_MIPMAP_NEAREST; }
 
-static Bound boundTo(const Gl *gl, const TextureUse *use, const Word *uniforms) {
+Bound boundTo(const Gl *gl, const TextureUse *use, const Word *uniforms) {
     unsigned unit = uniforms[use->slot].u;
     Bound bound = { 0 };
     if (unit >= UNITS) return bound;
@@ -746,7 +746,7 @@ static void drawLine(const Corner *one, const Corner *other) {
 
 static int sizeOfType(int type) { return type == GL_BYTE || type == GL_UNSIGNED_BYTE ? 1 : type == GL_SHORT || type == GL_UNSIGNED_SHORT || type == GL_HALF_FLOAT ? 2 : 4; }
 
-static void readAttribute(const GlArray *array, size_t number, Word to[4]) {
+void readAttribute(const GlArray *array, size_t number, Word to[4]) {
     int isPacked = array->type == GL_UNSIGNED_INT_2101010 || array->type == GL_INT_2101010, size = sizeOfType(array->type);
     size_t bytes = isPacked ? 4 : (size_t)(size * array->size), stride = array->stride ? (size_t)array->stride : bytes, at = array->offset + number * stride;
     for (int part = 0; part < 4; part++) if (array->isWhole) to[part].i = part == 3; else to[part].f = part == 3;

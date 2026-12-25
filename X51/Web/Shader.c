@@ -35,7 +35,7 @@ typedef struct Macro { const char *name; Tokens text; const char **inputs; int i
 
 typedef struct Structure Structure;
 typedef struct { enum BasicKind kind; int rows, columns, count; const Structure *structure; enum SamplerShape shape; enum HolderKind holds; int isShadow; } Type;      // count: of an array, else 0
-typedef struct { const char *name; Type type; int at, turned, access, isOpen; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it. access: CANNOT_WRITE and CANNOT_READ; isOpen: an array as long as the buffer is
+typedef struct { const char *name; Type type; int at, turned, access, isOpen, isFlat; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it. access: CANNOT_WRITE and CANNOT_READ; isOpen: an array as long as the buffer is
 struct Structure { const char *name; Member *members; int count, size; Structure *next; };
 
 enum TreeKind { TreeNumber, TreeName, TreeCall, TreeIndex, TreeMember, TreeLength, TreeUnary, TreeAfter, TreeBinary, TreeAssign, TreeChoose, TreeComma,
@@ -94,7 +94,7 @@ static struct {
     Loop *loop;
     int depth, nested, discarded, depthStart, isTurned;       // isTurned: matrices in blocks lie row by row, if nothing else is said
     int zero, one, yes;             // values: 0, 1.0, and true
-    int isLatest, memoryPacking, isMemoryTurned;    // isLatest: 3.10; the others: of buffer blocks, if nothing else is said
+    int isDesktop, isLatest, memoryPacking, isMemoryTurned;    // isLatest: 3.10; the others: of buffer blocks, if nothing else is said
 } make;
 
 static void *take(size_t size) { return takeFromPool(&make.words, size); }
@@ -735,7 +735,7 @@ static Manner readManner(void) {
         else if (make.isLatest && strcmp(word, "readonly") == 0) manner.access |= CANNOT_WRITE;
         else if (make.isLatest && strcmp(word, "writeonly") == 0) manner.access |= CANNOT_READ;
         else if (make.isLatest && isAmong(word, "coherent volatile restrict")) {}
-        else if (!isAmong(word, "highp mediump lowp smooth centroid invariant")) break;
+        else if (!isAmong(word, "highp mediump lowp smooth centroid invariant noperspective")) break;
         next();
     }
     return manner;
@@ -760,7 +760,7 @@ static const Structure *readMembers(const char *name, int isMemory) {
             int isOpen = own.count < 0;
             if (isOpen) { own.count = 1; if (!isMemory) fail("an array needs a size", member); }
             structure->members = growList(structure->members, structure->count, sizeof *structure->members);
-            structure->members[structure->count++] = (Member){ member, own, structure->size, manner.turned, manner.access, isOpen };
+            structure->members[structure->count++] = (Member){ member, own, structure->size, manner.turned, manner.access, isOpen, manner.isFlat };
             structure->size += sizeOf(own);
             if (structure->size > SIZE_LIMIT) fail("a structure is too large", name);
         } while (skipMark(','));
@@ -1436,6 +1436,14 @@ static Result callMemory(Tree *tree) {
     return result;
 }
 
+static Result floated(Result from) {
+    if (!isPlain(from.type) || (from.type.kind != KindWhole && from.type.kind != KindUnsigned)) return from;
+    Result made = resultOf(from.type);
+    made.type.kind = KindFloat;
+    for (int index = 0; index < sizeOf(from.type); index++) made.v[index] = converted(from.v[index], from.type.kind, KindFloat);
+    return made;
+}
+
 static Result call(Tree *tree) {
     Result in[32];
     Tree *given[32];
@@ -1453,6 +1461,21 @@ static Result call(Tree *tree) {
         for (const Input *input = function->inputs; input && isRight; input = input->next, index++) isRight = isSameType(input->type, in[index].type);
         if (isRight && (function->body || !found)) found = function;
         if (found && !found->body) found = NULL;
+    }
+    // On the desktop whole numbers become others where those are wanted.
+    for (Function *function = make.functions; make.isDesktop && isKnown && function && !found; function = function->next) {
+        if (function->name != tree->name || !function->body || function->inputCount != count) continue;
+        int index = 0, isRight = 1;
+        for (const Input *input = function->inputs; input && isRight; input = input->next, index++) isRight = isSameType(input->type, in[index].type) || (!input->isOut && input->type.kind == KindFloat && isSameType(input->type, floated(in[index]).type));
+        if (!isRight) continue;
+        found = function;
+        index = 0;
+        for (const Input *input = function->inputs; input; input = input->next, index++) if (input->type.kind == KindFloat) in[index] = floated(in[index]);
+    }
+    if (make.isDesktop && !isKnown && count && !isAmong(tree->name, "texelFetch texelFetchOffset textureSize")) {
+        int hasFloat = in[0].type.kind == KindSampler;
+        for (int index = 0; index < count; index++) hasFloat |= in[index].type.kind == KindFloat;
+        for (int index = 0; index < count && hasFloat; index++) if (in[0].type.kind != KindSampler || sizeOf(in[index].type) == 1) in[index] = floated(in[index]);
     }
     make.line = tree->line;
     if (!isKnown && strcmp(tree->name, "modf") == 0 && count == 2 && in[0].type.kind == KindFloat && isSameType(in[0].type, in[1].type)) { // the only one that also gives something in another way
@@ -1611,6 +1634,7 @@ static Result evaluate(Tree *tree) {
         if (isConstant(asked)) return evaluate(make.values[asked].constant.u ? tree->b : tree->c);
         Result yes = evaluateIf(tree->b, asked), no = evaluateIf(tree->c, isNot(asked));
         if (make.problem) return nothing();
+        if (make.isDesktop && yes.type.kind != no.type.kind) { yes = floated(yes); no = floated(no); }
         if (sizeOf(yes.type) != sizeOf(no.type) || yes.type.kind != no.type.kind) { fail("both sides have to be of one type", "?:"); return nothing(); }
         result = resultOf(yes.type);
         for (int index = 0; index < sizeOf(yes.type); index++) result.v[index] = choose(asked, yes.v[index], no.v[index]);
@@ -2027,6 +2051,35 @@ static void readBlockOfUniforms(int isTurned, int binding) {
     }
 }
 
+// What goes from corners to pixels in a block.
+static void readBlockBetween(const Manner *manner) {
+    Shader *shader = make.shader;
+    const char *title = needName(), *name = NULL;
+    Structure *structure = (Structure *)readMembers(title, 0);
+    structure->name = "";
+    structure->next = make.structures;
+    make.structures = structure;
+    if (make.problem) return;
+    if (token()->kind == WordName) name = needName();
+    if (isMark('[')) { fail("lists of these blocks are not known", title); return; }
+    need(';');
+    if (manner->isIn != shader->isFragment || shader->isCompute) { fail("there can be no block here", title); return; }
+    Type whole = { .kind = KindStruct, .structure = structure };
+    int held = name && manner->isOut ? addVariable(name, whole, NULL)->at : 0;
+    if (name && manner->isIn) addOutside(name, whole, HeldInput, shader->inputWords);
+    for (int index = 0; index < structure->count && !make.problem; index++) {
+        const Member *member = &structure->members[index];
+        char inside[400];
+        if (member->type.kind == KindStruct || member->type.kind == KindSampler || member->type.kind == KindTruth) { fail("it cannot be in this block", member->name); return; }
+        snprintf(inside, sizeof inside, "%.180s.%.180s", title, member->name);
+        if (manner->isIn) {
+            if (!name) addOutside(member->name, member->type, HeldInput, shader->inputWords + member->at);
+            addField(&shader->inputs, inside, member->type, shader->inputWords + member->at, -1, -1, 0, 0, 0)->isFlat = manner->isFlat || member->isFlat;
+        } else addField(&shader->outputs, inside, member->type, shader->outputWords + member->at, -1, -1, name ? held + member->at : addVariable(member->name, member->type, NULL)->at, 0, 0);
+    }
+    if (manner->isIn) shader->inputWords += structure->size; else shader->outputWords += structure->size;
+}
+
 static void readFunction(const char *name, Type type) {
     Function *function = take(sizeof *function);
     Input **end = &function->inputs;
@@ -2077,6 +2130,7 @@ static void readOutside(void) {
     }
     if (manner.isBuffer) { readBlockOfMemory(&manner); return; }
     if (manner.isUniform && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockOfUniforms(manner.turned < 0 ? make.isTurned : manner.turned, manner.binding); return; }
+    if (make.isDesktop && (manner.isIn || manner.isOut) && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockBetween(&manner); return; }
     Type voidOrNot;
     if (!manner.isUniform && token()->kind == WordName && !typeNamed(token()->text, &voidOrNot) && strcmp(token()->text, "struct") != 0 && (tokenAfter(1)->mark == ';' || tokenAfter(1)->mark == ',')) { while (!isMark(';') && token()->kind != WordEnd) next(); need(';'); return; }      // invariant gl_Position;
     Type type = readType();
@@ -2112,6 +2166,18 @@ static void readOutside(void) {
                 (*last)->binding = manner.binding;
                 if (location >= 0) { (*last)->location = location; location += (*last)->count; }
             }
+            if (start && make.isDesktop) {
+                Word *words = takeFromPool(make.pool, (size_t)size * sizeof *words);
+                ShaderStart *first = takeFromPool(make.pool, sizeof *first);
+                if (sizeOf(value.type) != size) { fail("cannot convert between these types", name); return; }
+                for (int index = 0; index < size; index++) {
+                    int one = converted(value.v[index], kindAt(value.type, index), kindAt(own, index));
+                    if (!isConstant(one)) { fail("a uniform can only begin with constants", name); return; }
+                    words[index] = make.values[one].constant;
+                }
+                *first = (ShaderStart){ shader->uniformWords, size, words, shader->starts };
+                shader->starts = first;
+            }
             shader->uniformWords += size;
         } else if (manner.isIn) {
             if (own.kind == KindStruct || own.kind == KindSampler || own.kind == KindTruth) { fail("it cannot come in", name); return; }
@@ -2120,7 +2186,7 @@ static void readOutside(void) {
             shader->inputWords += size;
         } else if (manner.isOut) {
             if (own.kind == KindStruct || own.kind == KindSampler || own.kind == KindTruth) { fail("it cannot go out", name); return; }
-            int at = shader->isFragment ? 4 * (manner.location < 0 ? 0 : manner.location) : shader->outputWords, room = shader->isFragment ? 4 * (own.count ? own.count : 1) : size;
+            int at = shader->isFragment ? (manner.location >= 0 ? 4 * manner.location : make.isDesktop ? shader->outputWords : 0) : shader->outputWords, room = shader->isFragment ? 4 * (own.count ? own.count : 1) : size;
             if (at + room > 4096) { fail("too many outputs", name); return; }
             Variable *variable = addVariable(name, own, NULL);
             ShaderField *field = addField(&shader->outputs, name, own, at, manner.location, -1, variable->at, 0, 0);     // offset: where it is in `now`
@@ -2407,14 +2473,69 @@ static void addPlaces(void) {
 // In 1.00 a pixel's color goes into one of these two, whichever the program names.
 static void addOldOutputs(void) {
     Shader *shader = make.shader;
-    if (!shader->isFragment || shader->isModern) return;
-    int hasMany = 0;
+    if (!shader->isFragment || (shader->isModern && !make.isDesktop)) return;
+    int hasMany = 0, hasAny = !make.isDesktop;
     for (int index = 0; index < make.tokens.count; index++) hasMany |= make.tokens.list[index].kind == WordName && strncmp(make.tokens.list[index].text, "gl_FragData", 11) == 0;
+    for (int index = 0; index < make.tokens.count; index++) hasAny |= make.tokens.list[index].kind == WordName && strncmp(make.tokens.list[index].text, "gl_Frag", 7) == 0 && isAmong(make.tokens.list[index].text, "gl_FragColor gl_FragData");
+    if (!hasAny) return;
     Type type = { .kind = KindFloat, .rows = 4, .columns = 1, .count = hasMany ? 8 : 0 };
     const char *name = hasMany ? "gl_FragData" : "gl_FragColor";
     Variable *variable = addVariable(named(name), type, NULL);
     addField(&shader->outputs, name, type, 0, 0, -1, variable->at, 0, 0);
     shader->outputWords = hasMany ? 32 : 4;
+}
+
+// What old programs of desktop OpenGL find without declaring it. Only what a program names is there; what the declarations name is there too.
+#define MATERIAL "struct gl_MaterialParameters { vec4 emission; vec4 ambient; vec4 diffuse; vec4 specular; float shininess; };"
+#define LIGHT "struct gl_LightSourceParameters { vec4 ambient; vec4 diffuse; vec4 specular; vec4 position; vec4 halfVector; vec3 spotDirection; float spotExponent; float spotCutoff; float spotCosCutoff; float constantAttenuation; float linearAttenuation; float quadraticAttenuation; };"
+static const struct { const char *name, *text; enum { InBoth, InCorners, InPixels } where; } desktop[] = {
+    { "gl_Vertex", "layout(location = 0) in vec4 gl_Vertex;", InCorners }, { "gl_Normal", "layout(location = 2) in vec3 gl_Normal;", InCorners }, { "gl_Color", "layout(location = 3) in vec4 gl_Color;", InCorners }, { "gl_SecondaryColor", "layout(location = 4) in vec4 gl_SecondaryColor;", InCorners }, { "gl_FogCoord", "layout(location = 5) in float gl_FogCoord;", InCorners },
+    { "gl_MultiTexCoord0", "layout(location = 8) in vec4 gl_MultiTexCoord0;", InCorners }, { "gl_MultiTexCoord1", "layout(location = 9) in vec4 gl_MultiTexCoord1;", InCorners }, { "gl_MultiTexCoord2", "layout(location = 10) in vec4 gl_MultiTexCoord2;", InCorners }, { "gl_MultiTexCoord3", "layout(location = 11) in vec4 gl_MultiTexCoord3;", InCorners },
+    { "gl_MultiTexCoord4", "layout(location = 12) in vec4 gl_MultiTexCoord4;", InCorners }, { "gl_MultiTexCoord5", "layout(location = 13) in vec4 gl_MultiTexCoord5;", InCorners }, { "gl_MultiTexCoord6", "layout(location = 14) in vec4 gl_MultiTexCoord6;", InCorners }, { "gl_MultiTexCoord7", "layout(location = 15) in vec4 gl_MultiTexCoord7;", InCorners },
+    { "gl_FrontColor", "out vec4 gl_FrontColor;", InCorners }, { "gl_BackColor", "out vec4 gl_BackColor;", InCorners }, { "gl_FrontSecondaryColor", "out vec4 gl_FrontSecondaryColor;", InCorners }, { "gl_BackSecondaryColor", "out vec4 gl_BackSecondaryColor;", InCorners }, { "gl_TexCoord", "out vec4 gl_TexCoord[8];", InCorners }, { "gl_FogFragCoord", "out float gl_FogFragCoord;", InCorners }, { "gl_ClipVertex", "vec4 gl_ClipVertex;", InCorners },
+    { "gl_FrontColor", "in vec4 gl_FrontColor;", InPixels }, { "gl_FrontSecondaryColor", "in vec4 gl_FrontSecondaryColor;", InPixels }, { "gl_TexCoord", "in vec4 gl_TexCoord[8];", InPixels }, { "gl_FogFragCoord", "in float gl_FogFragCoord;", InPixels },
+    { "gl_ModelViewMatrix", "uniform mat4 gl_ModelViewMatrix;", InBoth }, { "gl_ProjectionMatrix", "uniform mat4 gl_ProjectionMatrix;", InBoth }, { "gl_ModelViewProjectionMatrix", "uniform mat4 gl_ModelViewProjectionMatrix;", InBoth }, { "gl_TextureMatrix", "uniform mat4 gl_TextureMatrix[8];", InBoth }, { "gl_NormalMatrix", "uniform mat3 gl_NormalMatrix;", InBoth }, { "gl_NormalScale", "uniform float gl_NormalScale;", InBoth },
+    { "gl_ModelViewMatrixInverse", "uniform mat4 gl_ModelViewMatrixInverse;", InBoth }, { "gl_ProjectionMatrixInverse", "uniform mat4 gl_ProjectionMatrixInverse;", InBoth }, { "gl_ModelViewProjectionMatrixInverse", "uniform mat4 gl_ModelViewProjectionMatrixInverse;", InBoth },
+    { "gl_ModelViewMatrixTranspose", "uniform mat4 gl_ModelViewMatrixTranspose;", InBoth }, { "gl_ProjectionMatrixTranspose", "uniform mat4 gl_ProjectionMatrixTranspose;", InBoth }, { "gl_ModelViewProjectionMatrixTranspose", "uniform mat4 gl_ModelViewProjectionMatrixTranspose;", InBoth },
+    { "gl_ModelViewMatrixInverseTranspose", "uniform mat4 gl_ModelViewMatrixInverseTranspose;", InBoth }, { "gl_ProjectionMatrixInverseTranspose", "uniform mat4 gl_ProjectionMatrixInverseTranspose;", InBoth }, { "gl_ModelViewProjectionMatrixInverseTranspose", "uniform mat4 gl_ModelViewProjectionMatrixInverseTranspose;", InBoth },
+    { "gl_DepthRange", "uniform struct gl_DepthRangeParameters { float near; float far; float diff; } gl_DepthRange;", InBoth }, { "gl_ClipPlane", "uniform vec4 gl_ClipPlane[6];", InBoth }, { "gl_Point", "uniform struct gl_PointParameters { float size; } gl_Point;", InBoth },
+    { "gl_MaterialParameters", MATERIAL, InBoth }, { "gl_FrontMaterial", "uniform gl_MaterialParameters gl_FrontMaterial;", InBoth }, { "gl_BackMaterial", "uniform gl_MaterialParameters gl_BackMaterial;", InBoth },
+    { "gl_LightSourceParameters", LIGHT, InBoth }, { "gl_LightSource", "uniform gl_LightSourceParameters gl_LightSource[8];", InBoth }, { "gl_LightModel", "uniform struct gl_LightModelParameters { vec4 ambient; } gl_LightModel;", InBoth },
+    { "gl_LightModelProducts", "struct gl_LightModelProducts { vec4 sceneColor; };", InBoth }, { "gl_FrontLightModelProduct", "uniform gl_LightModelProducts gl_FrontLightModelProduct;", InBoth }, { "gl_BackLightModelProduct", "uniform gl_LightModelProducts gl_BackLightModelProduct;", InBoth },
+    { "gl_LightProducts", "struct gl_LightProducts { vec4 ambient; vec4 diffuse; vec4 specular; };", InBoth }, { "gl_FrontLightProduct", "uniform gl_LightProducts gl_FrontLightProduct[8];", InBoth }, { "gl_BackLightProduct", "uniform gl_LightProducts gl_BackLightProduct[8];", InBoth },
+    { "gl_TextureEnvColor", "uniform vec4 gl_TextureEnvColor[4];", InBoth }, { "gl_Fog", "uniform struct gl_FogParameters { vec4 color; float density; float start; float end; float scale; } gl_Fog;", InBoth },
+    { "gl_EyePlaneS", "uniform vec4 gl_EyePlaneS[4];", InBoth }, { "gl_EyePlaneT", "uniform vec4 gl_EyePlaneT[4];", InBoth }, { "gl_EyePlaneR", "uniform vec4 gl_EyePlaneR[4];", InBoth }, { "gl_EyePlaneQ", "uniform vec4 gl_EyePlaneQ[4];", InBoth },
+    { "gl_ObjectPlaneS", "uniform vec4 gl_ObjectPlaneS[4];", InBoth }, { "gl_ObjectPlaneT", "uniform vec4 gl_ObjectPlaneT[4];", InBoth }, { "gl_ObjectPlaneR", "uniform vec4 gl_ObjectPlaneR[4];", InBoth }, { "gl_ObjectPlaneQ", "uniform vec4 gl_ObjectPlaneQ[4];", InBoth },
+    { "gl_MaxLights", "const int gl_MaxLights = 8;", InBoth }, { "gl_MaxClipPlanes", "const int gl_MaxClipPlanes = 6;", InBoth }, { "gl_MaxTextureUnits", "const int gl_MaxTextureUnits = 4;", InBoth }, { "gl_MaxTextureCoords", "const int gl_MaxTextureCoords = 8;", InBoth },
+    { "ftransform", "vec4 ftransform() { return gl_ModelViewProjectionMatrix * gl_Vertex; }", InCorners }
+};
+#define DESKTOP (int)(sizeof desktop / sizeof desktop[0])
+static void addDesktop(void) {
+    char isWanted[DESKTOP] = { 0 };
+    Buffer text = { 0 };
+    Tokens own = make.tokens;
+    #define WANT(list, count, isTheirs) for (int one = 0; one < (count); one++) if ((list)[one].kind == WordName && (strncmp((list)[one].text, "gl_", 3) == 0 || strcmp((list)[one].text, "ftransform") == 0)) for (int index = 0; index < DESKTOP; index++) \
+        if (desktop[index].where != (make.shader->isFragment ? InCorners : InPixels) && strcmp(desktop[index].name, (list)[one].text) == 0 && !((isTheirs) && one && (list)[one - 1].kind == WordName && isAmong((list)[one - 1].text, "vec4 float"))) isWanted[index] = 1     // not what they declare themselves
+    WANT(own.list, own.count, 1);
+    if (!make.shader->isFragment) for (int index = 0; index < DESKTOP; index++) if (strcmp(desktop[index].name, "gl_Point") == 0) isWanted[index] = 1;
+    for (int isMore = 1; isMore;) { // what those need themselves
+        char before[DESKTOP];
+        memcpy(before, isWanted, sizeof before);
+        for (int which = 0; which < DESKTOP; which++) if (before[which]) { Tokens inside = readTokens(desktop[which].text); WANT(inside.list, inside.count, 0); free(inside.list); }
+        isMore = memcmp(before, isWanted, sizeof before) != 0;
+    }
+    for (int index = 0; index < DESKTOP; index++) if (isWanted[index]) addToBuffer(&text, desktop[index].text, strlen(desktop[index].text));
+    if (text.length) {
+        make.tokens = readTokens(text.bytes);
+        make.at = 0;
+        while (!make.problem && token()->kind != WordEnd) readOutside();
+        free(make.tokens.list);
+    }
+    freeBuffer(&text);
+    make.tokens = own;
+    make.at = 0;
+    const Variable *size = variableNamed(named("gl_PointSize")), *point = variableNamed(named("gl_Point"));
+    if (size && point && !make.problem) make.now[size->at] = uniform(point->at, KindFloat);       // as glPointSize says, if the program does not
 }
 
 Shader *readShader(const char *text, enum ShaderKind kind, int isModern) {
@@ -2432,19 +2553,23 @@ Shader *readShader(const char *text, enum ShaderKind kind, int isModern) {
     make.yes = make.active = constant(ALL);
     Tokens all = readTokens(text);
     markInputs(text, &all);
-    int version = all.count > 3 && all.list[0].mark == '#' && strcmp(all.list[1].text, "version") == 0 ? (int)all.list[2].number : 100;
-    if (version != 100 && !(version == 300 && isModern) && !(version == 310 && isModern > 1)) fail("this version of the language is not known", "#version");
+    int version = all.count > 3 && all.list[0].mark == '#' && strcmp(all.list[1].text, "version") == 0 ? (int)all.list[2].number : isModern == 3 ? 110 : 100;
+    make.isDesktop = isModern == 3 && (version == 110 || version == 120 || version == 130 || version == 140 || version == 150 || version == 330);
+    if (version != 100 && !make.isDesktop && !(version == 300 && isModern) && !(version == 310 && isModern > 1)) fail("this version of the language is not known", "#version");
     if (shader->isCompute && version != 310) fail("a compute shader needs version 310 es", "#version");
-    shader->isModern = version >= 300;
+    shader->isModern = version >= 300 || make.isDesktop;
     make.isLatest = version == 310;
-    addMacro("GL_ES", "1");
-    addMacro("__VERSION__", version == 310 ? "310" : version == 300 ? "300" : "100");
-    addMacro("GL_FRAGMENT_PRECISION_HIGH", "1");
+    char number[16];
+    snprintf(number, sizeof number, "%d", version);
+    addMacro("__VERSION__", number);
+    if (!make.isDesktop) { addMacro("GL_ES", "1"); addMacro("GL_FRAGMENT_PRECISION_HIGH", "1"); }
+    else if (shader->isFragment) { addMacro("gl_Color", "gl_FrontColor"); addMacro("gl_SecondaryColor", "gl_FrontSecondaryColor"); }       // as they are called in the other shader
     if (version == 100) { addMacro("GL_OES_standard_derivatives", "1"); addMacro("GL_EXT_frag_depth", "1"); addMacro("GL_EXT_shader_texture_lod", "1"); addMacro("GL_EXT_draw_buffers", "1"); }
     applyMacros(&all, &make.tokens);
     if (make.problem || !make.tokens.count) addToken(&make.tokens, (Token){ .kind = WordEnd, .text = "", .line = make.line });
     addUsual();
     addOldOutputs();
+    if (make.isDesktop && !make.problem) addDesktop();
     while (!make.problem && token()->kind != WordEnd) readOutside();
     if (shader->isCompute && !make.problem) addPlaces();
     make.globals = make.variables;

@@ -1,4 +1,4 @@
-// The small programs of WebGL (GLSL ES 1.00 and 3.00), and those that only calculate (3.10): read by Shader.c, run by ShaderRun.c for
+// The small programs of WebGL (GLSL ES 1.00 and 3.00), those that only calculate (3.10), and of desktop OpenGL (1.10 to 3.30): read by Shader.c, run by ShaderRun.c for
 // many corners or pixels at once.
 #ifndef SHADER_H
 #define SHADER_H
@@ -67,12 +67,15 @@ typedef struct ShaderBlock { const char *name; int size, isUsed, first, binding;
 #define GROUP_LARGEST 1024              // of a group in all, and each way
 typedef struct { const char *name; int binding, size, isWritten; } ShaderStorage;       // a buffer block; size: in bytes, with one of an open array
 
+typedef struct ShaderStart { int slot, count; const Word *words; struct ShaderStart *next; } ShaderStart;       // what a uniform is before anybody sets it
+
 enum ShaderKind { CornerShader, PixelShader, ComputeShader };
 typedef struct Shader {
     Pool pool;
     int isFragment, isCompute, isModern;       // isModern: 3.00 or 3.10
     const char *problem;            // NULL: it can be run
     ShaderField *uniforms, *inputs, *outputs;
+    ShaderStart *starts;
     ShaderBlock *blocks;
     int uniformWords, inputWords, outputWords;
     int *inputRegisters;            // of each input number; -1: it is not used
@@ -94,7 +97,7 @@ typedef struct Shader {
     int textureCount;
 } Shader;
 
-Shader *readShader(const char *text, enum ShaderKind kind, int isModern);      // isModern: 3.00 is known too; 2: and 3.10
+Shader *readShader(const char *text, enum ShaderKind kind, int isModern);      // isModern: 3.00 is known too; 2: and 3.10; 3: and those of desktop OpenGL
 void freeShader(Shader *shader);
 
 // Looks something up for all lanes: `at` has the registers.

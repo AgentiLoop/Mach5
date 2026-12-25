@@ -37,7 +37,7 @@ KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
@@ -187,7 +187,7 @@ $(BUILD)/Space/%.o: Space/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
 	$(CC) $(PROGRAM_FLAGS) -IWeb -IWeb/include -c $< -o $@
 $(BUILD)/Toolkit/Space.o: $(SPACE_OBJECTS)
 	@mkdir -p $(@D)
-	cat Space/include/Space.h Space/include/GLES3/*.h | grep -v '^//' | grep -oE '(gl[A-Z]|create|use|size|show|release)[A-Za-z0-9_]*\(' | tr -d '(' | sort -u > $(BUILD)/Space/Names
+	cat Space/include/Space.h Space/include/GLES3/*.h Space/include/GL/*.h | grep -v '^//' | grep -oE '(glu?[A-Z]|create|use|size|show|release)[A-Za-z0-9_]*\(' | tr -d '(' | sort -u > $(BUILD)/Space/Names
 	$(LLVM)/ld.lld -m $(LINK_FORMAT) -r -o $(BUILD)/Space/All.o $(SPACE_OBJECTS)
 	$(LLVM)/llvm-objcopy --keep-global-symbols=$(BUILD)/Space/Names $(BUILD)/Space/All.o $@
 $(BUILD)/Toolkit/%.o: Toolkit/%.c $(HEADERS)

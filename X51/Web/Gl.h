@@ -50,7 +50,7 @@ typedef struct {
 
 #define LEVELS 15
 typedef struct { int minimum, magnified, wrap[3], compares, compareFunction, base, most; float leastLevel, mostLevel; } Looking;       // how a texture is looked at
-typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; int fixedLevels; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;     // fixedLevels: by texStorage; 0: it may still get others
+typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; int fixedLevels, makesLevels; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;     // fixedLevels: by texStorage; 0: it may still get others
 typedef struct { Thing thing; Plane plane; int format; } GlRenderbuffer;
 typedef struct { Thing thing; Looking looking; } GlSampler;
 
@@ -90,10 +90,11 @@ typedef struct {
     int *isFlat;
     uint32_t card;
     int isRefused;                  // Facet cannot do it
+    uint32_t stateSeen;             // which state of desktop OpenGL its gl_ uniforms are of (../Space/Desktop.c)
 } GlProgram;
 typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlace;
 
-typedef struct { int isOn, size, type, isNormal, isWhole, stride, divisor; size_t offset; GlBuffer *buffer; } GlArray;
+typedef struct { int isOn, size, type, isNormal, isWhole, stride, divisor, isHere; size_t offset; GlBuffer *buffer; } GlArray;      // isHere: it is in no buffer, and offset is an address of the program's own (../Space)
 typedef struct { Thing thing; GlArray arrays[ATTRIBUTES]; GlBuffer *elements; } GlArrays;
 typedef struct { Thing thing; uint32_t passed; int target; } GlQuery;
 typedef struct { GlBuffer *buffer; size_t offset, size; } GlPart;        // size 0: all of it
@@ -118,6 +119,7 @@ typedef struct Gl {
     GlBuffer *arrayBuffer, *packBuffer, *unpackBuffer, *uniformBuffer, *copyRead, *copyWrite, *transformBuffer;
     GlPart uniformBindings[UNIFORM_BINDINGS];
     int isLatest;                   // 3.10 is known: only for programs
+    int isDesktop;                  // it is desktop OpenGL (../Space/Desktop.c)
     GlBuffer *storageBuffer, *indirectBuffer;
     GlPart storageBindings[STORAGE_BINDINGS];
     GlTransform *transform, *ownTransform;
@@ -212,6 +214,8 @@ typedef struct { const GlTexture *texture; const Looking *looking; int last, isR
 void loadBlocks(Gl *gl, GlProgram *program);        // uniforms from buffers
 Bound *boundsFor(const Gl *gl, const GlProgram *program, int side);     // to be freed; NULL: there is no memory
 TextureLook lookIntoTexture;
+Bound boundTo(const Gl *gl, const TextureUse *use, const Word *uniforms);
+void readAttribute(const GlArray *array, size_t number, Word to[4]);
 void computeGl(Gl *gl, const uint32_t counts[3]);   // so many groups of the program in use
 static inline const GlPart *storageOf(const Gl *gl, const Shader *shader, int index) { int binding = shader->storages[index].binding; return binding < STORAGE_BINDINGS ? &gl->storageBindings[binding] : NULL; }
 

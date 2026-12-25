@@ -1,6 +1,7 @@
 // OpenGL ES 3.0 as X51 has it, with the usual names. Space.h says how a program gets a picture to draw in.
 //
-// What is not here, programs cannot use: corners and indices that are not in buffers, programs in a binary form, and
+// Corners and indices may be in buffers or, while no vertex array is bound, in the program's own memory. What is not here:
+// programs in a binary form, and
 // textures whose channels change places (GL_TEXTURE_SWIZZLE).
 #ifndef GLES3_GL3_H
 #define GLES3_GL3_H
@@ -671,7 +672,7 @@ void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length)
 GLboolean glUnmapBuffer(GLenum target);
 void glGetBufferParameteriv(GLenum target, GLenum name, GLint *value);
 
-// MARK: Attributes. What a corner has comes from buffers: `pointer` is a place in the one bound to GL_ARRAY_BUFFER.
+// MARK: Attributes. `pointer` is a place in the buffer bound to GL_ARRAY_BUFFER, or without one an address.
 void glGenVertexArrays(GLsizei count, GLuint *names);
 void glDeleteVertexArrays(GLsizei count, const GLuint *names);
 GLboolean glIsVertexArray(GLuint name);
@@ -830,7 +831,7 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
 void glInvalidateSubFramebuffer(GLenum target, GLsizei count, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height);
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);
 
-// MARK: Drawing. `indices` is a place in the buffer bound to GL_ELEMENT_ARRAY_BUFFER.
+// MARK: Drawing. `indices` is a place in the buffer bound to GL_ELEMENT_ARRAY_BUFFER, or without one an address.
 void glClear(GLbitfield mask);
 void glClearBufferfv(GLenum buffer, GLint which, const GLfloat *values);
 void glClearBufferiv(GLenum buffer, GLint which, const GLint *values);

@@ -7,9 +7,12 @@
 #include "Gl.h"
 #include "Space.h"
 #include "Core.h"
+#include "Desktop.h"
 #include "GLES3/gl31.h"
 
-struct Core { Gl *gl; Node node; Image image; Thing **things; GLuint count, room; uint32_t *shown; };    // the canvas is only its size and its pixels. things: by their names, from 1 on. shown: the pixels of the surface, which have their alpha first in memory, whatever the processor
+#define KINDS (ThingTransform + 1)
+typedef struct { Thing **things; GLuint count, room; } Names;       // from 1 on
+struct Core { Gl *gl; Desktop *desktop; Node node; Image image; Names names[KINDS]; GlTexture *usual[4]; uint32_t *shown; };    // the canvas is only its size and its pixels. usual: the textures without a name. shown: the pixels of the surface, which have their alpha first in memory, whatever the processor
 static Core *core;                  // the one in use
 
 #define SELF(nothing) Gl *gl = core ? core->gl : NULL; if (!gl) return nothing
@@ -29,6 +32,16 @@ int sizeCore(Core *own, int width, int height, uint32_t *pixels) {
     return isRight;
 }
 
+// Where no texture is bound is one without a name.
+static void fillUnits(Core *own) {
+    for (int unit = 0; unit < UNITS; unit++) {
+        if (!own->gl->units[unit].flat) own->gl->units[unit].flat = own->usual[0];
+        if (!own->gl->units[unit].cube) own->gl->units[unit].cube = own->usual[1];
+        if (!own->gl->units[unit].deep) own->gl->units[unit].deep = own->usual[2];
+        if (!own->gl->units[unit].layers) own->gl->units[unit].layers = own->usual[3];
+    }
+}
+
 Core *openCore(unsigned options, int width, int height, uint32_t *pixels) {
     static int isFound;
     if (!isFound) { isFound = 1; useFacet(); }
@@ -40,17 +53,22 @@ Core *openCore(unsigned options, int width, int height, uint32_t *pixels) {
     if (!gl) { free(made); return NULL; }
     gl->breaks = 0;                 // a program has to ask for that
     gl->isLatest = 1;
+    gl->isDesktop = (options & SpaceDesktop) != 0;
     gl->packedKinds = GL_PACKED_S3TC | GL_PACKED_CURVED | GL_PACKED_RGTC;
     gl->hasDepth = (options & SpaceDepth) != 0;
     gl->hasStencil = (options & SpaceStencil) != 0;
     gl->isSmooth = (options & SpaceSmooth) != 0;
     gl->hasAlpha = (options & SpaceSeeThrough) != 0;
     gl->isKept = (options & SpaceKept) != 0;
-    if (!sizeCore(made, width, height, pixels)) { closeCore(made); return NULL; }
+    made->desktop = openDesktop(gl);
+    if (!made->desktop || !sizeCore(made, width, height, pixels)) { closeCore(made); return NULL; }
+    static const int targets[4] = { GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_3D, GL_TEXTURE_2D_ARRAY };
+    for (int index = 0; index < 4; index++) { made->usual[index] = makeGlThing(gl, ThingTexture, 0); if (!made->usual[index]) { closeCore(made); return NULL; } made->usual[index]->target = targets[index]; }
+    fillUnits(made);
     return made;
 }
 
-void useCore(Core *own) { core = own; }
+void useCore(Core *own) { core = own; useDesktop(own ? own->desktop : NULL); }
 void showCore(Core *own) {
     const Bitmap *bitmap = &own->image.bitmap;
     size_t count = (size_t)bitmap->width * (size_t)bitmap->height;
@@ -60,31 +78,43 @@ void showCore(Core *own) {
 }
 void closeCore(Core *own) {
     if (core == own) core = NULL;
+    closeDesktop(own->desktop);
     freeGl(own->gl);
     free(own->image.bitmap.pixels);
-    free(own->things);
+    for (int kind = 0; kind < KINDS; kind++) free(own->names[kind].things);
     free(own);
 }
 
 // MARK: - Names
 
-static void *thingNamed(GLuint name, enum ThingKind kind) { return name && name < core->count && core->things[name] && core->things[name]->kind == kind ? core->things[name] : NULL; }
-static GLuint nameOfThing(const void *thing) { for (GLuint name = 1; thing && name < core->count; name++) if (core->things[name] == thing) return name; return 0; }
-
-static GLuint makeNamed(enum ThingKind kind, int type) {
-    if (core->count == core->room) {
-        GLuint room = core->room ? core->room * 2 : 64;
-        Thing **grown = realloc(core->things, room * sizeof *grown);
-        if (!grown) { glFail(core->gl, GL_OUT_OF_MEMORY); return 0; }
-        core->things = grown;
-        core->room = room;
-    }
-    if (!core->count) core->things[core->count++] = NULL;      // 0 is no name
-    Thing *thing = makeGlThing(core->gl, kind, type);
-    if (!thing) return 0;
-    core->things[core->count] = thing;
-    return core->count++;
+// Each kind has names of its own, only shaders and programs have them together.
+static Names *namesOf(enum ThingKind kind) { return &core->names[kind == ThingProgram ? ThingShader : kind]; }
+static void *thingNamed(GLuint name, enum ThingKind kind) { const Names *names = namesOf(kind); return name && name < names->count && names->things[name] && names->things[name]->kind == kind ? names->things[name] : NULL; }
+static GLuint nameOfThing(const void *thing) {
+    const Names *names = thing ? namesOf(((const Thing *)thing)->kind) : NULL;
+    for (GLuint name = 1; names && name < names->count; name++) if (names->things[name] == thing) return name;
+    return 0;
 }
+
+#define NAMES_MOST (1u << 20)
+static void *makeThing(GLuint name, enum ThingKind kind, int type) { // with that name, which nothing has; NULL: there is no memory
+    Names *names = namesOf(kind);
+    if (name >= names->room) {
+        GLuint room = names->room ? names->room * 2 : 64;
+        while (room <= name) room *= 2;
+        Thing **grown = name < NAMES_MOST ? realloc(names->things, room * sizeof *grown) : NULL;
+        if (!grown) { glFail(core->gl, GL_OUT_OF_MEMORY); return NULL; }
+        memset(grown + names->room, 0, (room - names->room) * sizeof *grown);
+        names->things = grown;
+        names->room = room;
+    }
+    Thing *thing = makeGlThing(core->gl, kind, type);
+    if (!thing) return NULL;
+    names->things[name] = thing;
+    if (name >= names->count) names->count = name + 1;
+    return thing;
+}
+static GLuint makeNamed(enum ThingKind kind, int type) { GLuint name = namesOf(kind)->count ? namesOf(kind)->count : 1; return makeThing(name, kind, type) ? name : 0; }
 static void makeSeveral(GLsizei count, GLuint *names, enum ThingKind kind) {
     SELF();
     if (count < 0) FAIL(GL_INVALID_VALUE);
@@ -126,11 +156,12 @@ static void endNamed(GLuint name, enum ThingKind kind) {
     if (!thing) return;
     if (kind == ThingTransform && ((const GlTransform *)thing)->isActive) FAIL(GL_INVALID_OPERATION);
     if ((kind == ThingProgram || kind == ThingShader) && isNeeded(gl, thing)) { thing->isGone = 1; return; }      // these keep their names, too, until nobody needs them
-    core->things[name] = NULL;
+    namesOf(kind)->things[name] = NULL;
     takeOut(gl->drawn, thing);
     takeOut(gl->read, thing);
-    if (isNeeded(gl, thing)) { unbindGlThing(gl, thing); return; }
+    if (isNeeded(gl, thing)) { unbindGlThing(gl, thing); if (kind == ThingTexture) fillUnits(core); return; }
     endGlThing(gl, thing);
+    if (kind == ThingTexture) fillUnits(core);
     if (kind == ThingShader) { free(((GlShader *)thing)->source); freeShader(((GlShader *)thing)->shader); }
     if (kind == ThingProgram) emptyPool(&((GlProgram *)thing)->pool);
     Thing **link = &gl->things;
@@ -140,8 +171,9 @@ static void endNamed(GLuint name, enum ThingKind kind) {
 }
 // Those that were only waiting for that; programs first, which may be the last to need a shader.
 static void endUnneeded(void) {
-    for (int isShader = 0; isShader < 2; isShader++) for (GLuint name = 1; name < core->count; name++) {
-        const Thing *thing = core->things[name];
+    const Names *names = namesOf(ThingShader);
+    for (int isShader = 0; isShader < 2; isShader++) for (GLuint name = 1; name < names->count; name++) {
+        const Thing *thing = names->things[name];
         if (thing && thing->isGone && thing->kind == (isShader ? ThingShader : ThingProgram)) endNamed(name, thing->kind);
     }
 }
@@ -166,6 +198,9 @@ NAMES(TransformFeedbacks, TransformFeedback, ThingTransform)
 // To bind it: 0 is nothing; a name that is none is a mistake.
 #define FIND(type, thing, name, kind) type *thing = thingNamed(name, kind); if (name && !thing) FAIL(GL_INVALID_OPERATION)
 
+// The same of what a program may name as it likes.
+#define FIND_OR_MAKE(type, thing, name, kind) type *thing = thingNamed(name, kind); if (name && !thing && !(thing = makeThing(name, kind, 0))) return
+
 // How texts go to a program.
 static void say(const char *text, GLsizei room, GLsizei *length, GLchar *to) {
     GLsizei count = text ? (GLsizei)strlen(text) : 0;
@@ -187,8 +222,8 @@ const GLubyte *glGetString(GLenum name) {
     switch (name) {
     case GL_VENDOR: return (const GLubyte *)"X51";
     case GL_RENDERER: return (const GLubyte *)(!hasCard() ? "X51, on the processor" : cardHost->isDirect ? "X51, VideoCore VII" : "X51, Facet");
-    case GL_VERSION: return (const GLubyte *)"OpenGL ES 3.0 (X51)";
-    case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 3.00 (X51)";
+    case GL_VERSION: return (const GLubyte *)(gl->isDesktop ? "2.1 (X51)" : "OpenGL ES 3.0 (X51)");
+    case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)(gl->isDesktop ? "3.30 (X51)" : "OpenGL ES GLSL ES 3.00 (X51)");
     case GL_EXTENSIONS: if (!all[0]) for (size_t index = 0; index < EXTENSIONS; index++) { if (index) strcat(all, " "); strcat(all, extensions[index]); } return (const GLubyte *)all;
     default: glFail(gl, GL_INVALID_ENUM); return NULL;
     }
@@ -199,7 +234,7 @@ const GLubyte *glGetStringi(GLenum name, GLuint index) {
     return (const GLubyte *)extensions[index];
 }
 
-#define MOST_NUMBERS 12
+#define MOST_NUMBERS 16
 static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it is not known
     int limit;
     const int *turned = switchFor(gl, (int)what);
@@ -207,6 +242,8 @@ static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it
     #define ONE(value) to[0] = (double)(value); return 1
     #define NAME(thing) to[0] = nameOfThing(thing); return 1
     #define SEVERAL(from, count) for (int index = 0; index < (count); index++) to[index] = (double)(from)[index]; return count
+    int count = desktopState((int)what, to);
+    if (count) return count;
     if (glLimit((int)what, &limit)) { ONE(limit); }
     if (turned) { ONE(*turned != 0); }
     if (what >= GL_DRAW_BUFFER0 && what < GL_DRAW_BUFFER0 + COLORS) {
@@ -214,8 +251,8 @@ static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it
         ONE(gl->drawn ? own < 0 ? 0 : GL_COLOR_ATTACHMENT0 + own : !which && gl->ownDraw ? GL_BACK : 0);
     }
     switch (what) {
-    case GL_MAJOR_VERSION: ONE(3);
-    case GL_MINOR_VERSION: ONE(0);
+    case GL_MAJOR_VERSION: ONE(gl->isDesktop ? 2 : 3);
+    case GL_MINOR_VERSION: ONE(gl->isDesktop);
     case GL_NUM_EXTENSIONS: ONE(EXTENSIONS);
     case GL_SHADER_COMPILER: case GL_DITHER: ONE(1);
     case GL_SAMPLE_COVERAGE: ONE(0);
@@ -310,7 +347,7 @@ static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it
     case GL_TEXTURE_BINDING_2D_ARRAY: NAME(gl->units[gl->unit].layers);
     case GL_TEXTURE_BINDING_CUBE_MAP: NAME(gl->units[gl->unit].cube);
     case GL_SAMPLER_BINDING: NAME(gl->units[gl->unit].sampler);
-    default: return 0;
+    default: if (!isDesktopSwitch((int)what)) return 0; ONE(isDesktopOn((int)what));
     }
 }
 #define TELL(Type, type, change) void glGet##Type##v(GLenum name, type *values) { \
@@ -324,6 +361,9 @@ TELL(Integer, GLint, (int64_t)floor(value + 0.5))
 TELL(Integer64, GLint64, floor(value + 0.5))
 TELL(Float, GLfloat, value)
 TELL(Boolean, GLboolean, value != 0)
+typedef double GLdouble;
+void glGetDoublev(GLenum name, GLdouble *values);
+TELL(Double, GLdouble, value)
 void glGetInteger64i_v(GLenum name, GLuint index, GLint64 *values) {
     SELF();
     if (name == GL_MAX_COMPUTE_WORK_GROUP_COUNT || name == GL_MAX_COMPUTE_WORK_GROUP_SIZE) { if (index > 2) FAIL(GL_INVALID_VALUE); *values = name == GL_MAX_COMPUTE_WORK_GROUP_COUNT ? 65535 : GROUP_LARGEST; return; }
@@ -336,44 +376,66 @@ void glGetInteger64i_v(GLenum name, GLuint index, GLint64 *values) {
 }
 void glGetIntegeri_v(GLenum name, GLuint index, GLint *values) { GLint64 value = *values; glGetInteger64i_v(name, index, &value); *values = (GLint)value; }
 
+static void turn(GLenum what, int isOn);
+static void play_turn(const Word *words) { turn((GLenum)words[0].u, (int)words[1].i); }
 static void turn(GLenum what, int isOn) {
     SELF();
+    NOTE(play_turn, { .u = what }, { .i = isOn });
     int *place = switchFor(gl, (int)what);
     if (place) *place = isOn;
     else if (what == GL_PRIMITIVE_RESTART_FIXED_INDEX) gl->breaks = isOn;
-    else if (what != GL_SAMPLE_COVERAGE && what != GL_DITHER) FAIL(GL_INVALID_ENUM);
+    else if (what != GL_SAMPLE_COVERAGE && what != GL_DITHER && !turnDesktop((int)what, isOn)) FAIL(GL_INVALID_ENUM);
 }
 void glEnable(GLenum what) { turn(what, 1); }
 void glDisable(GLenum what) { turn(what, 0); }
-GLboolean glIsEnabled(GLenum what) { SELF(0); const int *place = switchFor(gl, (int)what); return place ? *place != 0 : what == GL_PRIMITIVE_RESTART_FIXED_INDEX && gl->breaks; }
+GLboolean glIsEnabled(GLenum what) { SELF(0); const int *place = switchFor(gl, (int)what); return place ? *place != 0 : (what == GL_PRIMITIVE_RESTART_FIXED_INDEX && gl->breaks) || isDesktopOn((int)what); }
 void glHint(GLenum target, GLenum mode) { (void)target; (void)mode; }
 void glFlush(void) {}
 void glFinish(void) {}              // whoever looks at something waits for it by himself
-void glCullFace(GLenum mode) { SELF(); if (mode != GL_FRONT && mode != GL_BACK && mode != GL_FRONT_AND_BACK) FAIL(GL_INVALID_ENUM); gl->culled = (int)mode; }
-void glFrontFace(GLenum mode) { SELF(); if (mode != GL_CW && mode != GL_CCW) FAIL(GL_INVALID_ENUM); gl->front = (int)mode; }
-void glDepthFunc(GLenum function) { SELF(); if (function < GL_NEVER || function > GL_ALWAYS) FAIL(GL_INVALID_ENUM); gl->depthFunction = (int)function; }
-void glDepthMask(GLboolean writes) { SELF(); gl->writesDepth = writes != 0; }
-void glDepthRangef(GLfloat near, GLfloat far) { SELF(); gl->depthRange[0] = mostOf(0, leastOf(1, near)); gl->depthRange[1] = mostOf(0, leastOf(1, far)); }
-void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) { SELF(); gl->colorMask = (red != 0) | (green != 0) << 1 | (blue != 0) << 2 | (alpha != 0) << 3; }
-void glClearColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { SELF(); const float four[4] = { red, green, blue, alpha }; memcpy(gl->clearColor, four, sizeof four); }
-void glClearDepthf(GLfloat depth) { SELF(); gl->clearDepth = mostOf(0, leastOf(1, depth)); }
-void glClearStencil(GLint stencil) { SELF(); gl->clearStencil = stencil; }
-void glBlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { SELF(); const float four[4] = { red, green, blue, alpha }; memcpy(gl->blendColor, four, sizeof four); }
-void glBlendEquationSeparate(GLenum colors, GLenum alpha) { SELF(); gl->blendEquation[0] = (int)colors; gl->blendEquation[1] = (int)alpha; }
+static void play_glCullFace(const Word *words) { glCullFace((GLenum)words[0].u); }
+void glCullFace(GLenum mode) { SELF(); NOTE(play_glCullFace, { .u = mode }); if (mode != GL_FRONT && mode != GL_BACK && mode != GL_FRONT_AND_BACK) FAIL(GL_INVALID_ENUM); gl->culled = (int)mode; }
+static void play_glFrontFace(const Word *words) { glFrontFace((GLenum)words[0].u); }
+void glFrontFace(GLenum mode) { SELF(); NOTE(play_glFrontFace, { .u = mode }); if (mode != GL_CW && mode != GL_CCW) FAIL(GL_INVALID_ENUM); gl->front = (int)mode; }
+static void play_glDepthFunc(const Word *words) { glDepthFunc((GLenum)words[0].u); }
+void glDepthFunc(GLenum function) { SELF(); NOTE(play_glDepthFunc, { .u = function }); if (function < GL_NEVER || function > GL_ALWAYS) FAIL(GL_INVALID_ENUM); gl->depthFunction = (int)function; }
+static void play_glDepthMask(const Word *words) { glDepthMask((GLboolean)words[0].u); }
+void glDepthMask(GLboolean writes) { SELF(); NOTE(play_glDepthMask, { .u = writes }); gl->writesDepth = writes != 0; }
+static void play_glDepthRangef(const Word *words) { glDepthRangef((GLfloat)words[0].f, (GLfloat)words[1].f); }
+void glDepthRangef(GLfloat near, GLfloat far) { SELF(); NOTE(play_glDepthRangef, { .f = near }, { .f = far }); gl->depthRange[0] = mostOf(0, leastOf(1, near)); gl->depthRange[1] = mostOf(0, leastOf(1, far)); }
+static void play_glColorMask(const Word *words) { glColorMask((GLboolean)words[0].u, (GLboolean)words[1].u, (GLboolean)words[2].u, (GLboolean)words[3].u); }
+void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) { SELF(); NOTE(play_glColorMask, { .u = red }, { .u = green }, { .u = blue }, { .u = alpha }); gl->colorMask = (red != 0) | (green != 0) << 1 | (blue != 0) << 2 | (alpha != 0) << 3; }
+static void play_glClearColor(const Word *words) { glClearColor((GLfloat)words[0].f, (GLfloat)words[1].f, (GLfloat)words[2].f, (GLfloat)words[3].f); }
+void glClearColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { SELF(); NOTE(play_glClearColor, { .f = red }, { .f = green }, { .f = blue }, { .f = alpha }); const float four[4] = { red, green, blue, alpha }; memcpy(gl->clearColor, four, sizeof four); }
+static void play_glClearDepthf(const Word *words) { glClearDepthf((GLfloat)words[0].f); }
+void glClearDepthf(GLfloat depth) { SELF(); NOTE(play_glClearDepthf, { .f = depth }); gl->clearDepth = mostOf(0, leastOf(1, depth)); }
+static void play_glClearStencil(const Word *words) { glClearStencil((GLint)words[0].i); }
+void glClearStencil(GLint stencil) { SELF(); NOTE(play_glClearStencil, { .i = stencil }); gl->clearStencil = stencil; }
+static void play_glBlendColor(const Word *words) { glBlendColor((GLfloat)words[0].f, (GLfloat)words[1].f, (GLfloat)words[2].f, (GLfloat)words[3].f); }
+void glBlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { SELF(); NOTE(play_glBlendColor, { .f = red }, { .f = green }, { .f = blue }, { .f = alpha }); const float four[4] = { red, green, blue, alpha }; memcpy(gl->blendColor, four, sizeof four); }
+static void play_glBlendEquationSeparate(const Word *words) { glBlendEquationSeparate((GLenum)words[0].u, (GLenum)words[1].u); }
+void glBlendEquationSeparate(GLenum colors, GLenum alpha) { SELF(); NOTE(play_glBlendEquationSeparate, { .u = colors }, { .u = alpha }); gl->blendEquation[0] = (int)colors; gl->blendEquation[1] = (int)alpha; }
 void glBlendEquation(GLenum mode) { glBlendEquationSeparate(mode, mode); }
-void glBlendFuncSeparate(GLenum sourceColors, GLenum destinationColors, GLenum sourceAlpha, GLenum destinationAlpha) { SELF(); gl->blendFrom[0] = (int)sourceColors; gl->blendTo[0] = (int)destinationColors; gl->blendFrom[1] = (int)sourceAlpha; gl->blendTo[1] = (int)destinationAlpha; }
+static void play_glBlendFuncSeparate(const Word *words) { glBlendFuncSeparate((GLenum)words[0].u, (GLenum)words[1].u, (GLenum)words[2].u, (GLenum)words[3].u); }
+void glBlendFuncSeparate(GLenum sourceColors, GLenum destinationColors, GLenum sourceAlpha, GLenum destinationAlpha) { SELF(); NOTE(play_glBlendFuncSeparate, { .u = sourceColors }, { .u = destinationColors }, { .u = sourceAlpha }, { .u = destinationAlpha }); gl->blendFrom[0] = (int)sourceColors; gl->blendTo[0] = (int)destinationColors; gl->blendFrom[1] = (int)sourceAlpha; gl->blendTo[1] = (int)destinationAlpha; }
 void glBlendFunc(GLenum source, GLenum destination) { glBlendFuncSeparate(source, destination, source, destination); }
-void glPolygonOffset(GLfloat factor, GLfloat units) { SELF(); gl->offsetFactor = factor; gl->offsetUnits = units; }
-void glLineWidth(GLfloat width) { SELF(); if (!(width > 0)) FAIL(GL_INVALID_VALUE); gl->lineWidth = width; }
+static void play_glPolygonOffset(const Word *words) { glPolygonOffset((GLfloat)words[0].f, (GLfloat)words[1].f); }
+void glPolygonOffset(GLfloat factor, GLfloat units) { SELF(); NOTE(play_glPolygonOffset, { .f = factor }, { .f = units }); gl->offsetFactor = factor; gl->offsetUnits = units; }
+static void play_glLineWidth(const Word *words) { glLineWidth((GLfloat)words[0].f); }
+void glLineWidth(GLfloat width) { SELF(); NOTE(play_glLineWidth, { .f = width }); if (!(width > 0)) FAIL(GL_INVALID_VALUE); gl->lineWidth = width; }
 void glSampleCoverage(GLfloat value, GLboolean invert) { (void)value; (void)invert; }
 static void setArea(int *to, GLint x, GLint y, GLsizei width, GLsizei height) { SELF(); if (width < 0 || height < 0) FAIL(GL_INVALID_VALUE); to[0] = x; to[1] = y; to[2] = width > 16384 ? 16384 : width; to[3] = height > 16384 ? 16384 : height; }
-void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) { SELF(); setArea(gl->viewport, x, y, width, height); }
-void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) { SELF(); setArea(gl->scissor, x, y, width, height); }
+static void play_glViewport(const Word *words) { glViewport((GLint)words[0].i, (GLint)words[1].i, (GLsizei)words[2].i, (GLsizei)words[3].i); }
+void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) { SELF(); NOTE(play_glViewport, { .i = x }, { .i = y }, { .i = width }, { .i = height }); setArea(gl->viewport, x, y, width, height); }
+static void play_glScissor(const Word *words) { glScissor((GLint)words[0].i, (GLint)words[1].i, (GLsizei)words[2].i, (GLsizei)words[3].i); }
+void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) { SELF(); NOTE(play_glScissor, { .i = x }, { .i = y }, { .i = width }, { .i = height }); setArea(gl->scissor, x, y, width, height); }
 
 #define EACH_SIDE(side) SELF(); if (side != GL_FRONT && side != GL_BACK && side != GL_FRONT_AND_BACK) FAIL(GL_INVALID_ENUM); for (int back = 0; back < 2; back++) if (side == GL_FRONT_AND_BACK || (side == GL_BACK) == back)
-void glStencilFuncSeparate(GLenum side, GLenum function, GLint reference, GLuint mask) { EACH_SIDE(side) { Stencil *own = &gl->stencil[back]; own->function = (int)function; own->reference = reference; own->reads = (int)mask; } }
-void glStencilMaskSeparate(GLenum side, GLuint mask) { EACH_SIDE(side) gl->stencil[back].writes = (int)mask; }
-void glStencilOpSeparate(GLenum side, GLenum fails, GLenum depthFails, GLenum passes) { EACH_SIDE(side) { Stencil *own = &gl->stencil[back]; own->fails = (int)fails; own->depthFails = (int)depthFails; own->passes = (int)passes; } }
+static void play_glStencilFuncSeparate(const Word *words) { glStencilFuncSeparate((GLenum)words[0].u, (GLenum)words[1].u, (GLint)words[2].i, (GLuint)words[3].u); }
+void glStencilFuncSeparate(GLenum side, GLenum function, GLint reference, GLuint mask) { NOTE(play_glStencilFuncSeparate, { .u = side }, { .u = function }, { .i = reference }, { .u = mask }); EACH_SIDE(side) { Stencil *own = &gl->stencil[back]; own->function = (int)function; own->reference = reference; own->reads = (int)mask; } }
+static void play_glStencilMaskSeparate(const Word *words) { glStencilMaskSeparate((GLenum)words[0].u, (GLuint)words[1].u); }
+void glStencilMaskSeparate(GLenum side, GLuint mask) { NOTE(play_glStencilMaskSeparate, { .u = side }, { .u = mask }); EACH_SIDE(side) gl->stencil[back].writes = (int)mask; }
+static void play_glStencilOpSeparate(const Word *words) { glStencilOpSeparate((GLenum)words[0].u, (GLenum)words[1].u, (GLenum)words[2].u, (GLenum)words[3].u); }
+void glStencilOpSeparate(GLenum side, GLenum fails, GLenum depthFails, GLenum passes) { NOTE(play_glStencilOpSeparate, { .u = side }, { .u = fails }, { .u = depthFails }, { .u = passes }); EACH_SIDE(side) { Stencil *own = &gl->stencil[back]; own->fails = (int)fails; own->depthFails = (int)depthFails; own->passes = (int)passes; } }
 void glStencilFunc(GLenum function, GLint reference, GLuint mask) { glStencilFuncSeparate(GL_FRONT_AND_BACK, function, reference, mask); }
 void glStencilMask(GLuint mask) { glStencilMaskSeparate(GL_FRONT_AND_BACK, mask); }
 void glStencilOp(GLenum fails, GLenum depthFails, GLenum passes) { glStencilOpSeparate(GL_FRONT_AND_BACK, fails, depthFails, passes); }
@@ -400,14 +462,14 @@ void glPixelStorei(GLenum name, GLint value) {
 
 // MARK: - Buffers
 
-void glBindBuffer(GLenum target, GLuint name) { SELF(); GlBuffer **place = bufferFor(gl, (int)target); if (!place) FAIL(GL_INVALID_ENUM); FIND(GlBuffer, buffer, name, ThingBuffer); *place = buffer; }
+void glBindBuffer(GLenum target, GLuint name) { SELF(); GlBuffer **place = bufferFor(gl, (int)target); if (!place) FAIL(GL_INVALID_ENUM); FIND_OR_MAKE(GlBuffer, buffer, name, ThingBuffer); *place = buffer; }
 static void bindPart(GLenum target, GLuint index, GLuint name, GLintptr offset, GLsizeiptr size, int isPart) {
     SELF();
     int isTransform = target == GL_TRANSFORM_FEEDBACK_BUFFER, isStorage = target == GL_SHADER_STORAGE_BUFFER;
     if (!isTransform && !isStorage && target != GL_UNIFORM_BUFFER) FAIL(GL_INVALID_ENUM);
     if (index >= (isTransform ? CAPTURES : isStorage ? STORAGE_BINDINGS : UNIFORM_BINDINGS) || (name && isPart && (offset < 0 || size <= 0 || ((isTransform || isStorage) && (offset % 4 || size % 4))))) FAIL(GL_INVALID_VALUE);
     if (isTransform && gl->transform->isActive) FAIL(GL_INVALID_OPERATION);
-    FIND(GlBuffer, buffer, name, ThingBuffer);
+    FIND_OR_MAKE(GlBuffer, buffer, name, ThingBuffer);
     if (isTransform) gl->transformBuffer = buffer; else if (isStorage) gl->storageBuffer = buffer; else gl->uniformBuffer = buffer;
     *(isTransform ? &gl->transform->parts[index] : isStorage ? &gl->storageBindings[index] : &gl->uniformBindings[index]) = (GlPart){ buffer, (size_t)offset, (size_t)size };
 }
@@ -479,16 +541,17 @@ static void pointAttribute(GLuint index, GLint size, GLenum type, int isNormal, 
     int isPacked = type == GL_INT_2_10_10_10_REV || type == GL_UNSIGNED_INT_2_10_10_10_REV;
     if (index >= ATTRIBUTES || size < 1 || size > 4 || stride < 0) FAIL(GL_INVALID_VALUE);
     if (!(type >= GL_BYTE && type <= (isWhole ? GL_UNSIGNED_INT : GL_FLOAT)) && (isWhole || (type != GL_HALF_FLOAT && !isPacked))) FAIL(GL_INVALID_ENUM);
-    if ((isPacked && size != 4) || (!gl->arrayBuffer && pointer)) FAIL(GL_INVALID_OPERATION);      // corners have to be in a buffer
+    if ((isPacked && size != 4) || (!gl->arrayBuffer && pointer && gl->arrays != gl->ownArrays && !gl->isDesktop)) FAIL(GL_INVALID_OPERATION);      // only without an array of its own they may be in a program's memory
     GlArray *array = &gl->arrays->arrays[index];
     array->size = size; array->type = (int)type; array->stride = stride; array->isWhole = isWhole; array->isNormal = isNormal;
     array->offset = (size_t)(uintptr_t)pointer;
     array->buffer = gl->arrayBuffer;
+    array->isHere = !gl->arrayBuffer && pointer;
 }
 void glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer) { pointAttribute(index, size, type, normalized != 0, 0, stride, pointer); }
 void glVertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer) { pointAttribute(index, size, type, 0, 1, stride, pointer); }
 void glVertexAttribDivisor(GLuint index, GLuint divisor) { SELF(); if (index >= ATTRIBUTES || divisor > 0x7FFFFFFF) FAIL(GL_INVALID_VALUE); gl->arrays->arrays[index].divisor = (int)divisor; }
-static void fixAttribute(GLuint index, Word x, Word y, Word z, Word w, enum BasicKind kind) { SELF(); if (index >= ATTRIBUTES) FAIL(GL_INVALID_VALUE); const Word four[4] = { x, y, z, w }; memcpy(gl->fixed[index], four, sizeof four); gl->fixedKinds[index] = kind; }
+static void fixAttribute(GLuint index, Word x, Word y, Word z, Word w, enum BasicKind kind) { SELF(); if (index >= ATTRIBUTES) FAIL(GL_INVALID_VALUE); const Word four[4] = { x, y, z, w }; if (gl->isDesktop && kind == KindFloat) { giveAttribute((int)index, &four[0].f); return; } memcpy(gl->fixed[index], four, sizeof four); gl->fixedKinds[index] = kind; }
 void glVertexAttrib4f(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { fixAttribute(index, (Word){ .f = x }, (Word){ .f = y }, (Word){ .f = z }, (Word){ .f = w }, KindFloat); }
 void glVertexAttrib3f(GLuint index, GLfloat x, GLfloat y, GLfloat z) { glVertexAttrib4f(index, x, y, z, 1); }
 void glVertexAttrib2f(GLuint index, GLfloat x, GLfloat y) { glVertexAttrib4f(index, x, y, 0, 1); }
@@ -548,7 +611,7 @@ void glCompileShader(GLuint name) {
     NEED(GlShader, shader, name, ThingShader);
     freeShader(shader->shader);
     shader->isKept = 0;
-    shader->shader = readShader(shader->source ? shader->source : "", shader->type == GL_FRAGMENT_SHADER ? PixelShader : shader->type == GL_COMPUTE_SHADER ? ComputeShader : CornerShader, 2);
+    shader->shader = readShader(shader->source ? shader->source : "", shader->type == GL_FRAGMENT_SHADER ? PixelShader : shader->type == GL_COMPUTE_SHADER ? ComputeShader : CornerShader, gl->isDesktop ? 3 : 2);
     if (!shader->shader) FAIL(GL_OUT_OF_MEMORY);
 }
 void glGetShaderiv(GLuint name, GLenum what, GLint *value) {
@@ -605,8 +668,10 @@ void glBindAttribLocation(GLuint name, GLuint index, const GLchar *attribute) {
 }
 void glLinkProgram(GLuint name) { SELF(); NEED(GlProgram, program, name, ThingProgram); if (isCaptured(gl, program)) FAIL(GL_INVALID_OPERATION); linkGl(gl, program); }
 void glValidateProgram(GLuint name) { SELF(); NEED(const GlProgram, program, name, ThingProgram); (void)program; }
+static void play_glUseProgram(const Word *words) { glUseProgram((GLuint)words[0].u); }
 void glUseProgram(GLuint name) {
     SELF();
+    NOTE(play_glUseProgram, { .u = name });
     GlProgram *program = thingNamed(name, ThingProgram);
     if (name && !program) FAIL(GL_INVALID_VALUE);
     if ((program && !program->isLinked) || (gl->transform->isActive && !gl->transform->isPaused)) FAIL(GL_INVALID_OPERATION);
@@ -728,15 +793,26 @@ static GlPlace placeAt(GlProgram *program, GLint location) {
     return (GlPlace){ .program = program, .uniform = (location >> LOCATION_BITS) - 1, .element = location & ((1 << LOCATION_BITS) - 1) };
 }
 static int isPlace(const GlPlace *place) { return place->uniform >= 0 && place->uniform < place->program->uniformCount && fieldOf(&place->program->uniformList[place->uniform])->block < 0 && place->element < place->program->uniformList[place->uniform].count; }
+static void playSetAt(const Word *words);
 static void setAt(GLint location, GLsizei count, const void *values, int size, enum BasicKind kind) {
     SELF();
     if (location == -1) return;
     if (count < 0) FAIL(GL_INVALID_VALUE);
+    if (gl->isDesktop && count && count <= 1024) {
+        Word *own = malloc((size_t)(4 + count * size) * sizeof *own);
+        if (!own) FAIL(GL_OUT_OF_MEMORY);
+        own[0].i = location; own[1].i = count; own[2].i = size; own[3].i = (int)kind;
+        memcpy(own + 4, values, (size_t)(count * size) * sizeof *own);
+        int isAll = noteCall(playSetAt, own, 4 + count * size);
+        free(own);
+        if (isAll) return;
+    }
     if (!gl->program) FAIL(GL_INVALID_OPERATION);
     GlPlace place = placeAt(gl->program, location);
     if (!isPlace(&place) || (count > 1 && !fieldOf(&gl->program->uniformList[place.uniform])->isArray)) FAIL(GL_INVALID_OPERATION);
     if (count) setUniform(gl, &place, values, count > (1 << 24) / size ? 0 : count * size, size, kind);
 }
+static void playSetAt(const Word *words) { setAt(words[0].i, words[1].i, words + 4, words[2].i, (enum BasicKind)words[3].i); }
 #define UNIFORM(ending, type, kind) \
     void glUniform1##ending(GLint location, type x) { setAt(location, 1, &x, 1, kind); } \
     void glUniform2##ending(GLint location, type x, type y) { const type all[2] = { x, y }; setAt(location, 1, all, 2, kind); } \
@@ -813,14 +889,18 @@ void glGetActiveUniformBlockiv(GLuint name, GLuint index, GLenum what, GLint *va
 
 // MARK: - Textures
 
-void glActiveTexture(GLenum unit) { SELF(); if (unit < GL_TEXTURE0 || unit >= GL_TEXTURE0 + UNITS) FAIL(GL_INVALID_ENUM); gl->unit = (int)(unit - GL_TEXTURE0); }
+static void play_glActiveTexture(const Word *words) { glActiveTexture((GLenum)words[0].u); }
+void glActiveTexture(GLenum unit) { SELF(); NOTE(play_glActiveTexture, { .u = unit }); if (unit < GL_TEXTURE0 || unit >= GL_TEXTURE0 + UNITS) FAIL(GL_INVALID_ENUM); gl->unit = (int)(unit - GL_TEXTURE0); }
+static void play_glBindTexture(const Word *words) { glBindTexture((GLenum)words[0].u, (GLuint)words[1].u); }
 void glBindTexture(GLenum target, GLuint name) {
     SELF();
+    NOTE(play_glBindTexture, { .u = target }, { .u = name });
     if (target != GL_TEXTURE_2D && target != GL_TEXTURE_3D && target != GL_TEXTURE_2D_ARRAY && target != GL_TEXTURE_CUBE_MAP) FAIL(GL_INVALID_ENUM);
-    FIND(GlTexture, texture, name, ThingTexture);
+    FIND_OR_MAKE(GlTexture, texture, name, ThingTexture);
     if (texture && texture->target && texture->target != (int)target) FAIL(GL_INVALID_OPERATION);
     if (texture) texture->target = (int)target;
     *textureFor(gl, (int)target) = texture;
+    if (!texture) fillUnits(core);
 }
 void glBindSampler(GLuint unit, GLuint name) { SELF(); if (unit >= UNITS) FAIL(GL_INVALID_VALUE); FIND(GlSampler, sampler, name, ThingSampler); gl->units[unit].sampler = sampler; }
 
@@ -831,11 +911,24 @@ static GlTexture *boundTexture(Gl *gl, GLenum target) {
     glFail(gl, place ? GL_INVALID_OPERATION : GL_INVALID_ENUM);
     return NULL;
 }
-static void change(Gl *gl, Looking *looking, GLenum name, double value) { if (looking && !changeLooking(looking, (int)name, value)) glFail(gl, GL_INVALID_ENUM); }
+static void change(Gl *gl, Looking *looking, GLenum name, double value) {
+    if (gl->isDesktop && (value == 0x2900 || value == 0x812D) && (name == GL_TEXTURE_WRAP_S || name == GL_TEXTURE_WRAP_T || name == GL_TEXTURE_WRAP_R)) value = GL_CLAMP_TO_EDGE;     // GL_CLAMP and GL_CLAMP_TO_BORDER: there are no borders
+    if (gl->isDesktop && (name == 0x1004 || name == 0x8066 || name == 0x8501 || name == 0x884B)) return;       // border color, priority, a bias, and how depths are seen
+    if (looking && !changeLooking(looking, (int)name, value)) glFail(gl, GL_INVALID_ENUM);
+}
+#define GENERATE_MIPMAP 0x8191       // only on the desktop: smaller levels are made whenever the first one comes
 static Looking *lookingAt(Gl *gl, GLenum target) { GlTexture *texture = boundTexture(gl, target); return texture ? &texture->looking : NULL; }
 static Looking *lookingOf(Gl *gl, GLuint name) { GlSampler *sampler = thingNamed(name, ThingSampler); if (!sampler) glFail(gl, GL_INVALID_OPERATION); return sampler ? &sampler->looking : NULL; }
-void glTexParameterf(GLenum target, GLenum name, GLfloat value) { SELF(); change(gl, lookingAt(gl, target), name, (double)value); }
-void glTexParameteri(GLenum target, GLenum name, GLint value) { SELF(); change(gl, lookingAt(gl, target), name, value); }
+static void playChangeTexture(const Word *words);
+static void changeTexture(GLenum target, GLenum name, double value) {
+    SELF();
+    NOTE(playChangeTexture, { .u = target }, { .u = name }, { .f = (float)value });
+    if (gl->isDesktop && name == GENERATE_MIPMAP) { GlTexture *texture = boundTexture(gl, target); if (texture) texture->makesLevels = value != 0; return; }
+    change(gl, lookingAt(gl, target), name, value);
+}
+static void playChangeTexture(const Word *words) { changeTexture(words[0].u, words[1].u, (double)words[2].f); }
+void glTexParameterf(GLenum target, GLenum name, GLfloat value) { changeTexture(target, name, (double)value); }
+void glTexParameteri(GLenum target, GLenum name, GLint value) { changeTexture(target, name, value); }
 void glTexParameterfv(GLenum target, GLenum name, const GLfloat *value) { glTexParameterf(target, name, *value); }
 void glTexParameteriv(GLenum target, GLenum name, const GLint *value) { glTexParameteri(target, name, *value); }
 void glSamplerParameterf(GLuint sampler, GLenum name, GLfloat value) { SELF(); change(gl, lookingOf(gl, sampler), name, (double)value); }
@@ -884,6 +977,19 @@ static int findBytes(Gl *gl, GlBuffer *buffer, const void *pointer, uint8_t **by
 }
 static Plane *levelOf(GlTexture *texture, GLenum target, GLint level) { return &texture->levels[faceFor((int)target)][level]; }
 
+// In the orders only desktop OpenGL knows, too.
+static void readAnyTexels(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int depth, int format, int type, const uint8_t *bytes, size_t length) {
+    if (!gl->isDesktop || !isOrdered(format, type)) { readTexels(gl, plane, x, y, z, width, height, depth, format, type, bytes, length); return; }
+    uint8_t *plain = orderedPixels(gl, format, type, width, height, depth, bytes, length);
+    if (!plain) { if (width && height && depth) glFail(gl, GL_INVALID_OPERATION); return; }
+    int row = gl->unpackRow, high = gl->unpackHeight, skip[3] = { gl->unpackSkip[0], gl->unpackSkip[1], gl->unpackSkip[2] };
+    gl->unpackRow = gl->unpackHeight = gl->unpackSkip[0] = gl->unpackSkip[1] = gl->unpackSkip[2] = 0;
+    readTexels(gl, plane, x, y, z, width, height, depth, GL_RGBA, GL_UNSIGNED_BYTE, plain, (size_t)width * (size_t)height * (size_t)depth * 4);
+    gl->unpackRow = row; gl->unpackHeight = high;
+    memcpy(gl->unpackSkip, skip, sizeof skip);
+    free(plain);
+}
+
 void glTexImage3D(GLenum target, GLint level, GLint inside, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels) {
     SELF();
     GlTexture *texture = boundTexture(gl, target);
@@ -894,7 +1000,9 @@ void glTexImage3D(GLenum target, GLint level, GLint inside, GLsizei width, GLsiz
     if (level < 0 || level >= LEVELS || border) FAIL(GL_INVALID_VALUE);
     if (texture->fixedLevels || packedExtension(inside)) FAIL(GL_INVALID_OPERATION);
     Plane *plane = levelOf(texture, target, level);
-    if (makePlane(gl, plane, width, height, depth, 1, inside, (int)type) && (gl->unpackBuffer || pixels)) readTexels(gl, plane, 0, 0, 0, width, height, depth, (int)format, (int)type, bytes, length);
+    if (gl->isDesktop) inside = insideFor(inside);
+    if (makePlane(gl, plane, width, height, depth, 1, inside, isOrdered((int)format, (int)type) ? GL_UNSIGNED_BYTE : (int)type) && (gl->unpackBuffer || pixels)) readAnyTexels(gl, plane, 0, 0, 0, width, height, depth, (int)format, (int)type, bytes, length);
+    if (texture->makesLevels && level == texture->looking.base) makeLevels(gl, texture);
 }
 void glTexImage2D(GLenum target, GLint level, GLint inside, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) { glTexImage3D(target, level, inside, width, height, 1, border, format, type, pixels); }
 void glTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *pixels) {
@@ -907,7 +1015,8 @@ void glTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsi
     Plane *plane = levelOf(texture, target, level);
     if (!plane->data || packedExtension(plane->format)) FAIL(GL_INVALID_OPERATION);
     useHere(plane, 1);
-    readTexels(gl, plane, x, y, z, width, height, depth, (int)format, (int)type, bytes, length);
+    readAnyTexels(gl, plane, x, y, z, width, height, depth, (int)format, (int)type, bytes, length);
+    if (texture->makesLevels && level == texture->looking.base) makeLevels(gl, texture);
 }
 void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) { glTexSubImage3D(target, level, x, y, 0, width, height, 1, format, type, pixels); }
 void glTexStorage3D(GLenum target, GLsizei levels, GLenum inside, GLsizei width, GLsizei height, GLsizei depth) {
@@ -1053,11 +1162,12 @@ void glDrawBuffers(GLsizei count, const GLenum *buffers) {
     SELF();
     if (count < 0 || count > COLORS) FAIL(GL_INVALID_VALUE);
     if (!gl->drawn) { if (count != 1 || (buffers[0] != GL_BACK && buffers[0] != GL_NONE)) FAIL(GL_INVALID_OPERATION); gl->ownDraw = buffers[0] == GL_BACK; return; }
-    for (int index = 0; index < count; index++) if (buffers[index] != GL_NONE && buffers[index] != GL_COLOR_ATTACHMENT0 + (GLenum)index) FAIL(GL_INVALID_OPERATION);
-    for (int index = 0; index < COLORS; index++) gl->drawn->draws[index] = index < count && buffers[index] != GL_NONE ? index : -1;
+    for (int index = 0; index < count; index++) if (buffers[index] != GL_NONE && (gl->isDesktop ? buffers[index] < GL_COLOR_ATTACHMENT0 || buffers[index] >= GL_COLOR_ATTACHMENT0 + COLORS : buffers[index] != GL_COLOR_ATTACHMENT0 + (GLenum)index)) FAIL(GL_INVALID_OPERATION);
+    for (int index = 0; index < COLORS; index++) gl->drawn->draws[index] = index < count && buffers[index] != GL_NONE ? (int)(buffers[index] - GL_COLOR_ATTACHMENT0) : -1;
 }
 void glReadBuffer(GLenum buffer) {
     SELF();
+    if (gl->isDesktop && !gl->read && buffer == GL_FRONT) buffer = GL_BACK;       // there is only one picture
     if (!gl->read) { if (buffer != GL_BACK && buffer != GL_NONE) FAIL(GL_INVALID_OPERATION); gl->ownRead = buffer == GL_BACK; return; }
     if (buffer != GL_NONE && (buffer < GL_COLOR_ATTACHMENT0 || buffer >= GL_COLOR_ATTACHMENT0 + COLORS)) FAIL(buffer == GL_BACK ? GL_INVALID_OPERATION : GL_INVALID_ENUM);
     gl->read->reads = buffer == GL_NONE ? -1 : (int)(buffer - GL_COLOR_ATTACHMENT0);
@@ -1073,12 +1183,24 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
     if (!findBytes(gl, gl->packBuffer, pixels, &bytes, &length)) return;
     if (!isComplete(gl->read)) FAIL(GL_INVALID_FRAMEBUFFER_OPERATION);
     if (gl->packBuffer) gl->packBuffer->isSent = 0;
+    if (gl->isDesktop && isOrdered((int)format, (int)type)) {
+        uint8_t *plain = calloc((size_t)width * (size_t)height + 1, 4);
+        int align = gl->packAlignment, row = gl->packRow, skip[2] = { gl->packSkip[0], gl->packSkip[1] };
+        if (!plain) FAIL(GL_OUT_OF_MEMORY);
+        gl->packRow = gl->packSkip[0] = gl->packSkip[1] = 0;
+        int isRight = writeTexels(gl, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, plain, (size_t)width * (size_t)height * 4);
+        gl->packAlignment = align; gl->packRow = row; gl->packSkip[0] = skip[0]; gl->packSkip[1] = skip[1];
+        if (isRight) placeOrdered(gl, (int)format, (int)type, width, height, plain, bytes);
+        free(plain);
+        return;
+    }
     writeTexels(gl, x, y, width, height, (int)format, (int)type, bytes, length);
 }
 
 // MARK: - Drawing
 
-void glClear(GLbitfield mask) { SELF(); clearGl(gl, (int)mask); }
+static void play_glClear(const Word *words) { glClear((GLbitfield)words[0].u); }
+void glClear(GLbitfield mask) { SELF(); NOTE(play_glClear, { .u = mask }); clearGl(gl, (int)mask); }
 static void clearBuffer(GLenum buffer, GLint which, const void *values) {
     SELF();
     Word words[4] = { { 0 } };
@@ -1092,9 +1214,9 @@ void glClearBufferfv(GLenum buffer, GLint which, const GLfloat *values) { SELF()
 void glClearBufferiv(GLenum buffer, GLint which, const GLint *values) { SELF(); if (buffer != GL_COLOR && buffer != GL_STENCIL) FAIL(GL_INVALID_ENUM); clearBuffer(buffer, which, values); }
 void glClearBufferuiv(GLenum buffer, GLint which, const GLuint *values) { SELF(); if (buffer != GL_COLOR) FAIL(GL_INVALID_ENUM); clearBuffer(buffer, which, values); }
 void glClearBufferfi(GLenum buffer, GLint which, GLfloat depth, GLint stencil) { SELF(); if (buffer != GL_DEPTH_STENCIL) FAIL(GL_INVALID_ENUM); clearBuffer(GL_DEPTH, which, &depth); clearBuffer(GL_STENCIL, which, &stencil); }
-void glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei copies) { SELF(); drawGl(gl, (int)mode, first, count, 0, 0, copies); }
+void glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei copies) { SELF(); drawSpace((int)mode, first, count, 0, NULL, copies, 0); }
 void glDrawArrays(GLenum mode, GLint first, GLsizei count) { glDrawArraysInstanced(mode, first, count, 1); }
-void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei copies) { SELF(); if (!type) FAIL(GL_INVALID_ENUM); drawGl(gl, (int)mode, 0, count, (int)type, (size_t)(uintptr_t)indices, copies); }
+void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei copies) { SELF(); if (!type) FAIL(GL_INVALID_ENUM); drawSpace((int)mode, 0, count, (int)type, indices, copies, 0); }
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { glDrawElementsInstanced(mode, count, type, indices, 1); }
 void glDrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices) { SELF(); if (end < start) FAIL(GL_INVALID_VALUE); glDrawElementsInstanced(mode, count, type, indices, 1); }
 
