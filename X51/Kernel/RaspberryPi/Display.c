@@ -32,7 +32,7 @@ typedef struct { int left, top, right, bottom; } Area;
 
 static struct { uint8_t *memory; uint32_t bytesPerRow, bytesPerPixel; int width, height, redIsLow; } glass;    // that is of 32 bits: of 16 red is always high
 static uintptr_t videoEnd;          // of the memory pictures are in, which begins at FIRST_VIDEO_ADDRESS
-static const uint8_t *picture;      // what is shown, or NULL
+static const uint8_t *volatile picture;     // what is shown, or NULL
 static uint32_t pictureBytesPerRow;
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
@@ -93,10 +93,11 @@ static void bringToGlass(Area area) {
     if (!glass.memory || isNothing(area)) return;
     Area covered = commonPart(area, pointerArea());
     int count = area.right - area.left;
-    if (!picture) memset(rowBuffer, 0, sizeof rowBuffer);
-    for (int y = area.top; y < area.bottom; y++) {
-        const uint32_t *from = picture ? (const uint32_t *)(picture + (size_t)y * pictureBytesPerRow) + area.left : rowBuffer;
-        if (picture && !isNothing(covered) && y >= covered.top && y < covered.bottom) {
+    const uint8_t *shown = picture;
+    if (!shown) memset(rowBuffer, 0, sizeof rowBuffer);
+    for (int y = area.top; y < area.bottom && picture == shown; y++) {      // it only changes when another processor stops X51
+        const uint32_t *from = shown ? (const uint32_t *)(shown + (size_t)y * pictureBytesPerRow) + area.left : rowBuffer;
+        if (shown && !isNothing(covered) && y >= covered.top && y < covered.bottom) {
             Area whole = pointerArea();
             const uint32_t *image = pointer->pixels + (y - whole.top) * (int)pointer->size;
             memcpy(rowBuffer, from, (size_t)count * 4);
@@ -186,11 +187,13 @@ static void giveBackFloatingPoint(void) {
     else __asm__ volatile("msr cpacr_el1, xzr; isb");
 }
 
+// Without the kernel: whoever calls it has seen to it that nobody else uses the surfaces, or changes what is shown if that is one of them.
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     uint8_t *memory = kernelAddress(0);
     size_t start = picture ? (size_t)(picture - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)glass.height;
     Area changed = { LARGEST_WIDTH, LARGEST_WIDTH, 0, 0 };
     borrowFloatingPoint();
+    leaveKernel();
     for (; commandCount; commandCount--, list++) {
         PrismCommand command = {
             .operation = list->operation, .destinationAddress = list->destinationShare, .destinationBytesPerRow = list->destinationBytesPerRow,
@@ -213,8 +216,9 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
         if (drawn.right > changed.right) changed.right = drawn.right;
         if (drawn.bottom > changed.bottom) changed.bottom = drawn.bottom;
     }
-    giveBackFloatingPoint();
     if (picture) bringToGlass(changed);
+    enterKernel();
+    giveBackFloatingPoint();
 }
 
 // MARK: - Start

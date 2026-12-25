@@ -3,6 +3,7 @@
 // The kernel runs with interrupts off and gives up the processor only where it sleeps. Of
 // several processors one at a time is in the kernel, while the others run programs. So code
 // between two sleeps has the kernel to itself; after one it may be on another processor.
+// Only while it draws a processor lets others in without a sleep (leaveKernel, Display.c).
 #ifndef X51_KERNEL_H
 #define X51_KERNEL_H
 
@@ -80,6 +81,7 @@ typedef struct Share {
     int32_t creator;            // the process it counts for
     enum X51ShareKind kind;
     PhysicalAddress physicalStart;
+    uint32_t readerCount, isDrawnIn;    // by lists that are being drawn (Display.c)
     struct Share *next;
 } Share;
 

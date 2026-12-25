@@ -222,21 +222,22 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
     uint32_t pages = share->byteCount / PAGE_SIZE;
     if (kind == X51ShareVideo) {
         share->physicalStart = findVideoMemory(share->byteCount);
-        if (share->physicalStart) clearVideoMemory(share->physicalStart, pages);
     } else {
         void *memory = allocateProgramPageRow(pages);
         if (memory) share->physicalStart = physicalAddress(memory);
     }
     if (!share->physicalStart) { kernelRelease(share, sizeof *share); return -X51ErrorOutOfMemory; }
-    share->identifier = nextShareIdentifier++;
     share->next = allShares;
     allShares = share;
+    // Others may be in the kernel while it is cleared: the memory is taken, but nobody finds the share before it has its number.
+    if (kind == X51ShareVideo) clearVideoMemory(share->physicalStart, pages);
+    share->identifier = nextShareIdentifier++;
     *result = share;
     return 0;
 }
 
 Share *findShare(uint32_t identifier) {
-    Share *share = allShares;
+    Share *share = identifier ? allShares : NULL;
     while (share && share->identifier != identifier) share = share->next;
     return share;
 }

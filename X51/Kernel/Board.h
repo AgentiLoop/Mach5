@@ -55,7 +55,7 @@ void hidePicture(void);
 void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
 void movePointer(uint32_t x, uint32_t y);
-void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount);     // shares are addresses in it; done on return
+void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount);     // shares are addresses in it; done on return. Others may be in the kernel meanwhile
 uint64_t nextFrameTime(void);       // 0: the board calls frameHasStarted
 uint32_t frameCount(void);
 

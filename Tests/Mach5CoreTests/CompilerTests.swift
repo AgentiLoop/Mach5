@@ -115,8 +115,9 @@ final class CompilerTests: XCTestCase {
     }
     /// Threads take turns there; on several processors they are in RaspberryPiTests.
     func testThreadsWorkOnOneProcessor() throws {
-        let output = try runX51("cd /Home; ./threads; export X51_NO_FACET=1; ./together; shutdown", files: [try made("threads"), try made("together")], seconds: 60)
-        XCTAssertTrue(output.contains("\n1 processors\n") && output.contains("\nall right\n"), output)
+        let output = try runX51("cd /Home; ./threads; ./drawing; export X51_NO_FACET=1; ./together; shutdown", files: [try made("threads"), try made("drawing"), try made("together")], seconds: 60)
+        XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 3, output)
+        XCTAssertTrue(output.contains("\n1 processors\n"), output)
         XCTAssertTrue(output.contains(RaspberryPiTests.drawnTogether) && output.contains(RaspberryPiTests.calculatedTogether), output)
     }
 

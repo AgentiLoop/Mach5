@@ -552,17 +552,17 @@ final class RaspberryPiTests: DesktopTestCase {
         let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
         let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
         try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
-        for name in ["processors", "threads", "together", "desktop"] { try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/\(name).c"), to: root.appendingPathComponent("Home/\(name).c")) }
+        for name in ["processors", "threads", "drawing", "together", "desktop"] { try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/\(name).c"), to: root.appendingPathComponent("Home/\(name).c")) }
         try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
         for (board, machine) in [("RaspberryPi4", ["-M", "raspi4b"]), ("UsbBench", ["-M", "xlnx-zcu102", "-m", "1G", "-smp", "4"])] {
             try start(Self.project.appendingPathComponent("card.sh").path, [board])
             try? FileManager.default.removeItem(at: card)
             try start(mach5, ["create-card", "--boot", build.appendingPathComponent("\(board)/Boot").path, "--volume", volume.path, "--image", card.path])
             let output = try start(Self.qemu, machine + ["-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot", "-kernel", build.appendingPathComponent("\(board)/Kernel.img").path,
-                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; for name in processors threads together desktop; do cc -o $name $name.c; done; ./processors && ./processors; "
-                                                         + "./threads && ./threads; ./together; ./desktop; verify; shutdown\n", seconds: 180)
-            XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 5, output)
-            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 5, output)
+                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; for name in processors threads drawing together desktop; do cc -o $name $name.c; done; ./processors && ./processors; "
+                                                         + "./threads && ./threads; ./drawing; ./together; ./desktop; verify; shutdown\n", seconds: 240)
+            XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 6, output)
+            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 6, output)
             // What one processor makes of it, too (testThreadsWorkOnOneProcessor).
             XCTAssertTrue(output.contains(Self.drawnTogether) && output.contains(Self.calculatedTogether), output)
             let said = folder.appendingPathComponent("desktop"), scenes = output.components(separatedBy: Self.calculatedTogether).last ?? ""

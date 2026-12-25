@@ -32,9 +32,25 @@ static void takeKernel(void) {
     kernelWasTaken();
 }
 
+static void giveKernel(void) { __asm__ volatile("stlr %w0, [%1]" :: "r"(kernelServes + 1), "r"(&kernelServes) : "memory"); }
+
+static int isOutside[PROCESSOR_LIMIT];  // it is in kernel code, but has left the kernel to others
+
+void leaveKernel(void) {
+    isOutside[processorNumber()] = 1;
+    giveKernel();
+    __asm__ volatile("msr daifclr, #2" ::: "memory");
+}
+
+void enterKernel(void) {
+    __asm__ volatile("msr daifset, #2" ::: "memory");
+    takeKernel();
+    isOutside[processorNumber()] = 0;
+}
+
 // Stops the processor until there is an interrupt, and has it handled. The others may have the kernel meanwhile.
 void waitForInterrupt(void) {
-    __asm__ volatile("stlr %w0, [%1]" :: "r"(kernelServes + 1), "r"(&kernelServes) : "memory");
+    giveKernel();
     __asm__ volatile("dsb sy; wfi" ::: "memory");       // one that came before this ends it at once
     takeKernel();
     __asm__ volatile("msr daifclr, #2; isb; msr daifset, #2" ::: "memory");
@@ -99,13 +115,16 @@ static void handleSynchronous(TrapFrame *frame, int fromProgram) {
 
 void handleTrap(TrapFrame *frame) {
     int fromProgram = frame->kind >= KIND_FROM_PROGRAM;
-    if (fromProgram) takeKernel();
+    int wasOutside = !fromProgram && isOutside[processorNumber()];
+    if (fromProgram || wasOutside) takeKernel();
+    if (wasOutside) isOutside[processorNumber()] = 0;
     switch (frame->kind & 3) {
     case EventSynchronous: handleSynchronous(frame, fromProgram); break;
     case EventInterrupt: handleDeviceInterrupt(); break;
     default: panic("trap of kind %u, %x, at %p", (unsigned)frame->kind, (unsigned)frame->syndrome, (void *)frame->programCounter);
     }
     if (fromProgram) prepareToLeaveKernel(frame);
+    if (wasOutside) { isOutside[processorNumber()] = 1; giveKernel(); }
 }
 
 uintptr_t prepareFirstSwitch(TrapFrame *frame, void (*body)(void)) {

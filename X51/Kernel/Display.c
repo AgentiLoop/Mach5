@@ -4,7 +4,10 @@
 
 static Process *displayOwner;
 static Share *shownShare;
-static struct X51DrawCommand *drawList;     // where the board reads commands
+typedef struct { Share *destination, *source; } UsedShares;
+// Of each processor, which draws one at a time. commands: where the board reads them; shares: those of each command, or NULL.
+static struct { struct X51DrawCommand *commands; UsedShares *shares; } drawLists[PROCESSOR_LIMIT];
+static const char drawing;                  // whoever waits for a list to be done
 static struct X51PointerImage *pointerImage;
 #define DRAW_LIST_ORDER 6u
 _Static_assert(X51_LONGEST_DRAW_LIST * sizeof(struct X51DrawCommand) <= PAGE_SIZE << DRAW_LIST_ORDER, "the list has room");
@@ -20,8 +23,12 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
     shownShare = share;
 }
 
+// What is on the glass is not changed while a list is drawn in it, which brings that there too.
+static void waitForGlass(void) { while (shownShare && shownShare->isDrawnIn) sleepOn(&drawing, 0, 0); }
+
 void releaseDisplay(Process *process) {
     if (displayOwner != process) return;
+    waitForGlass();
     showShare(NULL, 0, 0, 0);
     hidePointer();
     displayOwner = NULL;
@@ -48,6 +55,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         return 0;
     default: break;
     }
+    waitForGlass();
     if (displayOwner != currentProcess) return -X51ErrorNotPermitted;
     switch (operation) {
     case X51DisplayShow: {
@@ -59,6 +67,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height)) number++;
         if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
             || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
+        if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }
         showShare(share, surface.byteOffset, surface.bytesPerRow, number);
         return 0;
     }
@@ -77,12 +86,13 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     }
 }
 
-int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t *address) {
+static int32_t rowsOfSurface(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t *address, Share **share) {
     const AddressSpace *space = currentProcess->addressSpace;
     for (uint32_t index = 0; index < REGION_LIMIT; index++) {
         const Region *region = &space->regions[index];
         if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
         if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
+        *share = region->share;
         *address = (uint32_t)region->share->physicalStart + byteOffset;
         uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
         return rows > 32767 ? 32767 : (int32_t)rows;
@@ -90,9 +100,15 @@ int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t byte
     return -1;
 }
 
-static int prepareDrawCommand(struct X51DrawCommand *command) {
+int32_t surfaceRows(uint32_t shareIdentifier, uint32_t byteOffset, uint32_t bytesPerRow, uint32_t *address) {
+    Share *share;
+    return rowsOfSurface(shareIdentifier, byteOffset, bytesPerRow, address, &share);
+}
+
+static int prepareDrawCommand(struct X51DrawCommand *command, UsedShares *shares) {
     uint32_t address = 0, rowPixels = command->destinationBytesPerRow / 4;
-    int32_t rows = surfaceRows(command->destinationShare, command->destinationByteOffset, command->destinationBytesPerRow, &address);
+    int32_t rows = rowsOfSurface(command->destinationShare, command->destinationByteOffset, command->destinationBytesPerRow, &address, &shares->destination);
+    shares->source = NULL;
     if (rows < 0 || (command->destinationBytesPerRow & 3)) return -X51ErrorInvalid;
     command->destinationShare = address;
     // The clip never reaches outside the surface.
@@ -108,7 +124,7 @@ static int prepareDrawCommand(struct X51DrawCommand *command) {
     uint32_t operation = command->operation;
     if (operation < X51DrawFill || operation > X51DrawShadow) return -X51ErrorInvalid;
     if (operation == X51DrawFill || operation == X51DrawGradient || operation == X51DrawShadow) return 0;
-    rows = surfaceRows(command->sourceShare, command->sourceByteOffset, command->sourceBytesPerRow, &address);
+    rows = rowsOfSurface(command->sourceShare, command->sourceByteOffset, command->sourceBytesPerRow, &address, &shares->source);
     if (rows < 0) return -X51ErrorInvalid;
     command->sourceShare = address;
     if (operation != X51DrawScaleBlend) { command->sourceWidth = command->destinationWidth; command->sourceHeight = command->destinationHeight; }
@@ -119,18 +135,88 @@ static int prepareDrawCommand(struct X51DrawCommand *command) {
     return 0;
 }
 
+// A list is drawn at once: nobody else draws in what it draws in or takes from, or takes from what it draws in. So it begins when
+// it can have all its shares. Those that have to wait keep their number, and later ones let them go first: where both want
+// the same share, and everywhere once one has waited for long, as it may want others too.
+typedef struct Waiter { uint32_t number; const Share *share; uint64_t patienceEnds; struct Waiter *next; } Waiter;
+static Waiter *firstWaiter;
+static uint32_t nextWaiterNumber = 1;
+#define PATIENCE_MILLISECONDS 10u
+
+static int isWantedBefore(const Share *share, uint32_t number, uint64_t now) {
+    for (const Waiter *waiter = firstWaiter; waiter; waiter = waiter->next) if (waiter->number < number && (waiter->share == share || waiter->patienceEnds < now)) return 1;
+    return 0;
+}
+
+// One of them that the list has to wait for, or NULL.
+static Share *findBusyShare(const UsedShares *shares, uint32_t commandCount, uint32_t number) {
+    uint64_t now = readTimeBase();
+    for (uint32_t index = 0; index < commandCount; index++) {
+        Share *destination = shares[index].destination, *source = shares[index].source;
+        if (destination->isDrawnIn || destination->readerCount || (firstWaiter && isWantedBefore(destination, number, now))) return destination;
+        if (source && (source->isDrawnIn || (firstWaiter && isWantedBefore(source, number, now)))) return source;
+    }
+    return NULL;
+}
+
+// They stay as long, even if another thread of the program gives them up.
+static void useShares(const UsedShares *shares, uint32_t commandCount) {
+    for (uint32_t index = 0; index < commandCount; index++) {
+        Share *destination = shares[index].destination, *source = shares[index].source;
+        holdShare(destination);
+        destination->isDrawnIn = 1;
+        if (source) { holdShare(source); source->readerCount++; }
+    }
+}
+
+static void leaveShares(const UsedShares *shares, uint32_t commandCount) {
+    for (uint32_t index = 0; index < commandCount; index++) {
+        Share *destination = shares[index].destination, *source = shares[index].source;
+        destination->isDrawnIn = 0;
+        releaseShare(destination);
+        if (source) { source->readerCount--; releaseShare(source); }
+    }
+    wakeSleepers(&drawing);
+}
+
 int drawCommands(UserAddress address, uint32_t commandCount) {
     if (commandCount == 0) return 0;
     if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;
-    int status = copyFromUser(drawList, address, commandCount * sizeof *drawList);
-    for (uint32_t index = 0; index < commandCount && status == 0; index++) status = prepareDrawCommand(&drawList[index]);
-    if (status < 0) return status;
-    runDrawList(drawList, commandCount);
-    return 0;
+    Waiter waiter = { .number = 0 };
+    for (;;) {
+        // From the start after every wait: it may go on another processor, and shares may have come and gone.
+        struct X51DrawCommand *commands = drawLists[processorNumber()].commands;
+        UsedShares *shares = drawLists[processorNumber()].shares;
+        int status = copyFromUser(commands, address, commandCount * sizeof *commands);
+        for (uint32_t index = 0; index < commandCount && status == 0; index++) status = prepareDrawCommand(&commands[index], &shares[index]);
+        if (status < 0) {
+            if (waiter.number) wakeSleepers(&drawing);      // others may have let it go first
+            return status;
+        }
+        Share *busy = findBusyShare(shares, commandCount, waiter.number ? waiter.number : nextWaiterNumber);
+        if (busy) {
+            holdShare(busy);
+            if (!waiter.number) { waiter.number = nextWaiterNumber++; waiter.patienceEnds = readTimeBase() + ticksFromMilliseconds(PATIENCE_MILLISECONDS); }
+            waiter.share = busy;
+            waiter.next = firstWaiter;
+            firstWaiter = &waiter;
+            sleepOn(&drawing, 0, 0);
+            Waiter **link = &firstWaiter;
+            while (*link != &waiter) link = &(*link)->next;
+            *link = waiter.next;
+            releaseShare(busy);
+            continue;
+        }
+        useShares(shares, commandCount);
+        runDrawList(commands, commandCount);
+        leaveShares(shares, commandCount);
+        return 0;
+    }
 }
 
 // A surface with a page to a row, filled with nothing.
 void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
+    struct X51DrawCommand *drawList = drawLists[processorNumber()].commands;
     memset(drawList, 0, sizeof *drawList);
     drawList->operation = X51DrawFill;
     drawList->destinationShare = (uint32_t)physical;
@@ -144,7 +230,11 @@ void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
 void frameHasStarted(void) { wakeSleepers(&displayOwner); }
 
 void initializeDisplay(void) {
-    drawList = allocatePages(DRAW_LIST_ORDER);
+    for (uint32_t number = 0; number < PROCESSOR_LIMIT; number++) {
+        drawLists[number].commands = allocatePages(DRAW_LIST_ORDER);
+        drawLists[number].shares = allocatePages(orderForBytes(X51_LONGEST_DRAW_LIST * sizeof(UsedShares)));
+        if (!drawLists[number].commands || !drawLists[number].shares) panic("no memory for the display");
+    }
     pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
-    if (!drawList || !pointerImage) panic("no memory for the display");
+    if (!pointerImage) panic("no memory for the display");
 }

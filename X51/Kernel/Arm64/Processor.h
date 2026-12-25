@@ -100,6 +100,11 @@ void loadFloatingPoint(const FloatingPointState *state);
 static inline uintptr_t readThreadPointer(void) { uintptr_t value; __asm__ volatile("mrs %0, tpidr_el0" : "=r"(value)); return value; }
 static inline void writeThreadPointer(uintptr_t value) { __asm__ volatile("msr tpidr_el0, %0" :: "r"(value)); }
 
+// For work that needs nothing of the kernel's but what it was given: others may have the kernel until enterKernel, and
+// interrupts are taken here, but the thread stays on this processor.
+void leaveKernel(void);
+void enterKernel(void);
+
 void switchStacks(uintptr_t *savedStackPointer, uintptr_t newStackPointer);
 void returnFromTrap(void);
 void waitForInterrupt(void);
