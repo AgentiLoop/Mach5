@@ -848,10 +848,43 @@ static int waitForCause(Context *context, uint32_t wanted, uint32_t *moreBytes) 
     }
 }
 
+// The physical address of a page of the running program, if that may write to it itself; or else bit 0 is set.
+static const uint32_t findPageCode[] = {
+    0xD5087860,     // at s1e0w, x0
+    0xD5033FDF,     // isb
+    0xD5387400,     // mrs x0, par_el1
+    0xD65F03C0      // ret
+};
+#define AIM_LIMIT               (64u << 20)
+
+// Only for as long as it is drawn with: the program waits meanwhile, so the memory stays its own.
+static void hideAim(uint32_t pageCount) {
+    uint32_t *entries = contextTable + GPU_AIM / PAGE_BYTES;
+    memset(entries, 0, pageCount * 4);
+    settleMemory(entries, pageCount * 4);
+}
+static int showAim(uint32_t aim, uint32_t pageCount) {
+    uint32_t *entries = contextTable + GPU_AIM / PAGE_BYTES;
+    for (uint32_t page = 0; page < pageCount; page++) {
+        uint64_t found = ((uint64_t (*)(uint64_t))(uintptr_t)findPageCode)((uint64_t)(aim / PAGE_BYTES + page) * PAGE_BYTES);
+        if (found & 1) { hideAim(page); return 0; }
+        entries[page] = ENTRY_USABLE | (uint32_t)((found & 0x0000FFFFFFFFF000ull) / PAGE_BYTES);
+    }
+    settleMemory(entries, pageCount * 4);
+    return 1;
+}
+
 static int runLists(Context *context, const GpuOrder *order) {
     uint32_t moreBytes = 0;
     if (!showContext(context)) return -X51ErrorDevice;
     length = errorCount = 0;
+    uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
+    if (order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
+    if (aimPages) {
+        if (!showAim(order->aim, aimPages)) return -X51ErrorBadAddress;
+        if (!forgetMap()) { hideAim(aimPages); return -X51ErrorDevice; }
+        settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);
+    }
     writeRegister(CORE_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_HIDE, ~0u);
     writeRegister(CORE_CAUSES_CLEAR, ~0u);
@@ -873,11 +906,17 @@ static int runLists(Context *context, const GpuOrder *order) {
         writeRegister(LIST_END, order->listEnd);
         isDone = waitForCause(context, CAUSE_PICTURE_DONE, &moreBytes);
     }
+    if (aimPages && isDone) {
+        hideAim(aimPages);
+        if (!forgetMap()) isDone = 0;
+        settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);     // what the processor has read ahead of it
+    }
     if (isDone && !errorCount) return sizeof *order;
     say("a program's drawing: sorted %d, drawn %d; sorting at %x of %x, list at %x of %x\n", isSorted, isDone, readRegister(SORT_PLACE), order->sortEnd, readRegister(LIST_PLACE), order->listEnd);
     listLength = 0;
     tellTrouble();
     leave(1);
+    if (aimPages) hideAim(aimPages);
     seenContext = NULL;
     return -X51ErrorDevice;
 }

@@ -25,6 +25,7 @@ typedef struct { uint32_t address, byteCount; } Block;      // address 0: there 
 #define EMPTY_PIECES 128                // that are kept for the next who wants some
 
 static int file = -1, hasFailed;
+static uint8_t *work;                   // the commands, and what belongs to them
 static struct { uint8_t isUsed[PAGES], isKept[PIECES]; uint8_t pagesIn[PIECES]; uint32_t next; int emptyCount; } memory;
 static Block *leaving;                  // those that what is not drawn yet may still look into
 static int leavingCount, leavingRoom;
@@ -127,7 +128,10 @@ static Named *things;                   // by their names
 static uint32_t thingRoom;
 
 static Named *thingOf(uint32_t name, int kind) { return name && name < thingRoom && things[name].kind == kind ? &things[name] : NULL; }
-static Texture *textureOf(uint32_t name) { Named *thing = thingOf(name, TextureThing); return thing ? thing->texture : NULL; }
+#define OWN_NAMES (1u << 30)            // of textures no page knows: ownTextures
+enum { ShownTexture, SamplesTexture, OwnCount };
+static Texture *ownTextures[OwnCount];
+static Texture *textureOf(uint32_t name) { if (name >= OWN_NAMES) return name - OWN_NAMES < OwnCount ? ownTextures[name - OWN_NAMES] : NULL; Named *thing = thingOf(name, TextureThing); return thing ? thing->texture : NULL; }
 static Named *placeFor(uint32_t name) {
     if (!name || name > 1u << 24) return NULL;
     if (name >= thingRoom) {
@@ -240,7 +244,9 @@ static uint32_t clearWord(const Texture *texture, const uint32_t color[4], int w
 
 #define ROWS_BEHIND 64u                 // of pictureBlock: room for all of the highest tiles
 
-// Runs the pass. If a picture is wanted, the first color also goes to pictureBlock as words 0xAARRGGBB, the lowest row first.
+static struct { uint32_t address, rowBytes, aim, aimBytes; int isWindow; } pictureGoes;       // isWindow: with alpha in the first byte, and it is all that is kept
+
+// Runs the pass. If a picture is wanted, the first color also goes where pictureGoes says, as words 0xAARRGGBB, the lowest row first.
 static int endPass(int isPictureWanted) {
     if (!pass.isOpen) return 1;
     uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
@@ -271,7 +277,7 @@ static int endPass(int isPictureWanted) {
     }
     for (int which = 0; which < pass.colorCount; which++) {
         const Texture *texture = textureOf(pass.targets.colors[which].name);
-        if (!texture) continue;
+        if (!texture || (isPictureWanted && pictureGoes.isWindow)) continue;
         moveTile(StoreTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
         hasStores = 1;
     }
@@ -284,9 +290,11 @@ static int endPass(int isPictureWanted) {
         begin(StoreTile, 13);
         bits(10, 2, pass.samples > 1 ? 1 : 0);
         bits(12, 6, 27);
+        bits(19, 1, (uint32_t)pictureGoes.isWindow);
         bits(20, 1, 1);                     // blue where red was
-        bits(28, 20, (uint32_t)pass.width * 4);
-        bits(64, 32, pictureBlock.address);
+        bits(28, 20, pictureGoes.rowBytes);
+        bits(64, 32, pictureGoes.address);
+        hasStores = 1;
     }
     if (!hasStores) { begin(StoreTile, 13); bits(0, 4, NothingOfTile); }
     if (hasClears) begin(25, 1);
@@ -334,6 +342,7 @@ static int endPass(int isPictureWanted) {
     begin(13, 1);
 
     GpuOrder order = { .kind = GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = addressOf(drawStart), .listEnd = addressOf(dataEnd) };
+    if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; }
     if (pass.drawCount) { order.sortStart = addressOf(0); order.sortEnd = addressOf(sortEnd); }
     int isDone = (!pass.drawCount || putMemory(addressOf(0), draft, sortEnd)) && putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM) && give(&order);
     if (!isDone) hasFailed = 1;
@@ -483,6 +492,7 @@ static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint3
         uint32_t bytesWanted = row * (command->height + ROWS_BEHIND);
         if (pictureBlock.byteCount < bytesWanted) { endPass(0); if (!growBlock(&pictureBlock, bytesWanted)) return 0; }
         if (!pass.isOpen || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
+        pictureGoes.address = pictureBlock.address; pictureGoes.rowBytes = row; pictureGoes.aim = pictureGoes.aimBytes = 0; pictureGoes.isWindow = 0;
         if (!endPass(1)) return 0;
     }
     if (!takeMemory(pictureBlock.address + (command->height - command->firstRow - command->rowCount) * row, bytes, command->rowCount * row)) return 0;
@@ -972,10 +982,111 @@ static int clear(const FacetClearCommand *command) {
     return 1;
 }
 
+// MARK: - A canvas on what is behind it, straight into the memory of a window
+
+static CardHost *ownHost;               // it knows where that is
+
+static Program *showingProgram(void) {
+    static Program *made;
+    static const char corners[] = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
+    static const char pixels[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D canvas; uniform highp sampler2D ground; uniform ivec4 places, clip, how; out vec4 o;\n"
+        "void main() { ivec2 at = ivec2(gl_FragCoord.xy), p = at + places.xy; vec3 color = texelFetch(ground, at + places.zw, 0).gba;\n"
+        "if (at.x >= clip.x && at.y >= clip.y && at.x < clip.z && at.y < clip.w && p.x >= 0 && p.y >= 0 && p.x < how.x && p.y < how.y) { p.y = how.y - 1 - p.y; vec4 own;\n"
+        "if ((how.z & 4) != 0) { p *= 2; own = (texelFetch(canvas, p, 0) + texelFetch(canvas, p + ivec2(1, 0), 0) + texelFetch(canvas, p + ivec2(0, 1), 0) + texelFetch(canvas, p + ivec2(1, 1), 0)) * 0.25; } else own = texelFetch(canvas, p, 0);\n"
+        "if ((how.z & 1) == 0) own.a = 1.0; if ((how.z & 2) == 0) own.rgb *= own.a; own.rgb = min(own.rgb, vec3(own.a)); color = own.rgb + color * (1.0 - own.a); } o = vec4(color, 1.0); }";     // it would be brighter than it can be
+    if (made) return made;
+    Program *program = calloc(1, sizeof *program);
+    Shader *read[2] = { readShader(corners, 0, 1), readShader(pixels, 1, 1) };
+    if (!program || read[0]->problem || read[1]->problem) { free(program); return NULL; }
+    for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
+    for (const ShaderField *field = read[1]->uniforms; field; field = field->next) for (int index = 0; index < read[1]->textureCount; index++) if (read[1]->textures[index].slot == field->slot) program->units[1][index] = strcmp(field->name, "ground") == 0;
+    program->flat = calloc(MOST_LINKS, 1);
+    return made = program;
+}
+
+static int showCanvas(const FacetCanvasCommand *command) {
+    Texture *canvas = textureOf(command->name), *ground = textureOf(command->ground);
+    Program *program = showingProgram();
+    uint32_t rowBytes = command->rowPixels * 4, byteCount = rowBytes * (command->height - 1) + command->width * 4;
+    // In another size it is made of what is fetched.
+    if (!program || !canvas || !ground || canvas->format != FacetBytes || ground->format != FacetBytes || canvas->shape != FacetFlat || ground->shape != FacetFlat || ground->samples != 1) return 0;
+    if ((int)command->shownWidth != canvas->width || (int)command->shownHeight != canvas->height || !command->width || !command->height || command->width > 4096 || command->height > 4096 || command->rowPixels < command->width || command->rowPixels > 16384) return 0;
+    if (command->groundPlace[0] < 0 || command->groundPlace[1] < 0 || (uint32_t)command->groundPlace[0] + command->width > (uint32_t)ground->width || (uint32_t)command->groundPlace[1] + command->height > (uint32_t)ground->height) return 0;
+    if (command->isAim ? !ownHost->aim || command->place > ownHost->aimBytes || byteCount > ownHost->aimBytes - command->place : !isInWork((int32_t)command->place, byteCount, FACET_LONGEST_WORK)) return 0;
+    applyClears(command->name);
+    applyClears(command->ground);
+    if (!endPass(0)) return 0;
+
+    Texture **shown = &ownTextures[ShownTexture];       // only its size matters: what is drawn goes from the tiles to the window
+    if (!*shown || (*shown)->width != (int)command->width || (*shown)->height != (int)command->height) {
+        if (!*shown) *shown = calloc(1, sizeof **shown);
+        if (!*shown) return 0;
+        **shown = (Texture){ .name = OWN_NAMES + ShownTexture, .format = FacetBytes, .width = (int)command->width, .height = (int)command->height, .depth = 1, .levels = 1, .samples = 1, .slices = 1 };
+        (*shown)->layout = layoutTexture((*shown)->width, (*shown)->height, 1, 1, 1, 4, 0);
+    }
+    uint32_t canvasName = command->name;
+    if (canvas->samples > 1) { // its samples lie beside each other, as pixels of a larger one
+        static Texture samples;
+        samples = *canvas;
+        samples.name = canvasName = OWN_NAMES + SamplesTexture;
+        samples.width *= 2; samples.height *= 2; samples.samples = 1;
+        ownTextures[SamplesTexture] = &samples;
+    }
+
+    const Shader *shader = &program->shaders[1];
+    uint32_t uniformWords[64] = { 0 }, nothing[1] = { 0 };
+    const int32_t values[3][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },
+        { canvas->width, canvas->height, (command->hasAlpha != 0) | (command->isWeakened != 0) << 1 | (canvas->samples > 1) << 2, 0 } };
+    static const char *const names[3] = { "places", "clip", "how" };
+    if (shader->uniformWords > 64) return 0;
+    for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 3; which++) if (strcmp(field->name, names[which]) == 0) memcpy(uniformWords + field->slot, values[which], 16);
+    const uint32_t *uniforms[2] = { nothing, uniformWords }, *same[2];
+    Word *numbers[2] = { NULL, NULL };
+    for (int side = 0; side < 2; side++) {
+        const Shader *one = &program->shaders[side];
+        Word (*registers)[LANES] = calloc((size_t)one->registerCount + 1, sizeof *registers);
+        numbers[side] = calloc((size_t)one->sameCount + 1, sizeof(Word));
+        if (registers && numbers[side]) prepareShader(one, (const Word *)(const void *)uniforms[side], numbers[side], registers);
+        same[side] = (const uint32_t *)(const void *)numbers[side];
+        free(registers);
+    }
+    static FacetDrawCommand made;
+    memset(&made, 0, sizeof made);
+    made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1; made.colorMask = 15;
+    made.viewport[2] = made.area[2] = (int32_t)command->width; made.viewport[3] = made.area[3] = (int32_t)command->height;
+    made.colors[0].name = OWN_NAMES + ShownTexture;
+    for (int unit = 0; unit < 2; unit++) made.textures[1][unit] = (FacetTexture){ .name = unit ? command->ground : canvasName, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F } };
+    int isDone = numbers[0] && numbers[1];
+    if (isDone) {
+        Targets targets = { .colors = { { OWN_NAMES + ShownTexture, 0, 0 } } };
+        isDone = beginPass(&targets);
+        pass.clears[0].what = 1;        // nothing of it is loaded: all of it is drawn
+        isDone = isDone && draw(&made, program, uniforms, same);
+    }
+    free(numbers[0]);
+    free(numbers[1]);
+    if (!isDone) { pass.isOpen = 0; sortEnd = 0; dataEnd = SORT_ROOM; return 0; }
+
+    pictureGoes.rowBytes = rowBytes;
+    pictureGoes.isWindow = 1;
+    pictureGoes.aim = pictureGoes.aimBytes = 0;
+    if (command->isAim) {
+        const uint8_t *first = ownHost->aim + command->place;
+        for (uint32_t byte = 0; byte < byteCount; byte += GPU_PAGE) (void)*(const volatile uint8_t *)(first + byte);      // so that all of its pages are there
+        (void)*(const volatile uint8_t *)(first + byteCount - 1);
+        pictureGoes.aim = (uint32_t)(uintptr_t)first;
+        pictureGoes.aimBytes = byteCount;
+        pictureGoes.address = GPU_AIM + pictureGoes.aim % GPU_PAGE;
+        return endPass(1);
+    }
+    if (!growBlock(&pictureBlock, byteCount)) return 0;
+    pictureGoes.address = pictureBlock.address;
+    return endPass(1) && takeMemory(pictureBlock.address, work + command->place, byteCount);
+}
+
 // MARK: - The commands
 
 #define WORK_BYTES FACET_LONGEST_WORK
-static uint8_t *work;
 
 static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
     #define IS(type) (byteCount == sizeof(type))
@@ -1019,6 +1130,7 @@ static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
         const FacetPictureCommand *command = bytes;
         return IS(FacetPictureCommand) && command->place < WORK_BYTES && takePicture(command, work + command->place, WORK_BYTES - command->place);
     }
+    case FacetShowCanvas: return IS(FacetCanvasCommand) && showCanvas(bytes);
     default: return 0;
     }
     #undef IS
@@ -1056,6 +1168,7 @@ int openGpu(CardHost *host) {
     draft = malloc(DRAFT_ROOM);
     if (work && draft) draftBlock = takeBlock(DRAFT_ROOM);
     if (!draftBlock.address) { close(file); file = -1; free(work); free(draft); return 0; }
-    *host = (CardHost){ .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canDraw = canDraw };
+    ownHost = host;
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canDraw = canDraw };
     return 1;
 }

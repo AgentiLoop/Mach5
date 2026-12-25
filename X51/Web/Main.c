@@ -914,7 +914,7 @@ static void takePicture(const struct X51WebMessage *message) {
         if (memory) x51UnmapShare(memory);
         share = message->share;
         memory = x51MapShare(share);
-        if (!facet.isDirect) facet.aim = (uint8_t *)memory;
+        facet.aim = (uint8_t *)memory;
         facetAim = share;
         isWhole = 1;
     }
