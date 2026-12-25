@@ -236,8 +236,8 @@ void watchSystemSettings(void (*changed)(void));
 
 // MARK: The display's size
 
-// In pixels, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
-void requestDisplaySize(int width, int height, int trialMilliseconds);
+// In pixels, with `scale` of them to a point, for `trialMilliseconds` unless it is asked for again with 0, which keeps it for good.
+void requestDisplaySize(int width, int height, int scale, int trialMilliseconds);
 void watchDisplay(void (*changed)(int width, int height));     // in points; displayScale is new too
 
 #define BEEP_COUNT 6

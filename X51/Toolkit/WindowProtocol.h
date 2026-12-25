@@ -32,7 +32,7 @@ enum WindowMessageKind {
                             // detail: a share of WINDOW_PAYLOAD_BYTES saying what is carried
     WindowRaise,            // brings the window to the front
     WindowSettingsChanged,  // from the program that changed the system's settings, and then from the server to all
-    WindowSetDisplay,       // width, height: the display's size from now on, in pixels; value: milliseconds after which the
+    WindowSetDisplay,       // width, height: the display's size from now on, in pixels; detail: its scale; value: milliseconds after which the
                             // old one comes back unless the new one is set again with 0, which also keeps it
     WindowDisplayChanged,   // from the server to all, and always in answer to WindowSetDisplay: width, height; value: its scale
     WindowWatchSight,       // be told with WindowSight where the window's contents are in sight, now and after every change

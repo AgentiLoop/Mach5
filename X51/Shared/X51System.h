@@ -207,8 +207,8 @@ enum X51DisplayOperation {
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
-struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height; };  // the display takes that size
-#define X51_DISPLAY_SIZE_LIMIT 16
+struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height, scale; };   // the display takes that size
+#define X51_DISPLAY_SIZE_LIMIT 18   // the same width and height may be there with each scale
 struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height, scale; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
 struct X51PointerImage { uint32_t size, hotSpotX, hotSpotY; uint32_t pixels[64 * 64]; };   // size 32 or 64: that squared pixels
 

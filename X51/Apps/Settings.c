@@ -49,8 +49,10 @@ static int startCount;
 #define TRIAL_MILLISECONDS 15000
 static struct X51DisplaySizes sizes;
 static Button *sizeButtons[X51_DISPLAY_SIZE_LIMIT];
-typedef struct { int width, height; } DisplaySize;     // in pixels
+typedef struct { int width, height, scale; } DisplaySize;  // in pixels
 static DisplaySize shownSize, sizeBefore, triedSize;
+static DisplaySize listedSize(int index) { return (DisplaySize){ (int)sizes.sizes[index].width, (int)sizes.sizes[index].height, (int)sizes.sizes[index].scale }; }
+static int isSameSize(DisplaySize left, DisplaySize right) { return left.width == right.width && left.height == right.height && left.scale == right.scale; }
 static enum { TrialNone, TrialRequested, TrialAsking } trialState;
 static uint32_t trialEnd;
 static struct X51SystemInformation machine;
@@ -343,7 +345,7 @@ static void showSettings(void) {
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index]->isOn = systemSettings.beep == index;
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index]->isOn = *soundKinds[index].isOn;
     if (!isSettingVolume) shownVolume = systemSettings.volume;
-    for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = (int)sizes.sizes[index].width == shownSize.width && (int)sizes.sizes[index].height == shownSize.height;
+    for (uint32_t index = 0; index < sizes.count; index++) sizeButtons[index]->isOn = isSameSize(listedSize((int)index), shownSize);
     for (int index = 0; index < startCount; index++) startSwitches[index]->isOn = isStarted(startSwitches[index]->label);
     redrawWindow(window);
 }
@@ -518,42 +520,46 @@ static void switchStart(Window *shown, Button *button) {
 
 // MARK: - The size of the screen. One that cannot be used comes back by itself.
 
-static int isSameSize(DisplaySize left, DisplaySize right) { return left.width == right.width && left.height == right.height; }
+static const char *nameOfSize(DisplaySize size) {
+    static char name[32];
+    snprintf(name, sizeof name, "%d x %d%s", size.width, size.height, size.scale == 2 ? " (2x)" : "");
+    return name;
+}
 
 static void chooseSize(Window *shown, Button *button) {
-    DisplaySize chosen = { (int)sizes.sizes[button->tag].width, (int)sizes.sizes[button->tag].height };
+    DisplaySize chosen = listedSize(button->tag);
     if (isSameSize(chosen, shownSize)) return;
     if (trialState == TrialNone) sizeBefore = shownSize;
     closeQuestion();
     triedSize = chosen;
     trialState = isSameSize(chosen, sizeBefore) ? TrialNone : TrialRequested;
-    requestDisplaySize(chosen.width, chosen.height, trialState == TrialNone ? 0 : TRIAL_MILLISECONDS);
+    requestDisplaySize(chosen.width, chosen.height, chosen.scale, trialState == TrialNone ? 0 : TRIAL_MILLISECONDS);
 }
 
 static void answerSize(int choice) {
     DisplaySize wanted = choice == 0 ? triedSize : sizeBefore;
     trialState = TrialNone;
-    requestDisplaySize(wanted.width, wanted.height, 0);
+    requestDisplaySize(wanted.width, wanted.height, wanted.scale, 0);
 }
 
 static void countDown(void) {
     char text[96];
     if (trialState != TrialAsking) return;
     int remaining = (int)(trialEnd - x51Milliseconds() + 999) / 1000;
-    snprintf(text, sizeof text, "%d x %d comes back in %d second%s.", sizeBefore.width, sizeBefore.height, remaining > 0 ? remaining : 0, remaining == 1 ? "" : "s");
+    snprintf(text, sizeof text, "%s comes back in %d second%s.", nameOfSize(sizeBefore), remaining > 0 ? remaining : 0, remaining == 1 ? "" : "s");
     updateQuestion(text);
 }
 
 static void takeDisplay(int width, int height) {
     static const char *const labels[] = { "Keep", "Go Back" };
     char text[96];
-    shownSize = (DisplaySize){ width * displayScale, height * displayScale };
+    shownSize = (DisplaySize){ width * displayScale, height * displayScale, displayScale };
     showSettings();
     if (trialState == TrialNone) return;
     if (isSameSize(shownSize, triedSize)) {
         trialState = TrialAsking;
         trialEnd = x51Milliseconds() + TRIAL_MILLISECONDS;
-        snprintf(text, sizeof text, "%d x %d comes back in %d seconds.", sizeBefore.width, sizeBefore.height, TRIAL_MILLISECONDS / 1000);
+        snprintf(text, sizeof text, "%s comes back in %d seconds.", nameOfSize(sizeBefore), TRIAL_MILLISECONDS / 1000);
         askQuestion("Keep this screen size?", text, labels, 2, answerSize);
         return;
     }
@@ -635,11 +641,9 @@ int main(void) {
     }
     x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes);
     struct X51DisplayInformation display = readDisplay();
-    shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale) };
+    shownSize = (DisplaySize){ (int)(display.width * display.scale), (int)(display.height * display.scale), (int)display.scale };
     for (uint32_t index = 0; index < sizes.count; index++) {
-        char label[32];
-        snprintf(label, sizeof label, "%u x %u%s", sizes.sizes[index].width, sizes.sizes[index].height, sizes.sizes[index].scale == 2 ? " (2x)" : "");
-        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * columnSpacing, GRID_TOP + (int)index / 3 * 38, columnWidth, label, (int)index, chooseSize);
+        sizeButtons[index] = addControl(PageScreen, ButtonChoice, MARGIN + (int)index % 3 * columnSpacing, GRID_TOP + (int)index / 3 * 38, columnWidth, nameOfSize(listedSize((int)index)), (int)index, chooseSize);
     }
     watchDisplay(takeDisplay);
     readMachine();

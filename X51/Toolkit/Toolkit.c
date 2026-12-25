@@ -377,8 +377,8 @@ void watchSystemSettings(void (*changed)(void)) { settingsHeard = changed; }
 
 static void (*displayHeard)(int width, int height);
 void watchDisplay(void (*changed)(int width, int height)) { displayHeard = changed; }
-void requestDisplaySize(int width, int height, int trialMilliseconds) {
-    sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay, .value = (uint32_t)trialMilliseconds, .width = width, .height = height });
+void requestDisplaySize(int width, int height, int scale, int trialMilliseconds) {
+    sendMessage(&(struct WindowMessage){ .kind = WindowSetDisplay, .value = (uint32_t)trialMilliseconds, .detail = (uint32_t)scale, .width = width, .height = height });
 }
 
 static void handleMessage(const struct WindowMessage *message) {

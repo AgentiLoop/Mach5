@@ -209,7 +209,8 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(windows.split(separator: "\n").contains { $0.hasSuffix(" Clock") && $0.contains(" 600,240 ") }, windows)
 
         // Settings has more sizes than the one it began with, and they are used at once.
-        func click(_ x: Int, _ y: Int) { point(x, y); press(true); press(false); usleep(800_000) }
+        var scale = 1
+        func click(_ x: Int, _ y: Int) { point(x * scale, y * scale); press(true); press(false); usleep(800_000) }
         func corner(ofSettings isQuestion: Bool) throws -> (x: Int, y: Int, right: Int, bottom: Int) {
             for line in try ask("windows").split(separator: "\n") where line.hasSuffix(" Settings") {
                 let numbers = line.split { !$0.isNumber }.compactMap { Int($0) }
@@ -222,16 +223,31 @@ final class RaspberryPiTests: DesktopTestCase {
         sleep(1)
         var settings = try corner(ofSettings: false)
         click(settings.x + 286, settings.y + 56)
-        for (place, width, height) in [(10, 1920, 1080), (1, 1024, 768)] {
+        // 4K is there with one pixel to a point, for more room, and with two, for more detail.
+        for (place, width, height, fineness) in [(10, 1920, 1080, 1), (1, 1024, 768, 1), (14, 3840, 2160, 1), (15, 3840, 2160, 2), (14, 3840, 2160, 1)] {
             settings = try corner(ofSettings: false)
             click(settings.x + 40 + place % 3 * 191, settings.y + 158 + place / 3 * 38)
             size = (width, height)
+            scale = fineness
+            sleep(1)
             let question = try corner(ofSettings: true)
             click(question.right - 178, question.bottom - 29)       // Keep
-            XCTAssertTrue(try ask("attr /Home/.desktop/System").contains("displaySize: \(width) \(height)\n"))
+            XCTAssertTrue(try ask("attr /Home/.desktop/System").contains("displaySize: \(width) \(height) \(fineness)\n"))
             send(#"{"execute":"screendump","arguments":{"filename":"\#(screen.path)"}}"#, pause: 500_000)
             XCTAssertTrue(try Data(contentsOf: screen).starts(with: Data("P6\n\(width) \(height)\n".utf8)))
         }
+        // It is kept: when the desktop starts again a click still finds the choice of two pixels to a point.
+        _ = try ask("kill $(ps | grep windowserver | grep -v grep | while read number rest; do echo $number; done); sleep 4")
+        for _ in 0..<40 { if try ask("windows").contains(" Settings\n") { break }; usleep(250_000) }
+        sleep(2)
+        settings = try corner(ofSettings: false)
+        click(settings.x + 286, settings.y + 56)
+        click(settings.x + 40 + 15 % 3 * 191, settings.y + 158 + 15 / 3 * 38)
+        scale = 2
+        sleep(1)
+        let question = try corner(ofSettings: true)
+        click(question.right - 68, question.bottom - 29)            // Go Back
+        XCTAssertTrue(try ask("attr /Home/.desktop/System").contains("displaySize: 3840 2160 1\n"))
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
     }
 

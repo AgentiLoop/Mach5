@@ -65,7 +65,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         if (status < 0) return status;
         Share *share = findShare(surface.share);
         uint32_t number = 0;
-        while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height)) number++;
+        while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height || sizes.sizes[number].scale != surface.scale)) number++;
         if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
             || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
         if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }

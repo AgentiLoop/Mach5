@@ -1364,7 +1364,7 @@ static void handleInput(const struct X51InputEvent *event) {
     }
 }
 
-static void requestDisplay(int width, int height, uint32_t trialMilliseconds);
+static void requestDisplay(int width, int height, int scale, uint32_t trialMilliseconds);
 
 static void tellEveryone(const struct WindowMessage *message) {
     for (int index = 0; index < CLIENT_LIMIT; index++) {
@@ -1497,7 +1497,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         return 0;
     }
     if (message->kind == WindowRemember) return takeArgument(client, window, message);
-    if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, message->value); return 0; }
+    if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, (int)message->detail, message->value); return 0; }
     if (message->kind == WindowHide) { hidePrograms(client->name, 0); return 0; }
     if (message->kind == WindowHideOthers) { hidePrograms(client->name, 1); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
@@ -1911,12 +1911,18 @@ static void setPointerImage(void) {
 
 static struct { int isActive, width, height, scale; uint32_t deadline; } trial;    // the size to go back to, and when
 
-// Of a size in pixels; 0: the display does not have it.
-static int scaleOfSize(int width, int height) {
+// Of a size in pixels: the wanted one, or the finest if it does not have that; 0: the display does not have the size.
+static int scaleOfSize(int width, int height, int wanted) {
     struct X51DisplaySizes sizes;
     if (x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes) < 0) return 0;
-    for (uint32_t number = 0; number < sizes.count; number++) if ((int)sizes.sizes[number].width == width && (int)sizes.sizes[number].height == height) return (int)sizes.sizes[number].scale;
-    return 0;
+    int finest = 0;
+    for (uint32_t number = 0; number < sizes.count; number++) {
+        int scale = (int)sizes.sizes[number].scale;
+        if ((int)sizes.sizes[number].width != width || (int)sizes.sizes[number].height != height) continue;
+        if (scale == wanted) return scale;
+        if (scale > finest) finest = scale;
+    }
+    return finest;
 }
 
 static void loadMainMenuPlace(void) {
@@ -1982,7 +1988,7 @@ static int changeDisplay(int width, int height, int scale) {
     if (widthBefore) arrangeWindows(widthBefore, heightBefore);
     prepareBackdrop();
     showStale();
-    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale) };
+    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale), (uint32_t)scale };
     int status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
     if (status < 0) stopWith("display", status);
     glassIsStretched = x51ControlDisplay(X51DisplayIsStretched, 0) > 0;
@@ -2036,8 +2042,8 @@ static void tellDisplay(void) { tellEveryone(&(struct WindowMessage){ .kind = Wi
 
 static int isShown(int width, int height, int scale) { return width == glass.width && height == glass.height && scale == glass.scale; }
 
-static void requestDisplay(int pixelWidth, int pixelHeight, uint32_t trialMilliseconds) {
-    int scale = scaleOfSize(pixelWidth, pixelHeight);
+static void requestDisplay(int pixelWidth, int pixelHeight, int wantedScale, uint32_t trialMilliseconds) {
+    int scale = scaleOfSize(pixelWidth, pixelHeight, wantedScale);
     if (scale) {
         int status = 0, width = pixelWidth / scale, height = pixelHeight / scale;
         if (trial.isActive && !isShown(width, height, scale)) endTrial();
@@ -2045,7 +2051,7 @@ static void requestDisplay(int pixelWidth, int pixelHeight, uint32_t trialMillis
         if (status == 0 && !trialMilliseconds) {
             char size[32];
             trial.isActive = 0;
-            snprintf(size, sizeof size, "%d %d", pixelWidth, pixelHeight);
+            snprintf(size, sizeof size, "%d %d %d", pixelWidth, pixelHeight, scale);
             saveSetting("System", "displaySize", size);
         }
         if (status < 0) fprintf(stderr, "windowserver: display: %s\n", strerror(-status));
@@ -2064,14 +2070,15 @@ static void prepareDisplay(void) {
     if (status < 0) stopWith("display", status);
     loadSystemSettings();
     char size[32], *end;
-    int width = (int)display.width, height = (int)display.height;
+    int width = (int)display.width, height = (int)display.height, keptScale = 0;    // of one kept without: the finest
     if (loadSetting("System", "displaySize", size, sizeof size) > 0) {
-        int keptWidth = (int)strtol(size, &end, 10), keptHeight = (int)strtol(end, NULL, 10);
+        int keptWidth = (int)strtol(size, &end, 10), keptHeight = (int)strtol(end, &end, 10);
+        keptScale = (int)strtol(end, NULL, 10);
         // The same size may have become a finer one: that of a Mac's screen has.
-        int factor = scaleOfSize(keptWidth, keptHeight) ? 1 : scaleOfSize(2 * keptWidth, 2 * keptHeight) == 2 ? 2 : 0;
+        int factor = scaleOfSize(keptWidth, keptHeight, keptScale) ? 1 : scaleOfSize(2 * keptWidth, 2 * keptHeight, 2) == 2 ? 2 : 0;
         if (factor) { width = factor * keptWidth; height = factor * keptHeight; }
     }
-    int scale = scaleOfSize(width, height);
+    int scale = scaleOfSize(width, height, keptScale);
     status = scale ? changeDisplay(width / scale, height / scale, scale) : -X51ErrorInvalid;
     if (status < 0) stopWith("display", status);
     movePointer((uint32_t)width / 2 << 16 | (uint32_t)height / 2);

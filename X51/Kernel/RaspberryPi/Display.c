@@ -29,6 +29,7 @@
 #define LARGEST_WIDTH           4096u
 #define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail
 #define FINE_HEIGHT             1600u
+#define CHOICE_WIDTH            3840u       // and from here on it can be had without that too, for more room
 #define USUAL_WIDTH             1280u
 #define USUAL_HEIGHT            800u
 #define FRAMES_PER_SECOND       60u
@@ -43,6 +44,7 @@ static uint32_t pictureBytesPerRow;
 static int pictureWidth, pictureHeight;     // also when none is shown: the display's size, as programs know it
 static struct { Area area; int isStretched, isWhole, stepX, stepY; } frame;     // where on the glass it is; the steps are 65536ths of its pixels
 static struct X51DisplaySizes displaySizes;
+static uint32_t shownSize;         // which of them
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
 typedef struct { uint32_t read[LARGEST_WIDTH], stretched[2][LARGEST_WIDTH], made[LARGEST_WIDTH]; } __attribute__((aligned(8))) RowBuffers;
@@ -290,15 +292,14 @@ void prepareToPanic(void) { if (glass.memory) startMessages(); }
 // MARK: - What the kernel asks for
 
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) {
-    uint32_t shown = 0;
     *sizes = displaySizes;
-    while (shown + 1 < sizes->count && (sizes->sizes[shown].width != (uint32_t)pictureWidth || sizes->sizes[shown].height != (uint32_t)pictureHeight)) shown++;
-    return shown;
+    return shownSize;
 }
 
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     int width = (int)displaySizes.sizes[sizeNumber].width, height = (int)displaySizes.sizes[sizeNumber].height;
     stopMessages();
+    shownSize = sizeNumber;
     picture = NULL;
     if (GLASS_CAN_CHANGE && (width != glass.width || height != glass.height)) changeGlass((uint32_t)width, (uint32_t)height);
     placePicture(width, height);
@@ -396,26 +397,32 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
 
 // MARK: - Start
 
-// Every size of these the monitor has room for, and its own.
+static void listSize(uint32_t width, uint32_t height) {
+    int isFine = width >= FINE_WIDTH && height >= FINE_HEIGHT;
+    for (uint32_t scale = isFine && width < CHOICE_WIDTH ? 2 : 1; scale <= (isFine ? 2u : 1u); scale++) {
+        displaySizes.sizes[displaySizes.count].width = width;
+        displaySizes.sizes[displaySizes.count].height = height;
+        displaySizes.sizes[displaySizes.count++].scale = scale;
+    }
+}
+
+// Every size of these the monitor has room for, and its own, which is shown first.
 static void listSizes(uint32_t width, uint32_t height) {
     static const uint16_t usual[][2] = { { 1024, 640 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 },
                                          { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 } };
     enum { UsualCount = sizeof usual / sizeof usual[0] };
-    _Static_assert(UsualCount < X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own");
-    uint32_t count = 0, isOwnListed = 0;
+    _Static_assert(UsualCount + 3 <= X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own, and for two that are there twice");
+    int isOwnListed = 0;
     for (uint32_t index = 0; index <= UsualCount; index++) {
         uint32_t nextWidth = index < UsualCount ? usual[index][0] : ~0u, nextHeight = index < UsualCount ? usual[index][1] : ~0u;
         if (!isOwnListed && (width < nextWidth || (width == nextWidth && height <= nextHeight))) {
-            displaySizes.sizes[count].width = width;
-            displaySizes.sizes[count++].height = height;
+            listSize(width, height);
+            shownSize = displaySizes.count - 1;
             isOwnListed = 1;
         }
         if (index == UsualCount || (nextWidth == width && nextHeight == height) || (!GLASS_CAN_CHANGE && (nextWidth > width || nextHeight > height))) continue;
-        displaySizes.sizes[count].width = nextWidth;
-        displaySizes.sizes[count++].height = nextHeight;
+        listSize(nextWidth, nextHeight);
     }
-    displaySizes.count = count;
-    for (uint32_t index = 0; index < count; index++) displaySizes.sizes[index].scale = displaySizes.sizes[index].width >= FINE_WIDTH && displaySizes.sizes[index].height >= FINE_HEIGHT ? 2 : 1;
 }
 
 void startDisplay(void) {
