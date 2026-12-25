@@ -160,6 +160,10 @@ int x51Sleep(uint32_t milliseconds) { return CALL1(X51CallSleep, milliseconds); 
 int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds) { return CALL3(X51CallPoll, entries, count, timeoutMilliseconds); }
 int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalGetSettings, settings); }
 int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalSetSettings, settings); }
+int x51SetTerminalSize(int descriptor, uint32_t columns, uint32_t rows) {
+    struct X51TerminalSettings settings = { .columns = columns, .rows = rows };
+    return CALL3(X51CallTerminalControl, descriptor, X51TerminalSetSize, &settings);
+}
 int x51TakeTerminal(int descriptor) { return CALL3(X51CallTerminalControl, descriptor, X51TerminalTakeControl, 0); }
 int x51OpenTerminalPair(int descriptors[2]) { return CALL1(X51CallOpenTerminalPair, descriptors); }
 void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share) { intptr_t result = x51Call(X51CallCreateShare, byteCount, kind, (uintptr_t)share, 0); return result < 0 ? NULL : (void *)result; }

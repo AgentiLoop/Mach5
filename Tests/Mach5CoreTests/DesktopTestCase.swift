@@ -21,13 +21,16 @@ class DesktopTestCase: XCTestCase {
         return ProcessInfo.processInfo.environment["MACH5_PROCESSOR"] == "Arm64" ? folder.appendingPathComponent("Arm64") : folder
     }()
 
+    /// How many processors the tests' Arm64 computers have: one, or with MACH5_PROCESSORS=4 Tests/arm64.sh that many.
+    static let processorCount = ProcessInfo.processInfo.environment["MACH5_PROCESSORS"].flatMap { Int($0) } ?? 1
+
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
     func startedComputer(videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
         disk = copy
-        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), videoMemorySize: videoMemorySize)
+        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), videoMemorySize: videoMemorySize, processorCount: Self.processorCount)
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
         prepare(computer)

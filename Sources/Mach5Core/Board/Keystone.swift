@@ -7,7 +7,10 @@ final class Keystone: RegisterDevice {
     static let powerOffRequest: UInt32 = 0x4F46_4621     // 'OFF!'
     static let restartRequest: UInt32 = 0x5253_4554      // 'RSET'
 
-    private let memorySize: UInt32, timeBaseFrequency: UInt32, coreMegahertz: UInt32
+    static let startProcessorsOffset: UInt32 = 0x2C
+    private let memorySize: UInt32, timeBaseFrequency: UInt32, coreMegahertz: UInt32, processorCount: UInt32
+    /// Where the guest sent the processors after the first, which wait for that; 0: nowhere yet.
+    private(set) var otherProcessorsStart: UInt32 = 0
     /// The clock on the wall, as seconds since the start of 1970 read off the same wall: the
     /// machine knows no time zones.
     public static func localSeconds() -> UInt32 {
@@ -24,11 +27,12 @@ final class Keystone: RegisterDevice {
     var restartRequested = false
 
     /// `coreMegahertz` is 0 when nobody can tell.
-    init(memorySize: Int, timeBaseFrequency: Int, coreMegahertz: Int) {
+    init(memorySize: Int, timeBaseFrequency: Int, coreMegahertz: Int, processorCount: Int = 1) {
         self.memorySize = UInt32(memorySize); self.timeBaseFrequency = UInt32(timeBaseFrequency); self.coreMegahertz = UInt32(coreMegahertz)
+        self.processorCount = UInt32(processorCount)
     }
 
-    func reset() { powerOffRequested = false; restartRequested = false }
+    func reset() { powerOffRequested = false; restartRequested = false; otherProcessorsStart = 0 }
 
     override func readRegister(_ offset: UInt32) -> UInt32 {
         switch offset {
@@ -41,11 +45,14 @@ final class Keystone: RegisterDevice {
         case 0x18: return Self.secondsAheadOfUniversalTime()
         case 0x20: return .random(in: 0 ... .max)      // the Mac's own generator, fit for keys
         case 0x24: return startHoldMilliseconds
+        case 0x28: return processorCount
+        case Self.startProcessorsOffset: return otherProcessorsStart
         default: return 0
         }
     }
 
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
+        if offset == Self.startProcessorsOffset { otherProcessorsStart = value }
         guard offset == 0x1C else { return }
         if value == Self.powerOffRequest { powerOffRequested = true }
         if value == Self.restartRequest { restartRequested = true }

@@ -17,10 +17,10 @@ final class SystemTests: XCTestCase {
         return copy
     }
 
-    private func computer(disk: URL, compiled: Bool = true) throws -> Mach5Computer {
+    private func computer(disk: URL, compiled: Bool = true, processorCount: Int = DesktopTestCase.processorCount) throws -> Mach5Computer {
         let rom = Self.buildFolder.appendingPathComponent("BootROM.bin")
         guard FileManager.default.fileExists(atPath: rom.path) else { throw EmulationError.configuration("Run ./build.sh before the tests: there is no \(rom.path)") }
-        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
+        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)), processorCount: processorCount)
         try computer.storage.attach(image: disk)
         computer.compilesBlocks = compiled
         return computer
@@ -74,6 +74,30 @@ final class SystemTests: XCTestCase {
         for _ in 0..<100 { try computer.run(Mach5Computer.coreFrequency / 100) }
         computer.console.type("echo [$(cat /Home/note)] [$(attr /Home/note place)]\n")
         try run(computer, until: "[kept words] [here]")
+    }
+
+    /// An Arm64 Mach5 with two or four processors: X51 uses them all, passes its own checks on them, and has
+    /// them all again after a restart.
+    func testTheArm64Mach5HasSeveralProcessors() throws {
+        try XCTSkipUnless(Self.buildFolder.lastPathComponent == "Arm64", "needs a virtual machine: Tests/arm64.sh")
+        for count in [2, 4] {
+            let disk = try copyOfDisk(), computer = try computer(disk: disk, processorCount: count)
+            defer { computer.discardProcessor() }
+            XCTAssertEqual(computer.processorCount, count)
+            try run(computer, until: "# ")
+            computer.console.type("echo [$(processors)]; sh /System/Tests/system.sh; shutdown -r\n")
+            try run(computer, until: "[\(count)]")
+            try run(computer, until: " failed\n")
+            XCTAssertTrue(computer.console.transcriptText.contains(" passed, 0 failed"), computer.console.transcriptText)
+            for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+            XCTAssertEqual(computer.restartCount, 1)
+            for _ in 0..<100 { try computer.run(Mach5Computer.coreFrequency / 100) }
+            computer.console.type("echo again [$(processors)]; shutdown\n")
+            try run(computer, until: "again [\(count)]")
+            for _ in 0..<300 where !computer.isPoweredOff { try computer.run(Mach5Computer.coreFrequency / 100) }
+            XCTAssertTrue(computer.isPoweredOff)
+            try assertSound(disk)
+        }
     }
 
     func testAnEmptyLineStandsBetweenCommands() throws {

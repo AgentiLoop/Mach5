@@ -398,10 +398,10 @@ private func attachDisk(_ disk: URL, system: URL?, to computer: Mach5Computer) t
 }
 
 /// Starts the computer in a window; returns only by ending the program.
-func showComputer(rom: URL, disk: URL, system: URL? = nil, measuredSeconds: Double? = nil) throws {
+func showComputer(rom: URL, disk: URL, system: URL? = nil, processorCount: Int = 1, measuredSeconds: Double? = nil) throws {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
-    let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)))
+    let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: rom)), processorCount: processorCount)
     if let screen = NSScreen.main { // every pixel of it, or its size in points if that is too much
         let (width, height, scale) = (Int(screen.frame.width), Int(screen.frame.height), Int(screen.backingScaleFactor))
         if !computer.display.addSize(width: width * scale, height: height * scale, scale: scale) { computer.display.addSize(width: width, height: height) }
@@ -429,7 +429,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil, measuredSeconds: Doub
     applicationMenu.addItem(withTitle: "Quit Mach5", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     applicationItem.submenu = applicationMenu
     menuBar.addItem(applicationItem)
-    if let processorItem = ProcessorMenu.shared.makeItem(running: computer.processorKind) { menuBar.addItem(processorItem) }
+    if let processorItem = ProcessorMenu.shared.makeItem(running: computer.processorKind, processorCount: computer.processorCount) { menuBar.addItem(processorItem) }
     application.mainMenu = menuBar
     let glass = try MetalGlass(), controller = ApplicationController(runner: ComputerRunner(computer, glass: glass), glass: glass, measuredSeconds: measuredSeconds)
     application.delegate = controller

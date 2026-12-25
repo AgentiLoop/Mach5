@@ -16,7 +16,7 @@ final class ConsoleOnGlassTests: DesktopTestCase {
             try changeVolume(volume)
             try volume.commit()
         }
-        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: Self.buildFolder.appendingPathComponent("BootROM.bin"))))
+        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: Self.buildFolder.appendingPathComponent("BootROM.bin"))), processorCount: Self.processorCount)
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
         computer.startHoldMilliseconds = 3000

@@ -2,6 +2,7 @@
 // It is turned on at once, with every address leading to itself, because without it memory is
 // not cached and the drive's blocks would not be seen for certain.
 #include "Translation.h"
+#define START_PROCESSORS 0xF000002C     // Keystone's register, as in Mach5Board.h, which is for C
     .section .reset, "ax"
     b       resetEntry
     .ascii  "Mach5 Boot ROM for Arm64"  // the Mac tells by this which processor the computer has
@@ -24,12 +25,22 @@ resetEntry:
     ldr     x0, =SYSTEM_CONTROL
     msr     sctlr_el1, x0
     isb
+    mrs     x19, mpidr_el1      // which processor this is
+    ands    x19, x19, #0xFF
+    b.ne    otherEntry
     mov     x0, #0x00C00000     // the stack grows down from 12 MiB; the ROM's data is above
     mov     sp, x0
     mov     x29, xzr
     mov     x30, xzr
     bl      bootMain
 1:  b       1b
+
+// A processor after the first, with its number in x19. The board starts it only when the kernel has written
+// where the others are to go: there, with no stack and nothing else of the ROM's.
+otherEntry:
+    ldr     x1, =START_PROCESSORS
+    ldr     w0, [x1]
+    // fall through
 
     .globl enterKernel
 enterKernel:                    // x0: physical entry address, in memory written a moment ago

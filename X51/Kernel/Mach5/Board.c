@@ -27,9 +27,23 @@ void prepareToPanic(void) { startMessages(); }
 void endPanic(void) { for (;;) {} }
 int holdEndsInConsole(void) { return 0; }
 uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
-void startOtherProcessors(int isAsked) { (void)isAsked; }      // the Mach5 has one
-void prepareProcessorInterrupts(void) {}
+void prepareProcessorInterrupts(void) {}        // the signal router gives each processor its own lines without being asked
+#if PROCESSOR_LIMIT > 1
+// An Arm64 Mach5 may have more than one processor. The others wait in the boot ROM until they are sent for.
+extern uint8_t kernelOtherStart[];      // Entry.S
+void startOtherProcessors(int isAsked) {
+    static int areStarted;
+    (void)isAsked;
+    uint32_t count = readBoardRegister(KEYSTONE_BASE, KEYSTONE_PROCESSOR_COUNT);
+    if (areStarted || count < 2 || count > PROCESSOR_LIMIT) return;
+    areStarted = 1;
+    writeBoardRegister(KEYSTONE_BASE, KEYSTONE_START_PROCESSORS, (uint32_t)physicalAddress(kernelOtherStart));
+}
+void interruptProcessor(uint32_t number) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_CALL, number); }
+#else
+void startOtherProcessors(int isAsked) { (void)isAsked; }      // the PowerPC Mach5 has one
 void interruptProcessor(uint32_t number) { (void)number; }
+#endif
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 
 // The board's registers and lists hold 32-bit addresses: all of its memory is below 4 GB.
@@ -362,7 +376,8 @@ int controlRadio(uint32_t operation, uintptr_t address) {
 // MARK: - Interrupts, power, start
 
 void handleDeviceInterrupt(void) {
-    uint32_t active = readBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ACTIVE);
+    uint32_t active = readBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ACTIVE);    // this processor's
+    if (active & SIGNAL_CALLED) writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_CALL_TAKEN, 1);       // by another: that it comes here is all there is to it
     if (active & SIGNAL_TIMER) handleTimerInterrupt();      // the PowerPC's never comes this way
     if (active & SIGNAL_STORAGE) handleVaultInterrupt();
     if (active & SIGNAL_DISPLAY) handlePrismInterrupt();

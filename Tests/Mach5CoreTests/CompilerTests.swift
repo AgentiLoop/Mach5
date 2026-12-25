@@ -34,7 +34,7 @@ final class CompilerTests: XCTestCase {
     private var compiler: String { Self.build.appendingPathComponent("cc").path }
 
     /// What X51's console said while `typed` was carried out, on a volume with these files in /Home.
-    private func runX51(_ typed: String, files: [URL] = [], seconds: Double = 60) throws -> String {
+    private func runX51(_ typed: String, files: [URL] = [], seconds: Double = 60, processorCount: Int = 1) throws -> String {
         let program = folder.appendingPathComponent("Mach5"), root = folder.appendingPathComponent("Root"), disk = folder.appendingPathComponent("X51.img")
         if !FileManager.default.fileExists(atPath: program.path) {
             try FileManager.default.copyItem(at: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Mach5"), to: program)
@@ -44,7 +44,8 @@ final class CompilerTests: XCTestCase {
         try FileManager.default.copyItem(at: Self.build.appendingPathComponent("Root"), to: root)
         for file in files { try FileManager.default.copyItem(at: file, to: root.appendingPathComponent("Home/\(file.lastPathComponent)")) }
         XCTAssertEqual(try start(program.path, ["create-volume", "--from", root.path, "--image", disk.path]).status, 0)
-        let result = try start(program.path, ["run", "--rom", Self.build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path, "--seconds", "\(seconds)", "--type", typed + "\\n"])
+        let result = try start(program.path, ["run", "--rom", Self.build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path, "--seconds", "\(seconds)", "--type", typed + "\\n",
+                                              "--processors", "\(processorCount)"])
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertFalse(result.output.contains("panic"), result.output)
         return result.output
@@ -113,7 +114,20 @@ final class CompilerTests: XCTestCase {
             XCTAssertEqual(compared.status, 0)
         }
     }
-    /// Threads take turns there; on several processors they are in RaspberryPiTests.
+    /// The Arm64 Mach5 with two and with four processors: processes and threads work at the same time on all of them,
+    /// and make of it what one makes.
+    func testSeveralProcessorsWorkAtOnceOnTheMach5() throws {
+        let programs = try ["processors", "threads", "together"].map(made)
+        for count in [2, 4] {
+            let output = try runX51("cd /Home; ./processors && ./processors; ./threads && ./threads; export X51_NO_FACET=1; ./together; verify; shutdown", files: programs, seconds: 120, processorCount: count)
+            XCTAssertEqual(output.components(separatedBy: "\n\(count) processors\n").count, 5, output)
+            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 5, output)
+            XCTAssertTrue(output.contains(RaspberryPiTests.drawnTogether) && output.contains(RaspberryPiTests.calculatedTogether), output)
+            XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
+        }
+    }
+
+    /// Threads take turns there; on several processors they are in RaspberryPiTests and above.
     func testThreadsWorkOnOneProcessor() throws {
         let output = try runX51("cd /Home; ./threads; ./drawing; export X51_NO_FACET=1; ./together; shutdown", files: [try made("threads"), try made("drawing"), try made("together")], seconds: 60)
         XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 3, output)

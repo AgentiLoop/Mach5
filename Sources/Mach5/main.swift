@@ -30,13 +30,13 @@ Mach5 update-volume --image FILE --system FILE
 Mach5 verify-volume --image FILE
 Mach5 create-card --boot FOLDER --volume FILE --image FILE
     Makes an SD card for a Raspberry Pi: the folder's files for its firmware, and the volume.
-Mach5 window --rom FILE --disk FILE [--measure N]
+Mach5 window --rom FILE --disk FILE [--processors N] [--measure N]
     Runs in a window, with this Mac's keyboard and mouse.
     --measure: the window stays behind the others, X51 has 30 seconds to start, and what its page
     then costs this Mac is printed: as it stands, scrolled down and up, and with the pointer
     moving over it, N seconds each. Then the window closes by itself.
 Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--interpret]
-          [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE] [--hold N]
+          [--keys TEXT] [--drag X,Y,X,Y] [--screenshot FILE] [--hold N] [--processors N]
     Runs without a window; the serial console is this terminal. --type types TEXT at the
     console once it asks for something, --until stops when TEXT has been printed.
     One second in, --keys types TEXT on the keyboard and --drag then drags the pointer;
@@ -45,7 +45,15 @@ Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--i
     --screenshot saves what the display shows at the end as a PNG.
     --hold makes X51 wait N seconds before the desktop, as in a window, with what it said while
     it started on the display; a key in that time keeps the console alone.
+    --processors gives an Arm64 Mach5 that many: 1, 2 or 4. Without it there is one.
 """
+
+/// How many processors were asked for with --processors.
+func processorCount(_ options: inout CommandLineOptions) throws -> Int {
+    guard let text = options.value("--processors") else { return 1 }
+    guard let count = Int(text), Mach5Computer.arm64ProcessorCounts.contains(count) else { throw EmulationError.configuration("--processors takes 1, 2 or 4") }
+    return count
+}
 
 func createVolume(_ options: inout CommandLineOptions) throws {
     guard let folder = options.value("--from"), let image = options.value("--image") else { throw EmulationError.configuration(usage) }
@@ -85,8 +93,9 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     if let drag, drag.count != 4 { throw EmulationError.configuration("--drag takes four numbers: from x,y to x,y") }
     let stopText = options.value("--until"), interprets = options.flag("--interpret")
     let hold = options.value("--hold").flatMap(Double.init) ?? 0
+    let processorCount = try processorCount(&options)
     try options.finish()
-    let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: URL(fileURLWithPath: rom))))
+    let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: URL(fileURLWithPath: rom))), processorCount: processorCount)
     try computer.storage.attach(image: URL(fileURLWithPath: disk))
     computer.compilesBlocks = !interprets
     computer.startHoldMilliseconds = UInt32(max(0, min(hold, 3600)) * 1000)
@@ -123,8 +132,9 @@ func runComputer(_ options: inout CommandLineOptions) throws {
 func runInWindow(_ options: inout CommandLineOptions) throws {
     guard let rom = options.value("--rom"), let disk = options.value("--disk") else { throw EmulationError.configuration(usage) }
     let measuredSeconds = options.value("--measure").flatMap(Double.init)
+    let processorCount = try processorCount(&options)
     try options.finish()
-    try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), measuredSeconds: measuredSeconds)
+    try showComputer(rom: URL(fileURLWithPath: rom), disk: URL(fileURLWithPath: disk), processorCount: processorCount, measuredSeconds: measuredSeconds)
 }
 
 var options = CommandLineOptions(Array(CommandLine.arguments.dropFirst()))
@@ -140,7 +150,7 @@ do {
         // Opened as an application.
         let choice = ProcessorChoice.chosen
         guard let parts = choice.parts ?? ProcessorChoice.powerPC.parts else { print(usage); break }
-        do { try showComputer(rom: parts.rom, disk: parts.disk, system: parts.system) } catch {
+        do { try showComputer(rom: parts.rom, disk: parts.disk, system: parts.system, processorCount: ProcessorChoice.chosenCount) } catch {
             if choice != .powerPC { ProcessorChoice.chosen = .powerPC }     // or the app could not be opened any more
             throw error
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Mach5: a PowerPC 750 or an Arm64 processor, main memory, a boot ROM, and the board's own
+/// The Mach5: a PowerPC 750 or Arm64 processors, main memory, a boot ROM, and the board's own
 /// devices. The boot ROM is written for one of the two, and that is the one the computer has.
 public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
@@ -13,6 +13,9 @@ public final class Mach5Computer {
     public let bus: MemoryBus
     public enum ProcessorKind { case powerPC, arm64 }
     public let processorKind: ProcessorKind
+    /// How many processors it has: 1, or with Arm64 also 2 or 4.
+    public let processorCount: Int
+    public static let arm64ProcessorCounts = [1, 2, 4]
     public let powerPC: PowerPC750?
     /// The PowerPC, for those who know that the computer has one.
     public var cpu: PowerPC750 { powerPC! }
@@ -38,9 +41,12 @@ public final class Mach5Computer {
     /// Cycles between looks at the devices.
     private static let sliceLength = 256
 
-    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize) throws {
+    /// `processorCount` is for an Arm64 boot ROM; the PowerPC is always one.
+    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, processorCount: Int = 1) throws {
+        guard Self.arm64ProcessorCounts.contains(processorCount) else { throw EmulationError.configuration("A Mach5 has 1, 2 or 4 processors, not \(processorCount)") }
         bus = try MemoryBus(ramSize: ramSize + videoMemorySize, rom: rom)
         processorKind = Self.processorKind(for: rom)
+        self.processorCount = processorKind == .arm64 ? processorCount : 1
         bus.isLittleEndian = processorKind == .arm64
         powerPC = processorKind == .powerPC ? PowerPC750(bus: bus) : nil
         powerPC?.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
@@ -58,7 +64,8 @@ public final class Mach5Computer {
         guard processorKind == .powerPC else { throw EmulationError.configuration("An Arm64 Mach5 runs only on a Mac with Apple silicon") }
         let timeBaseFrequency = Self.timeBaseFrequency
         #endif
-        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreMegahertz: processorKind == .powerPC ? Self.coreFrequency / 1_000_000 : HostProcessor.topMegahertz)
+        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreMegahertz: processorKind == .powerPC ? Self.coreFrequency / 1_000_000 : HostProcessor.topMegahertz,
+                            processorCount: self.processorCount)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),
             (BoardAddress.vault, storage), (BoardAddress.prism, display), (BoardAddress.touch, input),
@@ -71,10 +78,11 @@ public final class Mach5Computer {
             arm64 = try Arm64Processor(bus: bus, board: .init(
                 advance: { [unowned self] in advanceDevices($0) },
                 cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent, causeway.cyclesUntilEvent) },
-                raisesInterrupt: { [unowned self] in signalRouter.interruptsProcessor },
+                raisesInterrupt: { [unowned self] in signalRouter.interrupts($0) },
                 isStopped: { [unowned self] in isPoweredOff },
                 waitForWork: { [unowned self] in guard facet.isBusy else { return false }; facet.wait(atMost: $0); return true },
-                setTimerIsDue: { [unowned self] in signalRouter.timerIsDue = $0 }))
+                setTimerIsDue: { [unowned self] in signalRouter.setTimerIsDue($0, $1) },
+                selectProcessor: { [unowned self] in signalRouter.accessingProcessor = $0 }), processorCount: self.processorCount)
         }
         #endif
     }

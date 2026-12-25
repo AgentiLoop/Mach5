@@ -33,7 +33,8 @@ uint32_t x51Milliseconds(void);                 // since the machine started
 int x51Sleep(uint32_t milliseconds);
 int x51Poll(struct X51PollEntry *entries, uint32_t count, int timeoutMilliseconds);
 int x51GetTerminalSettings(int descriptor, struct X51TerminalSettings *settings);
-int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings);
+int x51SetTerminalSettings(int descriptor, const struct X51TerminalSettings *settings);   // not the size
+int x51SetTerminalSize(int descriptor, uint32_t columns, uint32_t rows);
 int x51TakeTerminal(int descriptor);
 int x51OpenTerminalPair(int descriptors[2]);    // the controller, then the programs' side
 void *x51CreateShare(uint32_t byteCount, enum X51ShareKind kind, uint32_t *share);

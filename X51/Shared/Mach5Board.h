@@ -17,6 +17,10 @@
 #define KEYSTONE_RANDOM             0x20    // another number each time, which nobody can guess
 #define KEYSTONE_START_HOLD         0x24    // milliseconds for which what is said while starting should stay to be
                                             // read; 0: nobody looks at the display
+#define KEYSTONE_PROCESSOR_COUNT    0x28    // how many processors the computer has
+#define KEYSTONE_START_PROCESSORS   0x2C    // those after the first wait: writing an address starts them in the boot ROM,
+                                            // which sends each there, translating as the first was sent to the kernel,
+                                            // with its number in x19
 #define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
 #define KEYSTONE_POWER_OFF          0x4F464621u
 #define KEYSTONE_RESTART            0x52534554u
@@ -26,6 +30,10 @@
 #define SIGNAL_ENABLED              0x04
 #define SIGNAL_ACTIVE               0x08
 #define SIGNAL_TIMER_SET            0x0C    // Arm64: writing says that the timer has been set again
+#define SIGNAL_CALL                 0x10    // writing a processor's number interrupts that one
+#define SIGNAL_CALL_TAKEN           0x14    // writing says that the writing processor has seen that it was called
+// With several processors the devices' lines go to the first; the timer and the call are each one's own, and
+// each reads its own SIGNAL_ACTIVE.
 #define SIGNAL_CONSOLE              0x1
 #define SIGNAL_STORAGE              0x2
 #define SIGNAL_DISPLAY              0x4
@@ -34,6 +42,7 @@
 #define SIGNAL_TIMER                0x20    // Arm64: the processor's own timer, always enabled
 #define SIGNAL_ETHERNET             0x40
 #define SIGNAL_FACET                0x80
+#define SIGNAL_CALLED               0x100   // by another processor
 
 #define CONSOLE_BASE        0xF0002000u
 #define CONSOLE_TRANSMIT            0x00

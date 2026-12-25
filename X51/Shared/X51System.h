@@ -185,7 +185,9 @@ struct X51Radio {
 #define X51_TERMINAL_SIGNALS    4   // control-C and control-\ send signals
 struct X51TerminalSettings { uint32_t flags, columns, rows; int32_t foregroundGroup; };
 enum X51TerminalOperation {
-    X51TerminalGetSettings = 1, X51TerminalSetSettings = 2, X51TerminalTakeControl = 3 // make it the caller's own
+    X51TerminalGetSettings = 1, X51TerminalSetSettings = 2, // all but the size
+    X51TerminalTakeControl = 3,     // make it the caller's own
+    X51TerminalSetSize = 4          // columns and rows only: whoever shows it and whoever uses it may change their part at the same time
 };
 
 // Where a share is.

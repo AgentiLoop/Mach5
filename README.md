@@ -43,6 +43,8 @@ Tests/arm64.sh                  # X51's tests on the Arm64 Mach5
 
 It runs on Apple's Hypervisor framework (`Sources/Mach5Core/Processor/Arm64Processor.swift`), which macOS allows only to a program signed for it: hence the app's copy of `Mach5`, not the one in `.build/release`. A boot ROM says which processor it is for, and that is the one the computer gets.
 
+The Arm64 Mach5 has one, two or four processors, each one of the Mac's own: choose in the Processor menu, where the app opens again with that many, or give `run` or `window` `--processors 4`. Without either it has one. Keystone says how many there are; those after the first wait in the boot ROM until X51 sends for them, which it does as it starts. The devices interrupt the first; each has its own timer, and the signal router lets one call another.
+
 What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/Kernel`, `X51/Library` and `X51/BootROM`; all else is shared. The Arm64 X51 is little-endian with 64-bit addresses. Pixels, sounds and the volume are the same bytes on both.
 
 ## Compiling in X51
@@ -106,13 +108,13 @@ When X51 has started there, it counts down from 10. Any key in that time brings 
 
 There are drivers for the display, USB keyboards, mice and hubs, Ethernet, Wi-Fi, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`), and so is its kind of Ethernet, which has not been tried with a real cable yet. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 
-Programs run on all four processors at the same time in QEMU; the kernel itself is on one of them at a time (`takeKernel` in `X51/Kernel/Arm64/Traps.c`), but for the drawing of windows, which several do at once: whole lists, one after another where they use the same surface (`X51/Kernel/Display.c`). On a Pi 5 that has not been tried yet, so X51 starts there with one: `processors start` starts the others until the next restart, and `processors` says how many run. A program uses several of them with threads: `<pthread.h>` has creating and joining, mutexes, conditions and `pthread_once`, on every computer X51 runs on. Threads have memory, files and signals together (`X51/Library/Threads.c`; `Process.c` has the kernel's part). Where the processor draws in space or calculates, and where StrataSphere paints large areas of a page or resizes pictures, `X51/Web/Together.c` shares the work out among them.
+Programs run on all processors at the same time, on an Arm64 Mach5 with several and on QEMU's four; the kernel itself is on one of them at a time (`takeKernel` in `X51/Kernel/Arm64/Traps.c`), but for the drawing of windows, which several do at once: whole lists, one after another where they use the same surface (`X51/Kernel/Display.c`). On the Mach5, Prism draws one list after another. On a Pi 5 that has not been tried yet, so X51 starts there with one: `processors start` starts the others until the next restart, and `processors` says how many run. A program uses several of them with threads: `<pthread.h>` has creating and joining, mutexes, conditions and `pthread_once`, on every computer X51 runs on. Threads have memory, files and signals together (`X51/Library/Threads.c`; `Process.c` has the kernel's part). Where the processor draws in space or calculates, and where StrataSphere paints large areas of a page or resizes pictures, `X51/Web/Together.c` shares the work out among them.
 
 ## The computer
 
 | Part | What it is |
 | --- | --- |
-| Processor | PowerPC 750, 200 MHz, 25 MHz time base |
+| Processor | PowerPC 750, 200 MHz, 25 MHz time base; or one, two or four Arm64 processors of the Mac's own |
 | Memory | 512 MB at address 0; 1024 MB of video memory after it, at `0x20000000`, for pictures alone; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, random numbers, power switch |
 | Signal router | the devices' interrupt lines |

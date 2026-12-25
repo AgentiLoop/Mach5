@@ -616,11 +616,7 @@ static void fitCells(Window *shown, int *width, int *height) {
 }
 
 static void tellShellTheSize(void) {
-    struct X51TerminalSettings settings;
-    if (controller < 0 || x51GetTerminalSettings(controller, &settings) < 0) return;
-    settings.columns = (uint32_t)columnCount;
-    settings.rows = (uint32_t)rowCount;
-    x51SetTerminalSettings(controller, &settings);
+    if (controller >= 0) x51SetTerminalSize(controller, (uint32_t)columnCount, (uint32_t)rowCount);
 }
 
 static void takeNewSize(Window *shown) {

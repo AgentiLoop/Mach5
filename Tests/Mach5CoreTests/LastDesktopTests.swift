@@ -12,7 +12,7 @@ final class LastDesktopTests: DesktopTestCase {
         try FileManager.default.removeItem(at: left)
         disk = copy
         try SystemVolume.update(copy, from: build.appendingPathComponent("X51.img"))     // as the app does; only another build changes it
-        let next = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))))
+        let next = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), processorCount: Self.processorCount)
         try next.storage.attach(image: copy)
         next.compilesBlocks = true
         prepare(next)

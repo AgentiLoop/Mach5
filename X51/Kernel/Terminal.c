@@ -128,9 +128,17 @@ int controlTerminal(Terminal *terminal, uint32_t operation, UserAddress argument
     case X51TerminalSetSettings:
         status = copyFromUser(&settings, argument, sizeof settings);
         if (status < 0) return status;
-        if ((settings.columns != terminal->settings.columns || settings.rows != terminal->settings.rows)) signalProcessGroup(settings.foregroundGroup, X51SignalWindowChanged);
         if (!(settings.flags & X51_TERMINAL_LINES) && terminal->lineLength) sendLine(terminal);
-        terminal->settings = settings;
+        terminal->settings.flags = settings.flags;
+        terminal->settings.foregroundGroup = settings.foregroundGroup;
+        return 0;
+    case X51TerminalSetSize:
+        status = copyFromUser(&settings, argument, sizeof settings);
+        if (status < 0) return status;
+        if (settings.columns == terminal->settings.columns && settings.rows == terminal->settings.rows) return 0;
+        terminal->settings.columns = settings.columns;
+        terminal->settings.rows = settings.rows;
+        signalProcessGroup(terminal->settings.foregroundGroup, X51SignalWindowChanged);
         return 0;
     case X51TerminalTakeControl:
         terminal->holdCount++;
