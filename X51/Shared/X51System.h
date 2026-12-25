@@ -202,7 +202,8 @@ enum X51DisplayOperation {
     X51DisplayWaitForFrame = 4,     // returns the frame count
     X51DisplaySetPointerImage = 5,  // X51PointerImage
     X51DisplayMovePointer = 6,      // x << 16 | y
-    X51DisplayGetSizes = 7          // X51DisplaySizes: those the display can have
+    X51DisplayGetSizes = 7,         // X51DisplaySizes: those the display can have
+    X51DisplayIsStretched = 8       // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };

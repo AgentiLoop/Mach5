@@ -21,6 +21,7 @@ typedef struct { uint32_t bit, bitCount; int32_t smallest, largest; uint8_t repo
 typedef struct { Field x, y, wheel, buttons; int hasReportNumbers; uint32_t pressed; } Mouse;
 
 static int pointerX = -1, pointerY; // of all mice; -1: not known yet
+static int pointerScale = 1;        // of the display's size they are for
 
 // MARK: - The description
 
@@ -121,6 +122,8 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
     int width = sizes.count ? (int)sizes.sizes[shown].width : SIZE_WITHOUT_DISPLAY_X, height = sizes.count ? (int)sizes.sizes[shown].height : SIZE_WITHOUT_DISPLAY_Y;
     int scale = sizes.count ? (int)sizes.sizes[shown].scale : 1;
     if (pointerX < 0) { pointerX = width / 2; pointerY = height / 2; }      // where the window server puts it
+    else if (scale != pointerScale) { pointerX = pointerX / pointerScale * scale; pointerY = pointerY / pointerScale * scale; }     // and leaves it
+    pointerScale = scale;
     if (byteCount == 0) return;
 
     int x = pointerX, y = pointerY;

@@ -139,6 +139,7 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 1);
 }
 void hidePicture(void) { writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0); }
+int pictureIsStretched(void) { return 0; }
 
 void showPointer(const struct X51PointerImage *image) {
     writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, image->hotSpotX << 16 | image->hotSpotY);

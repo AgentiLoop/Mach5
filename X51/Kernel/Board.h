@@ -52,6 +52,7 @@ struct X51DrawCommand;
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now; a count of 0: no display
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
 void hidePicture(void);
+int pictureIsStretched(void);       // to a glass of another size
 void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
 void movePointer(uint32_t x, uint32_t y);

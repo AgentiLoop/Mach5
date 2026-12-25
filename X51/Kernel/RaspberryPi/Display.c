@@ -2,6 +2,9 @@
 // here: the same drawing code the Mach5's runs on the Mac (Sources/Mach5Raster) runs in the kernel.
 // Programs draw in memory of their own; what changes of the picture shown is brought to the frame
 // buffer at once, in the order of colours that has, and the pointer is put above it on the way.
+//
+// The Pi 5's firmware cannot be relied on to change the monitor's size, so that stays as it is: a picture of
+// another size is stretched to it on the way. QEMU's Pi 4 has a glass of any size, and gets that of the picture.
 #include "Peripherals.h"
 #include "Mach5Raster.h"
 #include "Translation.h"
@@ -24,9 +27,12 @@
 #define SMALLEST_WIDTH          1024u       // of what the desktop needs
 #define SMALLEST_HEIGHT         640u
 #define LARGEST_WIDTH           4096u
+#define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail
+#define FINE_HEIGHT             1600u
 #define USUAL_WIDTH             1280u
 #define USUAL_HEIGHT            800u
 #define FRAMES_PER_SECOND       60u
+#define GLASS_CAN_CHANGE        (RASPBERRY_PI == 4)
 
 typedef struct { int left, top, right, bottom; } Area;
 
@@ -34,9 +40,13 @@ static struct { uint8_t *memory; uint32_t bytesPerRow, bytesPerPixel; int width,
 static uintptr_t videoEnd;          // of the memory pictures are in within the first gigabyte, where it begins at FIRST_VIDEO_ADDRESS
 static const uint8_t *volatile picture;     // what is shown, or NULL
 static uint32_t pictureBytesPerRow;
+static int pictureWidth, pictureHeight;     // also when none is shown: the display's size, as programs know it
+static struct { Area area; int isStretched, isWhole, stepX, stepY; } frame;     // where on the glass it is; the steps are 65536ths of its pixels
+static struct X51DisplaySizes displaySizes;
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
-static uint32_t rowBuffers[PROCESSOR_LIMIT][LARGEST_WIDTH];     // each processor's own
+typedef struct { uint32_t read[LARGEST_WIDTH], stretched[2][LARGEST_WIDTH], made[LARGEST_WIDTH]; } __attribute__((aligned(8))) RowBuffers;
+static RowBuffers rowBuffers[PROCESSOR_LIMIT];     // each processor's own
 
 // The firmware's own, with the glass, is between the two parts.
 int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
@@ -46,6 +56,56 @@ int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end
     return *end > *start;
 }
 
+// MARK: - The glass
+
+extern uint64_t kernelLevel2Memory[512];    // Start.S: two megabytes an entry, from physical 0
+
+static void mapLargePages(uintptr_t start, uintptr_t end, uint64_t kind) {
+    for (uintptr_t address = start & ~(uintptr_t)(LARGE_PAGE - 1); address < end; address += LARGE_PAGE) kernelLevel2Memory[address / LARGE_PAGE] = address | kind;
+    __asm__ volatile("dsb ishst; isb" ::: "memory");
+}
+
+static int isUsable(uint32_t width, uint32_t height) { return width >= SMALLEST_WIDTH && width <= LARGEST_WIDTH && height >= SMALLEST_HEIGHT && height <= LARGEST_WIDTH; }
+
+// From the firmware, which may give one of another size. 0, or an error; then what is known of the glass stays.
+static int askForGlass(uint32_t width, uint32_t height) {
+    uint32_t *message = allocatePage();
+    if (!message) return -X51ErrorOutOfMemory;
+    uint32_t size = addTag(message, TAG_SET_SIZE, 2, width, height);
+    addTag(message, TAG_SET_BUFFER_SIZE, 2, width, height);
+    addTag(message, TAG_SET_DEPTH, 1, 32, 0);
+    uint32_t order = addTag(message, TAG_SET_COLOR_ORDER, 1, COLOR_ORDER_RED_HIGH, 0);
+    addTag(message, TAG_SET_ALPHA, 1, ALPHA_IGNORED, 0);
+    uint32_t buffer = addTag(message, TAG_ALLOCATE, 2, 4096, 0), pitch = addTag(message, TAG_GET_PITCH, 1, 0, 0);
+    int status = askFirmware(message);
+    uintptr_t address = message[buffer] & FIRMWARE_REACHES;
+    uint32_t bytesPerRow = message[pitch], byteCount = message[buffer + 1];
+    width = message[size]; height = message[size + 1];
+    // The rows' length tells how large a pixel really is: the Pi 5's firmware may say 32 bits and give 16.
+    uint32_t bytesPerPixel = bytesPerRow >= width * 4 ? 4 : 2;
+    if (status < 0 || !isUsable(width, height) || address < FIRST_VIDEO_ADDRESS + LARGE_PAGE || address < videoEnd || bytesPerRow < width * bytesPerPixel || byteCount < bytesPerRow * height
+        || address + byteCount - 1 > FIRMWARE_REACHES) {
+        kernelPrint("There is no display: the firmware gave %u x %u at %p, %u bytes a row.\n", (unsigned)width, (unsigned)height, (void *)address, (unsigned)bytesPerRow);
+        status = -X51ErrorDevice;
+    } else {
+        mapLargePages(address, address + byteCount, BLOCK_GLASS);
+        glass.memory = kernelAddress(address);
+        glass.bytesPerRow = bytesPerRow;
+        glass.bytesPerPixel = bytesPerPixel;
+        glass.width = (int)width;
+        glass.height = (int)height;
+        glass.redIsLow = message[order] != COLOR_ORDER_RED_HIGH;
+    }
+    releasePage(message);
+    return status;
+}
+
+// If it cannot be had the old one comes back, and the picture is stretched to that.
+static void changeGlass(uint32_t width, uint32_t height) {
+    uint32_t widthBefore = (uint32_t)glass.width, heightBefore = (uint32_t)glass.height;
+    if (askForGlass(width, height) < 0) askForGlass(widthBefore, heightBefore);
+}
+
 // MARK: - Bringing it to the glass
 
 static Area commonPart(Area a, Area b) {
@@ -53,6 +113,7 @@ static Area commonPart(Area a, Area b) {
 }
 static int isNothing(Area area) { return area.left >= area.right || area.top >= area.bottom; }
 static Area wholeGlass(void) { return (Area){ 0, 0, glass.width, glass.height }; }
+static Area wholePicture(void) { return (Area){ 0, 0, pictureWidth, pictureHeight }; }
 
 static Area pointerArea(void) {
     if (!pointer) return (Area){ 0, 0, 0, 0 };
@@ -93,28 +154,83 @@ static void copyRow(uint8_t *to, const uint32_t *from, int count) {
     if (x < count) pixels[x] = __builtin_bswap32(from[x]);
 }
 
-static void bringRowsToGlass(Area area) { // which are on it
-    uint32_t *rowBuffer = rowBuffers[processorNumber()];
-    Area covered = commonPart(area, pointerArea());
-    int count = area.right - area.left;
+// Part of a row of the picture with the pointer above it, from `left` on: where it is, or in the buffer.
+static const uint32_t *readPictureRow(const uint8_t *shown, uint32_t *buffer, int y, int left, int right) {
+    const uint32_t *from = (const uint32_t *)(shown + (size_t)y * pictureBytesPerRow) + left;
+    Area whole = pointerArea(), covered = commonPart((Area){ left, y, right, y + 1 }, whole);
+    if (isNothing(covered)) return from;
+    const uint32_t *image = pointer->pixels + (y - whole.top) * (int)pointer->size;
+    memcpy(buffer, from, (size_t)(right - left) * 4);
+    for (int x = covered.left; x < covered.right; x++) buffer[x - left] = blendPointer(image[x - whole.left], buffer[x - left]);
+    return buffer;
+}
+
+// Where in the picture a pixel of the frame is taken from, in 65536ths: between two pixels, or if each is
+// several on the glass from one, so that it stays sharp.
+static int placeInPicture(int place, int step, int count) {
+    int from = place * step + step / 2 - (frame.isWhole ? 0 : 0x8000), last = (count - 1) << 16;
+    if (frame.isWhole) from &= ~0xFFFF;
+    return from < 0 ? 0 : from > last ? last : from;
+}
+
+#define EVERY_SECOND_BYTE 0x00FF00FF00FF00FFull
+static uint64_t mix(uint64_t first, uint64_t second, uint32_t weight) {    // of the second, in 256ths; two pixels
+    uint64_t low = (first & EVERY_SECOND_BYTE) * (256 - weight) + (second & EVERY_SECOND_BYTE) * weight;
+    uint64_t high = (first >> 8 & EVERY_SECOND_BYTE) * (256 - weight) + (second >> 8 & EVERY_SECOND_BYTE) * weight;
+    return (low >> 8 & EVERY_SECOND_BYTE) | (high & ~EVERY_SECOND_BYTE);
+}
+
+static void stretchRow(const uint8_t *shown, RowBuffers *buffers, uint32_t *to, int y, int left, int right) {
+    int first = placeInPicture(left, frame.stepX, pictureWidth) >> 16, end = (placeInPicture(right - 1, frame.stepX, pictureWidth) >> 16) + 2;
+    const uint32_t *from = readPictureRow(shown, buffers->read, y, first, end > pictureWidth ? pictureWidth : end) - first;
+    for (int x = left; x < right; x++) {
+        int place = placeInPicture(x, frame.stepX, pictureWidth);
+        uint32_t weight = (uint32_t)place >> 8 & 255, one = from[place >> 16];
+        *to++ = weight ? (uint32_t)mix(one, from[(place >> 16) + 1], weight) : one;
+    }
+}
+
+static void bringRowsToGlass(Area area) { // of the glass, and within the frame
+    RowBuffers *buffers = &rowBuffers[processorNumber()];
+    int count = area.right - area.left, left = area.left - frame.area.left, stretched[2] = { -1, -1 };
     const uint8_t *shown = picture;
-    if (!shown) memset(rowBuffer, 0, sizeof rowBuffers[0]);
+    if (!shown) memset(buffers->made, 0, sizeof buffers->made);
     for (int y = area.top; y < area.bottom && picture == shown; y++) {      // it only changes when another processor stops X51
-        const uint32_t *from = shown ? (const uint32_t *)(shown + (size_t)y * pictureBytesPerRow) + area.left : rowBuffer;
-        if (shown && !isNothing(covered) && y >= covered.top && y < covered.bottom) {
-            Area whole = pointerArea();
-            const uint32_t *image = pointer->pixels + (y - whole.top) * (int)pointer->size;
-            memcpy(rowBuffer, from, (size_t)count * 4);
-            for (int x = covered.left; x < covered.right; x++) rowBuffer[x - area.left] = blendPointer(image[x - whole.left], rowBuffer[x - area.left]);
-            from = rowBuffer;
+        const uint32_t *from = buffers->made;
+        if (shown && !frame.isStretched) from = readPictureRow(shown, buffers->read, y, area.left, area.right);
+        else if (shown) {
+            int place = placeInPicture(y - frame.area.top, frame.stepY, pictureHeight), row = place >> 16;
+            uint32_t weight = (uint32_t)place >> 8 & 255;
+            for (int needed = row; needed <= row + (weight != 0); needed++) {       // most rows are needed again for the next
+                if (stretched[needed & 1] == needed) continue;
+                stretchRow(shown, buffers, buffers->stretched[needed & 1], needed, left, left + count);
+                stretched[needed & 1] = needed;
+            }
+            from = buffers->stretched[row & 1];
+            if (weight) {
+                const uint64_t *upper = (const uint64_t *)from, *lower = (const uint64_t *)buffers->stretched[~row & 1];
+                uint64_t *made = (uint64_t *)buffers->made;
+                for (int pair = 0; pair < (count + 1) / 2; pair++) made[pair] = mix(upper[pair], lower[pair], weight);
+                from = buffers->made;
+            }
         }
         copyRow(glass.memory + (size_t)y * glass.bytesPerRow + (size_t)area.left * glass.bytesPerPixel, from, count);
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+// What of the glass shows a part of the picture. Between two of its pixels both are mixed, so it is a little more.
+static Area placeOnGlass(Area area) {
+    area = commonPart(area, wholePicture());
+    if (!frame.isStretched || isNothing(area)) return area;
+    int width = frame.area.right - frame.area.left, height = frame.area.bottom - frame.area.top;
+    Area place = { frame.area.left + (area.left - 1) * width / pictureWidth - 1, frame.area.top + (area.top - 1) * height / pictureHeight - 1,
+                   frame.area.left + (area.right + 1) * width / pictureWidth + 2, frame.area.top + (area.bottom + 1) * height / pictureHeight + 2 };
+    return commonPart(place, frame.area);
+}
+
 static void bringToGlass(Area area) {
-    area = commonPart(area, wholeGlass());
+    area = placeOnGlass(area);
     if (glass.memory && !isNothing(area)) bringRowsToGlass(area);
 }
 
@@ -127,10 +243,32 @@ static void bringBandToGlass(void *context, int band) {
     bringRowsToGlass(area);
 }
 static void bringToGlassTogether(Area area) {
-    area = commonPart(area, wholeGlass());
+    area = placeOnGlass(area);
     if (!glass.memory || isNothing(area)) return;
     if ((area.right - area.left) * (area.bottom - area.top) < 1 << 17) bringRowsToGlass(area);
     else doBands(bringBandToGlass, &area, (area.bottom - area.top + ROWS_IN_BAND - 1) / ROWS_IN_BAND);
+}
+
+static void blacken(Area area) {
+    for (int y = area.top; y < area.bottom; y++) memset(glass.memory + (size_t)y * glass.bytesPerRow + (size_t)area.left * glass.bytesPerPixel, 0, (size_t)(area.right - area.left) * glass.bytesPerPixel);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+// The picture as large as the glass has room for, in its middle.
+static void placePicture(int width, int height) {
+    int frameWidth = glass.width, frameHeight = glass.height;
+    if (width * glass.height > height * glass.width) frameHeight = (height * glass.width + width / 2) / width;
+    else frameWidth = (width * glass.height + height / 2) / height;
+    if (glass.width - frameWidth < 4) frameWidth = glass.width;         // 1366 x 768 is not quite 16 to 9
+    if (glass.height - frameHeight < 4) frameHeight = glass.height;
+    int left = (glass.width - frameWidth) / 2, top = (glass.height - frameHeight) / 2;
+    pictureWidth = width;
+    pictureHeight = height;
+    frame.area = (Area){ left, top, left + frameWidth, top + frameHeight };
+    frame.isStretched = width != glass.width || height != glass.height;
+    frame.isWhole = frameWidth % width == 0 && frameHeight % height == 0;
+    frame.stepX = (width << 16) / frameWidth;
+    frame.stepY = (height << 16) / frameHeight;
 }
 
 // MARK: - Without a picture: the kernel's messages (Messages.c)
@@ -139,7 +277,7 @@ void readGlassSize(uint32_t *width, uint32_t *height) { *width = (uint32_t)glass
 void clearGlass(void) {
     picture = NULL;
     pointer = NULL;
-    bringToGlass(wholeGlass());
+    blacken(wholeGlass());
 }
 void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray) {
     uint8_t *place = glass.memory + (size_t)y * glass.bytesPerRow + (size_t)x * glass.bytesPerPixel;
@@ -152,25 +290,33 @@ void prepareToPanic(void) { if (glass.memory) startMessages(); }
 // MARK: - What the kernel asks for
 
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) {
-    if (!glass.memory) return 0;
-    sizes->count = 1;       // the monitor's
-    sizes->sizes[0].width = (uint32_t)glass.width;
-    sizes->sizes[0].height = (uint32_t)glass.height;
-    sizes->sizes[0].scale = glass.width >= 2560 && glass.height >= 1600 ? 2 : 1;
-    return 0;
+    uint32_t shown = 0;
+    *sizes = displaySizes;
+    while (shown + 1 < sizes->count && (sizes->sizes[shown].width != (uint32_t)pictureWidth || sizes->sizes[shown].height != (uint32_t)pictureHeight)) shown++;
+    return shown;
 }
 
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
-    (void)sizeNumber;
+    int width = (int)displaySizes.sizes[sizeNumber].width, height = (int)displaySizes.sizes[sizeNumber].height;
     stopMessages();
+    picture = NULL;
+    if (GLASS_CAN_CHANGE && (width != glass.width || height != glass.height)) changeGlass((uint32_t)width, (uint32_t)height);
+    placePicture(width, height);
     picture = kernelAddress(address);
     pictureBytesPerRow = bytesPerRow;
-    bringToGlass(wholeGlass());
+    Area all = wholeGlass(), shown = frame.area;
+    blacken((Area){ 0, 0, all.right, shown.top });
+    blacken((Area){ 0, shown.bottom, all.right, all.bottom });
+    blacken((Area){ 0, shown.top, shown.left, shown.bottom });
+    blacken((Area){ shown.right, shown.top, all.right, shown.bottom });
+    bringToGlass(wholePicture());
 }
 void hidePicture(void) {
     picture = NULL;
-    bringToGlass(wholeGlass());
+    blacken(wholeGlass());
 }
+
+int pictureIsStretched(void) { return frame.isStretched; }
 
 void showPointer(const struct X51PointerImage *image) {
     Area before = pointerArea();
@@ -216,7 +362,7 @@ void prismDoBands(PrismBandWork *work, void *context, int count) { doBands(work,
 // Without the kernel: whoever calls it has seen to it that nobody else uses the surfaces, or changes what is shown if that is one of them.
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     uint8_t *memory = kernelAddress(0);
-    size_t start = picture ? (size_t)(picture - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)glass.height;
+    size_t start = picture ? (size_t)(picture - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)pictureHeight;
     Area changed = { LARGEST_WIDTH, LARGEST_WIDTH, 0, 0 };
     borrowFloatingPoint();
     leaveKernel();
@@ -232,7 +378,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
         size_t firstByte, byteCount;
         if (!prismExecute(memory, endOfMoreVideo(), &command, &firstByte, &byteCount) || byteCount == 0) continue;
         if (!picture || firstByte >= start + length || firstByte + byteCount <= start) continue;
-        Area drawn = wholeGlass();
+        Area drawn = wholePicture();
         if (command.destinationAddress == start && command.destinationBytesPerRow == pictureBytesPerRow) {
             drawn = commonPart((Area){ command.destinationX, command.destinationY, command.destinationX + command.destinationWidth, command.destinationY + command.destinationHeight },
                                (Area){ command.clipX, command.clipY, command.clipX + command.clipWidth, command.clipY + command.clipHeight });
@@ -250,53 +396,44 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
 
 // MARK: - Start
 
-extern uint64_t kernelLevel2Memory[512];    // Start.S: two megabytes an entry, from physical 0
-
-static void mapLargePages(uintptr_t start, uintptr_t end, uint64_t kind) {
-    for (uintptr_t address = start & ~(uintptr_t)(LARGE_PAGE - 1); address < end; address += LARGE_PAGE) kernelLevel2Memory[address / LARGE_PAGE] = address | kind;
-    __asm__ volatile("dsb ishst; isb" ::: "memory");
+// Every size of these the monitor has room for, and its own.
+static void listSizes(uint32_t width, uint32_t height) {
+    static const uint16_t usual[][2] = { { 1024, 640 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 },
+                                         { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 } };
+    enum { UsualCount = sizeof usual / sizeof usual[0] };
+    _Static_assert(UsualCount < X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own");
+    uint32_t count = 0, isOwnListed = 0;
+    for (uint32_t index = 0; index <= UsualCount; index++) {
+        uint32_t nextWidth = index < UsualCount ? usual[index][0] : ~0u, nextHeight = index < UsualCount ? usual[index][1] : ~0u;
+        if (!isOwnListed && (width < nextWidth || (width == nextWidth && height <= nextHeight))) {
+            displaySizes.sizes[count].width = width;
+            displaySizes.sizes[count++].height = height;
+            isOwnListed = 1;
+        }
+        if (index == UsualCount || (nextWidth == width && nextHeight == height) || (!GLASS_CAN_CHANGE && (nextWidth > width || nextHeight > height))) continue;
+        displaySizes.sizes[count].width = nextWidth;
+        displaySizes.sizes[count++].height = nextHeight;
+    }
+    displaySizes.count = count;
+    for (uint32_t index = 0; index < count; index++) displaySizes.sizes[index].scale = displaySizes.sizes[index].width >= FINE_WIDTH && displaySizes.sizes[index].height >= FINE_HEIGHT ? 2 : 1;
 }
-
-static int isUsable(uint32_t width, uint32_t height) { return width >= SMALLEST_WIDTH && width <= LARGEST_WIDTH && height >= SMALLEST_HEIGHT && height <= LARGEST_WIDTH; }
 
 void startDisplay(void) {
     uint32_t *message = allocatePage();
     if (!message) panic("no memory for the display");
     uint32_t memory = addTag(message, TAG_MEMORY, 2, 0, 0), size = addTag(message, TAG_GET_SIZE, 2, 0, 0);
-    if (askFirmware(message) < 0) { kernelPrint("The firmware does not answer: no display.\n"); goto finished; }
+    int status = askFirmware(message);
     uintptr_t memoryEnd = (uintptr_t)message[memory] + message[memory + 1];
     uint32_t width = message[size], height = message[size + 1];
+    releasePage(message);
+    if (status < 0) { kernelPrint("The firmware does not answer: no display.\n"); return; }
     if (!isUsable(width, height)) { width = USUAL_WIDTH; height = USUAL_HEIGHT; }
-
-    memset(message, 0, PAGE_SIZE);
-    size = addTag(message, TAG_SET_SIZE, 2, width, height);
-    addTag(message, TAG_SET_BUFFER_SIZE, 2, width, height);
-    addTag(message, TAG_SET_DEPTH, 1, 32, 0);
-    uint32_t order = addTag(message, TAG_SET_COLOR_ORDER, 1, COLOR_ORDER_RED_HIGH, 0);
-    addTag(message, TAG_SET_ALPHA, 1, ALPHA_IGNORED, 0);
-    uint32_t buffer = addTag(message, TAG_ALLOCATE, 2, 4096, 0), pitch = addTag(message, TAG_GET_PITCH, 1, 0, 0);
-    int status = askFirmware(message);
-    uintptr_t address = message[buffer] & FIRMWARE_REACHES;
-    uint32_t bytesPerRow = message[pitch], byteCount = message[buffer + 1];
-    width = message[size]; height = message[size + 1];
-    // The rows' length tells how large a pixel really is: the Pi 5's firmware may say 32 bits and give 16.
-    uint32_t bytesPerPixel = bytesPerRow >= width * 4 ? 4 : 2;
-    if (status < 0 || !isUsable(width, height) || address < FIRST_VIDEO_ADDRESS + LARGE_PAGE || bytesPerRow < width * bytesPerPixel || byteCount < bytesPerRow * height
-        || address + byteCount - 1 > FIRMWARE_REACHES) {
-        kernelPrint("There is no display: the firmware gave %u x %u at %p, %u bytes a row.\n", (unsigned)width, (unsigned)height, (void *)address, (unsigned)bytesPerRow);
-        goto finished;
-    }
+    if (askForGlass(width, height) < 0) return;
+    uintptr_t address = physicalAddress(glass.memory);
     videoEnd = (memoryEnd > FIRST_VIDEO_ADDRESS && memoryEnd < address ? memoryEnd : address) & ~(uintptr_t)(LARGE_PAGE - 1);
     mapLargePages(FIRST_VIDEO_ADDRESS, videoEnd, BLOCK_MEMORY);
-    mapLargePages(address, address + byteCount, BLOCK_GLASS);
-    glass.memory = kernelAddress(address);
-    glass.bytesPerRow = bytesPerRow;
-    glass.bytesPerPixel = bytesPerPixel;
-    glass.width = (int)width;
-    glass.height = (int)height;
-    glass.redIsLow = message[order] != COLOR_ORDER_RED_HIGH;
+    listSizes((uint32_t)glass.width, (uint32_t)glass.height);
+    placePicture(glass.width, glass.height);
     startMessages();
-    kernelPrint("Display: %u x %u, %u bits a pixel\n", (unsigned)width, (unsigned)height, (unsigned)bytesPerPixel * 8);
-finished:
-    releasePage(message);
+    kernelPrint("Display: %u x %u, %u bits a pixel\n", (unsigned)glass.width, (unsigned)glass.height, (unsigned)glass.bytesPerPixel * 8);
 }

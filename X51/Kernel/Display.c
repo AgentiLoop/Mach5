@@ -45,6 +45,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         struct X51DisplayInformation information = { sizes.sizes[shown].width, sizes.sizes[shown].height, 60, sizes.sizes[shown].scale };
         return copyToUser(argument, &information, sizeof information);
     }
+    case X51DisplayIsStretched: return pictureIsStretched();
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
     case X51DisplayWaitForFrame:
         status = sleepOn(&displayOwner, 1, nextFrameTime());

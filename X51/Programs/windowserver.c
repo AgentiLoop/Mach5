@@ -1725,6 +1725,8 @@ static void drawAlone(Rectangle part, int covering, int isOwed) {
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
 }
 
+static int glassIsStretched;    // the picture has another size than the monitor: only the kernel brings it there
+
 static void touchSurface(const Surface *surface) { for (size_t byte = 0; byte < (size_t)surface->bytesPerRow * (size_t)(surface->height * surface->scale); byte += GPU_PAGE) (void)*((const volatile uint8_t *)surface->memory + byte); }
 
 // A large part that is all one window's can go to the glass by the GPU, where the computer has one for that (Shared/Gpu.h):
@@ -1817,7 +1819,7 @@ static void showStale(void) {
         drawPart((Rectangle){ inner.x, straightBottom, inner.width, innerBottom - straightBottom }, covering, 0);
         drawPart((Rectangle){ inner.x, straight.y, straight.x - inner.x, straight.height }, covering, 0);
         drawPart((Rectangle){ straightRight, straight.y, innerRight - straightRight, straight.height }, covering, 0);
-        if (!bringCovered(straight, covering, isOwed)) drawPart(straight, covering, isOwed);
+        if (glassIsStretched || !bringCovered(straight, covering, isOwed)) drawPart(straight, covering, isOwed);
     }
     stale = all;
     setClip(stale);
@@ -1983,6 +1985,7 @@ static int changeDisplay(int width, int height, int scale) {
     struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale) };
     int status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
     if (status < 0) stopWith("display", status);
+    glassIsStretched = x51ControlDisplay(X51DisplayIsStretched, 0) > 0;
     displayScale = scale;
     if (scale != scaleBefore) setPointerImage();
     if (scale != scaleBefore || pointerX >= width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));

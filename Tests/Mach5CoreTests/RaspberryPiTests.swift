@@ -185,8 +185,9 @@ final class RaspberryPiTests: DesktopTestCase {
         let events = try XCTUnwrap(FileHandle(forUpdatingAtPath: control + ".in"))
         func send(_ line: String, pause: UInt32 = 100_000) { events.write(Data((line + "\n").utf8)); usleep(pause) }
         func sendInput(_ list: String) { send(#"{"execute":"input-send-event","arguments":{"events":[\#(list)]}}"#) }
+        var size = (width: 1280, height: 800)
         func point(_ x: Int, _ y: Int) {
-            sendInput(#"{"type":"abs","data":{"axis":"x","value":\#((x * 32767 + 640) / 1279)}},{"type":"abs","data":{"axis":"y","value":\#((y * 32767 + 400) / 799)}}"#)
+            sendInput(#"{"type":"abs","data":{"axis":"x","value":\#((x * 32767 + size.width / 2) / (size.width - 1))}},{"type":"abs","data":{"axis":"y","value":\#((y * 32767 + size.height / 2) / (size.height - 1))}}"#)
         }
         func press(_ isDown: Bool) { sendInput(#"{"type":"btn","data":{"down":\#(isDown),"button":"left"}}"#) }
         send(#"{"execute":"qmp_capabilities"}"#)
@@ -206,7 +207,94 @@ final class RaspberryPiTests: DesktopTestCase {
         usleep(400_000)
         let windows = try ask("windows")
         XCTAssertTrue(windows.split(separator: "\n").contains { $0.hasSuffix(" Clock") && $0.contains(" 600,240 ") }, windows)
+
+        // Settings has more sizes than the one it began with, and they are used at once.
+        func click(_ x: Int, _ y: Int) { point(x, y); press(true); press(false); usleep(800_000) }
+        func corner(ofSettings isQuestion: Bool) throws -> (x: Int, y: Int, right: Int, bottom: Int) {
+            for line in try ask("windows").split(separator: "\n") where line.hasSuffix(" Settings") {
+                let numbers = line.split { !$0.isNumber }.compactMap { Int($0) }
+                if (numbers[5] < 200) == isQuestion { return (numbers[2], numbers[3], numbers[2] + numbers[4], numbers[3] + numbers[5]) }
+            }
+            throw EmulationError.configuration("no such window of Settings")
+        }
+        let screen = folder.appendingPathComponent("screen.ppm")
+        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        sleep(1)
+        var settings = try corner(ofSettings: false)
+        click(settings.x + 286, settings.y + 56)
+        for (place, width, height) in [(10, 1920, 1080), (1, 1024, 768)] {
+            settings = try corner(ofSettings: false)
+            click(settings.x + 40 + place % 3 * 191, settings.y + 158 + place / 3 * 38)
+            size = (width, height)
+            let question = try corner(ofSettings: true)
+            click(question.right - 178, question.bottom - 29)       // Keep
+            XCTAssertTrue(try ask("attr /Home/.desktop/System").contains("displaySize: \(width) \(height)\n"))
+            send(#"{"execute":"screendump","arguments":{"filename":"\#(screen.path)"}}"#, pause: 500_000)
+            XCTAssertTrue(try Data(contentsOf: screen).starts(with: Data("P6\n\(width) \(height)\n".utf8)))
+        }
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
+    /// On a glass that cannot change, as the Pi 5's, a picture of another size is stretched to it: as calculated here
+    /// from what a glass of the picture's size shows, also where the pointer has been.
+    func testAPictureOfAnotherSizeIsStretched() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        let glass = (width: 1280, height: 800), monitor = folder.appendingPathComponent("monitor").path, shot = folder.appendingPathComponent("shot")
+        for board in ["RaspberryPi4", "UsbBench"] { try start(Self.project.appendingPathComponent("card.sh").path, [board]) }
+
+        /// The bytes red, green, blue of what is on the glass.
+        func shown(_ board: String, _ width: Int, _ height: Int) throws -> [UInt8] {
+            let build = Self.project.appendingPathComponent("X51/Build/Arm64/\(board)"), isBench = board == "UsbBench"
+            let machine = (isBench ? ["-M", "xlnx-zcu102", "-m", "1G"] : ["-M", "raspi4b"]) + ["-display", "none", "-kernel", build.appendingPathComponent("Kernel.img").path, "-drive", "file=\(card.path),if=sd,format=raw"]
+            try? FileManager.default.removeItem(at: card)
+            try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+            try start(Self.qemu, machine + ["-serial", "stdio", "-monitor", "none"], typing: "mkdir -p /Home/.desktop; touch /Home/.desktop/System; chmod 777 /Home/.desktop; chmod 666 /Home/.desktop/System; "
+                + "attr /Home/.desktop/System displaySize '\(width) \(height)'; sync; shutdown\n")
+            let process = Process(), input = Pipe()
+            process.executableURL = URL(fileURLWithPath: Self.qemu)
+            process.arguments = machine + ["-serial", "null", "-monitor", "stdio"] + (isBench ? ["-device", "usb-mouse,bus=usb-bus.0"] : [])
+            process.standardInput = input; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer { process.terminate(); process.waitUntilExit() }
+            func tell(_ line: String, pause: UInt32) { input.fileHandleForWriting.write(Data((line + "\n").utf8)); usleep(pause) }
+            func take() -> [UInt8]? {
+                try? FileManager.default.removeItem(at: shot)
+                tell(isBench ? "pmemsave 0x30000000 \(glass.width * glass.height * 4) \"\(shot.path)\"" : "screendump \(shot.path)", pause: 400_000)
+                guard let bytes = (try? Data(contentsOf: shot)).map({ [UInt8]($0) }) else { return nil }
+                if isBench { return bytes.count == glass.width * glass.height * 4 ? (0..<glass.width * glass.height).flatMap { [bytes[$0 * 4 + 2], bytes[$0 * 4 + 1], bytes[$0 * 4]] } : nil }
+                let head = Array("P6\n\(width) \(height)\n255\n".utf8)
+                return bytes.starts(with: head) ? Array(bytes[head.count...]) : nil
+            }
+            sleep(8)        // the desktop, with its first programs
+            if isBench { for move in ["300 -200", "-700 90", "200 200", "-90 -300", "400 300", "-110 -90"] { tell("mouse_move " + move, pause: 60_000) } }
+            // The pointer ends in the corner on the right, below everything.
+            if isBench { for _ in 0..<12 { tell("mouse_move 120 120", pause: 60_000) } }
+            sleep(1)
+            for _ in 0..<20 { if let picture = take() { return picture } }
+            throw EmulationError.configuration("\(board) shows no picture of its size")
+        }
+
+        for (width, height, frame) in [(1024, 640, (x: 0, y: 0, width: 1280, height: 800)), (1024, 768, (x: 106, y: 0, width: 1067, height: 800))] {
+            let picture = try shown("RaspberryPi4", width, height), stretched = try shown("UsbBench", width, height)
+            func between(_ place: Int, _ length: Int, _ count: Int) -> (Int, Int) {      // which pixel, and how much of the next in 256ths
+                let from = min(max((Double(place) + 0.5) * Double(count) / Double(length) - 0.5, 0), Double(count - 1))
+                return (Int(from), Int((from - from.rounded(.down)) * 256))
+            }
+            var worst = 0, different = 0
+            // The Terminal and the desktop left of it, without the line in which its cursor blinks, and above the Pi 4's pointer in the middle; the Clock and the Monitor go on.
+            for y in Array(0..<80) + Array(140..<390) { for x in frame.x..<frame.x + 700 {
+                let (column, right) = between(x - frame.x, frame.width, width), (row, below) = between(y - frame.y, frame.height, height)
+                for color in 0..<3 {
+                    func at(_ x: Int, _ y: Int) -> Int { Int(picture[(min(y, height - 1) * width + min(x, width - 1)) * 3 + color]) }
+                    let upper = at(column, row) * (256 - right) + at(column + 1, row) * right, lower = at(column, row + 1) * (256 - right) + at(column + 1, row + 1) * right
+                    let off = abs((upper * (256 - below) + lower * below) >> 16 - Int(stretched[(y * glass.width + x) * 3 + color]))
+                    worst = max(worst, off)
+                    if off > 4 { different += 1 }
+                }
+            } }
+            XCTAssertEqual(different, 0, "\(width) x \(height), at most \(worst) off")
+            for x in Array(0..<frame.x) + Array(frame.x + frame.width..<glass.width) { XCTAssertEqual(Array(stretched[(300 * glass.width + x) * 3..<(300 * glass.width + x) * 3 + 3]), [0, 0, 0], "beside it at \(x)") }
+        }
     }
 
     /// A keyboard behind a hub and a mouse, on the Pi 5's kind of USB controller, which QEMU has only
