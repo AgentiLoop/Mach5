@@ -788,7 +788,7 @@ static void loadBlocks(Gl *gl, GlProgram *program) {
         if (buffer && end > buffer->length) end = buffer->length;
         Word *to = program->uniforms[side] + field->slot;
         for (int which = 0; which < field->count; which++) for (int column = 0; column < field->columns; column++) for (int row = 0; row < field->rows; row++, to++) {
-            size_t at = start + (size_t)(field->offset + which * field->stride + column * field->columnStride + row * 4);
+            size_t at = start + (size_t)(field->offset + which * field->stride + (field->isTurned ? row * 16 + column * 4 : column * 16 + row * 4));
             if (at + 4 <= end) memcpy(to, buffer->bytes + at, 4); else to->u = 0;
         }
     }

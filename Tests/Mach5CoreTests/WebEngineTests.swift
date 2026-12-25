@@ -1362,15 +1362,19 @@ final class WebEngineTests: DesktopTestCase {
     }
 
     /// Transform feedback, and what WebGL 2 tells of itself. Chrome has nothing to say against this page either.
-    func testCornersGoIntoBuffers() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/feedback.html"), text = try String(contentsOf: file, encoding: .utf8)
+    func testCornersGoIntoBuffers() throws { try drawsAsABrowser("feedback") }
+    func testUniformsComeInBlocks() throws { try drawsAsABrowser("blocks") }
+
+    /// A page that says itself what is wrong, with Facet and without.
+    private func drawsAsABrowser(_ name: String) throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/\(name).html"), text = try String(contentsOf: file, encoding: .utf8)
         let server = try WebServer { [self] _, _, send in send(page(text)) }
         for hasFacet in [true, false] {
             let computer = try browsingComputer()
             if !hasFacet { computer.facet.isEnabled = false }
             let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
             XCTAssertFalse(shown.contains("DIFF") || shown.contains("Error"), shown)
-            XCTAssertTrue(shown.contains("feedback done"), shown)
+            XCTAssertTrue(shown.contains("\(name) done"), shown)
             XCTAssertEqual(computer.facet.failureCount, 0)
         }
     }

@@ -1,0 +1,46 @@
+<!doctype html><title>Blocks</title>
+<script>
+// Uniform blocks: matrices that lie row by row, lists of blocks, and what is told of them. Everything that is not as it
+// should be is said with DIFF; a browser has to say nothing as well.
+const canvas = document.createElement("canvas"); canvas.width = canvas.height = 1;
+const gl = canvas.getContext("webgl2", { antialias: false });
+const isSo = (name, got, wanted) => { const one = JSON.stringify(ArrayBuffer.isView(got) ? [...got] : got), other = JSON.stringify(wanted); if (one !== other) console.log("DIFF", name, "is", one, "not", other); };
+if (!gl) console.log("there is no WebGL here"); else {
+    gl.getExtension("EXT_color_buffer_float"); const texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1, 1); gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer()); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0); gl.viewport(0, 0, 1, 1);
+    const corners = "void main() { gl_Position = vec4(float(gl_VertexID % 2) * 4.0 - 1.0, float(gl_VertexID / 2) * 4.0 - 1.0, 0.0, 1.0); }", start = "precision highp float; out vec4 o;\n";
+    const build = (corner, dot, isGood = true) => {
+        const made = gl.createProgram();
+        for (const [kind, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER, dot]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, "#version 300 es\n" + text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
+        gl.linkProgram(made); if (gl.getProgramParameter(made, gl.LINK_STATUS) !== isGood) console.log("DIFF", isGood ? gl.getProgramInfoLog(made) : "it was linked: " + dot);
+        return made;
+    };
+    // In each block there is at every place the number of the place, and a hundred more for every buffer.
+    for (let index = 0; index < 4; index++) { gl.bindBufferBase(gl.UNIFORM_BUFFER, index, gl.createBuffer()); gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array(128).map((none, place) => place + index * 1000), gl.STATIC_DRAW); }
+    const gives = (name, block, value, wanted, more = "", bindings = {}) => { const made = build(corners, start + block + more + " void main() { o = vec4(" + value + "); }"); gl.useProgram(made); for (const name in bindings) gl.uniformBlockBinding(made, gl.getUniformBlockIndex(made, name), bindings[name]); gl.drawArrays(gl.TRIANGLES, 0, 3); const four = new Float32Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, four); isSo(name, four, wanted); return made; };
+    const told = (made, ...what) => { const all = Array.from({ length: gl.getProgramParameter(made, gl.ACTIVE_UNIFORMS) }, (none, index) => index), lists = what.map(one => gl.getActiveUniforms(made, all, gl["UNIFORM_" + one])); return all.map(index => [gl.getActiveUniform(made, index).name, ...lists.map(list => list[index])]); };
+
+    gives("columns", "layout(std140) uniform A { mat4 m; };", "m[1]", [4, 5, 6, 7]); gives("rows", "layout(std140, row_major) uniform A { mat4 m; };", "m[1]", [1, 5, 9, 13]);
+    gives("columns with a vector", "layout(std140) uniform A { mat4 m; };", "m * vec4(1.0, 0.0, 0.0, 1.0)", [12, 14, 16, 18]); gives("rows with a vector", "layout(std140, row_major) uniform A { mat4 m; };", "m * vec4(1.0, 0.0, 0.0, 1.0)", [3, 11, 19, 27]);
+    // Three columns of two: in rows they take two places of four, not three.
+    const mixed = "layout(std140, row_major) uniform Mixed { mat3x2 a; layout(column_major) mat3x2 b; mat2 c[2]; float d; } l;";
+    const made = gives("a narrow one", mixed, "l.a[2], l.a[0]", [2, 6, 0, 4]); gives("one the other way", mixed, "l.b[2], l.b[0]", [16, 17, 8, 9]); gives("a list of them", mixed, "l.c[1][1], l.c[0][1]", [29, 33, 21, 25]); gives("what comes after", mixed, "l.d, l.a[1], 0.0", [36, 1, 5, 0]);
+    isSo("of a mixture", told(made, "OFFSET", "ARRAY_STRIDE", "MATRIX_STRIDE", "IS_ROW_MAJOR"), [["Mixed.a", 0, 0, 16, true], ["Mixed.b", 32, 0, 16, false], ["Mixed.c[0]", 80, 32, 16, true], ["Mixed.d", 144, 0, 0, false]]); isSo("its size", gl.getActiveUniformBlockParameter(made, 0, gl.UNIFORM_BLOCK_DATA_SIZE), 148);
+    const inside = "struct S { mat4x3 m; float x; }; layout(std140, row_major) uniform; uniform Outer { S s[2]; float d; }; uniform int which;", other = gives("in structures", inside, "s[1].m[2], s[1].x", [18, 22, 26, 28]); gives("at a place known later", inside, "s[which + 1].m[which + 3], d", [19, 23, 27, 32]);
+    isSo("of structures", told(other, "OFFSET", "IS_ROW_MAJOR").filter(one => one[1] >= 0), [["s[0].m", 0, true], ["s[0].x", 48, false], ["s[1].m", 64, true], ["s[1].x", 112, false], ["d", 128, false]]);
+    gives("only for this one", "layout(std140, row_major) uniform A { mat2 m; }; layout(std140) uniform B { mat2 n; };", "m[1], n[1]", [1, 5, 1004, 1005], "", { A: 0, B: 1 });
+
+    // Several blocks of a kind, each with a buffer of its own.
+    const lamps = "layout(std140) uniform Lamp { vec4 color; mat3x2 m; } lamps[3];"; const three = gives("three blocks", lamps, "lamps[0].color.x, lamps[1].color.y, lamps[2].color.z, lamps[2].m[1].y", [3000, 1, 2002, 2009], "", { "Lamp[0]": 3, "Lamp[1]": 0, "Lamp[2]": 2 });
+    isSo("their names", [0, 1, 2].map(index => gl.getActiveUniformBlockName(three, index)), ["Lamp[0]", "Lamp[1]", "Lamp[2]"]); isSo("where they are", ["Lamp", "Lamp[0]", "Lamp[2]", "Lamp[3]"].map(name => gl.getUniformBlockIndex(three, name)), [gl.INVALID_INDEX, 0, 2, gl.INVALID_INDEX]); isSo("what is in them", told(three, "BLOCK_INDEX", "OFFSET"), [["Lamp.color", 0, 0], ["Lamp.m", 0, 16]]);
+    isSo("and in each", [0, 1, 2].map(index => [...gl.getActiveUniformBlockParameter(three, index, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES)]), [[0, 1], [0, 1], [0, 1]]);
+    gives("beside another", "layout(std140) uniform First { vec4 one; }; layout(std140) uniform Lamp { vec4 color; } lamps[2]; layout(std140) uniform Last { vec4 two; };", "one.x, lamps[0].color.x, lamps[1].color.x, two.x", [0, 1000, 2000, 3000], "", { First: 0, "Lamp[0]": 1, "Lamp[1]": 2, Last: 3 });
+    gives("a loop through one", "layout(std140) uniform Lamp { vec4 color[4]; } lamps[2];", "sum()", [1024, 1024, 1024, 1024], " uniform int none; float sum() { float all = 0.0; for (int i = none; i < 4; i++) all += lamps[1].color[i].x; return all - 3000.0; }", { "Lamp[0]": 0, "Lamp[1]": 1 });
+    const both = build("layout(std140) uniform Lamp { vec4 color; } lamps[2]; void main() { gl_Position = lamps[1].color; }", start + "layout(std140) uniform Lamp { vec4 color; } lamps[2]; layout(std140) uniform Dark { vec4 none; vec4 more; }; uniform float idle; void main() { o = lamps[0].color; }");
+    isSo("blocks of both", gl.getProgramParameter(both, gl.ACTIVE_UNIFORM_BLOCKS), 3); isSo("what nobody uses", told(both, "BLOCK_INDEX").map(one => one[0]).sort(), ["Lamp.color", "more", "none"]); const dark = gl.getUniformBlockIndex(both, "Dark"); isSo("who uses it", [gl.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER, gl.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER].flatMap(what => [0, dark].map(index => gl.getActiveUniformBlockParameter(both, index, what))), [true, false, true, false]);
+
+    // The shaders have to agree.
+    build("layout(std140) uniform A { vec4 one; }; void main() { gl_Position = one; }", start + "layout(std140) uniform A { vec4 other; }; void main() { o = other; }", false); build("layout(std140) uniform A { mat4 m; }; void main() { gl_Position = m[0]; }", start + "layout(std140, row_major) uniform A { mat4 m; }; void main() { o = m[0]; }", false);
+    build("layout(std140) uniform A { vec4 one; vec4 two; }; void main() { gl_Position = one; }", start + "layout(std140) uniform A { vec4 one; }; void main() { o = one; }", false); isSo("errors", gl.getError(), 0);
+}
+console.log("blocks done");
+</script>

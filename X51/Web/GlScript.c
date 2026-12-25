@@ -498,8 +498,8 @@ GL(getActiveUniforms) {
         const ShaderField *field = fieldOf(uniform);
         int isInBlock = field->block >= 0, block = -1;
         for (int one = 0; isInBlock && one < program->blockCount; one++) if (program->blocks[one].numbers[!uniform->fields[0]] == field->block) block = one;
-        int value = N(2) == 0x8A37 ? uniform->type : N(2) == 0x8A38 ? uniform->count : !isInBlock ? -1 : N(2) == 0x8A3A ? block : N(2) == 0x8A3B ? field->offset : N(2) == 0x8A3C ? field->isArray ? field->stride : 0 : field->columns > 1 ? field->columnStride : 0;
-        JS_SetPropertyUint32(context, list, (uint32_t)index, N(2) == 0x8A3E ? JS_FALSE : JS_NewInt32(context, value));
+        int value = N(2) == 0x8A37 ? uniform->type : N(2) == 0x8A38 ? uniform->count : !isInBlock ? -1 : N(2) == 0x8A3A ? block : N(2) == 0x8A3B ? field->offset : N(2) == 0x8A3C ? field->isArray ? field->stride : 0 : field->columns > 1 ? 16 : 0;
+        JS_SetPropertyUint32(context, list, (uint32_t)index, N(2) == 0x8A3E ? JS_NewBool(context, field->isTurned) : JS_NewInt32(context, value));
     }
     return list;
 }
@@ -608,13 +608,13 @@ GL(getActiveUniformBlockParameter) {
     JSValue list = JS_UNDEFINED;
     uint32_t length = 0;
     if (N(2) == 0x8A43) list = JS_NewArray(context);
-    for (int one = 0; one < program->uniformCount; one++) for (int side = 0; side < 2; side++) { const ShaderField *field = program->uniformList[one].fields[side]; if (field && field->block >= 0 && field->block == block->numbers[side]) { if (!JS_IsUndefined(list)) JS_SetPropertyUint32(context, list, length, JS_NewInt32(context, one)); length++; break; } }
+    for (int one = 0; one < program->uniformCount; one++) for (int side = 0; side < 2; side++) { const ShaderField *field = program->uniformList[one].fields[side]; if (field && field->block >= 0 && field->block == block->firsts[side]) { if (!JS_IsUndefined(list)) JS_SetPropertyUint32(context, list, length, JS_NewInt32(context, one)); length++; break; } }
     switch (N(2)) {
     case 0x8A3F: return JS_NewInt32(context, block->binding);
     case 0x8A40: return JS_NewInt32(context, block->size);
     case 0x8A42: return JS_NewInt32(context, (int)length);
     case 0x8A43: return list;
-    default: return JS_NewBool(context, block->numbers[N(2) == 0x8A46] >= 0);
+    default: return JS_NewBool(context, block->isUsed[N(2) == 0x8A46]);
     }
 }
 

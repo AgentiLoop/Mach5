@@ -63,7 +63,7 @@ typedef struct { Thing thing; int type; char *source; Shader *shader; int isKept
 #define ATTRIBUTES 16
 typedef struct { const char *name; int location, type, columns, slot; } GlInput;
 typedef struct { const char *name; int type, count, words; const ShaderField *fields[2]; } GlUniform;    // fields: in each of the two shaders, or NULL
-typedef struct { const char *name; int size, binding, numbers[2]; } GlBlock;                // numbers: -1: not there
+typedef struct { const char *name; int size, binding, numbers[2], firsts[2], isUsed[2]; } GlBlock;     // numbers: -1: not there; firsts: of its list
 typedef struct { const char *name; int type, count, words, slot; } GlCapture;               // what goes from corners into buffers; slot: of its first output number
 #define SLOT_PLACE -1               // gl_Position
 #define SLOT_SIZE -2                // gl_PointSize

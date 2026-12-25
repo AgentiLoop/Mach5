@@ -50,10 +50,11 @@ typedef struct ShaderField {
     int isShadow, isFlat, isUsed;
     int slot;                               // of its first number; the others follow
     int location;                           // as it was said; -1: it was not
-    int block, offset, stride, columnStride;    // in a uniform block, in bytes; block -1: it is in none
+    int block, offset, stride, isTurned;    // in a uniform block, in bytes; block -1: it is in none; isTurned: a matrix lies there row by row
+    int isAgain;                            // it is in another block of a list, whose first has told of it
     struct ShaderField *next;
 } ShaderField;
-typedef struct ShaderBlock { const char *name; int size, isUsed; struct ShaderBlock *next; } ShaderBlock;
+typedef struct ShaderBlock { const char *name; int size, isUsed, first; struct ShaderBlock *next; } ShaderBlock;     // first: the number of the first of a list of them, or its own
 
 typedef struct Shader {
     Pool pool;

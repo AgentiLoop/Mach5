@@ -35,7 +35,7 @@ typedef struct Macro { const char *name; Tokens text; const char **inputs; int i
 
 typedef struct Structure Structure;
 typedef struct { enum BasicKind kind; int rows, columns, count; const Structure *structure; enum SamplerShape shape; enum HolderKind holds; int isShadow; } Type;      // count: of an array, else 0
-typedef struct { const char *name; Type type; int at; } Member;
+typedef struct { const char *name; Type type; int at, turned; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it
 struct Structure { const char *name; Member *members; int count, size; Structure *next; };
 
 enum TreeKind { TreeNumber, TreeName, TreeCall, TreeIndex, TreeMember, TreeLength, TreeUnary, TreeAfter, TreeBinary, TreeAssign, TreeChoose, TreeComma,
@@ -92,7 +92,7 @@ static struct {
     int lookCount;
     Frame *frame;
     Loop *loop;
-    int depth, nested, discarded, depthStart;
+    int depth, nested, discarded, depthStart, isTurned;       // isTurned: matrices in blocks lie row by row, if nothing else is said
     int zero, one, yes;             // values: 0, 1.0, and true
 } make;
 
@@ -689,15 +689,15 @@ static Tree *readAssignment(void) {
 }
 static Tree *readExpression(void) { Tree *left = readAssignment(); while (skipMark(',')) left = tree(TreeComma, left, readAssignment()); return left; }
 
-typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location; } Manner;
+typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location, turned; } Manner;     // turned: as of a member
 static Manner readManner(void) {
-    Manner manner = { .location = -1 };
+    Manner manner = { .location = -1, .turned = -1 };
     while (token()->kind == WordName && !make.problem) {
         const char *word = token()->text;
         if (strcmp(word, "layout") == 0) {
             next();
             need('(');
-            while (!isMark(')') && !make.problem) { const char *name = needName(); if (skipMark('=')) { if (strcmp(name, "location") == 0) manner.location = (int)token()->number; next(); } skipMark(','); }
+            while (!isMark(')') && !make.problem) { const char *name = needName(); if (skipMark('=')) { if (strcmp(name, "location") == 0) manner.location = (int)token()->number; next(); } else if (strcmp(name, "row_major") == 0) manner.turned = 1; else if (strcmp(name, "column_major") == 0) manner.turned = 0; skipMark(','); }
             need(')');
             continue;
         }
@@ -723,14 +723,14 @@ static const Structure *readMembers(const char *name) {
     structure->name = name;
     need('{');
     while (!isMark('}') && !make.problem) {
-        readManner();
+        int turned = readManner().turned;
         Type type = readType();
         do {
             Type own = type;
             const char *member = needName();
             if (skipMark('[')) { own.count = constantOf(readExpression()); need(']'); }
             structure->members = growList(structure->members, structure->count, sizeof *structure->members);
-            structure->members[structure->count++] = (Member){ member, own, structure->size };
+            structure->members[structure->count++] = (Member){ member, own, structure->size, turned };
             structure->size += sizeOf(own);
             if (structure->size > SIZE_LIMIT) fail("a structure is too large", name);
         } while (skipMark(','));
@@ -1696,10 +1696,10 @@ static void doStatement(Tree *statement) {
 
 // MARK: - What stands outside of functions
 
-static ShaderField *addField(ShaderField **list, const char *name, Type type, int slot, int location, int block, int offset, int stride, int columnStride) {
+static ShaderField *addField(ShaderField **list, const char *name, Type type, int slot, int location, int block, int offset, int stride, int isTurned) {
     ShaderField *field = takeFromPool(make.pool, sizeof *field);
     *field = (ShaderField){ .name = copyToPool(make.pool, name, strlen(name)), .kind = type.kind, .rows = type.kind == KindSampler ? 1 : type.rows, .columns = type.kind == KindSampler ? 1 : type.columns, .count = type.count ? type.count : 1, .isArray = type.count > 0, .shape = type.shape, .holds = type.holds, .isShadow = type.isShadow,
-                            .slot = slot, .location = location, .block = block, .offset = offset, .stride = stride, .columnStride = columnStride };
+                            .slot = slot, .location = location, .block = block, .offset = offset, .stride = stride, .isTurned = isTurned };
     while (*list) list = &(*list)->next;
     return *list = field;
 }
@@ -1710,26 +1710,27 @@ static int alignmentOf(Type type) {
     return type.count || type.columns > 1 || type.rows > 2 ? 16 : type.rows * 4;
 }
 static int roundedUp(int value, int to) { return (value + to - 1) / to * to; }
-static int lengthInBlock(Type type) {
-    if (type.count) { Type one = type; one.count = 0; return type.count * roundedUp(lengthInBlock(one), 16); }
-    if (type.kind == KindStruct) { int at = 0; for (int index = 0; index < type.structure->count; index++) { Type own = type.structure->members[index].type; at = roundedUp(at, alignmentOf(own)) + lengthInBlock(own); } return roundedUp(at, 16); }
-    return type.columns > 1 ? type.columns * 16 : type.rows * 4;
+static int lengthInBlock(Type type, int isTurned) {
+    if (type.count) { Type one = type; one.count = 0; return type.count * roundedUp(lengthInBlock(one, isTurned), 16); }
+    if (type.kind == KindStruct) { int at = 0; for (int index = 0; index < type.structure->count; index++) { const Member *member = &type.structure->members[index]; at = roundedUp(at, alignmentOf(member->type)) + lengthInBlock(member->type, member->turned < 0 ? isTurned : member->turned); } return roundedUp(at, 16); }
+    return type.columns > 1 ? (isTurned ? type.rows : type.columns) * 16 : type.rows * 4;
 }
 
 // The names pages know the parts of a uniform by.
-static void addUniforms(const char *name, Type type, int slot, int block, int offset) {
-    if (type.kind != KindStruct) { Type one = type; one.count = 0; addField(&make.shader->uniforms, name, type, slot, -1, block, offset, type.count ? roundedUp(lengthInBlock(one), 16) : 0, 16); return; }
+static void addUniforms(const char *name, Type type, int slot, int block, int offset, int isTurned) {
+    if (type.kind != KindStruct) { Type one = type; one.count = 0; addField(&make.shader->uniforms, name, type, slot, -1, block, offset, type.count ? roundedUp(lengthInBlock(one, isTurned), 16) : 0, isTurned && type.columns > 1); return; }
     Type one = type;
     one.count = 0;
     for (int which = 0; which < (type.count ? type.count : 1); which++) {
-        int at = offset + which * lengthInBlock(one);
+        int at = offset + which * lengthInBlock(one, isTurned);
         for (int index = 0; index < type.structure->count; index++) {
             const Member *member = &type.structure->members[index];
+            int own = member->turned < 0 ? isTurned : member->turned;
             char inside[400];
             if (type.count) snprintf(inside, sizeof inside, "%.180s[%d].%.180s", name, which, member->name); else snprintf(inside, sizeof inside, "%.180s.%.180s", name, member->name);
             at = roundedUp(at, alignmentOf(member->type));
-            addUniforms(inside, member->type, slot + which * type.structure->size + member->at, block, at);
-            at += lengthInBlock(member->type);
+            addUniforms(inside, member->type, slot + which * type.structure->size + member->at, block, at, own);
+            at += lengthInBlock(member->type, own);
         }
     }
 }
@@ -1740,28 +1741,45 @@ static Variable *addOutside(const char *name, Type type, int held, int at) {
     return make.variables = variable;
 }
 
-static void readBlockOfUniforms(void) {
-    ShaderBlock *block = takeFromPool(make.pool, sizeof *block), **last = &make.shader->blocks;
-    int number = 0, offset = 0, slot = make.shader->uniformWords;
-    block->name = needName();
-    for (; *last; last = &(*last)->next) number++;
-    *last = block;
-    const Structure *structure = readMembers(block->name);
+static void readBlockOfUniforms(int isTurned) {
+    ShaderBlock **last = &make.shader->blocks;
+    int first = 0, slot = make.shader->uniformWords, count = 0;
+    const char *title = needName(), *name = NULL;
+    for (; *last; last = &(*last)->next) first++;
+    const Structure *structure = readMembers(title);
     if (make.problem) return;
-    const char *name = token()->kind == WordName ? needName() : NULL;
-    if (isMark('[')) { fail("arrays of blocks are not known", block->name); return; }
-    need(';');
-    make.shader->uniformWords += structure->size;
-    if (name) addOutside(name, (Type){ .kind = KindStruct, .structure = structure }, HeldUniform, slot);
-    for (int index = 0; index < structure->count; index++) {
-        const Member *member = &structure->members[index];
-        char inside[400];
-        if (name) snprintf(inside, sizeof inside, "%.180s.%.180s", block->name, member->name); else { snprintf(inside, sizeof inside, "%.180s", member->name); addOutside(member->name, member->type, HeldUniform, slot + member->at); }
-        offset = roundedUp(offset, alignmentOf(member->type));
-        addUniforms(inside, member->type, slot + member->at, number, offset);
-        offset += lengthInBlock(member->type);
+    if (token()->kind == WordName) {
+        name = needName();
+        if (skipMark('[')) { count = constantOf(readExpression()); need(']'); }
     }
-    block->size = roundedUp(offset, 16);
+    need(';');
+    if (make.problem) return;
+    int copies = count ? count : 1;
+    if (copies > 24) { fail("too many blocks", title); return; }
+    make.shader->uniformWords += structure->size * copies;
+    if (name) addOutside(name, (Type){ .kind = KindStruct, .structure = structure, .count = count }, HeldUniform, slot);
+    else for (int index = 0; index < structure->count; index++) addOutside(structure->members[index].name, structure->members[index].type, HeldUniform, slot + structure->members[index].at);
+    ShaderField **own = &make.shader->uniforms;
+    while (*own) own = &(*own)->next;
+    for (int copy = 0; copy < copies; copy++, slot += structure->size) {
+        ShaderBlock *block = takeFromPool(make.pool, sizeof *block);
+        char inside[400];
+        int offset = 0;
+        if (count) snprintf(inside, sizeof inside, "%.180s[%d]", title, copy);
+        *block = (ShaderBlock){ .name = copyToPool(make.pool, count ? inside : title, strlen(count ? inside : title)), .first = first };
+        *last = block;
+        last = &block->next;
+        for (int index = 0; index < structure->count; index++) {
+            const Member *member = &structure->members[index];
+            int isOwn = member->turned < 0 ? isTurned : member->turned;
+            snprintf(inside, sizeof inside, "%.180s%s%.180s", name ? title : "", name ? "." : "", member->name);
+            offset = roundedUp(offset, alignmentOf(member->type));
+            addUniforms(inside, member->type, slot + member->at, first + copy, offset, isOwn);
+            offset += lengthInBlock(member->type, isOwn);
+        }
+        block->size = offset;
+        for (; *own; own = &(*own)->next) (*own)->isAgain = copy > 0;
+    }
 }
 
 static void readFunction(const char *name, Type type) {
@@ -1794,8 +1812,8 @@ static void readOutside(void) {
     if (skipWord("precision")) { while (!isMark(';') && token()->kind != WordEnd) next(); need(';'); return; }
     make.line = token()->line;
     Manner manner = readManner();
-    if (skipMark(';')) return;
-    if (manner.isUniform && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockOfUniforms(); return; }
+    if (skipMark(';')) { if (manner.isUniform && manner.turned >= 0) make.isTurned = manner.turned; return; }
+    if (manner.isUniform && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockOfUniforms(manner.turned < 0 ? make.isTurned : manner.turned); return; }
     Type voidOrNot;
     if (!manner.isUniform && token()->kind == WordName && !typeNamed(token()->text, &voidOrNot) && strcmp(token()->text, "struct") != 0 && (tokenAfter(1)->mark == ';' || tokenAfter(1)->mark == ',')) { while (!isMark(';') && token()->kind != WordEnd) next(); need(';'); return; }      // invariant gl_Position;
     Type type = readType();
@@ -1818,7 +1836,7 @@ static void readOutside(void) {
         if (size > SIZE_LIMIT) { fail("a variable is too large", name); return; }
         if (manner.isUniform) {
             addOutside(name, own, HeldUniform, shader->uniformWords);
-            addUniforms(name, own, shader->uniformWords, -1, 0);
+            addUniforms(name, own, shader->uniformWords, -1, 0, 0);
             shader->uniformWords += size;
         } else if (manner.isIn) {
             if (own.kind == KindStruct || own.kind == KindSampler || own.kind == KindTruth) { fail("it cannot come in", name); return; }
@@ -2158,6 +2176,7 @@ Shader *readShader(const char *text, int isFragment, int isModern) {
             for (ShaderField *field = shader->uniforms; field; field = field->next) for (int one = 0; one < field->rows * field->columns * field->count; one++) if (!isUsed || isUsed[field->slot + one]) field->isUsed = 1;
             for (ShaderField *field = shader->inputs; field; field = field->next) for (int one = 0; one < field->rows * field->columns * field->count; one++) if (shader->inputRegisters[field->slot + one] >= 0) field->isUsed = 1;
             for (const ShaderField *field = shader->uniforms; field; field = field->next) if (field->block >= 0 && field->isUsed) { ShaderBlock *block = shader->blocks; for (int one = 0; one < field->block; one++) block = block->next; block->isUsed = 1; }
+            for (ShaderBlock *block = shader->blocks; block; block = block->next) for (const ShaderBlock *other = shader->blocks; other; other = other->next) if (other->first == block->first && other->isUsed) block->isUsed = 1;
             free(isUsed);
         }
         free(results);

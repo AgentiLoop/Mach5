@@ -569,6 +569,17 @@ static int findCaptures(GlProgram *program) {
     return 1;
 }
 
+static int isSameBlock(const GlProgram *program, const GlBlock *block) { // in both shaders
+    const ShaderField *fields[2] = { program->shaders[0]->uniforms, program->shaders[1]->uniforms };
+    for (;;) {
+        for (int side = 0; side < 2; side++) while (fields[side] && fields[side]->block != block->numbers[side]) fields[side] = fields[side]->next;
+        const ShaderField *one = fields[0], *other = fields[1];
+        if (!one || !other) return one == other;
+        if (strcmp(one->name, other->name) != 0 || typeOfField(one) != typeOfField(other) || one->count != other->count || one->isArray != other->isArray || one->isTurned != other->isTurned || one->offset != other->offset) return 0;
+        fields[0] = one->next; fields[1] = other->next;
+    }
+}
+
 void linkGl(Gl *gl, GlProgram *program) {
     forgetProgram(program);
     program->problem = NULL;
@@ -612,12 +623,15 @@ void linkGl(Gl *gl, GlProgram *program) {
         for (const ShaderBlock *block = program->shaders[side]->blocks; block; block = block->next, number++) {
             int index = 0;
             while (index < program->blockCount && strcmp(program->blocks[index].name, block->name) != 0) index++;
-            if (index == program->blockCount) { program->blocks = growList(program->blocks, program->blockCount, sizeof *program->blocks); program->blocks[program->blockCount++] = (GlBlock){ block->name, block->size, 0, { -1, -1 } }; }
+            if (index == program->blockCount) { program->blocks = growList(program->blocks, program->blockCount, sizeof *program->blocks); program->blocks[program->blockCount++] = (GlBlock){ block->name, block->size, 0, { -1, -1 }, { -1, -1 }, { 0, 0 } }; }
             program->blocks[index].numbers[side] = number;
+            program->blocks[index].firsts[side] = block->first;
+            program->blocks[index].isUsed[side] = block->isUsed;
+            if (side && program->blocks[index].numbers[0] >= 0 && !isSameBlock(program, &program->blocks[index])) { linkProblem(program, "The shaders do not have the same in the uniform block ", block->name); return; }
         }
         for (const ShaderField *field = program->shaders[side]->uniforms; field; field = field->next) {
             int index = 0;
-            if (!field->isUsed) continue;
+            if (field->isAgain || (!field->isUsed && field->block < 0)) continue;       // of a block all are there
             while (index < program->uniformCount && strcmp(program->uniformList[index].name, field->name) != 0) index++;
             if (index == program->uniformCount) { program->uniformList = growList(program->uniformList, program->uniformCount, sizeof *program->uniformList); program->uniformList[program->uniformCount++] = (GlUniform){ field->name, typeOfField(field), field->count, field->rows * field->columns, { NULL, NULL } }; }
             GlUniform *uniform = &program->uniformList[index];
