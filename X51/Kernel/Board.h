@@ -5,9 +5,14 @@
 
 #include <stdint.h>
 
+typedef uintptr_t PhysicalAddress;
+
 extern const char boardName[], boardHostName[];
 
 uint32_t mainMemorySize(void);      // from address 0
+// More of it further on, whole gigabytes below 4 GB: how many bytes, or 0. For what programs have; the kernel's own
+// memory, which devices and the firmware may have to find, comes from the first.
+uint32_t moreMemorySize(PhysicalAddress *start);
 uint32_t videoMemorySize(void);     // 0: no display
 uintptr_t videoMemoryStart(void);
 uint32_t processorMegahertz(void);  // 0: not known

@@ -762,7 +762,7 @@ static const DeviceCalls jobCalls = { .read = readJob, .write = writeJob };
 
 // MARK: - Programs that draw
 
-#define PIECE_COUNT             (0x10000000u / GPU_PIECE)
+#define PIECE_COUNT             (GPU_AIM / GPU_PIECE)
 #define MORE_BYTES              (4 * GPU_PIECE) // that are added at a time
 #define LONGEST_RUN             3000u           // milliseconds, of each of its two halves
 
@@ -785,7 +785,7 @@ static void enterPiece(uint32_t index, const uint8_t *piece) {
 static int keepPieces(Context *context, uint32_t address, uint32_t byteCount) {
     for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) {
         if (context->pieces[index]) continue;
-        context->pieces[index] = allocate(GPU_PIECE);
+        context->pieces[index] = allocateLarge(GPU_PIECE);
         if (!context->pieces[index]) return -X51ErrorOutOfMemory;
         settleMemory(context->pieces[index], GPU_PIECE);
         if (seenContext == context) enterPiece(index, context->pieces[index]);
@@ -834,7 +834,7 @@ static int waitForCause(Context *context, uint32_t wanted, uint32_t *moreBytes) 
         if (causes & wanted) return 1;
         if (causes & CAUSE_MORE_WANTED) {
             uint32_t more = GPU_MEMORY_END + *moreBytes;
-            if (more + MORE_BYTES > 0x10000000u || keepPieces(context, more, MORE_BYTES) < 0) return 0;
+            if (more + MORE_BYTES > GPU_AIM || keepPieces(context, more, MORE_BYTES) < 0) return 0;
             *moreBytes += MORE_BYTES;
             writeRegister(CORE_CAUSES_CLEAR, CAUSE_MORE_WANTED);
             writeRegister(SORT_MORE, more);
@@ -985,7 +985,7 @@ static int openContext(void *place) {
 }
 static void closeContext(void *place) {
     Context *context = *(Context **)place;
-    if (seenContext == context) giveBackPieces(context, 0, 0x10000000u);
+    if (seenContext == context) giveBackPieces(context, 0, GPU_AIM);
     else for (uint32_t index = 0; index < PIECE_COUNT; index++) if (context->pieces[index]) release(context->pieces[index], GPU_PIECE);
     // The GPU still looks into the common table, which has nothing of it any more.
     if (seenContext == context) seenContext = NULL;

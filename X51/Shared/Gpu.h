@@ -10,9 +10,9 @@
 #define GPU_CONTEXTS 8
 #define GPU_PAGE 4096u
 #define GPU_PIECE 65536u                // memory comes and goes in these
-#define GPU_MEMORY_END 0x0F000000u      // behind it is what the driver adds while shapes are sorted
+#define GPU_MEMORY_END 0x3F000000u      // behind it is what the driver adds while shapes are sorted
 
-#define GPU_AIM 0x10000000u             // where GpuRun has the memory of `aim`, as far into its first page as it is here
+#define GPU_AIM 0x40000000u             // where GpuRun has the memory of `aim`, as far into its first page as it is here
 
 enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun };
 typedef struct {

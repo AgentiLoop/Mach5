@@ -7,7 +7,7 @@
 // A .driver file: this head, the driver's code and data as they are in memory from its address 0
 // on, and then the places in them, a word each, that hold an address and want the driver's own added.
 #define X51_DRIVER_MARK 0x44313558u     // "X51D"
-#define X51_DRIVER_VERSION 1u
+#define X51_DRIVER_VERSION 2u          // a kernel takes drivers up to its own; 2: allocateLarge
 #define X51_LARGEST_DRIVER (4u << 20)
 struct X51DriverFile {
     uint32_t mark, version;
@@ -64,6 +64,7 @@ typedef struct {
     void (*addInput)(uint32_t kind, uint32_t code, uint32_t value);
     uint32_t (*clockSeconds)(void);
     void (*setClock)(uint32_t seconds);
+    void *(*allocateLarge)(uint32_t byteCount);
 } DriverKernel;
 
 #endif

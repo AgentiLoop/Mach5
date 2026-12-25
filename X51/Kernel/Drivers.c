@@ -49,6 +49,7 @@ void nameDriver(uintptr_t address) {
 // MARK: - What drivers call
 
 static void *allocateForDriver(uint32_t byteCount) { return kernelAllocate(byteCount); }
+static void *allocateLarge(uint32_t byteCount) { return allocateProgramPageRow((uint32_t)(ROUND_UP_TO_PAGE(byteCount > 2048 ? byteCount : PAGE_SIZE) / PAGE_SIZE)); }     // released as a row, too
 static void releaseForDriver(void *memory, uint32_t byteCount) { if (memory) kernelRelease(memory, byteCount); }
 static void copyMemory(void *destination, const void *source, uint32_t byteCount) { memmove(destination, source, byteCount); }
 static void fillMemory(void *memory, int value, uint32_t byteCount) { memset(memory, value, byteCount); }
@@ -145,7 +146,7 @@ static const DriverKernel functions = {
     X51_DRIVER_VERSION, boardName, kernelPrint, formatText, allocateForDriver, releaseForDriver, copyMemory, fillMemory,
     readRegister, writeRegister, tryRegister, deviceMemory, addressForDevice, settleMemory, askBoardFirmware, handleInterruptForDriver,
     uptimeMilliseconds, uptimeMicroseconds, waitMicroseconds, sleepForDriver, sleepOnForDriver, notifyStream, startTask, publishDevice,
-    addInput, wallClockSeconds, setWallClock
+    addInput, wallClockSeconds, setWallClock, allocateLarge
 };
 
 // MARK: - Their devices, as files

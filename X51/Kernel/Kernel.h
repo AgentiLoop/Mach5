@@ -15,7 +15,6 @@
 
 // Addresses are as wide as the processor's; sizes and counts are 32 bits.
 typedef uintptr_t UserAddress;          // in a program's memory
-typedef uintptr_t PhysicalAddress;
 
 #define PAGE_SIZE 4096u
 #define PAGE_MASK ((uintptr_t)PAGE_SIZE - 1)    // wide, so that its complement keeps all of an address
@@ -46,8 +45,10 @@ uint32_t freePageCount(void);
 // 2^order pages in a row, cleared, held once; NULL when there are none.
 void *allocatePages(uint32_t order);
 void *allocatePage(void);
+void *allocateProgramPage(void);        // for what programs have: a computer may have memory only for that
 // Exactly `count` pages in a row, cleared; given back all at once with the same count.
 void *allocatePageRow(uint32_t count);
+void *allocateProgramPageRow(uint32_t count);
 void releasePageRow(void *pages, uint32_t count);
 void holdPage(void *page);
 // Gives up one hold; the pages are free when none is left.

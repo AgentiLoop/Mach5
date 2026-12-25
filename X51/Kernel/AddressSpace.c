@@ -51,7 +51,7 @@ static PhysicalAddress *preparePage(AddressSpace *space, UserAddress address, in
             uintptr_t offset = (address & ~PAGE_MASK) - region->start;
             *entry = tableEntry(region->share->physicalStart + offset, ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_SHARED);
         } else {
-            void *page = allocatePage();
+            void *page = allocateProgramPage();
             if (!page) return NULL;
             space->privatePageCount++;
             *entry = tableEntry(physicalAddress(page), ENTRY_PRESENT | ENTRY_WRITABLE);
@@ -60,7 +60,7 @@ static PhysicalAddress *preparePage(AddressSpace *space, UserAddress address, in
         if (!(*entry & ENTRY_COPY_ON_WRITE)) return NULL;
         void *page = kernelAddress(entryPage(*entry));
         if (pageHoldCount(page) > 1) {
-            void *copy = allocatePage();
+            void *copy = allocateProgramPage();
             if (!copy) return NULL;
             memcpy(copy, page, PAGE_SIZE);
             releasePage(page);
@@ -212,7 +212,7 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
         share->physicalStart = findVideoMemory(share->byteCount);
         if (share->physicalStart) clearVideoMemory(share->physicalStart, pages);
     } else {
-        void *memory = allocatePageRow(pages);
+        void *memory = allocateProgramPageRow(pages);
         if (memory) share->physicalStart = physicalAddress(memory);
     }
     if (!share->physicalStart) { kernelRelease(share, sizeof *share); return -X51ErrorOutOfMemory; }

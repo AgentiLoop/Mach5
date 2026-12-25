@@ -42,6 +42,8 @@ static inline int isBoard(const char *name) { return strcmp(driverKernel->boardN
 // MARK: Memory
 
 static inline void *allocate(uint32_t byteCount) { return driverKernel->allocate(byteCount); }     // cleared; or NULL
+// The same for whole pages that only programs and devices with 32 bits of address want: where there is most of it.
+static inline void *allocateLarge(uint32_t byteCount) { return driverKernel->allocateLarge(byteCount); }
 static inline void release(void *memory, uint32_t byteCount) { driverKernel->release(memory, byteCount); }
 static inline void memcpy(void *destination, const void *source, uint32_t byteCount) { driverKernel->copyMemory(destination, source, byteCount); }
 static inline void memset(void *memory, int value, uint32_t byteCount) { driverKernel->fillMemory(memory, value, byteCount); }

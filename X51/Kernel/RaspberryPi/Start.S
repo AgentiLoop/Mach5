@@ -18,6 +18,7 @@
 
 start:
     msr     daifset, #15
+    mov     x20, x0             // where the firmware has put its device tree
     mrs     x0, mpidr_el1       // one processor is enough: the others sleep
     tst     x0, #0xFFFFFF
     b.eq    2f
@@ -54,6 +55,8 @@ start:
 4:  stp     xzr, xzr, [x0], #16
     cmp     x0, x1
     b.lo    4b
+    ldr     x0, =PHYSICAL(deviceTreeAddress)
+    str     x20, [x0]
     dsb     sy
     ldr     x0, =PHYSICAL(imageStart)
     mrs     x2, ctr_el0
@@ -83,6 +86,12 @@ start:
     ldr     x0, =PHYSICAL(kernelStart)
     br      x0
     .ltorg
+
+    .bss
+    .balign 8
+    .globl  deviceTreeAddress
+deviceTreeAddress:
+    .space  8
 
     .data
     .balign 4096
