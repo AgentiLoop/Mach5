@@ -150,6 +150,7 @@ static uint32_t numbersFor(const GpuCode *code, const Shader *shader, const uint
         case GpuSampler: to[index] = sampleOf(shader, number->value >> 4)->sampler | (number->value & 15); break;
         case GpuUniformPlace: to[index] = uniformPlace + number->value * 4; break;
         case GpuAside: to[index] = aside; break;
+        default: break;         // only those that calculate want these
         case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); to[index] = (uint32_t)((number->value & 15) == 0 ? one->width : (number->value & 15) == 1 ? one->height : one->depth); break; }
         }
     }

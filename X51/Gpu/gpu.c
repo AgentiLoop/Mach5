@@ -46,6 +46,7 @@
 #define CORE_CAUSES_SHOW        (CORE + 0x64)
 #define CAUSE_PICTURE_DONE      1u
 #define CAUSE_SORTING_DONE      2u
+#define CAUSE_GROUPS_DONE       (1u << 6)
 #define CAUSE_MORE_WANTED       4u              // to sort shapes into
 #define CORE_INTERRUPT          (32u + 249)
 #define SORT_STATE              (CORE + 0x100)
@@ -63,6 +64,8 @@
 #define LIST_END                (CORE + 0x16C)  // writing it starts the drawing
 // Never read CORE + 0x600, which should tell whether its bus rests: on a real Pi 5 that is an error of the bus.
 #define CORE_ERRORS             (CORE + 0xF20)
+#define GROUPS_STATE            (CORE + 0x900)
+#define GROUPS(word)            (CORE + 0x930 + (word) * 4)     // how a VideoCore VII is given groups that calculate
 
 #define CLOCK_GPU 5u
 #define TAG_CLOCK_ON            0x00038001u
@@ -956,6 +959,32 @@ static int showAim(const Context *context, uint32_t aim, uint32_t pageCount) {
     return 1;
 }
 
+// Groups that only calculate: seven words, of which the first starts it.
+static int runGroups(Context *context, const GpuOrder *order) {
+    const uint32_t words[7] = { order->sortStart, order->sortEnd, order->tiles, order->tilesBytes, order->states, order->listStart, order->listEnd };
+    uint32_t moreBytes = 0;
+    if (!hasShown(context)) return -X51ErrorBadAddress;
+    if (!showContext(context)) return -X51ErrorDevice;
+    settleParts(context, order);
+    length = errorCount = 0;
+    writeRegister(CORE_CAUSES_HIDE, ~0u);
+    writeRegister(HUB_CAUSES_HIDE, ~0u);
+    writeRegister(CORE_CAUSES_CLEAR, ~0u);
+    writeRegister(HUB_CAUSES_CLEAR, ~0u);
+    forgetCaches();
+    for (uint32_t index = 1; index < 7; index++) writeRegister(GROUPS(index), words[index]);
+    writeRegister(GROUPS(7), 0);
+    writeRegister(GROUPS(0), words[0]);
+    if (waitForCause(context, CAUSE_GROUPS_DONE, &moreBytes) && settleCaches() && !errorCount) return sizeof *order;
+    say("a program's groups: state %x of %x\n", readRegister(GROUPS_STATE), words[4]);
+    listLength = 0;
+    tellTrouble();
+    leave(1);
+    seenContext = NULL;
+    isShowing = 0;
+    return -X51ErrorDevice;
+}
+
 static int runLists(Context *context, const GpuOrder *order) {
     uint32_t moreBytes = 0;
     if (!hasShown(context)) return -X51ErrorBadAddress;
@@ -1049,12 +1078,12 @@ static int writeContext(void *place, DeviceRequest *request) {
     }
     if (order.kind == GpuSettle) { settleParts(context, &order); return sizeof order; }
     int isPieces = order.kind == GpuKeep || order.kind == GpuGiveBack || order.kind == GpuShow, status;
-    if (!isPieces && order.kind != GpuRun) return -X51ErrorInvalid;
+    if (!isPieces && order.kind != GpuRun && order.kind != GpuCompute) return -X51ErrorInvalid;
     if (isPieces && (order.address % GPU_PIECE || order.byteCount % GPU_PIECE || order.address > GPU_MEMORY_END || order.byteCount > GPU_MEMORY_END - order.address)) return -X51ErrorInvalid;
     if (order.kind == GpuGiveBack && !isWholeShown(context, order.address, order.byteCount)) return -X51ErrorInvalid;
     while (isTesting) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
     isTesting = 1;
-    status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
+    status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuCompute ? runGroups(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
     isTesting = 0;
     wake(&isTesting);
     return status < 0 ? status : (int)sizeof order;

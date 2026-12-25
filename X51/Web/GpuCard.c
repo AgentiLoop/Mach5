@@ -199,6 +199,8 @@ typedef struct {
     int inputs[FACET_ATTRIBUTES][4], isUsed[FACET_ATTRIBUTES];
     void *memory[2][5];
     Variant *variants;
+    GpuCode kernel;                     // of one that calculates,
+    Block kernelBlock;                  // and where it is
 } Program;
 
 enum { NoThing, TextureThing, BufferThing, ProgramThing };
@@ -634,6 +636,8 @@ static void forgetVariants(Program *program) {
 }
 static void freeProgram(Program *program) {
     forgetVariants(program);
+    freeGpuCode(&program->kernel);
+    giveBlock(&program->kernelBlock);
     for (int side = 0; side < 2; side++) for (int which = 0; which < 5; which++) free(program->memory[side][which]);
     free(program->flat);
     free(program);
@@ -661,6 +665,7 @@ static int readShaderOf(Program *program, int side, const FacetShader *from, con
         FacetLook look;
         memcpy(&look, (const uint8_t *)(table + from->spreadCount * 2 + from->linkCount) + (size_t)index * sizeof look, sizeof look);
         uses[index] = (TextureUse){ .number = index, .shape = (enum SamplerShape)look.shape, .kind = (enum LookKind)look.kind, .isShadow = look.isShadow, .hasBias = look.hasBias, .isWhole = look.isWhole, .level = look.level };
+        if (isImageLook(uses[index].kind)) { uses[index].format = look.hasBias; uses[index].hasBias = 0; }
         memcpy(uses[index].place, look.place, sizeof look.place); memcpy(uses[index].slopes, look.slopes, sizeof look.slopes);
         memcpy(uses[index].offset, look.offset, sizeof look.offset); memcpy(uses[index].to, look.to, sizeof look.to);
         program->units[side][index] = look.unit;
@@ -749,6 +754,12 @@ static int typeBytes(uint32_t type) { return type == GL_BYTE || type == GL_UNSIG
 static Target targetOf(FacetTarget target) { return (Target){ target.name, target.slice, target.level }; }
 static int isTarget(Target target, const Texture *texture) { return texture && target.level < (uint32_t)texture->levels && target.slice < (uint32_t)(texture->shape == FacetDeep ? smaller(texture->depth, target.level) : texture->slices); }
 
+static int canLook(const FacetTexture *looked, const TextureUse *use) {
+    const Texture *texture = textureOf(looked->name);
+    int isSmooth = looked->magnified != GL_NEAREST || (looked->minimum != GL_NEAREST && looked->minimum != GL_NEAREST_MIPMAP_NEAREST);
+    return !looked->name || (texture && texture->samples == 1 && texture->shape == (int)use->shape && looked->last < (uint32_t)texture->levels && !(texture->format == FacetFloats && isSmooth && use->kind != LookTexel));
+}
+
 typedef struct { Targets targets; Variant *variant; int width, height; } Plan;
 // Whether it can be drawn. If not, X51 does it by itself.
 static int makePlan(const FacetDrawCommand *command, Program *program, Plan *plan) {
@@ -772,10 +783,8 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
     for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) {
         const TextureUse *use = &program->shaders[side].textures[index];
         const FacetTexture *looked = &command->textures[side][program->units[side][index]];
-        const Texture *texture = textureOf(looked->name);
         if (!looked->name) continue;
-        int isSmooth = looked->magnified != GL_NEAREST || (looked->minimum != GL_NEAREST && looked->minimum != GL_NEAREST_MIPMAP_NEAREST);
-        if (!texture || texture->samples > 1 || texture->shape != (int)use->shape || looked->last >= (uint32_t)texture->levels || (texture->format == FacetFloats && isSmooth && use->kind != LookTexel)) return 0;
+        if (!canLook(looked, use)) return 0;
         for (int which = 0; which <= FACET_COLORS; which++) if ((which < FACET_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
     }
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) {
@@ -828,9 +837,11 @@ static float *viewScale(const FacetDrawCommand *command) { // half of its width 
     return scale;
 }
 
-static uint32_t putNumbers(const GpuCode *code, const Program *program, int side, const FacetDrawCommand *command, const uint32_t *uniforms, const uint32_t *same, const uint32_t (*looks)[2]) {
+// What only one that calculates wants: the images' looks are among the others.
+typedef struct { const FacetComputeCommand *command; const int (*imageSizes)[3]; uint32_t nothing, storages[FACET_STORAGES + 1], words[FACET_STORAGES + 1]; } Calculation;
+
+static uint32_t putNumbers(const GpuCode *code, const Program *program, int side, const FacetTexture *textures, const float *scale, const uint32_t *uniforms, const uint32_t *same, const uint32_t (*looks)[2], const Calculation *calculation) {
     uint32_t place = takeData((uint32_t)(code->numberCount + 1) * 4, 16), *to = (uint32_t *)(void *)(draft + place);
-    const float *scale = viewScale(command);
     uint32_t uniformPlace = code->readsUniforms ? putData(uniforms, (uint32_t)program->shaders[side].uniformWords * 4, 64) : 0;
     for (int index = 0; index < code->numberCount; index++) {
         uint32_t value = code->numbers[index].value, bits = 0;
@@ -846,8 +857,14 @@ static uint32_t putNumbers(const GpuCode *code, const Program *program, int side
         case GpuSampler: bits = looks[value >> 4][1] | (value & 15); break;
         case GpuUniformPlace: bits = uniformPlace + value * 4; break;
         case GpuAside: bits = asideBlock.address; break;
+        case GpuStorage: bits = calculation->storages[value]; break;
+        case GpuStorageWords: bits = calculation->words[value]; break;
+        case GpuNothing: bits = calculation->nothing; break;
+        case GpuGroups: bits = calculation->command->counts[value]; break;
+        case GpuImage: bits = looks[value >> 4][0] | (value & 15); break;
+        case GpuImageSize: bits = (uint32_t)calculation->imageSizes[value >> 4][value & 15]; break;
         case GpuTextureSize: {
-            const FacetTexture *looked = &command->textures[side][program->units[side][value >> 4]];
+            const FacetTexture *looked = &textures[program->units[side][value >> 4]];
             const Texture *texture = textureOf(looked->name);
             if (texture) bits = (uint32_t)((value & 15) == 0 ? smaller(texture->width, looked->base) : (value & 15) == 1 ? smaller(texture->height, looked->base) : texture->shape == FacetDeep ? smaller(texture->depth, looked->base) : texture->slices);
             break;
@@ -938,7 +955,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     for (int which = 0; which < 3; which++) {
         int side = which == 0;
         record[2 + which * 2] = plan.variant->addresses[which] | (uint32_t)codes[which].isFourWay | (codes[which].isInParts ? 0 : 2);
-        record[3 + which * 2] = putNumbers(&codes[which], program, side, command, uniforms[side], same[side], (const uint32_t (*)[2])looks[side]);
+        record[3 + which * 2] = putNumbers(&codes[which], program, side, command->textures[side], scale, uniforms[side], same[side], (const uint32_t (*)[2])looks[side], NULL);
     }
     memcpy(record + 8, attributes, (size_t)attributeCount * 16);
     uint32_t recordAddress = putData(record, 32 + (uint32_t)attributeCount * 16, 32), fine, coarse;
@@ -1002,6 +1019,123 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     }
     pass.drawCount++;
     return 1;
+}
+
+// MARK: - Calculating
+
+static int keepAside(const GpuCode *code) { return !code->usesAside || growBlock(&asideBlock, GPU_ASIDE_BYTES); }
+
+static int makeKernel(const FacetKernelCommand *command, const uint8_t *work, uint32_t room) {
+    Named *thing = placeFor(command->name);
+    Program *made = calloc(1, sizeof *made);
+    if (!thing || !made || !readShaderOf(made, 0, &command->shader, work, room) || command->sharedWords > FACET_SHARED_WORDS || command->storageCount > FACET_STORAGES) { if (made) freeProgram(made); return 0; }
+    Shader *shader = &made->shaders[0];
+    shader->isCompute = 1;
+    shader->isThere = command->isThere;
+    shader->sharedWords = (int)command->sharedWords;
+    shader->storageCount = (int)command->storageCount;
+    for (int axis = 0; axis < 3; axis++) {
+        shader->group[axis] = command->group[axis]; shader->inGroup[axis] = command->inGroup[axis]; shader->groupCounts[axis] = command->groupCounts[axis];
+        shader->groupSize[axis] = command->groupSize[axis] && command->groupSize[axis] <= FACET_LARGEST_GROUP ? (int)command->groupSize[axis] : FACET_LARGEST_GROUP;
+    }
+    made->kernel = translateKernel(shader);
+    if (!made->kernel.problem) made->kernelBlock = takeBlock((uint32_t)made->kernel.wordCount * 8 + 256);      // it reads ahead
+    if (made->kernel.problem || !made->kernelBlock.address || !putMemory(made->kernelBlock.address, made->kernel.words, (uint32_t)made->kernel.wordCount * 8)) { freeProgram(made); return 0; }
+    *thing = (Named){ .kind = ProgramThing, .program = made };
+    return 1;
+}
+
+#define BUNDLES 16u                     // of groups, that are at it at the same time
+// How many groups go together in one: the lanes of the processors should all have something to do. Those that wait for each other have to be there at the same time.
+static uint32_t groupsTogether(const GpuCode *code, uint32_t size, uint32_t count) {
+    uint32_t most = size, best = 1, left = 16;
+    if (code->hasBarrier && most > (code->isFourWay ? 24 : 12)) most = code->isFourWay ? 24 : 12;
+    most = most * 16 / size;
+    for (uint32_t together = 1; together <= most && together <= 16 && together <= count; together++) {
+        uint32_t unused = (16 - together * size % 16) % 16;
+        if (unused < left) { best = together; left = unused; }
+    }
+    return best;
+}
+
+static int describeImage(const FacetImage *image, const TextureUse *use, uint32_t *state, int size[3]) {
+    const Texture *texture = textureOf(image->name);
+    uint32_t words[6];
+    size[0] = size[1] = size[2] = 0;
+    if (!image->name) { // nothing is inside of it
+        GpuLayout layout = layoutTexture(1, 1, 1, use->shape == SamplerCube ? 6 : 1, 1, 16, 0);
+        layout.level[0].offset = 0;
+        describeTexture(&layout, emptyTexture(0, 1), GpuWords, 0, 0, 0, words);
+    } else {
+        if (!texture || image->level >= (uint32_t)texture->levels || texture->samples > 1 || isDepth(texture) || texture->format == FacetCurvedBytes || (use->kind == LookPut && formats[texture->format].format != gpuImageFormat(use->format))) return 0;
+        int isLayers = texture->shape != FacetFlat, isWhole = use->shape != SamplerFlat;
+        if (isWhole != (isLayers && image->isLayered) || (isWhole && texture->shape != (int)use->shape) || (texture->shape == FacetDeep && !isWhole) || (!isWhole && image->layer >= (uint32_t)texture->slices)) return 0;
+        GpuLayout layout = texture->layout;
+        uint32_t address = texture->block.address;
+        if (!isWhole) { address += image->layer * layout.stride; layout.slices = 1; }
+        size[0] = smaller(texture->width, image->level); size[1] = smaller(texture->height, image->level); size[2] = !isWhole ? 1 : texture->shape == FacetDeep ? smaller(texture->depth, image->level) : texture->slices;
+        describeTexture(&layout, address, formats[texture->format].format, 0, (int)image->level, (int)image->level, words);
+    }
+    *state = putData(words, sizeof words, 32);
+    return 1;
+}
+
+static int compute(const FacetComputeCommand *command, const uint8_t *work, uint32_t room) {
+    static Block sharedBlock;
+    static int imageSizes[64][3];
+    Named *thing = thingOf(command->program, ProgramThing);
+    if (!thing || !thing->program->kernelBlock.address) return 0;
+    Program *program = thing->program;
+    const Shader *shader = &program->shaders[0];
+    const GpuCode *code = &program->kernel;
+    uint32_t size = (uint32_t)(shader->groupSize[0] * shader->groupSize[1] * shader->groupSize[2]), looks[64][2], places = 1u << (16 - gpuGroupBits(shader));
+    if (places > BUNDLES * 16) places = BUNDLES * 16;
+    uint64_t groups = (uint64_t)command->counts[0] * command->counts[1] * command->counts[2];
+    if (!groups) return 1;
+    if (command->counts[0] > 65535 || command->counts[1] > 65535 || command->counts[2] > 65535 || groups * size > 0xFFFFFFFF) return 0;
+    if (!isInWork((int32_t)command->uniforms, (size_t)shader->uniformWords * 4, room) || !isInWork((int32_t)command->same, (size_t)shader->sameCount * 4, room)) return 0;
+    if (pass.isOpen && !endPass(0)) return 0;       // something may still look at what is changed here
+    Calculation calculation = { .command = command, .imageSizes = (const int (*)[3])imageSizes };
+    if (!keepAside(code) || (shader->sharedWords && !growBlock(&sharedBlock, (uint32_t)shader->sharedWords * 4 * places))) return 0;
+    for (int index = 0; index < shader->textureCount; index++) applyClears(isImageLook(shader->textures[index].kind) ? command->images[program->units[0][index]].name : command->textures[program->units[0][index]].name);
+    dataEnd = SORT_ROOM;
+    static const uint32_t nothing[4];
+    calculation.nothing = putData(nothing, 16, 16);
+    calculation.storages[SHADER_SHARED] = sharedBlock.address; calculation.words[SHADER_SHARED] = (uint32_t)shader->sharedWords;
+    int isRight = 1;
+    for (int index = 0; index < FACET_STORAGES; index++) {
+        const FacetStorage *storage = &command->storages[index];
+        const Named *buffer = thingOf(storage->buffer, BufferThing);
+        if (!storage->buffer) { calculation.storages[index] = calculation.nothing; continue; }
+        if (!buffer || !buffer->buffer.address || storage->offset % 4 || storage->offset > buffer->buffer.byteCount - BEHIND || storage->byteCount > buffer->buffer.byteCount - BEHIND - storage->offset) { isRight = 0; break; }
+        calculation.storages[index] = buffer->buffer.address + storage->offset;
+        calculation.words[index] = storage->byteCount / 4;
+    }
+    for (int index = 0; index < shader->textureCount && isRight; index++) {
+        const TextureUse *use = &shader->textures[index];
+        int unit = program->units[0][index];
+        if (isImageLook(use->kind)) isRight = describeImage(&command->images[unit], use, &looks[index][0], imageSizes[index]);
+        else if ((isRight = canLook(&command->textures[unit], use))) describeLook(&command->textures[unit], use, &looks[index][0], &looks[index][1]);
+    }
+    uint32_t together = groupsTogether(code, size, groups < 16 ? (uint32_t)groups : 16), batches = (together * size + 15) / 16, rest = (uint32_t)(groups % together);
+    GpuOrder order = { .kind = GpuCompute, .sortStart = command->counts[0] << 16, .sortEnd = command->counts[1] << 16, .tiles = command->counts[2] << 16,
+        .tilesBytes = (together & 15) << 8 | (batches - 1) << 12 | (size & 255) | (BUNDLES - 1) << 20, .states = batches * (uint32_t)(groups / together) + (rest * size + 15) / 16,
+        .listStart = program->kernelBlock.address | (uint32_t)code->isFourWay | (code->isInParts ? 0 : 2) };
+    if (isRight) {
+        order.listEnd = putNumbers(code, program, 0, command->textures, NULL, (const uint32_t *)(const void *)(work + command->uniforms), (const uint32_t *)(const void *)(work + command->same), (const uint32_t (*)[2])looks, &calculation);
+        isRight = putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM);
+        memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
+        writtenCount = 0;
+        if (isRight && !give(&order)) { hasFailed = 1; isRight = 0; }
+    }
+    dataEnd = SORT_ROOM;
+    return isRight;
+}
+
+static int takeBuffer(const FacetTakeBufferCommand *command, uint8_t *bytes) {
+    const Named *thing = thingOf(command->name, BufferThing);
+    if (!thing || !thing->buffer.address || command->offset > thing->buffer.byteCount - BEHIND || command->byteCount > thing->buffer.byteCount - BEHIND - command->offset) return 0;
+    return takeMemory(thing->buffer.address + command->offset, bytes, command->byteCount);
 }
 
 // MARK: - Clearing a part of a picture, or not all its channels: a triangle over all of it
@@ -1288,6 +1422,12 @@ static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
         const FacetBufferCommand *command = bytes;
         return IS(FacetBufferCommand) && isInWork((int32_t)command->place, command->byteCount, WORK_BYTES) && putBuffer(command, work + command->place);
     }
+    case FacetTakeBuffer: {
+        const FacetTakeBufferCommand *command = bytes;
+        return IS(FacetTakeBufferCommand) && isInWork((int32_t)command->place, command->byteCount, WORK_BYTES) && takeBuffer(command, work + command->place);
+    }
+    case FacetMakeKernel: return IS(FacetKernelCommand) && makeKernel(bytes, work, WORK_BYTES);
+    case FacetCompute: return IS(FacetComputeCommand) && compute(bytes, work, WORK_BYTES);
     case FacetForgetBuffer: {
         Named *thing = IS(FacetForgetCommand) ? thingOf(((const FacetForgetCommand *)bytes)->name, BufferThing) : NULL;
         if (thing) { giveBlock(&thing->buffer); *thing = (Named){ .kind = NoThing }; }

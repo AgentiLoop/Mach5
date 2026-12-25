@@ -340,7 +340,7 @@ static int describeShader(const GlProgram *program, int side, FacetShader *to) {
     for (int index = 0; index < pixel->inputWords; index++) if (pixel->inputRegisters[index] >= 0) table[tables++] = side ? pixel->inputRegisters[index] : program->sources[index] >= 0 ? shader->outputRegisters[program->sources[index]] : -1;
     for (int index = 0; index < shader->textureCount; index++) {
         const TextureUse *use = &shader->textures[index];
-        FacetLook look = { .unit = unitOf(shader, index), .shape = (int32_t)use->shape, .kind = (int32_t)use->kind, .isShadow = use->isShadow, .hasBias = use->hasBias, .isWhole = use->isWhole, .level = use->level };
+        FacetLook look = { .unit = unitOf(shader, index), .shape = (int32_t)use->shape, .kind = (int32_t)use->kind, .isShadow = use->isShadow, .hasBias = isImageLook(use->kind) ? use->format : use->hasBias, .isWhole = use->isWhole, .level = use->level };
         if (look.unit >= (isImageLook(use->kind) ? FACET_IMAGES : FACET_TEXTURES)) { free(table); return 0; }
         for (int one = 0; one < 4; one++) { look.place[one] = use->place[one]; look.to[one] = use->to[one]; }
         for (int one = 0; one < 6; one++) look.slopes[one] = use->slopes[one];
@@ -605,7 +605,7 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
     GlProgram *program = gl->program;
     const Shader *shader = program->shaders[0];
     FacetComputeCommand command = { .counts = { counts[0], counts[1], counts[2] } };
-    if (!hasCard() || cardHost->isDirect || !placeKernel(program)) return 0;
+    if (!hasCard() || !placeKernel(program)) return 0;
     if (!describeTextures(gl, program, 0, bounds, command.textures)) return 0;
     for (int index = 0; index < shader->textureCount; index++) {
         const Bound *bound = &bounds[index];
@@ -631,6 +631,7 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
     command.same = take(same, 256);
     memcpy(cardHost->memory + command.same, program->same[0], same);
     ADD(command, FacetCompute);
+    if (cardHost->isDirect && !flushCard()) return 0;      // there it is seen whether it can be done
     for (int index = 0; index < shader->textureCount; index++) if (shader->textures[index].kind == LookPut) {
         GlTexture *texture = (GlTexture *)bounds[index].texture;
         for (int face = 0; face < (texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) texture->levels[face][bounds[index].last].isOnCard = 1;

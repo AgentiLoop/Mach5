@@ -29,6 +29,20 @@ if [[ $# -gt 0 ]]; then
 else
     try "usual"
     try "large" $here/Tests/gpu-large.txt
+    # What programs say that draw and calculate with OpenGL: DIFF where it is not as it should be, or not as another OpenGL has it.
+    for name in space compute desktop kernels; do
+        Build/Arm64/cc -o $work/$name $here/Tests/Compiler/$name.c
+        $here/remote.sh -i "cat > /Home/gputest && chmod 755 /Home/gputest" < $work/$name
+        for turn in "" X51_NO_FACET=1; do $here/remote.sh -t 120 "$turn /Home/gputest" > $work/said$turn; done
+        grep -q "VideoCore" $work/said || { echo "$name: not on the GPU"; bad=1; }
+        case $name in
+        desktop) python3 $here/Tests/desktop.py $here/Tests/Compiler/desktop.txt $work/said > $work/wrong || true;;
+        kernels) python3 $here/Tests/kernels.py $work/saidX51_NO_FACET=1 $work/said > $work/wrong || true;;
+        *) grep DIFF $work/said > $work/wrong || true;;
+        esac
+        [[ -s $work/wrong ]] && { bad=1; cut -c1-300 $work/wrong | head -20; }
+        grep -q "$name done" $work/said && echo "$name: $(grep -c . $work/wrong || true) not right" || { echo "$name: did not come to its end"; bad=1; }
+    done
     for seed in {1..5}; do python3 $here/Tests/gpu-random.py $seed > $work/random; try "random $seed" $work/random; done
 fi
 exit $bad

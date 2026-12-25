@@ -12,7 +12,7 @@
 
 typedef enum { // of the half that adds, and from Multiply on of the other
     OpNothing, OpAddFloat, OpSubtractFloat, OpLeastFloat, OpMostFloat, OpCompareFloat, OpAdd, OpSubtract, OpLeast, OpMost, OpLeastUnsigned, OpMostUnsigned,
-    OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack, OpThread, OpLane, OpSettled,
+    OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack, OpThread, OpLane, OpSettled, OpBarrier, OpIsThere,
     OpInverse, OpInverseRoot, OpExponential, OpLogarithm, OpSine, OpReadCorner, OpWriteCorner,
     OpRound, OpToNearest, OpTruncate, OpToWhole, OpFloor, OpToUnsigned, OpCeiling, OpAcross, OpDown, OpFromWhole, OpFromUnsigned,
     OpMove, OpAbsolute, OpHalfLow, OpHalfHigh, OpPackHalves,
@@ -29,7 +29,7 @@ static const struct { uint8_t code; int8_t b; uint8_t operands, order; } operati
     [OpCompareFloat] = { 197, -1, 2, 0 }, [OpAdd] = { 56, -1, 2, 0 }, [OpSubtract] = { 60, -1, 2, 0 }, [OpLeast] = { 120, -1, 2, 0 }, [OpMost] = { 121, -1, 2, 0 },
     [OpLeastUnsigned] = { 122, -1, 2, 0 }, [OpMostUnsigned] = { 123, -1, 2, 0 }, [OpLeft] = { 124, -1, 2, 0 }, [OpRight] = { 125, -1, 2, 0 }, [OpRightSigned] = { 126, -1, 2, 0 },
     [OpAnd] = { 181, -1, 2, 0 }, [OpOr] = { 182, -1, 2, 0 }, [OpXor] = { 183, -1, 2, 0 }, [OpNot] = { 186, 0, 1, 0 }, [OpNegate] = { 186, 1, 1, 0 }, [OpSetMask] = { 186, 6, 1, 0 },
-    [OpPlaceX] = { 187, 32, 0, 0 }, [OpPlaceY] = { 187, 36, 0, 0 }, [OpIsBack] = { 187, 11, 0, 0 }, [OpThread] = { 187, 1, 0, 0 }, [OpLane] = { 187, 2, 0, 0 }, [OpSettled] = { 187, 15, 0, 0 },
+    [OpPlaceX] = { 187, 32, 0, 0 }, [OpPlaceY] = { 187, 36, 0, 0 }, [OpIsBack] = { 187, 11, 0, 0 }, [OpThread] = { 187, 1, 0, 0 }, [OpLane] = { 187, 2, 0, 0 }, [OpSettled] = { 187, 15, 0, 0 }, [OpBarrier] = { 187, 14, 0, 0 }, [OpIsThere] = { 187, 10, 0, 0 },
     [OpInverse] = { 188, 32, 1, 0 }, [OpInverseRoot] = { 188, 33, 1, 0 }, [OpExponential] = { 188, 34, 1, 0 }, [OpLogarithm] = { 188, 35, 1, 0 }, [OpSine] = { 188, 36, 1, 0 },
     [OpReadCorner] = { 188, 0, 1, 0 }, [OpWriteCorner] = { 190, -1, 2, 0 },
     [OpRound] = { 245, 4, 1, 0 }, [OpToNearest] = { 245, 7, 1, 0 }, [OpTruncate] = { 245, 20, 1, 0 }, [OpToWhole] = { 245, 23, 1, 0 }, [OpFloor] = { 245, 36, 1, 0 },
@@ -52,6 +52,7 @@ enum { LookT = 34, LookR, LookSlice, LookLevel, LookCompared, LookS = 33, LookSO
 #define IS_TO_TEXTURE(operand) ((operand) <= TO_TEXTURE(32) && (operand) >= TO_TEXTURE(46))
 #define TO_MEMORY (-311)             // what is to be written,
 #define TO_ADDRESS (-313)            // and where; without the first it is read. A number from outside says how
+#define TO_BARRIER (-318)
 #define WORDS_AT_ONCE(count) (0xFFFFFF78u | ((count) == 1 ? 7u : (count)))       // for all four pixels of a square
 #define IS_REAL(operand) ((operand) <= -100 && (operand) > -200)
 #define IS_SMALL(operand) ((operand) <= -200 && (operand) > -300)
@@ -78,6 +79,7 @@ static struct {
     int flagsOf, flagsAreTurned;                // which register's truth is in the flags; NONE: another thing
     int *spreadOf;                              // for each register of the steps: which one of `spread` it is, or -1
     int aside, asideCount;                      // where this one's part of GpuAside is, once there is something in it, and how much
+    int isKernel, group[2], hasBarrier;         // group: what it is given: where its group is, and which lane of it this is
     int isPixels, turns, isInParts, putsAside, usesUniforms, needsRoom;  // needsRoom: only two may be at it at the same time
     const char *problem;
 } g;
@@ -252,7 +254,145 @@ static int levelOfSlopes(const TextureUse *use) {
     return use->shape == SamplerCube ? minus(level, SMALL(40)) : level;
 }
 
+// So many words from there. Others go on until they are here.
+static void loadWords(int base, int offset, const int *to, int count) {
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 1;
+    g.ops[g.count - 1].isFirst = 1;
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 2;
+    add(OpAdd, TO_ADDRESS, base, offset)->number = (GpuNumber){ GpuConstant, WORDS_AT_ONCE((uint32_t)count) };
+    for (int index = 0; index < count; index++) add(OpResult, to[index], NONE, NONE);
+    g.flagsOf = NONE;
+    g.isInParts = 1;
+}
+
+// MARK: - Memory that others see too
+
+static int isBelow(int a, int b) { int to = fresh(); compare(OpSubtract, SetsIfCarry, a, b); makeTruth(to, 0); return to; }        // without a sign
+static int both(int a, int b) { return new2(OpAnd, a, b); }
+static int sharedPlace(void) { // of this group's part of what each has for itself
+    int bits = gpuGroupBits(g.shader), number = new2(OpAnd, new2(OpRight, g.group[1], SMALL(16)), constant((1u << (16 - bits)) - 1)), product = fresh(), size = constant((uint32_t)g.shader->sharedWords * 4);
+    if (IS_SMALL(size)) size = new1(OpMove, size);
+    add(OpMultiplyHigh, TO_NOTHING, number, size);
+    add(OpMultiplyLow, product, number, size);
+    return new2(OpAdd, loadNumber(GpuStorage, SHADER_SHARED), product);
+}
+static int memoryPlace(int which) { return which == SHADER_SHARED ? sharedPlace() : loadNumber(GpuStorage, (uint32_t)which); }
+
+static void load(int to, int index, int which) { // 0 where there is nothing
+    int place = new2(OpAdd, memoryPlace(which), new2(OpLeft, index, SMALL(2))), nothing = loadNumber(GpuNothing, 0), count = loadNumber(GpuStorageWords, (uint32_t)which);
+    compare(OpSubtract, SetsIfCarry, index, count);
+    loadWords(choose(0, place, nothing), SMALL(0), &to, 1);
+}
+
+// The lanes of which `truth` holds write, or change what is there: then `to` is what it was before.
+#define CHANGES(kind, words) (0xFFFFFF80u | (uint32_t)(kind) << 3 | ((words) == 1 ? 7u : (words)))
+static void changeWords(int place, int truth, const int *values, int valueCount, uint32_t how, int to) {
+    int kept[4];
+    for (int index = 0; index < valueCount; index++) kept[index] = IS_SMALL(values[index]) ? new1(OpMove, values[index]) : values[index];
+    add(OpMove, TO_NOTHING, truth, NONE)->sets = SetsIfZero;
+    for (int index = valueCount; index < 2; index++) { add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = index == valueCount ? 1 : 2; g.ops[g.count - 1].isFirst = index == valueCount; }
+    for (int index = 0; index < valueCount; index++) add(OpMove, TO_MEMORY, kept[index], NONE);
+    if (valueCount >= 2) g.ops[g.count - 2].isSwitch = 1;
+    Op *last = add(OpAdd, TO_ADDRESS, place, SMALL(0));
+    last->number = (GpuNumber){ GpuConstant, how };
+    last->when = WhenNotSet;
+    if (to == NONE) add(OpSettled, TO_NOTHING, NONE, NONE); else add(OpResult, to, NONE, NONE);
+    g.flagsOf = NONE;
+    g.isInParts = 1;
+}
+
+static void changeMemory(const Step *step) {
+    int which = step->extra & 255, index = from(step->a), place = new2(OpAdd, memoryPlace(which), new2(OpLeft, index, SMALL(2))), values[2] = { from(step->b) };
+    int truth = both(from(step->c), isBelow(index, loadNumber(GpuStorageWords, (uint32_t)which)));
+    if (step->doing == DoStore) { changeWords(place, truth, values, 1, CHANGES(15, 1), NONE); return; }
+    static const uint8_t kinds[] = { [AtomicAdd] = 0, [AtomicLeastWhole] = 6, [AtomicMostWhole] = 7, [AtomicLeastUnsigned] = 4, [AtomicMostUnsigned] = 5, [AtomicAnd] = 8, [AtomicOr] = 9, [AtomicXor] = 10, [AtomicExchange] = 2, [AtomicSwapIf] = 3 };
+    int kind = step->extra >> 8, count = 1, old = fresh();
+    if (kind == AtomicSwapIf) { values[1] = values[0]; values[0] = from(step->d); count = 2; }
+    changeWords(place, truth, values, count, CHANGES(kinds[kind], count), old);
+    do2(OpAnd, step->to, old, truth);           // of the others: 0
+}
+
+static void waitForGroup(void) { // all that was written is settled already
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 1;
+    g.ops[g.count - 1].isFirst = 1;
+    add(OpBarrier, TO_BARRIER, NONE, NONE);
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 2;
+    g.flagsOf = NONE;
+    g.isInParts = g.hasBarrier = 1;
+}
+
+// What a group has together begins as zeros: its lanes share that out.
+static void clearShared(int lane, int size, int label) {
+    int base = sharedPlace(), place = fresh(), end = constant((uint32_t)g.shader->sharedWords * 4), step = constant((uint32_t)size * 4), nothing = SMALL(0);
+    do2(OpLeft, place, lane, SMALL(2));
+    add(OpLabel, NONE, NONE, NONE)->target = label;
+    g.flagsOf = NONE;
+    changeWords(new2(OpAdd, base, place), isBelow(place, end), &nothing, 1, CHANGES(15, 1), NONE);
+    do2(OpAdd, place, place, step);
+    compare(OpSubtract, SetsIfCarry, place, end);
+    Op *branch = add(OpBranch, NONE, NONE, NONE);
+    branch->target = label;
+    branch->when = WhenSet;
+    branch->b = JumpIfAny;
+    waitForGroup();
+}
+
+// What is outside of an image reads as 0 and stays as it is.
+static void useImage(const TextureUse *use) {
+    int isDeep = use->shape != SamplerFlat, place[3], truth = NONE, writes[8][2], count = 0;
+    if (use->kind == LookImageSize) { for (int axis = 0; axis < 3; axis++) if (use->to[axis] >= 0) do1(OpMove, use->to[axis], numberOfTexture(GpuImageSize, use, (uint32_t)axis)); return; }
+    for (int axis = 0; axis < 2 + isDeep; axis++) {
+        place[axis] = from(use->place[axis]);
+        if (IS_SMALL(place[axis])) place[axis] = new1(OpMove, place[axis]);
+        int isIn = isBelow(place[axis], numberOfTexture(GpuImageSize, use, (uint32_t)axis));
+        truth = truth == NONE ? isIn : both(truth, isIn);
+    }
+    writes[count][0] = LookT; writes[count++][1] = place[1];
+    if (isDeep) { writes[count][0] = use->shape == SamplerDeep ? LookR : LookSlice; writes[count++][1] = place[2]; }
+    if (use->kind == LookImage) {
+        int got[4], wanted = 0;
+        for (int channel = 0; channel < 4; channel++) if (use->to[channel] >= 0) { wanted |= 1 << channel; got[channel] = fresh(); }
+        if (!wanted) return;
+        writes[count][0] = LookLevel; writes[count++][1] = new1(OpMove, SMALL(0));
+        writes[count][0] = LookSOfTexel; writes[count++][1] = place[0];
+        add(OpConfigure, NONE, NONE, NONE)->number = (GpuNumber){ GpuImage, (uint32_t)use->number << 4 | (uint32_t)wanted };
+        add(OpConfigure, NONE, NONE, NONE)->number = (GpuNumber){ GpuConstant, 1 };
+        for (int index = 0; index < count; index++) add(OpMove, TO_TEXTURE(writes[index][0]), writes[index][1], NONE);
+        g.ops[g.count - 3].isSwitch = 1;
+        for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) add(OpResult, got[channel], NONE, NONE);
+        g.flagsOf = NONE;
+        g.isInParts = 1;
+        for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) do2(OpAnd, use->to[channel], got[channel], truth);
+        return;
+    }
+    int values[4], words[4], wordCount = 4;
+    truth = both(truth, from(use->level));
+    for (int channel = 0; channel < 4; channel++) values[channel] = words[channel] = from(use->slopes[channel]);
+    switch (gpuImageFormat(use->format)) {
+    case GpuBytes:
+        wordCount = 1;
+        for (int channel = 0; channel < 4; channel++) {
+            int byte = new1(OpToNearest, multiply(new2(OpLeastFloat, new2(OpMostFloat, values[channel], SMALL(0)), SMALL(40)), number(255)));
+            words[0] = channel ? new2(OpOr, words[0], new2(OpLeft, byte, constant((uint32_t)channel * 8))) : byte;
+        }
+        break;
+    case GpuHalves: wordCount = 2; for (int half = 0; half < 2; half++) words[half] = new2(OpPackHalves, values[half * 2], values[half * 2 + 1]); break;
+    default: for (int channel = 0; channel < 4; channel++) if (IS_SMALL(words[channel])) words[channel] = new1(OpMove, words[channel]); break;
+    }
+    if (count + wordCount + 1 > 4) g.needsRoom = 1;
+    add(OpMove, TO_NOTHING, truth, NONE)->sets = SetsIfZero;
+    add(OpConfigure, NONE, NONE, NONE)->number = (GpuNumber){ GpuImage, (uint32_t)use->number << 4 };
+    for (int index = 0; index < count; index++) add(OpMove, TO_TEXTURE(writes[index][0]), writes[index][1], NONE);
+    for (int index = 0; index < wordCount; index++) add(OpMove, TO_MEMORY, words[index], NONE);
+    add(OpMove, TO_TEXTURE(LookSOfTexel), place[0], NONE)->when = WhenNotSet;
+    g.ops[g.count - 3].isSwitch = 1;
+    add(OpSettled, TO_NOTHING, NONE, NONE);
+    g.flagsOf = NONE;
+    g.isInParts = 1;
+}
+
 static void lookUp(const TextureUse *use) {
+    if (isImageLook(use->kind)) { useImage(use); return; }
     int isCube = use->shape == SamplerCube, isTexel = use->kind == LookTexel, writes[6][2], writeCount = 0;
     if (use->kind == LookSize) {
         for (int axis = 0; axis < (use->shape == SamplerFlat || isCube ? 2 : 3); axis++) if (use->to[axis] >= 0) {
@@ -297,17 +437,6 @@ static void lookUp(const TextureUse *use) {
     for (int index = 0; index < writeCount; index++) add(OpMove, TO_TEXTURE(writes[index][0]), writes[index][1], NONE);
     if (!g.problem) g.ops[g.count - 3].isSwitch = 1;
     for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) add(OpResult, use->to[channel], NONE, NONE);
-    g.flagsOf = NONE;
-    g.isInParts = 1;
-}
-
-// So many words from there. Others go on until they are here.
-static void loadWords(int base, int offset, const int *to, int count) {
-    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 1;
-    g.ops[g.count - 1].isFirst = 1;
-    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 2;
-    add(OpAdd, TO_ADDRESS, base, offset)->number = (GpuNumber){ GpuConstant, WORDS_AT_ONCE((uint32_t)count) };
-    for (int index = 0; index < count; index++) add(OpResult, to[index], NONE, NONE);
     g.flagsOf = NONE;
     g.isInParts = 1;
 }
@@ -473,6 +602,10 @@ static void translateStep(const Step *step) {
         break;
     }
     case DoTexture: lookUp(&g.shader->textures[step->extra]); break;
+    case DoLoad: load(to, from(step->a), step->extra); break;
+    case DoStore: case DoAtomic: changeMemory(step); break;
+    case DoWordCount: do1(OpMove, to, loadNumber(GpuStorageWords, (uint32_t)step->extra)); break;
+    case DoBarrier: if (!step->extra) waitForGroup(); break;
     default: g.problem = "an unknown step"; break;
     }
 }
@@ -512,7 +645,7 @@ static void translateSteps(void) {
         }
         case DoAgain: {
             // No program may go round for ever.
-            int most = constant(65536);
+            int most = constant(g.isKernel ? 1u << 24 : 65536);
             add(OpAdd, g.turns, g.turns, SMALL(1));
             compare(OpSubtract, SetsIfNegative, g.turns, most);
             Op *branch = add(OpBranch, NONE, NONE, NONE);
@@ -537,7 +670,7 @@ static int liveWords;
 #define TAKE(set, bit) ((set)[(bit) / 32] &= ~(1u << (bit) % 32))
 static uint32_t *setAt(int index) { return liveBefore + (size_t)index * (size_t)liveWords; }
 static int usesFlags(const Op *op) { return op->when != Always; }
-static int isOfLookup(const Op *op) { return op->isSwitch || op->op == OpSettled || op->to == TO_MEMORY || op->to == TO_ADDRESS || op->op == OpConfigure || op->op == OpResult || IS_TO_TEXTURE(op->to); }
+static int isOfLookup(const Op *op) { return op->isSwitch || op->op == OpSettled || op->op == OpBarrier || op->to == TO_MEMORY || op->to == TO_ADDRESS || op->op == OpConfigure || op->op == OpResult || IS_TO_TEXTURE(op->to); }
 static int hasEffect(const Op *op) { return op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpSetMask || op->op == OpWriteCorner || op->op == OpReadCorner || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed || isOfLookup(op); }
 
 static int labelPlace(int label) { for (int index = 0; index < g.count; index++) if (g.ops[index].op == OpLabel && g.ops[index].target == label) return index; return -1; }
@@ -1016,6 +1149,7 @@ static void finish(GpuCode *code, int firstFree) {
     code->problem = g.problem;
     code->isInParts = g.isInParts;
     code->usesAside = g.asideCount > 0;
+    code->hasBarrier = g.hasBarrier;
     code->readsUniforms = g.usesUniforms;
     free(liveBefore);
     liveBefore = NULL;
@@ -1128,6 +1262,44 @@ GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount
     GpuCode code = cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 0);
     return code.problem == tooMany ? cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 1) : code;
 }
+
+int gpuGroupBits(const Shader *shader) { int bits = 6; while (1 << bits < shader->groupSize[0] * shader->groupSize[1] * shader->groupSize[2]) bits++; return bits; }
+
+static GpuCode kernelWith(const Shader *shader, int putsAside) {
+    GpuCode code = { 0 };
+    if (shader->groupSize[0] * shader->groupSize[1] * shader->groupSize[2] > GPU_GROUP) { code.problem = "its groups are too large"; return code; }
+    if (!begin(shader, 0, putsAside)) { code.problem = "there is no memory for it"; return code; }
+    g.isKernel = 1;
+    for (int which = 0; which < 2; which++) { g.group[which] = fresh(); add(OpMove, g.group[which], REAL(3 - which), NONE)->isFixed = 1; }
+    // Which lane of its group it is, and which group.
+    int lane = new2(OpRight, g.group[1], constant((uint32_t)(32 - gpuGroupBits(shader)))), rest = lane;
+    for (int axis = 0; axis < 3; axis++) {
+        int size = shader->groupSize[axis], next = axis == 2 || size == 1 ? NONE : new1(OpToWhole, multiply(plus(new1(OpFromWhole, rest), SMALL(39)), number(1 / (float)size)));      // it is at most 255
+        if (shader->inGroup[axis] >= 0) {
+            if (size == 1) do1(OpMove, shader->inGroup[axis], SMALL(0));
+            else if (next == NONE) do1(OpMove, shader->inGroup[axis], rest);
+            else {
+                int product = fresh(), by = constant((uint32_t)size);
+                if (IS_SMALL(by)) by = new1(OpMove, by);
+                add(OpMultiplyHigh, TO_NOTHING, next, by);
+                add(OpMultiplyLow, product, next, by);
+                do2(OpSubtract, shader->inGroup[axis], rest, product);
+            }
+        }
+        if (next != NONE) rest = next;
+    }
+    if (shader->group[0] >= 0) do2(OpAnd, shader->group[0], g.group[0], constant(0xFFFF));
+    if (shader->group[1] >= 0) do2(OpRight, shader->group[1], g.group[0], SMALL(16));
+    if (shader->group[2] >= 0) do2(OpAnd, shader->group[2], g.group[1], constant(0xFFFF));
+    for (int axis = 0; axis < 3; axis++) if (shader->groupCounts[axis] >= 0) do1(OpMove, shader->groupCounts[axis], loadNumber(GpuGroups, (uint32_t)axis));
+    if (shader->isThere >= 0) { compare(OpAnd, SetsIfZero, new1(OpIsThere, NONE), constant(0xFFFF)); makeTruth(shader->isThere, 1); }
+    if (shader->sharedWords) clearShared(lane, shader->groupSize[0] * shader->groupSize[1] * shader->groupSize[2], shader->stepCount + 2);
+    translateSteps();
+    if (!g.problem) beginLastPart();
+    finish(&code, 4);
+    return code;
+}
+GpuCode translateKernel(const Shader *shader) { GpuCode code = kernelWith(shader, 0); return code.problem == tooMany ? kernelWith(shader, 1) : code; }
 
 void freeGpuCode(GpuCode *code) {
     free(code->words);

@@ -19,13 +19,15 @@
 
 #define GPU_AIM 0x40000000u             // where GpuRun has the memory of `aim`, as far into its first page as it is here
 
-enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle };
+enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle, GpuCompute };
 #define GPU_SETTLES 6
 typedef struct {
     uint32_t kind, address, byteCount;                          // GpuKeep: cleared; GpuKeep, GpuShow and GpuGiveBack: whole pieces, and what was shown at once is given back at once
     uint32_t sortStart, sortEnd, tiles, tilesBytes, states;     // GpuRun: the list that sorts shapes into tiles, or none if both are the same
     uint32_t listStart, listEnd;                                // and the one that draws. The write waits for the end
     uint32_t settles[GPU_SETTLES][2];                           // GpuSettle, and GpuRun before it begins: an address and how many bytes
+    // GpuCompute: the seven from sortStart to listEnd are the words that say how many groups there are, how they are put
+    // together, and where the program and its numbers are. The write waits for the end.
     uint32_t aim, aimBytes;                                     // GpuShow: where the share is in the program, of whole pieces. GpuRun: memory of the program itself, a window's, that it may draw in as well; 0: none
 } GpuOrder;
 

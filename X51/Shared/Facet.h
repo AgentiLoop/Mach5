@@ -46,7 +46,7 @@ typedef struct {
     int32_t outputs[FACET_COLORS * 4];      // of a pixel's colors
     int32_t constants, constantCount;       // the first numbers of `same`, which never change
 } FacetShader;
-// unit: which of the textures of a draw it looks into, or of the images; kind: as LookKind in Shader.h, whose last three are of images.
+// unit: which of the textures of a draw it looks into, or of the images; kind: as LookKind in Shader.h, whose last three are of images: of those hasBias is the format the program says.
 typedef struct { int32_t unit, shape, kind, isShadow, hasBias, isWhole, place[4], level, slopes[6], offset[3], to[4]; } FacetLook;
 // inputs: for each attribute the registers of its four numbers, or -1. flat: a bit for each link
 // that does not go over from corner to corner.

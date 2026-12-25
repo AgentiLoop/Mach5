@@ -4,6 +4,7 @@
 #define GPU_CODE_H
 
 #include "Shader.h"
+#include "GpuTexture.h"
 
 // The numbers a program takes from outside, one after another, each time it wants one. They are put together for
 // each drawing: `value` says which one.
@@ -16,7 +17,12 @@ enum GpuNumberKind {
     GpuTexture, GpuSampler,         // the address of what GpuTexture.c says about it, and the last four bits
     GpuTextureSize,                 // of its first level; the last four bits: 0 its width, 1 its height, 2 how deep it is
     GpuUniformPlace,                // the address of that one of the uniforms, where all of them are in memory
-    GpuAside                        // the address of GPU_ASIDE_BYTES for all programs together, for what does not fit into the registers
+    GpuAside,                       // the address of GPU_ASIDE_BYTES for all programs together, for what does not fit into the registers
+    // Of one that calculates; the memories are its storages, and after them what a group has together:
+    GpuStorage, GpuStorageWords,    // the address of a memory, and how long it is
+    GpuNothing,                     // the address of a word that is 0
+    GpuGroups,                      // how many groups there are each way
+    GpuImage, GpuImageSize          // as GpuTexture and GpuTextureSize, of an image; one that is not there has no size
 };
 #define GPU_COLORS 4
 #define GPU_ASIDE_SLOTS 128             // 64 bytes each, that a program may put aside
@@ -34,6 +40,7 @@ typedef struct {
     int isInParts;                  // it lets others go on while it waits for textures
     int writesDepth, readsPoint;    // of pixels: it has to say which depth it has; it gets the place in a point first
     int usesAside, readsUniforms;   // it wants GpuAside, or GpuUniformPlace
+    int hasBarrier;                 // a group's lanes have to run at the same time
     int inputWords, outputWords;    // of corners: what goes in and out, in words
     int readsNumber, readsInstance; // of corners
 } GpuCode;
@@ -46,6 +53,11 @@ GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *i
 // `inputs`: for each number of the attributes, in their order, its register or -1. `links`: for each number that goes to
 // the pixels its register here or -1. isSorting: only for where the corners are.
 GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting);
+// One that calculates, for groups of at most GPU_GROUP.
+#define GPU_GROUP 256
+GpuCode translateKernel(const Shader *shader);
+int gpuGroupBits(const Shader *shader);         // of the 16 bits that say which lane of which group it is, those for the lane
+static inline enum GpuFormat gpuImageFormat(int format) { return format == 0x8058 ? GpuBytes : format == 0x881A || format == 0x8F97 ? GpuHalves : GpuWords; }       // how an image that a program writes has to be kept
 void freeGpuCode(GpuCode *code);
 
 #endif
