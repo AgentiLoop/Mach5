@@ -6,6 +6,8 @@
 # new build's system; the files kept on it stay. Needs Swift 6 and LLVM 18 with lld (brew install llvm@18).
 set -euo pipefail
 cd "$(dirname "$0")"
+# So that X51 is not left behind: if there is a newer QuickJS, it is brought here, tested, and kept if it works.
+X51/Tools/updatequickjs.py --automatic || true
 swift build -c release
 mach5="$(swift build -c release --show-bin-path)/Mach5"
 for processor in PowerPC Arm64; do
@@ -73,6 +75,3 @@ PLIST
 # its permission to use the Documents folder. Ad hoc (-), every build is a new app that asks again.
 identity=$(security find-identity -v -p codesigning | awk '/"Apple Development/ && !found { print $2; found = 1 }')
 codesign --force --timestamp=none --entitlements Mach5.entitlements --sign "${identity:--}" $app 2> /dev/null
-
-# So that X51 is not left behind: is there a newer QuickJS? Only says so.
-X51/Tools/updatequickjs.py --check || true
