@@ -36,8 +36,8 @@ static int startProcessor(uint32_t number, PhysicalAddress start) {
 
 void startOtherProcessors(int isAsked) {
     static int areStarted;
-    // Not yet tried on a Pi 5: there the program `processors` asks, on a computer that already works.
-    if (areStarted || (RASPBERRY_PI == 5 && !isAsked)) return;
+    (void)isAsked;
+    if (areStarted) return;
     areStarted = 1;
     for (uint32_t number = 1; number < PROCESSOR_LIMIT; number++) {
         int status = startProcessor(number, physicalAddress(otherProcessorStart));
