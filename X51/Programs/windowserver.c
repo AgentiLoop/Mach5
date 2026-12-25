@@ -1733,10 +1733,9 @@ static void touchSurface(const Surface *surface) { for (size_t byte = 0; byte < 
 // the processor has nothing to do with the pixels then. 0: it has to be drawn. Only what other windows and the pointer are above is drawn, around that.
 #define COVERED_LEAST 120000        // points; less is drawn in no time
 static int bringCovered(Rectangle whole, int covering, int isOwed) {
-    Rectangle part = whole;
     static int file = -1, attempts;
     static uint32_t lastAttempt;
-    if (carry.isActive || glowCount || part.width * part.height < COVERED_LEAST) return 0;
+    if (carry.isActive || glowCount || whole.width * whole.height < COVERED_LEAST) return 0;
     if (file < 0) { // its driver may come later
         if (attempts == 10 || (attempts && x51Milliseconds() - lastAttempt < 3000)) return 0;
         attempts++;
@@ -1744,30 +1743,36 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
         file = open("/dev/gpuglass", O_WRONLY | O_CLOEXEC);
         if (file < 0) return 0;
     }
-    for (int index = covering + 1; index < windowCount; index++) {
-        DeskWindow *window = windows[index];
-        Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) };
-        Rectangle above = isBare(window) ? window->contents.memory ? seenPart(window) : (Rectangle){ 0, 0, 0, 0 } : withShadow(frame), largest = { 0, 0, 0, 0 };
-        if (window->isHidden || isEmpty(intersection(above, part))) continue;
-        int right = part.x + part.width, bottom = part.y + part.height;
-        const Rectangle beside[4] = { { part.x, part.y, part.width, above.y - part.y }, { part.x, above.y + above.height, part.width, bottom - above.y - above.height }, { part.x, part.y, above.x - part.x, part.height }, { above.x + above.width, part.y, right - above.x - above.width, part.height } };
-        for (int side = 0; side < 4; side++) if (!isEmpty(beside[side]) && beside[side].width * beside[side].height > largest.width * largest.height) largest = beside[side];
-        part = largest;
-    }
-    if (part.width * part.height < COVERED_LEAST) return 0;
     const DeskWindow *window = windows[covering];
     const Surface *source = isOwed ? &window->contents : &window->frame;
     if (source->scale != glass.scale) return 0;
-    int scale = glass.scale, fromX = window->x + window->lagX, fromY = window->y + window->lagY + (isOwed ? titleHeight(window) : 0), count = 0;
+    Rectangle parts[GPU_GLASS_PARTS] = { whole }, drawn[WINDOW_LIMIT + 1];
+    int count = 1, drawnCount = 0;
+    for (int index = covering + 1; index <= windowCount; index++) { // the last is the pointer
+        Rectangle above = { pointerX - POINTER_HOT, pointerY - POINTER_HOT, POINTER_SIZE, POINTER_SIZE };
+        if (index < windowCount) {
+            DeskWindow *other = windows[index];
+            if (other->isHidden || (isBare(other) && !other->contents.memory)) continue;
+            above = isBare(other) ? seenPart(other) : withShadow((Rectangle){ other->x + other->lagX, other->y + other->lagY, other->width, shownHeight(other) });
+        }
+        above = intersection(above, whole);
+        if (isEmpty(above)) continue;
+        drawn[drawnCount++] = above;
+        for (int part = count - 1; part >= 0; part--) {
+            Rectangle one = parts[part], cut = intersection(one, above);
+            if (isEmpty(cut)) continue;
+            int right = one.x + one.width, bottom = one.y + one.height, cutRight = cut.x + cut.width, cutBottom = cut.y + cut.height;
+            const Rectangle around[4] = { { one.x, one.y, one.width, cut.y - one.y }, { one.x, cut.y, cut.x - one.x, cut.height }, { cutRight, cut.y, right - cutRight, cut.height }, { one.x, cutBottom, one.width, bottom - cutBottom } };
+            parts[part] = parts[--count];
+            for (int side = 0; side < 4; side++) if (!isEmpty(around[side])) { if (count == GPU_GLASS_PARTS) return 0; parts[count++] = around[side]; }
+        }
+    }
+    for (int index = 1; index < count; index++) for (int other = index; other > 0 && parts[other].y < parts[other - 1].y; other--) { Rectangle swapped = parts[other]; parts[other] = parts[other - 1]; parts[other - 1] = swapped; }     // as the monitor's beam goes
+    int scale = glass.scale, fromX = window->x + window->lagX, fromY = window->y + window->lagY + (isOwed ? titleHeight(window) : 0);
     GpuGlassOrder order = { .source = (uint32_t)(uintptr_t)source->memory, .sourceBytesPerRow = source->bytesPerRow, .shown = (uint32_t)(uintptr_t)glass.memory, .shownBytesPerRow = glass.bytesPerRow };
-    Rectangle hole = intersection((Rectangle){ pointerX - POINTER_HOT, pointerY - POINTER_HOT, POINTER_SIZE, POINTER_SIZE }, part);
-    if (isEmpty(hole)) hole = (Rectangle){ part.x, part.y + part.height, part.width, 0 };
-    int right = part.x + part.width, bottom = part.y + part.height, holeRight = hole.x + hole.width, holeBottom = hole.y + hole.height;
-    const Rectangle around[GPU_GLASS_PARTS] = { { part.x, part.y, part.width, hole.y - part.y }, { part.x, holeBottom, part.width, bottom - holeBottom }, { part.x, hole.y, hole.x - part.x, hole.height }, { holeRight, hole.y, right - holeRight, hole.height } };
-    for (int index = 0; index < GPU_GLASS_PARTS; index++) {
-        const Rectangle *one = &around[index];
-        if (isEmpty(*one)) continue;
-        order.parts[count++] = (GpuGlassPart){ (uint32_t)((one->x - fromX) * scale), (uint32_t)((one->y - fromY) * scale), (uint32_t)(one->x * scale), (uint32_t)(one->y * scale), (uint32_t)(one->width * scale), (uint32_t)(one->height * scale) };
+    for (int index = 0; index < count; index++) {
+        const Rectangle *one = &parts[index];
+        order.parts[index] = (GpuGlassPart){ (uint32_t)((one->x - fromX) * scale), (uint32_t)((one->y - fromY) * scale), (uint32_t)(one->x * scale), (uint32_t)(one->y * scale), (uint32_t)(one->width * scale), (uint32_t)(one->height * scale) };
     }
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);      // what lies around it
     ssize_t done = write(file, &order, sizeof order);
@@ -1781,12 +1786,7 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
         file = -1;
         return 0;
     }
-    int wholeRight = whole.x + whole.width, wholeBottom = whole.y + whole.height;
-    drawAlone(hole, covering, isOwed);
-    drawAlone((Rectangle){ whole.x, whole.y, whole.width, part.y - whole.y }, covering, isOwed);
-    drawAlone((Rectangle){ whole.x, bottom, whole.width, wholeBottom - bottom }, covering, isOwed);
-    drawAlone((Rectangle){ whole.x, part.y, part.x - whole.x, part.height }, covering, isOwed);
-    drawAlone((Rectangle){ right, part.y, wholeRight - right, part.height }, covering, isOwed);
+    for (int index = 0; index < drawnCount; index++) drawAlone(drawn[index], covering, isOwed);
     return 1;
 }
 
