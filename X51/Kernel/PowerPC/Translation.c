@@ -82,6 +82,7 @@ void installTranslation(AddressSpace *space, UserAddress address, PhysicalAddres
     __asm__ volatile("sync" ::: "memory");
 }
 
+void useNoAddressSpace(void) {}      // the last one stays: nobody else could be using it
 void useAddressSpace(AddressSpace *space) {
     for (uint32_t segment = 0; segment < 12; segment++) {
         uint32_t value = 0x20000000u | segmentIdentifier(space->translation.identifier, segment << 28); // the user key

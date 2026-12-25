@@ -85,7 +85,7 @@ enum X51LayerChange { X51LayerCreate = 1, X51LayerDelete = 2 };
 #define X51_VERSIONS_DIRECTORY "Versions"
 
 // Processes and signals.
-enum X51Identity { X51IdentityProcess, X51IdentityParent, X51IdentityUser, X51IdentityGroup, X51IdentityProcessGroup };
+enum X51Identity { X51IdentityProcess, X51IdentityParent, X51IdentityUser, X51IdentityGroup, X51IdentityProcessGroup, X51IdentityProcessorCount };
 
 enum X51Signal {
     X51SignalHangUp = 1, X51SignalInterrupt = 2, X51SignalQuit = 3, X51SignalIllegalInstruction = 4,
@@ -124,7 +124,7 @@ struct X51SystemInformation {
     uint32_t serialNumber[2];           // of this one computer; zeros: it has none
 };
 
-enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2 };
+enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2, X51PowerAllProcessors = 3 };     // the last starts those that do not run yet
 
 // Waiting on descriptors.
 #define X51_POLL_READ   1

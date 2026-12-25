@@ -174,6 +174,7 @@ int x51Random(void *memory, size_t byteCount) {
     close(device);
     return count < 0 ? count : count == (int)byteCount ? 0 : -X51ErrorDevice;
 }
+int x51ProcessorCount(void) { return CALL1(X51CallProcessIdentity, X51IdentityProcessorCount); }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }
 int x51RemoveDriver(const char *name) { return CALL2(X51CallControlDriver, X51DriverRemove, name); }

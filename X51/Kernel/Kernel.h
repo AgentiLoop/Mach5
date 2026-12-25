@@ -1,7 +1,8 @@
 // The X51 kernel's own declarations.
 //
-// The kernel runs with interrupts off and gives up the processor only where it sleeps, so
-// code between two sleeps has the machine to itself.
+// The kernel runs with interrupts off and gives up the processor only where it sleeps. Of
+// several processors one at a time is in the kernel, while the others run programs. So code
+// between two sleeps has the kernel to itself; after one it may be on another processor.
 #ifndef X51_KERNEL_H
 #define X51_KERNEL_H
 
@@ -126,6 +127,7 @@ void initializeTranslation(void);
 int prepareTranslation(AddressSpace *space);        // 0 or an error
 void discardTranslation(AddressSpace *space);       // before its tables go
 void useAddressSpace(AddressSpace *space);
+void useNoAddressSpace(void);   // so that the last one can go while another processor waits
 // The space has a new table of entries, still empty.
 void tableAdded(AddressSpace *space, uintptr_t tableIndex);
 // The processor may use the entry for this address from now on, forgets what it knew of the
@@ -171,10 +173,13 @@ typedef struct Process {
 #define KERNEL_STACK_ORDER 2u
 #define KERNEL_STACK_SIZE (PAGE_SIZE << KERNEL_STACK_ORDER)
 
-extern Process *currentProcess;
+extern Process *currentProcess;     // of the processor that is in the kernel
 extern Process *allProcesses;
 
 void initializeProcesses(void);
+void kernelWasTaken(void);      // by this processor, after another may have had it
+void joinProcessors(void);      // this one runs processes from now on
+uint32_t processorCount(void);
 void startFirstProcess(const char *path);
 Process *startKernelProcess(const char *name, void (*body)(void));
 void endKernelProcess(void) __attribute__((noreturn));  // the running one
@@ -186,9 +191,10 @@ void wakeSleepers(const void *channel);
 void wakeExpiredSleepers(uint64_t now);
 uint64_t nextWakeTime(void);    // of all who sleep; 0: nobody wants to be woken
 void wakeAt(uint64_t time);     // somebody does, then
-void yieldProcessor(void);
-void requestReschedule(void);
-int rescheduleIsRequested(void);
+enum Reschedule { RescheduleNot, RescheduleForWoken, RescheduleTurnIsOver };
+void yieldProcessor(enum Reschedule reason);
+void endTurn(void);             // of the running process
+enum Reschedule requestedReschedule(void);
 int forkProcess(void);
 int executeProgram(const char *path, UserAddress arguments, UserAddress environment);
 void exitProcess(int32_t waitStatus) __attribute__((noreturn));
@@ -207,6 +213,7 @@ uint64_t ticksFromMilliseconds(uint32_t milliseconds);
 uint32_t uptimeMilliseconds(void);
 void initializeDevices(void);
 void handleTimerInterrupt(void);
+void startProcessorTimer(void);     // each processor has its own
 extern StrataDevice storageDevice;
 int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking);
 int inputIsWaiting(void);

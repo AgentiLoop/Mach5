@@ -66,6 +66,13 @@ saveTrapFrame:
     .globl returnFromTrap
 returnFromTrap:
     ldp     x2, x3, [sp, #FRAME_COUNTER]
+    tst     x3, #0xF            // to a program: another processor may have the kernel now
+    b.ne    1f
+    ldr     x0, =kernelServes
+    ldr     w1, [x0]
+    add     w1, w1, #1
+    stlr    w1, [x0]
+1:
     msr     elr_el1, x2
     msr     spsr_el1, x3
     ldr     x2, [sp, #FRAME_FLOATING]
@@ -110,16 +117,6 @@ switchStacks:
     ldp     x27, x28, [sp, #64]
     ldp     x29, x30, [sp, #80]
     add     sp, sp, #96
-    ret
-
-// Stops the processor until there is an interrupt, and has it handled.
-    .globl waitForInterrupt
-waitForInterrupt:
-    dsb     sy
-    wfi
-    msr     daifclr, #2
-    isb
-    msr     daifset, #2
     ret
 
 // void saveFloatingPoint(FloatingPointState *) and back. Both leave the processor's use of it allowed.
@@ -181,9 +178,7 @@ loadFloatingPoint:
 
 // The boot ROM, or the board's own start, comes here at the physical address, with memory cached
 // and every address leading to itself. kernelLevel1, what the kernel can reach, is the board's.
-    .section .start, "ax"
-    .globl kernelStart
-kernelStart:
+    .macro enterKernelMapping
     msr     daifset, #15
     ldr     x0, =MEMORY_ATTRIBUTES
     msr     mair_el1, x0
@@ -201,11 +196,30 @@ kernelStart:
     ldr     x0, =kernelVectors
     msr     vbar_el1, x0
     msr     cpacr_el1, xzr      // no floating point, until a program wants it
-    ldr     x0, =bootStackEnd
-    mov     sp, x0
     mov     x29, xzr
     mov     x30, xzr
+    .endm
+
+    .section .start, "ax"
+    .globl kernelStart
+kernelStart:
+    enterKernelMapping
+    msr     tpidr_el1, xzr
+    ldr     x0, =bootStackEnd
+    mov     sp, x0
     ldr     x0, =kernelMain
+    isb
+    br      x0
+
+// The other processors come here later, in the same way, each with its number in x19.
+    .globl kernelOtherStart
+kernelOtherStart:
+    enterKernelMapping
+    msr     tpidr_el1, x19
+    ldr     x0, =bootStackEnd   // their stacks follow the first one's
+    add     x0, x0, x19, lsl #14
+    mov     sp, x0
+    ldr     x0, =otherProcessorMain
     isb
     br      x0
     .ltorg
@@ -214,3 +228,4 @@ kernelStart:
     .balign 16
     .space 16384
 bootStackEnd:
+    .space 3 * 16384

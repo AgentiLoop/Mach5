@@ -5,21 +5,49 @@
 
 Process *currentProcess;
 Process *allProcesses;
-static Process idleProcess;
+typedef struct {
+    Process idle;
+    Process *running;
+    int isPresent;
+    enum Reschedule wantsReschedule;
+    int willLook;               // idle, but has been told that there is something to do
+} ProcessorState;
+static ProcessorState processors[PROCESSOR_LIMIT];
 static Process *firstReady, *lastReady;
 static int32_t nextProcessIdentifier = 1;
-static int wantsReschedule;
 static Process *firstProcess;
 
 void initializeProcesses(void) {
-    copyText(idleProcess.name, "idle", sizeof idleProcess.name);
-    idleProcess.state = X51ProcessReady;
-    currentProcess = &idleProcess;
+    for (uint32_t number = 0; number < PROCESSOR_LIMIT; number++) {
+        Process *idle = &processors[number].idle;
+        copyText(idle->name, "idle", sizeof idle->name);
+        idle->state = X51ProcessReady;
+        processors[number].running = idle;
+    }
+    kernelWasTaken();
+    joinProcessors();
+}
+
+static ProcessorState *thisProcessor(void) { return &processors[processorNumber()]; }
+void kernelWasTaken(void) { currentProcess = thisProcessor()->running; }
+void joinProcessors(void) { thisProcessor()->isPresent = 1; }
+
+uint32_t processorCount(void) {
+    uint32_t count = 0;
+    for (uint32_t number = 0; number < PROCESSOR_LIMIT; number++) if (processors[number].isPresent) count++;
+    return count;
+}
+
+// The processor that runs it at the moment, or PROCESSOR_LIMIT.
+static uint32_t processorRunning(const Process *process) {
+    uint32_t number = 0;
+    while (number < PROCESSOR_LIMIT && processors[number].running != process) number++;
+    return number;
 }
 
 // MARK: - Running in turn
 
-static void addReady(Process *process, int goesFirst) {
+static void putInLine(Process *process, int goesFirst) {
     process->state = X51ProcessReady;
     if (goesFirst) {
         process->nextReady = firstReady;
@@ -32,19 +60,38 @@ static void addReady(Process *process, int goesFirst) {
     }
 }
 
-void requestReschedule(void) { wantsReschedule = 1; }
-int rescheduleIsRequested(void) { return wantsReschedule; }
+static int isFree(uint32_t number) { return processors[number].isPresent && processors[number].running == &processors[number].idle && !processors[number].willLook; }
+
+// Has a processor that is idle see to the line, best this one. 0: they are all busy.
+static int findProcessor(void) {
+    uint32_t own = processorNumber(), number = own;
+    if (!isFree(own)) for (number = 0; number < PROCESSOR_LIMIT && !isFree(number); number++) {}
+    if (number == PROCESSOR_LIMIT) return 0;
+    processors[number].willLook = 1;
+    if (number != own) interruptProcessor(number);
+    return 1;
+}
+
+static void addReady(Process *process, int goesFirst) {
+    putInLine(process, goesFirst);
+    if (!findProcessor() && goesFirst && !thisProcessor()->wantsReschedule) thisProcessor()->wantsReschedule = RescheduleForWoken;
+}
+
+void endTurn(void) { thisProcessor()->wantsReschedule = RescheduleTurnIsOver; }
+enum Reschedule requestedReschedule(void) { return thisProcessor()->wantsReschedule; }
 
 // Runs whoever is first in line, or nobody. The caller has put the current process where it
 // belongs: in the line, asleep, or finished.
 static void switchToNext(void) {
+    ProcessorState *processor = thisProcessor();
     Process *previous = currentProcess, *next = firstReady;
-    wantsReschedule = 0;
+    processor->wantsReschedule = RescheduleNot;
+    processor->willLook = 0;
     if (next) {
         firstReady = next->nextReady;
         if (!firstReady) lastReady = NULL;
     } else {
-        next = &idleProcess;
+        next = &processor->idle;
     }
     if (next == previous) return;
     uint64_t now = readTimeBase();
@@ -52,20 +99,31 @@ static void switchToNext(void) {
     next->startedRunning = now;
     if (previous->usesFloatingPoint) saveFloatingPoint(&previous->floatingPoint);
     if (next->usesFloatingPoint) loadFloatingPoint(&next->floatingPoint);
-    if (next->addressSpace) useAddressSpace(next->addressSpace);
-    if (next != &idleProcess) useKernelStack(next->kernelStack + KERNEL_STACK_SIZE);
-    currentProcess = next;
+    if (next->addressSpace) useAddressSpace(next->addressSpace); else useNoAddressSpace();
+    if (next != &processor->idle) useKernelStack(next->kernelStack + KERNEL_STACK_SIZE);
+    currentProcess = processor->running = next;
     switchStacks(&previous->savedStackPointer, next->savedStackPointer);
 }
 
-void yieldProcessor(void) {
-    if (!firstReady) { wantsReschedule = 0; return; }
-    if (currentProcess != &idleProcess) addReady(currentProcess, 0);
+void yieldProcessor(enum Reschedule reason) {
+    ProcessorState *processor = thisProcessor();
+    if (!firstReady) { processor->wantsReschedule = RescheduleNot; return; }
+    if (currentProcess != &processor->idle) {
+        // Whoever makes way for somebody woken goes on right after, not behind all who compute.
+        Process *woken = reason == RescheduleForWoken ? firstReady : NULL;
+        if (woken) {
+            currentProcess->state = X51ProcessReady;
+            currentProcess->nextReady = woken->nextReady;
+            woken->nextReady = currentProcess;
+            if (lastReady == woken) lastReady = currentProcess;
+        } else putInLine(currentProcess, 0);
+    }
     switchToNext();
 }
 
 void runIdleLoop(void) {
     for (;;) {
+        thisProcessor()->willLook = 0;
         if (firstReady) switchToNext();
         else waitForInterrupt();
     }
@@ -90,7 +148,6 @@ int sleepOn(const void *channel, int isInterruptible, uint64_t wakeTime) {
 static void wakeProcess(Process *process) {
     process->wakeTime = 0;
     addReady(process, 1);       // whoever was waiting goes before whoever is computing
-    wantsReschedule = 1;
 }
 
 void wakeSleepers(const void *channel) {
@@ -446,11 +503,13 @@ static int isIgnored(const Process *process, uint32_t number) {
     return handler == X51_SIGNAL_DEFAULT && (number == X51SignalChildChanged || number == X51SignalWindowChanged);
 }
 
-void signalProcess(Process *process, uint32_t number) {
-    if (!process || !process->addressSpace || process->state == X51ProcessFinished || isIgnored(process, number)) return;
-    if (process == firstProcess && process->signalHandlers[number] == X51_SIGNAL_DEFAULT) return;
-    process->pendingSignals |= 1u << number;
+void signalProcess(Process *process, uint32_t signalNumber) {
+    if (!process || !process->addressSpace || process->state == X51ProcessFinished || isIgnored(process, signalNumber)) return;
+    if (process == firstProcess && process->signalHandlers[signalNumber] == X51_SIGNAL_DEFAULT) return;
+    process->pendingSignals |= 1u << signalNumber;
     if (process->state == X51ProcessSleeping && process->sleepIsInterruptible) wakeProcess(process);
+    uint32_t number = processorRunning(process);
+    if (number != PROCESSOR_LIMIT && process != currentProcess) interruptProcessor(number);     // it takes the signal on its way out
 }
 
 void signalProcessGroup(int32_t processGroup, uint32_t number) {
@@ -523,7 +582,7 @@ int listProcesses(UserAddress address, uint32_t capacity) {
             *(region->share->kind == X51ShareVideo ? &information.videoPages : &information.sharePages) += region->share->byteCount / PAGE_SIZE;
         }
         uint64_t time = process->processorTime;
-        if (process == currentProcess) time += readTimeBase() - process->startedRunning;
+        if (processorRunning(process) != PROCESSOR_LIMIT) time += readTimeBase() - process->startedRunning;
         information.processorMilliseconds = (uint32_t)(time / (timeBaseHertz / 1000));
         copyText(information.name, process->name, sizeof information.name);
         int status = copyToUser(address + count * sizeof information, &information, sizeof information);

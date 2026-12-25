@@ -5,29 +5,11 @@
 #define KERNEL_BASE     0xFFFFFF8000000000
 #define PHYSICAL(symbol) (symbol - KERNEL_BASE)
 
-    .section .header, "ax"
-    b       start
-    .long   0
-    .quad   0                               // how far from a multiple of 2 MB it wants to be
-    .quad   kernelImageEnd - imageStart
-    .quad   0xA                             // little-endian, 4 KB pages, anywhere
-    .quad   0, 0, 0
-    .ascii  "ARM\x64"
-    .long   0
-.set imageStart, . - 64
-
-start:
-    msr     daifset, #15
-    mov     x20, x0             // where the firmware has put its device tree
-    mrs     x0, mpidr_el1       // one processor is enough: the others sleep
-    tst     x0, #0xFFFFFF
-    b.eq    2f
-1:  wfe
-    b       1b
-
-2:  mrs     x0, CurrentEL
+    // From exception level 2 to 1, if it is in 2: then on at `next`.
+    .macro enterLevel1 next
+    mrs     x0, CurrentEL
     cmp     x0, #(2 << 2)
-    b.ne    3f
+    b.ne    \next
     mov     x0, #(1 << 31)      // exception level 1 is 64 bits wide, and nothing it does is caught
     msr     hcr_el2, x0
     mov     x0, #3              // it may read the counter
@@ -44,10 +26,50 @@ start:
     msr     sctlr_el1, x0
     mov     x0, #0x3C5          // exception level 1, its own stack, no interrupts
     msr     spsr_el2, x0
-    adr     x0, 3f
+    adr     x0, \next
     msr     elr_el2, x0
     isb
     eret
+    .endm
+
+    // Every address leads to itself, for as long as the kernel is not at its own.
+    .macro translateToItself
+    ldr     x0, =MEMORY_ATTRIBUTES
+    msr     mair_el1, x0
+    ldr     x0, =TRANSLATION_CONTROL | TRANSLATION_CONTROL_NO_KERNEL
+    msr     tcr_el1, x0
+    ldr     x0, =PHYSICAL(startLevel1)
+    msr     ttbr0_el1, x0
+    ic      iallu
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    ldr     x0, =SYSTEM_CONTROL
+    msr     sctlr_el1, x0
+    isb
+    .endm
+
+    .section .header, "ax"
+    b       start
+    .long   0
+    .quad   0                               // how far from a multiple of 2 MB it wants to be
+    .quad   kernelImageEnd - imageStart
+    .quad   0xA                             // little-endian, 4 KB pages, anywhere
+    .quad   0, 0, 0
+    .ascii  "ARM\x64"
+    .long   0
+.set imageStart, . - 64
+
+start:
+    msr     daifset, #15
+    mov     x20, x0             // where the firmware has put its device tree
+    mrs     x0, mpidr_el1       // the others wait until they are wanted (Processors.c)
+    tst     x0, #0xFFFFFF
+    b.eq    2f
+1:  wfe
+    b       1b
+
+2:  enterLevel1 3f
 
     // The memory of the image that is not in the file: zeros, and nothing older in the cache.
 3:  ldr     x0, =PHYSICAL(boardZeroStart)
@@ -69,21 +91,23 @@ start:
     b.lo    5b
     dsb     sy
 
-    // Every address leads to itself, for as long as the kernel is not at its own.
-    ldr     x0, =MEMORY_ATTRIBUTES
-    msr     mair_el1, x0
-    ldr     x0, =TRANSLATION_CONTROL | TRANSLATION_CONTROL_NO_KERNEL
-    msr     tcr_el1, x0
-    ldr     x0, =PHYSICAL(startLevel1)
-    msr     ttbr0_el1, x0
-    ic      iallu
-    tlbi    vmalle1
-    dsb     sy
-    isb
-    ldr     x0, =SYSTEM_CONTROL
-    msr     sctlr_el1, x0
-    isb
+    translateToItself
     ldr     x0, =PHYSICAL(kernelStart)
+    br      x0
+
+// The other processors, once they are started: as the first was, but memory is ready.
+    .globl  otherProcessorStart
+otherProcessorStart:
+    msr     daifset, #15
+    enterLevel1 6f
+6:  mrs     x19, mpidr_el1
+#if RASPBERRY_PI == 5
+    ubfx    x19, x19, #8, #8    // its number is one level up there
+#else
+    ubfx    x19, x19, #0, #8
+#endif
+    translateToItself
+    ldr     x0, =PHYSICAL(kernelOtherStart)
     br      x0
     .ltorg
 

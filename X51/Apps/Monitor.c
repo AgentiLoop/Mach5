@@ -1,4 +1,4 @@
-// Monitor: how busy the processor is, how full memory and the volume are, and who is at work.
+// Monitor: how busy the processors are, how full memory and the volume are, and who is at work.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +48,7 @@ static void takeSample(void) {
     for (int index = 0; index < beforeCount; index++) { before[index].process = processes[index].process; before[index].milliseconds = processes[index].processorMilliseconds; }
     if (busiestCount) qsort(busiest, (size_t)busiestCount, sizeof busiest[0], sortsByMemory ? compareMemory : comparePercent);
     memmove(history, history + 1, sizeof history - sizeof history[0]);
-    int percent = (int)((uint32_t)total * 100 / elapsed);
+    int percent = (int)((uint32_t)total * 100 / elapsed / (uint32_t)x51ProcessorCount());
     history[HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
     x51SystemInformation(&machine);
     uint32_t usedKilobytes = (machine.memoryBytes - machine.freeMemoryBytes) / 1024;

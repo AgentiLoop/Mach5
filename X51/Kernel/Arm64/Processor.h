@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define PROCESSOR_NAME "Arm64"
+#define PROCESSOR_LIMIT 4u
 #define KERNEL_BASE 0xFFFFFF8000000000u
 #define KERNEL_REACHES (512u << 20)     // the most memory the kernel's mapping covers (Entry.S)
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
@@ -31,6 +32,15 @@ static inline uintptr_t systemCallArgument(const TrapFrame *frame, uint32_t inde
 static inline void setSystemCallResult(TrapFrame *frame, intptr_t result) { frame->x[0] = (uint64_t)result; }
 static inline uintptr_t stackPointerOf(const TrapFrame *frame) { return frame->stackPointer; }
 static inline uintptr_t returnAddressOf(const TrapFrame *frame) { return frame->x[30]; }
+
+// MARK: Several of them
+
+// Which one this is, from 0. It can be another after every sleep.
+static inline uint32_t processorNumber(void) {
+    uint64_t number;
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(number));
+    return (uint32_t)number;
+}
 
 // MARK: Time
 

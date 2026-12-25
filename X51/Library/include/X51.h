@@ -44,6 +44,7 @@ int x51ConnectPort(const char *name);
 int x51AcceptPort(int descriptor, int flags);     // flags: X51_OPEN_NONBLOCKING or 0
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument);
+int x51ProcessorCount(void);                    // how many run programs
 int x51SwitchPower(enum X51PowerAction action);
 int x51LoadDriver(const char *path);
 int x51RemoveDriver(const char *name);

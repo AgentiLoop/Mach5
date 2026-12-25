@@ -27,6 +27,9 @@ void prepareToPanic(void) { startMessages(); }
 void endPanic(void) { for (;;) {} }
 int holdEndsInConsole(void) { return 0; }
 uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
+void startOtherProcessors(int isAsked) { (void)isAsked; }      // the Mach5 has one
+void prepareProcessorInterrupts(void) {}
+void interruptProcessor(uint32_t number) { (void)number; }
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 
 // The board's registers and lists hold 32-bit addresses: all of its memory is below 4 GB.

@@ -17,6 +17,40 @@ enum { EventSynchronous = 0, EventInterrupt = 1 };      // a kind's lowest two b
 
 #define STATE_CONDITIONS 0xF0000000u    // all a program has of the state; otherwise 0: a program, interrupts on
 
+// MARK: - One processor at a time in the kernel
+
+// Whoever wants it draws a number and waits until that is served. A trap from a program takes the
+// kernel, the way back gives it up (returnFromTrap); a trap from the kernel finds it taken.
+static uint32_t nextNumber __attribute__((aligned(64))) = 1;     // 0 is the one that starts X51, and has it
+uint32_t kernelServes __attribute__((aligned(64)));
+
+static void takeKernel(void) {
+    uint32_t number, next, status;
+    __asm__ volatile("1: ldaxr %w0, [%3]; add %w1, %w0, #1; stxr %w2, %w1, [%3]; cbnz %w2, 1b" : "=&r"(number), "=&r"(next), "=&r"(status) : "r"(&nextNumber) : "memory");
+    // Sleeps until somebody writes there.
+    __asm__ volatile("sevl; 1: wfe; ldaxr %w0, [%2]; cmp %w0, %w1; b.ne 1b" : "=&r"(status) : "r"(number), "r"(&kernelServes) : "memory", "cc");
+    kernelWasTaken();
+}
+
+// Stops the processor until there is an interrupt, and has it handled. The others may have the kernel meanwhile.
+void waitForInterrupt(void) {
+    __asm__ volatile("stlr %w0, [%1]" :: "r"(kernelServes + 1), "r"(&kernelServes) : "memory");
+    __asm__ volatile("dsb sy; wfi" ::: "memory");       // one that came before this ends it at once
+    takeKernel();
+    __asm__ volatile("msr daifclr, #2; isb; msr daifset, #2" ::: "memory");
+}
+
+void __attribute__((noreturn)) otherProcessorMain(void) {
+    takeKernel();
+    useNoAddressSpace();
+    prepareProcessorInterrupts();
+    startProcessorTimer();
+    joinProcessors();
+    runIdleLoop();
+}
+
+// MARK: - What happened
+
 static int isTrying, hasFailed;
 
 int readSafely(const volatile void *address, uint32_t *value) {
@@ -64,6 +98,7 @@ static void handleSynchronous(TrapFrame *frame, int fromProgram) {
 
 void handleTrap(TrapFrame *frame) {
     int fromProgram = frame->kind >= KIND_FROM_PROGRAM;
+    if (fromProgram) takeKernel();
     switch (frame->kind & 3) {
     case EventSynchronous: handleSynchronous(frame, fromProgram); break;
     case EventInterrupt: handleDeviceInterrupt(); break;

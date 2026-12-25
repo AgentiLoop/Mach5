@@ -29,7 +29,7 @@ static int readClock(UserAddress address, int isUptimeOnly) {
 
 static int sleepFor(uint32_t milliseconds) {
     static const char sleepers;
-    if (milliseconds == 0) { yieldProcessor(); return 0; }
+    if (milliseconds == 0) { yieldProcessor(RescheduleTurnIsOver); return 0; }
     int status = sleepOn(&sleepers, 1, readTimeBase() + ticksFromMilliseconds(milliseconds));
     return status < 0 ? status : 0;
 }
@@ -41,6 +41,7 @@ static int processIdentity(uint32_t which) {
     case X51IdentityUser: return (int)currentProcess->user;
     case X51IdentityGroup: return (int)currentProcess->group;
     case X51IdentityProcessGroup: return currentProcess->processGroup;
+    case X51IdentityProcessorCount: return (int)processorCount();
     default: return -X51ErrorInvalid;
     }
 }
@@ -108,6 +109,7 @@ static intptr_t growHeapCall(intptr_t difference) {
 }
 
 static int switchPowerCall(uint32_t action) {
+    if (action == X51PowerAllProcessors) { startOtherProcessors(1); return 0; }
     if (action != X51PowerOff && action != X51PowerRestart) return -X51ErrorInvalid;
     synchronizeVolume();
     switchPower(action);
@@ -198,7 +200,8 @@ void faultInProgram(TrapFrame *frame, uint32_t number, const char *what) {
 }
 
 void prepareToLeaveKernel(TrapFrame *frame) {
-    if (rescheduleIsRequested()) yieldProcessor();
+    enum Reschedule reason = requestedReschedule();
+    if (reason) yieldProcessor(reason);
     if (currentProcess->pendingSignals) deliverSignals(frame);
 }
 
@@ -211,5 +214,6 @@ void kernelMain(void) {
     initializeTerminals();
     startFirstProcess("/System/Programs/init");
     startNetwork();
+    startOtherProcessors(0);
     runIdleLoop();
 }

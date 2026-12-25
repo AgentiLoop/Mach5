@@ -11,7 +11,7 @@
 _Static_assert(TABLE_COUNT == 3 * ENTRIES_PER_PAGE, "three gigabytes of tables");
 
 static uint64_t *emptyDirectory;    // for when no program's is in use
-static uint32_t nextIdentifier = 1;
+static uint32_t lastIdentifier, usedIdentifiers[IDENTIFIER_LIMIT / 32];      // a bit each; 0 is nobody's
 
 static inline void useDirectory(const uint64_t *directory, uint32_t identifier) {
     __asm__ volatile("msr ttbr0_el1, %0; isb" :: "r"(physicalAddress(directory) | (uint64_t)identifier << 48));
@@ -31,17 +31,10 @@ int prepareTranslation(AddressSpace *space) {
     uint64_t *directory = allocatePages(DIRECTORY_ORDER);
     if (!directory) return -X51ErrorOutOfMemory;
     for (uint32_t index = 0; index < 3; index++) directory[index] = physicalAddress(directory + (index + 1) * ENTRIES_PER_PAGE) | LEVEL_TABLE;
-    if (nextIdentifier == IDENTIFIER_LIMIT) {
-        // They have all been used: forget every translation and number the living again.
-        nextIdentifier = 1;
-        for (Process *process = allProcesses; process; process = process->nextProcess) {
-            if (process->addressSpace) process->addressSpace->translation.identifier = nextIdentifier++;
-        }
-        if (currentProcess && currentProcess->addressSpace) useAddressSpace(currentProcess->addressSpace);
-        __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
-    }
+    do lastIdentifier = lastIdentifier % (IDENTIFIER_LIMIT - 1) + 1; while (usedIdentifiers[lastIdentifier / 32] >> lastIdentifier % 32 & 1);
+    usedIdentifiers[lastIdentifier / 32] |= 1u << lastIdentifier % 32;
     space->translation.directory = directory;
-    space->translation.identifier = nextIdentifier++;
+    space->translation.identifier = lastIdentifier;
     return 0;
 }
 
@@ -50,10 +43,13 @@ void discardTranslation(AddressSpace *space) {
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(inUse));
     if (entryPage(inUse) == physicalAddress(space->translation.directory)) useDirectory(emptyDirectory, 0);
     forgetIdentifier(space->translation.identifier);
+    usedIdentifiers[space->translation.identifier / 32] &= ~(1u << space->translation.identifier % 32);
     releasePages(space->translation.directory, DIRECTORY_ORDER);
 }
 
 void useAddressSpace(AddressSpace *space) { useDirectory(space->translation.directory, space->translation.identifier); }
+
+void useNoAddressSpace(void) { useDirectory(emptyDirectory, 0); }
 
 void tableAdded(AddressSpace *space, uintptr_t tableIndex) {
     __asm__ volatile("dsb ishst" ::: "memory");     // the table is empty before it can be found

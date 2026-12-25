@@ -32,6 +32,10 @@ void endPanic(void) __attribute__((noreturn));  // it has all been printed
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);
+// The other processors, where the kernel can use them.
+void startOtherProcessors(int isAsked);     // they come to otherProcessorMain. Not asked for, the board may think it too early
+void prepareProcessorInterrupts(void);      // the calling one's own part of the controller
+void interruptProcessor(uint32_t number);   // so that it comes to the kernel
 void timerWasSet(void);             // the processor's own timer, for the next interrupt
 void switchPower(uint32_t action) __attribute__((noreturn));
 

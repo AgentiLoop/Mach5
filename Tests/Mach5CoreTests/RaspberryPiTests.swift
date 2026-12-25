@@ -545,6 +545,27 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
     }
 
+    /// All four processors run programs, on both computers, which start them in different ways.
+    func testFourProcessorsWorkAtOnce() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
+        let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/processors.c"), to: root.appendingPathComponent("Home/processors.c"))
+        try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
+        for (board, machine) in [("RaspberryPi4", ["-M", "raspi4b"]), ("UsbBench", ["-M", "xlnx-zcu102", "-m", "1G", "-smp", "4"])] {
+            try start(Self.project.appendingPathComponent("card.sh").path, [board])
+            try? FileManager.default.removeItem(at: card)
+            try start(mach5, ["create-card", "--boot", build.appendingPathComponent("\(board)/Boot").path, "--volume", volume.path, "--image", card.path])
+            let output = try start(Self.qemu, machine + ["-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot", "-kernel", build.appendingPathComponent("\(board)/Kernel.img").path,
+                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; cc -o processors processors.c && ./processors && ./processors; verify; shutdown\n", seconds: 120)
+            XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 3, output)
+            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 3, output)
+            XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
+            XCTAssertFalse(output.contains("panic"), output)
+        }
+    }
+
     /// Without a cable for the console, the monitor has to tell why X51 did not start: here the card has
     /// no volume.
     func testTheMonitorTellsWhyItDoesNotStart() throws {

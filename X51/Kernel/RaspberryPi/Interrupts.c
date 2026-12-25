@@ -1,5 +1,5 @@
 // The interrupt controller, a GIC-400: which device wants something, and who sees to it. All goes
-// to the first processor, one at a time.
+// to the first processor, except each one's timer and what processors tell one another.
 #include "Peripherals.h"
 
 #define DISTRIBUTOR             INTERRUPTS_ADDRESS
@@ -9,6 +9,7 @@
 #define DISTRIBUTOR_DISABLE     (DISTRIBUTOR + 0x180)
 #define DISTRIBUTOR_PRIORITY    (DISTRIBUTOR + 0x400)   // a byte each
 #define DISTRIBUTOR_TARGET      (DISTRIBUTOR + 0x800)   // a byte each: a bit for every processor
+#define DISTRIBUTOR_SEND        (DISTRIBUTOR + 0xF00)   // to these processors, in bits 16 to 23, this interrupt
 
 #ifdef INTERRUPTS_PROCESSOR_PART
 #define PROCESSOR_PART          INTERRUPTS_PROCESSOR_PART
@@ -24,6 +25,7 @@
 #define NO_INTERRUPT 1020u      // from here on
 #define HANDLER_LIMIT 320u
 #define TIMER_INTERRUPT 27u     // the processor's virtual timer
+#define CALL_INTERRUPT 0u       // from another processor: that it comes is all there is to it
 
 static InterruptHandler handlers[HANDLER_LIMIT];
 static struct { void (*handler)(void *context); void *context; } driverHandlers[HANDLER_LIMIT];
@@ -51,14 +53,25 @@ int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *
     return 0;
 }
 
+static uint32_t processorBits[PROCESSOR_LIMIT];     // what the controller calls them
+
+void prepareProcessorInterrupts(void) {
+    uint32_t bits = readDevice(DISTRIBUTOR_TARGET) & 0xFF;      // each reads its own there
+    processorBits[processorNumber()] = bits ? bits : 1u << processorNumber();
+    writeDevice(PROCESSOR_MASK, 0xFF);      // none is too unimportant
+    writeDevice(PROCESSOR_CONTROL, 1);
+    handleInterrupt(TIMER_INTERRUPT, handleTimerInterrupt);
+    handleInterrupt(CALL_INTERRUPT, NULL);
+}
+
+void interruptProcessor(uint32_t number) { writeDevice(DISTRIBUTOR_SEND, processorBits[number] << 16 | CALL_INTERRUPT); }
+
 void initializeInterrupts(void) {
     uint32_t lineCount = ((readDevice(DISTRIBUTOR_TYPE) & 31) + 1) * 32;
     writeDevice(DISTRIBUTOR_CONTROL, 0);
     for (uint32_t number = FIRST_SHARED; number < lineCount; number += 32) writeDevice(DISTRIBUTOR_DISABLE + number / 8, 0xFFFFFFFF);
     writeDevice(DISTRIBUTOR_CONTROL, 1);
-    writeDevice(PROCESSOR_MASK, 0xFF);      // none is too unimportant
-    writeDevice(PROCESSOR_CONTROL, 1);
-    handleInterrupt(TIMER_INTERRUPT, handleTimerInterrupt);
+    prepareProcessorInterrupts();
 }
 
 void handleDeviceInterrupt(void) {

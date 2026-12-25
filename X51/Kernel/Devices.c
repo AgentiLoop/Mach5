@@ -3,8 +3,9 @@
 
 uint32_t timeBaseHertz;
 static uint32_t ticksPerTimerInterrupt;
-static uint64_t nextTimerInterrupt;
-static uint32_t timerInterruptCount;
+// Each processor's own. Whichever comes first wakes whoever wants it.
+static uint64_t nextTimerInterrupt[PROCESSOR_LIMIT], timerIsSetFor[PROCESSOR_LIMIT];
+static uint32_t timerInterruptCount[PROCESSOR_LIMIT];
 
 #define TIMER_HERTZ 100u
 #define TIMER_INTERRUPTS_PER_TURN 2u
@@ -12,28 +13,32 @@ static uint32_t timerInterruptCount;
 uint64_t ticksFromMilliseconds(uint32_t milliseconds) { return (uint64_t)milliseconds * (timeBaseHertz / 1000); }
 uint32_t uptimeMilliseconds(void) { return (uint32_t)(readTimeBase() / (timeBaseHertz / 1000)); }
 
-static uint64_t timerIsSetFor;
-
 // For the next turn, or for whoever wants to be woken before that.
 static void setTimer(uint64_t now) {
-    uint64_t wakeTime = nextWakeTime();
-    timerIsSetFor = wakeTime && wakeTime < nextTimerInterrupt ? wakeTime : nextTimerInterrupt;
-    startTimer(timerIsSetFor > now ? (uint32_t)(timerIsSetFor - now) : 1);
+    uint32_t number = processorNumber();
+    uint64_t wakeTime = nextWakeTime(), time = nextTimerInterrupt[number];
+    if (wakeTime && wakeTime < time) time = wakeTime;
+    timerIsSetFor[number] = time;
+    startTimer(time > now ? (uint32_t)(time - now) : 1);
 }
 
-void wakeAt(uint64_t time) { if (timerIsSetFor && time < timerIsSetFor) setTimer(readTimeBase()); }
+void wakeAt(uint64_t time) {
+    uint64_t isSetFor = timerIsSetFor[processorNumber()];
+    if (isSetFor && time < isSetFor) setTimer(readTimeBase());
+}
 
 static void startNextTimerPeriod(uint64_t now) {
-    nextTimerInterrupt += ticksPerTimerInterrupt;
-    if (nextTimerInterrupt <= now) nextTimerInterrupt = now + ticksPerTimerInterrupt;
+    uint64_t *next = &nextTimerInterrupt[processorNumber()];
+    *next += ticksPerTimerInterrupt;
+    if (*next <= now) *next = now + ticksPerTimerInterrupt;
 }
 
 void handleTimerInterrupt(void) {
     uint64_t now = readTimeBase();
     wakeExpiredSleepers(now);
-    if (now >= nextTimerInterrupt) {
+    if (now >= nextTimerInterrupt[processorNumber()]) {
         startNextTimerPeriod(now);
-        if (++timerInterruptCount % TIMER_INTERRUPTS_PER_TURN == 0) requestReschedule();
+        if (++timerInterruptCount[processorNumber()] % TIMER_INTERRUPTS_PER_TURN == 0) endTurn();
     }
     setTimer(now);
 }
@@ -121,13 +126,16 @@ int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking) 
 
 // MARK: - Start
 
-void initializeDevices(void) {
-    timeBaseHertz = timeBaseFrequency();
-    ticksPerTimerInterrupt = timeBaseHertz / TIMER_HERTZ;
-    nextTimerInterrupt = readTimeBase();
-    initializeDisplay();
-    initializeBoard();
+void startProcessorTimer(void) {
     uint64_t now = readTimeBase();
     startNextTimerPeriod(now);
     setTimer(now);
+}
+
+void initializeDevices(void) {
+    timeBaseHertz = timeBaseFrequency();
+    ticksPerTimerInterrupt = timeBaseHertz / TIMER_HERTZ;
+    initializeDisplay();
+    initializeBoard();
+    startProcessorTimer();
 }

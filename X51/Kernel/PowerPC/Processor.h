@@ -7,6 +7,7 @@
 #include "Mach5Board.h"
 
 #define PROCESSOR_NAME "PowerPC 750"
+#define PROCESSOR_LIMIT 1u
 #define KERNEL_BASE 0xC0000000u
 #define KERNEL_REACHES (512u << 20)     // the most memory the kernel's mapping covers: two BATs
 
@@ -29,6 +30,8 @@ static inline uintptr_t systemCallArgument(const TrapFrame *frame, uint32_t inde
 static inline void setSystemCallResult(TrapFrame *frame, intptr_t result) { frame->gpr[3] = (uint32_t)result; }
 static inline uintptr_t stackPointerOf(const TrapFrame *frame) { return frame->gpr[1]; }
 static inline uintptr_t returnAddressOf(const TrapFrame *frame) { return frame->lr; }
+
+static inline uint32_t processorNumber(void) { return 0; }
 
 // MARK: Time
 

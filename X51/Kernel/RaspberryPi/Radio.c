@@ -573,7 +573,7 @@ static void runRadio(void) {
         if (joinEnd && now > joinEnd) failToJoin(-X51ErrorTimedOut);
         if (radio.state == X51RadioJoining && !joinEnd && nextJoin && now > nextJoin && !isScanning) { nextJoin = 0; join(); }
         if (!count) sleepOn(&radioChannel, 0, readTimeBase() + ticksFromMilliseconds(quiet < 100 ? 1 : 5));
-        else yieldProcessor();
+        else yieldProcessor(RescheduleTurnIsOver);
     }
 }
 
