@@ -4,6 +4,7 @@
     updatequickjs.py                the newest release of quickjs-ng
     updatequickjs.py 0.19.0         that one
     updatequickjs.py FOLDER         one that is here already
+    updatequickjs.py --check        only says whether there is a newer release, as ./build.sh does at its end
 
 First learnjit.py finds out what of the JIT fits the new one, with the release's own tests, too. Then its files take the
 place of the old ones, unchanged, and what runs scripts is built. If that fails, everything is put back.
@@ -51,6 +52,19 @@ def fetch(version, folder):
     return os.path.join(folder, os.listdir(folder)[0])
 
 
+def check():
+    """Changes nothing, takes five seconds at most, and is no reason for a build to fail."""
+    answer = subprocess.run(["curl", "-sI", "-m", "5", f"https://github.com/{PROJECT}/releases/latest"], capture_output=True, text=True).stdout
+    found = re.search(r"^location: .*/tag/v?(\d+(?:\.\d+)+)\s*$", answer, re.M | re.I)
+    here = version_of(PLACE)
+    if not found:
+        tell(f"could not find out whether there is a newer QuickJS than {here}")
+    elif [int(part) for part in found.group(1).split(".")] > [int(part) for part in here.split(".")]:
+        tell(f"QuickJS {found.group(1)} is out, X51 has {here}. To update: X51/Tools/updatequickjs.py")
+    else:
+        tell(f"there is no newer QuickJS than {here}")
+
+
 def needed_files(folder):
     """The parts and whatever of the folder they include."""
     files, waiting = set(), list(PARTS)
@@ -65,6 +79,8 @@ def needed_files(folder):
 
 
 def main():
+    if sys.argv[1:] == ["--check"]:
+        return check()
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1].startswith("-")):
         sys.exit(__doc__)
     wish = sys.argv[1] if len(sys.argv) == 2 else None
