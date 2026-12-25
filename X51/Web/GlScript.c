@@ -349,7 +349,7 @@ GL(compileShader) {
     if (!shader) FAIL(GL_INVALID_VALUE);
     freeShader(shader->shader);
     shader->isKept = 0;
-    shader->shader = readShader(shader->source ? shader->source : "", shader->type == 0x8B30, gl->isSecond);
+    shader->shader = readShader(shader->source ? shader->source : "", shader->type == 0x8B30 ? PixelShader : CornerShader, gl->isSecond);
     if (!shader->shader) FAIL(GL_OUT_OF_MEMORY);
     return JS_UNDEFINED;
 }

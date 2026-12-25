@@ -585,15 +585,18 @@ static int isSameBlock(const GlProgram *program, const GlBlock *block) { // in b
 void linkGl(Gl *gl, GlProgram *program) {
     forgetProgram(program);
     program->problem = NULL;
+    int isCompute = program->attached[0] && program->attached[0]->type == GL_COMPUTE_SHADER;
+    if (isCompute && program->attached[1]) { linkProblem(program, "A compute shader has to be alone", ""); return; }
     for (int side = 0; side < 2; side++) {
         GlShader *shader = program->attached[side];
+        if (side && isCompute) { program->shaders[1] = calloc(1, sizeof(Shader)); if (!program->shaders[1]) { glFail(gl, GL_OUT_OF_MEMORY); return; } continue; }
         if (!shader || !shader->shader || shader->shader->problem) { linkProblem(program, "A shader is missing or was not compiled", ""); return; }
         // The first program that wants it gets what was read; another one has it read again.
-        if (shader->isKept) { program->shaders[side] = readShader(shader->source, side, gl->isSecond); if (!program->shaders[side]) { glFail(gl, GL_OUT_OF_MEMORY); return; } }
+        if (shader->isKept) { program->shaders[side] = readShader(shader->source, shader->type == GL_COMPUTE_SHADER ? ComputeShader : side ? PixelShader : CornerShader, gl->isSecond + gl->isLatest); if (!program->shaders[side]) { glFail(gl, GL_OUT_OF_MEMORY); return; } }
         else { program->shaders[side] = shader->shader; shader->shader = calloc(1, sizeof(Shader)); if (!shader->shader) { glFail(gl, GL_OUT_OF_MEMORY); return; } shader->isKept = 1; }
     }
     Shader *corner = program->shaders[0], *pixel = program->shaders[1];
-    if (corner->isModern != pixel->isModern) { linkProblem(program, "Versions of the shaders do not match", ""); return; }
+    if (corner->isModern != pixel->isModern && !isCompute) { linkProblem(program, "Versions of the shaders do not match", ""); return; }
     program->sources = malloc((size_t)(pixel->inputWords + 1) * sizeof(int));
     program->isFlat = calloc((size_t)pixel->inputWords + 1, sizeof(int));
     if (!program->sources || !program->isFlat) { glFail(gl, GL_OUT_OF_MEMORY); return; }
@@ -625,7 +628,7 @@ void linkGl(Gl *gl, GlProgram *program) {
         for (const ShaderBlock *block = program->shaders[side]->blocks; block; block = block->next, number++) {
             int index = 0;
             while (index < program->blockCount && strcmp(program->blocks[index].name, block->name) != 0) index++;
-            if (index == program->blockCount) { program->blocks = growList(program->blocks, program->blockCount, sizeof *program->blocks); program->blocks[program->blockCount++] = (GlBlock){ block->name, block->size, 0, { -1, -1 }, { -1, -1 }, { 0, 0 } }; }
+            if (index == program->blockCount) { program->blocks = growList(program->blocks, program->blockCount, sizeof *program->blocks); program->blocks[program->blockCount++] = (GlBlock){ block->name, block->size, block->binding < UNIFORM_BINDINGS ? block->binding : 0, { -1, -1 }, { -1, -1 }, { 0, 0 } }; }
             program->blocks[index].numbers[side] = number;
             program->blocks[index].firsts[side] = block->first;
             program->blocks[index].isUsed[side] = block->isUsed;
@@ -635,7 +638,7 @@ void linkGl(Gl *gl, GlProgram *program) {
             int index = 0;
             if (field->isAgain || (!field->isUsed && field->block < 0)) continue;       // of a block all are there
             while (index < program->uniformCount && strcmp(program->uniformList[index].name, field->name) != 0) index++;
-            if (index == program->uniformCount) { program->uniformList = growList(program->uniformList, program->uniformCount, sizeof *program->uniformList); program->uniformList[program->uniformCount++] = (GlUniform){ field->name, typeOfField(field), field->count, field->rows * field->columns, { NULL, NULL } }; }
+            if (index == program->uniformCount) { program->uniformList = growList(program->uniformList, program->uniformCount, sizeof *program->uniformList); program->uniformList[program->uniformCount++] = (GlUniform){ field->name, typeOfField(field), field->count, field->rows * field->columns, field->location, { NULL, NULL } }; }
             GlUniform *uniform = &program->uniformList[index];
             if (uniform->type != typeOfField(field) || uniform->count != field->count) { linkProblem(program, "Types of a uniform do not match: ", field->name); return; }
             uniform->fields[side] = field;
@@ -643,6 +646,7 @@ void linkGl(Gl *gl, GlProgram *program) {
         const Shader *shader = program->shaders[side];
         size_t bytes = (size_t)shader->registerCount * sizeof(Word[LANES]);
         program->uniforms[side] = calloc((size_t)shader->uniformWords + 1, sizeof(Word));
+        for (const ShaderField *field = shader->uniforms; field && program->uniforms[side]; field = field->next) if (field->kind == KindSampler && field->binding >= 0) for (int one = 0; one < field->count; one++) program->uniforms[side][field->slot + one].i = field->binding + one;
         program->same[side] = calloc((size_t)shader->sameCount + 1, sizeof(Word));
         program->memory[side] = calloc(1, bytes + 64);
         if (!program->uniforms[side] || !program->same[side] || !program->memory[side]) { glFail(gl, GL_OUT_OF_MEMORY); return; }
@@ -677,6 +681,8 @@ GlBuffer **bufferFor(Gl *gl, int target) {
     case GL_COPY_READ_BUFFER: return &gl->copyRead;
     case GL_COPY_WRITE_BUFFER: return &gl->copyWrite;
     case GL_TRANSFORM_BUFFER: return &gl->transformBuffer;
+    case GL_STORAGE_BUFFER: return gl->isLatest ? &gl->storageBuffer : NULL;
+    case GL_INDIRECT_BUFFER: return gl->isLatest ? &gl->indirectBuffer : NULL;
     default: return NULL;
     }
 }
@@ -747,8 +753,9 @@ void *makeGlThing(Gl *gl, enum ThingKind kind, int type) {
 
 void unbindGlThing(Gl *gl, Thing *thing) {
     thing->isGone = 1;
-    void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query, (void **)&gl->countsWritten };
+    void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query, (void **)&gl->countsWritten, (void **)&gl->storageBuffer, (void **)&gl->indirectBuffer };
     for (size_t index = 0; index < sizeof bound / sizeof bound[0]; index++) if (*bound[index] == thing) *bound[index] = NULL;
+    for (int index = 0; index < STORAGE_BINDINGS; index++) if ((Thing *)gl->storageBindings[index].buffer == thing) gl->storageBindings[index].buffer = NULL;
 }
 
 void endGlThing(Gl *gl, Thing *thing) {
@@ -757,7 +764,7 @@ void endGlThing(Gl *gl, Thing *thing) {
     if (kind == ThingTransform && ((GlTransform *)thing)->isActive) { glFail(gl, GL_INVALID_OPERATION); return; };
     unbindGlThing(gl, thing);
     switch (kind) {
-    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; for (int index = 0; index < CAPTURES; index++) if (gl->transform->parts[index].buffer == buffer) gl->transform->parts[index].buffer = NULL; break; }
+    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = buffer->isOnCard = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; for (int index = 0; index < CAPTURES; index++) if (gl->transform->parts[index].buffer == buffer) gl->transform->parts[index].buffer = NULL; break; }
     case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); ((GlTexture *)thing)->card = 0; for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); for (int unit = 0; unit < UNITS; unit++) { if ((Thing *)gl->units[unit].flat == thing) gl->units[unit].flat = NULL; if ((Thing *)gl->units[unit].cube == thing) gl->units[unit].cube = NULL; if ((Thing *)gl->units[unit].deep == thing) gl->units[unit].deep = NULL; if ((Thing *)gl->units[unit].layers == thing) gl->units[unit].layers = NULL; } break;
     case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
     case ThingProgram: forgetProgram((GlProgram *)thing); break;

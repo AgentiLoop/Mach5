@@ -1,3 +1,5 @@
+import Mach5Raster
+
 /// The steps X51 makes of a page's shader (X51/Web/Shader.h), and the Metal program with the same
 /// results. The guest never hands over Metal's own language: every register, number and jump is
 /// looked at here first, and only what this file writes is compiled.
@@ -22,11 +24,14 @@ struct ShaderSteps {
         case toWhole, toUnsigned, fromWhole, fromUnsigned, packHalf, unpackLow, unpackHigh
         case choose
         case `if`, end, loop, `while`, again, keep, copy, finish
+        case load, store, atomic, wordCount, barrier
     }
 
     static let mostSteps = 200_000, mostRegisters = 65_000
 
     let steps: [Step], registerCount: Int, uniformCount: Int, isFragment: Bool
+    /// Of one that calculates: how many buffers it has, and how many words a group has together. Others have no memory.
+    var memory: (storages: Int, sharedWords: Int)?
 
     /// What a step does with its registers, all of which are `uint`s; x, y and z are a, b and c as floats.
     private static func expression(_ doing: Doing, a: String, b: String, c: String) -> String? {
@@ -135,6 +140,28 @@ struct ShaderSteps {
 
     """
 
+    /// The memory of that number: what it is called, and how many words it has.
+    private func memory(_ number: Int32) -> (name: String, count: String, space: String)? {
+        guard let memory else { return nil }
+        if number == FACET_STORAGES { return ("shared", "\(memory.sharedWords)u", "threadgroup") }
+        return number >= 0 && number < memory.storages ? ("m\(number)", "told[\(3 + number)]", "device") : nil
+    }
+
+    /// What is outside of a memory reads as 0 and stays as it is.
+    private func atomic(_ step: Step) -> String? {
+        guard let memory = memory(step.extra & 255), Int(step.d) < registerCount else { return nil }
+        let to = "r\(step.to)", kind = step.extra >> 8, value = "r\(step.b)", isSigned = kind == 1 || kind == 2, type = isSigned ? "atomic_int" : "atomic_uint"
+        let place = "(\(memory.space) \(type) *)(\(memory.name) + r\(step.a))"
+        let names: [Int32: String] = [0: "add", 1: "min", 2: "max", 3: "min", 4: "max", 5: "and", 6: "or", 7: "xor"]
+        let change: String
+        if let name = names[kind] { change = "\(to) = uint(atomic_fetch_\(name)_explicit(\(place), \(isSigned ? "int(\(value))" : value), memory_order_relaxed));" }
+        else if kind == 8 { change = "\(to) = atomic_exchange_explicit(\(place), \(value), memory_order_relaxed);" }
+        else if kind == 9 { // it may fail though they are the same
+            change = "uint was; do { was = r\(step.d); } while (!atomic_compare_exchange_weak_explicit(\(place), &was, \(value), memory_order_relaxed, memory_order_relaxed) && was == r\(step.d)); \(to) = was;"
+        } else { return nil }
+        return "if (r\(step.c) && r\(step.a) < \(memory.count)) { \(change) } else \(to) = 0u;\n"
+    }
+
     /// The body of a Metal function that has `uint r1, r2, ...` and the buffer `uniforms`. Nil if
     /// the steps make no sense. `look` writes what a texture step does.
     func metalBody(look: (Int) -> String?) -> String? {
@@ -148,7 +175,7 @@ struct ShaderSteps {
             case .finish: return open.isEmpty && place == steps.count - 1 ? body : nil
             case .if: open.append(.if); body += "if (\(a)) {\n"
             case .end: guard open.popLast() == .if else { return nil }; body += "}\n"
-            case .loop: open.append(.loop); loopStarts.append(place); body += "for (uint turn = 0; turn < 65536u; turn++) {\n"
+            case .loop: open.append(.loop); loopStarts.append(place); body += "for (uint turn = 0; turn < \(memory == nil ? "65536u" : "16777216u"); turn++) {\n"
             case .while: guard !loopStarts.isEmpty else { return nil }; body += "if (!\(a)) break;\n"
             case .again: guard open.popLast() == .loop, loopStarts.popLast() == Int(step.extra) else { return nil }; body += "}\n"
             case .keep: guard Int(step.b) < registerCount else { return nil }; body += "\(to) = (r\(step.b) & \(a)) | (~r\(step.b) & \(to));\n"
@@ -159,7 +186,23 @@ struct ShaderSteps {
             case .texture: guard let text = look(Int(step.extra)) else { return nil }; body += text
             case .across, .down:
                 // Corners have no neighbours.
+                guard memory == nil else { return nil }
                 body += isFragment ? "\(to) = U(\(doing == .across ? "dfdx" : "dfdy")(F(\(a))));\n" : "\(to) = 0;\n"
+            case .load:
+                guard let memory = memory(step.extra) else { return nil }
+                body += "\(to) = \(a) < \(memory.count) ? \(memory.name)[\(a)] : 0u;\n"
+            case .store:
+                guard let memory = memory(step.extra), Int(step.b) < registerCount, Int(step.c) < registerCount else { return nil }
+                body += "if (r\(step.c) && \(a) < \(memory.count)) \(memory.name)[\(a)] = r\(step.b);\n"
+            case .atomic:
+                guard Int(step.b) < registerCount, Int(step.c) < registerCount, let text = atomic(step) else { return nil }
+                body += text
+            case .wordCount:
+                guard let memory = memory(step.extra) else { return nil }
+                body += "\(to) = \(memory.count);\n"
+            case .barrier:
+                guard memory != nil else { return nil }
+                body += step.extra == 0 ? "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);\n" : "atomic_thread_fence(mem_flags::mem_threadgroup | mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);\n"
             default:
                 guard Int(step.b) < registerCount, Int(step.c) < registerCount, let value = Self.expression(doing, a: a, b: "r\(step.b)", c: "r\(step.c)") else { return nil }
                 body += "\(to) = \(value);\n"

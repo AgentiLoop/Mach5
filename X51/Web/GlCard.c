@@ -349,6 +349,23 @@ static uint32_t placeBuffer(GlBuffer *buffer) { // 0: it cannot be there
     return buffer->card;
 }
 
+// Before it is read or changed here.
+void useBufferHere(GlBuffer *buffer, int isChanged) {
+    size_t most = buffer->isOnCard ? (cardHost->size - COMMAND_ROOM) / 2 : 1;
+    for (size_t offset = 0; buffer->isOnCard && offset < buffer->length;) {
+        size_t count = buffer->length - offset < most ? buffer->length - offset : most;
+        FacetTakeBufferCommand command = { .name = buffer->card, .offset = (uint32_t)offset, .byteCount = (uint32_t)count };
+        if (!makeRoom(sizeof command, count + 16)) break;
+        uint32_t place = command.place = take(count, 16);
+        ADD(command, FacetTakeBuffer);
+        if (!flushCard()) break;
+        memcpy(buffer->bytes + offset, cardHost->memory + place, count);
+        offset += count;
+    }
+    buffer->isOnCard = 0;
+    if (isChanged) buffer->isSent = 0;
+}
+
 static int describeTextures(Gl *gl, GlProgram *program, int side, const Bound *bounds, FacetTexture *to) {
     const Shader *shader = program->shaders[side];
     for (int index = 0; index < shader->textureCount; index++) {
@@ -506,5 +523,53 @@ int showLayersOnCard(const Layers *layers, const Picture *picture) {
         if (!flushCard()) { isRefused = 1; return 0; }
         for (int line = top; line < bottom; line++) memcpy(rowAt(picture, line) + area->left, cardHost->memory + command.place + row * (size_t)(line - top), row);
     }
+    return 1;
+}
+
+// MARK: - Calculating
+
+static int placeKernel(GlProgram *program) {
+    const Shader *shader = program->shaders[0];
+    FacetKernelCommand command = { .name = card.names + 1, .sharedWords = (uint32_t)shader->sharedWords, .storageCount = (uint32_t)shader->storageCount, .isThere = shader->isThere };
+    size_t bytes = 4096 + (size_t)shader->stepCount * sizeof(Step) + (size_t)(shader->spreadCount * 2 + shader->sameCount + 128) * 4 + (size_t)shader->textureCount * sizeof(FacetLook);
+    if (program->card) return 1;
+    if (program->isRefused) return 0;
+    program->isRefused = 1;
+    card.names++;
+    flushCard();
+    if (!makeRoom(sizeof command, bytes) || !describeShader(program, 0, &command.shader)) return 0;
+    for (int axis = 0; axis < 3; axis++) { command.group[axis] = shader->group[axis]; command.inGroup[axis] = shader->inGroup[axis]; command.groupCounts[axis] = shader->groupCounts[axis]; command.groupSize[axis] = (uint32_t)shader->groupSize[axis]; }
+    uint32_t name = command.name;
+    ADD(command, FacetMakeKernel);
+    if (!flushCard()) return 0;         // the processor does it
+    program->card = name;
+    program->isRefused = 0;
+    return 1;
+}
+
+// What computeGl does. 0: it has to be done there.
+int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
+    GlProgram *program = gl->program;
+    const Shader *shader = program->shaders[0];
+    FacetComputeCommand command = { .counts = { counts[0], counts[1], counts[2] } };
+    if (!hasCard() || cardHost->isDirect || !placeKernel(program)) return 0;
+    if (!describeTextures(gl, program, 0, bounds, command.textures)) return 0;
+    for (int index = 0; index < shader->storageCount; index++) {
+        const GlPart *part = storageOf(gl, shader, index);
+        if (!part || !part->buffer || part->offset >= part->buffer->length) continue;
+        size_t length = part->buffer->length - part->offset;
+        FacetStorage *storage = &command.storages[index];
+        *storage = (FacetStorage){ placeBuffer(part->buffer), (uint32_t)part->offset, (uint32_t)(part->size && part->size < length ? part->size : length) };
+        if (!storage->buffer) return 0;
+    }
+    size_t uniforms = (size_t)(shader->uniformWords + 1) * 4, same = (size_t)(shader->sameCount + 1) * 4;
+    if (!makeRoom(sizeof command, uniforms + same + 1024)) return 0;
+    command.program = program->card;
+    command.uniforms = take(uniforms, 256);
+    memcpy(cardHost->memory + command.uniforms, program->uniforms[0], uniforms);
+    command.same = take(same, 256);
+    memcpy(cardHost->memory + command.same, program->same[0], same);
+    ADD(command, FacetCompute);
+    for (int index = 0; index < shader->storageCount; index++) if (command.storages[index].buffer && shader->storages[index].isWritten) storageOf(gl, shader, index)->buffer->isOnCard = 1;
     return 1;
 }

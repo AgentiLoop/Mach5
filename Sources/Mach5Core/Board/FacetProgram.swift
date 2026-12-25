@@ -291,36 +291,10 @@ final class FacetProgram {
 
     init?(_ command: FacetProgramCommand, work: UnsafeRawBufferPointer) {
         let shaders = [command.shaders.0, command.shaders.1]
-        var sides: [Side] = [], units: [[Int: Unit]] = [], links = -1
+        var sides: [Side] = [], units: [[Int: Unit]] = []
         for (number, shader) in shaders.enumerated() {
-            guard let steps = work.list(shader.steps, shader.stepCount, of: ShaderSteps.Step.self), shader.spreadCount >= 0, shader.linkCount >= 0, shader.linkCount <= 124, shader.lookCount >= 0,
-                  shader.sameCount >= 0, shader.uniformCount >= 0, shader.registerCount > 0, shader.registerCount <= ShaderSteps.mostRegisters,
-                  let pairs = work.list(shader.tables, shader.spreadCount * 2, of: Int32.self),
-                  let linked = work.list(shader.tables + shader.spreadCount * 8, shader.linkCount, of: Int32.self),
-                  let looks = work.list(shader.tables + shader.spreadCount * 8 + shader.linkCount * 4, shader.lookCount, of: FacetLook.self) else { return nil }
-            let registers = Int32(shader.registerCount)
-            func isRegister(_ value: Int32) -> Bool { value >= -1 && value < registers }
-            var named = linked + [shader.place.0, shader.place.1, shader.place.2, shader.place.3, shader.pointSize, shader.depth, shader.discarded, shader.fragPlace.0, shader.fragPlace.1, shader.fragPlace.2, shader.fragPlace.3,
-                                  shader.isFront, shader.pointPlace.0, shader.pointPlace.1, shader.number, shader.instance]
-            withUnsafeBytes(of: shader.outputs) { named += $0.bindMemory(to: Int32.self) }
-            for look in looks {
-                named += [look.place.0, look.place.1, look.place.2, look.place.3, look.level, look.slopes.0, look.slopes.1, look.slopes.2, look.slopes.3, look.slopes.4, look.slopes.5, look.offset.0, look.offset.1, look.offset.2, look.to.0, look.to.1, look.to.2, look.to.3]
-            }
-            var spread: [(same: Int, to: Int)] = [], own: [Int: Unit] = [:]
-            for index in 0..<Int(shader.spreadCount) {
-                guard pairs[index * 2] >= 0, pairs[index * 2] < shader.sameCount, pairs[index * 2 + 1] >= 0, pairs[index * 2 + 1] < registers else { return nil }
-                spread.append((Int(pairs[index * 2]), Int(pairs[index * 2 + 1])))
-            }
-            for look in looks {
-                let unit = Unit(shape: look.shape, isCompared: look.isShadow != 0, isWhole: look.isWhole != 0)
-                guard look.unit >= 0, look.unit < FACET_TEXTURES, (0...3).contains(look.shape), (0...4).contains(look.kind), own[Int(look.unit)] == nil || own[Int(look.unit)] == unit else { return nil }
-                own[Int(look.unit)] = unit
-            }
-            guard named.allSatisfy(isRegister), links < 0 || links == Int(shader.linkCount) else { return nil }
-            links = Int(shader.linkCount)
-            let isFragment = number == 1, numbered = ShaderSteps(steps: steps, registerCount: Int(registers), uniformCount: Int(shader.uniformCount), isFragment: isFragment)
-            guard let body = numbered.metalBody(look: { index in looks.indices.contains(index) ? Self.look(looks[index], isFragment: isFragment) : nil }) else { return nil }
-            sides.append(Side(shader: shader, body: body, spread: spread, links: linked.map(Int.init), looks: looks))
+            guard let (side, own) = Self.read(shader, work: work, isFragment: number == 1), sides.first.map({ $0.links.count == side.links.count }) ?? true else { return nil }
+            sides.append(side)
             units.append(own)
         }
         var inputs: [[Int32]] = []
@@ -330,9 +304,40 @@ final class FacetProgram {
         }
         guard inputs.joined().allSatisfy({ $0 >= -1 && $0 < shaders[0].registerCount }) else { return nil }
         self.inputs = inputs
-        isFlat = withUnsafeBytes(of: command.flat) { bytes in let words = bytes.bindMemory(to: UInt32.self); return (0..<max(0, links)).map { words[$0 / 32] >> UInt32($0 % 32) & 1 != 0 } }
+        isFlat = withUnsafeBytes(of: command.flat) { bytes in let words = bytes.bindMemory(to: UInt32.self); return (0..<max(0, sides[0].links.count)).map { words[$0 / 32] >> UInt32($0 % 32) & 1 != 0 } }
         corner = sides[0]; pixel = sides[1]
         self.units = units
+    }
+
+    /// One shader as the guest describes it; nil if it makes no sense.
+    static func read(_ shader: FacetShader, work: UnsafeRawBufferPointer, isFragment: Bool, memory: (storages: Int, sharedWords: Int)? = nil) -> (Side, [Int: Unit])? {
+        guard let steps = work.list(shader.steps, shader.stepCount, of: ShaderSteps.Step.self), shader.spreadCount >= 0, shader.linkCount >= 0, shader.linkCount <= 124, shader.lookCount >= 0,
+              shader.sameCount >= 0, shader.uniformCount >= 0, shader.registerCount > 0, shader.registerCount <= ShaderSteps.mostRegisters,
+              let pairs = work.list(shader.tables, shader.spreadCount * 2, of: Int32.self),
+              let linked = work.list(shader.tables + shader.spreadCount * 8, shader.linkCount, of: Int32.self),
+              let looks = work.list(shader.tables + shader.spreadCount * 8 + shader.linkCount * 4, shader.lookCount, of: FacetLook.self) else { return nil }
+        let registers = Int32(shader.registerCount)
+        func isRegister(_ value: Int32) -> Bool { value >= -1 && value < registers }
+        var named = linked + [shader.place.0, shader.place.1, shader.place.2, shader.place.3, shader.pointSize, shader.depth, shader.discarded, shader.fragPlace.0, shader.fragPlace.1, shader.fragPlace.2, shader.fragPlace.3,
+                              shader.isFront, shader.pointPlace.0, shader.pointPlace.1, shader.number, shader.instance]
+        withUnsafeBytes(of: shader.outputs) { named += $0.bindMemory(to: Int32.self) }
+        for look in looks {
+            named += [look.place.0, look.place.1, look.place.2, look.place.3, look.level, look.slopes.0, look.slopes.1, look.slopes.2, look.slopes.3, look.slopes.4, look.slopes.5, look.offset.0, look.offset.1, look.offset.2, look.to.0, look.to.1, look.to.2, look.to.3]
+        }
+        var spread: [(same: Int, to: Int)] = [], own: [Int: Unit] = [:]
+        for index in 0..<Int(shader.spreadCount) {
+            guard pairs[index * 2] >= 0, pairs[index * 2] < shader.sameCount, pairs[index * 2 + 1] >= 0, pairs[index * 2 + 1] < registers else { return nil }
+            spread.append((Int(pairs[index * 2]), Int(pairs[index * 2 + 1])))
+        }
+        for look in looks {
+            let unit = Unit(shape: look.shape, isCompared: look.isShadow != 0, isWhole: look.isWhole != 0)
+            guard look.unit >= 0, look.unit < FACET_TEXTURES, (0...3).contains(look.shape), (0...4).contains(look.kind), own[Int(look.unit)] == nil || own[Int(look.unit)] == unit else { return nil }
+            own[Int(look.unit)] = unit
+        }
+        guard named.allSatisfy(isRegister) else { return nil }
+        let numbered = ShaderSteps(steps: steps, registerCount: Int(registers), uniformCount: Int(shader.uniformCount), isFragment: isFragment, memory: memory)
+        guard let body = numbered.metalBody(look: { index in looks.indices.contains(index) ? Self.look(looks[index], isFragment: isFragment) : nil }) else { return nil }
+        return (Side(shader: shader, body: body, spread: spread, links: linked.map(Int.init), looks: looks), own)
     }
 
     /// What one look into a texture does; as `look` in X51/Web/GlDraw.c.
@@ -378,7 +383,7 @@ final class FacetProgram {
         return text + give(results) + " }\n"
     }
 
-    private static func textures(_ units: [Int: Unit]) -> String {
+    static func textures(_ units: [Int: Unit]) -> String {
         units.sorted { $0.key < $1.key }.map { number, unit in
             let kind = unit.isCompared ? ["depth2d<float>", "depthcube<float>", "texture3d<float>", "depth2d_array<float>"][Int(unit.shape)]
                 : ["texture2d", "texturecube", "texture3d", "texture2d_array"][Int(unit.shape)] + (unit.isWhole ? "<int>" : "<float>")
@@ -386,7 +391,7 @@ final class FacetProgram {
         }.joined()
     }
 
-    private static func registers(_ side: Side) -> String {
+    static func registers(_ side: Side) -> String {
         var text = ""
         let start = Dictionary(side.spread.map { ($0.to, $0.same) }, uniquingKeysWith: { $1 })
         for index in 0..<Int(side.shader.registerCount) { text += "uint r\(index) = \(start[index].map { "same[\($0)]" } ?? "0u");\n" }
@@ -493,6 +498,33 @@ final class FacetProgram {
         guard let made = renderer.function(text) else { return nil }
         fragmentSources[key] = made
         return made
+    }
+}
+
+/// A program that only calculates, as a Metal kernel.
+final class FacetKernel {
+    let pipeline: MTLComputePipelineState, groupSize: MTLSize, uniformCount: Int, sameCount: Int, storageCount: Int
+    let units: [Int: FacetProgram.Unit]
+
+    init?(_ command: FacetKernelCommand, work: UnsafeRawBufferPointer, _ renderer: FacetRenderer) {
+        let size = [command.groupSize.0, command.groupSize.1, command.groupSize.2], most = UInt32(FACET_LARGEST_GROUP)
+        guard size.allSatisfy({ $0 >= 1 && $0 <= most }), size.reduce(1, { $0 * Int($1) }) <= Int(most), command.sharedWords <= FACET_SHARED_WORDS, command.storageCount <= FACET_STORAGES,
+              let (side, units) = FacetProgram.read(command.shader, work: work, isFragment: false, memory: (Int(command.storageCount), Int(command.sharedWords))) else { return nil }
+        let total = size.reduce(1) { $0 * Int($1) }, storages = Int(command.storageCount), words = Int(command.sharedWords)
+        let told = [command.group.0, command.group.1, command.group.2, command.inGroup.0, command.inGroup.1, command.inGroup.2, command.groupCounts.0, command.groupCounts.1, command.groupCounts.2, command.isThere]
+        guard told.allSatisfy({ $0 >= -1 && $0 < command.shader.registerCount }) else { return nil }
+        var text = ShaderSteps.helpers + "kernel void go(uint3 group [[threadgroup_position_in_grid]], uint3 inGroup [[thread_position_in_threadgroup]], uint index [[thread_index_in_threadgroup]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant uint *told [[buffer(2)]]"
+        for number in 0..<storages { text += ", device uint *m\(number) [[buffer(\(number + 3))]]" }
+        text += FacetProgram.textures(units) + ") {\n"
+        if words > 0 { text += "threadgroup uint shared[\(words)];\nfor (uint word = index; word < \(words)u; word += \(total)u) shared[word] = 0;\nthreadgroup_barrier(mem_flags::mem_threadgroup);\n" }
+        text += FacetProgram.registers(side)
+        for (register, value) in zip(told, ["group.x", "group.y", "group.z", "inGroup.x", "inGroup.y", "inGroup.z", "told[0]", "told[1]", "told[2]", "0xFFFFFFFFu"]) where register >= 0 { text += "r\(register) = \(value);\n" }
+        text += side.body + "}\n"
+        guard let function = renderer.function(text), let pipeline = renderer.board.pipelines.compute(function), pipeline.maxTotalThreadsPerThreadgroup >= total,
+              pipeline.staticThreadgroupMemoryLength <= renderer.device.maxThreadgroupMemoryLength else { return nil }
+        self.pipeline = pipeline; self.units = units
+        groupSize = MTLSize(width: Int(size[0]), height: Int(size[1]), depth: Int(size[2]))
+        uniformCount = Int(command.shader.uniformCount); sameCount = Int(command.shader.sameCount); storageCount = storages
     }
 }
 

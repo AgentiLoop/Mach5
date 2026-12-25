@@ -260,7 +260,7 @@ static int lookFast(const Bound *bound, const TextureUse *use, Word (*registers)
     return 1;
 }
 
-static void look(void *context, const TextureUse *use, Word (*registers)[LANES], const Word *uniforms) {
+void lookIntoTexture(void *context, const TextureUse *use, Word (*registers)[LANES], const Word *uniforms) {
     const Bound *bound = (const Bound *)context + use->number;
     Word *to[4];
     Word unused[LANES];
@@ -518,7 +518,7 @@ static void finishSquares(void) {
     if (!raster.squareCount) return;
     // The lanes nobody needs do what the first ones do, not something with numbers from before.
     for (int index = 0; index < raster.inputCount && raster.squareCount < SQUARES; index++) { Word *to = raster.registers[raster.inputs[index]]; for (int lane = raster.squareCount * 4; lane < LANES; lane++) to[lane] = to[lane & 3]; }
-    runShader(shader, raster.uniforms, raster.registers, look, raster.bounds);
+    runShader(shader, raster.uniforms, raster.registers, lookIntoTexture, raster.bounds);
     if (raster.isEarly) { // all that is left was looked at already
         if (gl->query) for (int square = 0; square < raster.squareCount; square++) raster.passed += raster.squares[square].mask != 0;
     } else for (int square = 0; square < raster.squareCount; square++) for (int part = 0; part < 4; part++) {
@@ -778,12 +778,13 @@ static void readAttribute(const GlArray *array, size_t number, Word to[4]) {
     }
 }
 
-static void loadBlocks(Gl *gl, GlProgram *program) {
+void loadBlocks(Gl *gl, GlProgram *program) {
     for (int side = 0; side < 2; side++) for (const ShaderField *field = program->shaders[side]->uniforms; field; field = field->next) {
         if (field->block < 0 || !field->isUsed) continue;
         int binding = 0;
         for (int index = 0; index < program->blockCount; index++) if (program->blocks[index].numbers[side] == field->block) binding = program->blocks[index].binding;
-        const GlBuffer *buffer = binding < UNIFORM_BINDINGS ? gl->uniformBindings[binding].buffer : NULL;
+        GlBuffer *buffer = binding < UNIFORM_BINDINGS ? gl->uniformBindings[binding].buffer : NULL;
+        if (buffer) useBufferHere(buffer, 0);
         size_t start = buffer ? gl->uniformBindings[binding].offset : 0, end = buffer ? gl->uniformBindings[binding].size ? start + gl->uniformBindings[binding].size : buffer->length : 0;
         if (buffer && end > buffer->length) end = buffer->length;
         Word *to = program->uniforms[side] + field->slot;
@@ -794,7 +795,7 @@ static void loadBlocks(Gl *gl, GlProgram *program) {
     }
 }
 
-static Bound *boundsFor(const Gl *gl, const GlProgram *program, int side) {
+Bound *boundsFor(const Gl *gl, const GlProgram *program, int side) {
     const Shader *shader = program->shaders[side];
     Bound *bounds = malloc((size_t)(shader->textureCount + 1) * sizeof *bounds);
     for (int index = 0; bounds && index < shader->textureCount; index++) bounds[index] = boundTo(gl, &shader->textures[index], program->uniforms[side]);
@@ -828,7 +829,7 @@ static void shadeCorners(const uint32_t *numbers, int count, int copy, const int
             if (shader->number >= 0) registers[shader->number][lane].u = numbers[start + (lane < lanes ? lane : 0)];
             if (shader->instance >= 0) registers[shader->instance][lane].i = copy;
         }
-        runShader(shader, program->uniforms[0], registers, look, bounds);
+        runShader(shader, program->uniforms[0], registers, lookIntoTexture, bounds);
         for (int lane = 0; lane < lanes; lane++) {
             Corner *corner = (Corner *)(void *)(corners + (size_t)(start + lane) * cornerSize());
             for (int axis = 0; axis < 4; axis++) corner->place[axis] = shader->place[axis] >= 0 ? registers[shader->place[axis]][lane].f : 0;
@@ -881,6 +882,13 @@ static int prepareRaster(Gl *gl, int *outputs) { // 0: there is nothing to be se
 #define NUMBERS_MOST (1u << 24)
 #define CAPTURED_TOGETHER 4096
 
+static void useAttributesHere(const Gl *gl, const GlProgram *program) {
+    for (int index = 0; index < program->inputCount; index++) for (int column = 0; column < program->inputs[index].columns; column++) {
+        const GlArray *array = &gl->arrays->arrays[program->inputs[index].location + column];
+        if (array->isOn && array->buffer) useBufferHere(array->buffer, 0);
+    }
+}
+
 // What corners make goes into buffers (transform feedback), whether they are drawn or not. 0: it cannot, and nothing is drawn.
 static int captureCorners(Gl *gl, int mode, int first, int count, int isByElements, int copies) {
     GlTransform *transform = gl->transform;
@@ -918,7 +926,8 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
     if (isDone) {
         for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, 0);
         prepareShader(shader, program->uniforms[0], program->same[0], program->registers[0]);
-        for (int part = 0; part < parts; part++) transform->parts[part].buffer->isSent = 0;
+        useAttributesHere(gl, program);
+        for (int part = 0; part < parts; part++) useBufferHere(transform->parts[part].buffer, 1);
         for (int copy = 0; copy < copies; copy++) for (int from = 0; from < count; from += CAPTURED_TOGETHER) {
             int some = count - from < CAPTURED_TOGETHER ? count - from : CAPTURED_TOGETHER, start = 0;
             for (int index = 0; index < some; index++) numbers[index] = (uint32_t)(first + from + index);
@@ -941,6 +950,7 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
 // Whether the largest index there can be is meant as a corner. A card would end the strip there.
 static int usesLargest(const Gl *gl, int elementType, int count, size_t offset) {
     if (!elementType || elementType == GL_UNSIGNED_INT || gl->breaks) return 0;
+    useBufferHere(gl->arrays->elements, 0);
     const uint8_t *from = gl->arrays->elements->bytes + offset;
     for (int index = 0; index < count; index++) if (elementType == GL_UNSIGNED_BYTE ? from[index] == 255 : from[index * 2] == 255 && from[index * 2 + 1] == 255) return 1;
     return 0;
@@ -952,7 +962,7 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     const GlBuffer *elements = gl->arrays->elements;
     if (mode < 0 || mode > GL_TRIANGLE_FAN || (elementType && elementType != GL_UNSIGNED_BYTE && elementType != GL_UNSIGNED_SHORT && elementType != GL_UNSIGNED_INT)) { glFail(gl, GL_INVALID_ENUM); return; }
     if (first < 0 || count < 0 || copies < 0) { glFail(gl, GL_INVALID_VALUE); return; }
-    if (!program || !program->isLinked || (elementType && (!elements || offset % (size_t)size))) { glFail(gl, GL_INVALID_OPERATION); return; }
+    if (!program || !program->isLinked || program->shaders[0]->isCompute || (elementType && (!elements || offset % (size_t)size))) { glFail(gl, GL_INVALID_OPERATION); return; }
     if (elementType && (offset > elements->length || (size_t)count * (size_t)size > elements->length - offset)) { glFail(gl, GL_INVALID_OPERATION); return; }
     if (!isComplete(gl->drawn)) { glFail(gl, GL_INVALID_FRAMEBUFFER_OPERATION); return; }
     if ((unsigned)count > NUMBERS_MOST) return;
@@ -965,6 +975,8 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     loadBlocks(gl, program);
     for (int side = 0; side < 2; side++) { bounds[side] = boundsFor(gl, program, side); if (!bounds[side]) { free(bounds[0]); glFail(gl, GL_OUT_OF_MEMORY); return; } prepareShader(program->shaders[side], program->uniforms[side], program->same[side], program->registers[side]); }
     if (!usesLargest(gl, elementType, count, offset) && drawOnCard(gl, mode, first, count, elementType, offset, copies, raster.area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
+    useAttributesHere(gl, program);
+    if (elementType) useBufferHere(gl->arrays->elements, 0);
     for (int which = 0; which < raster.colorCount; which++) useHere(raster.colors[which].plane, 1);
     if (raster.depth) useHere(raster.depth, 1);
     if (raster.stencil) useHere(raster.stencil, 1);

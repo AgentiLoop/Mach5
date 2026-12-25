@@ -89,12 +89,21 @@ final class CompilerTests: XCTestCase {
 
     /// OpenGL ES for programs, compiled in X51, with Facet and without. ANGLE has nothing to say against the same program (Tests/angle.sh).
     func testProgramsDrawInSpace() throws {
-        let source = Self.project.appendingPathComponent("Tests/Compiler/space.c")
-        let output = try runX51("cd /Home; cc space.c && ./space; echo with $?; export X51_NO_FACET=1; ./space; echo without $?; unset X51_NO_FACET; cp /System/Examples/Cube.c .; cc Cube.c && ./Cube & sleep 3; windows; shutdown", files: [source])
-        XCTAssertFalse(output.contains("DIFF") || output.contains("warning"), output)
-        XCTAssertTrue(output.contains("\nX51, Facet\nspace done\nwith 0\n"), output)
-        XCTAssertTrue(output.contains("\nX51, on the processor\nspace done\nwithout 0\n"), output)
+        let output = try runX51("cd /Home; cp /System/Examples/Cube.c .; cc Cube.c && ./Cube & sleep 3; windows; shutdown")
         XCTAssertTrue(output.contains("   Cube\n"), output)
+        XCTAssertFalse(output.contains("warning"), output)
+        try saysTheSameWithoutFacet("space")
+    }
+    /// The same of compute shaders.
+    func testProgramsCalculateInSpace() throws { try saysTheSameWithoutFacet("compute") }
+
+    private func saysTheSameWithoutFacet(_ name: String) throws {
+        let source = Self.project.appendingPathComponent("Tests/Compiler/\(name).c")
+        let output = try runX51("cd /Home; cc \(name).c && ./\(name); echo with $?; export X51_NO_FACET=1; ./\(name); echo without $?; shutdown", files: [source])
+        XCTAssertFalse(output.contains("DIFF") || output.contains("warning"), output)
+        XCTAssertTrue(output.contains("\nX51, Facet\n\(name) done\nwith 0\n"), output)
+        XCTAssertTrue(output.contains("\nX51, on the processor\n\(name) done\nwithout 0\n"), output)
+        XCTAssertTrue(output.contains(" 0 commands not done"), output)
     }
 
     /// A driver made in X51 is the one this Mac makes. The kernel takes it in, its device is used, and

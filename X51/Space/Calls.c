@@ -7,7 +7,7 @@
 #include "Gl.h"
 #include "Space.h"
 #include "Core.h"
-#include "GLES3/gl3.h"
+#include "GLES3/gl31.h"
 
 struct Core { Gl *gl; Node node; Image image; Thing **things; GLuint count, room; uint32_t *shown; };    // the canvas is only its size and its pixels. things: by their names, from 1 on. shown: the pixels of the surface, which have their alpha first in memory, whatever the processor
 static Core *core;                  // the one in use
@@ -39,6 +39,7 @@ Core *openCore(unsigned options, int width, int height, uint32_t *pixels) {
     Gl *gl = made->gl = makeGl(NULL, &made->node, 1);
     if (!gl) { free(made); return NULL; }
     gl->breaks = 0;                 // a program has to ask for that
+    gl->isLatest = 1;
     gl->packedKinds = GL_PACKED_S3TC | GL_PACKED_CURVED | GL_PACKED_RGTC;
     gl->hasDepth = (options & SpaceDepth) != 0;
     gl->hasStencil = (options & SpaceStencil) != 0;
@@ -285,6 +286,18 @@ static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it
     case GL_COPY_READ_BUFFER_BINDING: NAME(gl->copyRead);
     case GL_COPY_WRITE_BUFFER_BINDING: NAME(gl->copyWrite);
     case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING: NAME(gl->transformBuffer);
+    case GL_SHADER_STORAGE_BUFFER_BINDING: NAME(gl->storageBuffer);
+    case GL_DISPATCH_INDIRECT_BUFFER_BINDING: NAME(gl->indirectBuffer);
+    case GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS: ONE(STORAGE_BINDINGS);
+    case GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS: case GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS: ONE(SHADER_STORAGES);
+    case GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS: case GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS: ONE(0);
+    case GL_MAX_SHADER_STORAGE_BLOCK_SIZE: ONE(ANY_LENGTH);
+    case GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT: ONE(4);
+    case GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS: ONE(GROUP_LARGEST);
+    case GL_MAX_COMPUTE_SHARED_MEMORY_SIZE: ONE(SHARED_WORDS * 4);
+    case GL_MAX_COMPUTE_UNIFORM_BLOCKS: ONE(12);
+    case GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS: ONE(16);
+    case GL_MAX_UNIFORM_LOCATIONS: ONE(1024);
     case GL_TRANSFORM_FEEDBACK_BINDING: NAME(gl->transform);
     case GL_TRANSFORM_FEEDBACK_ACTIVE: ONE(gl->transform->isActive);
     case GL_TRANSFORM_FEEDBACK_PAUSED: ONE(gl->transform->isPaused);
@@ -313,11 +326,13 @@ TELL(Float, GLfloat, value)
 TELL(Boolean, GLboolean, value != 0)
 void glGetInteger64i_v(GLenum name, GLuint index, GLint64 *values) {
     SELF();
+    if (name == GL_MAX_COMPUTE_WORK_GROUP_COUNT || name == GL_MAX_COMPUTE_WORK_GROUP_SIZE) { if (index > 2) FAIL(GL_INVALID_VALUE); *values = name == GL_MAX_COMPUTE_WORK_GROUP_COUNT ? 65535 : GROUP_LARGEST; return; }
+    int isStorage = name == GL_SHADER_STORAGE_BUFFER_BINDING || name == GL_SHADER_STORAGE_BUFFER_START || name == GL_SHADER_STORAGE_BUFFER_SIZE;
     int isTransform = name == GL_TRANSFORM_FEEDBACK_BUFFER_BINDING || name == GL_TRANSFORM_FEEDBACK_BUFFER_START || name == GL_TRANSFORM_FEEDBACK_BUFFER_SIZE;
-    if (!isTransform && name != GL_UNIFORM_BUFFER_BINDING && name != GL_UNIFORM_BUFFER_START && name != GL_UNIFORM_BUFFER_SIZE) FAIL(GL_INVALID_ENUM);
-    if (index >= (isTransform ? CAPTURES : UNIFORM_BINDINGS)) FAIL(GL_INVALID_VALUE);
-    const GlPart *part = isTransform ? &gl->transform->parts[index] : &gl->uniformBindings[index];
-    *values = name == GL_UNIFORM_BUFFER_BINDING || name == GL_TRANSFORM_FEEDBACK_BUFFER_BINDING ? (GLint64)nameOfThing(part->buffer) : (GLint64)(name == GL_UNIFORM_BUFFER_START || name == GL_TRANSFORM_FEEDBACK_BUFFER_START ? part->offset : part->size);
+    if (!isTransform && !isStorage && name != GL_UNIFORM_BUFFER_BINDING && name != GL_UNIFORM_BUFFER_START && name != GL_UNIFORM_BUFFER_SIZE) FAIL(GL_INVALID_ENUM);
+    if (index >= (isTransform ? CAPTURES : isStorage ? STORAGE_BINDINGS : UNIFORM_BINDINGS)) FAIL(GL_INVALID_VALUE);
+    const GlPart *part = isTransform ? &gl->transform->parts[index] : isStorage ? &gl->storageBindings[index] : &gl->uniformBindings[index];
+    *values = name == GL_UNIFORM_BUFFER_BINDING || name == GL_SHADER_STORAGE_BUFFER_BINDING || name == GL_TRANSFORM_FEEDBACK_BUFFER_BINDING ? (GLint64)nameOfThing(part->buffer) : (GLint64)(name == GL_UNIFORM_BUFFER_START || name == GL_SHADER_STORAGE_BUFFER_START || name == GL_TRANSFORM_FEEDBACK_BUFFER_START ? part->offset : part->size);
 }
 void glGetIntegeri_v(GLenum name, GLuint index, GLint *values) { GLint64 value = *values; glGetInteger64i_v(name, index, &value); *values = (GLint)value; }
 
@@ -388,13 +403,13 @@ void glPixelStorei(GLenum name, GLint value) {
 void glBindBuffer(GLenum target, GLuint name) { SELF(); GlBuffer **place = bufferFor(gl, (int)target); if (!place) FAIL(GL_INVALID_ENUM); FIND(GlBuffer, buffer, name, ThingBuffer); *place = buffer; }
 static void bindPart(GLenum target, GLuint index, GLuint name, GLintptr offset, GLsizeiptr size, int isPart) {
     SELF();
-    int isTransform = target == GL_TRANSFORM_FEEDBACK_BUFFER;
-    if (!isTransform && target != GL_UNIFORM_BUFFER) FAIL(GL_INVALID_ENUM);
-    if (index >= (isTransform ? CAPTURES : UNIFORM_BINDINGS) || (name && isPart && (offset < 0 || size <= 0 || (isTransform && (offset % 4 || size % 4))))) FAIL(GL_INVALID_VALUE);
+    int isTransform = target == GL_TRANSFORM_FEEDBACK_BUFFER, isStorage = target == GL_SHADER_STORAGE_BUFFER;
+    if (!isTransform && !isStorage && target != GL_UNIFORM_BUFFER) FAIL(GL_INVALID_ENUM);
+    if (index >= (isTransform ? CAPTURES : isStorage ? STORAGE_BINDINGS : UNIFORM_BINDINGS) || (name && isPart && (offset < 0 || size <= 0 || ((isTransform || isStorage) && (offset % 4 || size % 4))))) FAIL(GL_INVALID_VALUE);
     if (isTransform && gl->transform->isActive) FAIL(GL_INVALID_OPERATION);
     FIND(GlBuffer, buffer, name, ThingBuffer);
-    if (isTransform) gl->transformBuffer = buffer; else gl->uniformBuffer = buffer;
-    *(isTransform ? &gl->transform->parts[index] : &gl->uniformBindings[index]) = (GlPart){ buffer, (size_t)offset, (size_t)size };
+    if (isTransform) gl->transformBuffer = buffer; else if (isStorage) gl->storageBuffer = buffer; else gl->uniformBuffer = buffer;
+    *(isTransform ? &gl->transform->parts[index] : isStorage ? &gl->storageBindings[index] : &gl->uniformBindings[index]) = (GlPart){ buffer, (size_t)offset, (size_t)size };
 }
 void glBindBufferBase(GLenum target, GLuint index, GLuint buffer) { bindPart(target, index, buffer, 0, 0, 0); }
 void glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) { bindPart(target, index, buffer, offset, size, 1); }
@@ -418,17 +433,18 @@ void glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage
     free(buffer->bytes);
     buffer->bytes = own;
     buffer->length = (size_t)size;
-    buffer->isSent = 0;
+    buffer->isSent = buffer->isOnCard = 0;
     buffer->usage = (int)usage;
 }
-void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { SELF(); GlBuffer *buffer = partOf(gl, target, offset, size); if (!buffer || !size) return; buffer->isSent = 0; memcpy(buffer->bytes + offset, data, (size_t)size); }
+void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { SELF(); GlBuffer *buffer = partOf(gl, target, offset, size); if (!buffer || !size) return; useBufferHere(buffer, 1); memcpy(buffer->bytes + offset, data, (size_t)size); }
 void glCopyBufferSubData(GLenum from, GLenum to, GLintptr fromOffset, GLintptr toOffset, GLsizeiptr size) {
     SELF();
-    const GlBuffer *source = partOf(gl, from, fromOffset, size);
+    GlBuffer *source = partOf(gl, from, fromOffset, size);
     GlBuffer *aim = source ? partOf(gl, to, toOffset, size) : NULL;
     if (!aim || !size) return;
     if (source == aim && fromOffset < toOffset + size && toOffset < fromOffset + size) FAIL(GL_INVALID_VALUE);
-    aim->isSent = 0;
+    useBufferHere(source, 0);
+    useBufferHere(aim, 1);
     memcpy(aim->bytes + toOffset, source->bytes + fromOffset, (size_t)size);
 }
 // It is always here, so a program can have the thing itself.
@@ -437,11 +453,14 @@ void *glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitf
     GlBuffer *buffer = partOf(gl, target, offset, length);
     if (!buffer) return NULL;
     if (!length || !(access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT))) { glFail(gl, GL_INVALID_OPERATION); return NULL; }
-    buffer->isSent = 0;
+    int isWritten = (access & GL_MAP_WRITE_BIT) != 0;
+    if (isWritten && access & GL_MAP_INVALIDATE_BUFFER_BIT) buffer->isOnCard = 0;      // nobody wants what is there
+    useBufferHere(buffer, isWritten);
+    buffer->isMapped = isWritten;
     return buffer->bytes + offset;
 }
 void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) { SELF(); GlBuffer *buffer = partOf(gl, target, offset, length); if (buffer) buffer->isSent = 0; }
-GLboolean glUnmapBuffer(GLenum target) { SELF(0); GlBuffer *buffer = partOf(gl, target, 0, 0); if (buffer) buffer->isSent = 0; return buffer != NULL; }
+GLboolean glUnmapBuffer(GLenum target) { SELF(0); GlBuffer *buffer = partOf(gl, target, 0, 0); if (buffer) { if (buffer->isMapped) buffer->isSent = 0; buffer->isMapped = 0; } return buffer != NULL; }
 void glGetBufferParameteriv(GLenum target, GLenum name, GLint *value) {
     SELF();
     if (name != GL_BUFFER_SIZE && name != GL_BUFFER_USAGE) FAIL(GL_INVALID_ENUM);
@@ -508,7 +527,7 @@ void glGetVertexAttribPointerv(GLuint index, GLenum name, void **pointer) { SELF
 // What is asked about has to be there, or that is a mistake.
 #define NEED(type, thing, name, kind) type *thing = thingNamed(name, kind); if (!thing) FAIL(GL_INVALID_VALUE)
 
-GLuint glCreateShader(GLenum type) { SELF(0); if (type != GL_VERTEX_SHADER && type != GL_FRAGMENT_SHADER) { glFail(gl, GL_INVALID_ENUM); return 0; } return makeNamed(ThingShader, (int)type); }
+GLuint glCreateShader(GLenum type) { SELF(0); if (type != GL_VERTEX_SHADER && type != GL_FRAGMENT_SHADER && type != GL_COMPUTE_SHADER) { glFail(gl, GL_INVALID_ENUM); return 0; } return makeNamed(ThingShader, (int)type); }
 void glDeleteShader(GLuint shader) { SELF(); endNamed(shader, ThingShader); }
 GLboolean glIsShader(GLuint shader) { SELF(0); return thingNamed(shader, ThingShader) != NULL; }
 void glShaderSource(GLuint name, GLsizei count, const GLchar *const *texts, const GLint *lengths) {
@@ -529,7 +548,7 @@ void glCompileShader(GLuint name) {
     NEED(GlShader, shader, name, ThingShader);
     freeShader(shader->shader);
     shader->isKept = 0;
-    shader->shader = readShader(shader->source ? shader->source : "", shader->type == GL_FRAGMENT_SHADER, 1);
+    shader->shader = readShader(shader->source ? shader->source : "", shader->type == GL_FRAGMENT_SHADER ? PixelShader : shader->type == GL_COMPUTE_SHADER ? ComputeShader : CornerShader, 2);
     if (!shader->shader) FAIL(GL_OUT_OF_MEMORY);
 }
 void glGetShaderiv(GLuint name, GLenum what, GLint *value) {
@@ -609,6 +628,7 @@ void glGetProgramiv(GLuint name, GLenum what, GLint *value) {
     case GL_ACTIVE_UNIFORM_BLOCKS: *value = program->blockCount; break;
     case GL_TRANSFORM_FEEDBACK_VARYINGS: *value = program->captureCount; break;
     case GL_TRANSFORM_FEEDBACK_BUFFER_MODE: *value = program->isApart ? GL_SEPARATE_ATTRIBS : GL_INTERLEAVED_ATTRIBS; break;
+    case GL_COMPUTE_WORK_GROUP_SIZE: if (!program->isLinked || !program->shaders[0]->isCompute) FAIL(GL_INVALID_OPERATION); for (int axis = 0; axis < 3; axis++) value[axis] = program->shaders[0]->groupSize[axis]; break;
     case GL_ACTIVE_UNIFORM_MAX_LENGTH: LONGEST(program->uniformCount, program->uniformList[index].name, 3 * fieldOf(&program->uniformList[index])->isArray);
     case GL_ACTIVE_ATTRIBUTE_MAX_LENGTH: LONGEST(program->inputCount, program->inputs[index].name, 0);
     case GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH: LONGEST(program->blockCount, program->blocks[index].name, 0);
@@ -693,14 +713,20 @@ void glGetUniformIndices(GLuint programName, GLsizei count, const GLchar *const 
     }
 }
 
-#define LOCATION_BITS 12            // of a location: which one of a list. So the next one of it has the next location
+#define LOCATION_BITS 12            // of a location: which one of a list. So the next one of it has the next location. What a program says itself is below all of those
 GLint glGetUniformLocation(GLuint programName, const GLchar *name) {
     SELF(-1);
     const GlProgram *program = linkedProgram(gl, programName);
     int element, found = program ? findUniform(program, name, &element) : -1;
-    return found < 0 || element >= 1 << LOCATION_BITS ? -1 : found << LOCATION_BITS | element;
+    return found < 0 || element >= 1 << LOCATION_BITS ? -1 : program->uniformList[found].location >= 0 ? program->uniformList[found].location + element : (found + 1) << LOCATION_BITS | element;
 }
-static GlPlace placeAt(GlProgram *program, GLint location) { return (GlPlace){ .program = program, .uniform = location >> LOCATION_BITS, .element = location & ((1 << LOCATION_BITS) - 1) }; }
+static GlPlace placeAt(GlProgram *program, GLint location) {
+    if (location >= 0 && location < 1 << LOCATION_BITS) for (int index = 0; index < program->uniformCount; index++) {
+        const GlUniform *uniform = &program->uniformList[index];
+        if (uniform->location >= 0 && location >= uniform->location && location < uniform->location + uniform->count) return (GlPlace){ .program = program, .uniform = index, .element = location - uniform->location };
+    }
+    return (GlPlace){ .program = program, .uniform = (location >> LOCATION_BITS) - 1, .element = location & ((1 << LOCATION_BITS) - 1) };
+}
 static int isPlace(const GlPlace *place) { return place->uniform >= 0 && place->uniform < place->program->uniformCount && fieldOf(&place->program->uniformList[place->uniform])->block < 0 && place->element < place->program->uniformList[place->uniform].count; }
 static void setAt(GLint location, GLsizei count, const void *values, int size, enum BasicKind kind) {
     SELF();
@@ -850,6 +876,7 @@ static int findBytes(Gl *gl, GlBuffer *buffer, const void *pointer, uint8_t **by
     *length = ANY_LENGTH;
     if (!buffer) return 1;
     size_t offset = (size_t)(uintptr_t)pointer;
+    useBufferHere(buffer, 0);
     if (offset > buffer->length) { glFail(gl, GL_INVALID_OPERATION); return 0; }
     *bytes = buffer->bytes + offset;
     *length = buffer->length - offset;
@@ -1070,6 +1097,22 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) { glDrawArraysInstanc
 void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei copies) { SELF(); if (!type) FAIL(GL_INVALID_ENUM); drawGl(gl, (int)mode, 0, count, (int)type, (size_t)(uintptr_t)indices, copies); }
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { glDrawElementsInstanced(mode, count, type, indices, 1); }
 void glDrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices) { SELF(); if (end < start) FAIL(GL_INVALID_VALUE); glDrawElementsInstanced(mode, count, type, indices, 1); }
+
+// MARK: - Calculating
+
+void glDispatchCompute(GLuint across, GLuint down, GLuint deep) { SELF(); computeGl(gl, (uint32_t[]){ across, down, deep }); }
+void glDispatchComputeIndirect(GLintptr offset) {
+    SELF();
+    uint32_t counts[3];
+    if (offset < 0 || offset % 4) FAIL(GL_INVALID_VALUE);
+    if (!gl->indirectBuffer || gl->indirectBuffer->length < sizeof counts || (size_t)offset > gl->indirectBuffer->length - sizeof counts) FAIL(GL_INVALID_OPERATION);
+    useBufferHere(gl->indirectBuffer, 0);
+    memcpy(counts, gl->indirectBuffer->bytes + offset, sizeof counts);
+    computeGl(gl, counts);
+}
+// Each piece of work begins when what was before it has ended, so nothing has to wait.
+void glMemoryBarrier(GLbitfield barriers) { (void)barriers; }
+void glMemoryBarrierByRegion(GLbitfield barriers) { (void)barriers; }
 
 // MARK: - Queries, transform feedback, fences
 

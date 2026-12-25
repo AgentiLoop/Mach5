@@ -54,6 +54,7 @@ cp /System/Examples/* /Home; cd /Home
 cc hello.c && ./hello           # a program for the Terminal
 cc Bounce.c && ./Bounce &       # one with a window
 cc Cube.c && ./Cube &           # one that draws in space
+cc Swarm.c && ./Swarm &         # one that calculates there too
 ```
 
 And on the Mac, after `./build.sh`:
@@ -66,7 +67,9 @@ The headers and the library are in `/System/Compiler`, the sources of X51's prog
 
 ### Drawing in space
 
-Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions under their usual names, and `Space.h` makes of what they draw a picture for a window. It is what the WebGL of web pages is made of (`X51/Space`, `X51/Web/Gl.c`), so Facet draws it on Apple's GPU, and where there is none the processor does. Corners and indices have to be in buffers; there are no compute shaders yet.
+Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions under their usual names, and `Space.h` makes of what they draw a picture for a window. It is what the WebGL of web pages is made of (`X51/Space`, `X51/Web/Gl.c`), so Facet draws it on Apple's GPU, and where there is none the processor does. Corners and indices have to be in buffers.
+
+`<GLES3/gl31.h>` adds compute shaders in GLSL ES 3.10, with buffer blocks, shared variables, atomic functions and barriers. They have no images yet. On the Raspberry Pi 5 the processor still runs them.
 
 ## Drivers
 

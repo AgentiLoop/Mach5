@@ -206,30 +206,64 @@ void prepareShader(const Shader *shader, const Word *uniforms, Word *same, Word 
     }
 }
 
-#define TURN_LIMIT 65536            // of one loop
+#define TURN_LIMIT 65536            // of a program that draws; one that calculates may take longer
+#define LONG_TURN_LIMIT (1 << 24)
 
-void runShader(const Shader *shader, const Word *uniforms, Word (*registers)[LANES], TextureLook *look, void *context) {
-    const Step *steps = shader->steps, *step = steps;
-    int turns = 0;
+static uint32_t changed(enum AtomicKind kind, uint32_t old, uint32_t value, uint32_t compared) {
+    switch (kind) {
+    case AtomicAdd: return old + value;
+    case AtomicLeastWhole: return (int32_t)value < (int32_t)old ? value : old;
+    case AtomicMostWhole: return (int32_t)value > (int32_t)old ? value : old;
+    case AtomicLeastUnsigned: return value < old ? value : old;
+    case AtomicMostUnsigned: return value > old ? value : old;
+    case AtomicAnd: return old & value;
+    case AtomicOr: return old | value;
+    case AtomicXor: return old ^ value;
+    case AtomicExchange: return value;
+    default: return old == compared ? value : old;
+    }
+}
+
+int runShaderPart(const Shader *shader, const Word *uniforms, Word (*registers)[LANES], TextureLook *look, void *context, const ShaderMemory *memories, ShaderState *state) {
+    const Step *steps = shader->steps, *step = state && state->step ? state->step : steps;
+    int turns = state && state->step ? state->turns : 0, most = shader->isCompute ? LONG_TURN_LIMIT : TURN_LIMIT;
     for (;; step++) {
         Word *to = registers[step->to];
         const Word *a = registers[step->a], *b = registers[step->b], *c = registers[step->c];
         switch (step->doing) {
-        case DoFinish: return;
+        case DoFinish: return 0;
         case DoIf: case DoWhile: {
             uint32_t any = 0;
             for (int lane = 0; lane < LANES; lane++) any |= a[lane].u;
             if (!any) step = steps + step->extra;
             break;
         }
-        case DoAgain: if (++turns < TURN_LIMIT) step = steps + step->extra; break;
+        case DoAgain: if (++turns < most) step = steps + step->extra; break;
         case DoEnd: case DoLoop: break;
         case DoKeep: for (int lane = 0; lane < LANES; lane++) to[lane].u = (b[lane].u & a[lane].u) | (~b[lane].u & to[lane].u); break;
         case DoUniformAt: for (int lane = 0; lane < LANES; lane++) to[lane].u = uniformAt(uniforms, step, a[lane].i); break;
         case DoTexture: look(context, &shader->textures[step->extra], registers, uniforms); break;
         case DoAcross: for (int lane = 0; lane < LANES; lane += 2) to[lane].f = to[lane + 1].f = a[lane + 1].f - a[lane].f; break;
         case DoDown: for (int lane = 0; lane < LANES; lane += 4) for (int side = 0; side < 2; side++) { float change = a[lane + side + 2].f - a[lane + side].f; to[lane + side].f = to[lane + side + 2].f = change; } break;
+        // What is outside of a memory reads as 0 and stays as it is.
+        case DoLoad: { const ShaderMemory *memory = &memories[step->extra]; for (int lane = 0; lane < LANES; lane++) to[lane].u = a[lane].u < memory->count ? memory->words[a[lane].u] : 0; break; }
+        case DoStore: { const ShaderMemory *memory = &memories[step->extra]; for (int lane = 0; lane < LANES; lane++) if (c[lane].u && a[lane].u < memory->count) memory->words[a[lane].u] = b[lane].u; break; }
+        case DoAtomic: {
+            const ShaderMemory *memory = &memories[step->extra & 255];
+            const Word *compared = registers[step->d];
+            for (int lane = 0; lane < LANES; lane++) {
+                int isDone = c[lane].u && a[lane].u < memory->count;
+                uint32_t *place = isDone ? &memory->words[a[lane].u] : NULL, old = isDone ? *place : 0;
+                if (isDone) *place = changed((enum AtomicKind)(step->extra >> 8), old, b[lane].u, compared[lane].u);
+                to[lane].u = old;
+            }
+            break;
+        }
+        case DoWordCount: for (int lane = 0; lane < LANES; lane++) to[lane].u = memories[step->extra].count; break;
+        case DoBarrier: if (state && !step->extra) { *state = (ShaderState){ step + 1, turns }; return 1; } break;      // lanes that go on together have waited already
         default: doStep((Doing)step->doing, to, a, b, c, LANES); break;
         }
     }
 }
+
+void runShader(const Shader *shader, const Word *uniforms, Word (*registers)[LANES], TextureLook *look, void *context) { runShaderPart(shader, uniforms, registers, look, context, NULL, NULL); }

@@ -11,7 +11,7 @@ final class FacetContext {
     private struct Clear { var color: MTLClearColor?, depth: Double?, stencil: UInt32? }
 
     private let renderer: FacetRenderer
-    private var textures: [UInt32: Texture] = [:], buffers: [UInt32: MTLBuffer] = [:], programs: [UInt32: FacetProgram] = [:]
+    private var textures: [UInt32: Texture] = [:], buffers: [UInt32: MTLBuffer] = [:], programs: [UInt32: FacetProgram] = [:], kernels: [UInt32: FacetKernel] = [:]
     private var nothing: [String: MTLTexture] = [:]     // for textures that are not there
     private var gpu: GPUWork?, pass: MTL4RenderCommandEncoder?, passTargets: Targets?
     private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
@@ -72,7 +72,7 @@ final class FacetContext {
         while place + 8 <= commandBytes {
             let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
             guard size >= 8, place + size <= commandBytes else { break }
-            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetShowLayers.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetTakeBuffer.rawValue || kind == FacetShowLayers.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             if kind == FacetShowCanvas.rawValue, size == MemoryLayout<FacetCanvasCommand>.size, memory.load(fromByteOffset: place + size - 8, as: UInt32.self) == 0 { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             place += size
         }
@@ -89,7 +89,10 @@ final class FacetContext {
         case FacetPutBuffer: return command(FacetBufferCommand.self).map(putBuffer) ?? false
         case FacetForgetBuffer: return command(FacetForgetCommand.self).map { buffers[$0.name] = nil; return true } ?? false
         case FacetMakeProgram: return command(FacetProgramCommand.self).map { programs[$0.name] = FacetProgram($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length)); return programs[$0.name] != nil } ?? false
-        case FacetForgetProgram: return command(FacetForgetCommand.self).map { programs[$0.name] = nil; return true } ?? false
+        case FacetForgetProgram: return command(FacetForgetCommand.self).map { programs[$0.name] = nil; kernels[$0.name] = nil; return true } ?? false
+        case FacetTakeBuffer: return command(FacetTakeBufferCommand.self).map(takeBuffer) ?? false
+        case FacetMakeKernel: return command(FacetKernelCommand.self).map { kernels[$0.name] = FacetKernel($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length), renderer); return kernels[$0.name] != nil } ?? false
+        case FacetCompute: return command(FacetComputeCommand.self).map(compute) ?? false
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
         case FacetDraw: return command(FacetDrawCommand.self).map(draw) ?? false
         case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
@@ -129,6 +132,59 @@ final class FacetContext {
         if command.offset == 0 || buffers[command.name]?.length != Int(command.size) { buffers[command.name] = renderer.device.makeBuffer(length: Int(command.size), options: .storageModeShared) }
         guard let buffer = buffers[command.name] else { return false }
         memcpy(buffer.contents() + Int(command.offset), work.contents() + Int(command.place), count)
+        return true
+    }
+
+    private func takeBuffer(_ command: FacetTakeBufferCommand) -> Bool {
+        let count = Int(command.byteCount)
+        guard let buffer = buffers[command.name], count > 0, Int(command.offset) + count <= buffer.length, isInside(command.place, count, isTaken: true) else { return false }
+        endPass()
+        guard let to = result(command.place, count), let gpu = gpuWork(), let encoder = gpu.compute() else { return false }
+        gpu.use(buffer)
+        if to.buffer !== ram { gpu.use(to.buffer) }
+        encoder.copy(sourceBuffer: buffer, sourceOffset: Int(command.offset), destinationBuffer: to.buffer, destinationOffset: to.offset, size: count)
+        encoder.endEncoding()
+        return true
+    }
+
+    // MARK: Calculating
+
+    private func compute(_ command: FacetComputeCommand) -> Bool {
+        let counts = [command.counts.0, command.counts.1, command.counts.2]
+        guard let kernel = kernels[command.program], counts.allSatisfy({ $0 >= 1 && $0 <= 65535 }), command.uniforms % 4 == 0, command.same % 4 == 0,
+              isInside(command.uniforms, kernel.uniformCount * 4), isInside(command.same, kernel.sameCount * 4) else { return false }
+        endPass()
+        let storages = withUnsafeBytes(of: command.storages) { Array($0.bindMemory(to: FacetStorage.self)) }, textures = withUnsafeBytes(of: command.textures) { Array($0.bindMemory(to: FacetTexture.self)) }
+        var told = counts, memories: [(MTLBuffer, Int)?] = []
+        for storage in storages.prefix(kernel.storageCount) {
+            guard storage.buffer != 0 else { told.append(0); memories.append(nil); continue }
+            guard let buffer = buffers[storage.buffer], storage.offset % 4 == 0, Int(storage.offset) + Int(storage.byteCount) <= buffer.length else { return false }
+            told.append(storage.byteCount / 4); memories.append((buffer, Int(storage.offset)))
+        }
+        var looked: [(index: Int, texture: MTLTexture, sampler: MTLSamplerState)] = []
+        for (index, unit) in kernel.units {
+            applyClears(of: textures[index].name)
+            guard let texture = lookedAt(textures[index], unit), let sampler = renderer.sampler(textures[index], isCompared: unit.isCompared) else { return false }
+            looked.append((index, texture, sampler))
+        }
+        guard let gpu = gpuWork(), let encoder = gpu.compute() else { return false }
+        gpu.keep(kernel.pipeline)
+        encoder.setComputePipelineState(kernel.pipeline)
+        gpu.kernels.setAddress(work.gpuAddress + UInt64(command.uniforms), index: 0)
+        gpu.kernels.setAddress(work.gpuAddress + UInt64(command.same), index: 1)
+        let numbers = gpu.bytes(told, told.count * 4)
+        gpu.kernels.setAddress(numbers, index: 2)
+        for (index, memory) in memories.enumerated() {
+            guard let (buffer, offset) = memory else { gpu.kernels.setAddress(numbers, index: index + 3); continue }     // it has no words, so nobody goes there
+            gpu.use(buffer)
+            gpu.kernels.setAddress(buffer.gpuAddress + UInt64(offset), index: index + 3)
+        }
+        for one in looked {
+            gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture); gpu.keep(one.sampler)
+            gpu.kernels.setTexture(one.texture.gpuResourceID, index: one.index); gpu.kernels.setSamplerState(one.sampler.gpuResourceID, index: one.index)
+        }
+        encoder.dispatchThreadgroups(threadgroupsPerGrid: MTLSize(width: Int(counts[0]), height: Int(counts[1]), depth: Int(counts[2])), threadsPerThreadgroup: kernel.groupSize)
+        encoder.endEncoding()
         return true
     }
 

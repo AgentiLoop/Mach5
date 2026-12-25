@@ -6,7 +6,7 @@
 #include <string.h>
 #include <GLES3/gl3.h>
 #ifdef USES_ANGLE
-void openAngle(int width, int height);
+void openAngle(int width, int height, int isLatest);
 #else
 #include "Space.h"
 // As the screen takes it, with alpha first in memory, whatever the processor.
@@ -181,7 +181,7 @@ static void useAll(void) { drawPlainly(); breakStrips(); useTextures(); useTheRe
 
 int main(void) {
 #ifdef USES_ANGLE
-    openAngle(SIDE, SIDE);
+    openAngle(SIDE, SIDE, 0);
     useAll();
 #else
     glClear(GL_COLOR_BUFFER_BIT); isSo("nothing without a space", (long)glGetError(), 0);

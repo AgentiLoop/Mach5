@@ -24,7 +24,8 @@ enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as Sa
 enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
-    FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas
+    FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
+    FacetTakeBuffer, FacetMakeKernel, FacetCompute
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples; } FacetTextureCommand;
@@ -33,6 +34,8 @@ typedef struct { uint32_t command, wordCount, name; } FacetForgetCommand;
 // 4 or 16 bytes a texel without gaps, all samples of a texel together; stencils come after all of them.
 typedef struct { uint32_t command, wordCount, name, slice, level, firstRow, rowCount, place; } FacetTexelsCommand;
 typedef struct { uint32_t command, wordCount, name, size, offset, byteCount, place; } FacetBufferCommand;     // another size: a new buffer
+
+typedef struct { uint32_t command, wordCount, name, offset, byteCount, place; } FacetTakeBufferCommand;
 
 // One of the two shaders: its Steps are at `steps`, and at `tables` first the pairs of numbers for
 // `spread` (which one of `same`, and its register), then for each number from corner to pixel its
@@ -48,6 +51,14 @@ typedef struct { int32_t unit, shape, kind, isShadow, hasBias, isWhole, place[4]
 // inputs: for each attribute the registers of its four numbers, or -1. flat: a bit for each link
 // that does not go over from corner to corner.
 typedef struct { uint32_t command, wordCount, name; FacetShader shaders[2]; int32_t inputs[FACET_ATTRIBUTES][4]; uint32_t flat[4]; } FacetProgramCommand;
+
+// A program that only calculates; it is given up like another. group to isThere: registers with the number of the group, the place
+// in it, how many groups there are, and all bits; or -1. Its memories are the buffers of a FacetComputeCommand, and after
+// FACET_STORAGES what a group has together, which begins as zeros.
+#define FACET_STORAGES 8
+#define FACET_SHARED_WORDS 8192
+#define FACET_LARGEST_GROUP 1024
+typedef struct { uint32_t command, wordCount, name; FacetShader shader; int32_t group[3], inGroup[3], groupCounts[3], isThere; uint32_t groupSize[3], sharedWords, storageCount; } FacetKernelCommand;
 
 typedef struct { uint32_t name, slice, level; } FacetTarget;    // name 0: none
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
@@ -70,6 +81,9 @@ typedef struct {
     FacetAttribute attributes[FACET_ATTRIBUTES];
     FacetTexture textures[2][FACET_TEXTURES];
 } FacetDrawCommand;
+
+typedef struct { uint32_t buffer, offset, byteCount; } FacetStorage;     // buffer 0: there is none, so nothing can be read or written
+typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]; FacetStorage storages[FACET_STORAGES]; FacetTexture textures[FACET_TEXTURES]; } FacetComputeCommand;
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.

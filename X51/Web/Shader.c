@@ -1,4 +1,4 @@
-// Reads the programs of WebGL (GLSL ES 1.00 and 3.00) and makes steps of them that ShaderRun.c does
+// Reads the programs of WebGL (GLSL ES 1.00 and 3.00), and those that calculate (3.10), and makes steps of them that ShaderRun.c does
 // for many corners or pixels at once.
 //
 // There are no functions and hardly any branches in what is made: every call is written out where
@@ -35,7 +35,7 @@ typedef struct Macro { const char *name; Tokens text; const char **inputs; int i
 
 typedef struct Structure Structure;
 typedef struct { enum BasicKind kind; int rows, columns, count; const Structure *structure; enum SamplerShape shape; enum HolderKind holds; int isShadow; } Type;      // count: of an array, else 0
-typedef struct { const char *name; Type type; int at, turned; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it
+typedef struct { const char *name; Type type; int at, turned, access, isOpen; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it. access: CANNOT_WRITE and CANNOT_READ; isOpen: an array as long as the buffer is
 struct Structure { const char *name; Member *members; int count, size; Structure *next; };
 
 enum TreeKind { TreeNumber, TreeName, TreeCall, TreeIndex, TreeMember, TreeLength, TreeUnary, TreeAfter, TreeBinary, TreeAssign, TreeChoose, TreeComma,
@@ -53,11 +53,11 @@ typedef struct Tree {
     struct Tree *a, *b, *c, *d, *next;
 } Tree;
 
-typedef struct Variable { const char *name; Type type; enum { HeldHere, HeldUniform, HeldInput } held; int at, isFixed; struct Variable *next; } Variable;     // at: its first number in `now`, or its slot
+typedef struct Variable { const char *name; Type type; enum { HeldHere, HeldUniform, HeldInput, HeldMemory } held; int at, isFixed; int memory, packing, turned, access, isOpen; struct Variable *next; } Variable;     // at: its first number in `now`, or its slot
 typedef struct Input { const char *name; Type type; Tree *size; int isIn, isOut; struct Input *next; } Input;
 typedef struct Function { const char *name; Type type; Input *inputs; int inputCount; Tree *body; int isBusy; struct Function *next; } Function;
 
-typedef struct { uint16_t doing; uint8_t isSame, isLive; int a, b, c; int32_t extra; Word constant; int next, entry, uses, last, place; } Value;
+typedef struct { uint16_t doing; uint8_t isSame, isLive; int a, b, c, d; int32_t extra; Word constant; int next, entry, uses, last, place; } Value;
 typedef struct { Doing doing; int value, a, b, around, partner, isLive; } Entry;
 typedef struct { TextureUse use; int place[4], level, slopes[6], offset[3], made[4]; } Look;    // the same with values
 typedef struct { Type type; int *v; } Result;
@@ -94,6 +94,7 @@ static struct {
     Loop *loop;
     int depth, nested, discarded, depthStart, isTurned;       // isTurned: matrices in blocks lie row by row, if nothing else is said
     int zero, one, yes;             // values: 0, 1.0, and true
+    int isLatest, memoryPacking, isMemoryTurned;    // isLatest: 3.10; the others: of buffer blocks, if nothing else is said
 } make;
 
 static void *take(size_t size) { return takeFromPool(&make.words, size); }
@@ -448,6 +449,14 @@ static int valueLike(Value value) {
     return made;
 }
 
+// What reads or changes memory: never the same as what was done before, and in its order.
+static int addDone(Doing doing, int a, int b, int c, int d, int32_t extra) {
+    int made = addValue((Value){ .doing = (uint16_t)doing, .a = a, .b = b, .c = c, .d = d, .extra = extra });
+    if (make.problem) return 0;
+    make.values[made].entry = addEntry((Entry){ .doing = doing, .value = made });
+    return made;
+}
+
 static int constant(uint32_t bits) { return valueLike((Value){ .doing = DoConstant, .isSame = 1, .constant.u = bits }); }
 static int constantFloat(double number) { Word word; word.f = (float)number; return constant(word.u); }
 static int constantWhole(int32_t number) { return constant((uint32_t)number); }
@@ -537,7 +546,7 @@ static int *copyNow(void) { int *copy = malloc((size_t)(make.nowCount + 1) * siz
 static void forgetValues(int from) {
     for (int index = make.valueCount - 1; index >= from; index--) {
         Value *value = &make.values[index];
-        if (value->isSame || value->doing == DoHeld || value->doing == DoTexture || value->doing == DoInput) continue;
+        if (value->isSame || value->doing == DoHeld || value->doing == DoTexture || value->doing == DoInput || value->doing > DoFinish) continue;
         int *bucket = &make.buckets[1][bucketOf(value)];
         while (*bucket >= 0 && *bucket != index) bucket = &make.values[*bucket].next;       // an input may be in front, which stays known
         if (*bucket == index) *bucket = value->next;
@@ -595,6 +604,9 @@ static Tree *readAssignment(void);
 
 static Function *functionNamed(const char *name) { for (Function *function = make.functions; function; function = function->next) if (function->name == name) return function; return NULL; }
 
+static int isBarrier(const char *name) { return isAmong(name, "barrier memoryBarrier memoryBarrierBuffer memoryBarrierShared memoryBarrierImage memoryBarrierAtomicCounter groupMemoryBarrier"); }
+static int isMemoryCall(const char *name) { return make.isLatest && (isBarrier(name) || isAmong(name, "atomicAdd atomicMin atomicMax atomicAnd atomicOr atomicXor atomicExchange atomicCompSwap")) && !functionNamed(name); }
+
 static Tree *readFirst(void) {
     const Token *word = token();
     Type type;
@@ -614,7 +626,7 @@ static Tree *readFirst(void) {
     if (isMark('(') || (isMark('[') && typeNamed(word->text, &type) && !variableNamed(word->text))) {
         made->kind = TreeCall;
         if (typeNamed(word->text, &type)) { made->isType = 1; made->type = type; }
-        else made->hasEffect = functionNamed(word->text) != NULL;
+        else made->hasEffect = functionNamed(word->text) != NULL || isMemoryCall(word->text);
         if (skipMark('[')) { made->isArray = 1; if (!isMark(']')) made->d = readExpression(); need(']'); }
         need('(');
         if (isWord("void") && tokenAfter(1)->mark == ')') next();
@@ -689,15 +701,25 @@ static Tree *readAssignment(void) {
 }
 static Tree *readExpression(void) { Tree *left = readAssignment(); while (skipMark(',')) left = tree(TreeComma, left, readAssignment()); return left; }
 
-typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location, turned; } Manner;     // turned: as of a member
+typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location, turned, isBuffer, isShared, access, packing, binding, size[3]; } Manner;     // turned: as of a member; packing: -1 if nothing is said, like binding; size: of a group, 0 where nothing is said
+#define CANNOT_WRITE 1
+#define CANNOT_READ 2
+enum { Packed140, Packed430, PackedTight };      // how things lie in memory
 static Manner readManner(void) {
-    Manner manner = { .location = -1, .turned = -1 };
+    Manner manner = { .location = -1, .turned = -1, .packing = -1, .binding = -1 };
     while (token()->kind == WordName && !make.problem) {
         const char *word = token()->text;
         if (strcmp(word, "layout") == 0) {
             next();
             need('(');
-            while (!isMark(')') && !make.problem) { const char *name = needName(); if (skipMark('=')) { if (strcmp(name, "location") == 0) manner.location = (int)token()->number; next(); } else if (strcmp(name, "row_major") == 0) manner.turned = 1; else if (strcmp(name, "column_major") == 0) manner.turned = 0; skipMark(','); }
+            while (!isMark(')') && !make.problem) { const char *name = needName(); if (skipMark('=')) {
+                int value = (int)token()->number;
+                if (token()->kind != WordWhole && token()->kind != WordUnsigned) fail("a number is wanted here", token()->text);
+                if (strcmp(name, "location") == 0) manner.location = value;
+                else if (strcmp(name, "binding") == 0) manner.binding = value;
+                else if (strncmp(name, "local_size_", 11) == 0 && name[11] >= 'x' && name[11] <= 'z') { if (value < 1 || value > GROUP_LARGEST) fail("a group cannot have this size", name); else manner.size[name[11] - 'x'] = value; }
+                next();
+            } else if (strcmp(name, "std140") == 0) manner.packing = Packed140; else if (strcmp(name, "std430") == 0) manner.packing = Packed430; else if (strcmp(name, "row_major") == 0) manner.turned = 1; else if (strcmp(name, "column_major") == 0) manner.turned = 0; skipMark(','); }
             need(')');
             continue;
         }
@@ -708,6 +730,11 @@ static Manner readManner(void) {
         else if (strcmp(word, "inout") == 0) manner.isIn = manner.isOut = 1;
         else if (strcmp(word, "varying") == 0) { if (make.shader->isFragment) manner.isIn = 1; else manner.isOut = 1; }
         else if (strcmp(word, "flat") == 0) manner.isFlat = 1;
+        else if (make.isLatest && strcmp(word, "buffer") == 0) manner.isBuffer = 1;
+        else if (make.isLatest && strcmp(word, "shared") == 0) manner.isShared = 1;
+        else if (make.isLatest && strcmp(word, "readonly") == 0) manner.access |= CANNOT_WRITE;
+        else if (make.isLatest && strcmp(word, "writeonly") == 0) manner.access |= CANNOT_READ;
+        else if (make.isLatest && isAmong(word, "coherent volatile restrict")) {}
         else if (!isAmong(word, "highp mediump lowp smooth centroid invariant")) break;
         next();
     }
@@ -718,19 +745,22 @@ static int constantOf(Tree *size);
 static int isTypeNext(void) { Type type; return token()->kind == WordName && (isAmong(token()->text, "const highp mediump lowp struct") || (typeNamed(token()->text, &type) && tokenAfter(1)->mark != '(' && !(tokenAfter(1)->mark == '[' && variableNamed(token()->text)))); }
 
 static Type readType(void);
-static const Structure *readMembers(const char *name) {
+static const Structure *readMembers(const char *name, int isMemory) {
     Structure *structure = take(sizeof *structure);
     structure->name = name;
     need('{');
     while (!isMark('}') && !make.problem) {
-        int turned = readManner().turned;
+        Manner manner = readManner();
         Type type = readType();
         do {
             Type own = type;
             const char *member = needName();
-            if (skipMark('[')) { own.count = constantOf(readExpression()); need(']'); }
+            if (structure->count && structure->members[structure->count - 1].isOpen) fail("only the last one can be an array without a size", member);
+            if (skipMark('[')) { if (isMark(']')) own.count = -1; else own.count = constantOf(readExpression()); need(']'); }
+            int isOpen = own.count < 0;
+            if (isOpen) { own.count = 1; if (!isMemory) fail("an array needs a size", member); }
             structure->members = growList(structure->members, structure->count, sizeof *structure->members);
-            structure->members[structure->count++] = (Member){ member, own, structure->size, turned };
+            structure->members[structure->count++] = (Member){ member, own, structure->size, manner.turned, manner.access, isOpen };
             structure->size += sizeOf(own);
             if (structure->size > SIZE_LIMIT) fail("a structure is too large", name);
         } while (skipMark(','));
@@ -745,7 +775,7 @@ static Type readType(void) {
     Type type = floatType;
     if (skipWord("struct")) {
         const char *name = isMark('{') ? "" : needName();
-        Structure *structure = (Structure *)readMembers(name);
+        Structure *structure = (Structure *)readMembers(name, 0);
         structure->next = make.structures;
         make.structures = structure;
         return (Type){ .kind = KindStruct, .structure = structure };
@@ -858,7 +888,8 @@ static Tree *readStatementIn(void) {
 // MARK: - Places
 
 #define UNKNOWNS 3
-typedef struct { const Variable *variable; Type type; int *parts; int unknownCount; struct { int value, step, count; } unknown[UNKNOWNS]; } Place;     // parts: which numbers of the variable it is, if all that is only known later were 0
+typedef struct { const Variable *variable; Type type; int *parts; int unknownCount; struct { int value, step, count; } unknown[UNKNOWNS]; int base, turned, access, isOpen; } Place;     // parts: which numbers of the variable it is, if all that is only known later were 0.
+// In memory: `base` is the value of the word where it begins, and parts, once they are wanted, are the words from there on; turned to isOpen as of a member
 
 static Result evaluate(Tree *tree);
 static int single(Tree *tree) { Result result = evaluate(tree); if (!isPlain(result.type) || sizeOf(result.type) != 1) { fail("one number is wanted", tree->name); return make.zero; } return result.v[0]; }
@@ -894,11 +925,41 @@ static int partOf(Type type, Type *part, int *count) {
     return 1;
 }
 
+static int roundedUp(int value, int to);
+static int alignmentIn(Type type, int isTurned, int packing);
+static int lengthIn(Type type, int isTurned, int packing);
+static int strideIn(Type one, int isTurned, int packing);
+static void layWords(Type type, int isTurned, int packing, int at, int **to);
+
+static void layParts(Place *place) {
+    if (place->parts) return;
+    int *to = place->parts = take((size_t)sizeOf(place->type) * sizeof(int) + 1);
+    layWords(place->type, place->turned, place->variable->packing, 0, &to);
+}
+static int shiftedBy(int base, int value, int words) { return apply(DoAddWhole, base, apply(DoMultiplyWhole, value, constantWhole(words))); }
+// A member of something in memory. 0: it has none of that name.
+static int findMember(Place *place, const char *name) {
+    int packing = place->variable->packing, at = 0;
+    if (place->type.kind != KindStruct || place->type.count) return 0;
+    for (int index = 0; index < place->type.structure->count; index++) {
+        const Member *member = &place->type.structure->members[index];
+        int turned = member->turned < 0 ? place->turned : member->turned;
+        at = roundedUp(at, alignmentIn(member->type, turned, packing));
+        if (member->name != name) { at += lengthIn(member->type, turned, packing); continue; }
+        place->base = apply(DoAddWhole, place->base, constantWhole(at / 4));
+        place->type = member->type; place->turned = turned; place->isOpen = member->isOpen;
+        place->access |= member->access;
+        return 1;
+    }
+    return 0;
+}
+
 static int findPlace(Tree *tree, Place *place) { // 0: it is not a variable or a part of one
     make.line = tree->line;
     if (tree->kind == TreeName) {
         const Variable *variable = variableNamed(tree->name);
         if (!variable) { fail("undeclared identifier", tree->name); return 0; }
+        if (variable->held == HeldMemory) { *place = (Place){ .variable = variable, .type = variable->type, .base = constantWhole(variable->at), .turned = variable->turned, .access = variable->access, .isOpen = variable->isOpen }; return 1; }
         int size = sizeOf(variable->type);
         *place = (Place){ .variable = variable, .type = variable->type, .parts = take((size_t)size * sizeof(int) + 1) };
         for (int index = 0; index < size; index++) place->parts[index] = index;
@@ -907,9 +968,10 @@ static int findPlace(Tree *tree, Place *place) { // 0: it is not a variable or a
     if (tree->kind == TreeMember) {
         int places[4];
         if (!findPlace(tree->a, place)) return 0;
-        const Member *member = memberNamed(place->type, tree->name);
+        if (place->variable->held == HeldMemory) { if (findMember(place, tree->name)) return 1; if (isPlain(place->type)) layParts(place); }
+        const Member *member = place->parts ? memberNamed(place->type, tree->name) : NULL;
         if (member) { place->type = member->type; place->parts += member->at; return 1; }
-        int count = swizzle(place->type, tree->name, places);
+        int count = place->parts ? swizzle(place->type, tree->name, places) : 0;
         if (!count) { fail("no such field", tree->name); return 0; }
         int *parts = take((size_t)count * sizeof *parts);
         for (int index = 0; index < count; index++) parts[index] = place->parts[places[index]];
@@ -924,12 +986,20 @@ static int findPlace(Tree *tree, Place *place) { // 0: it is not a variable or a
         if (!partOf(place->type, &part, &count)) { fail("it has no parts with numbers", tree->a->name); return 0; }
         int value = single(tree->b), size = sizeOf(part);
         if (make.problem) return 0;
+        if (place->variable->held == HeldMemory && place->type.count) { // the memory's end is the only one it has
+            place->base = shiftedBy(place->base, value, strideIn(part, place->turned, place->variable->packing) / 4);
+            place->type = part;
+            place->isOpen = 0;
+            return 1;
+        }
+        if (place->variable->held == HeldMemory) layParts(place);
         if (isConstant(value)) {
             int index = make.values[value].constant.i;
             place->parts += (index < 0 ? 0 : index >= count ? count - 1 : index) * size;
         } else {
             int step = place->parts[size < sizeOf(place->type) ? size : 0] - place->parts[0];
             for (int index = 1; index < count; index++) if (place->parts[index * size] - place->parts[0] != index * step) { fail("the index has to be constant here", tree->a->name); return 0; }
+            if (place->variable->held == HeldMemory) { place->base = shiftedBy(place->base, value, step); place->type = part; return 1; }
             if (place->unknownCount == UNKNOWNS) { fail("too many indices", tree->a->name); return 0; }
             place->unknown[place->unknownCount].value = value;
             place->unknown[place->unknownCount].step = step;
@@ -968,8 +1038,17 @@ static int unknownPlaces(const Place *place, int **shifts, int **conditions) {
     return all;
 }
 
-static Result readPlace(const Place *place) {
+static Result readPlace(Place *place) {
     Result result = resultOf(place->type);
+    if (place->variable->held == HeldMemory) {
+        if (place->isOpen || place->access & CANNOT_READ) { fail(place->isOpen ? "an array without a size can only be used one by one" : "it is writeonly", place->variable->name); return result; }
+        layParts(place);
+        for (int index = 0; index < sizeOf(place->type) && !make.problem; index++) {
+            result.v[index] = addDone(DoLoad, apply(DoAddWhole, place->base, constantWhole(place->parts[index])), make.zero, make.zero, make.zero, place->variable->memory);
+            if (kindAt(place->type, index) == KindTruth) result.v[index] = apply(DoDifferentWhole, result.v[index], make.zero);
+        }
+        return result;
+    }
     int size = sizeOf(place->type), *shifts, *conditions;
     if (!place->unknownCount) { for (int index = 0; index < size; index++) result.v[index] = readNumber(place->variable, place->parts[index]); return result; }
     if (place->type.kind == KindSampler) { fail("the index of a sampler has to be constant", place->variable->name); return result; }
@@ -995,13 +1074,21 @@ static Result readPlace(const Place *place) {
     return result;
 }
 
-static void writePlace(const Place *place, Result from) {
+static void noteWritten(const Place *place) { if (place->variable->memory < SHADER_STORAGES) make.shader->storages[place->variable->memory].isWritten = 1; }
+static void writePlace(Place *place, Result from) {
     int size = sizeOf(place->type), *shifts, *conditions;
     if (make.problem) return;
-    if (place->variable->held != HeldHere || place->variable->isFixed) { fail("l-value required, it can't be modified", place->variable->name); return; }
+    if (place->variable->held == HeldMemory && (place->isOpen || place->access & CANNOT_WRITE)) { fail(place->isOpen ? "an array without a size can only be used one by one" : "it is readonly", place->variable->name); return; }
+    if ((place->variable->held != HeldHere && place->variable->held != HeldMemory) || place->variable->isFixed) { fail("l-value required, it can't be modified", place->variable->name); return; }
     if (sizeOf(from.type) != size || from.type.kind != place->type.kind || from.type.structure != place->type.structure) {
         if (sizeOf(from.type) == size && isPlain(from.type) && isPlain(place->type) && from.type.kind == KindWhole && place->type.kind == KindFloat) for (int index = 0; index < size; index++) from.v[index] = converted(from.v[index], KindWhole, KindFloat);
         else { fail("cannot convert between these types", place->variable->name); return; }
+    }
+    if (place->variable->held == HeldMemory) {
+        layParts(place);
+        noteWritten(place);
+        for (int index = 0; index < size && !make.problem; index++) addDone(DoStore, apply(DoAddWhole, place->base, constantWhole(place->parts[index])), kindAt(place->type, index) == KindTruth ? apply(DoAnd, from.v[index], constant(1)) : from.v[index], make.active, make.zero, place->variable->memory);
+        return;
     }
     if (!place->unknownCount) { for (int index = 0; index < size; index++) make.now[place->variable->at + place->parts[index]] = from.v[index]; return; }
     int all = unknownPlaces(place, &shifts, &conditions);
@@ -1160,6 +1247,50 @@ static Result lookUp(const char *name, const Result *in, int count) {
     return result;
 }
 
+// What 3.10 has besides, made of what there was before.
+static int swapped(int value, uint32_t mask, int by) { return apply(DoOr, apply(DoAnd, apply(DoRightUnsigned, value, constantWhole(by)), constant(mask)), apply(DoLeft, apply(DoAnd, value, constant(mask)), constantWhole(by))); }
+static int countBits(int value) {
+    int half = apply(DoSubtractWhole, value, apply(DoAnd, apply(DoRightUnsigned, value, constant(1)), constant(0x55555555)));
+    int four = apply(DoAddWhole, apply(DoAnd, half, constant(0x33333333)), apply(DoAnd, apply(DoRightUnsigned, half, constant(2)), constant(0x33333333)));
+    int eight = apply(DoAnd, apply(DoAddWhole, four, apply(DoRightUnsigned, four, constant(4))), constant(0x0F0F0F0F));
+    return apply(DoRightUnsigned, apply(DoMultiplyWhole, eight, constant(0x01010101)), constant(24));
+}
+static Result callBits(const char *name, const Result *in, int count) {
+    int size = sizeOf(in[0].type), isSigned = in[0].type.kind == KindWhole, isWhole = isSigned || in[0].type.kind == KindUnsigned;
+    Result result = resultOf(in[0].type);
+    if (strcmp(name, "ldexp") == 0 && count == 2 && !isWhole && in[1].type.kind == KindWhole && sizeOf(in[1].type) == size) { for (int part = 0; part < size; part++) result.v[part] = apply(DoMultiply, in[0].v[part], apply1(DoExponential2, apply1(DoFromWhole, in[1].v[part]))); return result; }
+    if (strstr(name, "4x8")) {
+        int hasSign = strstr(name, "Snorm") != NULL, isPacked = name[0] == 'p';
+        double most = hasSign ? 127 : 255;
+        if (count != 1 || (isPacked ? in[0].type.kind != KindFloat || size != 4 : in[0].type.kind != KindUnsigned || size != 1)) { fail("no matching overloaded function found", name); return nothing(); }
+        result = resultOf(isPacked ? vectorOf(KindUnsigned, 1) : vectorOf(KindFloat, 4));
+        for (int part = 0; part < 4; part++) {
+            if (isPacked) result.v[0] = apply(DoOr, result.v[0], apply(DoLeft, apply(DoAnd, apply1(DoToWhole, apply1(DoRound, apply(DoMultiply, apply(DoLeast, apply(DoMost, in[0].v[part], constantFloat(hasSign ? -1 : 0)), make.one), constantFloat(most)))), constant(255)), constantWhole(part * 8)));
+            else result.v[part] = apply(DoMost, apply(DoMultiply, apply1(DoFromWhole, hasSign ? apply(DoRightWhole, apply(DoLeft, in[0].v[0], constantWhole(24 - part * 8)), constant(24)) : apply(DoAnd, apply(DoRightUnsigned, in[0].v[0], constantWhole(part * 8)), constant(255))), constantFloat(1 / most)), constantFloat(-1));
+        }
+        return result;
+    }
+    int isExtract = strcmp(name, "bitfieldExtract") == 0, isInsert = strcmp(name, "bitfieldInsert") == 0, wanted = isExtract ? 3 : isInsert ? 4 : 1, isLow = strcmp(name, "findLSB") == 0, isHigh = strcmp(name, "findMSB") == 0;
+    if (!isWhole || count != wanted || (isInsert && !isSameType(in[0].type, in[1].type)) || (wanted > 1 && (sizeOf(in[count - 1].type) != 1 || sizeOf(in[count - 2].type) != 1 || in[count - 1].type.kind != KindWhole || in[count - 2].type.kind != KindWhole))) { fail("no matching overloaded function found", name); return nothing(); }
+    if (isLow || isHigh || strcmp(name, "bitCount") == 0) result.type.kind = KindWhole;
+    for (int part = 0; part < size; part++) {
+        int value = in[0].v[part];
+        if (wanted > 1) {
+            int offset = in[count - 2].v[0], bits = in[count - 1].v[0], all = constantWhole(32);
+            if (isExtract) { int moved = apply(DoLeft, value, apply(DoSubtractWhole, apply(DoSubtractWhole, all, bits), offset)); result.v[part] = choose(apply(DoEqualWhole, bits, make.zero), make.zero, apply(isSigned ? DoRightWhole : DoRightUnsigned, moved, apply(DoSubtractWhole, all, bits))); continue; }
+            int mask = choose(apply(DoEqualWhole, bits, all), make.yes, apply(DoLeft, apply(DoSubtractWhole, apply(DoLeft, constant(1), bits), constant(1)), offset));
+            result.v[part] = apply(DoOr, apply(DoAnd, mask, apply(DoLeft, in[1].v[part], offset)), apply(DoAnd, isNot(mask), value));
+        } else if (isLow) result.v[part] = choose(apply(DoEqualWhole, value, make.zero), make.yes, countBits(apply(DoSubtractWhole, apply(DoAnd, value, apply1(DoNegateWhole, value)), constant(1))));
+        else if (isHigh) {
+            if (isSigned) value = apply(DoXor, value, apply(DoRightWhole, value, constant(31)));
+            for (int by = 1; by < 32; by *= 2) value = apply(DoOr, value, apply(DoRightUnsigned, value, constantWhole(by)));
+            result.v[part] = apply(DoSubtractWhole, countBits(value), constant(1));
+        } else if (name[0] == 'b' && name[3] == 'C') result.v[part] = countBits(value);
+        else { value = swapped(swapped(swapped(value, 0x55555555, 1), 0x33333333, 2), 0x0F0F0F0F, 4); result.v[part] = apply(DoOr, apply(DoRightUnsigned, swapped(value, 0x00FF00FF, 8), constant(16)), apply(DoLeft, swapped(value, 0x00FF00FF, 8), constant(16))); }
+    }
+    return result;
+}
+
 static int mixed(int a, int b, int share) { return apply(DoAdd, a, apply(DoMultiply, share, apply(DoSubtract, b, a))); }
 
 static Result callUsual(const char *name, Result *in, int count) {
@@ -1187,6 +1318,7 @@ static Result callUsual(const char *name, Result *in, int count) {
         Result result = resultOf(in[0].type);
         if (isAmong(each[index].name, "lessThan lessThanEqual equal notEqual isnan isinf")) result.type.kind = KindTruth;
         if (doing == DoAcross || doing == DoDown) make.shader->hasSlopes = 1;
+        if ((doing == DoAcross || doing == DoDown) && make.shader->isCompute) { fail("there are no neighbours here", name); return nothing(); }
         for (int part = 0; part < size; part++) {
             int a = in[0].v[part];
             if (doing == DoAcross || doing == DoDown) result.v[part] = make.values[a].isSame ? make.zero : valueLike((Value){ .doing = (uint16_t)doing, .a = a });
@@ -1265,6 +1397,7 @@ static Result callUsual(const char *name, Result *in, int count) {
         }
         return result;
     }
+    if (make.isLatest && isAmong(name, "bitCount findLSB findMSB bitfieldReverse bitfieldExtract bitfieldInsert packUnorm4x8 packSnorm4x8 unpackUnorm4x8 unpackSnorm4x8 ldexp")) return callBits(name, in, count);
     fail("no matching overloaded function found", name);
     return nothing();
 }
@@ -1273,11 +1406,42 @@ static Result callUsual(const char *name, Result *in, int count) {
 
 static void doList(Tree *statement);
 
+// What waits for others, or changes a number of memory in one step.
+static Result callMemory(Tree *tree) {
+    static const struct { const char *name; enum AtomicKind forWhole, forUnsigned; } kinds[] = { { "atomicAdd", AtomicAdd, AtomicAdd }, { "atomicMin", AtomicLeastWhole, AtomicLeastUnsigned }, { "atomicMax", AtomicMostWhole, AtomicMostUnsigned }, { "atomicAnd", AtomicAnd, AtomicAnd },
+        { "atomicOr", AtomicOr, AtomicOr }, { "atomicXor", AtomicXor, AtomicXor }, { "atomicExchange", AtomicExchange, AtomicExchange }, { "atomicCompSwap", AtomicSwapIf, AtomicSwapIf } };
+    Result result = resultOf(voidType);
+    make.line = tree->line;
+    if (isBarrier(tree->name)) {
+        if (tree->a || !make.shader->isCompute) { fail("no matching overloaded function found", tree->name); return result; }
+        addDone(DoBarrier, make.zero, make.zero, make.zero, make.zero, strcmp(tree->name, "barrier") != 0);
+        return result;
+    }
+    Place place;
+    int count = 0, values[2] = { make.zero, make.zero }, which = 0;
+    while (strcmp(kinds[which].name, tree->name) != 0) which++;
+    if (!tree->a || !findPlace(tree->a, &place) || place.variable->held != HeldMemory) { fail("it needs something in a buffer or of a group", tree->name); return nothing(); }
+    if (!isPlain(place.type) || sizeOf(place.type) != 1 || (place.type.kind != KindWhole && place.type.kind != KindUnsigned) || place.access) { fail("no matching overloaded function found", tree->name); return nothing(); }
+    for (Tree *value = tree->a->next; value; value = value->next, count++) {
+        Result own = evaluate(value);
+        if (count == 2 || !isSameType(own.type, place.type)) { fail("no matching overloaded function found", tree->name); return nothing(); }
+        values[count] = own.v[0];
+    }
+    enum AtomicKind kind = place.type.kind == KindWhole ? kinds[which].forWhole : kinds[which].forUnsigned;
+    if (count != 1 + (kind == AtomicSwapIf)) { fail("no matching overloaded function found", tree->name); return nothing(); }
+    layParts(&place);
+    noteWritten(&place);
+    result = resultOf(place.type);
+    result.v[0] = addDone(DoAtomic, apply(DoAddWhole, place.base, constantWhole(place.parts[0])), values[count - 1], make.active, count == 2 ? values[0] : make.zero, place.variable->memory | (int32_t)kind << 8);
+    return result;
+}
+
 static Result call(Tree *tree) {
     Result in[32];
     Tree *given[32];
     int count = 0;
     if (tree->isType) return construct(tree);
+    if (isMemoryCall(tree->name)) return callMemory(tree);
     for (Tree *value = tree->a; value && !make.problem; value = value->next) { if (count == 32) { fail("too many inputs", tree->name); break; } given[count] = value; in[count++] = evaluate(value); }
     if (make.problem) return nothing();
     int isKnown = 0;
@@ -1372,7 +1536,24 @@ static Result evaluate(Tree *tree) {
         make.nowCount -= sizeOf(whole.type);
         return result;
     }
-    case TreeLength: { result = resultOf(wholeType); Result whole = evaluate(tree->a); if (!whole.type.count) fail("only arrays have a length", tree->name); result.v[0] = constantWhole(whole.type.count); return result; }
+    case TreeLength: {
+        const Tree *root = tree->a;
+        while (root->kind == TreeMember || root->kind == TreeIndex) root = root->a;
+        const Variable *variable = root->kind == TreeName ? variableNamed(root->name) : NULL;
+        if (variable && variable->held == HeldMemory) { // without reading it
+            Place place;
+            result = resultOf(wholeType);
+            if (!findPlace(tree->a, &place)) return result;
+            if (!place.type.count) fail("only arrays have a length", tree->name);
+            result.v[0] = constantWhole(place.type.count);
+            if (!place.isOpen) return result;
+            Type one = place.type;
+            one.count = 0;
+            int left = apply(DoMostWhole, apply(DoSubtractWhole, addDone(DoWordCount, make.zero, make.zero, make.zero, make.zero, variable->memory), place.base), make.zero);
+            result.v[0] = apply(DoDivideWhole, left, constantWhole(strideIn(one, place.turned, variable->packing) / 4));
+            return result;
+        }
+        result = resultOf(wholeType); Result whole = evaluate(tree->a); if (!whole.type.count) fail("only arrays have a length", tree->name); result.v[0] = constantWhole(whole.type.count); return result; }
     case TreeUnary: {
         if (tree->mark > 255) {
             Place place;
@@ -1689,7 +1870,7 @@ static void doStatement(Tree *statement) {
         make.now[loop->continued] = make.yes;
         break;
     }
-    case TreeDiscard: make.now[make.discarded] = apply(DoOr, make.now[make.discarded], make.active); break;
+    case TreeDiscard: if (make.shader->isCompute) { fail("there is no pixel here", "discard"); return; } make.now[make.discarded] = apply(DoOr, make.now[make.discarded], make.active); break;
     default: fail("syntax error", statement->name); break;
     }
 }
@@ -1699,7 +1880,7 @@ static void doStatement(Tree *statement) {
 static ShaderField *addField(ShaderField **list, const char *name, Type type, int slot, int location, int block, int offset, int stride, int isTurned) {
     ShaderField *field = takeFromPool(make.pool, sizeof *field);
     *field = (ShaderField){ .name = copyToPool(make.pool, name, strlen(name)), .kind = type.kind, .rows = type.kind == KindSampler ? 1 : type.rows, .columns = type.kind == KindSampler ? 1 : type.columns, .count = type.count ? type.count : 1, .isArray = type.count > 0, .shape = type.shape, .holds = type.holds, .isShadow = type.isShadow,
-                            .slot = slot, .location = location, .block = block, .offset = offset, .stride = stride, .isTurned = isTurned };
+                            .slot = slot, .binding = -1, .location = location, .block = block, .offset = offset, .stride = stride, .isTurned = isTurned };
     while (*list) list = &(*list)->next;
     return *list = field;
 }
@@ -1714,6 +1895,37 @@ static int lengthInBlock(Type type, int isTurned) {
     if (type.count) { Type one = type; one.count = 0; return type.count * roundedUp(lengthInBlock(one, isTurned), 16); }
     if (type.kind == KindStruct) { int at = 0; for (int index = 0; index < type.structure->count; index++) { const Member *member = &type.structure->members[index]; at = roundedUp(at, alignmentOf(member->type)) + lengthInBlock(member->type, member->turned < 0 ? isTurned : member->turned); } return roundedUp(at, 16); }
     return type.columns > 1 ? (isTurned ? type.rows : type.columns) * 16 : type.rows * 4;
+}
+
+// The same for the other ways: in std430 lists and structures are no wider than they have to be, and what a group has together lies word by word.
+static int stepIn(Type type, int isTurned, int packing) { int size = isTurned ? type.columns : type.rows; return packing == Packed140 || (packing == Packed430 && size > 2) ? 16 : size * 4; }     // from one column to the next, or row
+static int alignmentIn(Type type, int isTurned, int packing) {
+    if (packing == Packed140) return alignmentOf(type);
+    if (packing == PackedTight) return 4;
+    if (type.kind == KindStruct) { int most = 4; for (int index = 0; index < type.structure->count; index++) { const Member *member = &type.structure->members[index]; int own = alignmentIn(member->type, member->turned < 0 ? isTurned : member->turned, packing); if (own > most) most = own; } return most; }
+    return type.columns > 1 ? stepIn(type, isTurned, packing) : type.rows > 2 ? 16 : type.rows * 4;
+}
+static int lengthIn(Type type, int isTurned, int packing) {
+    if (packing == Packed140) return lengthInBlock(type, isTurned);
+    if (type.count) { Type one = type; one.count = 0; return type.count * strideIn(one, isTurned, packing); }
+    if (type.kind == KindStruct) { int at = 0; for (int index = 0; index < type.structure->count; index++) { const Member *member = &type.structure->members[index]; int own = member->turned < 0 ? isTurned : member->turned; at = roundedUp(at, alignmentIn(member->type, own, packing)) + lengthIn(member->type, own, packing); } return roundedUp(at, alignmentIn(type, isTurned, packing)); }
+    return type.columns > 1 ? (isTurned ? type.rows : type.columns) * stepIn(type, isTurned, packing) : type.rows * 4;
+}
+static int strideIn(Type one, int isTurned, int packing) { return roundedUp(lengthIn(one, isTurned, packing), packing == Packed140 ? 16 : alignmentIn(one, isTurned, packing)); }
+static void layWords(Type type, int isTurned, int packing, int at, int **to) { // each number of it in its order
+    if (type.count) { Type one = type; one.count = 0; int stride = strideIn(one, isTurned, packing); for (int index = 0; index < type.count; index++) layWords(one, isTurned, packing, at + index * stride, to); return; }
+    if (type.kind == KindStruct) {
+        for (int index = 0; index < type.structure->count; index++) {
+            const Member *member = &type.structure->members[index];
+            int own = member->turned < 0 ? isTurned : member->turned;
+            at = roundedUp(at, alignmentIn(member->type, own, packing));
+            layWords(member->type, own, packing, at, to);
+            at += lengthIn(member->type, own, packing);
+        }
+        return;
+    }
+    int step = type.columns > 1 ? stepIn(type, isTurned, packing) : 0;
+    for (int column = 0; column < type.columns; column++) for (int row = 0; row < type.rows; row++) *(*to)++ = (at + (isTurned && step ? row * step + column * 4 : column * step + row * 4)) / 4;
 }
 
 // The names pages know the parts of a uniform by.
@@ -1741,12 +1953,42 @@ static Variable *addOutside(const char *name, Type type, int held, int at) {
     return make.variables = variable;
 }
 
-static void readBlockOfUniforms(int isTurned) {
+static void addInMemory(const char *name, Type type, int memory, int at, int packing, int turned, int access, int isOpen) {
+    Variable *variable = addOutside(name, type, HeldMemory, at);
+    variable->memory = memory; variable->packing = packing; variable->turned = turned; variable->access = access; variable->isOpen = isOpen;
+}
+
+static void readBlockOfMemory(const Manner *manner) {
+    Shader *shader = make.shader;
+    const char *title = needName(), *name = NULL;
+    int packing = manner->packing < 0 ? make.memoryPacking : manner->packing, isTurned = manner->turned < 0 ? make.isMemoryTurned : manner->turned, at = 0, memory = shader->storageCount;
+    Structure *structure = (Structure *)readMembers(title, 1);
+    structure->name = "";
+    structure->next = make.structures;
+    make.structures = structure;
+    if (make.problem) return;
+    if (token()->kind == WordName) name = needName();
+    if (isMark('[')) { fail("lists of buffer blocks are not known", title); return; }
+    need(';');
+    if (!shader->isCompute) { fail("only a compute shader can have buffer blocks here", title); return; }
+    if (memory == SHADER_STORAGES) { fail("too many buffer blocks", title); return; }
+    if (name) addInMemory(name, (Type){ .kind = KindStruct, .structure = structure }, memory, 0, packing, isTurned, manner->access, 0);
+    for (int index = 0; index < structure->count; index++) {
+        const Member *member = &structure->members[index];
+        int own = member->turned < 0 ? isTurned : member->turned;
+        at = roundedUp(at, alignmentIn(member->type, own, packing));
+        if (!name) addInMemory(member->name, member->type, memory, at / 4, packing, own, manner->access | member->access, member->isOpen);
+        at += lengthIn(member->type, own, packing);
+    }
+    shader->storages[shader->storageCount++] = (ShaderStorage){ .name = copyToPool(make.pool, title, strlen(title)), .binding = manner->binding < 0 ? 0 : manner->binding, .size = at };
+}
+
+static void readBlockOfUniforms(int isTurned, int binding) {
     ShaderBlock **last = &make.shader->blocks;
     int first = 0, slot = make.shader->uniformWords, count = 0;
     const char *title = needName(), *name = NULL;
     for (; *last; last = &(*last)->next) first++;
-    Structure *structure = (Structure *)readMembers(title);
+    Structure *structure = (Structure *)readMembers(title, 0);
     structure->name = "";           // nobody can name it as a type; it is given up with the others
     structure->next = make.structures;
     make.structures = structure;
@@ -1769,7 +2011,7 @@ static void readBlockOfUniforms(int isTurned) {
         char inside[400];
         int offset = 0;
         if (count) snprintf(inside, sizeof inside, "%.180s[%d]", title, copy);
-        *block = (ShaderBlock){ .name = copyToPool(make.pool, count ? inside : title, strlen(count ? inside : title)), .first = first };
+        *block = (ShaderBlock){ .name = copyToPool(make.pool, count ? inside : title, strlen(count ? inside : title)), .first = first, .binding = binding < 0 ? 0 : binding + copy };
         *last = block;
         last = &block->next;
         for (int index = 0; index < structure->count; index++) {
@@ -1815,8 +2057,26 @@ static void readOutside(void) {
     if (skipWord("precision")) { while (!isMark(';') && token()->kind != WordEnd) next(); need(';'); return; }
     make.line = token()->line;
     Manner manner = readManner();
-    if (skipMark(';')) { if (manner.isUniform && manner.turned >= 0) make.isTurned = manner.turned; return; }
-    if (manner.isUniform && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockOfUniforms(manner.turned < 0 ? make.isTurned : manner.turned); return; }
+    if (skipMark(';')) {
+        if (manner.isUniform && manner.turned >= 0) make.isTurned = manner.turned;
+        if (manner.isBuffer && manner.turned >= 0) make.isMemoryTurned = manner.turned;
+        if (manner.isBuffer && manner.packing >= 0) make.memoryPacking = manner.packing;
+        if (manner.isIn && make.shader->isCompute && (manner.size[0] || manner.size[1] || manner.size[2])) {
+            int values[3], all = 1, isAgain = make.shader->groupSize[0];
+            for (int axis = 0; axis < 3; axis++) {
+                int size = manner.size[axis] ? manner.size[axis] : 1;
+                if (isAgain && make.shader->groupSize[axis] != size) { fail("the size of a group is said twice", "local_size"); return; }
+                make.shader->groupSize[axis] = size;
+                values[axis] = constantWhole(size);
+                all = all > GROUP_LARGEST ? all : all * size;
+            }
+            if (all > GROUP_LARGEST) { fail("a group is too large", "local_size"); return; }
+            if (!isAgain) addVariable(named("gl_WorkGroupSize"), vectorOf(KindUnsigned, 3), values)->isFixed = 1;
+        }
+        return;
+    }
+    if (manner.isBuffer) { readBlockOfMemory(&manner); return; }
+    if (manner.isUniform && token()->kind == WordName && tokenAfter(1)->mark == '{') { readBlockOfUniforms(manner.turned < 0 ? make.isTurned : manner.turned, manner.binding); return; }
     Type voidOrNot;
     if (!manner.isUniform && token()->kind == WordName && !typeNamed(token()->text, &voidOrNot) && strcmp(token()->text, "struct") != 0 && (tokenAfter(1)->mark == ';' || tokenAfter(1)->mark == ',')) { while (!isMark(';') && token()->kind != WordEnd) next(); need(';'); return; }      // invariant gl_Position;
     Type type = readType();
@@ -1837,9 +2097,21 @@ static void readOutside(void) {
         Shader *shader = make.shader;
         int size = sizeOf(own);
         if (size > SIZE_LIMIT) { fail("a variable is too large", name); return; }
-        if (manner.isUniform) {
+        if (shader->isCompute && (manner.isIn || manner.isOut)) { fail("nothing comes in or goes out this way", name); return; }
+        if (manner.isShared) {
+            if (!shader->isCompute || start || own.kind == KindSampler) { fail("it cannot be shared so", name); return; }
+            if (shader->sharedWords + size > SHARED_WORDS) { fail("a group has not so much memory", name); return; }
+            addInMemory(name, own, SHADER_SHARED, shader->sharedWords, PackedTight, 0, 0, 0);
+            shader->sharedWords += size;
+        } else if (manner.isUniform) {
+            ShaderField **last = &shader->uniforms;
+            while (*last) last = &(*last)->next;
             addOutside(name, own, HeldUniform, shader->uniformWords);
             addUniforms(name, own, shader->uniformWords, -1, 0, 0);
+            for (int location = manner.location; *last && make.isLatest; last = &(*last)->next) {
+                (*last)->binding = manner.binding;
+                if (location >= 0) { (*last)->location = location; location += (*last)->count; }
+            }
             shader->uniformWords += size;
         } else if (manner.isIn) {
             if (own.kind == KindStruct || own.kind == KindSampler || own.kind == KindTruth) { fail("it cannot come in", name); return; }
@@ -1902,7 +2174,7 @@ static void needAll(void) {
             for (int one = 0; one < 3; one++) need1(look->offset[one]);
             need1(look->level);
         } else if (value->doing == DoUniformAt || value->doing == DoAcross || value->doing == DoDown) need1(value->a);
-        else if (value->doing > DoDown) { need1(value->a); need1(value->b); need1(value->c); }
+        else if (value->doing > DoDown) { need1(value->a); need1(value->b); need1(value->c); need1(value->d); }
     }
 }
 
@@ -1923,13 +2195,14 @@ static void makeSteps(const int *results, int resultCount) {
     waiting = NULL;
     waitingCount = 0;
     for (int index = 0; index < resultCount; index++) need1(results[index]);
+    for (int index = 0; index < make.entryCount; index++) { const Entry *entry = &make.entries[index]; if (entry->value >= 0 && (entry->doing == DoStore || entry->doing == DoAtomic || entry->doing == DoBarrier)) need1(entry->value); }     // others see those
     needAll();
     // a * b + c is one step if nobody else wants a * b.
     for (int index = 0; index < make.valueCount; index++) {
         Value *value = &make.values[index];
         if (!value->isLive || value->doing <= DoTexture) continue;
         make.values[value->a].uses++;
-        if (value->doing != DoAcross && value->doing != DoDown) { make.values[value->b].uses++; make.values[value->c].uses++; }
+        if (value->doing != DoAcross && value->doing != DoDown) { make.values[value->b].uses++; make.values[value->c].uses++; make.values[value->d].uses++; }
     }
     for (int index = 0; index < resultCount; index++) if (results[index] >= 0) make.values[results[index]].uses += 2;
     for (int index = 0; index < make.entryCount; index++) { const Entry *entry = &make.entries[index]; if (entry->isLive && (entry->doing == DoIf || entry->doing == DoWhile || (entry->value >= 0 && (entry->doing == DoCopy || entry->doing == DoKeep)))) { make.values[entry->a].uses += 2; if (entry->doing == DoKeep) make.values[entry->b].uses += 2; } }
@@ -1976,8 +2249,9 @@ static void makeSteps(const int *results, int resultCount) {
         make.values[spreadOne].place = registers++; make.values[spreadOne].uses |= 1 << 30; } } while (0)
     shader->inputRegisters = takeFromPool(make.pool, (size_t)(shader->inputWords + 1) * sizeof(int));
     for (int index = 0; index < shader->inputWords; index++) shader->inputRegisters[index] = -1;
-    int *special[] = { &shader->fragPlace[0], &shader->fragPlace[1], &shader->fragPlace[2], &shader->fragPlace[3], &shader->isFront, &shader->pointPlace[0], &shader->pointPlace[1], &shader->number, &shader->instance };
-    for (int index = 0; index < 9; index++) *special[index] = -1;
+    int *special[] = { &shader->fragPlace[0], &shader->fragPlace[1], &shader->fragPlace[2], &shader->fragPlace[3], &shader->isFront, &shader->pointPlace[0], &shader->pointPlace[1], &shader->number, &shader->instance,
+                       &shader->group[0], &shader->group[1], &shader->group[2], &shader->inGroup[0], &shader->inGroup[1], &shader->inGroup[2], &shader->groupCounts[0], &shader->groupCounts[1], &shader->groupCounts[2], &shader->isThere };
+    for (int index = 0; index < 19; index++) *special[index] = -1;
     for (int index = 0; index < make.valueCount; index++) if (make.values[index].isLive && make.values[index].doing == DoInput) {
         make.values[index].place = registers;
         *(make.values[index].extra >= SPECIAL ? special[make.values[index].extra - SPECIAL] : &shader->inputRegisters[make.values[index].extra]) = registers++;
@@ -2017,7 +2291,7 @@ static void makeSteps(const int *results, int resultCount) {
         if (make.values[entry->value].doing == DoHeld) { USED(entry->a); if (entry->doing == DoKeep) USED(entry->b); continue; }
         const Value *value = &make.values[entry->value];
         USED(value->a);
-        if (value->doing != DoUniformAt && value->doing != DoAcross && value->doing != DoDown) { USED(value->b); USED(value->c); }
+        if (value->doing != DoUniformAt && value->doing != DoAcross && value->doing != DoDown) { USED(value->b); USED(value->c); if (value->doing == DoAtomic) USED(value->d); }
     }
     for (int index = 0; index < resultCount; index++) if (results[index] >= 0) { SPREAD(results[index]); make.values[results[index]].last = count; }
     // Now each value gets a register that is free from where it is made until it is used last.
@@ -2057,7 +2331,7 @@ static void makeSteps(const int *results, int resultCount) {
                     step->extra = value->extra;
                     step->a = (uint16_t)placeOf(value->a);
                     if (value->doing == DoUniformAt) { step->c = (uint16_t)value->c; step->d = (uint16_t)(value->c >> 16); }
-                    else if (value->doing != DoAcross && value->doing != DoDown) { step->b = (uint16_t)placeOf(value->b); step->c = (uint16_t)placeOf(value->c); }
+                    else if (value->doing != DoAcross && value->doing != DoDown) { step->b = (uint16_t)placeOf(value->b); step->c = (uint16_t)placeOf(value->c); if (value->doing == DoAtomic) step->d = (uint16_t)placeOf(value->d); }
                 }
             }
             for (int one = endsAt[place]; one >= 0; one = nextEnd[one]) { unused = growList(unused, unusedCount, sizeof *unused); unused[unusedCount++] = make.values[one].place; }
@@ -2097,6 +2371,7 @@ static void addUsual(void) {
     Shader *shader = make.shader;
     for (size_t index = 0; index < sizeof limits / sizeof limits[0]; index++) { int value = constantWhole(limits[index].value); addVariable(named(limits[index].name), wholeType, &value)->isFixed = 1; }
     make.discarded = addNow(1);
+    if (shader->isCompute) return;
     if (!shader->isFragment) {
         addVariable(named("gl_Position"), vectorOf(KindFloat, 4), NULL);
         addVariable(named("gl_PointSize"), floatType, &make.one);
@@ -2112,6 +2387,23 @@ static void addUsual(void) {
     addVariable(named("gl_FragDepthEXT"), floatType, &make.depthStart);
 }
 
+// What a program that calculates is told, once it is known how large a group is.
+static void addPlaces(void) {
+    static const char *const names[] = { "gl_WorkGroupID", "gl_LocalInvocationID", "gl_NumWorkGroups" };
+    const int *size = make.shader->groupSize;
+    int values[3][3], whole[3];
+    if (!size[0]) { fail("it does not say how large a group is", "local_size_x"); return; }
+    for (int which = 0; which < 3; which++) {
+        for (int axis = 0; axis < 3; axis++) values[which][axis] = which == 1 && size[axis] == 1 ? make.zero : input(SPECIAL + 9 + which * 3 + axis);
+        addVariable(named(names[which]), vectorOf(KindUnsigned, 3), values[which])->isFixed = 1;
+    }
+    for (int axis = 0; axis < 3; axis++) whole[axis] = apply(DoAddWhole, apply(DoMultiplyWhole, values[0][axis], constantWhole(size[axis])), values[1][axis]);
+    addVariable(named("gl_GlobalInvocationID"), vectorOf(KindUnsigned, 3), whole)->isFixed = 1;
+    int index = shiftedBy(shiftedBy(values[1][0], values[1][1], size[0]), values[1][2], size[0] * size[1]);
+    addVariable(named("gl_LocalInvocationIndex"), vectorOf(KindUnsigned, 1), &index)->isFixed = 1;
+    make.active = input(SPECIAL + 18);
+}
+
 // In 1.00 a pixel's color goes into one of these two, whichever the program names.
 static void addOldOutputs(void) {
     Shader *shader = make.shader;
@@ -2125,7 +2417,7 @@ static void addOldOutputs(void) {
     shader->outputWords = hasMany ? 32 : 4;
 }
 
-Shader *readShader(const char *text, int isFragment, int isModern) {
+Shader *readShader(const char *text, enum ShaderKind kind, int isModern) {
     Shader *shader = calloc(1, sizeof *shader);
     if (!shader) return NULL;
     memset(&make, 0, sizeof make);
@@ -2133,17 +2425,20 @@ Shader *readShader(const char *text, int isFragment, int isModern) {
     make.shader = shader;
     make.pool = &shader->pool;
     make.around = -1;
-    shader->isFragment = isFragment;
+    shader->isFragment = kind == PixelShader;
+    shader->isCompute = kind == ComputeShader;
     make.zero = constant(0);
     make.one = constant(ONE);
     make.yes = make.active = constant(ALL);
     Tokens all = readTokens(text);
     markInputs(text, &all);
     int version = all.count > 3 && all.list[0].mark == '#' && strcmp(all.list[1].text, "version") == 0 ? (int)all.list[2].number : 100;
-    if (version != 100 && !(version == 300 && isModern)) fail("this version of the language is not known", "#version");
-    shader->isModern = version == 300;
+    if (version != 100 && !(version == 300 && isModern) && !(version == 310 && isModern > 1)) fail("this version of the language is not known", "#version");
+    if (shader->isCompute && version != 310) fail("a compute shader needs version 310 es", "#version");
+    shader->isModern = version >= 300;
+    make.isLatest = version == 310;
     addMacro("GL_ES", "1");
-    addMacro("__VERSION__", version == 300 ? "300" : "100");
+    addMacro("__VERSION__", version == 310 ? "310" : version == 300 ? "300" : "100");
     addMacro("GL_FRAGMENT_PRECISION_HIGH", "1");
     if (version == 100) { addMacro("GL_OES_standard_derivatives", "1"); addMacro("GL_EXT_frag_depth", "1"); addMacro("GL_EXT_shader_texture_lod", "1"); addMacro("GL_EXT_draw_buffers", "1"); }
     applyMacros(&all, &make.tokens);
@@ -2151,6 +2446,7 @@ Shader *readShader(const char *text, int isFragment, int isModern) {
     addUsual();
     addOldOutputs();
     while (!make.problem && token()->kind != WordEnd) readOutside();
+    if (shader->isCompute && !make.problem) addPlaces();
     make.globals = make.variables;
     Function *start = functionNamed(named("main"));
     if (!start || !start->body) fail("there is no main()", "main");

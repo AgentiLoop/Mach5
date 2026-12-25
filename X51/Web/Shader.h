@@ -1,4 +1,4 @@
-// The small programs of WebGL (GLSL ES 1.00 and 3.00): read by Shader.c, run by ShaderRun.c for
+// The small programs of WebGL (GLSL ES 1.00 and 3.00), and those that only calculate (3.10): read by Shader.c, run by ShaderRun.c for
 // many corners or pixels at once.
 #ifndef SHADER_H
 #define SHADER_H
@@ -22,8 +22,12 @@ typedef enum {
     DoToWhole, DoToUnsigned, DoFromWhole, DoFromUnsigned, DoPackHalf, DoUnpackLow, DoUnpackHigh,
     DoChoose,                       // a ? b : c
     // Where to go on:
-    DoIf, DoEnd, DoLoop, DoWhile, DoAgain, DoKeep, DoCopy, DoFinish
+    DoIf, DoEnd, DoLoop, DoWhile, DoAgain, DoKeep, DoCopy, DoFinish,
+    // Memory that others see too; extra: which one, b: what goes there, c: whether the lane is there at all:
+    DoLoad, DoStore, DoAtomic, DoWordCount,     // DoAtomic: extra has which << 8 besides, d: what is compared
+    DoBarrier                       // extra 0: all of a group wait for each other; 1: only what they wrote has to be seen
 } Doing;
+enum AtomicKind { AtomicAdd, AtomicLeastWhole, AtomicMostWhole, AtomicLeastUnsigned, AtomicMostUnsigned, AtomicAnd, AtomicOr, AtomicXor, AtomicExchange, AtomicSwapIf };
 
 typedef struct { uint16_t doing, to, a, b, c, d; int32_t extra; } Step;     // registers; extra: a slot, or which step comes next
 
@@ -49,16 +53,24 @@ typedef struct ShaderField {
     enum HolderKind holds;
     int isShadow, isFlat, isUsed;
     int slot;                               // of its first number; the others follow
+    int binding;                            // the unit of a sampler, as it was said; -1: it was not
     int location;                           // as it was said; -1: it was not
     int block, offset, stride, isTurned;    // in a uniform block, in bytes; block -1: it is in none; isTurned: a matrix lies there row by row
     int isAgain;                            // it is in another block of a list, whose first has told of it
     struct ShaderField *next;
 } ShaderField;
-typedef struct ShaderBlock { const char *name; int size, isUsed, first; struct ShaderBlock *next; } ShaderBlock;     // first: the number of the first of a list of them, or its own
+typedef struct ShaderBlock { const char *name; int size, isUsed, first, binding; struct ShaderBlock *next; } ShaderBlock;     // first: the number of the first of a list of them, or its own
 
+#define SHADER_STORAGES 8
+#define SHADER_SHARED SHADER_STORAGES   // the memory a group has together comes after those
+#define SHARED_WORDS 8192
+#define GROUP_LARGEST 1024              // of a group in all, and each way
+typedef struct { const char *name; int binding, size, isWritten; } ShaderStorage;       // a buffer block; size: in bytes, with one of an open array
+
+enum ShaderKind { CornerShader, PixelShader, ComputeShader };
 typedef struct Shader {
     Pool pool;
-    int isFragment, isModern;       // isModern: 3.00
+    int isFragment, isCompute, isModern;       // isModern: 3.00 or 3.10
     const char *problem;            // NULL: it can be run
     ShaderField *uniforms, *inputs, *outputs;
     ShaderBlock *blocks;
@@ -68,6 +80,9 @@ typedef struct Shader {
     // Those that are not named by the program: registers or -1.
     int place[4], pointSize, depth, discarded;      // what it makes; discarded: a truth
     int fragPlace[4], isFront, pointPlace[2], number, instance;     // what it is given
+    int group[3], inGroup[3], groupCounts[3], isThere;      // the same for one that calculates: which group, where in it, how many there are, whether the lane is one
+    int groupSize[3], sharedWords, storageCount;
+    ShaderStorage storages[SHADER_STORAGES];
     int hasSlopes;                  // it asks how much things change from one pixel to the next
     // What is the same for all lanes is calculated once.
     Step *before, *steps;
@@ -79,13 +94,17 @@ typedef struct Shader {
     int textureCount;
 } Shader;
 
-Shader *readShader(const char *text, int isFragment, int isModern);     // modern: 3.00 is known too
+Shader *readShader(const char *text, enum ShaderKind kind, int isModern);      // isModern: 3.00 is known too; 2: and 3.10
 void freeShader(Shader *shader);
 
 // Looks something up for all lanes: `at` has the registers.
 typedef void TextureLook(void *context, const TextureUse *use, Word (*registers)[LANES], const Word *uniforms);
 void prepareShader(const Shader *shader, const Word *uniforms, Word *same, Word (*registers)[LANES]);   // for all that is drawn with these uniforms
 void runShader(const Shader *shader, const Word *uniforms, Word (*registers)[LANES], TextureLook *look, void *context);
+// The same with memory, of which there are SHADER_SHARED + 1. If `state` is given it ends at each barrier, and goes on from there the next time: 1 if there is more to do.
+typedef struct { uint32_t *words, count; } ShaderMemory;
+typedef struct { const Step *step; int turns; } ShaderState;     // step NULL: it begins
+int runShaderPart(const Shader *shader, const Word *uniforms, Word (*registers)[LANES], TextureLook *look, void *context, const ShaderMemory *memories, ShaderState *state);
 Word calculate(Doing doing, Word a, Word b, Word c);        // one step, for one lane
 static inline float leastOf(float one, float other) { return one < other ? one : other; }
 static inline float mostOf(float one, float other) { return one > other ? one : other; }

@@ -1416,6 +1416,31 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// The sparks among the examples: a compute shader moves them to where the pointer was last.
+    func testAProgramCalculatesWhatItShows() throws {
+        for hasFacet in [true, false] {
+            let computer = try browsingComputer()
+            guard computer.processorKind == .arm64 else { throw XCTSkip("cc is for the Arm64") }
+            if !hasFacet { computer.facet.isEnabled = false }
+            try computer.typeOnKeyboard("cd /Home; cc /System/Examples/Swarm.c && ./Swarm &\n")
+            let window = try waitForWindow("Swarm", computer)
+            /// How much light there is around the aim, and in the corner that is furthest from it.
+            func light() -> (near: Int, far: Int) {
+                let all = picture(computer)
+                func sum(_ x: Int, _ y: Int) -> Int { part(all, x: window.x + x, y: window.y + 32 + y, width: 60, height: 60).enumerated().reduce(0) { $0 + ($1.offset % 4 == 0 ? 0 : Int($1.element)) } }
+                return (sum(228, 98), sum(8, 250))
+            }
+            for _ in 0..<600 { try step(computer) }
+            let first = light()
+            XCTAssertGreaterThan(first.near, 100_000, "nothing is there")
+            XCTAssertGreaterThan(first.near, first.far * 3 / 2, "they do not gather")
+            for _ in 0..<20 { try step(computer) }
+            XCTAssertNotEqual(light().near, first.near, "they do not move")
+            XCTAssertEqual(computer.facet.failureCount, 0)
+            if !hasFacet { XCTAssertEqual(computer.facet.drawCount, 0) }
+        }
+    }
+
     /// A board without Facet: X51 draws in space by itself.
     func testDrawingInSpaceWithoutFacet() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/canvas.html"), text = try String(contentsOf: file, encoding: .utf8)

@@ -13,7 +13,7 @@
 #include <string.h>
 #include "GpuCode.h"
 #include "GpuTexture.h"
-#include "../Web/GlDraw.c"             // its look() says what a texture has to give
+#include "../Web/GlDraw.c"             // its lookIntoTexture() says what a texture has to give
 
 #define FIRST_ADDRESS 0x00100000u
 #define PAGE 4096u
@@ -477,7 +477,7 @@ static void runHere(const Drawn *one, const float values[LANES][4], float result
         const Sample *sample = sampleOf(shader, (uint32_t)index);
         bound[index] = (Bound){ .texture = &sample->texture, .looking = &sample->texture.looking, .last = sample->minimum >= GL_NEAREST_MIPMAP_NEAREST ? sample->levels - 1 : 0, .isReady = 1 };
     }
-    runShader(shader, (const Word *)one->program.uniforms, registers, look, bound);
+    runShader(shader, (const Word *)one->program.uniforms, registers, lookIntoTexture, bound);
     for (int lane = 0; lane < LANES; lane++) {
         for (int part = 0; part < 4; part++) results[lane][part] = shader->outputRegisters[part] >= 0 ? registers[shader->outputRegisters[part]][lane].f : 0;
         gone[lane] = shader->discarded >= 0 ? registers[shader->discarded][lane].u : 0;

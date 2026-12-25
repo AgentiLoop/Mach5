@@ -25,14 +25,14 @@ enum {
     GL_MAG_FILTER = 0x2800, GL_MIN_FILTER, GL_WRAP_S, GL_WRAP_T, GL_WRAP_R = 0x8072, GL_MIN_LOD = 0x813A, GL_MAX_LOD, GL_BASE_LEVEL, GL_MAX_LEVEL, GL_COMPARE_MODE = 0x884C, GL_COMPARE_FUNC,
     GL_REPEAT = 0x2901, GL_CLAMP_TO_EDGE = 0x812F, GL_MIRRORED_REPEAT = 0x8370,
     GL_CONSTANT_COLOR = 0x8001, GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_FUNC_ADD = 0x8006, GL_MIN, GL_MAX, GL_FUNC_SUBTRACT = 0x800A, GL_FUNC_REVERSE_SUBTRACT,
-    GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_UNPACK_BUFFER, GL_UNIFORM_BUFFER = 0x8A11, GL_COPY_READ_BUFFER = 0x8F36, GL_COPY_WRITE_BUFFER, GL_TRANSFORM_BUFFER = 0x8C8E,
+    GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_UNPACK_BUFFER, GL_UNIFORM_BUFFER = 0x8A11, GL_COPY_READ_BUFFER = 0x8F36, GL_COPY_WRITE_BUFFER, GL_TRANSFORM_BUFFER = 0x8C8E, GL_STORAGE_BUFFER = 0x90D2, GL_INDIRECT_BUFFER = 0x90EE, GL_COMPUTE_SHADER = 0x91B9,
     GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER, GL_RENDERBUFFER = 0x8D41, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_STENCIL_ATTACHMENT = 0x8D20, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
 };
 
 enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace, ThingTransform };
 typedef struct Thing { enum ThingKind kind; int isGone; void *script; struct Thing *next; } Thing;     // the start of each of these; script: the object scripts have for it, or NULL
 
-typedef struct { Thing thing; int target, usage; uint8_t *bytes; size_t length; uint32_t card; int isSent; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there
+typedef struct { Thing thing; int target, usage; uint8_t *bytes; size_t length; uint32_t card; int isSent, isOnCard, isMapped; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there; isOnCard: it is newer there; isMapped: somebody writes to it
 
 // Pixels are kept in one of a few ways, whichever format was asked for: r, g, b and a as four bytes,
 // four floats or four whole numbers; or a depth, with a byte for a stencil.
@@ -62,7 +62,7 @@ typedef struct { Thing thing; int type; char *source; Shader *shader; int isKept
 
 #define ATTRIBUTES 16
 typedef struct { const char *name; int location, type, columns, slot; } GlInput;
-typedef struct { const char *name; int type, count, words; const ShaderField *fields[2]; } GlUniform;    // fields: in each of the two shaders, or NULL
+typedef struct { const char *name; int type, count, words, location; const ShaderField *fields[2]; } GlUniform;    // location: as a program said it, or -1; fields: in each of the two shaders, or NULL
 typedef struct { const char *name; int size, binding, numbers[2], firsts[2], isUsed[2]; } GlBlock;     // numbers: -1: not there; firsts: of its list
 typedef struct { const char *name; int type, count, words, slot; } GlCapture;               // what goes from corners into buffers; slot: of its first output number
 #define SLOT_PLACE -1               // gl_Position
@@ -72,7 +72,7 @@ typedef struct { const char *name; int type, count, words, slot; } GlCapture;   
 typedef struct Binding { const char *name; int location; struct Binding *next; } Binding;
 typedef struct {
     Thing thing;
-    GlShader *attached[2];
+    GlShader *attached[2];          // of corners, and of pixels; or one that calculates, and nothing
     Shader *shaders[2];             // read again for this program, which has them for itself
     Word *uniforms[2], *same[2];
     void *memory[2];
@@ -101,6 +101,7 @@ typedef struct { Thing thing; GlPart parts[CAPTURES]; int isActive, isPaused, mo
 
 #define UNITS 32
 #define UNIFORM_BINDINGS 24
+#define STORAGE_BINDINGS 16
 typedef struct { int function, reference, reads, writes, fails, depthFails, passes; } Stencil;
 typedef struct Gl {
     Document *document;
@@ -116,6 +117,9 @@ typedef struct Gl {
     GlRenderbuffer *renderbuffer;
     GlBuffer *arrayBuffer, *packBuffer, *unpackBuffer, *uniformBuffer, *copyRead, *copyWrite, *transformBuffer;
     GlPart uniformBindings[UNIFORM_BINDINGS];
+    int isLatest;                   // 3.10 is known: only for programs
+    GlBuffer *storageBuffer, *indirectBuffer;
+    GlPart storageBindings[STORAGE_BINDINGS];
     GlTransform *transform, *ownTransform;
     GlArrays *arrays, *ownArrays;
     Word fixed[ATTRIBUTES][4];
@@ -204,9 +208,18 @@ static inline size_t placeIn(const Plane *plane, int x, int y, int layer) { retu
 
 typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady; } Bound;      // of one look into a texture; last: the smallest level
 
+// What GlDraw.c and GlCompute.c both need.
+void loadBlocks(Gl *gl, GlProgram *program);        // uniforms from buffers
+Bound *boundsFor(const Gl *gl, const GlProgram *program, int side);     // to be freed; NULL: there is no memory
+TextureLook lookIntoTexture;
+void computeGl(Gl *gl, const uint32_t counts[3]);   // so many groups of the program in use
+static inline const GlPart *storageOf(const Gl *gl, const Shader *shader, int index) { int binding = shader->storages[index].binding; return binding < STORAGE_BINDINGS ? &gl->storageBindings[binding] : NULL; }
+
 // Facet, where the computer has it (GlCard.c). Those that are not void: 0: it has to be done here.
 void useHere(Plane *plane, int isChanged);          // before a picture is read, or changed, by the processor
 void useTextureHere(GlTexture *texture, int isChanged);
+void useBufferHere(GlBuffer *buffer, int isChanged);
+int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds);
 void forgetOnCard(uint32_t name, int isBuffer);
 void forgetProgramOnCard(GlProgram *program);
 int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
