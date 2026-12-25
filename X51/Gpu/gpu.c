@@ -792,6 +792,8 @@ static Context *contexts[GPU_CONTEXTS];
 static uint8_t *ownFaultPage;
 static const char runSignal;
 
+static int isGlassWanted;                       // the window server waits for its turn: it is the next
+
 static void enterPiece(Context *context, uint32_t index, const uint8_t *piece) {
     uint32_t page = piece ? ENTRY_USABLE | (uint32_t)(physicalAddress(piece) / PAGE_BYTES) : 0, *entries = context->table + index * (GPU_PIECE / PAGE_BYTES);
     for (uint32_t one = 0; one < GPU_PIECE / PAGE_BYTES; one++) entries[one] = page ? page + one : 0;
@@ -1081,7 +1083,7 @@ static int writeContext(void *place, DeviceRequest *request) {
     if (!isPieces && order.kind != GpuRun && order.kind != GpuCompute) return -X51ErrorInvalid;
     if (isPieces && (order.address % GPU_PIECE || order.byteCount % GPU_PIECE || order.address > GPU_MEMORY_END || order.byteCount > GPU_MEMORY_END - order.address)) return -X51ErrorInvalid;
     if (order.kind == GpuGiveBack && !isWholeShown(context, order.address, order.byteCount)) return -X51ErrorInvalid;
-    while (isTesting) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
+    while (isTesting || isGlassWanted) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
     isTesting = 1;
     status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuCompute ? runGroups(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
     isTesting = 0;
@@ -1113,11 +1115,191 @@ static void closeContext(void *place) {
 }
 static const DeviceCalls contextCalls = { .read = readContext, .write = writeContext, .open = openContext, .close = closeContext };
 
+// MARK: - From a window to the glass
+
+#define TAG_GLASS               0x00040001u     // the firmware gives the same one again
+#define TAG_GLASS_SIZE          0x00040003u
+#define TAG_GLASS_PITCH         0x00040008u
+#define TAG_GLASS_ORDER         0x00040006u     // 0: a pixel is the number 0xRRGGBB
+#define FIRMWARE_REACHES        0x3FFFFFFFu
+#define PART_LISTS              0x00001000u     // where the GPU sees them, a page for each part
+#define PART_SOURCE(part)       (0x10000000u + (part) * 0x04000000u)
+#define PART_SHOWN(part)        (0x20000000u + (part) * 0x04000000u)
+#define PART_GLASS(part)        (0x30000000u + (part) * 0x04000000u)
+#define TILE                    64u
+
+static Context *glassContext;                   // its list is a page for each part
+static uint8_t *partLists;
+static struct { uint32_t address, bytesPerRow, width, height; } glass;       // address 0: there is none that can be used
+
+static int findGlass(void) {
+    uint32_t size[2] = { 0, 0 }, pitch[1] = { 0 }, order[1] = { 1 }, place[2] = { PAGE_BYTES, 0 };
+    if (askFirmware(TAG_GLASS_SIZE, size, 2) < 0 || askFirmware(TAG_GLASS_PITCH, pitch, 1) < 0 || askFirmware(TAG_GLASS_ORDER, order, 1) < 0 || askFirmware(TAG_GLASS, place, 2) < 0) return 0;
+    if (order[0] || pitch[0] < size[0] * 4 || !size[0] || !size[1] || place[1] < pitch[0] * size[1]) return 0;
+    glass.address = place[0] & FIRMWARE_REACHES;
+    glass.bytesPerRow = pitch[0]; glass.width = size[0]; glass.height = size[1];
+    return glass.address % PAGE_BYTES == 0;
+}
+
+// Shows the GPU the pages of the program from there on, and behind them some that are nobody's, which tiles may reach.
+static int enterPages(uint32_t at, uint32_t here, uint32_t byteCount, uint32_t beyond) {
+    uint32_t *entries = glassContext->table + at / PAGE_BYTES, count = (here % PAGE_BYTES + byteCount + PAGE_BYTES - 1) / PAGE_BYTES, nobody = ENTRY_USABLE | (uint32_t)(physicalAddress(ownFaultPage) / PAGE_BYTES);
+    for (uint32_t page = 0; page < count; page++) {
+        uint64_t found = findPage((here / PAGE_BYTES + page) * PAGE_BYTES);
+        if (found == 1) return 0;
+        entries[page] = ENTRY_USABLE | (uint32_t)(found / PAGE_BYTES);
+    }
+    beyond = beyond / PAGE_BYTES + 1;
+    for (uint32_t page = count; page < count + beyond; page++) entries[page] = nobody;
+    settleMemory(entries, (count + beyond) * 4);
+    return 1;
+}
+
+static void moveRows(uint32_t code, uint32_t address, uint32_t bytesPerRow, int isTurned) { // between a tile and rows of pixels
+    beginCommand(code, 13);
+    put(13, 12, 6, 27);
+    put(13, 19, 1, (uint32_t)isTurned);         // the bytes of a pixel the other way round
+    put(13, 28, 20, bytesPerRow);
+    put(13, 64, 32, address);
+}
+
+// Every tile is taken from the window and goes to both. Its end; it begins at `start`.
+static uint32_t makePartList(const GpuGlassOrder *order, uint32_t which, uint32_t from, uint32_t shown, uint32_t *start) {
+    const GpuGlassPart *part = &order->parts[which];
+    uint32_t base = PART_LISTS + which * PAGE_BYTES, across = (part->width + TILE - 1) / TILE, down = (part->height + TILE - 1) / TILE, wide = 1, high = 1;
+    list = partLists + which * PAGE_BYTES;
+    listLength = 0;
+    beginCommand(125, 1);
+    moveRows(30, from, order->sourceBytesPerRow, 0);
+    beginCommand(26, 1);
+    moveRows(29, shown, order->shownBytesPerRow, 0);
+    moveRows(29, PART_GLASS(which) + (glass.address + part->y * glass.bytesPerRow + part->x * 4) % PAGE_BYTES, glass.bytesPerRow, 1);
+    beginCommand(27, 1);
+    beginCommand(18, 1);
+    uint32_t tileEnd = base + listLength;
+    listLength = (listLength + 63) / 64 * 64;
+    *start = base + listLength;
+    beginCommand(121, 9); put(9, 8, 16, part->width); put(9, 24, 16, part->height); put(9, 46, 1, 1); put(9, 52, 3, 3); put(9, 55, 3, 3);
+    beginCommand(121, 9); put(9, 0, 3, 2); put(9, 18, 7, TILE / 2 - 1); put(9, 27, 5, 8);
+    beginCommand(121, 9); put(9, 0, 4, 1); put(9, 16, 32, 0x3F800000);
+    beginCommand(126, 2); put(2, 2, 1, 1);
+    beginCommand(123, 5); put(5, 0, 32, PART_LISTS);
+    while ((across + wide - 1) / wide * ((down + high - 1) / high) > 256) { if (wide < high) wide++; else high++; }
+    uint32_t wideCount = (across + wide - 1) / wide, highCount = (down + high - 1) / high;
+    beginCommand(122, 9); put(9, 0, 8, wide - 1); put(9, 8, 8, high - 1); put(9, 16, 8, wideCount); put(9, 24, 8, highCount); put(9, 32, 12, across); put(9, 44, 12, down);
+    for (int turn = 0; turn < 2; turn++) { // tiles that are not stored: they take their settings
+        beginCommand(124, 4);
+        beginCommand(26, 1);
+        beginCommand(29, 13); put(13, 0, 4, 8);
+        if (!turn) beginCommand(25, 1);
+        beginCommand(27, 1);
+    }
+    beginCommand(19, 1);
+    beginCommand(20, 9); put(9, 0, 32, base); put(9, 32, 32, tileEnd);
+    for (uint32_t y = 0; y < highCount; y++) for (uint32_t x = 0; x < wideCount; x++) { beginCommand(23, 3); put(3, 0, 8, x); put(3, 8, 8, y); }
+    beginCommand(13, 1);
+    uint32_t end = base + listLength;
+    settleMemory(list, PAGE_BYTES);
+    list = NULL;
+    listLength = 0;
+    return end;
+}
+
+static void settleRows(uint32_t first, uint32_t bytesPerRow, const GpuGlassPart *part) { for (uint32_t row = 0; row < part->height; row++) settleMemory((const void *)(uintptr_t)(first + row * bytesPerRow), part->width * 4); }
+
+static int isInGlass(const GpuGlassOrder *order, const GpuGlassPart *part) {
+    return part->height && part->width <= glass.width && part->x <= glass.width - part->width && part->height <= glass.height && part->y <= glass.height - part->height
+        && order->sourceBytesPerRow <= 65536 && order->shownBytesPerRow <= 65536 && !((order->sourceBytesPerRow | order->shownBytesPerRow | order->source | order->shown) & 3) && part->fromX <= 16384 && part->fromY <= 16384
+        && (part->fromX + part->width) * 4 <= order->sourceBytesPerRow && (part->x + part->width) * 4 <= order->shownBytesPerRow;
+}
+
+static int bringToGlass(const GpuGlassOrder *order) {
+    uint32_t moreBytes = 0, starts[GPU_GLASS_PARTS], ends[GPU_GLASS_PARTS];
+    if (!showContext(glassContext)) return -X51ErrorDevice;
+    length = errorCount = 0;
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) {
+        const GpuGlassPart *part = &order->parts[which];
+        if (!part->width) continue;
+        if (!isInGlass(order, part)) return -X51ErrorInvalid;
+        uint32_t from = order->source + part->fromY * order->sourceBytesPerRow + part->fromX * 4, shown = order->shown + part->y * order->shownBytesPerRow + part->x * 4;
+        uint32_t place = glass.address + part->y * glass.bytesPerRow + part->x * 4, *entries = glassContext->table + PART_GLASS(which) / PAGE_BYTES, pages = (place % PAGE_BYTES + part->height * glass.bytesPerRow + PAGE_BYTES - 1) / PAGE_BYTES;
+        if (!enterPages(PART_SOURCE(which), from, (part->height - 1) * order->sourceBytesPerRow + part->width * 4, TILE * order->sourceBytesPerRow) || !enterPages(PART_SHOWN(which), shown, (part->height - 1) * order->shownBytesPerRow + part->width * 4, 0)) return -X51ErrorBadAddress;
+        for (uint32_t page = 0; page < pages; page++) entries[page] = ENTRY_USABLE | (place / PAGE_BYTES + page);
+        settleMemory(entries, pages * 4);
+        settleRows(from, order->sourceBytesPerRow, part);
+        settleRows(shown, order->shownBytesPerRow, part);
+        ends[which] = makePartList(order, which, PART_SOURCE(which) + from % PAGE_BYTES, PART_SHOWN(which) + shown % PAGE_BYTES, &starts[which]);
+    }
+    if (!forgetMap()) return -X51ErrorDevice;
+    writeRegister(CORE_CAUSES_HIDE, ~0u);
+    writeRegister(HUB_CAUSES_HIDE, ~0u);
+    writeRegister(HUB_CAUSES_CLEAR, ~0u);
+    int isDone = 1;
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS && isDone; which++) {
+        if (!order->parts[which].width) continue;
+        writeRegister(CORE_CAUSES_CLEAR, ~0u);
+        forgetCaches();
+        writeRegister(LIST_START, starts[which]);
+        writeRegister(LIST_END, ends[which]);
+        isDone = waitForCause(glassContext, CAUSE_PICTURE_DONE, &moreBytes) && settleCaches();
+        if (isDone) settleRows(order->shown + order->parts[which].y * order->shownBytesPerRow + order->parts[which].x * 4, order->shownBytesPerRow, &order->parts[which]);       // what the processor has read ahead of it
+    }
+    if (isDone && !errorCount) return sizeof *order;
+    say("a window for the glass: list at %x\n", readRegister(LIST_PLACE));
+    tellTrouble();
+    leave(1);
+    seenContext = NULL;
+    isShowing = 0;
+    return -X51ErrorDevice;
+}
+
+static int writeGlass(void *place, DeviceRequest *request) {
+    static GpuGlassOrder order;
+    int status;
+    if (request->byteCount != sizeof order) return -X51ErrorInvalid;
+    while (isTesting) {
+        isGlassWanted = 1;
+        if ((status = sleepOn(&isTesting, 0)) < 0) { isGlassWanted = 0; return status; }
+    }
+    isTesting = 1;
+    memcpy(&order, request->bytes, sizeof order);
+    status = bringToGlass(&order);
+    isTesting = isGlassWanted = 0;
+    wake(&isTesting);
+    return status;
+}
+
+static void closeGlass(void *place) {
+    while (isTesting) sleepMilliseconds(10);
+    if (seenContext == glassContext) seenContext = NULL;
+    if (partLists) release(partLists, GPU_GLASS_PARTS * PAGE_BYTES);
+    if (glassContext->table) release(glassContext->table, TABLE_BYTES);
+    release(glassContext, sizeof *glassContext);
+    glassContext = NULL;
+    partLists = NULL;
+}
+static int openGlass(void *place) {
+    if (glassContext) return -X51ErrorBusy;
+    if (!findGlass()) return -X51ErrorNotSupported;
+    if (!ownFaultPage && !(ownFaultPage = allocate(PAGE_BYTES))) return -X51ErrorOutOfMemory;
+    glassContext = allocate(sizeof *glassContext);
+    if (!glassContext) return -X51ErrorOutOfMemory;
+    glassContext->table = allocateLarge(TABLE_BYTES);
+    partLists = allocate(GPU_GLASS_PARTS * PAGE_BYTES);
+    if (!glassContext->table || !partLists) { closeGlass(place); return -X51ErrorOutOfMemory; }
+    settleMemory(ownFaultPage, PAGE_BYTES);
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) glassContext->table[PART_LISTS / PAGE_BYTES + which] = ENTRY_USABLE | (uint32_t)(physicalAddress(partLists + which * PAGE_BYTES) / PAGE_BYTES);
+    settleMemory(glassContext->table, TABLE_BYTES);
+    return 0;
+}
+static const DeviceCalls glassCalls = { .write = writeGlass, .open = openGlass, .close = closeGlass };
+
 int startDriver(void) {
     int status = publishDevice("gpu", 0666, &calls, NULL);
     if (status == 0) status = publishDevice("gpujob", 0600, &jobCalls, NULL);
     if (status < 0 || !isBoard("Raspberry Pi 5")) return status;
     status = handleInterrupt(CORE_INTERRUPT, handleCoreInterrupt, NULL);
+    if (status == 0) status = publishDevice("gpuglass", 0666, &glassCalls, NULL);
     for (uint32_t index = 0; index < GPU_CONTEXTS && status == 0; index++) {
         char name[8];
         formatText(name, sizeof name, "gpu%u", index);

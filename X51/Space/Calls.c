@@ -73,6 +73,11 @@ void showCore(Core *own) {
     const Bitmap *bitmap = &own->image.bitmap;
     size_t count = (size_t)bitmap->width * (size_t)bitmap->height;
     if (!own->gl->isChanged) return;        // it is there already
+    facet.aim = (uint8_t *)own->shown;
+    facet.aimBytes = count * 4;
+    int isStraight = showStraight(own->gl);
+    facet.aim = NULL;
+    if (isStraight) { own->gl->isChanged = 0; own->gl->isShown = 1; return; }
     showGl(own->gl);
     for (size_t index = 0; index < count; index++) own->shown[index] = bigEndian(bitmap->pixels[index]);
 }

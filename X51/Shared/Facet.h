@@ -20,7 +20,7 @@ typedef struct { uint32_t share, byteCount, commandBytes, failed, aim; } FacetWo
 enum FacetFormat { FacetBytes = 1, FacetCurvedBytes, FacetFloats, FacetWholes, FacetDepth, FacetDepthStencil, FacetHalves };      // FacetHalves: floats of which 16 bits are enough; only where cardHost says so
 enum FacetShape { FacetFlat, FacetCube, FacetDeep, FacetLayers };       // as SamplerShape in Shader.h
 
-// Each command begins with these two; wordCount is of all of it. Names are the program's own numbers.
+// Of those that bring something back `place` is the last word, where Facet looks for it. Each command begins with these two; wordCount is of all of it. Names are the program's own numbers.
 enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
@@ -95,7 +95,7 @@ typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.
 // isLast: before anything else is drawn there it will be cleared, and its depths too.
-typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, place, isLast; } FacetPictureCommand;
+typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, isLast, place; } FacetPictureCommand;
 
 // Something that moves on a page: a part of what is behind it, on that its shadow, and on that itself.
 // `ground` has the pixels of a window (alpha, red, green, blue in memory), and so has the result; the other
@@ -120,8 +120,8 @@ typedef struct {
     int32_t groundPlace[2], canvasPlace[2]; // where the result's first pixel is in each of them
     int32_t clip[4];                        // of the result; nothing of the canvas is seen outside
     uint32_t width, height, rowPixels;      // of the result
-    uint32_t isAim, place;                  // place: in the aim, or else in the work
     uint32_t isLast;                        // as above
+    uint32_t isAim, place;                  // place: in the aim, or else in the work
 } FacetCanvasCommand;
 
 #endif

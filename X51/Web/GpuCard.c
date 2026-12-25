@@ -1261,7 +1261,7 @@ static int clear(const FacetClearCommand *command) {
 
 // MARK: - A canvas on what is behind it, straight into the memory of a window
 
-static CardHost *ownHost;               // it knows where that is
+static const CardHost *ownHost;               // it knows where that is
 
 static Program *showingProgram(void) {
     static Program *made;
@@ -1286,9 +1286,12 @@ static int showCanvas(const FacetCanvasCommand *command) {
     Program *program = showingProgram();
     uint32_t rowBytes = command->rowPixels * 4, byteCount = rowBytes * (command->height - 1) + command->width * 4;
     // In another size it is made of what is fetched.
-    if (!program || !canvas || !ground || canvas->format != FacetBytes || ground->format != FacetBytes || canvas->shape != FacetFlat || ground->shape != FacetFlat || ground->samples != 1) return 0;
+    if (!program || !canvas || canvas->format != FacetBytes || canvas->shape != FacetFlat) return 0;
+    int hidesGround = !command->hasAlpha && command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= (int32_t)command->width && command->clip[3] >= (int32_t)command->height
+        && command->canvasPlace[0] >= 0 && command->canvasPlace[1] >= 0 && command->canvasPlace[0] + (int32_t)command->width <= canvas->width && command->canvasPlace[1] + (int32_t)command->height <= canvas->height;
+    if (command->ground || !hidesGround) { if (!ground || ground->format != FacetBytes || ground->shape != FacetFlat || ground->samples != 1) return 0; }
     if ((int)command->shownWidth != canvas->width || (int)command->shownHeight != canvas->height || !command->width || !command->height || command->width > 4096 || command->height > 4096 || command->rowPixels < command->width || command->rowPixels > 16384) return 0;
-    if (command->groundPlace[0] < 0 || command->groundPlace[1] < 0 || (uint32_t)command->groundPlace[0] + command->width > (uint32_t)ground->width || (uint32_t)command->groundPlace[1] + command->height > (uint32_t)ground->height) return 0;
+    if (ground && (command->groundPlace[0] < 0 || command->groundPlace[1] < 0 || (uint32_t)command->groundPlace[0] + command->width > (uint32_t)ground->width || (uint32_t)command->groundPlace[1] + command->height > (uint32_t)ground->height)) return 0;
     if (command->isAim ? !ownHost->aim || command->place > ownHost->aimBytes || byteCount > ownHost->aimBytes - command->place : !isInWork((int32_t)command->place, byteCount, FACET_LONGEST_WORK)) return 0;
     applyClears(command->name);
     applyClears(command->ground);
@@ -1317,8 +1320,6 @@ static int showCanvas(const FacetCanvasCommand *command) {
         ownTextures[SamplesTexture] = &joinedPicture;
     }
 
-    int hidesGround = !command->hasAlpha && command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= (int32_t)command->width && command->clip[3] >= (int32_t)command->height
-        && command->canvasPlace[0] >= 0 && command->canvasPlace[1] >= 0 && command->canvasPlace[0] + (int32_t)command->width <= canvas->width && command->canvasPlace[1] + (int32_t)command->height <= canvas->height;
     const Shader *shader = &program->shaders[1];
     uint32_t uniformWords[64] = { 0 }, nothing[1] = { 0 };
     const int32_t values[3][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },

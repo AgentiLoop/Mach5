@@ -274,6 +274,15 @@ int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
     return 1;
 }
 
+int showStraight(Gl *gl) {
+    uint32_t width = (uint32_t)gl->color.width, height = (uint32_t)gl->color.height;
+    if (!gl->color.isOnCard || gl->hasAlpha || !hasCard() || !cardHost->isDirect) return 0;
+    FacetCanvasCommand command = { .name = gl->color.card, .isWeakened = 1, .shownWidth = width, .shownHeight = height, .clip = { 0, 0, (int32_t)width, (int32_t)height }, .width = width, .height = height, .rowPixels = width, .isAim = 1, .isLast = !gl->isKept };
+    if (!makeRoom(sizeof command, 0)) return 0;
+    ADD(command, FacetShowCanvas);
+    return flushCard();
+}
+
 int canShowCanvas(const Image *image) {
     const Gl *gl = image->board ? image->board->gl : NULL;
     return gl && cardHost && cardHost->aim && gl->color.isOnCard && gl->color.width == image->bitmap.width && gl->color.height == image->bitmap.height && hasCard();

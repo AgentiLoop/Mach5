@@ -31,4 +31,11 @@ typedef struct {
     uint32_t aim, aimBytes;                                     // GpuShow: where the share is in the program, of whole pieces. GpuRun: memory of the program itself, a window's, that it may draw in as well; 0: none
 } GpuOrder;
 
+// /dev/gpuglass is for the window server alone: a write of one GpuGlassOrder brings parts of a picture into the one that is
+// shown, and at the same time to the glass itself, which has the same rows and columns. The kernel's pointer is not drawn
+// above them: so none of them may be where that is. The write waits for the end.
+#define GPU_GLASS_PARTS 4
+typedef struct { uint32_t fromX, fromY, x, y, width, height; } GpuGlassPart;       // in pixels; width 0: there is none
+typedef struct { uint32_t source, sourceBytesPerRow, shown, shownBytesPerRow; GpuGlassPart parts[GPU_GLASS_PARTS]; } GpuGlassOrder;     // source, shown: the program's own memory
+
 #endif

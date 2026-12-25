@@ -14,7 +14,8 @@ $work/memory 1 && $work/memory 2 refuse
 clang -std=gnu11 -O1 -g -fsanitize=address,undefined -Wl,-dead_strip -IWeb -IWeb/include -IShared -o $work/gpushaders \
     Tools/gpushaders.c Web/GpuCode.c Web/GpuTexture.c Web/Gl.c Web/Shader.c Web/ShaderRun.c Web/Text.c
 Build/Arm64/cc -driver -o $work/gpu.driver Gpu/gpu.c
-$here/remote.sh -i 'driver remove gpu > /dev/null; cat > /Home/gpu.driver && driver load /Home/gpu.driver' < $work/gpu.driver
+# The desktop has the driver in use while it brings windows to the glass with it: then what is loaded is tried.
+$here/remote.sh -i 'cat > /Home/gpu.driver; if driver remove gpu 2> /dev/null; then driver load /Home/gpu.driver; else echo "the driver that is loaded is tried"; fi; rm /Home/gpu.driver' < $work/gpu.driver
 bad=0
 try() { # what, and a file of shaders or nothing
     $work/gpushaders make $work/job ${2:+$2} > /dev/null

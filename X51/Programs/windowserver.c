@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "Toolkit.h"
+#include "Gpu.h"
 
 #define TITLE_HEIGHT 32
 #define MENU_TITLE_HEIGHT 26
@@ -62,6 +63,8 @@ typedef struct DeskWindow {
     int watchesSight;
     struct WindowMessage sightTold;     // the last WindowSight
     char *argument;                 // brings it back the next time; NULL: it does not come back
+    Rectangle seen;                 // of a bare window: all its pixels that are not clear, from its corner
+    int knowsSeen;
 } DeskWindow;
 
 typedef struct { DeskWindow *first, *second; } Link;
@@ -79,6 +82,8 @@ static Glow glows[GLOW_LIMIT];
 static int glowCount;
 static DeskWindow *focused, *underPointer, *captured;
 static int pointerX, pointerY;
+#define POINTER_SIZE 32                     // points of its picture,
+#define POINTER_HOT 2                       // and where in that it points
 static int mainMenuX, mainMenuY;            // where every program's main menu goes
 
 typedef enum { ActionNone, ActionDrag, ActionResize, ActionClose, ActionMinimize, ActionDetach, ActionFill } Action;
@@ -453,10 +458,12 @@ static void payOwed(DeskWindow *window) {
 }
 
 #define OWED_LEAST 60000            // points; less is copied twice in no time
+#define MARKS_REACH 20              // from the bottom: the marks in the corners
 
 // Takes over what the program has drawn. Fails if its share is smaller than it said.
 static int takeContents(DeskWindow *window, Rectangle changed) {
     finishDrawing();
+    window->knowsSeen = 0;
     if (isBare(window)) {
         // Drawn nowhere, which still finds out whether the share is as large as it should be.
         setClip((Rectangle){ 0, 0, 0, 0 });
@@ -470,13 +477,18 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     int top = titleHeight(window);
     changed.y += top;
     // A large part in the middle of a window, as of something that moves, is only copied once if nothing is in front of it.
-    // Not all of it, so that it is known by now that the share is large enough; nor what the marks in its corners are on.
-    if (window->phase == PhaseSteady && !window->isHidden && changed.x >= 0 && changed.y >= top && changed.x + changed.width <= window->width && changed.y + changed.height <= window->frame.height - 20 && changed.width * changed.height >= OWED_LEAST) {
-        window->owed = unionOf(window->owed, changed);
-        changed.x += window->x + window->lagX;
-        changed.y += window->y + window->lagY;
-        damage(intersection(changed, (Rectangle){ window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) }));
-        return 0;
+    // What the marks in its corners are on is copied now, and by that it is known that the share is large enough.
+    if (window->phase == PhaseSteady && !window->isHidden && changed.x >= 0 && changed.y >= top && changed.x + changed.width <= window->width && changed.y + changed.height <= window->frame.height && changed.width * changed.height >= OWED_LEAST) {
+        Rectangle most = changed;
+        int over = changed.y + changed.height - (window->frame.height - MARKS_REACH);
+        if (over > 0) most.height -= over;
+        window->owed = unionOf(window->owed, most);
+        changed.y += most.height;
+        changed.height -= most.height;
+        most.x += window->x + window->lagX;
+        most.y += window->y + window->lagY;
+        damage(intersection(most, (Rectangle){ window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) }));
+        if (over <= 0) return 0;
     }
     setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->frame.height - top }));
     placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, top);
@@ -1682,6 +1694,100 @@ static void drawPart(Rectangle part, int covering, int isOwed) {
     for (int index = covering + 1; index < windowCount; index++) drawDeskWindow(windows[index]);
 }
 
+static Rectangle withShadow(Rectangle frame) { return (Rectangle){ frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP }; }
+
+// Where a bare window, as the dock's, has anything at all: most of it is clear.
+static Rectangle seenPart(DeskWindow *window) {
+    if (!window->knowsSeen) {
+        const Surface *surface = &window->contents;
+        int across = surface->width * surface->scale, down = surface->height * surface->scale, left = across, right = 0, top = down, bottom = 0;
+        for (int y = 0; y < down; y++) {
+            const uint32_t *row = (const uint32_t *)(const void *)((const uint8_t *)surface->memory + (size_t)y * surface->bytesPerRow);
+            int first = 0, last = across;
+            while (first < across && !row[first]) first++;
+            if (first == across) continue;
+            while (!row[last - 1]) last--;
+            if (first < left) left = first;
+            if (last > right) right = last;
+            if (y < top) top = y;
+            bottom = y + 1;
+        }
+        int scale = surface->scale;
+        window->seen = right ? (Rectangle){ left / scale, top / scale, (right + scale - 1) / scale - left / scale, (bottom + scale - 1) / scale - top / scale } : (Rectangle){ 0, 0, 0, 0 };
+        window->knowsSeen = 1;
+    }
+    return (Rectangle){ window->x + window->lagX + window->seen.x, window->y + window->lagY + window->seen.y, window->seen.width, window->seen.height };
+}
+
+// The kernel brings to the glass what is around all of a list: small parts far from each other had better be lists of their own.
+static void drawAlone(Rectangle part, int covering, int isOwed) {
+    drawPart(part, covering, isOwed);
+    if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
+}
+
+static void touchSurface(const Surface *surface) { for (size_t byte = 0; byte < (size_t)surface->bytesPerRow * (size_t)(surface->height * surface->scale); byte += GPU_PAGE) (void)*((const volatile uint8_t *)surface->memory + byte); }
+
+// A large part that is all one window's can go to the glass by the GPU, where the computer has one for that (Shared/Gpu.h):
+// the processor has nothing to do with the pixels then. 0: it has to be drawn. Only what other windows and the pointer are above is drawn, around that.
+#define COVERED_LEAST 120000        // points; less is drawn in no time
+static int bringCovered(Rectangle whole, int covering, int isOwed) {
+    Rectangle part = whole;
+    static int file = -1, attempts;
+    static uint32_t lastAttempt;
+    if (carry.isActive || glowCount || part.width * part.height < COVERED_LEAST) return 0;
+    if (file < 0) { // its driver may come later
+        if (attempts == 10 || (attempts && x51Milliseconds() - lastAttempt < 3000)) return 0;
+        attempts++;
+        lastAttempt = x51Milliseconds();
+        file = open("/dev/gpuglass", O_WRONLY | O_CLOEXEC);
+        if (file < 0) return 0;
+    }
+    for (int index = covering + 1; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        Rectangle frame = { window->x + window->lagX, window->y + window->lagY, window->width, shownHeight(window) };
+        Rectangle above = isBare(window) ? window->contents.memory ? seenPart(window) : (Rectangle){ 0, 0, 0, 0 } : withShadow(frame), largest = { 0, 0, 0, 0 };
+        if (window->isHidden || isEmpty(intersection(above, part))) continue;
+        int right = part.x + part.width, bottom = part.y + part.height;
+        const Rectangle beside[4] = { { part.x, part.y, part.width, above.y - part.y }, { part.x, above.y + above.height, part.width, bottom - above.y - above.height }, { part.x, part.y, above.x - part.x, part.height }, { above.x + above.width, part.y, right - above.x - above.width, part.height } };
+        for (int side = 0; side < 4; side++) if (!isEmpty(beside[side]) && beside[side].width * beside[side].height > largest.width * largest.height) largest = beside[side];
+        part = largest;
+    }
+    if (part.width * part.height < COVERED_LEAST) return 0;
+    const DeskWindow *window = windows[covering];
+    const Surface *source = isOwed ? &window->contents : &window->frame;
+    if (source->scale != glass.scale) return 0;
+    int scale = glass.scale, fromX = window->x + window->lagX, fromY = window->y + window->lagY + (isOwed ? titleHeight(window) : 0), count = 0;
+    GpuGlassOrder order = { .source = (uint32_t)(uintptr_t)source->memory, .sourceBytesPerRow = source->bytesPerRow, .shown = (uint32_t)(uintptr_t)glass.memory, .shownBytesPerRow = glass.bytesPerRow };
+    Rectangle hole = intersection((Rectangle){ pointerX - POINTER_HOT, pointerY - POINTER_HOT, POINTER_SIZE, POINTER_SIZE }, part);
+    if (isEmpty(hole)) hole = (Rectangle){ part.x, part.y + part.height, part.width, 0 };
+    int right = part.x + part.width, bottom = part.y + part.height, holeRight = hole.x + hole.width, holeBottom = hole.y + hole.height;
+    const Rectangle around[GPU_GLASS_PARTS] = { { part.x, part.y, part.width, hole.y - part.y }, { part.x, holeBottom, part.width, bottom - holeBottom }, { part.x, hole.y, hole.x - part.x, hole.height }, { holeRight, hole.y, right - holeRight, hole.height } };
+    for (int index = 0; index < GPU_GLASS_PARTS; index++) {
+        const Rectangle *one = &around[index];
+        if (isEmpty(*one)) continue;
+        order.parts[count++] = (GpuGlassPart){ (uint32_t)((one->x - fromX) * scale), (uint32_t)((one->y - fromY) * scale), (uint32_t)(one->x * scale), (uint32_t)(one->y * scale), (uint32_t)(one->width * scale), (uint32_t)(one->height * scale) };
+    }
+    if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);      // what lies around it
+    ssize_t done = write(file, &order, sizeof order);
+    if (done < 0 && errno == EFAULT) { // pages come when somebody looks at them, and nobody has yet
+        touchSurface(source);
+        touchSurface(&glass);
+        done = write(file, &order, sizeof order);
+    }
+    if (done != sizeof order) {
+        close(file);
+        file = -1;
+        return 0;
+    }
+    int wholeRight = whole.x + whole.width, wholeBottom = whole.y + whole.height;
+    drawAlone(hole, covering, isOwed);
+    drawAlone((Rectangle){ whole.x, whole.y, whole.width, part.y - whole.y }, covering, isOwed);
+    drawAlone((Rectangle){ whole.x, bottom, whole.width, wholeBottom - bottom }, covering, isOwed);
+    drawAlone((Rectangle){ whole.x, part.y, part.x - whole.x, part.height }, covering, isOwed);
+    drawAlone((Rectangle){ right, part.y, wholeRight - right, part.height }, covering, isOwed);
+    return 1;
+}
+
 // Puts the stale part of the picture together on the glass itself. That is one list, so it
 // goes from the old picture to the new in one step.
 static void showStale(void) {
@@ -1689,12 +1795,14 @@ static void showStale(void) {
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
     int covering;
     Rectangle all = stale, inner = findCovered(&covering);
+    Rectangle straight = inner;             // the part of it that comes from the contents, or else all of it
     int isOwed = 0;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
         Rectangle owed = { window->owed.x + window->x + window->lagX, window->owed.y + window->y + window->lagY, window->owed.width, window->owed.height }, seen = intersection(owed, all);
         if (isEmpty(window->owed) || isEmpty(seen)) continue;
-        if (index == covering && inner.x == all.x && inner.y == all.y && inner.width == all.width && inner.height == all.height && seen.x == all.x && seen.y == all.y && seen.width == all.width && seen.height == all.height) isOwed = 1;
+        Rectangle inside = intersection(seen, inner);
+        if (index == covering && inside.width == seen.width && inside.height == seen.height) { isOwed = 1; straight = seen; }
         else payOwed(window);
     }
     int right = all.x + all.width, bottom = all.y + all.height, innerRight = inner.x + inner.width, innerBottom = inner.y + inner.height;
@@ -1704,7 +1812,12 @@ static void showStale(void) {
         drawPart((Rectangle){ all.x, innerBottom, all.width, bottom - innerBottom }, -1, 0);
         drawPart((Rectangle){ all.x, inner.y, inner.x - all.x, inner.height }, -1, 0);
         drawPart((Rectangle){ innerRight, inner.y, right - innerRight, inner.height }, -1, 0);
-        drawPart(inner, covering, isOwed);
+        int straightRight = straight.x + straight.width, straightBottom = straight.y + straight.height;
+        drawPart((Rectangle){ inner.x, inner.y, inner.width, straight.y - inner.y }, covering, 0);
+        drawPart((Rectangle){ inner.x, straightBottom, inner.width, innerBottom - straightBottom }, covering, 0);
+        drawPart((Rectangle){ inner.x, straight.y, straight.x - inner.x, straight.height }, covering, 0);
+        drawPart((Rectangle){ straightRight, straight.y, innerRight - straightRight, straight.height }, covering, 0);
+        if (!bringCovered(straight, covering, isOwed)) drawPart(straight, covering, isOwed);
     }
     stale = all;
     setClip(stale);
@@ -1735,8 +1848,6 @@ static Rectangle solidPart(const DeskWindow *panel) {
     }
     return solid;
 }
-
-static Rectangle withShadow(Rectangle frame) { return (Rectangle){ frame.x - SHADOW_REACH, frame.y - SHADOW_REACH, frame.width + 2 * SHADOW_REACH, frame.height + 2 * SHADOW_REACH + SHADOW_DROP }; }
 
 // Tells the program where nothing is in front of its window. While windows are moved it is
 // out of sight as a whole, so that the picture here is the only one there is.
@@ -1780,9 +1891,9 @@ static int dartCoverage(int column, int row) {
 }
 static void setPointerImage(void) {
     static struct X51PointerImage image;
-    int scale = glass.scale, size = 32 * scale;
+    int scale = glass.scale, size = POINTER_SIZE * scale;
     image.size = (uint32_t)size;
-    image.hotSpotX = image.hotSpotY = 2 * (uint32_t)scale;
+    image.hotSpotX = image.hotSpotY = POINTER_HOT * (uint32_t)scale;
     for (int row = 0; row < size; row++) for (int column = 0; column < size; column++) {
         int inside = dartCoverage(column, row), edge = inside;
         for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + (near % 3 - 1) * scale, row + (near / 3 - 1) * scale); if (coverage > edge) edge = coverage; }
