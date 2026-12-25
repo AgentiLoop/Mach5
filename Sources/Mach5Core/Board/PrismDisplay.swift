@@ -333,6 +333,7 @@ public final class PrismDisplay: RegisterDevice {
 
     /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>, since copied: CopiedPicture) {
+        finishCopies()
         let address = Int(shownAddress), byteCount = width * 4 * height
         guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate else {
             copied.address = -1
