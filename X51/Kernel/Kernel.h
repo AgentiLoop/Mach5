@@ -107,6 +107,9 @@ uint32_t usedVideoBytes(void);
 Share *findShare(uint32_t identifier);
 void holdShare(Share *share);
 void releaseShare(Share *share);        // the memory goes with the last hold
+// For drivers: one in main memory that the running program has mapped there, by the kernel's own address of it. NULL: it has none.
+void *holdShareAt(const void *memory, uint32_t byteCount);
+void releaseShareAt(void *held);
 int mapShare(AddressSpace *space, Share *share, UserAddress *address);
 int unmapShare(AddressSpace *space, UserAddress address);
 

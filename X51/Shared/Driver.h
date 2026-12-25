@@ -48,6 +48,11 @@ static inline void release(void *memory, uint32_t byteCount) { driverKernel->rel
 static inline void memcpy(void *destination, const void *source, uint32_t byteCount) { driverKernel->copyMemory(destination, source, byteCount); }
 static inline void memset(void *memory, int value, uint32_t byteCount) { driverKernel->fillMemory(memory, value, byteCount); }
 
+// A share in main memory that the running program has mapped at `memory`: where the driver finds it, all in a row, or
+// NULL. It stays, even when the program gives it up, until it is released.
+static inline void *holdShared(const void *memory, uint32_t byteCount) { return driverKernel->holdShared(memory, byteCount); }
+static inline void releaseShared(void *held) { driverKernel->releaseShared(held); }
+
 // MARK: Devices' registers, 32 bits wide, by their physical addresses. Accesses keep their order.
 
 static inline uint32_t readRegister(uint64_t address) { return driverKernel->readRegister(address); }

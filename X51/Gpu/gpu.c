@@ -766,10 +766,14 @@ static const DeviceCalls jobCalls = { .read = readJob, .write = writeJob };
 #define MORE_BYTES              (4 * GPU_PIECE) // that are added at a time
 #define LONGEST_RUN             3000u           // milliseconds, of each of its two halves
 
+#define SHOWN_LIMIT             160u
+typedef struct { uint8_t *memory; uint32_t address, byteCount, here; int isHeld; } Shown;       // here: in the program; byteCount 0: free
 typedef struct {
     uint32_t movesAt, movesLeft;                // of a GpuPut or GpuTake
     int isTaken;
     uint8_t *pieces[PIECE_COUNT];
+    uint8_t isShown[PIECE_COUNT];               // it is the program's own
+    Shown shown[SHOWN_LIMIT];
 } Context;
 static Context *contexts[GPU_CONTEXTS];
 static uint32_t *contextTable;
@@ -797,10 +801,85 @@ static int giveBackPieces(Context *context, uint32_t address, uint32_t byteCount
     if (isSeen) for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) enterPiece(index, NULL);
     if (isSeen && !forgetMap()) return -X51ErrorDevice;
     for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) {
-        if (context->pieces[index]) release(context->pieces[index], GPU_PIECE);
+        if (context->pieces[index] && !context->isShown[index]) release(context->pieces[index], GPU_PIECE);
         context->pieces[index] = NULL;
+        context->isShown[index] = 0;
+    }
+    for (uint32_t index = 0; index < SHOWN_LIMIT; index++) {
+        Shown *shown = &context->shown[index];
+        if (!shown->byteCount || shown->address < address || shown->address >= address + byteCount) continue;
+        if (shown->isHeld) releaseShared(shown->memory);
+        shown->byteCount = 0;
     }
     return 0;
+}
+
+// The physical address of a page of the running program, if that may write to it itself; or else bit 0 is set.
+static const uint32_t findPageCode[] = {
+    0xD5087860,     // at s1e0w, x0
+    0xD5033FDF,     // isb
+    0xD5387400,     // mrs x0, par_el1
+    0xD65F03C0      // ret
+};
+static uint64_t findPage(uint32_t address) {
+    uint64_t found = ((uint64_t (*)(uint64_t))(uintptr_t)findPageCode)(address);
+    return found & 1 ? 1 : found & 0x0000FFFFFFFFF000ull;
+}
+static int isInRow(uint32_t here, uint32_t byteCount, uint64_t first) {
+    for (uint32_t offset = 0; offset < byteCount; offset += PAGE_BYTES) if (findPage(here + offset) != first + offset) return 0;
+    return 1;
+}
+#define CAN_HOLD (driverKernel->version >= 3)   // an older kernel cannot: then all is looked at again before each run
+
+static int showMemory(Context *context, const GpuOrder *order) {
+    uint32_t first = order->address / GPU_PIECE, count = order->byteCount / GPU_PIECE, slot = 0;
+    if (!count || order->aim % PAGE_BYTES || order->aim + order->byteCount < order->aim) return -X51ErrorInvalid;
+    for (uint32_t index = first; index < first + count; index++) if (context->pieces[index]) return -X51ErrorExists;
+    while (slot < SHOWN_LIMIT && context->shown[slot].byteCount) slot++;
+    if (slot == SHOWN_LIMIT) return -X51ErrorOutOfMemory;
+    uint8_t *memory = NULL;
+    if (CAN_HOLD) memory = holdShared((const void *)(uintptr_t)order->aim, order->byteCount);
+    else {
+        uint64_t start = findPage(order->aim);
+        if (start != 1 && isInRow(order->aim, order->byteCount, start)) memory = (uint8_t *)deviceMemory(start);
+    }
+    if (!memory) return -X51ErrorBadAddress;
+    settleMemory(memory, order->byteCount);
+    context->shown[slot] = (Shown){ memory, order->address, order->byteCount, order->aim, CAN_HOLD };
+    for (uint32_t index = 0; index < count; index++) {
+        context->pieces[first + index] = memory + index * GPU_PIECE;
+        context->isShown[first + index] = 1;
+        if (seenContext == context) enterPiece(first + index, context->pieces[first + index]);
+    }
+    return seenContext == context && !forgetMap() ? -X51ErrorDevice : 0;
+}
+// Whether the program still has all it has shown.
+static int hasShown(const Context *context) {
+    for (uint32_t index = 0; index < SHOWN_LIMIT; index++) {
+        const Shown *shown = &context->shown[index];
+        if (shown->byteCount && !shown->isHeld && !isInRow(shown->here, shown->byteCount, physicalAddress(shown->memory))) return 0;
+    }
+    return 1;
+}
+// A part of what was shown at once cannot go.
+static int isWholeShown(const Context *context, uint32_t address, uint32_t byteCount) {
+    for (uint32_t index = 0; index < SHOWN_LIMIT; index++) {
+        const Shown *shown = &context->shown[index];
+        if (shown->byteCount && shown->address < address + byteCount && address < shown->address + shown->byteCount && (shown->address < address || shown->address + shown->byteCount > address + byteCount)) return 0;
+    }
+    return 1;
+}
+
+static void settleParts(const Context *context, const GpuOrder *order) {
+    for (uint32_t which = 0; which < GPU_SETTLES; which++) {
+        uint32_t address = order->settles[which][0], left = order->settles[which][1];
+        if (address >= GPU_MEMORY_END || left > GPU_MEMORY_END - address) continue;
+        for (uint32_t part; left; left -= part, address += part) {
+            part = GPU_PIECE - address % GPU_PIECE;
+            if (part > left) part = left;
+            if (context->pieces[address / GPU_PIECE]) settleMemory(context->pieces[address / GPU_PIECE] + address % GPU_PIECE, part);
+        }
+    }
 }
 
 // Makes the GPU see this program's memory and no other.
@@ -848,13 +927,6 @@ static int waitForCause(Context *context, uint32_t wanted, uint32_t *moreBytes) 
     }
 }
 
-// The physical address of a page of the running program, if that may write to it itself; or else bit 0 is set.
-static const uint32_t findPageCode[] = {
-    0xD5087860,     // at s1e0w, x0
-    0xD5033FDF,     // isb
-    0xD5387400,     // mrs x0, par_el1
-    0xD65F03C0      // ret
-};
 #define AIM_LIMIT               (64u << 20)
 
 // Only for as long as it is drawn with: the program waits meanwhile, so the memory stays its own.
@@ -866,9 +938,9 @@ static void hideAim(uint32_t pageCount) {
 static int showAim(uint32_t aim, uint32_t pageCount) {
     uint32_t *entries = contextTable + GPU_AIM / PAGE_BYTES;
     for (uint32_t page = 0; page < pageCount; page++) {
-        uint64_t found = ((uint64_t (*)(uint64_t))(uintptr_t)findPageCode)((uint64_t)(aim / PAGE_BYTES + page) * PAGE_BYTES);
-        if (found & 1) { hideAim(page); return 0; }
-        entries[page] = ENTRY_USABLE | (uint32_t)((found & 0x0000FFFFFFFFF000ull) / PAGE_BYTES);
+        uint64_t found = findPage((aim / PAGE_BYTES + page) * PAGE_BYTES);
+        if (found == 1) { hideAim(page); return 0; }
+        entries[page] = ENTRY_USABLE | (uint32_t)(found / PAGE_BYTES);
     }
     settleMemory(entries, pageCount * 4);
     return 1;
@@ -876,7 +948,9 @@ static int showAim(uint32_t aim, uint32_t pageCount) {
 
 static int runLists(Context *context, const GpuOrder *order) {
     uint32_t moreBytes = 0;
+    if (!hasShown(context)) return -X51ErrorBadAddress;
     if (!showContext(context)) return -X51ErrorDevice;
+    settleParts(context, order);
     length = errorCount = 0;
     uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
     if (order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
@@ -930,7 +1004,7 @@ static uint8_t *memoryAt(const Context *context, uint32_t address, uint32_t *byt
 }
 static int isKept(const Context *context, uint32_t address, uint32_t byteCount) {
     if (address > GPU_MEMORY_END || byteCount > GPU_MEMORY_END - address) return 0;
-    for (uint32_t index = address / GPU_PIECE; byteCount && index <= (address + byteCount - 1) / GPU_PIECE; index++) if (!context->pieces[index]) return 0;
+    for (uint32_t index = address / GPU_PIECE; byteCount && index <= (address + byteCount - 1) / GPU_PIECE; index++) if (!context->pieces[index] || context->isShown[index]) return 0;
     return 1;
 }
 
@@ -962,12 +1036,14 @@ static int writeContext(void *place, DeviceRequest *request) {
         context->isTaken = order.kind == GpuTake;
         return sizeof order;
     }
-    int isPieces = order.kind == GpuKeep || order.kind == GpuGiveBack, status;
+    if (order.kind == GpuSettle) { settleParts(context, &order); return sizeof order; }
+    int isPieces = order.kind == GpuKeep || order.kind == GpuGiveBack || order.kind == GpuShow, status;
     if (!isPieces && order.kind != GpuRun) return -X51ErrorInvalid;
     if (isPieces && (order.address % GPU_PIECE || order.byteCount % GPU_PIECE || order.address > GPU_MEMORY_END || order.byteCount > GPU_MEMORY_END - order.address)) return -X51ErrorInvalid;
+    if (order.kind == GpuGiveBack && !isWholeShown(context, order.address, order.byteCount)) return -X51ErrorInvalid;
     while (isTesting) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
     isTesting = 1;
-    status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : giveBackPieces(context, order.address, order.byteCount);
+    status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
     isTesting = 0;
     wake(&isTesting);
     return status < 0 ? status : (int)sizeof order;
@@ -985,8 +1061,7 @@ static int openContext(void *place) {
 }
 static void closeContext(void *place) {
     Context *context = *(Context **)place;
-    if (seenContext == context) giveBackPieces(context, 0, GPU_AIM);
-    else for (uint32_t index = 0; index < PIECE_COUNT; index++) if (context->pieces[index]) release(context->pieces[index], GPU_PIECE);
+    giveBackPieces(context, 0, GPU_AIM);
     // The GPU still looks into the common table, which has nothing of it any more.
     if (seenContext == context) seenContext = NULL;
     release(context, sizeof *context);

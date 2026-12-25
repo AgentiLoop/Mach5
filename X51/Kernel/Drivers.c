@@ -146,7 +146,7 @@ static const DriverKernel functions = {
     X51_DRIVER_VERSION, boardName, kernelPrint, formatText, allocateForDriver, releaseForDriver, copyMemory, fillMemory,
     readRegister, writeRegister, tryRegister, deviceMemory, addressForDevice, settleMemory, askBoardFirmware, handleInterruptForDriver,
     uptimeMilliseconds, uptimeMicroseconds, waitMicroseconds, sleepForDriver, sleepOnForDriver, notifyStream, startTask, publishDevice,
-    addInput, wallClockSeconds, setWallClock, allocateLarge
+    addInput, wallClockSeconds, setWallClock, allocateLarge, holdShareAt, releaseShareAt
 };
 
 // MARK: - Their devices, as files

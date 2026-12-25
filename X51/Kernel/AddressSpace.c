@@ -229,6 +229,18 @@ Share *findShare(uint32_t identifier) {
     return share;
 }
 
+void *holdShareAt(const void *memory, uint32_t byteCount) {
+    Region *region = currentProcess->addressSpace ? regionFor(currentProcess->addressSpace, (UserAddress)memory) : NULL;
+    if (!region || region->kind != RegionShared || region->start != (UserAddress)memory || region->share->kind != X51ShareMain || byteCount > region->share->byteCount) return NULL;
+    holdShare(region->share);
+    return kernelAddress(region->share->physicalStart);
+}
+void releaseShareAt(void *held) {
+    Share *share = allShares;
+    while (share && share->physicalStart != physicalAddress(held)) share = share->next;
+    if (share) releaseShare(share);
+}
+
 int mapShare(AddressSpace *space, Share *share, UserAddress *result) {
     UserAddress start = USER_SHARE_START;
     for (;;) { // the first gap that is long enough

@@ -13,25 +13,65 @@
 #include "Gl.h"
 #include "Facet.h"
 #include "Gpu.h"
+#include "X51.h"
 #include "GpuCode.h"
 #include "GpuTexture.h"
 
 // MARK: - The GPU's memory
 
-typedef struct { uint32_t address, byteCount; } Block;      // address 0: there is none
+// It comes in slabs. Each is a share, which this program and the GPU both see: what is made for the GPU is made where it
+// looks for it. Only if there can be no share is a slab memory of the driver, which takes and gives copies.
+
+typedef struct { uint32_t address, byteCount; } Block;      // address 0: there is none; it is all in one slab
 #define PAGES (GPU_MEMORY_END / GPU_PAGE)
 #define PIECES (GPU_MEMORY_END / GPU_PIECE)
 #define PIECE_PAGES (GPU_PIECE / GPU_PAGE)
 #define EMPTY_PIECES 128                // that are kept for the next who wants some
+#define SLABS 160
+#define SLAB_PIECES 64u                 // at least; the more there are, the larger: a program can have only so many shares
+
+typedef struct { uint8_t *here; uint32_t piece, pieceCount, usedPages; } Slab;     // pieceCount 0: there is none; here: NULL if it is the driver's
 
 static int file = -1, hasFailed;
 static uint8_t *work;                   // the commands, and what belongs to them
-static struct { uint8_t isUsed[PAGES], isKept[PIECES]; uint8_t pagesIn[PIECES]; uint32_t next; int emptyCount; } memory;
+static struct { Slab slabs[SLABS]; uint8_t isUsed[PAGES], slabOf[PIECES]; uint32_t emptyPieces; int slabCount; } memory;       // slabOf: 1 more than its number
+static uint32_t written[GPU_SETTLES][2];        // what the GPU may not see yet
+static int writtenCount;
 static Block *leaving;                  // those that what is not drawn yet may still look into
 static int leavingCount, leavingRoom;
 static int isDrawing(void);
 
 static int give(const GpuOrder *order) { return !hasFailed && write(file, order, sizeof *order) == sizeof *order; }
+
+static int settleWritten(void) {
+    GpuOrder order = { .kind = GpuSettle };
+    memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
+    writtenCount = 0;
+    return give(&order);
+}
+static int noteWritten(uint32_t address, uint32_t byteCount) {
+    if (!byteCount) return 1;
+    uint32_t *last = writtenCount ? written[writtenCount - 1] : NULL;
+    if (last && address >= last[0] && address <= last[0] + last[1]) {
+        if (address + byteCount > last[0] + last[1]) last[1] = address + byteCount - last[0];
+        return 1;
+    }
+    if (writtenCount == GPU_SETTLES && !settleWritten()) return 0;
+    written[writtenCount][0] = address;
+    written[writtenCount++][1] = byteCount;
+    return 1;
+}
+
+// Where this program has that memory; NULL: it is the driver's.
+static uint8_t *hereOf(uint32_t address) {
+    const Slab *slab = &memory.slabs[memory.slabOf[address / GPU_PIECE] - 1];
+    return slab->here ? slab->here + (address - slab->piece * GPU_PIECE) : NULL;
+}
+// The same, with what the GPU has made there.
+static uint8_t *lookAt(uint32_t address, uint32_t byteCount) {
+    uint8_t *here = hereOf(address);
+    return here && give(&(GpuOrder){ .kind = GpuSettle, .settles = { { address, byteCount } } }) ? here : NULL;
+}
 
 static int movePart(uint32_t kind, uint32_t address, void *bytes, uint32_t byteCount) {
     GpuOrder order = { .kind = kind, .address = address, .byteCount = byteCount };
@@ -44,47 +84,85 @@ static int movePart(uint32_t kind, uint32_t address, void *bytes, uint32_t byteC
     }
     return 1;
 }
-static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount) { return movePart(GpuPut, address, (void *)(uintptr_t)bytes, byteCount); }
-static int takeMemory(uint32_t address, void *bytes, uint32_t byteCount) { return movePart(GpuTake, address, bytes, byteCount); }
+static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount) {
+    uint8_t *here = hereOf(address);
+    if (!here) return movePart(GpuPut, address, (void *)(uintptr_t)bytes, byteCount);
+    if (here != bytes) memcpy(here, bytes, byteCount);
+    return noteWritten(address, byteCount);
+}
+static int takeMemory(uint32_t address, void *bytes, uint32_t byteCount) {
+    if (!hereOf(address)) return movePart(GpuTake, address, bytes, byteCount);
+    const uint8_t *here = lookAt(address, byteCount);
+    if (here) memcpy(bytes, here, byteCount);
+    return here != NULL;
+}
+
+static void giveSlab(Slab *slab) {
+    give(&(GpuOrder){ .kind = GpuGiveBack, .address = slab->piece * GPU_PIECE, .byteCount = slab->pieceCount * GPU_PIECE });
+    if (slab->here) x51UnmapShare(slab->here);
+    memset(memory.slabOf + slab->piece, 0, slab->pieceCount);
+    memory.slabCount--;
+    *slab = (Slab){ .pieceCount = 0 };
+}
+
+static Slab *makeSlab(uint32_t pieceCount) {
+    uint32_t number = 0, piece = 1, free = 0;       // address 0 means nothing to the GPU
+    while (number < SLABS && memory.slabs[number].pieceCount) number++;
+    for (; piece < PIECES && free < pieceCount; piece++) free = memory.slabOf[piece] ? 0 : free + 1;
+    if (number == SLABS || free < pieceCount) return NULL;
+    Slab made = { .piece = piece - pieceCount, .pieceCount = pieceCount };
+    uint32_t byteCount = pieceCount * GPU_PIECE, share;
+    GpuOrder order = { .kind = GpuShow, .address = made.piece * GPU_PIECE, .byteCount = byteCount };
+    made.here = x51CreateShare(byteCount, X51ShareMain, &share);
+    if (made.here) {
+        for (uint32_t byte = 0; byte < byteCount; byte += GPU_PAGE) *(volatile uint8_t *)(made.here + byte) = 0;       // so that all of its pages are there
+        order.aim = (uint32_t)(uintptr_t)made.here;
+        if (!give(&order)) { x51UnmapShare(made.here); made.here = NULL; }
+    }
+    if (!made.here) {
+        order.kind = GpuKeep;
+        if (!give(&order)) { order.kind = GpuGiveBack; give(&order); return NULL; }        // some of it may have been there
+    }
+    memset(memory.slabOf + made.piece, (int)number + 1, pieceCount);
+    memory.slabs[number] = made;
+    memory.slabCount++;
+    memory.emptyPieces += pieceCount;
+    return &memory.slabs[number];
+}
 
 static void freePages(Block block) {
     uint32_t first = block.address / GPU_PAGE, count = (block.byteCount + GPU_PAGE - 1) / GPU_PAGE;
-    for (uint32_t page = first; page < first + count; page++) {
-        memory.isUsed[page] = 0;
-        if (!--memory.pagesIn[page / PIECE_PAGES] && memory.isKept[page / PIECE_PAGES]) memory.emptyCount++;
-    }
-    if (memory.emptyCount <= EMPTY_PIECES) return;
-    for (uint32_t piece = 0; piece < PIECES; piece++) {
-        uint32_t end = piece;
-        while (end < PIECES && memory.isKept[end] && !memory.pagesIn[end]) memory.isKept[end++] = 0;
-        if (end == piece) continue;
-        give(&(GpuOrder){ .kind = GpuGiveBack, .address = piece * GPU_PIECE, .byteCount = (end - piece) * GPU_PIECE });
-        piece = end;
-    }
-    memory.emptyCount = 0;
+    Slab *slab = &memory.slabs[memory.slabOf[first / PIECE_PAGES] - 1];
+    memset(memory.isUsed + first, 0, count);
+    slab->usedPages -= count;
+    if (slab->usedPages) return;
+    memory.emptyPieces += slab->pieceCount;
+    if (memory.emptyPieces <= EMPTY_PIECES) return;
+    for (int number = 0; number < SLABS; number++) if (memory.slabs[number].pieceCount && !memory.slabs[number].usedPages) giveSlab(&memory.slabs[number]);
+    memory.emptyPieces = 0;
+}
+
+static Block takeFrom(Slab *slab, uint32_t byteCount) {
+    uint32_t count = (byteCount + GPU_PAGE - 1) / GPU_PAGE, page = slab->piece * PIECE_PAGES, end = page + slab->pieceCount * PIECE_PAGES, free = 0;
+    if (slab->pieceCount * PIECE_PAGES - slab->usedPages < count) return (Block){ 0, 0 };
+    for (; page < end && free < count; page++) free = memory.isUsed[page] ? 0 : free + 1;
+    if (free < count) return (Block){ 0, 0 };
+    if (!slab->usedPages) memory.emptyPieces -= slab->pieceCount;
+    slab->usedPages += count;
+    memset(memory.isUsed + page - count, 1, count);
+    return (Block){ (page - count) * GPU_PAGE, byteCount };
 }
 
 static Block takeBlock(uint32_t byteCount) {
-    uint32_t count = (byteCount + GPU_PAGE - 1) / GPU_PAGE;
-    if (!byteCount || count > PAGES) return (Block){ 0, 0 };
-    for (int turn = 0; turn < 2; turn++) {
-        uint32_t page = turn ? 1 : memory.next ? memory.next : 1, free = 0;     // 0 means nothing to the GPU
-        for (; page < PAGES && free < count; page++) free = memory.isUsed[page] ? 0 : free + 1;
-        if (free < count) continue;
-        uint32_t first = page - count;
-        for (uint32_t piece = first / PIECE_PAGES; piece <= (page - 1) / PIECE_PAGES; piece++) {
-            if (memory.isKept[piece]) continue;
-            uint32_t end = piece;
-            while (end <= (page - 1) / PIECE_PAGES && !memory.isKept[end]) end++;
-            if (!give(&(GpuOrder){ .kind = GpuKeep, .address = piece * GPU_PIECE, .byteCount = (end - piece) * GPU_PIECE })) return (Block){ 0, 0 };
-            for (uint32_t one = piece; one < end; one++) { memory.isKept[one] = 1; memory.emptyCount++; }
-            piece = end - 1;
-        }
-        for (uint32_t one = first; one < page; one++) { memory.isUsed[one] = 1; if (!memory.pagesIn[one / PIECE_PAGES]++) memory.emptyCount--; }
-        memory.next = page < PAGES ? page : 1;
-        return (Block){ first * GPU_PAGE, byteCount };
+    if (!byteCount || byteCount > GPU_MEMORY_END - GPU_PIECE) return (Block){ 0, 0 };
+    for (int number = 0; number < SLABS; number++) {
+        Block block = takeFrom(&memory.slabs[number], byteCount);
+        if (block.address) return block;
     }
-    return (Block){ 0, 0 };
+    uint32_t wanted = (byteCount + GPU_PIECE - 1) / GPU_PIECE, usual = SLAB_PIECES << (memory.slabCount < 16 ? 0 : memory.slabCount < 32 ? 1 : 2);
+    Slab *slab = wanted < usual ? makeSlab(usual) : NULL;
+    if (!slab) slab = makeSlab(wanted);
+    return slab ? takeFrom(slab, byteCount) : (Block){ 0, 0 };
 }
 
 static void giveBlock(Block *block) {
@@ -149,7 +227,7 @@ static Named *placeFor(uint32_t name) {
 
 #define SORT_ROOM (1u << 20)            // for the commands that sort,
 #define DRAFT_ROOM (5u << 20)           // and what they look at
-static uint8_t *draft;                  // of what the GPU will find at draftBlock
+static uint8_t *draft;                  // what the GPU finds at draftBlock: that itself, or a copy
 static Block draftBlock, tileBlock, stateBlock, pictureBlock;
 static uint32_t sortEnd, dataEnd = SORT_ROOM;
 static uint8_t *command;
@@ -344,7 +422,10 @@ static int endPass(int isPictureWanted) {
     GpuOrder order = { .kind = GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = addressOf(drawStart), .listEnd = addressOf(dataEnd) };
     if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; }
     if (pass.drawCount) { order.sortStart = addressOf(0); order.sortEnd = addressOf(sortEnd); }
-    int isDone = (!pass.drawCount || putMemory(addressOf(0), draft, sortEnd)) && putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM) && give(&order);
+    int isDone = (!pass.drawCount || putMemory(addressOf(0), draft, sortEnd)) && putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM);
+    memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
+    writtenCount = 0;
+    isDone = isDone && give(&order);
     if (!isDone) hasFailed = 1;
     pass.isOpen = 0;
     sortEnd = 0;
@@ -472,11 +553,11 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     for (int part = 0; part < (stencils ? 2 : 1); part++) {
         const GpuLayout *layout = part ? &texture->stencilLayout : &texture->layout;
         uint32_t size = layout->level[command->level].sliceBytes, address = (part ? texture->stencils.address : texture->block.address) + placeOfTexel(layout, (int)command->level, (int)command->slice, 0, 0);
-        uint8_t *there = calloc(1, size);
-        int isRight = there && (isWhole || takeMemory(address, there, size));
+        uint8_t *here = isWhole ? hereOf(address) : lookAt(address, size), *there = here ? here : calloc(1, size);
+        int isRight = there && (here || isWhole || takeMemory(address, there, size));
         if (isRight) moveRows(texture, layout, command->level, there, bytes + (part ? own : 0), part ? 1 : ownBytes, first, count, isTaken);
         if (isRight && !isTaken) isRight = putMemory(address, there, size);
-        free(there);
+        if (!here) free(there);
         if (!isRight) return 0;
     }
     return 1;
@@ -495,9 +576,12 @@ static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint3
         pictureGoes.address = pictureBlock.address; pictureGoes.rowBytes = row; pictureGoes.aim = pictureGoes.aimBytes = 0; pictureGoes.isWindow = 0;
         if (!endPass(1)) return 0;
     }
-    if (!takeMemory(pictureBlock.address + (command->height - command->firstRow - command->rowCount) * row, bytes, command->rowCount * row)) return 0;
-    uint32_t *pixels = (uint32_t *)(void *)bytes;
-    for (uint32_t low = 0, high = command->rowCount; low + 1 < high; low++) { // a page has the highest row first
+    uint32_t lowest = pictureBlock.address + (command->height - command->firstRow - command->rowCount) * row, *pixels = (uint32_t *)(void *)bytes;
+    const uint8_t *here = lookAt(lowest, command->rowCount * row);
+    if (!here && !takeMemory(lowest, bytes, command->rowCount * row)) return 0;
+    // A page has the highest row first.
+    if (here) for (uint32_t line = 0; line < command->rowCount; line++) memcpy(bytes + line * row, here + (command->rowCount - 1 - line) * row, row);
+    else for (uint32_t low = 0, high = command->rowCount; low + 1 < high; low++) {
         uint32_t *one = pixels + low * command->width, *other = pixels + --high * command->width;
         for (uint32_t x = 0; x < command->width; x++) { uint32_t pixel = one[x]; one[x] = other[x]; other[x] = pixel; }
     }
@@ -1165,9 +1249,9 @@ int openGpu(CardHost *host) {
     }
     if (file < 0) return 0;
     work = calloc(1, WORK_BYTES);
-    draft = malloc(DRAFT_ROOM);
-    if (work && draft) draftBlock = takeBlock(DRAFT_ROOM);
-    if (!draftBlock.address) { close(file); file = -1; free(work); free(draft); return 0; }
+    if (work) draftBlock = takeBlock(DRAFT_ROOM);
+    if (draftBlock.address) draft = hereOf(draftBlock.address) ? hereOf(draftBlock.address) : malloc(DRAFT_ROOM);
+    if (!draft) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
     *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canDraw = canDraw };
     return 1;
