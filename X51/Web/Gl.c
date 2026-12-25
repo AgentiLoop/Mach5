@@ -455,6 +455,8 @@ Gl *makeGl(Document *document, Node *canvas, int isSecond) {
     for (int index = 0; index < ATTRIBUTES; index++) gl->fixed[index][3].f = 1;
     gl->arrays = gl->ownArrays = addThing(gl, ThingArrays, sizeof(GlArrays));
     for (int index = 0; index < ATTRIBUTES; index++) { gl->ownArrays->arrays[index].size = 4; gl->ownArrays->arrays[index].type = GL_FLOAT; }
+    for (int index = 0; index < ATTRIBUTES; index++) gl->fixedKinds[index] = KindFloat;
+    gl->transform = gl->ownTransform = addThing(gl, ThingTransform, sizeof(GlTransform));
     gl->viewport[2] = gl->scissor[2] = canvas->image->bitmap.width;
     gl->viewport[3] = gl->scissor[3] = canvas->image->bitmap.height;
     return gl;
@@ -469,9 +471,9 @@ void forgetProgram(GlProgram *program) {
         free(program->memory[side]);
         program->shaders[side] = NULL; program->uniforms[side] = program->same[side] = NULL; program->memory[side] = NULL;
     }
-    free(program->inputs); free(program->uniformList); free(program->blocks); free(program->sources); free(program->isFlat);
-    program->inputs = NULL; program->uniformList = NULL; program->blocks = NULL; program->sources = program->isFlat = NULL;
-    program->inputCount = program->uniformCount = program->blockCount = program->isLinked = 0;
+    free(program->inputs); free(program->uniformList); free(program->blocks); free(program->sources); free(program->isFlat); free(program->captures);
+    program->inputs = NULL; program->uniformList = NULL; program->blocks = NULL; program->captures = NULL; program->sources = program->isFlat = NULL;
+    program->inputCount = program->uniformCount = program->blockCount = program->captureCount = program->isLinked = 0;
 }
 
 void freeGl(Gl *gl) {
@@ -542,6 +544,31 @@ static void linkProblem(GlProgram *program, const char *text, const char *name) 
     program->problem = copyToPool(&program->pool, all, length + more);
 }
 
+// Finds what is to go into buffers. 0: there is a problem.
+static int findCaptures(GlProgram *program) {
+    int all = 0;
+    program->isApart = program->wantsApart;
+    program->captures = calloc((size_t)program->wantedCount + 1, sizeof *program->captures);
+    if (!program->captures) { linkProblem(program, "There is not enough memory", ""); return 0; }
+    for (int index = 0; index < program->wantedCount; index++) {
+        const char *name = program->wanted[index];
+        GlCapture *capture = &program->captures[index];
+        for (int other = 0; other < index; other++) if (strcmp(program->wanted[other], name) == 0) { linkProblem(program, "A transform feedback varying is given twice: ", name); return 0; }
+        if (strcmp(name, "gl_Position") == 0) *capture = (GlCapture){ name, 0x8B52, 1, 4, SLOT_PLACE };
+        else if (strcmp(name, "gl_PointSize") == 0) *capture = (GlCapture){ name, GL_FLOAT, 1, 1, SLOT_SIZE };
+        else {
+            const ShaderField *field = program->shaders[0]->outputs;
+            while (field && strcmp(field->name, name) != 0) field = field->next;
+            if (!field) { linkProblem(program, "The vertex shader does not declare the transform feedback varying ", name); return 0; }
+            *capture = (GlCapture){ name, typeOfField(field), field->count, field->rows * field->columns * field->count, field->slot };
+        }
+        all += capture->words;
+        if (all > CAPTURED_WORDS || (program->isApart && (index >= CAPTURES || capture->words > 4))) { linkProblem(program, "Too much transform feedback, from ", name); return 0; }
+        program->captureCount++;
+    }
+    return 1;
+}
+
 void linkGl(Gl *gl, GlProgram *program) {
     forgetProgram(program);
     program->problem = NULL;
@@ -565,6 +592,7 @@ void linkGl(Gl *gl, GlProgram *program) {
         if (from && (from->kind != field->kind || from->rows != field->rows || from->columns != field->columns || from->count != field->count)) { linkProblem(program, "Types of a varying do not match: ", field->name); return; }
         for (int index = 0; index < size; index++) { program->sources[field->slot + index] = from ? from->slot + index : -1; program->isFlat[field->slot + index] = field->isFlat || field->kind != KindFloat; }
     }
+    if (!findCaptures(program)) return;
     // Attributes: first those whose place is said.
     int taken = 0;
     for (int isLater = 0; isLater < 2; isLater++) for (const ShaderField *field = corner->inputs; field; field = field->next) {

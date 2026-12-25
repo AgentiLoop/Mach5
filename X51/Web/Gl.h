@@ -29,10 +29,10 @@ enum {
     GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER, GL_RENDERBUFFER = 0x8D41, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_STENCIL_ATTACHMENT = 0x8D20, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
 };
 
-enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace };
+enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace, ThingTransform };
 typedef struct Thing { enum ThingKind kind; int isGone; void *script; struct Thing *next; } Thing;     // the start of each of these; script: the object scripts have for it, or NULL
 
-typedef struct { Thing thing; int target; uint8_t *bytes; size_t length; uint32_t card; int isSent; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there
+typedef struct { Thing thing; int target, usage; uint8_t *bytes; size_t length; uint32_t card; int isSent; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there
 
 // Pixels are kept in one of a few ways, whichever format was asked for: r, g, b and a as four bytes,
 // four floats or four whole numbers; or a depth, with a byte for a stencil.
@@ -50,8 +50,8 @@ typedef struct {
 
 #define LEVELS 15
 typedef struct { int minimum, magnified, wrap[3], compares, compareFunction, base, most; float leastLevel, mostLevel; } Looking;       // how a texture is looked at
-typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;
-typedef struct { Thing thing; Plane plane; } GlRenderbuffer;
+typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; int fixedLevels; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;     // fixedLevels: by texStorage; 0: it may still get others
+typedef struct { Thing thing; Plane plane; int format; } GlRenderbuffer;
 typedef struct { Thing thing; Looking looking; } GlSampler;
 
 #define COLORS 8
@@ -64,6 +64,11 @@ typedef struct { Thing thing; int type; char *source; Shader *shader; int isKept
 typedef struct { const char *name; int location, type, columns, slot; } GlInput;
 typedef struct { const char *name; int type, count, words; const ShaderField *fields[2]; } GlUniform;    // fields: in each of the two shaders, or NULL
 typedef struct { const char *name; int size, binding, numbers[2]; } GlBlock;                // numbers: -1: not there
+typedef struct { const char *name; int type, count, words, slot; } GlCapture;               // what goes from corners into buffers; slot: of its first output number
+#define SLOT_PLACE -1               // gl_Position
+#define SLOT_SIZE -2                // gl_PointSize
+#define CAPTURES 4                  // buffers they may go to
+#define CAPTURED_WORDS 64           // of one corner
 typedef struct Binding { const char *name; int location; struct Binding *next; } Binding;
 typedef struct {
     Thing thing;
@@ -79,6 +84,8 @@ typedef struct {
     GlInput *inputs; int inputCount;
     GlUniform *uniformList; int uniformCount;
     GlBlock *blocks; int blockCount;
+    const char **wanted; int wantedCount, wantsApart;       // what the next linking is to capture; wantsApart: each into a buffer of its own
+    GlCapture *captures; int captureCount, isApart;
     int *sources;                   // for each number that comes to a pixel: which one of a corner it is
     int *isFlat;
     uint32_t card;
@@ -89,6 +96,8 @@ typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlac
 typedef struct { int isOn, size, type, isNormal, isWhole, stride, divisor; size_t offset; GlBuffer *buffer; } GlArray;
 typedef struct { Thing thing; GlArray arrays[ATTRIBUTES]; GlBuffer *elements; } GlArrays;
 typedef struct { Thing thing; uint32_t passed; int target; } GlQuery;
+typedef struct { GlBuffer *buffer; size_t offset, size; } GlPart;        // size 0: all of it
+typedef struct { Thing thing; GlPart parts[CAPTURES]; int isActive, isPaused, mode; size_t cornerCount; GlProgram *program; } GlTransform;   // cornerCount: that have been written
 
 #define UNITS 32
 #define UNIFORM_BINDINGS 24
@@ -105,13 +114,15 @@ typedef struct Gl {
     int ownDraw, ownRead;           // of the canvas itself: whether it is drawn to, and read
     GlRenderbuffer *renderbuffer;
     GlBuffer *arrayBuffer, *packBuffer, *unpackBuffer, *uniformBuffer, *copyRead, *copyWrite, *transformBuffer;
-    struct { GlBuffer *buffer; size_t offset, size; } uniformBindings[UNIFORM_BINDINGS];
+    GlPart uniformBindings[UNIFORM_BINDINGS];
+    GlTransform *transform, *ownTransform;
     GlArrays *arrays, *ownArrays;
     Word fixed[ATTRIBUTES][4];
+    enum BasicKind fixedKinds[ATTRIBUTES];
     GlProgram *program;
     int unit;
     struct { GlTexture *flat, *cube, *deep, *layers; GlSampler *sampler; } units[UNITS];
-    GlQuery *query;
+    GlQuery *query, *countsWritten;     // of pixels, and of what is captured
     int viewport[4], scissor[4];
     int culls, tests, stencils, blends, cuts, offsets, isDropped, fadesByAlpha;
     int culled, front, depthFunction, writesDepth, colorMask;

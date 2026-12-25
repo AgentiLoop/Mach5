@@ -42,7 +42,7 @@ static JSValue objectOf(JSContext *context, Thing *thing) {
 // MARK: - Making and giving up
 
 static JSValue makeThing(JSContext *context, JSValueConst this, int count, JSValueConst *values, int kind) {
-    static const size_t sizes[] = { 0, sizeof(GlBuffer), sizeof(GlTexture), sizeof(GlRenderbuffer), sizeof(GlFramebuffer), sizeof(GlShader), sizeof(GlProgram), sizeof(GlArrays), sizeof(GlSampler), sizeof(GlQuery), sizeof(Thing) };
+    static const size_t sizes[] = { 0, sizeof(GlBuffer), sizeof(GlTexture), sizeof(GlRenderbuffer), sizeof(GlFramebuffer), sizeof(GlShader), sizeof(GlProgram), sizeof(GlArrays), sizeof(GlSampler), sizeof(GlQuery), sizeof(Thing), 0, sizeof(GlTransform) };
     static const Looking usual = { .minimum = 0x2702, .magnified = GL_LINEAR, .wrap = { GL_REPEAT, GL_REPEAT, GL_REPEAT }, .compareFunction = GL_LEQUAL, .most = 1000, .leastLevel = -1000, .mostLevel = 1000 };
     SELF;
     int type = N(0);
@@ -50,6 +50,8 @@ static JSValue makeThing(JSContext *context, JSValueConst this, int count, JSVal
     Thing *thing = addThing(gl, (enum ThingKind)kind, sizes[kind]);
     if (!thing) return JS_NULL;
     if (kind == ThingShader) ((GlShader *)thing)->type = type;
+    if (kind == ThingBuffer) ((GlBuffer *)thing)->usage = 0x88E4;
+    if (kind == ThingRenderbuffer) ((GlRenderbuffer *)thing)->format = 0x8056;
     if (kind == ThingTexture) ((GlTexture *)thing)->looking = usual;
     if (kind == ThingSampler) ((GlSampler *)thing)->looking = usual;
     if (kind == ThingFramebuffer) for (int index = 1; index < COLORS; index++) ((GlFramebuffer *)thing)->draws[index] = -1;
@@ -62,15 +64,17 @@ static JSValue endThingOf(JSContext *context, JSValueConst this, int count, JSVa
     Thing *thing = THING(0, (enum ThingKind)kind);
     if (!thing || (void *)thing == (void *)gl->ownArrays) return JS_UNDEFINED;
     if (kind == ThingProgram && gl->program == (GlProgram *)thing) return JS_UNDEFINED;     // it is still in use
+    if (kind == ThingTransform && ((GlTransform *)thing)->isActive) FAIL(GL_INVALID_OPERATION);
     thing->isGone = 1;
-    void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query };
+    void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query, (void **)&gl->countsWritten };
     for (size_t index = 0; index < sizeof bound / sizeof bound[0]; index++) if (*bound[index] == thing) *bound[index] = NULL;
     switch (kind) {
-    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; break; }
+    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; for (int index = 0; index < CAPTURES; index++) if (gl->transform->parts[index].buffer == buffer) gl->transform->parts[index].buffer = NULL; break; }
     case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); ((GlTexture *)thing)->card = 0; for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); for (int unit = 0; unit < UNITS; unit++) { if ((Thing *)gl->units[unit].flat == thing) gl->units[unit].flat = NULL; if ((Thing *)gl->units[unit].cube == thing) gl->units[unit].cube = NULL; if ((Thing *)gl->units[unit].deep == thing) gl->units[unit].deep = NULL; if ((Thing *)gl->units[unit].layers == thing) gl->units[unit].layers = NULL; } break;
     case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
     case ThingProgram: forgetProgram((GlProgram *)thing); break;
     case ThingArrays: if ((Thing *)gl->arrays == thing) gl->arrays = gl->ownArrays; break;
+    case ThingTransform: if ((Thing *)gl->transform == thing) gl->transform = gl->ownTransform; break;
     case ThingSampler: for (int unit = 0; unit < UNITS; unit++) if ((Thing *)gl->units[unit].sampler == thing) gl->units[unit].sampler = NULL; break;
     default: break;
     }
@@ -183,12 +187,14 @@ static JSValue bindBufferPart(JSContext *context, JSValueConst this, int count, 
     SELF;
     int index = N(1);
     double offset = isPart ? realAt(context, count, values, 3) : 0, size = isPart ? realAt(context, count, values, 4) : 0;
-    if (N(0) == GL_TRANSFORM_BUFFER) return JS_UNDEFINED;
-    if (N(0) != GL_UNIFORM_BUFFER) FAIL(GL_INVALID_ENUM);
-    if (index < 0 || index >= UNIFORM_BINDINGS || !(offset >= 0) || !(size >= 0) || offset > 2e9 || size > 2e9) FAIL(GL_INVALID_VALUE);
-    gl->uniformBuffer = gl->uniformBindings[index].buffer = THING(2, ThingBuffer);
-    gl->uniformBindings[index].offset = (size_t)(uint32_t)offset;
-    gl->uniformBindings[index].size = (size_t)(uint32_t)size;
+    int isTransform = N(0) == GL_TRANSFORM_BUFFER;
+    if (!isTransform && N(0) != GL_UNIFORM_BUFFER) FAIL(GL_INVALID_ENUM);
+    if (index < 0 || index >= (isTransform ? CAPTURES : UNIFORM_BINDINGS) || !(offset >= 0) || !(size >= 0) || offset > 2e9 || size > 2e9) FAIL(GL_INVALID_VALUE);
+    if (isTransform && isPart && (size < 4 || N(3) % 4 || N(4) % 4)) FAIL(GL_INVALID_VALUE);
+    if (isTransform && gl->transform->isActive) FAIL(GL_INVALID_OPERATION);
+    GlBuffer *buffer = THING(2, ThingBuffer);
+    if (isTransform) gl->transformBuffer = buffer; else gl->uniformBuffer = buffer;
+    *(isTransform ? &gl->transform->parts[index] : &gl->uniformBindings[index]) = (GlPart){ buffer, (size_t)(uint32_t)offset, (size_t)(uint32_t)size };
     return JS_UNDEFINED;
 }
 
@@ -220,6 +226,7 @@ GL(bufferData) {
     (*place)->bytes = own;
     (*place)->isSent = 0;
     (*place)->length = length;
+    (*place)->usage = N(2);
     return JS_UNDEFINED;
 }
 GL(bufferSubData) {
@@ -254,6 +261,65 @@ GL(copyBufferSubData) {
     if (!(start >= 0) || !(end >= 0) || !(size >= 0) || start + size > (double)(*from)->length || end + size > (double)(*to)->length) FAIL(GL_INVALID_VALUE);
     (*to)->isSent = 0;
     memmove((*to)->bytes + (size_t)(uint32_t)end, (*from)->bytes + (size_t)(uint32_t)start, (size_t)(uint32_t)size);
+    return JS_UNDEFINED;
+}
+
+GL(getBufferParameter) {
+    SELF;
+    GlBuffer **place = bufferFor(gl, N(0));
+    if (!place || (N(1) != 0x8764 && N(1) != 0x8765)) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    if (!*place) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+    return N(1) == 0x8765 ? JS_NewInt32(context, (*place)->usage) : JS_NewInt64(context, (int64_t)(*place)->length);
+}
+
+// MARK: - What corners give to buffers
+
+GL(bindTransformFeedback) {
+    SELF;
+    GlTransform *transform = THING(1, ThingTransform);
+    if (N(0) != 0x8E22) FAIL(GL_INVALID_ENUM);
+    if (gl->transform->isActive && !gl->transform->isPaused) FAIL(GL_INVALID_OPERATION);
+    gl->transform = transform ? transform : gl->ownTransform;
+    return JS_UNDEFINED;
+}
+GL(beginTransformFeedback) {
+    SELF;
+    GlTransform *transform = gl->transform;
+    if (N(0) != GL_POINTS && N(0) != GL_LINES && N(0) != GL_TRIANGLES) FAIL(GL_INVALID_ENUM);
+    if (transform->isActive || !gl->program || !gl->program->captureCount) FAIL(GL_INVALID_OPERATION);
+    for (int part = 0; part < (gl->program->isApart ? gl->program->captureCount : 1); part++) if (!transform->parts[part].buffer) FAIL(GL_INVALID_OPERATION);
+    transform->isActive = 1; transform->isPaused = 0; transform->mode = N(0); transform->cornerCount = 0; transform->program = gl->program;
+    return JS_UNDEFINED;
+}
+GL(endTransformFeedback) { SELF; if (!gl->transform->isActive) FAIL(GL_INVALID_OPERATION); gl->transform->isActive = gl->transform->isPaused = 0; return JS_UNDEFINED; }
+static JSValue pauseTransform(JSContext *context, JSValueConst this, int count, JSValueConst *values, int isPaused) {
+    SELF;
+    GlTransform *transform = gl->transform;
+    if (!transform->isActive || transform->isPaused == isPaused || (!isPaused && transform->program != gl->program)) FAIL(GL_INVALID_OPERATION);
+    transform->isPaused = isPaused;
+    return JS_UNDEFINED;
+}
+GL(transformFeedbackVaryings) {
+    SELF;
+    GlProgram *program = THING(0, ThingProgram);
+    if (!program || count < 2 || !JS_IsObject(values[1])) FAIL(GL_INVALID_VALUE);
+    if (N(2) != 0x8C8C && N(2) != 0x8C8D) FAIL(GL_INVALID_ENUM);
+    JSValue size = JS_GetPropertyStr(context, values[1], "length");
+    int length = numberAt(context, 1, (JSValueConst *)&size, 0);
+    JS_FreeValue(context, size);
+    if (length < 0 || length > (N(2) == 0x8C8D ? CAPTURES : CAPTURED_WORDS)) FAIL(GL_INVALID_VALUE);
+    const char **names = takeFromPool(&program->pool, ((size_t)length + 1) * sizeof *names);
+    for (int index = 0; index < length; index++) {
+        JSValue one = JS_GetPropertyUint32(context, values[1], (uint32_t)index);
+        const char *name = JS_ToCString(context, one);
+        JS_FreeValue(context, one);
+        if (!name) return JS_EXCEPTION;
+        names[index] = copyToPool(&program->pool, name, strlen(name));
+        JS_FreeCString(context, name);
+    }
+    program->wanted = names;
+    program->wantedCount = length;
+    program->wantsApart = N(2) == 0x8C8D;
     return JS_UNDEFINED;
 }
 
@@ -309,6 +375,7 @@ static JSValue fixAttribute(JSContext *context, JSValueConst this, int count, JS
     if (given & 16) { if (count < 2 || readNumbers(context, values[1], four, size, (enum BasicKind)kind) < size) FAIL(GL_INVALID_VALUE); }
     else for (int part = 0; part < size; part++) if (kind == KindFloat) four[part].f = F(part + 1); else four[part].i = N(part + 1);
     memcpy(gl->fixed[index], four, sizeof four);
+    gl->fixedKinds[index] = (enum BasicKind)kind;
     return JS_UNDEFINED;
 }
 
@@ -346,8 +413,12 @@ GL(getShaderSource) { const GlShader *shader = THING(0, ThingShader); return sha
 GL(attachShader) { SELF; GlProgram *program = THING(0, ThingProgram); GlShader *shader = THING(1, ThingShader); if (!program || !shader) FAIL(GL_INVALID_VALUE); program->attached[shader->type == 0x8B30] = shader; return JS_UNDEFINED; }
 GL(detachShader) { GlProgram *program = THING(0, ThingProgram); const GlShader *shader = THING(1, ThingShader); for (int side = 0; program && shader && side < 2; side++) if (program->attached[side] == shader) program->attached[side] = NULL; return JS_UNDEFINED; }
 GL(getAttachedShaders) { GlProgram *program = THING(0, ThingProgram); JSValue list = JS_NewArray(context); uint32_t length = 0; for (int side = 0; program && side < 2; side++) if (program->attached[side]) JS_SetPropertyUint32(context, list, length++, objectOf(context, &program->attached[side]->thing)); return list; }
-GL(linkProgram) { SELF; GlProgram *program = THING(0, ThingProgram); if (!program) FAIL(GL_INVALID_VALUE); linkGl(gl, program); return JS_UNDEFINED; }
-GL(useProgram) { SELF; GlProgram *program = THING(0, ThingProgram); if (program && !program->isLinked) FAIL(GL_INVALID_OPERATION); gl->program = program; return JS_UNDEFINED; }
+static int isCaptured(const Gl *gl, const GlProgram *program) { // some transform feedback still goes on with it
+    for (const Thing *thing = gl->things; thing; thing = thing->next) if (thing->kind == ThingTransform && ((const GlTransform *)thing)->isActive && ((const GlTransform *)thing)->program == program) return 1;
+    return 0;
+}
+GL(linkProgram) { SELF; GlProgram *program = THING(0, ThingProgram); if (!program) FAIL(GL_INVALID_VALUE); if (isCaptured(gl, program)) FAIL(GL_INVALID_OPERATION); linkGl(gl, program); return JS_UNDEFINED; }
+GL(useProgram) { SELF; GlProgram *program = THING(0, ThingProgram); if ((program && !program->isLinked) || (gl->transform->isActive && !gl->transform->isPaused)) FAIL(GL_INVALID_OPERATION); gl->program = program; return JS_UNDEFINED; }
 GL(getProgramInfoLog) { const GlProgram *program = THING(0, ThingProgram); return JS_NewString(context, program && program->problem ? program->problem : ""); }
 GL(getProgramParameter) {
     SELF;
@@ -360,7 +431,8 @@ GL(getProgramParameter) {
     case 0x8B86: return JS_NewInt32(context, program->uniformCount);
     case 0x8B89: return JS_NewInt32(context, program->inputCount);
     case 0x8A36: return JS_NewInt32(context, program->blockCount);
-    case 0x8C83: return JS_NewInt32(context, 0);
+    case 0x8C83: return JS_NewInt32(context, program->captureCount);
+    case 0x8C7F: return JS_NewInt32(context, program->isApart ? 0x8C8D : 0x8C8C);
     default: glFail(gl, GL_INVALID_ENUM); return JS_NULL;
     }
 }
@@ -399,6 +471,38 @@ static JSValue information(JSContext *context, const char *name, int type, int s
 static const ShaderField *fieldOf(const GlUniform *uniform) { return uniform->fields[0] ? uniform->fields[0] : uniform->fields[1]; }
 GL(getActiveAttrib) { SELF; const GlProgram *program = THING(0, ThingProgram); int index = N(1); if (!program || index < 0 || index >= program->inputCount) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; } return information(context, program->inputs[index].name, program->inputs[index].type, 1, 0); }
 GL(getActiveUniform) { SELF; const GlProgram *program = THING(0, ThingProgram); int index = N(1); if (!program || index < 0 || index >= program->uniformCount) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; } const GlUniform *uniform = &program->uniformList[index]; return information(context, uniform->name, uniform->type, uniform->count, fieldOf(uniform)->isArray); }
+GL(getTransformFeedbackVarying) { SELF; const GlProgram *program = THING(0, ThingProgram); int index = N(1); if (!program || index < 0 || index >= program->captureCount) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; } return information(context, program->captures[index].name, program->captures[index].type, program->captures[index].count, 0); }
+GL(getFragDataLocation) {
+    const GlProgram *program = THING(0, ThingProgram);
+    const char *name = TEXT(1);
+    int found = -1;
+    if (!name) return JS_EXCEPTION;
+    size_t length = strcspn(name, "[");
+    int element = name[length] ? atoi(name + length + 1) : 0;
+    if (program && program->isLinked) for (const ShaderField *field = program->shaders[1]->outputs; field; field = field->next) if (strncmp(field->name, name, length) == 0 && !field->name[length] && element >= 0 && element < field->count && (!name[length] || field->isArray)) found = field->slot / 4 + element;
+    JS_FreeCString(context, name);
+    return JS_NewInt32(context, found);
+}
+// What is asked of each of several uniforms.
+GL(getActiveUniforms) {
+    SELF;
+    const GlProgram *program = THING(0, ThingProgram);
+    static Word numbers[1024];
+    int wanted = program && count > 1 ? readNumbers(context, values[1], numbers, 1024, KindWhole) : 0;
+    if (!program || count < 2) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; }
+    if (N(2) < 0x8A37 || N(2) > 0x8A3E || N(2) == 0x8A39) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    for (int index = 0; index < wanted; index++) if (numbers[index].i < 0 || numbers[index].i >= program->uniformCount) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; }
+    JSValue list = JS_NewArray(context);
+    for (int index = 0; index < wanted; index++) {
+        const GlUniform *uniform = &program->uniformList[numbers[index].i];
+        const ShaderField *field = fieldOf(uniform);
+        int isInBlock = field->block >= 0, block = -1;
+        for (int one = 0; isInBlock && one < program->blockCount; one++) if (program->blocks[one].numbers[!uniform->fields[0]] == field->block) block = one;
+        int value = N(2) == 0x8A37 ? uniform->type : N(2) == 0x8A38 ? uniform->count : !isInBlock ? -1 : N(2) == 0x8A3A ? block : N(2) == 0x8A3B ? field->offset : N(2) == 0x8A3C ? field->isArray ? field->stride : 0 : field->columns > 1 ? field->columnStride : 0;
+        JS_SetPropertyUint32(context, list, (uint32_t)index, N(2) == 0x8A3E ? JS_FALSE : JS_NewInt32(context, value));
+    }
+    return list;
+}
 
 GL(getUniformLocation) {
     SELF;
@@ -562,21 +666,31 @@ static JSValue changeTexture(JSContext *context, JSValueConst this, int count, J
     if (!changeLooking(isSampler ? &sampler->looking : &(*place)->looking, N(1), realAt(context, count, values, 2))) FAIL(GL_INVALID_ENUM);
     return JS_UNDEFINED;
 }
-GL(getTexParameter) {
+static JSValue tellLooking(JSContext *context, JSValueConst this, int count, JSValueConst *values, int isSampler) {
     SELF;
-    GlTexture **place = textureFor(gl, N(0));
-    if (!place || !*place) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
-    const Looking *looking = &(*place)->looking;
-    switch (N(1)) {
+    GlTexture **place = isSampler ? NULL : textureFor(gl, N(0));
+    const GlSampler *sampler = isSampler ? THING(0, ThingSampler) : NULL;
+    if (isSampler ? !sampler : !place || !*place) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+    const Looking *looking = isSampler ? &sampler->looking : &(*place)->looking;
+    int what = N(1);
+    switch (what) {
     case GL_MAG_FILTER: return JS_NewInt32(context, looking->magnified);
     case GL_MIN_FILTER: return JS_NewInt32(context, looking->minimum);
-    case GL_WRAP_S: case GL_WRAP_T: return JS_NewInt32(context, looking->wrap[N(1) - GL_WRAP_S]);
+    case GL_WRAP_S: case GL_WRAP_T: return JS_NewInt32(context, looking->wrap[what - GL_WRAP_S]);
     case GL_WRAP_R: return JS_NewInt32(context, looking->wrap[2]);
+    case GL_MIN_LOD: return JS_NewFloat64(context, looking->leastLevel);
+    case GL_MAX_LOD: return JS_NewFloat64(context, looking->mostLevel);
+    case GL_COMPARE_MODE: return JS_NewInt32(context, looking->compares ? 0x884E : 0);
+    case GL_COMPARE_FUNC: return JS_NewInt32(context, looking->compareFunction);
+    }
+    if (!isSampler) switch (what) {
     case GL_BASE_LEVEL: return JS_NewInt32(context, looking->base);
     case GL_MAX_LEVEL: return JS_NewInt32(context, looking->most);
-    case GL_COMPARE_FUNC: return JS_NewInt32(context, looking->compareFunction);
-    default: return JS_NULL;
+    case 0x912F: return JS_NewBool(context, (*place)->fixedLevels != 0);
+    case 0x82DF: return JS_NewInt32(context, (*place)->fixedLevels);
     }
+    glFail(gl, GL_INVALID_ENUM);
+    return JS_NULL;
 }
 
 // Where the pixels of a texture come from.
@@ -618,6 +732,7 @@ GL(texImage) {
     if (!place || target == GL_TEXTURE_CUBE_MAP) FAIL(GL_INVALID_ENUM);
     if (!*place) FAIL(GL_INVALID_OPERATION);
     if (level < 0 || level >= LEVELS) FAIL(GL_INVALID_VALUE);
+    if ((*place)->fixedLevels) FAIL(GL_INVALID_OPERATION);
     Source source = sourceOf(context, gl, count, values, 8, 9);
     USE_SOURCE(source);
     if (source.pixels) { if (width < 0) width = source.width; if (height < 0) height = source.height; if (width > source.width || height > source.height) { free(source.owned); FAIL(GL_INVALID_VALUE); } depth = 1; }
@@ -645,13 +760,14 @@ static JSValue texStorage(JSContext *context, JSValueConst this, int count, JSVa
     SELF;
     int target = N(0), levels = N(1), width = N(3), height = N(4), depth = isDeep ? N(5) : 1;
     GlTexture **place = textureFor(gl, target);
-    if (!place || !*place) FAIL(GL_INVALID_OPERATION);
+    if (!place || !*place || (*place)->fixedLevels) FAIL(GL_INVALID_OPERATION);
     if (levels < 1 || levels > LEVELS || width < 1 || height < 1 || depth < 1) FAIL(GL_INVALID_VALUE);
     for (int level = 0; level < levels; level++) {
         for (int face = 0; face < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) if (!makePlane(gl, &(*place)->levels[face][level], width, height, depth, 1, N(2), 0)) return JS_UNDEFINED;
         width = width > 1 ? width / 2 : 1; height = height > 1 ? height / 2 : 1;
         if (target == GL_TEXTURE_3D && depth > 1) depth /= 2;
     }
+    (*place)->fixedLevels = levels;
     if ((*place)->looking.most > levels - 1) (*place)->looking.most = levels - 1;
     return JS_UNDEFINED;
 }
@@ -678,7 +794,7 @@ GL(bindRenderbuffer) { SELF; gl->renderbuffer = THING(1, ThingRenderbuffer); ret
 static JSValue storeRenderbuffer(JSContext *context, JSValueConst this, int count, JSValueConst *values, int hasSamples) {
     SELF;
     if (!gl->renderbuffer) FAIL(GL_INVALID_OPERATION);
-    int format = N(1 + hasSamples);
+    int format = gl->renderbuffer->format = N(1 + hasSamples);
     if (format == 0x8D48) format = GL_DEPTH_STENCIL;
     makePlane(gl, &gl->renderbuffer->plane, N(2 + hasSamples), N(3 + hasSamples), 1, hasSamples && N(1) > 1 ? 4 : 1, format, 0);
     return JS_UNDEFINED;
@@ -700,6 +816,80 @@ static JSValue attach(JSContext *context, JSValueConst this, int count, JSValueC
     else if (where == GL_DEPTH_STENCIL_ATTACHMENT) framebuffer->depth = framebuffer->stencil = attachment;
     else FAIL(GL_INVALID_ENUM);
     return JS_UNDEFINED;
+}
+
+// How many bits there are of red, green, blue, alpha, depth and stencil, and what they are.
+static const struct { int format, kind; uint8_t bits[6]; } sizes[] = {
+    { GL_RGBA, 0x8C17, { 8, 8, 8, 8 } }, { GL_RGB, 0x8C17, { 8, 8, 8 } }, { 0x8058, 0x8C17, { 8, 8, 8, 8 } }, { 0x8051, 0x8C17, { 8, 8, 8 } }, { 0x8229, 0x8C17, { 8 } }, { 0x822B, 0x8C17, { 8, 8 } }, { 0x8C43, 0x8C17, { 8, 8, 8, 8 } },
+    { 0x8056, 0x8C17, { 4, 4, 4, 4 } }, { 0x8057, 0x8C17, { 5, 5, 5, 1 } }, { 0x8D62, 0x8C17, { 5, 6, 5 } }, { 0x8059, 0x8C17, { 10, 10, 10, 2 } }, { 0x906F, GL_UNSIGNED_INT, { 10, 10, 10, 2 } },
+    { 0x881A, GL_FLOAT, { 16, 16, 16, 16 } }, { 0x822F, GL_FLOAT, { 16, 16 } }, { 0x822D, GL_FLOAT, { 16 } }, { 0x8814, GL_FLOAT, { 32, 32, 32, 32 } }, { 0x8230, GL_FLOAT, { 32, 32 } }, { 0x822E, GL_FLOAT, { 32 } }, { 0x8C3A, GL_FLOAT, { 11, 11, 10 } },
+    { 0x8D7C, GL_UNSIGNED_INT, { 8, 8, 8, 8 } }, { 0x8D8E, GL_INT, { 8, 8, 8, 8 } }, { 0x8D76, GL_UNSIGNED_INT, { 16, 16, 16, 16 } }, { 0x8D88, GL_INT, { 16, 16, 16, 16 } }, { 0x8D70, GL_UNSIGNED_INT, { 32, 32, 32, 32 } }, { 0x8D82, GL_INT, { 32, 32, 32, 32 } },
+    { 0x8238, GL_UNSIGNED_INT, { 8, 8 } }, { 0x8237, GL_INT, { 8, 8 } }, { 0x823A, GL_UNSIGNED_INT, { 16, 16 } }, { 0x8239, GL_INT, { 16, 16 } }, { 0x823C, GL_UNSIGNED_INT, { 32, 32 } }, { 0x823B, GL_INT, { 32, 32 } },
+    { 0x8232, GL_UNSIGNED_INT, { 8 } }, { 0x8231, GL_INT, { 8 } }, { 0x8234, GL_UNSIGNED_INT, { 16 } }, { 0x8233, GL_INT, { 16 } }, { 0x8236, GL_UNSIGNED_INT, { 32 } }, { 0x8235, GL_INT, { 32 } },
+    { 0x81A5, 0x8C17, { 0, 0, 0, 0, 16 } }, { 0x81A6, 0x8C17, { 0, 0, 0, 0, 24 } }, { GL_DEPTH_COMPONENT, 0x8C17, { 0, 0, 0, 0, 24 } }, { 0x8CAC, GL_FLOAT, { 0, 0, 0, 0, 32 } }, { 0x88F0, 0x8C17, { 0, 0, 0, 0, 24, 8 } }, { GL_DEPTH_STENCIL, 0x8C17, { 0, 0, 0, 0, 24, 8 } }, { 0x8CAD, GL_FLOAT, { 0, 0, 0, 0, 32, 8 } }, { 0x8D48, GL_UNSIGNED_INT, { 0, 0, 0, 0, 0, 8 } }
+};
+static int sizeRowOf(int format) { for (int row = 0; row < (int)(sizeof sizes / sizeof sizes[0]); row++) if (sizes[row].format == format) return row; return -1; }
+
+GL(getRenderbufferParameter) {
+    SELF;
+    const GlRenderbuffer *buffer = gl->renderbuffer;
+    if (N(0) != GL_RENDERBUFFER) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    if (!buffer) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+    int what = N(1), row = sizeRowOf(buffer->format);
+    switch (what) {
+    case 0x8D42: return JS_NewInt32(context, buffer->plane.width);
+    case 0x8D43: return JS_NewInt32(context, buffer->plane.height);
+    case 0x8D44: return JS_NewInt32(context, buffer->format);
+    case 0x8CAB: return JS_NewInt32(context, buffer->plane.samples > 1 ? buffer->plane.samples : 0);
+    }
+    if (what < 0x8D50 || what > 0x8D55) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    return JS_NewInt32(context, row < 0 || !buffer->plane.data ? 0 : sizes[row].bits[what - 0x8D50]);
+}
+
+GL(getFramebufferAttachmentParameter) {
+    SELF;
+    int target = N(0), where = N(1), what = N(2), format = 0, kind = 0;
+    const GlFramebuffer *framebuffer = target == GL_READ_FRAMEBUFFER ? gl->read : gl->drawn;
+    const Attachment *found = NULL;
+    if (target != GL_FRAMEBUFFER && target != GL_DRAW_FRAMEBUFFER && target != GL_READ_FRAMEBUFFER) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    if (!framebuffer) { // the canvas
+        if (!gl->isSecond) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+        if (where != GL_BACK && where != 0x1801 && where != 0x1802) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+        if (where == GL_BACK) { format = gl->hasAlpha ? 0x8058 : 0x8051; kind = 0x8218; } else if (where == 0x1801 ? gl->hasDepth : gl->hasStencil) { format = gl->hasDepth && gl->hasStencil ? 0x88F0 : gl->hasDepth ? 0x81A6 : 0x8D48; kind = 0x8218; }
+    } else {
+        if (where >= GL_COLOR_ATTACHMENT0 && where < GL_COLOR_ATTACHMENT0 + COLORS) found = &framebuffer->colors[where - GL_COLOR_ATTACHMENT0];
+        else if (where == GL_DEPTH_ATTACHMENT) found = &framebuffer->depth;
+        else if (where == GL_STENCIL_ATTACHMENT) found = &framebuffer->stencil;
+        else if (where == GL_DEPTH_STENCIL_ATTACHMENT) {
+            found = &framebuffer->depth;
+            if (found->texture != framebuffer->stencil.texture || found->buffer != framebuffer->stencil.buffer || what == 0x8211) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+        } else { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+        if (found->texture) { kind = 0x1702; format = found->texture->levels[found->face][found->level].format; } else if (found->buffer) { kind = GL_RENDERBUFFER; format = found->buffer->format; }
+    }
+    if (what == 0x8CD0) return JS_NewInt32(context, kind);
+    if (!kind) { if (what == 0x8CD1) return JS_NULL; glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+    int row = sizeRowOf(format);
+    if (what >= 0x8212 && what <= 0x8217) return JS_NewInt32(context, row < 0 ? 0 : sizes[row].bits[what - 0x8212]);
+    switch (what) {
+    case 0x8210: return JS_NewInt32(context, format == 0x8C43 || format == 0x8C41 ? 0x8C40 : GL_LINEAR);
+    case 0x8211: return JS_NewInt32(context, where == GL_STENCIL_ATTACHMENT || where == 0x1802 ? GL_UNSIGNED_INT : row < 0 ? 0x8C17 : sizes[row].kind);
+    case 0x8CD1: if (found) return objectOf(context, found->texture ? &found->texture->thing : &found->buffer->thing); break;
+    case 0x8CD2: if (found && found->texture) return JS_NewInt32(context, found->level); break;
+    case 0x8CD3: if (found && found->texture) return JS_NewInt32(context, found->texture->target == GL_TEXTURE_CUBE_MAP ? GL_CUBE_FACES + found->face : 0); break;
+    case 0x8CD4: if (found && found->texture) return JS_NewInt32(context, found->layer); break;
+    }
+    glFail(gl, GL_INVALID_ENUM);
+    return JS_NULL;
+}
+GL(getInternalformatParameter) { // which numbers of samples there may be
+    SELF;
+    int row = sizeRowOf(N(1));
+    if (N(0) != GL_RENDERBUFFER || row < 0 || N(2) != 0x80A9) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    JSValue plain = JS_NewArray(context);
+    if (sizes[row].bits[5] || (sizes[row].kind != GL_INT && sizes[row].kind != GL_UNSIGNED_INT)) JS_SetPropertyUint32(context, plain, 0, JS_NewInt32(context, 4));
+    JSValue made = JS_NewTypedArray(context, 1, (JSValueConst *)&plain, JS_TYPED_ARRAY_INT32);
+    JS_FreeValue(context, plain);
+    return made;
 }
 GL(checkFramebufferStatus) { SELF; return JS_NewInt32(context, isComplete(N(0) == GL_READ_FRAMEBUFFER ? gl->read : gl->drawn) ? 0x8CD5 : 0x8CD6); }
 GL(drawBuffers) {
@@ -756,9 +946,32 @@ static JSValue draw(JSContext *context, JSValueConst this, int count, JSValueCon
     if (!gl->drawn) touchCanvas(gl->document, gl->canvas->image);
     return JS_UNDEFINED;
 }
-GL(beginQuery) { SELF; gl->query = THING(1, ThingQuery); if (gl->query) gl->query->passed = 0; return JS_UNDEFINED; }
-GL(endQuery) { SELF; gl->query = NULL; return JS_UNDEFINED; }
-GL(getQueryParameter) { const GlQuery *query = THING(0, ThingQuery); return N(1) == 0x8867 ? JS_TRUE : JS_NewInt32(context, query && query->passed ? 1 : 0); }
+static GlQuery **queryFor(Gl *gl, int target) { return target == 0x8C2F || target == 0x8D6A ? &gl->query : target == 0x8C88 ? &gl->countsWritten : NULL; }
+GL(beginQuery) {
+    SELF;
+    GlQuery **place = queryFor(gl, N(0)), *query = THING(1, ThingQuery);
+    if (!place) FAIL(GL_INVALID_ENUM);
+    if (!query || *place || (query->target && query->target != N(0))) FAIL(GL_INVALID_OPERATION);
+    query->target = N(0);
+    query->passed = 0;
+    *place = query;
+    return JS_UNDEFINED;
+}
+GL(endQuery) { SELF; GlQuery **place = queryFor(gl, N(0)); if (!place) FAIL(GL_INVALID_ENUM); if (!*place || (*place)->target != N(0)) FAIL(GL_INVALID_OPERATION); *place = NULL; return JS_UNDEFINED; }
+GL(getQuery) {
+    SELF;
+    GlQuery **place = queryFor(gl, N(0));
+    if (!place || N(1) != 0x8865) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    return objectOf(context, *place && (*place)->target == N(0) ? &(*place)->thing : NULL);
+}
+GL(getQueryParameter) {
+    SELF;
+    const GlQuery *query = THING(0, ThingQuery);
+    if (!query || !query->target || query == gl->query || query == gl->countsWritten) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
+    if (N(1) == 0x8867) return JS_TRUE;
+    if (N(1) != 0x8866) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    return JS_NewUint32(context, query->target == 0x8C88 ? query->passed : query->passed != 0);
+}
 
 // MARK: - What it can do
 
@@ -774,17 +987,72 @@ static JSValue listOf(JSContext *context, const double *numbers, int count, int 
 static JSValue fourWholes(JSContext *context, const int *from) { double numbers[4]; for (int index = 0; index < 4; index++) numbers[index] = from[index]; return listOf(context, numbers, 4, JS_TYPED_ARRAY_INT32); }
 static JSValue someFloats(JSContext *context, const float *from, int count) { double numbers[4]; for (int index = 0; index < count; index++) numbers[index] = from[index]; return listOf(context, numbers, count, JS_TYPED_ARRAY_FLOAT32); }
 
+GL(getIndexedParameter) {
+    SELF;
+    int what = N(0), index = N(1), isTransform = what >= 0x8C84 && what <= 0x8C8F;
+    if (what != 0x8C8F && what != 0x8C84 && what != 0x8C85 && (what < 0x8A28 || what > 0x8A2A)) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
+    if (index < 0 || index >= (isTransform ? CAPTURES : UNIFORM_BINDINGS)) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; }
+    const GlPart *part = isTransform ? &gl->transform->parts[index] : &gl->uniformBindings[index];
+    if (what == 0x8C8F || what == 0x8A28) return objectOf(context, (Thing *)part->buffer);
+    return JS_NewInt64(context, (int64_t)(what == 0x8C84 || what == 0x8A29 ? part->offset : part->size));
+}
+
 GL(getParameter) {
     SELF;
     static const struct { int name, value; } fixed[] = {
         { 0x0D33, 8192 }, { 0x851C, 8192 }, { 0x84E8, 8192 }, { 0x8073, 2048 }, { 0x88FF, 2048 }, { 0x8869, ATTRIBUTES }, { 0x8872, 16 }, { 0x8B4C, 16 }, { 0x8B4D, 32 }, { 0x8DFB, 1024 }, { 0x8DFD, 1024 }, { 0x8DFC, 30 }, { 0x8B49, 4096 }, { 0x8B4A, 4096 }, { 0x8B4B, 120 }, { 0x9122, 128 }, { 0x9125, 124 },
-        { 0x8824, COLORS }, { 0x8CDF, COLORS }, { 0x8D57, 4 }, { 0x8A2F, UNIFORM_BINDINGS }, { 0x8A2B, 12 }, { 0x8A2D, 12 }, { 0x8A2E, 24 }, { 0x8A30, 65536 }, { 0x8A34, 4 }, { 0x80E8, 1 << 24 }, { 0x80E9, 1 << 24 }, { 0x8D6B, 0x7FFFFFFF }, { 0x84FD, 2 }, { 0x9111, 0 }, { 0x8C80, 4 }, { 0x8C8A, 64 }, { 0x8C8B, 4 }, { 0x8904, -8 }, { 0x8905, 7 },
-        { 0xD52, 8 }, { 0xD53, 8 }, { 0xD54, 8 }, { 0xD50, 4 }, { 0x8B9A, GL_UNSIGNED_BYTE }, { 0x8B9B, GL_RGBA }, { 0xB21, 1 }, { 0x8A33, 200000 }, { 0x8A31, 200000 } };
+        { 0x8824, COLORS }, { 0x8CDF, COLORS }, { 0x8D57, 4 }, { 0x8A2F, UNIFORM_BINDINGS }, { 0x8A2B, 12 }, { 0x8A2D, 12 }, { 0x8A2E, 24 }, { 0x8A30, 65536 }, { 0x8A34, 4 }, { 0x80E8, 1 << 24 }, { 0x80E9, 1 << 24 }, { 0x8D6B, 0x7FFFFFFF }, { 0x84FD, 2 }, { 0x9111, 0 }, { 0x8C80, 4 }, { 0x8C8A, CAPTURED_WORDS }, { 0x8C8B, CAPTURES }, { 0x8904, -8 }, { 0x8905, 7 },
+        { 0xD52, 8 }, { 0xD53, 8 }, { 0xD54, 8 }, { 0xD50, 4 }, { 0x8B9A, GL_UNSIGNED_BYTE }, { 0x8B9B, GL_RGBA }, { 0x8A33, 200000 }, { 0x8A31, 200000 } };
     int what = N(0);
     for (size_t index = 0; index < sizeof fixed / sizeof fixed[0]; index++) if (fixed[index].name == what) return JS_NewInt32(context, fixed[index].value);
     const int *turned = switchFor(gl, what);
     if (turned) return JS_NewBool(context, *turned);
+    const Stencil *front = &gl->stencil[0], *back = &gl->stencil[1];
+    if (what >= 0x8825 && what < 0x8825 + COLORS) { // which color goes where
+        int own = gl->drawn ? gl->drawn->draws[what - 0x8825] : -1;
+        return JS_NewInt32(context, gl->drawn ? own < 0 ? 0 : GL_COLOR_ATTACHMENT0 + own : what == 0x8825 && gl->ownDraw ? GL_BACK : 0);
+    }
     switch (what) {
+    case 0xB21: return JS_NewFloat64(context, gl->lineWidth);
+    case 0xB92: return JS_NewInt32(context, front->function);
+    case 0xB93: return JS_NewUint32(context, (uint32_t)front->reads);
+    case 0xB94: return JS_NewInt32(context, front->fails);
+    case 0xB95: return JS_NewInt32(context, front->depthFails);
+    case 0xB96: return JS_NewInt32(context, front->passes);
+    case 0xB97: return JS_NewInt32(context, front->reference);
+    case 0xB98: return JS_NewUint32(context, (uint32_t)front->writes);
+    case 0x8800: return JS_NewInt32(context, back->function);
+    case 0x8801: return JS_NewInt32(context, back->fails);
+    case 0x8802: return JS_NewInt32(context, back->depthFails);
+    case 0x8803: return JS_NewInt32(context, back->passes);
+    case 0x8CA3: return JS_NewInt32(context, back->reference);
+    case 0x8CA4: return JS_NewUint32(context, (uint32_t)back->reads);
+    case 0x8CA5: return JS_NewUint32(context, (uint32_t)back->writes);
+    case 0x8038: return JS_NewFloat64(context, gl->offsetFactor);
+    case 0x2A00: return JS_NewFloat64(context, gl->offsetUnits);
+    case 0xBD0: return JS_TRUE;
+    case GL_SAMPLE_COVERAGE: return JS_FALSE;
+    case 0x80AA: return JS_NewInt32(context, 1);
+    case 0x80AB: return JS_FALSE;
+    case 0x80A8: return JS_NewInt32(context, gl->color.samples > 1);
+    case 0x8192: case 0x8B8B: return JS_NewInt32(context, 0x1100);
+    case 0x9243: return JS_NewInt32(context, 0x9244);
+    case 0xD02: return JS_NewInt32(context, gl->packRow);
+    case 0xD03: return JS_NewInt32(context, gl->packSkip[1]);
+    case 0xD04: return JS_NewInt32(context, gl->packSkip[0]);
+    case 0xC02: return JS_NewInt32(context, gl->read ? gl->read->reads < 0 ? 0 : GL_COLOR_ATTACHMENT0 + gl->read->reads : gl->ownRead ? GL_BACK : 0);
+    case 0x806A: return objectOf(context, (Thing *)gl->units[gl->unit].deep);
+    case 0x8C1D: return objectOf(context, (Thing *)gl->units[gl->unit].layers);
+    case 0x8919: return objectOf(context, (Thing *)gl->units[gl->unit].sampler);
+    case 0x8A28: return objectOf(context, (Thing *)gl->uniformBuffer);
+    case 0x88ED: return objectOf(context, (Thing *)gl->packBuffer);
+    case 0x88EF: return objectOf(context, (Thing *)gl->unpackBuffer);
+    case GL_COPY_READ_BUFFER: return objectOf(context, (Thing *)gl->copyRead);
+    case GL_COPY_WRITE_BUFFER: return objectOf(context, (Thing *)gl->copyWrite);
+    case 0x8C8F: return objectOf(context, (Thing *)gl->transformBuffer);
+    case 0x8E25: return objectOf(context, gl->transform != gl->ownTransform ? &gl->transform->thing : NULL);
+    case 0x8E23: return JS_NewBool(context, gl->transform->isPaused);
+    case 0x8E24: return JS_NewBool(context, gl->transform->isActive);
     case 0x1F02: return JS_NewString(context, gl->isSecond ? "WebGL 2.0 (X51)" : "WebGL 1.0 (X51)");
     case 0x8B8C: return JS_NewString(context, gl->isSecond ? "WebGL GLSL ES 3.00 (X51)" : "WebGL GLSL ES 1.0 (X51)");
     case 0x1F00: case 0x9245: return JS_NewString(context, "X51");
@@ -850,10 +1118,19 @@ GL(getVertexAttrib) {
     case 0x886A: return JS_NewBool(context, array->isNormal);
     case 0x88FE: return JS_NewInt32(context, array->divisor);
     case 0x889F: return objectOf(context, array->buffer ? &array->buffer->thing : NULL);
-    case 0x8626: { float four[4]; memcpy(four, gl->fixed[index], sizeof four); return someFloats(context, four, 4); }
+    case 0x88FD: return JS_NewBool(context, array->isWhole);
+    case 0x8626: {
+        const Word *own = gl->fixed[index];
+        double four[4];
+        enum BasicKind kind = gl->fixedKinds[index];
+        for (int part = 0; part < 4; part++) four[part] = kind == KindFloat ? (double)own[part].f : kind == KindWhole ? (double)own[part].i : (double)own[part].u;
+        return listOf(context, four, 4, kind == KindFloat ? JS_TYPED_ARRAY_FLOAT32 : kind == KindWhole ? JS_TYPED_ARRAY_INT32 : JS_TYPED_ARRAY_UINT32);
+    }
     default: glFail(gl, GL_INVALID_ENUM); return JS_NULL;
     }
 }
+
+GL(getVertexAttribOffset) { SELF; int index = N(0); if (index < 0 || index >= ATTRIBUTES) { glFail(gl, GL_INVALID_VALUE); return JS_NULL; } if (N(1) != 0x8645) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; } return JS_NewInt64(context, (int64_t)gl->arrays->arrays[index].offset); }
 
 #define MAKE(name, kind) JS_CFUNC_MAGIC_DEF(name, 1, makeThing, kind)
 #define END(name, kind) JS_CFUNC_MAGIC_DEF(name, 1, endThingOf, kind)
@@ -864,24 +1141,25 @@ GL(getVertexAttrib) {
 #define MATRIX(name, columns, rows) JS_CFUNC_MAGIC_DEF("uniformMatrix" name "fv", 3, setMatrix, (columns) << 3 | (rows))
 #define FIXED(name, size, isList, kind) JS_CFUNC_MAGIC_DEF("vertexAttrib" name, 2, fixAttribute, GIVEN(size, isList, kind))
 static const JSCFunctionListEntry members[] = {
-    MAKE("createBuffer", ThingBuffer), MAKE("createTexture", ThingTexture), MAKE("createRenderbuffer", ThingRenderbuffer), MAKE("createFramebuffer", ThingFramebuffer), MAKE("createShader", ThingShader), MAKE("createProgram", ThingProgram), MAKE("createVertexArray", ThingArrays), MAKE("createSampler", ThingSampler), MAKE("createQuery", ThingQuery), MAKE("fenceSync", ThingSync),
-    END("deleteBuffer", ThingBuffer), END("deleteTexture", ThingTexture), END("deleteRenderbuffer", ThingRenderbuffer), END("deleteFramebuffer", ThingFramebuffer), END("deleteShader", ThingShader), END("deleteProgram", ThingProgram), END("deleteVertexArray", ThingArrays), END("deleteSampler", ThingSampler), END("deleteQuery", ThingQuery), END("deleteSync", ThingSync),
-    IS("isBuffer", ThingBuffer), IS("isTexture", ThingTexture), IS("isRenderbuffer", ThingRenderbuffer), IS("isFramebuffer", ThingFramebuffer), IS("isShader", ThingShader), IS("isProgram", ThingProgram), IS("isVertexArray", ThingArrays), IS("isSampler", ThingSampler), IS("isQuery", ThingQuery), IS("isSync", ThingSync),
+    MAKE("createBuffer", ThingBuffer), MAKE("createTexture", ThingTexture), MAKE("createRenderbuffer", ThingRenderbuffer), MAKE("createFramebuffer", ThingFramebuffer), MAKE("createShader", ThingShader), MAKE("createProgram", ThingProgram), MAKE("createVertexArray", ThingArrays), MAKE("createSampler", ThingSampler), MAKE("createQuery", ThingQuery), MAKE("fenceSync", ThingSync), MAKE("createTransformFeedback", ThingTransform),
+    END("deleteBuffer", ThingBuffer), END("deleteTexture", ThingTexture), END("deleteRenderbuffer", ThingRenderbuffer), END("deleteFramebuffer", ThingFramebuffer), END("deleteShader", ThingShader), END("deleteProgram", ThingProgram), END("deleteVertexArray", ThingArrays), END("deleteSampler", ThingSampler), END("deleteQuery", ThingQuery), END("deleteSync", ThingSync), END("deleteTransformFeedback", ThingTransform),
+    IS("isBuffer", ThingBuffer), IS("isTexture", ThingTexture), IS("isRenderbuffer", ThingRenderbuffer), IS("isFramebuffer", ThingFramebuffer), IS("isShader", ThingShader), IS("isProgram", ThingProgram), IS("isVertexArray", ThingArrays), IS("isSampler", ThingSampler), IS("isQuery", ThingQuery), IS("isSync", ThingSync), IS("isTransformFeedback", ThingTransform),
     JS_CFUNC_MAGIC_DEF("enable", 1, turn, 1), JS_CFUNC_MAGIC_DEF("disable", 1, turn, 0), PLAIN(isEnabled),
     SET("cullFace", SetCull), SET("frontFace", SetFront), SET("depthFunc", SetDepthFunction), SET("depthMask", SetDepthMask), SET("colorMask", SetColorMask), SET("clearColor", SetClearColor), SET("clearDepth", SetClearDepth), SET("clearStencil", SetClearStencil), SET("blendColor", SetBlendColor), SET("depthRange", SetDepthRange), SET("polygonOffset", SetOffset), SET("lineWidth", SetLine),
     SET("viewport", SetViewport), SET("scissor", SetScissor), SET("blendEquation", SetBlendEquation), SET("blendEquationSeparate", SetBlendEquations), SET("blendFunc", SetBlendFunction), SET("blendFuncSeparate", SetBlendFunctions), SET("stencilFunc", SetStencilFunction), SET("stencilFuncSeparate", SetStencilFunctionOf), SET("stencilMask", SetStencilMask), SET("stencilMaskSeparate", SetStencilMaskOf), SET("stencilOp", SetStencilChange), SET("stencilOpSeparate", SetStencilChangeOf),
-    PLAIN(pixelStorei), PLAIN(bindBuffer), JS_CFUNC_MAGIC_DEF("bindBufferBase", 3, bindBufferPart, 0), JS_CFUNC_MAGIC_DEF("bindBufferRange", 5, bindBufferPart, 1), PLAIN(bufferData), PLAIN(bufferSubData), PLAIN(getBufferSubData), PLAIN(copyBufferSubData),
-    PLAIN(bindVertexArray), JS_CFUNC_MAGIC_DEF("enableVertexAttribArray", 1, useAttribute, 1), JS_CFUNC_MAGIC_DEF("disableVertexAttribArray", 1, useAttribute, 0), JS_CFUNC_MAGIC_DEF("vertexAttribPointer", 6, pointAttribute, 0), JS_CFUNC_MAGIC_DEF("vertexAttribIPointer", 5, pointAttribute, 1), PLAIN(vertexAttribDivisor), PLAIN(getVertexAttrib),
+    PLAIN(pixelStorei), PLAIN(bindBuffer), JS_CFUNC_MAGIC_DEF("bindBufferBase", 3, bindBufferPart, 0), JS_CFUNC_MAGIC_DEF("bindBufferRange", 5, bindBufferPart, 1), PLAIN(bufferData), PLAIN(bufferSubData), PLAIN(getBufferSubData), PLAIN(copyBufferSubData), PLAIN(getBufferParameter),
+    PLAIN(bindTransformFeedback), PLAIN(beginTransformFeedback), PLAIN(endTransformFeedback), JS_CFUNC_MAGIC_DEF("pauseTransformFeedback", 0, pauseTransform, 1), JS_CFUNC_MAGIC_DEF("resumeTransformFeedback", 0, pauseTransform, 0), PLAIN(transformFeedbackVaryings), PLAIN(getTransformFeedbackVarying),
+    PLAIN(bindVertexArray), JS_CFUNC_MAGIC_DEF("enableVertexAttribArray", 1, useAttribute, 1), JS_CFUNC_MAGIC_DEF("disableVertexAttribArray", 1, useAttribute, 0), JS_CFUNC_MAGIC_DEF("vertexAttribPointer", 6, pointAttribute, 0), JS_CFUNC_MAGIC_DEF("vertexAttribIPointer", 5, pointAttribute, 1), PLAIN(vertexAttribDivisor), PLAIN(getVertexAttrib), PLAIN(getVertexAttribOffset),
     FIXED("1f", 1, 0, KindFloat), FIXED("2f", 2, 0, KindFloat), FIXED("3f", 3, 0, KindFloat), FIXED("4f", 4, 0, KindFloat), FIXED("1fv", 1, 1, KindFloat), FIXED("2fv", 2, 1, KindFloat), FIXED("3fv", 3, 1, KindFloat), FIXED("4fv", 4, 1, KindFloat), FIXED("I4i", 4, 0, KindWhole), FIXED("I4iv", 4, 1, KindWhole), FIXED("I4ui", 4, 0, KindUnsigned), FIXED("I4uiv", 4, 1, KindUnsigned),
     PLAIN(shaderSource), PLAIN(compileShader), PLAIN(getShaderParameter), PLAIN(getShaderInfoLog), PLAIN(getShaderSource), PLAIN(attachShader), PLAIN(detachShader), PLAIN(getAttachedShaders), PLAIN(linkProgram), JS_CFUNC_DEF("validateProgram", 1, isEnabled), PLAIN(useProgram), PLAIN(getProgramInfoLog), PLAIN(getProgramParameter), PLAIN(bindAttribLocation), PLAIN(getAttribLocation),
-    PLAIN(getActiveAttrib), PLAIN(getActiveUniform), PLAIN(getUniformLocation), PLAIN(getUniform), PLAIN(getUniformBlockIndex), PLAIN(uniformBlockBinding), PLAIN(getActiveUniformBlockName), PLAIN(getActiveUniformBlockParameter),
+    PLAIN(getActiveAttrib), PLAIN(getActiveUniform), PLAIN(getUniformLocation), PLAIN(getUniform), PLAIN(getUniformBlockIndex), PLAIN(uniformBlockBinding), PLAIN(getActiveUniformBlockName), PLAIN(getActiveUniformBlockParameter), PLAIN(getActiveUniforms), PLAIN(getFragDataLocation),
     UNIFORMS("1f", 1, KindFloat), UNIFORMS("2f", 2, KindFloat), UNIFORMS("3f", 3, KindFloat), UNIFORMS("4f", 4, KindFloat), UNIFORMS("1i", 1, KindWhole), UNIFORMS("2i", 2, KindWhole), UNIFORMS("3i", 3, KindWhole), UNIFORMS("4i", 4, KindWhole), UNIFORMS("1ui", 1, KindUnsigned), UNIFORMS("2ui", 2, KindUnsigned), UNIFORMS("3ui", 3, KindUnsigned), UNIFORMS("4ui", 4, KindUnsigned),
     MATRIX("2", 2, 2), MATRIX("3", 3, 3), MATRIX("4", 4, 4), MATRIX("2x3", 2, 3), MATRIX("3x2", 3, 2), MATRIX("2x4", 2, 4), MATRIX("4x2", 4, 2), MATRIX("3x4", 3, 4), MATRIX("4x3", 4, 3),
-    PLAIN(activeTexture), PLAIN(bindTexture), PLAIN(bindSampler), JS_CFUNC_MAGIC_DEF("texParameteri", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("texParameterf", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("samplerParameteri", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("samplerParameterf", 3, changeTexture, 1), PLAIN(getTexParameter), PLAIN(texImage), PLAIN(texSubImage),
+    PLAIN(activeTexture), PLAIN(bindTexture), PLAIN(bindSampler), JS_CFUNC_MAGIC_DEF("texParameteri", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("texParameterf", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("samplerParameteri", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("samplerParameterf", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("getTexParameter", 2, tellLooking, 0), JS_CFUNC_MAGIC_DEF("getSamplerParameter", 2, tellLooking, 1), PLAIN(texImage), PLAIN(texSubImage),
     JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
     PLAIN(bindFramebuffer), PLAIN(bindRenderbuffer), JS_CFUNC_MAGIC_DEF("renderbufferStorage", 4, storeRenderbuffer, 0), JS_CFUNC_MAGIC_DEF("renderbufferStorageMultisample", 5, storeRenderbuffer, 1), JS_CFUNC_MAGIC_DEF("framebufferTexture2D", 5, attach, AttachTexture), JS_CFUNC_MAGIC_DEF("framebufferTextureLayer", 5, attach, AttachLayer), JS_CFUNC_MAGIC_DEF("framebufferRenderbuffer", 4, attach, AttachBuffer),
-    PLAIN(checkFramebufferStatus), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
-    JS_CFUNC_MAGIC_DEF("drawArrays", 3, draw, 0), JS_CFUNC_MAGIC_DEF("drawElements", 4, draw, 1), JS_CFUNC_MAGIC_DEF("drawArraysInstanced", 4, draw, 2), JS_CFUNC_MAGIC_DEF("drawElementsInstanced", 5, draw, 3), JS_CFUNC_MAGIC_DEF("drawRangeElements", 6, draw, 5), PLAIN(beginQuery), PLAIN(endQuery), PLAIN(getQueryParameter), PLAIN(getError), PLAIN(getParameter)
+    PLAIN(checkFramebufferStatus), PLAIN(getFramebufferAttachmentParameter), PLAIN(getRenderbufferParameter), PLAIN(getInternalformatParameter), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
+    JS_CFUNC_MAGIC_DEF("drawArrays", 3, draw, 0), JS_CFUNC_MAGIC_DEF("drawElements", 4, draw, 1), JS_CFUNC_MAGIC_DEF("drawArraysInstanced", 4, draw, 2), JS_CFUNC_MAGIC_DEF("drawElementsInstanced", 5, draw, 3), JS_CFUNC_MAGIC_DEF("drawRangeElements", 6, draw, 5), PLAIN(beginQuery), PLAIN(endQuery), PLAIN(getQuery), PLAIN(getQueryParameter), PLAIN(getError), PLAIN(getParameter), PLAIN(getIndexedParameter)
 };
 
 // The canvas, what the context is made of, whether it is WebGL 2, and as numbers: alpha, depth, stencil, antialias, premultipliedAlpha, preserveDrawingBuffer.

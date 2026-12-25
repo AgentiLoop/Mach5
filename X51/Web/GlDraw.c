@@ -879,6 +879,63 @@ static int prepareRaster(Gl *gl, int *outputs) { // 0: there is nothing to be se
 }
 
 #define NUMBERS_MOST (1u << 24)
+#define CAPTURED_TOGETHER 4096
+
+// What corners make goes into buffers (transform feedback), whether they are drawn or not. 0: it cannot, and nothing is drawn.
+static int captureCorners(Gl *gl, int mode, int first, int count, int isByElements, int copies) {
+    GlTransform *transform = gl->transform;
+    GlProgram *program = gl->program;
+    int outputs[CAPTURED_WORDS], size = mode == GL_TRIANGLES ? 3 : mode == GL_LINES ? 2 : 1, words = 0, parts = program->isApart ? program->captureCount : 1, wide[CAPTURES] = { 0 };
+    if (isByElements || mode != transform->mode || program != transform->program) { glFail(gl, GL_INVALID_OPERATION); return 0; }
+    const Shader *shader = program->shaders[0];
+    for (int index = 0; index < program->captureCount; index++) {
+        const GlCapture *capture = &program->captures[index];
+        for (int word = 0; word < capture->words; word++) outputs[words++] = capture->slot == SLOT_PLACE ? shader->place[word] : capture->slot == SLOT_SIZE ? shader->pointSize : shader->outputRegisters[capture->slot + word];
+        wide[program->isApart ? index : 0] += capture->words;
+    }
+    count -= count % size;
+    double wanted = (double)transform->cornerCount + (double)count * copies;
+    for (int part = 0; part < parts; part++) {
+        const GlPart *to = &transform->parts[part];
+        size_t room = to->buffer && to->offset < to->buffer->length ? to->buffer->length - to->offset : 0;
+        if (to->size && to->size < room) room = to->size;
+        if (wanted * wide[part] * 4 > (double)room) { glFail(gl, GL_INVALID_OPERATION); return 0; }
+        for (int index = 0; index < program->inputCount; index++) for (int column = 0; column < program->inputs[index].columns; column++) {
+            const GlArray *array = &gl->arrays->arrays[program->inputs[index].location + column];
+            if (array->isOn && array->buffer == to->buffer) { glFail(gl, GL_INVALID_OPERATION); return 0; }       // it would read what it writes
+        }
+    }
+    if (!count || !copies) return 1;
+    memset(&raster, 0, sizeof raster);
+    raster.gl = gl;
+    raster.program = program;
+    raster.inputCount = words;
+    loadBlocks(gl, program);
+    Bound *bounds = boundsFor(gl, program, 0);
+    uint32_t *numbers = malloc(CAPTURED_TOGETHER * sizeof *numbers);
+    char *corners = malloc(CAPTURED_TOGETHER * cornerSize());
+    int isDone = bounds && numbers && corners;
+    if (isDone) {
+        for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, 0);
+        prepareShader(shader, program->uniforms[0], program->same[0], program->registers[0]);
+        for (int part = 0; part < parts; part++) transform->parts[part].buffer->isSent = 0;
+        for (int copy = 0; copy < copies; copy++) for (int from = 0; from < count; from += CAPTURED_TOGETHER) {
+            int some = count - from < CAPTURED_TOGETHER ? count - from : CAPTURED_TOGETHER, start = 0;
+            for (int index = 0; index < some; index++) numbers[index] = (uint32_t)(first + from + index);
+            shadeCorners(numbers, some, copy, outputs, corners, bounds);
+            for (int part = 0; part < parts; start += wide[part++]) {
+                size_t bytes = (size_t)wide[part] * 4;
+                uint8_t *to = transform->parts[part].buffer->bytes + transform->parts[part].offset + transform->cornerCount * bytes;
+                for (int index = 0; index < some; index++) memcpy(to + (size_t)index * bytes, ((const Corner *)(const void *)(corners + (size_t)index * cornerSize()))->values + start, bytes);
+            }
+            transform->cornerCount += (size_t)some;
+        }
+        if (gl->countsWritten) gl->countsWritten->passed += (uint32_t)(count / size) * (uint32_t)copies;
+    } else glFail(gl, GL_OUT_OF_MEMORY);
+    free(bounds); free(numbers); free(corners);
+    return isDone;
+}
+
 #define BREAK 0xFFFFFFFFu           // where a strip ends and another begins
 
 void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies) {
@@ -890,7 +947,9 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     if (!program || !program->isLinked || (elementType && (!elements || offset % (size_t)size))) { glFail(gl, GL_INVALID_OPERATION); return; }
     if (elementType && (offset > elements->length || (size_t)count * (size_t)size > elements->length - offset)) { glFail(gl, GL_INVALID_OPERATION); return; }
     if (!isComplete(gl->drawn)) { glFail(gl, GL_INVALID_FRAMEBUFFER_OPERATION); return; }
-    if (!count || !copies || (unsigned)count > NUMBERS_MOST || gl->isDropped) return;
+    if ((unsigned)count > NUMBERS_MOST) return;
+    if (gl->transform->isActive && !gl->transform->isPaused && !captureCorners(gl, mode, first, count, elementType != 0, copies)) return;
+    if (!count || !copies || gl->isDropped) return;
     emptyShown(gl);
     if (!prepareRaster(gl, outputs)) return;
     if (!gl->drawn) gl->isChanged = 1;

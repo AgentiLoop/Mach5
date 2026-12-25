@@ -1361,6 +1361,20 @@ final class WebEngineTests: DesktopTestCase {
         } else { XCTAssertEqual(computer.facet.drawCount, 0) }
     }
 
+    /// Transform feedback, and what WebGL 2 tells of itself. Chrome has nothing to say against this page either.
+    func testCornersGoIntoBuffers() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/feedback.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        for hasFacet in [true, false] {
+            let computer = try browsingComputer()
+            if !hasFacet { computer.facet.isEnabled = false }
+            let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+            XCTAssertFalse(shown.contains("DIFF") || shown.contains("Error"), shown)
+            XCTAssertTrue(shown.contains("feedback done"), shown)
+            XCTAssertEqual(computer.facet.failureCount, 0)
+        }
+    }
+
     /// Something large that turns, in X51: Facet has a part in it where there is one.
     func testSomethingLargeTurns() throws {
         let text = "<title>Turning</title><style>body{margin:0;background:#0f0}div{position:absolute;left:0;top:0;width:940px;height:550px;background:#f00;animation:go 2s linear infinite}@keyframes go{to{transform:rotate(360deg)}}</style><div></div>"
