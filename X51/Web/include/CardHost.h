@@ -1,4 +1,4 @@
-// How GlCard.c gets at Facet, the computer's part that draws in space: Main.c has it from the
+// How GlCard.c gets at Facet, the computer's part that draws in space: CardHost.c has it from the
 // kernel, and where nobody sets cardHost everything is drawn by the processor.
 #ifndef CARD_HOST_H
 #define CARD_HOST_H
@@ -19,6 +19,11 @@ typedef struct {
 } CardHost;
 extern const CardHost *cardHost;
 int openGpu(CardHost *host);        // GpuCard.c: the Raspberry Pi 5's GPU instead of Facet. 0: it is not there
+
+// CardHost.c, in X51: whatever the computer has, from the first drawing on. X51_NO_FACET in the environment: nothing.
+void useFacet(void);
+extern CardHost facet;
+extern uint32_t facetAim;           // the share of the window that `aim` is
 
 // A picture that is on Facet too.
 typedef struct { uint32_t name; int width, height; } CardPicture;      // name 0: it is not

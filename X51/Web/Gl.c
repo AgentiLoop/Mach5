@@ -451,7 +451,7 @@ Gl *makeGl(Document *document, Node *canvas, int isSecond) {
     Gl *gl = calloc(1, sizeof *gl);
     if (!gl) return NULL;
     makeCurves();
-    *gl = (Gl){ .document = document, .canvas = canvas, .isSecond = isSecond, .hasAlpha = 1, .hasDepth = 1, .isSmooth = 1, .isWeakened = 1, .ownDraw = 1, .ownRead = 1, .culled = GL_BACK, .front = GL_CCW, .depthFunction = GL_LESS, .writesDepth = 1, .colorMask = 15,
+    *gl = (Gl){ .document = document, .canvas = canvas, .isSecond = isSecond, .breaks = isSecond, .hasAlpha = 1, .hasDepth = 1, .isSmooth = 1, .isWeakened = 1, .ownDraw = 1, .ownRead = 1, .culled = GL_BACK, .front = GL_CCW, .depthFunction = GL_LESS, .writesDepth = 1, .colorMask = 15,
                 .depthRange = { 0, 1 }, .clearDepth = 1, .lineWidth = 1, .blendEquation = { GL_FUNC_ADD, GL_FUNC_ADD }, .blendFrom = { 1, 1 }, .unpackAlignment = 4, .packAlignment = 4 };
     for (int side = 0; side < 2; side++) gl->stencil[side] = (Stencil){ GL_ALWAYS, 0, -1, -1, GL_KEEP, GL_KEEP, GL_KEEP };
     for (int index = 0; index < ATTRIBUTES; index++) gl->fixed[index][3].f = 1;
@@ -649,4 +649,142 @@ void linkGl(Gl *gl, GlProgram *program) {
         program->registers[side] = (Word (*)[LANES])(void *)(((uintptr_t)program->memory[side] + 63) & ~(uintptr_t)63);
     }
     program->isLinked = 1;
+}
+
+// MARK: - What scripts (GlScript.c) and programs (../Space) both ask for
+
+int *switchFor(Gl *gl, int what) {
+    switch (what) {
+    case GL_CULL_FACE: return &gl->culls;
+    case GL_DEPTH_TEST: return &gl->tests;
+    case GL_STENCIL_TEST: return &gl->stencils;
+    case GL_BLEND: return &gl->blends;
+    case GL_SCISSOR_TEST: return &gl->cuts;
+    case GL_POLYGON_OFFSET_FILL: return &gl->offsets;
+    case GL_RASTERIZER_DISCARD: return &gl->isDropped;
+    case GL_SAMPLE_ALPHA_TO_COVERAGE: return &gl->fadesByAlpha;
+    default: return NULL;
+    }
+}
+
+GlBuffer **bufferFor(Gl *gl, int target) {
+    switch (target) {
+    case GL_ARRAY_BUFFER: return &gl->arrayBuffer;
+    case GL_ELEMENT_ARRAY_BUFFER: return &gl->arrays->elements;
+    case GL_PIXEL_PACK_BUFFER: return &gl->packBuffer;
+    case GL_PIXEL_UNPACK_BUFFER: return &gl->unpackBuffer;
+    case GL_UNIFORM_BUFFER: return &gl->uniformBuffer;
+    case GL_COPY_READ_BUFFER: return &gl->copyRead;
+    case GL_COPY_WRITE_BUFFER: return &gl->copyWrite;
+    case GL_TRANSFORM_BUFFER: return &gl->transformBuffer;
+    default: return NULL;
+    }
+}
+
+GlTexture **textureFor(Gl *gl, int target) {
+    switch (target) {
+    case GL_TEXTURE_2D: return &gl->units[gl->unit].flat;
+    case GL_TEXTURE_3D: return &gl->units[gl->unit].deep;
+    case GL_TEXTURE_2D_ARRAY: return &gl->units[gl->unit].layers;
+    case GL_TEXTURE_CUBE_MAP: return &gl->units[gl->unit].cube;
+    default: return target >= GL_CUBE_FACES && target < GL_CUBE_FACES + 6 ? &gl->units[gl->unit].cube : NULL;
+    }
+}
+
+int faceFor(int target) { return target >= GL_CUBE_FACES && target < GL_CUBE_FACES + 6 ? target - GL_CUBE_FACES : 0; }
+
+int changeLooking(Looking *looking, int what, double value) {
+    int whole = value > -2e9 && value < 2e9 ? (int)value : 0;
+    switch (what) {
+    case GL_MAG_FILTER: looking->magnified = whole; return 1;
+    case GL_MIN_FILTER: looking->minimum = whole; return 1;
+    case GL_WRAP_S: case GL_WRAP_T: looking->wrap[what - GL_WRAP_S] = whole; return 1;
+    case GL_WRAP_R: looking->wrap[2] = whole; return 1;
+    case GL_MIN_LOD: looking->leastLevel = (float)value; return 1;
+    case GL_MAX_LOD: looking->mostLevel = (float)value; return 1;
+    case GL_BASE_LEVEL: looking->base = whole < 0 ? 0 : whole; return 1;
+    case GL_MAX_LEVEL: looking->most = whole < 0 ? 0 : whole; return 1;
+    case GL_COMPARE_MODE: looking->compares = whole != 0; return 1;
+    case GL_COMPARE_FUNC: looking->compareFunction = whole; return 1;
+    default: return what == 0x84FE;     // how slanted it may be seen: it makes no difference here
+    }
+}
+
+int isCaptured(const Gl *gl, const GlProgram *program) { // some transform feedback still goes on with it
+    for (const Thing *thing = gl->things; thing; thing = thing->next) if (thing->kind == ThingTransform && ((const GlTransform *)thing)->isActive && ((const GlTransform *)thing)->program == program) return 1;
+    return 0;
+}
+
+void setUniform(Gl *gl, const GlPlace *place, const Word *words, int have, int size, enum BasicKind kind) {
+    GlProgram *program = place->program;
+    if (program != gl->program || place->uniform >= program->uniformCount) { glFail(gl, GL_INVALID_OPERATION); return; }
+    const GlUniform *uniform = &program->uniformList[place->uniform];
+    const ShaderField *any = fieldOf(uniform);
+    if (uniform->words != size || (any->kind == KindFloat && kind != KindFloat) || (any->kind == KindSampler && kind != KindWhole) || ((any->kind == KindWhole || any->kind == KindUnsigned) && any->kind != kind)) { glFail(gl, GL_INVALID_OPERATION); return; }
+    if (have < size || have % size) { glFail(gl, GL_INVALID_VALUE); return; }
+    for (int side = 0; side < 2; side++) {
+        const ShaderField *field = uniform->fields[side];
+        if (!field) continue;
+        Word *to = program->uniforms[side] + field->slot;
+        for (int index = 0; index < have && place->element * size + index < uniform->count * size; index++) to[place->element * size + index] = any->kind == KindTruth ? (Word){ .u = kind == KindFloat ? words[index].f != 0 : words[index].u != 0 } : words[index];
+    }
+}
+
+void *makeGlThing(Gl *gl, enum ThingKind kind, int type) {
+    static const size_t sizes[] = { 0, sizeof(GlBuffer), sizeof(GlTexture), sizeof(GlRenderbuffer), sizeof(GlFramebuffer), sizeof(GlShader), sizeof(GlProgram), sizeof(GlArrays), sizeof(GlSampler), sizeof(GlQuery), sizeof(Thing), 0, sizeof(GlTransform) };
+    static const Looking usual = { .minimum = 0x2702, .magnified = GL_LINEAR, .wrap = { GL_REPEAT, GL_REPEAT, GL_REPEAT }, .compareFunction = GL_LEQUAL, .most = 1000, .leastLevel = -1000, .mostLevel = 1000 };
+    Thing *thing = addThing(gl, kind, sizes[kind]);
+    if (!thing) return NULL;
+    if (kind == ThingShader) ((GlShader *)thing)->type = type;
+    if (kind == ThingBuffer) ((GlBuffer *)thing)->usage = 0x88E4;
+    if (kind == ThingRenderbuffer) ((GlRenderbuffer *)thing)->format = 0x8056;
+    if (kind == ThingTexture) ((GlTexture *)thing)->looking = usual;
+    if (kind == ThingSampler) ((GlSampler *)thing)->looking = usual;
+    if (kind == ThingFramebuffer) for (int index = 1; index < COLORS; index++) ((GlFramebuffer *)thing)->draws[index] = -1;
+    if (kind == ThingArrays) for (int index = 0; index < ATTRIBUTES; index++) { ((GlArrays *)thing)->arrays[index].size = 4; ((GlArrays *)thing)->arrays[index].type = GL_FLOAT; }
+    return thing;
+}
+
+void unbindGlThing(Gl *gl, Thing *thing) {
+    thing->isGone = 1;
+    void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query, (void **)&gl->countsWritten };
+    for (size_t index = 0; index < sizeof bound / sizeof bound[0]; index++) if (*bound[index] == thing) *bound[index] = NULL;
+}
+
+void endGlThing(Gl *gl, Thing *thing) {
+    int kind = (int)thing->kind;
+    if (kind == ThingProgram && gl->program == (GlProgram *)thing) return;     // it is still in use
+    if (kind == ThingTransform && ((GlTransform *)thing)->isActive) { glFail(gl, GL_INVALID_OPERATION); return; };
+    unbindGlThing(gl, thing);
+    switch (kind) {
+    case ThingBuffer: { GlBuffer *buffer = (GlBuffer *)thing; forgetOnCard(buffer->card, 1); buffer->card = 0; buffer->isSent = 0; free(buffer->bytes); buffer->bytes = NULL; buffer->length = 0; if (gl->arrays->elements == buffer) gl->arrays->elements = NULL; for (int index = 0; index < ATTRIBUTES; index++) if (gl->arrays->arrays[index].buffer == buffer) gl->arrays->arrays[index].buffer = NULL; for (int index = 0; index < UNIFORM_BINDINGS; index++) if (gl->uniformBindings[index].buffer == buffer) gl->uniformBindings[index].buffer = NULL; for (int index = 0; index < CAPTURES; index++) if (gl->transform->parts[index].buffer == buffer) gl->transform->parts[index].buffer = NULL; break; }
+    case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); ((GlTexture *)thing)->card = 0; for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); for (int unit = 0; unit < UNITS; unit++) { if ((Thing *)gl->units[unit].flat == thing) gl->units[unit].flat = NULL; if ((Thing *)gl->units[unit].cube == thing) gl->units[unit].cube = NULL; if ((Thing *)gl->units[unit].deep == thing) gl->units[unit].deep = NULL; if ((Thing *)gl->units[unit].layers == thing) gl->units[unit].layers = NULL; } break;
+    case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
+    case ThingProgram: forgetProgram((GlProgram *)thing); break;
+    case ThingArrays: if ((Thing *)gl->arrays == thing) gl->arrays = gl->ownArrays; break;
+    case ThingTransform: if ((Thing *)gl->transform == thing) gl->transform = gl->ownTransform; break;
+    case ThingSampler: for (int unit = 0; unit < UNITS; unit++) if ((Thing *)gl->units[unit].sampler == thing) gl->units[unit].sampler = NULL; break;
+    default: break;
+    }
+}
+
+int glLimit(int what, int *value) {
+    static const struct { int name, value; } fixed[] = {
+        { 0x0D33, 8192 }, { 0x851C, 8192 }, { 0x84E8, 8192 }, { 0x8073, 2048 }, { 0x88FF, 2048 }, { 0x8869, ATTRIBUTES }, { 0x8872, 16 }, { 0x8B4C, 16 }, { 0x8B4D, 32 }, { 0x8DFB, 1024 }, { 0x8DFD, 1024 }, { 0x8DFC, 30 }, { 0x8B49, 4096 }, { 0x8B4A, 4096 }, { 0x8B4B, 120 }, { 0x9122, 128 }, { 0x9125, 124 },
+        { 0x8824, COLORS }, { 0x8CDF, COLORS }, { 0x8D57, 4 }, { 0x8A2F, UNIFORM_BINDINGS }, { 0x8A2B, 12 }, { 0x8A2D, 12 }, { 0x8A2E, 24 }, { 0x8A30, 65536 }, { 0x8A34, 4 }, { 0x80E8, 1 << 24 }, { 0x80E9, 1 << 24 }, { 0x8D6B, 0x7FFFFFFF }, { 0x84FD, 2 }, { 0x9111, 0 }, { 0x8C80, 4 }, { 0x8C8A, CAPTURED_WORDS }, { 0x8C8B, CAPTURES }, { 0x8904, -8 }, { 0x8905, 7 },
+        { 0xD52, 8 }, { 0xD53, 8 }, { 0xD54, 8 }, { 0xD50, 4 }, { 0x8B9A, GL_UNSIGNED_BYTE }, { 0x8B9B, GL_RGBA }, { 0x8A33, 200000 }, { 0x8A31, 200000 } };
+    for (size_t index = 0; index < sizeof fixed / sizeof fixed[0]; index++) if (fixed[index].name == what) { *value = fixed[index].value; return 1; }
+    return 0;
+}
+
+int findUniform(const GlProgram *program, const char *name, int *place) {
+    int element = 0, found = -1;
+    size_t length = strlen(name);
+    if (length > 2 && name[length - 1] == ']') { const char *open = strrchr(name, '['); if (open) { element = atoi(open + 1); length = (size_t)(open - name); } }
+    for (int index = 0; program && index < program->uniformCount; index++) {
+        const GlUniform *uniform = &program->uniformList[index];
+        if (strncmp(uniform->name, name, length) == 0 && !uniform->name[length] && fieldOf(uniform)->block < 0 && element >= 0 && element < uniform->count && (!name[length] || fieldOf(uniform)->isArray)) found = index;
+    }
+    *place = element;
+    return found;
 }

@@ -106,6 +106,7 @@ typedef struct Gl {
     Document *document;
     Node *canvas;
     int isSecond;                   // WebGL 2
+    int breaks;                     // the largest index there can be ends a strip
     int hasAlpha, hasDepth, hasStencil, isSmooth, isWeakened, isKept;       // isWeakened: colors are weakened by alpha
     Thing *things;
     int error, isChanged, isShown;  // isChanged: since it was shown; isShown: the picture is to be empty before anything else is drawn
@@ -159,6 +160,21 @@ void copyPart(Gl *gl, Plane *to, int toLayer, int x, int y, const Plane *from, i
 void blitGl(Gl *gl, const int from[4], const int to[4], int bits, int isSmooth);
 int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int type, uint8_t *bytes, size_t length);
 void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies);        // elementType 0: the corners in their order
+
+// What scripts and programs both ask for.
+static inline const ShaderField *fieldOf(const GlUniform *uniform) { return uniform->fields[0] ? uniform->fields[0] : uniform->fields[1]; }
+void *makeGlThing(Gl *gl, enum ThingKind kind, int type);           // type: of a shader
+void unbindGlThing(Gl *gl, Thing *thing);                           // it is not used any more, apart from what other things have of it
+void endGlThing(Gl *gl, Thing *thing);                              // gives up what it has; the thing itself stays
+int *switchFor(Gl *gl, int what);                                   // for glEnable; NULL: there is none. The same for the next two
+GlBuffer **bufferFor(Gl *gl, int target);
+GlTexture **textureFor(Gl *gl, int target);
+int faceFor(int target);
+int changeLooking(Looking *looking, int what, double value);        // 0: it is not known
+int isCaptured(const Gl *gl, const GlProgram *program);
+int findUniform(const GlProgram *program, const char *name, int *element);      // -1: there is none
+void setUniform(Gl *gl, const GlPlace *place, const Word *words, int have, int size, enum BasicKind kind);
+int glLimit(int what, int *value);                                  // what never changes; 0: it is not one of those
 
 // Packed textures (GlPacked.c): what the page has to ask for before it may use them; 0: the format is none of these.
 enum { GL_PACKED_S3TC = 1, GL_PACKED_CURVED = 2, GL_PACKED_RGTC = 4 };

@@ -20,7 +20,6 @@
 #include "Fetch.h"
 #include "Machine.h"
 #include "CardHost.h"
-#include "Facet.h"
 
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
@@ -903,8 +902,6 @@ static void setSize(const struct X51WebMessage *message) {
     tellWindow(scripts, "resize");
 }
 
-static CardHost facet;                 // what draws in space
-static uint32_t facetAim;               // the share of the window, in which it may draw
 
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
@@ -1909,30 +1906,8 @@ static void readSetting(void) {
     hasMovement = !(x51GetAttribute(path, "hasMovement", value, sizeof value - 1) > 0 && value[0] == '0');
 }
 
-// MARK: - Drawing in space
-
-static int facetFile;
-static uint32_t facetShare;
-
-static int openFacet(void) {
-    facetFile = open("/dev/facet", O_RDWR | O_CLOEXEC);
-    if (facetFile < 0) return openGpu(&facet);
-    facet.memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &facetShare);
-    if (facet.memory) return 1;
-    close(facetFile);
-    return 0;
-}
-
-static void forgetHere(void *memory, size_t byteCount) { x51ForgetMemory(memory, byteCount); }
-
-static int runFacet(uint32_t byteCount, uint32_t commandBytes) {
-    FacetWork work = { facetShare, byteCount, commandBytes, 0, facet.aim ? facetAim : 0 };
-    return write(facetFile, &work, sizeof work) == sizeof work && !work.failed;
-}
-
 int main(int count, char **arguments) {
-    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere };
-    if (!getenv("X51_NO_FACET")) cardHost = &facet;
+    useFacet();
     if (count == 2 && strcmp(arguments[1], "-f") == 0) serveWishes();
     signal(SIGPIPE, SIG_IGN);       // of a program that has ended writing says so
     findPace();

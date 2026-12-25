@@ -53,6 +53,7 @@ What X51 has to know of a processor is in `PowerPC` and `Arm64` folders in `X51/
 cp /System/Examples/* /Home; cd /Home
 cc hello.c && ./hello           # a program for the Terminal
 cc Bounce.c && ./Bounce &       # one with a window
+cc Cube.c && ./Cube &           # one that draws in space
 ```
 
 And on the Mac, after `./build.sh`:
@@ -62,6 +63,10 @@ X51/Build/Arm64/cc -o hello X51/Files/System/Examples/hello.c
 ```
 
 The headers and the library are in `/System/Compiler`, the sources of X51's programs, apps, Toolkit and of `cc` itself in `/System/Sources`: `cc` compiles all of them, itself included. `/System` is replaced by every new build, so work in `/Home`. There is no assembly language, no `long double` and no array with a length that is only known while the program runs. X51 itself is still built with LLVM, which makes faster code. The PowerPC has no `cc` yet.
+
+### Drawing in space
+
+Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions under their usual names, and `Space.h` makes of what they draw a picture for a window. It is what the WebGL of web pages is made of (`X51/Space`, `X51/Web/Gl.c`), so Facet draws it on Apple's GPU, and where there is none the processor does. Corners and indices have to be in buffers; there are no compute shaders yet.
 
 ## Drivers
 

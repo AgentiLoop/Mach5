@@ -1393,6 +1393,29 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 && computer.facet.isEnabled { XCTAssertGreaterThan(computer.facet.runCount, 10) } else { XCTAssertEqual(computer.facet.runCount, 0) }
     }
 
+    /// A program with a window that draws in space, not a page: the cube among the examples, which cc makes in X51.
+    func testAProgramShowsACubeInItsWindow() throws {
+        for hasFacet in [true, false] {
+            let computer = try browsingComputer()
+            guard computer.processorKind == .arm64 else { throw XCTSkip("cc is for the Arm64") }
+            if !hasFacet { computer.facet.isEnabled = false }
+            try computer.typeOnKeyboard("cd /Home; cc /System/Examples/Cube.c && ./Cube &\n")
+            let window = try waitForWindow("Cube", computer), ground: [UInt8] = [27, 36, 51]
+            for _ in 0..<60 { try step(computer) }
+            for (x, y) in [(6, 6), (353, 6), (6, 293), (353, 293)] { for (one, other) in zip(color(window, x: x, y: y - 44, computer), ground) { XCTAssertEqual(Int(one), Int(other), accuracy: 1, "at \(x), \(y)") } }
+            var middles = Set<[UInt8]>()
+            for _ in 0..<40 {
+                for _ in 0..<5 { try step(computer) }
+                let middle = color(window, x: 180, y: 160 - 44, computer)
+                XCTAssertGreaterThan(Int(middle.max()!) - Int(middle.min()!), 40, "\(middle) is no side of it")
+                middles.insert(middle)
+            }
+            XCTAssertGreaterThan(middles.count, 10, "it does not turn")
+            XCTAssertEqual(computer.facet.failureCount, 0)
+            if hasFacet && computer.facet.isEnabled { XCTAssertGreaterThan(computer.facet.drawCount, 20) } else { XCTAssertEqual(computer.facet.drawCount, 0) }
+        }
+    }
+
     /// A board without Facet: X51 draws in space by itself.
     func testDrawingInSpaceWithoutFacet() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/canvas.html"), text = try String(contentsOf: file, encoding: .utf8)

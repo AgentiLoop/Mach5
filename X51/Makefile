@@ -34,14 +34,18 @@ endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
 COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include
 KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
-PROGRAM_FLAGS := $(COMMON) -IToolkit -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
+PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
+# Drawing in space for programs (Space/include): the parts of the web pages' WebGL in one object, of which only the functions
+# in those headers can be seen, so that no program's own names are in the way.
+SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o Gl.o GlCard.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
+TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Space.o
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianTiny MeridianTiny2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
@@ -178,6 +182,14 @@ $(BUILD)/Apps/%.o: Apps/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 $(BUILD)/Apps/StrataSphere.o: Apps/Browser.c
+$(BUILD)/Space/%.o: Space/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -IWeb -IWeb/include -c $< -o $@
+$(BUILD)/Toolkit/Space.o: $(SPACE_OBJECTS)
+	@mkdir -p $(@D)
+	cat Space/include/Space.h Space/include/GLES3/gl3.h | grep -v '^//' | grep -oE '(gl[A-Z]|create|use|size|show|release)[A-Za-z0-9_]*\(' | tr -d '(' | sort -u > $(BUILD)/Space/Names
+	$(LLVM)/ld.lld -m $(LINK_FORMAT) -r -o $(BUILD)/Space/All.o $(SPACE_OBJECTS)
+	$(LLVM)/llvm-objcopy --keep-global-symbols=$(BUILD)/Space/Names $(BUILD)/Space/All.o $@
 $(BUILD)/Toolkit/%.o: Toolkit/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
@@ -201,7 +213,7 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Toolkit/*.h $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Toolkit/*.h Space/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
 $(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)

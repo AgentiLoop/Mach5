@@ -1746,7 +1746,10 @@ static void readBlockOfUniforms(int isTurned) {
     int first = 0, slot = make.shader->uniformWords, count = 0;
     const char *title = needName(), *name = NULL;
     for (; *last; last = &(*last)->next) first++;
-    const Structure *structure = readMembers(title);
+    Structure *structure = (Structure *)readMembers(title);
+    structure->name = "";           // nobody can name it as a type; it is given up with the others
+    structure->next = make.structures;
+    make.structures = structure;
     if (make.problem) return;
     if (token()->kind == WordName) {
         name = needName();

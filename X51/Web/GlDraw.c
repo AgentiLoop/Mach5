@@ -938,6 +938,14 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
 
 #define BREAK 0xFFFFFFFFu           // where a strip ends and another begins
 
+// Whether the largest index there can be is meant as a corner. A card would end the strip there.
+static int usesLargest(const Gl *gl, int elementType, int count, size_t offset) {
+    if (!elementType || elementType == GL_UNSIGNED_INT || gl->breaks) return 0;
+    const uint8_t *from = gl->arrays->elements->bytes + offset;
+    for (int index = 0; index < count; index++) if (elementType == GL_UNSIGNED_BYTE ? from[index] == 255 : from[index * 2] == 255 && from[index * 2 + 1] == 255) return 1;
+    return 0;
+}
+
 void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies) {
     GlProgram *program = gl->program;
     int outputs[INPUTS], size = elementType ? sizeOfType(elementType) : 0;
@@ -956,7 +964,7 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     Bound *bounds[2] = { NULL, NULL };
     loadBlocks(gl, program);
     for (int side = 0; side < 2; side++) { bounds[side] = boundsFor(gl, program, side); if (!bounds[side]) { free(bounds[0]); glFail(gl, GL_OUT_OF_MEMORY); return; } prepareShader(program->shaders[side], program->uniforms[side], program->same[side], program->registers[side]); }
-    if (drawOnCard(gl, mode, first, count, elementType, offset, copies, raster.area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
+    if (!usesLargest(gl, elementType, count, offset) && drawOnCard(gl, mode, first, count, elementType, offset, copies, raster.area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
     for (int which = 0; which < raster.colorCount; which++) useHere(raster.colors[which].plane, 1);
     if (raster.depth) useHere(raster.depth, 1);
     if (raster.stencil) useHere(raster.stencil, 1);
@@ -973,7 +981,7 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
         for (int index = 0; index < count; index++) {
             uint32_t number = 0;
             if (size == 1) number = from[index]; else if (size == 2) { uint16_t two; memcpy(&two, from + (size_t)index * 2, 2); number = two; } else memcpy(&number, from + (size_t)index * 4, 4);
-            if (number == end && gl->isSecond) { order[index] = BREAK; continue; }
+            if (number == end && gl->breaks) { order[index] = BREAK; continue; }
             order[index] = number;
             if (number < least) least = number;
             if (number > most) most = number;
