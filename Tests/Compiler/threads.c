@@ -73,8 +73,11 @@ static FILE *together;
 static void *writeLines(void *number) { for (int index = 0; index < 500; index++) fprintf(together, "thread %d line %d end\n", (int)(intptr_t)number, index); return NULL; }
 
 static int pair[2];
-static void *readOne(void *result) { char byte = 0; *(int *)result = (int)read(pair[0], &byte, 1); return (void *)(intptr_t)byte; }
-static void *readInto(void *place) { return (void *)(intptr_t)read(pair[0], place, 60000); }
+static volatile int isReading;
+// Until the thread is about to read, however long the Mac keeps it waiting, and then some for the read itself.
+static void waitForReader(void) { while (!isReading) x51Sleep(1); x51Sleep(10); isReading = 0; }
+static void *readOne(void *result) { char byte = 0; isReading = 1; *(int *)result = (int)read(pair[0], &byte, 1); return (void *)(intptr_t)byte; }
+static void *readInto(void *place) { isReading = 1; return (void *)(intptr_t)read(pair[0], place, 60000); }
 static volatile uint32_t spun;
 static void *spin(void *unused) { (void)unused; for (;;) spun = work(1, 1000); }
 static void *sleepLong(void *unused) { (void)unused; x51Sleep(1000000); return NULL; }
@@ -168,7 +171,7 @@ int main(void) {
     int bytes = -5;
     pipe(pair);
     pthread_create(&threads[0], NULL, readOne, &bytes);
-    x51Sleep(10);
+    waitForReader();
     close(pair[0]);
     write(pair[1], "q", 1);
     pthread_join(threads[0], &result);
@@ -181,7 +184,7 @@ int main(void) {
         uint32_t share;
         char *place = x51CreateShare(65536, X51ShareMain, &share);
         pthread_create(&threads[0], NULL, readInto, place);
-        x51Sleep(10);
+        waitForReader();
         x51UnmapShare(place);
         char filling[8000];
         memset(filling, 'f', sizeof filling);
