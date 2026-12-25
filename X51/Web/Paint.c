@@ -6,6 +6,22 @@
 
 static uint32_t faded(uint32_t color, double opacity) { return opacity >= 1 ? color : (color & 0xFFFFFF) | (uint32_t)((color >> 24) * (opacity < 0 ? 0 : opacity)) << 24; }
 
+typedef struct { const Picture *picture; int left; int right; uint32_t color; uint32_t alpha; uint32_t solid; } AreaFilling;
+static void fillAreaRows(void *context, int from_, int until_) {
+    const AreaFilling *all = context;
+    const Picture *picture = all->picture;
+    const int left = all->left;
+    const int right = all->right;
+    const uint32_t color = all->color;
+    const uint32_t alpha = all->alpha;
+    const uint32_t solid = all->solid;
+    for (int y = from_; y < until_; y++) {
+        uint32_t *row = rowAt(picture, y);
+        if (alpha == 255) for (int x = left; x < right; x++) row[x] = solid;
+        else for (int x = left; x < right; x++) row[x] = inMemory(mix(inMemory(row[x]), color, alpha));
+    }
+}
+
 // Places are in pixels of the picture and may be outside it.
 static void fillArea(const Picture *picture, int left, int top, int right, int bottom, uint32_t color) {
     uint32_t alpha = color >> 24, solid = inMemory(color);
@@ -14,11 +30,7 @@ static void fillArea(const Picture *picture, int left, int top, int right, int b
     if (right > window.right) right = window.right;
     if (bottom > window.bottom) bottom = window.bottom;
     if (!alpha) return;
-    for (int y = top; y < bottom; y++) {
-        uint32_t *row = rowAt(picture, y);
-        if (alpha == 255) for (int x = left; x < right; x++) row[x] = solid;
-        else for (int x = left; x < right; x++) row[x] = inMemory(mix(inMemory(row[x]), color, alpha));
-    }
+    doRows(fillAreaRows, &(AreaFilling){ picture, left, right, color, alpha, solid }, top, bottom, right - left);
 }
 
 // A rounded rectangle, or, with `width`, only its border.
@@ -65,20 +77,21 @@ static const uint32_t *pixelsFor(Image *image, int width, int height, int scale)
     return image->shown;
 }
 
-// With a `tint` it is only where that color is to be seen, and how much of it.
-// The picture at a place in pixels, inside of `shape`, and again and again beside itself or below if it repeats.
-void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, const Shape *shape, unsigned repeat, uint32_t tint) {
-    Area area = { (int)shape->left, (int)shape->top, (int)shape->right, (int)shape->bottom };
-    int left = area.left > window.left ? area.left : window.left, right = area.right < window.right ? area.right : window.right;
-    int top = area.top > window.top ? area.top : window.top, bottom = area.bottom < window.bottom ? area.bottom : window.bottom;
-    if (width < 1 || height < 1) return;
-    if (!(repeat & 1)) { if (x > left) left = x; if (x + (int64_t)width < right) right = x + width; }
-    if (!(repeat & 2)) { if (y > top) top = y; if (y + (int64_t)height < bottom) bottom = y + height; }
-    if (left >= right || top >= bottom) return;
-    const uint32_t *pixels = pixelsFor(image, width, height, picture->scale);
-    const Bitmap *bitmap = &image->bitmap;
-    if (!pixels && !bitmap->pixels) return;
-    for (int row = top; row < bottom; row++) {
+typedef struct { const Picture *picture; const Bitmap *bitmap; const uint32_t *pixels; const Shape *shape; int x; int y; int width; int height; int left; int right; uint32_t tint; } ImageDrawing;
+static void drawImageRows(void *context, int from_, int until_) {
+    const ImageDrawing *all = context;
+    const Picture *picture = all->picture;
+    const Bitmap *bitmap = all->bitmap;
+    const uint32_t *pixels = all->pixels;
+    const Shape *shape = all->shape;
+    const int x = all->x;
+    const int y = all->y;
+    const int width = all->width;
+    const int height = all->height;
+    const int left = all->left;
+    const int right = all->right;
+    const uint32_t tint = all->tint;
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row);
         int from = (int)((((int64_t)row - y) % height + height) % height), column = (int)((((int64_t)left - x) % width + width) % width);
         const uint32_t *line = pixels ? pixels + (size_t)from * (size_t)width : bitmap->pixels + (size_t)((int64_t)from * bitmap->rows / height) * (size_t)bitmap->columns;
@@ -104,6 +117,22 @@ void drawImage(const Picture *picture, Image *image, int x, int y, int width, in
             to[place] = inMemory(mixed);
         }
     }
+}
+
+// With a `tint` it is only where that color is to be seen, and how much of it.
+// The picture at a place in pixels, inside of `shape`, and again and again beside itself or below if it repeats.
+void drawImage(const Picture *picture, Image *image, int x, int y, int width, int height, const Shape *shape, unsigned repeat, uint32_t tint) {
+    Area area = { (int)shape->left, (int)shape->top, (int)shape->right, (int)shape->bottom };
+    int left = area.left > window.left ? area.left : window.left, right = area.right < window.right ? area.right : window.right;
+    int top = area.top > window.top ? area.top : window.top, bottom = area.bottom < window.bottom ? area.bottom : window.bottom;
+    if (width < 1 || height < 1) return;
+    if (!(repeat & 1)) { if (x > left) left = x; if (x + (int64_t)width < right) right = x + width; }
+    if (!(repeat & 2)) { if (y > top) top = y; if (y + (int64_t)height < bottom) bottom = y + height; }
+    if (left >= right || top >= bottom) return;
+    const uint32_t *pixels = pixelsFor(image, width, height, picture->scale);
+    const Bitmap *bitmap = &image->bitmap;
+    if (!pixels && !bitmap->pixels) return;
+    doRows(drawImageRows, &(ImageDrawing){ picture, bitmap, pixels, shape, x, y, width, height, left, right, tint }, top, bottom, (right - left) * (pixels && !tint && !shape->isRound ? 1 : 3));
 }
 
 // Where all of the picture is, in pixels, and the shape in which it is seen. 0: there is none.
@@ -345,7 +374,7 @@ static void blurredText(const Item *item, const Shadow *shadow, int baseline, co
     if (area.bottom > window.bottom + reach) area.bottom = window.bottom + reach;
     Picture black = partOf(picture, area);
     if (!black.pixels) return;
-    for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) rowAt(&black, row)[place] = inMemory(0xFF000000);
+    fillPart(&black, area, 0);
     bounds = window = area;
     paintLetters(&black, &style->font, style->letterSpacing, item->text, item->length, item->x + shadow->x, baseline + down, 0xFFFFFFFF);
     window = window_; bounds = bounds_;
@@ -627,7 +656,7 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
             isWholeSeen = 1;
             bounds = all;
             for (int part = 0; part < 2; part++) {
-                for (int row = all.top; row < all.bottom; row++) { uint32_t *to = rowAt(&parts[part], row); for (int place = all.left; place < all.right; place++) to[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000); }
+                fillPart(&parts[part], all, part ? 0xFFFFFF : 0);
                 paintItems(page, veil->first, veil->end, number, depth + 1, scroll, &parts[part]);
             }
             filterPart(NULL, &parts[0], &parts[1], all, scale);
@@ -659,6 +688,41 @@ static int paintKept(const Page *page, int number, int depth, double scroll, con
     int next = paintKeptPart(page, number, depth, scroll, picture);
     withoutShadow = before;
     return next;
+}
+
+typedef struct { const Picture *picture; const Picture *parts; const double *v; Area source; Area area; int wide; int samples; } TurnedShowing;
+static void showTurnedRows(void *context, int from_, int until_) {
+    const TurnedShowing *all = context;
+    const Picture *picture = all->picture;
+    const Picture *parts = all->parts;
+    const double *v = all->v;
+    const Area source = all->source;
+    const Area area = all->area;
+    const int wide = all->wide;
+    const int samples = all->samples;
+    for (int row = from_; row < until_; row++) {
+        uint32_t *to = rowAt(picture, row);
+        for (int place = area.left; place < area.right; place++) {
+            uint32_t sums[4] = { 0, 0, 0, 0 };
+            for (int sample = 0; sample < samples * samples; sample++) {
+                double x = place + (sample % samples + 0.5) / samples, y = row + (sample / samples + 0.5) / samples, w = v[6] * x + v[7] * y + v[8];
+                if (!(w > 1e-9)) continue;
+                double atX = (v[0] * x + v[1] * y + v[2]) / w - 0.5 - source.left, atY = (v[3] * x + v[4] * y + v[5]) / w - 0.5;
+                if (!(atX > 0) || !(atY > source.top) || atX >= wide - 1 || atY >= source.bottom - 1) continue;
+                int column = (int)atX, line = (int)floor(atY);
+                uint32_t across = (uint32_t)((atX - column) * 256), below = (uint32_t)((atY - line) * 256);
+                const uint32_t *one = rowAt(&parts[0], line) + source.left + column, *other = rowAt(&parts[0], line + 1) + source.left + column;
+                if (!(one[0] | one[1] | other[0] | other[1])) continue;
+                uint32_t weights[4] = { (256 - across) * (256 - below), across * (256 - below), (256 - across) * below, across * below };
+                for (int part = 0; part < 4; part++) { int shift = part * 8; sums[part] += ((one[0] >> shift & 255) * weights[0] + (one[1] >> shift & 255) * weights[1] + (other[0] >> shift & 255) * weights[2] + (other[1] >> shift & 255) * weights[3] + 128) >> 8; }
+            }
+            uint32_t divisor = (uint32_t)(samples * samples) * 256, alpha = (sums[3] + divisor / 2) / divisor;
+            if (!alpha) continue;
+            uint32_t under = inMemory(to[place]), kept = 255 - (alpha > 255 ? 255 : alpha), result = 0xFF000000;
+            for (int part = 0; part < 3; part++) { uint32_t sum = (sums[part] + divisor / 2) / divisor + ((under >> part * 8 & 255) * kept + 127) / 255; result |= (sum > 255 ? 255 : sum) << part * 8; }
+            to[place] = inMemory(result);
+        }
+    }
 }
 
 // Something that is turned is drawn straight first, on black and on white, which tells how much is
@@ -722,7 +786,7 @@ static int paintTurned(const Page *page, int number, int depth, double scroll, c
         isWholeSeen = 0;
         bounds = source;
         for (int part = 0; part < 2; part++) {
-            for (int row = source.top; row < source.bottom; row++) { uint32_t *to = rowAt(&parts[part], row); for (int place = source.left; place < source.right; place++) to[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000); }
+            fillPart(&parts[part], source, part ? 0xFFFFFF : 0);
             paintItems(page, veil->first, veil->end, number, depth + 1, scroll, &parts[part]);
         }
         filterPart(NULL, &parts[0], &parts[1], source, fine);
@@ -736,32 +800,48 @@ static int paintTurned(const Page *page, int number, int depth, double scroll, c
         double steps = finer / fmax(size, 0.05);
         int samples = isHurried ? 1 : steps <= 1.05 ? 1 : steps <= 2.1 ? 2 : steps <= 3.2 ? 3 : 4, wide = source.right - source.left;
         const double *v = look.v;
-        for (int row = area.top; row < area.bottom; row++) {
-            uint32_t *to = rowAt(picture, row);
-            for (int place = area.left; place < area.right; place++) {
-                uint32_t sums[4] = { 0, 0, 0, 0 };
-                for (int sample = 0; sample < samples * samples; sample++) {
-                    double x = place + (sample % samples + 0.5) / samples, y = row + (sample / samples + 0.5) / samples, w = v[6] * x + v[7] * y + v[8];
-                    if (!(w > 1e-9)) continue;
-                    double atX = (v[0] * x + v[1] * y + v[2]) / w - 0.5 - source.left, atY = (v[3] * x + v[4] * y + v[5]) / w - 0.5;
-                    if (!(atX > 0) || !(atY > source.top) || atX >= wide - 1 || atY >= source.bottom - 1) continue;
-                    int column = (int)atX, line = (int)floor(atY);
-                    uint32_t across = (uint32_t)((atX - column) * 256), below = (uint32_t)((atY - line) * 256);
-                    const uint32_t *one = rowAt(&parts[0], line) + source.left + column, *other = rowAt(&parts[0], line + 1) + source.left + column;
-                    if (!(one[0] | one[1] | other[0] | other[1])) continue;
-                    uint32_t weights[4] = { (256 - across) * (256 - below), across * (256 - below), (256 - across) * below, across * below };
-                    for (int part = 0; part < 4; part++) { int shift = part * 8; sums[part] += ((one[0] >> shift & 255) * weights[0] + (one[1] >> shift & 255) * weights[1] + (other[0] >> shift & 255) * weights[2] + (other[1] >> shift & 255) * weights[3] + 128) >> 8; }
-                }
-                uint32_t divisor = (uint32_t)(samples * samples) * 256, alpha = (sums[3] + divisor / 2) / divisor;
-                if (!alpha) continue;
-                uint32_t under = inMemory(to[place]), kept = 255 - (alpha > 255 ? 255 : alpha), result = 0xFF000000;
-                for (int part = 0; part < 3; part++) { uint32_t sum = (sums[part] + divisor / 2) / divisor + ((under >> part * 8 & 255) * kept + 127) / 255; result |= (sum > 255 ? 255 : sum) << part * 8; }
-                to[place] = inMemory(result);
-            }
-        }
+        doRows(showTurnedRows, &(TurnedShowing){ picture, parts, v, source, area, wide, samples }, area.top, area.bottom, (area.right - area.left) * samples * samples * 5);
     }
     for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], source);
     return next;
+}
+
+typedef struct { const Picture *picture; const Picture *parts; const uint8_t *cover; Area area; uint32_t strength; } PartShowing;
+static void showPartRows(void *context, int from_, int until_) {
+    const PartShowing *all = context;
+    const Picture *picture = all->picture;
+    const Picture *parts = all->parts;
+    const uint8_t *cover = all->cover;
+    const Area area = all->area;
+    const uint32_t strength = all->strength;
+    for (int row = from_; row < until_; row++) {
+        const uint8_t *seen = cover ? cover + (size_t)(row - area.top) * (size_t)(area.right - area.left) : NULL;
+        for (int place = area.left; place < area.right; place++) {
+            uint32_t color = rowAt(&parts[0], row)[place], part = seen ? strength * *seen++ / 255 : strength, *to = &rowAt(picture, row)[place], under = inMemory(*to), kept = 255 - (color >> 24) * part / 255, result = 0xFF000000;
+            if (!(color >> 24) || !part) continue;
+            for (int shift = 0; shift < 24; shift += 8) { uint32_t sum = ((color >> shift & 255) * part + (under >> shift & 255) * kept + 127) / 255; result |= (sum > 255 ? 255 : sum) << shift; }
+            *to = inMemory(result);
+        }
+    }
+}
+
+typedef struct { const Picture *picture; const Picture *behind; const uint8_t *cover; Area area; uint32_t strength; } BehindMixing;
+static void mixBehindRows(void *context, int from_, int until_) {
+    const BehindMixing *all = context;
+    const Picture *picture = all->picture;
+    const Picture *behind = all->behind;
+    const uint8_t *cover = all->cover;
+    const Area area = all->area;
+    const uint32_t strength = all->strength;
+    for (int y = from_; y < until_; y++) {
+        uint32_t *row = rowAt(picture, y);
+        const uint32_t *old = rowAt(behind, y);
+        const uint8_t *seen = cover ? cover + (size_t)(y - area.top) * (size_t)(area.right - area.left) : NULL;
+        for (int x = area.left; x < area.right; x++) {
+            uint32_t part = seen ? strength * *seen++ / 255 : strength;
+            if (row[x] != old[x]) row[x] = inMemory(mix(inMemory(old[x]), inMemory(row[x]), part));
+        }
+    }
 }
 
 // What is behind a veil is kept while the items are painted over it, and then put back as far as it is
@@ -798,7 +878,7 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
             Area bounds_ = bounds;
             int next = veil;
             for (int part = 0; part < 2 && parts[0].pixels && parts[1].pixels; part++) {
-                for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) rowAt(&parts[part], row)[place] = inMemory(part ? 0xFFFFFFFF : 0xFF000000);
+                fillPart(&parts[part], area, part ? 0xFFFFFF : 0);
                 bounds = area;
                 next = paintItems(page, one->first, one->end, veil, depth + 1, scroll, &parts[part]);
                 bounds = bounds_;
@@ -807,31 +887,16 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
             veil = next;
             if (parts[0].pixels && parts[1].pixels) {
                 filterPart(filters, &parts[0], &parts[1], area, picture->scale);
-                const uint8_t *seen = cover;
-                for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) {
-                    uint32_t color = rowAt(&parts[0], row)[place], part = seen ? strength * *seen++ / 255 : strength, *to = &rowAt(picture, row)[place], under = inMemory(*to), kept = 255 - (color >> 24) * part / 255, result = 0xFF000000;
-                    if (!(color >> 24) || !part) continue;
-                    for (int shift = 0; shift < 24; shift += 8) { uint32_t sum = ((color >> shift & 255) * part + (under >> shift & 255) * kept + 127) / 255; result |= (sum > 255 ? 255 : sum) << shift; }
-                    *to = inMemory(result);
-                }
+                doRows(showPartRows, &(PartShowing){ picture, parts, cover, area, strength }, area.top, area.bottom, (area.right - area.left) * 4);
             }
             for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], area);
             free(cover);
             continue;
         }
         Picture behind = partOf(picture, area);
-        size_t rowSize = (size_t)(area.right - area.left) * 4;
-        if (behind.pixels) for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(&behind, row) + area.left, rowAt(picture, row) + area.left, rowSize);
+        if (behind.pixels) copyArea(&behind, picture, area);
         veil = paintItems(page, one->first, one->end, veil, depth + 1, scroll, picture);
-        const uint8_t *seen = cover;
-        if (behind.pixels) for (int y = area.top; y < area.bottom; y++) {
-            uint32_t *row = rowAt(picture, y);
-            const uint32_t *old = rowAt(&behind, y);
-            for (int x = area.left; x < area.right; x++) {
-                uint32_t part = seen ? strength * *seen++ / 255 : strength;
-                if (row[x] != old[x]) row[x] = inMemory(mix(inMemory(old[x]), inMemory(row[x]), part));
-            }
-        }
+        if (behind.pixels) doRows(mixBehindRows, &(BehindMixing){ picture, &behind, cover, area, strength }, area.top, area.bottom, (area.right - area.left) * 3);
         if (behind.pixels) freePart(&behind, area);
         free(cover);
     }
@@ -919,7 +984,7 @@ static int findBehind(const Page *page, const Node *node, int first, double scro
     return 1;
 }
 
-static void takeBehind(const Picture *picture, int left, int top, int right, int bottom) { if (left < right) for (int row = top; row < bottom; row++) memcpy(rowAt(picture, row) + left, rowAt(&behind.picture, row) + left, (size_t)(right - left) * 4); }
+static void takeBehind(const Picture *picture, int left, int top, int right, int bottom) { copyArea(picture, &behind.picture, (Area){ left, top, right, bottom }); }
 
 #define CARD_PIXELS 400000          // with fewer it is not worth to ask Facet
 
@@ -1032,7 +1097,7 @@ static int paintAside(const Page *page, double scroll, const Picture *picture, A
     Picture part = partOf(picture, more);
     if (!part.pixels) return 0;
     paintPart(page, scroll, &part, more);
-    for (int row = area.top; row < area.bottom; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+    copyArea(picture, &part, area);
     freePart(&part, more);
     return 1;
 }

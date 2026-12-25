@@ -58,6 +58,41 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// Rows of large areas are shared out among threads; every pixel is the same as when one does them all.
+    func testThreadsPaintTheSamePicture() throws {
+        let html = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/painting.html"), encoding: .utf8)
+        var bitmap = Bitmap(), noise = (0..<900 * 700).map { UInt32(truncatingIfNeeded: $0 &* 2654435761) | 0xFF000000 }
+        defer { workersWanted = 0 }
+        var pictures: [[UInt32]] = [], resized: [[UInt32]] = [], jpegs: [[UInt32]] = []
+        let jpeg = try XCTUnwrap(noisyJPEG(width: 1500, height: 1100))
+        for _ in 0..<2 { _ = LaidOut(html, width: 1280).picture(height: 800) }      // shadows seen before are kept, a little rounded
+        for count: Int32 in [1, 2, 8] {
+            workersWanted = count
+            pictures.append(LaidOut(html, width: 1280).picture(height: 800))
+            noise.withUnsafeMutableBufferPointer { pixels in
+                let picture = Bitmap(width: 900, height: 700, columns: 900, rows: 700, isOpaque: 1, pixels: pixels.baseAddress)
+                let made = withUnsafePointer(to: picture) { resizedPixels($0, 611, 433) }
+                resized.append(Array(UnsafeBufferPointer(start: made, count: 611 * 433)))
+                free(made)
+            }
+            XCTAssertEqual(jpeg.withUnsafeBufferPointer { readBitmap($0.baseAddress, $0.count, &bitmap) }, 1)
+            jpegs.append(Array(UnsafeBufferPointer(start: bitmap.pixels, count: Int(bitmap.columns * bitmap.rows))))
+            freeBitmap(&bitmap)
+        }
+        for (name, results) in [("page", pictures), ("resized", resized), ("JPEG", jpegs)] {
+            XCTAssertGreaterThan(Set(results[0]).count, 1000, name)
+            for index in 1...2 { XCTAssertTrue(results[index] == results[0], "\(name), \(index)") }
+        }
+    }
+    private func noisyJPEG(width: Int, height: Int) -> [UInt8]? {
+        var pixels = (0..<width * height).map { UInt32(truncatingIfNeeded: ($0 / 5) &* 2654435761) | 0xFF }
+        let data = NSMutableData()
+        guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let image = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? [UInt8](data as Data) : nil
+    }
+
     func testTagsThatWereNeverClosed() {
         XCTAssertEqual(LaidOut("<p>one<p>two<ul><li>a<li>b<ul><li>c</ul><li>d</ul>three").lines, ["one", "two", "a \u{2022}", "b \u{2022}", "c \u{25CB}", "d \u{2022}", "three"])   // the mark comes after its line
         XCTAssertEqual(LaidOut("<b>x</p></i>y</b><br>z</div><!-- <p>no --><script>if (a<b) '<p>no'</script><style>p{}</style>w").lines, ["x y", "z w"])

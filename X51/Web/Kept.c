@@ -164,14 +164,25 @@ static void crossing(const Flat *look, double y, double left, double top, double
     if (*end < *first) *end = *first;
 }
 
-void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
-    const double *v = look->v;
-    int wide = from.right - from.left, high = from.bottom - from.top;
-    size_t rowLength = (size_t)wide;
-    const uint32_t *pixels = rowAt(shadow, from.top) + from.left;
-    double across = 0, down = 0, part = 1.0 / step;
-    for (int corner = 0; corner < 4; corner++) { across = fmax(across, shape->across[corner]); down = fmax(down, shape->down[corner]); }
-    for (int row = area.top; row < area.bottom; row++) {
+typedef struct { const Picture *picture; const Shape *shape; const Flat *look; const double *v; const uint32_t *pixels; size_t rowLength; Area from; Area area; int step; int wide; int high; uint32_t strength; double across; double down; double part; } ShadowShowing;
+static void showShadowRows(void *context, int from_, int until_) {
+    const ShadowShowing *all = context;
+    const Picture *picture = all->picture;
+    const Shape *shape = all->shape;
+    const Flat *look = all->look;
+    const double *v = all->v;
+    const uint32_t *pixels = all->pixels;
+    const size_t rowLength = all->rowLength;
+    const Area from = all->from;
+    const Area area = all->area;
+    const int step = all->step;
+    const int wide = all->wide;
+    const int high = all->high;
+    const uint32_t strength = all->strength;
+    const double across = all->across;
+    const double down = all->down;
+    const double part = all->part;
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5, first = area.left, end = area.right, near = first, nearEnd = end, whole = first, wholeEnd = end, other = first, otherEnd = end;
         crossing(look, y, (from.left + 0.5) * step, (from.top + 0.5) * step, (from.right - 0.51) * step, (from.bottom - 0.51) * step, &first, &end);
@@ -197,31 +208,51 @@ void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, 
     }
 }
 
+void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, const Flat *look, Area area, uint32_t strength, const Picture *picture) {
+    const double *v = look->v;
+    int wide = from.right - from.left, high = from.bottom - from.top;
+    size_t rowLength = (size_t)wide;
+    const uint32_t *pixels = rowAt(shadow, from.top) + from.left;
+    double across = 0, down = 0, part = 1.0 / step;
+    for (int corner = 0; corner < 4; corner++) { across = fmax(across, shape->across[corner]); down = fmax(down, shape->down[corner]); }
+    doRows(showShadowRows, &(ShadowShowing){ picture, shape, look, v, pixels, rowLength, from, area, step, wide, high, strength, across, down, part }, area.top, area.bottom, (area.right - area.left) * 8);
+}
+
 int isStraight(const Flat *look) {
     const double *v = look->v;
     return v[6] == 0 && v[7] == 0 && fabs(v[0] / v[8] - 1) < 1e-7 && fabs(v[4] / v[8] - 1) < 1e-7 && fabs(v[1] / v[8]) < 1e-7 && fabs(v[3] / v[8]) < 1e-7;
 }
 
-void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture) {
-    const Area from = { kept->area.left + right, kept->area.top + down, kept->area.right + right, kept->area.bottom + down };
-    const double *v = look->v;
-    int wide = from.right - from.left, high = from.bottom - from.top;
-    size_t rowLength = (size_t)wide;
-    const uint32_t *pixels = rowAt(&kept->picture, kept->area.top) + kept->area.left;
-    if (isStraight(look)) { // only moved: as sharp as it is
-        int left = (int)floor(v[2] / v[8] + 0.5) - from.left, top = (int)floor(v[5] / v[8] + 0.5) - from.top;
-        if (area.left < -left) area.left = -left;
-        if (area.top < -top) area.top = -top;
-        if (area.right > wide - left) area.right = wide - left;
-        if (area.bottom > high - top) area.bottom = high - top;
-        for (int row = area.top; row < area.bottom; row++) {
-            const uint32_t *line = pixels + (size_t)(row + top) * rowLength;
-            uint32_t *to = rowAt(picture, row);
-            if (area.left < area.right) putRow(to + area.left, line + area.left + left, area.right - area.left, strength);
-        }
-        return;
+typedef struct { const Picture *picture; const uint32_t *pixels; size_t rowLength; Area area; int left; int top; uint32_t strength; } StraightShowing;
+static void showStraightRows(void *context, int from_, int until_) {
+    const StraightShowing *all = context;
+    const Picture *picture = all->picture;
+    const uint32_t *pixels = all->pixels;
+    const size_t rowLength = all->rowLength;
+    const Area area = all->area;
+    const int left = all->left;
+    const int top = all->top;
+    const uint32_t strength = all->strength;
+    for (int row = from_; row < until_; row++) {
+        const uint32_t *line = pixels + (size_t)(row + top) * rowLength;
+        uint32_t *to = rowAt(picture, row);
+        if (area.left < area.right) putRow(to + area.left, line + area.left + left, area.right - area.left, strength);
     }
-    for (int row = area.top; row < area.bottom; row++) {
+}
+
+typedef struct { const Picture *picture; const double *v; const uint32_t *pixels; size_t rowLength; Area from; Area area; int wide; int high; uint32_t strength; } KeptShowing;
+static void showKeptRows(void *context, int from_, int until_) {
+    const KeptShowing *all = context;
+    const Picture *picture = all->picture;
+    const double *v = all->v;
+    const uint32_t *pixels = all->pixels;
+    const size_t rowLength = all->rowLength;
+    const Area from = all->from;
+    const Area area = all->area;
+    const int wide = all->wide;
+    const int high = all->high;
+    const uint32_t strength = all->strength;
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5;
         if (v[6] == 0) { // all of the row is as far away, as in whatever is not turned to a side
@@ -256,4 +287,22 @@ void showKept(const Kept *kept, const Flat *look, int right, int down, Area area
             putBetween(&to[place], one, other, across, below, strength);
         }
     }
+}
+
+void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture) {
+    const Area from = { kept->area.left + right, kept->area.top + down, kept->area.right + right, kept->area.bottom + down };
+    const double *v = look->v;
+    int wide = from.right - from.left, high = from.bottom - from.top;
+    size_t rowLength = (size_t)wide;
+    const uint32_t *pixels = rowAt(&kept->picture, kept->area.top) + kept->area.left;
+    if (isStraight(look)) { // only moved: as sharp as it is
+        int left = (int)floor(v[2] / v[8] + 0.5) - from.left, top = (int)floor(v[5] / v[8] + 0.5) - from.top;
+        if (area.left < -left) area.left = -left;
+        if (area.top < -top) area.top = -top;
+        if (area.right > wide - left) area.right = wide - left;
+        if (area.bottom > high - top) area.bottom = high - top;
+        doRows(showStraightRows, &(StraightShowing){ picture, pixels, rowLength, area, left, top, strength }, area.top, area.bottom, area.right - area.left);
+        return;
+    }
+    doRows(showKeptRows, &(KeptShowing){ picture, v, pixels, rowLength, from, area, wide, high, strength }, area.top, area.bottom, (area.right - area.left) * 6);
 }

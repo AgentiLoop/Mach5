@@ -1,6 +1,7 @@
 // Work in parts: the thread that has it does as much of it as it gets to, and threads that wait for
 // such work do the rest. A child made with fork has none of them, and simply does it all.
 #include <pthread.h>
+#include <stdint.h>
 #include <unistd.h>
 #include "Together.h"
 
@@ -32,7 +33,9 @@ static void *help(void *number) {
     return NULL;
 }
 
+int workersWanted;
 int workerCount(void) {
+    if (workersWanted) return workersWanted;
     long count = sysconf(_SC_NPROCESSORS_ONLN);
     return count < 1 ? 1 : count > WORKERS_MOST ? WORKERS_MOST : (int)count;
 }
@@ -55,4 +58,20 @@ void doTogether(PartWork *wanted, void *wantedContext, int count) {
     while (busyCount) pthread_cond_wait(&isDone, &mutex);
     pthread_mutex_unlock(&mutex);
     pthread_mutex_unlock(&oneAtATime);
+}
+
+#define ROWS_WORTH 150000.0         // of the cost: about as long as it takes to wake the others, several times
+
+typedef struct { RowWork *work; void *context; int from, count, partCount; } Rows;
+static void doSomeRows(void *context, int part, int worker) {
+    const Rows *rows = context;
+    (void)worker;
+    rows->work(rows->context, rows->from + (int)((int64_t)rows->count * part / rows->partCount), rows->from + (int)((int64_t)rows->count * (part + 1) / rows->partCount));
+}
+
+void doRows(RowWork *wanted, void *wantedContext, int from, int until, int cost) {
+    int count = until - from, workers = count > 1 && (double)count * cost >= ROWS_WORTH ? workerCount() : 1;
+    if (workers == 1) { if (count > 0) wanted(wantedContext, from, until); return; }
+    Rows rows = { wanted, wantedContext, from, count, count < workers * 4 ? count : workers * 4 };
+    doTogether(doSomeRows, &rows, rows.partCount);
 }

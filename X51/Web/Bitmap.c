@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Bitmap.h"
+#include "Together.h"
 
 #define LARGEST_PICTURE 50000000.0      // pixels
 #define MOST_KEPT 2200000.0             // of a larger one several pixels become one
@@ -225,20 +226,23 @@ static int findShares(Shares *shares, int from, int to) {
 
 static void freeShares(Shares *shares) { free(shares->firsts); free(shares->counts); free(shares->weights); }
 
-uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height) {
-    Shares across = { 0 }, down = { 0 };
-    uint32_t *result = NULL, *sums = NULL;
-    uint16_t *kept = NULL;      // rows of the bitmap that have their new width already
-    int *keptRows = NULL;
-    if (width < 1 || height < 1 || !findShares(&across, bitmap->columns, width) || !findShares(&down, bitmap->rows, height)) goto done;
+typedef struct { const Bitmap *bitmap; const Shares *across_; const Shares *down_; uint32_t *result; int width; int *hasFailed; } Resizing;
+static void resizeRows(void *context, int from_, int until_) {
+    const Resizing *all = context;
+    const Bitmap *bitmap = all->bitmap;
+    const Shares *across_ = all->across_;
+    const Shares *down_ = all->down_;
+    uint32_t *result = all->result;
+    const int width = all->width;
+    int *hasFailed = all->hasFailed;
+    const Shares across = *across_, down = *down_;
     size_t wide = (size_t)width * 4;
-    result = malloc((size_t)width * (size_t)height * sizeof *result);
-    sums = malloc(wide * sizeof *sums);
-    kept = malloc(wide * (size_t)down.most * sizeof *kept);
-    keptRows = malloc((size_t)down.most * sizeof *keptRows);
-    if (!result || !sums || !kept || !keptRows) { free(result); result = NULL; goto done; }
+    uint32_t *sums = malloc(wide * sizeof *sums);
+    uint16_t *kept = malloc(wide * (size_t)down.most * sizeof *kept);       // rows of the bitmap that have their new width already
+    int *keptRows = malloc((size_t)down.most * sizeof *keptRows);
+    if (!sums || !kept || !keptRows) { *hasFailed = 1; free(sums); free(kept); free(keptRows); return; }
     for (int slot = 0; slot < down.most; slot++) keptRows[slot] = -1;
-    for (int y = 0; y < height; y++) {
+    for (int y = from_; y < until_; y++) {
         memset(sums, 0, wide * sizeof *sums);
         for (int index = 0; index < down.counts[y]; index++) {
             int from = down.firsts[y] + index, slot = from % down.most;
@@ -267,8 +271,16 @@ uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height) {
             to[x] = pixel;
         }
     }
-done:
-    freeShares(&across); freeShares(&down);
     free(sums); free(kept); free(keptRows);
+}
+
+uint32_t *resizedPixels(const Bitmap *bitmap, int width, int height) {
+    Shares across = { 0 }, down = { 0 };
+    uint32_t *result = NULL;
+    int failed = 0, *hasFailed = &failed;
+    if (width >= 1 && height >= 1 && findShares(&across, bitmap->columns, width) && findShares(&down, bitmap->rows, height)) result = malloc((size_t)width * (size_t)height * sizeof *result);
+    if (result) doRows(resizeRows, &(Resizing){ bitmap, &across, &down, result, width, hasFailed }, 0, height, width * (int)fmin(1000, down.most * (across.most + 2)));
+    if (failed) { free(result); result = NULL; }
+    freeShares(&across); freeShares(&down);
     return result;
 }

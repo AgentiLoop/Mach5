@@ -4,6 +4,7 @@
 #define PAINT_H
 
 #include "Web.h"
+#include "Together.h"
 #include "CardHost.h"
 
 typedef struct { int left, top, right, bottom; } Area;          // in pixels
@@ -31,6 +32,8 @@ static inline void openWindow(void) { window = bounds; }
 int pixelAt(double place, int scale);
 void straightPart(const Shape *shape, double y, double *from, double *to);      // the places in a row where it may be less than whole: before the first, and from the second on
 double coverOf(const Shape *shape, double x, double y);         // how much of the pixel around that place is inside, 0 to 1
+void fillPart(const Picture *part, Area area, uint32_t color);      // all of the area, wherever the window is; the color without alpha
+void copyArea(const Picture *to, const Picture *from, Area area);
 void fillShape(const Picture *picture, const Shape *shape, const Shape *hole, uint32_t color);      // hole: or NULL
 
 // Paint.c:

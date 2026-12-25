@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Bitmap.h"
+#include "Together.h"
 
 #define JPEG_FAST 9
 
@@ -314,18 +315,51 @@ static uint32_t colorFrom(int light, int blue, int red) { // of brightness and t
     return (uint32_t)toByte(light + ((red * 91881 + 32768) >> 16)) << 16 | (uint32_t)toByte(light - ((blue * 22554 + red * 46802 + 32767) >> 16)) << 8 | toByte(light + ((blue * 116130 + 32768) >> 16));
 }
 
+typedef struct { const Component *component; const uint16_t *steps; uint8_t *to; } BlockMaking;
+static void makeBlockRows(void *context, int from, int until) {
+    const BlockMaking *all = context;
+    const Component *component = all->component;
+    int rowBytes = component->storedAcross * 8;
+    for (int y = from; y < until; y++) for (int x = 0; x < component->blocksAcross; x++)
+        makeBlock(component->numbers + ((size_t)y * (size_t)component->storedAcross + (size_t)x) * 64, all->steps, all->to + (size_t)y * 8 * (size_t)rowBytes + x * 8, rowBytes);
+}
+
+#define ROWS_TOGETHER 32
+typedef struct { const Jpeg *jpeg; const Plane *planes; uint8_t *lines; uint32_t *rows; int first, isRGB; } Coloring;      // first: the row that `lines` and `rows` begin with
+static void colorRows(void *context, int from, int until) {
+    const Coloring *all = context;
+    const Jpeg *jpeg = all->jpeg;
+    const Component *parts = jpeg->components;
+    int count = jpeg->componentCount, isRGB = all->isRGB;
+    for (int y = from; y < until; y++) {
+        uint32_t *row = all->rows + (size_t)(y - all->first) * (size_t)jpeg->width;
+        uint8_t *lines = all->lines + (size_t)(y - all->first) * (size_t)jpeg->width * 4;
+        const uint8_t *first = lines, *second = lines + jpeg->width, *third = second + jpeg->width, *fourth = third + jpeg->width;
+        for (int index = 0; index < count; index++) stretchRow(&all->planes[index], y, jpeg->width, jpeg->mostAcross, parts[index].across, jpeg->mostDown, parts[index].down, lines + index * jpeg->width);
+        for (int x = 0; x < jpeg->width; x++) {
+            uint32_t color = count == 1 ? first[x] * 0x10101u : isRGB || (count == 4 && jpeg->transform != 2) ? (uint32_t)first[x] << 16 | (uint32_t)second[x] << 8 | third[x] : colorFrom(first[x], second[x], third[x]);
+            if (count == 4) { // inks for print; Adobe's are written the other way round
+                uint32_t black = fourth[x], light = 0;
+                if (!jpeg->isAdobe) { color = ~color & 0xFFFFFF; black = 255 - black; }
+                for (int shift = 0; shift < 24; shift += 8) light |= ((color >> shift & 255) * black + 127) / 255 << shift;
+                color = light;
+            }
+            row[x] = 0xFF000000 | color;
+        }
+    }
+}
+
 static int makePicture(Jpeg *jpeg, Bitmap *bitmap) {
     Plane planes[4] = { { 0 } };
-    uint8_t *memory[4] = { NULL }, *lines = malloc((size_t)jpeg->width * 4);
-    uint32_t *row = malloc((size_t)jpeg->width * sizeof *row);
-    int count = jpeg->componentCount, isMade = lines && row;
+    uint8_t *memory[4] = { NULL }, *lines = malloc((size_t)jpeg->width * 4 * ROWS_TOGETHER);
+    uint32_t *rows = malloc((size_t)jpeg->width * ROWS_TOGETHER * sizeof *rows);
+    int count = jpeg->componentCount, isMade = lines && rows;
     for (int index = 0; index < count && isMade; index++) {
         Component *component = &jpeg->components[index];
         int rowBytes = component->storedAcross * 8;
         memory[index] = malloc((size_t)rowBytes * (size_t)component->storedDown * 8);
         if (!memory[index]) { isMade = 0; break; }
-        for (int y = 0; y < component->blocksDown; y++) for (int x = 0; x < component->blocksAcross; x++)
-            makeBlock(component->numbers + ((size_t)y * (size_t)component->storedAcross + (size_t)x) * 64, jpeg->steps[component->steps], memory[index] + (size_t)y * 8 * (size_t)rowBytes + x * 8, rowBytes);
+        doRows(makeBlockRows, &(BlockMaking){ component, jpeg->steps[component->steps], memory[index] }, 0, component->blocksDown, component->blocksAcross * 200);
         free(component->numbers);
         component->numbers = NULL;
         planes[index] = (Plane){ memory[index], (jpeg->width * component->across + jpeg->mostAcross - 1) / jpeg->mostAcross, (jpeg->height * component->down + jpeg->mostDown - 1) / jpeg->mostDown, rowBytes };
@@ -333,25 +367,15 @@ static int makePicture(Jpeg *jpeg, Bitmap *bitmap) {
     if (isMade && beginBitmap(bitmap, jpeg->width, jpeg->height)) {
         const Component *parts = jpeg->components;
         int isRGB = count == 3 && ((jpeg->isAdobe && !jpeg->transform) || (!jpeg->isAdobe && parts[0].name == 'R' && parts[1].name == 'G' && parts[2].name == 'B'));
-        const uint8_t *first = lines, *second = lines + jpeg->width, *third = second + jpeg->width, *fourth = third + jpeg->width;
-        for (int y = 0; y < jpeg->height; y++) {
-            for (int index = 0; index < count; index++) stretchRow(&planes[index], y, jpeg->width, jpeg->mostAcross, parts[index].across, jpeg->mostDown, parts[index].down, lines + index * jpeg->width);
-            for (int x = 0; x < jpeg->width; x++) {
-                uint32_t color = count == 1 ? first[x] * 0x10101u : isRGB || (count == 4 && jpeg->transform != 2) ? (uint32_t)first[x] << 16 | (uint32_t)second[x] << 8 | third[x] : colorFrom(first[x], second[x], third[x]);
-                if (count == 4) { // inks for print; Adobe's are written the other way round
-                    uint32_t black = fourth[x], light = 0;
-                    if (!jpeg->isAdobe) { color = ~color & 0xFFFFFF; black = 255 - black; }
-                    for (int shift = 0; shift < 24; shift += 8) light |= ((color >> shift & 255) * black + 127) / 255 << shift;
-                    color = light;
-                }
-                row[x] = 0xFF000000 | color;
-            }
-            addRow(bitmap, row);
+        for (int y = 0; y < jpeg->height; y += ROWS_TOGETHER) {
+            int end = y + ROWS_TOGETHER < jpeg->height ? y + ROWS_TOGETHER : jpeg->height;
+            doRows(colorRows, &(Coloring){ jpeg, planes, lines, rows, y, isRGB }, y, end, jpeg->width * 6);
+            for (int row = y; row < end; row++) addRow(bitmap, rows + (size_t)(row - y) * (size_t)jpeg->width);
         }
         endBitmap(bitmap);
     } else isMade = 0;
     for (int index = 0; index < 4; index++) free(memory[index]);
-    free(lines); free(row);
+    free(lines); free(rows);
     return isMade;
 }
 

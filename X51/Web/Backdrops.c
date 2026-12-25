@@ -93,11 +93,30 @@ static void fillRow(uint32_t *to, int from, int until, uint32_t color) {
     }
 }
 
-void fillShape(const Picture *picture, const Shape *shape, const Shape *hole, uint32_t color) {
-    Area area = seenOf(shape);
-    uint32_t alpha = color >> 24;
-    if (!alpha || area.left >= area.right) return;
-    for (int row = area.top; row < area.bottom; row++) {
+typedef struct { const Picture *part; Area area; uint32_t color; } PartFilling;
+static void fillPartRows(void *context, int from, int until) {
+    const PartFilling *all = context;
+    for (int row = from; row < until; row++) fillRow(rowAt(all->part, row), all->area.left, all->area.right, all->color);
+}
+void fillPart(const Picture *part, Area area, uint32_t color) { doRows(fillPartRows, &(PartFilling){ part, area, 0xFF000000 | color }, area.top, area.bottom, area.right - area.left); }
+
+typedef struct { const Picture *to, *from; Area area; } AreaCopying;
+static void copyAreaRows(void *context, int from, int until) {
+    const AreaCopying *all = context;
+    for (int row = from; row < until; row++) memcpy(rowAt(all->to, row) + all->area.left, rowAt(all->from, row) + all->area.left, (size_t)(all->area.right - all->area.left) * 4);
+}
+void copyArea(const Picture *to, const Picture *from, Area area) { if (area.left < area.right) doRows(copyAreaRows, &(AreaCopying){ to, from, area }, area.top, area.bottom, area.right - area.left); }
+
+typedef struct { const Picture *picture; const Shape *shape; const Shape *hole; Area area; uint32_t color; uint32_t alpha; } ShapeFilling;
+static void fillShapeRows(void *context, int from_, int until_) {
+    const ShapeFilling *all = context;
+    const Picture *picture = all->picture;
+    const Shape *shape = all->shape;
+    const Shape *hole = all->hole;
+    const Area area = all->area;
+    const uint32_t color = all->color;
+    const uint32_t alpha = all->alpha;
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5, from, until;
         straightPart(shape, y, &from, &until);
@@ -121,6 +140,13 @@ void fillShape(const Picture *picture, const Shape *shape, const Shape *hole, ui
             if (strength) to[place] = inMemory(mix(inMemory(to[place]), color, strength));
         }
     }
+}
+
+void fillShape(const Picture *picture, const Shape *shape, const Shape *hole, uint32_t color) {
+    Area area = seenOf(shape);
+    uint32_t alpha = color >> 24;
+    if (!alpha || area.left >= area.right) return;
+    doRows(fillShapeRows, &(ShapeFilling){ picture, shape, hole, area, color, alpha }, area.top, area.bottom, area.right - area.left);
 }
 
 // MARK: - Gradients
@@ -162,41 +188,34 @@ static void findShades(const Gradient *gradient, double length, uint32_t shades[
     }
 }
 
-// A gradient over tiles of a size in points, the first of them at x, y. With a tint only how much is seen of it counts.
-static void paintGradient(const Gradient *gradient, const Shape *shape, double x, double y, double width, double height, unsigned repeat, uint32_t tint, const Picture *picture) {
-    uint32_t shades[SHADES];
-    int scale = picture->scale;
-    double acrossX = 0, acrossY = 0, start = 0, length = 1, least, most, reachX = 1, reachY = 1;
-    double centerX = pixelsOf(gradient->center[0], width), centerY = pixelsOf(gradient->center[1], height), angle = gradient->angle * M_PI / 180;
-    if (width <= 0 || height <= 0) return;
-    if (gradient->kind == GradientRound) {
-        double nearX = fabs(centerX), farX = fabs(width - centerX), nearY = fabs(centerY), farY = fabs(height - centerY);
-        if (nearX > farX) { double swap = nearX; nearX = farX; farX = swap; }
-        if (nearY > farY) { double swap = nearY; nearY = farY; farY = swap; }
-        int isNear = gradient->extent == ExtentClosestSide || gradient->extent == ExtentClosestCorner, isCorner = gradient->extent == ExtentFarthestCorner || gradient->extent == ExtentClosestCorner;
-        reachX = isNear ? nearX : farX; reachY = isNear ? nearY : farY;
-        if (gradient->hasReach) { reachX = pixelsOf(gradient->reach[0], width); reachY = gradient->isCircle ? reachX : pixelsOf(gradient->reach[1], height); }
-        else if (gradient->isCircle) reachX = reachY = isCorner ? hypot(reachX, reachY) : isNear ? fmin(reachX, reachY) : fmax(reachX, reachY);
-        else if (isCorner) { reachX *= 1.41421356; reachY *= 1.41421356; }
-        if (reachX < 0.01) reachX = 0.01;
-        if (reachY < 0.01) reachY = 0.01;
-        length = reachX;
-    } else if (gradient->kind == GradientLine) {
-        if (gradient->angle < 0) { // the line through the other two corners has one color
-            angle = atan2(height, width);
-            angle = gradient->angle == -1 ? angle : gradient->angle == -2 ? M_PI - angle : gradient->angle == -3 ? M_PI + angle : 2 * M_PI - angle;
-        }
-        length = fabs(width * sin(angle)) + fabs(height * cos(angle));
-        acrossX = sin(angle) / length;
-        acrossY = -cos(angle) / length;
-        start = 0.5 - width / 2 * acrossX - height / 2 * acrossY;
-    }
-    findShades(gradient, length, shades, &least, &most);
-    Area area = seenOf(shape);
-    int isSteady = gradient->kind == GradientLine && fabs(acrossX) < 1e-9;    // each row has one color
-    int isSolid = !tint;            // nothing is seen through it
-    for (int shade = 0; shade < SHADES; shade++) isSolid &= shades[shade] >> 24 == 255;
-    for (int row = area.top; row < area.bottom; row++) {
+typedef struct { const Gradient *gradient; const Shape *shape; const Picture *picture; const uint32_t *shades; Area area; double x; double y; double width; double height; unsigned repeat; uint32_t tint; int scale; int isSteady; int isSolid; double acrossX; double acrossY; double start; double least; double most; double reachX; double reachY; double centerX; double centerY; double angle; } GradientPainting;
+static void paintGradientRows(void *context, int from_, int until_) {
+    const GradientPainting *all = context;
+    const Gradient *gradient = all->gradient;
+    const Shape *shape = all->shape;
+    const Picture *picture = all->picture;
+    const uint32_t *shades = all->shades;
+    const Area area = all->area;
+    const double x = all->x;
+    const double y = all->y;
+    const double width = all->width;
+    const double height = all->height;
+    const unsigned repeat = all->repeat;
+    const uint32_t tint = all->tint;
+    const int scale = all->scale;
+    const int isSteady = all->isSteady;
+    const int isSolid = all->isSolid;
+    const double acrossX = all->acrossX;
+    const double acrossY = all->acrossY;
+    const double start = all->start;
+    const double least = all->least;
+    const double most = all->most;
+    const double reachX = all->reachX;
+    const double reachY = all->reachY;
+    const double centerX = all->centerX;
+    const double centerY = all->centerY;
+    const double angle = all->angle;
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row), steady = 0;
         double pointY = (row + 0.5) / scale - y, from, until;
         if (repeat & 2) pointY -= floor(pointY / height) * height; else if (pointY < 0 || pointY >= height) continue;
@@ -232,6 +251,43 @@ static void paintGradient(const Gradient *gradient, const Shape *shape, double x
             if (strength) to[place] = inMemory(mix(inMemory(to[place]), tint ? tint : color, strength));
         }
     }
+}
+
+// A gradient over tiles of a size in points, the first of them at x, y. With a tint only how much is seen of it counts.
+static void paintGradient(const Gradient *gradient, const Shape *shape, double x, double y, double width, double height, unsigned repeat, uint32_t tint, const Picture *picture) {
+    uint32_t shades[SHADES];
+    int scale = picture->scale;
+    double acrossX = 0, acrossY = 0, start = 0, length = 1, least, most, reachX = 1, reachY = 1;
+    double centerX = pixelsOf(gradient->center[0], width), centerY = pixelsOf(gradient->center[1], height), angle = gradient->angle * M_PI / 180;
+    if (width <= 0 || height <= 0) return;
+    if (gradient->kind == GradientRound) {
+        double nearX = fabs(centerX), farX = fabs(width - centerX), nearY = fabs(centerY), farY = fabs(height - centerY);
+        if (nearX > farX) { double swap = nearX; nearX = farX; farX = swap; }
+        if (nearY > farY) { double swap = nearY; nearY = farY; farY = swap; }
+        int isNear = gradient->extent == ExtentClosestSide || gradient->extent == ExtentClosestCorner, isCorner = gradient->extent == ExtentFarthestCorner || gradient->extent == ExtentClosestCorner;
+        reachX = isNear ? nearX : farX; reachY = isNear ? nearY : farY;
+        if (gradient->hasReach) { reachX = pixelsOf(gradient->reach[0], width); reachY = gradient->isCircle ? reachX : pixelsOf(gradient->reach[1], height); }
+        else if (gradient->isCircle) reachX = reachY = isCorner ? hypot(reachX, reachY) : isNear ? fmin(reachX, reachY) : fmax(reachX, reachY);
+        else if (isCorner) { reachX *= 1.41421356; reachY *= 1.41421356; }
+        if (reachX < 0.01) reachX = 0.01;
+        if (reachY < 0.01) reachY = 0.01;
+        length = reachX;
+    } else if (gradient->kind == GradientLine) {
+        if (gradient->angle < 0) { // the line through the other two corners has one color
+            angle = atan2(height, width);
+            angle = gradient->angle == -1 ? angle : gradient->angle == -2 ? M_PI - angle : gradient->angle == -3 ? M_PI + angle : 2 * M_PI - angle;
+        }
+        length = fabs(width * sin(angle)) + fabs(height * cos(angle));
+        acrossX = sin(angle) / length;
+        acrossY = -cos(angle) / length;
+        start = 0.5 - width / 2 * acrossX - height / 2 * acrossY;
+    }
+    findShades(gradient, length, shades, &least, &most);
+    Area area = seenOf(shape);
+    int isSteady = gradient->kind == GradientLine && fabs(acrossX) < 1e-9;    // each row has one color
+    int isSolid = !tint;            // nothing is seen through it
+    for (int shade = 0; shade < SHADES; shade++) isSolid &= shades[shade] >> 24 == 255;
+    doRows(paintGradientRows, &(GradientPainting){ gradient, shape, picture, shades, area, x, y, width, height, repeat, tint, scale, isSteady, isSolid, acrossX, acrossY, start, least, most, reachX, reachY, centerX, centerY, angle }, area.top, area.bottom, (area.right - area.left) * (isSteady && isSolid ? 1 : isSolid && gradient->kind == GradientLine ? 3 : 8));
 }
 
 // MARK: - Backgrounds
@@ -314,14 +370,15 @@ static double exactBell(double x) {
     return x > 0 ? 1 - tail : tail;
 }
 
+static float knownBell[1025];           // from -4 to 4
+static void prepareBell(void) { if (knownBell[1024] == 0) for (int index = 0; index < 1025; index++) knownBell[index] = (float)exactBell((index - 512) / 128.0); }      // before rows are shared out
+
 static float bellBefore(double x) {
-    static float known[1025];           // from -4 to 4
-    if (known[1024] == 0) for (int index = 0; index < 1025; index++) known[index] = (float)exactBell((index - 512) / 128.0);
     double place = (x + 4) * 128;
     if (place <= 0) return 0;
     if (place >= 1024) return 1;
     int index = (int)place;
-    return known[index] + (known[index + 1] - known[index]) * (float)(place - index);
+    return knownBell[index] + (knownBell[index + 1] - knownBell[index]) * (float)(place - index);
 }
 
 #define SHADOW_SAMPLES 9
@@ -420,22 +477,27 @@ static void mixRow(uint32_t *to, const uint8_t *strengths, int count, uint32_t c
     for (; place < count; place++) if (strengths[place]) to[place] = inMemory(mix(inMemory(to[place]), color, strengths[place]));
 }
 
-// The shadow of a shape, only outside of `without` or, for one inside, only inside of `within`.
-static void paintShadow(const Shape *shape, double softness, const Shape *without, const Shape *within, uint32_t color, const Picture *picture) {
-    double reach = softness * 3, weights[SHADOW_SAMPLES], sum = 0;
-    Shape larger = *shape;
-    larger.left -= reach; larger.top -= reach; larger.right += reach; larger.bottom += reach;
-    Area area = seenOf(within ? within : &larger);
-    if (area.left >= area.right || area.top >= area.bottom) return;
+typedef struct { const Picture *picture; const Shape *shape; const Shape *without; const Shape *within; const KeptShadow *kept; const double *weights; Area area; double softness; double sum; int keptLeft; int keptTop; uint32_t color; } ShadowPainting;
+static void paintShadowRows(void *context, int from_, int until_) {
+    const ShadowPainting *all = context;
+    const Picture *picture = all->picture;
+    const Shape *shape = all->shape;
+    const Shape *without = all->without;
+    const Shape *within = all->within;
+    const KeptShadow *kept = all->kept;
+    const double *weights = all->weights;
+    const Area area = all->area;
+    const double softness = all->softness;
+    const double sum = all->sum;
+    const int keptLeft = all->keptLeft;
+    const int keptTop = all->keptTop;
+    const uint32_t color = all->color;
     float *strengths = malloc((size_t)(area.right - area.left) * (sizeof *strengths + 1));
     if (!strengths) return;
     uint8_t *parts = (uint8_t *)(strengths + (area.right - area.left));
-    for (int sample = 0; sample < SHADOW_SAMPLES; sample++) { double far = (sample - SHADOW_SAMPLES / 2) * 0.62; sum += weights[sample] = exp(-far * far / 2); }
-    int keptLeft = (int)floor(larger.left), keptTop = (int)floor(larger.top);
-    const KeptShadow *kept = softness >= 0.4 && !within ? keptShadow(shape, softness, weights, sum, keptLeft, keptTop) : NULL;
     double before[SHADOW_SAMPLES][2];
     int hasBefore = 0, knownSkip = 0, knownEnd = 0;
-    for (int row = area.top; row < area.bottom; row++) {
+    for (int row = from_; row < until_; row++) {
         uint32_t *to = rowAt(picture, row);
         double y = row + 0.5, ends[SHADOW_SAMPLES][2];
         int skip = area.right, skipEnd = area.right;        // nothing is seen of it from here to there
@@ -498,6 +560,20 @@ static void paintShadow(const Shape *shape, double softness, const Shape *withou
     free(strengths);
 }
 
+// The shadow of a shape, only outside of `without` or, for one inside, only inside of `within`.
+static void paintShadow(const Shape *shape, double softness, const Shape *without, const Shape *within, uint32_t color, const Picture *picture) {
+    double reach = softness * 3, weights[SHADOW_SAMPLES], sum = 0;
+    Shape larger = *shape;
+    larger.left -= reach; larger.top -= reach; larger.right += reach; larger.bottom += reach;
+    Area area = seenOf(within ? within : &larger);
+    if (area.left >= area.right || area.top >= area.bottom) return;
+    for (int sample = 0; sample < SHADOW_SAMPLES; sample++) { double far = (sample - SHADOW_SAMPLES / 2) * 0.62; sum += weights[sample] = exp(-far * far / 2); }
+    prepareBell();
+    int keptLeft = (int)floor(larger.left), keptTop = (int)floor(larger.top);
+    const KeptShadow *kept = softness >= 0.4 && !within ? keptShadow(shape, softness, weights, sum, keptLeft, keptTop) : NULL;
+    doRows(paintShadowRows, &(ShadowPainting){ picture, shape, without, within, kept, weights, area, softness, sum, keptLeft, keptTop, color }, area.top, area.bottom, (area.right - area.left) * 4);
+}
+
 static void paintShadows(const Style *style, const Shape *shape, const Shape *padding, int isInside, double scale, int isWhole, const Picture *picture) { // isWhole: also where the shape is
     const Shadow *shadows[16];
     int count = 0;
@@ -541,7 +617,7 @@ int makeOtherShadow(const Style *style, const Shape *shape, const Flat *look, Ar
         Area bounds_ = bounds, window_ = window;
         bounds = window = part;
         for (int which = 0; which < 2; which++) {
-            for (int row = part.top; row < part.bottom; row++) { uint32_t *to = rowAt(&parts[which], row); for (int place = part.left; place < part.right; place++) to[place] = inMemory(which ? 0xFFFFFFFF : 0xFF000000); }
+            fillPart(&parts[which], part, which ? 0xFFFFFF : 0);
             paintShadows(style, &small, NULL, 0, scale / step, 1, &parts[which]);
         }
         filterPart(NULL, &parts[0], &parts[1], part, picture->scale);
@@ -680,7 +756,8 @@ void paintBox(const Item *item, double scroll, const Picture *picture) {
             Picture part = partOf(picture, area), letters = part.pixels ? partOf(picture, area) : part;
             if (part.pixels && letters.pixels) {
                 Area window_ = window, bounds_ = bounds;
-                for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) { rowAt(&part, row)[place] = rowAt(picture, row)[place]; rowAt(&letters, row)[place] = inMemory(0xFF000000); }
+                copyArea(&part, picture, area);
+                fillPart(&letters, area, 0);
                 bounds = window = area;
                 fillShape(&part, &shape, NULL, style->background);
                 paintLayers(style, outer, &part);
@@ -743,6 +820,17 @@ static double lineCover(const double (*points)[2], int count, int isEvenOdd, dou
     return inside / 16.0;
 }
 
+typedef struct { const ClipShape *clip; const double (*points)[2]; const Shape *shape; Area area; uint8_t *cover; } ShapeCovering;
+static void coverRowsByShape(void *context, int from, int until) {
+    const ShapeCovering *all = context;
+    const ClipShape *clip = all->clip;
+    uint8_t *cover = all->cover + (size_t)(from - all->area.top) * (size_t)(all->area.right - all->area.left);
+    for (int row = from; row < until; row++) for (int place = all->area.left; place < all->area.right; place++, cover++) {
+        double part = clip->kind == ClipPolygon ? lineCover(all->points, clip->count, clip->isEvenOdd, place + 0.5, row + 0.5) : coverOf(all->shape, place + 0.5, row + 0.5);
+        *cover = (uint8_t)(*cover * part + 0.5);
+    }
+}
+
 static void coverByShape(const Style *style, Room outer, Area area, int scale, uint8_t *cover) {
     const ClipShape *clip = style->clipShape;
     Room room = roomOf(style, outer, clip->box);
@@ -768,10 +856,7 @@ static void coverByShape(const Style *style, Room outer, Area area, int scale, u
         shape = (Shape){ x - reach[0] * scale, y - reach[1] * scale, x + reach[0] * scale, y + reach[1] * scale, { 0 }, { 0 }, 1 };
         for (int corner = 0; corner < 4; corner++) { shape.across[corner] = reach[0] * scale; shape.down[corner] = reach[1] * scale; }
     }
-    for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++, cover++) {
-        double part = clip->kind == ClipPolygon ? lineCover((const double (*)[2])points, clip->count, clip->isEvenOdd, place + 0.5, row + 0.5) : coverOf(&shape, place + 0.5, row + 0.5);
-        *cover = (uint8_t)(*cover * part + 0.5);
-    }
+    doRows(coverRowsByShape, &(ShapeCovering){ clip, (const double (*)[2])points, &shape, area, cover }, area.top, area.bottom, (area.right - area.left) * (clip->kind == ClipPolygon ? 16 * clip->count : 2));
 }
 
 uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area area) {
@@ -790,7 +875,7 @@ uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area 
         if (!layer->gradient && !layer->picture) continue;
         Picture part = partOf(picture, area);
         if (!part.pixels) break;
-        for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) rowAt(&part, row)[place] = inMemory(0xFF000000);
+        fillPart(&part, area, 0);
         paintLayer(style, layer, outer, 0xFFFFFFFF, &part);
         int isFirst = !sum;
         if (isFirst) sum = calloc(count, 1);
@@ -828,20 +913,30 @@ static void blurAcross(uint8_t *row, uint8_t *copy, int width, int reach) {
     }
 }
 
-static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, int height, int reach) { // row by row, as memory is read
+static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, int count, int height, int reach) { // `count` columns, row by row, as memory is read
     uint32_t size = (uint32_t)reach * 2 + 1, portion = PORTION(size);
-    size_t rowSize = (size_t)width * 4;
+    size_t rowSize = (size_t)width * 4, partSize = (size_t)count * 4;
     for (int turn = 0; turn < 3; turn++) {
-        memcpy(copy, pixels, rowSize * (size_t)height);
-        for (size_t index = 0; index < rowSize; index++) sums[index] = size / 2;
-        for (int row = 0; row < reach && row < height; row++) { const uint8_t *from = copy + (size_t)row * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] += from[index]; }
+        for (int row = 0; row < height; row++) memcpy(copy + (size_t)row * rowSize, pixels + (size_t)row * rowSize, partSize);
+        for (size_t index = 0; index < partSize; index++) sums[index] = size / 2;
+        for (int row = 0; row < reach && row < height; row++) { const uint8_t *from = copy + (size_t)row * rowSize; for (size_t index = 0; index < partSize; index++) sums[index] += from[index]; }
         for (int row = 0; row < height; row++) {
             uint8_t *to = pixels + (size_t)row * rowSize;
-            if (row + reach < height) { const uint8_t *from = copy + (size_t)(row + reach) * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] += from[index]; }
-            for (size_t index = 0; index < rowSize; index++) to[index] = (uint8_t)(sums[index] * portion >> 24);
-            if (row >= reach) { const uint8_t *from = copy + (size_t)(row - reach) * rowSize; for (size_t index = 0; index < rowSize; index++) sums[index] -= from[index]; }
+            if (row + reach < height) { const uint8_t *from = copy + (size_t)(row + reach) * rowSize; for (size_t index = 0; index < partSize; index++) sums[index] += from[index]; }
+            for (size_t index = 0; index < partSize; index++) to[index] = (uint8_t)(sums[index] * portion >> 24);
+            if (row >= reach) { const uint8_t *from = copy + (size_t)(row - reach) * rowSize; for (size_t index = 0; index < partSize; index++) sums[index] -= from[index]; }
         }
     }
+}
+
+typedef struct { uint8_t *pixels, *copy; uint32_t *sums; int width, height, reach; } Blurring;
+static void blurSomeRows(void *context, int from, int until) {
+    const Blurring *all = context;
+    for (int row = from; row < until; row++) { size_t start = (size_t)row * (size_t)all->width * 4; blurAcross(all->pixels + start, all->copy + start, all->width, all->reach); }
+}
+static void blurSomeColumns(void *context, int from, int until) {
+    const Blurring *all = context;
+    blurDown(all->pixels + from * 4, all->copy + from * 4, all->sums + from * 4, all->width, until - from, all->height, all->reach);
 }
 
 static void blurAll(uint32_t *pixels, int width, int height, double softness) {
@@ -850,8 +945,9 @@ static void blurAll(uint32_t *pixels, int width, int height, double softness) {
     uint8_t *copy = malloc((size_t)width * (size_t)height * 4);
     uint32_t *sums = malloc((size_t)width * 4 * sizeof *sums);
     if (copy && sums) {
-        for (int row = 0; row < height; row++) blurAcross((uint8_t *)(pixels + (size_t)row * (size_t)width), copy, width, reach);
-        blurDown((uint8_t *)pixels, copy, sums, width, height, reach);
+        Blurring all = { (uint8_t *)pixels, copy, sums, width, height, reach };
+        doRows(blurSomeRows, &all, 0, height, width * 8);
+        doRows(blurSomeColumns, &all, 0, width, height * 8);
     }
     free(copy);
     free(sums);
@@ -863,12 +959,19 @@ static int lessFor(double softness) { int less = 1; while (less < 16 && softness
 
 typedef struct { uint32_t *pixels; int columns, rows, less; } Small;
 
-// The blurred part of a picture; `rowPixels`: from one row to the next. pixels NULL: no memory.
-static Small smallBlur(const uint32_t *pixels, size_t rowPixels, int width, int height, double softness, int less) {
-    Small small = { NULL, (width + less - 1) / less, (height + less - 1) / less, less };
+typedef struct { const uint32_t *pixels; size_t rowPixels; int width; int height; int less; Small small; int *hasFailed; } Shrinking;
+static void shrinkRows(void *context, int from_, int until_) {
+    const Shrinking *all = context;
+    const uint32_t *pixels = all->pixels;
+    const size_t rowPixels = all->rowPixels;
+    const int width = all->width;
+    const int height = all->height;
+    const int less = all->less;
+    const Small small = all->small;
+    int *hasFailed = all->hasFailed;
     uint16_t *sums = malloc((size_t)width * 4 * sizeof *sums);      // of the rows that become one
-    if (sums) small.pixels = malloc((size_t)small.columns * (size_t)small.rows * 4);
-    for (int row = 0; small.pixels && row < small.rows; row++) {
+    if (!sums) { *hasFailed = 1; return; }
+    for (int row = from_; row < until_; row++) {
         int bottom = (row + 1) * less < height ? (row + 1) * less : height;
         size_t bytes = (size_t)width * 4;
         memset(sums, 0, bytes * sizeof *sums);
@@ -882,6 +985,15 @@ static Small smallBlur(const uint32_t *pixels, size_t rowPixels, int width, int 
         }
     }
     free(sums);
+}
+
+// The blurred part of a picture; `rowPixels`: from one row to the next. pixels NULL: no memory.
+static Small smallBlur(const uint32_t *pixels, size_t rowPixels, int width, int height, double softness, int less) {
+    Small small = { NULL, (width + less - 1) / less, (height + less - 1) / less, less };
+    int failed = 0, *hasFailed = &failed;
+    small.pixels = malloc((size_t)small.columns * (size_t)small.rows * 4);
+    if (small.pixels) doRows(shrinkRows, &(Shrinking){ pixels, rowPixels, width, height, less, small, hasFailed }, 0, small.rows, width * less);
+    if (failed) { free(small.pixels); small.pixels = NULL; }
     if (small.pixels) blurAll(small.pixels, small.columns, small.rows, sqrt(softness * softness - less * less / 4.0) / less);
     return small;
 }
@@ -918,14 +1030,20 @@ static void stretchRow(Stretch *stretch, int y, uint32_t *to) {
     mixRows((uint8_t *)to, one, other, (uint32_t)down, (size_t)stretch->width * 4);
 }
 
+typedef struct { const Small *small; uint32_t *pixels; int width; } Stretching;
+static void stretchRows(void *context, int from, int until) {
+    const Stretching *all = context;
+    Stretch stretch;
+    if (beginStretch(&stretch, all->small, 0, all->width)) for (int y = from; y < until; y++) stretchRow(&stretch, y, all->pixels + (size_t)y * (size_t)all->width);
+    endStretch(&stretch);
+}
+
 static void blur(uint32_t *pixels, int width, int height, double softness) {
     int less = lessFor(softness);
     Small small = { NULL, 0, 0, 1 };
-    Stretch stretch;
     if (less > 1) small = smallBlur(pixels, (size_t)width, width, height, softness, less);
     if (!small.pixels) { blurAll(pixels, width, height, softness); return; }
-    if (beginStretch(&stretch, &small, 0, width)) for (int y = 0; y < height; y++) stretchRow(&stretch, y, pixels + (size_t)y * (size_t)width);
-    endStretch(&stretch);
+    doRows(stretchRows, &(Stretching){ &small, pixels, width }, 0, height, width * 4);
     free(small.pixels);
 }
 
@@ -934,7 +1052,7 @@ static uint32_t changedColor(uint32_t color, const Filter *filter) { // premulti
     if (alpha <= 0) return color;
     for (int index = 0; index < 3; index++) parts[index] = (color >> index * 8 & 255) / alpha;     // blue, green, red
     double gray = parts[2] * 0.2126 + parts[1] * 0.7152 + parts[0] * 0.0722, old[3] = { parts[0], parts[1], parts[2] };
-    double turn = amount * M_PI / 180, across = cos(turn), down = sin(turn);
+    double turn = filter->kind == FilterTurn ? amount * M_PI / 180 : 0, across = turn ? cos(turn) : 1, down = turn ? sin(turn) : 0;
     for (int index = 0; index < 3; index++) switch (filter->kind) {
     case FilterBrightness: parts[index] *= amount; break;
     case FilterContrast: parts[index] = (parts[index] - 0.5) * amount + 0.5; break;
@@ -968,6 +1086,28 @@ static uint32_t above(uint32_t color, uint32_t under) { // both premultiplied
     return result;
 }
 
+typedef struct { uint32_t *pixels, *shadow; int width, height, right, down; const Filter *filter; } Filtering;
+static void changeRows(void *context, int from, int until) {
+    const Filtering *all = context;
+    for (uint32_t *at = all->pixels + (size_t)from * (size_t)all->width, *end = all->pixels + (size_t)until * (size_t)all->width; at < end; at++) if (*at >> 24) *at = changedColor(*at, all->filter);
+}
+static void shadeRows(void *context, int from, int until) { // its shape in the shadow's color
+    const Filtering *all = context;
+    const Filter *filter = all->filter;
+    int width = all->width;
+    for (int row = from; row < until; row++) for (int column = 0; column < width; column++) {
+        int fromX = column - all->right, fromY = row - all->down;
+        if (fromX < 0 || fromX >= width || fromY < 0 || fromY >= all->height) continue;
+        uint32_t alpha = (all->pixels[(size_t)fromY * (size_t)width + (size_t)fromX] >> 24) * (filter->color >> 24) / 255, color = alpha << 24;
+        for (int shift = 0; shift < 24; shift += 8) color |= (filter->color >> shift & 255) * alpha / 255 << shift;
+        all->shadow[(size_t)row * (size_t)width + (size_t)column] = color;
+    }
+}
+static void aboveRows(void *context, int from, int until) {
+    const Filtering *all = context;
+    for (size_t index = (size_t)from * (size_t)all->width; index < (size_t)until * (size_t)all->width; index++) all->pixels[index] = above(all->pixels[index], all->shadow[index]);
+}
+
 static void applyFilters(const Filter *filters, uint32_t *pixels, int width, int height, int scale) {
     size_t count = (size_t)width * (size_t)height;
     for (const Filter *filter = filters; filter; filter = filter->next) {
@@ -976,34 +1116,70 @@ static void applyFilters(const Filter *filters, uint32_t *pixels, int width, int
             uint32_t *shadow = calloc(count, 4);
             int right = pixelAt(filter->x, scale), down = pixelAt(filter->y, scale);
             if (!shadow) return;
-            for (int row = 0; row < height; row++) for (int column = 0; column < width; column++) {
-                int fromX = column - right, fromY = row - down;
-                if (fromX < 0 || fromX >= width || fromY < 0 || fromY >= height) continue;
-                uint32_t alpha = (pixels[(size_t)fromY * (size_t)width + (size_t)fromX] >> 24) * (filter->color >> 24) / 255, color = alpha << 24;
-                for (int shift = 0; shift < 24; shift += 8) color |= (filter->color >> shift & 255) * alpha / 255 << shift;
-                shadow[(size_t)row * (size_t)width + (size_t)column] = color;
-            }
+            Filtering all = { pixels, shadow, width, height, right, down, filter };
+            doRows(shadeRows, &all, 0, height, width * 2);
             blur(shadow, width, height, filter->amount * scale);
-            for (size_t index = 0; index < count; index++) pixels[index] = above(pixels[index], shadow[index]);
+            doRows(aboveRows, &all, 0, height, width * 4);
             free(shadow);
-        } else for (size_t index = 0; index < count; index++) if (pixels[index] >> 24) pixels[index] = changedColor(pixels[index], filter);
+        } else doRows(changeRows, &(Filtering){ .pixels = pixels, .width = width, .filter = filter }, 0, height, width * 16);
+    }
+}
+
+typedef struct { Picture *black; const Picture *white; Area area; } AlphaFinding;
+static void findAlphaRows(void *context, int from_, int until_) {
+    const AlphaFinding *all = context;
+    Picture *black = all->black;
+    const Picture *white = all->white;
+    const Area area = all->area;
+    for (int row = from_; row < until_; row++) for (int place = area.left; place < area.right; place++) {
+        uint32_t *at = &rowAt(black, row)[place], dark = inMemory(*at), light = white ? inMemory(rowAt(white, row)[place]) : 0xFFFFFF, alpha = 255 - ((light >> 8 & 255) - (dark >> 8 & 255));
+        *at = (dark & 0xFFFFFF) | (alpha & 255) << 24;
     }
 }
 
 // Without `white` only as a pattern of light, whose lowest byte says how much there is.
 void filterPart(const Filter *filters, Picture *black, const Picture *white, Area area, int scale) {
     int width = area.right - area.left, height = area.bottom - area.top;
-    for (int row = area.top; row < area.bottom; row++) for (int place = area.left; place < area.right; place++) {
-        uint32_t *at = &rowAt(black, row)[place], dark = inMemory(*at), light = white ? inMemory(rowAt(white, row)[place]) : 0xFFFFFF, alpha = 255 - ((light >> 8 & 255) - (dark >> 8 & 255));
-        *at = (dark & 0xFFFFFF) | (alpha & 255) << 24;
-    }
+    doRows(findAlphaRows, &(AlphaFinding){ black, white, area }, area.top, area.bottom, (area.right - area.left) * 2);
     if (filters) applyFilters(filters, rowAt(black, area.top) + area.left, width, height, scale);
+}
+
+typedef struct { const Small *small; const Picture *picture; const Shape *shape; Area area; Area more; } BlurShowing;
+static void showBlurRows(void *context, int from_, int until_) {
+    const BlurShowing *all = context;
+    const Small *small = all->small;
+    const Picture *picture = all->picture;
+    const Shape *shape = all->shape;
+    const Area area = all->area;
+    const Area more = all->more;
+    Stretch stretch;
+    uint32_t *line = malloc((size_t)(area.right - area.left) * 4);
+    int isReady = beginStretch(&stretch, small, area.left - more.left, area.right - area.left) && line;
+    if (!isReady) until_ = from_;
+    for (int row = from_; row < until_; row++) {
+        uint32_t *to = rowAt(picture, row);
+        double y = row + 0.5, from, until;
+        straightPart(shape, y, &from, &until);
+        int first = (int)ceil(from - 0.5), last = (int)ceil(until - 0.5);
+        if (first < area.left) first = area.left;
+        if (last > area.right) last = area.right;
+        if (last < first) last = first = area.right;
+        stretchRow(&stretch, row - more.top, line);
+        memcpy(to + first, line + (first - area.left), (size_t)(last - first) * 4);
+        for (int place = area.left; place < area.right; place++) {
+            if (place == first && last > first) { place = last - 1; continue; }
+            uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
+            if (strength) to[place] = inMemory(mix(inMemory(to[place]), inMemory(line[place - area.left]), strength));
+        }
+    }
+    endStretch(&stretch);
+    free(line);
 }
 
 // Only a strong blur, which most are: from the picture to the picture. 0: it is not that, or there is no memory.
 static int blurStraight(const Filter *filters, const Shape *shape, Area area, Area more, const Picture *picture) {
     double softness = filters->amount * picture->scale;
-    int less = lessFor(softness), isDone = 0;
+    int less = lessFor(softness);
     if (filters->kind != FilterBlur || filters->next || less == 1 || picture->bytesPerRow % 4) return 0;
     Small small = smallBlur(rowAt(picture, more.top) + more.left, picture->bytesPerRow / 4, more.right - more.left, more.bottom - more.top, softness, less);
     if (!small.pixels) return 0;
@@ -1012,31 +1188,32 @@ static int blurStraight(const Filter *filters, const Shape *shape, Area area, Ar
     for (int index = 0; index < small.columns * small.rows; index++, at += 4) for (int part = 1; at[0] && at[0] < 255 && part < 4; part++) { int full = (at[part] * 255 + at[0] / 2) / at[0]; at[part] = (uint8_t)(full > 255 ? 255 : full); }
     for (int index = 0; index < small.columns * small.rows; index++) *(uint8_t *)&small.pixels[index] = 255;
     int width = area.right - area.left;
-    uint32_t *line = malloc((size_t)width * 4);
-    Stretch stretch;
-    if (beginStretch(&stretch, &small, area.left - more.left, width) && line) {
-        for (int row = area.top; row < area.bottom; row++) {
-            uint32_t *to = rowAt(picture, row);
-            double y = row + 0.5, from, until;
-            straightPart(shape, y, &from, &until);
-            int first = (int)ceil(from - 0.5), last = (int)ceil(until - 0.5);
-            if (first < area.left) first = area.left;
-            if (last > area.right) last = area.right;
-            if (last < first) last = first = area.right;
-            stretchRow(&stretch, row - more.top, line);
-            memcpy(to + first, line + (first - area.left), (size_t)(last - first) * 4);
-            for (int place = area.left; place < area.right; place++) {
-                if (place == first && last > first) { place = last - 1; continue; }
-                uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
-                if (strength) to[place] = inMemory(mix(inMemory(to[place]), inMemory(line[place - area.left]), strength));
-            }
-        }
-        isDone = 1;
-    }
-    endStretch(&stretch);
-    free(line);
+    doRows(showBlurRows, &(BlurShowing){ &small, picture, shape, area, more }, area.top, area.bottom, width * 5);
     free(small.pixels);
-    return isDone;
+    return 1;
+}
+
+typedef struct { const Picture *part; const Picture *picture; const Shape *shape; Area area; } FilteredShowing;
+static void showFilteredRows(void *context, int from_, int until_) {
+    const FilteredShowing *all = context;
+    const Picture *part = all->part;
+    const Picture *picture = all->picture;
+    const Shape *shape = all->shape;
+    const Area area = all->area;
+    for (int row = from_; row < until_; row++) {
+        const uint32_t *from = rowAt(part, row);
+        uint32_t *to = rowAt(picture, row);
+        double y = row + 0.5, whole, until;
+        straightPart(shape, y, &whole, &until);
+        for (int place = area.left; place < area.right; place++) {
+            uint32_t color = from[place], alpha = color >> 24;      // less than all at the edges of the picture
+            for (int shift = 0; alpha && alpha < 255 && shift < 24; shift += 8) { uint32_t full = (color >> shift & 255) * 255 / alpha; color = (color & ~(255u << shift)) | (full > 255 ? 255 : full) << shift; }
+            if (!alpha) continue;
+            if (place + 0.5 > whole && place + 0.5 < until) { to[place] = inMemory(color | 0xFF000000); continue; }
+            uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
+            if (strength) to[place] = inMemory(mix(inMemory(to[place]), color, strength));
+        }
+    }
 }
 
 // What is behind an element that has backdrop-filter.
@@ -1057,19 +1234,6 @@ static void blurBehind(const Filter *filters, const Shape *shape, const Picture 
     if (!part.pixels) return;
     for (int row = more.top; row < more.bottom; row++) for (int place = more.left; place < more.right; place++) rowAt(&part, row)[place] = inMemory(rowAt(picture, row)[place]);
     applyFilters(filters, rowAt(&part, more.top) + more.left, more.right - more.left, more.bottom - more.top, picture->scale);
-    for (int row = area.top; row < area.bottom; row++) {
-        const uint32_t *from = rowAt(&part, row);
-        uint32_t *to = rowAt(picture, row);
-        double y = row + 0.5, whole, until;
-        straightPart(shape, y, &whole, &until);
-        for (int place = area.left; place < area.right; place++) {
-            uint32_t color = from[place], alpha = color >> 24;      // less than all at the edges of the picture
-            for (int shift = 0; alpha && alpha < 255 && shift < 24; shift += 8) { uint32_t full = (color >> shift & 255) * 255 / alpha; color = (color & ~(255u << shift)) | (full > 255 ? 255 : full) << shift; }
-            if (!alpha) continue;
-            if (place + 0.5 > whole && place + 0.5 < until) { to[place] = inMemory(color | 0xFF000000); continue; }
-            uint32_t strength = (uint32_t)(coverOf(shape, place + 0.5, y) * 255 + 0.5);
-            if (strength) to[place] = inMemory(mix(inMemory(to[place]), color, strength));
-        }
-    }
+    doRows(showFilteredRows, &(FilteredShowing){ &part, picture, shape, area }, area.top, area.bottom, (area.right - area.left) * 2);
     freePart(&part, more);
 }
