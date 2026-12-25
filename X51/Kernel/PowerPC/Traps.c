@@ -14,6 +14,7 @@ void handleTrap(TrapFrame *frame) {
         uint32_t address = isFetch ? frame->programCounter : frame->dataAddress;
         int isWrite = !isFetch && frame->dataStatus & STATUS_WRITE;
         if (currentProcess->addressSpace && handlePageFault(currentProcess->addressSpace, address, isWrite) == 0) break;
+        if (!fromProgram && !isFetch && currentProcess->addressSpace && replaceLostPage(currentProcess->addressSpace, address)) break;
         if (!fromProgram) panic("bad address %x used at %x, called from %x", (unsigned)address, (unsigned)frame->programCounter, (unsigned)frame->lr);
         faultInProgram(frame, X51SignalBadAddress, "bad address used");
         break;
@@ -26,8 +27,8 @@ void handleTrap(TrapFrame *frame) {
         break;
     case 0x800:
         if (!fromProgram) panic("floating point used in the kernel at %x", (unsigned)frame->programCounter);
-        loadFloatingPoint(&currentProcess->floatingPoint);
-        currentProcess->usesFloatingPoint = 1;
+        loadFloatingPoint(&currentThread->floatingPoint);
+        currentThread->usesFloatingPoint = 1;
         frame->machineState |= MACHINE_STATE_FLOATING_POINT;
         break;
     default:

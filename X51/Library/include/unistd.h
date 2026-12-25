@@ -39,5 +39,7 @@ int isatty(int descriptor);
 unsigned sleep(unsigned seconds);
 int usleep(unsigned microseconds);
 void sync(void);
+#define _SC_NPROCESSORS_ONLN 1
+long sysconf(int what);       // how many processors run programs
 void *sbrk(intptr_t difference);
 #endif

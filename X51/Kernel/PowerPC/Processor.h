@@ -72,6 +72,10 @@ typedef struct { double registers[33]; } FloatingPointState;    // the last is t
 void saveFloatingPoint(FloatingPointState *state);
 void loadFloatingPoint(const FloatingPointState *state);
 
+// Whatever a program keeps for each of its threads is in r2, and so in its frame.
+static inline uintptr_t readThreadPointer(void) { return 0; }
+static inline void writeThreadPointer(uintptr_t value) { (void)value; }
+
 void switchStacks(uintptr_t *savedStackPointer, uintptr_t newStackPointer);
 void returnFromTrap(void);
 void waitForInterrupt(void);

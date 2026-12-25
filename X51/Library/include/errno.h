@@ -1,7 +1,8 @@
 #ifndef X51_ERRNO_H
 #define X51_ERRNO_H
 #include "X51Errors.h"
-extern int errno;
+int *x51ErrorPlace(void);
+#define errno (*x51ErrorPlace())      // each thread has its own
 #define EPERM X51ErrorNotPermitted
 #define ENOENT X51ErrorNotFound
 #define ESRCH X51ErrorNoSuchProcess

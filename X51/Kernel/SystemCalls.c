@@ -184,8 +184,13 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallControlDriver: result = controlDriver((uint32_t)a, b, c); break;
     case X51CallOpenConnection: result = openConnectionFile((uint32_t)a, (uint32_t)b, (uint32_t)c, (uint32_t)d); break;
     case X51CallControlNetwork: result = controlNetwork((uint32_t)a, b); break;
+    case X51CallStartThread: result = startThread(a, b, c); break;
+    case X51CallEndThread: result = endOwnThread(a); break;
+    case X51CallWaitOnWord: result = waitOnWord(a, (uint32_t)b, (int32_t)c); break;
+    case X51CallWakeWaiters: result = wakeWaiters(a, (uint32_t)b); break;
     default: result = -X51ErrorNotSupported;
     }
+    releaseUsedFile();
     setSystemCallResult(frame, result);
 }
 
@@ -193,16 +198,17 @@ void faultInProgram(TrapFrame *frame, uint32_t number, const char *what) {
     if (currentProcess->signalHandlers[number] == X51_SIGNAL_DEFAULT) {
         kernelPrint("%s (%d): %s at %p, data address %p, called from %p\n", currentProcess->name, (int)currentProcess->identifier, what,
                     (void *)frame->programCounter, (void *)frame->dataAddress, (void *)returnAddressOf(frame));
-    } else if (currentProcess->pendingSignals & 1u << number) {
+    } else if ((currentThread->pendingSignals | currentThread->heldSignals) & 1u << number) {     // in its own handler, too
         exitProcess((int32_t)number);
     }
-    currentProcess->pendingSignals |= 1u << number;
+    currentThread->pendingSignals |= 1u << number;
 }
 
 void prepareToLeaveKernel(TrapFrame *frame) {
     enum Reschedule reason = requestedReschedule();
     if (reason) yieldProcessor(reason);
-    if (currentProcess->pendingSignals) deliverSignals(frame);
+    endThreadIfAsked();
+    deliverSignals(frame);
 }
 
 void kernelMain(void) {

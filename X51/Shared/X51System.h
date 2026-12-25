@@ -35,6 +35,10 @@ enum X51Call {
     X51CallControlDriver,
     X51CallOpenConnection, X51CallControlNetwork,
     X51CallForgetMemory,            // whole pages of the heap: they are empty when they are used again
+    X51CallStartThread,             // where it begins, its stack, and what it is given there as the second argument
+    X51CallEndThread,               // a word that becomes 0, and whose waiters are woken
+    X51CallWaitOnWord,              // of the program's memory, as long as it is this; how many milliseconds, or -1
+    X51CallWakeWaiters,             // of that word, at most so many
     X51CallCount
 };
 

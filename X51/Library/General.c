@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "Threads.h"
 #include "X51.h"
 
 // MARK: - Allocation: one list of free pieces in address order, neighbours joined.
@@ -16,6 +17,9 @@ typedef struct FreeMemory { size_t byteCount; struct FreeMemory *next; } FreeMem
 #define SMALLEST_GROWTH (64u * 1024)
 
 static FreeMemory *firstFree;
+static int memoryLock;
+void lockMemoryForFork(void) { lockWord(&memoryLock); }
+void unlockMemoryAfterFork(void) { unlockWord(&memoryLock); }
 
 static void addFree(FreeMemory *added) {
     FreeMemory *previous = NULL, *next = firstFree;
@@ -26,8 +30,7 @@ static void addFree(FreeMemory *added) {
     if (previous && (char *)previous + previous->byteCount == (char *)added) { previous->byteCount += added->byteCount; previous->next = added->next; }
 }
 
-void *malloc(size_t byteCount) {
-    if (byteCount > 0x40000000) { errno = ENOMEM; return NULL; }
+static void *takeFree(size_t byteCount) {
     size_t needed = (byteCount + HEADER_BYTES + 15) & ~(size_t)15;
     for (int hasGrown = 0;; hasGrown = 1) {
         for (FreeMemory **link = &firstFree; *link; link = &(*link)->next) {
@@ -44,20 +47,38 @@ void *malloc(size_t byteCount) {
             }
             return (char *)piece + HEADER_BYTES;
         }
-        if (hasGrown) { errno = ENOMEM; return NULL; }
+        if (hasGrown) return NULL;
         size_t growth = needed > SMALLEST_GROWTH ? needed : SMALLEST_GROWTH;
         FreeMemory *grown = sbrk((intptr_t)growth);
-        if (grown == (void *)-1) { errno = ENOMEM; return NULL; }
+        if (grown == (void *)-1) return NULL;
         grown->byteCount = growth;
         addFree(grown);
     }
 }
 
-void x51ForgetFreeMemory(void) {
-    for (FreeMemory *piece = firstFree; piece; piece = piece->next) if (piece->byteCount >= SMALLEST_GROWTH) x51ForgetMemory(piece + 1, piece->byteCount - sizeof *piece);
+void *malloc(size_t byteCount) {
+    void *memory = NULL;
+    if (byteCount <= 0x40000000) {
+        lockWord(&memoryLock);
+        memory = takeFree(byteCount);
+        unlockWord(&memoryLock);
+    }
+    if (!memory) errno = ENOMEM;
+    return memory;
 }
 
-void free(void *memory) { if (memory) addFree((FreeMemory *)((char *)memory - HEADER_BYTES)); }
+void x51ForgetFreeMemory(void) {
+    lockWord(&memoryLock);
+    for (FreeMemory *piece = firstFree; piece; piece = piece->next) if (piece->byteCount >= SMALLEST_GROWTH) x51ForgetMemory(piece + 1, piece->byteCount - sizeof *piece);
+    unlockWord(&memoryLock);
+}
+
+void free(void *memory) {
+    if (!memory) return;
+    lockWord(&memoryLock);
+    addFree((FreeMemory *)((char *)memory - HEADER_BYTES));
+    unlockWord(&memoryLock);
+}
 
 void *calloc(size_t count, size_t size) {
     if (size && count > 0x40000000 / size) { errno = ENOMEM; return NULL; }

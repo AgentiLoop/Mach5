@@ -96,6 +96,10 @@ typedef struct { uint64_t registers[64]; uint64_t status, control; } FloatingPoi
 void saveFloatingPoint(FloatingPointState *state);
 void loadFloatingPoint(const FloatingPointState *state);
 
+// Whatever a program keeps there for each of its threads.
+static inline uintptr_t readThreadPointer(void) { uintptr_t value; __asm__ volatile("mrs %0, tpidr_el0" : "=r"(value)); return value; }
+static inline void writeThreadPointer(uintptr_t value) { __asm__ volatile("msr tpidr_el0, %0" :: "r"(value)); }
+
 void switchStacks(uintptr_t *savedStackPointer, uintptr_t newStackPointer);
 void returnFromTrap(void);
 void waitForInterrupt(void);

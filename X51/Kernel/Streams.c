@@ -113,7 +113,7 @@ int pollDescriptors(UserAddress address, uint32_t entryCount, int32_t timeoutMil
             OpenFile *file;
             entries[index].ready = 0;
             if (entries[index].descriptor < 0) continue;
-            status = fileFromDescriptor(entries[index].descriptor, &file);
+            status = findFile(entries[index].descriptor, &file);
             if (status < 0) return status;
             entries[index].ready = (uint32_t)fileReadiness(file) & (entries[index].wanted | X51_POLL_HANGUP);
             if (entries[index].ready) readyCount++;

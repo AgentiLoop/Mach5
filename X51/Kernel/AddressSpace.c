@@ -85,6 +85,17 @@ int handlePageFault(AddressSpace *space, UserAddress address, int isWrite) {
     return 0;
 }
 
+int replaceLostPage(AddressSpace *space, UserAddress address) {
+    if (!space->losesPages || address < USER_IMAGE_START || address >= USER_ADDRESS_LIMIT) return 0;
+    PhysicalAddress *entry = entryFor(space, address, 1);
+    void *page = entry && !(*entry & ENTRY_PRESENT) ? allocateProgramPage() : NULL;
+    if (!page) return 0;
+    space->privatePageCount++;
+    *entry = tableEntry(physicalAddress(page), ENTRY_PRESENT | ENTRY_WRITABLE);
+    installTranslation(space, address, *entry);
+    return 1;
+}
+
 AddressSpace *copyAddressSpace(AddressSpace *original) {
     AddressSpace *copy = createAddressSpace();
     if (!copy) return NULL;
@@ -170,6 +181,7 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
         if (space->regions[index].kind == RegionPrivate && space->regions[index].start == space->heapStart) heap = &space->regions[index];
     }
     if (!heap) return -X51ErrorOutOfMemory;
+    if (difference < 0 && currentProcess->threadCount > 1) space->losesPages = 1;
     releaseUserPages(space, ROUND_UP_TO_PAGE(newEnd), heap->end);
     heap->end = ROUND_UP_TO_PAGE(newEnd);
     if (heap->end == heap->start) heap->end = heap->start + PAGE_SIZE;
@@ -255,6 +267,7 @@ int mapShare(AddressSpace *space, Share *share, UserAddress *result) {
     }
     int status = addRegion(space, RegionShared, start, start + share->byteCount, share);
     if (status < 0) return status;
+    if (space->losesPages) releaseUserPages(space, start, start + share->byteCount);    // what replaceLostPage put there
     holdShare(share);
     *result = start;
     return 0;
@@ -269,6 +282,7 @@ int unmapShare(AddressSpace *space, UserAddress address) {
         *entry = 0;
         forgetTranslation(space, page);
     }
+    if (currentProcess->threadCount > 1) space->losesPages = 1;
     Share *share = region->share;
     region->kind = RegionFree;
     releaseShare(share);

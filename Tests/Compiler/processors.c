@@ -78,7 +78,9 @@ int main(int count, char **arguments) {
     start = x51Milliseconds();
     while (waitpid(listener, &status, WNOHANG) == 0) kill(listener, SIGTERM);
     check(status == 0, "a handler's count");
-    check(processors == 1 || x51Milliseconds() - start < 1900, "signals wait for the clock");     // which comes every 10 ms
+    uint32_t took = x51Milliseconds() - start;
+    printf("signals: %u ms\n", took);
+    check(processors == 1 || took < 1900, "signals wait for the clock");     // which comes every 10 ms
 
     // Many short lives: memory, translations and tables go from one processor to another.
     start = x51Milliseconds();

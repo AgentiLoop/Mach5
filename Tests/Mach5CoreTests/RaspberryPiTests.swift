@@ -5,6 +5,7 @@ import XCTest
 /// X51 on a Raspberry Pi. QEMU has no Pi 5, but a Pi 4 with the same kinds of devices at other
 /// places, and that one starts here from a card as ./card.sh makes it (X51/Kernel/RaspberryPi).
 final class RaspberryPiTests: DesktopTestCase {
+    static let drawnTogether = "drawing: 64d828dd, error 0\n", calculatedTogether = "calculating: 5686c7b2, error 0\n"
     private static let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let qemu = "/opt/homebrew/bin/qemu-system-aarch64"
     private var folder: URL!
@@ -551,16 +552,22 @@ final class RaspberryPiTests: DesktopTestCase {
         let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
         let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
         try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
-        try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/processors.c"), to: root.appendingPathComponent("Home/processors.c"))
+        for name in ["processors", "threads", "together", "desktop"] { try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/\(name).c"), to: root.appendingPathComponent("Home/\(name).c")) }
         try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
         for (board, machine) in [("RaspberryPi4", ["-M", "raspi4b"]), ("UsbBench", ["-M", "xlnx-zcu102", "-m", "1G", "-smp", "4"])] {
             try start(Self.project.appendingPathComponent("card.sh").path, [board])
             try? FileManager.default.removeItem(at: card)
             try start(mach5, ["create-card", "--boot", build.appendingPathComponent("\(board)/Boot").path, "--volume", volume.path, "--image", card.path])
             let output = try start(Self.qemu, machine + ["-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot", "-kernel", build.appendingPathComponent("\(board)/Kernel.img").path,
-                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; cc -o processors processors.c && ./processors && ./processors; verify; shutdown\n", seconds: 120)
-            XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 3, output)
-            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 3, output)
+                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; for name in processors threads together desktop; do cc -o $name $name.c; done; ./processors && ./processors; "
+                                                         + "./threads && ./threads; ./together; ./desktop; verify; shutdown\n", seconds: 180)
+            XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 5, output)
+            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 5, output)
+            // What one processor makes of it, too (testThreadsWorkOnOneProcessor).
+            XCTAssertTrue(output.contains(Self.drawnTogether) && output.contains(Self.calculatedTogether), output)
+            let said = folder.appendingPathComponent("desktop"), scenes = output.components(separatedBy: Self.calculatedTogether).last ?? ""
+            try (scenes.components(separatedBy: "desktop done\n")[0] + "desktop done\n").write(to: said, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try start(Self.project.appendingPathComponent("Tests/opengl.sh").path, ["compare", said.path]), "")
             XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
             XCTAssertFalse(output.contains("panic"), output)
         }

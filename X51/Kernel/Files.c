@@ -304,10 +304,22 @@ int readVolumeNode(Location location, uint32_t offset, void *memory, uint32_t by
 
 // MARK: - Descriptors
 
-int fileFromDescriptor(int32_t descriptor, OpenFile **file) {
+int findFile(int32_t descriptor, OpenFile **file) {
     if (descriptor < 0 || descriptor >= X51_OPEN_FILE_LIMIT || !currentProcess->files[descriptor]) return -X51ErrorBadDescriptor;
     *file = currentProcess->files[descriptor];
     return 0;
+}
+
+int fileFromDescriptor(int32_t descriptor, OpenFile **file) {
+    int status = findFile(descriptor, file);
+    if (status == 0 && currentProcess->threadCount > 1) { (*file)->holdCount++; currentThread->usedFile = *file; }
+    return status;
+}
+
+void releaseUsedFile(void) {
+    OpenFile *file = currentThread->usedFile;
+    currentThread->usedFile = NULL;
+    if (file) releaseFile(file);
 }
 
 static int addDescriptor(OpenFile *file, int32_t lowest) {
@@ -379,7 +391,7 @@ void releaseFile(OpenFile *file) {
 
 int closeDescriptor(int32_t descriptor) {
     OpenFile *file;
-    int status = fileFromDescriptor(descriptor, &file);
+    int status = findFile(descriptor, &file);
     if (status < 0) return status;
     currentProcess->files[descriptor] = NULL;
     releaseFile(file);
@@ -396,7 +408,7 @@ void closeAllFiles(Process *process) {
 
 int duplicateDescriptor(int32_t descriptor, int32_t wantedDescriptor) {
     OpenFile *file;
-    int status = fileFromDescriptor(descriptor, &file);
+    int status = findFile(descriptor, &file);
     if (status < 0) return status;
     if (wantedDescriptor >= X51_OPEN_FILE_LIMIT) return -X51ErrorBadDescriptor;
     if (wantedDescriptor == descriptor) return descriptor;
@@ -922,9 +934,9 @@ int workingDirectory(UserAddress address, uint32_t capacity) {
     char *path = kernelAllocate(X51_LONGEST_PATH), name[STRATA_LONGEST_NAME + 1];
     if (!path) return -X51ErrorOutOfMemory;
     uint32_t start = X51_LONGEST_PATH - 1;  // built from the end
-    Location location = currentProcess->workingDirectory;
     int status = 0;
     lockVolume();
+    Location location = currentProcess->workingDirectory;
     while (status == 0 && (location.view != 0 || location.node != STRATA_ROOT_NODE)) {
         Location parent;
         if (location.node == LAYERS_NODE) {

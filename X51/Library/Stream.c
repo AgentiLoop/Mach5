@@ -6,20 +6,33 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "Threads.h"
 
 struct X51Stream {
     int descriptor;
     unsigned char *buffer;
     size_t position, count;     // reading: what is left; writing: count is what waits
     int isWriting, flushesLines, isUnbuffered, isAtEnd, hasFailed, pushedBack;
+    pthread_mutex_t lock;       // the same thread can take it again
     FILE *next;
 };
 
-static FILE inputStream = { .descriptor = 0, .pushedBack = EOF };
-static FILE outputStream = { .descriptor = 1, .pushedBack = EOF, .isWriting = 1, .flushesLines = -1, .next = &inputStream };
-static FILE errorStream = { .descriptor = 2, .pushedBack = EOF, .isWriting = 1, .isUnbuffered = 1, .next = &outputStream };
+static FILE inputStream = { .descriptor = 0, .lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER, .pushedBack = EOF };
+static FILE outputStream = { .descriptor = 1, .lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER, .pushedBack = EOF, .isWriting = 1, .flushesLines = -1, .next = &inputStream };
+static FILE errorStream = { .descriptor = 2, .lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER, .pushedBack = EOF, .isWriting = 1, .isUnbuffered = 1, .next = &outputStream };
 FILE *stdin = &inputStream, *stdout = &outputStream, *stderr = &errorStream;
 static FILE *allStreams = &errorStream;
+static int listLock;            // is taken while no thread waits for a stream but in fflush(NULL)
+
+static void lock(FILE *stream) { if (hasThreads) pthread_mutex_lock(&stream->lock); }
+static void unlock(FILE *stream) { if (hasThreads) pthread_mutex_unlock(&stream->lock); }
+
+// What a stream of another thread was in the middle of never ends in the child.
+void lockStreamsForFork(void) { lockWord(&listLock); }
+void unlockStreamsAfterFork(int isChild) {
+    if (isChild) for (FILE *stream = allStreams; stream; stream = stream->next) if (stream->lock.owner != pthread_self()) { stream->lock.word = stream->lock.depth = 0; stream->lock.owner = NULL; }
+    unlockWord(&listLock);
+}
 
 FILE *fdopen(int descriptor, const char *mode) {
     FILE *stream = calloc(1, sizeof *stream);
@@ -27,8 +40,11 @@ FILE *fdopen(int descriptor, const char *mode) {
     stream->descriptor = descriptor;
     stream->pushedBack = EOF;
     stream->isWriting = mode[0] != 'r';
+    stream->lock.isRecursive = 1;
+    lockWord(&listLock);
     stream->next = allStreams;
     allStreams = stream;
+    unlockWord(&listLock);
     return stream;
 }
 
@@ -42,11 +58,7 @@ FILE *fopen(const char *path, const char *mode) {
     return stream;
 }
 
-int fflush(FILE *stream) {
-    if (!stream) {
-        for (stream = allStreams; stream; stream = stream->next) if (stream->isWriting) fflush(stream);
-        return 0;
-    }
+static int flushStream(FILE *stream) {
     if (!stream->isWriting) return 0;
     size_t written = 0;
     while (written < stream->count) {
@@ -59,12 +71,27 @@ int fflush(FILE *stream) {
     return 0;
 }
 
+int fflush(FILE *stream) {
+    if (!stream) {
+        lockWord(&listLock);
+        for (stream = allStreams; stream; stream = stream->next) if (stream->isWriting) fflush(stream);     // one that is read may be waiting for long
+        unlockWord(&listLock);
+        return 0;
+    }
+    lock(stream);
+    int status = flushStream(stream);
+    unlock(stream);
+    return status;
+}
+
 int fclose(FILE *stream) {
     int status = fflush(stream);
     if (close(stream->descriptor) < 0) status = EOF;
+    lockWord(&listLock);
     FILE **link = &allStreams;
     while (*link && *link != stream) link = &(*link)->next;
     if (*link) *link = stream->next;
+    unlockWord(&listLock);
     free(stream->buffer);
     if (stream != stdin && stream != stdout && stream != stderr) free(stream);
     return status;
@@ -76,7 +103,7 @@ static int prepareBuffer(FILE *stream) {
     return 1;
 }
 
-size_t fwrite(const void *memory, size_t size, size_t count, FILE *stream) {
+static size_t fwriteTaken(const void *memory, size_t size, size_t count, FILE *stream) {
     const unsigned char *bytes = memory;
     size_t remaining = size * count;
     if (!prepareBuffer(stream)) return 0;
@@ -91,14 +118,20 @@ size_t fwrite(const void *memory, size_t size, size_t count, FILE *stream) {
         if (portion > remaining) portion = remaining;
         memcpy(stream->buffer + stream->count, bytes, portion);
         stream->count += portion; bytes += portion; remaining -= portion;
-        if (stream->count == BUFSIZ && fflush(stream) < 0) return 0;
+        if (stream->count == BUFSIZ && flushStream(stream) < 0) return 0;
     }
-    if ((endsLine || stream->isUnbuffered) && fflush(stream) < 0) return 0;
+    if ((endsLine || stream->isUnbuffered) && flushStream(stream) < 0) return 0;
     return count;
+}
+size_t fwrite(const void *memory, size_t size, size_t count, FILE *stream) {
+    lock(stream);
+    size_t result = fwriteTaken(memory, size, count, stream);
+    unlock(stream);
+    return result;
 }
 
 static int fillBuffer(FILE *stream) {
-    if (stream->isWriting) { fflush(stream); stream->isWriting = 0; }
+    if (stream->isWriting) { flushStream(stream); stream->isWriting = 0; }
     if (!prepareBuffer(stream)) return 0;
     if (stream == stdin && stdout->flushesLines) fflush(stdout);
     ssize_t count;
@@ -110,15 +143,21 @@ static int fillBuffer(FILE *stream) {
     return count > 0;
 }
 
-int fgetc(FILE *stream) {
+static int fgetcTaken(FILE *stream) {
     if (stream->pushedBack != EOF) { int character = stream->pushedBack; stream->pushedBack = EOF; return character; }
     if ((stream->isWriting || stream->position == stream->count) && !fillBuffer(stream)) return EOF;
     return stream->buffer[stream->position++];
 }
+int fgetc(FILE *stream) {
+    lock(stream);
+    int result = fgetcTaken(stream);
+    unlock(stream);
+    return result;
+}
 int getchar(void) { return fgetc(stdin); }
 int ungetc(int character, FILE *stream) { stream->pushedBack = character; stream->isAtEnd = 0; return character; }
 
-size_t fread(void *memory, size_t size, size_t count, FILE *stream) {
+static size_t freadTaken(void *memory, size_t size, size_t count, FILE *stream) {
     unsigned char *bytes = memory;
     size_t wanted = size * count, copied = 0;
     if (wanted && stream->pushedBack != EOF) { bytes[copied++] = (unsigned char)stream->pushedBack; stream->pushedBack = EOF; }
@@ -131,11 +170,17 @@ size_t fread(void *memory, size_t size, size_t count, FILE *stream) {
     }
     return size ? copied / size : 0;
 }
+size_t fread(void *memory, size_t size, size_t count, FILE *stream) {
+    lock(stream);
+    size_t result = freadTaken(memory, size, count, stream);
+    unlock(stream);
+    return result;
+}
 
-char *fgets(char *line, int capacity, FILE *stream) {
+static char *fgetsTaken(char *line, int capacity, FILE *stream) {
     int length = 0;
     while (length < capacity - 1) {
-        int character = fgetc(stream);
+        int character = fgetcTaken(stream);
         if (character == EOF) break;
         line[length++] = (char)character;
         if (character == '\n') break;
@@ -144,11 +189,17 @@ char *fgets(char *line, int capacity, FILE *stream) {
     line[length] = 0;
     return line;
 }
+char *fgets(char *line, int capacity, FILE *stream) {
+    lock(stream);
+    char *result = fgetsTaken(line, capacity, stream);
+    unlock(stream);
+    return result;
+}
 
-long getline(char **line, size_t *capacity, FILE *stream) {
+static long getlineTaken(char **line, size_t *capacity, FILE *stream) {
     size_t length = 0;
     for (;;) {
-        int character = fgetc(stream);
+        int character = fgetcTaken(stream);
         if (character == EOF) break;
         if (length + 2 > *capacity) {
             size_t grown = *capacity ? *capacity * 2 : 128;
@@ -163,18 +214,35 @@ long getline(char **line, size_t *capacity, FILE *stream) {
     (*line)[length] = 0;
     return (long)length;
 }
+long getline(char **line, size_t *capacity, FILE *stream) {
+    lock(stream);
+    long result = getlineTaken(line, capacity, stream);
+    unlock(stream);
+    return result;
+}
 
 int fputc(int character, FILE *stream) { unsigned char byte = (unsigned char)character; return fwrite(&byte, 1, 1, stream) == 1 ? byte : EOF; }
 int putchar(int character) { return fputc(character, stdout); }
 int fputs(const char *text, FILE *stream) { size_t length = strlen(text); return length == 0 || fwrite(text, 1, length, stream) == length ? 0 : EOF; }
-int puts(const char *text) { return fputs(text, stdout) < 0 || putchar('\n') < 0 ? EOF : 0; }
-int fseek(FILE *stream, long offset, int origin) {
+int puts(const char *text) {
+    lock(stdout);
+    int result = fputs(text, stdout) < 0 || putchar('\n') < 0 ? EOF : 0;
+    unlock(stdout);
+    return result;
+}
+static int fseekTaken(FILE *stream, long offset, int origin) {
     if (stream->isWriting) fflush(stream);
     else if (origin == SEEK_CUR) offset -= (long)(stream->count - stream->position);
     stream->position = stream->count = 0;
     stream->pushedBack = EOF;
     stream->isAtEnd = 0;
     return lseek(stream->descriptor, offset, origin) < 0 ? -1 : 0;
+}
+int fseek(FILE *stream, long offset, int origin) {
+    lock(stream);
+    int result = fseekTaken(stream, offset, origin);
+    unlock(stream);
+    return result;
 }
 long ftell(FILE *stream) {
     long position = lseek(stream->descriptor, 0, SEEK_CUR);
@@ -315,7 +383,7 @@ static void format(Output *output, const char *pattern, va_list arguments) {
     }
 }
 
-int vfprintf(FILE *stream, const char *pattern, va_list arguments) {
+static int vfprintfTaken(FILE *stream, const char *pattern, va_list arguments) {
     if (stream->isUnbuffered) { // one write, not one for each piece
         char text[512];
         va_list copy;
@@ -327,6 +395,12 @@ int vfprintf(FILE *stream, const char *pattern, va_list arguments) {
     Output output = { stream, NULL, 0, 0 };
     format(&output, pattern, arguments);
     return (int)output.length;
+}
+int vfprintf(FILE *stream, const char *pattern, va_list arguments) {
+    lock(stream);
+    int result = vfprintfTaken(stream, pattern, arguments);
+    unlock(stream);
+    return result;
 }
 int vsnprintf(char *text, size_t capacity, const char *pattern, va_list arguments) {
     Output output = { NULL, text, capacity, 0 };

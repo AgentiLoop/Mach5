@@ -2,6 +2,7 @@
 // whatever this processor can do several of at once. So there are no branches in them, and the
 // functions of mathematics are here again, as short as numbers of 32 bits allow.
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 #include "Shader.h"
 
@@ -209,6 +210,8 @@ void prepareShader(const Shader *shader, const Word *uniforms, Word *same, Word 
 #define TURN_LIMIT 65536            // of a program that draws; one that calculates may take longer
 #define LONG_TURN_LIMIT (1 << 24)
 
+static pthread_mutex_t atomics = PTHREAD_MUTEX_INITIALIZER;      // of memory that other groups change at the same time
+
 static uint32_t changed(enum AtomicKind kind, uint32_t old, uint32_t value, uint32_t compared) {
     switch (kind) {
     case AtomicAdd: return old + value;
@@ -251,12 +254,15 @@ int runShaderPart(const Shader *shader, const Word *uniforms, Word (*registers)[
         case DoAtomic: {
             const ShaderMemory *memory = &memories[step->extra & 255];
             const Word *compared = registers[step->d];
+            int isCommon = (step->extra & 255) != SHADER_SHARED;
+            if (isCommon) pthread_mutex_lock(&atomics);
             for (int lane = 0; lane < LANES; lane++) {
                 int isDone = c[lane].u && a[lane].u < memory->count;
                 uint32_t *place = isDone ? &memory->words[a[lane].u] : NULL, old = isDone ? *place : 0;
                 if (isDone) *place = changed((enum AtomicKind)(step->extra >> 8), old, b[lane].u, compared[lane].u);
                 to[lane].u = old;
             }
+            if (isCommon) pthread_mutex_unlock(&atomics);
             break;
         }
         case DoWordCount: for (int lane = 0; lane < LANES; lane++) to[lane].u = memories[step->extra].count; break;

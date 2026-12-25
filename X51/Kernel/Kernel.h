@@ -92,6 +92,7 @@ typedef struct AddressSpace {
     Region regions[REGION_LIMIT];
     UserAddress heapStart, heapEnd;
     uint32_t privatePageCount;
+    int losesPages;             // a thread has given up memory that the kernel may be using for another
 } AddressSpace;
 
 AddressSpace *createAddressSpace(void);
@@ -101,6 +102,8 @@ int addRegion(AddressSpace *space, RegionKind kind, UserAddress start, UserAddre
 // The page at a user address, made if the region allows it; NULL if nothing may be there.
 void *pageForAddress(AddressSpace *space, UserAddress address, int forWriting); // of the program's own; not for shares
 int handlePageFault(AddressSpace *space, UserAddress address, int isWrite);
+// For the kernel itself, when a thread has taken away what it was using for another. 0: that is not why the page is missing.
+int replaceLostPage(AddressSpace *space, UserAddress address);
 int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd);
 int forgetMemory(AddressSpace *space, UserAddress address, uintptr_t byteCount);
 int createShare(uint32_t byteCount, uint32_t kind, Share **share);
@@ -141,39 +144,55 @@ void forgetTranslations(AddressSpace *space);
 struct OpenFile;
 typedef struct { StrataView view; uint32_t node; } Location;
 
+// What processors run in turn. A process has one or more, which have all else of it together.
+typedef struct Thread {
+    struct Process *process;
+    enum X51ProcessState state;
+    uint8_t *kernelStack;
+    uintptr_t savedStackPointer;
+    TrapFrame *trapFrame;
+    FloatingPointState floatingPoint;
+    int usesFloatingPoint;
+    uintptr_t threadPointer;    // the program's own, while it does not run
+    const void *waitChannel;    // a user address: a word of the process (waitOnWord)
+    int sleepIsInterruptible, wokenByTimeout;
+    uint64_t wakeTime;          // time-base ticks; 0: no limit
+    uint32_t pendingSignals;    // that it caused itself
+    uint32_t heldSignals;       // whose handlers run now: the next one of the same kind waits for the end
+    struct OpenFile *usedFile;  // which its system call holds, since another thread may close it
+    uint64_t startedRunning;
+    struct Thread *nextThread;  // of the process
+    struct Thread *nextReady;
+} Thread;
+
 typedef struct Process {
     int32_t identifier;
     struct Process *parent;
     int32_t processGroup;
     uint32_t user, group;
-    enum X51ProcessState state;
     char name[32];
-    uint8_t *kernelStack;
-    uintptr_t savedStackPointer;
-    TrapFrame *trapFrame;
+    Thread *threads, *mainThread;   // the main one takes the process's signals
+    uint32_t threadCount;
+    int isEnding, isFinished;       // its threads are to end; they have, and the parent has yet to be told
+    Thread *survivor;               // all others are to end; or NULL
     AddressSpace *addressSpace;
-    FloatingPointState floatingPoint;
-    int usesFloatingPoint;
     struct OpenFile *files[X51_OPEN_FILE_LIMIT];
     uint8_t closesOnExecute[X51_OPEN_FILE_LIMIT];
     Location workingDirectory;
     struct Terminal *terminal;
-    const void *waitChannel;
-    int sleepIsInterruptible, wokenByTimeout;
-    uint64_t wakeTime;          // time-base ticks; 0: no limit
     uint32_t pendingSignals;
     UserAddress signalHandlers[X51SignalLimit];
     UserAddress signalTrampoline;
     int32_t waitStatus;
-    uint64_t processorTime, startedRunning;
+    uint64_t processorTime;
     struct Process *nextProcess;    // all of them
-    struct Process *nextReady;
 } Process;
 
 #define KERNEL_STACK_ORDER 2u
 #define KERNEL_STACK_SIZE (PAGE_SIZE << KERNEL_STACK_ORDER)
 
-extern Process *currentProcess;     // of the processor that is in the kernel
+extern Thread *currentThread;       // of the processor that is in the kernel
+extern Process *currentProcess;     // which that is one of
 extern Process *allProcesses;
 
 void initializeProcesses(void);
@@ -198,6 +217,11 @@ enum Reschedule requestedReschedule(void);
 int forkProcess(void);
 int executeProgram(const char *path, UserAddress arguments, UserAddress environment);
 void exitProcess(int32_t waitStatus) __attribute__((noreturn));
+int startThread(UserAddress entry, UserAddress stackPointer, UserAddress argument);
+int endOwnThread(UserAddress address);      // the word there becomes 0, for whoever waits on it. An error: it is the main one
+void endThreadIfAsked(void);                // on the way back to the program
+int waitOnWord(UserAddress address, uint32_t value, int32_t timeoutMilliseconds);     // sleeps if that is there; 0, or an error
+int wakeWaiters(UserAddress address, uint32_t most);                // how many there were
 int waitForChild(int32_t identifier, UserAddress statusAddress, uint32_t options);
 int sendSignal(int32_t identifier, uint32_t signalNumber);
 void signalProcess(Process *process, uint32_t signalNumber);
@@ -334,7 +358,9 @@ typedef struct OpenFile {
 } OpenFile;
 
 void initializeFiles(void);
-int fileFromDescriptor(int32_t descriptor, OpenFile **file);
+int fileFromDescriptor(int32_t descriptor, OpenFile **file);    // which stays until the system call is over
+int findFile(int32_t descriptor, OpenFile **file);              // which stays until somebody sleeps
+void releaseUsedFile(void);
 void releaseFile(OpenFile *file);
 int fileReadiness(OpenFile *file);
 void closeAllFiles(Process *process);

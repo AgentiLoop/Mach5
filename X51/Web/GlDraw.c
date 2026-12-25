@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Gl.h"
+#include "Together.h"
 
 #define SQUARES (LANES / 4)
 #define INPUTS 124                  // numbers that go from a corner to a pixel
@@ -254,14 +255,14 @@ static int lookFast(const Bound *bound, const TextureUse *use, Word (*registers)
                 level = level > 0 ? level < most ? level : most : 0;
                 int whole = (int)level;
                 if (end == from) own = whole; else if (whole != own) break;
-                levels[end] = level - (float)whole;
+                levels[end] = level - (float)whole > 0.004f ? level - (float)whole : 0;       // so that no lane depends on those beside it
             }
             float parts[4][LANES];
             int count = end - from;
             lookSmoothly(&bound->texture->levels[0][base + own], looking, u + from, v + from, count, wanted, parts);
             float share = 0;
             for (int lane = from; lane < end; lane++) share = mostOf(share, levels[lane]);
-            if (share > 0.004f && base + own < bound->last) {
+            if (share > 0 && base + own < bound->last) {
                 lookSmoothly(&bound->texture->levels[0][base + own + 1], looking, u + from, v + from, count, wanted, next);
                 for (int channel = 0; channel < 4; channel++) if (wanted >> channel & 1) for (int lane = 0; lane < count; lane++) parts[channel][lane] += (next[channel][lane] - parts[channel][lane]) * levels[from + lane];
             }
@@ -385,7 +386,8 @@ typedef struct { float place[4], size, values[]; } Corner;     // in front of th
 
 typedef struct { double a, b, c; } Slope;       // a x + b y + c
 
-static struct {
+// What one thread needs to draw. Those that draw together have different rows of the picture.
+typedef struct {
     Gl *gl;
     GlProgram *program;
     const Shader *shader;
@@ -401,7 +403,9 @@ static struct {
     int squareCount;
     struct { int x, y, isBack; uint32_t mask; float depths[4][4]; } squares[SQUARES];      // mask: four bits for each pixel, one for a sample
     uint32_t passed;
-} raster;
+    // Corners that are only made here: of what is cut off, of points and lines, and of the ends of lines.
+    _Alignas(16) char cut[CORNERS * (sizeof(Corner) + INPUTS * sizeof(float))], flat[4 * (sizeof(Corner) + INPUTS * sizeof(float))], ends[2][sizeof(Corner) + INPUTS * sizeof(float)];
+} Raster;
 
 static const double samplePlaces[4][2] = { { 0.375, 0.125 }, { 0.875, 0.375 }, { 0.125, 0.625 }, { 0.625, 0.875 } };
 
@@ -419,13 +423,13 @@ static uint8_t changedStencil(int how, uint8_t value, int reference) {
 }
 
 // Which samples of a pixel are seen; what is there now is told of them.
-static uint32_t testPixel(int x, int y, uint32_t mask, const float *depths, int isBack, int writes) {
-    const Gl *gl = raster.gl;
-    if (gl->stencils && raster.stencil) {
+static uint32_t testPixel(Raster *raster, int x, int y, uint32_t mask, const float *depths, int isBack, int writes) {
+    const Gl *gl = raster->gl;
+    if (gl->stencils && raster->stencil) {
         const Stencil *how = &gl->stencil[isBack];
-        uint8_t *stencils = raster.stencil->stencil + placeIn(raster.stencil, x, y, raster.stencilLayer);
-        float *old = gl->tests && raster.depth ? raster.depth->floats + placeIn(raster.depth, x, y, raster.depthLayer) : NULL;
-        for (int sample = 0; sample < raster.samples; sample++) if (mask >> sample & 1) {
+        uint8_t *stencils = raster->stencil->stencil + placeIn(raster->stencil, x, y, raster->stencilLayer);
+        float *old = gl->tests && raster->depth ? raster->depth->floats + placeIn(raster->depth, x, y, raster->depthLayer) : NULL;
+        for (int sample = 0; sample < raster->samples; sample++) if (mask >> sample & 1) {
             int isIn = isTrue(how->function, (float)(how->reference & how->reads & 255), (float)(stencils[sample] & how->reads & 255)), isSeen = !old || isTrue(gl->depthFunction, depths[sample], old[sample]);
             if (writes) stencils[sample] = (uint8_t)((stencils[sample] & ~how->writes) | (changedStencil(!isIn ? how->fails : isSeen ? how->passes : how->depthFails, stencils[sample], how->reference) & how->writes));
             if (!isIn || !isSeen) mask &= ~(1u << sample);
@@ -433,9 +437,9 @@ static uint32_t testPixel(int x, int y, uint32_t mask, const float *depths, int 
         }
         return mask;
     }
-    if (!gl->tests || !raster.depth) return mask;
-    float *old = raster.depth->floats + placeIn(raster.depth, x, y, raster.depthLayer);
-    for (int sample = 0; sample < raster.samples; sample++) if (mask >> sample & 1) {
+    if (!gl->tests || !raster->depth) return mask;
+    float *old = raster->depth->floats + placeIn(raster->depth, x, y, raster->depthLayer);
+    for (int sample = 0; sample < raster->samples; sample++) if (mask >> sample & 1) {
         int isSeen = gl->depthFunction == GL_LEQUAL ? depths[sample] <= old[sample] : gl->depthFunction == GL_LESS ? depths[sample] < old[sample] : isTrue(gl->depthFunction, depths[sample], old[sample]);
         if (!isSeen) mask &= ~(1u << sample); else if (writes && gl->writesDepth) old[sample] = depths[sample];
     }
@@ -443,12 +447,12 @@ static uint32_t testPixel(int x, int y, uint32_t mask, const float *depths, int 
 }
 
 // The same for a whole square with four samples in each pixel, all of which are inside; the usual case.
-static uint32_t testSquare(int x, int y, const float *depths, int writes) {
-    const Gl *gl = raster.gl;
+static uint32_t testSquare(Raster *raster, int x, int y, const float *depths, int writes) {
+    const Gl *gl = raster->gl;
     uint32_t mask = 0;
     int isLess = gl->depthFunction == GL_LESS;
     for (int row = 0; row < 2; row++, depths += 8) {
-        float *old = raster.depth->floats + placeIn(raster.depth, x, y + row, raster.depthLayer);
+        float *old = raster->depth->floats + placeIn(raster->depth, x, y + row, raster->depthLayer);
         uint32_t seen[8], own = 0;
         for (int sample = 0; sample < 8; sample++) seen[sample] = isLess ? depths[sample] < old[sample] : depths[sample] <= old[sample];
         for (int sample = 0; sample < 8; sample++) own |= seen[sample] << sample;
@@ -478,8 +482,8 @@ static void shareOf(int what, const float *own, const float *under, const float 
     }
 }
 
-static void blend(const float *own, const float *under, float result[4]) {
-    const Gl *gl = raster.gl;
+static void blend(const Raster *raster, const float *own, const float *under, float result[4]) {
+    const Gl *gl = raster->gl;
     float from[4], to[4];
     for (int isAlpha = 0; isAlpha < 2; isAlpha++) {
         shareOf(gl->blendFrom[isAlpha], own, under, gl->blendColor, isAlpha, from);
@@ -497,20 +501,20 @@ static void blend(const float *own, const float *under, float result[4]) {
     }
 }
 
-static void writeColors(int which) {
-    const Gl *gl = raster.gl;
-    Plane *plane = raster.colors[which].plane;
+static void writeColors(Raster *raster, int which) {
+    const Gl *gl = raster->gl;
+    Plane *plane = raster->colors[which].plane;
     const Word *parts[4];
     static const Word none[LANES];
     uint32_t bytes[LANES], mask = bytesOfMask(gl->colorMask);
-    for (int channel = 0; channel < 4; channel++) parts[channel] = raster.colors[which].registers[channel] >= 0 ? raster.registers[raster.colors[which].registers[channel]] : none;
+    for (int channel = 0; channel < 4; channel++) parts[channel] = raster->colors[which].registers[channel] >= 0 ? raster->registers[raster->colors[which].registers[channel]] : none;
     int isPlain = plane->store == StoreBytes && !gl->blends;
-    if (isPlain) for (int lane = 0; lane < raster.squareCount * 4; lane++) { float color[4] = { parts[0][lane].f, parts[1][lane].f, parts[2][lane].f, parts[3][lane].f }; bytes[lane] = packed(plane, color); }
-    for (int square = 0; square < raster.squareCount; square++) for (int part = 0; part < 4; part++) {
-        uint32_t seen = raster.squares[square].mask >> 4 * part & 15;
+    if (isPlain) for (int lane = 0; lane < raster->squareCount * 4; lane++) { float color[4] = { parts[0][lane].f, parts[1][lane].f, parts[2][lane].f, parts[3][lane].f }; bytes[lane] = packed(plane, color); }
+    for (int square = 0; square < raster->squareCount; square++) for (int part = 0; part < 4; part++) {
+        uint32_t seen = raster->squares[square].mask >> 4 * part & 15;
         int lane = square * 4 + part;
         if (!seen) continue;
-        size_t place = placeIn(plane, raster.squares[square].x + (part & 1), raster.squares[square].y + (part >> 1), raster.colors[which].layer);
+        size_t place = placeIn(plane, raster->squares[square].x + (part & 1), raster->squares[square].y + (part >> 1), raster->colors[which].layer);
         if (isPlain) {
             uint32_t *to = plane->bytes + place;
             if (seen == 15 && mask == 0xFFFFFFFF && plane->samples == 4) { to[0] = to[1] = to[2] = to[3] = bytes[lane]; continue; }
@@ -528,7 +532,7 @@ static void writeColors(int which) {
                     before = *to;
                     unpack(plane, before, under);
                     for (int channel = 0; channel < 4; channel++) own[channel] = own[channel] > 0 ? leastOf(own[channel], 1) : 0;
-                    blend(own, under, result);
+                    blend(raster, own, under, result);
                     made = (before & ~mask) | (packed(plane, result) & mask);
                     hasMade = 1;
                 }
@@ -536,38 +540,38 @@ static void writeColors(int which) {
                 continue;
             }
             Word *to = (Word *)plane->data + (place + (size_t)sample) * 4;
-            if (plane->store == StoreFloats && gl->blends) { for (int channel = 0; channel < 4; channel++) under[channel] = to[channel].f; blend(own, under, result); }
+            if (plane->store == StoreFloats && gl->blends) { for (int channel = 0; channel < 4; channel++) under[channel] = to[channel].f; blend(raster, own, under, result); }
             else for (int channel = 0; channel < 4; channel++) { Word word = parts[channel][lane]; result[channel] = word.f; if (plane->store == StoreWholes) { if (channel < plane->channels && gl->colorMask >> channel & 1) to[channel] = word; } }
             if (plane->store == StoreFloats) for (int channel = 0; channel < plane->channels; channel++) if (gl->colorMask >> channel & 1) to[channel].f = result[channel];
         }
     }
 }
 
-static void finishSquares(void) {
-    const Shader *shader = raster.shader;
-    Gl *gl = raster.gl;
-    if (!raster.squareCount) return;
+static void finishSquares(Raster *raster) {
+    const Shader *shader = raster->shader;
+    Gl *gl = raster->gl;
+    if (!raster->squareCount) return;
     // The lanes nobody needs do what the first ones do, not something with numbers from before.
-    for (int index = 0; index < raster.inputCount && raster.squareCount < SQUARES; index++) { Word *to = raster.registers[raster.inputs[index]]; for (int lane = raster.squareCount * 4; lane < LANES; lane++) to[lane] = to[lane & 3]; }
-    runShader(shader, raster.uniforms, raster.registers, lookIntoTexture, raster.bounds);
-    if (raster.isEarly) { // all that is left was looked at already
-        if (gl->query) for (int square = 0; square < raster.squareCount; square++) raster.passed += raster.squares[square].mask != 0;
-    } else for (int square = 0; square < raster.squareCount; square++) for (int part = 0; part < 4; part++) {
-        uint32_t *mask = &raster.squares[square].mask, own = *mask >> 4 * part & 15, seen = own;
+    for (int index = 0; index < raster->inputCount && raster->squareCount < SQUARES; index++) { Word *to = raster->registers[raster->inputs[index]]; for (int lane = raster->squareCount * 4; lane < LANES; lane++) to[lane] = to[lane & 3]; }
+    runShader(shader, raster->uniforms, raster->registers, lookIntoTexture, raster->bounds);
+    if (raster->isEarly) { // all that is left was looked at already
+        if (gl->query) for (int square = 0; square < raster->squareCount; square++) raster->passed += raster->squares[square].mask != 0;
+    } else for (int square = 0; square < raster->squareCount; square++) for (int part = 0; part < 4; part++) {
+        uint32_t *mask = &raster->squares[square].mask, own = *mask >> 4 * part & 15, seen = own;
         int lane = square * 4 + part;
         if (!own) continue;
-        if (shader->discarded >= 0 && raster.registers[shader->discarded][lane].u) seen = 0;
-        if (gl->fadesByAlpha && raster.samples == 4 && seen && raster.colorCount) { int from = raster.colors[0].registers[3]; float alpha = from >= 0 ? raster.registers[from][lane].f : 1; seen &= alpha >= 0.875f ? 15 : alpha >= 0.625f ? 7 : alpha >= 0.375f ? 5 : alpha >= 0.125f ? 1 : 0; }
-        if (seen && !raster.isEarly) {
+        if (shader->discarded >= 0 && raster->registers[shader->discarded][lane].u) seen = 0;
+        if (gl->fadesByAlpha && raster->samples == 4 && seen && raster->colorCount) { int from = raster->colors[0].registers[3]; float alpha = from >= 0 ? raster->registers[from][lane].f : 1; seen &= alpha >= 0.875f ? 15 : alpha >= 0.625f ? 7 : alpha >= 0.375f ? 5 : alpha >= 0.125f ? 1 : 0; }
+        if (seen && !raster->isEarly) {
             float depths[4];
-            for (int sample = 0; sample < raster.samples; sample++) depths[sample] = shader->depth >= 0 ? mostOf(0, leastOf(1, raster.registers[shader->depth][lane].f)) : raster.squares[square].depths[part][sample];
-            seen = testPixel(raster.squares[square].x + (part & 1), raster.squares[square].y + (part >> 1), seen, depths, raster.squares[square].isBack, 1);
+            for (int sample = 0; sample < raster->samples; sample++) depths[sample] = shader->depth >= 0 ? mostOf(0, leastOf(1, raster->registers[shader->depth][lane].f)) : raster->squares[square].depths[part][sample];
+            seen = testPixel(raster, raster->squares[square].x + (part & 1), raster->squares[square].y + (part >> 1), seen, depths, raster->squares[square].isBack, 1);
         }
         *mask = (*mask & ~(15u << 4 * part)) | seen << 4 * part;
-        if (seen) raster.passed++;
+        if (seen) raster->passed++;
     }
-    for (int which = 0; which < raster.colorCount; which++) writeColors(which);
-    raster.squareCount = 0;
+    for (int which = 0; which < raster->colorCount; which++) writeColors(raster, which);
+    raster->squareCount = 0;
 }
 
 // Of something whose values at three places are known.
@@ -577,9 +581,9 @@ static Slope slopeOf(const double x[3], const double y[3], double less, double o
 }
 
 // `last`: whose values count where they do not go over into each other. `point`: the middle and the size of one, or NULL.
-static void fillTriangle(const Corner *const corners[3], const Corner *last, const float *point) {
-    const Gl *gl = raster.gl;
-    const Shader *shader = raster.shader;
+static void fillTriangle(Raster *raster, const Corner *const corners[3], const Corner *last, const float *point) {
+    const Gl *gl = raster->gl;
+    const Shader *shader = raster->shader;
     double x[3], y[3], z[3], w[3];
     double halfWide = gl->viewport[2] / 2.0, halfHigh = gl->viewport[3] / 2.0, near = gl->depthRange[0], far = gl->depthRange[1];
     for (int index = 0; index < 3; index++) {
@@ -598,7 +602,7 @@ static void fillTriangle(const Corner *const corners[3], const Corner *last, con
     else if (gl->culls && (gl->culled == GL_FRONT_AND_BACK || (gl->culled == GL_BACK) == isBack)) return;
     if (area < 0) { order[1] = 2; order[2] = 1; }
     double less = 1 / area, left = fmin(x[0], fmin(x[1], x[2])), right = fmax(x[0], fmax(x[1], x[2])), low = fmin(y[0], fmin(y[1], y[2])), high = fmax(y[0], fmax(y[1], y[2]));
-    int fromY = low < raster.area[1] ? raster.area[1] : (int)low, toY = high > raster.area[3] ? raster.area[3] : (int)ceil(high), fromX = left < raster.area[0] ? raster.area[0] : (int)left, toX = right > raster.area[2] ? raster.area[2] : (int)ceil(right);
+    int fromY = low < raster->area[1] ? raster->area[1] : (int)low, toY = high > raster->area[3] ? raster->area[3] : (int)ceil(high), fromX = left < raster->area[0] ? raster->area[0] : (int)left, toX = right > raster->area[2] ? raster->area[2] : (int)ceil(right);
     if (fromY >= toY || fromX >= toX) return;
     Slope sides[3], depth = slopeOf(x, y, less, z[0], z[1], z[2]), nearness = slopeOf(x, y, less, w[0], w[1], w[2]), slopes[INPUTS];
     for (int side = 0; side < 3; side++) {
@@ -607,10 +611,10 @@ static void fillTriangle(const Corner *const corners[3], const Corner *last, con
         sides[side] = (Slope){ a, b, -(a * x[from] + b * y[from]) - (a > 0 || (a == 0 && b > 0) ? 0 : 1.0 / (1 << 20)) };       // what lies on a side belongs to one of two
     }
     if (gl->offsets && !point) depth.c += fmax(fabs(depth.a), fabs(depth.b)) * (double)gl->offsetFactor + (double)gl->offsetUnits / 8388608;
-    int count = raster.inputCount;
+    int count = raster->inputCount;
     const Word *lastValues = (const Word *)last->values;
-    for (int index = 0; index < count; index++) if (!raster.isFlat[index]) slopes[index] = slopeOf(x, y, less, corners[0]->values[index] * w[0], corners[1]->values[index] * w[1], corners[2]->values[index] * w[2]);
-    int samples = raster.samples, isUsual = samples == 4 && gl->tests && raster.depth && !gl->stencils && shader->depth < 0 && (gl->depthFunction == GL_LESS || gl->depthFunction == GL_LEQUAL);
+    for (int index = 0; index < count; index++) if (!raster->isFlat[index]) slopes[index] = slopeOf(x, y, less, corners[0]->values[index] * w[0], corners[1]->values[index] * w[1], corners[2]->values[index] * w[2]);
+    int samples = raster->samples, isUsual = samples == 4 && gl->tests && raster->depth && !gl->stencils && shader->depth < 0 && (gl->depthFunction == GL_LESS || gl->depthFunction == GL_LEQUAL);
     float deeper[16];               // than at the corner of a square, at each of its samples
     for (int sample = 0; sample < 16; sample++) deeper[sample] = (float)(depth.a * ((sample >> 2 & 1) + (samples == 4 ? samplePlaces[sample & 3][0] : 0.5)) + depth.b * ((sample >> 3) + (samples == 4 ? samplePlaces[sample & 3][1] : 0.5)));
     uint32_t whole = samples == 4 ? 0xFFFF : 0x1111;
@@ -635,52 +639,52 @@ static void fillTriangle(const Corner *const corners[3], const Corner *last, con
                 }
                 if (!mask) break;
             }
-            if (column < raster.area[0]) mask &= 0xF0F0;
-            if (column + 1 >= raster.area[2]) mask &= 0x0F0F;
-            if (row < raster.area[1]) mask &= 0xFF00;
-            if (row + 1 >= raster.area[3]) mask &= 0x00FF;
+            if (column < raster->area[0]) mask &= 0xF0F0;
+            if (column + 1 >= raster->area[2]) mask &= 0x0F0F;
+            if (row < raster->area[1]) mask &= 0xFF00;
+            if (row + 1 >= raster->area[3]) mask &= 0x00FF;
             if (!mask) continue;
-            float (*depths)[4] = raster.squares[raster.squareCount].depths;
+            float (*depths)[4] = raster->squares[raster->squareCount].depths;
             float corner = (float)(depth.a * column + depth.b * row + depth.c), *flat = &depths[0][0];
             for (int sample = 0; sample < 16; sample++) { float value = corner + deeper[sample]; value = value < 0 ? 0 : value; flat[sample] = value > 1 ? 1 : value; }
-            if (isUsual && mask == 0xFFFF) mask = testSquare(column, row, flat, raster.isEarly && gl->writesDepth);
+            if (isUsual && mask == 0xFFFF) mask = testSquare(raster, column, row, flat, raster->isEarly && gl->writesDepth);
             else for (int part = 0; part < 4; part++) {
                 uint32_t own = mask >> 4 * part & 15;
                 if (!own) continue;
                 // What a program may still leave out or move is only looked at here.
-                uint32_t seen = raster.isEarly || (shader->depth < 0 && !gl->stencils) ? testPixel(column + (part & 1), row + (part >> 1), own, depths[part], isBack, raster.isEarly) : own;
+                uint32_t seen = raster->isEarly || (shader->depth < 0 && !gl->stencils) ? testPixel(raster, column + (part & 1), row + (part >> 1), own, depths[part], isBack, raster->isEarly) : own;
                 mask = (mask & ~(15u << 4 * part)) | seen << 4 * part;
             }
             if (!mask) continue;
-            int square = raster.squareCount, lane = square * 4;
-            raster.squares[square].x = column; raster.squares[square].y = row; raster.squares[square].isBack = isBack; raster.squares[square].mask = mask;
+            int square = raster->squareCount, lane = square * 4;
+            raster->squares[square].x = column; raster->squares[square].y = row; raster->squares[square].isBack = isBack; raster->squares[square].mask = mask;
             float distance[4], over[4];
             for (int part = 0; part < 4; part++) { over[part] = (float)(nearness.a * (column + (part & 1) + 0.5) + nearness.b * (row + (part >> 1) + 0.5) + nearness.c); distance[part] = 1 / over[part]; }
             for (int index = 0; index < count; index++) {
-                Word *to = raster.registers[raster.inputs[index]] + lane;
-                if (raster.isFlat[index]) { for (int part = 0; part < 4; part++) to[part] = lastValues[index]; continue; }
+                Word *to = raster->registers[raster->inputs[index]] + lane;
+                if (raster->isFlat[index]) { for (int part = 0; part < 4; part++) to[part] = lastValues[index]; continue; }
                 const Slope *one = &slopes[index];
                 float value = (float)(one->a * (column + 0.5) + one->b * (row + 0.5) + one->c), across = (float)one->a, up = (float)one->b;
                 to[0].f = value * distance[0]; to[1].f = (value + across) * distance[1]; to[2].f = (value + up) * distance[2]; to[3].f = (value + across + up) * distance[3];
             }
             for (int part = 0; part < 4; part++) {
                 double middleX = column + (part & 1) + 0.5, middleY = row + (part >> 1) + 0.5;
-                if (shader->fragPlace[0] >= 0) raster.registers[shader->fragPlace[0]][lane + part].f = (float)middleX;
-                if (shader->fragPlace[1] >= 0) raster.registers[shader->fragPlace[1]][lane + part].f = (float)middleY;
-                if (shader->fragPlace[2] >= 0) raster.registers[shader->fragPlace[2]][lane + part].f = (float)(depth.a * middleX + depth.b * middleY + depth.c);
-                if (shader->fragPlace[3] >= 0) raster.registers[shader->fragPlace[3]][lane + part].f = over[part];
-                if (shader->isFront >= 0) raster.registers[shader->isFront][lane + part].u = isBack ? 0 : 0xFFFFFFFF;
-                if (shader->pointPlace[0] >= 0) raster.registers[shader->pointPlace[0]][lane + part].f = point ? (float)((middleX - point[0]) / point[2] + 0.5) : 0;
-                if (shader->pointPlace[1] >= 0) raster.registers[shader->pointPlace[1]][lane + part].f = point ? (float)(0.5 - (middleY - point[1]) / point[2]) : 0;
+                if (shader->fragPlace[0] >= 0) raster->registers[shader->fragPlace[0]][lane + part].f = (float)middleX;
+                if (shader->fragPlace[1] >= 0) raster->registers[shader->fragPlace[1]][lane + part].f = (float)middleY;
+                if (shader->fragPlace[2] >= 0) raster->registers[shader->fragPlace[2]][lane + part].f = (float)(depth.a * middleX + depth.b * middleY + depth.c);
+                if (shader->fragPlace[3] >= 0) raster->registers[shader->fragPlace[3]][lane + part].f = over[part];
+                if (shader->isFront >= 0) raster->registers[shader->isFront][lane + part].u = isBack ? 0 : 0xFFFFFFFF;
+                if (shader->pointPlace[0] >= 0) raster->registers[shader->pointPlace[0]][lane + part].f = point ? (float)((middleX - point[0]) / point[2] + 0.5) : 0;
+                if (shader->pointPlace[1] >= 0) raster->registers[shader->pointPlace[1]][lane + part].f = point ? (float)(0.5 - (middleY - point[1]) / point[2]) : 0;
             }
-            if (++raster.squareCount == SQUARES) finishSquares();
+            if (++raster->squareCount == SQUARES) finishSquares(raster);
         }
     }
 }
 
 // MARK: - Corners
 
-static size_t cornerSize(void) { return sizeof(Corner) + (size_t)raster.inputCount * sizeof(float); }
+static size_t cornerSize(const Raster *raster) { return sizeof(Corner) + (size_t)raster->inputCount * sizeof(float); }
 
 static float reachFor(int viewport) { return viewport > 0 && viewport < 16384 ? 16384.0f / (float)viewport : 1; }
 
@@ -691,10 +695,10 @@ static float insideOf(const Corner *corner, int side, float reach) {
     return side & 1 ? most - value : most + value;
 }
 
-static void drawTriangle(const Corner *a, const Corner *b, const Corner *c, const Corner *last, const float *point) {
+static void drawTriangle(Raster *raster, const Corner *a, const Corner *b, const Corner *c, const Corner *last, const float *point) {
     const Corner *corners[3] = { a, b, c };
     unsigned all = 0, common = 63;
-    float reach[2] = { reachFor(raster.gl->viewport[2]), reachFor(raster.gl->viewport[3]) };
+    float reach[2] = { reachFor(raster->gl->viewport[2]), reachFor(raster->gl->viewport[3]) };
     for (int index = 0; index < 3; index++) {
         unsigned out = 0, outside = 0;
         for (int side = 0; side < 6; side++) { float own = insideOf(corners[index], side, side < 4 ? reach[side >> 1] : 1); if (!(own >= 0)) out |= 1u << side; if (!(insideOf(corners[index], side, 1) >= 0)) outside |= 1u << side; }
@@ -702,9 +706,8 @@ static void drawTriangle(const Corner *a, const Corner *b, const Corner *c, cons
         common &= outside;
     }
     if (common) return;
-    if (!all) { fillTriangle(corners, last, point); return; }
+    if (!all) { fillTriangle(raster, corners, last, point); return; }
     // Cuts off what is outside, one side after another.
-    static _Alignas(16) char memory[CORNERS * (sizeof(Corner) + INPUTS * sizeof(float))];
     const Corner *list[16] = { a, b, c }, *next[16];
     int count = 3, made = 0;
     for (int side = 0; side < 6 && count >= 3; side++) {
@@ -716,41 +719,39 @@ static void drawTriangle(const Corner *a, const Corner *b, const Corner *c, cons
             float own = insideOf(one, side, way), far = insideOf(other, side, way);
             if (own >= 0 && kept < 15) next[kept++] = one;
             if ((own >= 0) == (far >= 0) || made == CORNERS || kept >= 15) continue;
-            Corner *between = (Corner *)(void *)(memory + (size_t)made++ * cornerSize());
+            Corner *between = (Corner *)(void *)(raster->cut + (size_t)made++ * cornerSize(raster));
             float share = own / (own - far);
             for (int axis = 0; axis < 4; axis++) between->place[axis] = one->place[axis] + share * (other->place[axis] - one->place[axis]);
-            for (int index_ = 0; index_ < raster.inputCount; index_++) between->values[index_] = raster.isFlat[index_] ? one->values[index_] : one->values[index_] + share * (other->values[index_] - one->values[index_]);
+            for (int index_ = 0; index_ < raster->inputCount; index_++) between->values[index_] = raster->isFlat[index_] ? one->values[index_] : one->values[index_] + share * (other->values[index_] - one->values[index_]);
             next[kept++] = between;
         }
         memcpy(list, next, sizeof list);
         count = kept;
     }
-    for (int index = 1; index + 1 < count; index++) fillTriangle((const Corner *[]){ list[0], list[index], list[index + 1] }, last, point);
+    for (int index = 1; index + 1 < count; index++) fillTriangle(raster, (const Corner *[]){ list[0], list[index], list[index + 1] }, last, point);
 }
 
-static _Alignas(16) char flatMemory[4 * (sizeof(Corner) + INPUTS * sizeof(float))];
-static Corner *flatCorner(int number, const Corner *like, float x, float y) { // moved by so many pixels
-    Corner *corner = (Corner *)(void *)(flatMemory + (size_t)number * cornerSize());
-    memcpy(corner, like, cornerSize());
-    corner->place[0] += x * 2 / (float)raster.gl->viewport[2] * like->place[3];
-    corner->place[1] += y * 2 / (float)raster.gl->viewport[3] * like->place[3];
+static Corner *flatCorner(Raster *raster, int number, const Corner *like, float x, float y) { // moved by so many pixels
+    Corner *corner = (Corner *)(void *)(raster->flat + (size_t)number * cornerSize(raster));
+    memcpy(corner, like, cornerSize(raster));
+    corner->place[0] += x * 2 / (float)raster->gl->viewport[2] * like->place[3];
+    corner->place[1] += y * 2 / (float)raster->gl->viewport[3] * like->place[3];
     return corner;
 }
 
-static void drawPoint(const Corner *corner) {
-    const Gl *gl = raster.gl;
+static void drawPoint(Raster *raster, const Corner *corner) {
+    const Gl *gl = raster->gl;
     float w = corner->place[3], half = leastOf(corner->size, 1024) / 2;
     if (!(w > 0) || !(half > 0)) return;
     for (int axis = 0; axis < 3; axis++) if (corner->place[axis] < -w || corner->place[axis] > w) return;
     float point[3] = { (corner->place[0] / w + 1) / 2 * (float)gl->viewport[2] + (float)gl->viewport[0], (corner->place[1] / w + 1) / 2 * (float)gl->viewport[3] + (float)gl->viewport[1], half * 2 };
-    const Corner *a = flatCorner(0, corner, -half, -half), *b = flatCorner(1, corner, half, -half), *c = flatCorner(2, corner, half, half), *d = flatCorner(3, corner, -half, half);
-    drawTriangle(a, b, c, corner, point);
-    drawTriangle(a, c, d, corner, point);
+    const Corner *a = flatCorner(raster, 0, corner, -half, -half), *b = flatCorner(raster, 1, corner, half, -half), *c = flatCorner(raster, 2, corner, half, half), *d = flatCorner(raster, 3, corner, -half, half);
+    drawTriangle(raster, a, b, c, corner, point);
+    drawTriangle(raster, a, c, d, corner, point);
 }
 
-static void drawLine(const Corner *one, const Corner *other) {
-    const Gl *gl = raster.gl;
-    static _Alignas(16) char ends[2][sizeof(Corner) + INPUTS * sizeof(float)];
+static void drawLine(Raster *raster, const Corner *one, const Corner *other) {
+    const Gl *gl = raster->gl;
     const Corner *both[2] = { one, other };
     // The part in front of the view; the rest is left out with its pixels.
     for (int end = 0; end < 2; end++) for (int side = 4; side < 6; side++) {
@@ -758,19 +759,19 @@ static void drawLine(const Corner *one, const Corner *other) {
         float a = insideOf(own, side, 1), b = insideOf(far, side, 1);
         if (a >= 0) continue;
         if (b < 0) return;
-        Corner *cut = (Corner *)(void *)ends[end];
+        Corner *cut = (Corner *)(void *)raster->ends[end];
         float share = a / (a - b);
         for (int axis = 0; axis < 4; axis++) cut->place[axis] = own->place[axis] + share * (far->place[axis] - own->place[axis]);
-        for (int index = 0; index < raster.inputCount; index++) cut->values[index] = own->values[index] + share * (far->values[index] - own->values[index]);
+        for (int index = 0; index < raster->inputCount; index++) cut->values[index] = own->values[index] + share * (far->values[index] - own->values[index]);
         both[end] = cut;
     }
     if (!(both[0]->place[3] > 0) || !(both[1]->place[3] > 0)) return;
     float across = (both[1]->place[0] / both[1]->place[3] - both[0]->place[0] / both[0]->place[3]) * (float)gl->viewport[2], up = (both[1]->place[1] / both[1]->place[3] - both[0]->place[1] / both[0]->place[3]) * (float)gl->viewport[3];
     double length = sqrt((double)across * across + (double)up * up);
     float half = mostOf(1, gl->lineWidth) / 2, x = length > 0 ? (float)(-up / length) * half : half, y = length > 0 ? (float)(across / length) * half : 0, point[3] = { 0, 0, 1 };
-    const Corner *a = flatCorner(0, both[0], -x, -y), *b = flatCorner(1, both[1], -x, -y), *c = flatCorner(2, both[1], x, y), *d = flatCorner(3, both[0], x, y);
-    drawTriangle(a, b, c, other, point);
-    drawTriangle(a, c, d, other, point);
+    const Corner *a = flatCorner(raster, 0, both[0], -x, -y), *b = flatCorner(raster, 1, both[1], -x, -y), *c = flatCorner(raster, 2, both[1], x, y), *d = flatCorner(raster, 3, both[0], x, y);
+    drawTriangle(raster, a, b, c, other, point);
+    drawTriangle(raster, a, c, d, other, point);
 }
 
 // MARK: - From buffers
@@ -834,11 +835,10 @@ Bound *boundsFor(const Gl *gl, const GlProgram *program, int side) {
 }
 
 // Calculates the corners with these numbers.
-static void shadeCorners(const uint32_t *numbers, int count, int copy, const int *outputs, char *corners, Bound *bounds) {
-    const Gl *gl = raster.gl;
-    const GlProgram *program = raster.program;
+static void shadeCorners(const Raster *raster, Word (*registers)[LANES], const uint32_t *numbers, int count, int copy, const int *outputs, char *corners, Bound *bounds) {
+    const Gl *gl = raster->gl;
+    const GlProgram *program = raster->program;
     const Shader *shader = program->shaders[0];
-    Word (*registers)[LANES] = program->registers[0];
     for (int start = 0; start < count; start += LANES) {
         int lanes = count - start < LANES ? count - start : LANES;
         for (int index = 0; index < program->inputCount; index++) {
@@ -862,52 +862,52 @@ static void shadeCorners(const uint32_t *numbers, int count, int copy, const int
         }
         runShader(shader, program->uniforms[0], registers, lookIntoTexture, bounds);
         for (int lane = 0; lane < lanes; lane++) {
-            Corner *corner = (Corner *)(void *)(corners + (size_t)(start + lane) * cornerSize());
+            Corner *corner = (Corner *)(void *)(corners + (size_t)(start + lane) * cornerSize(raster));
             for (int axis = 0; axis < 4; axis++) corner->place[axis] = shader->place[axis] >= 0 ? registers[shader->place[axis]][lane].f : 0;
             corner->size = shader->pointSize >= 0 ? registers[shader->pointSize][lane].f : 1;
-            for (int index = 0; index < raster.inputCount; index++) { Word value = { .u = 0 }; if (outputs[index] >= 0) value = registers[outputs[index]][lane]; memcpy(&corner->values[index], &value, 4); }
+            for (int index = 0; index < raster->inputCount; index++) { Word value = { .u = 0 }; if (outputs[index] >= 0) value = registers[outputs[index]][lane]; memcpy(&corner->values[index], &value, 4); }
         }
     }
 }
 
-static int prepareRaster(Gl *gl, int *outputs) { // 0: there is nothing to be seen
+static int prepareRaster(Raster *raster, Gl *gl, int *outputs) { // 0: there is nothing to be seen
     GlProgram *program = gl->program;
     const Shader *shader = program->shaders[1];
-    memset(&raster, 0, sizeof raster);
-    raster.gl = gl;
-    raster.program = program;
-    raster.shader = shader;
-    raster.registers = program->registers[1];
-    raster.uniforms = program->uniforms[1];
+    memset(raster, 0, sizeof *raster);
+    raster->gl = gl;
+    raster->program = program;
+    raster->shader = shader;
+    raster->registers = program->registers[1];
+    raster->uniforms = program->uniforms[1];
     for (int index = 0; index < shader->inputWords; index++) if (shader->inputRegisters[index] >= 0) {
-        if (raster.inputCount == INPUTS) { glFail(gl, GL_INVALID_OPERATION); return 0; }
+        if (raster->inputCount == INPUTS) { glFail(gl, GL_INVALID_OPERATION); return 0; }
         int source = program->sources[index];
-        outputs[raster.inputCount] = source >= 0 ? program->shaders[0]->outputRegisters[source] : -1;
-        raster.isFlat[raster.inputCount] = program->isFlat[index];
-        raster.inputs[raster.inputCount++] = shader->inputRegisters[index];
+        outputs[raster->inputCount] = source >= 0 ? program->shaders[0]->outputRegisters[source] : -1;
+        raster->isFlat[raster->inputCount] = program->isFlat[index];
+        raster->inputs[raster->inputCount++] = shader->inputRegisters[index];
     }
     int width = 0, height = 0;
     Plane *plane;
     int layer;
-    raster.samples = 0;
+    raster->samples = 0;
     for (int which = 0; which < COLORS; which++) {
         if (!drawnPlane(gl, which, &plane, &layer)) continue;
-        width = plane->width; height = plane->height; raster.samples = plane->samples;
+        width = plane->width; height = plane->height; raster->samples = plane->samples;
         if (which * 4 >= shader->outputWords || !gl->colorMask) continue;
-        raster.colors[raster.colorCount].plane = plane;
-        raster.colors[raster.colorCount].layer = layer;
-        for (int channel = 0; channel < 4; channel++) raster.colors[raster.colorCount].registers[channel] = shader->outputRegisters[which * 4 + channel];
-        raster.colorCount++;
+        raster->colors[raster->colorCount].plane = plane;
+        raster->colors[raster->colorCount].layer = layer;
+        for (int channel = 0; channel < 4; channel++) raster->colors[raster->colorCount].registers[channel] = shader->outputRegisters[which * 4 + channel];
+        raster->colorCount++;
     }
-    if (drawnPlane(gl, -1, &plane, &layer)) { raster.depth = plane; raster.depthLayer = layer; width = plane->width; height = plane->height; if (!raster.samples) raster.samples = plane->samples; }
-    if (drawnPlane(gl, -2, &plane, &layer)) { raster.stencil = plane; raster.stencilLayer = layer; width = plane->width; height = plane->height; if (!raster.samples) raster.samples = plane->samples; }
+    if (drawnPlane(gl, -1, &plane, &layer)) { raster->depth = plane; raster->depthLayer = layer; width = plane->width; height = plane->height; if (!raster->samples) raster->samples = plane->samples; }
+    if (drawnPlane(gl, -2, &plane, &layer)) { raster->stencil = plane; raster->stencilLayer = layer; width = plane->width; height = plane->height; if (!raster->samples) raster->samples = plane->samples; }
     // All of them have as many samples; if not, the least there are.
-    if (raster.depth && raster.depth->samples != raster.samples) { if (raster.samples > 1 || raster.colorCount) { glFail(gl, GL_INVALID_FRAMEBUFFER_OPERATION); return 0; } }
-    raster.isEarly = shader->discarded < 0 && shader->depth < 0 && !gl->fadesByAlpha;
-    raster.area[2] = width; raster.area[3] = height;
-    limitTo(raster.area, gl->viewport);
-    if (gl->cuts) limitTo(raster.area, gl->scissor);
-    return raster.samples > 0 && raster.area[0] < raster.area[2] && raster.area[1] < raster.area[3];
+    if (raster->depth && raster->depth->samples != raster->samples) { if (raster->samples > 1 || raster->colorCount) { glFail(gl, GL_INVALID_FRAMEBUFFER_OPERATION); return 0; } }
+    raster->isEarly = shader->discarded < 0 && shader->depth < 0 && !gl->fadesByAlpha;
+    raster->area[2] = width; raster->area[3] = height;
+    limitTo(raster->area, gl->viewport);
+    if (gl->cuts) limitTo(raster->area, gl->scissor);
+    return raster->samples > 0 && raster->area[0] < raster->area[2] && raster->area[1] < raster->area[3];
 }
 
 #define NUMBERS_MOST (1u << 24)
@@ -945,14 +945,15 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
         }
     }
     if (!count || !copies) return 1;
-    memset(&raster, 0, sizeof raster);
-    raster.gl = gl;
-    raster.program = program;
-    raster.inputCount = words;
+    Raster own, *raster = &own;
+    memset(raster, 0, sizeof *raster);
+    raster->gl = gl;
+    raster->program = program;
+    raster->inputCount = words;
     loadBlocks(gl, program);
     Bound *bounds = boundsFor(gl, program, 0);
     uint32_t *numbers = malloc(CAPTURED_TOGETHER * sizeof *numbers);
-    char *corners = malloc(CAPTURED_TOGETHER * cornerSize());
+    char *corners = malloc(CAPTURED_TOGETHER * cornerSize(raster));
     int isDone = bounds && numbers && corners;
     if (isDone) {
         for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, 0);
@@ -962,11 +963,11 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
         for (int copy = 0; copy < copies; copy++) for (int from = 0; from < count; from += CAPTURED_TOGETHER) {
             int some = count - from < CAPTURED_TOGETHER ? count - from : CAPTURED_TOGETHER, start = 0;
             for (int index = 0; index < some; index++) numbers[index] = (uint32_t)(first + from + index);
-            shadeCorners(numbers, some, copy, outputs, corners, bounds);
+            shadeCorners(raster, program->registers[0], numbers, some, copy, outputs, corners, bounds);
             for (int part = 0; part < parts; start += wide[part++]) {
                 size_t bytes = (size_t)wide[part] * 4;
                 uint8_t *to = transform->parts[part].buffer->bytes + transform->parts[part].offset + transform->cornerCount * bytes;
-                for (int index = 0; index < some; index++) memcpy(to + (size_t)index * bytes, ((const Corner *)(const void *)(corners + (size_t)index * cornerSize()))->values + start, bytes);
+                for (int index = 0; index < some; index++) memcpy(to + (size_t)index * bytes, ((const Corner *)(const void *)(corners + (size_t)index * cornerSize(raster)))->values + start, bytes);
             }
             transform->cornerCount += (size_t)some;
         }
@@ -987,8 +988,124 @@ static int usesLargest(const Gl *gl, int elementType, int count, size_t offset) 
     return 0;
 }
 
+// A part of what is drawn: some copies, whose corners are calculated and then drawn, both by several threads if that is worth it.
+typedef struct {
+    int mode, count, cornerCount, firstCopy, copies;
+    const uint32_t *order, *numbers;
+    const int *outputs;
+    char *corners;
+    Bound *bounds;                          // of the corners
+    Raster *rasters[WORKERS_MOST];          // of each thread; the first one's is always there
+    Word (*registers[WORKERS_MOST])[LANES]; // for corners, likewise
+    void *memory[WORKERS_MOST];
+    int low, high, bandCount;
+} Batch;
+
+#define CORNERS_TOGETHER 16384              // of several copies
+#define CORNERS_OF_PART 256
+#define PIXELS_WORTH 4096                   // from so many on it is worth it to wake others
+
+static void shadePart(void *context, int part, int worker) {
+    const Batch *batch = context;
+    size_t size = cornerSize(batch->rasters[0]);
+    int end = (part + 1) * CORNERS_OF_PART, all = batch->cornerCount * batch->copies;
+    if (end > all) end = all;
+    for (int from = part * CORNERS_OF_PART, some; from < end; from += some) {
+        int start = from % batch->cornerCount;
+        some = batch->cornerCount - start < end - from ? batch->cornerCount - start : end - from;
+        shadeCorners(batch->rasters[0], batch->registers[worker], batch->numbers + start, some, batch->firstCopy + from / batch->cornerCount, batch->outputs, batch->corners + (size_t)from * size, batch->bounds);
+    }
+}
+
+static void drawBand(void *context, int band, int worker) {
+    const Batch *batch = context;
+    Raster *raster = batch->rasters[worker];
+    int mode = batch->mode, count = batch->count, area[2] = { raster->area[1], raster->area[3] };
+    const uint32_t *order = batch->order;
+    size_t size = cornerSize(raster);
+    if (batch->bandCount > 1) {           // squares of two rows stay together
+        int rows = batch->high - batch->low, from = (batch->low + (int)((int64_t)rows * band / batch->bandCount)) & ~1, to = (batch->low + (int)((int64_t)rows * (band + 1) / batch->bandCount)) & ~1;
+        if (band && from > area[0]) raster->area[1] = from;
+        if (band < batch->bandCount - 1 && to < area[1]) raster->area[3] = to;
+    }
+    for (int copy = 0; copy < batch->copies; copy++) {
+        const char *corners = batch->corners + (size_t)copy * (size_t)batch->cornerCount * size;
+        #define CORNER(index) ((const Corner *)(const void *)(corners + (size_t)order[index] * size))
+        for (int from = 0, to; from < count; from = to + 1) { // each part between breaks
+            for (to = from; to < count && order[to] != BREAK; to++) {}
+            int length = to - from;
+            switch (mode) {
+            case GL_POINTS: for (int index = 0; index < length; index++) drawPoint(raster, CORNER(from + index)); break;
+            case GL_LINES: for (int index = 0; index + 1 < length; index += 2) drawLine(raster, CORNER(from + index), CORNER(from + index + 1)); break;
+            case GL_LINE_STRIP: case GL_LINE_LOOP: for (int index = 0; index + 1 < length; index++) drawLine(raster, CORNER(from + index), CORNER(from + index + 1)); if (mode == GL_LINE_LOOP && length > 2) drawLine(raster, CORNER(to - 1), CORNER(from)); break;
+            case GL_TRIANGLES: for (int index = 0; index + 2 < length; index += 3) drawTriangle(raster, CORNER(from + index), CORNER(from + index + 1), CORNER(from + index + 2), CORNER(from + index + 2), NULL); break;
+            case GL_TRIANGLE_STRIP: for (int index = 0; index + 2 < length; index++) drawTriangle(raster, CORNER(from + index + (index & 1)), CORNER(from + index + 1 - (index & 1)), CORNER(from + index + 2), CORNER(from + index + 2), NULL); break;
+            default: for (int index = 1; index + 1 < length; index++) drawTriangle(raster, CORNER(from), CORNER(from + index), CORNER(from + index + 1), CORNER(from + index + 1), NULL); break;
+            }
+        }
+    }
+    finishSquares(raster);
+    raster->area[1] = area[0]; raster->area[3] = area[1];
+}
+
+// In how many bands: 1 if it is not worth more. They are only as high as what is drawn.
+static int bandsFor(Batch *batch, int workers) {
+    const Raster *raster = batch->rasters[0];
+    const int *view = raster->gl->viewport;
+    int area[4] = { raster->area[0], raster->area[1], raster->area[2], raster->area[3] };
+    float left = 1e9f, right = -1e9f, low = 1e9f, high = -1e9f, more = batch->mode == GL_POINTS ? 1 : batch->mode < GL_TRIANGLES ? raster->gl->lineWidth + 1 : 1;
+    if (workers == 1) return 1;
+    size_t size = cornerSize(raster);
+    for (int index = 0; index < batch->cornerCount * batch->copies; index++) {
+        const Corner *corner = (const Corner *)(const void *)(batch->corners + (size_t)index * size);
+        float w = corner->place[3], x = (corner->place[0] / w + 1) / 2 * (float)view[2] + (float)view[0], y = (corner->place[1] / w + 1) / 2 * (float)view[3] + (float)view[1], room = batch->mode == GL_POINTS ? more + corner->size : more;
+        if (!(w > 1e-6f) || !(x > -1e6f && x < 1e6f && y > -1e6f && y < 1e6f && room < 1e6f)) { left = low = -1e6f; right = high = 1e6f; break; }      // behind the view: it may be anywhere
+        left = leastOf(left, x - room); right = mostOf(right, x + room); low = leastOf(low, y - room); high = mostOf(high, y + room);
+    }
+    if (left > (float)area[0]) area[0] = (int)left;
+    if (low > (float)area[1]) area[1] = (int)low;
+    if (right < (float)area[2]) area[2] = (int)right + 1;
+    if (high < (float)area[3]) area[3] = (int)high + 1;
+    if (area[0] >= area[2] || area[1] >= area[3] || (int64_t)(area[2] - area[0]) * (area[3] - area[1]) < PIXELS_WORTH) return 1;
+    int rows = area[3] - area[1], bands = 2 * workers;
+    batch->low = area[1]; batch->high = area[3];
+    return rows / 4 < bands ? rows / 4 < 1 ? 1 : rows / 4 : bands;
+}
+
+// What each of these threads has for itself; how many got it.
+static int prepareWorkers(Batch *batch, int workers) {
+    const GlProgram *program = batch->rasters[0]->program;
+    size_t sizes[2] = { (size_t)program->shaders[0]->registerCount * sizeof(Word[LANES]), (size_t)program->shaders[1]->registerCount * sizeof(Word[LANES]) };
+    for (int worker = 1; worker < workers; worker++) {
+        if (batch->memory[worker]) continue;
+        char *memory = malloc(64 + sizes[0] + sizes[1] + sizeof(Raster));
+        if (!memory) return worker;
+        batch->memory[worker] = memory;
+        memory = (char *)(((uintptr_t)memory + 63) & ~(uintptr_t)63);
+        batch->registers[worker] = (Word (*)[LANES])(void *)memory;
+        memcpy(memory, program->registers[0], sizes[0]);
+        memory += sizes[0];
+        memcpy(memory, program->registers[1], sizes[1]);
+        batch->rasters[worker] = (Raster *)(void *)(memory + sizes[1]);
+        *batch->rasters[worker] = *batch->rasters[0];
+        batch->rasters[worker]->registers = (Word (*)[LANES])(void *)memory;
+        batch->rasters[worker]->passed = 0;
+    }
+    return workers;
+}
+
+static void drawCopies(Batch *batch) {
+    int all = batch->cornerCount * batch->copies, parts = (all + CORNERS_OF_PART - 1) / CORNERS_OF_PART, workers = workerCount();
+    if (workers > 1 && parts > 1 && prepareWorkers(batch, workers) < workers) workers = 1;
+    if (workers > 1) doTogether(shadePart, batch, parts); else for (int part = 0; part < parts; part++) shadePart(batch, part, 0);
+    batch->bandCount = bandsFor(batch, workers);
+    if (batch->bandCount > 1 && prepareWorkers(batch, workers) < workers) batch->bandCount = 1;
+    if (batch->bandCount > 1) doTogether(drawBand, batch, batch->bandCount); else drawBand(batch, 0, 0);
+}
+
 void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies) {
     GlProgram *program = gl->program;
+    Raster own, *raster = &own;
     int outputs[INPUTS], size = elementType ? sizeOfType(elementType) : 0;
     const GlBuffer *elements = gl->arrays->elements;
     if (mode < 0 || mode > GL_TRIANGLE_FAN || (elementType && elementType != GL_UNSIGNED_BYTE && elementType != GL_UNSIGNED_SHORT && elementType != GL_UNSIGNED_INT)) { glFail(gl, GL_INVALID_ENUM); return; }
@@ -1000,17 +1117,17 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
     if (gl->transform->isActive && !gl->transform->isPaused && !captureCorners(gl, mode, first, count, elementType != 0, copies)) return;
     if (!count || !copies || gl->isDropped) return;
     emptyShown(gl);
-    if (!prepareRaster(gl, outputs)) return;
+    if (!prepareRaster(raster, gl, outputs)) return;
     if (!gl->drawn) gl->isChanged = 1;
     Bound *bounds[2] = { NULL, NULL };
     loadBlocks(gl, program);
     for (int side = 0; side < 2; side++) { bounds[side] = boundsFor(gl, program, side); if (!bounds[side]) { free(bounds[0]); glFail(gl, GL_OUT_OF_MEMORY); return; } prepareShader(program->shaders[side], program->uniforms[side], program->same[side], program->registers[side]); }
-    if (!usesLargest(gl, elementType, count, offset) && drawOnCard(gl, mode, first, count, elementType, offset, copies, raster.area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
+    if (!usesLargest(gl, elementType, count, offset) && drawOnCard(gl, mode, first, count, elementType, offset, copies, raster->area, bounds)) { free(bounds[0]); free(bounds[1]); return; }
     useAttributesHere(gl, program);
     if (elementType) useBufferHere(gl->arrays->elements, 0);
-    for (int which = 0; which < raster.colorCount; which++) useHere(raster.colors[which].plane, 1);
-    if (raster.depth) useHere(raster.depth, 1);
-    if (raster.stencil) useHere(raster.stencil, 1);
+    for (int which = 0; which < raster->colorCount; which++) useHere(raster->colors[which].plane, 1);
+    if (raster->depth) useHere(raster->depth, 1);
+    if (raster->stencil) useHere(raster->stencil, 1);
     for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side]->textureCount; index++) if (bounds[side][index].isReady) useTextureHere((GlTexture *)bounds[side][index].texture, 0);
     // Every corner is only calculated once, whichever triangles share it.
     uint32_t *order = malloc((size_t)count * sizeof *order), *numbers = NULL, least = 0xFFFFFFFF, most = 0;
@@ -1045,27 +1162,20 @@ void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offs
         for (int index = 0; index < count; index++) { numbers[index] = (uint32_t)(first + index); order[index] = (uint32_t)index; }
         cornerCount = count;
     }
-    corners = malloc((size_t)cornerCount * cornerSize());
+    if (!cornerCount) goto end;
+    int together = cornerCount < CORNERS_TOGETHER ? CORNERS_TOGETHER / cornerCount : 1;
+    if (together > copies) together = copies;
+    corners = malloc((size_t)cornerCount * (size_t)together * cornerSize(raster));
     if (!corners) goto noMemory;
-    raster.bounds = bounds[1];
-    #define CORNER(index) ((const Corner *)(const void *)(corners + (size_t)order[index] * cornerSize()))
-    for (int copy = 0; copy < copies; copy++) {
-        shadeCorners(numbers, cornerCount, copy, outputs, corners, bounds[0]);
-        for (int from = 0, to; from < count; from = to + 1) { // each part between breaks
-            for (to = from; to < count && order[to] != BREAK; to++) {}
-            int length = to - from;
-            switch (mode) {
-            case GL_POINTS: for (int index = 0; index < length; index++) drawPoint(CORNER(from + index)); break;
-            case GL_LINES: for (int index = 0; index + 1 < length; index += 2) drawLine(CORNER(from + index), CORNER(from + index + 1)); break;
-            case GL_LINE_STRIP: case GL_LINE_LOOP: for (int index = 0; index + 1 < length; index++) drawLine(CORNER(from + index), CORNER(from + index + 1)); if (mode == GL_LINE_LOOP && length > 2) drawLine(CORNER(to - 1), CORNER(from)); break;
-            case GL_TRIANGLES: for (int index = 0; index + 2 < length; index += 3) drawTriangle(CORNER(from + index), CORNER(from + index + 1), CORNER(from + index + 2), CORNER(from + index + 2), NULL); break;
-            case GL_TRIANGLE_STRIP: for (int index = 0; index + 2 < length; index++) drawTriangle(CORNER(from + index + (index & 1)), CORNER(from + index + 1 - (index & 1)), CORNER(from + index + 2), CORNER(from + index + 2), NULL); break;
-            default: for (int index = 1; index + 1 < length; index++) drawTriangle(CORNER(from), CORNER(from + index), CORNER(from + index + 1), CORNER(from + index + 1), NULL); break;
-            }
-        }
+    raster->bounds = bounds[1];
+    Batch batch = { .mode = mode, .count = count, .cornerCount = cornerCount, .order = order, .numbers = numbers, .outputs = outputs, .corners = corners, .bounds = bounds[0], .rasters = { raster }, .registers = { program->registers[0] } };
+    for (int copy = 0; copy < copies; copy += together) {
+        batch.firstCopy = copy;
+        batch.copies = copies - copy < together ? copies - copy : together;
+        drawCopies(&batch);
     }
-    finishSquares();
-    if (gl->query) gl->query->passed += raster.passed;
+    for (int worker = 1; worker < WORKERS_MOST; worker++) if (batch.memory[worker]) { raster->passed += batch.rasters[worker]->passed; free(batch.memory[worker]); }
+    if (gl->query) gl->query->passed += raster->passed;
     goto end;
 noMemory:
     glFail(gl, GL_OUT_OF_MEMORY);

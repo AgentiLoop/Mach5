@@ -12,9 +12,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "KernelCall.h"
+#include "Threads.h"
 #include "X51.h"
 
-int errno;
 char **environ;
 _Static_assert(X51CallReturnFromSignal == 8, "Start.S has this number");
 
@@ -48,7 +48,12 @@ int dup(int descriptor) { return unixResult(CALL2(X51CallDuplicate, descriptor, 
 int dup2(int descriptor, int wanted) { return unixResult(CALL2(X51CallDuplicate, descriptor, wanted)); }
 int pipe(int descriptors[2]) { return unixResult(CALL1(X51CallPipe, descriptors)); }
 int ftruncate(int descriptor, long size) { return unixResult(CALL2(X51CallResizeFile, descriptor, size)); }
-pid_t fork(void) { return unixResult((int)x51Call(X51CallFork, 0, 0, 0, 0)); }
+pid_t fork(void) {
+    lockForFork();
+    int result = (int)x51Call(X51CallFork, 0, 0, 0, 0);
+    unlockAfterFork(result == 0);
+    return unixResult(result);
+}
 int execve(const char *path, char *const arguments[], char *const environment[]) { return unixResult(CALL3(X51CallExecute, path, arguments, environment)); }
 pid_t getpid(void) { return CALL1(X51CallProcessIdentity, X51IdentityProcess); }
 pid_t getppid(void) { return CALL1(X51CallProcessIdentity, X51IdentityParent); }
@@ -175,6 +180,7 @@ int x51Random(void *memory, size_t byteCount) {
     return count < 0 ? count : count == (int)byteCount ? 0 : -X51ErrorDevice;
 }
 int x51ProcessorCount(void) { return CALL1(X51CallProcessIdentity, X51IdentityProcessorCount); }
+long sysconf(int what) { if (what == _SC_NPROCESSORS_ONLN) return x51ProcessorCount(); errno = EINVAL; return -1; }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }
 int x51RemoveDriver(const char *name) { return CALL2(X51CallControlDriver, X51DriverRemove, name); }

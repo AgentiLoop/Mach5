@@ -44,7 +44,7 @@ LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 # Drawing in space for programs (Space/include): the parts of the web pages' WebGL in one object, of which only the functions
 # in those headers can be seen, so that no program's own names are in the way.
-SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
+SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o Together.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
 TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Space.o
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianTiny MeridianTiny2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))

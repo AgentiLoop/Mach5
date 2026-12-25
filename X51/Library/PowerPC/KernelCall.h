@@ -13,4 +13,8 @@ static inline intptr_t callKernel(int number, uintptr_t a, uintptr_t b, uintptr_
     return (intptr_t)first;
 }
 
+// A register that is each thread's own: the compiler leaves r2 alone.
+static inline void *threadPointer(void) { void *value; __asm__ volatile("mr %0, 2" : "=r"(value)); return value; }
+static inline void setThreadPointer(void *value) { __asm__ volatile("mr 2, %0" :: "r"(value)); }
+
 #endif

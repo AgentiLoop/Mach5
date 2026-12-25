@@ -70,6 +70,7 @@ static void handleAddressFault(TrapFrame *frame, int fromProgram, int isFetch) {
     int isWrite = !isFetch && frame->syndrome & SYNDROME_WRITE;
     // What the entry does not allow, it never will: except a write, whose page may only have to be copied first.
     if ((isMissing || (isForbidden && isWrite)) && currentProcess->addressSpace && handlePageFault(currentProcess->addressSpace, frame->dataAddress, isWrite) == 0) return;
+    if (!fromProgram && !isFetch && currentProcess->addressSpace && replaceLostPage(currentProcess->addressSpace, frame->dataAddress)) return;
     if (!fromProgram) nameDriver(frame->programCounter);
     if (!fromProgram) panic("bad address %p used at %p, called from %p", (void *)frame->dataAddress, (void *)frame->programCounter, (void *)returnAddressOf(frame));
     faultInProgram(frame, X51SignalBadAddress, "bad address used");
@@ -87,8 +88,8 @@ static void handleSynchronous(TrapFrame *frame, int fromProgram) {
     switch (class) {
     case CLASS_SYSTEM_CALL: handleSystemCall(frame); break;
     case CLASS_FLOATING_POINT:
-        loadFloatingPoint(&currentProcess->floatingPoint);
-        currentProcess->usesFloatingPoint = 1;
+        loadFloatingPoint(&currentThread->floatingPoint);
+        currentThread->usesFloatingPoint = 1;
         frame->floatingPointAccess = FLOATING_POINT_ALLOWED;
         break;
     case CLASS_BREAKPOINT: faultInProgram(frame, X51SignalTrap, "trap instruction"); break;

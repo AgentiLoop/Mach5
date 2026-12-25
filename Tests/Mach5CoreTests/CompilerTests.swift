@@ -113,6 +113,13 @@ final class CompilerTests: XCTestCase {
             XCTAssertEqual(compared.status, 0)
         }
     }
+    /// Threads take turns there; on several processors they are in RaspberryPiTests.
+    func testThreadsWorkOnOneProcessor() throws {
+        let output = try runX51("cd /Home; ./threads; export X51_NO_FACET=1; ./together; shutdown", files: [try made("threads"), try made("together")], seconds: 60)
+        XCTAssertTrue(output.contains("\n1 processors\n") && output.contains("\nall right\n"), output)
+        XCTAssertTrue(output.contains(RaspberryPiTests.drawnTogether) && output.contains(RaspberryPiTests.calculatedTogether), output)
+    }
+
     /// One of Tests/Compiler, by the cc of this Mac.
     private func made(_ name: String) throws -> URL {
         let program = folder.appendingPathComponent(name), result = try start(compiler, ["-o", program.path, Self.project.appendingPathComponent("Tests/Compiler/\(name).c").path])

@@ -178,11 +178,11 @@ uint32_t frameCount(void) { return framesWaitedFor; }
 
 // The drawing code uses the registers for floating point, which are the running program's.
 static void borrowFloatingPoint(void) {
-    if (currentProcess->usesFloatingPoint) saveFloatingPoint(&currentProcess->floatingPoint);
+    if (currentThread->usesFloatingPoint) saveFloatingPoint(&currentThread->floatingPoint);
     else __asm__ volatile("msr cpacr_el1, %0; isb" :: "r"((uint64_t)FLOATING_POINT_ALLOWED));
 }
 static void giveBackFloatingPoint(void) {
-    if (currentProcess->usesFloatingPoint) loadFloatingPoint(&currentProcess->floatingPoint);
+    if (currentThread->usesFloatingPoint) loadFloatingPoint(&currentThread->floatingPoint);
     else __asm__ volatile("msr cpacr_el1, xzr; isb");
 }
 
