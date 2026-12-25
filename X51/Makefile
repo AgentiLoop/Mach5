@@ -170,6 +170,15 @@ $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJ
 $(BUILD)/Web/QuickJS/%.o: Web/QuickJS/%.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(SCRIPT_FLAGS) -c $< -o $@
+# For Arm64 busy scripts become machine code: Tools/addjit.py makes a copy of quickjs.c with that in it. `make JIT=0`: without.
+JIT := 1
+ifeq ($(PROCESSOR)$(JIT),Arm641)
+$(BUILD)/Web/Jit/quickjs.c: Web/QuickJS/quickjs.c Web/QuickJS/quickjs-opcode.h Tools/addjit.py $(wildcard Web/Jit/*)
+	Tools/addjit.py Web/QuickJS $(@D)
+$(BUILD)/Web/QuickJS/quickjs.o: $(BUILD)/Web/Jit/quickjs.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(SCRIPT_FLAGS) -IWeb/QuickJS -IWeb/Jit -I$(BUILD)/Web/Jit -c $< -o $@
+endif
 # What pages find besides the language, written in it.
 Web/PageScript.h: Web/Page.js Tools/buildscript.sh
 	Tools/buildscript.sh $< $@

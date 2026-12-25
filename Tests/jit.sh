@@ -1,0 +1,32 @@
+#!/bin/zsh
+# Is a script's result the same with the JIT (X51/Web/Jit) as without? On this Mac, for an Apple processor:
+#   Tests/jit.sh [COUNT]    COUNT random programs (2000) with every function translated at once, and memory checked
+#   Tests/jit.sh speed      how much faster it is
+# QUICKJS=FOLDER in front tries another version of QuickJS, before it is copied to X51/Web/QuickJS.
+# After an update: this, and if it is all right, X51/Tools/addjit.py X51/Web/QuickJS --accept.
+set -e
+cd ${0:A:h}/..
+web=$PWD/X51/Web build=$PWD/.build/jit
+quickjs=${QUICKJS:-$web/QuickJS}
+mkdir -p $build && rm -f $build/wrong-*(N)
+python3 X51/Tools/addjit.py $quickjs $build
+flags=(-w -DNDEBUG -D_GNU_SOURCE -fwrapv -funsigned-char -I$quickjs -I$web/Jit -I$build)
+make_one() { local name=$1 source=$2; shift 2; clang $flags $@ $source $quickjs/{libregexp,libunicode,dtoa}.c Tests/Jit/run.c -o $build/$name; }
+make_one plain $quickjs/quickjs.c -O2 &
+if [[ $1 == speed ]]; then
+    make_one jit $build/quickjs.c -O2
+    wait
+    for turn in 1 2 3; do for kind in plain jit; do $build/$kind Tests/Jit/speed.js | sed "s/^/$kind /"; done; done |
+        awk '$2 != "left:" { if (!(($1, $2) in least) || $3 < least[$1, $2]) least[$1, $2] = $3; if (!($2 in seen)) { seen[$2] = 1; order[++count] = $2 } }
+             END { print "              plain     JIT"; for (i = 1; i <= count; i++) printf "%-10s %7.1f %7.1f  %5.2f times as fast\n", order[i], least["plain", order[i]], least["jit", order[i]], least["plain", order[i]] / least["jit", order[i]] }'
+    exit
+fi
+make_one jit $build/quickjs.c -O1 -g -fsanitize=address -DJIT_HOT=2 -DJIT_SHORT=0
+wait
+number=${1:-2000} first=$((RANDOM * 100000)) failed=0 pids=()
+for worker in 0 1 2 3 4 5; do
+    python3 Tests/Jit/fuzz.py $build $((first + worker * 10000)) $((number / 6 + 1)) &
+    pids+=($!)
+done
+for pid in $pids; do wait $pid || failed=1; done
+exit $failed
