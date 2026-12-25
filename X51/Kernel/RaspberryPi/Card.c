@@ -55,6 +55,7 @@ static uint32_t cardStatus;         // what the controller has reported and nobo
 static uint32_t cardAddress;        // as the card wants it in commands
 static int countsSectors;           // it is told sectors, not bytes: every card above 2 GB
 static uint32_t cardClockSetting;
+uint32_t cardSectorCount;
 
 void sleepMilliseconds(uint32_t milliseconds) {
     static const char sleepers;
@@ -170,6 +171,16 @@ static void restartCardPower(void) {
 }
 #endif
 
+// The card's size, from its description. It only answers this before it is chosen.
+static void readCardSize(void) {
+    if (sendCommand(COMMAND(9) | ANSWER_LONG, cardAddress) < 0) { resetLines(); return; }
+    uint32_t low = readDevice(RESPONSE + 4), middle = readDevice(RESPONSE + 8), kind = readDevice(RESPONSE + 12) >> 22 & 3;     // without its last 8 bits
+    uint64_t sectors = 0;
+    if (kind == 0) sectors = ((uint64_t)((middle & 3) << 10 | low >> 22) + 1) << ((low >> 7 & 7) + 2 + (middle >> 8 & 15)) >> 9;
+    else if (kind == 1) sectors = (uint64_t)((low >> 8 & 0x3FFFFF) + 1) << 10;
+    cardSectorCount = sectors > 0xFFFFFFFF ? 0xFFFFFFFF : (uint32_t)sectors;
+}
+
 int startCard(void) {
     handleInterrupt(CARD_INTERRUPT, handleCardInterrupt);
 #ifdef CARD_PINS_ADDRESS
@@ -210,6 +221,7 @@ int startCard(void) {
     if (status == 0) status = sendCommand(COMMAND(3) | ANSWER_SHORT, 0);
     if (status == 0) {
         cardAddress = readDevice(RESPONSE) & 0xFFFF0000;
+        readCardSize();
         status = setClock(25000000);
     }
     if (status == 0) status = sendCommand(COMMAND(7) | ANSWER_THEN_BUSY, cardAddress);

@@ -137,6 +137,7 @@ void readCableAddress(uint8_t address[6]);
 
 // Card.c
 void sleepMilliseconds(uint32_t milliseconds);
+extern uint32_t cardSectorCount;    // 0: the card did not say
 int startCard(void);                // 0 or an error
 int transferSectors(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite);     // of 512 bytes
 #endif

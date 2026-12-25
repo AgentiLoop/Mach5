@@ -100,7 +100,7 @@ The Arm64 X51 is on its way to the Raspberry Pi 5. It starts on a real one to th
 ./card.sh RaspberryPi4Radio window  # and with a made-up Wi-Fi, for the Wi-Fi tab of Settings: join "Bench" with "correct horse"
 ```
 
-The image goes onto a microSD card of 1 GB or more with any tool that writes whole cards; everything on the card is lost. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too. If it stops it starts again after a minute.
+The image is only as large as what is in it, so it is written quickly; it goes onto a microSD card of any size with any tool that writes whole cards, and everything on the card is lost. Each time X51 starts it compares its partition with the card, and gives the volume what is left (at most 512 GB); once it has the whole card nothing is done. An image of a card on a larger one grows too. The console is the three-pin UART connector between the HDMI sockets, 115200 bits a second. What X51 says while it starts, and why it stopped if it does, is on the monitor too. If it stops it starts again after a minute.
 
 When X51 has started there, it counts down from 10. Any key in that time brings the desktop; otherwise there is a shell on the monitor, which the USB keyboard types at, and `exit` starts the desktop.
 

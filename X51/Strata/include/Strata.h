@@ -49,6 +49,7 @@ typedef struct StrataVerification {
 } StrataVerification;
 
 int strataFormat(const StrataDevice *device, const char *volumeName);
+// A volume on a device that has become larger than it was grows to the device's size.
 int strataMount(const StrataDevice *device, uint32_t cacheBlockCount, StrataVolume **volume);
 int strataUnmount(StrataVolume *volume);
 int strataCommit(StrataVolume *volume);

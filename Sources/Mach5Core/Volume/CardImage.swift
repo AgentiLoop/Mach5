@@ -11,15 +11,16 @@ public enum CardImage {
     static let firmwareKind: UInt8 = 0x0C
 
     /// `files` are put at the top of the firmware's partition; their names are at most 8 and 3 long.
-    public static func create(at url: URL, files: [(name: String, contents: Data)], volume: URL) throws {
+    /// An `exact` image ends with the volume, which grows to the card's size when X51 starts from it.
+    public static func create(at url: URL, files: [(name: String, contents: Data)], volume: URL, exact: Bool = false) throws {
         let volumeFile = try FileHandle(forReadingFrom: volume)
         let volumeSectors = Int(try volumeFile.seekToEnd()) / sectorSize
         try volumeFile.seek(toOffset: 0)
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw EmulationError.configuration("Cannot write \(url.path)") }
         let card = try FileHandle(forWritingTo: url)
-        // Cards, and QEMU's too, have a power of two for a size.
-        var size = 64 << 20
-        while size < (volumeStart + volumeSectors) * sectorSize { size *= 2 }
+        let end = (volumeStart + volumeSectors) * sectorSize
+        var size = exact ? end : 64 << 20
+        while size < end { size *= 2 }      // QEMU's cards have a power of two for a size
         try card.truncate(atOffset: UInt64(size))
         try card.seek(toOffset: 0)      // truncating went to the end
         try card.write(contentsOf: partitionTable(volumeSectors: volumeSectors))

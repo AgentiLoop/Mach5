@@ -679,7 +679,10 @@ int strataMount(const StrataDevice *device, uint32_t cacheBlockCount, StrataVolu
     }
     status = -X51ErrorDamaged;
     if (bestGeneration == 0) goto failed;
-    volume->device.blockCount = diskGet(volume->header->blockCount);
+    if (diskGet(volume->header->blockCount) < device->blockCount) {     // it has become larger: the next commit takes all of it
+        diskSet(&volume->header->blockCount, device->blockCount);
+        volume->hasChanges = 1;
+    }
     volume->currentGeneration = bestGeneration + 1;
     volume->allocationCursor = STRATA_HEADER_COUNT;
     volume->nodeSearchStart = 1;

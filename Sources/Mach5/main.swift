@@ -24,12 +24,14 @@ struct CommandLineOptions {
 }
 
 let usage = """
-Mach5 create-volume --from FOLDER --image FILE [--name NAME] [--megabytes N]
+Mach5 create-volume --from FOLDER --image FILE [--name NAME] [--megabytes N | --fit]
+    --fit: only as large as what is in it needs.
 Mach5 update-volume --image FILE --system FILE
     Gives a volume the system of another; everything else on it stays.
 Mach5 verify-volume --image FILE
-Mach5 create-card --boot FOLDER --volume FILE --image FILE
+Mach5 create-card --boot FOLDER --volume FILE --image FILE [--exact]
     Makes an SD card for a Raspberry Pi: the folder's files for its firmware, and the volume.
+    --exact: the image ends with the volume; otherwise its size is a power of two, as QEMU wants.
 Mach5 window --rom FILE --disk FILE [--processors N] [--measure N]
     Runs in a window, with this Mac's keyboard and mouse.
     --measure: the window stays behind the others, X51 has 30 seconds to start, and what its page
@@ -57,7 +59,7 @@ func processorCount(_ options: inout CommandLineOptions) throws -> Int {
 
 func createVolume(_ options: inout CommandLineOptions) throws {
     guard let folder = options.value("--from"), let image = options.value("--image") else { throw EmulationError.configuration(usage) }
-    let name = options.value("--name") ?? "Mach5", megabytes = options.value("--megabytes").flatMap(Int.init) ?? 256
+    let name = options.value("--name") ?? "Mach5", megabytes = options.flag("--fit") ? nil : options.value("--megabytes").flatMap(Int.init) ?? 256
     try options.finish()
     try SystemVolume.create(at: URL(fileURLWithPath: image), from: URL(fileURLWithPath: folder), name: name, megabytes: megabytes)
 }
@@ -80,9 +82,10 @@ func verifyVolume(_ options: inout CommandLineOptions) throws -> Bool {
 
 func createCard(_ options: inout CommandLineOptions) throws {
     guard let folder = options.value("--boot"), let volume = options.value("--volume"), let image = options.value("--image") else { throw EmulationError.configuration(usage) }
+    let exact = options.flag("--exact")
     try options.finish()
     let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil, options: .skipsHiddenFiles).sorted { $0.path < $1.path }
-    try CardImage.create(at: URL(fileURLWithPath: image), files: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) }, volume: URL(fileURLWithPath: volume))
+    try CardImage.create(at: URL(fileURLWithPath: image), files: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) }, volume: URL(fileURLWithPath: volume), exact: exact)
 }
 
 func runComputer(_ options: inout CommandLineOptions) throws {

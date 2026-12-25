@@ -64,11 +64,51 @@ final class RaspberryPiTests: DesktopTestCase {
         try file.close()
         XCTAssertTrue(try use("echo [$(cat /Home/note)]; shutdown\n").contains("[kept]"))
 
+        try checkVolume(megabytes: 4096 - 65)
+    }
+
+    /// The volume on the card, on the Mac: sound, and as large as it should be.
+    private func checkVolume(megabytes: Int) throws {
         let volume = folder.appendingPathComponent("volume.img"), whole = try Data(contentsOf: card, options: .alwaysMapped)
-        let begin = CardImage.volumeStart * 512
-        try whole[begin..<begin + 256 << 20].write(to: volume)
-        let result = try VolumeImage(mounting: FileVolumeMedium(url: volume)).verify()
+        let begin = CardImage.volumeStart * 512, sectors = (0..<4).reduce(0) { $0 | Int(whole[446 + 16 + 12 + $1]) << (8 * $1) }
+        XCTAssertEqual(sectors, megabytes * 2048)
+        try whole[begin..<begin + min(sectors * 512, 512 << 20)].write(to: volume)      // X51 fills it from the front
+        let file = try FileHandle(forWritingTo: volume)
+        try file.truncate(atOffset: UInt64(sectors * 512))
+        try file.close()
+        let mounted = try VolumeImage(mounting: FileVolumeMedium(url: volume)), result = try mounted.verify()
+        XCTAssertEqual(mounted.volumeInformation.blockCount, UInt32(megabytes * 256))
         XCTAssertEqual([result.damagedBlocks, result.wrongLinkCounts, result.badDirectoryEntries], [0, 0, 0])
+    }
+
+    /// The Pi 5's image is as small as it can be. X51 gives its volume the whole card, once, and again on a larger one.
+    func testTheVolumeGrowsToTheCardsSize() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64"), volume = folder.appendingPathComponent("small.img"), mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
+        try start(mach5, ["create-volume", "--from", build.appendingPathComponent("Root").path, "--image", volume.path, "--fit"])
+        try start(mach5, ["create-card", "--boot", build.appendingPathComponent("RaspberryPi4/Boot").path, "--volume", volume.path, "--image", card.path, "--exact"])
+        func size(_ url: URL) throws -> Int { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) }
+        let small = try size(volume)
+        XCTAssertLessThan(small, 128 << 20)
+        XCTAssertEqual(try size(card), CardImage.volumeStart * 512 + small)
+
+        let large = 12 * (try size(build.appendingPathComponent("Root/System/Programs/webpage")))
+        XCTAssertGreaterThan(large, 17 << 20, "more than the image has room for")
+        for (round, megabytes) in [1024, 8192, 65536].enumerated() {      // the first describes its size in the old way
+            let file = try FileHandle(forWritingTo: card)
+            try file.truncate(atOffset: UInt64(megabytes) << 20)
+            try file.close()
+            let grown = try use("cat /Home/note*; echo round \(round) > /Home/note\(round); cat $(for n in $(seq 1 12); do echo /System/Programs/webpage; done) > /Home/large; wc -c /Home/large; df; shutdown\n")
+            XCTAssertTrue(grown.contains(" to \(megabytes - 65) MB.\n"), grown)
+            XCTAssertTrue(grown.contains(" of \(megabytes - 65) MB used"), grown)
+            XCTAssertTrue(grown.contains("\(large)"), grown)
+            for earlier in 0..<round { XCTAssertTrue(grown.contains("\nround \(earlier)\n"), grown) }
+            let again = try use("df; wc -c /Home/large; shutdown\n")
+            XCTAssertFalse(again.contains("The volume grows"), again)
+            XCTAssertTrue(again.contains(" of \(megabytes - 65) MB used") && again.contains("\(large)"), again)
+            try checkVolume(megabytes: megabytes - 65)
+        }
     }
 
     /// The kernel draws there itself what Prism does on the Mach5: the desktop is the same, pixel by pixel.

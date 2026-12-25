@@ -223,6 +223,46 @@ final class StrataTests: XCTestCase {
         }
     }
 
+    /// On a device that has become larger the volume takes all of it, and nothing is lost if the power goes meanwhile.
+    func testAVolumeGrowsWithItsDevice() throws {
+        var random = Random(state: 51), model = Model()
+        let small = RecordingMedium(blocks: 1024)
+        try VolumeImage.format(small, name: "Grows")
+        do {
+            let volume = try VolumeImage(mounting: small)
+            for _ in 0..<60 { try change(volume, &model, &random) }
+            try volume.createLayer("before")
+        }
+        let start = small.bytes + [UInt8](repeating: 0xA5, count: 3072 * RecordingMedium.blockSize), medium = RecordingMedium(bytes: start)
+        medium.records = true
+        var volume: VolumeImage? = try VolumeImage(mounting: medium)
+        XCTAssertEqual(volume!.volumeInformation.blockCount, 4096)
+        try volume!.commit()
+        medium.records = false
+        for cut in 0...medium.steps.count {
+            for torn in [512, 2048, 4096] {
+                let crashed = RecordingMedium(bytes: start)
+                for (index, step) in medium.steps[..<cut].enumerated() {
+                    if case .write(let block, let bytes) = step { crashed.put(block, index == cut - 1 ? Array(bytes.prefix(torn)) : bytes) }
+                }
+                let recovered = try VolumeImage(mounting: crashed)
+                XCTAssertEqual(recovered.volumeInformation.blockCount, 4096)
+                XCTAssertEqual(try read(recovered), model)
+                try assertSound(recovered)
+            }
+        }
+        let file = try volume!.create("big", in: VolumeImage.rootNode, kind: VolumeImage.kindFile, permissions: 0o644)
+        XCTAssertEqual(try volume!.write([UInt8](repeating: 7, count: 8 << 20), to: file), 8 << 20)     // more than there was
+        try assertSound(volume!)
+        volume = nil
+        medium.steps = []; medium.records = true
+        volume = try VolumeImage(mounting: medium)
+        try volume!.commit()
+        XCTAssertTrue(medium.steps.isEmpty, "it grows once")
+        XCTAssertEqual(try read(volume!, view: volume!.layers()[0].view), model)
+        try assertSound(volume!)
+    }
+
     func testLayersKeepTheVolumeAsItWas() throws {
         var random = Random(state: 77), model = Model()
         let medium = RecordingMedium(blocks: 8192)

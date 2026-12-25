@@ -118,6 +118,28 @@ static int cardIsBusy;
 
 static uint32_t littleEndianAt(const uint8_t *bytes) { return bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24; }
 
+// The map of the free blocks must be one piece of memory, of 16 MB at most (LARGEST_ORDER): 512 GB.
+#define MOST_VOLUME_BLOCKS ((1u << 27) - 32)
+
+// An image is only as large as what is in it. The volume's partition gets the rest of the card, here
+// in the table and then in strataMount; on a card that is full already nothing is done.
+static void growPartition(uint8_t *sector, uint8_t *entry) {
+    uint32_t start = littleEndianAt(entry + 8), count = littleEndianAt(entry + 12);
+    for (const uint8_t *other = sector + 446; other < sector + 510; other += 16) if (other[4] && littleEndianAt(other + 8) > start) return;
+    if (cardSectorCount <= start) return;
+    uint32_t blocks = (cardSectorCount - start) / SECTORS_PER_BLOCK;
+    if (blocks > MOST_VOLUME_BLOCKS) blocks = MOST_VOLUME_BLOCKS;
+    if (blocks <= count / SECTORS_PER_BLOCK) return;
+    uint32_t newCount = blocks * SECTORS_PER_BLOCK;
+    for (int index = 0; index < 4; index++) entry[12 + index] = (uint8_t)(newCount >> 8 * index);
+    if (transferSectors(0, 1, sector, 1) < 0) {
+        for (int index = 0; index < 4; index++) entry[12 + index] = (uint8_t)(count >> 8 * index);
+        kernelPrint("The volume could not be given the whole card.\n");
+        return;
+    }
+    kernelPrint("The volume grows from %u to %u MB.\n", (unsigned)(count / 2048), (unsigned)(newCount / 2048));
+}
+
 int prepareStorage(void) {
     int status = startCard();
     if (status < 0) { kernelPrint("The card does not answer.\n"); return status; }
@@ -126,8 +148,9 @@ int prepareStorage(void) {
     status = transferSectors(0, 1, sector, 0);
     if (status == 0) {
         status = -X51ErrorNotFound;
-        for (const uint8_t *entry = sector + 446; sector[510] == 0x55 && sector[511] == 0xAA && entry < sector + 510; entry += 16) {
+        for (uint8_t *entry = sector + 446; sector[510] == 0x55 && sector[511] == 0xAA && entry < sector + 510; entry += 16) {
             if (entry[4] != PARTITION_KIND) continue;
+            growPartition(sector, entry);
             volumeStart = littleEndianAt(entry + 8);
             storageDevice.blockCount = littleEndianAt(entry + 12) / SECTORS_PER_BLOCK;
             status = 0;

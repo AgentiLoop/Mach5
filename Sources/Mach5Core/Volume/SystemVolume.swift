@@ -9,7 +9,13 @@ public enum SystemVolume {
     /// The user the desktop runs as; /Home and what is in it belong to them.
     public static let desktopUser: UInt32 = 100
 
-    public static func create(at url: URL, from folder: URL, name: String, megabytes: Int) throws {
+    /// Without `megabytes` it is as large as what is in it, and 16 MB to work with.
+    public static func create(at url: URL, from folder: URL, name: String, megabytes: Int?) throws {
+        guard let megabytes else {
+            try create(at: url, from: folder, name: name, megabytes: 4096)      // to see what it needs
+            let information = try VolumeImage(mounting: FileVolumeMedium(url: url)).volumeInformation
+            return try create(at: url, from: folder, name: name, megabytes: Int(information.blockCount - information.freeBlockCount + 255) / 256 + 16)
+        }
         let medium = try FileVolumeMedium(url: url, newBlockCount: UInt32(megabytes) * 256)
         try VolumeImage.format(medium, name: name)
         let volume = try VolumeImage(mounting: medium)

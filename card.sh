@@ -5,7 +5,7 @@
 # `./card.sh RaspberryPi4Radio window` is that with a made-up Wi-Fi, to see the Wi-Fi tab of Settings; nothing is behind its networks.
 set -euo pipefail
 cd "$(dirname "$0")"
-board=${1:-RaspberryPi5} build=X51/Build/Arm64
+board=${1:-RaspberryPi5} build=X51/Build/Arm64 exact=
 make -C X51 -j8 PROCESSOR=Arm64 BOARD=$board kernel > /dev/null
 boot=$build/$board/Boot
 rm -rf $boot
@@ -40,11 +40,11 @@ if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   #
     mkdir -p $keys
     [[ -s $keys/remote.key ]] || (umask 077; head -c 32 /dev/urandom > $keys/remote.key)
     install -m 600 $keys/remote.key $root/System/Remote
-    megabytes=256
-    [[ $board != RaspberryPi5 ]] || megabytes=4030      # with what is before it that is 4 GB, and QEMU's cards are powers of two
-    .build/release/Mach5 create-volume --from $root --image $volume --megabytes $megabytes > /dev/null
+    size=(--megabytes 256)
+    [[ $board != RaspberryPi5 ]] || size=(--fit) exact=--exact      # X51 gives it the whole card when it starts
+    .build/release/Mach5 create-volume --from $root --image $volume $size > /dev/null
 fi
-.build/release/Mach5 create-card --boot $boot --volume $volume --image $build/$board/Card.img
+.build/release/Mach5 create-card --boot $boot --volume $volume --image $build/$board/Card.img $exact
 echo "$PWD/$build/$board/Card.img"
 [[ ${2:-} = (run|window) ]] || exit 0
 [[ $board = UsbBench ]] && exec qemu-system-aarch64 -M xlnx-zcu102 -m 1G -display none -serial mon:stdio -kernel $build/$board/Kernel.img -drive file=$build/$board/Card.img,if=sd,format=raw -device usb-kbd,bus=usb-bus.0 -device usb-mouse,bus=usb-bus.0
