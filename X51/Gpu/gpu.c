@@ -662,7 +662,8 @@ static void test(void) {
 }
 
 static void *seenContext;           // whose memory the GPU's map has; NULL: nobody's
-static void endTest(void) { seenContext = NULL; isTesting = 0; wake(&isTesting); }
+static int isShowing;           // the GPU is on for one of them
+static void endTest(void) { seenContext = NULL; isShowing = 0; isTesting = 0; wake(&isTesting); }
 
 static int readGpu(void *context, DeviceRequest *request) {
     if (*request->position == 0) {
@@ -777,6 +778,7 @@ static const DeviceCalls jobCalls = { .read = readJob, .write = writeJob };
 #define SHOWN_LIMIT             160u
 typedef struct { uint8_t *memory; uint32_t address, byteCount, here; int isHeld; } Shown;       // here: in the program; byteCount 0: free
 typedef struct {
+    uint32_t *table;                            // its map: that of another is taken by one register
     uint32_t movesAt, movesLeft;                // of a GpuPut or GpuTake
     int isTaken;
     uint8_t *pieces[PIECE_COUNT];
@@ -784,12 +786,11 @@ typedef struct {
     Shown shown[SHOWN_LIMIT];
 } Context;
 static Context *contexts[GPU_CONTEXTS];
-static uint32_t *contextTable;
 static uint8_t *ownFaultPage;
 static const char runSignal;
 
-static void enterPiece(uint32_t index, const uint8_t *piece) {
-    uint32_t page = piece ? ENTRY_USABLE | (uint32_t)(physicalAddress(piece) / PAGE_BYTES) : 0, *entries = contextTable + index * (GPU_PIECE / PAGE_BYTES);
+static void enterPiece(Context *context, uint32_t index, const uint8_t *piece) {
+    uint32_t page = piece ? ENTRY_USABLE | (uint32_t)(physicalAddress(piece) / PAGE_BYTES) : 0, *entries = context->table + index * (GPU_PIECE / PAGE_BYTES);
     for (uint32_t one = 0; one < GPU_PIECE / PAGE_BYTES; one++) entries[one] = page ? page + one : 0;
     settleMemory(entries, GPU_PIECE / PAGE_BYTES * 4);
 }
@@ -800,14 +801,13 @@ static int keepPieces(Context *context, uint32_t address, uint32_t byteCount) {
         context->pieces[index] = allocateLarge(GPU_PIECE);
         if (!context->pieces[index]) return -X51ErrorOutOfMemory;
         settleMemory(context->pieces[index], GPU_PIECE);
-        if (seenContext == context) enterPiece(index, context->pieces[index]);
+        enterPiece(context, index, context->pieces[index]);
     }
     return seenContext == context && !forgetMap() ? -X51ErrorDevice : 0;
 }
 static int giveBackPieces(Context *context, uint32_t address, uint32_t byteCount) {
-    int isSeen = seenContext == context;
-    if (isSeen) for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) enterPiece(index, NULL);
-    if (isSeen && !forgetMap()) return -X51ErrorDevice;
+    for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) if (context->pieces[index]) enterPiece(context, index, NULL);
+    if (seenContext == context && !forgetMap()) return -X51ErrorDevice;
     for (uint32_t index = address / GPU_PIECE; index < (address + byteCount) / GPU_PIECE; index++) {
         if (context->pieces[index] && !context->isShown[index]) release(context->pieces[index], GPU_PIECE);
         context->pieces[index] = NULL;
@@ -857,7 +857,7 @@ static int showMemory(Context *context, const GpuOrder *order) {
     for (uint32_t index = 0; index < count; index++) {
         context->pieces[first + index] = memory + index * GPU_PIECE;
         context->isShown[first + index] = 1;
-        if (seenContext == context) enterPiece(first + index, context->pieces[first + index]);
+        enterPiece(context, first + index, context->pieces[first + index]);
     }
     return seenContext == context && !forgetMap() ? -X51ErrorDevice : 0;
 }
@@ -894,19 +894,21 @@ static void settleParts(const Context *context, const GpuOrder *order) {
 static int showContext(Context *context) {
     if (seenContext == context) return 1;
     length = errorCount = 0;
-    if (!contextTable) contextTable = allocate(TABLE_BYTES);
+    if (isShowing) {
+        writeRegister(MAP_TABLE, (uint32_t)(physicalAddress(context->table) / PAGE_BYTES));
+        seenContext = context;
+        return forgetMap();
+    }
     if (!ownFaultPage) ownFaultPage = allocate(PAGE_BYTES);
-    if (!contextTable || !ownFaultPage) return 0;
-    for (uint32_t index = 0; index < PIECE_COUNT; index++) enterPiece(index, context->pieces[index]);
-    if (seenContext) { seenContext = context; return forgetMap(); }
+    if (!ownFaultPage) return 0;
     settleMemory(ownFaultPage, PAGE_BYTES);
-    table = contextTable;
+    table = context->table;
     faultPage = ownFaultPage;
-    int isStarted = switchOn() && startMap();
+    isShowing = switchOn() && startMap();
     table = NULL;
     faultPage = NULL;
-    if (isStarted) seenContext = context;
-    return isStarted;
+    if (isShowing) seenContext = context;
+    return isShowing;
 }
 
 static void handleCoreInterrupt(void *context) {
@@ -938,16 +940,16 @@ static int waitForCause(Context *context, uint32_t wanted, uint32_t *moreBytes) 
 #define AIM_LIMIT               (64u << 20)
 
 // Only for as long as it is drawn with: the program waits meanwhile, so the memory stays its own.
-static void hideAim(uint32_t pageCount) {
-    uint32_t *entries = contextTable + GPU_AIM / PAGE_BYTES;
+static void hideAim(const Context *context, uint32_t pageCount) {
+    uint32_t *entries = context->table + GPU_AIM / PAGE_BYTES;
     memset(entries, 0, pageCount * 4);
     settleMemory(entries, pageCount * 4);
 }
-static int showAim(uint32_t aim, uint32_t pageCount) {
-    uint32_t *entries = contextTable + GPU_AIM / PAGE_BYTES;
+static int showAim(const Context *context, uint32_t aim, uint32_t pageCount) {
+    uint32_t *entries = context->table + GPU_AIM / PAGE_BYTES;
     for (uint32_t page = 0; page < pageCount; page++) {
         uint64_t found = findPage((aim / PAGE_BYTES + page) * PAGE_BYTES);
-        if (found == 1) { hideAim(page); return 0; }
+        if (found == 1) { hideAim(context, page); return 0; }
         entries[page] = ENTRY_USABLE | (uint32_t)(found / PAGE_BYTES);
     }
     settleMemory(entries, pageCount * 4);
@@ -963,8 +965,8 @@ static int runLists(Context *context, const GpuOrder *order) {
     uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
     if (order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
     if (aimPages) {
-        if (!showAim(order->aim, aimPages)) return -X51ErrorBadAddress;
-        if (!forgetMap()) { hideAim(aimPages); return -X51ErrorDevice; }
+        if (!showAim(context, order->aim, aimPages)) return -X51ErrorBadAddress;
+        if (!forgetMap()) { hideAim(context, aimPages); return -X51ErrorDevice; }
         settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);
     }
     writeRegister(CORE_CAUSES_HIDE, ~0u);
@@ -989,7 +991,7 @@ static int runLists(Context *context, const GpuOrder *order) {
         isDone = waitForCause(context, CAUSE_PICTURE_DONE, &moreBytes) && settleCaches();
     }
     if (aimPages && isDone) {
-        hideAim(aimPages);
+        hideAim(context, aimPages);
         if (!forgetMap()) isDone = 0;
         settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);     // what the processor has read ahead of it
     }
@@ -998,8 +1000,9 @@ static int runLists(Context *context, const GpuOrder *order) {
     listLength = 0;
     tellTrouble();
     leave(1);
-    if (aimPages) hideAim(aimPages);
+    if (aimPages) hideAim(context, aimPages);
     seenContext = NULL;
+    isShowing = 0;
     return -X51ErrorDevice;
 }
 
@@ -1064,14 +1067,18 @@ static int readContext(void *place, DeviceRequest *request) {
 static int openContext(void *place) {
     Context **context = place;
     if (*context) return -X51ErrorBusy;
-    *context = allocate(sizeof **context);
-    return *context ? 0 : -X51ErrorOutOfMemory;
+    Context *made = allocate(sizeof *made);
+    if (made) made->table = allocateLarge(TABLE_BYTES);
+    if (!made || !made->table) { if (made) release(made, sizeof *made); return -X51ErrorOutOfMemory; }
+    settleMemory(made->table, TABLE_BYTES);
+    *context = made;
+    return 0;
 }
 static void closeContext(void *place) {
     Context *context = *(Context **)place;
     giveBackPieces(context, 0, GPU_AIM);
-    // The GPU still looks into the common table, which has nothing of it any more.
-    if (seenContext == context) seenContext = NULL;
+    if (seenContext == context) seenContext = NULL;     // it does nothing until it gets another one's table
+    release(context->table, TABLE_BYTES);
     release(context, sizeof *context);
     *(Context **)place = NULL;
 }
@@ -1093,7 +1100,6 @@ int stopDriver(void) {
     if (isTesting) return -X51ErrorBusy;
     if (isBoard("Raspberry Pi 5") && isOn) writeRegister(CORE_CAUSES_HIDE, ~0u);
     if (arena) release(arena, ARENA_BYTES);
-    if (contextTable) release(contextTable, TABLE_BYTES);
     if (ownFaultPage) release(ownFaultPage, PAGE_BYTES);
     arena = NULL;
     return 0;
