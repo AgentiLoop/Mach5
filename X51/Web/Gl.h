@@ -131,6 +131,7 @@ typedef struct Gl {
     Stencil stencil[2];
     int blendEquation[2], blendFrom[2], blendTo[2];     // of colors, and of alpha
     int unpackAlignment, unpackRow, unpackHeight, unpackSkip[3], packAlignment, packRow, packSkip[2], flips, weakens;
+    int packedKinds;                // which packed textures the page has asked for
 } Gl;
 
 Gl *makeGl(Document *document, Node *canvas, int isSecond);
@@ -158,6 +159,13 @@ void copyPart(Gl *gl, Plane *to, int toLayer, int x, int y, const Plane *from, i
 void blitGl(Gl *gl, const int from[4], const int to[4], int bits, int isSmooth);
 int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int type, uint8_t *bytes, size_t length);
 void drawGl(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies);        // elementType 0: the corners in their order
+
+// Packed textures (GlPacked.c): what the page has to ask for before it may use them; 0: the format is none of these.
+enum { GL_PACKED_S3TC = 1, GL_PACKED_CURVED = 2, GL_PACKED_RGTC = 4 };
+int packedExtension(int format);
+int packedFormats(const Gl *gl, double *formats);       // that it may use, at most 12; how many
+double packedLength(int format, int width, int height, int depth);      // in bytes
+void readPacked(Plane *plane, int x, int y, int z, int width, int height, int depth, const uint8_t *from);     // whole blocks, all of which are there and inside
 
 // How pixels are kept (Gl.c, and GlDraw.c, which draws).
 extern float glStraight[256];       // of an sRGB byte

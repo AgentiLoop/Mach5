@@ -1364,6 +1364,7 @@ final class WebEngineTests: DesktopTestCase {
     /// Transform feedback, and what WebGL 2 tells of itself. Chrome has nothing to say against this page either.
     func testCornersGoIntoBuffers() throws { try drawsAsABrowser("feedback") }
     func testUniformsComeInBlocks() throws { try drawsAsABrowser("blocks") }
+    func testTexturesComePacked() throws { try drawsAsABrowser("packed") }
 
     /// A page that says itself what is wrong, with Facet and without.
     private func drawsAsABrowser(_ name: String) throws {

@@ -21,6 +21,8 @@ static const struct { int format; enum Store store; int channels, isCurved; } fo
     { 0x881A, StoreFloats, 4, 0 }, { 0x881B, StoreFloats, 3, 0 }, { 0x822F, StoreFloats, 2, 0 }, { 0x822D, StoreFloats, 1, 0 }, { 0x8814, StoreFloats, 4, 0 }, { 0x8815, StoreFloats, 3, 0 }, { 0x8230, StoreFloats, 2, 0 }, { 0x822E, StoreFloats, 1, 0 }, { 0x8C3A, StoreFloats, 3, 0 }, { 0x8C3D, StoreFloats, 3, 0 },
     { 0x8D7C, StoreWholes, 4, 0 }, { 0x8D8E, StoreWholes, 4, 0 }, { 0x8D76, StoreWholes, 4, 0 }, { 0x8D88, StoreWholes, 4, 0 }, { 0x8D70, StoreWholes, 4, 0 }, { 0x8D82, StoreWholes, 4, 0 }, { 0x906F, StoreWholes, 4, 0 }, { 0x8D7D, StoreWholes, 3, 0 }, { 0x8D8F, StoreWholes, 3, 0 }, { 0x8D77, StoreWholes, 3, 0 }, { 0x8D89, StoreWholes, 3, 0 }, { 0x8D71, StoreWholes, 3, 0 }, { 0x8D83, StoreWholes, 3, 0 },
     { 0x8237, StoreWholes, 2, 0 }, { 0x8238, StoreWholes, 2, 0 }, { 0x8239, StoreWholes, 2, 0 }, { 0x823A, StoreWholes, 2, 0 }, { 0x823B, StoreWholes, 2, 0 }, { 0x823C, StoreWholes, 2, 0 }, { 0x8231, StoreWholes, 1, 0 }, { 0x8232, StoreWholes, 1, 0 }, { 0x8233, StoreWholes, 1, 0 }, { 0x8234, StoreWholes, 1, 0 }, { 0x8235, StoreWholes, 1, 0 }, { 0x8236, StoreWholes, 1, 0 },
+    { 0x83F0, StoreBytes, 3, 0 }, { 0x83F1, StoreBytes, 4, 0 }, { 0x83F2, StoreBytes, 4, 0 }, { 0x83F3, StoreBytes, 4, 0 }, { 0x8C4C, StoreBytes, 3, 1 }, { 0x8C4D, StoreBytes, 4, 1 }, { 0x8C4E, StoreBytes, 4, 1 }, { 0x8C4F, StoreBytes, 4, 1 },
+    { 0x8DBB, StoreBytes, 1, 0 }, { 0x8DBC, StoreFloats, 1, 0 }, { 0x8DBD, StoreBytes, 2, 0 }, { 0x8DBE, StoreFloats, 2, 0 },      // packed
     { GL_DEPTH_COMPONENT, StoreDepth, 1, 0 }, { 0x81A5, StoreDepth, 1, 0 }, { 0x81A6, StoreDepth, 1, 0 }, { 0x8CAC, StoreDepth, 1, 0 }, { GL_DEPTH_STENCIL, StoreDepth, 2, 0 }, { 0x88F0, StoreDepth, 2, 0 }, { 0x8CAD, StoreDepth, 2, 0 }, { 0x8D48, StoreDepth, 2, 0 }
 };
 
@@ -235,7 +237,7 @@ void makeLevels(Gl *gl, GlTexture *texture) {
     int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, base = texture->looking.base < LEVELS ? texture->looking.base : LEVELS - 1;
     for (int face = 0; face < faces; face++) {
         const Plane *above = &texture->levels[face][base];
-        if (!above->data || above->store == StoreDepth || above->store == StoreWholes) { glFail(gl, GL_INVALID_OPERATION); return; }
+        if (!above->data || above->store == StoreDepth || above->store == StoreWholes || packedExtension(above->format)) { glFail(gl, GL_INVALID_OPERATION); return; }
         for (int level = base + 1; level < LEVELS && (above->width > 1 || above->height > 1 || (texture->target == GL_TEXTURE_3D && above->depth > 1)); level++) {
             Plane *plane = &texture->levels[face][level];
             int width = above->width > 1 ? above->width / 2 : 1, height = above->height > 1 ? above->height / 2 : 1, depth = texture->target == GL_TEXTURE_3D && above->depth > 1 ? above->depth / 2 : above->depth, isDeep = depth != above->depth;
@@ -273,7 +275,7 @@ int isComplete(const GlFramebuffer *framebuffer) {
     for (int index = 0; index < COLORS + 2; index++) {
         const Attachment *one = index < COLORS ? &framebuffer->colors[index] : index == COLORS ? &framebuffer->depth : &framebuffer->stencil;
         if (!one->texture && !one->buffer) continue;
-        if (!planeOf(one, &plane, &layer) || (plane->store == StoreDepth) != (index >= COLORS) || !plane->width || !plane->height) return 0;
+        if (!planeOf(one, &plane, &layer) || packedExtension(plane->format) || (plane->store == StoreDepth) != (index >= COLORS) || !plane->width || !plane->height) return 0;
         if (width >= 0 && (plane->width != width || plane->height != height)) return 0;
         width = plane->width; height = plane->height;
         count++;

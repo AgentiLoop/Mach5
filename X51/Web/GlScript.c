@@ -732,7 +732,7 @@ GL(texImage) {
     if (!place || target == GL_TEXTURE_CUBE_MAP) FAIL(GL_INVALID_ENUM);
     if (!*place) FAIL(GL_INVALID_OPERATION);
     if (level < 0 || level >= LEVELS) FAIL(GL_INVALID_VALUE);
-    if ((*place)->fixedLevels) FAIL(GL_INVALID_OPERATION);
+    if ((*place)->fixedLevels || packedExtension(N(2))) FAIL(GL_INVALID_OPERATION);
     Source source = sourceOf(context, gl, count, values, 8, 9);
     USE_SOURCE(source);
     if (source.pixels) { if (width < 0) width = source.width; if (height < 0) height = source.height; if (width > source.width || height > source.height) { free(source.owned); FAIL(GL_INVALID_VALUE); } depth = 1; }
@@ -747,7 +747,7 @@ GL(texSubImage) {
     int target = N(0), level = N(1), width = N(5), height = N(6), depth = N(7);
     GlTexture **place = textureFor(gl, target);
     if (!place) FAIL(GL_INVALID_ENUM);
-    if (!*place || level < 0 || level >= LEVELS || !(*place)->levels[faceFor(target)][level].data) FAIL(GL_INVALID_OPERATION);
+    if (!*place || level < 0 || level >= LEVELS || !(*place)->levels[faceFor(target)][level].data || packedExtension((*place)->levels[faceFor(target)][level].format)) FAIL(GL_INVALID_OPERATION);
     Source source = sourceOf(context, gl, count, values, 10, 11);
     USE_SOURCE(source);
     if (source.isNone) FAIL(GL_INVALID_VALUE);
@@ -756,12 +756,56 @@ GL(texSubImage) {
     free(source.owned);
     return JS_UNDEFINED;
 }
+// Which packed textures are known from now on.
+GL(allowPacked) { SELF; gl->packedKinds |= N(0); return JS_UNDEFINED; }
+static int isInBlocks(int target, int level, int width, int height) { return target != GL_TEXTURE_3D && !((width | height) << level & 3); }
+static int isAllowed(const Gl *gl, int format) { return (packedExtension(format) & gl->packedKinds) != 0; }
+// target, level, format inside, width, height, depth, border, how long it is if it is in a buffer, from
+GL(packedImage) {
+    SELF;
+    int target = N(0), level = N(1), format = N(2), width = N(3), height = N(4), depth = N(5);
+    GlTexture **place = textureFor(gl, target);
+    if (!place || target == GL_TEXTURE_CUBE_MAP || !isAllowed(gl, format)) FAIL(GL_INVALID_ENUM);
+    if (!*place || (*place)->fixedLevels) FAIL(GL_INVALID_OPERATION);
+    if (level < 0 || level >= LEVELS || width < 0 || height < 0 || depth < 0 || N(6)) FAIL(GL_INVALID_VALUE);
+    if (!isInBlocks(target, level, width, height)) FAIL(GL_INVALID_OPERATION);
+    Source source = sourceOf(context, gl, count, values, 8, 9);
+    USE_SOURCE(source);
+    double wanted = packedLength(format, width, height, depth);
+    if (!source.bytes || wanted != (JS_IsNumber(values[8]) ? N(7) : (double)source.length)) FAIL(GL_INVALID_VALUE);
+    if (wanted > (double)source.length) FAIL(GL_INVALID_OPERATION);
+    Plane *plane = &(*place)->levels[faceFor(target)][level];
+    if (makePlane(gl, plane, width, height, depth, 1, format, 0)) readPacked(plane, 0, 0, 0, width, height, depth, source.bytes);
+    return JS_UNDEFINED;
+}
+// target, level, x, y, z, width, height, depth, format, how long it is if it is in a buffer, from
+GL(packedPart) {
+    SELF;
+    int target = N(0), level = N(1), x = N(2), y = N(3), z = N(4), width = N(5), height = N(6), depth = N(7), format = N(8);
+    GlTexture **place = textureFor(gl, target);
+    if (!place || target == GL_TEXTURE_CUBE_MAP || !isAllowed(gl, format)) FAIL(GL_INVALID_ENUM);
+    if (!*place || level < 0 || level >= LEVELS) FAIL(GL_INVALID_OPERATION);
+    Plane *plane = &(*place)->levels[faceFor(target)][level];
+    if (!plane->data || plane->format != format) FAIL(GL_INVALID_OPERATION);
+    if (x < 0 || y < 0 || z < 0 || width < 0 || height < 0 || depth < 0 || x > plane->width - width || y > plane->height - height || z > plane->depth - depth) FAIL(GL_INVALID_VALUE);
+    if (x % 4 || y % 4 || (width % 4 && x + width != plane->width) || (height % 4 && y + height != plane->height)) FAIL(GL_INVALID_OPERATION);
+    Source source = sourceOf(context, gl, count, values, 10, 11);
+    USE_SOURCE(source);
+    double wanted = packedLength(format, width, height, depth);
+    if (!source.bytes || wanted != (JS_IsNumber(values[10]) ? N(9) : (double)source.length)) FAIL(GL_INVALID_VALUE);
+    if (wanted > (double)source.length) FAIL(GL_INVALID_OPERATION);
+    useHere(plane, 1);
+    readPacked(plane, x, y, z, width, height, depth, source.bytes);
+    return JS_UNDEFINED;
+}
 static JSValue texStorage(JSContext *context, JSValueConst this, int count, JSValueConst *values, int isDeep) {
     SELF;
     int target = N(0), levels = N(1), width = N(3), height = N(4), depth = isDeep ? N(5) : 1;
     GlTexture **place = textureFor(gl, target);
     if (!place || !*place || (*place)->fixedLevels) FAIL(GL_INVALID_OPERATION);
     if (levels < 1 || levels > LEVELS || width < 1 || height < 1 || depth < 1) FAIL(GL_INVALID_VALUE);
+    if (packedExtension(N(2)) && !isAllowed(gl, N(2))) FAIL(GL_INVALID_ENUM);
+    if (packedExtension(N(2)) && !isInBlocks(target, 0, width, height)) FAIL(GL_INVALID_OPERATION);
     for (int level = 0; level < levels; level++) {
         for (int face = 0; face < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) if (!makePlane(gl, &(*place)->levels[face][level], width, height, depth, 1, N(2), 0)) return JS_UNDEFINED;
         width = width > 1 ? width / 2 : 1; height = height > 1 ? height / 2 : 1;
@@ -781,6 +825,7 @@ static JSValue copyToTexture(JSContext *context, JSValueConst this, int count, J
     if (!*place || level < 0 || level >= LEVELS) FAIL(GL_INVALID_OPERATION);
     if (!isComplete(gl->read) || !readPlane(gl, &from, &layer)) FAIL(GL_INVALID_FRAMEBUFFER_OPERATION);
     Plane *plane = &(*place)->levels[faceFor(target)][level];
+    if (packedExtension(kind ? plane->format : N(2))) FAIL(GL_INVALID_OPERATION);
     if (kind == 0) { if (makePlane(gl, plane, N(5), N(6), 1, 1, N(2), 0)) copyPart(gl, plane, 0, 0, 0, from, layer, N(3), N(4), N(5), N(6)); return JS_UNDEFINED; }
     if (!plane->data) FAIL(GL_INVALID_OPERATION);
     copyPart(gl, plane, z, N(2), N(3), from, layer, N(4 + more), N(5 + more), N(6 + more), N(7 + more));
@@ -794,6 +839,7 @@ GL(bindRenderbuffer) { SELF; gl->renderbuffer = THING(1, ThingRenderbuffer); ret
 static JSValue storeRenderbuffer(JSContext *context, JSValueConst this, int count, JSValueConst *values, int hasSamples) {
     SELF;
     if (!gl->renderbuffer) FAIL(GL_INVALID_OPERATION);
+    if (packedExtension(N(1 + hasSamples))) FAIL(GL_INVALID_ENUM);
     int format = gl->renderbuffer->format = N(1 + hasSamples);
     if (format == 0x8D48) format = GL_DEPTH_STENCIL;
     makePlane(gl, &gl->renderbuffer->plane, N(2 + hasSamples), N(3 + hasSamples), 1, hasSamples && N(1) > 1 ? 4 : 1, format, 0);
@@ -978,7 +1024,7 @@ GL(getQueryParameter) {
 GL(getError) { SELF; int error = gl->error; gl->error = 0; return JS_NewInt32(context, error); }
 
 static JSValue listOf(JSContext *context, const double *numbers, int count, int type) {
-    JSValue list[8];
+    JSValue list[12];
     for (int index = 0; index < count; index++) list[index] = JS_NewFloat64(context, numbers[index]);
     JSValue plain = JS_NewArrayFrom(context, count, list), made = JS_NewTypedArray(context, 1, (JSValueConst *)&plain, (JSTypedArrayEnum)type);
     JS_FreeValue(context, plain);
@@ -1101,7 +1147,7 @@ GL(getParameter) {
     case 0x85B5: return objectOf(context, gl->arrays != gl->ownArrays ? &gl->arrays->thing : NULL);
     case 0x8069: return objectOf(context, gl->units[gl->unit].flat ? &gl->units[gl->unit].flat->thing : NULL);
     case 0x8514: return objectOf(context, gl->units[gl->unit].cube ? &gl->units[gl->unit].cube->thing : NULL);
-    case 0x86A3: return listOf(context, (double[]){ 0 }, 0, JS_TYPED_ARRAY_UINT32);
+    case 0x86A3: { double formats[12]; int length = packedFormats(gl, formats); return listOf(context, formats, length, JS_TYPED_ARRAY_UINT32); }
     default: glFail(gl, GL_INVALID_ENUM); return JS_NULL;
     }
 }
@@ -1156,7 +1202,7 @@ static const JSCFunctionListEntry members[] = {
     UNIFORMS("1f", 1, KindFloat), UNIFORMS("2f", 2, KindFloat), UNIFORMS("3f", 3, KindFloat), UNIFORMS("4f", 4, KindFloat), UNIFORMS("1i", 1, KindWhole), UNIFORMS("2i", 2, KindWhole), UNIFORMS("3i", 3, KindWhole), UNIFORMS("4i", 4, KindWhole), UNIFORMS("1ui", 1, KindUnsigned), UNIFORMS("2ui", 2, KindUnsigned), UNIFORMS("3ui", 3, KindUnsigned), UNIFORMS("4ui", 4, KindUnsigned),
     MATRIX("2", 2, 2), MATRIX("3", 3, 3), MATRIX("4", 4, 4), MATRIX("2x3", 2, 3), MATRIX("3x2", 3, 2), MATRIX("2x4", 2, 4), MATRIX("4x2", 4, 2), MATRIX("3x4", 3, 4), MATRIX("4x3", 4, 3),
     PLAIN(activeTexture), PLAIN(bindTexture), PLAIN(bindSampler), JS_CFUNC_MAGIC_DEF("texParameteri", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("texParameterf", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("samplerParameteri", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("samplerParameterf", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("getTexParameter", 2, tellLooking, 0), JS_CFUNC_MAGIC_DEF("getSamplerParameter", 2, tellLooking, 1), PLAIN(texImage), PLAIN(texSubImage),
-    JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
+    PLAIN(allowPacked), PLAIN(packedImage), PLAIN(packedPart), JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
     PLAIN(bindFramebuffer), PLAIN(bindRenderbuffer), JS_CFUNC_MAGIC_DEF("renderbufferStorage", 4, storeRenderbuffer, 0), JS_CFUNC_MAGIC_DEF("renderbufferStorageMultisample", 5, storeRenderbuffer, 1), JS_CFUNC_MAGIC_DEF("framebufferTexture2D", 5, attach, AttachTexture), JS_CFUNC_MAGIC_DEF("framebufferTextureLayer", 5, attach, AttachLayer), JS_CFUNC_MAGIC_DEF("framebufferRenderbuffer", 4, attach, AttachBuffer),
     PLAIN(checkFramebufferStatus), PLAIN(getFramebufferAttachmentParameter), PLAIN(getRenderbufferParameter), PLAIN(getInternalformatParameter), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
     JS_CFUNC_MAGIC_DEF("drawArrays", 3, draw, 0), JS_CFUNC_MAGIC_DEF("drawElements", 4, draw, 1), JS_CFUNC_MAGIC_DEF("drawArraysInstanced", 4, draw, 2), JS_CFUNC_MAGIC_DEF("drawElementsInstanced", 5, draw, 3), JS_CFUNC_MAGIC_DEF("drawRangeElements", 6, draw, 5), PLAIN(beginQuery), PLAIN(endQuery), PLAIN(getQuery), PLAIN(getQueryParameter), PLAIN(getError), PLAIN(getParameter), PLAIN(getIndexedParameter)
