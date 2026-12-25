@@ -76,7 +76,18 @@ uint32_t moreMemorySize(PhysicalAddress *start) {
     *start = count ? GIGABYTE : 0;
     return count * GIGABYTE - (count == 3 ? LARGE_PAGE : 0);     // all of it is counted in 32 bits
 }
-uint32_t processorMegahertz(void) { return 0; }
+// As the firmware set it; X51 never changes it, so it is asked for once. 0 if the firmware does not say.
+uint32_t processorMegahertz(void) {
+    enum { GetClockRate = 0x00030002, ProcessorClock = 3 };
+    static uint32_t megahertz;
+    static int isAsked;
+    if (!isAsked) {
+        isAsked = 1;
+        uint32_t values[2] = { ProcessorClock, 0 };     // which clock; its hertz
+        if (askBoardFirmware(GetClockRate, values, 2) == 0) megahertz = values[1] / 1000000;
+    }
+    return megahertz;
+}
 #if RASPBERRY_PI == 5 || (RASPBERRY_PI == 4 && defined HAS_RADIO)     // the second for trying it on the Mac
 uint32_t startHoldMilliseconds(void) { return 10000; }
 #else
