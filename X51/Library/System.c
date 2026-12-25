@@ -180,6 +180,7 @@ int x51Random(void *memory, size_t byteCount) {
     return count < 0 ? count : count == (int)byteCount ? 0 : -X51ErrorDevice;
 }
 int x51ProcessorCount(void) { return CALL1(X51CallProcessIdentity, X51IdentityProcessorCount); }
+int x51ListProcessors(uint32_t *busyMilliseconds, uint32_t capacity) { return CALL2(X51CallListProcessors, busyMilliseconds, capacity); }
 long sysconf(int what) { if (what == _SC_NPROCESSORS_ONLN) return x51ProcessorCount(); errno = EINVAL; return -1; }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }

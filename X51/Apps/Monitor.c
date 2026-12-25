@@ -7,10 +7,14 @@
 #define HISTORY_LENGTH 90
 #define MARGIN 14
 #define PROCESS_LIMIT 128
+#define MOST_PROCESSORS 8
+#define GRAPH_GAP 6
 
 static Window *window;
 static int sortsByMemory;
-static int history[HISTORY_LENGTH];     // percent, newest last
+static int history[MOST_PROCESSORS][HISTORY_LENGTH];    // percent of each processor, newest last
+static uint32_t busyBefore[MOST_PROCESSORS];            // milliseconds, at the last sample
+static int graphCount = 1, percentOfAll;
 static struct { int32_t process; uint32_t milliseconds; } before[PROCESS_LIMIT];
 static int beforeCount;
 static struct { char name[32]; int percent; uint32_t kilobytes; } busiest[PROCESS_LIMIT];
@@ -47,9 +51,17 @@ static void takeSample(void) {
     beforeCount = count > 0 ? count : 0;
     for (int index = 0; index < beforeCount; index++) { before[index].process = processes[index].process; before[index].milliseconds = processes[index].processorMilliseconds; }
     if (busiestCount) qsort(busiest, (size_t)busiestCount, sizeof busiest[0], sortsByMemory ? compareMemory : comparePercent);
-    memmove(history, history + 1, sizeof history - sizeof history[0]);
-    int percent = (int)((uint32_t)total * 100 / elapsed / (uint32_t)x51ProcessorCount());
-    history[HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
+    percentOfAll = (int)((uint32_t)total * 100 / elapsed / (uint32_t)x51ProcessorCount());
+    if (percentOfAll > 100) percentOfAll = 100;
+    uint32_t busy[MOST_PROCESSORS];
+    int listed = x51ListProcessors(busy, MOST_PROCESSORS);
+    graphCount = listed > 0 ? listed : 1;       // an older kernel does not say: one graph for them all
+    for (int processor = 0; processor < graphCount; processor++) {
+        int percent = listed > 0 ? (int)((busy[processor] - busyBefore[processor]) * 100 / elapsed) : percentOfAll;
+        if (listed > 0) busyBefore[processor] = busy[processor];
+        memmove(history[processor], history[processor] + 1, sizeof history[0] - sizeof history[0][0]);
+        history[processor][HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
+    }
     x51SystemInformation(&machine);
     uint32_t usedKilobytes = (machine.memoryBytes - machine.freeMemoryBytes) / 1024;
     systemKilobytes = usedKilobytes > programKilobytes ? usedKilobytes - programKilobytes : 0;
@@ -83,14 +95,20 @@ static void drawMonitor(Window *shown) {
     char text[48];
     int graphWidth = shown->width - 2 * MARGIN, graphHeight = 70, graphTop = 32;
     fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
-    snprintf(text, sizeof text, "%d%%", history[HISTORY_LENGTH - 1]);
-    drawText(&boldFont, surface, MARGIN, 10, "Processor", COLOR_INK);
+    snprintf(text, sizeof text, "%d%%", percentOfAll);
+    drawText(&boldFont, surface, MARGIN, 10, graphCount > 1 ? "Processors" : "Processor", COLOR_INK);
     drawText(&smallFont, surface, shown->width - MARGIN - textWidth(&smallFont, text), 10, text, COLOR_INK_QUIET);
-    fill(surface, MARGIN, graphTop, graphWidth, graphHeight, COLOR_EDGE)->cornerRadius = 6;
-    for (int index = 0; index < HISTORY_LENGTH; index++) {
-        int left = MARGIN + 3 + index * (graphWidth - 6) / HISTORY_LENGTH, right = MARGIN + 3 + (index + 1) * (graphWidth - 6) / HISTORY_LENGTH;
-        int height = 1 + history[index] * (graphHeight - 8) / 100;
-        drawGradient(surface, left, graphTop + graphHeight - 3 - height, right - left - 1 > 0 ? right - left - 1 : 1, height, 0xFF7CC0FF, COLOR_ACCENT);
+    // The graph's place is split among the processors, side by side; each shows as much of the newest time as has room there.
+    int samplesShown = HISTORY_LENGTH / graphCount;
+    for (int processor = 0; processor < graphCount; processor++) {
+        int graphLeft = MARGIN + processor * (graphWidth + GRAPH_GAP) / graphCount;
+        int ownWidth = MARGIN + (processor + 1) * (graphWidth + GRAPH_GAP) / graphCount - GRAPH_GAP - graphLeft;
+        fill(surface, graphLeft, graphTop, ownWidth, graphHeight, COLOR_EDGE)->cornerRadius = 6;
+        for (int index = 0; index < samplesShown; index++) {
+            int left = graphLeft + 3 + index * (ownWidth - 6) / samplesShown, right = graphLeft + 3 + (index + 1) * (ownWidth - 6) / samplesShown;
+            int height = 1 + history[processor][HISTORY_LENGTH - samplesShown + index] * (graphHeight - 8) / 100;
+            drawGradient(surface, left, graphTop + graphHeight - 3 - height, right - left - 1 > 0 ? right - left - 1 : 1, height, 0xFF7CC0FF, COLOR_ACCENT);
+        }
     }
     drawBar(surface, 112, "Memory", (machine.memoryBytes - machine.freeMemoryBytes) >> 20, machine.memoryBytes >> 20, "MB", COLOR_ACCENT);
     drawBar(surface, 152, "Video memory", (machine.videoBytes - machine.freeVideoBytes) >> 20, machine.videoBytes >> 20, "MB", COLOR_ACCENT);

@@ -229,6 +229,7 @@ void signalProcessGroup(int32_t processGroup, uint32_t signalNumber);
 void deliverSignals(TrapFrame *frame);
 void returnFromSignal(TrapFrame *frame);
 int listProcesses(UserAddress address, uint32_t capacity);
+int listProcessors(UserAddress address, uint32_t capacity);     // how many milliseconds each that runs programs was busy; how many those are
 
 // MARK: Time and devices (Devices.c)
 

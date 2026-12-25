@@ -10,6 +10,7 @@ typedef struct {
     Thread idle;
     Thread *running;
     int isPresent;
+    uint64_t busyTime;          // that it ran threads other than its idle one, up to the last change
     enum Reschedule wantsReschedule;
     int willLook;               // idle, but has been told that there is something to do
 } ProcessorState;
@@ -104,6 +105,7 @@ static void switchToNext(void) {
     if (next == previous) return;
     uint64_t now = readTimeBase();
     previous->process->processorTime += now - previous->startedRunning;
+    if (previous != &processor->idle) processor->busyTime += now - previous->startedRunning;
     next->startedRunning = now;
     if (previous->usesFloatingPoint) saveFloatingPoint(&previous->floatingPoint);
     if (next->usesFloatingPoint) loadFloatingPoint(&next->floatingPoint);
@@ -725,6 +727,21 @@ int listProcesses(UserAddress address, uint32_t capacity) {
         information.processorMilliseconds = (uint32_t)(time / (timeBaseHertz / 1000));
         copyText(information.name, process->name, sizeof information.name);
         int status = copyToUser(address + count * sizeof information, &information, sizeof information);
+        if (status < 0) return status;
+        count++;
+    }
+    return (int)count;
+}
+
+int listProcessors(UserAddress address, uint32_t capacity) {
+    uint32_t count = 0;
+    for (uint32_t number = 0; number < PROCESSOR_LIMIT && count < capacity; number++) {
+        const ProcessorState *processor = &processors[number];
+        if (!processor->isPresent) continue;
+        uint64_t time = processor->busyTime;
+        if (processor->running != &processor->idle) time += readTimeBase() - processor->running->startedRunning;
+        uint32_t busyMilliseconds = (uint32_t)(time / (timeBaseHertz / 1000));
+        int status = copyToUser(address + count * sizeof busyMilliseconds, &busyMilliseconds, sizeof busyMilliseconds);
         if (status < 0) return status;
         count++;
     }
