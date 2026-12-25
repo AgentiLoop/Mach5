@@ -233,15 +233,25 @@ int writeTexels(Gl *gl, int x, int y, int width, int height, int format, int typ
 }
 
 void makeLevels(Gl *gl, GlTexture *texture) {
-    useTextureHere(texture, 1);
-    int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, base = texture->looking.base < LEVELS ? texture->looking.base : LEVELS - 1;
+    int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, base = texture->looking.base < LEVELS ? texture->looking.base : LEVELS - 1, end = base + 1;
     for (int face = 0; face < faces; face++) {
         const Plane *above = &texture->levels[face][base];
         if (!above->data || above->store == StoreDepth || above->store == StoreWholes || packedExtension(above->format)) { glFail(gl, GL_INVALID_OPERATION); return; }
         for (int level = base + 1; level < LEVELS && (above->width > 1 || above->height > 1 || (texture->target == GL_TEXTURE_3D && above->depth > 1)); level++) {
             Plane *plane = &texture->levels[face][level];
-            int width = above->width > 1 ? above->width / 2 : 1, height = above->height > 1 ? above->height / 2 : 1, depth = texture->target == GL_TEXTURE_3D && above->depth > 1 ? above->depth / 2 : above->depth, isDeep = depth != above->depth;
+            int width = above->width > 1 ? above->width / 2 : 1, height = above->height > 1 ? above->height / 2 : 1, depth = texture->target == GL_TEXTURE_3D && above->depth > 1 ? above->depth / 2 : above->depth;
             if (plane->width != width || plane->height != height || plane->depth != depth || plane->format != above->format || plane->store != above->store) if (!makePlane(gl, plane, width, height, depth, 1, above->format, above->store == StoreFloats ? GL_FLOAT : GL_UNSIGNED_BYTE)) return;
+            above = plane;
+            end = level + 1;
+        }
+    }
+    if (levelsOnCard(gl, texture, base, end)) return;
+    useTextureHere(texture, 1);
+    for (int face = 0; face < faces; face++) {
+        const Plane *above = &texture->levels[face][base];
+        for (int level = base + 1; level < end; level++) {
+            Plane *plane = &texture->levels[face][level];
+            int width = plane->width, height = plane->height, depth = plane->depth, isDeep = depth != above->depth;
             for (int layer = 0; layer < depth; layer++) for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
                 Word sum[4] = { { 0 } }, one[4];
                 int count = isDeep ? 8 : 4;
@@ -368,6 +378,7 @@ void clearGl(Gl *gl, int bits) {
 void copyPart(Gl *gl, Plane *to, int toLayer, int x, int y, const Plane *from, int fromLayer, int fromX, int fromY, int width, int height) {
     if (width < 0 || height < 0 || !isInside(to, x, y, toLayer, width, height, 1)) { glFail(gl, GL_INVALID_VALUE); return; }
     if ((to->store == StoreDepth) != (from->store == StoreDepth) || (to->store == StoreWholes) != (from->store == StoreWholes)) { glFail(gl, GL_INVALID_OPERATION); return; }
+    if (copyOnCard(gl, to, toLayer, (Plane *)from, fromLayer, (int[]){ x, y, x + width, y + height }, (double[]){ fromX - x, fromY - y }, (double[]){ 1, 1 }, 0)) return;
     useHere((Plane *)from, 0);
     useHere(to, 1);
     for (int row = 0; row < height; row++) for (int column = 0; column < width; column++) {
@@ -383,10 +394,11 @@ static void blitPlane(Gl *gl, Plane *to, int toLayer, const Plane *from, int fro
     if (left == right || bottom == top) return;
     limitTo(area, (int[]){ left, bottom, right - left, top - bottom });
     if (gl->cuts) limitTo(area, gl->scissor);
-    useHere((Plane *)from, 0);
-    useHere(to, 1);
     double across = (double)(source[2] - source[0]) / (aim[2] - aim[0]), down = (double)(source[3] - source[1]) / (aim[3] - aim[1]);
     if (fabs(across) == 1 && fabs(down) == 1) isSmooth = 0;
+    if (!(what & 4) && copyOnCard(gl, to, toLayer, (Plane *)from, fromLayer, area, (double[]){ source[0] - aim[0] * across, source[1] - aim[1] * down }, (double[]){ across, down }, isSmooth)) return;
+    useHere((Plane *)from, 0);
+    useHere(to, 1);
     for (int y = area[1]; y < area[3]; y++) for (int x = area[0]; x < area[2]; x++) {
         double fromX = source[0] + (x + 0.5 - aim[0]) * across, fromY = source[1] + (y + 0.5 - aim[1]) * down;
         Word color[4] = { { 0 } }, one[4];

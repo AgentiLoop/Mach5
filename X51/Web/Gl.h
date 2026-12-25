@@ -231,6 +231,8 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds);
 void forgetOnCard(uint32_t name, int isBuffer);
 void forgetProgramOnCard(GlProgram *program);
 int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
+int copyOnCard(Gl *gl, Plane *to, int toLayer, Plane *from, int fromLayer, const int area[4], const double start[2], const double step[2], int isSmooth);     // the middle of a pixel in `area` comes from start + itself * step
+int levelsOnCard(Gl *gl, GlTexture *texture, int base, int end);        // all sides and layers, from the level before
 int showOnCard(Gl *gl, uint32_t *pixels, int width, int height);
 int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]);
 

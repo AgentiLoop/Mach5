@@ -206,6 +206,57 @@ int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil
     return 1;
 }
 
+// Brings a picture there that may be a texture's. 0: it cannot be there.
+static int placeAny(Gl *gl, Plane *plane) {
+    if (plane == &gl->color || plane == &gl->depth) return placePlane(plane);
+    for (Thing *thing = gl->things; thing; thing = thing->next) {
+        if (thing->kind == ThingRenderbuffer && plane == &((GlRenderbuffer *)thing)->plane) return placePlane(plane);
+        GlTexture *texture = (GlTexture *)thing;
+        if (thing->kind == ThingTexture && plane >= &texture->levels[0][0] && plane < &texture->levels[0][0] + 6 * LEVELS) return placeTexture(texture) && plane->card == texture->card;
+    }
+    return 0;
+}
+
+static int addCopy(Plane *to, int toLayer, Plane *from, int fromLayer, const int area[4], const double start[2], const double step[2], enum FacetHow how) {
+    FacetCopyCommand command = { .how = how, .channels = (uint32_t)to->channels };
+    int isWhole = area[0] == 0 && area[1] == 0 && area[2] == to->width && area[3] == to->height && to->depth == 1 && !to->stencil;
+    if (isWhole) to->isSent = 1;            // nobody will see what was there before
+    if (!send(from) || !send(to) || !makeRoom(sizeof command, 0)) return 0;
+    command.from = (FacetTarget){ from->card, (uint32_t)(from->slice + fromLayer), (uint32_t)from->level };
+    command.to = (FacetTarget){ to->card, (uint32_t)(to->slice + toLayer), (uint32_t)to->level };
+    for (int side = 0; side < 4; side++) command.area[side] = area[side];
+    for (int axis = 0; axis < 2; axis++) { command.start[axis] = (float)start[axis]; command.step[axis] = (float)step[axis]; }
+    ADD(command, FacetCopy);
+    to->isOnCard = 1;
+    countUse(from);
+    countUse(to);
+    return 1;
+}
+
+static int isOfKind(const Plane *plane, enum Store store) { return (plane->store == store) || (store != StoreDepth && store != StoreWholes && plane->store != StoreDepth && plane->store != StoreWholes); }
+static int canCopy(const GlTexture *texture, const Plane *plane) { return texture->target != GL_TEXTURE_3D && plane->width <= 4096 && plane->height <= 4096; }
+
+int copyOnCard(Gl *gl, Plane *to, int toLayer, Plane *from, int fromLayer, const int area[4], const double start[2], const double step[2], int isSmooth) {
+    if (area[0] >= area[2] || area[1] >= area[3]) return 1;
+    if (!hasCard() || !cardHost->canCopy || !isOfKind(from, to->store) || !placeAny(gl, from) || !placeAny(gl, to)) return 0;
+    for (int axis = 0; axis < 2; axis++) { // all of it has to be there
+        double one = start[axis] + area[axis] * step[axis], other = start[axis] + area[2 + axis] * step[axis], most = axis ? from->height : from->width;
+        if (one < 0 || other < 0 || one > most || other > most) return 0;
+    }
+    return addCopy(to, toLayer, from, fromLayer, area, start, step, isSmooth && to->store != StoreWholes && to->store != StoreDepth ? FacetSmooth : FacetNearest) && flushCard();
+}
+
+int levelsOnCard(Gl *gl, GlTexture *texture, int base, int end) {
+    static const double none[2];
+    if (!hasCard() || !cardHost->canCopy || !canCopy(texture, &texture->levels[0][base]) || !placeAny(gl, &texture->levels[0][base]) || end > texture->cardLevels) return 0;
+    for (int face = 0; face < (texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) for (int level = base + 1; level < end; level++) {
+        Plane *plane = &texture->levels[face][level];
+        const int area[4] = { 0, 0, plane->width, plane->height };
+        for (int layer = 0; layer < plane->depth; layer++) if (!addCopy(plane, layer, plane - 1, layer, area, none, none, FacetHalved)) return 0;
+    }
+    return flushCard();
+}
+
 // The canvas for the page in that size, from the top. 0: it is to be made here.
 int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
     size_t row = (size_t)width * 4;

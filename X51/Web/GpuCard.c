@@ -7,6 +7,7 @@
 // description of the hardware (src/broadcom, MIT licence).
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -185,7 +186,7 @@ static void giveBlock(Block *block) {
 
 typedef struct {
     uint32_t name, format;
-    int shape, width, height, depth, levels, samples, slices;
+    int shape, width, height, depth, levels, samples, slices, lookedIn;     // lookedIn: the number of the last pass that looks at it
     GpuLayout layout, stencilLayout;
     Block block, stencils;
 } Texture;
@@ -207,7 +208,7 @@ static uint32_t thingRoom;
 
 static Named *thingOf(uint32_t name, int kind) { return name && name < thingRoom && things[name].kind == kind ? &things[name] : NULL; }
 #define OWN_NAMES (1u << 30)            // of textures no page knows: ownTextures
-enum { ShownTexture, SamplesTexture, OwnCount };
+enum { ShownTexture, SamplesTexture, SourceTexture, OwnCount };
 static Texture *ownTextures[OwnCount];
 static Texture *textureOf(uint32_t name) { if (name >= OWN_NAMES) return name - OWN_NAMES < OwnCount ? ownTextures[name - OWN_NAMES] : NULL; Named *thing = thingOf(name, TextureThing); return thing ? thing->texture : NULL; }
 static Named *placeFor(uint32_t name) {
@@ -260,7 +261,7 @@ static Clear clears[CLEARS];            // those that are done when a pass begin
 static int clearCount;
 
 static struct {
-    int isOpen, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
+    int isOpen, number, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
     Targets targets;
     Clear clears[FACET_COLORS + 1];     // what of them is cleared, instead of loaded
 } pass;
@@ -322,6 +323,7 @@ static uint32_t clearWord(const Texture *texture, const uint32_t color[4], int w
 
 #define ROWS_BEHIND 64u                 // of pictureBlock: room for all of the highest tiles
 
+static struct { const Texture *texture; Target target; int from; } joined;       // where one of the pass's colors goes too, all samples of a pixel together; texture NULL: nowhere
 static struct { uint32_t address, rowBytes, aim, aimBytes; int isWindow; } pictureGoes;       // isWindow: with alpha in the first byte, and it is all that is kept
 
 // Runs the pass. If a picture is wanted, the first color also goes where pictureGoes says, as words 0xAARRGGBB, the lowest row first.
@@ -358,6 +360,11 @@ static int endPass(int isPictureWanted) {
         if (!texture || (isPictureWanted && pictureGoes.isWindow)) continue;
         moveTile(StoreTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
         hasStores = 1;
+    }
+    if (joined.texture) {
+        moveTile(StoreTile, (uint32_t)joined.from, joined.texture, &joined.texture->layout, joined.texture->block, joined.target, formats[joined.texture->format].stored);
+        bits(10, 2, 1);
+        joined.texture = NULL;
     }
     if (depth) {
         moveTile(StoreTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
@@ -444,7 +451,9 @@ static Clear takeClear(Target target) {
 static int beginPass(const Targets *targets) {
     if (pass.isOpen && memcmp(&pass.targets, targets, sizeof *targets) == 0) return 1;
     if (!endPass(0)) return 0;
+    int number = pass.number + 1;
     memset(&pass, 0, sizeof pass);
+    pass.number = number;
     pass.targets = *targets;
     for (int which = 0; which <= FACET_COLORS; which++) {
         Target target = which < FACET_COLORS ? targets->colors[which] : targets->depth;
@@ -909,6 +918,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     for (int side = 0; side < 2; side++) room += (uint32_t)program->shaders[side].textureCount * 64;
     if (pass.isOpen && (dataEnd + room > DRAFT_ROOM || sortEnd + 1024 > SORT_ROOM) && !endPass(0)) return 0;
     if (room > DRAFT_ROOM - SORT_ROOM || !beginPass(&plan.targets)) return 0;
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) { Texture *texture = textureOf(command->textures[side][program->units[side][index]].name); if (texture) texture->lookedIn = pass.number; }
 
     uint32_t looks[2][64][2], record[8 + FACET_ATTRIBUTES * 4], attributes[FACET_ATTRIBUTES][4], sizes[2];
     int isInstanced = command->copies > 1;
@@ -1168,6 +1178,92 @@ static int showCanvas(const FacetCanvasCommand *command) {
     return endPass(1) && takeMemory(pictureBlock.address, work + command->place, byteCount);
 }
 
+// MARK: - From one picture to another
+
+#define COPY_KINDS 18                   // how many of each: colors, whole numbers, depths; of one sample or four; enum FacetHow
+static Program *copyingProgram(int kind) {
+    static Program *made[COPY_KINDS];
+    static const char corners[] = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
+    static const char start[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp %s from; uniform vec4 way; uniform ivec4 how;\n#define FOUR %s\n%s\n%s at(ivec2 p) { p = clamp(p, ivec2(0), how.xy - 1); %s }\nvoid main() { %s c; %s %s }";
+    static const char *const ways[] = { "c = at(ivec2(way.xy + gl_FragCoord.xy * way.zw));",
+        "vec2 p = way.xy + gl_FragCoord.xy * way.zw - 0.5, f = floor(p); ivec2 q = ivec2(f); f = p - f; c = mix(mix(at(q), at(q + ivec2(1, 0)), f.x), mix(at(q + ivec2(0, 1)), at(q + 1), f.x), f.y);",
+        "ivec2 q = ivec2(gl_FragCoord.xy) * 2; c = (at(q) + at(q + ivec2(1, 0)) + at(q + ivec2(0, 1)) + at(q + 1)) * 0.25;" };
+    if (made[kind]) return made[kind];
+    int holds = kind / 6, hasSamples = kind / 3 % 2;
+    char pixels[1600];
+    const char *type = holds == 1 ? "ivec4" : "vec4", *one = "return texelFetch(from, p, 0);";
+    if (hasSamples) one = holds ? "return texelFetch(from, p * 2, 0);" : "p *= 2; return (texelFetch(from, p, 0) + texelFetch(from, p + ivec2(1, 0), 0) + texelFetch(from, p + ivec2(0, 1), 0) + texelFetch(from, p + 1, 0)) * 0.25;";
+    snprintf(pixels, sizeof pixels, start, holds == 1 ? "isampler2D" : "sampler2D", type, holds == 2 ? "" : holds ? "out ivec4 o;" : "out vec4 o;", type, one, type, ways[kind % 3],
+        holds == 2 ? "gl_FragDepth = c.r;" : "o = FOUR(c.r, how.z > 1 ? c.g : FOUR(0).x, how.z > 2 ? c.b : FOUR(0).x, how.z > 3 ? c.a : FOUR(1).x);");
+    Program *program = calloc(1, sizeof *program);
+    Shader *read[2] = { readShader(corners, 0, 1), readShader(pixels, 1, 1) };
+    if (!program || read[0]->problem || read[1]->problem) { free(program); return NULL; }
+    for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
+    program->flat = calloc(MOST_LINKS, 1);
+    return made[kind] = program;
+}
+
+static int copyPicture(const FacetCopyCommand *command) {
+    Target from = targetOf(command->from), to = targetOf(command->to);
+    const Texture *source = textureOf(from.name);
+    Texture *aim = textureOf(to.name);
+    if (from.name >= OWN_NAMES || to.name >= OWN_NAMES || !isTarget(from, source) || !isTarget(to, aim) || isSame(from, to) || source->shape == FacetDeep || isDepth(source) != isDepth(aim) || (source->format == FacetWholes) != (aim->format == FacetWholes) || command->how > FacetHalved) return 0;
+    int width = smaller(source->width, from.level), height = smaller(source->height, from.level), aimWidth = smaller(aim->width, to.level), aimHeight = smaller(aim->height, to.level);
+    int isAll = !command->area[0] && !command->area[1] && command->area[2] == aimWidth && command->area[3] == aimHeight;
+    if (isAll && command->how == FacetNearest && source->samples > 1 && aim->samples == 1 && source->format == aim->format && (source->format == FacetBytes || source->format == FacetCurvedBytes || source->format == FacetHalves) && command->channels == 4
+        && width == aimWidth && height == aimHeight && command->start[0] == 0 && command->start[1] == 0 && command->step[0] == 1 && command->step[1] == 1) { // the tiles can do that while they go into memory
+        int which = 0;
+        if (pass.isOpen && aim->lookedIn == pass.number && !endPass(0)) return 0;
+        while (pass.isOpen && which < FACET_COLORS && !isSame(pass.targets.colors[which], from)) which++;
+        if (!pass.isOpen || which == FACET_COLORS) { Targets targets = { .colors = { from } }; which = 0; if (!beginPass(&targets)) return 0; }
+        takeClear(to);
+        joined.texture = aim; joined.target = to; joined.from = which;
+        return endPass(0);
+    }
+    int kind = (isDepth(source) ? 2 : source->format == FacetWholes) * 6 + (source->samples > 1) * 3 + (int)command->how;
+    Program *program = copyingProgram(kind);
+    if (!program) return 0;
+    applyClear(from);
+    if (isAll) takeClear(to);
+    if (isUsedByPass(from.name) && !endPass(0)) return 0;
+
+    static Texture own;                 // that side or layer alone, and of samples as pixels beside each other
+    own = *source;
+    own.name = OWN_NAMES + SourceTexture;
+    own.shape = FacetFlat;
+    own.slices = own.layout.slices = 1;
+    own.block.address += from.slice * own.layout.stride;
+    if (own.samples > 1) { own.width *= 2; own.height *= 2; own.samples = 1; }
+    ownTextures[SourceTexture] = &own;
+
+    const Shader *shader = &program->shaders[1];
+    uint32_t uniformWords[16] = { 0 }, nothing[1] = { 0 };
+    const uint32_t values[2][4] = { { bitsOf(command->start[0]), bitsOf(command->start[1]), bitsOf(command->step[0]), bitsOf(command->step[1]) }, { (uint32_t)width, (uint32_t)height, command->channels, 0 } };
+    if (shader->uniformWords > 16) return 0;
+    for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 2; which++) if (strcmp(field->name, which ? "how" : "way") == 0) memcpy(uniformWords + field->slot, values[which], 16);
+    const uint32_t *uniforms[2] = { nothing, uniformWords }, *same[2];
+    Word *numbers[2] = { NULL, NULL };
+    for (int side = 0; side < 2; side++) {
+        const Shader *one = &program->shaders[side];
+        Word (*registers)[LANES] = calloc((size_t)one->registerCount + 1, sizeof *registers);
+        numbers[side] = calloc((size_t)one->sameCount + 1, sizeof(Word));
+        if (registers && numbers[side]) prepareShader(one, (const Word *)(const void *)uniforms[side], numbers[side], registers);
+        same[side] = (const uint32_t *)(const void *)numbers[side];
+        free(registers);
+    }
+    static FacetDrawCommand made;
+    memset(&made, 0, sizeof made);
+    made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1; made.colorMask = 15;
+    made.viewport[2] = aimWidth; made.viewport[3] = aimHeight;
+    memcpy(made.area, command->area, sizeof made.area);
+    if (isDepth(aim)) { made.depth = command->to; made.depthFunction = GL_ALWAYS; made.writesDepth = 1; } else made.colors[0] = command->to;
+    made.textures[1][0] = (FacetTexture){ .name = own.name, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F }, .base = from.level, .last = from.level };
+    int isDone = numbers[0] && numbers[1] && draw(&made, program, uniforms, same);
+    free(numbers[0]);
+    free(numbers[1]);
+    return isDone;
+}
+
 // MARK: - The commands
 
 #define WORK_BYTES FACET_LONGEST_WORK
@@ -1214,6 +1310,7 @@ static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
         const FacetPictureCommand *command = bytes;
         return IS(FacetPictureCommand) && command->place < WORK_BYTES && takePicture(command, work + command->place, WORK_BYTES - command->place);
     }
+    case FacetCopy: return IS(FacetCopyCommand) && copyPicture(bytes);
     case FacetShowCanvas: return IS(FacetCanvasCommand) && showCanvas(bytes);
     default: return 0;
     }
@@ -1253,6 +1350,6 @@ int openGpu(CardHost *host) {
     if (draftBlock.address) draft = hereOf(draftBlock.address) ? hereOf(draftBlock.address) : malloc(DRAFT_ROOM);
     if (!draft) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canDraw = canDraw };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .canDraw = canDraw };
     return 1;
 }

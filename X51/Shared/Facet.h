@@ -25,7 +25,7 @@ enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
-    FacetTakeBuffer, FacetMakeKernel, FacetCompute
+    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -61,6 +61,11 @@ typedef struct { uint32_t command, wordCount, name; FacetShader shaders[2]; int3
 typedef struct { uint32_t command, wordCount, name; FacetShader shader; int32_t group[3], inGroup[3], groupCounts[3], isThere; uint32_t groupSize[3], sharedWords, storageCount; } FacetKernelCommand;
 
 typedef struct { uint32_t name, slice, level; } FacetTarget;    // name 0: none
+// A part of a picture out of another, both colors or both depths; only where cardHost says so. The middle of a pixel of `area` comes
+// from `start` + itself * `step`. how: the texel there, the four around it by how near they are, or the four of which it is one a level
+// further down. Of several samples a color is what they are together, a depth the first. channels: what `to` is to have; the rest is 0, and alpha 1.
+enum FacetHow { FacetNearest, FacetSmooth, FacetHalved };
+typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area[4]; float start[2], step[2]; uint32_t how, channels; } FacetCopyCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
 typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere
