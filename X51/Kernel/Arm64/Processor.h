@@ -8,7 +8,12 @@
 #define PROCESSOR_NAME "Arm64"
 #define PROCESSOR_LIMIT 4u
 #define KERNEL_BASE 0xFFFFFF8000000000u
-#define KERNEL_REACHES (512u << 20)     // the most memory the kernel's mapping covers (Entry.S)
+// The most memory the kernel's mapping covers: Start.S on the Raspberry Pi, Map.S on the Mach5.
+#ifdef RASPBERRY_PI
+#define KERNEL_REACHES (512u << 20)
+#else
+#define KERNEL_REACHES (1024u << 20)
+#endif
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
 #include "Mach5Board.h"
 #include "Board.h"

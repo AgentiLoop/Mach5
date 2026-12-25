@@ -8,8 +8,8 @@
 
 #define PROCESSOR_NAME "PowerPC 750"
 #define PROCESSOR_LIMIT 1u
-#define KERNEL_BASE 0xC0000000u
-#define KERNEL_REACHES (512u << 20)     // the most memory the kernel's mapping covers: two BATs
+#define KERNEL_BASE 0xB0000000u
+#define KERNEL_REACHES (1024u << 20)    // the most memory the kernel's mapping covers: all four BATs
 
 // MARK: What was interrupted
 

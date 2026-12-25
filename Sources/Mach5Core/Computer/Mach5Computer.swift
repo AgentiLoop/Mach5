@@ -6,9 +6,9 @@ public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
     public static let coreFrequency = 200_000_000
     public static let timeBaseFrequency = 25_000_000
-    public static let defaultMemorySize = 512 << 20
+    public static let defaultMemorySize = 1024 << 20
     /// Pictures have a memory of their own, at the addresses after main memory's.
-    public static let defaultVideoMemorySize = 1024 << 20
+    public static let defaultVideoMemorySize = 2048 << 20
 
     public let bus: MemoryBus
     public enum ProcessorKind { case powerPC, arm64 }

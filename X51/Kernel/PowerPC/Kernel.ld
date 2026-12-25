@@ -1,5 +1,5 @@
 ENTRY(kernelStart)
-KERNEL_BASE = 0xC0000000;
+KERNEL_BASE = 0xB0000000;
 SECTIONS {
     . = KERNEL_BASE;
     .vectors : AT(ADDR(.vectors) - KERNEL_BASE) { KEEP(*(.vectors)) }

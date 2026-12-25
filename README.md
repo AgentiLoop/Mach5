@@ -115,7 +115,7 @@ Programs run on all processors at the same time, on an Arm64 Mach5 with several 
 | Part | What it is |
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base; or one, two or four Arm64 processors of the Mac's own |
-| Memory | 512 MB at address 0; 1024 MB of video memory after it, at `0x20000000`, for pictures alone; 1 MB boot ROM at `0xFFF00000` |
+| Memory | 1024 MB at address 0; 2048 MB of video memory after it, at `0x40000000`, for pictures alone; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, random numbers, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |

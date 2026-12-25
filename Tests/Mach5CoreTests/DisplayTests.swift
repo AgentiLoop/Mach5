@@ -162,8 +162,8 @@ final class DisplayTests: DesktopTestCase {
     /// The largest size with two full windows takes nothing from the programs' memory.
     func testPicturesHaveAMemoryOfTheirOwn() throws {
         let computer = try startedComputer { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
-        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 512 MB of memory free"))
-        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 1024 MB of video memory free"))
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 1024 MB of memory free"))
+        XCTAssertTrue(try output(of: "uname -a", computer).contains("of 2048 MB of video memory free"))
         try openSettings(computer)
         let before = try freeMemory(computer)
         try choose(6, computer)

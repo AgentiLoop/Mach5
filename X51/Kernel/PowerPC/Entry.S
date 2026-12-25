@@ -2,7 +2,7 @@
 // system call after that.
 #include "RegisterNames.h"
 
-#define KERNEL_BASE     0xC0000000
+#define KERNEL_BASE     0xB0000000
 #define TRAP_FRAME_SIZE 192
 #define FRAME_GPR       16      // r0 ... r31
 #define FRAME_SRR0      144
@@ -50,7 +50,7 @@ saveTrapFrame:
     mfsprg0 r1
     b       2f
 1:  mfsprg1 r1
-2:  addis   r1, r1, 0x4000      // its physical address: minus 0xC0000000
+2:  addis   r1, r1, 0x5000      // its physical address: minus 0xB0000000
     addi    r1, r1, -TRAP_FRAME_SIZE
     stw     r3, FRAME_VECTOR(r1)
     stw     r0, FRAME_GPR(r1)
@@ -77,7 +77,7 @@ saveTrapFrame:
     stw     r4, FRAME_DAR(r1)
     mfdsisr r4
     stw     r4, FRAME_DSISR(r1)
-    addis   r1, r1, -0x4000     // back to the kernel's address
+    addis   r1, r1, -0x5000     // back to the kernel's address
     lis     r4, trapInKernel@ha
     addi    r4, r4, trapInKernel@l
     mtsrr0  r4
@@ -194,25 +194,30 @@ kernelStart:
     .irp number, 528,530,532,534,536,538,540,542
     mtspr   \number, r0
     .endr
-    // 512 MiB of memory at 0xC0000000, for the kernel alone; its code is in the first half.
-    lis     r3, 0xC000
+    // Memory at 0xB0000000, for the kernel alone: 256 MiB in each BAT. Its code is in the first.
+    lis     r3, 0xB000
     ori     r3, r3, 0x1FFE
     li      r4, 2
     mtspr   529, r4
     mtspr   528, r3
     mtspr   537, r4
     mtspr   536, r3
-    lis     r3, 0xD000
+    lis     r3, 0xC000
     ori     r3, r3, 0x1FFE
     lis     r4, 0x1000
     ori     r4, r4, 2
     mtspr   541, r4
     mtspr   540, r3
-    // The board's registers at 0xF0000000, uncached.
-    lis     r3, 0xF000
+    lis     r3, 0xD000
     ori     r3, r3, 0x1FFE
-    lis     r4, 0xF000
-    ori     r4, r4, 0x2A
+    lis     r4, 0x2000
+    ori     r4, r4, 2
+    mtspr   543, r4
+    mtspr   542, r3
+    lis     r3, 0xE000
+    ori     r3, r3, 0x1FFE
+    lis     r4, 0x3000
+    ori     r4, r4, 2
     mtspr   539, r4
     mtspr   538, r3
     isync
@@ -220,8 +225,8 @@ kernelStart:
     addi    r1, r1, bootStackEnd@l
     mtsprg0 r1
     addi    r1, r1, -16
-    lis     r3, kernelMain@ha
-    addi    r3, r3, kernelMain@l
+    lis     r3, startTranslation@ha // which goes on with kernelMain
+    addi    r3, r3, startTranslation@l
     mtsrr0  r3
     li      r3, KERNEL_MSR
     mtsrr1  r3

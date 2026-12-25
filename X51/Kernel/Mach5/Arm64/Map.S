@@ -10,13 +10,12 @@ kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is p
     .quad   0, 0
     .quad   kernelLevel2Board - KERNEL_BASE + DESCRIPTOR_TABLE
     .fill   508, 8, 0
-kernelLevel2Memory:             // two megabytes each: 512 MB of memory
+kernelLevel2Memory:             // two megabytes each: 1024 MB of memory
     .set    address, 0
-    .rept   256
+    .rept   512
     .quad   address + BLOCK_MEMORY
     .set    address, address + 0x200000
     .endr
-    .fill   256, 8, 0
 kernelLevel2Board:              // from 0xC0000000: the board's registers
     .fill   384, 8, 0
     .quad   0xF0000000 + BLOCK_BOARD
