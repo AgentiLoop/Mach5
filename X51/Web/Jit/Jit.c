@@ -25,6 +25,30 @@ typedef struct JitFrame {
 
 #include "JitCases.h"
 
+#ifdef JIT_LEARN
+// While Tools/learnjit.py tries this out: X51_JIT_WITHOUT names fast ways to leave out (0: calls from machine code to machine
+// code), and X51_JIT_REACH a file that is told which ways have been gone, as "opcode way times".
+static uint64_t jitReached[256][256];
+static uint8_t jitLeftOut[256];
+#define JIT_KNOWS(opcode) (jitKnows[opcode] && !jitLeftOut[opcode])
+__attribute__((constructor)) static void jitReadWishes(void)
+{
+    const char *text = getenv("X51_JIT_WITHOUT");
+    char *end;
+    for (; text && *text; text = *end ? end + 1 : end) { long opcode = strtol(text, &end, 10); if (end == text) return; if (opcode >= 0 && opcode < 256) jitLeftOut[opcode] = 1; }
+}
+__attribute__((destructor)) static void jitTellReached(void)
+{
+    const char *path = getenv("X51_JIT_REACH");
+    FILE *file = path ? fopen(path, "a") : NULL;
+    if (!file) return;
+    for (int opcode = 0; opcode < 256; opcode++) for (int way = 0; way < 256; way++) if (jitReached[opcode][way]) fprintf(file, "%d %d %llu\n", opcode, way, (unsigned long long)jitReached[opcode][way]);
+    fclose(file);
+}
+#else
+#define JIT_KNOWS(opcode) jitKnows[opcode]
+#endif
+
 #if !defined(__aarch64__) || JS_NAN_BOXING || !JIT_KNOWS_QUICKJS || defined(QJS_ENABLE_REF_COUNT_SATURATION) || defined(JIT_OFF)
 static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, JSContext *caller_ctx, JSValueConst this_obj, JSValueConst new_target, int argc, JSValueConst *argv, int flags)
 {
@@ -242,6 +266,9 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
         JSObject *p = JS_VALUE_GET_OBJ(function);
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             JitCode *jit = p->u.func.function_bytecode->jit;
+#ifdef JIT_LEARN
+            if (jitLeftOut[0]) jit = NULL; else jitReached[0][0]++;
+#endif
             if (jit && jit->code && !jit->isStale && !jit->usesArguments) { result = jitCallTranslated(ctx, function, this_obj, argc, arguments); goto called; }
         } else if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) {
             // Math.sqrt and its like.

@@ -1,169 +1,533 @@
-# The source in QuickJS that Jit.c was written for (Tools/addjit.py --accept). Not to be edited.
-JS_FreeValueRT 0e37f8cdcd681600
-JS_ToBoolFree f8ad25b21b966ba1
-OP_add 952bfb0b7e246ad7
-OP_add_loc f69528e35b25b210
-OP_and 60ff475ce761e4aa
-OP_apply_eval c7410dfa9c584132
-OP_call 8fa4cef0c07c84ec
-OP_call0 0067a659f1a8619e
-OP_call1 0067a659f1a8619e
-OP_call2 0067a659f1a8619e
-OP_call3 0067a659f1a8619e
-OP_call_method a9f7976e1354c043
-OP_catch 7ddc47c06bc77cba
-OP_dec 120cbc01a31febde
-OP_dec_loc 380330f113f37751
-OP_div 255e7924d0feeaa6
-OP_drop 3c9a7d8867688209
-OP_dup 06f1dbd1cacbd388
-OP_eq d0ed7e795604d1b7
-OP_eval 0a0207ba27f0ffcf
-OP_get_arg 9b33a887d8e936cb
-OP_get_arg0 e48d0b8a253a6a92
-OP_get_arg1 fba164e7a367ea42
-OP_get_arg2 d0029b1f7dd15c36
-OP_get_arg3 78012b015d66bd6a
-OP_get_array_el 00e4a9a83c488531
-OP_get_array_el2 d1f9c664faf28c49
-OP_get_field 7eb595fd464ef6e1
-OP_get_field2 f4947c4fce009a19
-OP_get_length 08feb115b6dcf74c
-OP_get_loc 0bd0b4dc8bfe1213
-OP_get_loc0 360e5795ac492848
-OP_get_loc0_loc1 fad0ef6c7c7c101b
-OP_get_loc1 c0faf871335f4c94
-OP_get_loc2 35fda0ad0d4c5147
-OP_get_loc3 4f39291f24be3f8e
-OP_get_loc8 69c4a05263afdfb3
-OP_get_loc_check 301184bbd7023f74
-OP_get_var_ref 23cfb9fbd5f8d290
-OP_get_var_ref0 29b44a2c7262e431
-OP_get_var_ref1 6a69e9c692c33845
-OP_get_var_ref2 2911421da52376c2
-OP_get_var_ref3 9aae4cfaa255a921
-OP_get_var_ref_check 53877bf8c326fa7c
-OP_gosub e962457d8caf4757
-OP_goto a20dbad4f701881a
-OP_goto16 8f4e8f09d636affa
-OP_goto8 3f8083f160e6f746
-OP_gt a5465f0a885c1bfd
-OP_gte cf08b0e888a2314a
-OP_if_false af0eda8bea9319b1
-OP_if_false8 ed930ae56e8a82ee
-OP_if_true d796b8cbd9318701
-OP_if_true8 fe7f508fd0b98751
-OP_inc 16a86d5065b47588
-OP_inc_loc 187010a8f55f2eae
-OP_insert2 54b66b8595092dac
-OP_insert3 4fe4e2e3e5297906
-OP_is_null cab4f9578719f1ff
-OP_is_undefined 098d53be501fdef6
-OP_is_undefined_or_null 41c1a7fe8597c2d8
-OP_lnot db27e617c1fab056
-OP_lt 654820c6545f7c79
-OP_lte 1761b22bf9e85461
-OP_mod b64faccb1b02c71c
-OP_mul dfadd439496ab3c8
-OP_neg 7e794cc18935317b
-OP_neq a6c12afb6304816b
-OP_nip b54b57fe5a98723d
-OP_nip_catch cf4019679053794e
-OP_nop e6104b60422d2e2b
-OP_not 3e2de99a42aaaea0
-OP_null d0ecea32bdbb90b5
-OP_or c7946cff570931db
-OP_perm3 4ef06dc11938e637
-OP_plus 528001c8d23f3e9c
-OP_post_dec 99204dc877ec1755
-OP_post_inc c9e8f35c91b0bfe5
-OP_push_0 1f38258e3a40217b
-OP_push_1 1f38258e3a40217b
-OP_push_2 1f38258e3a40217b
-OP_push_3 1f38258e3a40217b
-OP_push_4 1f38258e3a40217b
-OP_push_5 1f38258e3a40217b
-OP_push_6 1f38258e3a40217b
-OP_push_7 1f38258e3a40217b
-OP_push_const f94885edb1fb2197
-OP_push_const8 a66923e7c8a94d5a
-OP_push_false 8b772c91c8b65eb0
-OP_push_i16 1bed868343614de0
-OP_push_i32 01b45973a0b1a4e1
-OP_push_i8 7898f9e669f8f3cd
-OP_push_minus1 1f38258e3a40217b
-OP_push_true e934dcd676bccf9e
-OP_put_arg 764381d2a0f20624
-OP_put_arg0 edc689b813d2ee50
-OP_put_arg1 4fbca8c87a63e71d
-OP_put_arg2 a9ae54f956d2807f
-OP_put_arg3 b36f66f7fc28ae95
-OP_put_array_el 9ef5e0eb0ea4e1c9
-OP_put_field e6e0c9d534404bd5
-OP_put_loc 75e8e4f8c548caef
-OP_put_loc0 77d611dc7939b48a
-OP_put_loc1 8de66ab76992ea48
-OP_put_loc2 2dbc570efee3ad4d
-OP_put_loc3 72ea66505e5005b3
-OP_put_loc8 9ef96326f7f23fe9
-OP_put_loc_check 5152f23383e1fd68
-OP_put_var_ref 2682d9377b770a7d
-OP_put_var_ref0 1234d7b7f6dc0c5a
-OP_put_var_ref1 2adfd49cc4f92070
-OP_put_var_ref2 5bba14197c676e2b
-OP_put_var_ref3 54f37095e2a5b7b5
-OP_put_var_ref_check 4bd998addbaa601c
-OP_rest 11387b3f45e8468d
-OP_ret 4a185b83ed7db85b
-OP_return e67a1872fa117bd3
-OP_return_async df1b1df81060496a
-OP_return_undef 38687b790c4689e3
-OP_rot3l c14c618df8f85d0e
-OP_sar 6872ca8432e1894e
-OP_set_arg 644a5c45c4a9bc77
-OP_set_arg0 0288b9ae537017d9
-OP_set_arg1 fd2cb327bef1d96a
-OP_set_arg2 892ca10cf1c4a1c0
-OP_set_arg3 7314a6d44bf999da
-OP_set_loc 4d15f6336c135caf
-OP_set_loc0 b40104d7bae7bde5
-OP_set_loc1 83f56f88a345cfe1
-OP_set_loc2 2af9465bbc12ff79
-OP_set_loc3 d93a5444dbf622bc
-OP_set_loc8 c2d4c8120ee98d4c
-OP_set_var_ref 8be0206f2826f88b
-OP_set_var_ref0 901ebbedb0f2102c
-OP_set_var_ref1 5fb8b6a2cda7d7c6
-OP_set_var_ref2 b64ee8c206b6a132
-OP_set_var_ref3 9dadd14de417b0d5
-OP_shl 9a76d3cfb3f6e2ed
-OP_shr 2ba0222782617213
-OP_special_object 223c399a1c5fed54
-OP_strict_eq e812bfed1ca03e39
-OP_strict_neq 24de8f6d56f6c6fd
-OP_sub 3e2e7ae8fa27e9a1
-OP_swap f7a9b943dce515fe
-OP_tail_call 8fa4cef0c07c84ec
-OP_tail_call_method a9f7976e1354c043
-OP_throw d668e87756854e23
-OP_throw_error f15cffff576003ea
-OP_undefined 8d57aa9973779fd5
-OP_with_delete_var 58d72a9971f6250b
-OP_with_get_ref 58d72a9971f6250b
-OP_with_get_ref_undef 58d72a9971f6250b
-OP_with_get_var 58d72a9971f6250b
-OP_with_make_ref 58d72a9971f6250b
-OP_with_put_var 58d72a9971f6250b
-OP_xor d576fc646d7cea86
-close_var_refs d22828aedc4215f4
-compute_stack_size b99f1649497a5a6d
-find_own_property 3d1cfc7339680dca
-get_shape_prop f2578e91a65a7037
-interpreter-begin 94dd29db681116f6
-interpreter-end fdd69f4eab5bf696
-js_call_c_function 4209a2da21a14c4d
-js_check_stack_overflow fe38d1889ea825cf
-js_dup ca167914d8f32624
-js_poll_interrupts e7403b01bae77b2b
-set_value 5c335b3fda9fbbb2
-typed_array_is_immutable e78f11699e426672
+# What Tools/learnjit.py has learned about QuickJS and the JIT. Not to be edited.
+reach OP_add 2
+reach OP_add_loc 1
+reach OP_and 2
+reach OP_dec 2
+reach OP_dec_loc 1
+reach OP_div 1
+reach OP_drop 1
+reach OP_dup 1
+reach OP_eq 2
+reach OP_get_arg 1
+reach OP_get_arg0 1
+reach OP_get_arg1 1
+reach OP_get_arg2 1
+reach OP_get_arg3 1
+reach OP_get_array_el 9
+reach OP_get_array_el2 1
+reach OP_get_field 1
+reach OP_get_field2 1
+reach OP_get_length 1
+reach OP_get_loc 1
+reach OP_get_loc0 1
+reach OP_get_loc0_loc1 1
+reach OP_get_loc1 1
+reach OP_get_loc2 1
+reach OP_get_loc3 1
+reach OP_get_loc8 1
+reach OP_get_loc_check 1
+reach OP_get_var_ref 1
+reach OP_get_var_ref0 1
+reach OP_get_var_ref1 1
+reach OP_get_var_ref2 1
+reach OP_get_var_ref3 1
+reach OP_get_var_ref_check 1
+reach OP_gt 2
+reach OP_gte 2
+reach OP_inc 2
+reach OP_inc_loc 1
+reach OP_insert2 1
+reach OP_insert3 1
+reach OP_is_null 1
+reach OP_is_undefined 1
+reach OP_is_undefined_or_null 1
+reach OP_lnot 1
+reach OP_lt 2
+reach OP_lte 2
+reach OP_mod 1
+reach OP_mul 2
+reach OP_neg 2
+reach OP_neq 2
+reach OP_nip 1
+reach OP_not 2
+reach OP_null 1
+reach OP_or 2
+reach OP_perm3 1
+reach OP_plus 1
+reach OP_post_dec 2
+reach OP_post_inc 2
+reach OP_push_0 1
+reach OP_push_1 1
+reach OP_push_2 1
+reach OP_push_3 1
+reach OP_push_4 1
+reach OP_push_5 1
+reach OP_push_6 1
+reach OP_push_7 1
+reach OP_push_const 1
+reach OP_push_const8 1
+reach OP_push_false 1
+reach OP_push_i16 1
+reach OP_push_i32 1
+reach OP_push_i8 1
+reach OP_push_minus1 1
+reach OP_push_true 1
+reach OP_put_arg 1
+reach OP_put_arg0 1
+reach OP_put_arg1 1
+reach OP_put_arg2 1
+reach OP_put_arg3 1
+reach OP_put_array_el 9
+reach OP_put_field 1
+reach OP_put_loc 1
+reach OP_put_loc0 1
+reach OP_put_loc1 1
+reach OP_put_loc2 1
+reach OP_put_loc3 1
+reach OP_put_loc8 1
+reach OP_put_loc_check 1
+reach OP_put_var_ref 1
+reach OP_put_var_ref0 1
+reach OP_put_var_ref1 1
+reach OP_put_var_ref2 1
+reach OP_put_var_ref3 1
+reach OP_put_var_ref_check 1
+reach OP_rot3l 1
+reach OP_sar 2
+reach OP_set_arg 1
+reach OP_set_arg0 1
+reach OP_set_arg1 1
+reach OP_set_arg2 1
+reach OP_set_arg3 1
+reach OP_set_loc 1
+reach OP_set_loc0 1
+reach OP_set_loc1 1
+reach OP_set_loc2 1
+reach OP_set_loc3 1
+reach OP_set_loc8 1
+reach OP_set_var_ref 1
+reach OP_set_var_ref0 1
+reach OP_set_var_ref1 1
+reach OP_set_var_ref2 1
+reach OP_set_var_ref3 1
+reach OP_shl 2
+reach OP_shr 2
+reach OP_strict_eq 2
+reach OP_strict_neq 2
+reach OP_sub 2
+reach OP_swap 1
+reach OP_undefined 1
+reach OP_xor 2
+yes JS_FreeValueRT 0e37f8cdcd681600
+yes JS_ToBoolFree f8ad25b21b966ba1
+yes OP_add 952bfb0b7e246ad7
+yes OP_add_loc f69528e35b25b210
+yes OP_and 60ff475ce761e4aa
+yes OP_call 8fa4cef0c07c84ec
+yes OP_call0 0067a659f1a8619e
+yes OP_call1 0067a659f1a8619e
+yes OP_call2 0067a659f1a8619e
+yes OP_call3 0067a659f1a8619e
+yes OP_call_method a9f7976e1354c043
+yes OP_catch 7ddc47c06bc77cba
+yes OP_dec 120cbc01a31febde
+yes OP_dec_loc 380330f113f37751
+yes OP_div 255e7924d0feeaa6
+yes OP_drop 3c9a7d8867688209
+yes OP_dup 06f1dbd1cacbd388
+yes OP_eq d0ed7e795604d1b7
+yes OP_get_arg 9b33a887d8e936cb
+yes OP_get_arg0 e48d0b8a253a6a92
+yes OP_get_arg1 fba164e7a367ea42
+yes OP_get_arg2 d0029b1f7dd15c36
+yes OP_get_arg3 78012b015d66bd6a
+yes OP_get_array_el 00e4a9a83c488531
+yes OP_get_array_el2 d1f9c664faf28c49
+yes OP_get_field 7eb595fd464ef6e1
+yes OP_get_field2 f4947c4fce009a19
+yes OP_get_length 08feb115b6dcf74c
+yes OP_get_loc 0bd0b4dc8bfe1213
+yes OP_get_loc0 360e5795ac492848
+yes OP_get_loc0_loc1 fad0ef6c7c7c101b
+yes OP_get_loc1 c0faf871335f4c94
+yes OP_get_loc2 35fda0ad0d4c5147
+yes OP_get_loc3 4f39291f24be3f8e
+yes OP_get_loc8 69c4a05263afdfb3
+yes OP_get_loc_check 301184bbd7023f74
+yes OP_get_var_ref 23cfb9fbd5f8d290
+yes OP_get_var_ref0 29b44a2c7262e431
+yes OP_get_var_ref1 6a69e9c692c33845
+yes OP_get_var_ref2 2911421da52376c2
+yes OP_get_var_ref3 9aae4cfaa255a921
+yes OP_get_var_ref_check 53877bf8c326fa7c
+yes OP_goto a20dbad4f701881a
+yes OP_goto16 8f4e8f09d636affa
+yes OP_goto8 3f8083f160e6f746
+yes OP_gt a5465f0a885c1bfd
+yes OP_gte cf08b0e888a2314a
+yes OP_if_false af0eda8bea9319b1
+yes OP_if_false8 ed930ae56e8a82ee
+yes OP_if_true d796b8cbd9318701
+yes OP_if_true8 fe7f508fd0b98751
+yes OP_inc 16a86d5065b47588
+yes OP_inc_loc 187010a8f55f2eae
+yes OP_insert2 54b66b8595092dac
+yes OP_insert3 4fe4e2e3e5297906
+yes OP_is_null cab4f9578719f1ff
+yes OP_is_undefined 098d53be501fdef6
+yes OP_is_undefined_or_null 41c1a7fe8597c2d8
+yes OP_lnot db27e617c1fab056
+yes OP_lt 654820c6545f7c79
+yes OP_lte 1761b22bf9e85461
+yes OP_mod b64faccb1b02c71c
+yes OP_mul dfadd439496ab3c8
+yes OP_neg 7e794cc18935317b
+yes OP_neq a6c12afb6304816b
+yes OP_nip b54b57fe5a98723d
+yes OP_not 3e2de99a42aaaea0
+yes OP_null d0ecea32bdbb90b5
+yes OP_or c7946cff570931db
+yes OP_perm3 4ef06dc11938e637
+yes OP_plus 528001c8d23f3e9c
+yes OP_post_dec 99204dc877ec1755
+yes OP_post_inc c9e8f35c91b0bfe5
+yes OP_push_0 1f38258e3a40217b
+yes OP_push_1 1f38258e3a40217b
+yes OP_push_2 1f38258e3a40217b
+yes OP_push_3 1f38258e3a40217b
+yes OP_push_4 1f38258e3a40217b
+yes OP_push_5 1f38258e3a40217b
+yes OP_push_6 1f38258e3a40217b
+yes OP_push_7 1f38258e3a40217b
+yes OP_push_const f94885edb1fb2197
+yes OP_push_const8 a66923e7c8a94d5a
+yes OP_push_false 8b772c91c8b65eb0
+yes OP_push_i16 1bed868343614de0
+yes OP_push_i32 01b45973a0b1a4e1
+yes OP_push_i8 7898f9e669f8f3cd
+yes OP_push_minus1 1f38258e3a40217b
+yes OP_push_true e934dcd676bccf9e
+yes OP_put_arg 764381d2a0f20624
+yes OP_put_arg0 edc689b813d2ee50
+yes OP_put_arg1 4fbca8c87a63e71d
+yes OP_put_arg2 a9ae54f956d2807f
+yes OP_put_arg3 b36f66f7fc28ae95
+yes OP_put_array_el 9ef5e0eb0ea4e1c9
+yes OP_put_field e6e0c9d534404bd5
+yes OP_put_loc 75e8e4f8c548caef
+yes OP_put_loc0 77d611dc7939b48a
+yes OP_put_loc1 8de66ab76992ea48
+yes OP_put_loc2 2dbc570efee3ad4d
+yes OP_put_loc3 72ea66505e5005b3
+yes OP_put_loc8 9ef96326f7f23fe9
+yes OP_put_loc_check 5152f23383e1fd68
+yes OP_put_var_ref 2682d9377b770a7d
+yes OP_put_var_ref0 1234d7b7f6dc0c5a
+yes OP_put_var_ref1 2adfd49cc4f92070
+yes OP_put_var_ref2 5bba14197c676e2b
+yes OP_put_var_ref3 54f37095e2a5b7b5
+yes OP_put_var_ref_check 4bd998addbaa601c
+yes OP_return e67a1872fa117bd3
+yes OP_return_undef 38687b790c4689e3
+yes OP_rot3l c14c618df8f85d0e
+yes OP_sar 6872ca8432e1894e
+yes OP_set_arg 644a5c45c4a9bc77
+yes OP_set_arg0 0288b9ae537017d9
+yes OP_set_arg1 fd2cb327bef1d96a
+yes OP_set_arg2 892ca10cf1c4a1c0
+yes OP_set_arg3 7314a6d44bf999da
+yes OP_set_loc 4d15f6336c135caf
+yes OP_set_loc0 b40104d7bae7bde5
+yes OP_set_loc1 83f56f88a345cfe1
+yes OP_set_loc2 2af9465bbc12ff79
+yes OP_set_loc3 d93a5444dbf622bc
+yes OP_set_loc8 c2d4c8120ee98d4c
+yes OP_set_var_ref 8be0206f2826f88b
+yes OP_set_var_ref0 901ebbedb0f2102c
+yes OP_set_var_ref1 5fb8b6a2cda7d7c6
+yes OP_set_var_ref2 b64ee8c206b6a132
+yes OP_set_var_ref3 9dadd14de417b0d5
+yes OP_shl 9a76d3cfb3f6e2ed
+yes OP_shr 2ba0222782617213
+yes OP_strict_eq e812bfed1ca03e39
+yes OP_strict_neq 24de8f6d56f6c6fd
+yes OP_sub 3e2e7ae8fa27e9a1
+yes OP_swap f7a9b943dce515fe
+yes OP_tail_call 8fa4cef0c07c84ec
+yes OP_tail_call_method a9f7976e1354c043
+yes OP_undefined 8d57aa9973779fd5
+yes OP_xor d576fc646d7cea86
+yes case-OP_add 952bfb0b7e246ad7
+yes case-OP_add_brand 03a1a2ddc55a4fb6
+yes case-OP_add_loc f69528e35b25b210
+yes case-OP_and 60ff475ce761e4aa
+yes case-OP_append 3c13d9b2acaa5206
+yes case-OP_apply 11dbc6b47a6a31ed
+yes case-OP_apply_eval c7410dfa9c584132
+yes case-OP_array_from 3849d3599865e0cc
+yes case-OP_async_yield_star 4040e728b5128d74
+yes case-OP_await 53afdea40aeb8e24
+yes case-OP_call 8fa4cef0c07c84ec
+yes case-OP_call0 0067a659f1a8619e
+yes case-OP_call1 0067a659f1a8619e
+yes case-OP_call2 0067a659f1a8619e
+yes case-OP_call3 0067a659f1a8619e
+yes case-OP_call_constructor 15394ca45eaa8a6c
+yes case-OP_call_method a9f7976e1354c043
+yes case-OP_catch 7ddc47c06bc77cba
+yes case-OP_check_brand 7c22fe21c8298d87
+yes case-OP_check_ctor 06f29a53cd6d4ca2
+yes case-OP_check_ctor_return 1133024421a8c781
+yes case-OP_check_define_var a237235daeb177c6
+yes case-OP_check_object 520108008ff4a3f4
+yes case-OP_close_loc e33a11d7c3ba491f
+yes case-OP_copy_data_properties 380216983ec74e2c
+yes case-OP_dec 120cbc01a31febde
+yes case-OP_dec_loc 380330f113f37751
+yes case-OP_define_array_el 22ce4e263c3e134f
+yes case-OP_define_class 58d30c88c416b188
+yes case-OP_define_class_computed 58d30c88c416b188
+yes case-OP_define_field 3f953643ee733984
+yes case-OP_define_func 29692c59904d4d15
+yes case-OP_define_method bebc80b302cc7aa0
+yes case-OP_define_method_computed bebc80b302cc7aa0
+yes case-OP_define_private_field bb0119e38bd0eb9d
+yes case-OP_define_var 012190e81167ab98
+yes case-OP_delete 4669bcdab8b20ad3
+yes case-OP_delete_var 77b5bbd631d950e2
+yes case-OP_div 255e7924d0feeaa6
+yes case-OP_drop 3c9a7d8867688209
+yes case-OP_dup 06f1dbd1cacbd388
+yes case-OP_dup1 fe960292fc9436da
+yes case-OP_dup2 510a8faad43454d9
+yes case-OP_dup3 301e50d0f3eddc5b
+yes case-OP_eq d0ed7e795604d1b7
+yes case-OP_eval 0a0207ba27f0ffcf
+yes case-OP_fclosure 631b52fc02191258
+yes case-OP_fclosure8 dc4a030cc70436cf
+yes case-OP_for_await_of_start 0082eefa820f1658
+yes case-OP_for_in_next 30ff8c70e1899a5a
+yes case-OP_for_in_start 2f0653b560008a48
+yes case-OP_for_of_next 068b3b1711265c36
+yes case-OP_for_of_start 86f91cd1a248f46e
+yes case-OP_get_arg 9b33a887d8e936cb
+yes case-OP_get_arg0 e48d0b8a253a6a92
+yes case-OP_get_arg1 fba164e7a367ea42
+yes case-OP_get_arg2 d0029b1f7dd15c36
+yes case-OP_get_arg3 78012b015d66bd6a
+yes case-OP_get_array_el 00e4a9a83c488531
+yes case-OP_get_array_el2 d1f9c664faf28c49
+yes case-OP_get_field 7eb595fd464ef6e1
+yes case-OP_get_field2 f4947c4fce009a19
+yes case-OP_get_length 08feb115b6dcf74c
+yes case-OP_get_loc 0bd0b4dc8bfe1213
+yes case-OP_get_loc0 360e5795ac492848
+yes case-OP_get_loc0_loc1 fad0ef6c7c7c101b
+yes case-OP_get_loc1 c0faf871335f4c94
+yes case-OP_get_loc2 35fda0ad0d4c5147
+yes case-OP_get_loc3 4f39291f24be3f8e
+yes case-OP_get_loc8 69c4a05263afdfb3
+yes case-OP_get_loc_check 301184bbd7023f74
+yes case-OP_get_private_field 927eeff30c8fa960
+yes case-OP_get_ref_value 451753dca3159f9c
+yes case-OP_get_super 6a3df2b92128aff5
+yes case-OP_get_super_value 117a1e5a8a123d37
+yes case-OP_get_var 126420279045d05c
+yes case-OP_get_var_ref 23cfb9fbd5f8d290
+yes case-OP_get_var_ref0 29b44a2c7262e431
+yes case-OP_get_var_ref1 6a69e9c692c33845
+yes case-OP_get_var_ref2 2911421da52376c2
+yes case-OP_get_var_ref3 9aae4cfaa255a921
+yes case-OP_get_var_ref_check 53877bf8c326fa7c
+yes case-OP_get_var_undef 126420279045d05c
+yes case-OP_gosub e962457d8caf4757
+yes case-OP_goto a20dbad4f701881a
+yes case-OP_goto16 8f4e8f09d636affa
+yes case-OP_goto8 3f8083f160e6f746
+yes case-OP_gt a5465f0a885c1bfd
+yes case-OP_gte cf08b0e888a2314a
+yes case-OP_if_false af0eda8bea9319b1
+yes case-OP_if_false8 ed930ae56e8a82ee
+yes case-OP_if_true d796b8cbd9318701
+yes case-OP_if_true8 fe7f508fd0b98751
+yes case-OP_import 52d2ccf9381be488
+yes case-OP_in 1810ce74dfa21251
+yes case-OP_inc 16a86d5065b47588
+yes case-OP_inc_loc 187010a8f55f2eae
+yes case-OP_init_ctor 3da50effc8cf840c
+yes case-OP_initial_yield df1b1df81060496a
+yes case-OP_insert2 54b66b8595092dac
+yes case-OP_insert3 4fe4e2e3e5297906
+yes case-OP_insert4 f13ecf1e04519224
+yes case-OP_instanceof 2408d6371937b010
+yes case-OP_invalid 624ee9ce275e6b92
+yes case-OP_is_null cab4f9578719f1ff
+yes case-OP_is_undefined 098d53be501fdef6
+yes case-OP_is_undefined_or_null 41c1a7fe8597c2d8
+yes case-OP_iterator_call 578a4ee62690193e
+yes case-OP_iterator_close 8c59753b23b6f524
+yes case-OP_iterator_get_value_done 5fc902e43233d7a9
+yes case-OP_iterator_next cdbb68e70f82b7bb
+yes case-OP_lnot db27e617c1fab056
+yes case-OP_lt 654820c6545f7c79
+yes case-OP_lte 1761b22bf9e85461
+yes case-OP_make_arg_ref bc50e72b2487a183
+yes case-OP_make_loc_ref bc50e72b2487a183
+yes case-OP_make_var_ref 10bb1e71038c6ad7
+yes case-OP_make_var_ref_ref bc50e72b2487a183
+yes case-OP_mod b64faccb1b02c71c
+yes case-OP_mul dfadd439496ab3c8
+yes case-OP_neg 7e794cc18935317b
+yes case-OP_neq a6c12afb6304816b
+yes case-OP_nip b54b57fe5a98723d
+yes case-OP_nip1 f50607958faf034e
+yes case-OP_nip_catch cf4019679053794e
+yes case-OP_nop e6104b60422d2e2b
+yes case-OP_not 3e2de99a42aaaea0
+yes case-OP_null d0ecea32bdbb90b5
+yes case-OP_object 2a29d98eb8cf8517
+yes case-OP_or c7946cff570931db
+yes case-OP_perm3 4ef06dc11938e637
+yes case-OP_perm4 6389d70aab0c3c81
+yes case-OP_perm5 fe3d292779c42b1c
+yes case-OP_plus 528001c8d23f3e9c
+yes case-OP_post_dec 99204dc877ec1755
+yes case-OP_post_inc c9e8f35c91b0bfe5
+yes case-OP_pow 024565527cbb59c6
+yes case-OP_private_in 98cbaa739408f7a1
+yes case-OP_private_symbol ced3b94ad900cf3a
+yes case-OP_push_0 1f38258e3a40217b
+yes case-OP_push_1 1f38258e3a40217b
+yes case-OP_push_2 1f38258e3a40217b
+yes case-OP_push_3 1f38258e3a40217b
+yes case-OP_push_4 1f38258e3a40217b
+yes case-OP_push_5 1f38258e3a40217b
+yes case-OP_push_6 1f38258e3a40217b
+yes case-OP_push_7 1f38258e3a40217b
+yes case-OP_push_atom_value 846efe982e5e5732
+yes case-OP_push_bigint_i32 c1fc48ca8ab28326
+yes case-OP_push_const f94885edb1fb2197
+yes case-OP_push_const8 a66923e7c8a94d5a
+yes case-OP_push_empty_string 0bf56a6fe3833c28
+yes case-OP_push_false 8b772c91c8b65eb0
+yes case-OP_push_i16 1bed868343614de0
+yes case-OP_push_i32 01b45973a0b1a4e1
+yes case-OP_push_i8 7898f9e669f8f3cd
+yes case-OP_push_minus1 1f38258e3a40217b
+yes case-OP_push_this 4e71b1417dcba8f3
+yes case-OP_push_true e934dcd676bccf9e
+yes case-OP_put_arg 764381d2a0f20624
+yes case-OP_put_arg0 edc689b813d2ee50
+yes case-OP_put_arg1 4fbca8c87a63e71d
+yes case-OP_put_arg2 a9ae54f956d2807f
+yes case-OP_put_arg3 b36f66f7fc28ae95
+yes case-OP_put_array_el 9ef5e0eb0ea4e1c9
+yes case-OP_put_field e6e0c9d534404bd5
+yes case-OP_put_loc 75e8e4f8c548caef
+yes case-OP_put_loc0 77d611dc7939b48a
+yes case-OP_put_loc1 8de66ab76992ea48
+yes case-OP_put_loc2 2dbc570efee3ad4d
+yes case-OP_put_loc3 72ea66505e5005b3
+yes case-OP_put_loc8 9ef96326f7f23fe9
+yes case-OP_put_loc_check 5152f23383e1fd68
+yes case-OP_put_loc_check_init 07fc49a4738f227c
+yes case-OP_put_private_field 8a9db70ca74b674e
+yes case-OP_put_ref_value 881964c8038978b9
+yes case-OP_put_super_value 7fc94f15bee3e03d
+yes case-OP_put_var eaf145b5eb1e840a
+yes case-OP_put_var_init eaf145b5eb1e840a
+yes case-OP_put_var_ref 2682d9377b770a7d
+yes case-OP_put_var_ref0 1234d7b7f6dc0c5a
+yes case-OP_put_var_ref1 2adfd49cc4f92070
+yes case-OP_put_var_ref2 5bba14197c676e2b
+yes case-OP_put_var_ref3 54f37095e2a5b7b5
+yes case-OP_put_var_ref_check 4bd998addbaa601c
+yes case-OP_put_var_ref_check_init 0fa31c286c0aa494
+yes case-OP_regexp e647b545aab1b72d
+yes case-OP_rest 11387b3f45e8468d
+yes case-OP_ret 4a185b83ed7db85b
+yes case-OP_return e67a1872fa117bd3
+yes case-OP_return_async df1b1df81060496a
+yes case-OP_return_undef 38687b790c4689e3
+yes case-OP_rot3l c14c618df8f85d0e
+yes case-OP_rot3r 9435e1eacafd95a7
+yes case-OP_rot4l 5e4d87933b377f52
+yes case-OP_rot5l 3e33dcf7c32fbe82
+yes case-OP_sar 6872ca8432e1894e
+yes case-OP_set_arg 644a5c45c4a9bc77
+yes case-OP_set_arg0 0288b9ae537017d9
+yes case-OP_set_arg1 fd2cb327bef1d96a
+yes case-OP_set_arg2 892ca10cf1c4a1c0
+yes case-OP_set_arg3 7314a6d44bf999da
+yes case-OP_set_home_object be993f8c9bdf79ec
+yes case-OP_set_loc 4d15f6336c135caf
+yes case-OP_set_loc0 b40104d7bae7bde5
+yes case-OP_set_loc1 83f56f88a345cfe1
+yes case-OP_set_loc2 2af9465bbc12ff79
+yes case-OP_set_loc3 d93a5444dbf622bc
+yes case-OP_set_loc8 c2d4c8120ee98d4c
+yes case-OP_set_loc_uninitialized 97c939974ade7a1e
+yes case-OP_set_name ebee4bc533182715
+yes case-OP_set_name_computed 70a6a7c1f833d643
+yes case-OP_set_proto 543e0dcbfe12823c
+yes case-OP_set_var_ref 8be0206f2826f88b
+yes case-OP_set_var_ref0 901ebbedb0f2102c
+yes case-OP_set_var_ref1 5fb8b6a2cda7d7c6
+yes case-OP_set_var_ref2 b64ee8c206b6a132
+yes case-OP_set_var_ref3 9dadd14de417b0d5
+yes case-OP_shl 9a76d3cfb3f6e2ed
+yes case-OP_shr 2ba0222782617213
+yes case-OP_special_object 223c399a1c5fed54
+yes case-OP_strict_eq e812bfed1ca03e39
+yes case-OP_strict_neq 24de8f6d56f6c6fd
+yes case-OP_sub 3e2e7ae8fa27e9a1
+yes case-OP_swap f7a9b943dce515fe
+yes case-OP_swap2 a1826fae463176de
+yes case-OP_tail_call 8fa4cef0c07c84ec
+yes case-OP_tail_call_method a9f7976e1354c043
+yes case-OP_throw d668e87756854e23
+yes case-OP_throw_error f15cffff576003ea
+yes case-OP_to_object 718a453c028d5d1f
+yes case-OP_to_propkey adaf18ad5d21bbe9
+yes case-OP_to_propkey2 c7c9fce55ef1e32d
+yes case-OP_typeof 947bfb17a881fb13
+yes case-OP_typeof_is_function db1708c6929d38fd
+yes case-OP_typeof_is_undefined 6763ea14a0910610
+yes case-OP_undefined 8d57aa9973779fd5
+yes case-OP_using_check 29860e53280d1f6a
+yes case-OP_using_dispose 4f81ad0371f38a4e
+yes case-OP_using_dispose_async 3c4a69c22e5ca5d2
+yes case-OP_using_dispose_end 37a0a6aac7c905b0
+yes case-OP_using_dispose_init 4657f9d573d12f6b
+yes case-OP_using_dispose_merge bf6647398ba4fdc0
+yes case-OP_with_delete_var 58d72a9971f6250b
+yes case-OP_with_get_ref 58d72a9971f6250b
+yes case-OP_with_get_ref_undef 58d72a9971f6250b
+yes case-OP_with_get_var 58d72a9971f6250b
+yes case-OP_with_make_ref 58d72a9971f6250b
+yes case-OP_with_put_var 58d72a9971f6250b
+yes case-OP_xor d576fc646d7cea86
+yes case-OP_yield b54dd9d9b5aeb3d9
+yes case-OP_yield_star 4040e728b5128d74
+yes close_var_refs d22828aedc4215f4
+yes compute_stack_size b99f1649497a5a6d
+yes find_own_property 3d1cfc7339680dca
+yes get_shape_prop f2578e91a65a7037
+yes interpreter-begin 94dd29db681116f6
+yes interpreter-end fdd69f4eab5bf696
+yes js_call_c_function 4209a2da21a14c4d
+yes js_check_stack_overflow fe38d1889ea825cf
+yes js_dup ca167914d8f32624
+yes js_poll_interrupts e7403b01bae77b2b
+yes set_value 5c335b3fda9fbbb2
+yes struct-JSArrayBuffer 1c1747d430ef11b4
+yes struct-JSAsyncFunctionState 4491674967c0d801
+yes struct-JSMallocBlockHeader 2c36cb0027954e67
+yes struct-JSObject 98d79e9ad8fd19c5
+yes struct-JSProperty 01c6af4cee331d87
+yes struct-JSShape e9055a12905958d7
+yes struct-JSShapeProperty da7bfaefb89de4d1
+yes struct-JSStackFrame 5c0a4611cf98c06e
+yes struct-JSTypedArray 55bf5993dc098ff4
+yes struct-JSVarRef 38f820da0ff92318
+yes typed_array_is_immutable e78f11699e426672

@@ -3,7 +3,7 @@
 #   Tests/jit.sh [COUNT]    COUNT random programs (2000) with every function translated at once, and memory checked
 #   Tests/jit.sh speed      how much faster it is
 # QUICKJS=FOLDER in front tries another version of QuickJS, before it is copied to X51/Web/QuickJS.
-# After an update: this, and if it is all right, X51/Tools/addjit.py X51/Web/QuickJS --accept.
+# A new QuickJS is learned by X51/Tools/learnjit.py, which uses the same programs; this is for more of them, and other ones.
 set -e
 cd ${0:A:h}/..
 web=$PWD/X51/Web build=$PWD/.build/jit
@@ -23,6 +23,8 @@ if [[ $1 == speed ]]; then
 fi
 make_one jit $build/quickjs.c -O1 -g -fsanitize=address -DJIT_HOT=2 -DJIT_SHORT=0
 wait
+export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
+cmp <($build/plain Tests/Jit/each.js) <($build/jit Tests/Jit/each.js) && echo "every instruction with every kind of value: the same"
 number=${1:-2000} first=$((RANDOM * 100000)) failed=0 pids=()
 for worker in 0 1 2 3 4 5; do
     python3 Tests/Jit/fuzz.py $build $((first + worker * 10000)) $((number / 6 + 1)) &

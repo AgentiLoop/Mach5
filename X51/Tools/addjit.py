@@ -3,20 +3,22 @@
 
     addjit.py QUICKJS OUTPUT        makes OUTPUT/quickjs.c and OUTPUT/JitCases.h from QUICKJS/quickjs.c
     addjit.py QUICKJS --check       only says what would happen
-    addjit.py QUICKJS --accept      notes that Jit.c fits this QuickJS (Web/Jit/Known), after its tests have passed
 
 QuickJS keeps running every script. The copy has six small hooks, by which a function that is busy goes on in
 machine code (Web/Jit/Jit.c) and comes back to the interpreter, at any instruction, for what that does not know.
 
 What most instructions do is not written a second time: this cuts each one out of the interpreter's own source
 and makes a function of it (JitCases.h), which the machine code calls. So they are always those of the QuickJS at
-hand, new ones too. Jit.c has ways of its own for the frequent ones. Those were written for the source noted in
-Web/Jit/Known; where QuickJS's has changed since, they are left out, and the function cut out is used.
+hand. Jit.c has ways of its own for the frequent ones, written for a certain source. Web/Jit/Known has what has
+been learned about them: for which source each is right, and for which it is wrong. Where QuickJS has a source
+that is not in there, learnjit.py finds out by trying; until then the function cut out is used.
 """
 import hashlib
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 JIT_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Web", "Jit")
 INTERPRETER = "static JSValue JS_CallInternal(JSContext *caller_ctx,"
@@ -51,6 +53,13 @@ def function_text(text, name):
 def without_comments(text):
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     return re.sub(r"//[^\n]*", " ", text)
+
+
+def struct_text(text, name):
+    match = re.search(r"^(?:typedef )?struct " + name + r" \{\n.*?^\}[^\n]*;", text, re.M | re.S)
+    if not match:
+        raise DoesNotFit(f"there is no struct {name}")
+    return match.group()
 
 
 def fingerprint(text):
@@ -178,7 +187,7 @@ FUNCTION = """static no_inline int {name}(JitFrame *frame, JSValue *sp, uint8_t 
 """
 
 
-def write_cases(cases, macros, formats, known, knows_all, knows_calls):
+def write_cases(cases, macros, formats, known, trusted, knows_all, knows_calls):
     out = ["// Made by Tools/addjit.py from QuickJS's quickjs.c: what its instructions do, one function for each.",
            f"#define JIT_KNOWS_QUICKJS {int(knows_all)}", f"#define JIT_KNOWS_CALLS {int(knows_calls)}",
            "#undef SWITCH", "#undef CASE", "#undef DEFAULT", "#undef BREAK", "#define CASE(op) case op", "#define DEFAULT default", "#define BREAK goto jit_done"]
@@ -188,7 +197,7 @@ def write_cases(cases, macros, formats, known, knows_all, knows_calls):
     table, interpreted = [], []
     for members, is_leaving in join_cases(cases):
         names = [name for member in members for name in cases[member][0]]
-        usable = [name for name in names if name in formats and "label" not in formats[name]]
+        usable = [name for name in names if name in trusted and "label" not in formats[name]]
         if is_leaving or "DEFAULT" in names or not usable:
             interpreted += [name for name in names if name != "DEFAULT"]
             continue
@@ -202,16 +211,27 @@ def write_cases(cases, macros, formats, known, knows_all, knows_calls):
     return "\n".join(out), len(table), interpreted
 
 
-# MARK: What Jit.c was written for
+# MARK: What has been learned
 
-# If one of these is another, nothing is translated. The second list is only about calling from machine code to machine code.
+# If one of these has a source Jit.c is not right for, nothing is translated: it is what all of the machine code does itself.
 EVERYTHING = ["js_dup", "JS_FreeValueRT", "set_value", "js_poll_interrupts", "get_shape_prop", "find_own_property", "compute_stack_size", "JS_ToBoolFree", "typed_array_is_immutable"]
-CALLS = ["close_var_refs", "js_check_stack_overflow", "js_call_c_function"]
-JUMPS = ["OP_goto", "OP_goto8", "OP_goto16", "OP_if_true", "OP_if_false", "OP_if_true8", "OP_if_false8", "OP_catch", "OP_return", "OP_return_undef"]
+STRUCTS = ["JSMallocBlockHeader", "JSObject", "JSShape", "JSShapeProperty", "JSProperty", "JSVarRef", "JSStackFrame", "JSTypedArray", "JSArrayBuffer", "JSAsyncFunctionState"]
+JUMPS = ["OP_goto", "OP_goto8", "OP_goto16", "OP_if_true", "OP_if_false", "OP_if_true8", "OP_if_false8", "OP_catch", "OP_return", "OP_return_undef",
+         "OP_call", "OP_call0", "OP_call1", "OP_call2", "OP_call3", "OP_call_method", "OP_tail_call", "OP_tail_call_method"]
+CORE = set(EVERYTHING + JUMPS) | {"struct-" + name for name in STRUCTS}
+# This is only about calling from machine code to machine code.
+CALLS = {"close_var_refs", "js_check_stack_overflow", "js_call_c_function", "interpreter-begin", "interpreter-end"}
 
 
 def fingerprints(source, cases, macros):
-    prints = {name: fingerprint(function_text(source, name)) for name in EVERYTHING + CALLS}
+    def of(find, name):
+        try:
+            return fingerprint(find(source, name))
+        except DoesNotFit:
+            return "missing"
+
+    prints = {name: of(function_text, name) for name in EVERYTHING + sorted(CALLS) if not name.startswith("interpreter-")}
+    prints.update({"struct-" + name: of(struct_text, name) for name in STRUCTS})
     start = source.index(INTERPRETER)
     body = source[start:end_of_block(source, start)]
     prints["interpreter-begin"] = fingerprint(body[:body.index("SWITCH(pc) {\n")])
@@ -219,65 +239,144 @@ def fingerprints(source, cases, macros):
     for names, text in cases:
         for name in names:
             if name != "DEFAULT":
-                prints[name] = fingerprint(text + ("".join(macros) if "OP_CMP(" in text else ""))
+                prints[name] = prints["case-" + name] = fingerprint(text + ("".join(macros) if "OP_CMP(" in text else ""))
+    # They are right or wrong together: which one it was cannot be told.
+    for name, members in (("core", CORE), ("calls", CALLS)):
+        prints[name] = fingerprint(" ".join(member + "=" + prints.get(member, "missing") for member in sorted(members)))
     return prints
 
 
-def read_known():
-    path = os.path.join(JIT_FOLDER, "Known")
-    if not os.path.exists(path):
-        return {}
-    with open(path) as file:
-        return dict(line.split() for line in file if line.strip() and not line.startswith("#"))
+def jit_source():
+    parts = []
+    for name in ("Jit.c", "Arm64.h"):
+        with open(os.path.join(JIT_FOLDER, name)) as file:
+            parts.append(file.read())
+    return parts
+
+
+class Known:
+    """Web/Jit/Known. Lines: "yes PLACE SOURCE", "no PLACE SOURCE STATE" (wrong with that state of the JIT and its tests;
+    with another it is tried again), "reach PLACE WAYS" (so many ways a test has to go). A PLACE case-OP_... is the function cut out for an
+    instruction; core and calls, which are only ever wrong, stand for all of CORE and CALLS."""
+
+    def __init__(self, path=os.path.join(JIT_FOLDER, "Known")):
+        self.path = path
+        # Better tests are a reason to try again what was wrong, too.
+        tests = []
+        for name in ("each.js", "fuzz.py"):
+            with open(os.path.join(JIT_FOLDER, "..", "..", "..", "Tests", "Jit", name)) as file:
+                tests.append(file.read())
+        self.jit = fingerprint("".join(jit_source() + tests))
+        self.right, self.wrong, self.reach = set(), set(), {}
+        if not os.path.exists(path):
+            return
+        with open(path) as file:
+            for line in file:
+                word = line.split()
+                if not word or word[0] == "#":
+                    continue
+                if word[0] == "yes":
+                    self.right.add((word[1], word[2]))
+                elif word[0] == "no":
+                    self.wrong.add((word[1], word[2], word[3]))
+                elif word[0] == "reach":
+                    self.reach[word[1]] = int(word[2])
+
+    def is_right(self, name, source):
+        return (name, source) in self.right
+
+    def is_wrong(self, name, source):
+        return (name, source, self.jit) in self.wrong
+
+    def write(self):
+        lines = [f"yes {name} {source}" for name, source in self.right] + [f"no {name} {source} {jit}" for name, source, jit in self.wrong if jit == self.jit]
+        lines += [f"reach {name} {ways}" for name, ways in self.reach.items()]
+        with open(self.path + ".part", "w") as file:
+            file.write("# What Tools/learnjit.py has learned about QuickJS and the JIT. Not to be edited.\n" + "\n".join(sorted(lines)) + "\n")
+        os.replace(self.path + ".part", self.path)
+
+
+class QuickJS:
+    """A folder with QuickJS, taken apart."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        with open(os.path.join(folder, "quickjs.c")) as file:
+            self.source = file.read()
+        self.cases, self.macros = cut_cases(self.source)
+        self.formats = opcode_formats(folder)
+        self.prints = fingerprints(self.source, self.cases, self.macros)
+        self.hooked = add_hooks(self.source)
+        jit, translator = jit_source()
+        # Where depths are found an instruction is only named; that says nothing about what it does.
+        translator = translator.replace(function_text(translator, "jitFindDepths"), "")
+        self.fast = {name for name in re.findall(r"\bOP_\w+", jit + translator) if name in self.prints} - {"OP_nip_catch"}   # which it leaves alone
+        self.cut = {name for name in self.prints if name.startswith("case-")}
+        self.wanted = self.fast | CORE | CALLS | self.cut
+
+    def unknown(self, known):
+        """Places with a source nobody has tried yet. Without its core there is nothing to try."""
+        if known.is_wrong("core", self.prints["core"]):
+            return set()
+        given_up = CALLS if known.is_wrong("calls", self.prints["calls"]) else set()
+        return {name for name in self.wanted - given_up if not known.is_right(name, self.prints.get(name, "missing")) and not known.is_wrong(name, self.prints.get(name, "missing"))}
+
+    def right(self, known):
+        right = {name for name in self.wanted if known.is_right(name, self.prints.get(name, "missing"))}
+        for name, members in (("core", CORE), ("calls", CALLS)):
+            if known.is_wrong(name, self.prints[name]):
+                right -= members
+        return right
+
+    def write(self, output, right):
+        """The copy for a compiler, where the places in `right` are Jit.c's own. Returns whether scripts are translated."""
+        os.makedirs(output, exist_ok=True)
+        is_translated = CORE <= right
+        text, count, interpreted = write_cases(self.cases, self.macros, self.formats, (self.fast & right) - CORE, {name[5:] for name in self.cut & right if name[5:] in self.formats}, is_translated, CALLS <= right)
+        for name, contents in (("quickjs.c", self.hooked if is_translated else self.source), ("JitCases.h", text)):
+            with open(os.path.join(output, name), "w") as file:
+                file.write(contents)
+        return is_translated, count, interpreted
 
 
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     folder, output = sys.argv[1:]
-    with open(os.path.join(folder, "quickjs.c")) as file:
-        source = file.read()
+    is_check = output == "--check"
     try:
-        cases, macros = cut_cases(source)
-        formats = opcode_formats(folder)
-        prints = fingerprints(source, cases, macros)
-        hooked = add_hooks(source)
+        quickjs = QuickJS(folder)
     except DoesNotFit as problem:
         # Scripts must run in any case: QuickJS alone, then.
         print(f"addjit: this QuickJS does not take the JIT ({problem}). It is used without.", file=sys.stderr)
-        if output in ("--check", "--accept"):
+        if is_check:
             sys.exit(1)
         os.makedirs(output, exist_ok=True)
-        with open(os.path.join(output, "quickjs.c"), "w") as file:
-            file.write(source)
+        with open(os.path.join(folder, "quickjs.c")) as source, open(os.path.join(output, "quickjs.c"), "w") as file:
+            file.write(source.read())
         return
-    fast = set()
-    for name in ("Jit.c", "Arm64.h"):
-        with open(os.path.join(JIT_FOLDER, name)) as file:
-            fast |= set(re.findall(r"\bOP_\w+", file.read())) & set(prints)
-    wanted = sorted(fast | set(EVERYTHING + CALLS + JUMPS) | {"interpreter-begin", "interpreter-end"})
-    if output == "--accept":
-        with open(os.path.join(JIT_FOLDER, "Known"), "w") as file:
-            file.write("# The source in QuickJS that Jit.c was written for (Tools/addjit.py --accept). Not to be edited.\n")
-            file.writelines(f"{name} {prints[name]}\n" for name in wanted)
-        print(f"addjit: {len(wanted)} places noted")
-        return
-    known = read_known()
-    changed = [name for name in wanted if known.get(name) != prints[name]]
-    knows_all = not set(changed) & set(EVERYTHING + JUMPS)
-    knows_calls = not set(changed) & set(CALLS + ["interpreter-begin", "interpreter-end"])
-    text, count, interpreted = write_cases(cases, macros, formats, fast - set(changed), knows_all, knows_calls)
-    if changed:
-        print("addjit: QuickJS has changed at " + ", ".join(changed), file=sys.stderr)
-        print("addjit: " + ("nothing is translated until Jit.c has been looked at" if not knows_all else "the JIT's own ways for these are left out") + " (Tools/addjit.py)", file=sys.stderr)
-    if output == "--check":
-        print(f"addjit: {count} instructions by QuickJS's own source, {len(fast) - len(set(changed) & fast)} of them with a fast way too; "
-              f"left to the interpreter: {', '.join(name[3:] for name in interpreted)}")
-        sys.exit(1 if changed else 0)
-    os.makedirs(output, exist_ok=True)
-    for name, contents in (("quickjs.c", hooked), ("JitCases.h", text)):
-        with open(os.path.join(output, name), "w") as file:
-            file.write(contents)
+    known = Known()
+    places = quickjs.unknown(known)
+    if places and not is_check:
+        # Something the JIT has not met: find out now. Whatever comes of it, the build goes on.
+        subprocess.call([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "learnjit.py"), folder])
+        known = Known()
+        places = quickjs.unknown(known)
+    right = quickjs.right(known)
+    left_out = sorted((quickjs.wanted - right) - places)
+    if places:
+        print("addjit: not tried yet: " + ", ".join(sorted(places)), file=sys.stderr)
+    if left_out:
+        print("addjit: Jit.c is not right for this QuickJS at " + ("its core" if not CORE <= right else ", ".join(left_out)), file=sys.stderr)
+    if is_check:
+        with tempfile.TemporaryDirectory() as scratch:
+            is_translated, count, interpreted = quickjs.write(scratch, right)
+        print(f"addjit: {count} instructions by QuickJS's own source, {len(quickjs.fast & right)} of {len(quickjs.fast)} fast ways"
+              + ("" if is_translated else "; nothing is translated") + ("" if CALLS <= right else "; calls by QuickJS"))
+        sys.exit(1 if places or left_out else 0)
+    if not quickjs.write(output, right)[0]:
+        print("addjit: scripts run without the JIT", file=sys.stderr)
 
 
-main()
+if __name__ == "__main__":
+    main()

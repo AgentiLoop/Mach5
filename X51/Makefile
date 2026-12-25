@@ -171,13 +171,16 @@ $(BUILD)/Web/QuickJS/%.o: Web/QuickJS/%.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(SCRIPT_FLAGS) -c $< -o $@
 # For Arm64 busy scripts become machine code: Tools/addjit.py makes a copy of quickjs.c with that in it. `make JIT=0`: without.
+# If QuickJS is another than before, that takes some minutes: it finds out what still fits (Tools/learnjit.py) and notes it in
+# Web/Jit/Known. Should the copy not compile all the same, scripts run without the JIT, not X51 without scripts.
 JIT := 1
 ifeq ($(PROCESSOR)$(JIT),Arm641)
 $(BUILD)/Web/Jit/quickjs.c: Web/QuickJS/quickjs.c Web/QuickJS/quickjs-opcode.h Tools/addjit.py $(wildcard Web/Jit/*)
 	Tools/addjit.py Web/QuickJS $(@D)
 $(BUILD)/Web/QuickJS/quickjs.o: $(BUILD)/Web/Jit/quickjs.c $(wildcard Web/QuickJS/*.h) $(HEADERS)
 	@mkdir -p $(@D)
-	$(CC) $(SCRIPT_FLAGS) -IWeb/QuickJS -IWeb/Jit -I$(BUILD)/Web/Jit -c $< -o $@
+	$(CC) $(SCRIPT_FLAGS) -IWeb/QuickJS -IWeb/Jit -I$(BUILD)/Web/Jit -c $< -o $@ || \
+	    { echo "addjit: the copy with the JIT cannot be compiled; scripts run without it" >&2; $(CC) $(SCRIPT_FLAGS) -c Web/QuickJS/quickjs.c -o $@; }
 endif
 # What pages find besides the language, written in it.
 Web/PageScript.h: Web/Page.js Tools/buildscript.sh

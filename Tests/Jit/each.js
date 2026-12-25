@@ -1,0 +1,167 @@
+// Every instruction the JIT has a way of its own for, with values of every kind: what comes out has to be the same
+// with and without it. Each function is new, so that it learns from the start, and is called with what it knows and
+// then with what it does not expect.
+const values = [0, 1, -1, 2, 3, 7, 31, 32, 33, -7, 4095, 4096, 46341, 65536, 2147483647, -2147483648, 2147483646, -0, 0.5, -2.5, 1e10, 4294967295, 4294967296.5, NaN, Infinity, -Infinity, 1e300,
+    "5", "", "ab", null, undefined, true, false, 3n, { valueOf() { return 4; } }, { toString() { return "q"; } }, Symbol.iterator];
+function say(value, depth = 0) {
+    if (typeof value === "bigint") return value + "n";
+    if (Object.is(value, -0)) return "-0";
+    if (typeof value === "string") return JSON.stringify(value);
+    if (typeof value === "function") return "function";
+    if (typeof value === "object" && value) {
+        if (depth > 2) return "...";
+        if (value.length > 1000) return "length " + value.length;
+        if (Array.isArray(value) || ArrayBuffer.isView(value)) return "[" + Array.from(value, one => say(one, depth + 1)) + "]";
+        return "{" + Object.keys(value).map(key => key + ":" + say(value[key], depth + 1)) + "}";
+    }
+    return String(value);
+}
+let line = "", lineCount = 0;
+function note(value) { line += say(value) + " "; }
+function done(name) {
+    let sum = 7;
+    for (let index = 0; index < line.length; index++) sum = (sum * 31 + line.charCodeAt(index)) % 1000000007;
+    console.log(name, sum, line.length < 400 ? line : line.length);
+    line = "";
+}
+// `known` are arguments it can learn from.
+function attempt(parameters, body, known, ...others) {
+    const work = new Function(...parameters, body);
+    for (const list of [...known, ...known, ...others, ...others, known[0]]) {
+        try { note(work(...list)); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); }
+    }
+}
+const loop = body => "let r = 0; for (let i = 0; i < 4; i++) { " + body + " } return r;";
+const whole = [[6, 3], [9, 2]], fraction = [[1.5, 2.5], [2.25, 4]];
+
+for (const operator of ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "<", "<=", ">", ">=", "==", "!=", "===", "!=="]) for (const left of values) {
+    for (const right of values) for (const known of [whole, fraction]) attempt(["a", "b"], loop(`r = a ${operator} b;`), known, [left, right]);
+    for (const known of [whole, fraction]) {
+        attempt(["a", "b"], loop(`if (a ${operator} b) r = r + 1; else r = r + 3; if (!(b ${operator} a)) r = r + 7;`), known, [left, 2], [3, left], [left, left]);
+        attempt(["a", "b"], loop(`r = [a ${operator} 3, 3 ${operator} a, a ${operator} 0, a ${operator} -2, a ${operator} 5000, a ${operator} 0.5];`), known, [left, 0]);
+        if (!/[<>=]=|^[<>]$/.test(operator)) attempt(["a", "b"], loop(`let t = a; t ${operator}= b; r = t;`), known, [left, 2], [3, left]);
+    }
+    done(operator + " " + say(left));
+}
+for (const value of values) {
+    for (const known of [[[5], [8]], [[1.5], [2.25]]]) for (const body of ["r = -a;", "r = +a;", "r = ~a;", "r = !a;", "let t = a; r = t++; r = [r, t];", "let t = a; r = t--; r = [r, t];", "let t = a; r = ++t;", "let t = a; r = --t;",
+        "let t = a; t++; t++; t--; r = t;", "let t = a; t--; r = t;", "let t = a; t += i; r = t;", "r = a ? 1 : 2;", "if (a) r = 1;", "if (!a) r = 1;", "r = a && 5;", "r = a || 5;", "r = a ?? 5;", "r = typeof a;", "r = a === undefined;", "r = a === null;", "r = a == null;",
+        "r = [i, a, a]; a = i; r.push(a);", "a++; r = a;", "a = a; r = a; a = r;", "let t = [a]; t[0]++; r = t;", "let t = { x: a }; t.x++; t.x += 2; r = t;", "let t = { x: a }; r = t.x--; r = [r, t.x];", "r = [a, r = a, a];"])
+        attempt(["a"], loop(body), known, [value]);
+    done("one " + say(value));
+}
+
+// Elements: arrays, typed arrays, and what only looks like them; at places in, at the edges of and outside.
+const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
+if (typeof Float16Array === "function") kinds.push(Float16Array);
+const makers = [() => [1, 2.5, "x", { y: 1 }, 5], () => [1, , 3], () => ({ 0: 4, 1: "o" }), () => "word", () => new Proxy([1, 2], {}), () => Object.freeze([1, 2]), () => (function () { return arguments; })(1, 2), () => new BigInt64Array(3),
+    ...kinds.map(Kind => () => Kind.from([1, 200, -3.7, 70000, 0.5]))];
+const places = [0, 1, 4, 5, 6, -1, 1.0, 1.5, -0, "1", "length", NaN, undefined, 4294967295, 2147483647];
+for (let index = 0; index < makers.length; index++) {
+    const make = makers[index];
+    for (const place of places) {
+        attempt(["a", "p"], loop("r = a[p];"), [[make(), 0], [make(), 1]], [make(), place], [[7, 8], place]);
+        attempt(["a", "p"], loop("r = a[p]; r = [r, a[p + 1], a[i]];"), [[make(), 0]], [make(), place], [[7, 8], 0.5]);
+        for (const value of [3, -200, 1.75, 1e20, NaN, "9", null, { z: 1 }, 5n]) attempt(["a", "p", "v"], loop("a[p] = v; r = [a[p], a.length];"), [[make(), 0, 1], [make(), 1, 1]], [make(), place, value], [[7, 8], place, value]);
+        attempt(["a", "p"], loop("a[p]++; a[p] += 2; r = a;"), [[make(), 0]], [make(), place]);
+    }
+    attempt(["a"], loop("r = a.length; r = [r, a.length];"), [[make()]], [[1]], ["abc"], [{ length: "l" }], [null], [5]);
+    done("elements " + index);
+}
+{   // Buffers that shrink, go, or may not be written to.
+    const attemptOn = (buffer, change, name) => {
+        const array = new Int32Array(buffer), read = new Function("a", loop("r = [r, a[0], a[3]];")), write = new Function("a", loop("a[0] = i; a[3] = i + 0.5; r = a.length;"));
+        for (let turn = 0; turn < 4; turn++) { if (turn === 2) change(buffer); try { note(read(array)); note(write(array)); note(read(array)); } catch (error) { note(error.message); } }
+        done(name);
+    };
+    attemptOn(new ArrayBuffer(16, { maxByteLength: 32 }), buffer => buffer.resize(8), "a smaller buffer");
+    attemptOn(new ArrayBuffer(16), buffer => { if (buffer.transfer) buffer.transfer(); }, "a buffer that is gone");
+    if (ArrayBuffer.prototype.transferToImmutable) attemptOn(new ArrayBuffer(16).transferToImmutable(), () => 0, "a buffer that stays as it is");
+}
+
+// Properties: where they were, elsewhere, deleted, read-only, with functions behind them, inherited, exotic.
+class Base { get g() { return this.x + 1; } set g(value) { this.x = value; } m(v) { return [this.x, v]; } }
+class Derived extends Base { constructor() { super(); this.a = 1; this.x = 2; } }
+const objects = [() => ({ x: 1 }), () => ({ a: 1, x: 2 }), () => ({ b: 0, a: 1, x: "s" }), () => new Derived, () => Object.freeze({ x: 3 }), () => ({ get x() { return 4; } }), () => ({ get x() { return 4; }, set x(v) { this.y = v; } }), () => Object.create({ x: 5 }),
+    () => { const o = { x: 1, y: 2, z: 3 }; delete o.x; return o; }, () => { const o = {}; for (let i = 0; i < 40; i++) o["p" + i] = i; o.x = 6; return o; }, () => [1, 2], () => "text", () => 5, () => null, () => undefined, () => new Proxy({ x: 7 }, {}), () => Object.defineProperty({}, "x", { value: 8, configurable: true }), () => globalThis, () => function x() {}];
+for (let index = 0; index < objects.length; index++) {
+    const make = objects[index];
+    for (const known of [() => ({ x: 1 }), () => ({ a: 1, x: 2 })]) for (const body of ["r = o.x;", "r = [o.x, o.y, o.x];", "o.x = i; r = o.x;", "o.x = { i }; r = o.x;", "o.x = r = o.x; ", "o.x++; r = o.x;", "r = o.g; o.g = 3; r = [r, o.g];", "r = o.m ? o.m(i) : 0;", "o.n = i; r = o.n; delete o.n;", "const q = o.x; o.x = 0; r = q;"]) {
+        attempt(["o"], loop(body), [[known()], [known()]], [make()]);
+        attempt(["o"], "'use strict';" + loop(body), [[known()]], [make()]);
+    }
+    try { delete globalThis.x; } catch (error) {}
+    done("properties " + index);
+}
+
+// Variables of functions around, before they have a value, and changed by others.
+const pieces = {
+    closures: "let a = 1, b = 'b', c = 2.5, d = { d: 1 }, e = 5; const f = () => { a++; b = b + 1; c = c * 2; d = [d]; e = a; return a + e; }; for (let i = 0; i < 6; i++) { f(); r = [a, b, c, e, r && 1]; a = a + 1; } return r;",
+    inner: "let a = 1, b = 'b', c = 2.5, d = 4, e = 6; const f = n => { let s = 0; for (let i = 0; i < n; i++) { s = s + a + c + d + e; a = i; d = s; e = c; r = (b = 'q' + i); c = (d = 3.5); } return [s, a, b, c, d, e, r]; }; return f(9);",
+    early: "const f = n => { let s = 0; for (let i = 0; i < n; i++) s += late; return s; }; const g = n => { for (let i = 0; i < n; i++) late = i; return 1; }; try { r = f(5); } catch (e) { r = e.message; } try { g(5); } catch (e) { r += e.message; } let late = 2; return [r, f(9), g(9), f(9), late];",
+    earlyHere: "for (let i = 0; i < 9; i++) { try { if (i > 5) r = [r, late]; r = late2; let late2 = i; } catch (e) { r = e.message; } } let late = 1; return r;",
+    switches: "for (let i = 0; i < 20; i++) switch (i % 5) { case 0: r += 1; case 1: r += 10; break; case 2: continue; case 3: r = r * 2; break; default: r -= 1; } return r;",
+    tries: "for (let i = 0; i < 20; i++) { try { if (i % 3 === 0) throw i; r += 1; try { if (i % 4 === 0) throw 'x'; } finally { r += 100; } } catch (e) { r += typeof e === 'number' ? e : 1000; } finally { r++; if (i === 17) return r; } } return r;",
+    iterators: "for (const [k, { v = 3, ...rest } = {}] of [[1, { v: 2, w: 1 }], [2], ['a', { z: 1 }]]) { r = [r, k, v, rest]; } for (const k in { p: 1, q: 2 }) r = [k, r]; const [x, , y = 4, ...z] = [1, 2, , 5, 6]; return [r, x, y, z];",
+    generators: "function* g(n) { let t = 0; for (let i = 0; i < n; i++) { const got = yield t; t += i; if (got) t += got; } return t; } const it = g(9); for (let i = 0; i < 12; i++) r = [i, it.next(i % 3)]; return [r, ...g(6)];",
+    calls: "const f = (a, b, c) => { for (let i = 0; i < 3; i++) a = [a, b, c, i].length; return [a, b, c]; }; const h = n => n < 2 ? n : h(n - 1) + h(n - 2); const m = { x: 5, m(n) { return n ? this.m(n - 1) : this.x; } }; for (let i = 0; i < 6; i++) r = [f(1), f(1, 2, 3, 4), h(9), m.m(6), Math.sqrt(i), Math.floor(i + 0.5), Math.max(i, 2), f.call(null, i), f.apply(null, [i, i])]; return r;",
+    argumentsOf: "function f(a, b) { let s = 0; for (let i = 0; i < arguments.length; i++) { s += arguments[i]; a = i; } return [s, arguments[0], a]; } for (let i = 0; i < 6; i++) r = [f(1, 2, 3), f(5)]; return r;",
+    deep: "const f = n => n === 0 ? 0 : 1 + f(n - 1); try { r = f(1e7); } catch (e) { r = e.name; } return [r, f(50)];",
+    failing: "const f = (n, o) => { let s = 0; for (let i = 0; i < 9; i++) { s += i; if (i === n) o.x.y; } return s; }; for (let n = 0; n < 12; n++) try { r = [r, f(n, {})]; } catch (e) { r = [r, e.message]; } return r;",
+    text: "let s = ''; for (let i = 0; i < 50; i++) { s += i; s = s + 'x'; if (s > 'z') r++; if (s === 'q') r--; r += s.length; } return [s, r];",
+    big: "let b = 1n; for (let i = 0; i < 70; i++) { b = b * 3n + BigInt(i); r = b > 5n; b ^= 1n; } return [b, r, -b, b >> 3n];",
+    classes: "class P { #h = 1; static s = 2; constructor(x) { this.x = x; } get h() { return this.#h; } up() { this.#h += this.x; return this; } } class Q extends P { up() { super.up(); return this; } } for (let i = 0; i < 9; i++) r = [new Q(i).up().up().h, new P(i).x, Q.s, #a(i)]; return r;".replace(", #a(i)", ""),
+    stack: "const o = { a: 1, b: [1, 2, 3], c: { d: 4 } }; let k = 0; for (let i = 0; i < 9; i++) { r = o.a = o.b[i % 3] = k = i; r = [r, o.b[k % 3]++, o.c.d--, o.c.d **= 1, (k, i), o?.c?.d, o.q ??= i, o.b[1] ||= 5, [k, r] = [r, k]]; if (r.length > 9) r = 1; r = [String(r).length, k && 1]; k = i; } return [r, o];",
+    globals: "for (let i = 0; i < 9; i++) { shared = i; r += shared; shared++; r = r + (typeof nothing === 'undefined' ? 1 : 0); } return [r, shared];",
+};
+for (const name in pieces) { attempt([], "let r = 0; " + pieces[name], [[], []], [], []); attempt([], "'use strict'; var shared; let r = 0; " + pieces[name], [[], []], []); done(name); }
+// Variables and arguments by their number, which have instructions of their own: the first four, up to 255, and beyond.
+const steps = v => `r = [${v}, i]; ${v} = i; r = ${v} = i + 0.5; ${v}++; ${v}--; ++${v}; r = [r, ${v}--, ${v}]; ${v} += i; ${v} += 0.5; r = [r, ${v}]; ${v} = 7; for (let j = 0; j < 3; j++) { ${v}++; ${v} += j; } for (let j = 0; j < 3; j++) ${v}--; r = [r, ${v}]; if (i === 3) ${v} = 's'; ${v} += 1; r = [r, ${v}]; if (i === 4) ${v} = 2147483647; ${v}++; r = [r, ${v}]; ${v} = i;`;
+const names = (letter, count) => Array.from({ length: count }, (_, index) => letter + index);
+for (const kind of ["var", "let"]) for (const number of [0, 1, 2, 3, 4, 5, 200, 299]) {
+    const declared = `${kind} ${names("v", number < 200 ? 7 : 300).map((name, index) => name + " = " + index)}; `;
+    attempt([], `var r = 0; ${declared} for (var i = 0; i < 6; i++) { ${steps("v" + number)} } return r;`, [[], []], []);
+    attempt([], `${declared} var r = 0; for (var i = 0; i < 6; i++) { ${steps("v" + number)} } return r;`, [[], []], []);
+    if (number < 6) {
+        const parameters = names("v", 7);
+        attempt(parameters, `var r = 0; for (var i = 0; i < 6; i++) { ${steps("v" + number)} } return r;`, [[1, 2, 3, 4, 5, 6, 7]], [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5], ["a", "b", "c", "d", "e", "f"], []);
+        // The same from a function inside; which it names first has the first number there.
+        const order = [...names("v", 7).filter((_, index) => index !== number).slice(0, number), "v" + number];
+        attempt([], `${declared} const f = () => { var r = [${order}]; for (var i = 0; i < 6; i++) { ${steps("v" + number)} } return r; }; return [f(), f(), v${number}];`, [[], []], []);
+    }
+    done(kind + " " + number);
+}
+// Every value through every way there is to put it somewhere and get it back.
+for (const value of [...values, 4, 5, 6, 8, 127, 128, 255, 256, 32767, 32768, 1.5, [1], () => 1]) {
+    for (const number of [0, 1, 2, 3, 4, 299]) {
+        const all = names("v", number < 200 ? 7 : 300), v = "v" + number, use = `${v} = a; r = [${v}, r = ${v} = a, ${v}]; ${v} = i; r = [r, ${v}]; ${v} = a;`;
+        attempt(["a"], `var r = 0, ${all}; for (var i = 0; i < 4; i++) { ${use} } return r;`, [[1], ["s"]], [value]);
+        if (number > 200) continue;
+        attempt([...all, "a"], `var r = 0; for (var i = 0; i < 4; i++) { ${use} } return r;`, [[0, 0, 0, 0, 0, 0, 0, 1]], [0, 0, 0, 0, 0, 0, 0, value], [value, value, value, value, value, value, value, value]);
+        const order = [...names("v", 7).filter((_, index) => index !== number).slice(0, number), v];
+        for (const kind of ["var", "let"]) attempt(["a"], `${kind} ${all}; const f = a => { var r = [${order}]; for (var i = 0; i < 4; i++) { ${use} } return r; }; return [f(a), f(a), ${v}];`, [[1], ["s"]], [value]);
+    }
+    attempt(["a"], loop("const o = { x: a, l: [a, a] }; r = [o.x, o.l[i & 1]]; o.x = i; o.l[0] = a; o.x = a; r = [r, o.x, o.l]; let q = (r, a), s = [q, a, q]; [q, r] = [r, q]; r = [q, r, s, (o.l[i] = a), (o.x = a)];"), [[1], ["s"]], [value]);
+    done("moved " + say(value));
+}
+// Calls: what the function that is called finds, and what the one that calls gets back.
+for (const strict of ["", "'use strict';"]) for (const [head, call] of [["function f(a, b, c)", "f"], ["const f = (a, b, c) =>", "f"], ["const o = { x: 1, f(a, b, c)", "o.f"], ["class C { static f(a, b, c)", "C.f"]]) for (const body of [
+    "var u, w; let z; var r = [a, b, c, u, w, z, typeof u, u === undefined, w == null, z === null]; u = a; w = b; z = c; return [r, u, w, z];", "return;", "", "return a;", "if (a) return b;", "return [typeof this, this === undefined, this && this.x];",
+    "a = b; b = 5; c = [a, b]; return [a, b, c];", "for (var i = 0, s = 0; i < 5; i++) s += i; return [s, i];", "for (var i = 0; i < 5; i++) if (i === a) return i; return u; var u;", "const g = () => [a, u, a = b]; var u = c; return [g(), a, g()];",
+    "var u = a; const g = () => u; return g();", "let u = b; { let u = a; var g = () => u; } u = a; return u;", "throw a;", "try { throw a; } catch (e) { return [e, u]; } finally { var u = b; }", "var u; for (let i = 0; i < 3; i++) { let n; if (i === 1) n = i; u = [u, n]; } return u;", "return new.target;", "var e = new Error('x'); return e.stack.split('\\n').length;"]) {
+    if (body.includes("new.target") && head.includes("=>")) continue;
+    const text = `${strict} ${head} { ${body} } ${head.includes("{") ? "};" : ";"} const list = [];
+        for (let i = 0; i < 5; i++) { for (const work of [() => ${call}(), () => ${call}(p), () => ${call}(p, q), () => ${call}(p, q, i), () => ${call}(p, q, i, 9)]) try { list.push(work()); } catch (e) { list.push(e, 1); }
+            let a = 0; try { a = ${call}(p, i); a = [a, ${call}(i), ${call}(i, i, i, i)]; } catch (e) { a = [a, e]; } list.push(a); } return list;`;
+    for (const known of [[[1, 2]], [["s", {}]]]) attempt(["p", "q"], text, known, [0, null], [undefined, 1.5]);
+    done("calls " + call + (strict && " strict") + " " + body.slice(0, 30));
+}
+attempt(["a"], "let r = 0; for (let i = 0; i < 5; i++) { r = [" + Array.from({ length: 300 }, (_, index) => index + 0.25) + "][i + 290] + 1000.125; r = [r, 7777.5, 8888.5 + i]; } return r;", [[1], [2]], [3]);
+attempt(["o", "k"], loop("r = o[k](i); r = [r, o[k](r)]; o[k](0);"), [[{ m(v) { return [v, this.x]; }, x: 1 }, "m"]], [[v => v, v => [v]], 1], [[v => v], 0.5], [{ 0: v => 5 }, 0]);
+attempt(["f"], loop("r = f[1](i); r = [r, f[0](r)]; f[i & 1](0);"), [[[v => v, v => [v]]]], [[1, 2]], ["ab"], [new Uint8Array(2)]);
+attempt(["a"], loop("r = +(a * 2); r = [r, +(i - 1), +(a / 3)]; let t = false; r.push(t, false); if (a > 2) t = true; r.push(t);"), [[1], [5]], [2.5], ["3"]);
+attempt(["o"], loop("r = o.x ??= 5; r = [r, o.y ||= i, o.z &&= 2, o.l[0] ??= 3, o.l[1] ||= 4, o.l[0] &&= 6]; o.x = null; o.l[0] = undefined;"), [[{ l: [1, 2] }], [{ x: 2, z: 3, l: [0, 0] }]], [{ y: 1, l: [] }]);
+attempt(["l", "s"], loop("({ a: l[i], b: l[i + 1] } = s); [l[0], l[2]] = [l[2], i]; r = [r, l[i], l[0]]; r = [String(r).length, l.length];"), [[[1, 2, 3], { a: 5, b: "x" }]], [[1.5], { a: {} }], [{}, 5], ["ab", { a: 1 }]);
+attempt([], "class P { #v = 1; get #p() { return this.#v; } set #p(v) { this.#v = v; } go(n) { let r = 0; for (let i = 0; i < n; i++) { this.#p = i; r += this.#p; } return r; } } const p = new P; return [p.go(5), p.go(9)];", [[], []], []);
+done("the rest");
+Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r += await i; for await (const v of [i, Promise.resolve(1)]) r += v; } note(r); done("async"); });

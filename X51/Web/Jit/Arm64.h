@@ -342,7 +342,7 @@ static void emitCase(Translator *t, uint32_t place, int depth)
     emitAddConstant(t, 2, Bytecode, place);
     emitConstant(t, 3, (uint64_t)opcode);
     if (opcode == OP_get_field || opcode == OP_get_field2 || opcode == OP_put_field) {
-        if (t->jit->ways[place] != WayQuickJS && jitKnows[opcode]) {
+        if (t->jit->ways[place] != WayQuickJS && JIT_KNOWS(opcode)) {
             emitAddConstant(t, 4, Guesses, place * 4);
             emitCall(t, (const void *)jitProperty);
             goto called;
@@ -351,6 +351,17 @@ static void emitCase(Translator *t, uint32_t place, int depth)
     emitCall(t, (const void *)jitCases[opcode]);
 called:
     emitBranchBack(t, BRANCH_NOT_ZERO(0), t->failing);
+}
+
+// This way of this instruction has been gone. Changes no flags.
+static void emitReached(Translator *t, int opcode, int way)
+{
+#ifdef JIT_LEARN
+    emitConstant(t, 16, (uintptr_t)&jitReached[opcode][way]);
+    emitLoad(t, 17, 16, 0);
+    emitAddConstant(t, 17, 17, 1);
+    emitStore(t, 17, 16, 0);
+#endif
 }
 
 // MARK: - Values
@@ -737,6 +748,7 @@ static int translateProperty(Translator *t, int opcode, int way)
         t->aside[stop].resultHigh = (uint8_t)resultHigh;
     }
     t->aside[stop].isCall = 1;
+    emitReached(t, opcode, way);        // the long way comes back behind this
     t->aside[stop].back = t->count;
     return 1;
 }
@@ -974,6 +986,7 @@ static void translateCase(Translator *t, uint32_t place, int size)
     writeEntries(t, t->depth);
     forgetVariables(t, touchesVariables);
     emitCase(t, place, t->depth);
+    emitReached(t, opcode, WayQuickJS);
     t->depth -= takes;
     for (int index = 0; index < gives; index++) push(t, OnStack, Anything);
 }
@@ -998,7 +1011,6 @@ static int translateFast(Translator *t, uint32_t place, int opcode, int way)
         push(t, Pooled, typeOfTag(t->b->cpool[number].tag))->value = number;
         return 1;
     }
-    case OP_nop: return 1;
 
     case OP_get_loc: pushVariable(t, arguments + get_u16(operand)); return 1;
     case OP_get_loc8: pushVariable(t, arguments + operand[0]); return 1;
@@ -1287,11 +1299,12 @@ static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_
             break;
         }
         case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
-            int isJump = jitKnows[opcode] && next < length && isCondition(t->code[next]) && !isTarget[next], condition;
+            int isJump = JIT_KNOWS(opcode) && next < length && isCondition(t->code[next]) && !isTarget[next], condition;
             uint32_t target = isJump ? jumpTarget(t->code, next) : 0;
-            if (!jitKnows[opcode] || way == WayQuickJS || !mayBeNumber(t->entries[t->depth - 1].type) || !mayBeNumber(t->entries[t->depth - 2].type)) { translateCase(t, place, 0); t->entries[t->depth - 1].type = Boolean; break; }
+            if (!JIT_KNOWS(opcode) || way == WayQuickJS || !mayBeNumber(t->entries[t->depth - 1].type) || !mayBeNumber(t->entries[t->depth - 2].type)) { translateCase(t, place, 0); t->entries[t->depth - 1].type = Boolean; break; }
             if (isJump && target <= next) emitAsk(t);
             condition = translateComparison(t, opcode, way);
+            emitReached(t, opcode, way);
             if (isJump) {
                 writeEntries(t, t->depth);
                 jumpTo(t, BRANCH_IF(jumpsIfTrue(t->code[next]) ? condition : condition ^ 1), target);
@@ -1314,7 +1327,10 @@ static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_
             break;
         case OP_catch: pushKnown(t, JS_TAG_CATCH_OFFSET, (int32_t)jumpTarget(t->code, place)); break;
         default:
-            if (jitKnows[opcode] && translateFast(t, place, opcode, way)) break;
+            if (JIT_KNOWS(opcode) && translateFast(t, place, opcode, way)) {
+                if (opcode != OP_get_field && opcode != OP_get_field2 && opcode != OP_put_field) emitReached(t, opcode, way);
+                break;
+            }
             if (jitCases[opcode] && opcode != OP_nip_catch) { translateCase(t, place, 0); break; }
             writeEntries(t, t->depth);
             emitLeave(t, StoppedHere, t->depth, place);
