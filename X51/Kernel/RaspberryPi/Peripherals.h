@@ -98,6 +98,10 @@ void handleInterrupt(uint32_t number, InterruptHandler handler);    // from now 
 uint32_t addTag(uint32_t *message, uint32_t tag, uint32_t valueCount, uint32_t first, uint32_t second);
 int askFirmware(uint32_t *message); // 0 or an error
 
+// MemorySize.c
+PhysicalAddress endOfMoreVideo(void);   // pictures have what is between the first gigabyte and there
+void tellMemorySize(void);
+
 // Display.c
 void startDisplay(void);
 void readGlassSize(uint32_t *width, uint32_t *height);

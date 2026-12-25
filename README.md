@@ -106,6 +106,17 @@ When X51 has started there, it counts down from 10. Any key in that time brings 
 
 `./remote.sh 'COMMAND'` runs a command on a Pi in the same network from the Mac, as the superuser, and prints what it says; with `-i` it gets input, so `./remote.sh -i 'cat > /Home/a' < a` brings a file there. `./card.sh` makes a key for this, which is on the card and in `~/Library/Application Support/Mach5`: whoever has the key or the card can do anything on that Pi, so do not give the image away. Without the key nothing can be asked for, only computers of the same network are answered at all, and everything is encrypted (`X51/Library/Remote.h`). Like X51's TLS no expert has examined it. A volume without a key, as in the Mach5, has nothing open. `rm /System/Remote` and a restart close it on a Pi.
 
+X51 uses all the memory a Pi 5 has, from 1 to 32 GB. The firmware writes the size into the device tree, which `./card.sh` fetches and puts on the card; `X51/Kernel/RaspberryPi/MemorySize.c` reads it when X51 starts and says it in `/dev/messages`. `Tests/memory-size.sh` tries every size.
+
+| Pi 5 with | Memory for programs | Video memory, about |
+|---|---|---|
+| 1 GB | 510 MB | 500 MB |
+| 2 GB | 1 GB | 1 GB |
+| 4 GB | 2.5 GB | 1.5 GB |
+| 8 GB | 5.5 GB | 2.5 GB |
+| 16 GB | 12.5 GB | 3.5 GB |
+| 32 GB | 28.5 GB | 3.5 GB |
+
 There are drivers for the display, USB keyboards, mice and hubs, Ethernet, Wi-Fi, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The picture has the monitor's size, and the kernel draws it with the same code Prism uses (`Sources/Mach5Raster`). Sound and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`), and so is its kind of Ethernet, which has not been tried with a real cable yet. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 
 Programs run on all processors at the same time, on an Arm64 Mach5 with several and on QEMU's four; the kernel itself is on one of them at a time (`takeKernel` in `X51/Kernel/Arm64/Traps.c`), but for the drawing of windows, which several do at once: whole lists, one after another where they use the same surface (`X51/Kernel/Display.c`), and processors with nothing to do help with what is large (`X51/Kernel/RaspberryPi/Helpers.c`). On the Mach5, Prism draws one list after another. X51 starts all of them by itself, on a Pi 5 too, where that has not been tried yet; `processors` says how many run. A program uses several of them with threads: `<pthread.h>` has creating and joining, mutexes, conditions and `pthread_once`, on every computer X51 runs on. Threads have memory, files and signals together (`X51/Library/Threads.c`; `Process.c` has the kernel's part). Where the processor draws in space or calculates, and where StrataSphere paints large areas of a page or resizes pictures, `X51/Web/Together.c` shares the work out among them.

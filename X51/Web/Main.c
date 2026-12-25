@@ -1688,8 +1688,8 @@ static void beginScripts(void) {
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .isSlow = together < TOGETHER
     };
-    if (x51SystemInformation(&system) >= 0 && system.freeMemoryBytes / 3 > host.memory) host.memory = system.freeMemoryBytes / 3;
-    if (host.memory > 384u << 20) host.memory = 384u << 20;
+    uint64_t third = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 3 : 0;
+    if (third > host.memory) host.memory = third > 384u << 20 ? 384u << 20 : (size_t)third;
     scripts = startScripts(document, history[visit].address, &host);
 }
 

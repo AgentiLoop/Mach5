@@ -41,7 +41,7 @@ void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2
 
 // MARK: Memory.c
 
-extern uint32_t memorySize;
+extern uint64_t memorySize;
 void initializeMemory(void);
 uint32_t freePageCount(void);
 // 2^order pages in a row, cleared, held once; NULL when there are none.
@@ -110,6 +110,7 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd);
 int forgetMemory(AddressSpace *space, UserAddress address, uintptr_t byteCount);
 int createShare(uint32_t byteCount, uint32_t kind, Share **share);
 uint32_t usedVideoBytes(void);
+uint32_t videoMemorySize(void);         // 0: no display
 Share *findShare(uint32_t identifier);
 void holdShare(Share *share);
 void releaseShare(Share *share);        // the memory goes with the last hold

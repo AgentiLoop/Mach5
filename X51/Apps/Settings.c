@@ -386,7 +386,7 @@ static void drawAbout(void) {
     drawFact(2, "Speed", text);
     snprintf(text, sizeof text, "%d", x51ProcessorCount());       // those that run programs
     drawFact(3, "Cores", text);
-    snprintf(text, sizeof text, "%u of %u MB free", machine.freeMemoryBytes >> 20, machine.memoryBytes >> 20);
+    snprintf(text, sizeof text, "%u of %u MB free", (unsigned)(machine.freeMemoryBytes >> 20), (unsigned)(machine.memoryBytes >> 20));
     drawFact(4, "Memory", text);
     snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
     drawFact(5, "Video", text);

@@ -7,9 +7,13 @@
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
 
 uint32_t mainMemorySize(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE); }
-uint32_t moreMemorySize(PhysicalAddress *start) { *start = 0; return 0; }
-uint32_t videoMemorySize(void) { return readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE); }
-uintptr_t videoMemoryStart(void) { return readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS); }
+uint64_t moreMemorySize(PhysicalAddress *start) { *start = 0; return 0; }
+int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
+    uint32_t size = index ? 0 : readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    *start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS);
+    *end = *start + size;
+    return size != 0;
+}
 uint32_t processorMegahertz(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_MEGAHERTZ); }
 uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
 int32_t clockOffset(void) { return (int32_t)readBoardRegister(KEYSTONE_BASE, KEYSTONE_CLOCK_OFFSET); }

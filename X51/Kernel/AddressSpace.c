@@ -197,9 +197,15 @@ uint32_t usedVideoBytes(void) {
     return used;
 }
 
+uint32_t videoMemorySize(void) {
+    PhysicalAddress start, end;
+    uint32_t size = 0;
+    for (uint32_t index = 0; videoMemoryPart(index, &start, &end); index++) size += (uint32_t)(end - start);
+    return size;
+}
+
 // The first gap that is long enough; 0: there is none.
-static PhysicalAddress findVideoMemory(uint32_t byteCount) {
-    PhysicalAddress start = videoMemoryStart(), limit = start + videoMemorySize();
+static PhysicalAddress findVideoMemoryIn(PhysicalAddress start, PhysicalAddress limit, uint32_t byteCount) {
     while (byteCount <= limit - start) {
         PhysicalAddress blockedUntil = 0;
         for (Share *share = allShares; share; share = share->next) {
@@ -210,6 +216,11 @@ static PhysicalAddress findVideoMemory(uint32_t byteCount) {
         start = blockedUntil;
     }
     return 0;
+}
+static PhysicalAddress findVideoMemory(uint32_t byteCount) {
+    PhysicalAddress start, end, found = 0;
+    for (uint32_t index = 0; !found && videoMemoryPart(index, &start, &end); index++) found = findVideoMemoryIn(start, end, byteCount);
+    return found;
 }
 
 int createShare(uint32_t byteCount, uint32_t kind, Share **result) {

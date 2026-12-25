@@ -5,77 +5,6 @@
 
 const char boardName[] = BOARD_NAME, boardHostName[] = "raspberry";
 
-// The first gigabyte belongs to the processors on every model; the kernel uses what its mapping covers.
-uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
-
-// MARK: - How much memory there is: the firmware's device tree says it, a list of words with the highest byte first
-
-#define TREE_MARK           0xD00DFEEDu
-#define TREE_NODE           1u
-#define TREE_NODE_END       2u
-#define TREE_PROPERTY       3u
-#define TREE_NOTHING        4u
-#define GIGABYTE            0x40000000u
-#define LAST_GIGABYTE       (RASPBERRY_PI == 5 ? 4u : 3u)       // from there on there are devices, or it is too far
-extern uint64_t kernelLevel1[512], kernelLevel2Memory[512], deviceTreeAddress;     // Start.S
-
-static uint32_t treeWord(const uint32_t *word) { return __builtin_bswap32(*word); }
-
-// A bit for each gigabyte but the first that is all memory.
-static uint32_t readGigabytes(PhysicalAddress address) {
-    const uint32_t *tree = kernelAddress(address);
-    uint32_t bytes = treeWord(tree + 1);
-    if (treeWord(tree) != TREE_MARK || bytes > 0x200000u) return 0;
-    const uint32_t *word = tree + treeWord(tree + 2) / 4, *end = tree + bytes / 4;
-    const char *names = (const char *)tree + treeWord(tree + 3);
-    uint32_t depth = 0, addressWords = 2, sizeWords = 1, isMemory = 0, gigabytes = 0;      // a bit for each that is all memory
-    while (word < end) {
-        uint32_t kind = treeWord(word++);
-        if (kind == TREE_NODE) {
-            const char *name = (const char *)word;
-            depth++;
-            if (depth == 2) isMemory = memcmp(name, "memory", 6) == 0 && (name[6] == 0 || name[6] == '@');
-            word += strlen(name) / 4 + 1;
-        } else if (kind == TREE_NODE_END) { if (depth-- == 2) isMemory = 0; }
-        else if (kind == TREE_PROPERTY) {
-            uint32_t length = treeWord(word), count = length / 4;
-            const char *name = names + treeWord(word + 1);
-            const uint32_t *value = word + 2;
-            word = value + (length + 3) / 4;
-            if (depth == 1 && strcmp(name, "#address-cells") == 0) addressWords = treeWord(value);
-            if (depth == 1 && strcmp(name, "#size-cells") == 0) sizeWords = treeWord(value);
-            if (depth != 2 || !isMemory || strcmp(name, "reg") != 0 || addressWords < 1 || addressWords > 2 || sizeWords < 1 || sizeWords > 2) continue;
-            for (; count >= addressWords + sizeWords; count -= addressWords + sizeWords) {
-                uint64_t from = 0, size = 0;
-                for (uint32_t index = 0; index < addressWords; index++) from = from << 32 | treeWord(value++);
-                for (uint32_t index = 0; index < sizeWords; index++) size = size << 32 | treeWord(value++);
-                for (uint64_t one = 1; one < LAST_GIGABYTE; one++) if (from <= one * GIGABYTE && from + size >= (one + 1) * GIGABYTE) gigabytes |= 1u << one;
-            }
-        } else if (kind != TREE_NOTHING) break;
-    }
-    return gigabytes;
-}
-
-#define LARGE_PAGE 0x200000u
-uint32_t moreMemorySize(PhysicalAddress *start) {
-    PhysicalAddress address = deviceTreeAddress, first = address & ~(PhysicalAddress)(LARGE_PAGE - 1);
-    *start = 0;
-    if (!address || address & 7 || address >= GIGABYTE - 2 * LARGE_PAGE) return 0;
-    // It may be where the kernel sees nothing: before itself, or where the display's memory will be.
-    int isAdded[2];
-    for (uint32_t part = 0; part < 2; part++) {
-        uint64_t *entry = &kernelLevel2Memory[first / LARGE_PAGE + part];
-        isAdded[part] = !*entry;
-        if (isAdded[part]) *entry = (first + part * LARGE_PAGE) | BLOCK_MEMORY;
-    }
-    __asm__ volatile("dsb ishst; isb" ::: "memory");
-    uint32_t gigabytes = readGigabytes(address), count = 0;
-    for (uint32_t part = 0; part < 2; part++) if (isAdded[part]) kernelLevel2Memory[first / LARGE_PAGE + part] = 0;
-    while (gigabytes >> (count + 1) & 1) { count++; kernelLevel1[count] = (uint64_t)count * GIGABYTE | BLOCK_MEMORY; }
-    __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
-    *start = count ? GIGABYTE : 0;
-    return count * GIGABYTE - (count == 3 ? LARGE_PAGE : 0);     // all of it is counted in 32 bits
-}
 // As the firmware set it; X51 never changes it, so it is asked for once. 0 if the firmware does not say.
 uint32_t processorMegahertz(void) {
     enum { GetClockRate = 0x00030002, ProcessorClock = 3 };
@@ -390,5 +319,6 @@ void initializeBoard(void) {
     handleInterrupt(CONSOLE_INTERRUPT, handleConsoleInterrupt);
     listenToConsole();
     startRandomNumbers();
+    tellMemorySize();
     startDisplay();
 }

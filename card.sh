@@ -12,6 +12,11 @@ rm -rf $boot
 mkdir -p $boot
 cp $build/$board/Kernel.img $boot/x51${${${board/RaspberryPi/pi}/UsbBench/usb}/Radio/w}.img
 cp X51/Kernel/RaspberryPi/config.txt $boot/
+if [[ $board = RaspberryPi5 ]]; then    # without its device tree X51 would only find the first gigabyte. Linux's (GPL), so not in this repository
+    tree=$build/pi5.dtb
+    [[ -s $tree ]] || { curl -sfL -o $tree.new https://raw.githubusercontent.com/raspberrypi/firmware/stable/boot/bcm2712-rpi-5-b.dtb && mv $tree.new $tree; } || { echo "the Pi 5's device tree could not be fetched" >&2; exit 1; }
+    cp $tree $boot/
+fi
 volume=$build/X51.img
 if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   # with the program of the Wi-Fi's chip
     firmware=$build/$board/Firmware root=$build/$board/Root volume=$build/$board/Volume.img

@@ -63,7 +63,7 @@ static void takeSample(void) {
         history[processor][HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
     }
     x51SystemInformation(&machine);
-    uint32_t usedKilobytes = (machine.memoryBytes - machine.freeMemoryBytes) / 1024;
+    uint32_t usedKilobytes = (uint32_t)((machine.memoryBytes - machine.freeMemoryBytes) >> 10);
     systemKilobytes = usedKilobytes > programKilobytes ? usedKilobytes - programKilobytes : 0;
     x51VolumeInformation(&volume);
     if (window) redrawWindow(window);
@@ -110,7 +110,7 @@ static void drawMonitor(Window *shown) {
             drawGradient(surface, left, graphTop + graphHeight - 3 - height, right - left - 1 > 0 ? right - left - 1 : 1, height, 0xFF7CC0FF, COLOR_ACCENT);
         }
     }
-    drawBar(surface, 112, "Memory", (machine.memoryBytes - machine.freeMemoryBytes) >> 20, machine.memoryBytes >> 20, "MB", COLOR_ACCENT);
+    drawBar(surface, 112, "Memory", (uint32_t)((machine.memoryBytes - machine.freeMemoryBytes) >> 20), (uint32_t)(machine.memoryBytes >> 20), "MB", COLOR_ACCENT);
     drawBar(surface, 152, "Video memory", (machine.videoBytes - machine.freeVideoBytes) >> 20, machine.videoBytes >> 20, "MB", COLOR_ACCENT);
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
     drawBar(surface, 192, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);

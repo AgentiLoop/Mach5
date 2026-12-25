@@ -10,11 +10,11 @@ typedef uintptr_t PhysicalAddress;
 extern const char boardName[], boardHostName[];
 
 uint32_t mainMemorySize(void);      // from address 0
-// More of it further on, whole gigabytes below 4 GB: how many bytes, or 0. For what programs have; the kernel's own
-// memory, which devices and the firmware may have to find, comes from the first.
-uint32_t moreMemorySize(PhysicalAddress *start);
-uint32_t videoMemorySize(void);     // 0: no display
-uintptr_t videoMemoryStart(void);
+// More of it further on: how many bytes, or 0. For what programs have; the kernel's own memory, which devices and the
+// firmware may have to find, comes from the first.
+uint64_t moreMemorySize(PhysicalAddress *start);
+// What pictures have: parts, from the lowest on, all below 4 GB. 0: there are no more; none at all: no display.
+int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end);
 uint32_t processorMegahertz(void);  // 0: not known
 void readSerialNumber(uint32_t serial[2]);  // of this one computer; zeros: it has none
 uint32_t wallClockSeconds(void);    // since 1970

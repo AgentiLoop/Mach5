@@ -9,7 +9,7 @@ static int systemInformation(UserAddress address) {
     copyText(information.machine, boardName, sizeof information.machine);
     copyText(information.hostName, boardHostName, sizeof information.hostName);
     information.memoryBytes = memorySize;
-    information.freeMemoryBytes = freePageCount() * PAGE_SIZE;
+    information.freeMemoryBytes = (uint64_t)freePageCount() * PAGE_SIZE;
     information.videoBytes = videoMemorySize();
     information.freeVideoBytes = information.videoBytes - usedVideoBytes();
     information.processorMegahertz = processorMegahertz();

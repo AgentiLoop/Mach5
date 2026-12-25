@@ -31,15 +31,20 @@
 typedef struct { int left, top, right, bottom; } Area;
 
 static struct { uint8_t *memory; uint32_t bytesPerRow, bytesPerPixel; int width, height, redIsLow; } glass;    // that is of 32 bits: of 16 red is always high
-static uintptr_t videoEnd;          // of the memory pictures are in, which begins at FIRST_VIDEO_ADDRESS
+static uintptr_t videoEnd;          // of the memory pictures are in within the first gigabyte, where it begins at FIRST_VIDEO_ADDRESS
 static const uint8_t *volatile picture;     // what is shown, or NULL
 static uint32_t pictureBytesPerRow;
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
 static uint32_t rowBuffers[PROCESSOR_LIMIT][LARGEST_WIDTH];     // each processor's own
 
-uint32_t videoMemorySize(void) { return glass.memory ? (uint32_t)(videoEnd - FIRST_VIDEO_ADDRESS) : 0; }
-uintptr_t videoMemoryStart(void) { return FIRST_VIDEO_ADDRESS; }
+// The firmware's own, with the glass, is between the two parts.
+int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
+    if (!glass.memory || index > 1) return 0;
+    *start = index ? 1u << 30 : FIRST_VIDEO_ADDRESS;
+    *end = index ? endOfMoreVideo() : videoEnd;
+    return *end > *start;
+}
 
 // MARK: - Bringing it to the glass
 
@@ -225,7 +230,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
             .clipX = list->clipX, .clipY = list->clipY, .clipWidth = list->clipWidth, .clipHeight = list->clipHeight
         };
         size_t firstByte, byteCount;
-        if (!prismExecute(memory, videoEnd, &command, &firstByte, &byteCount) || byteCount == 0) continue;
+        if (!prismExecute(memory, endOfMoreVideo(), &command, &firstByte, &byteCount) || byteCount == 0) continue;
         if (!picture || firstByte >= start + length || firstByte + byteCount <= start) continue;
         Area drawn = wholeGlass();
         if (command.destinationAddress == start && command.destinationBytesPerRow == pictureBytesPerRow) {

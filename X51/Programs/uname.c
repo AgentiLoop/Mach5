@@ -10,7 +10,7 @@ int main(int count, char **arguments) {
         char speed[24] = "";
         if (system.processorMegahertz) snprintf(speed, sizeof speed, " at %u MHz", system.processorMegahertz);
         printf("%s %s %s, %s%s, %u of %u MB of memory free, %u of %u MB of video memory free, %u processes\n", system.systemName, system.hostName, system.release, system.machine,
-               speed, system.freeMemoryBytes >> 20, system.memoryBytes >> 20, system.freeVideoBytes >> 20, system.videoBytes >> 20, system.processCount);
+               speed, (unsigned)(system.freeMemoryBytes >> 20), (unsigned)(system.memoryBytes >> 20), system.freeVideoBytes >> 20, system.videoBytes >> 20, system.processCount);
     } else {
         puts(system.systemName);
     }

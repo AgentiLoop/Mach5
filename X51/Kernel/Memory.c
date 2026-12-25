@@ -9,7 +9,7 @@ typedef struct FreeRun { struct FreeRun *next, *previous; } FreeRun;
 typedef struct { uint16_t holdCount; uint8_t freeOrder; } PageRecord;
 
 extern uint8_t kernelImageEnd[];
-uint32_t memorySize;
+uint64_t memorySize;
 static PageRecord *pageRecords;
 static uint32_t pageCount, freePages, firstMorePage;        // pages from firstMorePage on are of the second kind
 static FreeRun freeRuns[2][LARGEST_ORDER + 1];
@@ -57,9 +57,10 @@ void initializeMemory(void) {
     memorySize = mainMemorySize();
     if (memorySize > KERNEL_REACHES) memorySize = KERNEL_REACHES;
     PhysicalAddress more;
-    uint32_t moreBytes = moreMemorySize(&more), firstCount = memorySize / PAGE_SIZE;
+    uint64_t moreBytes = moreMemorySize(&more);
+    uint32_t firstCount = (uint32_t)(memorySize / PAGE_SIZE);
     firstMorePage = moreBytes ? (uint32_t)(more / PAGE_SIZE) : firstCount;
-    pageCount = moreBytes ? firstMorePage + moreBytes / PAGE_SIZE : firstCount;
+    pageCount = moreBytes ? firstMorePage + (uint32_t)(moreBytes / PAGE_SIZE) : firstCount;
     pageRecords = (PageRecord *)kernelImageEnd;
     size_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
     for (uint32_t number = 0; number < pageCount; number++) { pageRecords[number].holdCount = 1; pageRecords[number].freeOrder = NOT_FREE; }
