@@ -384,15 +384,17 @@ static void drawAbout(void) {
     else if (machine.processorMegahertz) snprintf(text, sizeof text, "%u MHz", machine.processorMegahertz);
     else strcpy(text, "Not known");
     drawFact(2, "Speed", text);
+    snprintf(text, sizeof text, "%d", x51ProcessorCount());       // those that run programs
+    drawFact(3, "Cores", text);
     snprintf(text, sizeof text, "%u of %u MB free", machine.freeMemoryBytes >> 20, machine.memoryBytes >> 20);
-    drawFact(3, "Memory", text);
+    drawFact(4, "Memory", text);
     snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
-    drawFact(4, "Video", text);
-    drawFact(5, "Volume", volume.volumeName);
+    drawFact(5, "Video", text);
+    drawFact(6, "Volume", volume.volumeName);
     snprintf(text, sizeof text, "%u of %u MB free", volume.freeBlockCount / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte);
-    drawFact(6, "Space", text);
+    drawFact(7, "Space", text);
     snprintf(text, sizeof text, "%u of 10 kept", volume.layerCount);
-    drawFact(7, "Layers", text);
+    drawFact(8, "Layers", text);
 }
 
 static void drawAddress(int row, const char *label, uint32_t address) {
