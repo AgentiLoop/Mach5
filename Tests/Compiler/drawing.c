@@ -186,19 +186,120 @@ static int makeShares(uint32_t color) { // each is empty at first and nobody els
     return 0;
 }
 
+// So that none of the other processors helps.
+static int busy[8];
+static void keepOthersBusy(int processors) {
+    for (int index = 0; index < processors - 1; index++) if ((busy[index] = fork()) == 0) for (;;) { static volatile int turns; turns++; }
+    x51Sleep(50);
+}
+static void letOthersGo(int processors) {
+    for (int index = 0; index < processors - 1; index++) kill(busy[index], 9);
+    waitForAllEnded(processors - 1);
+}
+
+static uint32_t busyTogether(void) { // milliseconds of all processors
+    uint32_t each[8], sum = 0;
+    int count = x51ListProcessors(each, 8);
+    for (int index = 0; index < count; index++) sum += each[index];
+    return sum;
+}
+
+// Every kind of command, large, whole and cut off and with its surfaces overlapping; the same whether others help or not.
+static uint32_t drawLarge(uint32_t to, const uint32_t *pixels, uint32_t from, uint32_t *took) {
+    struct X51DrawCommand list[40];
+    uint32_t sum = 0;
+    *took = 0;
+    for (int turn = 0; turn < 4; turn++) {
+        int count = 0;
+        for (int kind = X51DrawFill; kind <= X51DrawShadow; kind++) for (int cut = 0; cut < 2; cut++) {
+            struct X51DrawCommand command = commandOf((uint32_t)kind, to, cut ? -37 - turn : 0, cut ? -21 : 0, WIDTH, HEIGHT, 0x80604020 + (uint32_t)(turn * 0x050301));
+            if (kind != X51DrawFill && kind != X51DrawGradient && kind != X51DrawShadow) command = withSource(command, from, kind == X51DrawScaleBlend ? 700 + turn : WIDTH, kind == X51DrawScaleBlend ? 501 : HEIGHT);
+            command.opacity = kind == X51DrawCopy ? 255 : 90;
+            command.cornerRadius = kind == X51DrawShadow ? 60 : cut ? 45 : 0;
+            if (cut) { command.clipX = 33; command.clipY = 17; command.clipWidth = 901; command.clipHeight = 643; }
+            list[count++] = command;
+        }
+        list[count++] = withSource(commandOf(X51DrawCopy, to, 0, 40, WIDTH, HEIGHT - 40, 0), to, WIDTH, HEIGHT - 40);
+        list[count++] = withSource(commandOf(X51DrawBlend, to, 3, 0, WIDTH - 3, HEIGHT - 9, 0), to, WIDTH - 3, HEIGHT - 9);
+        uint32_t start = x51Milliseconds();
+        if (x51Draw(list, (uint32_t)count) < 0) return 0;
+        *took += x51Milliseconds() - start;
+        sum = sum * 31 + sumOf(pixels, WIDTH * HEIGHT);
+    }
+    return sum;
+}
+
+static void drawWithHelp(int processors) {
+    uint32_t to, from, idle, alone, seed = 1, sums[2];
+    uint32_t *pixels = x51CreateShare(ROW * HEIGHT, X51ShareVideo, &to), *source = x51CreateShare(ROW * HEIGHT, X51ShareVideo, &from);
+    for (int index = 0; index < WIDTH * HEIGHT; index++) { seed = seed * 1664525u + 1013904223u; uint32_t part = seed >> 24; source[index] = part | part << 8 | part << 16 | part << 24; }
+    memset(pixels, 0x55, ROW * HEIGHT);
+    x51Sleep(50);
+    uint32_t before = busyTogether(), begin = x51Milliseconds();
+    sums[0] = drawLarge(to, pixels, from, &idle);
+    before = busyTogether() - before; begin = x51Milliseconds() - begin;
+    keepOthersBusy(processors);
+    memset(pixels, 0x55, ROW * HEIGHT);
+    sums[1] = drawLarge(to, pixels, from, &alone);
+    printf("large %08x, others idle: %u ms, others busy: %u ms\n", sums[0], idle, alone);
+    check(sums[0] && sums[0] == sums[1], "it is another picture when others help");
+    check(processors < 3 || before > begin * 3 / 2, "the time others help is not counted");
+    check(processors < 3 || idle < alone * 3 / 4, "idle processors do not help");
+    letOthersGo(processors);
+    x51UnmapShare(pixels); x51UnmapShare(source);
+}
+
+// A processor that helps is there for a thread as soon as one wakes, not only when the list is done.
+static void wakeAmongHelpers(int processors) {
+    int painter = fork();
+    if (painter == 0) {
+        static struct X51DrawCommand list[400];
+        x51CreateShare(ROW * HEIGHT, X51ShareVideo, &doomed);
+        for (int index = 0; index < 400; index++) { list[index] = commandOf(X51DrawFill, doomed, 0, 0, WIDTH, HEIGHT, 0x80FFFFFF); list[index].cornerRadius = 300; }
+        for (;;) x51Draw(list, 400);
+    }
+    x51Sleep(50);
+    uint32_t late = 0, longest = 0;
+    for (int turn = 0; turn < 100; turn++) {
+        uint32_t start = x51Milliseconds();
+        x51Sleep(2);
+        uint32_t took = x51Milliseconds() - start;
+        if (took > longest) longest = took;
+        late += took > 30;
+    }
+    kill(painter, 9);
+    wait(NULL);
+    printf("woken beside helpers: longest %u ms, %u late\n", longest, late);
+    check(processors == 1 || late < 5, "whoever helps does not come back for a thread");
+}
+
 int main(void) {
     int processors = x51ProcessorCount(), pair[2];
     printf("%d processors\n", processors);
-    uint32_t start = x51Milliseconds(), wanted = drawPicture(12), one = x51Milliseconds() - start;
-    printf("picture %08x\n", wanted);
-    check(wanted != 0, "the picture");
+    uint32_t wanted = drawPicture(12);
     fflush(stdout);
-    start = x51Milliseconds();
-    for (int index = 0; index < processors; index++) if (fork() == 0) _exit(drawPicture(12) != wanted);
-    waitForAll(processors, "a picture drawn beside others");
-    uint32_t all = x51Milliseconds() - start;
-    printf("one: %u ms, %d at once: %u ms\n", one, processors, all);
+    printf("picture %08x\n", wanted);
+    uint32_t start, one, all;
+    for (int tries = 0; tries < 5; tries++) { // the computer all this is emulated on may be busy just then
+        fflush(stdout);
+        keepOthersBusy(processors);
+        start = x51Milliseconds();
+        check(wanted != 0 && drawPicture(12) == wanted, "the picture");
+        one = x51Milliseconds() - start;
+        letOthersGo(processors);
+        start = x51Milliseconds();
+        for (int index = 0; index < processors; index++) if (fork() == 0) _exit(drawPicture(12) != wanted);
+        waitForAll(processors, "a picture drawn beside others");
+        all = x51Milliseconds() - start;
+        printf("one: %u ms, %d at once: %u ms\n", one, processors, all);
+        if (processors < 3 || all < one * (uint32_t)processors * 3 / 4) break;
+    }
     check(processors < 3 || all < one * (uint32_t)processors * 3 / 4, "no faster than one after another");
+
+    fflush(stdout);
+    drawWithHelp(processors);
+    if (processors > 1) wakeAmongHelpers(processors);
+    fflush(stdout);
 
     // How long the kernel lets others wait while somebody draws.
     pipe(pair);

@@ -10,7 +10,7 @@ typedef struct {
     Thread idle;
     Thread *running;
     int isPresent;
-    uint64_t busyTime;          // that it ran threads other than its idle one, up to the last change
+    uint64_t busyTime;          // that it ran threads other than its idle one or helped others, up to the last change
     enum Reschedule wantsReschedule;
     int willLook;               // idle, but has been told that there is something to do
 } ProcessorState;
@@ -70,6 +70,11 @@ static void putInLine(Thread *thread, int goesFirst) {
 static void releaseEndedThreads(void);
 
 static int isFree(uint32_t number) { return processors[number].isPresent && processors[number].running == &processors[number].idle && !processors[number].willLook; }
+void wasBusyFor(uint64_t ticks) { thisProcessor()->busyTime += ticks; }
+int processorIsIdle(uint32_t number) {
+    __asm__ volatile("" ::: "memory");      // not what it was before
+    return isFree(number);
+}
 
 // Has a processor that is idle see to the line, best this one. 0: they are all busy.
 static int findProcessor(void) {
@@ -138,7 +143,7 @@ void runIdleLoop(void) {
     for (;;) {
         thisProcessor()->willLook = 0;
         if (firstReady) switchToNext();
-        else waitForInterrupt();
+        else if (!helpWithDrawing()) waitForInterrupt();
     }
 }
 

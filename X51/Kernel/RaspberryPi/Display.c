@@ -36,7 +36,7 @@ static const uint8_t *volatile picture;     // what is shown, or NULL
 static uint32_t pictureBytesPerRow;
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
-static uint32_t rowBuffer[LARGEST_WIDTH];
+static uint32_t rowBuffers[PROCESSOR_LIMIT][LARGEST_WIDTH];     // each processor's own
 
 uint32_t videoMemorySize(void) { return glass.memory ? (uint32_t)(videoEnd - FIRST_VIDEO_ADDRESS) : 0; }
 uintptr_t videoMemoryStart(void) { return FIRST_VIDEO_ADDRESS; }
@@ -88,13 +88,12 @@ static void copyRow(uint8_t *to, const uint32_t *from, int count) {
     if (x < count) pixels[x] = __builtin_bswap32(from[x]);
 }
 
-static void bringToGlass(Area area) {
-    area = commonPart(area, wholeGlass());
-    if (!glass.memory || isNothing(area)) return;
+static void bringRowsToGlass(Area area) { // which are on it
+    uint32_t *rowBuffer = rowBuffers[processorNumber()];
     Area covered = commonPart(area, pointerArea());
     int count = area.right - area.left;
     const uint8_t *shown = picture;
-    if (!shown) memset(rowBuffer, 0, sizeof rowBuffer);
+    if (!shown) memset(rowBuffer, 0, sizeof rowBuffers[0]);
     for (int y = area.top; y < area.bottom && picture == shown; y++) {      // it only changes when another processor stops X51
         const uint32_t *from = shown ? (const uint32_t *)(shown + (size_t)y * pictureBytesPerRow) + area.left : rowBuffer;
         if (shown && !isNothing(covered) && y >= covered.top && y < covered.bottom) {
@@ -107,6 +106,26 @@ static void bringToGlass(Area area) {
         copyRow(glass.memory + (size_t)y * glass.bytesPerRow + (size_t)area.left * glass.bytesPerPixel, from, count);
     }
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void bringToGlass(Area area) {
+    area = commonPart(area, wholeGlass());
+    if (glass.memory && !isNothing(area)) bringRowsToGlass(area);
+}
+
+// The same without the kernel, and with the help of others if it is much.
+#define ROWS_IN_BAND 32
+static void bringBandToGlass(void *context, int band) {
+    Area area = *(const Area *)context;
+    area.top += band * ROWS_IN_BAND;
+    if (area.bottom > area.top + ROWS_IN_BAND) area.bottom = area.top + ROWS_IN_BAND;
+    bringRowsToGlass(area);
+}
+static void bringToGlassTogether(Area area) {
+    area = commonPart(area, wholeGlass());
+    if (!glass.memory || isNothing(area)) return;
+    if ((area.right - area.left) * (area.bottom - area.top) < 1 << 17) bringRowsToGlass(area);
+    else doBands(bringBandToGlass, &area, (area.bottom - area.top + ROWS_IN_BAND - 1) / ROWS_IN_BAND);
 }
 
 // MARK: - Without a picture: the kernel's messages (Messages.c)
@@ -187,6 +206,8 @@ static void giveBackFloatingPoint(void) {
     else __asm__ volatile("msr cpacr_el1, xzr; isb");
 }
 
+void prismDoBands(PrismBandWork *work, void *context, int count) { doBands(work, context, count); }
+
 // Without the kernel: whoever calls it has seen to it that nobody else uses the surfaces, or changes what is shown if that is one of them.
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     uint8_t *memory = kernelAddress(0);
@@ -216,7 +237,8 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
         if (drawn.right > changed.right) changed.right = drawn.right;
         if (drawn.bottom > changed.bottom) changed.bottom = drawn.bottom;
     }
-    if (picture) bringToGlass(changed);
+    if (picture) bringToGlassTogether(changed);
+    finishBands();
     enterKernel();
     giveBackFloatingPoint();
 }

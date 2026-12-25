@@ -11,7 +11,11 @@ void *memmove(void *destination, const void *source, size_t count);
 #define fmaxf __builtin_fmaxf
 #endif
 
+#ifdef __APPLE__
 #define PIXELS_IN_BAND ((size_t)1 << 16)
+#else
+#define PIXELS_IN_BAND ((size_t)1 << 15)
+#endif
 #define LARGEST_BAND_COUNT 32
 #define SIDE_WIDTH 256
 
@@ -307,6 +311,15 @@ static void drawRows(uint8_t *memory, const PrismCommand *command, int left, int
     }
 }
 
+#ifndef __APPLE__
+typedef struct { uint8_t *memory; const PrismCommand *command; int left, right, top, bottom, radius, count; uint32_t opacity; } Bands;
+static void drawBand(void *context, int band) {
+    const Bands *all = context;
+    const int rows = all->bottom - all->top;
+    drawRows(all->memory, all->command, all->left, all->right, all->top + rows * band / all->count, all->top + rows * (band + 1) / all->count, all->radius, all->opacity, 1);
+}
+#endif
+
 int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command,
                  size_t *firstChangedByte, size_t *changedByteCount) {
     *firstChangedByte = 0;
@@ -354,19 +367,27 @@ int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command
         isApart = end <= *firstChangedByte || *firstChangedByte + *changedByteCount <= start;
     }
 
-#ifdef __APPLE__
-    // Large pictures are drawn by several of this Mac's processors, a band of rows each.
+    // Large pictures are drawn by several processors, a band of rows each.
     const size_t pixelCount = (size_t)(right - left) * (size_t)(bottom - top);
     // A copy waits for memory, not for a processor: for a few MB waking others takes longer.
-    const int bandCount = pixelCount < (operation == PrismOperationCopy ? 64 : 4) * PIXELS_IN_BAND || !isApart ? 1 : pixelCount / PIXELS_IN_BAND > LARGEST_BAND_COUNT ? LARGEST_BAND_COUNT : (int)(pixelCount / PIXELS_IN_BAND);
+#ifdef __APPLE__
+    const size_t smallest = (operation == PrismOperationCopy ? 64 : 4) * PIXELS_IN_BAND;
+#else       // on slower processors sooner, but for what is only written
+    const size_t smallest = (operation <= PrismOperationCopy ? 8 : 2) * PIXELS_IN_BAND;
+#endif
+    const int bandCount = pixelCount < smallest || !isApart ? 1 : pixelCount / PIXELS_IN_BAND > LARGEST_BAND_COUNT ? LARGEST_BAND_COUNT : (int)(pixelCount / PIXELS_IN_BAND);
     if (bandCount > 1) {
+#ifdef __APPLE__
         const int rows = bottom - top;
         dispatch_apply((size_t)bandCount, DISPATCH_APPLY_AUTO, ^(size_t band) {
             drawRows(memory, command, left, right, top + (int)((int64_t)rows * (int64_t)band / bandCount), top + (int)((int64_t)rows * (int64_t)(band + 1) / bandCount), radius, opacity, 1);
         });
+#else
+        Bands bands = { memory, command, left, right, top, bottom, radius, bandCount, opacity };
+        prismDoBands(drawBand, &bands, bandCount);
+#endif
         return 1;
     }
-#endif
 
     if (operation == PrismOperationCopy) {     // may be within one surface
         const uint8_t *sourceSurface = memory + command->sourceAddress;

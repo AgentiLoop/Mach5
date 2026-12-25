@@ -104,6 +104,11 @@ void readGlassSize(uint32_t *width, uint32_t *height);
 void clearGlass(void);
 void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray);
 
+// Helpers.c: idle processors help one that draws. All without the kernel.
+typedef void (*BandWork)(void *context, int band);
+void doBands(BandWork work, void *context, int count);  // all are done on return, some perhaps by others
+void finishBands(void);             // the list is done: those who waited for more of it need not any longer
+
 // Messages.c
 void showMessage(uint8_t byte);     // on the monitor, if messages are shown there now
 void startMessages(void);           // with the last ones there were

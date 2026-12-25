@@ -5,7 +5,7 @@ import XCTest
 /// X51 on a Raspberry Pi. QEMU has no Pi 5, but a Pi 4 with the same kinds of devices at other
 /// places, and that one starts here from a card as ./card.sh makes it (X51/Kernel/RaspberryPi).
 final class RaspberryPiTests: DesktopTestCase {
-    static let drawnTogether = "drawing: 64d828dd, error 0\n", calculatedTogether = "calculating: 5686c7b2, error 0\n"
+    static let drawnTogether = "drawing: 64d828dd, error 0\n", calculatedTogether = "calculating: 5686c7b2, error 0\n", drawnByLists = ["\npicture 150ca894\n", "\nlarge ba97acf5, "]
     private static let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let qemu = "/opt/homebrew/bin/qemu-system-aarch64"
     private var folder: URL!
@@ -563,7 +563,8 @@ final class RaspberryPiTests: DesktopTestCase {
                                                          + "./threads && ./threads; ./drawing; ./together; ./desktop; verify; shutdown\n", seconds: 240)
             XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 6, output)
             XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 6, output)
-            // What one processor makes of it, too (testThreadsWorkOnOneProcessor).
+            // What one processor makes of it, too (testThreadsWorkOnOneProcessor), and of the lists Prism does.
+            for line in Self.drawnByLists { XCTAssertTrue(output.contains(line), output) }
             XCTAssertTrue(output.contains(Self.drawnTogether) && output.contains(Self.calculatedTogether), output)
             let said = folder.appendingPathComponent("desktop"), scenes = output.components(separatedBy: Self.calculatedTogether).last ?? ""
             try (scenes.components(separatedBy: "desktop done\n")[0] + "desktop done\n").write(to: said, atomically: true, encoding: .utf8)

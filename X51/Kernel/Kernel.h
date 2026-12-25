@@ -201,6 +201,8 @@ void initializeProcesses(void);
 void kernelWasTaken(void);      // by this processor, after another may have had it
 void joinProcessors(void);      // this one runs processes from now on
 uint32_t processorCount(void);
+void wasBusyFor(uint64_t ticks);            // this one, though it has no thread to run
+int processorIsIdle(uint32_t number);       // it has no thread to run, and none was meant for it; also without the kernel, where it may be another the next moment
 void startFirstProcess(const char *path);
 Process *startKernelProcess(const char *name, void (*body)(void));
 void endKernelProcess(void) __attribute__((noreturn));  // the running one

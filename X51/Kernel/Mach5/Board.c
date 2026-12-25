@@ -153,6 +153,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
 }
 
+int helpWithDrawing(void) { return 0; }         // Prism draws
 uint64_t nextFrameTime(void) { return 0; }      // Prism says so itself
 uint32_t frameCount(void) { return readBoardRegister(PRISM_BASE, PRISM_FRAME_COUNT); }
 

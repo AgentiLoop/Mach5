@@ -37,4 +37,11 @@ typedef struct PrismCommand {
 int prismExecute(uint8_t *memory, size_t memorySize, const PrismCommand *command,
                  size_t *firstChangedByte, size_t *changedByteCount);
 
+#ifndef __APPLE__
+// Outside of macOS whoever has this drawing code shares large pictures out: all of `count` bands are done on
+// return, by one processor or several, in any order.
+typedef void PrismBandWork(void *context, int band);
+void prismDoBands(PrismBandWork *work, void *context, int count);
+#endif
+
 #endif
