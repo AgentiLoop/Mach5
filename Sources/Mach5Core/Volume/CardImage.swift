@@ -25,7 +25,10 @@ public enum CardImage {
         try card.write(contentsOf: partitionTable(volumeSectors: volumeSectors))
         try writeFirmware(files, to: card)
         try card.seek(toOffset: UInt64(volumeStart * sectorSize))
-        while let part = try volumeFile.read(upToCount: 4 << 20), !part.isEmpty { try card.write(contentsOf: part) }
+        let nothing = Data(count: 4 << 20)
+        while let part = try volumeFile.read(upToCount: nothing.count), !part.isEmpty {
+            if part == nothing { try card.seek(toOffset: card.offset() + UInt64(part.count)) } else { try card.write(contentsOf: part) }     // it takes no room here
+        }
         try card.close()
     }
 

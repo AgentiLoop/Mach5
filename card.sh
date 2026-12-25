@@ -35,7 +35,9 @@ if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   #
     mkdir -p $keys
     [[ -s $keys/remote.key ]] || (umask 077; head -c 32 /dev/urandom > $keys/remote.key)
     install -m 600 $keys/remote.key $root/System/Remote
-    .build/release/Mach5 create-volume --from $root --image $volume > /dev/null
+    megabytes=256
+    [[ $board != RaspberryPi5 ]] || megabytes=4030      # with what is before it that is 4 GB, and QEMU's cards are powers of two
+    .build/release/Mach5 create-volume --from $root --image $volume --megabytes $megabytes > /dev/null
 fi
 .build/release/Mach5 create-card --boot $boot --volume $volume --image $build/$board/Card.img
 echo "$PWD/$build/$board/Card.img"
