@@ -206,10 +206,60 @@ static void drawsWithIt(void) { // corners, indices and uniforms that were calcu
     glDeleteTextures(1, &texture); glActiveTexture(GL_TEXTURE0); glDeleteBuffers(3, buffers); glDeleteVertexArrays(1, &array); GLint bound; glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 0, &bound); isSo("a deleted one is not bound", bound, 0); failed("drawing", 0);
 }
 
+static GLuint textureOf(GLenum target, GLenum format, int levels, int wide, int high, int deep) {
+    GLuint texture; glGenTextures(1, &texture); glBindTexture(target, texture);
+    if (deep) glTexStorage3D(target, levels, format, wide, high, deep); else glTexStorage2D(target, levels, format, wide, high);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST); glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return texture;
+}
+static void images(void) {
+    // Written by one, drawn into in between, and read by another, at a smaller level.
+    GLuint texture = textureOf(GL_TEXTURE_2D, GL_RGBA8, 3, 40, 24, 0), buffer = bufferAt(0, 400, NULL), frame, make;
+    make = kernelOf("layout(local_size_x = 5, local_size_y = 3) in; layout(rgba8, binding = 2) writeonly uniform highp image2D to; void put(writeonly highp image2D there, ivec2 at, vec4 color) { imageStore(there, at, color); }\n"
+        "void main() { ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(to); if (at.x == 3) return; put(to, at, vec4(vec2(at) / vec2(size), at.x > 9 ? 7.0 : -1.0, 1.0)); imageStore(to, ivec2(-1, at.y), vec4(1.0)); imageStore(to, at + size, vec4(1.0)); }");
+    GLint count, type; GLenum kind; char name[20]; glGetActiveUniform(make, 0, sizeof name, NULL, &count, &kind, name); isSo("its type", (long)kind, GL_IMAGE_2D);
+    glGenFramebuffers(1, &frame); glBindFramebuffer(GL_FRAMEBUFFER, frame); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 1); glClearColor(1, 1, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glBindImageTexture(2, texture, 1, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8); glDispatchCompute(4, 4, 1); glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    unsigned char seen[4]; glReadPixels(12, 6, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, seen); isSo("a pixel of it", seen[0] == 153 && seen[1] >= 127 && seen[1] <= 128 && seen[2] == 255, 1); glReadPixels(3, 6, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, seen); isSo("one that was left out", seen[0] == 255 && seen[1] == 255 && !seen[2], 1);
+    glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 2, 2); glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT); glDisable(GL_SCISSOR_TEST); glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &frame);
+    kernelOf("layout(local_size_x = 20, local_size_y = 12) in; layout(rgba8, binding = 5) readonly uniform highp image2D from; uniform highp sampler2D same; layout(std430, binding = 0) buffer Out { uint list[]; }; void main() { ivec2 at = ivec2(gl_LocalInvocationID.xy); vec4 a = imageLoad(from, at), b = texelFetch(same, at, 1); list[at.y * 20 + at.x] = a == b ? packUnorm4x8(a) : 7u; }");
+    glBindImageTexture(5, texture, 1, GL_TRUE, 0, GL_READ_ONLY, GL_RGBA8); glDispatchCompute(1, 1, 1);
+    const uint32_t *words = wordsOf(buffer, 240); isSo("what was drawn", words[21], 0xFFFF0000); isSo("beside it", words[2], 0xFF00001A); isSo("left out again", words[3], 0xFF00FFFF); isSo("at the end", words[239] >> 16, 0xFFFF);
+    GLint bound; glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 5, &bound); isSo("what is bound", bound, (long)texture); glGetIntegeri_v(GL_IMAGE_BINDING_LEVEL, 5, &bound); isSo("its level", bound, 1); glGetIntegeri_v(GL_IMAGE_BINDING_FORMAT, 5, &bound); isSo("its format", bound, GL_RGBA8); glDeleteTextures(1, &texture); glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 5, &bound); isSo("it is gone", bound, 0); failed("an image", 0);
+
+    // Read and written by the same, whole numbers and floats, with barriers.
+    GLuint sums = textureOf(GL_TEXTURE_2D, GL_R32UI, 1, 64, 1, 0), heights = textureOf(GL_TEXTURE_2D, GL_R32F, 1, 64, 1, 0); glBindImageTexture(0, sums, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI); glBindImageTexture(1, heights, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32F);
+    kernelOf("layout(local_size_x = 64) in; layout(r32ui, binding = 0) coherent uniform highp uimage2D sums; layout(r32f, binding = 1) coherent uniform highp image2D heights; layout(std430, binding = 0) buffer Out { uint list[]; }; void main() { int me = int(gl_LocalInvocationID.x); ivec2 at = ivec2(me, 0); imageStore(sums, at, uvec4(uint(me) + 4000000000u, 9u, 9u, 9u)); imageStore(heights, at, vec4(float(me) * 0.5));\n"
+        "for (int turn = 0; turn < 5; turn++) { memoryBarrierImage(); barrier(); uint next = imageLoad(sums, ivec2((me + 1) % 64, 0)).r; memoryBarrierImage(); barrier(); imageStore(sums, at, uvec4(next)); } memoryBarrierImage(); barrier(); uvec4 all = imageLoad(sums, at); vec4 high = imageLoad(heights, ivec2(63 - me, 0)); list[me] = all.r - 4000000000u + (all.gba == uvec3(0u, 0u, 1u) ? 0u : 1000u) + uint(high.x * 2.0) * 10000u + (high.yzw == vec3(0.0, 0.0, 1.0) ? 0u : 1000000u); }");
+    glDispatchCompute(1, 1, 1); words = wordsOf(buffer, 64); int wrong = 0; for (int me = 0; me < 64; me++) wrong += words[me] != (uint32_t)((me + 5) % 64 + (63 - me) * 10000); isSo("wrong in an image", wrong, 0); glDeleteTextures(2, (GLuint[]){ sums, heights }); failed("read and written", 0);
+
+    // All shapes, and one layer of each.
+    static const struct { const char *name; GLenum target; int deep; } shapes[] = { { "image2DArray", GL_TEXTURE_2D_ARRAY, 6 }, { "image3D", GL_TEXTURE_3D, 6 }, { "imageCube", GL_TEXTURE_CUBE_MAP, 0 } };
+    for (int which = 0; which < 3; which++) {
+        char text[900]; texture = textureOf(shapes[which].target, GL_RGBA16I, 1, 8, 8, shapes[which].deep); int isCube = which == 2;
+        snprintf(text, sizeof text, "layout(local_size_x = 8, local_size_y = 8) in; layout(rgba16i, binding = 1) writeonly uniform highp i%s to; void main() { ivec3 at = ivec3(gl_GlobalInvocationID); %s size = imageSize(to); imageStore(to, at, ivec4(at.x - 4, at.y * 1000, -at.z, size.y)); }", shapes[which].name, isCube ? "ivec2" : "ivec3"); kernelOf(text);
+        glBindImageTexture(1, texture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16I); glDispatchCompute(1, 1, 6);
+        snprintf(text, sizeof text, "layout(local_size_x = 8, local_size_y = 8) in; layout(rgba16i, binding = 1) readonly uniform highp i%s from; layout(std430, binding = 0) buffer Out { uint list[]; }; void main() { ivec3 at = ivec3(gl_GlobalInvocationID); if (imageLoad(from, at) == ivec4(at.x - 4, at.y * 1000, -at.z, 8)) atomicAdd(list[300], 1u); }", shapes[which].name); kernelOf(text); GLuint zero = 0; glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer); glBufferSubData(GL_SHADER_STORAGE_BUFFER, 1200, 4, &zero); glDispatchCompute(1, 1, 6); isSo(shapes[which].name, wordsOf(buffer, 301)[300], 384);
+        kernelOf("layout(local_size_x = 8, local_size_y = 8) in; layout(rgba16i, binding = 1) readonly uniform highp iimage2D from; layout(std430, binding = 0) buffer Out { int list[]; }; void main() { list[gl_LocalInvocationIndex] = imageLoad(from, ivec2(gl_LocalInvocationID.xy)).z; }"); glBindImageTexture(1, texture, 0, GL_FALSE, 4, GL_READ_ONLY, GL_RGBA16I); glDispatchCompute(1, 1, 1); isSo("one layer", (int)wordsOf(buffer, 64)[63], -4); glDeleteTextures(1, &texture); failed(shapes[which].name, 0);
+    }
+    static const struct { const char *format, *type, *color; GLenum inside; float wanted[4]; } kinds[] = { { "rgba8_snorm", "image2D", "vec4(-2.0, 0.25, 1.0, -0.25)", GL_RGBA8_SNORM, { -127, 32, 127, -32 } }, { "rgba16f", "image2D", "vec4(-2.0, 0.25, 1000.0, -0.5)", GL_RGBA16F, { -254, 31.75f, 127000, -63.5f } }, { "rgba32f", "image2D", "vec4(1e6, 0.25, -1.0, 0.5)", GL_RGBA32F, { 127e6f, 31.75f, -127, 63.5f } }, { "rgba8ui", "uimage2D", "uvec4(255, 1, 0, 9)", GL_RGBA8UI, { 255 * 127, 127, 0, 9 * 127 } }, { "rgba8i", "iimage2D", "ivec4(-128, 127, 0, -1)", GL_RGBA8I, { -128 * 127, 127 * 127, 0, -127 } }, { "rgba32i", "iimage2D", "ivec4(-70000, 70000, 0, -1)", GL_RGBA32I, { -70000 * 127, 70000 * 127, 0, -127 } } };
+    for (size_t which = 0; which < sizeof kinds / sizeof kinds[0]; which++) {
+        char text[700]; texture = textureOf(GL_TEXTURE_2D, kinds[which].inside, 1, 2, 2, 0); glBindImageTexture(3, texture, 0, GL_FALSE, 0, GL_READ_WRITE, kinds[which].inside);
+        snprintf(text, sizeof text, "layout(local_size_x = 1) in; layout(%s, binding = 3) writeonly uniform highp %s to; void main() { imageStore(to, ivec2(1, 0), %s); }", kinds[which].format, kinds[which].type, kinds[which].color); kernelOf(text); glDispatchCompute(1, 1, 1);
+        snprintf(text, sizeof text, "layout(local_size_x = 1) in; layout(%s, binding = 3) readonly uniform highp %s from[1]; layout(std430, binding = 0) buffer Out { vec4 list[]; }; void main() { list[0] = vec4(imageLoad(from[0], ivec2(1, 0))) * 127.0; }", kinds[which].format, kinds[which].type); kernelOf(text); glDispatchCompute(1, 1, 1);
+        words = wordsOf(buffer, 4); for (int part = 0; part < 4; part++) if (fabs(floatOf(words[part]) - kinds[which].wanted[part]) > fabs(kinds[which].wanted[part]) * 1e-5 + 0.51) printf("DIFF %s: %d is %g, not %g\n", kinds[which].format, part, floatOf(words[part]), kinds[which].wanted[part]); glDeleteTextures(1, &texture);
+    }
+    failed("formats", 0);
+    texture = textureOf(GL_TEXTURE_2D, GL_RGBA8, 1, 4, 4, 0); glBindImageTexture(5000, texture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8); failed("no such unit", GL_INVALID_VALUE); glBindImageTexture(0, texture, -1, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8); failed("no such level", GL_INVALID_VALUE); glBindImageTexture(0, texture, 0, GL_FALSE, 0, 7, GL_RGBA8); failed("no such access", GL_INVALID_ENUM); glDeleteTextures(1, &texture);
+    glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); glBindImageTexture(0, texture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8); failed("one that may still change", GL_INVALID_OPERATION); glDeleteTextures(1, &texture); glDeleteBuffers(1, &buffer); (void)type;
+}
+
 static void mistakes(void) {
     #define WRONG(text) shaderOf(GL_COMPUTE_SHADER, LATEST, text, 0)
     WRONG("layout(local_size_x = 0) in; void main() {}"); WRONG("layout(local_size_x = 1) in; readonly buffer B { int a; }; void main() { a = 1; }"); WRONG("layout(local_size_x = 1) in; buffer B { writeonly int a; int b; }; void main() { b = a; }");
     WRONG("layout(local_size_x = 1) in; buffer B { int a[]; int b; }; void main() { b = 1; }"); WRONG("layout(local_size_x = 1) in; buffer B { float a; }; void main() { atomicAdd(a, 1.0); }"); WRONG("layout(local_size_x = 1) in; int a; void main() { atomicAdd(a, 1); }"); WRONG("layout(local_size_x = 1) in; void main() { gl_WorkGroupID.x = 1u; }");
+    WRONG("layout(local_size_x = 1) in; layout(rgba8) uniform highp image2D i; void main() {}"); WRONG("layout(local_size_x = 1) in; writeonly uniform highp image2D i; void main() {}"); WRONG("layout(local_size_x = 1) in; layout(rgba8) writeonly uniform highp iimage2D i; void main() {}"); WRONG("layout(local_size_x = 1) in; layout(rgba8) readonly uniform highp image2D i; void main() { imageStore(i, ivec2(0), vec4(0.0)); }");
+    WRONG("layout(local_size_x = 1) in; layout(rgba8) writeonly uniform highp image2D i; void main() { vec4 a = imageLoad(i, ivec2(0)); }"); WRONG("layout(local_size_x = 1) in; layout(rgba8) readonly uniform highp image2D i; void main() { vec4 a = texture(i, vec2(0.0)); }"); WRONG("layout(local_size_x = 1) in; layout(rgba8) writeonly uniform highp image2D i; void main() { imageStore(i, ivec3(0), vec4(0.0)); }");
     WRONG("layout(local_size_x = 1) in; layout(local_size_x = 2) in; void main() {}"); WRONG("layout(local_size_x = 1) in; in float a; void main() {}"); shaderOf(GL_COMPUTE_SHADER, "#version 300 es\n", "layout(local_size_x = 1) in; void main() {}", 0); shaderOf(GL_FRAGMENT_SHADER, LATEST, "shared int a; void main() {}", 0);
     shaderOf(GL_VERTEX_SHADER, "#version 300 es\n", "int memoryBarrier(int buffers) { return buffers; } void main() { gl_Position = vec4(memoryBarrier(1)); }", 1); failed("mistakes", 0);
 }
@@ -226,7 +276,7 @@ static void timed(void) { // the forces of 2048 on each other, which a processor
     x = forces[400]; isSo("a force", fabs(x - wanted) < fabs(wanted) * 0.001 + 0.05, 1); failed("forces", 0); glDeleteBuffers(2, buffers);
 }
 
-static void useAll(void) { placesOfGroups(); layouts(); groupsWork(); atomics(); waysThroughIt(); bits(); drawsWithIt(); mistakes(); timed(); }
+static void useAll(void) { placesOfGroups(); layouts(); groupsWork(); atomics(); waysThroughIt(); bits(); drawsWithIt(); images(); mistakes(); timed(); }
 
 int main(void) {
 #ifdef USES_ANGLE

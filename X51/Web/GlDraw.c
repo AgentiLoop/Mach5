@@ -17,6 +17,19 @@ static int hasLevels(int filter) { return filter >= GL_NEAREST_MIPMAP_NEAREST; }
 Bound boundTo(const Gl *gl, const TextureUse *use, const Word *uniforms) {
     unsigned unit = uniforms[use->slot].u;
     Bound bound = { 0 };
+    if (isImageLook(use->kind)) {
+        const GlImage *image = unit < IMAGE_UNITS ? &gl->images[unit] : NULL;
+        static const int targets[] = { GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_3D, GL_TEXTURE_2D_ARRAY };
+        if (!image || !image->texture) return bound;
+        bound.texture = image->texture;
+        bound.last = image->level;
+        bound.layer = image->texture->target == GL_TEXTURE_2D ? 0 : image->isLayered ? -1 : image->layer;
+        const Plane *plane = &image->texture->levels[image->texture->target == GL_TEXTURE_CUBE_MAP && bound.layer > 0 ? bound.layer : 0][image->level];
+        // All of it for one that has layers, or one of them for one that is flat; and what it says it is.
+        bound.isReady = plane->data && plane->format == use->format && image->format == use->format && (use->shape == SamplerFlat ? bound.layer >= 0 : bound.layer < 0 && image->texture->target == targets[use->shape]);
+        if (image->texture->target == GL_TEXTURE_CUBE_MAP) bound.isReady &= bound.layer < 6; else bound.isReady &= bound.layer < plane->depth;
+        return bound;
+    }
     if (unit >= UNITS) return bound;
     bound.texture = use->shape == SamplerFlat ? gl->units[unit].flat : use->shape == SamplerCube ? gl->units[unit].cube : use->shape == SamplerDeep ? gl->units[unit].deep : gl->units[unit].layers;
     if (!bound.texture) return bound;
@@ -260,11 +273,29 @@ static int lookFast(const Bound *bound, const TextureUse *use, Word (*registers)
     return 1;
 }
 
+// What is outside of it reads as 0 and stays as it is.
+static void useImage(const Bound *bound, const TextureUse *use, Word (*registers)[LANES], Word *const to[4]) {
+    int isCube = bound->texture && bound->texture->target == GL_TEXTURE_CUBE_MAP;
+    for (int lane = 0; lane < LANES; lane++) {
+        Word color[4] = { { 0 } };
+        Plane *plane = bound->isReady ? (Plane *)&bound->texture->levels[isCube && bound->layer > 0 ? bound->layer : 0][bound->last] : NULL;
+        if (use->kind == LookImageSize) { to[0][lane].i = plane ? plane->width : 0; to[1][lane].i = plane ? plane->height : 0; to[2][lane].i = plane ? plane->depth : 0; continue; }
+        int x = registers[use->place[0]][lane].i, y = registers[use->place[1]][lane].i, z = use->shape == SamplerFlat ? bound->layer : registers[use->place[2]][lane].i;
+        int isIn = plane && x >= 0 && y >= 0 && z >= 0 && x < plane->width && y < plane->height && z < (isCube ? 6 : plane->depth);
+        if (isIn && isCube) { plane = (Plane *)&bound->texture->levels[z][bound->last]; z = 0; }
+        if (use->kind == LookImage) { if (isIn) texelOf(plane, x, y, z, color); for (int index = 0; index < 4; index++) to[index][lane] = color[index]; continue; }
+        if (!isIn || !registers[use->level][lane].u) continue;
+        for (int index = 0; index < 4; index++) color[index] = registers[use->slopes[index]][lane];
+        putTexel(plane, placeIn(plane, x, y, z), color);
+    }
+}
+
 void lookIntoTexture(void *context, const TextureUse *use, Word (*registers)[LANES], const Word *uniforms) {
     const Bound *bound = (const Bound *)context + use->number;
     Word *to[4];
     Word unused[LANES];
     for (int index = 0; index < 4; index++) to[index] = use->to[index] >= 0 ? registers[use->to[index]] : unused;
+    if (isImageLook(use->kind)) { useImage(bound, use, registers, to); return; }
     if (use->kind == LookSize) {
         for (int lane = 0; lane < LANES; lane++) {
             int level = registers[use->level][lane].i + (bound->texture ? bound->texture->looking.base : 0);

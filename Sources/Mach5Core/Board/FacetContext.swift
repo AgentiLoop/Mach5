@@ -161,8 +161,16 @@ final class FacetContext {
             guard let buffer = buffers[storage.buffer], storage.offset % 4 == 0, Int(storage.offset) + Int(storage.byteCount) <= buffer.length else { return false }
             told.append(storage.byteCount / 4); memories.append((buffer, Int(storage.offset)))
         }
-        var looked: [(index: Int, texture: MTLTexture, sampler: MTLSamplerState)] = []
+        let images = withUnsafeBytes(of: command.images) { Array($0.bindMemory(to: FacetImage.self)) }
+        var looked: [(index: Int, texture: MTLTexture, sampler: MTLSamplerState?)] = []
         for (index, unit) in kernel.units {
+            if index >= FacetProgram.firstImage {
+                let image = images[index - FacetProgram.firstImage]
+                applyClears(of: image.name)
+                guard let texture = self.image(image, unit) else { return false }
+                looked.append((index, texture, nil))
+                continue
+            }
             applyClears(of: textures[index].name)
             guard let texture = lookedAt(textures[index], unit), let sampler = renderer.sampler(textures[index], isCompared: unit.isCompared) else { return false }
             looked.append((index, texture, sampler))
@@ -180,8 +188,9 @@ final class FacetContext {
             gpu.kernels.setAddress(buffer.gpuAddress + UInt64(offset), index: index + 3)
         }
         for one in looked {
-            gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture); gpu.keep(one.sampler)
-            gpu.kernels.setTexture(one.texture.gpuResourceID, index: one.index); gpu.kernels.setSamplerState(one.sampler.gpuResourceID, index: one.index)
+            gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture)
+            gpu.kernels.setTexture(one.texture.gpuResourceID, index: one.index)
+            if let sampler = one.sampler { gpu.keep(sampler); gpu.kernels.setSamplerState(sampler.gpuResourceID, index: one.index) }
         }
         encoder.dispatchThreadgroups(threadgroupsPerGrid: MTLSize(width: Int(counts[0]), height: Int(counts[1]), depth: Int(counts[2])), threadsPerThreadgroup: kernel.groupSize)
         encoder.endEncoding()
@@ -221,6 +230,7 @@ final class FacetContext {
         description.sampleCount = Int(command.samples)
         description.storageMode = .private
         description.usage = [.shaderRead, .renderTarget, .pixelFormatView]
+        if command.isWritten != 0 { guard !Self.isDepth(command.format), command.samples == 1 else { return false }; description.usage.insert(.shaderWrite) }
         guard let texture = renderer.device.makeTexture(descriptor: description) else { return false }
         clears = clears.filter { $0.key.name != command.name }
         textures[command.name] = Texture(texture: texture, format: command.format, shape: command.shape, slices: command.shape == 1 ? 6 : command.shape == 0 ? 1 : depth, samples: Int(command.samples))
@@ -502,6 +512,16 @@ final class FacetContext {
         }
         nothing[key] = made
         return made
+    }
+
+    /// One level, all of it or one layer or side; the sides of a cube are layers.
+    private func image(_ image: FacetImage, _ unit: FacetProgram.Unit) -> MTLTexture? {
+        guard let own = textures[image.name], own.texture.usage.contains(.shaderWrite), (own.format == FacetWholes.rawValue) == unit.isWhole, Int(image.level) < own.texture.mipmapLevelCount,
+              image.isLayered != 0 ? unit.shape != 0 && UInt32(unit.shape) == own.shape : unit.shape == 0 && own.shape != 2 && Int(image.layer) < own.slices else { return nil }
+        let level = Int(image.level), layer = Int(image.layer), type: MTLTextureType = unit.shape == 0 ? .type2D : own.shape == 2 ? .type3D : .type2DArray
+        return view(image.name, "image \(level) \(type.rawValue) \(layer)") {
+            $0.makeTextureView(pixelFormat: $0.pixelFormat, textureType: type, levels: level..<level + 1, slices: unit.shape == 0 ? layer..<layer + 1 : 0..<(own.shape == 2 ? 1 : own.slices))
+        }
     }
 
     private static func blendFactor(_ factor: UInt32) -> MTLBlendFactor {

@@ -34,7 +34,7 @@ typedef struct Macro { const char *name; Tokens text; const char **inputs; int i
 // MARK: - What it is made of
 
 typedef struct Structure Structure;
-typedef struct { enum BasicKind kind; int rows, columns, count; const Structure *structure; enum SamplerShape shape; enum HolderKind holds; int isShadow; } Type;      // count: of an array, else 0
+typedef struct { enum BasicKind kind; int rows, columns, count; const Structure *structure; enum SamplerShape shape; enum HolderKind holds; int isShadow, isImage; } Type;      // count: of an array, else 0
 typedef struct { const char *name; Type type; int at, turned, access, isOpen, isFlat; } Member;      // turned: whether matrices in a block lie row by row; -1: as around it. access: CANNOT_WRITE and CANNOT_READ; isOpen: an array as long as the buffer is
 struct Structure { const char *name; Member *members; int count, size; Structure *next; };
 
@@ -367,7 +367,7 @@ static Type vectorOf(enum BasicKind kind, int rows) { return (Type){ .kind = kin
 
 static int sizeOfOne(Type type) { return type.kind == KindVoid ? 0 : type.kind == KindStruct ? type.structure->size : type.kind == KindSampler ? 1 : type.rows * type.columns; }
 static int sizeOf(Type type) { return sizeOfOne(type) * (type.count ? type.count : 1); }
-static int isSameType(Type one, Type other) { return one.kind == other.kind && one.count == other.count && one.structure == other.structure && one.rows == other.rows && one.columns == other.columns && (one.kind != KindSampler || (one.shape == other.shape && one.isShadow == other.isShadow && one.holds == other.holds)); }
+static int isSameType(Type one, Type other) { return one.kind == other.kind && one.count == other.count && one.structure == other.structure && one.rows == other.rows && one.columns == other.columns && (one.kind != KindSampler || (one.shape == other.shape && one.isShadow == other.isShadow && one.isImage == other.isImage && one.holds == other.holds)); }
 static int isPlain(Type type) { return !type.count && type.kind != KindVoid && type.kind != KindSampler && type.kind != KindStruct; }
 static enum BasicKind kindAt(Type type, int place) { // of one of its numbers
     const Type *own = &type;
@@ -387,6 +387,11 @@ static int typeNamed(const char *name, Type *type) {
         { "sampler2DShadow", { .kind = KindSampler, .isShadow = 1 } }, { "samplerCubeShadow", { .kind = KindSampler, .shape = SamplerCube, .isShadow = 1 } }, { "sampler2DArrayShadow", { .kind = KindSampler, .shape = SamplerLayers, .isShadow = 1 } },
         { "isampler2D", { .kind = KindSampler, .holds = HolderWhole } }, { "isamplerCube", { .kind = KindSampler, .shape = SamplerCube, .holds = HolderWhole } }, { "isampler3D", { .kind = KindSampler, .shape = SamplerDeep, .holds = HolderWhole } }, { "isampler2DArray", { .kind = KindSampler, .shape = SamplerLayers, .holds = HolderWhole } },
         { "usampler2D", { .kind = KindSampler, .holds = HolderUnsigned } }, { "usamplerCube", { .kind = KindSampler, .shape = SamplerCube, .holds = HolderUnsigned } }, { "usampler3D", { .kind = KindSampler, .shape = SamplerDeep, .holds = HolderUnsigned } }, { "usampler2DArray", { .kind = KindSampler, .shape = SamplerLayers, .holds = HolderUnsigned } } };
+    static const char *const shapes[] = { "image2D", "imageCube", "image3D", "image2DArray" };
+    if (make.isLatest) for (int shape = 0; shape < 4; shape++) {
+        int holds = name[0] == 'u' ? HolderUnsigned : name[0] == 'i' && name[1] == 'i' ? HolderWhole : HolderFloat;
+        if (strcmp(name + (holds != HolderFloat), shapes[shape]) == 0) { *type = (Type){ .kind = KindSampler, .shape = (enum SamplerShape)shape, .holds = (enum HolderKind)holds, .isImage = 1 }; return 1; }
+    }
     size_t length = strlen(name);
     int last = length ? name[length - 1] - '0' : 0;
     if (strcmp(name, "void") == 0) { *type = voidType; return 1; }
@@ -605,7 +610,7 @@ static Tree *readAssignment(void);
 static Function *functionNamed(const char *name) { for (Function *function = make.functions; function; function = function->next) if (function->name == name) return function; return NULL; }
 
 static int isBarrier(const char *name) { return isAmong(name, "barrier memoryBarrier memoryBarrierBuffer memoryBarrierShared memoryBarrierImage memoryBarrierAtomicCounter groupMemoryBarrier"); }
-static int isMemoryCall(const char *name) { return make.isLatest && (isBarrier(name) || isAmong(name, "atomicAdd atomicMin atomicMax atomicAnd atomicOr atomicXor atomicExchange atomicCompSwap")) && !functionNamed(name); }
+static int isMemoryCall(const char *name) { return make.isLatest && (isBarrier(name) || isAmong(name, "atomicAdd atomicMin atomicMax atomicAnd atomicOr atomicXor atomicExchange atomicCompSwap imageStore")) && !functionNamed(name); }
 
 static Tree *readFirst(void) {
     const Token *word = token();
@@ -701,10 +706,26 @@ static Tree *readAssignment(void) {
 }
 static Tree *readExpression(void) { Tree *left = readAssignment(); while (skipMark(',')) left = tree(TreeComma, left, readAssignment()); return left; }
 
-typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location, turned, isBuffer, isShared, access, packing, binding, size[3]; } Manner;     // turned: as of a member; packing: -1 if nothing is said, like binding; size: of a group, 0 where nothing is said
+typedef struct { int isFixed, isUniform, isIn, isOut, isFlat, location, turned, isBuffer, isShared, access, image, packing, binding, size[3]; } Manner;     // turned: as of a member; packing: -1 if nothing is said, like binding; size: of a group, 0 where nothing is said
 #define CANNOT_WRITE 1
 #define CANNOT_READ 2
 enum { Packed140, Packed430, PackedTight };      // how things lie in memory
+static const struct { const char *name; int format; enum HolderKind holds; } imageFormats[] = {
+    { "rgba32f", 0x8814, HolderFloat }, { "rgba16f", 0x881A, HolderFloat }, { "r32f", 0x822E, HolderFloat }, { "rgba8", 0x8058, HolderFloat }, { "rgba8_snorm", 0x8F97, HolderFloat },
+    { "rgba32i", 0x8D82, HolderWhole }, { "rgba16i", 0x8D88, HolderWhole }, { "rgba8i", 0x8D8E, HolderWhole }, { "r32i", 0x8235, HolderWhole },
+    { "rgba32ui", 0x8D70, HolderUnsigned }, { "rgba16ui", 0x8D76, HolderUnsigned }, { "rgba8ui", 0x8D7C, HolderUnsigned }, { "r32ui", 0x8236, HolderUnsigned }
+};
+#define IMAGE_FORMATS (int)(sizeof imageFormats / sizeof imageFormats[0])
+static int isSingle(int format) { return format == 0x822E || format == 0x8235 || format == 0x8236; }        // it has one channel, and may be read and written
+static int imageNamed(const char *name) { for (int index = 0; index < IMAGE_FORMATS; index++) if (strcmp(imageFormats[index].name, name) == 0) return imageFormats[index].format; return 0; }
+static void checkImage(const Manner *manner, Type type, const char *name) {
+    int isRight = 0;
+    for (int index = 0; index < IMAGE_FORMATS; index++) if (imageFormats[index].format == manner->image) isRight = imageFormats[index].holds == type.holds;
+    if (!isRight) fail("an image needs a format that goes with its type", name);
+    else if (!isSingle(manner->image) && !manner->access) fail("with this format it has to be readonly or writeonly", name);
+    else if (!make.shader->isCompute) fail("only a compute shader can have images here", name);
+}
+
 static Manner readManner(void) {
     Manner manner = { .location = -1, .turned = -1, .packing = -1, .binding = -1 };
     while (token()->kind == WordName && !make.problem) {
@@ -719,7 +740,7 @@ static Manner readManner(void) {
                 else if (strcmp(name, "binding") == 0) manner.binding = value;
                 else if (strncmp(name, "local_size_", 11) == 0 && name[11] >= 'x' && name[11] <= 'z') { if (value < 1 || value > GROUP_LARGEST) fail("a group cannot have this size", name); else manner.size[name[11] - 'x'] = value; }
                 next();
-            } else if (strcmp(name, "std140") == 0) manner.packing = Packed140; else if (strcmp(name, "std430") == 0) manner.packing = Packed430; else if (strcmp(name, "row_major") == 0) manner.turned = 1; else if (strcmp(name, "column_major") == 0) manner.turned = 0; skipMark(','); }
+            } else if (strcmp(name, "std140") == 0) manner.packing = Packed140; else if (strcmp(name, "std430") == 0) manner.packing = Packed430; else if (make.isLatest && imageNamed(name)) manner.image = imageNamed(name); else if (strcmp(name, "row_major") == 0) manner.turned = 1; else if (strcmp(name, "column_major") == 0) manner.turned = 0; skipMark(','); }
             need(')');
             continue;
         }
@@ -1217,6 +1238,7 @@ static int isTextureName(const char *name) { return strncmp(name, "texture", 7) 
 static Result lookUp(const char *name, const Result *in, int count) {
     if (count < 2 || in[0].type.kind != KindSampler) { if (count < 1 || in[0].type.kind != KindSampler) { fail("no matching overloaded function found", name); return nothing(); } }
     Type sampler = in[0].type;
+    if (sampler.isImage) { fail("no matching overloaded function found", name); return nothing(); }
     int hasLevel = strstr(name, "Lod") != NULL, hasSlopes = strstr(name, "Grad") != NULL, isDivided = strstr(name, "Proj") != NULL, hasOffset = strstr(name, "Offset") != NULL, isTexel = strncmp(name, "texel", 5) == 0, isSize = strcmp(name, "textureSize") == 0;
     int wide = sampler.shape == SamplerFlat ? 2 : 3, next = 2;
     make.looks = growList(make.looks, make.lookCount, sizeof *make.looks);
@@ -1288,6 +1310,38 @@ static Result callBits(const char *name, const Result *in, int count) {
         } else if (name[0] == 'b' && name[3] == 'C') result.v[part] = countBits(value);
         else { value = swapped(swapped(swapped(value, 0x55555555, 1), 0x33333333, 2), 0x0F0F0F0F, 4); result.v[part] = apply(DoOr, apply(DoRightUnsigned, swapped(value, 0x00FF00FF, 8), constant(16)), apply(DoLeft, swapped(value, 0x00FF00FF, 8), constant(16))); }
     }
+    return result;
+}
+
+// imageLoad, imageStore and imageSize. What goes there is made to fit its format before.
+static Result useImage(const char *name, const Result *in, int count) {
+    int isStore = strcmp(name, "imageStore") == 0, isSize = strcmp(name, "imageSize") == 0;
+    Type image = in[0].type;
+    int wide = image.shape == SamplerFlat ? 2 : 3;
+    enum BasicKind kind = image.holds == HolderFloat ? KindFloat : image.holds == HolderWhole ? KindWhole : KindUnsigned;
+    if (count != 1 + !isSize + isStore || image.kind != KindSampler || !image.isImage || image.count || (!isSize && !isSameType(in[1].type, vectorOf(KindWhole, wide))) || (isStore && !isSameType(in[2].type, vectorOf(kind, 4)))) { fail("no matching overloaded function found", name); return nothing(); }
+    int slot = make.values[in[0].v[0]].extra;
+    const ShaderField *field = make.shader->uniforms;
+    while (field && (slot < field->slot || slot >= field->slot + field->count * field->rows * field->columns)) field = field->next;
+    if (!field || field->access & (isStore ? CANNOT_WRITE : isSize ? 0 : CANNOT_READ)) { fail(isStore ? "it is readonly" : "it is writeonly", name); return nothing(); }
+    make.looks = growList(make.looks, make.lookCount, sizeof *make.looks);
+    int number = make.lookCount++, format = field->image, isSmall = format == 0x8D8E || format == 0x8D7C, isShort = format == 0x8D88 || format == 0x8D76;
+    Look look = { .use = { .slot = slot, .shape = image.shape, .isWhole = kind != KindFloat, .kind = isStore ? LookPut : isSize ? LookImageSize : LookImage, .format = format }, .level = isStore ? make.active : -1 };
+    for (int index = 0; index < 4; index++) { look.place[index] = !isSize && index < wide ? in[1].v[index] : -1; look.made[index] = -1; }
+    for (int index = 0; index < 3; index++) look.offset[index] = -1;
+    for (int index = 0; index < 6; index++) {
+        look.slopes[index] = -1;
+        if (!isStore || index > 3) continue;
+        int value = in[2].v[index];
+        if (isSingle(format) && index) value = index < 3 ? make.zero : kind == KindFloat ? make.one : constant(1);
+        else if (format == 0x8F97) value = apply(DoMultiply, apply1(DoRound, apply(DoMultiply, apply(DoLeast, apply(DoMost, value, constantFloat(-1)), make.one), constantFloat(127))), constantFloat(1 / 127.0));
+        else if (isSmall || isShort) { int by = constantWhole(isSmall ? 24 : 16); value = apply(kind == KindWhole ? DoRightWhole : DoRightUnsigned, apply(DoLeft, value, by), by); }
+        look.slopes[index] = value;
+    }
+    Result result = isStore ? resultOf(voidType) : resultOf(isSize ? vectorOf(KindWhole, wide - (image.shape == SamplerCube)) : vectorOf(kind, 4));
+    int entry = addEntry((Entry){ .doing = DoTexture, .value = -1, .a = number });
+    for (int index = 0; index < (isStore ? 1 : sizeOf(result.type)); index++) { look.made[index] = addValue((Value){ .doing = DoTexture, .extra = number }); if (!isStore) result.v[index] = look.made[index]; make.values[look.made[index]].entry = entry; }
+    make.looks[number] = look;
     return result;
 }
 
@@ -1449,9 +1503,11 @@ static Result call(Tree *tree) {
     Tree *given[32];
     int count = 0;
     if (tree->isType) return construct(tree);
-    if (isMemoryCall(tree->name)) return callMemory(tree);
+    int isImage = make.isLatest && isAmong(tree->name, "imageLoad imageStore imageSize") && !functionNamed(tree->name);
+    if (isMemoryCall(tree->name) && !isImage) return callMemory(tree);
     for (Tree *value = tree->a; value && !make.problem; value = value->next) { if (count == 32) { fail("too many inputs", tree->name); break; } given[count] = value; in[count++] = evaluate(value); }
     if (make.problem) return nothing();
+    if (isImage) { make.line = tree->line; if (!count) { fail("no matching overloaded function found", tree->name); return nothing(); } return useImage(tree->name, in, count); }
     int isKnown = 0;
     Function *found = NULL;
     for (Function *function = make.functions; function && !found; function = function->next) {
@@ -2160,10 +2216,12 @@ static void readOutside(void) {
         } else if (manner.isUniform) {
             ShaderField **last = &shader->uniforms;
             while (*last) last = &(*last)->next;
+            if (own.isImage) { checkImage(&manner, own, name); if (make.problem) return; }
             addOutside(name, own, HeldUniform, shader->uniformWords);
             addUniforms(name, own, shader->uniformWords, -1, 0, 0);
             for (int location = manner.location; *last && make.isLatest; last = &(*last)->next) {
                 (*last)->binding = manner.binding;
+                if (own.isImage) { (*last)->image = manner.image; (*last)->access = manner.access; }
                 if (location >= 0) { (*last)->location = location; location += (*last)->count; }
             }
             if (start && make.isDesktop) {
@@ -2261,7 +2319,7 @@ static void makeSteps(const int *results, int resultCount) {
     waiting = NULL;
     waitingCount = 0;
     for (int index = 0; index < resultCount; index++) need1(results[index]);
-    for (int index = 0; index < make.entryCount; index++) { const Entry *entry = &make.entries[index]; if (entry->value >= 0 && (entry->doing == DoStore || entry->doing == DoAtomic || entry->doing == DoBarrier)) need1(entry->value); }     // others see those
+    for (int index = 0; index < make.entryCount; index++) { const Entry *entry = &make.entries[index]; if (entry->value >= 0 && (entry->doing == DoStore || entry->doing == DoAtomic || entry->doing == DoBarrier)) need1(entry->value); if (entry->doing == DoTexture && make.looks[entry->a].use.kind == LookPut) need1(make.looks[entry->a].made[0]); }     // others see those
     needAll();
     // a * b + c is one step if nobody else wants a * b.
     for (int index = 0; index < make.valueCount; index++) {

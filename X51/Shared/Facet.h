@@ -28,7 +28,7 @@ enum FacetCommand {
     FacetTakeBuffer, FacetMakeKernel, FacetCompute
 };
 
-typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples; } FacetTextureCommand;
+typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
 typedef struct { uint32_t command, wordCount, name; } FacetForgetCommand;
 // All of one level; slice: the side of a cube, or which one of those behind each other. The rows are
 // 4 or 16 bytes a texel without gaps, all samples of a texel together; stencils come after all of them.
@@ -46,7 +46,7 @@ typedef struct {
     int32_t outputs[FACET_COLORS * 4];      // of a pixel's colors
     int32_t constants, constantCount;       // the first numbers of `same`, which never change
 } FacetShader;
-// unit: which of the textures of a draw it looks into; kind: as LookKind in Shader.h.
+// unit: which of the textures of a draw it looks into, or of the images; kind: as LookKind in Shader.h, whose last three are of images.
 typedef struct { int32_t unit, shape, kind, isShadow, hasBias, isWhole, place[4], level, slopes[6], offset[3], to[4]; } FacetLook;
 // inputs: for each attribute the registers of its four numbers, or -1. flat: a bit for each link
 // that does not go over from corner to corner.
@@ -82,8 +82,10 @@ typedef struct {
     FacetTexture textures[2][FACET_TEXTURES];
 } FacetDrawCommand;
 
+#define FACET_IMAGES 8
+typedef struct { uint32_t name, level, isLayered, layer; } FacetImage;      // one level of a texture that was made with isWritten: all of it, or a layer or side
 typedef struct { uint32_t buffer, offset, byteCount; } FacetStorage;     // buffer 0: there is none, so nothing can be read or written
-typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]; FacetStorage storages[FACET_STORAGES]; FacetTexture textures[FACET_TEXTURES]; } FacetComputeCommand;
+typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]; FacetStorage storages[FACET_STORAGES]; FacetTexture textures[FACET_TEXTURES]; FacetImage images[FACET_IMAGES]; } FacetComputeCommand;
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.

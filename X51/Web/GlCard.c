@@ -115,8 +115,8 @@ static int send(Plane *plane) {
     return plane->isSent;
 }
 
-static uint32_t makeOnCard(const Plane *plane, uint32_t shape, int levels) {
-    FacetTextureCommand command = { .name = ++card.names, .shape = shape, .format = formatOf(plane), .width = (uint32_t)plane->width, .height = (uint32_t)plane->height, .depth = (uint32_t)plane->depth, .levels = (uint32_t)levels, .samples = (uint32_t)plane->samples };
+static uint32_t makeOnCard(const Plane *plane, uint32_t shape, int levels, int isWritten) {
+    FacetTextureCommand command = { .name = ++card.names, .shape = shape, .format = formatOf(plane), .width = (uint32_t)plane->width, .height = (uint32_t)plane->height, .depth = (uint32_t)plane->depth, .levels = (uint32_t)levels, .isWritten = (uint32_t)isWritten, .samples = (uint32_t)plane->samples };
     if (plane->width < 1 || plane->height < 1 || !makeRoom(sizeof command, 0)) return 0;
     ADD(command, FacetMakeTexture);
     return command.name;
@@ -124,7 +124,7 @@ static uint32_t makeOnCard(const Plane *plane, uint32_t shape, int levels) {
 
 // One that is no texture's.
 static int placePlane(Plane *plane) {
-    if (!plane->card) { plane->card = makeOnCard(plane, FacetFlat, 1); plane->isOwner = plane->card != 0; plane->isSent = 0; }
+    if (!plane->card) { plane->card = makeOnCard(plane, FacetFlat, 1, 0); plane->isOwner = plane->card != 0; plane->isSent = 0; }
     return plane->card != 0;
 }
 
@@ -149,14 +149,15 @@ static int placeTexture(GlTexture *texture) {
     const Plane *first = &texture->levels[0][0];
     int faces = texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, levels = levelsOf(texture);
     if (!levels || (faces == 6 && first->width != first->height) || (texture->target == GL_TEXTURE_3D && first->store == StoreDepth)) return 0;
-    if (texture->card && texture->cardLevels == levels && texture->cardFormat == formatOf(first) && texture->cardSize[0] == first->width && texture->cardSize[1] == first->height && texture->cardSize[2] == first->depth) {
+    if (texture->card && texture->cardLevels == levels && texture->cardFormat == formatOf(first) && texture->cardSize[0] == first->width && texture->cardSize[1] == first->height && texture->cardSize[2] == first->depth && texture->isCardImage >= texture->isImage) {
         for (int face = 0; face < faces; face++) for (int level = 0; level < levels; level++) { Plane *plane = &texture->levels[face][level]; plane->card = texture->card; plane->slice = face; plane->level = level; }
         return 1;
     }
     useTextureHere(texture, 1);
     if (texture->card) forgetOnCard(texture->card, 0);
-    texture->card = makeOnCard(first, texture->target == GL_TEXTURE_CUBE_MAP ? FacetCube : texture->target == GL_TEXTURE_3D ? FacetDeep : texture->target == GL_TEXTURE_2D_ARRAY ? FacetLayers : FacetFlat, levels);
+    texture->card = makeOnCard(first, texture->target == GL_TEXTURE_CUBE_MAP ? FacetCube : texture->target == GL_TEXTURE_3D ? FacetDeep : texture->target == GL_TEXTURE_2D_ARRAY ? FacetLayers : FacetFlat, levels, texture->isImage);
     if (!texture->card) return 0;
+    texture->isCardImage = texture->isImage;
     texture->cardLevels = levels;
     texture->cardFormat = formatOf(first);
     texture->cardSize[0] = first->width; texture->cardSize[1] = first->height; texture->cardSize[2] = first->depth;
@@ -263,13 +264,14 @@ static int32_t put(const void *from, size_t byteCount) { // room for it was made
     return (int32_t)place;
 }
 
-// Which of the textures of a draw a look goes into: those of one uniform that are looked at the same way.
+// Which of the textures of a draw a look goes into: those of one uniform that are looked at the same way. Images are counted by themselves.
 static int unitOf(const Shader *shader, int index) {
     int count = 0;
     for (int one = 0; one <= index; one++) {
         const TextureUse *use = &shader->textures[one];
         int same = 0;
-        while (same < one && !(shader->textures[same].slot == use->slot && shader->textures[same].shape == use->shape && shader->textures[same].isShadow == use->isShadow && shader->textures[same].isWhole == use->isWhole)) same++;
+        if (isImageLook(use->kind) != isImageLook(shader->textures[index].kind)) continue;
+        while (same < one && !(isImageLook(shader->textures[same].kind) == isImageLook(use->kind) && shader->textures[same].slot == use->slot && shader->textures[same].shape == use->shape && shader->textures[same].isShadow == use->isShadow && shader->textures[same].isWhole == use->isWhole)) same++;
         if (same == one) { if (one == index) return count; count++; } else if (one == index) return unitOf(shader, same);
     }
     return count;
@@ -288,7 +290,7 @@ static int describeShader(const GlProgram *program, int side, FacetShader *to) {
     for (int index = 0; index < shader->textureCount; index++) {
         const TextureUse *use = &shader->textures[index];
         FacetLook look = { .unit = unitOf(shader, index), .shape = (int32_t)use->shape, .kind = (int32_t)use->kind, .isShadow = use->isShadow, .hasBias = use->hasBias, .isWhole = use->isWhole, .level = use->level };
-        if (look.unit >= FACET_TEXTURES) { free(table); return 0; }
+        if (look.unit >= (isImageLook(use->kind) ? FACET_IMAGES : FACET_TEXTURES)) { free(table); return 0; }
         for (int one = 0; one < 4; one++) { look.place[one] = use->place[one]; look.to[one] = use->to[one]; }
         for (int one = 0; one < 6; one++) look.slopes[one] = use->slopes[one];
         for (int one = 0; one < 3; one++) look.offset[one] = use->offset[one];
@@ -371,7 +373,7 @@ static int describeTextures(Gl *gl, GlProgram *program, int side, const Bound *b
     for (int index = 0; index < shader->textureCount; index++) {
         const TextureUse *use = &shader->textures[index];
         const Bound *bound = &bounds[index];
-        if (!bound->isReady) continue;      // black
+        if (isImageLook(use->kind) || !bound->isReady) continue;      // black
         GlTexture *texture = (GlTexture *)bound->texture;
         const Looking *looking = bound->looking;
         int base = texture->looking.base, isDepth = texture->levels[0][base].store == StoreDepth;
@@ -554,6 +556,14 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
     FacetComputeCommand command = { .counts = { counts[0], counts[1], counts[2] } };
     if (!hasCard() || cardHost->isDirect || !placeKernel(program)) return 0;
     if (!describeTextures(gl, program, 0, bounds, command.textures)) return 0;
+    for (int index = 0; index < shader->textureCount; index++) {
+        const Bound *bound = &bounds[index];
+        GlTexture *texture = (GlTexture *)bound->texture;
+        if (!isImageLook(shader->textures[index].kind)) continue;
+        if (!bound->isReady || !placeTexture(texture) || bound->last >= texture->cardLevels || (texture->target == GL_TEXTURE_3D && bound->layer >= 0)) return 0;
+        for (int face = 0; face < (texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) if (!send(&texture->levels[face][bound->last])) return 0;
+        command.images[unitOf(shader, index)] = (FacetImage){ texture->card, (uint32_t)bound->last, bound->layer < 0, bound->layer < 0 ? 0 : (uint32_t)bound->layer };
+    }
     for (int index = 0; index < shader->storageCount; index++) {
         const GlPart *part = storageOf(gl, shader, index);
         if (!part || !part->buffer || part->offset >= part->buffer->length) continue;
@@ -570,6 +580,10 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
     command.same = take(same, 256);
     memcpy(cardHost->memory + command.same, program->same[0], same);
     ADD(command, FacetCompute);
+    for (int index = 0; index < shader->textureCount; index++) if (shader->textures[index].kind == LookPut) {
+        GlTexture *texture = (GlTexture *)bounds[index].texture;
+        for (int face = 0; face < (texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) texture->levels[face][bounds[index].last].isOnCard = 1;
+    }
     for (int index = 0; index < shader->storageCount; index++) if (command.storages[index].buffer && shader->storages[index].isWritten) storageOf(gl, shader, index)->buffer->isOnCard = 1;
     return 1;
 }

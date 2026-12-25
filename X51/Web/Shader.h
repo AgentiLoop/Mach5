@@ -32,14 +32,17 @@ enum AtomicKind { AtomicAdd, AtomicLeastWhole, AtomicMostWhole, AtomicLeastUnsig
 typedef struct { uint16_t doing, to, a, b, c, d; int32_t extra; } Step;     // registers; extra: a slot, or which step comes next
 
 enum SamplerShape { SamplerFlat, SamplerCube, SamplerDeep, SamplerLayers };     // 2D, cube, 3D, 2D array
-enum LookKind { LookUsual, LookAt, LookSlopes, LookTexel, LookSize };       // with a bias, at a level, by how fast the place moves, one texel, or only how large it is
+enum LookKind { LookUsual, LookAt, LookSlopes, LookTexel, LookSize, LookImage, LookPut, LookImageSize };       // with a bias, at a level, by how fast the place moves, one texel, or only how large it is; the last three are of images: LookPut writes the four numbers in `slopes` where `level` says that the lane is there
 typedef struct {
     int slot, number;               // of the uniform that says which texture unit; which one of the program's it is
     enum SamplerShape shape;
     enum LookKind kind;
     int isShadow, hasBias, isWhole;  // isWhole: it wants whole numbers
+    int format;                     // of an image, in OpenGL's numbers
     int place[4], level, slopes[6], offset[3], to[4];   // registers; -1: there is none
 } TextureUse;
+
+static inline int isImageLook(enum LookKind kind) { return kind >= LookImage; }
 
 enum BasicKind { KindVoid, KindFloat, KindWhole, KindUnsigned, KindTruth, KindSampler, KindStruct };
 enum HolderKind { HolderFloat, HolderWhole, HolderUnsigned };   // what a texture gives
@@ -52,6 +55,7 @@ typedef struct ShaderField {
     enum SamplerShape shape;
     enum HolderKind holds;
     int isShadow, isFlat, isUsed;
+    int image, access;                      // image: the format it says, or 0: it is none; access: as in Shader.c
     int slot;                               // of its first number; the others follow
     int binding;                            // the unit of a sampler, as it was said; -1: it was not
     int location;                           // as it was said; -1: it was not

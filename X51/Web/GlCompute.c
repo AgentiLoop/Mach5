@@ -84,7 +84,7 @@ void computeGl(Gl *gl, const uint32_t counts[3]) {
         useBufferHere(part->buffer, shader->storages[index].isWritten);
         memories[index] = (ShaderMemory){ (uint32_t *)(void *)(part->buffer->bytes + part->offset), (uint32_t)((part->size && part->size < length ? part->size : length) / 4) };
     }
-    for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, 0);
+    for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, shader->textures[index].kind == LookPut);
     uint32_t *shared = calloc((size_t)shader->sharedWords + 1, 4);
     memories[SHADER_SHARED] = (ShaderMemory){ shared, (uint32_t)shader->sharedWords };
     if (shared) computeHere(gl, program, counts, bounds, memories); else glFail(gl, GL_OUT_OF_MEMORY);

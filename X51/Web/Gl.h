@@ -50,7 +50,7 @@ typedef struct {
 
 #define LEVELS 15
 typedef struct { int minimum, magnified, wrap[3], compares, compareFunction, base, most; float leastLevel, mostLevel; } Looking;       // how a texture is looked at
-typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; int fixedLevels, makesLevels; uint32_t card, cardFormat; int cardLevels, cardSize[3]; } GlTexture;     // fixedLevels: by texStorage; 0: it may still get others
+typedef struct { Thing thing; int target; Looking looking; Plane levels[6][LEVELS]; int fixedLevels, makesLevels; uint32_t card, cardFormat; int cardLevels, cardSize[3], isImage, isCardImage; } GlTexture;     // isImage: programs may write into it; isCardImage: there, too. fixedLevels: by texStorage; 0: it may still get others
 typedef struct { Thing thing; Plane plane; int format; } GlRenderbuffer;
 typedef struct { Thing thing; Looking looking; } GlSampler;
 
@@ -103,6 +103,8 @@ typedef struct { Thing thing; GlPart parts[CAPTURES]; int isActive, isPaused, mo
 #define UNITS 32
 #define UNIFORM_BINDINGS 24
 #define STORAGE_BINDINGS 16
+#define IMAGE_UNITS 8
+typedef struct { GlTexture *texture; int level, isLayered, layer, access, format; } GlImage;
 typedef struct { int function, reference, reads, writes, fails, depthFails, passes; } Stencil;
 typedef struct Gl {
     Document *document;
@@ -122,6 +124,7 @@ typedef struct Gl {
     int isDesktop;                  // it is desktop OpenGL (../Space/Desktop.c)
     GlBuffer *storageBuffer, *indirectBuffer;
     GlPart storageBindings[STORAGE_BINDINGS];
+    GlImage images[IMAGE_UNITS];
     GlTransform *transform, *ownTransform;
     GlArrays *arrays, *ownArrays;
     Word fixed[ATTRIBUTES][4];
@@ -152,6 +155,7 @@ void forgetProgram(GlProgram *program);
 int findFormat(int format, int type, Plane *plane);     // its store, channels and isCurved; 0: it is not known
 int makePlane(Gl *gl, Plane *plane, int width, int height, int depth, int samples, int format, int type);
 void freePlane(Plane *plane);
+void putTexel(Plane *plane, size_t place, const Word color[4]);
 size_t texelSize(int format, int type);                 // in bytes, as pages give it; 0: it is not known
 int readTexels(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int depth, int format, int type, const uint8_t *bytes, size_t length);
 void readPicture(Gl *gl, Plane *plane, int x, int y, int z, int width, int height, int format, const uint32_t *pixels, int row);    // 0xAARRGGBB, weakened
@@ -208,7 +212,7 @@ static inline void unpack(const Plane *plane, uint32_t bytes, float *color) {
 
 static inline size_t placeIn(const Plane *plane, int x, int y, int layer) { return (((size_t)layer * (size_t)plane->height + (size_t)y) * (size_t)plane->width + (size_t)x) * (size_t)plane->samples; }
 
-typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady; } Bound;      // of one look into a texture; last: the smallest level
+typedef struct { const GlTexture *texture; const Looking *looking; int last, isReady, layer; } Bound;      // of one look into a texture; last: the smallest level, or of an image the only one; layer: of an image, or -1: all of them
 
 // What GlDraw.c and GlCompute.c both need.
 void loadBlocks(Gl *gl, GlProgram *program);        // uniforms from buffers

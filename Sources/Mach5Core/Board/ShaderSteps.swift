@@ -202,7 +202,7 @@ struct ShaderSteps {
                 body += "\(to) = \(memory.count);\n"
             case .barrier:
                 guard memory != nil else { return nil }
-                body += step.extra == 0 ? "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);\n" : "atomic_thread_fence(mem_flags::mem_threadgroup | mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);\n"
+                body += step.extra == 0 ? "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device | mem_flags::mem_texture);\n" : "atomic_thread_fence(mem_flags::mem_threadgroup | mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);\n"
             default:
                 guard Int(step.b) < registerCount, Int(step.c) < registerCount, let value = Self.expression(doing, a: a, b: "r\(step.b)", c: "r\(step.c)") else { return nil }
                 body += "\(to) = \(value);\n"

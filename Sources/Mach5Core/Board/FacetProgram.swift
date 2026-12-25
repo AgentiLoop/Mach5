@@ -281,7 +281,9 @@ final class FacetRenderer {
 final class FacetProgram {
     struct Side { let shader: FacetShader, body: String, spread: [(same: Int, to: Int)], links: [Int], looks: [FacetLook] }
     /// The textures one shader has, by their number in a draw.
-    struct Unit: Equatable { let shape: Int32, isCompared: Bool, isWhole: Bool }
+    struct Unit: Equatable { let shape: Int32, isCompared: Bool, isWhole: Bool; var access = 0 }
+    /// The images come after the textures; access: 1 it is read, 2 it is written.
+    static let firstImage = Int(FACET_TEXTURES)
 
     let corner: Side, pixel: Side
     let units: [[Int: Unit]]
@@ -331,12 +333,19 @@ final class FacetProgram {
         }
         for look in looks {
             let unit = Unit(shape: look.shape, isCompared: look.isShadow != 0, isWhole: look.isWhole != 0)
+            if look.kind > 4 {
+                guard memory != nil, look.kind <= 7, look.unit >= 0, look.unit < FACET_IMAGES, (0...3).contains(look.shape) else { return nil }
+                let number = Self.firstImage + Int(look.unit), before = own[number]?.access ?? 0
+                guard own[number].map({ $0.shape == look.shape && $0.isWhole == unit.isWhole }) ?? true else { return nil }
+                own[number] = Unit(shape: look.shape, isCompared: false, isWhole: unit.isWhole, access: before | (look.kind == 5 ? 1 : look.kind == 6 ? 2 : 0))
+                continue
+            }
             guard look.unit >= 0, look.unit < FACET_TEXTURES, (0...3).contains(look.shape), (0...4).contains(look.kind), own[Int(look.unit)] == nil || own[Int(look.unit)] == unit else { return nil }
             own[Int(look.unit)] = unit
         }
         guard named.allSatisfy(isRegister) else { return nil }
         let numbered = ShaderSteps(steps: steps, registerCount: Int(registers), uniformCount: Int(shader.uniformCount), isFragment: isFragment, memory: memory)
-        guard let body = numbered.metalBody(look: { index in looks.indices.contains(index) ? Self.look(looks[index], isFragment: isFragment) : nil }) else { return nil }
+        guard let body = numbered.metalBody(look: { index in looks.indices.contains(index) ? looks[index].kind > 4 ? Self.image(looks[index], own[Self.firstImage + Int(looks[index].unit)]!) : Self.look(looks[index], isFragment: isFragment) : nil }) else { return nil }
         return (Side(shader: shader, body: body, spread: spread, links: linked.map(Int.init), looks: looks), own)
     }
 
@@ -383,8 +392,29 @@ final class FacetProgram {
         return text + give(results) + " }\n"
     }
 
+    /// What is outside of an image reads as 0 and stays as it is.
+    private static func image(_ look: FacetLook, _ unit: Unit) -> String? {
+        let name = "t\(firstImage + Int(look.unit))", type = unit.isWhole ? "int4" : "float4", to = [look.to.0, look.to.1, look.to.2, look.to.3], isFlat = look.shape == 0, isDeep = look.shape == 2
+        func give(_ values: [String]) -> String { zip(to, values).filter { $0.0 >= 0 }.map { "r\($0.0) = \($0.1);" }.joined(separator: " ") }
+        if look.kind == 7 { return give(["\(name).get_width()", "\(name).get_height()", isDeep ? "\(name).get_depth()" : isFlat ? "1u" : "\(name).get_array_size()", "0u"]) + "\n" }
+        guard look.place.0 >= 0, look.place.1 >= 0, isFlat || look.place.2 >= 0 else { return nil }
+        let deep = isDeep ? " && at.z < \(name).get_depth()" : isFlat ? "" : " && at.z < \(name).get_array_size()", place = isDeep ? "at" : isFlat ? "at.xy" : "at.xy, at.z"
+        let start = "{ uint3 at = uint3(r\(look.place.0), r\(look.place.1), \(isFlat ? "0u" : "r\(look.place.2)")); bool isIn = at.x < \(name).get_width() && at.y < \(name).get_height()\(deep); "
+        if look.kind == 5 {
+            let part = unit.isWhole ? "uint" : "U"
+            return start + "\(type) color = 0; if (isIn) color = \(name).read(\(place)); " + give(["x", "y", "z", "w"].map { "\(part)(color.\($0))" }) + " }\n"
+        }
+        let from = [look.slopes.0, look.slopes.1, look.slopes.2, look.slopes.3]
+        guard look.level >= 0, from.allSatisfy({ $0 >= 0 }) else { return nil }
+        let values = from.map { unit.isWhole ? "int(r\($0))" : "F(r\($0))" }.joined(separator: ", ")
+        return start + "if (isIn && r\(look.level)) { \(name).write(\(type)(\(values)), \(place)); \(unit.access == 3 ? "\(name).fence(); " : "")} }\n"
+    }
+
     static func textures(_ units: [Int: Unit]) -> String {
         units.sorted { $0.key < $1.key }.map { number, unit in
+            if number >= firstImage { // of a cube its sides are layers
+                return ", \(["texture2d", "texture2d_array", "texture3d", "texture2d_array"][Int(unit.shape)])<\(unit.isWhole ? "int" : "float"), access::\(["read", "read", "write", "read_write"][unit.access])> t\(number) [[texture(\(number))]]"
+            }
             let kind = unit.isCompared ? ["depth2d<float>", "depthcube<float>", "texture3d<float>", "depth2d_array<float>"][Int(unit.shape)]
                 : ["texture2d", "texturecube", "texture3d", "texture2d_array"][Int(unit.shape)] + (unit.isWhole ? "<int>" : "<float>")
             return ", \(kind) t\(number) [[texture(\(number))]], sampler s\(number) [[sampler(\(number))]]"

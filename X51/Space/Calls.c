@@ -335,6 +335,8 @@ static int stateOf(Gl *gl, GLenum what, double *to) { // how many numbers; 0: it
     case GL_MAX_COMPUTE_UNIFORM_BLOCKS: ONE(12);
     case GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS: ONE(16);
     case GL_MAX_UNIFORM_LOCATIONS: ONE(1024);
+    case GL_MAX_IMAGE_UNITS: case GL_MAX_COMPUTE_IMAGE_UNIFORMS: case GL_MAX_COMBINED_IMAGE_UNIFORMS: ONE(IMAGE_UNITS);
+    case GL_MAX_VERTEX_IMAGE_UNIFORMS: case GL_MAX_FRAGMENT_IMAGE_UNIFORMS: ONE(0);
     case GL_TRANSFORM_FEEDBACK_BINDING: NAME(gl->transform);
     case GL_TRANSFORM_FEEDBACK_ACTIVE: ONE(gl->transform->isActive);
     case GL_TRANSFORM_FEEDBACK_PAUSED: ONE(gl->transform->isPaused);
@@ -367,6 +369,12 @@ TELL(Double, GLdouble, value)
 void glGetInteger64i_v(GLenum name, GLuint index, GLint64 *values) {
     SELF();
     if (name == GL_MAX_COMPUTE_WORK_GROUP_COUNT || name == GL_MAX_COMPUTE_WORK_GROUP_SIZE) { if (index > 2) FAIL(GL_INVALID_VALUE); *values = name == GL_MAX_COMPUTE_WORK_GROUP_COUNT ? 65535 : GROUP_LARGEST; return; }
+    if ((name >= GL_IMAGE_BINDING_NAME && name <= GL_IMAGE_BINDING_ACCESS) || name == GL_IMAGE_BINDING_FORMAT) {
+        if (index >= IMAGE_UNITS) FAIL(GL_INVALID_VALUE);
+        const GlImage *image = &gl->images[index];
+        *values = name == GL_IMAGE_BINDING_NAME ? (GLint64)nameOfThing(image->texture) : name == GL_IMAGE_BINDING_LEVEL ? image->level : name == GL_IMAGE_BINDING_LAYERED ? image->isLayered : name == GL_IMAGE_BINDING_LAYER ? image->layer : name == GL_IMAGE_BINDING_ACCESS ? image->access : image->format;
+        return;
+    }
     int isStorage = name == GL_SHADER_STORAGE_BUFFER_BINDING || name == GL_SHADER_STORAGE_BUFFER_START || name == GL_SHADER_STORAGE_BUFFER_SIZE;
     int isTransform = name == GL_TRANSFORM_FEEDBACK_BUFFER_BINDING || name == GL_TRANSFORM_FEEDBACK_BUFFER_START || name == GL_TRANSFORM_FEEDBACK_BUFFER_SIZE;
     if (!isTransform && !isStorage && name != GL_UNIFORM_BUFFER_BINDING && name != GL_UNIFORM_BUFFER_START && name != GL_UNIFORM_BUFFER_SIZE) FAIL(GL_INVALID_ENUM);
@@ -1231,6 +1239,18 @@ void glDispatchComputeIndirect(GLintptr offset) {
     useBufferHere(gl->indirectBuffer, 0);
     memcpy(counts, gl->indirectBuffer->bytes + offset, sizeof counts);
     computeGl(gl, counts);
+}
+void glBindImageTexture(GLuint unit, GLuint name, GLint level, GLboolean isLayered, GLint layer, GLenum access, GLenum format) {
+    SELF();
+    static const GLenum formats[] = { GL_RGBA32F, GL_RGBA16F, GL_R32F, GL_RGBA8, GL_RGBA8_SNORM, GL_RGBA32I, GL_RGBA16I, GL_RGBA8I, GL_R32I, GL_RGBA32UI, GL_RGBA16UI, GL_RGBA8UI, GL_R32UI };
+    GlTexture *texture = thingNamed(name, ThingTexture);
+    int isKnown = 0;
+    for (size_t index = 0; index < sizeof formats / sizeof formats[0]; index++) isKnown |= formats[index] == format;
+    if (access != GL_READ_ONLY && access != GL_WRITE_ONLY && access != GL_READ_WRITE) FAIL(GL_INVALID_ENUM);
+    if (unit >= IMAGE_UNITS || level < 0 || level >= LEVELS || layer < 0 || !isKnown || (name && !texture)) FAIL(GL_INVALID_VALUE);
+    if (texture && !texture->fixedLevels) FAIL(GL_INVALID_OPERATION);
+    if (texture) texture->isImage = 1;
+    gl->images[unit] = (GlImage){ texture, level, isLayered != 0, layer, (int)access, (int)format };
 }
 // Each piece of work begins when what was before it has ended, so nothing has to wait.
 void glMemoryBarrier(GLbitfield barriers) { (void)barriers; }

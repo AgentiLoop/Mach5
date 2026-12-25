@@ -66,7 +66,7 @@ static void makeCurves(void) {
     for (int index = 0; index <= 4096; index++) { double value = index / 4096.0; glCurved[index] = (uint8_t)((value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055) * 255 + 0.5); }
 }
 
-static void putTexel(Plane *plane, size_t place, const Word color[4]) {
+void putTexel(Plane *plane, size_t place, const Word color[4]) {
     if (plane->store == StoreBytes) { float four[4] = { color[0].f, color[1].f, color[2].f, color[3].f }; plane->bytes[place] = packed(plane, four); }
     else if (plane->store == StoreDepth) { plane->floats[place] = color[0].f; if (plane->stencil) plane->stencil[place] = (uint8_t)color[1].u; }
     else for (int channel = 0; channel < 4; channel++) plane->wholes[place * 4 + (size_t)channel] = channel < plane->channels ? color[channel].i : channel < 3 ? 0 : plane->store == StoreFloats ? 0x3F800000 : 1;
@@ -533,6 +533,8 @@ static int typeOfField(const ShaderField *field) { // as WebGL numbers them
     static const int vectors[4][4] = { { GL_FLOAT, 0x8B50, 0x8B51, 0x8B52 }, { GL_INT, 0x8B53, 0x8B54, 0x8B55 }, { GL_UNSIGNED_INT, 0x8DC6, 0x8DC7, 0x8DC8 }, { 0x8B56, 0x8B57, 0x8B58, 0x8B59 } };
     static const int matrices[3][3] = { { 0x8B5A, 0x8B65, 0x8B66 }, { 0x8B67, 0x8B5B, 0x8B68 }, { 0x8B69, 0x8B6A, 0x8B5C } };     // columns, rows
     static const int samplers[3][4] = { { 0x8B5E, 0x8B60, 0x8B5F, 0x8DC1 }, { 0x8DCA, 0x8DCC, 0x8DCB, 0x8DCF }, { 0x8DD2, 0x8DD4, 0x8DD3, 0x8DD7 } };
+    static const int images[4] = { 0x904D, 0x9050, 0x904E, 0x9053 };
+    if (field->kind == KindSampler && field->image) return images[field->shape] + 11 * (int)field->holds;
     if (field->kind == KindSampler) return field->isShadow ? field->shape == SamplerFlat ? 0x8B62 : field->shape == SamplerCube ? 0x8DC5 : 0x8DC4 : samplers[field->holds][field->shape];
     if (field->columns > 1) return matrices[field->columns - 2][field->rows - 2];
     return vectors[field->kind == KindFloat ? 0 : field->kind == KindWhole ? 1 : field->kind == KindUnsigned ? 2 : 3][field->rows - 1];
@@ -728,7 +730,7 @@ void setUniform(Gl *gl, const GlPlace *place, const Word *words, int have, int s
     if (program != gl->program || place->uniform >= program->uniformCount) { glFail(gl, GL_INVALID_OPERATION); return; }
     const GlUniform *uniform = &program->uniformList[place->uniform];
     const ShaderField *any = fieldOf(uniform);
-    if (uniform->words != size || (any->kind == KindFloat && kind != KindFloat) || (any->kind == KindSampler && kind != KindWhole) || ((any->kind == KindWhole || any->kind == KindUnsigned) && any->kind != kind)) { glFail(gl, GL_INVALID_OPERATION); return; }
+    if (any->image || uniform->words != size || (any->kind == KindFloat && kind != KindFloat) || (any->kind == KindSampler && kind != KindWhole) || ((any->kind == KindWhole || any->kind == KindUnsigned) && any->kind != kind)) { glFail(gl, GL_INVALID_OPERATION); return; }
     if (have < size || have % size) { glFail(gl, GL_INVALID_VALUE); return; }
     for (int side = 0; side < 2; side++) {
         const ShaderField *field = uniform->fields[side];
@@ -758,6 +760,7 @@ void unbindGlThing(Gl *gl, Thing *thing) {
     void **const bound[] = { (void **)&gl->arrayBuffer, (void **)&gl->packBuffer, (void **)&gl->unpackBuffer, (void **)&gl->uniformBuffer, (void **)&gl->copyRead, (void **)&gl->copyWrite, (void **)&gl->transformBuffer, (void **)&gl->renderbuffer, (void **)&gl->drawn, (void **)&gl->read, (void **)&gl->query, (void **)&gl->countsWritten, (void **)&gl->storageBuffer, (void **)&gl->indirectBuffer };
     for (size_t index = 0; index < sizeof bound / sizeof bound[0]; index++) if (*bound[index] == thing) *bound[index] = NULL;
     for (int index = 0; index < STORAGE_BINDINGS; index++) if ((Thing *)gl->storageBindings[index].buffer == thing) gl->storageBindings[index].buffer = NULL;
+    for (int unit = 0; unit < IMAGE_UNITS; unit++) if ((Thing *)gl->images[unit].texture == thing) gl->images[unit].texture = NULL;
 }
 
 void endGlThing(Gl *gl, Thing *thing) {
