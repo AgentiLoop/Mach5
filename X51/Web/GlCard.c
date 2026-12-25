@@ -264,7 +264,7 @@ int showOnCard(Gl *gl, uint32_t *pixels, int width, int height) {
     int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
     for (int first = 0, count; first < height; first += count) {
         count = height - first < most ? height - first : most;
-        FacetPictureCommand command = { .name = gl->color.card, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .width = (uint32_t)width, .height = (uint32_t)height, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count };
+        FacetPictureCommand command = { .name = gl->color.card, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .width = (uint32_t)width, .height = (uint32_t)height, .firstRow = (uint32_t)first, .rowCount = (uint32_t)count, .isLast = gl->isShown && !gl->isKept };
         if (!makeRoom(sizeof command, row * (size_t)count + 16)) return 0;
         uint32_t place = command.place = take(row * (size_t)count, 16);
         ADD(command, FacetTakePicture);
@@ -284,7 +284,7 @@ static int addCanvas(const CanvasPlace *canvas, Area area, uint32_t rowPixels, i
     FacetCanvasCommand command = { .name = gl->color.card, .ground = canvas->ground->name, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .shownWidth = (uint32_t)canvas->width, .shownHeight = (uint32_t)canvas->height,
         .groundPlace = { area.left - canvas->groundArea.left, area.top - canvas->groundArea.top }, .canvasPlace = { area.left - canvas->left, area.top - canvas->top },
         .clip = { canvas->clip.left - area.left, canvas->clip.top - area.top, canvas->clip.right - area.left, canvas->clip.bottom - area.top },
-        .width = (uint32_t)(area.right - area.left), .height = (uint32_t)(area.bottom - area.top), .rowPixels = rowPixels, .isAim = (uint32_t)isAim, .place = place };
+        .width = (uint32_t)(area.right - area.left), .height = (uint32_t)(area.bottom - area.top), .rowPixels = rowPixels, .isAim = (uint32_t)isAim, .place = place, .isLast = gl->isShown && !gl->isKept };
     ADD(command, FacetShowCanvas);
     return 1;
 }

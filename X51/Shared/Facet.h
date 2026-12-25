@@ -94,7 +94,8 @@ typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.
-typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, place; } FacetPictureCommand;
+// isLast: before anything else is drawn there it will be cleared, and its depths too.
+typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, place, isLast; } FacetPictureCommand;
 
 // Something that moves on a page: a part of what is behind it, on that its shadow, and on that itself.
 // `ground` has the pixels of a window (alpha, red, green, blue in memory), and so has the result; the other
@@ -120,6 +121,7 @@ typedef struct {
     int32_t clip[4];                        // of the result; nothing of the canvas is seen outside
     uint32_t width, height, rowPixels;      // of the result
     uint32_t isAim, place;                  // place: in the aim, or else in the work
+    uint32_t isLast;                        // as above
 } FacetCanvasCommand;
 
 #endif
