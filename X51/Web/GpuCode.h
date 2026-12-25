@@ -14,9 +14,13 @@ enum GpuNumberKind {
     GpuScaleZ, GpuOffsetZ,          // from -1 ... 1 to the range of depths
     // Of the shader's textures; `value` / 16 says which one of them:
     GpuTexture, GpuSampler,         // the address of what GpuTexture.c says about it, and the last four bits
-    GpuTextureSize                  // of its first level; the last four bits: 0 its width, 1 its height, 2 how deep it is
+    GpuTextureSize,                 // of its first level; the last four bits: 0 its width, 1 its height, 2 how deep it is
+    GpuUniformPlace,                // the address of that one of the uniforms, where all of them are in memory
+    GpuAside                        // the address of GPU_ASIDE_BYTES for all programs together, for what does not fit into the registers
 };
 #define GPU_COLORS 4
+#define GPU_ASIDE_SLOTS 128             // 64 bytes each, that a program may put aside
+#define GPU_ASIDE_BYTES (64u * 64 * GPU_ASIDE_SLOTS)        // for each of the 64 that can run at the same time
 typedef struct { enum GpuNumberKind kind; uint32_t value; } GpuNumber;
 
 typedef struct {
@@ -29,6 +33,7 @@ typedef struct {
     int registerCount;              // that it needs
     int isInParts;                  // it lets others go on while it waits for textures
     int writesDepth, readsPoint;    // of pixels: it has to say which depth it has; it gets the place in a point first
+    int usesAside, readsUniforms;   // it wants GpuAside, or GpuUniformPlace
     int inputWords, outputWords;    // of corners: what goes in and out, in words
     int readsNumber, readsInstance; // of corners
 } GpuCode;

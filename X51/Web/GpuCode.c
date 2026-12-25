@@ -12,7 +12,7 @@
 
 typedef enum { // of the half that adds, and from Multiply on of the other
     OpNothing, OpAddFloat, OpSubtractFloat, OpLeastFloat, OpMostFloat, OpCompareFloat, OpAdd, OpSubtract, OpLeast, OpMost, OpLeastUnsigned, OpMostUnsigned,
-    OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack,
+    OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack, OpThread, OpLane, OpSettled,
     OpInverse, OpInverseRoot, OpExponential, OpLogarithm, OpSine, OpReadCorner, OpWriteCorner,
     OpRound, OpToNearest, OpTruncate, OpToWhole, OpFloor, OpToUnsigned, OpCeiling, OpAcross, OpDown, OpFromWhole, OpFromUnsigned,
     OpMove, OpAbsolute, OpHalfLow, OpHalfHigh, OpPackHalves,
@@ -29,7 +29,7 @@ static const struct { uint8_t code; int8_t b; uint8_t operands, order; } operati
     [OpCompareFloat] = { 197, -1, 2, 0 }, [OpAdd] = { 56, -1, 2, 0 }, [OpSubtract] = { 60, -1, 2, 0 }, [OpLeast] = { 120, -1, 2, 0 }, [OpMost] = { 121, -1, 2, 0 },
     [OpLeastUnsigned] = { 122, -1, 2, 0 }, [OpMostUnsigned] = { 123, -1, 2, 0 }, [OpLeft] = { 124, -1, 2, 0 }, [OpRight] = { 125, -1, 2, 0 }, [OpRightSigned] = { 126, -1, 2, 0 },
     [OpAnd] = { 181, -1, 2, 0 }, [OpOr] = { 182, -1, 2, 0 }, [OpXor] = { 183, -1, 2, 0 }, [OpNot] = { 186, 0, 1, 0 }, [OpNegate] = { 186, 1, 1, 0 }, [OpSetMask] = { 186, 6, 1, 0 },
-    [OpPlaceX] = { 187, 32, 0, 0 }, [OpPlaceY] = { 187, 36, 0, 0 }, [OpIsBack] = { 187, 11, 0, 0 },
+    [OpPlaceX] = { 187, 32, 0, 0 }, [OpPlaceY] = { 187, 36, 0, 0 }, [OpIsBack] = { 187, 11, 0, 0 }, [OpThread] = { 187, 1, 0, 0 }, [OpLane] = { 187, 2, 0, 0 }, [OpSettled] = { 187, 15, 0, 0 },
     [OpInverse] = { 188, 32, 1, 0 }, [OpInverseRoot] = { 188, 33, 1, 0 }, [OpExponential] = { 188, 34, 1, 0 }, [OpLogarithm] = { 188, 35, 1, 0 }, [OpSine] = { 188, 36, 1, 0 },
     [OpReadCorner] = { 188, 0, 1, 0 }, [OpWriteCorner] = { 190, -1, 2, 0 },
     [OpRound] = { 245, 4, 1, 0 }, [OpToNearest] = { 245, 7, 1, 0 }, [OpTruncate] = { 245, 20, 1, 0 }, [OpToWhole] = { 245, 23, 1, 0 }, [OpFloor] = { 245, 36, 1, 0 },
@@ -50,6 +50,9 @@ static int isOfMultiplier(Operation op) { return op >= OpMultiply && op <= OpSub
 #define TO_TEXTURE(which) (-300 - (which))  // of these the last that is written begins the lookup
 enum { LookT = 34, LookR, LookSlice, LookLevel, LookCompared, LookS = 33, LookSOfCube = 40, LookSOfTexel, LookSAtLevel };
 #define IS_TO_TEXTURE(operand) ((operand) <= TO_TEXTURE(32) && (operand) >= TO_TEXTURE(46))
+#define TO_MEMORY (-311)             // what is to be written,
+#define TO_ADDRESS (-313)            // and where; without the first it is read. A number from outside says how
+#define WORDS_AT_ONCE(count) (0xFFFFFF78u | ((count) == 1 ? 7u : (count)))       // for all four pixels of a square
 #define IS_REAL(operand) ((operand) <= -100 && (operand) > -200)
 #define IS_SMALL(operand) ((operand) <= -200 && (operand) > -300)
 #define IS_PLACE(operand) ((operand) <= -300)
@@ -64,6 +67,7 @@ typedef struct {
     GpuNumber number;                           // of OpLoad, and of what goes to TO_TILE_AS_SAID
     int partner;                                // the one that shares its instruction, or NONE
     int isTaken;                                // it is another one's partner
+    int isFirst;                                // of those that belong together
     int isSwitch;                               // two instructions later others go on, until what was looked up is there
 } Op;
 
@@ -73,7 +77,8 @@ static struct {
     int count, room, registers, labels;
     int flagsOf, flagsAreTurned;                // which register's truth is in the flags; NONE: another thing
     int *spreadOf;                              // for each register of the steps: which one of `spread` it is, or -1
-    int isPixels, turns, isInParts, needsRoom;  // needsRoom: only two may be at it at the same time
+    int aside, asideCount;                      // where this one's part of GpuAside is, once there is something in it, and how much
+    int isPixels, turns, isInParts, putsAside, usesUniforms, needsRoom;  // needsRoom: only two may be at it at the same time
     const char *problem;
 } g;
 
@@ -139,7 +144,7 @@ static void makeTruth(int to, int isTurned) {
     g.flagsAreTurned = isTurned;
 }
 static void needFlags(int truth) {
-    if (truth >= 0 && g.flagsOf == truth) return;
+    if (truth >= 0 && g.flagsOf == truth && !g.putsAside) return;       // between two that use the same flags nothing can be put aside
     add(OpMove, TO_NOTHING, truth, NONE)->sets = SetsIfZero;
     g.flagsOf = truth;
     g.flagsAreTurned = 1;
@@ -296,12 +301,24 @@ static void lookUp(const TextureUse *use) {
     g.isInParts = 1;
 }
 
+// So many words from there. Others go on until they are here.
+static void loadWords(int base, int offset, const int *to, int count) {
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 1;
+    g.ops[g.count - 1].isFirst = 1;
+    add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 2;
+    add(OpAdd, TO_ADDRESS, base, offset)->number = (GpuNumber){ GpuConstant, WORDS_AT_ONCE((uint32_t)count) };
+    for (int index = 0; index < count; index++) add(OpResult, to[index], NONE, NONE);
+    g.flagsOf = NONE;
+    g.isInParts = 1;
+}
+
 // What a program makes may only be given out in its last part, which begins with two switches in a row, on every way through it.
 static void beginLastPart(void) {
     int last = g.count - 1;
     if (!g.isInParts || g.problem) return;
     while (last >= 0 && !g.ops[last].isSwitch && g.ops[last].op != OpLabel && g.ops[last].op != OpBranch) last--;
-    if (last >= 0 && g.ops[last].isSwitch) { g.ops[last + 1].isSwitch = 1; return; }
+    if (last > 0 && g.ops[last].isSwitch == 2) last--;
+    if (last >= 0 && g.ops[last].isSwitch && !g.putsAside) { g.ops[last + 1].isSwitch = 1; return; }       // but nothing put aside can come back behind it
     for (int index = 0; index < 3; index++) add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = index < 2 ? 1 : 2;
 }
 
@@ -446,7 +463,6 @@ static void translateStep(const Step *step) {
     case DoDown: if (g.isPixels) do1(OpDown, to, a); else do1(OpMove, to, SMALL(0)); break;
     case DoUniformAt: {
         int many = (int)(step->c | (uint32_t)step->d << 16);
-        if (many > 64) { g.problem = "a large array of uniforms"; break; }
         int index = new2(OpLeast, new2(OpMost, a, SMALL(0)), constant((uint32_t)many - 1));
         do1(OpMove, to, loadNumber(GpuUniform, (uint32_t)step->extra));
         for (int one = 1; one < many; one++) {
@@ -459,6 +475,20 @@ static void translateStep(const Step *step) {
     case DoTexture: lookUp(&g.shader->textures[step->extra]); break;
     default: g.problem = "an unknown step"; break;
     }
+}
+
+#define FEW 8                           // of the uniforms one is chosen here, of more in memory
+static int isManyAt(const Step *step) { return step->doing == DoUniformAt && (step->c | step->d << 16) > FEW; }
+// Those that follow each other are brought together. How many steps that were.
+static int loadUniforms(const Step *step, int most) {
+    int count = 1, to[4], many = step->c | step->d << 16;
+    while (count < 4 && count < most && isManyAt(&step[count]) && step[count].a == step->a && step[count].c == step->c && step[count].d == step->d && step[count].extra == step->extra + count && step[count - 1].to != step->a) count++;
+    if (step->extra % 4) count = 1;
+    for (int index = 0; index < count; index++) to[index] = step[index].to;
+    int index = new2(OpLeast, new2(OpMost, from(step->a), SMALL(0)), constant((uint32_t)many - 1));
+    g.usesUniforms = 1;
+    loadWords(loadNumber(GpuUniformPlace, (uint32_t)step->extra), new2(OpLeft, index, SMALL(2)), to, count);
+    return count;
 }
 
 // Labels are numbered by the step that comes after them.
@@ -492,6 +522,7 @@ static void translateSteps(void) {
             place(index + 1);
             break;
         }
+        case DoUniformAt: if (isManyAt(step)) { index += loadUniforms(step, shader->stepCount - index) - 1; break; }     // or else:
         default: translateStep(step); break;
         }
     }
@@ -506,7 +537,7 @@ static int liveWords;
 #define TAKE(set, bit) ((set)[(bit) / 32] &= ~(1u << (bit) % 32))
 static uint32_t *setAt(int index) { return liveBefore + (size_t)index * (size_t)liveWords; }
 static int usesFlags(const Op *op) { return op->when != Always; }
-static int isOfLookup(const Op *op) { return op->isSwitch || op->op == OpConfigure || op->op == OpResult || IS_TO_TEXTURE(op->to); }
+static int isOfLookup(const Op *op) { return op->isSwitch || op->op == OpSettled || op->to == TO_MEMORY || op->to == TO_ADDRESS || op->op == OpConfigure || op->op == OpResult || IS_TO_TEXTURE(op->to); }
 static int hasEffect(const Op *op) { return op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpSetMask || op->op == OpWriteCorner || op->op == OpReadCorner || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed || isOfLookup(op); }
 
 static int labelPlace(int label) { for (int index = 0; index < g.count; index++) if (g.ops[index].op == OpLabel && g.ops[index].target == label) return index; return -1; }
@@ -565,6 +596,7 @@ static int findLive(void) {
 
 static int staysWithEarlier(int index) { // nothing may be put in front of it
     const Op *op = &g.ops[index];
+    if (op->isFirst) return 0;
     if (op->op == OpMultiplyLow) return 1;
     if (op->to == TO_TILE || op->to == TO_TILE_AS_SAID || op->isFixed) return index > 0;
     return isOfLookup(op) && !(op->op == OpConfigure && (!index || g.ops[index - 1].op != OpConfigure));
@@ -626,6 +658,132 @@ static void moveUp(void) {
     }
 }
 
+// Where that does not help either, registers whose number is long not wanted are put aside: into memory as soon as they are
+// made, and back into fresh ones for each who wants them.
+
+#define FITTING 58                      // of 64: the rest is for what comes back
+static int lastPart, flagsBit;          // where that begins: nothing can be brought any more; and where a set has the flags
+
+static int isPlaceFor(int index) { return index <= lastPart && !HAS(setAt(index), flagsBit) && !staysWithEarlier(index); }     // whether something may be put in front of it. The flags would be lost
+static int isMade(const Op *op, int which) { return op->to == which; }
+static int isWanted(const Op *op, int which) { return op->a == which || (op->b == which && op->op != OpBranch); }
+static int isStep(const Op *op) { return op->op == OpLabel || op->op == OpBranch; }
+
+// In front of which operation it can be brought back for the one at `index`; -1: nowhere.
+static int bringPlace(int index, int which) {
+    for (;; index--) {
+        if (isPlaceFor(index)) return index;
+        if (!index || isStep(&g.ops[index - 1]) || isMade(&g.ops[index - 1], which)) return -1;
+    }
+}
+// The same for keeping what is made at `index`: whoever makes or wants it before that place shares its register.
+static int keepPlace(int index) {
+    for (index++; index <= g.count; index++) {
+        if (index < g.count && isPlaceFor(index)) return index;
+        if (index == g.count || isStep(&g.ops[index])) return -1;
+    }
+    return -1;
+}
+static int needsOld(int index, int which) { return g.ops[index].when != Always && HAS(setAt(index), which); }    // not all lanes make it
+
+static int canPutAside(int which) {
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        if (!isMade(op, which) && !isWanted(op, which)) continue;
+        if ((isWanted(op, which) || needsOld(index, which)) && bringPlace(index, which) < 0) return 0;
+        if (!isMade(op, which)) continue;
+        int end = keepPlace(index);
+        if (end < 0) return 0;
+        index = end - 1;
+    }
+    return 1;
+}
+
+typedef struct { int before, slot, which, isKept; } Move;    // in front of which operation; isKept: into memory
+static int comparePlaces(const void *one, const void *other) { const Move *a = one, *b = other; return a->before != b->before ? a->before - b->before : b->isKept - a->isKept; }
+
+// 1: some were put aside; 0: none has to be; -1: it cannot be done.
+static int putAside(void) {
+    int most = 0, count = 0, result = 0, prologue = 0, *pressure = calloc((size_t)g.count + 1, sizeof *pressure), *slotOf = malloc(((size_t)g.registers + 1) * sizeof *slotOf), *uses = calloc((size_t)g.registers + 1, sizeof *uses), *spans = calloc((size_t)g.registers + 1, sizeof *spans), registers = g.registers;
+    Move *moves = malloc(((size_t)g.count * 3 + 1) * sizeof *moves);
+    Op *old = NULL;
+    flagsBit = registers;
+    if (!pressure || !slotOf || !uses || !spans || !moves) { result = -1; goto end; }
+    for (lastPart = g.count - 1; lastPart > 0 && !(g.ops[lastPart].isSwitch == 1 && g.ops[lastPart - 1].isSwitch == 1); lastPart--) {}
+    while (lastPart > 0 && staysWithEarlier(lastPart)) lastPart--;
+    for (int which = 0; which < registers; which++) slotOf[which] = -1;
+    for (int index = 0; index < g.count; index++) {
+        const Op *op = &g.ops[index];
+        if (op->isFixed && index == prologue) prologue = index + 1;
+        for (int which = 0; which < registers; which++) if (HAS(setAt(index), which)) pressure[index]++;
+        if (op->a >= 0) uses[op->a]++;
+        if (op->b >= 0 && op->op != OpBranch) uses[op->b]++;
+        if (op->to >= 0) uses[op->to]++;
+    }
+    for (int index = 0; index < g.count; index++) if (pressure[index] > FITTING) for (int which = 0; which < registers; which++) if (HAS(setAt(index), which)) spans[which]++;
+    for (;;) {
+        int worst = -1, best = -1;
+        most = FITTING;
+        for (int index = 0; index < g.count; index++) if (pressure[index] > most) { most = pressure[index]; worst = index; }
+        if (worst < 0) break;
+        while (best < 0) { // that is in the way for longest, for each time it is moved
+            float value = 0;
+            for (int which = 0; which < registers; which++) if (slotOf[which] == -1 && which != g.aside && HAS(setAt(worst), which) && uses[which] && (float)spans[which] / (float)uses[which] > value) { best = which; value = (float)spans[which] / (float)uses[which]; }
+            if (best < 0 || g.asideCount == GPU_ASIDE_SLOTS) { result = -1; goto end; }
+            if (!canPutAside(best)) { slotOf[best] = -2; best = -1; }
+        }
+        slotOf[best] = g.asideCount++;
+        result = 1;
+        for (int index = 0; index < g.count; index++) if (HAS(setAt(index), best)) pressure[index]--;
+    }
+    if (!result) goto end;
+    // Which one goes and comes where; its operations get registers of their own.
+    if (g.aside < 0) moves[count++] = (Move){ .before = prologue, .slot = -1, .isKept = 1 };
+    for (int which = 0; which < registers; which++) if (slotOf[which] >= 0) for (int index = 0; index < g.count; index++) {
+        Op *op = &g.ops[index];
+        if (!isMade(op, which) && !isWanted(op, which)) continue;
+        int own = fresh();
+        if (isWanted(op, which) || needsOld(index, which)) moves[count++] = (Move){ bringPlace(index, which), slotOf[which], own, 0 };
+        int end = isMade(op, which) ? keepPlace(index) : index + 1;
+        if (isMade(op, which)) moves[count++] = (Move){ end, slotOf[which], own, 1 };
+        for (; index < end; index++) {
+            op = &g.ops[index];
+            if (op->a == which) op->a = own;
+            if (op->b == which && op->op != OpBranch) op->b = own;
+            if (op->to == which) op->to = own;
+        }
+        index = end - 1;
+    }
+    qsort(moves, (size_t)count, sizeof *moves, comparePlaces);
+    old = g.ops;
+    int oldCount = g.count, done = 0;
+    g.ops = NULL;
+    g.count = g.room = 0;
+    for (int index = 0; index < oldCount; index++) {
+        for (; done < count && moves[done].before == index; done++) {
+            const Move *move = &moves[done];
+            if (move->slot < 0) {
+                int thread = new1(OpThread, NONE), lane = new1(OpLane, NONE);
+                g.aside = new2(OpAdd, new2(OpAdd, new2(OpLeft, new2(OpAnd, thread, constant(63)), constant(13)), new2(OpLeft, lane, SMALL(2))), loadNumber(GpuAside, 0));
+                _Static_assert(GPU_ASIDE_SLOTS * 64 == 1 << 13, "for one of them");
+                continue;
+            }
+            int offset = constant((uint32_t)move->slot * 64);
+            if (!move->isKept) { loadWords(g.aside, offset, &move->which, 1); continue; }
+            add(OpNothing, TO_NOTHING, NONE, NONE)->isSwitch = 1;
+            g.ops[g.count - 1].isFirst = 1;
+            add(OpMove, TO_MEMORY, move->which, NONE);
+            add(OpAdd, TO_ADDRESS, g.aside, offset)->number = (GpuNumber){ GpuConstant, WORDS_AT_ONCE(1) };
+            add(OpSettled, TO_NOTHING, NONE, NONE);
+        }
+        if (g.problem) break;
+        *add(OpNothing, NONE, NONE, NONE) = old[index];
+    }
+end:
+    free(pressure); free(slotOf); free(uses); free(spans); free(moves); free(old);
+    return g.problem ? -1 : result;
+}
+
 // Gives every register a real one. How many were needed, or 0 if there are not enough.
 static int giveRegisters(int available, int firstFree) {
     int *real = malloc((size_t)(g.registers + 1) * sizeof *real), owner[64], most = 0, prologue = 0;
@@ -666,7 +824,7 @@ static int giveRegisters(int available, int firstFree) {
 // MARK: - Two in one instruction
 
 static int isLoad(const Op *op) { return op->op == OpLoad; }
-static int takesNumber(const Op *op) { return op->op == OpLoad || op->op == OpConfigure || op->to == TO_TILE_AS_SAID || op->op == OpBranch; }
+static int takesNumber(const Op *op) { return op->op == OpLoad || op->to == TO_ADDRESS || op->op == OpConfigure || op->to == TO_TILE_AS_SAID || op->op == OpBranch; }
 static int hasSmall(const Op *op) { return op->op != OpBranch && (IS_SMALL(op->a) || IS_SMALL(op->b)); }
 static int stays(const Op *op) { return op->isFixed || op->op == OpBranch || op->op == OpLabel || op->op == OpVarying || op->op == OpWriteCorner || op->op == OpReadCorner || op->op == OpSetMask || op->op == OpMultiplyHigh || op->op == OpMultiplyLow || op->to == TO_TILE || op->to == TO_TILE_AS_SAID || isOfLookup(op); }
 
@@ -812,10 +970,13 @@ static int writeWords(GpuCode *code) {
 
 // MARK: - All of it
 
-static int begin(const Shader *shader, int isPixels) {
+static int begin(const Shader *shader, int isPixels, int putsAside) {
     memset(&g, 0, sizeof g);
     g.shader = shader;
     g.isPixels = isPixels;
+    g.aside = NONE;
+    g.putsAside = putsAside;
+    g.isInParts = putsAside;
     g.registers = shader->registerCount;
     g.flagsOf = NONE;
     g.spreadOf = malloc((size_t)(shader->registerCount + 1) * sizeof *g.spreadOf);
@@ -825,6 +986,7 @@ static int begin(const Shader *shader, int isPixels) {
     return 1;
 }
 
+static const char tooMany[] = "too many registers";
 static void finish(GpuCode *code, int firstFree) {
     if (!g.problem) {
         int count = 0;
@@ -838,11 +1000,12 @@ static void finish(GpuCode *code, int firstFree) {
                 memcpy(g.ops, kept, (size_t)g.count * sizeof *kept);
                 if (turn && !findLive()) break;
                 if (turn & 1) { moveDown(); moveUp(); if (!findLive()) break; }
+                if (turn == 3 && g.putsAside) for (int round = 0; round < 8 && putAside() > 0; round++) if (!findLive()) break;
                 count = giveRegisters(turn < 2 ? 32 : 64, firstFree);
                 code->isFourWay = turn < 2;
             }
             code->registerCount = count;
-            if (!count && g.count) g.problem = "too many registers";
+            if (!count && g.count) g.problem = tooMany;
         }
         free(kept);
     }
@@ -852,6 +1015,8 @@ static void finish(GpuCode *code, int firstFree) {
     }
     code->problem = g.problem;
     code->isInParts = g.isInParts;
+    code->usesAside = g.asideCount > 0;
+    code->readsUniforms = g.usesUniforms;
     free(liveBefore);
     liveBefore = NULL;
     free(g.ops);
@@ -873,9 +1038,9 @@ static void readLink(int to, int isFlat) {
     add(OpAddFloat, to, product, REAL(0))->isFixed = 1;
 }
 
-GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount) {
+static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int putsAside) {
     GpuCode code = { 0 };
-    if (!begin(shader, 1)) { code.problem = "there is no memory for it"; return code; }
+    if (!begin(shader, 1, putsAside)) { code.problem = "there is no memory for it"; return code; }
     // At the start rf1 to rf3 have what the pixel is: w at its middle, its depth, and w.
     if (shader->pointPlace[0] >= 0 || shader->pointPlace[1] >= 0) {
         code.readsPoint = 1;
@@ -922,9 +1087,9 @@ GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *i
     return code;
 }
 
-GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting) {
+static GpuCode cornersWith(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, int putsAside) {
     GpuCode code = { 0 };
-    if (!begin(shader, 0)) { code.problem = "there is no memory for it"; return code; }
+    if (!begin(shader, 0, putsAside)) { code.problem = "there is no memory for it"; return code; }
     int at = 0;
     if (shader->instance >= 0) { do1(OpReadCorner, shader->instance, constant((uint32_t)at++)); code.readsInstance = 1; }
     if (shader->number >= 0) { do1(OpReadCorner, shader->number, constant((uint32_t)at++)); code.readsNumber = 1; }
@@ -953,6 +1118,15 @@ GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount
     }
     finish(&code, 0);
     return code;
+}
+
+GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount) {
+    GpuCode code = pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, 0);
+    return code.problem == tooMany ? pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, 1) : code;
+}
+GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting) {
+    GpuCode code = cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 0);
+    return code.problem == tooMany ? cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 1) : code;
 }
 
 void freeGpuCode(GpuCode *code) {

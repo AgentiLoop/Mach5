@@ -28,6 +28,7 @@ if [[ $# -gt 0 ]]; then
     try "these" $work/files
 else
     try "usual"
+    try "large" $here/Tests/gpu-large.txt
     for seed in {1..5}; do python3 $here/Tests/gpu-random.py $seed > $work/random; try "random $seed" $work/random; done
 fi
 exit $bad

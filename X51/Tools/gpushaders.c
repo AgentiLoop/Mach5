@@ -134,6 +134,9 @@ static uint32_t numbersFor(const GpuCode *code, const Shader *shader, const uint
     Word *same = calloc((size_t)shader->sameCount + 1, sizeof *same), (*registers)[LANES] = calloc((size_t)shader->registerCount, sizeof *registers);
     uint32_t place = take((uint32_t)(code->numberCount + 1) * 4, 16), *to = (uint32_t *)at(place);
     prepareShader(shader, (const Word *)uniforms, same, registers);
+    static uint32_t aside;
+    if (code->usesAside && !aside) aside = take(GPU_ASIDE_BYTES, PAGE);
+    uint32_t uniformPlace = code->readsUniforms ? putBytes(uniforms, (uint32_t)shader->uniformWords * 4, 64) : 0;
     for (int index = 0; index < code->numberCount; index++) {
         const GpuNumber *number = &code->numbers[index];
         switch (number->kind) {
@@ -145,6 +148,8 @@ static uint32_t numbersFor(const GpuCode *code, const Shader *shader, const uint
         case GpuScaleZ: case GpuOffsetZ: to[index] = bitsOf(0.5f); break;
         case GpuTexture: to[index] = sampleOf(shader, number->value >> 4)->state | (number->value & 15); break;
         case GpuSampler: to[index] = sampleOf(shader, number->value >> 4)->sampler | (number->value & 15); break;
+        case GpuUniformPlace: to[index] = uniformPlace + number->value * 4; break;
+        case GpuAside: to[index] = aside; break;
         case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); to[index] = (uint32_t)((number->value & 15) == 0 ? one->width : (number->value & 15) == 1 ? one->height : one->depth); break; }
         }
     }

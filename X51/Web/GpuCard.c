@@ -229,7 +229,7 @@ static Named *placeFor(uint32_t name) {
 #define SORT_ROOM (1u << 20)            // for the commands that sort,
 #define DRAFT_ROOM (5u << 20)           // and what they look at
 static uint8_t *draft;                  // what the GPU finds at draftBlock: that itself, or a copy
-static Block draftBlock, tileBlock, stateBlock, pictureBlock;
+static Block draftBlock, tileBlock, stateBlock, pictureBlock, asideBlock;
 static uint32_t sortEnd, dataEnd = SORT_ROOM;
 static uint8_t *command;
 static uint32_t *listEnd;
@@ -693,6 +693,10 @@ static Variant *variantFor(Program *program, uint32_t kind) {
         places[which] = place;
         place += ((uint32_t)made->codes[which].wordCount * 8 + 63) / 64 * 64 + 256;       // it reads ahead
     }
+    for (int which = 0; which < 3; which++) if (made->codes[which].usesAside && !asideBlock.address && !made->problem) {
+        asideBlock = takeBlock(GPU_ASIDE_BYTES);
+        if (!asideBlock.address) made->problem = "there is no memory for what it puts aside";
+    }
     if (!made->problem) {
         made->block = takeBlock(place);
         if (!made->block.address) made->problem = "there is no memory for it";
@@ -827,6 +831,7 @@ static float *viewScale(const FacetDrawCommand *command) { // half of its width 
 static uint32_t putNumbers(const GpuCode *code, const Program *program, int side, const FacetDrawCommand *command, const uint32_t *uniforms, const uint32_t *same, const uint32_t (*looks)[2]) {
     uint32_t place = takeData((uint32_t)(code->numberCount + 1) * 4, 16), *to = (uint32_t *)(void *)(draft + place);
     const float *scale = viewScale(command);
+    uint32_t uniformPlace = code->readsUniforms ? putData(uniforms, (uint32_t)program->shaders[side].uniformWords * 4, 64) : 0;
     for (int index = 0; index < code->numberCount; index++) {
         uint32_t value = code->numbers[index].value, bits = 0;
         switch (code->numbers[index].kind) {
@@ -839,6 +844,8 @@ static uint32_t putNumbers(const GpuCode *code, const Program *program, int side
         case GpuOffsetZ: bits = bitsOf(scale[3]); break;
         case GpuTexture: bits = looks[value >> 4][0] | (value & 15); break;
         case GpuSampler: bits = looks[value >> 4][1] | (value & 15); break;
+        case GpuUniformPlace: bits = uniformPlace + value * 4; break;
+        case GpuAside: bits = asideBlock.address; break;
         case GpuTextureSize: {
             const FacetTexture *looked = &command->textures[side][program->units[side][value >> 4]];
             const Texture *texture = textureOf(looked->name);
@@ -914,7 +921,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     }
     const GpuCode *codes = plan.variant->codes;
     uint32_t room = LISTS_ROOM + 8192;
-    for (int which = 0; which < 3; which++) room += (uint32_t)codes[which].numberCount * 4 + 64;
+    for (int which = 0; which < 3; which++) room += (uint32_t)codes[which].numberCount * 4 + 64 + (codes[which].readsUniforms ? (uint32_t)program->shaders[which == 0].uniformWords * 4 + 64 : 0);
     for (int side = 0; side < 2; side++) room += (uint32_t)program->shaders[side].textureCount * 64;
     if (pass.isOpen && (dataEnd + room > DRAFT_ROOM || sortEnd + 1024 > SORT_ROOM) && !endPass(0)) return 0;
     if (room > DRAFT_ROOM - SORT_ROOM || !beginPass(&plan.targets)) return 0;

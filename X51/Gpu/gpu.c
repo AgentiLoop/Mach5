@@ -497,6 +497,14 @@ static void forgetCaches(void) {
     writeRegister(CORE_SLICE_CACHES, 0x0F0F0F0F);
 }
 
+// What programs have written to memory waits in a cache; later it would come over what is there by then. 0: it does not end.
+static int settleCaches(void) {
+    writeRegister(CORE_CACHE, 1u << 8);         // what the units for textures still hold together
+    if (!waitFor(CORE_CACHE, 1u << 8, 0, 100)) return 0;
+    writeRegister(CORE_CACHE, 2u << 1 | 1);     // and all that is not in memory yet
+    return waitFor(CORE_CACHE, 1, 0, 100);
+}
+
 static void prepare(void) {
     for (uint32_t index = 0; index < (PICTURE_BYTES + GUARD_BYTES) / 4; index++) picture[index] = BEFORE;
     settleMemory(list, LIST_BYTES);
@@ -699,7 +707,7 @@ static void draw(Drawing *drawing) {
     }
     writeRegister(LIST_START, drawing->listStart);
     writeRegister(LIST_END, drawing->listEnd);
-    drawing->status = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 1000) ? 1 : 3;
+    drawing->status = waitFor(CORE_CAUSES, CAUSE_PICTURE_DONE, CAUSE_PICTURE_DONE, 1000) && settleCaches() ? 1 : 3;
     drawing->microseconds = (uint32_t)(uptimeMicroseconds() - start);
 }
 
@@ -978,7 +986,7 @@ static int runLists(Context *context, const GpuOrder *order) {
     if (isSorted) {
         writeRegister(LIST_START, order->listStart);
         writeRegister(LIST_END, order->listEnd);
-        isDone = waitForCause(context, CAUSE_PICTURE_DONE, &moreBytes);
+        isDone = waitForCause(context, CAUSE_PICTURE_DONE, &moreBytes) && settleCaches();
     }
     if (aimPages && isDone) {
         hideAim(aimPages);
