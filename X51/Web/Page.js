@@ -837,9 +837,9 @@ const cloned = (value, seen) => {
 };
 const frameLength = 1000 / 60;      // milliseconds
 let lastFrame = 0;
-native.setClock(() => { // does one thing that is due; how long until the next, or -1
+native.setClock(isHeld => { // does one thing that is due; how long until the next, or -1. isHeld: what was drawn last has not been seen yet, so nothing is drawn for the next picture
     const now = performance.now();
-    if (frames.length && now - lastFrame >= frameLength - 0.5) { lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
+    if (!isHeld && frames.length && now - lastFrame >= frameLength - 0.5) { lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
     let next = null, nextNumber = 0;
     for (const [number, one] of timers) if (!next || one.moment < next.moment) { next = one; nextNumber = number; }
     if (next && next.moment <= now) {
@@ -847,7 +847,7 @@ native.setClock(() => { // does one thing that is due; how long until the next, 
         try { if (typeof next.call === "function") next.call.apply(window, next.values); else (0, eval)(String(next.call)); } catch (problem) { report(problem); }
         return 0;
     }
-    return Math.min(next ? Math.ceil(next.moment - now) : Infinity, frames.length ? Math.max(0, Math.ceil(frameLength - 0.5 - (now - lastFrame))) : Infinity);
+    return Math.min(next ? Math.ceil(next.moment - now) : Infinity, !isHeld && frames.length ? Math.max(0, Math.ceil(frameLength - 0.5 - (now - lastFrame))) : Infinity);
 });
 
 // MARK: Requests

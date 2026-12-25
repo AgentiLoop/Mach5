@@ -320,8 +320,9 @@ static int pauseAhead(void) { // milliseconds until it can be drawn, or -1
     return (int32_t)(aheadTime - now) > 0 ? (int)(aheadTime - now) : 0;
 }
 
+static uint32_t announcedTime;
 static void announcePicture(void) {
-    if (!isAnnounced) say(X51WebPictureReady, 0, "");
+    if (!isAnnounced) { say(X51WebPictureReady, 0, ""); announcedTime = x51Milliseconds(); }
     isAnnounced = 1;
 }
 
@@ -1729,11 +1730,17 @@ static int arePicturesDone(void) {
 }
 
 // Lets scripts do one thing. Milliseconds until there is more for them, or -1.
+#define FRAME_PATIENCE 100              // milliseconds
 static int serveScripts(void) {
     if (!scripts) return -1;
     if (hasKeyUp) { hasKeyUp = 0; tellScripts(scripts, page.focus ? (Node *)page.focus : document->body, "keyup", &keyUp); }
     if (hasScrolled) { hasScrolled = 0; lookAgain(scripts); tellWindow(scripts, "scroll"); }
+    // Scripts draw the next picture when the last one has been taken: what comes before that nobody would see. A window
+    // out of sight takes none, and there they go on slowly.
+    int patience = isAnnounced ? (int)(announcedTime + FRAME_PATIENCE - x51Milliseconds()) : 0;
+    document->holdsFrames = patience > 0;
     int pause = runScripts(scripts);
+    if (patience > 0 && (pause < 0 || patience < pause)) pause = patience;
     uint32_t now = x51Milliseconds();
     if (!isComplete && areScriptsDone(scripts)) {
         uint32_t left = LOAD_PATIENCE - (now - shownTime);

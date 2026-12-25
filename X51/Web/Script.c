@@ -1383,7 +1383,7 @@ int runScripts(Scripts *scripts) {
         return 0;
     }
     if (scripts->wantsLook) { scripts->wantsLook = 0; tellWindow(scripts, "look"); return 0; }
-    JSValue pause = call(scripts, scripts->clock, 0, NULL);
+    JSValue isHeld = JS_NewBool(scripts->context, scripts->document->holdsFrames), pause = call(scripts, scripts->clock, 1, &isHeld);
     double milliseconds = -1;
     if (JS_IsNumber(pause)) JS_ToFloat64(scripts->context, &milliseconds, pause);
     JS_FreeValue(scripts->context, pause);

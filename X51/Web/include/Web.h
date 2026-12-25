@@ -194,7 +194,7 @@ typedef struct Document {
     int isOld;                      // it does not say it is HTML; some things are as they once were
     unsigned fontChange;            // counts how often there were others
     Image *drawings;                // of the <svg> elements in it, and the <canvas> ones
-    int hasNewPixels;               // scripts have drawn on one
+    int hasNewPixels, holdsFrames;  // scripts have drawn on one; the picture before has not been taken yet, so they draw no other
     int isDrawing;                  // it is the file of one
     struct Control *controls;       // in their order
     int hasCheckRules;              // styles depend on what is checked
