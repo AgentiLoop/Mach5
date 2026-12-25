@@ -35,15 +35,11 @@ int main(int count, char **arguments) {
     uint32_t rounds = 20000000, wanted[8], one, all;
     for (int index = 0; index < 8; index++) wanted[index] = work((uint32_t)index, rounds);
     one = runAtOnce(1, rounds, wanted);
-    // Each of them says how long it was busy: all were, for about that long.
+    // Each of them says how long it was busy: all were, for about that long; checked for the turn that counts, below.
     uint32_t busyBefore[8], busyAfter[8];
     check(x51ListProcessors(busyBefore, 8) == processors, "how many processors are listed");
     all = runAtOnce(processors, rounds, wanted);
     x51ListProcessors(busyAfter, 8);
-    for (int index = 0; index < processors; index++) {
-        uint32_t busyMilliseconds = busyAfter[index] - busyBefore[index];
-        if (busyMilliseconds < all / 3 || busyMilliseconds > all + 50) { printf("processor %d was busy for %u of %u ms\n", index, busyMilliseconds, all); check(0, "a processor's busy time"); }
-    }
     printf("one: %u ms, %d at once: %u ms\n", one, processors, all);
     // The computer all this is emulated on may be busy just then.
     for (int tries = 0; tries < 4 && processors > 1 && all >= one * (uint32_t)processors * 2 / 3; tries++) {
@@ -56,6 +52,10 @@ int main(int count, char **arguments) {
         printf("\n");
     }
     check(processors == 1 || all < one * (uint32_t)processors * 2 / 3, "no faster than one after another");
+    for (int index = 0; index < processors; index++) {
+        uint32_t busyMilliseconds = busyAfter[index] - busyBefore[index];
+        if (busyMilliseconds < all / 3 || busyMilliseconds > all + 50) { printf("processor %d was busy for %u of %u ms\n", index, busyMilliseconds, all); check(0, "a processor's busy time"); }
+    }
     runAtOnce(8, rounds / 4, (const uint32_t[]){ work(0, rounds / 4), work(1, rounds / 4), work(2, rounds / 4), work(3, rounds / 4), work(4, rounds / 4), work(5, rounds / 4), work(6, rounds / 4), work(7, rounds / 4) });
 
     // A letter around a ring of processes, while others compute.
