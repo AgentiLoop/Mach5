@@ -8,6 +8,8 @@ reach OP_div 1
 reach OP_drop 1
 reach OP_dup 1
 reach OP_eq 2
+reach OP_fclosure 1
+reach OP_fclosure8 1
 reach OP_get_arg 1
 reach OP_get_arg0 1
 reach OP_get_arg1 1
@@ -141,6 +143,8 @@ yes OP_div 255e7924d0feeaa6
 yes OP_drop 3c9a7d8867688209
 yes OP_dup 06f1dbd1cacbd388
 yes OP_eq d0ed7e795604d1b7
+yes OP_fclosure 631b52fc02191258
+yes OP_fclosure8 dc4a030cc70436cf
 yes OP_get_arg 9b33a887d8e936cb
 yes OP_get_arg0 e48d0b8a253a6a92
 yes OP_get_arg1 fba164e7a367ea42

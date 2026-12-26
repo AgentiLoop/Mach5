@@ -259,6 +259,15 @@ done("the rest");
     note(turns(...made, 9000)); made[1].extra = 5; note(turns(...made, 9000)); for (const o of made) { note(work(o, 3000)); o.nothing = 1; note(work(o, 3000)); note([o.n, o.v]); }
     done("one kind after the other");
 }
+// Functions that are made again and again, with names, properties and what they share; and in a function with many constants.
+{
+    const few = new Function("p", "n", "const all = []; for (let i = 0; i < n; i++) { let v = i; const add = (a, b = 1) => v += a + b, get = () => v + p, named = function () { return named.name; }, own = { m() { return v; }, get g() { return p; }, f: x => x, [\"c\" + i % 3]: () => i }; add(i); all[i % 9] = [add, get, named, own.m, own.f, x => [x, v], class { s() { return v; } }]; } return all;");
+    const many = new Function("n", "let v = 5; const list = []; for (let i = 0; i < n; i++) { " + Array.from({ length: 270 }, (_, index) => `const f${index} = a => a + v + ${index}.5; if (i % 90 === ${index % 90}) list.push(f${index});`).join(" ") + " v++; } return list;");
+    const about = f => [f.name, f.length, Object.getOwnPropertyNames(f).join(), typeof f.prototype, Object.getPrototypeOf(f) === Function.prototype, ...["name", "length"].map(name => { const d = Object.getOwnPropertyDescriptor(f, name); return d ? [d.value, d.writable, d.enumerable, d.configurable] : 0; })];
+    for (let round = 0; round < 4; round++) { for (const list of few("p" + round, 300)) { note(list.map(about)); note([list[0](2), list[1](), list[2](), list[3]?.call(), list[4](3), list[5](4)]); } const list = many(100); note(list.length); note([list[3], list[200], list.at(-1)].map(f => [f(1), ...about(f)])); }
+    const one = few("x", 60)[2]; one[1].extra = 1; delete one[4].name; note(few("y", 60)[1].map(about)); Object.setPrototypeOf(one[0], null); note(about(one[1])); note(few("z", 60)[1].map(about));
+    done("functions made");
+}
 // Short methods that are in their callers, and then have to do much more than usual.
 {
     class Small { constructor(v) { this.v = v; } one(a) { return this.v; } two(a, b) { return this.one(a) + b; } three(a, b, c) { return this.two(a, b) + c; } }

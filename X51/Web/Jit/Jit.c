@@ -24,6 +24,7 @@ typedef struct JitFrame {
     void *out;                  // how the machine code is left
     uint64_t isCalled;          // by other machine code, not by the interpreter
     uint64_t isFilled;          // called ones fill in most of this, and their JSStackFrame, only before somebody else may look
+    uint64_t unset[2];          // variables that are not in memory yet, as nothing was put into them: undefined; and before their `let`
 } JitFrame;
 
 // What machine code that is called has on the processor's stack. Behind it: room for the arguments, which are used where the
@@ -290,6 +291,13 @@ static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut,
 
 static uint8_t jitReturn[] = { OP_return };     // for a call at a function's end: where the interpreter goes on with its result
 
+// Before the interpreter, or whoever gives them back, looks at the variables.
+static void jitSettle(JitFrame *frame)
+{
+    for (int kind = 0; kind < 2; kind++) for (uint64_t rest = frame->unset[kind]; rest; rest &= rest - 1) frame->sf->var_buf[__builtin_ctzll(rest)] = kind ? JS_UNINITIALIZED : JS_UNDEFINED;
+    frame->unset[0] = frame->unset[1] = 0;
+}
+
 static int64_t jitRun(JitCode *jit, JitFrame *frame, uint32_t entry)
 {
     typedef int64_t Enter(JitFrame *, void *, JSValue *, JSValue *, JSValue *, JSVarRef **);
@@ -383,6 +391,45 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
     // Something new, which nobody else has: the machine code may have thought that it need not hold it.
     if (jit->ways[number] == WaySlot) { jit->ways[number] = WayHeld; jitIsStale(frame->b, jit); }
     return JIT_NEW;
+}
+
+// A function that is made. Those without a prototype of their own have the same two properties, so all but the first get them at
+// once; and the name, which the next instruction (OP_set_name) would give it, too. *slot has their shape.
+#define HAS_NAME 0x200
+static int jitClosure(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot)
+{
+    JSContext *ctx = frame->ctx;
+    int hasName = opcode & HAS_NAME, isShort = (opcode & 0xFF) == OP_fclosure8;
+    JSValue function = frame->b->cpool[isShort ? pc[1] : get_u32(pc + 1)], made;
+    JSFunctionBytecode *b = JS_VALUE_GET_PTR(function);
+    JSVarRef **closures = frame->function->u.func.var_refs;
+    JSAtom name = b->func_name;
+    if (name == JS_ATOM_NULL) name = hasName ? get_u32(pc + (isShort ? 3 : 6)) : JS_ATOM_empty_string;
+    frame->pc = pc + (isShort ? 2 : 5);
+    frame->sp = sp;
+    if (slot->shape && b->func_kind == JS_FUNC_NORMAL && !b->has_prototype) {
+        JSProperty properties[2] = { { .u.value = js_int32(b->defined_arg_count) }, { .u.value = JS_AtomToString(ctx, name) } };
+        if (JS_IsException(properties[1].u.value)) return -1;
+        made = JS_NewObjectFromShape(ctx, js_dup_shape(slot->shape), JS_CLASS_BYTECODE_FUNCTION, properties);
+        if (JS_IsException(made)) return -1;
+        js_dup(function);
+        made = js_closure2(ctx, made, b, closures, frame->sf);
+        if (JS_IsException(made)) return -1;
+        sp[0] = made;
+        return 0;
+    }
+    made = js_closure(ctx, js_dup(function), closures, frame->sf);
+    if (JS_IsException(made)) return -1;
+    if (hasName && JS_DefineObjectName(ctx, made, get_u32(pc + (isShort ? 3 : 6)), JS_PROP_CONFIGURABLE) < 0) { JS_FreeValue(ctx, made); return -1; }
+    JSShape *shape = JS_VALUE_GET_OBJ(made)->shape;
+    const JSShapeProperty *properties = get_shape_prop(shape);
+    if (b->func_kind == JS_FUNC_NORMAL && !b->has_prototype && shape->is_hashed && shape->prop_count == 2 && !shape->deleted_prop_count && properties[0].atom == JS_ATOM_length && properties[1].atom == JS_ATOM_name
+        && properties[0].flags == JS_PROP_CONFIGURABLE && properties[1].flags == JS_PROP_CONFIGURABLE && shape->proto == JS_VALUE_GET_OBJ(ctx->function_proto)) {
+        *slot = (JitSlot){ shape, ~(uintptr_t)0, 0 };
+        shape->jit_watched = 1;
+    }
+    sp[0] = made;
+    return 0;
 }
 
 // The same for a global variable, which does not move as long as neither of the objects that have them changes.
@@ -525,6 +572,7 @@ static JSValue jitFinish(JitFrame *frame, int64_t reason)
     JSStackFrame *sf = &state->frame;
     JSFunctionBytecode *b = frame->b;
     JSRuntime *rt = frame->rt;
+    jitSettle(frame);
     JSValue result, *old = sf->arg_buf, *arguments = sf->var_buf - b->arg_count;
     if (reason == StoppedByGuess && b->jit) jitLearn(b->jit, frame);
     if (reason == StoppedByException || (*frame->pc != OP_return && *frame->pc != OP_return_undef)) {
@@ -669,7 +717,9 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     frame.this_obj = this_obj; frame.new_target = new_target; frame.argc = argc; frame.flags = flags; frame.argv = argv;
     frame.isCalled = 0;
     frame.isFilled = 1;
+    frame.unset[0] = frame.unset[1] = 0;
     int64_t reason = jitRun(jit, &frame, jit->entries[place]);
+    jitSettle(&frame);
     if (reason == StoppedByGuess) jitLearn(jit, &frame);
     return (JitPlace){ (JSValue *)((uintptr_t)frame.sp | (reason == StoppedByException)), frame.pc };
 }

@@ -327,7 +327,7 @@ class QuickJS:
         jit, translator = jit_source()
         # Where depths are found an instruction is only named; that says nothing about what it does.
         translator = translator.replace(function_text(translator, "jitFindDepths"), "")
-        self.fast = {name for name in re.findall(r"\bOP_\w+", jit + translator) if name in self.prints} - {"OP_nip_catch"}   # which it leaves alone
+        self.fast = {name for name in re.findall(r"\bOP_\w+", jit + translator) if name in self.prints} - {"OP_nip_catch", "OP_set_name"}   # which it leaves alone, or only steps over
         self.cut = {name for name in self.prints if name.startswith("case-")}
         self.wanted = self.fast | CORE | CALLS | self.cut
 
