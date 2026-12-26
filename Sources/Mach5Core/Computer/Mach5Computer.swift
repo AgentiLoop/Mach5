@@ -45,7 +45,7 @@ public final class Mach5Computer {
     public private(set) var restartCount = 0
     /// Signalled when a device has done something that takes long: at least once for each.
     private let workDone = DispatchSemaphore(value: 0)
-    private static let nudgeQueue = DispatchQueue(label: "Mach5 nudge", qos: .userInteractive)
+    private static let nudgeQueue = HostQueue("Mach5 nudge")
     /// Cycles between looks at the devices.
     private static let sliceLength = 256
 
@@ -90,13 +90,14 @@ public final class Mach5Computer {
                 cyclesUntilEvent: { [unowned self] in min(storage.cyclesUntilEvent, display.cyclesUntilEvent, causeway.cyclesUntilEvent) },
                 raisesInterrupt: { [unowned self] in signalRouter.interrupts($0) },
                 isStopped: { [unowned self] in isPoweredOff },
-                waitForWork: { [workDone, unowned self] in guard facet.isBusy || display.isDrawing else { return false }; _ = workDone.wait(timeout: .now() + $0); return true },
+                waitForWork: { [workDone, unowned self] in guard facet.isBusy || display.isDrawing || storage.isWorking else { return false }; _ = workDone.wait(timeout: .now() + $0); return true },
                 setTimerIsDue: { [unowned self] in signalRouter.setTimerIsDue($0, $1) },
                 selectProcessor: { [unowned self] in signalRouter.accessingProcessor = $0 }), processorCount: self.processorCount)
             // Whoever is done may be waited for by the processors' threads, so it does not wait for them.
             let tell: () -> Void = { [workDone, weak arm64] in workDone.signal(); Self.nudgeQueue.async { arm64?.nudge() } }
             facet.onDone = tell
             display.onDrawn = tell
+            storage.onDone = tell
         }
         #endif
     }
@@ -142,6 +143,7 @@ public final class Mach5Computer {
         #if arch(arm64)
         arm64 = nil
         #endif
+        storage.reset(); display.reset()
     }
 
     /// Lets `cycleCount` cycles pass; throws when the emulator itself cannot go on.

@@ -7,6 +7,7 @@
 //   Arcade -c GAME PICTURES       plays without a window or anybody at it; the last picture's checksum and the time it took
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,9 +53,15 @@ static MenuItem *screenItem, *startItem, *pauseItem, *soundItem, *listItem, *res
 
 static Board *board;            // NULL while the list is shown
 static Game *game;
-static int isPaused, isNewScene;
-static int64_t dueTime;         // of the next picture, in microseconds
-static uint32_t pictureCount, heldActions, touchedAt[ActionCount];
+static int isNewScene;
+// The board runs in a thread of its own, which is on time whatever the window waits for. These are for both threads.
+static pthread_t boardThread;
+static _Atomic int isPaused, isLeaving, wantsReset, soundVolume;
+static _Atomic uint32_t pictureCount, heldActions, touchedAt[ActionCount];
+static pthread_mutex_t pictureLock;
+static pthread_cond_t pictureCame;
+static uint32_t *pictures[3];   // the one being filled, the last that is whole, and the one the window has
+static int isPictureNew;
 static int soundDevice = -1;
 
 // MARK: The games there are
@@ -237,15 +244,42 @@ static void leaveScreen(void) {
 
 static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
 
+static void stopBoard(void) {
+    if (!board) return;
+    isLeaving = 1;
+    pthread_join(boardThread, NULL);
+    closeBoard(board);
+    board = NULL;
+    for (int number = 0; number < 3; number++) { free(pictures[number]); pictures[number] = NULL; }
+}
+
+static void *runBoard(void *nothing);
+// 0: there is not enough memory.
+static int startBoard(Board *opened) {
+    int isGood = 1;
+    for (int number = 0; number < 3; number++) if (!(pictures[number] = calloc((size_t)(opened->kind->width * opened->kind->height), 4))) isGood = 0;
+    isPaused = isLeaving = wantsReset = isPictureNew = 0;
+    heldActions = 0;
+    pictureCount = SHORTEST_HOLD;
+    for (int action = 0; action < ActionCount; action++) touchedAt[action] = 0;
+    soundVolume = soundItem->isChecked ? systemSettings.volume * systemSettings.volume : 0;
+    board = opened;
+    if (isGood && pthread_create(&boardThread, NULL, runBoard, NULL) == 0) return 1;
+    board = NULL;
+    closeBoard(opened);
+    for (int number = 0; number < 3; number++) { free(pictures[number]); pictures[number] = NULL; }
+    return 0;
+}
+
 static int hasNewPlaces;            // the list is not of now: looked at again once no game is played
 static void lookAgain(MenuItem *item);
 static void leaveGame(void) {
     if (!board) return;
     if (hasNewPlaces) lookAgain(NULL);
-    closeBoard(board);
-    board = NULL;
+    stopBoard();
     game = NULL;
     isPaused = 0;
+    x51KeepTime(0);
     window->isAnimating = 0;
     retitleWindow(home, "Arcade");
     rememberWindow(home, "");
@@ -255,19 +289,21 @@ static void leaveGame(void) {
 
 static void playGame(Game *one) {
     Board *opened = openBoard(&collection, one);
-    if (!opened) {
+    stopBoard();
+    game = one;
+    if (!opened || !startBoard(opened)) {
+        game = NULL;
+        isPaused = 0;
+        window->isAnimating = 0;
+        x51KeepTime(0);
+        retitleWindow(home, "Arcade");
+        rememberWindow(home, "");
+        showItems();
         if (window != home) repeatEvery(1, leaveScreen);    // which the notice would be behind; not now, as a button of it may be what was pressed
         showNotice(one->title, "Its chips cannot be read, or there is not enough memory.");
         return;
     }
-    closeBoard(board);
-    board = opened;
-    game = one;
-    isPaused = 0;
-    heldActions = 0;
-    pictureCount = SHORTEST_HOLD;
-    memset(touchedAt, 0, sizeof touchedAt);
-    dueTime = now();
+    x51KeepTime(1);         // the window, too, as long as there is a game in it
     retitleWindow(home, one->title);
     rememberWindow(home, one->name);
     if (window != home) retitleWindow(window, one->title); else if (startItem->isChecked) enterScreen();
@@ -275,7 +311,7 @@ static void playGame(Game *one) {
 }
 
 static void playSound(void) {
-    int volume = soundItem->isChecked ? systemSettings.volume * systemSettings.volume : 0;   // as the window server's sounds
+    int volume = soundVolume;   // copied from the settings by the window's thread
     if (soundDevice >= 0 && volume && board->soundCount) {
         for (int number = 0; number < board->soundCount; number++) {
             uint16_t sample = (uint16_t)(board->sound[number] * volume / 10000);
@@ -297,18 +333,37 @@ static uint32_t leverAlone(uint32_t held, int first) {
     return latest < 0 ? held : held | 1u << latest;
 }
 
-static void runGame(void) {
-    int64_t time = now(), length = 1000000000 / board->kind->picturesPerThousandSeconds;
-    if (time < dueTime) { x51Sleep((uint32_t)((dueTime - time) / 1000) + 1); time = now(); }
-    if (time - dueTime > MOST_PICTURES_AT_ONCE * length) dueTime = time;
-    for (; dueTime <= time; dueTime += length) {
-        uint32_t held = heldActions;
-        for (int action = 1; action < ActionCount; action++) if (pictureCount - touchedAt[action] < SHORTEST_HOLD) held |= 1u << action;
-        setPorts(board, game, leverAlone(leverAlone(held, ActionUp), ActionSecondUp));
-        board->kind->runPicture(board);
-        pictureCount++;
-        playSound();
+static void swapPictures(int one, int other) { uint32_t *picture = pictures[one]; pictures[one] = pictures[other]; pictures[other] = picture; }
+
+static void handOver(void) {
+    memcpy(pictures[0], board->picture, (size_t)(board->kind->width * board->kind->height) * 4);
+    pthread_mutex_lock(&pictureLock);
+    swapPictures(0, 1);
+    isPictureNew = 1;
+    pthread_cond_signal(&pictureCame);
+    pthread_mutex_unlock(&pictureLock);
+}
+
+static void *runBoard(void *nothing) {
+    int64_t dueTime = now(), length = 1000000000 / board->kind->picturesPerThousandSeconds;     // of the next picture, in microseconds
+    x51KeepTime(1);
+    while (!isLeaving) {
+        if (__c11_atomic_exchange(&wantsReset, 0, __ATOMIC_SEQ_CST)) { board->kind->reset(board); dueTime = now(); }
+        if (isPaused) { x51Sleep(10); dueTime = now(); continue; }
+        int64_t time = now();
+        if (time < dueTime) { x51Sleep((uint32_t)((dueTime - time) / 1000) + 1); time = now(); }
+        if (time - dueTime > MOST_PICTURES_AT_ONCE * length) dueTime = time;
+        for (; dueTime <= time && !isPaused && !isLeaving; dueTime += length) {
+            uint32_t held = heldActions;
+            for (int action = 1; action < ActionCount; action++) if (pictureCount - touchedAt[action] < SHORTEST_HOLD) held |= 1u << action;
+            setPorts(board, game, leverAlone(leverAlone(held, ActionUp), ActionSecondUp));
+            board->kind->runPicture(board);
+            pictureCount++;
+            playSound();
+        }
+        handOver();
     }
+    return nothing;
 }
 
 static int actionOfKey(uint32_t usage) {
@@ -328,29 +383,50 @@ static void touch(int action) { if (!(heldActions >> action & 1)) touchedAt[acti
 // MARK: The picture on the window
 
 static void drawGame(Window *shown) {
+    soundVolume = soundItem->isChecked ? systemSettings.volume * systemSettings.volume : 0;
     const Surface *surface = &shown->surface;
-    static uint32_t row[512], *wide;
-    static int wideCount;
+    static uint32_t row[512], *wide, *drawn;     // drawn: the rows that are on the surface
+    static int wideCount, drawnCount;
     int width, height, scale = surface->scale, pixelWidth = shown->width * scale, pixelHeight = shown->height * scale;
     sizeOnMonitor(game, &width, &height);
     int factor = pixelWidth / width < pixelHeight / height ? pixelWidth / width : pixelHeight / height;
     if (factor < 1 || width > (int)(sizeof row / sizeof row[0])) return;
     int left = (pixelWidth - width * factor) / 2 / scale * scale, top = (pixelHeight - height * factor) / 2 / scale * scale;
-    if (shown->needsEverything || isNewScene || isPaused) fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
-    else shown->changed = (Rectangle){ left / scale, top / scale, (width * factor + scale - 1) / scale, (height * factor + scale - 1) / scale };
+    int isWhole = shown->needsEverything || isNewScene || isPaused, first = height, last = 0;       // of the rows that are new
+    if (isWhole) fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
     isNewScene = 0;
     finishDrawing();    // the rest is not Prism's work
+    pthread_mutex_lock(&pictureLock);
+    while (!isPictureNew && !isWhole) pthread_cond_wait(&pictureCame, &pictureLock);    // the window server does not wait for the glass if nobody can see this
+    if (isPictureNew) { swapPictures(1, 2); isPictureNew = 0; }
+    pthread_mutex_unlock(&pictureLock);
+    const Board seen = { .kind = board->kind, .picture = pictures[2] };
     if (wideCount < width * factor) {
         free(wide);
         wide = malloc((size_t)(width * factor) * 4);
         wideCount = wide ? width * factor : 0;
         if (!wide) return;
     }
+    if (drawnCount < width * height) {
+        free(drawn);
+        drawn = malloc((size_t)(width * height) * 4);
+        drawnCount = drawn ? width * height : 0;
+        if (!drawn) return;
+        isWhole = 1;
+    }
     for (int y = 0; y < height; y++) {
-        readMonitorRow(board, game, y, row);
+        readMonitorRow(&seen, game, y, row);
+        if (!isWhole && memcmp(row, drawn + y * width, (size_t)width * 4) == 0) continue;
+        memcpy(drawn + y * width, row, (size_t)width * 4);
+        if (y < first) first = y;
+        last = y;
         uint32_t *next = wide;
         for (int x = 0; x < width; x++) { uint32_t pixel = bigEndian(row[x]); for (int copy = 0; copy < factor; copy++) *next++ = pixel; }
         for (int copy = 0; copy < factor; copy++) memcpy((char *)surface->memory + (size_t)(top + y * factor + copy) * surface->bytesPerRow + left * 4, wide, (size_t)(width * factor) * 4);
+    }
+    if (!isWhole) { // one row at least, or the window server would not say when the next picture is wanted
+        int start = (top + (first < last ? first : last) * factor) / scale;
+        shown->changed = (Rectangle){ left / scale, start, (width * factor + scale - 1) / scale, (top + (last + 1) * factor + scale - 1) / scale - start };
     }
     if (!isPaused) return;
     int textLeft = (shown->width - textWidth(&boldFont, "Paused")) / 2;
@@ -610,7 +686,6 @@ static void drawList(Window *shown) {
 static void draw(Window *shown) {
     if (shown != window) { fill(&shown->surface, 0, 0, shown->width, shown->height, 0xFF000000); return; }     // it is behind the other
     if (!board) { drawList(shown); return; }
-    if (!isPaused) runGame();
     drawGame(shown);
     shown->isAnimating = !isPaused;
 }
@@ -714,13 +789,13 @@ static void insertCoin(MenuItem *item) { if (board) touch(ActionCoin1); }
 static void pauseGame(MenuItem *item) {
     if (!board) return;
     isPaused = !isPaused;
-    dueTime = now();
     showItems();
 }
-static void resetGame(MenuItem *item) { if (board) { board->kind->reset(board); isPaused = 0; dueTime = now(); showItems(); } }
+static void resetGame(MenuItem *item) { if (board) { wantsReset = 1; isPaused = 0; showItems(); } }
 static void showList(MenuItem *item) { leaveGame(); }
 static void switchSound(MenuItem *item) {
     item->isChecked = !item->isChecked;
+    soundVolume = item->isChecked ? systemSettings.volume * systemSettings.volume : 0;
     redrawMenu(item->menu);
     saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
 }

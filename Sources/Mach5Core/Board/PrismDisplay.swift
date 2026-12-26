@@ -94,7 +94,7 @@ public final class PrismDisplay: RegisterDevice {
     }
 
     /// Large lists of a processor of this Mac's own are drawn on a thread of their own, one after the other, while that one goes on.
-    private static let drawQueue = DispatchQueue(label: "Mach5 Prism", qos: .userInteractive)
+    private static let drawQueue = HostQueue("Mach5 Prism")
     private let apartLock = NSLock()
     private var apartStarted: UInt32 = 0, apartFinished: UInt32 = 0, apartTold: UInt32 = 0     // all but the first under the lock
     /// Whether one is being drawn.
@@ -126,7 +126,7 @@ public final class PrismDisplay: RegisterDevice {
         interruptCauses = 0; enabledCauses = 0; cyclesIntoFrame = 0; frameCount = 0
         pointerEnabled = false; pointerImageAddress = 0; pointerHotSpot = 0; pointerX = 0; pointerY = 0; pointerSize = 32
         drawListAddress = 0; drawFailures = 0
-        Self.drawQueue.sync {}
+        Self.drawQueue.finish()
         apartLock.withLock { apartStarted = 0; apartFinished = 0; apartTold = 0 }
     }
 
@@ -374,7 +374,7 @@ public final class PrismDisplay: RegisterDevice {
 
     /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>, since copied: CopiedPicture) {
-        Self.drawQueue.sync {}
+        Self.drawQueue.finish()
         finishCopies()
         let address = Int(shownAddress), byteCount = width * 4 * height
         guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.memorySize, !pointerEnabled || pointerIsSeparate else {
@@ -408,7 +408,7 @@ public final class PrismDisplay: RegisterDevice {
     /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
-        Self.drawQueue.sync {}
+        Self.drawQueue.finish()
         if hasCopier { copier?.finish() }
         let rowBytes = width * 4
         guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,

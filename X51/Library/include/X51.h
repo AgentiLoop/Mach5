@@ -46,6 +46,9 @@ int x51AcceptPort(int descriptor, int flags);     // flags: X51_OPEN_NONBLOCKING
 int x51Draw(const struct X51DrawCommand *commands, uint32_t count);
 int x51ControlDisplay(enum X51DisplayOperation operation, uintptr_t argument);
 int x51ProcessorCount(void);                    // how many run programs
+// The calling thread is one for sounds or pictures that has to be on time, or is not any more. It goes before all others
+// when it wakes up, whatever they compute; but all such threads together have no more than three quarters of the processors' time that way.
+int x51KeepTime(int keepsTime);
 int x51ListProcessors(uint32_t *busyMilliseconds, uint32_t capacity);  // how long each of them was busy since the start; how many they are
 int x51SwitchPower(enum X51PowerAction action);
 int x51LoadDriver(const char *path);

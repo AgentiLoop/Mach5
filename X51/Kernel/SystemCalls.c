@@ -189,6 +189,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallWaitOnWord: result = waitOnWord(a, (uint32_t)b, (int32_t)c); break;
     case X51CallWakeWaiters: result = wakeWaiters(a, (uint32_t)b); break;
     case X51CallListProcessors: result = listProcessors(a, (uint32_t)b); break;
+    case X51CallKeepTime: currentThread->keepsTime = a != 0; result = 0; break;
     default: result = -X51ErrorNotSupported;
     }
     releaseUsedFile();

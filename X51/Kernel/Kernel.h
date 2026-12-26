@@ -164,6 +164,7 @@ typedef struct Thread {
     uint32_t heldSignals;       // whose handlers run now: the next one of the same kind waits for the end
     struct OpenFile *usedFile;  // which its system call holds, since another thread may close it
     uint64_t startedRunning;
+    int keepsTime;              // it asked to go before those that do not
     struct Thread *nextThread;  // of the process
     struct Thread *nextReady;
 } Thread;

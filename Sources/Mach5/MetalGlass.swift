@@ -8,7 +8,7 @@ final class MetalGlass: @unchecked Sendable {
     let layer = CAMetalLayer()
     private let board: SharedGPU, pipeline: MTLRenderPipelineState
     /// Where drawables are waited for, so that the computer never has to.
-    private let presentingQueue = DispatchQueue(label: "Mach5 glass", qos: .userInteractive)
+    private let presentingQueue = HostQueue("Mach5 glass")
 
     private struct Frame { let texture: MTLTexture, width: Int, height: Int, copied = PrismDisplay.CopiedPicture() }
     private static let frameLimit = 3

@@ -309,6 +309,22 @@ final class ArcadeTests: DesktopTestCase {
         }
         // The PowerPC's 200 MHz are not enough to open three programs meanwhile: it is some 200 ms late then.
         if computer.processorKind == .arm64 { XCTAssertLessThan(mostOwed, Double(SoundStream.leastCushion)) }
+        // Nor by programs that never stop computing. The PowerPC has little left for those beside the game.
+        if computer.processorKind == .arm64 {
+            _ = try output(of: "for a in 1 2 3 4 5 6 7 8; do sh -c 'while true; do true; done' & echo $! >> /Temporary/busy; done", computer)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+            heard = []
+            owed = 0; mostOwed = 0
+            for _ in 0..<200 {
+                let before = heard.count
+                try computer.run(Mach5Computer.coreFrequency / 100)
+                owed = max(0, owed + 220.5 - Double(heard.count - before))
+                mostOwed = max(mostOwed, owed)
+            }
+            XCTAssertEqual(Double(heard.count), 44100, accuracy: 1200)
+            XCTAssertLessThan(mostOwed, Double(SoundStream.leastCushion))
+            XCTAssertGreaterThan(try output(of: "ps | grep -c 'sh$'; for a in $(cat /Temporary/busy); do kill $a; done", computer).split(separator: "\n").compactMap { Int($0) }.first ?? 0, 7, "nobody was busy")
+        }
         _ = try output(of: "true", computer)
         try click(Self.dockSlots[8], computer)
         XCTAssertEqual(try title(inFront: computer), "Lamp")

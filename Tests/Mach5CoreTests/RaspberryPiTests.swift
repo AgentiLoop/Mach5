@@ -696,17 +696,17 @@ final class RaspberryPiTests: DesktopTestCase {
         let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
         let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
         try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
-        for name in ["memory", "processors", "threads", "drawing", "together", "desktop"] { try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/\(name).c"), to: root.appendingPathComponent("Home/\(name).c")) }
+        for name in ["memory", "processors", "threads", "drawing", "together", "desktop", "ontime"] { try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/\(name).c"), to: root.appendingPathComponent("Home/\(name).c")) }
         try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
         for (board, machine) in [("RaspberryPi4", ["-M", "raspi4b"]), ("UsbBench", ["-M", "xlnx-zcu102", "-m", "1G", "-smp", "4"])] {
             try start(Self.project.appendingPathComponent("card.sh").path, [board])
             try? FileManager.default.removeItem(at: card)
             try start(mach5, ["create-card", "--boot", build.appendingPathComponent("\(board)/Boot").path, "--volume", volume.path, "--image", card.path])
             let output = try start(Self.qemu, machine + ["-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot", "-kernel", build.appendingPathComponent("\(board)/Kernel.img").path,
-                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; for name in memory processors threads drawing together desktop; do cc -o $name $name.c; done; ./processors && ./processors; "
-                                                         + "./threads && ./threads; ./drawing; ./together; ./desktop; ./memory; verify; shutdown\n", seconds: 280)
+                                                         "-drive", "file=\(card.path),if=sd,format=raw"], typing: "cd /Home; for name in memory processors threads drawing together desktop ontime; do cc -o $name $name.c; done; ./processors && ./processors; "
+                                                         + "./threads && ./threads; ./drawing; ./together; ./desktop; ./ontime; ./memory; verify; shutdown\n", seconds: 280)
             XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 6, output)
-            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 7, output)
+            XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 8, output)
             XCTAssertTrue(output.contains(board == "RaspberryPi4" ? "\n1022 MB of memory, 960 MB of video memory\n" : "\n510 MB of memory, "), output)     // QEMU's Pi 4 has 2 GB
             // What one processor makes of it, too (testThreadsWorkOnOneProcessor), and of the lists Prism does.
             for line in Self.drawnByLists { XCTAssertTrue(output.contains(line), output) }

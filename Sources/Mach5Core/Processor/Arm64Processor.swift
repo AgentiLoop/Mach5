@@ -179,6 +179,7 @@ private final class Machine {
     }
 
     private func serve(_ core: Core) {
+        HostThread.goFirst()
         var exists = false
         do {
             try check(hv_vcpu_create(&core.processor, &core.exit, nil), "have a processor")
@@ -437,6 +438,7 @@ private final class Interrupter {
 
     init() {
         let thread = Thread { [condition] in
+            HostThread.goFirst()
             while true {
                 condition.lock()
                 while !self.isAtWork && !self.isLeaving { condition.wait() }

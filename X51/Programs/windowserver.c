@@ -2113,6 +2113,7 @@ static int patience(int isAnimating) {
 int main(void) {
     for (int index = 0; index < CLIENT_LIMIT; index++) clients[index].channel = -1;
     signal(SIGPIPE, SIG_IGN);
+    x51KeepTime(1);         // what every program shows goes through here
     int input = open("/dev/input", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (input < 0) stopWith("/dev/input", -errno);
     prepareDisplay();

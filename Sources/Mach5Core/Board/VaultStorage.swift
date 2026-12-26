@@ -22,6 +22,13 @@ public final class VaultStorage: RegisterDevice {
     private var interruptEnabled = false
     private var commandInProgress: Command?
     private var cyclesUntilFinished = 0
+    /// Whether this Mac's disk is used on a thread of its own, while the processors go on: it may take long when others use it too.
+    /// Then this is told, on that thread, when a command is done.
+    var onDone: (() -> Void)?
+    private let queue = HostQueue("Mach5 Vault")
+    private let lock = NSLock()
+    private var outcome: Result<[UInt8], Error>?    // under the lock, until the computer's thread has taken it
+    private(set) var isWorking = false
     public private(set) var blocksRead: UInt64 = 0, blocksWritten: UInt64 = 0
 
     init(bus: MemoryBus) { self.bus = bus }
@@ -29,6 +36,7 @@ public final class VaultStorage: RegisterDevice {
     var raisesInterrupt: Bool { interruptEnabled && status & (Status.finished | Status.failed) != 0 }
 
     func reset() {
+        settle()
         status = 0; interruptEnabled = false; commandInProgress = nil
         blockNumber = 0; blocksToTransfer = 0; memoryAddress = 0
     }
@@ -43,6 +51,7 @@ public final class VaultStorage: RegisterDevice {
         guard length >= UInt64(Self.blockSize), length % UInt64(Self.blockSize) == 0, length / UInt64(Self.blockSize) <= UInt64(UInt32.max) else {
             throw EmulationError.configuration("\(image.path) is not a whole number of \(Self.blockSize)-byte blocks")
         }
+        reset()
         file = handle
         blockCount = UInt32(length / UInt64(Self.blockSize))
         isReadOnly = readOnly
@@ -50,6 +59,9 @@ public final class VaultStorage: RegisterDevice {
 
     /// Pulls the drive out, whatever the guest is doing.
     public func detach() throws {
+        let wasBusy = commandInProgress != nil
+        reset()
+        if wasBusy { status = Status.failed }
         try file?.close()
         file = nil
         blockCount = 0
@@ -72,9 +84,9 @@ public final class VaultStorage: RegisterDevice {
 
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
-        case 0x0C: blockNumber = value
-        case 0x10: blocksToTransfer = value
-        case 0x14: memoryAddress = value
+        case 0x0C: if commandInProgress == nil { blockNumber = value }
+        case 0x10: if commandInProgress == nil { blocksToTransfer = value }
+        case 0x14: if commandInProgress == nil { memoryAddress = value }
         case 0x18: begin(value)
         case 0x1C: status &= ~(value & (Status.finished | Status.failed))
         case 0x20: interruptEnabled = value & 1 != 0
@@ -91,38 +103,63 @@ public final class VaultStorage: RegisterDevice {
     }
 
     /// How long until there is something new; a second when nothing is under way.
-    var cyclesUntilEvent: Int { commandInProgress == nil ? Mach5Computer.coreFrequency : max(0, cyclesUntilFinished) }
+    var cyclesUntilEvent: Int { commandInProgress == nil || isWorking ? Mach5Computer.coreFrequency : max(0, cyclesUntilFinished) }
 
     @inline(__always) func advance(_ cycles: Int) {
         guard let command = commandInProgress else { return }
+        if isWorking {
+            guard let outcome = lock.withLock({ defer { self.outcome = nil }; return self.outcome }) else { return }
+            isWorking = false
+            finish(command, outcome)
+            return
+        }
         cyclesUntilFinished -= cycles
-        if cyclesUntilFinished <= 0 { finish(command) }
+        guard cyclesUntilFinished <= 0 else { return }
+        let work: () throws -> [UInt8]
+        do { work = try prepare(command) } catch { finish(command, .failure(error)); return }
+        guard let onDone else { finish(command, Result(catching: work)); return }
+        isWorking = true
+        queue.async { [self] in
+            let result = Result(catching: work)
+            lock.withLock { outcome = result }
+            onDone()
+        }
     }
 
-    private func finish(_ command: Command) {
+    /// What is still being done is done, and nobody wants to know.
+    private func settle() {
+        guard isWorking else { return }
+        queue.finish()
+        lock.withLock { outcome = nil }
+        isWorking = false
+    }
+
+    private func finish(_ command: Command, _ outcome: Result<[UInt8], Error>) {
         commandInProgress = nil
-        status = (try? perform(command)) == nil ? Status.failed : Status.finished
+        guard case .success(let bytes) = outcome else { status = Status.failed; return }
+        if command == .read { bus.writeDMA(memoryAddress, bytes: bytes[...]); blocksRead += UInt64(blocksToTransfer) }
+        if command == .write { blocksWritten += UInt64(blocksToTransfer) }
+        status = Status.finished
     }
 
-    private func perform(_ command: Command) throws {
+    /// What is to be done with this Mac's file, and only with that; it gives what was read.
+    private func prepare(_ command: Command) throws -> () throws -> [UInt8] {
         guard let file else { throw EmulationError.configuration("No drive") }
-        if command == .flush { try file.synchronize(); return }
-        let byteCount = Int(blocksToTransfer) * Self.blockSize
+        if command == .flush { return { try file.synchronize(); return [] } }
+        let byteCount = Int(blocksToTransfer) * Self.blockSize, offset = UInt64(blockNumber) * UInt64(Self.blockSize)
         guard blocksToTransfer > 0, UInt64(blockNumber) + UInt64(blocksToTransfer) <= UInt64(blockCount),
               Int(memoryAddress) + byteCount <= bus.memorySize else {
             throw EmulationError.configuration("Transfer outside the drive or memory")
         }
-        try file.seek(toOffset: UInt64(blockNumber) * UInt64(Self.blockSize))
         if command == .read {
-            guard let data = try file.read(upToCount: byteCount), data.count == byteCount else {
-                throw EmulationError.configuration("Short read")
+            return {
+                try file.seek(toOffset: offset)
+                guard let data = try file.read(upToCount: byteCount), data.count == byteCount else { throw EmulationError.configuration("Short read") }
+                return [UInt8](data)
             }
-            bus.writeDMA(memoryAddress, bytes: [UInt8](data)[...])
-            blocksRead += UInt64(blocksToTransfer)
-        } else {
-            guard !isReadOnly else { throw EmulationError.configuration("The drive is read-only") }
-            try file.write(contentsOf: Data(bus.readDMA(memoryAddress, count: byteCount)))
-            blocksWritten += UInt64(blocksToTransfer)
         }
+        guard !isReadOnly else { throw EmulationError.configuration("The drive is read-only") }
+        let bytes = Data(bus.readDMA(memoryAddress, count: byteCount))
+        return { try file.seek(toOffset: offset); try file.write(contentsOf: bytes); return [] }
     }
 }

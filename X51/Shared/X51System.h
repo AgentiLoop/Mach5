@@ -40,6 +40,7 @@ enum X51Call {
     X51CallWaitOnWord,              // of the program's memory, as long as it is this; how many milliseconds, or -1
     X51CallWakeWaiters,             // of that word, at most so many
     X51CallListProcessors,          // how many milliseconds each was busy since the start
+    X51CallKeepTime,                // the calling thread has to be on time (1), or not (0)
     X51CallCount
 };
 

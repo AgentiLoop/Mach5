@@ -30,6 +30,7 @@ func savePicture(_ display: PrismDisplay, to url: URL) throws {
 
 /// Runs the computer on a thread of its own at the speed of the clock on the wall, and hands
 /// each new picture to the glass.
+
 final class ComputerRunner {
     let computer: Mach5Computer
     private let glass: MetalGlass
@@ -48,6 +49,10 @@ final class ComputerRunner {
     func start() {
         let thread = Thread { [self] in
             var problem: String?
+            HostThread.goFirst()
+            // An app that nobody can see is given less of the processors and later timers: not this one, in which X51 goes on.
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "The computer is on")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
             do { try runUntilStopped() } catch { problem = "\(error)\n\(computer.processorSummary)" }
             DispatchQueue.main.async { self.onStop?(problem) }
         }

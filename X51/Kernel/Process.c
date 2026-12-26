@@ -54,12 +54,33 @@ static uint32_t processorRunning(const Thread *thread) {
 
 // MARK: - Running in turn
 
+// Those that have to be on time go before all others, as long as they leave these a quarter of the processors' time.
+#define SHARE_PERIOD_MILLISECONDS 100u
+#define SHARE_AHEAD_MILLISECONDS 75u
+static uint64_t periodStart, timeAhead;     // timeAhead: what those that are not running now have used of the period
+
+static uint64_t timeInPeriod(const Thread *thread, uint64_t now) {
+    if (now - periodStart >= ticksFromMilliseconds(SHARE_PERIOD_MILLISECONDS)) { periodStart = now; timeAhead = 0; }
+    return now - (thread->startedRunning > periodStart ? thread->startedRunning : periodStart);
+}
+
+static int isAhead(const Thread *thread) {
+    if (!thread->keepsTime) return 0;
+    uint64_t now = readTimeBase(), used = 0;
+    if (now - periodStart >= ticksFromMilliseconds(SHARE_PERIOD_MILLISECONDS)) { periodStart = now; timeAhead = 0; }
+    for (uint32_t number = 0; number < PROCESSOR_LIMIT; number++) if (processors[number].isPresent && processors[number].running->keepsTime) used += timeInPeriod(processors[number].running, now);
+    return timeAhead + used < ticksFromMilliseconds(SHARE_AHEAD_MILLISECONDS) * processorCount();
+}
+
+// The line: those ahead, as they came; those that were woken, the last first; those that compute.
 static void putInLine(Thread *thread, int goesFirst) {
     thread->state = X51ProcessReady;
-    if (goesFirst) {
-        thread->nextReady = firstReady;
-        firstReady = thread;
-        if (!lastReady) lastReady = thread;
+    if (goesFirst || isAhead(thread)) {
+        Thread *before = NULL, *next = firstReady;
+        while (next && isAhead(next)) { before = next; next = next->nextReady; }
+        thread->nextReady = next;
+        if (before) before->nextReady = thread; else firstReady = thread;
+        if (!next) lastReady = thread;
     } else {
         thread->nextReady = NULL;
         if (lastReady) lastReady->nextReady = thread; else firstReady = thread;
@@ -86,9 +107,26 @@ static int findProcessor(void) {
     return 1;
 }
 
+// For one ahead when all are busy: a processor whose thread is not, best this one, has to give it up. 0: there is none.
+static int takeProcessor(void) {
+    uint32_t own = processorNumber(), number = own;
+    ProcessorState *processor = thisProcessor();
+    if (isAhead(processor->running) || processor->wantsReschedule) {
+        for (number = 0; number < PROCESSOR_LIMIT; number++) {
+            processor = &processors[number];
+            if (number != own && processor->isPresent && processor->running != &processor->idle && !processor->wantsReschedule && !isAhead(processor->running)) break;
+        }
+        if (number == PROCESSOR_LIMIT) return 0;
+    }
+    processor->wantsReschedule = RescheduleForWoken;
+    if (number != own) interruptProcessor(number);
+    return 1;
+}
+
 static void addReady(Thread *thread, int goesFirst) {
     putInLine(thread, goesFirst);
-    if (!findProcessor() && goesFirst && !thisProcessor()->wantsReschedule) thisProcessor()->wantsReschedule = RescheduleForWoken;
+    if (findProcessor() || (isAhead(thread) && takeProcessor())) return;
+    if (goesFirst && !thisProcessor()->wantsReschedule) thisProcessor()->wantsReschedule = RescheduleForWoken;
 }
 
 void endTurn(void) { thisProcessor()->wantsReschedule = RescheduleTurnIsOver; }
@@ -110,6 +148,7 @@ static void switchToNext(void) {
     if (next == previous) return;
     uint64_t now = readTimeBase();
     previous->process->processorTime += now - previous->startedRunning;
+    if (previous->keepsTime) { uint64_t used = timeInPeriod(previous, now); timeAhead += used; }     // which may begin a new period
     if (previous != &processor->idle) processor->busyTime += now - previous->startedRunning;
     next->startedRunning = now;
     if (previous->usesFloatingPoint) saveFloatingPoint(&previous->floatingPoint);
@@ -127,13 +166,15 @@ void yieldProcessor(enum Reschedule reason) {
     ProcessorState *processor = thisProcessor();
     if (!firstReady) { processor->wantsReschedule = RescheduleNot; return; }
     if (currentThread != &processor->idle) {
+        if (isAhead(currentThread) && !isAhead(firstReady)) { processor->wantsReschedule = RescheduleNot; return; }     // peers still take turns
         // Whoever makes way for somebody woken goes on right after, not behind all who compute.
-        Thread *woken = reason == RescheduleForWoken ? firstReady : NULL;
-        if (woken) {
-            currentThread->state = X51ProcessReady;
-            currentThread->nextReady = woken->nextReady;
-            woken->nextReady = currentThread;
-            if (lastReady == woken) lastReady = currentThread;
+        if (reason == RescheduleForWoken) {
+            Thread *woken = firstReady;
+            firstReady = woken->nextReady;
+            if (!firstReady) lastReady = NULL;
+            putInLine(currentThread, 1);
+            woken->nextReady = firstReady;
+            firstReady = woken;
         } else putInLine(currentThread, 0);
     }
     switchToNext();
@@ -518,6 +559,7 @@ int executeProgram(const char *path, UserAddress argumentsAddress, UserAddress e
     }
     for (int number = 0; number < X51SignalLimit; number++) if (process->signalHandlers[number] != X51_SIGNAL_IGNORE) process->signalHandlers[number] = X51_SIGNAL_DEFAULT;
     currentThread->heldSignals = 0;
+    currentThread->keepsTime = 0;
     currentThread->usesFloatingPoint = 0;
     memset(&currentThread->floatingPoint, 0, sizeof currentThread->floatingPoint);
     writeThreadPointer(0);
