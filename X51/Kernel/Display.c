@@ -48,6 +48,7 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     case X51DisplayIsStretched: return pictureIsStretched();
     case X51DisplayGetSizes: return copyToUser(argument, &sizes, sizeof sizes);
     case X51DisplayWaitForFrame:
+        if (argument & X51_DISPLAY_SINCE && (frameCount() & 0x7FFFFFFF) != (argument & 0x7FFFFFFF)) return (int)(frameCount() & 0x7FFFFFFF);
         status = sleepOn(&displayOwner, 1, nextFrameTime());
         return status < 0 ? status : (int)(frameCount() & 0x7FFFFFFF);
     case X51DisplayClaim:

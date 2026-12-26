@@ -86,5 +86,20 @@ if (!gl) console.log("there is no WebGL here"); else {
     pen.drawImage(canvas, 0, 0); same("on a flat canvas, the right way up", at(3, 12), [0, 0, 0, 255], 0);
     const old = document.createElement("canvas").getContext("webgl"); isSo("the older kind", old instanceof WebGLRenderingContext && old.getParameter(old.VERSION).startsWith("WebGL 1.0") && old.getExtension("OES_vertex_array_object").createVertexArrayOES());
 }
+for (const kind of ["webgl2", "webgl"]) { // depths from 0 on, and turned around: near things are 1, and those far away can still be told apart
+    const canvas = document.createElement("canvas"); canvas.width = canvas.height = 4; const gl = canvas.getContext(kind, { antialias: false });
+    const clip = gl && gl.getExtension("EXT_clip_control"); if (!clip) continue;
+    const made = gl.createProgram(), dot = new Uint8Array(4), seen = () => { gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, dot); return dot; };
+    for (const [type, text] of [[gl.VERTEX_SHADER, "attribute vec2 place; uniform vec2 deep; void main() { gl_Position = vec4(place * deep.y, deep.x, deep.y); }"], [gl.FRAGMENT_SHADER, "precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }"]]) { const shader = gl.createShader(type); gl.shaderSource(shader, text); gl.compileShader(shader); gl.attachShader(made, shader); }
+    gl.bindAttribLocation(made, 0, "place"); gl.linkProgram(made); gl.useProgram(made); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const deep = gl.getUniformLocation(made, "deep"), color = gl.getUniformLocation(made, "color"), draw = (z, w, red, green) => { gl.uniform2f(deep, z, w); gl.uniform4f(color, red, green, 0, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+    const start = far => { gl.clearColor(0, 0, 0, 1); gl.clearDepth(far); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); };
+    gl.enable(gl.DEPTH_TEST); start(1); draw(-0.5, 1, 1, 0); same(kind + ": from -1 on", seen(), [255, 0, 0, 255], 0);
+    clip.clipControlEXT(clip.UPPER_LEFT_EXT, clip.ZERO_TO_ONE_EXT); isSo(kind + ": pictures only begin below", gl.getError() === gl.INVALID_ENUM);
+    clip.clipControlEXT(clip.LOWER_LEFT_EXT, clip.ZERO_TO_ONE_EXT); isSo(kind + ": it is said", gl.getError() === 0 && gl.getParameter(clip.CLIP_DEPTH_MODE_EXT) === clip.ZERO_TO_ONE_EXT && gl.getParameter(clip.CLIP_ORIGIN_EXT) === clip.LOWER_LEFT_EXT);
+    start(1); draw(-0.5, 1, 1, 0); same(kind + ": not before 0", seen(), [0, 0, 0, 255], 0); draw(0.25, 1, 0, 1); same(kind + ": from 0 on", seen(), [0, 255, 0, 255], 0); draw(1.5, 1, 1, 0); same(kind + ": not after 1", seen(), [0, 255, 0, 255], 0);
+    gl.depthFunc(gl.GREATER); start(0); draw(3, 14000, 0, 1); draw(3, 14000.5, 1, 0); same(kind + ": what is half a step nearer", seen(), [0, 255, 0, 255], 0); draw(3, 13999.5, 1, 1); same(kind + ": and nearer still", seen(), [255, 255, 0, 255], 0);
+    clip.clipControlEXT(clip.LOWER_LEFT_EXT, clip.NEGATIVE_ONE_TO_ONE_EXT); gl.depthFunc(gl.LESS); start(1); draw(-0.5, 1, 1, 0); same(kind + ": as before", seen(), [255, 0, 0, 255], 0); isSo(kind + ": no mistakes", gl.getError() === 0);
+}
 console.log("canvas done");
 </script>

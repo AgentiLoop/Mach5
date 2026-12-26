@@ -592,7 +592,7 @@ static void fillTriangle(Raster *raster, const Corner *const corners[3], const C
         w[index] = 1.0 / place[3];
         x[index] = floor((place[0] * w[index] * halfWide + halfWide + gl->viewport[0]) * 256 + 0.5) / 256;
         y[index] = floor((place[1] * w[index] * halfHigh + halfHigh + gl->viewport[1]) * 256 + 0.5) / 256;
-        z[index] = (place[2] * w[index] + 1) / 2 * (far - near) + near;
+        z[index] = (gl->fromZero ? place[2] * w[index] : (place[2] * w[index] + 1) / 2) * (far - near) + near;
         if (!(fabs(x[index]) < 1e6) || !(fabs(y[index]) < 1e6)) return;
     }
     double area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
@@ -690,7 +690,9 @@ static float reachFor(int viewport) { return viewport > 0 && viewport < 16384 ? 
 
 // How far a corner is inside of one of the six sides of what is seen. To the left and right there is
 // room, as pixels outside are left out anyway.
+static int fromZero;                // as in the Gl that is drawn with
 static float insideOf(const Corner *corner, int side, float reach) {
+    if (side == 4 && fromZero) return corner->place[2];
     float value = corner->place[side >> 1], most = corner->place[3] * (side < 4 ? reach : 1);
     return side & 1 ? most - value : most + value;
 }
@@ -743,7 +745,7 @@ static void drawPoint(Raster *raster, const Corner *corner) {
     const Gl *gl = raster->gl;
     float w = corner->place[3], half = leastOf(corner->size, 1024) / 2;
     if (!(w > 0) || !(half > 0)) return;
-    for (int axis = 0; axis < 3; axis++) if (corner->place[axis] < -w || corner->place[axis] > w) return;
+    for (int axis = 0; axis < 3; axis++) if (corner->place[axis] < (axis == 2 && gl->fromZero ? 0 : -w) || corner->place[axis] > w) return;
     float point[3] = { (corner->place[0] / w + 1) / 2 * (float)gl->viewport[2] + (float)gl->viewport[0], (corner->place[1] / w + 1) / 2 * (float)gl->viewport[3] + (float)gl->viewport[1], half * 2 };
     const Corner *a = flatCorner(raster, 0, corner, -half, -half), *b = flatCorner(raster, 1, corner, half, -half), *c = flatCorner(raster, 2, corner, half, half), *d = flatCorner(raster, 3, corner, -half, half);
     drawTriangle(raster, a, b, c, corner, point);
@@ -875,6 +877,7 @@ static int prepareRaster(Raster *raster, Gl *gl, int *outputs) { // 0: there is 
     const Shader *shader = program->shaders[1];
     memset(raster, 0, sizeof *raster);
     raster->gl = gl;
+    fromZero = gl->fromZero;
     raster->program = program;
     raster->shader = shader;
     raster->registers = program->registers[1];
@@ -948,6 +951,7 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
     Raster own, *raster = &own;
     memset(raster, 0, sizeof *raster);
     raster->gl = gl;
+    fromZero = gl->fromZero;
     raster->program = program;
     raster->inputCount = words;
     loadBlocks(gl, program);

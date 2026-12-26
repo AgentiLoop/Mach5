@@ -81,6 +81,7 @@ typedef struct {
     FacetTarget colors[FACET_COLORS], depth, stencil;
     int32_t viewport[4], area[4];           // area: left, bottom, right, top; nothing is drawn outside of it
     float depthRange[2], offsetFactor, offsetUnits, blendColor[4];
+    uint32_t fromZero;                      // what is seen is as deep as 0 to its w, not -w to w
     uint32_t culls, front, depthFunction, writesDepth, colorMask, blends, offsets, fadesByAlpha;    // culls 0: nothing; depthFunction 0: no test
     uint32_t blendEquation[2], blendFrom[2], blendTo[2];
     uint32_t hasStencil;

@@ -223,8 +223,8 @@ final class RaspberryPiTests: DesktopTestCase {
         sleep(1)
         var settings = try corner(ofSettings: false)
         click(settings.x + 286, settings.y + 56)
-        // 4K is there with one pixel to a point, for more room, and with two, for more detail.
-        for (place, width, height, fineness) in [(10, 1920, 1080, 1), (1, 1024, 768, 1), (14, 3840, 2160, 1), (15, 3840, 2160, 2), (14, 3840, 2160, 1)] {
+        // From 1920 x 1080 on they are there with one pixel to a point, for more room, and with two, for more detail.
+        for (place, width, height, fineness) in [(10, 1920, 1080, 1), (11, 1920, 1080, 2), (1, 1024, 768, 1), (15, 2560, 1440, 2), (18, 3840, 2160, 1), (19, 3840, 2160, 2), (18, 3840, 2160, 1)] {
             settings = try corner(ofSettings: false)
             click(settings.x + 40 + place % 3 * 191, settings.y + 158 + place / 3 * 38)
             size = (width, height)
@@ -242,7 +242,7 @@ final class RaspberryPiTests: DesktopTestCase {
         sleep(2)
         settings = try corner(ofSettings: false)
         click(settings.x + 286, settings.y + 56)
-        click(settings.x + 40 + 15 % 3 * 191, settings.y + 158 + 15 / 3 * 38)
+        click(settings.x + 40 + 19 % 3 * 191, settings.y + 158 + 19 / 3 * 38)
         scale = 2
         sleep(1)
         let question = try corner(ofSettings: true)

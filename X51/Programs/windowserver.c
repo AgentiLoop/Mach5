@@ -1925,18 +1925,18 @@ static void setPointerImage(void) {
 
 static struct { int isActive, width, height, scale; uint32_t deadline; } trial;    // the size to go back to, and when
 
-// Of a size in pixels: the wanted one, or the finest if it does not have that; 0: the display does not have the size.
+// Of a size in pixels: the wanted one, or the usual one if it does not have that; 0: the display does not have the size.
 static int scaleOfSize(int width, int height, int wanted) {
     struct X51DisplaySizes sizes;
     if (x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes) < 0) return 0;
-    int finest = 0;
+    int usual = width >= 2560 && height >= 1600 ? 2 : 1, other = 0;
     for (uint32_t number = 0; number < sizes.count; number++) {
         int scale = (int)sizes.sizes[number].scale;
         if ((int)sizes.sizes[number].width != width || (int)sizes.sizes[number].height != height) continue;
         if (scale == wanted) return scale;
-        if (scale > finest) finest = scale;
+        if (other != usual) other = scale;
     }
-    return finest;
+    return other;
 }
 
 static void loadMainMenuPlace(void) {
@@ -2084,7 +2084,7 @@ static void prepareDisplay(void) {
     if (status < 0) stopWith("display", status);
     loadSystemSettings();
     char size[32], *end;
-    int width = (int)display.width, height = (int)display.height, keptScale = 0;    // of one kept without: the finest
+    int width = (int)display.width, height = (int)display.height, keptScale = 0;    // of one kept without: the usual one
     if (loadSetting("System", "displaySize", size, sizeof size) > 0) {
         int keptWidth = (int)strtol(size, &end, 10), keptHeight = (int)strtol(end, &end, 10);
         keptScale = (int)strtol(end, NULL, 10);
@@ -2125,6 +2125,7 @@ int main(void) {
     snprintf(firstPrograms, sizeof firstPrograms, DESKTOP_PROGRAM_NAME " %.100s", isComingBack ? "" : systemSettings.startPrograms);
     startNextProgram();
 
+    uint32_t lastFrame = 0;         // the last one this waited for
     for (;;) {
         struct X51PollEntry entries[2 + CLIENT_LIMIT] = { { input, X51_POLL_READ, 0 }, { port, X51_POLL_READ, 0 } };
         for (int index = 0; index < CLIENT_LIMIT; index++) entries[2 + index] = (struct X51PollEntry){ clients[index].channel, X51_POLL_READ, 0 };
@@ -2146,6 +2147,7 @@ int main(void) {
         showStale();
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
         for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
-        if (hasNewPicture || isAnimating) x51ControlDisplay(X51DisplayWaitForFrame, 0);   // no more often than the glass is refreshed
+        // No more often than the glass is refreshed; but if that has happened while this was drawn, the next picture is due already.
+        if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
     }
 }

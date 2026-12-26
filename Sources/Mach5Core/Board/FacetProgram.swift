@@ -482,7 +482,7 @@ final class FacetProgram {
         let used = attributes.indices.filter(usesAttribute), key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + (isPoints ? " points" : "")
         if let known = vertexSources[key] { return known }
         var text = ShaderSteps.helpers + linkFields + (isPoints ? "float size [[point_size]];\n" : "") + "};\nstruct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
-        text += "vertex Link go(uint number [[vertex_id]], uint copy [[instance_id]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]]"
+        text += "vertex Link go(uint number [[vertex_id]], uint copy [[instance_id]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]], constant uint &fromZero [[buffer(3)]]"
         for index in used where attributes[index].buffer != 0 { text += ", device const uchar *b\(index) [[buffer(\(index + 4))]]" }
         text += Self.textures(units[0]) + ") {\n" + Self.registers(corner)
         for index in used {
@@ -510,7 +510,7 @@ final class FacetProgram {
         text += corner.body + "Link link;\n"
         func value(_ register: Int32, _ other: String = "0.0f") -> String { register >= 0 ? "F(r\(register))" : other }
         // Rows are kept from the bottom up, and Metal counts them from the top: so it is drawn upside down.
-        text += "float4 place = float4(\(value(shader.place.0)), \(value(shader.place.1)), \(value(shader.place.2)), \(value(shader.place.3)));\nlink.place = float4(place.x, -place.y, (place.z + place.w) * 0.5f, place.w);\n"
+        text += "float4 place = float4(\(value(shader.place.0)), \(value(shader.place.1)), \(value(shader.place.2)), \(value(shader.place.3)));\nlink.place = float4(place.x, -place.y, fromZero ? place.z : (place.z + place.w) * 0.5f, place.w);\n"
         if isPoints { text += "link.size = clamp(\(value(shader.pointSize, "1.0f")), 0.0f, 511.0f);\n" }
         for group in 0..<(isFlat.count + 3) / 4 {
             func number(_ part: Int, _ wanted: Bool) -> Int32 { let index = group * 4 + part; return index < isFlat.count && isFlat[index] == wanted ? Int32(corner.links[index]) : -1 }
