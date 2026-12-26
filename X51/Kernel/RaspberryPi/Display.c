@@ -27,9 +27,10 @@
 #define SMALLEST_WIDTH          1024u       // of what the desktop needs
 #define SMALLEST_HEIGHT         640u
 #define LARGEST_WIDTH           4096u
-#define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail
+#define FINE_WIDTH              2560u       // from here on everything is drawn with twice the detail, unless somebody chooses otherwise
 #define FINE_HEIGHT             1600u
-#define CHOICE_WIDTH            3840u       // and from here on it can be had without that too, for more room
+#define CHOICE_WIDTH            1920u       // and from here on that can be chosen: the desktop still has room with half as many points
+#define CHOICE_HEIGHT           1080u
 #define USUAL_WIDTH             1280u
 #define USUAL_HEIGHT            800u
 #define FRAMES_PER_SECOND       60u
@@ -399,29 +400,28 @@ void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount)
 // MARK: - Start
 
 static void listSize(uint32_t width, uint32_t height) {
-    int isFine = width >= FINE_WIDTH && height >= FINE_HEIGHT;
-    for (uint32_t scale = isFine && width < CHOICE_WIDTH ? 2 : 1; scale <= (isFine ? 2u : 1u); scale++) {
+    for (uint32_t scale = 1; scale <= (width >= CHOICE_WIDTH && height >= CHOICE_HEIGHT ? 2u : 1u); scale++) {
         displaySizes.sizes[displaySizes.count].width = width;
         displaySizes.sizes[displaySizes.count].height = height;
         displaySizes.sizes[displaySizes.count++].scale = scale;
     }
 }
 
-// Every size of these the monitor has room for, and its own, which is shown first.
+// Every size of these, and the monitor's own, which is shown first. The picture is made as large or small as the monitor.
 static void listSizes(uint32_t width, uint32_t height) {
     static const uint16_t usual[][2] = { { 1024, 640 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 },
                                          { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 } };
     enum { UsualCount = sizeof usual / sizeof usual[0] };
-    _Static_assert(UsualCount + 3 <= X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own, and for two that are there twice");
+    _Static_assert(UsualCount + 7 <= X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own, and for five and that one to be there twice");
     int isOwnListed = 0;
     for (uint32_t index = 0; index <= UsualCount; index++) {
         uint32_t nextWidth = index < UsualCount ? usual[index][0] : ~0u, nextHeight = index < UsualCount ? usual[index][1] : ~0u;
         if (!isOwnListed && (width < nextWidth || (width == nextWidth && height <= nextHeight))) {
             listSize(width, height);
-            shownSize = displaySizes.count - 1;
+            shownSize = displaySizes.count - (width >= FINE_WIDTH && height >= FINE_HEIGHT ? 1 : width >= CHOICE_WIDTH && height >= CHOICE_HEIGHT ? 2 : 1);
             isOwnListed = 1;
         }
-        if (index == UsualCount || (nextWidth == width && nextHeight == height) || (!GLASS_CAN_CHANGE && (nextWidth > width || nextHeight > height))) continue;
+        if (index == UsualCount || (nextWidth == width && nextHeight == height)) continue;
         listSize(nextWidth, nextHeight);
     }
 }

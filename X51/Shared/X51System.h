@@ -199,7 +199,7 @@ enum X51DisplayOperation {
     X51DisplayGetInformation = 1,   // X51DisplayInformation
     X51DisplayClaim = 2,            // the caller becomes the one program that runs the display
     X51DisplayShow = 3,             // X51DisplaySurface: what to scan out from the next frame
-    X51DisplayWaitForFrame = 4,     // returns the frame count
+    X51DisplayWaitForFrame = 4,     // returns the frame count. With X51_DISPLAY_SINCE | an earlier count: at once if there was a frame since then
     X51DisplaySetPointerImage = 5,  // X51PointerImage
     X51DisplayMovePointer = 6,      // x << 16 | y
     X51DisplayGetSizes = 7,         // X51DisplaySizes: those the display can have
@@ -208,7 +208,8 @@ enum X51DisplayOperation {
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
 struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height, scale; };   // the display takes that size
-#define X51_DISPLAY_SIZE_LIMIT 18   // the same width and height may be there with each scale
+#define X51_DISPLAY_SIZE_LIMIT 24   // the same width and height may be there with each scale
+#define X51_DISPLAY_SINCE 0x80000000u
 struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height, scale; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
 struct X51PointerImage { uint32_t size, hotSpotX, hotSpotY; uint32_t pixels[64 * 64]; };   // size 32 or 64: that squared pixels
 
