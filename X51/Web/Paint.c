@@ -905,12 +905,15 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
 
 // All of the page that is in one part of the picture.
 // Everything below the first thing whose picture is kept: it stays the same while that moves, but for what is `old` in it.
-static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; CardPicture card; int unsent, unsentEnd, isStill; } behind;     // pixels NULL: there is none; unsent: the first row that is another on Facet; isStill: it was right for this picture already
+static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; CardPicture card; int unsent, unsentEnd, isStill; uint32_t plain; int isUnsure; } behind;     // pixels NULL: there is none; unsent: the first row that is another on Facet; isStill: it was right for this picture already
 static int isAgain;                 // the same page is drawn as before, but for what moves
 
 static int isWithin(Area area, Area other) { return area.left >= other.left && area.top >= other.top && area.right <= other.right && area.bottom <= other.bottom; }
 
 void forgetBehind(void) { if (behind.picture.pixels) freePart(&behind.picture, behind.area); behind.picture.pixels = NULL; forgetCardPicture(&behind.card); }
+
+// The items are in another order, or others. If one color was all there was, that is probably so still.
+void doubtBehind(void) { if (behind.plain) behind.isUnsure = 1; else forgetBehind(); }
 
 void forgetBehindAt(const Node *node, double left, double top, double right, double bottom) {
     if (!behind.picture.pixels || left >= right || top >= bottom) return;
@@ -957,17 +960,34 @@ static void paintGround(const Page *page, double scroll, const Picture *picture,
     paintItems(page, 0, end, 0, 0, scroll, picture);
 }
 
+// The color that is all there is below that item; 0: there is more.
+static uint32_t plainGround(const Page *page, double scroll, const Picture *picture, int end) {
+    Area bounds_ = bounds;
+    uint32_t color = page->background >> 24 == 255 ? page->background : page->background >> 24 ? 0 : 0xFFFFFFFF;
+    if (page->backdrop) return 0;
+    bounds = (Area){ 0, 0, picture->width, picture->height };
+    for (int index = 0; index < end && color; index++) {
+        const Item *item = &page->items[index];
+        if ((item->kind != ItemBox || isDrawn(item->style)) && isSeen(item, scroll, picture)) color = 0;
+    }
+    bounds = bounds_;
+    return color;
+}
+
 #define BEHIND_AROUND 48            // pixels more than are wanted now, as it may move there
 
 // Has what is below that item, the first of what moves, ready for `bounds`. 0: there is no memory for it.
 static int findBehind(const Page *page, const Node *node, int first, double scroll, const Picture *picture) {
     Area bounds_ = bounds, *old = &behind.old;
+    uint32_t plain = plainGround(page, scroll, picture, first);
+    if (behind.isUnsure && plain != behind.plain) forgetBehind();
+    behind.isUnsure = 0;
     if (!behind.picture.pixels || behind.scroll != scroll || behind.node != node || behind.first != first || behind.picture.scale != picture->scale || behind.picture.width != picture->width || behind.picture.height != picture->height || !isWithin(bounds, behind.area)) {
         forgetBehind();
         behind.area = (Area){ bounds.left > BEHIND_AROUND ? bounds.left - BEHIND_AROUND : 0, bounds.top > BEHIND_AROUND ? bounds.top - BEHIND_AROUND : 0, bounds.right + BEHIND_AROUND < picture->width ? bounds.right + BEHIND_AROUND : picture->width, bounds.bottom + BEHIND_AROUND < picture->height ? bounds.bottom + BEHIND_AROUND : picture->height };
         behind.picture = partOf(picture, behind.area);
         if (!behind.picture.pixels) return 0;
-        behind.scroll = scroll; behind.node = node; behind.first = first;
+        behind.scroll = scroll; behind.node = node; behind.first = first; behind.plain = plain;
         *old = behind.area;
     }
     behind.isStill = old->left >= old->right;
@@ -1079,6 +1099,12 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
     behind.unsent = behind.unsentEnd = 0;
     CanvasPlace canvas = { item->node->image, &behind.card, behind.area, clip, all.left, all.top, all.right - all.left, all.bottom - all.top };
     Area straight[2] = { { area.left, area.top, area.right, over }, { area.left, overEnd, area.right, area.bottom } }, aside = { area.left, over, area.right, overEnd };
+    if (over < overEnd && all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom) { // all of it goes to the window at once: what is over it is drawn there
+        if (!showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture)) return 0;
+        bounds = aside;
+        paintItems(page, first + 1, page->count, next, 0, scroll, picture);
+        return 1;
+    }
     Picture part = partOf(picture, aside);
     if (over < overEnd && !part.pixels) return 0;
     int isDone = showCanvasOnCard(&canvas, straight, 2, aside, picture, &part);
@@ -1396,6 +1422,19 @@ Patch paintPatches(const Page *page, double scroll, const Picture *picture, cons
         isAgain = 0;
     }
     return all;
+}
+
+// All of the page anew, where a canvas is that a GPU shows: that need not come here for it. 0: it is to be done like any other page.
+int paintAroundCanvas(const Page *page, double scroll, const Picture *picture) {
+    Area all = { 0, 0, picture->width, picture->height };
+    if (!cardHost || !cardHost->aim || blurReach(page, scroll, picture, all)) return 0;
+    beginKeeping();
+    isAgain = 1;
+    behind.isStill = 1;
+    int isDone = paintCanvas(page, scroll, picture, all);
+    if (!isDone && !behind.isStill) isDone = paintCanvas(page, scroll, picture, all);     // what is behind it is there now
+    isAgain = 0;
+    return isDone;
 }
 
 Scroller scrollerOf(const Page *page, double scroll, double height) {

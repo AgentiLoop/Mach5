@@ -731,7 +731,9 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
         memcpy(texture->plain, pixels, 4);
     }
     if (isWhole) { takeClear(target); texture->hasLost = 0; } else applyClear(target);
-    if (pass.isOpen) endPass(0);        // it may look at it, or make it
+    int isInput = isUsedByPass(command->name) || pass.inputCount > PASS_INPUTS;
+    for (int input = 0; input < pass.inputCount && !isInput; input++) isInput = pass.inputs[input] == command->name;
+    if (pass.isOpen && (isTaken || isInput)) endPass(0);
     if ((!isWhole && !beforeLook(command->name)) || (!isTaken && !beforeChange(command->name))) return 0;
     if (isWhole && texture->levels == 1 && texture->slices == 1) leaveHeld(command->name);
     if (texture->hasLost && !isDepth(texture) && !restoreSamples(texture)) return 0;

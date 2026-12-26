@@ -924,7 +924,7 @@ static void takePicture(const struct X51WebMessage *message) {
     int isPart = !isWhole && !hasMoved && !choices.rows;        // the scroller stays as it is
     if (isPart) shiftPatches();
     for (int index = 0; index < patches.count; index++) if (patches.list[index].right >= width - 2 * SCROLLER_WIDTH) isPart = 0;
-    if (isWhole || choices.rows) paintPage(&page, scroll, &picture);     // white, before there is one
+    if (isWhole || choices.rows) { if (choices.rows || !document || !paintAroundCanvas(&page, scroll, &picture)) paintPage(&page, scroll, &picture); }     // white, before there is one
     else {
         uint32_t start = x51Milliseconds();
         if (!isPart) paintScrolled(&page, drawnScroll, scroll, &picture);

@@ -1179,7 +1179,7 @@ static int compareVeils(const void *left, const void *right) {
 // Puts the items in the order they are drawn, and notes what is seen through as a whole. Again after
 // that is another for some of them.
 void orderItems(Document *document, Page *page) {
-    forgetBehind();
+    doubtBehind();
     if (page->isOrdered) {
         Item *before = malloc((size_t)(page->count + 1) * sizeof *before);
         if (!before) return;
