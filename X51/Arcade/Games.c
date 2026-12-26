@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Arcade.h"
+#include "Archive.h"
 
 #define LARGEST_CHIP (1024 * 1024)
 #define LARGEST_ARCHIVE (32 * 1024 * 1024)
@@ -178,125 +179,6 @@ void readGames(Collection *collection, const char *path) {
     fclose(file);
 }
 
-// MARK: Unpacking
-
-uint32_t checksumOf(uint32_t before, const uint8_t *bytes, size_t byteCount) {
-    static uint32_t table[256];
-    if (!table[1]) for (uint32_t entry = 0; entry < 256; entry++) {
-        uint32_t value = entry;
-        for (int bit = 0; bit < 8; bit++) value = value >> 1 ^ (value & 1 ? 0xEDB88320 : 0);
-        table[entry] = value;
-    }
-    uint32_t sum = ~before;
-    while (byteCount--) sum = sum >> 8 ^ table[(sum ^ *bytes++) & 255];
-    return ~sum;
-}
-
-typedef struct { const uint8_t *next, *end; uint32_t bits; int bitCount, isShort; } BitReader;
-typedef struct { uint16_t counts[16], symbols[288]; } Code;     // how many symbols have each length, and they in order
-
-static uint32_t takeBits(BitReader *reader, int count) {
-    while (reader->bitCount < count) {
-        if (reader->next < reader->end) reader->bits |= (uint32_t)*reader->next++ << reader->bitCount; else reader->isShort = 1;
-        reader->bitCount += 8;
-    }
-    uint32_t value = reader->bits & ((1u << count) - 1);
-    reader->bits >>= count;
-    reader->bitCount -= count;
-    return value;
-}
-
-static void makeCode(Code *code, const uint8_t *lengths, int count) {
-    uint16_t places[16];
-    memset(code, 0, sizeof *code);
-    for (int symbol = 0; symbol < count; symbol++) code->counts[lengths[symbol]]++;
-    code->counts[0] = 0;
-    places[1] = 0;
-    for (int length = 1; length < 15; length++) places[length + 1] = (uint16_t)(places[length] + code->counts[length]);
-    for (int symbol = 0; symbol < count; symbol++) if (lengths[symbol]) code->symbols[places[lengths[symbol]]++] = (uint16_t)symbol;
-}
-
-static int takeSymbol(BitReader *reader, const Code *code) {
-    int value = 0, first = 0, place = 0;
-    for (int length = 1; length < 16 && !reader->isShort; length++) {
-        value |= (int)takeBits(reader, 1);
-        int count = code->counts[length];
-        if (value - first < count) return code->symbols[place + value - first];
-        place += count;
-        first = (first + count) << 1;
-        value <<= 1;
-    }
-    return -1;
-}
-
-static int readCodes(BitReader *reader, Code *letters, Code *distances) {
-    static const uint8_t order[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
-    uint8_t lengths[288 + 32] = { 0 };
-    int letterCount = (int)takeBits(reader, 5) + 257, distanceCount = (int)takeBits(reader, 5) + 1, lengthCount = (int)takeBits(reader, 4) + 4;
-    if (letterCount > 286) return 0;
-    for (int index = 0; index < lengthCount; index++) lengths[order[index]] = (uint8_t)takeBits(reader, 3);
-    makeCode(letters, lengths, 19);
-    memset(lengths, 0, sizeof lengths);
-    for (int index = 0; index < letterCount + distanceCount;) {
-        int symbol = takeSymbol(reader, letters), times = 1;
-        uint8_t length = (uint8_t)symbol;
-        if (symbol < 0) return 0;
-        if (symbol == 16) { if (index == 0) return 0; length = lengths[index - 1]; times = 3 + (int)takeBits(reader, 2); }
-        else if (symbol > 16) { length = 0; times = symbol == 17 ? 3 + (int)takeBits(reader, 3) : 11 + (int)takeBits(reader, 7); }
-        if (index + times > letterCount + distanceCount) return 0;
-        while (times--) lengths[index++] = length;
-    }
-    makeCode(letters, lengths, letterCount);
-    makeCode(distances, lengths + letterCount, distanceCount);
-    return 1;
-}
-
-int unpack(const uint8_t *packed, size_t packedSize, uint8_t *bytes, size_t byteCount) {
-    static const uint16_t lengthBases[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
-    static const uint8_t lengthBits[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
-    BitReader reader = { .next = packed, .end = packed + packedSize };
-    Code letters, distances;
-    size_t count = 0;
-    int isLast = 0;
-    while (!isLast) {
-        isLast = (int)takeBits(&reader, 1);
-        uint32_t kind = takeBits(&reader, 2);
-        if (reader.isShort || kind == 3) return 0;
-        if (kind == 0) {
-            reader.bits = 0; reader.bitCount = 0;
-            if (reader.end - reader.next < 4) return 0;
-            size_t length = (size_t)(reader.next[0] | reader.next[1] << 8);
-            reader.next += 4;
-            if ((size_t)(reader.end - reader.next) < length || byteCount - count < length) return 0;
-            memcpy(bytes + count, reader.next, length);
-            reader.next += length;
-            count += length;
-            continue;
-        }
-        if (kind == 1) {
-            uint8_t lengths[288];
-            for (int symbol = 0; symbol < 288; symbol++) lengths[symbol] = symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8;
-            makeCode(&letters, lengths, 288);
-            memset(lengths, 5, 30);
-            makeCode(&distances, lengths, 30);
-        } else if (!readCodes(&reader, &letters, &distances)) return 0;
-        for (;;) {
-            int symbol = takeSymbol(&reader, &letters);
-            if (symbol < 0 || symbol > 285) return 0;
-            if (symbol == 256) break;
-            if (symbol < 256) { if (count == byteCount) return 0; bytes[count++] = (uint8_t)symbol; continue; }
-            size_t length = lengthBases[symbol - 257] + takeBits(&reader, lengthBits[symbol - 257]);
-            int far = takeSymbol(&reader, &distances);
-            if (far < 0 || far > 29) return 0;
-            int extra = far < 2 ? 0 : far / 2 - 1;
-            size_t distance = (far < 2 ? (size_t)far : (size_t)(2 + far % 2) << extra) + 1 + takeBits(&reader, extra);
-            if (reader.isShort || distance > count || length > byteCount - count) return 0;
-            for (; length; length--, count++) bytes[count] = bytes[count - distance];
-        }
-    }
-    return count == byteCount;
-}
-
 // MARK: Finding files
 
 static uint8_t *readWhole(const char *path, size_t limit, size_t *size) {
@@ -309,8 +191,6 @@ static uint8_t *readWhole(const char *path, size_t limit, size_t *size) {
     *size = bytes ? (size_t)length : 0;
     return bytes;
 }
-
-static uint32_t littleNumber(const uint8_t *bytes, int count) { uint32_t number = 0; while (count--) number = number << 8 | bytes[count]; return number; }
 
 static int endsWith(const char *text, const char *end) { size_t length = strlen(text), endLength = strlen(end); return length > endLength && strcasecmp(text + length - endLength, end) == 0; }
 
@@ -337,49 +217,34 @@ static void addFile(Collection *collection, int place, const char *name, Packing
 
 // What is packed at a place in an archive; NULL if it is not what it should be.
 static uint8_t *takeOut(const uint8_t *bytes, size_t size, const Packing *packing) {
-    if (size < 30 || packing->offset > size - 30) return NULL;
-    const uint8_t *head = bytes + packing->offset;
-    size_t start = packing->offset + 30 + littleNumber(head + 26, 2) + littleNumber(head + 28, 2);
-    if (start > size || packing->packedSize > size - start) return NULL;
+    const Archive archive = { .descriptor = -1, .bytes = bytes, .byteCount = (uint32_t)size };
+    const ArchiveEntry entry = { .size = packing->size, .packedSize = packing->packedSize, .checksum = packing->checksum, .offset = packing->offset, .method = packing->method };
     uint8_t *unpacked = malloc(packing->size);
-    if (!unpacked) return NULL;
-    int isWhole = packing->method ? unpack(bytes + start, packing->packedSize, unpacked, packing->size) : packing->packedSize == packing->size;
-    if (isWhole && !packing->method) memcpy(unpacked, bytes + start, packing->size);
-    if (isWhole && checksumOf(0, unpacked, packing->size) == packing->checksum) return unpacked;
+    if (unpacked && takeIntoMemory(&archive, &entry, unpacked) == ArchiveIsFine) return unpacked;
     free(unpacked);
     return NULL;
 }
 
-// The list of an archive's files is at its end and has their checksums, so only archives in it have to be unpacked.
+// The list of an archive's files has their checksums, so only archives in it have to be unpacked.
 static void lookIntoArchive(Collection *collection, int archive, const uint8_t *bytes, size_t size, int depth) {
-    size_t end = size >= 22 ? size - 22 : 0;
-    while (end && littleNumber(bytes + end, 4) != 0x06054B50) end--;
-    if (!end) { collection->places[archive].isDamaged = 1; return; }
-    size_t place = littleNumber(bytes + end + 16, 4);
-    for (uint32_t left = littleNumber(bytes + end + 10, 2); left; left--) {
-        if (place > size || size - place < 46 || littleNumber(bytes + place, 4) != 0x02014B50) { collection->places[archive].isDamaged = 1; return; }
-        const uint8_t *entry = bytes + place;
-        size_t nameLength = littleNumber(entry + 28, 2);
-        Packing packing = { .method = entry[10], .checksum = littleNumber(entry + 16, 4), .packedSize = littleNumber(entry + 20, 4), .size = littleNumber(entry + 24, 4), .offset = littleNumber(entry + 42, 4) };
-        if (nameLength > size - place - 46) { collection->places[archive].isDamaged = 1; return; }
-        place += 46 + nameLength + littleNumber(entry + 30, 2) + littleNumber(entry + 32, 2);
-        char *name = strndup((const char *)entry + 46, nameLength);
-        if (!name) return;
-        const char *slash = strrchr(name, '/'), *last = slash ? slash + 1 : name;
-        int isInner = endsWith(name, ".zip"), canRead = !(entry[8] & 1) && (packing.method == 0 || packing.method == 8);
-        if (!packing.size || last[0] == '.' || strncmp(name, "__MACOSX/", 9) == 0) {}     // folders, and what a Mac puts beside files
-        else if (!canRead) collection->places[archive].isDamaged = 1;
-        else if (isInner) {
-            int inner = addPlace(collection, archive, name, (Place){ .isArchive = 1, .packing = packing });
-            size_t innerSize = packing.size;
-            uint8_t *unpacked = inner >= 0 && depth < DEEPEST_ARCHIVE && innerSize <= LARGEST_ARCHIVE ? takeOut(bytes, size, &packing) : NULL;
-            if (unpacked) lookIntoArchive(collection, inner, unpacked, innerSize, depth + 1);
-            else if (inner >= 0) collection->places[inner].isDamaged = 1;
-            if (inner >= 0 && collection->places[inner].isDamaged) collection->places[archive].isDamaged = 1;
-            free(unpacked);
-        } else if (packing.size <= LARGEST_CHIP) addFile(collection, archive, name, packing);
-        free(name);
+    Archive opened;
+    int isWhole = openArchiveInMemory(&opened, bytes, size) == ArchiveIsFine;
+    for (int index = 0; index < opened.entryCount; index++) {
+        const ArchiveEntry *entry = &opened.entries[index];
+        const char *slash = strrchr(entry->name, '/'), *last = slash ? slash + 1 : entry->name;
+        if (!entry->size || last[0] == '.' || strncmp(entry->name, "__MACOSX/", 9) == 0) continue;      // folders, and what a Mac puts beside files
+        if (entry->flags & 1 || (entry->method != PackingNone && entry->method != PackingDeflate)) { isWhole = 0; continue; }
+        Packing packing = { .offset = entry->offset, .packedSize = entry->packedSize, .size = entry->size, .checksum = entry->checksum, .method = (uint8_t)entry->method };
+        if (!endsWith(entry->name, ".zip")) { if (packing.size <= LARGEST_CHIP) addFile(collection, archive, entry->name, packing); continue; }
+        int inner = addPlace(collection, archive, entry->name, (Place){ .isArchive = 1, .packing = packing });
+        if (inner < 0) continue;
+        uint8_t *unpacked = depth < DEEPEST_ARCHIVE && packing.size <= LARGEST_ARCHIVE ? takeOut(bytes, size, &packing) : NULL;
+        if (unpacked) lookIntoArchive(collection, inner, unpacked, packing.size, depth + 1); else collection->places[inner].isDamaged = 1;
+        if (collection->places[inner].isDamaged) isWhole = 0;
+        free(unpacked);
     }
+    closeArchive(&opened);
+    if (!isWhole) collection->places[archive].isDamaged = 1;
 }
 
 static void findFilesWithin(Collection *collection, int folder, int depth) {
@@ -400,7 +265,7 @@ static void findFilesWithin(Collection *collection, int folder, int depth) {
         } else {
             uint8_t *bytes = readWhole(path, isArchive ? LARGEST_ARCHIVE : LARGEST_CHIP, &size);
             if (isArchive && place >= 0) { if (bytes) lookIntoArchive(collection, place, bytes, size, 1); else collection->places[place].isDamaged = 1; }
-            else if (bytes && !isArchive) addFile(collection, folder, entry->d_name, (Packing){ .checksum = checksumOf(0, bytes, size), .size = (uint32_t)size });
+            else if (bytes && !isArchive) addFile(collection, folder, entry->d_name, (Packing){ .checksum = archiveChecksum(0, bytes, size), .size = (uint32_t)size });
             free(bytes);
         }
         free(path);

@@ -74,6 +74,18 @@ Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions und
 
 `<GL/gl.h>` is desktop OpenGL, for a space made with `SpaceDesktop`: most of version 2.1, with `glBegin`, matrices, lights, fog and lists, and shaders in GLSL 1.10 to 3.30; `<GL/glu.h>` has a few of the functions beside it. What is missing is said at the top of `gl.h`.
 
+## Archives
+
+`zip` and `unzip` make `.zip` archives and take them apart, and in Files Compress and Expand in the menu File do; opening an archive expands it too. The new file or folder is beside the old one under a name that is free, and nothing is written over. In Arcade the menu Game has both for the folders and archives of its list.
+
+```sh
+zip notes.zip Welcome.txt Letters     # a new archive, or more in an old one; -9 packs harder, -0 not at all
+unzip -l notes.zip                    # what is in it; -t: whether it is all right
+unzip -d Old notes.zip Letters        # some or all of it into a folder; -o also over what is there
+```
+
+Permissions, times and links are kept, X51's attributes are not. There are no passwords, and nothing of 2 GB or more. Whatever the names in an archive say, nothing is put outside of the folder. All of it, `X51/Archive` and the two programs, was written for X51 after the public descriptions of the format (RFC 1951 and PKWARE's APPNOTE); there is no code of any other zip program in it. It is under the same licence as the rest, and programs made with `cc` can use it: `#include <Archive.h>`.
+
 ## Arcade
 
 `Arcade` in the dock plays the games of old arcade boards from the contents of their chips (`X51/Apps/Arcade.c`, the boards in `X51/Arcade`). It is C without anything of one processor in it, and the same program on the Arm64 Mach5 and on the Raspberry Pi 5. There, sound is still to come, so the games are silent.

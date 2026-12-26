@@ -166,6 +166,9 @@ void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
 int launchProgram(const char *path);
 int launchProgramWith(const char *path, const char *argument);     // NULL: none
+// Runs one that works for this program, while its windows go on; one at a time. `ended` gets its result, 0 if all went
+// well, and the end of what it said. 0, or a negated X51Error: X51ErrorBusy while there is one already.
+int runProgram(const char *path, char *const arguments[], void (*ended)(int result, const char *said));
 
 // MARK: Carrying files from window to window
 

@@ -23,8 +23,10 @@ let package = Package(
         .target(name: "QuickJS", path: "X51/Web/QuickJS", exclude: ["LICENSE"], cSettings: [.define("NDEBUG"), .unsafeFlags(["-O2", "-w", "-fwrapv"])]),
         // X51's web engine, likewise for the tests; Main.c is the program around it in X51, GpuCard.c for the Raspberry Pi 5's GPU.
         .target(name: "WebEngine", dependencies: ["QuickJS"], path: "X51/Web", exclude: ["Main.c", "Fetch.c", "Machine.c", "GpuCard.c", "CardHost.c", "QuickJS", "Jit"], cSettings: [.headerSearchPath("../Shared"), .unsafeFlags(["-O2"])]),
+        // X51's .zip archives, for the tests and for Arcade.
+        .target(name: "Archive", path: "X51/Archive", publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
         // X51's arcade boards, for the tests; X51/Apps/Arcade.c is the window around them.
-        .target(name: "Arcade", path: "X51/Arcade", exclude: ["Games"], publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
+        .target(name: "Arcade", dependencies: ["Archive"], path: "X51/Arcade", exclude: ["Games"], publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
         .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Strata"], swiftSettings: releaseSpeedFlags),
         // Web pages for the Porthole: WebKit views in the Mach5's window, or hidden ones.
         .target(name: "Mach5Web", dependencies: ["Mach5Core"], exclude: ["LICENSE-GuestBrowserHost"], swiftSettings: [.swiftLanguageMode(.v5)]),
@@ -34,6 +36,6 @@ let package = Package(
         .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Network", "Mach5Web"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The web engine's shaders, for FacetTests.
         .target(name: "ShaderBridge", dependencies: ["WebEngine"], path: "Tests/ShaderBridge", cSettings: [.headerSearchPath("../../X51/Web")]),
-        .testTarget(name: "Mach5CoreTests", dependencies: ["Arcade", "ShaderBridge", "Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
+        .testTarget(name: "Mach5CoreTests", dependencies: ["Arcade", "Archive", "ShaderBridge", "Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

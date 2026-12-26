@@ -1217,6 +1217,8 @@ static void openFolder(const char *whole);
 static void openLook(const char *path);
 static int openVersions(const char *path);
 static void openFile(const char *path);
+static int isArchive(const char *path);
+static void expandArchive(const char *path);
 
 static void closeView(Window *window) {
     View *view = window->context;
@@ -1318,6 +1320,8 @@ static void openEntry(View *view, const Entry *entry) {
     } else if (strcmp(directory, "/Apps") == 0) {
         int status = launchProgram(path);
         if (status < 0) showFailure(path, status);
+    } else if (entry->kind == X51KindFile && isArchive(path) && !isWithin(directory, LAYERS_PATH)) {
+        expandArchive(path);
     } else {
         openFile(path);
     }
@@ -2065,6 +2069,41 @@ static void openFile(const char *path) {
     if (status < 0) showFailure(path, status);
 }
 
+// MARK: - Archives
+
+// /System/Programs/zip and unzip do it, so that the desktop goes on meanwhile. What comes out is beside what
+// went in, under a name that is free, and is chosen.
+static const char *archiveWork;         // what did not work, if it does not
+
+static void finishArchiveWork(int result, const char *said) {
+    rescanAll();
+    if (result) {
+        const char *reason = strrchr(said, '\n');
+        reason = reason ? reason + 1 : said;
+        if (strncmp(reason, "zip: ", 5) == 0) reason += 5; else if (strncmp(reason, "unzip: ", 7) == 0) reason += 7;
+        showNotice(archiveWork, reason[0] ? reason : "It was stopped.");
+        return;
+    }
+    for (View *view = allViews; view; view = view->next) {
+        char directory[PATH_SIZE], made[PATH_SIZE];
+        directoryPath(view, directory);
+        directoryOf(said, made);
+        Entry *entry = strcmp(directory, made) == 0 ? findEntry(view, nameIn(said)) : NULL;
+        if (entry) { chooseOnly(view, entry); redrawWindow(view->window); }
+    }
+}
+
+static void startArchiveWork(const char *path, char *const arguments[], const char *work) {
+    int status = runProgram(path, arguments, finishArchiveWork);
+    if (status == -X51ErrorBusy) { showNotice("One archive after another", "The last one is still being worked on."); return; }
+    if (status < 0) { showNotice(work, strerror(-status)); return; }
+    archiveWork = work;
+}
+
+static int isArchive(const char *path) { size_t length = strlen(path); return length > 4 && strcasecmp(path + length - 4, ".zip") == 0; }
+
+static void expandArchive(const char *path) { startArchiveWork("/System/Programs/unzip", (char *[]){ "unzip", "-b", "--", (char *)path, NULL }, "It is not expanded"); }
+
 // MARK: - The menu
 
 static View *frontView(void) {
@@ -2290,6 +2329,45 @@ static void bringSelectedBack(MenuItem *item) {
     runTransfer(ChoiceAsk);
 }
 
+static int neverChanges(const View *view) {
+    char directory[PATH_SIZE];
+    directoryPath(view, directory);
+    if (!isWithin(directory, LAYERS_PATH)) return 0;
+    showNotice("A layer never changes", "It is the volume as it was. Take a copy out of it first.");
+    return 1;
+}
+
+static void compressSelected(MenuItem *item) {
+    const View *view = frontView();
+    int count = countSelected(view), length = 3;
+    if (!count) { showNotice("Compress", "Select the files and folders to put into an archive first."); return; }
+    if (neverChanges(view)) return;
+    char **arguments = calloc((size_t)count + 4, sizeof *arguments), path[PATH_SIZE];
+    if (!arguments) return;
+    arguments[0] = "zip"; arguments[1] = "-b"; arguments[2] = "--";
+    for (int index = 0; index < view->count; index++) {
+        if (!view->entries[index].isSelected || view->entries[index].isBasket) continue;
+        entryPath(view, &view->entries[index], path);
+        if ((arguments[length] = strdup(path))) length++;
+    }
+    startArchiveWork("/System/Programs/zip", arguments, "It is not compressed");
+    while (length > 3) free(arguments[--length]);
+    free(arguments);
+}
+
+static void expandSelected(MenuItem *item) {
+    const View *view = frontView();
+    char path[PATH_SIZE];
+    for (int index = 0; index < view->count; index++) {
+        if (!view->entries[index].isSelected || view->entries[index].kind != X51KindFile || !isArchive(view->entries[index].name)) continue;
+        if (neverChanges(view)) return;
+        entryPath(view, &view->entries[index], path);
+        expandArchive(path);
+        return;
+    }
+    showNotice("Expand", "Select a .zip archive first. Opening one expands it too.");
+}
+
 static void prepareMenu(void) {
     static const char *const places[] = { "Home", "Volume", "Programs", "Layers", "Basket" };
     Menu *menu = createMainMenu("Files", "The desktop and its folders.");
@@ -2304,6 +2382,8 @@ static void prepareMenu(void) {
     addMenuItem(file, "Put Back", 0, putBack);
     addMenuItem(file, "Empty Basket", 0, emptyBasket);
     addMenuItem(file, "Close", 'w', closeFront);
+    addMenuItem(file, "Compress", 'k', compressSelected);
+    addMenuItem(file, "Expand", 0, expandSelected);
     addMenuItem(edit, "Copy", 'c', copySelected);
     addMenuItem(edit, "Paste", 'v', pasteCopied);
     addMenuItem(edit, "Select All", 'a', selectAll);

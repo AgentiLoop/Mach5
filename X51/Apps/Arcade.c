@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "Arcade.h"
+#include "Archive.h"
 #include "Toolkit.h"
 
 #define SYSTEM_FOLDER "/System/Arcade"
@@ -40,7 +41,7 @@ static int rowCount, rowCapacity, chosenRow, topRow;
 static uint8_t *openPlaces;     // for each place whether what is in it is shown
 static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;     // of each of them
-static MenuItem *screenItem, *startItem, *pauseItem, *soundItem, *listItem, *resetItem, *coinItem;
+static MenuItem *screenItem, *startItem, *pauseItem, *soundItem, *listItem, *resetItem, *coinItem, *expandItem, *compressItem;
 
 static Board *board;            // NULL while the list is shown
 static Game *game;
@@ -154,6 +155,18 @@ static void openPlace(int row, int opens) {
     makeRows(0);
 }
 
+// The folder or archive that is chosen, or that the chosen game is listed under; -1: none.
+static int chosenPlace(void) { return chosenRow < rowCount && rows[chosenRow].kind != RowUnknown ? rows[chosenRow].place : -1; }
+static int canExpand(void) { int place = chosenPlace(); return !board && place >= 0 && collection.places[place].isArchive && !collection.places[collection.places[place].parent].isArchive; }
+static int canCompress(void) { int place = chosenPlace(); return !board && place >= 0 && !collection.places[place].isArchive && collection.places[place].parent >= 0; }
+static void showPlaceItems(void) {
+    int expands = canExpand(), compresses = canCompress();
+    if (expandItem->isDisabled == !expands && compressItem->isDisabled == !compresses) return;
+    expandItem->isDisabled = !expands;
+    compressItem->isDisabled = !compresses;
+    redrawMenu(expandItem->menu);
+}
+
 static Game *chosenGame(void) { return chosenRow < rowCount && rows[chosenRow].kind == RowGame ? rows[chosenRow].game : NULL; }
 
 // A game's switches are kept as a digit for each.
@@ -181,6 +194,7 @@ static void showItems(void) {
     pauseItem->isDisabled = resetItem->isDisabled = coinItem->isDisabled = listItem->isDisabled = !board;
     pauseItem->isChecked = isPaused;
     screenItem->isChecked = window != home;
+    showPlaceItems();
     redrawMenu(pauseItem->menu);
     playButton->page = board || !chosenGame();      // of a page that is never shown
     isNewScene = 1;
@@ -216,8 +230,11 @@ static void leaveScreen(void) {
 
 static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
 
+static int hasNewPlaces;            // the list is not of now: looked at again once no game is played
+static void lookAgain(MenuItem *item);
 static void leaveGame(void) {
     if (!board) return;
+    if (hasNewPlaces) lookAgain(NULL);
     closeBoard(board);
     board = NULL;
     game = NULL;
@@ -345,6 +362,7 @@ static void chooseRow(int row) {
     if (chosenRow < topRow) topRow = chosenRow;
     if (chosenRow >= topRow + visibleRows()) topRow = chosenRow - visibleRows() + 1;
     playButton->page = !chosenGame();
+    showPlaceItems();
     redrawWindow(window);
 }
 
@@ -604,6 +622,25 @@ static void switchStart(MenuItem *item) {
 // Begins anew as a program, which forgets everything there was.
 static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); }
 
+static void finishArchiveWork(int result, const char *said) {
+    if (result) {
+        const char *reason = strrchr(said, '\n');
+        showNotice("That did not work", reason ? reason + 1 : said[0] ? said : "It was stopped.");
+    } else if (board) hasNewPlaces = 1;
+    else lookAgain(NULL);
+}
+
+// By the same programs as in Files. What comes out is beside what went in; of the system's folder, which nobody may
+// change, it is in /Home/Arcade.
+static void workOnPlace(const char *path, const char *name) {
+    char *place = collection.places[chosenPlace()].path;
+    int isSystems = strncmp(place, SYSTEM_FOLDER "/", sizeof SYSTEM_FOLDER) == 0;
+    int status = runProgram(path, isSystems ? (char *[]){ (char *)name, "-b", "-d", OWN_FOLDER, "--", place, NULL } : (char *[]){ (char *)name, "-b", "--", place, NULL }, finishArchiveWork);
+    if (status < 0) showNotice("That did not work", status == -X51ErrorBusy ? "The last one is still being worked on." : strerror(-status));
+}
+static void expandPlace(MenuItem *item) { if (canExpand()) workOnPlace("/System/Programs/unzip", "unzip"); }
+static void compressPlace(MenuItem *item) { if (canCompress()) workOnPlace("/System/Programs/zip", "zip"); }
+
 // MARK: On the console
 
 static int listGames(void) {
@@ -636,7 +673,7 @@ static int checkGame(const char *name, int pictures) {
     uint32_t sum = 0;
     for (int pixel = 0; pixel < opened->kind->width * opened->kind->height; pixel++) {
         uint8_t bytes[3] = { (uint8_t)(opened->picture[pixel] >> 16), (uint8_t)(opened->picture[pixel] >> 8), (uint8_t)opened->picture[pixel] };
-        sum = checksumOf(sum, bytes, 3);
+        sum = archiveChecksum(sum, bytes, 3);
     }
     printf("%s: picture %d is %08x, %d microseconds each\n", name, pictures, (unsigned)sum, pictures ? microseconds / pictures : 0);
     closeBoard(opened);
@@ -683,6 +720,8 @@ int main(int count, char **arguments) {
     startItem->isChecked = loadSetting("Arcade", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
     soundItem = addMenuItem(view, "Sound", 's', switchSound);
     soundItem->isChecked = loadSetting("Arcade", "Sound", setting, sizeof setting) < 0 || setting[0] == 'y';
+    expandItem = addMenuItem(view, "Expand Zip", 0, expandPlace);
+    compressItem = addMenuItem(view, "Compress Folder", 0, compressPlace);
     listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Quit", 'q', quitProgram);

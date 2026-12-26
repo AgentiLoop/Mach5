@@ -533,6 +533,53 @@ int textForKey(uint32_t usage, uint32_t modifiers, char text[8]) {
 
 int launchProgram(const char *path) { return launchProgramWith(path, NULL); }
 
+static struct { int process, output, length; char said[1024]; void (*ended)(int result, const char *said); } worker;
+
+static void hearWorker(int descriptor) {
+    char part[256];
+    ssize_t count = read(descriptor, part, sizeof part);
+    if (count > 0) { // of much only the end is kept
+        int over = worker.length + (int)count - (int)sizeof worker.said + 1;
+        if (over > 0) { memmove(worker.said, worker.said + over, (size_t)(worker.length - over)); worker.length -= over; }
+        memcpy(worker.said + worker.length, part, (size_t)count);
+        worker.length += (int)count;
+        return;
+    }
+    int status = 0;
+    watchDescriptor(descriptor, NULL);
+    close(descriptor);
+    waitpid(worker.process, &status, 0);
+    while (worker.length && worker.said[worker.length - 1] == '\n') worker.length--;
+    worker.said[worker.length] = 0;
+    worker.process = 0;             // it may start the next
+    worker.ended(WIFEXITED(status) ? WEXITSTATUS(status) : -1, worker.said);
+}
+
+int runProgram(const char *path, char *const arguments[], void (*ended)(int result, const char *said)) {
+    int output[2];
+    if (worker.process) return -X51ErrorBusy;
+    if (pipe(output) < 0) return -errno;
+    int process = fork();
+    if (process == 0) {
+        dup2(output[1], 1);
+        dup2(output[1], 2);
+        close(output[0]);
+        close(output[1]);
+        setpgid(0, 0);
+        signal(SIGPIPE, SIG_DFL);
+        execve(path, arguments, environ);
+        perror(path);
+        _exit(127);
+    }
+    close(output[1]);
+    if (process < 0) { close(output[0]); return -errno; }
+    worker.process = process;
+    worker.length = 0;
+    worker.ended = ended;
+    watchDescriptor(output[0], hearWorker);
+    return 0;
+}
+
 int launchProgramWith(const char *path, const char *argument) {
     const char *slash = strrchr(path, '/');
     int process = fork();

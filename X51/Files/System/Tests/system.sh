@@ -131,6 +131,34 @@ check "versions forgotten" "1" "$(versions show note 2> /dev/null; echo $?)"
 cd /
 rm -r /Home/versiontest /Versions/Home/versiontest
 
+# Archives
+mkdir -p zips/in/deep zips/out && cd zips
+seq 5000 > in/numbers
+echo short > in/deep/short
+touch in/empty
+ln -s deep/short in/link
+chmod 750 in/deep/short
+zip -q made.zip in
+check "archive is right" "6 of 6 are right" "$(unzip -t made.zip)"
+unzip -q -d out made.zip
+check "taken out again" "same short short" "$(cmp in/numbers out/in/numbers && echo same) $(cat out/in/deep/short) $(cat out/in/link)"
+check "permissions and links kept" "$(ls -l in/deep; ls -l in | grep link)" "$(ls -l out/in/deep; ls -l out/in | grep link)"
+check "it is smaller" "yes" "$([ $(wc -c < made.zip | trimmed) -lt 14000 ] && echo yes)"
+echo mine > out/in/deep/short
+unzip -q -d out made.zip in/deep 2> /dev/null
+check "nothing is written over" "1 mine" "$? $(cat out/in/deep/short)"
+unzip -q -o -d out made.zip in/deep
+check "unless it is said" "0 short" "$? $(cat out/in/deep/short)"
+echo longer now > in/deep/short
+zip -q made.zip in/deep/short
+check "a file replaced in it" "6 of 6 are right, longer now" "$(unzip -t made.zip), $(rm -r out; unzip -q -d out made.zip; cat out/in/deep/short)"
+check "beside it under a free name" "./in 2.zip ./in 3.zip ./in 2" "$(touch in.zip; echo $(zip -b in; zip -b in; unzip -b 'in 2.zip'))"
+cp in/numbers wrong.zip
+check "no archive" "unzip: wrong.zip: it is no zip archive" "$(unzip wrong.zip 2>&1)"
+check "a folder and its own archive" "5 in all" "$(cd in; zip -q self.zip .; zip -q self.zip .; unzip -l self.zip | tail -n 1 | (read size packed rest; echo $rest); rm self.zip)"
+check "nothing left over" "" "$(ls -a | grep unfinished)"
+cd ..
+
 rm -rf $work
 check "volume sound" "0 damaged blocks, 0 wrong name counts, 0 bad directory entries" "$(verify | tail -n 1)"
 echo "$passed passed, $failed failed"

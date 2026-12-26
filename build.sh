@@ -36,7 +36,7 @@ for processor in PowerPC Arm64; do
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Arcade,Compiler,Drivers,Web,Space} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,Compiler,Drivers,Web,Space} $root/System/Sources/
         find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
         cp -R $build/Drivers $root/System/
     else

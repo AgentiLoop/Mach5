@@ -174,8 +174,4 @@ void setPorts(Board *board, const Game *game, uint32_t held);
 void sizeOnMonitor(const Game *game, int *width, int *height);
 void readMonitorRow(const Board *board, const Game *game, int row, uint32_t *pixels);
 
-uint32_t checksumOf(uint32_t before, const uint8_t *bytes, size_t byteCount);   // CRC-32; `before`: 0 to begin
-// Deflate, as in .zip archives; whether it gave exactly that many bytes.
-int unpack(const uint8_t *packed, size_t packedSize, uint8_t *bytes, size_t byteCount);
-
 #endif

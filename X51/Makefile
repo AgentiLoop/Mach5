@@ -32,15 +32,15 @@ BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o
 BOARD_FOLDER := RaspberryPi
 endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
-COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include
+COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include -IArchive
 KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
+HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Archive/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
-LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c))
+LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c)) $(patsubst Archive/%.c,$(BUILD)/Archive/%.o,$(wildcard Archive/*.c))
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 # Drawing in space for programs (Space/include): the parts of the web pages' WebGL in one object, of which only the functions
 # in those headers can be seen, so that no program's own names are in the way.
@@ -217,6 +217,9 @@ $(BUILD)/Toolkit/%.o: Toolkit/%.c $(HEADERS)
 $(BUILD)/Programs/%.o: Programs/%.c $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Archive/%.o: Archive/%.c $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 $(BUILD)/Library/%.o: Library/%.S $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) -IShared -c $< -o $@
@@ -234,7 +237,7 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Toolkit/*.h Space/include/ $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
 $(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)

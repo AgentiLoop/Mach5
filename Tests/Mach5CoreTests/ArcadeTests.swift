@@ -1,5 +1,6 @@
 import XCTest
 import Arcade
+import Archive
 @testable import Mach5Core
 
 /// Arcade's boards on this Mac, and its window in X51. The game is one made for these tests, so
@@ -37,7 +38,7 @@ final class ArcadeTests: DesktopTestCase {
         var text = "controls lamp\nidle 0 ff\nhold 0 04 right\nhold 0 08 down\nswitch 2 03 01 Oil\nis 01 Full\nis 02 Half\ngame lamp 2026 pacman 90 none lamp Lamp\nby Nobody\n"
         for (index, chip) in chips.enumerated() {
             try Data(chip.1).write(to: folder.appendingPathComponent("a\(index)"))
-            text += "chip \(chip.0) 0 \(String(chip.1.count, radix: 16)) \(String(checksumOf(0, chip.1, chip.1.count), radix: 16)) lamp.\(index)\n"
+            text += "chip \(chip.0) 0 \(String(chip.1.count, radix: 16)) \(String(archiveChecksum(0, chip.1, chip.1.count), radix: 16)) lamp.\(index)\n"
         }
         try Data("nobody's".utf8).write(to: folder.appendingPathComponent("a9"))
         try Data(text.utf8).write(to: games.appendingPathComponent("Games"))
@@ -89,9 +90,9 @@ final class ArcadeTests: DesktopTestCase {
             for _ in 0..<10 {
                 runProcessor(processor, 10000)
                 processor.pointee.hasUrgentInterrupt = 1
-                withUnsafeBytes(of: processor.pointee.registers) { sum = checksumOf(sum, $0.bindMemory(to: UInt8.self).baseAddress, 8) }
+                withUnsafeBytes(of: processor.pointee.registers) { sum = archiveChecksum(sum, $0.bindMemory(to: UInt8.self).baseAddress, 8) }
             }
-            sum = checksumOf(sum, memory, 0x10000)
+            sum = archiveChecksum(sum, memory, 0x10000)
         }
         XCTAssertEqual(String(sum, radix: 16), "b0acb6e2")
     }
@@ -166,7 +167,7 @@ final class ArcadeTests: DesktopTestCase {
         try Data(wave).write(to: folder.appendingPathComponent("b3"))
         var text = try String(contentsOf: games, encoding: .utf8)
         let lamp = text.components(separatedBy: "\n").filter { $0.hasPrefix("chip") && !$0.hasPrefix("chip sound") }
-        text += "game torch 2026 pacman 90 none lamp Torch\n" + (lamp + ["chip sound 0 100 \(String(checksumOf(0, wave, wave.count), radix: 16)) torch.3"]).joined(separator: "\n") + "\n"
+        text += "game torch 2026 pacman 90 none lamp Torch\n" + (lamp + ["chip sound 0 100 \(String(archiveChecksum(0, wave, wave.count), radix: 16)) torch.3"]).joined(separator: "\n") + "\n"
         try Data(text.utf8).write(to: games)
         try pack(["a0", "a1", "a2", "a3"], into: shelf.appendingPathComponent("lamp.zip"))
         try pack(["b3"], into: shelf.appendingPathComponent("torch.zip"))
