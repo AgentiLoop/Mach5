@@ -7,6 +7,7 @@
 // The class is src/sh4.js of github.com/AgentiLoop/CrazyTaxi, which was checked against the SH-4 simulator of crazy-taxi-decomp by
 // Francesc Montserrat (github.com/consolesplayingconsoles/crazy-taxi-decomp). This was compared with that simulator, too
 // (port/runtime/sh4.c there), but has no code of it; where the two differ, it does what the class does.
+// He gave us his permission to use his work, which was made with github.com/consolesplayingconsoles/dc-decomp-kickoff. Thank you.
 
 #pragma STDC FP_CONTRACT OFF
 
