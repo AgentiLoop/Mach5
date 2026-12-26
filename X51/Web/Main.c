@@ -1804,7 +1804,7 @@ static void beginScripts(void) {
     if (!runsScripts || !hasScripts(document)) return;
     struct X51SystemInformation system;
     ScriptHost host = {
-        .machine = machineForScripts(), .memory = 48u << 20, .patience = together < TOGETHER ? 30000 : 10000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
+        .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .isSlow = together < TOGETHER
     };

@@ -11,6 +11,7 @@
 #include "../Library/Cryptography.h"
 
 #define KEPT "/Home/.desktop/Wireless"
+#define USUAL "/System/Wireless"
 #define PATIENCE_SECONDS 45
 #define DESKTOP_USER 100        // as in init.c
 
@@ -106,6 +107,23 @@ static int keep(const struct X51RadioNetwork *network) {
     return isWritten && rename(KEPT ".new", KEPT) == 0 ? 0 : -1;
 }
 
+// The one the card was made with (card.sh): its name and its password, a line each. For when none was kept.
+static int startUsual(void) {
+    struct X51RadioNetwork network;
+    char text[sizeof network.name + sizeof network.password + 2];
+    int file = open(USUAL, O_RDONLY), length = file < 0 ? 0 : (int)read(file, text, sizeof text - 1);
+    if (file >= 0) close(file);
+    if (length <= 0) return 0;
+    text[length] = 0;
+    char *password = strchr(text, '\n');
+    if (!password) return 1;
+    *password++ = 0;
+    password[strcspn(password, "\n")] = 0;
+    memset(&network, 0, sizeof network);
+    if (strlcpy(network.name, text, sizeof network.name) >= sizeof network.name || strlcpy(network.password, password, sizeof network.password) >= sizeof network.password) return 1;
+    return x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)&network) < 0;
+}
+
 // Joins the one that was kept, and does not wait for it.
 static int start(void) {
     KeptNetwork kept;
@@ -114,12 +132,12 @@ static int start(void) {
     if (readRadio(&radio) < 0 || radio.isRemembered) return 0;
     int file = open(KEPT, O_RDONLY), length = file < 0 ? -1 : (int)read(file, &kept, sizeof kept);
     if (file >= 0) close(file);
-    if (length < 0) return 0;
+    if (length < 0) return startUsual();
     makeKey(key);
     if (length != (int)sizeof kept || memcmp(kept.mark, keptMark, sizeof kept.mark) != 0
         || !unseal(key, kept.nonce, kept.mark, sizeof kept.mark, (uint8_t *)&kept.network, sizeof kept.network, kept.tag)) {
         fprintf(stderr, "wifi: the network that was kept is another computer's; join it again\n");
-        return 1;
+        return startUsual();
     }
     return x51ControlNetwork(X51NetworkJoinRadio, (uintptr_t)&kept.network) < 0;
 }
