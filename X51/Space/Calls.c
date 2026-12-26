@@ -1186,7 +1186,7 @@ void glReadBuffer(GLenum buffer) {
     gl->read->reads = buffer == GL_NONE ? -1 : (int)(buffer - GL_COLOR_ATTACHMENT0);
 }
 void glBlitFramebuffer(GLint fromLeft, GLint fromBottom, GLint fromRight, GLint fromTop, GLint left, GLint bottom, GLint right, GLint top, GLbitfield mask, GLenum filter) { SELF(); blitGl(gl, (int[]){ fromLeft, fromBottom, fromRight, fromTop }, (int[]){ left, bottom, right, top }, (int)mask, filter == GL_LINEAR); }
-void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachments) { (void)target; (void)count; (void)attachments; }
+void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachments) { SELF(); for (GLsizei index = 0; index < count; index++) invalidateGl(gl, (int)target, (int)attachments[index]); }
 void glInvalidateSubFramebuffer(GLenum target, GLsizei count, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height) { (void)target; (void)count; (void)attachments; (void)x; (void)y; (void)width; (void)height; }
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) {
     SELF();

@@ -267,6 +267,7 @@ static Clear clears[CLEARS];            // those that are done when a pass begin
 static int clearCount;
 
 static struct {
+    int drops;                          // which of the targets need not be kept, the lowest bit is the first color's
     int isOpen, number, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
     Targets targets;
     Clear clears[FACET_COLORS + 1];     // what of them is cleared, instead of loaded
@@ -331,7 +332,7 @@ static uint32_t clearWord(const Texture *texture, const uint32_t color[4], int w
 
 static struct { const Texture *texture; Target target; int from; } joined;       // where one of the pass's colors goes too, all samples of a pixel together; texture NULL: nowhere
 static const Texture *unwanted;         // whose colors and depths nobody wants after this pass, but what goes to `joined`; or NULL
-static struct { uint32_t address, rowBytes, aim, aimBytes; int isWindow; } pictureGoes;       // isWindow: with alpha in the first byte, and it is all that is kept
+static struct { uint32_t address, rowBytes, aim, aimBytes; int isWindow, height; } pictureGoes;       // height: of a canvas that goes to a window as it is, turned over; or 0       // isWindow: with alpha in the first byte, and it is all that is kept
 
 // Runs the pass. If a picture is wanted, the first color also goes where pictureGoes says, as words 0xAARRGGBB, the lowest row first.
 static int endPass(int isPictureWanted) {
@@ -364,7 +365,7 @@ static int endPass(int isPictureWanted) {
     }
     for (int which = 0; which < pass.colorCount; which++) {
         const Texture *texture = textureOf(pass.targets.colors[which].name);
-        if (!texture || (isPictureWanted && pictureGoes.isWindow) || (texture == unwanted && texture->samples > 1)) continue;
+        if (!texture || pass.drops >> which & 1 || (isPictureWanted && pictureGoes.isWindow && !pictureGoes.height) || (texture == unwanted && texture->samples > 1)) continue;
         moveTile(StoreTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
         hasStores = 1;
     }
@@ -373,7 +374,7 @@ static int endPass(int isPictureWanted) {
         bits(10, 2, 1);
         joined.texture = NULL;
     }
-    if (depth && !unwanted) {
+    if (depth && !unwanted && !(pass.drops >> FACET_COLORS & 1)) {
         moveTile(StoreTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
         if (depth->format == FacetDepthStencil) moveTile(StoreTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44);
         hasStores = 1;
@@ -385,6 +386,7 @@ static int endPass(int isPictureWanted) {
         bits(19, 1, (uint32_t)pictureGoes.isWindow);
         bits(20, 1, 1);                     // blue where red was
         bits(28, 20, pictureGoes.rowBytes);
+        if (pictureGoes.height) { bits(7, 1, 1); bits(48, 16, (uint32_t)pictureGoes.height); }        // the lowest row comes first there
         bits(64, 32, pictureGoes.address);
         hasStores = 1;
     }
@@ -443,9 +445,9 @@ static int endPass(int isPictureWanted) {
     if (!isDone) hasFailed = 1;
     for (int which = 0; which < pass.colorCount; which++) {
         Texture *texture = textureOf(pass.targets.colors[which].name);
-        if (texture) { texture->isJoined = 0; texture->hasLost = texture == unwanted && texture->samples > 1; }
+        if (texture) { texture->isJoined = 0; texture->hasLost = (texture == unwanted && texture->samples > 1) || pass.drops >> which & 1; }
     }
-    if (pass.targets.depth.name && textureOf(pass.targets.depth.name)) textureOf(pass.targets.depth.name)->hasLost = unwanted != NULL;
+    if (pass.targets.depth.name && textureOf(pass.targets.depth.name)) textureOf(pass.targets.depth.name)->hasLost = unwanted != NULL || pass.drops >> FACET_COLORS & 1;
     unwanted = NULL;
     pass.isOpen = 0;
     sortEnd = 0;
@@ -465,13 +467,13 @@ static int restoreSamples(Texture *texture);
 
 #define LISTS_ROOM (64u << 10)          // for what endPass adds
 static int beginPass(const Targets *targets) {
-    if (pass.isOpen && memcmp(&pass.targets, targets, sizeof *targets) == 0) return 1;
+    if (pass.isOpen && !joined.texture && memcmp(&pass.targets, targets, sizeof *targets) == 0) { pass.drops = 0; return 1; }
     if (!endPass(0)) return 0;
     for (int which = 0; which < FACET_COLORS; which++) {
         Texture *texture = textureOf(targets->colors[which].name);
         int isCleared = isRestoring;
         for (int index = 0; index < clearCount; index++) isCleared |= isSame(clears[index].target, targets->colors[which]);
-        if (texture && texture->hasLost && !isCleared && !restoreSamples(texture)) return 0;
+        if (texture && texture->hasLost && texture->joined.address && !isCleared && !restoreSamples(texture)) return 0;
     }
     int number = pass.number + 1;
     memset(&pass, 0, sizeof pass);
@@ -516,6 +518,7 @@ static void applyClears(uint32_t name) { for (int index = 0; index < clearCount;
 
 static int isUsedByPass(uint32_t name) {
     if (!pass.isOpen || !name) return 0;
+    if (joined.texture && joined.texture->name == name) return 1;
     for (int which = 0; which < FACET_COLORS; which++) if (pass.targets.colors[which].name == name) return 1;
     return pass.targets.depth.name == name;
 }
@@ -622,10 +625,10 @@ static int takePicture(const FacetPictureCommand *command, uint8_t *bytes, uint3
         Target target = { command->name, 0, 0 };
         uint32_t bytesWanted = row * (command->height + ROWS_BEHIND);
         if (pictureBlock.byteCount < bytesWanted) { endPass(0); if (!growBlock(&pictureBlock, bytesWanted)) return 0; }
-        if (!pass.isOpen || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
+        if (!pass.isOpen || joined.texture || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
         if (texture->samples > 1 && !joinCanvas(texture)) return 0;
         if (command->isLast) unwanted = texture;
-        pictureGoes.address = pictureBlock.address; pictureGoes.rowBytes = row; pictureGoes.aim = pictureGoes.aimBytes = 0; pictureGoes.isWindow = 0;
+        pictureGoes.address = pictureBlock.address; pictureGoes.rowBytes = row; pictureGoes.aim = pictureGoes.aimBytes = 0; pictureGoes.isWindow = pictureGoes.height = 0;
         if (!endPass(1)) return 0;
         texture->isJoined = texture->samples > 1;
     }
@@ -1281,6 +1284,18 @@ static Program *showingProgram(void) {
     return made = program;
 }
 
+// The next picture goes to the program's own memory from there on.
+static void aimAt(const uint8_t *first, uint32_t rowBytes, uint32_t byteCount, int height) {
+    for (uint32_t byte = 0; byte < byteCount; byte += GPU_PAGE) (void)*(const volatile uint8_t *)(first + byte);      // so that all of its pages are there
+    (void)*(const volatile uint8_t *)(first + byteCount - 1);
+    pictureGoes.rowBytes = rowBytes;
+    pictureGoes.isWindow = 1;
+    pictureGoes.height = height;
+    pictureGoes.aim = (uint32_t)(uintptr_t)first;
+    pictureGoes.aimBytes = byteCount;
+    pictureGoes.address = GPU_AIM + pictureGoes.aim % GPU_PAGE;
+}
+
 static int showCanvas(const FacetCanvasCommand *command) {
     Texture *canvas = textureOf(command->name), *ground = textureOf(command->ground);
     Program *program = showingProgram();
@@ -1295,14 +1310,21 @@ static int showCanvas(const FacetCanvasCommand *command) {
     if (command->isAim ? !ownHost->aim || command->place > ownHost->aimBytes || byteCount > ownHost->aimBytes - command->place : !isInWork((int32_t)command->place, byteCount, FACET_LONGEST_WORK)) return 0;
     applyClears(command->name);
     applyClears(command->ground);
+    Target target = { command->name, 0, 0 };
+    int isDrawn = pass.isOpen && !joined.texture && isSame(pass.targets.colors[0], target);
+    int isStraight = command->isAim && hidesGround && !command->canvasPlace[0] && !command->canvasPlace[1] && (int)command->width == canvas->width && (int)command->height == canvas->height;       // then the tiles go to the window as they are
     if (canvas->samples > 1 && !canvas->isJoined) {
-        Target target = { command->name, 0, 0 };
-        if (!pass.isOpen || !isSame(pass.targets.colors[0], target)) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
+        if (!isDrawn) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
         if (!joinCanvas(canvas)) return 0;
         if (command->isLast) unwanted = canvas;
-        if (!endPass(0)) return 0;
+        if (isStraight) aimAt(ownHost->aim + command->place, rowBytes, byteCount, canvas->height);
+        if (!endPass(isStraight)) return 0;
         canvas->isJoined = 1;
-    } else if (pass.isOpen && command->isLast && isSame(pass.targets.colors[0], (Target){ command->name, 0, 0 })) unwanted = canvas;
+        if (isStraight) return 1;
+    } else if (isDrawn) {
+        if (command->isLast) unwanted = canvas;
+        if (isStraight) { aimAt(ownHost->aim + command->place, rowBytes, byteCount, canvas->height); return endPass(1); }
+    }
     if (!endPass(0)) return 0;
 
     Texture **shown = &ownTextures[ShownTexture];       // only its size matters: what is drawn goes from the tiles to the window
@@ -1354,20 +1376,9 @@ static int showCanvas(const FacetCanvasCommand *command) {
     free(numbers[1]);
     if (!isDone) { pass.isOpen = 0; sortEnd = 0; dataEnd = SORT_ROOM; return 0; }
 
-    pictureGoes.rowBytes = rowBytes;
-    pictureGoes.isWindow = 1;
-    pictureGoes.aim = pictureGoes.aimBytes = 0;
-    if (command->isAim) {
-        const uint8_t *first = ownHost->aim + command->place;
-        for (uint32_t byte = 0; byte < byteCount; byte += GPU_PAGE) (void)*(const volatile uint8_t *)(first + byte);      // so that all of its pages are there
-        (void)*(const volatile uint8_t *)(first + byteCount - 1);
-        pictureGoes.aim = (uint32_t)(uintptr_t)first;
-        pictureGoes.aimBytes = byteCount;
-        pictureGoes.address = GPU_AIM + pictureGoes.aim % GPU_PAGE;
-        return endPass(1);
-    }
+    if (command->isAim) { aimAt(ownHost->aim + command->place, rowBytes, byteCount, 0); return endPass(1); }
     if (!growBlock(&pictureBlock, byteCount)) return 0;
-    pictureGoes.address = pictureBlock.address;
+    pictureGoes.address = pictureBlock.address; pictureGoes.rowBytes = rowBytes; pictureGoes.aim = pictureGoes.aimBytes = 0; pictureGoes.isWindow = 1; pictureGoes.height = 0;
     return endPass(1) && takeMemory(pictureBlock.address, work + command->place, byteCount);
 }
 
@@ -1408,18 +1419,31 @@ static int copyPicture(const FacetCopyCommand *command) {
     if (isAll && command->how == FacetNearest && source->samples > 1 && aim->samples == 1 && source->format == aim->format && (source->format == FacetBytes || source->format == FacetCurvedBytes || source->format == FacetHalves) && command->channels == 4
         && width == aimWidth && height == aimHeight && command->start[0] == 0 && command->start[1] == 0 && command->step[0] == 1 && command->step[1] == 1) { // the tiles can do that while they go into memory
         int which = 0;
+        if (joined.texture && !endPass(0)) return 0;
         if (pass.isOpen && aim->lookedIn == pass.number && !endPass(0)) return 0;
         while (pass.isOpen && which < FACET_COLORS && !isSame(pass.targets.colors[which], from)) which++;
         if (!pass.isOpen || which == FACET_COLORS) { Targets targets = { .colors = { from } }; which = 0; if (!beginPass(&targets)) return 0; }
         takeClear(to);
         joined.texture = aim; joined.target = to; joined.from = which;
-        return endPass(0);
+        return 1;                       // at the end of the pass: until then it may be said that nobody wants the samples
     }
     applyClear(from);
     if (isAll) takeClear(to);
     if (isUsedByPass(from.name) && !endPass(0)) return 0;
     if ((source->hasLost && !isDepth(source) && !restoreSamples(textureOf(from.name))) || (aim->hasLost && !isDepth(aim) && !restoreSamples(aim))) return 0;
     return copyByDrawing(source, aim, command);
+}
+
+// What is there need not be kept.
+static int leaveTarget(const FacetUnwantedCommand *command) {
+    Target target = targetOf(command->target);
+    Texture *texture = textureOf(target.name);
+    if (!isTarget(target, texture) || texture->levels != 1 || texture->slices != 1) return 1;
+    for (int which = 0; which <= FACET_COLORS && pass.isOpen; which++) if (isSame(which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth, target)) { pass.drops |= 1 << which; return 1; }
+    if (isUsedByPass(target.name) && !endPass(0)) return 0;
+    takeClear(target);
+    texture->hasLost = 1;
+    return 1;
 }
 
 static int copyByDrawing(const Texture *source, const Texture *aim, const FacetCopyCommand *command) {
@@ -1466,7 +1490,7 @@ static int copyByDrawing(const Texture *source, const Texture *aim, const FacetC
 
 // Somebody wants to go on with a canvas after it was shown: each sample is what they were together.
 static int restoreSamples(Texture *texture) {
-    if (!texture->joined.address) return 0;
+    if (!texture->joined.address) { texture->hasLost = 0; return 1; }       // nobody was to look at it any more
     Texture whole = { .format = texture->format, .width = texture->width, .height = texture->height, .depth = 1, .levels = 1, .samples = 1, .slices = 1, .layout = texture->joinedLayout, .block = texture->joined };
     FacetCopyCommand command = { .to = { texture->name, 0, 0 }, .area = { 0, 0, texture->width, texture->height }, .step = { 1, 1 }, .how = FacetNearest, .channels = 4 };
     isRestoring = 1;
@@ -1528,6 +1552,7 @@ static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
         return IS(FacetPictureCommand) && command->place < WORK_BYTES && takePicture(command, work + command->place, WORK_BYTES - command->place);
     }
     case FacetCopy: return IS(FacetCopyCommand) && copyPicture(bytes);
+    case FacetUnwanted: return IS(FacetUnwantedCommand) && leaveTarget(bytes);
     case FacetShowCanvas: return IS(FacetCanvasCommand) && showCanvas(bytes);
     default: return 0;
     }

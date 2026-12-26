@@ -246,6 +246,13 @@ int copyOnCard(Gl *gl, Plane *to, int toLayer, Plane *from, int fromLayer, const
     return addCopy(to, toLayer, from, fromLayer, area, start, step, isSmooth && to->store != StoreWholes && to->store != StoreDepth ? FacetSmooth : FacetNearest) && flushCard();
 }
 
+void leaveOnCard(Gl *gl, Plane *plane, int layer) {
+    FacetUnwantedCommand command = { .target = { plane->card, (uint32_t)(plane->slice + layer), (uint32_t)plane->level } };
+    (void)gl;
+    if (!plane->card || !plane->isOnCard || !hasCard() || !cardHost->canCopy || !makeRoom(sizeof command, 0)) return;
+    ADD(command, FacetUnwanted);
+}
+
 int levelsOnCard(Gl *gl, GlTexture *texture, int base, int end) {
     static const double none[2];
     if (!hasCard() || !cardHost->canCopy || !canCopy(texture, &texture->levels[0][base]) || !placeAny(gl, &texture->levels[0][base]) || end > texture->cardLevels) return 0;

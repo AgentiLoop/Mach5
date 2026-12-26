@@ -1265,7 +1265,6 @@ static int bringToGlass(const GpuGlassOrder *order) {
     writeRegister(CORE_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_CLEAR, ~0u);
-    for (uint32_t wait; (wait = beamIsInTheWay(top, bottom));) sleepMilliseconds((wait + 999) / 1000);      // the GPU was not free at once
     uint64_t start = uptimeMicroseconds();
     int isDone = 1;
     for (uint32_t which = 0; which < GPU_GLASS_PARTS && isDone; which++) {
@@ -1300,12 +1299,22 @@ static uint32_t beamBlocks(const GpuGlassOrder *order) {
 
 static int writeGlass(void *place, DeviceRequest *request) {
     static GpuGlassOrder order;
-    int status;
+    int status = 0;
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
-    for (uint32_t wait; (wait = beamBlocks((const GpuGlassOrder *)request->bytes));) if ((status = sleepOn(&isGlassWanted, (wait + 999) / 1000)) < 0) return status;      // others may use the GPU until then
-    while (isTesting) {
-        isGlassWanted = 1;
-        if ((status = sleepOn(&isTesting, 0)) < 0) { isGlassWanted = 0; return status; }
+    for (;;) {
+        uint32_t wait = beamBlocks((const GpuGlassOrder *)request->bytes);
+        if (wait) { // others may use the GPU until then
+            if ((status = sleepOn(&isGlassWanted, (wait + 999) / 1000)) < 0) return status;
+            continue;
+        }
+        while (isTesting) {
+            isGlassWanted = 1;
+            if ((status = sleepOn(&isTesting, 0)) < 0) break;
+        }
+        isGlassWanted = 0;
+        if (status < 0) { wake(&isTesting); return status; }
+        if (!beamBlocks((const GpuGlassOrder *)request->bytes)) break;
+        wake(&isTesting);           // it was not free in time: the next one's turn
     }
     isTesting = 1;
     memcpy(&order, request->bytes, sizeof order);

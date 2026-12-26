@@ -25,7 +25,7 @@ enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
-    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy
+    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -66,6 +66,8 @@ typedef struct { uint32_t name, slice, level; } FacetTarget;    // name 0: none
 // further down. Of several samples a color is what they are together, a depth the first. channels: what `to` is to have; the rest is 0, and alpha 1.
 enum FacetHow { FacetNearest, FacetSmooth, FacetHalved };
 typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area[4]; float start[2], step[2]; uint32_t how, channels; } FacetCopyCommand;
+// Nobody looks at what is there before it is cleared, or all drawn anew; only where cardHost says that it knows FacetCopy.
+typedef struct { uint32_t command, wordCount; FacetTarget target; } FacetUnwantedCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
 typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere

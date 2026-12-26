@@ -163,6 +163,7 @@ void makeLevels(Gl *gl, GlTexture *texture);
 int isComplete(const GlFramebuffer *framebuffer);
 int drawnPlane(Gl *gl, int which, Plane **plane, int *layer);       // of a color; -1: the depth, -2: the stencil. 0: there is none
 int readPlane(Gl *gl, Plane **plane, int *layer);
+void invalidateGl(Gl *gl, int target, int attachment);
 void clearGl(Gl *gl, int bits);
 void clearOne(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
 void texelOf(const Plane *plane, int x, int y, int layer, Word color[4]);       // of several samples what they are together
@@ -232,6 +233,7 @@ void forgetOnCard(uint32_t name, int isBuffer);
 void forgetProgramOnCard(GlProgram *program);
 int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
 int copyOnCard(Gl *gl, Plane *to, int toLayer, Plane *from, int fromLayer, const int area[4], const double start[2], const double step[2], int isSmooth);     // the middle of a pixel in `area` comes from start + itself * step
+void leaveOnCard(Gl *gl, Plane *plane, int layer);      // what is there may be lost
 int levelsOnCard(Gl *gl, GlTexture *texture, int base, int end);        // all sides and layers, from the level before
 int showOnCard(Gl *gl, uint32_t *pixels, int width, int height);
 int showStraight(Gl *gl);          // all of it into cardHost's aim, as the pixels of a surface, without the processor

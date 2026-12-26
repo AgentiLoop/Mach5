@@ -847,6 +847,19 @@ GL(drawBuffers) {
     for (int index = 0; index < COLORS; index++) gl->drawn->draws[index] = index < length && list[index].i >= GL_COLOR_ATTACHMENT0 && list[index].i < GL_COLOR_ATTACHMENT0 + COLORS ? list[index].i - GL_COLOR_ATTACHMENT0 : -1;
     return JS_UNDEFINED;
 }
+GL(invalidateFramebuffer) {
+    SELF;
+    JSValue length = count > 1 ? JS_GetPropertyStr(context, values[1], "length") : JS_UNDEFINED;
+    int32_t many = 0, attachment;
+    if (JS_ToInt32(context, &many, length)) many = 0;
+    JS_FreeValue(context, length);
+    for (int index = 0; index < many && index < 16; index++) {
+        JSValue one = JS_GetPropertyUint32(context, values[1], (uint32_t)index);
+        if (!JS_ToInt32(context, &attachment, one)) invalidateGl(gl, N(0), attachment);
+        JS_FreeValue(context, one);
+    }
+    return JS_UNDEFINED;
+}
 GL(readBuffer) { SELF; int from = N(0); if (!gl->read) gl->ownRead = from == GL_BACK; else gl->read->reads = from >= GL_COLOR_ATTACHMENT0 && from < GL_COLOR_ATTACHMENT0 + COLORS ? from - GL_COLOR_ATTACHMENT0 : -1; return JS_UNDEFINED; }
 GL(blitFramebuffer) { SELF; int from[4], to[4]; for (int index = 0; index < 4; index++) { from[index] = N(index); to[index] = N(index + 4); } blitGl(gl, from, to, N(8), N(9) == GL_LINEAR); return JS_UNDEFINED; }
 GL(readPixels) {
@@ -1102,7 +1115,7 @@ static const JSCFunctionListEntry members[] = {
     PLAIN(activeTexture), PLAIN(bindTexture), PLAIN(bindSampler), JS_CFUNC_MAGIC_DEF("texParameteri", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("texParameterf", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("samplerParameteri", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("samplerParameterf", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("getTexParameter", 2, tellLooking, 0), JS_CFUNC_MAGIC_DEF("getSamplerParameter", 2, tellLooking, 1), PLAIN(texImage), PLAIN(texSubImage),
     PLAIN(allowPacked), PLAIN(packedImage), PLAIN(packedPart), JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
     PLAIN(bindFramebuffer), PLAIN(bindRenderbuffer), JS_CFUNC_MAGIC_DEF("renderbufferStorage", 4, storeRenderbuffer, 0), JS_CFUNC_MAGIC_DEF("renderbufferStorageMultisample", 5, storeRenderbuffer, 1), JS_CFUNC_MAGIC_DEF("framebufferTexture2D", 5, attach, AttachTexture), JS_CFUNC_MAGIC_DEF("framebufferTextureLayer", 5, attach, AttachLayer), JS_CFUNC_MAGIC_DEF("framebufferRenderbuffer", 4, attach, AttachBuffer),
-    PLAIN(checkFramebufferStatus), PLAIN(getFramebufferAttachmentParameter), PLAIN(getRenderbufferParameter), PLAIN(getInternalformatParameter), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
+    PLAIN(checkFramebufferStatus), PLAIN(getFramebufferAttachmentParameter), PLAIN(getRenderbufferParameter), PLAIN(getInternalformatParameter), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(invalidateFramebuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
     JS_CFUNC_MAGIC_DEF("drawArrays", 3, draw, 0), JS_CFUNC_MAGIC_DEF("drawElements", 4, draw, 1), JS_CFUNC_MAGIC_DEF("drawArraysInstanced", 4, draw, 2), JS_CFUNC_MAGIC_DEF("drawElementsInstanced", 5, draw, 3), JS_CFUNC_MAGIC_DEF("drawRangeElements", 6, draw, 5), PLAIN(beginQuery), PLAIN(endQuery), PLAIN(getQuery), PLAIN(getQueryParameter), PLAIN(getError), PLAIN(getParameter), PLAIN(getIndexedParameter)
 };
 

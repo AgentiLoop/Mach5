@@ -303,6 +303,17 @@ int drawnPlane(Gl *gl, int which, Plane **plane, int *layer) {
     if (which == -2) return planeOf(&gl->drawn->stencil, plane, layer) && (*plane)->stencil;
     return which < COLORS && gl->drawn->draws[which] >= 0 && planeOf(&gl->drawn->colors[gl->drawn->draws[which]], plane, layer);
 }
+// Nobody wants what is there any more: a GPU then need not write it to memory. All of it, and of the canvas only its depths.
+void invalidateGl(Gl *gl, int target, int attachment) {
+    const GlFramebuffer *framebuffer = target == GL_READ_FRAMEBUFFER ? gl->read : gl->drawn;
+    Plane *plane = NULL;
+    int layer = 0, isDepth = attachment == GL_DEPTH_ATTACHMENT || attachment == 0x821A || (!framebuffer && attachment == 0x1801);
+    if (!framebuffer) { if (isDepth && gl->depth.data && !gl->depth.stencil) leaveOnCard(gl, &gl->depth, 0); return; }
+    if (attachment >= GL_COLOR_ATTACHMENT0 && attachment < GL_COLOR_ATTACHMENT0 + COLORS) { if (!planeOf(&framebuffer->colors[attachment - GL_COLOR_ATTACHMENT0], &plane, &layer)) return; }
+    else if (!isDepth || !planeOf(&framebuffer->depth, &plane, &layer) || (plane->stencil && attachment != 0x821A)) return;
+    leaveOnCard(gl, plane, layer);
+}
+
 int readPlane(Gl *gl, Plane **plane, int *layer) {
     if (!gl->read) { *plane = &gl->color; *layer = 0; return gl->ownRead && gl->color.data != NULL; }
     if (gl->read->reads < 0) return 0;
