@@ -222,4 +222,43 @@ done("the rest");
     for (const a of values) for (const b of values) try { note(times(a, b)); } catch (e) { note(String(e)); }
     done("views and imul");
 }
+// Something that runs for long: a small processor, as emulators in games are, of short methods that call each other. In the
+// middle its class changes, its memory is another, or an address is far away.
+{
+    class Machine {
+        constructor() { this.bytes = new Uint8Array(4096); this.view = new DataView(this.bytes.buffer); this.r = new Int32Array(8); this.f = new Float32Array(8); this.pc = 0; this.t = 0; this.steps = 0; this.log = []; }
+        isMemory(a) { return (a & 0xF0000000) === 0x10000000; }
+        r8(a) { return this.isMemory(a) ? this.bytes[a & 4095] : 0; } r16(a) { return this.isMemory(a) ? this.view.getUint16(a & 4094, true) : 0; } r32(a) { return this.isMemory(a) ? this.view.getUint32(a & 4092, true) : 0; }
+        w8(a, v) { this.isMemory(a) && (this.bytes[a & 4095] = v); } w16(a, v) { this.isMemory(a) && this.view.setUint16(a & 4094, v, true); } w32(a, v) { this.isMemory(a) && this.view.setUint32(a & 4092, v >>> 0, true); }
+        get(i) { return this.f[i & 7]; } set(i, v) { this.f[i & 7] = v; } signed(a) { return this.r16(a) << 16 >> 16; } add(a, b) { const c = a + b; this.t = +(c > 2147483647 || c < -2147483648); return c | 0; }
+        step() {
+            const code = this.r16(this.pc), n = code >> 8 & 7, m = code >> 4 & 7, k = code & 15, r = this.r; this.steps++; this.pc = this.pc + 2 >>> 0;
+            switch (code >> 12) {
+                case 0: r[n] = r[m]; return; case 1: r[n] = this.add(r[n], r[m]); return; case 2: r[n] = this.r32(r[m] + k * 4); return; case 3: this.w32(r[n] + k * 4, r[m]); return; case 4: this.t = +(r[n] >= r[m]); return;
+                case 5: if (this.t) this.pc = this.pc + (code << 24 >> 24) * 2 >>> 0; return; case 6: r[n] = this.r8(r[m] + k); this.w8(r[m] + k, r[n] + 1); return; case 7: { const v = Math.imul(r[n], r[m]); r[n] = v; this.t = v & 1; return; }
+                case 8: this.set(n, this.get(n) + this.get(m) * 0.5); return; case 9: this.set(n, r[m]); r[n] = this.get(k); return; case 10: r[n] = this.signed(r[m] + k); return; case 11: this.w16(r[n] + k, r[m]); return;
+                case 12: r[n] = r[n] + (code << 24 >> 24); return; case 13: this.log.length < 50 && this.log.push(this.steps + ":" + r[n]); return; case 14: r[n] = r[m] >>> k ^ r[n]; return; default: this.pc = 0x10000000 + (code & 0xFFE); return;
+            }
+        }
+        run(count) { const last = this.steps + count; while (this.steps < last) this.step(); return [this.pc, this.t, [...this.r], [...this.f], this.bytes.reduce((sum, one) => (sum * 31 + one) | 0, 0)]; }
+    }
+    const build = seed => { const m = new Machine; let x = seed; for (let i = 0; i < 2048; i++) { x = Math.imul(x, 1103515245) + 12345 | 0; m.view.setUint16(i * 2, x >>> 12, true); } for (let i = 0; i < 8; i++) { m.r[i] = 0x10000000 + i * 300; m.f[i] = i / 3; } m.pc = 0x10000000; return m; };
+    for (let seed = 1; seed < 7; seed++) { const m = build(seed); for (let round = 0; round < 4; round++) note(m.run(9000)); note(m.log); }
+    const changed = build(9), usual = Machine.prototype.r32, isMemory = Machine.prototype.isMemory;
+    note(changed.run(9000)); Machine.prototype.r32 = function (a) { return usual.call(this, a) ^ 1; }; note(changed.run(9000)); Machine.prototype.unusual = 1; note(changed.run(9000)); delete Machine.prototype.unusual; Machine.prototype.r32 = usual; note(changed.run(9000));
+    changed.isMemory = a => a > 0; note(changed.run(9000)); delete changed.isMemory; note(changed.run(9000)); Machine.prototype.isMemory = function (a) { return this.nothing ?? isMemory.call(this, a); }; note(changed.run(9000)); changed.nothing = false; note(changed.run(3000)); changed.nothing = undefined;
+    changed.pc = 0x90000000; note(changed.run(3000)); changed.pc = 0x10000000; changed.view = new DataView(new ArrayBuffer(64)); try { note(changed.run(9000)); } catch (e) { note(String(e)); } changed.view = { getUint16: () => 0x1123, getUint32: () => 1.5, setUint32() {}, setUint16() {} }; note(changed.run(3000)); changed.r = [1, 2, 3, 4, 5, 6, 7, 8]; try { note(changed.run(3000)); } catch (e) { note(String(e)); }
+    done("a small processor");
+}
+// Short methods that are in their callers, and then have to do much more than usual.
+{
+    class Small { constructor(v) { this.v = v; } one(a) { return this.v; } two(a, b) { return this.one(a) + b; } three(a, b, c) { return this.two(a, b) + c; } }
+    const strange = { text: () => { const o = new Small(0); let n = 0; Object.defineProperty(o, "v", { get() { return ("t" + n++ % 7).repeat(3) + [n % 5, { toString: () => "o" }].join("-"); } }); return o; }, throws: () => { const o = new Small(0); let n = 0; Object.defineProperty(o, "v", { get() { if (++n % 9 === 0) throw new Error("no " + n); return n; } }); return o; },
+        other: () => ({ one: a => a, two: (a, b) => [a, b], three: (...all) => all.length }), closer: () => { const o = new Small(3); o.one = function (a) { return String(this.v + a).padStart(5, "x"); }; return o; }, big: () => new Small(12345678901234567890n), none: () => null };
+    for (const kind in strange) {
+        const work = new Function("o", "n", "const r = []; for (let i = 0; i < n; i++) { try { r[i % 20] = o.three(i, 2, 3); r[20 + i % 7] = [o.two(i, 1), o.one(i)]; } catch (e) { r[27] = String(e); } } return r;"), usual = new Small(5), other = strange[kind]();
+        for (let round = 0; round < 6; round++) { note(work(usual, 2000)); note(work(other, 50)); note(work(other, 700)); }
+    }
+    done("more than usual");
+}
 Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r += await i; for await (const v of [i, Promise.resolve(1)]) r += v; } note(r); done("async"); });

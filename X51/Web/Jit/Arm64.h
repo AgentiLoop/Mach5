@@ -1527,7 +1527,7 @@ static int translateInline(Translator *t, int opcode, uint32_t next, int count)
     }
     if (t->hasFailed) return 1;
     // Is it that function? The guard is NULL when that is no more.
-    t->jit->guards[t->guardsUsed] = b;
+    t->jit->guards[t->guardsUsed] = (JitInside){ b, (uint32_t)(isOutermost ? t->place : t->inlineSite), t->slotsUsed };
     if (isOutermost) {
         Entry *method = &t->entries[first - 1], was = *method;
         *method = (Entry){ .kind = InSlot, .type = Object, .value = (int32_t)(t->slotNumbers[from] + t->slotBase) };

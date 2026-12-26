@@ -1430,6 +1430,21 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(shown.contains("\nfirst word\n") && shown.contains("TypeError: cannot read property 'x' of null") && shown.hasSuffix("second\nlast\n"), shown)
     }
 
+    /// What Tests/jit.sh compares on this Mac, with X51's own compiler and memory: with machine code scripts do what they do without.
+    func testMachineCodeOfScriptsDoesTheSame() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Jit")
+        let script = try String(contentsOf: folder.appendingPathComponent("each.js"), encoding: .utf8), expected = try String(contentsOf: folder.appendingPathComponent("each.expected"), encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(script, "text/javascript")) }
+        let computer = try browsingComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the PowerPC has no machine code of its own for scripts") }
+        let said = try outputInTime(of: "fetch -o /Temporary/each.js http://10.0.51.1:\(server.port)/ && js /Temporary/each.js > /Temporary/said; echo \"status $?\"; wc /Temporary/said", computer, seconds: 120)
+        XCTAssertTrue(said.contains("status 0"), said)
+        let lines = try outputInTime(of: "cat /Temporary/said", computer, seconds: 60).split(separator: "\n").map(String.init), wanted = expected.split(separator: "\n").map(String.init)
+        XCTAssertGreaterThan(wanted.count, 1000)
+        let heard = Set(lines), missing = wanted.filter { !heard.contains($0) }
+        XCTAssertEqual(missing.count, 0, missing.prefix(3).joined(separator: "\n"))
+    }
+
     /// The page tries what scripts can do and notes what was not as it should be.
     func testWhatScriptsCanDo() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/scripts.html"), text = try String(contentsOf: file, encoding: .utf8)
