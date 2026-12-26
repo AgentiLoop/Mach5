@@ -41,8 +41,15 @@ static int writtenCount;
 static Block *leaving;                  // those that what is not drawn yet may still look into
 static int leavingCount, leavingRoom;
 static int isDrawing(void);
+static int isAhead;                     // orders were given that nobody has waited for: what they look at must stay as it is
+static void allIsDone(void);
 
-static int give(const GpuOrder *order) { return !hasFailed && write(file, order, sizeof *order) == sizeof *order; }
+static int give(const GpuOrder *order) {
+    int isDone = !hasFailed && write(file, order, sizeof *order) == sizeof *order;
+    if (order->kind == GpuRunLater) isAhead = 1; else if (isAhead) { isAhead = 0; allIsDone(); }
+    return isDone;
+}
+static int waitForAll(void) { return !isAhead || give(&(GpuOrder){ .kind = GpuSettle }); }
 
 static int settleWritten(void) {
     GpuOrder order = { .kind = GpuSettle };
@@ -85,8 +92,10 @@ static int movePart(uint32_t kind, uint32_t address, void *bytes, uint32_t byteC
     }
     return 1;
 }
+static int isDraft(uint32_t address);
 static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount) {
     uint8_t *here = hereOf(address);
+    if (!isDraft(address) && !waitForAll()) return 0;
     if (!here) return movePart(GpuPut, address, (void *)(uintptr_t)bytes, byteCount);
     if (here != bytes) memcpy(here, bytes, byteCount);
     return noteWritten(address, byteCount);
@@ -168,7 +177,7 @@ static Block takeBlock(uint32_t byteCount) {
 
 static void giveBlock(Block *block) {
     if (!block->address) return;
-    if (!isDrawing()) freePages(*block);
+    if (!isDrawing() && !isAhead) freePages(*block);
     else {
         if (leavingCount == leavingRoom) {
             int room = leavingRoom ? leavingRoom * 2 : 64;
@@ -236,7 +245,15 @@ static Named *placeFor(uint32_t name) {
 #define DRAFT_ROOM (5u << 20)           // and what they look at
 static uint8_t *draft;                  // what the GPU finds at draftBlock: that itself, or a copy
 static Block draftBlock, tileBlock, stateBlock, pictureBlock, asideBlock;
-static uint32_t sortEnd, dataEnd = SORT_ROOM;
+static uint32_t sortStart, sortEnd, dataStart = SORT_ROOM, dataEnd = SORT_ROOM;      // of the pass that is made now; before it is what the GPU may still be at
+static int isDraft(uint32_t address) { return address >= draftBlock.address && address - draftBlock.address < DRAFT_ROOM; }
+static void nextDraft(void) { sortStart = sortEnd = (sortEnd + 255) / 256 * 256; dataStart = dataEnd = (dataEnd + 255) / 256 * 256; }
+static void dropDraft(void) { sortEnd = sortStart; dataEnd = dataStart; }
+static void allIsDone(void) { // the GPU has nothing to do any more
+    if (isDrawing()) return;
+    if (sortEnd == sortStart && dataEnd == dataStart) { sortStart = sortEnd = 0; dataStart = dataEnd = SORT_ROOM; }
+    while (leavingCount && !isAhead) freePages(leaving[--leavingCount]);
+}
 static uint8_t *command;
 static uint32_t *listEnd;
 
@@ -312,7 +329,7 @@ static void chooseTiles(void) { // as large as its tiles' memory allows: 16 KB o
 
 static int growBlock(Block *block, uint32_t byteCount) {
     if (block->byteCount >= byteCount) return 1;
-    if (block->address) freePages(*block);
+    giveBlock(block);
     *block = takeBlock(byteCount);
     return block->address != 0;
 }
@@ -435,10 +452,11 @@ static int endPass(int isPictureWanted) {
     for (uint32_t y = 0; y < highCount; y++) for (uint32_t x = 0; x < wideCount; x++) { begin(23, 3); bits(0, 8, x); bits(8, 8, y); }
     begin(13, 1);
 
-    GpuOrder order = { .kind = GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = addressOf(drawStart), .listEnd = addressOf(dataEnd) };
+    int isLater = !isPictureWanted || !pictureGoes.aimBytes;
+    GpuOrder order = { .kind = isLater ? GpuRunLater : GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = addressOf(drawStart), .listEnd = addressOf(dataEnd) };
     if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; }
-    if (pass.drawCount) { order.sortStart = addressOf(0); order.sortEnd = addressOf(sortEnd); }
-    int isDone = (!pass.drawCount || putMemory(addressOf(0), draft, sortEnd)) && putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM);
+    if (pass.drawCount) { order.sortStart = addressOf(sortStart); order.sortEnd = addressOf(sortEnd); }
+    int isDone = (!pass.drawCount || putMemory(addressOf(sortStart), draft + sortStart, sortEnd - sortStart)) && putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart);
     memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
     writtenCount = 0;
     isDone = isDone && give(&order);
@@ -450,10 +468,8 @@ static int endPass(int isPictureWanted) {
     if (pass.targets.depth.name && textureOf(pass.targets.depth.name)) textureOf(pass.targets.depth.name)->hasLost = unwanted != NULL || pass.drops >> FACET_COLORS & 1;
     unwanted = NULL;
     pass.isOpen = 0;
-    sortEnd = 0;
-    dataEnd = SORT_ROOM;
-    for (int index = 0; index < leavingCount; index++) freePages(leaving[index]);
-    leavingCount = 0;
+    nextDraft();
+    if (!isAhead) allIsDone();
     return isDone;
 }
 
@@ -475,6 +491,7 @@ static int beginPass(const Targets *targets) {
         for (int index = 0; index < clearCount; index++) isCleared |= isSame(clears[index].target, targets->colors[which]);
         if (texture && texture->hasLost && texture->joined.address && !isCleared && !restoreSamples(texture)) return 0;
     }
+    if ((sortEnd > SORT_ROOM / 2 || dataEnd > SORT_ROOM + (DRAFT_ROOM - SORT_ROOM) / 2) && !waitForAll()) return 0;     // so that it has room
     int number = pass.number + 1;
     memset(&pass, 0, sizeof pass);
     pass.number = number;
@@ -592,6 +609,7 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     for (int part = 0; part < (stencils ? 2 : 1); part++) {
         const GpuLayout *layout = part ? &texture->stencilLayout : &texture->layout;
         uint32_t size = layout->level[command->level].sliceBytes, address = (part ? texture->stencils.address : texture->block.address) + placeOfTexel(layout, (int)command->level, (int)command->slice, 0, 0);
+        if (!waitForAll()) return 0;
         uint8_t *here = isWhole ? hereOf(address) : lookAt(address, size), *there = here ? here : calloc(1, size);
         int isRight = there && (here || isWhole || takeMemory(address, there, size));
         if (isRight) moveRows(texture, layout, command->level, there, bytes + (part ? own : 0), part ? 1 : ownBytes, first, count, isTaken);
@@ -986,6 +1004,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     for (int which = 0; which < 3; which++) room += (uint32_t)codes[which].numberCount * 4 + 64 + (codes[which].readsUniforms ? (uint32_t)program->shaders[which == 0].uniformWords * 4 + 64 : 0);
     for (int side = 0; side < 2; side++) room += (uint32_t)program->shaders[side].textureCount * 64;
     if (pass.isOpen && (dataEnd + room > DRAFT_ROOM || sortEnd + 1024 > SORT_ROOM) && !endPass(0)) return 0;
+    if (!pass.isOpen && dataEnd + room > DRAFT_ROOM && !waitForAll()) return 0;
     if (room > DRAFT_ROOM - SORT_ROOM || !beginPass(&plan.targets)) return 0;
     for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) { Texture *texture = textureOf(command->textures[side][program->units[side][index]].name); if (texture) texture->lookedIn = pass.number; }
 
@@ -1143,7 +1162,7 @@ static int compute(const FacetComputeCommand *command, const uint8_t *work, uint
     Calculation calculation = { .command = command, .imageSizes = (const int (*)[3])imageSizes };
     if (!keepAside(code) || (shader->sharedWords && !growBlock(&sharedBlock, (uint32_t)shader->sharedWords * 4 * places))) return 0;
     for (int index = 0; index < shader->textureCount; index++) applyClears(isImageLook(shader->textures[index].kind) ? command->images[program->units[0][index]].name : command->textures[program->units[0][index]].name);
-    dataEnd = SORT_ROOM;
+    if (!waitForAll()) return 0;
     static const uint32_t nothing[4];
     calculation.nothing = putData(nothing, 16, 16);
     calculation.storages[SHADER_SHARED] = sharedBlock.address; calculation.words[SHADER_SHARED] = (uint32_t)shader->sharedWords;
@@ -1168,12 +1187,12 @@ static int compute(const FacetComputeCommand *command, const uint8_t *work, uint
         .listStart = program->kernelBlock.address | (uint32_t)code->isFourWay | (code->isInParts ? 0 : 2) };
     if (isRight) {
         order.listEnd = putNumbers(code, program, 0, command->textures, NULL, (const uint32_t *)(const void *)(work + command->uniforms), (const uint32_t *)(const void *)(work + command->same), (const uint32_t (*)[2])looks, &calculation);
-        isRight = putMemory(addressOf(SORT_ROOM), draft + SORT_ROOM, dataEnd - SORT_ROOM);
+        isRight = putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart);
         memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
         writtenCount = 0;
         if (isRight && !give(&order)) { hasFailed = 1; isRight = 0; }
     }
-    dataEnd = SORT_ROOM;
+    dropDraft();
     return isRight;
 }
 
@@ -1374,7 +1393,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     }
     free(numbers[0]);
     free(numbers[1]);
-    if (!isDone) { pass.isOpen = 0; sortEnd = 0; dataEnd = SORT_ROOM; return 0; }
+    if (!isDone) { pass.isOpen = 0; dropDraft(); return 0; }
 
     if (command->isAim) { aimAt(ownHost->aim + command->place, rowBytes, byteCount, 0); return endPass(1); }
     if (!growBlock(&pictureBlock, byteCount)) return 0;

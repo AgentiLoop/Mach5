@@ -790,6 +790,9 @@ typedef struct {
     uint8_t *pieces[PIECE_COUNT];
     uint8_t isShown[PIECE_COUNT];               // it is the program's own
     Shown shown[SHOWN_LIMIT];
+    GpuOrder queue[GPU_QUEUE];                  // a ring of what is to be done still; the first is in work
+    uint32_t queueStart, queueCount;
+    int queueError;
 } Context;
 static Context *contexts[GPU_CONTEXTS];
 static uint8_t *ownFaultPage;
@@ -1053,6 +1056,30 @@ static int isKept(const Context *context, uint32_t address, uint32_t byteCount) 
     return 1;
 }
 
+// Does what programs have left here, one of each in turn.
+static uint32_t queued;                         // in all contexts
+static int isWorkerEnding, isWorkerRunning;
+static void runQueues(void *unused) {
+    uint32_t turn = 0;
+    while (!isWorkerEnding) {
+        if (!queued) { sleepOn(&queued, 0); continue; }
+        while (isTesting || isGlassWanted) sleepOn(&isTesting, 0);
+        do turn = (turn + 1) % GPU_CONTEXTS; while (!contexts[turn] || !contexts[turn]->queueCount);
+        Context *context = contexts[turn];
+        isTesting = 1;
+        int status = context->queueError ? context->queueError : runLists(context, &context->queue[context->queueStart]);
+        if (status < 0) context->queueError = status;
+        context->queueStart = (context->queueStart + 1) % GPU_QUEUE;
+        context->queueCount--;
+        queued--;
+        isTesting = 0;
+        wake(&isTesting);
+        wake(&context->queueCount);
+    }
+    isWorkerRunning = 0;
+    wake(&isWorkerRunning);
+}
+
 static int moveMemory(Context *context, DeviceRequest *request) {
     uint32_t count = request->byteCount < context->movesLeft ? request->byteCount : context->movesLeft;
     for (uint32_t done = 0, part; done < count; done += part) {
@@ -1074,6 +1101,18 @@ static int writeContext(void *place, DeviceRequest *request) {
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
     memcpy(&order, request->bytes, sizeof order);
     context->movesLeft = 0;
+    int isLater = order.kind == GpuRunLater, waits;
+    while (context->queueCount > (isLater ? GPU_QUEUE - 1 : 0)) if ((waits = sleepOn(&context->queueCount, 0)) < 0) return waits;
+    if (context->queueError) return context->queueError;
+    if (isLater) {
+        if (order.aimBytes || !isWorkerRunning) return -X51ErrorInvalid;
+        settleParts(context, &order);           // while the GPU may still be at another
+        memset(order.settles, 0, sizeof order.settles);
+        context->queue[(context->queueStart + context->queueCount++) % GPU_QUEUE] = order;
+        queued++;
+        wake(&queued);
+        return sizeof order;
+    }
     if (order.kind == GpuPut || order.kind == GpuTake) {
         if (!isKept(context, order.address, order.byteCount)) return -X51ErrorInvalid;
         context->movesAt = order.address;
@@ -1110,6 +1149,8 @@ static int openContext(void *place) {
 }
 static void closeContext(void *place) {
     Context *context = *(Context **)place;
+    if (context->queueCount) context->queueError = -X51ErrorDevice;       // what has not begun is not done
+    while (context->queueCount) sleepMilliseconds(1);
     giveBackPieces(context, 0, GPU_AIM);
     if (seenContext == context) seenContext = NULL;     // it does nothing until it gets another one's table
     release(context->table, TABLE_BYTES);
@@ -1360,10 +1401,17 @@ int startDriver(void) {
         formatText(name, sizeof name, "gpu%u", index);
         status = publishDevice(name, 0666, &contextCalls, &contexts[index]);
     }
+    if (status == 0) {
+        isWorkerRunning = 1;
+        if ((status = startTask("gpu", runQueues, NULL)) < 0) isWorkerRunning = 0; else status = 0;
+    }
     return status;
 }
 int stopDriver(void) {
     if (isTesting) return -X51ErrorBusy;
+    isWorkerEnding = 1;
+    wake(&queued);
+    while (isWorkerRunning) sleepOn(&isWorkerRunning, 100);
     if (isBoard("Raspberry Pi 5") && isOn) writeRegister(CORE_CAUSES_HIDE, ~0u);
     if (arena) release(arena, ARENA_BYTES);
     if (ownFaultPage) release(ownFaultPage, PAGE_BYTES);

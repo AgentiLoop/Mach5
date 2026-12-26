@@ -19,7 +19,10 @@
 
 #define GPU_AIM 0x40000000u             // where GpuRun has the memory of `aim`, as far into its first page as it is here
 
-enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle, GpuCompute };
+enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle, GpuCompute, GpuRunLater };
+// GpuRunLater is GpuRun without `aim`, but the write does not wait: up to GPU_QUEUE of them are done one after the other, and
+// every other order waits until they are. So what they look at must stay as it is until then. If one fails the next order says so.
+#define GPU_QUEUE 24
 #define GPU_SETTLES 6
 typedef struct {
     uint32_t kind, address, byteCount;                          // GpuKeep: cleared; GpuKeep, GpuShow and GpuGiveBack: whole pieces, and what was shown at once is given back at once
