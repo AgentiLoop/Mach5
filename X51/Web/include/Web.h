@@ -545,7 +545,7 @@ typedef struct Style {
     int isIsolated;                 // the levels of what is in it are only for there
     int isPassed;                   // pointer-events: none; clicks go to what is behind it
     const TurnSteps *moves;         // transform, with translate, rotate and scale before it; or NULL
-    const TurnSteps *ownMoves[3];   // these three alone
+    const TurnSteps *ownMoves[4];   // what that is made of: translate, rotate, scale and transform, each of which moves by itself
     int isTurned;                   // they do more than to move it
     int isKept;                     // only where it is and how much is seen through it is on its way: it is drawn once (Kept.c)
     int hasOtherShadow;             // and its shadow, which is then drawn for every picture
@@ -572,6 +572,7 @@ int placeOnFlat(const Flat *flat, double *x, double *y);
 void boundsOnFlat(const Flat *flat, double *left, double *top, double *right, double *bottom);
 Flat flatFor(const Style *style, double x, double y, double width, double height, const Style *outer, const double around[4]);
 const TurnSteps *mixedSteps(const TurnSteps *from, const TurnSteps *to, double share, Pool *pool);
+const TurnSteps *joinedSteps(const TurnSteps *const parts[4], Pool *pool);       // one after the other
 
 void styleDocument(Document *document, double width, double height);
 void restyleFrom(Document *document, Node *changed, double width, double height);   // after something about this one has changed
@@ -718,6 +719,7 @@ static inline double scrollFor(const Item *item, double scroll) {
 void orderItems(Document *document, Page *page);
 void findBackdrops(Document *document, Node *node);
 int seenPlace(const Item *item, double scroll, double edges[4]);     // Paint.c
+int seenKept(const Node *node, const Item *first, double scroll, double edges[4]);     // the same for something whose picture is kept, as exactly as that says; 0: there is none
 void showLooks(Document *document, Page *page, double scroll, double height, Patches *patches);      // after updateLooks said 1: where it has to be drawn again
 // Everything as it is at that time, in milliseconds. When it is to be called again: 0 for the next picture, -1 for not at all.
 void showCanvases(Document *document, const Page *page, double scroll, double height, Patches *patches);     // those that were drawn on
@@ -772,7 +774,7 @@ int paintAhead(const Page *page, double before, double scroll, const Picture *li
 void forgetAhead(void);                                                     // after anything about the page has changed,
 void forgetBehind(void);                                                    // what is drawn of all that is below them,
 void doubtBehind(void);
-void forgetBehindAt(const Node *node, double left, double top, double right, double bottom);        // or only there, in points of the window, as this one is another now
+void forgetBehindAt(const Node *node, int first, double left, double top, double right, double bottom);        // or only there, in points of the window, as this one is another now; first: its first item, as what is above does not matter
 void forgetKept(void);                                                      // what is drawn of things on their way,
 void forgetKeptAround(const Node *node, int isItself);                      // or only of what this one is in, and of itself
 void forgetAheadAt(double left, double top, double right, double bottom);   // or only there, in points of the page

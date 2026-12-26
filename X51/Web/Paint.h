@@ -63,7 +63,9 @@ double filterReach(const Filter *filters);
 typedef struct Kept {
     const Node *node;
     Picture picture;                // pixels NULL: there is nothing now
-    Area area;                      // in pixels of the window when it was drawn,
+    Area area;                      // what of it has anything in it, in pixels of the window when it was drawn,
+    Area drawn;                     // and what was drawn: around that there is nothing
+    int isAll;                      // that is all of it
     double x, y, down;              // where its first item was then, and how far the page was scrolled for it
     int uses, lost, waited;
     unsigned lastUse;
@@ -73,7 +75,8 @@ typedef struct Kept {
 void beginKeeping(void);                                        // for every picture
 Kept *keptOf(const Node *node);                                 // NULL: it is not worth it
 int makeRoomToKeep(Kept *kept, Area area);                      // 0: there is none
-void keep(Kept *kept, Picture picture, Area area);              // a part of a picture, which belongs to it from now on
+void keep(Kept *kept, Picture picture, Area area, int isAll);   // a part of a picture, which belongs to it from now on
+const Kept *keptNow(const Node *node);                          // NULL: there is no picture of it
 // look: from the picture to where that is drawn straight; right, down: how far that is from where it was when it was kept.
 int isStraight(const Flat *look);                               // it is only moved; then by whole pixels, to be as sharp as it is
 // The same for a shadow, of which each pixel is `step` large, but not where the shape is.
@@ -81,9 +84,11 @@ void showShadow(const Picture *shadow, Area from, int step, const Shape *shape, 
 void putRow(uint32_t *to, const uint32_t *from, int count, uint32_t strength);      // pixels beside each other, weakened by alpha, over what is there
 void showKept(const Kept *kept, const Flat *look, int right, int down, Area area, uint32_t strength, const Picture *picture);
 
-// GlCard.c: the last step for something that moves, done by Facet. The areas are of the window; looks go
+// GlCard.c: the last step for what moves, done by Facet, in a window itself if that is where the picture is. The areas are of the window; looks go
 // from its pixels to where the thing, and the shape of its shadow, are if they are straight. 0: it has to be done here.
-typedef struct { const CardPicture *ground, *kept; Area groundArea, keptArea, area, keptSeen, shadowSeen; Flat keptLook, shadowLook; const OtherShadow *shadow; uint32_t strength; } Layers;
+typedef struct { const CardPicture *kept; Area area, seen; Flat look; uint32_t strength; } Layer;      // area: where that would be if it were straight
+#define LAYERS_MOST 8                                           // FACET_LAYERS
+typedef struct { const CardPicture *ground; Area groundArea, area, shadowSeen; Flat shadowLook; const OtherShadow *shadow; Layer list[LAYERS_MOST]; int count; } Layers;    // the shadow is the first one's
 int showLayersOnCard(const Layers *layers, const Picture *picture);
 // GlCard.c: a canvas with what is behind it, as Facet puts them together: the straight parts in the window itself, and one
 // aside, on which something else is still to be drawn. All in pixels of the window; width and height: of all of the canvas.

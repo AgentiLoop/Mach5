@@ -99,20 +99,21 @@ typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]
 // isLast: before anything else is drawn there it will be cleared, and its depths too.
 typedef struct { uint32_t command, wordCount, name, hasAlpha, isWeakened, width, height, firstRow, rowCount, isLast, place; } FacetPictureCommand;
 
-// Something that moves on a page: a part of what is behind it, on that its shadow, and on that itself.
+// What moves on a page: a part of what is behind it, on that the first one's shadow, and on that all of them, one after the other.
 // `ground` has the pixels of a window (alpha, red, green, blue in memory), and so has the result; the other
 // two are words 0xAARRGGBB, weakened by alpha. A look goes from the middles of the result's pixels to
 // those of a texture, or for the shadow to the shape it is of, inside of which it is not drawn.
+#define FACET_LAYERS 8
 typedef struct {
-    uint32_t command, wordCount, ground, shadow, kept;      // shadow 0: it has none
+    uint32_t command, wordCount, ground, shadow, keptCount, kept[FACET_LAYERS];     // shadow 0: it has none
     int32_t groundPlace[2];
-    uint32_t width, height;
-    int32_t keptArea[4], shadowArea[4];                     // of the result; nothing of them is seen outside of these
-    float keptLook[9], shadowLook[9];
+    uint32_t width, height, rowPixels;                      // of the result
+    int32_t keptArea[FACET_LAYERS][4], shadowArea[4];       // of the result; nothing of them is seen outside of these
+    float keptLook[FACET_LAYERS][9], shadowLook[9];
     float shape[2], across[4], down[4];                     // its size and corners; it begins at 0, 0
     float shadowPlace[2], shadowPart;                       // where that is in the shadow's texture, and how much of a pixel there is one of the shape's
-    float strength;
-    uint32_t place;
+    float strength[FACET_LAYERS];
+    uint32_t isAim, place;                                  // place: in the aim, or else in the work
 } FacetLayersCommand;
 
 // A canvas on what is behind it, as the pixels of a window: straight in the window's own memory.

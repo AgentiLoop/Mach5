@@ -502,6 +502,17 @@ int seenPlace(const Item *item, double scroll, double edges[4]) {
     return edges[0] < edges[2] && edges[1] < edges[3];
 }
 
+// The same for something whose picture is kept: where that has anything in it. first: its first item. 0: that is not known.
+int seenKept(const Node *node, const Item *first, double scroll, double edges[4]) {
+    const Kept *kept = node->style->isKept && !node->style->hasOtherShadow ? keptNow(node) : NULL;
+    if (!kept || !kept->isAll) return 0;
+    double scale = kept->picture.scale, right = first->x - kept->x, down = first->y - kept->y + kept->down, own = scrollFor(first, scroll);
+    edges[0] = (kept->area.left - 2) / scale + right; edges[1] = (kept->area.top - 2) / scale + down; edges[2] = (kept->area.right + 2) / scale + right; edges[3] = (kept->area.bottom + 2) / scale + down;
+    for (const Turned *turned = node->turned ? node->turned : first->turned; turned; turned = turned->outer) boundsOnFlat(&turned->forth, &edges[0], &edges[1], &edges[2], &edges[3]);
+    edges[1] -= own; edges[3] -= own;
+    return 1;
+}
+
 static int isSeen(const Item *item, double scroll, const Picture *picture) {
     if (item->kind > ItemText || item->style->isHidden || (drawn && isLoose(item) == (drawn == DrawAlong))) return 0;
     double left, top, right, bottom, one = 1.0 / picture->scale;
@@ -643,7 +654,7 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
     int stepRight = (int)floor(across + 0.5), stepDown = (int)floor(along + 0.5);
     // What it is in may have moved it by a part of a pixel; there is nothing in the outermost ones.
     if (!kept->picture.pixels || kept->picture.scale != scale
-        || source.left + 1 < kept->area.left + stepRight || source.top + 1 < kept->area.top + stepDown || source.right - 1 > kept->area.right + stepRight || source.bottom - 1 > kept->area.bottom + stepDown) {
+        || source.left + 1 < kept->drawn.left + stepRight || source.top + 1 < kept->drawn.top + stepDown || source.right - 1 > kept->drawn.right + stepRight || source.bottom - 1 > kept->drawn.bottom + stepDown) {
         Area all = whole;
         if ((double)(whole.right - whole.left) * (whole.bottom - whole.top) > KEPT_WHOLE) all = (Area){ (int)fmax(whole.left, source.left - KEPT_AROUND), (int)fmax(whole.top, source.top - KEPT_AROUND), (int)fmin(whole.right, source.right + KEPT_AROUND), (int)fmin(whole.bottom, source.bottom + KEPT_AROUND) };
         if (!makeRoomToKeep(kept, all)) return -1;
@@ -665,7 +676,7 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
             isWholeSeen = isWhole;
             bounds = bounds_;
             window = window_;
-            keep(kept, parts[0], all);
+            keep(kept, parts[0], all, memcmp(&all, &whole, sizeof all) == 0);
             kept->x = first->x; kept->y = first->y; kept->down = down;
             stepRight = stepDown = 0;
             across = along = 0;
@@ -675,9 +686,12 @@ static int paintKeptPart(const Page *page, int number, int depth, double scroll,
     }
     kept->uses++;
     const Flat rest = { { 1, 0, stepRight - across, 0, 1, stepDown - along, 0, 0, 1 } }, keptLook = joinedFlat(&rest, &look);
+    double ink[4] = { (kept->area.left + across) / scale, (kept->area.top + along) / scale, (kept->area.right + across) / scale, (kept->area.bottom + along) / scale };
+    boundsOnFlat(&forth, &ink[0], &ink[1], &ink[2], &ink[3]);
+    area = (Area){ (int)fmax(area.left, floor(ink[0]) - 1), (int)fmax(area.top, floor(ink[1]) - 1), (int)fmin(area.right, ceil(ink[2]) + 1), (int)fmin(area.bottom, ceil(ink[3]) + 1) };
     if (wanted) { *wanted = (Seen){ kept, box, turned, forth, look, keptLook, stepRight, stepDown, down, area, strength }; return next; }
     paintShadowOf(box, turned, &forth, &look, down, strength, picture);
-    showKept(kept, &keptLook, stepRight, stepDown, area, strength, picture);
+    if (area.left < area.right && area.top < area.bottom) showKept(kept, &keptLook, stepRight, stepDown, area, strength, picture);
     return next;
 }
 
@@ -916,8 +930,8 @@ void forgetBehind(void) { if (behind.picture.pixels) freePart(&behind.picture, b
 // The items are in another order, or others. If one color was all there was, that is probably so still.
 void doubtBehind(void) { if (behind.plain) behind.isUnsure = 1; else forgetBehind(); }
 
-void forgetBehindAt(const Node *node, double left, double top, double right, double bottom) {
-    if (!behind.picture.pixels || left >= right || top >= bottom) return;
+void forgetBehindAt(const Node *node, int first, double left, double top, double right, double bottom) {
+    if (!behind.picture.pixels || first >= behind.first || left >= right || top >= bottom) return;
     for (const Node *around = node; around; around = around->parent) if (around == behind.node) return;
     int scale = behind.picture.scale;
     Area area = { (int)fmax(behind.area.left, floor(left * scale) - 2), (int)fmax(behind.area.top, floor(top * scale) - 2), (int)fmin(behind.area.right, ceil(right * scale) + 2), (int)fmin(behind.area.bottom, ceil(bottom * scale) + 2) }, *old = &behind.old;
@@ -936,6 +950,13 @@ static int movingVeil(const Page *page, double scroll, const Picture *picture) {
         return -1;
     }
     return -1;
+}
+
+// How many of the first items are there already, below what moves, as nothing of them has changed.
+static int stillGround(const Page *page, double scroll, const Picture *picture) {
+    if (!behind.picture.pixels || behind.isUnsure || behind.scroll != scroll || behind.old.left < behind.old.right) return 0;
+    int veil = movingVeil(page, scroll, picture);
+    return veil >= 0 && page->veils[veil].first == behind.first && page->veils[veil].node == behind.node ? behind.first : 0;
 }
 
 // The first canvas in sight that is in nothing that is drawn apart, or -1; and the first veil that begins after it.
@@ -1009,37 +1030,69 @@ static void takeBehind(const Picture *picture, int left, int top, int right, int
 
 #define CARD_PIXELS 400000          // with fewer it is not worth to ask Facet
 
-// Something kept with what is behind it, by Facet. Gives the first veil that begins later, or -1 if it is to be done here.
-static int paintOnCard(const Page *page, int veil, double scroll, const Picture *picture) {
-    Seen seen = { .kept = NULL };
+static Area joinedArea(Area one, Area other) { return (Area){ one.left < other.left ? one.left : other.left, one.top < other.top ? one.top : other.top, one.right > other.right ? one.right : other.right, one.bottom > other.bottom ? one.bottom : other.bottom }; }
+
+// What is kept with what is behind it, by Facet: this one and those that come right after it. Gives the first veil that begins later, and in *end the
+// first item after them; or -1 if it is to be done here. isAlone: only if nothing else is seen above them.
+static int paintOnCard(const Page *page, int veil, double scroll, const Picture *picture, int isAlone, int *end) {
+    Seen seen[LAYERS_MOST];
+    int count = 0, next = veil, last = page->veils[veil].first;
     if (!cardHost || cardHost->isDirect || !behind.isStill) return -1;        // what changes all the time would have to be sent all the time
-    wanted = &seen;
-    int next = paintKept(page, veil, 0, scroll, picture);
-    wanted = NULL;
-    if (next < 0 || !seen.kept) return -1;
-    Kept *kept = seen.kept;
-    Area all = seen.area, shadowSeen = { 0, 0, 0, 0 };
+    while (count < LAYERS_MOST && next < page->veilCount) {
+        const Veil *one = &page->veils[next];
+        while (last < one->first && !isSeen(&page->items[last], scroll, picture)) last++;
+        if (last != one->first || !one->node || !one->node->style->isKept || (count && one->node->style->hasOtherShadow)) break;
+        seen[count].kept = NULL;
+        wanted = &seen[count];
+        int after = paintKept(page, next, 0, scroll, picture);
+        wanted = NULL;
+        if (after < 0 || !seen[count].kept || seen[count].area.left >= seen[count].area.right || seen[count].area.top >= seen[count].area.bottom) break;
+        last = one->end;
+        next = after;
+        count++;
+    }
+    if (!count) return -1;
+    if (isAlone) for (int index = last; index < page->count; index++) if ((page->items[index].kind != ItemBox || isDrawn(page->items[index].style)) && isSeen(&page->items[index], scroll, picture)) return -1;
+    Layers layers = { .ground = &behind.card, .groundArea = behind.area, .area = seen[0].area, .shadowLook = seen[0].look, .count = count };
     Shape shape;
     OtherShadow shadow;
-    int hasShadow = placeShadowOf(seen.box, seen.turned, &seen.forth, seen.down, picture, &shadowSeen, &shape);
-    if (hasShadow) all = (Area){ all.left < shadowSeen.left ? all.left : shadowSeen.left, all.top < shadowSeen.top ? all.top : shadowSeen.top, all.right > shadowSeen.right ? all.right : shadowSeen.right, all.bottom > shadowSeen.bottom ? all.bottom : shadowSeen.bottom };
+    int hasShadow = placeShadowOf(seen[0].box, seen[0].turned, &seen[0].forth, seen[0].down, picture, &layers.shadowSeen, &shape);
+    if (hasShadow) layers.area = joinedArea(layers.area, layers.shadowSeen);
+    for (int index = 1; index < count; index++) layers.area = joinedArea(layers.area, seen[index].area);
+    const Area all = layers.area;
     if ((double)(all.right - all.left) * (all.bottom - all.top) < CARD_PIXELS || !hasCard()) return -1;
-    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, keptWidth = kept->area.right - kept->area.left, keptHeight = kept->area.bottom - kept->area.top;
+    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top;
     if (!sendToCard(&behind.card, rowAt(&behind.picture, behind.area.top) + behind.area.left, (size_t)width, width, height, behind.unsent - behind.area.top, behind.unsentEnd - behind.area.top)) return -1;
     behind.unsent = behind.unsentEnd = 0;
-    if (!kept->card.name && !sendToCard(&kept->card, rowAt(&kept->picture, kept->area.top) + kept->area.left, (size_t)keptWidth, keptWidth, keptHeight, 0, keptHeight)) return -1;
-    if (hasShadow) hasShadow = makeOtherShadow(seen.box->style, &shape, &seen.look, shadowSeen, picture, &shadow);
-    Layers layers = { &behind.card, &kept->card, behind.area, { kept->area.left + seen.right, kept->area.top + seen.below, kept->area.right + seen.right, kept->area.bottom + seen.below }, all, seen.area, shadowSeen, seen.keptLook, seen.look, hasShadow ? &shadow : NULL, seen.strength };
-    const double *v = seen.keptLook.v;
-    if (isStraight(&seen.keptLook)) layers.keptLook = (Flat){ { 1, 0, floor(v[2] / v[8] + 0.5), 0, 1, floor(v[5] / v[8] + 0.5), 0, 0, 1 } };
+    for (int index = 0; index < count; index++) {
+        const Seen *one = &seen[index];
+        Kept *kept = one->kept;
+        int keptWidth = kept->area.right - kept->area.left, keptHeight = kept->area.bottom - kept->area.top;
+        if (!kept->card.name && !sendToCard(&kept->card, rowAt(&kept->picture, kept->area.top) + kept->area.left, (size_t)keptWidth, keptWidth, keptHeight, 0, keptHeight)) return -1;
+        layers.list[index] = (Layer){ &kept->card, { kept->area.left + one->right, kept->area.top + one->below, kept->area.right + one->right, kept->area.bottom + one->below }, one->area, one->keptLook, one->strength };
+        const double *v = one->keptLook.v;
+        if (isStraight(&one->keptLook)) layers.list[index].look = (Flat){ { 1, 0, floor(v[2] / v[8] + 0.5), 0, 1, floor(v[5] / v[8] + 0.5), 0, 0, 1 } };
+    }
+    if (hasShadow && makeOtherShadow(seen[0].box->style, &shape, &seen[0].look, layers.shadowSeen, picture, &shadow)) layers.shadow = &shadow;
     int isDone = showLayersOnCard(&layers, picture);
-    if (hasShadow) freePart(&shadow.picture, shadow.area);
+    if (layers.shadow) freePart(&shadow.picture, shadow.area);
     if (!isDone) return -1;
     takeBehind(picture, bounds.left, bounds.top, bounds.right, all.top);
     takeBehind(picture, bounds.left, all.bottom, bounds.right, bounds.bottom);
     takeBehind(picture, bounds.left, all.top, all.left, all.bottom);
     takeBehind(picture, all.right, all.top, bounds.right, all.bottom);
+    *end = last;
     return next;
+}
+
+// What moves, if nothing else is above it there: by Facet, in the window itself. 0: it is to be done like everything else.
+static int paintMoving(const Page *page, double scroll, const Picture *picture, Area area) {
+    if (!cardHost || !cardHost->aim || cardHost->isDirect || (page->focus && page->hasRing)) return 0;
+    paintedPage = page;
+    if (page->document) useFonts(page->document);
+    bounds = area;
+    int veil = movingVeil(page, scroll, picture), end;
+    return veil >= 0 && findBehind(page, page->veils[veil].node, page->veils[veil].first, scroll, picture) && paintOnCard(page, veil, scroll, picture, 1, &end) >= 0;
 }
 
 static void paintPart(const Page *page, double scroll, const Picture *picture, Area area) {
@@ -1048,8 +1101,8 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
     bounds = area;
     int veil = isAgain ? movingVeil(page, scroll, picture) : -1, isKept = veil >= 0, first = isKept ? page->veils[veil].first : isAgain ? seenCanvas(page, scroll, picture, &veil) : -1;
     if (first >= 0 && findBehind(page, isKept ? page->veils[veil].node : page->items[first].node, first, scroll, picture)) {
-        int next = isKept ? paintOnCard(page, veil, scroll, picture) : -1;
-        if (next >= 0) paintItems(page, page->veils[veil].end, page->count, next, 0, scroll, picture);
+        int end, next = isKept ? paintOnCard(page, veil, scroll, picture, 0, &end) : -1;
+        if (next >= 0) paintItems(page, end, page->count, next, 0, scroll, picture);
         else {
             takeBehind(picture, area.left, area.top, area.right, area.bottom);
             paintItems(page, first, page->count, veil, 0, scroll, picture);
@@ -1199,14 +1252,19 @@ static Area largerBy(Area area, int more, const Picture *picture) {
 }
 
 // How far around a part things matter to it, as something in it is blurred.
-static int blurReach(const Page *page, double scroll, const Picture *picture, Area area) {
+static int isInKept(const Item *item) { // of which there is a whole picture, with what is blurred of it
+    if (item->style->filters[1]) return 0;
+    for (const Node *around = item->node; around; around = around->parent) if (around->style && around->style->isKept) { const Kept *kept = keptNow(around); return kept && kept->isAll; }
+    return 0;
+}
+static int blurReach(const Page *page, double scroll, const Picture *picture, Area area, int isMoving) {
     double most = 0;
     bounds = area;
-    for (int index = 0; index < page->count; index++) {
+    for (int index = isMoving ? stillGround(page, scroll, picture) : 0; index < page->count; index++) {
         const Item *item = &page->items[index];
         if (item->kind > ItemImage || (!item->style->filters[0] && !item->style->filters[1])) continue;
         double reach = fmax(filterReach(item->style->filters[0]), filterReach(item->style->filters[1]));
-        if (reach > most && isSeen(item, scroll, picture)) most = reach;
+        if (reach > most && isSeen(item, scroll, picture) && !(isMoving && isInKept(item))) most = reach;
     }
     return most > 0 ? pixelAt(most, picture->scale) + 1 : 0;
 }
@@ -1284,7 +1342,7 @@ static Strip *makeStrip(const Page *page, int number, double scroll, const Pictu
     Picture whole = *like;
     whole.height = STRIP_HEIGHT;
     drawn = DrawAlong;
-    reach = blurReach(page, (double)upper / scale, &whole, (Area){ 0, 0, width, STRIP_HEIGHT });
+    reach = blurReach(page, (double)upper / scale, &whole, (Area){ 0, 0, width, STRIP_HEIGHT }, 0);
     reach = (reach + 7) & ~7;
     int from = upper > reach ? upper - reach : 0, until = end + reach < last ? end + reach : last > end ? last : end;
     Area all = { 0, 0, width, until - from };
@@ -1380,7 +1438,7 @@ static int paintLoose(const Page *page, double scroll, const Picture *picture, A
 static void paintRegions(const Page *page, double scroll, const Picture *picture, const Regions *regions, int reach) {
     for (int index = 0; index < regions->count; index++) {
         Area area = regions->list[index], more = largerBy(area, reach, picture);
-        if (area.left >= area.right || area.top >= area.bottom || (isAgain && !reach && paintCanvas(page, scroll, picture, area)) || paintAside(page, scroll, picture, area, more)) continue;
+        if (area.left >= area.right || area.top >= area.bottom || (isAgain && !reach && (paintCanvas(page, scroll, picture, area) || paintMoving(page, scroll, picture, area))) || paintAside(page, scroll, picture, area, more)) continue;
         if (reach) { paintPage(page, scroll, picture); return; }
         paintPart(page, scroll, picture, area);
     }
@@ -1392,7 +1450,7 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     Area all = { 0, 0, width, height };
     if (away >= height * 3 / 4) { paintPage(page, scroll, picture); return; }
     // What comes into sight. What was blurred beside it did not know yet what comes.
-    int reach = blurReach(page, scroll, picture, all);
+    int reach = blurReach(page, scroll, picture, all, 0);
     Area fresh = distance > 0 ? (Area){ 0, height - away - reach, width, height } : (Area){ 0, 0, width, away + reach };
     int hasStrips = distance && away + reach < height && canPaintAhead(page, scroll, picture);
     if (distance) stripsGoUp = distance < 0;
@@ -1423,7 +1481,7 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     else for (int row = height - 1; row >= away; row--) memcpy(rowAt(picture, row), rowAt(picture, row - away), rowSize);
     if (hasStrips && !takeAhead(page, scroll, picture, fresh, picture, &regions)) addRegion(&regions, fresh, picture);
     for (int index = 0; index < regions.count; index++) {
-        int own = blurReach(page, scroll, picture, regions.list[index]);
+        int own = blurReach(page, scroll, picture, regions.list[index], 0);
         if (hasStrips && paintLoose(page, scroll, picture, regions.list[index], own)) continue;
         paintRegions(page, scroll, picture, &(Regions){ .list = { regions.list[index] }, .count = 1 }, own);
     }
@@ -1441,7 +1499,7 @@ Patch paintPatches(const Page *page, double scroll, const Picture *picture, cons
         addRegion(&regions, (Area){ pixelAt(patch->left, scale) - 2, pixelAt(patch->top, scale) - 2, pixelAt(patch->right, scale) + 2, pixelAt(patch->bottom, scale) + 2 }, picture);
     }
     for (int index = 0; index < regions.count; index++) {
-        int reach = blurReach(page, scroll, picture, regions.list[index]);
+        int reach = blurReach(page, scroll, picture, regions.list[index], 1);
         Regions one = { .list = { largerBy(regions.list[index], reach, picture) }, .count = 1 };
         const Area *area = &one.list[0];
         all = (Patch){ fmin(all.left, area->left), fmin(all.top, area->top), fmax(all.right, area->right), fmax(all.bottom, area->bottom) };
@@ -1455,7 +1513,7 @@ Patch paintPatches(const Page *page, double scroll, const Picture *picture, cons
 // All of the page anew, where a canvas is that a GPU shows: that need not come here for it. 0: it is to be done like any other page.
 int paintAroundCanvas(const Page *page, double scroll, const Picture *picture) {
     Area all = { 0, 0, picture->width, picture->height };
-    if (!cardHost || !cardHost->aim || blurReach(page, scroll, picture, all)) return 0;
+    if (!cardHost || !cardHost->aim || blurReach(page, scroll, picture, all, 0)) return 0;
     beginKeeping();
     isAgain = 1;
     behind.isStill = 1;

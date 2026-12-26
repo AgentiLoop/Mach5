@@ -110,7 +110,8 @@ static void blend(Style *style, const Style *from, const Style *to, unsigned gro
     case GroupOpacity: style->opacity = fmax(0, fmin(1, between(fmin(1, from->opacity), fmin(1, to->opacity), share))); break;
     case GroupTurn: {
         int isTurned = from->turn || to->turn;
-        style->moves = mixedSteps(from->moves, to->moves, share, pool);
+        for (int part = 0; part < 4; part++) style->ownMoves[part] = mixedSteps(from->ownMoves[part], to->ownMoves[part], share, pool);
+        style->moves = joinedSteps(style->ownMoves, pool);
         for (int axis = 0; axis < 2; axis++) style->origin[axis] = mixedLength(from->origin[axis], to->origin[axis], share);
         style->turn = isTurned ? "" : NULL;         // it is a layer all the way
         settleMoves(style);
@@ -386,13 +387,15 @@ static Patch seenPart(const Page *page, const Node *node, double scroll) {
         if (!seenPlace(&page->items[inside[part]], scroll, edges)) continue;
         patch.left = fmin(patch.left, edges[0]); patch.top = fmin(patch.top, edges[1]); patch.right = fmax(patch.right, edges[2]); patch.bottom = fmax(patch.bottom, edges[3]);
     }
-    for (const Node *around = node; around; around = around->parent) if (around->style) for (const Filter *filter = around->style->filters[0]; filter; filter = filter->next) more += filter->kind == FilterBlur || filter->kind == FilterShadow ? filter->amount * 3 + fabs(filter->x) + fabs(filter->y) : 0;
+    int isKnown = insideCount && patch.left < patch.right && seenKept(node, &page->items[inside[0]], scroll, (double *)&patch);
+    _Static_assert(sizeof patch == 4 * sizeof(double) && offsetof(Patch, right) == 2 * sizeof(double), "left, top, right, bottom");
+    for (const Node *around = isKnown ? node->parent : node; around; around = around->parent) if (around->style) for (const Filter *filter = around->style->filters[0]; filter; filter = filter->next) more += filter->kind == FilterBlur || filter->kind == FilterShadow ? filter->amount * 3 + fabs(filter->x) + fabs(filter->y) : 0;
     patch.left -= more; patch.top -= more; patch.right += more; patch.bottom += more;
     return patch;
 }
 
 static void addPatch(Patches *patches, const Node *node, Patch patch, double scroll, double height) {
-    forgetBehindAt(node, patch.left, patch.top, patch.right, patch.bottom);
+    forgetBehindAt(node, insideCount ? inside[0] : 0, patch.left, patch.top, patch.right, patch.bottom);
     forgetAheadAt(patch.left, patch.top + scroll, patch.right, patch.bottom + scroll);
     if (patch.left >= patch.right || patch.bottom <= 0 || patch.top >= height) return;
     // With the one that becomes the least larger by it, if both together are hardly more to draw.

@@ -565,10 +565,13 @@ static void giveLook(const Flat *look, double left, double top, double fromLeft,
 int showLayersOnCard(const Layers *layers, const Picture *picture) {
     static CardPicture shadowThere;
     static int isRefused;           // it could not be done once
-    const Area *area = &layers->area, *seen[2] = { &layers->keptSeen, &layers->shadowSeen };
+    _Static_assert(LAYERS_MOST == FACET_LAYERS, "as many as there");
+    const Area *area = &layers->area;
     const OtherShadow *shadow = layers->shadow;
+    const uint8_t *start = (const uint8_t *)(rowAt(picture, area->top) + area->left), *end = (const uint8_t *)(rowAt(picture, area->bottom - 1) + area->right);
+    int isAim = cardHost->aim && start >= cardHost->aim && end <= cardHost->aim + cardHost->aimBytes;
     size_t row = (size_t)(area->right - area->left) * 4;
-    int most = (int)((cardHost->size - COMMAND_ROOM - 64) / row);
+    int most = isAim ? area->bottom - area->top : (int)((cardHost->size - COMMAND_ROOM - 64) / row);
     if (isRefused || most < 1) return 0;
     if (shadow) {
         int width = shadow->area.right - shadow->area.left, height = shadow->area.bottom - shadow->area.top;
@@ -576,11 +579,19 @@ int showLayersOnCard(const Layers *layers, const Picture *picture) {
     }
     for (int top = area->top, bottom; top < area->bottom; top = bottom) {
         bottom = area->bottom - top < most ? area->bottom : top + most;
-        FacetLayersCommand command = { .ground = layers->ground->name, .shadow = shadow ? shadowThere.name : 0, .kept = layers->kept->name, .groundPlace = { area->left - layers->groundArea.left, top - layers->groundArea.top },
-            .width = (uint32_t)(area->right - area->left), .height = (uint32_t)(bottom - top), .strength = (float)layers->strength / 255 };
-        int32_t *areas[2] = { command.keptArea, command.shadowArea };
-        for (int which = 0; which < 2; which++) { areas[which][0] = seen[which]->left - area->left; areas[which][1] = seen[which]->top - top; areas[which][2] = seen[which]->right - area->left; areas[which][3] = seen[which]->bottom - top; }
-        giveLook(&layers->keptLook, area->left, top, layers->keptArea.left, layers->keptArea.top, command.keptLook);
+        FacetLayersCommand command = { .ground = layers->ground->name, .shadow = shadow ? shadowThere.name : 0, .keptCount = (uint32_t)layers->count, .groundPlace = { area->left - layers->groundArea.left, top - layers->groundArea.top },
+            .width = (uint32_t)(area->right - area->left), .height = (uint32_t)(bottom - top), .rowPixels = isAim ? picture->bytesPerRow / 4 : (uint32_t)(area->right - area->left), .isAim = (uint32_t)isAim };
+        for (int which = 0; which <= layers->count; which++) {
+            const Area *seen = which < layers->count ? &layers->list[which].seen : &layers->shadowSeen;
+            int32_t *to = which < layers->count ? command.keptArea[which] : command.shadowArea;
+            to[0] = seen->left - area->left; to[1] = seen->top - top; to[2] = seen->right - area->left; to[3] = seen->bottom - top;
+        }
+        for (int which = 0; which < layers->count; which++) {
+            const Layer *layer = &layers->list[which];
+            command.kept[which] = layer->kept->name;
+            command.strength[which] = (float)layer->strength / 255;
+            giveLook(&layer->look, area->left, top, layer->area.left, layer->area.top, command.keptLook[which]);
+        }
         if (shadow) {
             const Shape *shape = &shadow->shape;
             giveLook(&layers->shadowLook, area->left, top, shape->left, shape->top, command.shadowLook);
@@ -589,12 +600,12 @@ int showLayersOnCard(const Layers *layers, const Picture *picture) {
             command.shadowPart = 1.0f / (float)shadow->step;
             command.shadowPlace[0] = (float)(shape->left / shadow->step - shadow->area.left); command.shadowPlace[1] = (float)(shape->top / shadow->step - shadow->area.top);
         }
-        size_t bytes = row * (size_t)(bottom - top);
+        size_t bytes = isAim ? 0 : row * (size_t)(bottom - top);
         if (!makeRoom(sizeof command, bytes + 16)) return 0;
-        command.place = take(bytes, 16);
+        command.place = isAim ? (uint32_t)(start - cardHost->aim) : take(bytes, 16);
         ADD(command, FacetShowLayers);
         if (!flushCard()) { isRefused = 1; return 0; }
-        for (int line = top; line < bottom; line++) memcpy(rowAt(picture, line) + area->left, cardHost->memory + command.place + row * (size_t)(line - top), row);
+        for (int line = top; line < bottom && !isAim; line++) memcpy(rowAt(picture, line) + area->left, cardHost->memory + command.place + row * (size_t)(line - top), row);
     }
     return 1;
 }

@@ -72,8 +72,8 @@ final class FacetContext {
         while place + 8 <= commandBytes {
             let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
             guard size >= 8, place + size <= commandBytes else { break }
-            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetTakeBuffer.rawValue || kind == FacetShowLayers.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
-            if kind == FacetShowCanvas.rawValue, size == MemoryLayout<FacetCanvasCommand>.size, memory.load(fromByteOffset: place + size - 8, as: UInt32.self) == 0 { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetTakeBuffer.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if (kind == FacetShowCanvas.rawValue && size == MemoryLayout<FacetCanvasCommand>.size) || (kind == FacetShowLayers.rawValue && size == MemoryLayout<FacetLayersCommand>.size), memory.load(fromByteOffset: place + size - 8, as: UInt32.self) == 0 { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             place += size
         }
         return max(end, commandBytes)
@@ -353,14 +353,23 @@ final class FacetContext {
 
     private func showLayers(_ command: FacetLayersCommand) -> Bool {
         func picture(_ name: UInt32) -> MTLTexture? { textures[name].flatMap { $0.shape == 0 && $0.samples == 1 && $0.format == FacetBytes.rawValue ? $0.texture : nil } }
-        let (width, height) = (Int(command.width), Int(command.height)), bytes = width * height * 4
-        guard let ground = picture(command.ground), let kept = picture(command.kept), let shadow = command.shadow == 0 ? kept : picture(command.shadow), (1...8192).contains(width), (1...8192).contains(height),
-              command.groundPlace.0 >= 0, command.groundPlace.1 >= 0, Int(command.groundPlace.0) + width <= ground.width, Int(command.groundPlace.1) + height <= ground.height,
-              command.place & 15 == 0, isInside(command.place, bytes, isTaken: true) else { return false }
-        guard let result = result(command.place, bytes) else { return false }
-        for name in [command.ground, command.kept, command.shadow] { applyClears(of: name) }
+        let (width, height, row) = (Int(command.width), Int(command.height), Int(command.rowPixels)), count = Int(command.keptCount)
+        guard (1...Int(FACET_LAYERS)).contains(count), (1...8192).contains(width), (1...8192).contains(height), (width...16384).contains(row) else { return false }
+        let names = withUnsafeBytes(of: command.kept) { Array($0.bindMemory(to: UInt32.self).prefix(count)) }, kept = names.compactMap(picture), bytes = (row * (height - 1) + width) * 4
+        guard let ground = picture(command.ground), kept.count == count, let shadow = command.shadow == 0 ? kept[0] : picture(command.shadow),
+              command.groundPlace.0 >= 0, command.groundPlace.1 >= 0, Int(command.groundPlace.0) + width <= ground.width, Int(command.groundPlace.1) + height <= ground.height else { return false }
+        let target: (buffer: MTLBuffer, offset: Int)
+        if command.isAim != 0 {
+            guard let ram, command.place & 3 == 0, Int(command.place) + bytes <= aim.count else { return false }
+            hasResults = true
+            target = (ram, aim.lowerBound + Int(command.place))
+        } else {
+            guard command.place & 15 == 0, isInside(command.place, bytes, isTaken: true), let result = result(command.place, bytes) else { return false }
+            target = result
+        }
+        for name in [command.ground, command.shadow] + names { applyClears(of: name) }
         endPass()
-        return withUnsafeBytes(of: command) { dispatch("showLayers", [ground, shadow, kept], told: [(0, $0)], to: result, width: width, height: height) }
+        return withUnsafeBytes(of: command) { dispatch("showLayers", [ground, shadow] + kept + Array(repeating: kept[0], count: Int(FACET_LAYERS) - count), told: [(0, $0)], to: target, width: width, height: height) }
     }
 
     // MARK: Passes

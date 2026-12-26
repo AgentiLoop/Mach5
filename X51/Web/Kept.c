@@ -67,7 +67,32 @@ int makeRoomToKeep(Kept *kept, Area area) {
     return pixelCount + pixels <= KEPT_PIXELS;
 }
 
-void keep(Kept *kept, Picture picture, Area area) {
+// The part that has anything in it, and two pixels around that. Texts and shadows have room left for the most they could be.
+static Area inkOf(const Picture *picture, Area area) {
+    Area ink = { area.right, area.bottom, area.left, area.top };
+    for (int row = area.top; row < area.bottom; row++) {
+        const uint32_t *line = rowAt(picture, row);
+        int first = area.left, end = area.right;
+        while (first < end && !line[first]) first++;
+        if (first == end) continue;
+        while (!line[end - 1]) end--;
+        if (first < ink.left) ink.left = first;
+        if (end > ink.right) ink.right = end;
+        if (ink.top == area.bottom) ink.top = row;
+        ink.bottom = row + 1;
+    }
+    if (ink.left >= ink.right) ink = (Area){ area.left, area.top, area.left + 1, area.top + 1 };
+    return (Area){ ink.left - 2 > area.left ? ink.left - 2 : area.left, ink.top - 2 > area.top ? ink.top - 2 : area.top, ink.right + 2 < area.right ? ink.right + 2 : area.right, ink.bottom + 2 < area.bottom ? ink.bottom + 2 : area.bottom };
+}
+
+const Kept *keptNow(const Node *node) { const Kept *kept = *placeFor(node); return kept && kept->picture.pixels ? kept : NULL; }
+
+void keep(Kept *kept, Picture picture, Area area, int isAll) {
+    kept->drawn = area;
+    kept->isAll = isAll;
+    Area ink = inkOf(&picture, area);
+    Picture own = partOf(&picture, ink);
+    if (own.pixels) { copyArea(&own, &picture, ink); freePart(&picture, area); picture = own; area = ink; }
     kept->picture = picture;
     kept->area = area;
     kept->uses = 0;

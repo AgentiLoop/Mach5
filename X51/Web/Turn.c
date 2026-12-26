@@ -121,6 +121,16 @@ Flat flatFor(const Style *style, double x, double y, double width, double height
 static double part(double from, double to, double share) { return from + (to - from) * share; }
 
 // Steps that are partly there, for something on its way. NULL is as if there were none.
+const TurnSteps *joinedSteps(const TurnSteps *const parts[4], Pool *pool) {
+    const TurnSteps *only = NULL;
+    int count = 0, partCount = 0;
+    for (int index = 0; index < 4; index++) if (parts[index]) { only = parts[index]; count += only->count; partCount++; }
+    if (partCount < 2) return only;
+    TurnSteps *steps = takeFromPool(pool, sizeof *steps + (size_t)count * sizeof steps->steps[0]);
+    for (int index = 0; index < 4; index++) for (int step = 0; parts[index] && step < parts[index]->count; step++) steps->steps[steps->count++] = parts[index]->steps[step];
+    return steps;
+}
+
 const TurnSteps *mixedSteps(const TurnSteps *from, const TurnSteps *to, double share, Pool *pool) {
     int fromCount = from ? from->count : 0, toCount = to ? to->count : 0, count = fromCount > toCount ? fromCount : toCount, areAlike = 1;
     if (!count) return NULL;

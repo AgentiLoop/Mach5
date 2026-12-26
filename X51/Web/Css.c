@@ -49,7 +49,7 @@
     X(BoxShadow, "box-shadow", shadows, 0) X(TextShadow, "text-shadow", textShadows, 1) X(BackdropFilter, "backdrop-filter", filters[1], 0) \
     X(Outline, "outline", outline, 0) X(OutlineWidth, "outline-width", outline, 0) X(OutlineStyle, "outline-style", outline, 0) X(OutlineColor, "outline-color", outline, 0) X(OutlineOffset, "outline-offset", outlineOffset, 0) \
     X(BorderTopLeftRadius, "border-top-left-radius", radius[0], 0) X(BorderTopRightRadius, "border-top-right-radius", radius[1], 0) X(BorderBottomRightRadius, "border-bottom-right-radius", radius[2], 0) X(BorderBottomLeftRadius, "border-bottom-left-radius", radius[3], 0) \
-    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", moves, 0) X(Translate, "translate", ownMoves[0], 0) X(Rotate, "rotate", ownMoves[1], 0) X(Scale, "scale", ownMoves[2], 0) X(Transition, "transition", transitions, 0) X(TransitionProperty, "transition-property", transitions, 0) X(TransitionDuration, "transition-duration", transitions, 0) X(TransitionDelay, "transition-delay", transitions, 0) X(TransitionEase, "transition-timing-function", transitions, 0) \
+    X(Float, "float", floating, 0) X(Clear, "clear", clear, 0) X(ZIndex, "z-index", hasLevel, 0) X(Isolation, "isolation", isIsolated, 0) X(PointerEvents, "pointer-events", isPassed, 1) X(Transform, "transform", ownMoves[3], 0) X(Translate, "translate", ownMoves[0], 0) X(Rotate, "rotate", ownMoves[1], 0) X(Scale, "scale", ownMoves[2], 0) X(Transition, "transition", transitions, 0) X(TransitionProperty, "transition-property", transitions, 0) X(TransitionDuration, "transition-duration", transitions, 0) X(TransitionDelay, "transition-delay", transitions, 0) X(TransitionEase, "transition-timing-function", transitions, 0) \
     X(Animation, "animation", animations, 0) X(AnimationName, "animation-name", animations, 0) X(AnimationDuration, "animation-duration", animations, 0) X(AnimationDelay, "animation-delay", animations, 0) X(AnimationEase, "animation-timing-function", animations, 0) \
     X(AnimationTimes, "animation-iteration-count", animations, 0) X(AnimationDirection, "animation-direction", animations, 0) X(AnimationFill, "animation-fill-mode", animations, 0) X(AnimationState, "animation-play-state", animations, 0) \
     X(TransformOrigin, "transform-origin", origin, 0) X(Perspective, "perspective", perspective, 0) X(PerspectiveOrigin, "perspective-origin", eye, 0) X(Content, "content", content, 0) \
@@ -1456,16 +1456,12 @@ static void keepMotions(Style *style, const Style *old) {
 
 // All that turns an element, in the order it counts.
 static void joinMoves(Style *style) {
-    int count = 0;
-    const TurnSteps *all[4] = { style->ownMoves[0], style->ownMoves[1], style->ownMoves[2], style->moves };
-    if (all[0] || all[1] || all[2]) {
-        for (int index = 0; index < 4; index++) count += all[index] ? all[index]->count : 0;
-        TurnSteps *steps = take(sizeof *steps + (size_t)count * sizeof steps->steps[0]);
-        for (int index = 0; index < 4; index++) for (int step = 0; all[index] && step < all[index]->count; step++) steps->steps[steps->count++] = all[index]->steps[step];
-        style->moves = steps;
-        if (!style->turn) style->turn = "";
+    style->moves = joinedSteps(style->ownMoves, sheet.pool);
+    if ((style->ownMoves[0] || style->ownMoves[1] || style->ownMoves[2]) && !style->turn) style->turn = "";
+    if (style->moves && style->display == DisplayInline && !(sheet.subject && !sheet.isGenerated && isAmong(sheet.subject->name, "img svg input button select textarea"))) { // lines are not turned
+        style->moves = NULL;
+        memset(style->ownMoves, 0, sizeof style->ownMoves);
     }
-    if (style->moves && style->display == DisplayInline && !(sheet.subject && !sheet.isGenerated && isAmong(sheet.subject->name, "img svg input button select textarea"))) style->moves = NULL;     // lines are not turned
     settleMoves(style);
 }
 
@@ -1690,7 +1686,7 @@ static void apply(Style *style, const Style *around, enum Property property, con
     case PropertyTranslate: case PropertyRotate: case PropertyScale: style->ownMoves[property - PropertyTranslate] = readOwnMove(property, value, size); break;
     case PropertyTransformOrigin: case PropertyPerspectiveOrigin: { char *words[WORD_LIMIT]; int count = splitWords(value, words, 0); setPlace(property == PropertyTransformOrigin ? style->origin : style->eye, words, count > 2 ? 2 : count, size); break; }
     case PropertyPerspective: { Length length; style->perspective = readLength(value, size, &length) && !length.isAuto ? length.pixels : 0; break; }
-    case PropertyTransform: style->moves = readMoves(value, size); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
+    case PropertyTransform: style->ownMoves[3] = readMoves(value, size); style->turn = strcmp(value, "none") == 0 ? NULL : copyToPool(sheet.pool, value, strlen(value)); break;
     case PropertyStopColor: if (readColor(value, &color)) style->stopColor = color; else if (isSameWord(value, "currentcolor")) style->stopColor = style->color; break;
     case PropertyStopOpacity: style->stopOpacity = readShare(value, 1); break;
     case PropertyClipPath: style->cut = nameInAddress(value); style->clipShape = readClipShape(value, size); break;
@@ -2345,7 +2341,7 @@ static Style *makeStyle(const Style *around) {
     }
     if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) { if (!style->hasOwnLines) style->decoration = 0; }
     if (style->hasOwnLines && style->decoration && !style->ruling.hasColor) { style->ruling.hasColor = 1; style->ruling.color = style->color; }
-    if (style->moves || style->ownMoves[0] || style->ownMoves[1] || style->ownMoves[2]) joinMoves(style);
+    if (style->ownMoves[0] || style->ownMoves[1] || style->ownMoves[2] || style->ownMoves[3]) joinMoves(style);
     if (style->cutsAcross && !style->overflow) style->overflow = OVERFLOW_HIDDEN;      // one way alone is not possible
     if (style->inside == InsideTable && style->alignsBlocks) { style->textAlign = AlignLeft; style->alignsBlocks = 0; }     // <center> is about the table, not what is in it
     return style;
@@ -2460,7 +2456,6 @@ int readFrames(Document *document, Node *node, const char *name, const Style *st
             if (declaration->property == PropertyAnimationEase) { one->hasEase = readEase(declaration->value, &one->ease); continue; }
             unsigned groups = groupOf(declaration->property);
             if (!groups) continue;
-            if (declaration->property == PropertyTransform) own->moves = NULL;
             one->groups |= groups;
             applyFound(own, around, declaration);
         }
@@ -2497,7 +2492,7 @@ static void keepAlike(Style *style, const Style *old) {
     KEEP_LIST(Shadow, shadows) KEEP_LIST(Shadow, textShadows) KEEP_LIST(Filter, filters[0]) KEEP_LIST(Filter, filters[1])
     KEEP_TEXT(turn); KEEP_TEXT(content); KEEP_TEXT(containerName); KEEP_TEXT(areas); KEEP_TEXT(area); KEEP_TEXT(cut); KEEP_TEXT(filter);
     #define KEEP_STEPS(member) if (style->member && old->member && style->member->count == old->member->count && memcmp(style->member->steps, old->member->steps, (size_t)style->member->count * sizeof style->member->steps[0]) == 0) style->member = old->member
-    KEEP_STEPS(moves); KEEP_STEPS(ownMoves[0]); KEEP_STEPS(ownMoves[1]); KEEP_STEPS(ownMoves[2]);
+    KEEP_STEPS(moves); KEEP_STEPS(ownMoves[0]); KEEP_STEPS(ownMoves[1]); KEEP_STEPS(ownMoves[2]); KEEP_STEPS(ownMoves[3]);
     if (style->clipShape && old->clipShape && style->clipShape->count == old->clipShape->count && memcmp(style->clipShape, old->clipShape, sizeof *style->clipShape + (style->clipShape->kind == ClipPolygon ? (size_t)style->clipShape->count * sizeof style->clipShape->points[0] : 0)) == 0) style->clipShape = old->clipShape;
     if (style->columns.count == old->columns.count && style->columns.count && memcmp(style->columns.tracks, old->columns.tracks, (size_t)style->columns.count * sizeof *style->columns.tracks) == 0) style->columns.tracks = old->columns.tracks;
     if (style->rows.count == old->rows.count && style->rows.count && memcmp(style->rows.tracks, old->rows.tracks, (size_t)style->rows.count * sizeof *style->rows.tracks) == 0) style->rows.tracks = old->rows.tracks;

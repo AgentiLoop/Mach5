@@ -117,14 +117,14 @@ final class FacetRenderer {
     }
     // FacetLayersCommand in Facet.h.
     struct Layers {
-        uint command, wordCount, ground, shadow, kept;
+        uint command, wordCount, ground, shadow, keptCount, kept[8];
         int groundPlace[2];
-        uint width, height;
-        int keptArea[4], shadowArea[4];
-        float keptLook[9], shadowLook[9];
+        uint width, height, rowPixels;
+        int keptArea[8][4], shadowArea[4];
+        float keptLook[8][9], shadowLook[9];
         float shape[2], across[4], down[4];
-        float shadowPlace[2], shadowPart, strength;
-        uint place;
+        float shadowPlace[2], shadowPart, strength[8];
+        uint isAim, place;
     };
     static bool isIn(int2 at, constant int *area) { return at.x >= area[0] && at.y >= area[1] && at.x < area[2] && at.y < area[3]; }
     static float3 seenAt(constant float *look, float2 at) { return float3(look[0] * at.x + look[1] * at.y + look[2], look[3] * at.x + look[4] * at.y + look[5], look[6] * at.x + look[7] * at.y + look[8]); }
@@ -151,7 +151,7 @@ final class FacetRenderer {
         }
         return 1;
     }
-    kernel void showLayers(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> ground [[texture(0)]], texture2d<float, access::read> shadow [[texture(1)]], texture2d<float, access::read> kept [[texture(2)]],
+    kernel void showLayers(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> ground [[texture(0)]], texture2d<float, access::read> shadow [[texture(1)]], array<texture2d<float, access::read>, 8> kept [[texture(2)]],
                            constant Layers &how [[buffer(0)]], device uchar4 *to [[buffer(1)]]) {
         float3 color = ground.read(at + uint2(how.groundPlace[0], how.groundPlace[1])).gba;
         float2 middle = float2(at) + 0.5;
@@ -159,15 +159,15 @@ final class FacetRenderer {
             float3 seen = seenAt(how.shadowLook, middle);
             if (seen.z > 1e-9) {
                 float2 inside = seen.xy / seen.z;
-                float4 own = between(shadow, inside * how.shadowPart + float2(how.shadowPlace[0], how.shadowPlace[1])) * how.strength * (1 - coverOf(how, inside));
+                float4 own = between(shadow, inside * how.shadowPart + float2(how.shadowPlace[0], how.shadowPlace[1])) * how.strength[0] * (1 - coverOf(how, inside));
                 color = own.rgb + color * (1 - own.a);
             }
         }
-        if (isIn(int2(at), how.keptArea)) {
-            float3 seen = seenAt(how.keptLook, middle);
-            if (seen.z > 1e-9) { float4 own = between(kept, seen.xy / seen.z) * how.strength; color = own.rgb + color * (1 - own.a); }
+        for (uint which = 0; which < how.keptCount; which++) if (isIn(int2(at), how.keptArea[which])) {
+            float3 seen = seenAt(how.keptLook[which], middle);
+            if (seen.z > 1e-9) { float4 own = between(kept[which], seen.xy / seen.z) * how.strength[which]; color = own.rgb + color * (1 - own.a); }
         }
-        to[at.y * how.width + at.x] = uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
+        to[at.y * how.rowPixels + at.x] = uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
     }
     """
 

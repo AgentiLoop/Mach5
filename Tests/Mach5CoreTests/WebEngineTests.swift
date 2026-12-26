@@ -1,5 +1,6 @@
 import ImageIO
 import UniformTypeIdentifiers
+import Metal
 import XCTest
 @testable import Mach5Core
 @testable import Mach5Network
@@ -959,6 +960,71 @@ final class WebEngineTests: DesktopTestCase {
     private static var facetContext: FacetContext?
     private static let facetMemory = UnsafeMutableRawPointer.allocate(byteCount: Int(FACET_LONGEST_WORK), alignment: 4096)
     private static var facetRuns = 0, facetFailures = 0
+
+    private static var windowMemory: MTLBuffer?
+
+    /// Letters that go up and down, each with shadows, over a blurred picture (gokart.games): each is drawn once, only where they are is drawn
+    /// again, and Facet puts them into the window itself. All of the page was painted for every picture, with half of the letters.
+    func testLettersThatBobAreDrawnOnce() throws {
+        let width = 1600, height = 1200, work = Int(FACET_LONGEST_WORK)
+        let text = "<body style='margin:0;background:#0a0e24'><style>.hero{position:relative;height:600px;overflow:hidden}.bg{position:absolute;inset:-20px;background:linear-gradient(90deg,#26c,#2a6);filter:blur(3px)}.logo{position:relative;z-index:1;margin:0;padding-top:170px;font-size:120px;line-height:1;display:flex;justify-content:center}"
+            + ".logo span{display:inline-block;color:#fc3;filter:drop-shadow(0 .05em 0 #2b1260) drop-shadow(0 .09em 0 #1a0b3d) drop-shadow(0 .14em .12em rgba(0,0,0,.5));animation:bob 2.6s ease-in-out infinite;transform:rotate(-3deg)}.logo span:nth-child(2n){animation-delay:.3s;transform:rotate(4deg)}@keyframes bob{50%{translate:0 -.05em}}</style>"
+            + "<div class=hero><div class=bg></div><h1 class=logo><span>G</span><span>O</span><span>K</span><span>A</span><span>R</span><span>T</span></h1></div>"
+        func pictures(into memory: UnsafeMutableRawPointer) throws -> [[UInt32]] {
+            let page = LaidOut(text)
+            page.document.pointee.hasMovement = 1
+            page.document.pointee.scale = 2
+            styleDocument(page.document, 800, 600)
+            layOutDocument(page.document, 800, 600, &page.page)
+            var picture = WebEngine.Picture(pixels: memory, bytesPerRow: UInt32(width * 4), width: Int32(width), height: Int32(height), scale: 2), patches = Patches(), made: [[UInt32]] = []
+            func shown() -> [UInt32] { Array(UnsafeBufferPointer(start: memory.assumingMemoryBound(to: UInt32.self), count: width * height)) }
+            func most(_ one: [UInt32], _ other: [UInt32]) -> Int {
+                var most = 0
+                for place in 0..<one.count where one[place] != other[place] { for shift in [8, 16, 24] as [UInt32] { most = max(most, abs(Int(one[place] >> shift & 255) - Int(other[place] >> shift & 255))) } }
+                return most
+            }
+            _ = moveThings(page.document, &page.page, 1000, 0, 600, &patches, nil)
+            paintPage(&page.page, 0, &picture)
+            for time in stride(from: 1100.0, through: 1900, by: 100) {
+                patches.count = 0
+                _ = moveThings(page.document, &page.page, time, 0, 600, &patches, nil)
+                let drawn = paintPatches(&page.page, 0, &picture, &patches)
+                XCTAssertGreaterThan(drawn.top, 150, "more is drawn than the letters")
+                XCTAssertLessThan(drawn.bottom, 850, "more is drawn than the letters")
+                made.append(shown())
+            }
+            paintPage(&page.page, 0, &picture)
+            XCTAssertLessThan(most(shown(), made.last!), 5, "it is not what a page drawn anew has")
+            return made
+        }
+        let here = UnsafeMutableRawPointer.allocate(byteCount: width * height * 4, alignment: 16)
+        defer { here.deallocate() }
+        cardHost = nil
+        let expected = try pictures(into: here)
+        for index in 1..<expected.count { XCTAssertNotEqual(expected[index - 1] == expected[index], true, "they jump from place to place, and do not move at \(index)") }
+
+        guard let renderer = FacetRenderer(), let memory = renderer.device.makeBuffer(length: work + width * height * 4, options: .storageModeShared) else { throw XCTSkip("no GPU") }
+        Self.facetContext = FacetContext(renderer)
+        renderer.board.add(memory)      // as the computer's own memory is
+        Self.windowMemory = memory
+        defer { Self.windowMemory = nil; renderer.board.remove(memory) }
+        let window = memory.contents() + work
+        var host = CardHost(memory: memory.contents().assumingMemoryBound(to: UInt8.self), size: work, open: { 1 }, run: { bytes, commands in
+            let memory = WebEngineTests.windowMemory!, work = Int(FACET_LONGEST_WORK)
+            let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: memory.contents(), count: Int(bytes)), commandBytes: Int(commands), ram: memory, ramPlace: 0, aim: work..<memory.length)
+            WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
+            return result.failed == 0 ? 1 : 0
+        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, canDraw: nil)
+        let runs = Self.facetRuns, failures = Self.facetFailures
+        let made = try withUnsafePointer(to: &host) { cardHost = $0; defer { cardHost = nil }; return try pictures(into: window) }
+        XCTAssertGreaterThan(Self.facetRuns, runs + 5, "Facet had nothing to do")
+        XCTAssertEqual(Self.facetFailures, failures)
+        for (index, (one, other)) in zip(expected, made).enumerated() {
+            var most = 0
+            for place in 0..<one.count where one[place] != other[place] { for shift in [8, 16, 24] as [UInt32] { most = max(most, abs(Int(one[place] >> shift & 255) - Int(other[place] >> shift & 255))) } }
+            XCTAssertLessThan(most, 5, "picture \(index)")
+        }
+    }
 
     /// What Facet puts together of something that moves is what the processor makes of it.
     func testFacetShowsWhatMovesAsTheProcessorDoes() throws {
