@@ -2699,7 +2699,9 @@ static int readMoreSheets(Document *document) {
 
 static int areSheetsFor(const Document *document, double width, double height) { return sheet.document == document && sheet.width == width && sheet.height == height; }
 
+unsigned stylesMade;
 static void styleAll(Document *document) {
+    stylesMade++;
     loseMotionStyles(document);
     document->looksCount = 0;
     emptyPool(&document->stylePool);

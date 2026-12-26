@@ -326,11 +326,12 @@ static void announcePicture(void) {
     isAnnounced = 1;
 }
 
-static void showAgain(void) {
+static void showNew(void) { // after a layout, which has found out what is another now
     isStale = 1;
     changeAhead();
     announcePicture();
 }
+static void showAgain(void) { forgetOver(); showNew(); }
 
 static void showPatches(void) {
     if (patches.count) announcePicture();
@@ -392,7 +393,7 @@ static void showChanges(int isByUser) { // isByUser: only by where the pointer o
     int hasTitle = document->hasMovedSheets, isOther = arrange(0);
     if (isOther) scrollTo(scroll);
     if (hasTitle) { char title[200]; writePlainText(document->title, title, sizeof title); if (title[0]) say(X51WebTitle, 0, title); }
-    if (isOther) showAgain();
+    if (isOther) showNew();
 }
 
 // Tells the styles what the pointer is over, what is held and where keys go.

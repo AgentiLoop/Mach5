@@ -92,7 +92,15 @@ typedef struct { const CardPicture *ground; Area groundArea, area, shadowSeen; F
 int showLayersOnCard(const Layers *layers, const Picture *picture);
 // GlCard.c: a canvas with what is behind it, as Facet puts them together: the straight parts in the window itself, and one
 // aside, on which something else is still to be drawn. All in pixels of the window; width and height: of all of the canvas.
-typedef struct { const Image *image; const CardPicture *ground; Area groundArea, clip; int left, top, width, height; } CanvasPlace;
+int needsNoGround(const Image *image, int width, int height);     // whether Facet can show it in that size with one color behind it
+int isSeenThrough(const Image *image);
+int isInSpace(const Image *image);        // a canvas that is drawn on in space
+typedef struct { const Image *image; const CardPicture *ground;     /* NULL: needsNoGround, it is all there is, and behind it is only groundColor */ Area groundArea, clip; int left, top, width, height; const uint32_t *over; int overRow; uint32_t groundColor; } CanvasPlace;    // over: what is above all of the result, or NULL
+
+// Over.c:
+#define OVER_PARTS 32
+typedef struct { uint32_t *pixels; int width, height, scale; double scroll; const Node *node; const Document *document; int isAll, count; Area list[OVER_PARTS]; const Node *canvases[4]; int canvasCount; } Over;    // node: the canvas; list: what of it is old, or isAll; canvases: those above it that were drawn on
+extern Over over;
 int canShowCanvas(const Image *image);
 int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count, Area aside, const Picture *picture, const Picture *part);     // 0: it has to be done here
 

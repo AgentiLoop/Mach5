@@ -394,7 +394,9 @@ static Patch seenPart(const Page *page, const Node *node, double scroll) {
     return patch;
 }
 
+static int isNotedOver;        // it is a canvas, whose own pixels are all that is new
 static void addPatch(Patches *patches, const Node *node, Patch patch, double scroll, double height) {
+    if (!isNotedOver) forgetOverAt(node, patch.left, patch.top, patch.right, patch.bottom);
     forgetBehindAt(node, insideCount ? inside[0] : 0, patch.left, patch.top, patch.right, patch.bottom);
     forgetAheadAt(patch.left, patch.top + scroll, patch.right, patch.bottom + scroll);
     if (patch.left >= patch.right || patch.bottom <= 0 || patch.top >= height) return;
@@ -468,6 +470,7 @@ static void changeItems(Document *document, Page *page, Node *node, const Style 
 static void finishOrder(Document *document, Page *page, const Order *order) {
     if (order->isTurned) renewTurns(document, page);
     if (order->hasOther) orderItems(document, page);
+    if (order->isTurned || order->hasOther) forgetOver();
 }
 
 void forgetLooks(Document *document) { // nothing on the page has an old style any more
@@ -506,7 +509,9 @@ void showCanvases(Document *document, const Page *page, double scroll, double he
         insideCount = 0;            // nothing in a canvas is drawn, so there is only itself
         if (!inside) findInside(page, image->canvas);
         else for (int index = 0; index < page->count; index++) if (page->items[index].node == image->canvas) inside[insideCount++] = index;
+        isNotedOver = noteOverCanvas(image->canvas);
         addPatch(patches, image->canvas, seenPart(page, image->canvas, scroll), scroll, height);
+        isNotedOver = 0;
     }
 }
 

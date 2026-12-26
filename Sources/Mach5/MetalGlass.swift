@@ -95,7 +95,7 @@ final class MetalGlass: @unchecked Sendable {
         autoreleasepool {
             let part = display.changedPart(since: frame.copied)
             if let part, part.width == 0 { return true }
-            guard let work = board.makeWork(), let blit = work.compute() else { return false }
+            guard let work = board.makeWork(isPicture: true), let blit = work.compute() else { return false }
             work.use(frame.texture)
             func copy(from buffer: MTLBuffer, _ offset: Int, _ x: Int, _ y: Int, _ width: Int, _ height: Int) {
                 blit.copy(sourceBuffer: buffer, sourceOffset: offset, sourceBytesPerRow: frame.width * 4, sourceBytesPerImage: frame.width * 4 * height, sourceSize: MTLSize(width: width, height: height, depth: 1),
@@ -111,7 +111,7 @@ final class MetalGlass: @unchecked Sendable {
             }
             blit.endEncoding()
             work.commit()
-            if part != nil { display.copier?.reads(work) }
+            if let part { display.copier?.reads(work, part.address + part.y * part.bytesPerRow..<part.address + (part.y + part.height) * part.bytesPerRow) }
             return true
         }
     }
@@ -120,7 +120,7 @@ final class MetalGlass: @unchecked Sendable {
         autoreleasepool {
             let size = CGSize(width: frame.width, height: frame.height)
             if layer.drawableSize != size { layer.drawableSize = size }
-            guard let drawable = layer.nextDrawable(), let work = board.makeWork() else { giveBack(frame, wasShown: false); return }
+            guard let drawable = layer.nextDrawable(), let work = board.makeWork(isPicture: true) else { giveBack(frame, wasShown: false); return }
             let pass = MTL4RenderPassDescriptor()
             pass.colorAttachments[0].texture = drawable.texture
             pass.colorAttachments[0].loadAction = .dontCare

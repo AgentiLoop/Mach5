@@ -1397,6 +1397,8 @@ static void forget(Node *node) {
     node->layer = 0;
 }
 
+static void dropPage(Page *result) { forgetKept(); free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
+
 void layOutDocument(Document *document, double width, double height, Page *result) {
     Flow flow = { 0 };
     memset(&layout, 0, sizeof layout);
@@ -1432,7 +1434,7 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     finishClips();
     findSticks();
     const Page before = *result;
-    freePage(result);
+    dropPage(result);           // orderItems sees whether what is behind something is still the same
     *result = (Page){ .items = layout.items, .count = layout.count, .width = width, .height = flow.y, .document = document, .background = background, .backdrop = hasPictures(&backdrop) ? look : NULL,
                       .focus = before.focus, .hasRing = before.hasRing, .selection = { before.selection[0], before.selection[1] }, .isSelected = before.isSelected };
     int textCount = 0;
@@ -1463,14 +1465,14 @@ void layOutDocument(Document *document, double width, double height, Page *resul
         if (fabs(across - node->roomWidth) > 0.05) isOther = 1;
         node->roomWidth = across; node->roomHeight = down;
     }
-    if (!isOther) return;
+    if (!isOther) { compareOver(result); return; }
     turn++;
     styleDocument(document, width, height);
     layOutDocument(document, width, height, result);
     turn--;
 }
 
-void freePage(Page *result) { forgetBehind(); forgetKept(); free(result->items); free(result->veils); memset(result, 0, sizeof *result); }
+void freePage(Page *result) { forgetBehind(); dropPage(result); }
 
 // From a place on the page to where that is in something turned. 0: it cannot be seen there.
 int placeInTurned(const Turned *turned, double *x, double *y) {

@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-typedef struct { uint32_t share, byteCount, commandBytes, failed, aim, isLater; } FacetWork;    // the commands are at its start; places in them count from there. aim: a share of video memory that FacetShowCanvas may draw in, or 0. isLater: the write does not wait for what comes there; one with commandBytes 0 does
+typedef struct { uint32_t share, byteCount, commandBytes, failed, aim, isLater, over; } FacetWork;    // the commands are at its start; places in them count from there. aim: a share of video memory that FacetShowCanvas may draw in, or 0. isLater: the write does not wait for what comes there; one with commandBytes 0 does. over: another share of video memory, which a FacetCanvasCommand may only read, or 0
 
 #define FACET_LONGEST_WORK (8u << 20)
 #define FACET_COLORS 4
@@ -124,6 +124,8 @@ typedef struct {
     int32_t clip[4];                        // of the result; nothing of the canvas is seen outside
     uint32_t width, height, rowPixels;      // of the result
     uint32_t isLast;                        // as above
+    uint32_t groundColor;                   // 0xAARRGGBB, all there is behind it if `ground` is 0; the canvas is then all of the result, in its size or a larger one
+    uint32_t overRow, overPlace;            // what is over all of the result, 0xAARRGGBB weakened by alpha: pixels in a row, or 0 if there is nothing; and where it begins in `over`
     uint32_t isAim, place;                  // place: in the aim, or else in the work
 } FacetCanvasCommand;
 

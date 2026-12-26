@@ -85,7 +85,7 @@ final class ComputerRunner {
             }
             let started = ProcessInfo.processInfo.systemUptime
             try computer.run(slice)
-            if computer.display.frameCount != shownFrame {
+            if computer.display.frameCount != shownFrame && !computer.display.isDrawing { // a list is seen when all of it is drawn
                 shownFrame = computer.display.frameCount
                 showPointer(&shownPointer)
                 let state = computer.display.pictureState

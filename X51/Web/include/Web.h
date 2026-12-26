@@ -267,6 +267,7 @@ void measureDrawing(Image *image);                          // its own size, aft
 void forgetDrawings(Document *document, int hasNewPicture); // they are drawn again; hasNewPicture: also those that are files, as they may show it
 void sizeOfImage(const Image *image, double density, double *width, double *height);
 // In so many pixels, which are so many points; the colors weakened by alpha, to be freed. NULL: there is no memory for it.
+uint64_t drawingSum(const Drawing *drawing);                // the same for two that look the same; 0: that is not known
 uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double across, double down);
 
 // Drawing by scripts (Drawing.c; CanvasScript.c is what they call). A path is numbers: 0 and a place to begin
@@ -288,6 +289,7 @@ void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPa
 uint8_t *clipOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const uint8_t *clip);     // to be freed
 int openCanvas(Image *image);                               // makes its pixels; 0: there is no memory for them
 void sizeCanvas(Document *document, Node *node);            // empties it, too
+void fetchCanvas(Image *image);                              // what was drawn on it in space gets into its bitmap
 const uint32_t *canvasPixels(Image *image, int width, int height);     // of one that is drawn on in space, in that size, until it is drawn on again; NULL: its bitmap has them
 void touchCanvas(Document *document, Image *image);         // something was drawn on it
 void emptyBoard(Image *image);                              // it has another size
@@ -598,6 +600,7 @@ void freeMotions(Document *document);
 void forgetLooks(Document *document);
 void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
 // For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
+extern unsigned stylesMade;         // how often all styles were made anew
 extern unsigned sheetReadings;      // how often sheets were read: the same rules as long as it stays
 int borrowSheets(Document *document);           // 1: another one's were in use and have to be given back
 void returnSheets(void);
@@ -772,6 +775,11 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
 Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);     // what all it has drawn is in, in pixels
 void letCanvasBeLate(int may);         // a GPU may still be at it after these; then nothing may be drawn there before finishLateCanvas
 int isCanvasLate(void);
+// Over.c: what is above a canvas that is all of the window.
+void forgetOver(void);
+void forgetOverAt(const Node *node, double left, double top, double right, double bottom);      // points in the window; node: whose place it is, or NULL
+int noteOverCanvas(const Node *node);       // it was drawn on: whether that is all to be known
+void compareOver(const Page *page);         // after a layout: what of it is another now
 void awaitLateCanvas(void);             // until the GPU is done with it
 void finishLateCanvas(const Page *page, double scroll, const Picture *picture);
 int paintAroundCanvas(const Page *page, double scroll, const Picture *picture);     // all of it, where a GPU shows a canvas; 0: it is to be painted like any other

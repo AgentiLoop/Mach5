@@ -22,13 +22,22 @@ static int openFacet(void) {
 
 static void forgetHere(void *memory, size_t byteCount) { x51ForgetMemory(memory, byteCount); }
 
+static uint32_t overShare;
+static uint8_t *makeOver(size_t byteCount) {
+    if (facet.over) x51UnmapShare(facet.over);
+    overShare = 0;
+    facet.over = byteCount <= UINT32_MAX ? x51CreateShare((uint32_t)byteCount, X51ShareVideo, &overShare) : NULL;
+    if (!facet.over) overShare = 0;
+    return facet.over;
+}
+
 static int runFacet(uint32_t byteCount, uint32_t commandBytes) {
-    FacetWork work = { facetShare, byteCount, commandBytes, 0, facet.aim ? facetAim : 0, facet.showsLater != 0 };
+    FacetWork work = { facetShare, byteCount, commandBytes, 0, facet.aim ? facetAim : 0, facet.showsLater != 0, overShare };
     return write(facetFile, &work, sizeof work) == sizeof work && !work.failed;
 }
 static int awaitFacet(void) { return runFacet(1, 0); }
 
 void useFacet(void) {
-    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere, .awaitCanvas = awaitFacet };
+    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere, .awaitCanvas = awaitFacet, .makeOver = makeOver };
     if (!getenv("X51_NO_FACET")) cardHost = &facet;
 }

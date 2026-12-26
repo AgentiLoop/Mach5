@@ -180,6 +180,9 @@ static void leaveShares(const UsedShares *shares, uint32_t commandCount) {
     wakeSleepers(&drawing);
 }
 
+static UsedShares *sleepersShares;      // of the thread that sleeps until its list is drawn; there is one at a time
+static int isAsleep;
+
 int drawCommands(UserAddress address, uint32_t commandCount) {
     if (commandCount == 0) return 0;
     if (commandCount > X51_LONGEST_DRAW_LIST) return -X51ErrorInvalid;
@@ -209,6 +212,14 @@ int drawCommands(UserAddress address, uint32_t commandCount) {
             continue;
         }
         useShares(shares, commandCount);
+        if (!isAsleep) { // meanwhile others may use this processor's list
+            isAsleep = 1;
+            memcpy(sleepersShares, shares, commandCount * sizeof *shares);
+            runDrawListAsleep(commands, commandCount);
+            leaveShares(sleepersShares, commandCount);
+            isAsleep = 0;
+            return 0;
+        }
         runDrawList(commands, commandCount);
         leaveShares(shares, commandCount);
         return 0;
@@ -237,5 +248,6 @@ void initializeDisplay(void) {
         if (!drawLists[number].commands || !drawLists[number].shares) panic("no memory for the display");
     }
     pointerImage = allocatePages(orderForBytes(sizeof *pointerImage));
-    if (!pointerImage) panic("no memory for the display");
+    sleepersShares = allocatePages(orderForBytes(X51_LONGEST_DRAW_LIST * sizeof(UsedShares)));
+    if (!pointerImage || !sleepersShares) panic("no memory for the display");
 }

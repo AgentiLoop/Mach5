@@ -408,10 +408,28 @@ static void fillWhole(uint32_t *pixels, const Painter *painter, uint32_t plain, 
     int shift = (int)painter->back.e, line = row + (int)painter->back.f, first = (int)floor(painter->x) - shift, last = (int)ceil(painter->focusX) - shift;     // where it is not only its edge
     int isIn = line >= floor(painter->y) && line < ceil(painter->focusY) && line >= 0 && line < painter->tile.height && first + shift >= 0 && last + shift <= painter->tile.width;
     const uint32_t *from = painter->tile.pixels + (isIn ? (ptrdiff_t)line * painter->tile.width + shift : 0);
+    while (isIn && column >= first && column + 16 <= end && column + 16 <= last) { // often there is nothing under it
+        uint32_t under = 0;
+        for (int next = 0; next < 16; next++) under |= pixels[column + next];
+        if (under) break;
+        memcpy(pixels + column, from + column, 64);
+        column += 16;
+    }
     for (; column < end; column++) {
         uint32_t color = isIn && column >= first && column < last ? from[column] : straightAt(painter, column, row);
         if (color) pixels[column] = color >> 24 == 255 || !pixels[column] ? color : over(pixels[column], color);
     }
+}
+
+// Whether a shape is a rectangle of whole pixels, and which: left, top, right, bottom.
+static int isRectangle(const CanvasShape *shape, int sides_[4], int width, int height) {
+    const double *path = shape->path;
+    if (shape->pen || shape->text || shape->count != 13 || path[0] != 0 || path[3] != 1 || path[6] != 1 || path[9] != 1 || path[12] != 3) return 0;
+    double left = path[1], top = path[2], right = path[4], bottom = path[8];
+    if (path[5] != top || path[7] != right || path[10] != left || path[11] != bottom || !(left < right) || !(top < bottom)) return 0;
+    if (left != floor(left) || top != floor(top) || right != floor(right) || bottom != floor(bottom)) return 0;
+    sides_[0] = (int)fmax(0, left); sides_[1] = (int)fmax(0, top); sides_[2] = (int)fmin(width, right); sides_[3] = (int)fmin(height, bottom);
+    return 1;
 }
 
 // Paints what is between the sides.
@@ -1429,6 +1447,17 @@ static int sayElement(Buffer *to, Document *document, const Node *node, int dept
     return 1;
 }
 
+uint64_t drawingSum(const Drawing *drawing) {
+    static Buffer says;
+    const double numbers[] = { drawing->width, drawing->height, drawing->ratio, sheetReadings };
+    says.length = 0;
+    addToBuffer(&says, numbers, sizeof numbers);
+    if (drawing->document != drawing->host || !sayElement(&says, drawing->document, drawing->root, 0)) return 0;
+    uint64_t sum = 0xCBF29CE484222325u;
+    for (size_t index = 0; index < says.length; index++) sum = (sum ^ (uint8_t)says.bytes[index]) * 0x100000001B3u;
+    return sum | 1;
+}
+
 static uint32_t *drawnAnew(const Drawing *drawing, int width, int height, double across, double down);
 
 uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double across, double down) {
@@ -1702,6 +1731,18 @@ void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPa
     int isOver = !how || strcmp(how, "source-over") == 0;
     if (!count || !bitmap->pixels) return;
     if (!canvasPainter(paint, alpha, &painter)) { if (isOver) return; painter.kind = InkPlain; painter.color = 0; painter.strength = 0; }
+    int straight[4];
+    if (!clip && painter.strength == 255 && isRectangle(shape, straight, canvas.width, canvas.height)) {
+        if (isOver && (painter.kind == InkPlain || isStraight(&painter))) {
+            uint32_t plain = asSeen(painter.color);
+            for (int row = straight[1]; row < straight[3]; row++) if (straight[0] < straight[2]) fillWhole(canvas.pixels + (size_t)row * (size_t)canvas.width, &painter, plain, straight[0], straight[2], row);
+            return;
+        }
+        if (!isOver && strcmp(how, "destination-out") == 0 && painter.kind == InkPlain && painter.color >> 24 == 255) { // clearRect
+            for (int row = straight[1]; row < straight[3]; row++) if (straight[0] < straight[2]) memset(canvas.pixels + (size_t)row * (size_t)canvas.width + straight[0], 0, (size_t)(straight[2] - straight[0]) * 4);
+            return;
+        }
+    }
     if (!isOver) { layer.clip = NULL; layer.pixels = calloc(count, sizeof *layer.pixels); if (!layer.pixels) return; }
     work = 0;
     addCanvasShape(&layer, shape);

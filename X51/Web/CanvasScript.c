@@ -94,6 +94,8 @@ void showGls(Document *document) {
     }
 }
 
+void fetchCanvas(Image *image) { if (image->board && image->board->gl && openCanvas(image)) showGl(image->board->gl); }
+
 const uint32_t *canvasPixels(Image *image, int width, int height) {
     Gl *gl = image->board ? image->board->gl : NULL;
     if (!gl) return NULL;

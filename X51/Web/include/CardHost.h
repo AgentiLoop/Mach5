@@ -18,6 +18,8 @@ typedef struct {
     int canCopy;                                // it knows FacetCopy
     int showsLater;                             // a canvas may still be on its way into the aim when it is said to be done,
     int (*awaitCanvas)(void);                    // until this has been called; it says whether there was one
+    uint8_t *(*makeOver)(size_t byteCount);     // so much memory it can read while it shows a canvas, `over`, instead of what it was; NULL: there is none
+    uint8_t *over;
     int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
 } CardHost;
 extern const CardHost *cardHost;

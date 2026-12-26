@@ -169,13 +169,22 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     writeBoardRegister(PRISM_BASE, PRISM_DRAW_COUNT, commandCount);
 }
 
+static uint32_t apartCount;         // lists that were ever given to be drawn apart
+void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount) { // a large one takes Prism longer than anybody else should wait
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_LIST, boardAddress(list));
+    writeBoardRegister(PRISM_BASE, PRISM_DRAW_APART, commandCount);
+    for (uint32_t number = ++apartCount; (int32_t)(readBoardRegister(PRISM_BASE, PRISM_DRAW_APART) - number) < 0;) sleepOn(&apartCount, 0, 0);
+}
+
 int helpWithDrawing(void) { return 0; }         // Prism draws
 uint64_t nextFrameTime(void) { return 0; }      // Prism says so itself
 uint32_t frameCount(void) { return readBoardRegister(PRISM_BASE, PRISM_FRAME_COUNT); }
 
 static void handlePrismInterrupt(void) {
-    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_CAUSES, PRISM_CAUSE_FRAME_START | PRISM_CAUSE_DRAWING_DONE);
-    frameHasStarted();
+    uint32_t causes = readBoardRegister(PRISM_BASE, PRISM_INTERRUPT_CAUSES);
+    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_CAUSES, causes);
+    if (causes & PRISM_CAUSE_APART_DONE) wakeSleepers(&apartCount);
+    if (causes & PRISM_CAUSE_FRAME_START) frameHasStarted();
 }
 
 // MARK: - Web pages
@@ -272,9 +281,12 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     uint32_t aimPlace = 0;
     const Share *aim = work.aim ? findShare(work.aim) : NULL;
     if (work.aim && (!aim || aim->kind != X51ShareVideo || surfaceRows(work.aim, 0, 4, &aimPlace) < 0)) return -X51ErrorInvalid;
+    uint32_t overPlace = 0;
+    const Share *over = work.over ? findShare(work.over) : NULL;
+    if (work.over && (!over || over->kind != X51ShareVideo || surfaceRows(work.over, 0, 4, &overPlace) < 0)) return -X51ErrorInvalid;
     // No signal ends this: the results come straight into the program's memory.
     facetIsBusy = 1;
-    *facetRun = (struct FacetRun){ place, work.byteCount, work.commandBytes, aimPlace, aim ? aim->byteCount : 0, number, 1, 0, work.isLater };
+    *facetRun = (struct FacetRun){ place, work.byteCount, work.commandBytes, aimPlace, aim ? aim->byteCount : 0, number, 1, 0, work.isLater, overPlace, over ? over->byteCount : 0 };
     writeBoardRegister(FACET_BASE, FACET_RUN, boardAddress(facetRun));
     while (facetRun->isBusy) sleepOn(&facetWork, 0, 0);
     work.failed = facetRun->failed;
@@ -434,7 +446,7 @@ void initializeBoard(void) {
     writeBoardRegister(VAULT_BASE, VAULT_INTERRUPT_ENABLE, 1);
     writeBoardRegister(CONSOLE_BASE, CONSOLE_INTERRUPT_ENABLE, 1);
     writeBoardRegister(TOUCH_BASE, TOUCH_INTERRUPT_ENABLE, 1);
-    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START);
+    writeBoardRegister(PRISM_BASE, PRISM_INTERRUPT_ENABLE, PRISM_CAUSE_FRAME_START | PRISM_CAUSE_APART_DONE);
     writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_ENABLED, SIGNAL_CONSOLE | SIGNAL_STORAGE | SIGNAL_DISPLAY | SIGNAL_INPUT | SIGNAL_PORTHOLE | SIGNAL_ETHERNET | SIGNAL_FACET);
     prepareMessages();
     startMessages();

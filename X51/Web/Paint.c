@@ -67,6 +67,7 @@ static const uint32_t *pixelsFor(Image *image, int width, int height, int scale)
         return NULL;
     }
     if (image->board && (double)width * height <= LARGEST_SHOWN) { const uint32_t *pixels = canvasPixels(image, width, height); if (pixels) return pixels; }
+    else if (image->board) fetchCanvas(image);
     if (!image->bitmap.pixels || (width == image->bitmap.columns && height == image->bitmap.rows)) return image->bitmap.pixels;
     if (image->shown && image->shownWidth == width && image->shownHeight == height) return image->shown;
     if ((double)width * height > LARGEST_SHOWN) return NULL;
@@ -982,14 +983,28 @@ static void paintGround(const Page *page, double scroll, const Picture *picture,
     paintItems(page, 0, end, 0, 0, scroll, picture);
 }
 
+// Whether it is one color all over the window, with nothing to be seen through it.
+static int isPlainCover(const Item *item, double scroll, const Picture *picture) {
+    const Style *style = item->style;
+    double left, top, right, bottom, one = 1.0 / picture->scale;
+    if (item->kind != ItemBox || style->background >> 24 != 255 || style->shadows || style->filters[0] || style->filters[1] || style->outline.isShown || item->clip) return 0;
+    for (int index = 0; index < style->backdrop.count; index++) if (style->backdrop.list[index].picture || style->backdrop.list[index].gradient || style->backdrop.list[index].clip != BoxBorder) return 0;
+    for (int side = 0; side < 4; side++) if (style->borders[side].isShown || style->radius[side].pixels > 0 || style->radius[side].percent > 0) return 0;
+    left = item->x; top = item->y - scrollFor(item, scroll); right = left + item->width; bottom = top + item->height;
+    return left <= 0 && top <= 0 && right >= picture->width * one && bottom >= picture->height * one;
+}
+
 // The color that is all there is below that item; 0: there is more.
 static uint32_t plainGround(const Page *page, double scroll, const Picture *picture, int end) {
     Area bounds_ = bounds;
-    uint32_t color = page->background >> 24 == 255 ? page->background : page->background >> 24 ? 0 : 0xFFFFFFFF;
-    if (page->backdrop) return 0;
+    uint32_t color = page->backdrop ? 0 : page->background >> 24 == 255 ? page->background : page->background >> 24 ? 0 : 0xFFFFFFFF;
+    int isApart = 0;            // something of it is seen through as one
+    for (int veil = 0; veil < page->veilCount && page->veils[veil].first < end; veil++) isApart = 1;
     bounds = (Area){ 0, 0, picture->width, picture->height };
-    for (int index = 0; index < end && color; index++) {
+    for (int index = 0; index < end; index++) {
         const Item *item = &page->items[index];
+        if (!isApart && isSeen(item, scroll, picture) && isPlainCover(item, scroll, picture)) { color = item->style->background; continue; }
+        if (item->kind == ItemImage && (item->width <= 0 || item->height <= 0)) continue;
         if ((item->kind != ItemBox || isDrawn(item->style)) && isSeen(item, scroll, picture)) color = 0;
     }
     bounds = bounds_;
@@ -1134,6 +1149,111 @@ void finishLateCanvas(const Page *page, double scroll, const Picture *picture) {
     paintItems(page, first + 1, page->count, next, 0, scroll, picture);
 }
 
+typedef struct { const Picture *parts; Area area; } OverMixing;
+static void mixOverRows(void *context, int from, int until) { // drawn on black and on white, which tells how much is seen through it
+    const OverMixing *all = context;
+    for (int row = from; row < until; row++) {
+        const uint32_t *black = rowAt(&all->parts[0], row), *white = rowAt(&all->parts[1], row);
+        uint32_t *to = over.pixels + (size_t)row * (size_t)over.width;
+        for (int place = all->area.left; place < all->area.right; place++) {
+            uint32_t color = inMemory(black[place]) & 0xFFFFFF, more = inMemory(white[place]) & 0xFFFFFF;
+            int seen = (int)(more >> 8 & 255) - (int)(color >> 8 & 255), alpha = 255 - (seen < 0 ? 0 : seen);
+            to[place] = alpha ? color | (uint32_t)alpha << 24 : 0;
+        }
+    }
+}
+
+// A canvas of which only the pixels are others, with nothing else at its place: they are what is to be seen. 0: it has to be painted like all else.
+static int copyOver(const Page *page, const Node *node, int first, double scroll, const Picture *picture) {
+    const Item *item = NULL;
+    Image *image = node->image;
+    Area all, bounds_ = bounds;
+    Shape shape;
+    int which = first;
+    for (; which < page->count; which++) if (page->items[which].node == node && page->items[which].kind == ItemImage) { item = &page->items[which]; break; }
+    if (!item) return 1;        // it is not to be seen
+    if (item->turned || item->clip || item->style->isHidden || !image || isInSpace(image) || !image->bitmap.pixels) return 0;
+    for (int veil = 0; veil < page->veilCount; veil++) if (page->veils[veil].first <= which && page->veils[veil].end > which) return 0;
+    if (!placeImage(item, scrollFor(item, scroll), picture->scale, &all, &shape)) return 0;
+    int width = all.right - all.left, height = all.bottom - all.top, columns = image->bitmap.columns, rows = image->bitmap.rows, round = 0;
+    if (all.left < 0 || all.top < 0 || all.right > over.width || all.bottom > over.height || abs(width - columns) > 1 || abs(height - rows) > 1 || columns < 1 || rows < 1) return 0;     // one more or less comes from where it is
+    if ((int)shape.left != all.left || (int)shape.top != all.top || (int)shape.right != all.right || (int)shape.bottom != all.bottom) return 0;
+    bounds = all;
+    int isAlone = 1;
+    for (int index = first; index < page->count && isAlone; index++) {
+        const Item *other = &page->items[index];
+        if (index == which || (other->kind == ItemBox && !isDrawn(other->style)) || !isSeen(other, scroll, picture)) continue;
+        // Its own box may have a border and a shadow around it, but nothing under it.
+        if (other->node != node || other->kind != ItemBox || other->style->background >> 24 || other->style->backdrop.count || other->style->filters[1]) isAlone = 0;
+    }
+    bounds = bounds_;
+    if (!isAlone) return 0;
+    if (shape.isRound) for (int corner = 0; corner < 4; corner++) { round = (int)fmax(round, ceil(fmax(shape.across[corner], shape.down[corner])) + 1); }
+    if (round * 2 >= width || round * 2 >= height) return 0;
+    for (int row = 0; row < height; row++) {
+        const uint32_t *from = image->bitmap.pixels + (size_t)(row < rows ? row : rows - 1) * (size_t)columns;
+        uint32_t *to = over.pixels + (size_t)(all.top + row) * (size_t)over.width + all.left;
+        int start = row < round || row >= height - round ? round : 0, end = width - start, some = end < columns ? end : columns;
+        memcpy(to + start, from + start, (size_t)(some - start) * 4);
+        if (end > some) to[some] = from[some - 1];
+    }
+    double one = 1.0 / over.scale, side = round * one, left = all.left * one, top = all.top * one, right = all.right * one, bottom = all.bottom * one, less = 2 * one;      // forgetOverAt takes two pixels more
+    if (round) for (int corner = 0; corner < 4; corner++) {
+        double x = corner & 1 ? right - side : left, y = corner >> 1 ? bottom - side : top;
+        forgetOverAt(NULL, x + less, y + less, x + fmax(side - less, less + one), y + fmax(side - less, less + one));
+    }
+    return 1;
+}
+
+// Has the picture of what is above a canvas that is all of the window. 0: that cannot be: something changes what is behind it, or there is no memory.
+static int paintOver(const Page *page, const Node *node, int first, int veil, double scroll, const Picture *picture) {
+    const CardHost *host = cardHost;
+    Area bounds_ = bounds, all = { 0, 0, picture->width, picture->height };
+    if (host->isDirect || !host->makeOver || page->height * picture->scale > picture->height + 0.5) return 0;     // the scroller is above it as well
+    for (int index = first; index < page->count; index++) if (page->items[index].style->filters[1] && isSeen(&page->items[index], scroll, picture)) return 0;
+    if (!over.pixels || over.width != picture->width || over.height != picture->height) {
+        over.pixels = (uint32_t *)(void *)host->makeOver((size_t)picture->width * (size_t)picture->height * 4);
+        over.width = picture->width; over.height = picture->height;
+        if (!over.pixels) return 0;
+        forgetOver();
+    }
+    if (over.scale != picture->scale || over.scroll != scroll || over.node != node || over.document != page->document) forgetOver();
+    over.scale = picture->scale; over.scroll = scroll; over.node = node; over.document = page->document;
+    if (over.isAll) {
+        memset(over.pixels, 0, (size_t)over.width * (size_t)over.height * 4);
+        over.isAll = 0;
+        over.count = 0;
+        for (int index = first; index < page->count; index++) {
+            double edges[4];
+            if (isSeen(&page->items[index], scroll, picture) && seenPlace(&page->items[index], scroll, edges)) forgetOverAt(NULL, edges[0], edges[1], edges[2], edges[3]);
+        }
+        for (int index = 0; index < page->veilCount; index++) if (page->veils[index].first >= first && page->veils[index].node && page->veils[index].node->style->filters[0]) { over.list[0] = all; over.count = 1; }
+    }
+    for (int index = 0; index < over.canvasCount; index++) {
+        const Node *one = over.canvases[index];
+        if (copyOver(page, one, first, scroll, picture)) continue;
+        for (int item = first; item < page->count; item++) { double edges[4]; if (page->items[item].node == one && seenPlace(&page->items[item], scroll, edges)) forgetOverAt(NULL, edges[0], edges[1], edges[2], edges[3]); }
+    }
+    over.canvasCount = 0;
+    for (int index = 0; index < over.count; index++) {
+        Area area = over.list[index];
+        Picture parts[2] = { partOf(picture, area), partOf(picture, area) };
+        int isThere = parts[0].pixels && parts[1].pixels;
+        for (int part = 0; part < 2 && isThere; part++) {
+            fillPart(&parts[part], area, part ? 0xFFFFFF : 0);
+            bounds = area;
+            openWindow();
+            paintItems(page, first, page->count, veil, 0, scroll, &parts[part]);
+        }
+        if (isThere) doRows(mixOverRows, &(OverMixing){ parts, area }, area.top, area.bottom, (area.right - area.left) * 2);
+        for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], area);
+        if (!isThere) { bounds = bounds_; forgetOver(); return 0; }
+    }
+    over.count = 0;
+    bounds = bounds_;
+    return 1;
+}
+
 static int paintCanvas(const Page *page, double scroll, const Picture *picture, Area area) {
     int next = 0, scale = picture->scale;
     Area all, clip;
@@ -1151,51 +1271,62 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
         int left = pixelAt(item->clip->left, scale), top = pixelAt(item->clip->top - down, scale), right = pixelAt(item->clip->right, scale), bottom = pixelAt(item->clip->bottom - down, scale);
         clip = (Area){ clip.left > left ? clip.left : left, clip.top > top ? clip.top : top, clip.right < right ? clip.right : right, clip.bottom < bottom ? clip.bottom : bottom };
     }
-    if (!findBehind(page, item->node, first, scroll, picture) || !behind.isStill) return 0;     // what changes all the time would have to be sent all the time
-    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, over = area.bottom, overEnd = area.top;
+    // One color behind all of it needs no picture, which may be large.
+    int isAll = isWithin(area, clip) && isWithin(area, all) && needsNoGround(item->node->image, all.right - all.left, all.bottom - all.top);
+    uint32_t plain = isAll ? isSeenThrough(item->node->image) ? plainGround(page, scroll, picture, first) : 0xFF000000 : 0;
+    isAll = plain != 0;
+    if (isAll && behind.node == item->node) forgetBehind();
+    if (!isAll && (!findBehind(page, item->node, first, scroll, picture) || !behind.isStill)) return 0;     // what changes all the time would have to be sent all the time
+    int isWindow = all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom;       // all of it goes to the window at once: what is over it is drawn there
+    int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, over_ = area.bottom, overEnd = area.top;
     for (int index = first + 1, veil = next; index < page->count; index++) {
         while (veil < page->veilCount && page->veils[veil].first < index) veil++;
         int isApart = veil < page->veilCount && page->veils[veil].first == index, end = isApart ? page->veils[veil].end : index + 1;
         for (; index < end; index++) {
             double edges[4];
             if (!isSeen(&page->items[index], scroll, picture)) continue;
-            if (isApart) return 0;
+            if (isApart && !isWindow) return 0;
+            if (isApart) { over_ = area.top; overEnd = area.bottom; }      // it may reach farther than it is
             if (!seenPlace(&page->items[index], scroll, edges)) continue;
             int from = pixelAt(edges[1], scale) - 2, to = pixelAt(edges[3], scale) + 2;
-            if (from < over) over = from;
+            if (from < over_) over_ = from;
             if (to > overEnd) overEnd = to;
         }
         index = end - 1;
     }
-    if (over < area.top) over = area.top;
+    if (over_ < area.top) over_ = area.top;
     if (overEnd > area.bottom) overEnd = area.bottom;
-    if (over >= overEnd) over = overEnd = area.bottom;
-    if (!sendToCard(&behind.card, rowAt(&behind.picture, behind.area.top) + behind.area.left, (size_t)width, width, height, behind.unsent - behind.area.top, behind.unsentEnd - behind.area.top)) return 0;
-    behind.unsent = behind.unsentEnd = 0;
-    CanvasPlace canvas = { item->node->image, &behind.card, behind.area, clip, all.left, all.top, all.right - all.left, all.bottom - all.top };
-    Area straight[2] = { { area.left, area.top, area.right, over }, { area.left, overEnd, area.right, area.bottom } }, aside = { area.left, over, area.right, overEnd };
-    if (all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom) { // all of it goes to the window at once: what is over it is drawn there
+    if (over_ >= overEnd) over_ = overEnd = area.bottom;
+    if (!isAll) {
+        if (!sendToCard(&behind.card, rowAt(&behind.picture, behind.area.top) + behind.area.left, (size_t)width, width, height, behind.unsent - behind.area.top, behind.unsentEnd - behind.area.top)) return 0;
+        behind.unsent = behind.unsentEnd = 0;
+    }
+    CanvasPlace canvas = { item->node->image, isAll ? NULL : &behind.card, behind.area, clip, all.left, all.top, all.right - all.left, all.bottom - all.top, NULL, 0, plain };
+    Area straight[2] = { { area.left, area.top, area.right, over_ }, { area.left, overEnd, area.right, area.bottom } }, aside = { area.left, over_, area.right, overEnd };
+    if (isWindow) {
         CardHost *host = (CardHost *)cardHost;
-        host->showsLater = mayBeLate && host->awaitCanvas;
+        int isOver = over_ < overEnd, isTogether = isOver && paintOver(page, item->node, first + 1, next, scroll, picture);
+        if (isTogether) { canvas.over = over.pixels + (size_t)area.top * (size_t)over.width + area.left; canvas.overRow = over.width; isOver = 0; }
+        host->showsLater = mayBeLate && host->awaitCanvas && (host->isDirect || !isOver);      // nobody is to see it without what is over it
         int isShown = showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture);
         late.isLate = isShown && host->showsLater;
         late.isThere = 0;
         host->showsLater = 0;
         if (!isShown) return 0;
         late.aside = aside;
-        late.isOver = over < overEnd;
+        late.isOver = isOver;
         if (late.isLate || !late.isOver) return 1;
         bounds = aside;
         paintItems(page, first + 1, page->count, next, 0, scroll, picture);
         return 1;
     }
     Picture part = partOf(picture, aside);
-    if (over < overEnd && !part.pixels) return 0;
+    if (over_ < overEnd && !part.pixels) return 0;
     int isDone = showCanvasOnCard(&canvas, straight, 2, aside, picture, &part);
     if (isDone && part.pixels) {
         bounds = aside;
         paintItems(page, first + 1, page->count, next, 0, scroll, &part);
-        for (int row = over; row < overEnd; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
+        for (int row = over_; row < overEnd; row++) memcpy(rowAt(picture, row) + area.left, rowAt(&part, row) + area.left, (size_t)(area.right - area.left) * 4);
     }
     if (part.pixels) freePart(&part, aside);
     return isDone;

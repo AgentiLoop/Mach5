@@ -39,6 +39,7 @@ final class Arm64Processor {
 
     /// Time passes that the processors had no chance to use.
     func skipTime(_ cycles: Int) { machine.skip(cycles) }
+    func nudge() { machine.nudge() }
 
     /// Back to the boot ROM; from within `run` too.
     func reset() { machine.requestReset() }
@@ -243,6 +244,9 @@ private final class Machine {
         var processor = core.processor
         hv_vcpus_exit(&processor, 1)
     }
+
+    /// A device has something new: so that it is looked at now, and not only when the processors come out by themselves. On any thread that has no lock of theirs.
+    func nudge() { locked { cores.forEach(fetch); condition.broadcast() } }
 
     private func endRun() {
         guard !isRunOver else { return }

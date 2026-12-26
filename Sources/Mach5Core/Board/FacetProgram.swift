@@ -99,21 +99,53 @@ final class FacetRenderer {
         to[at.y * how.toWidth + at.x] = shown(from, at, how);
     }
     // FacetCanvasCommand in Facet.h.
-    struct Canvas { uint command, wordCount, name, ground, hasAlpha, isWeakened, shownWidth, shownHeight; int groundPlace[2], canvasPlace[2], clip[4]; uint width, height, rowPixels, isAim, place; };
-    template <typename Picture> static uchar4 onGround(Picture from, texture2d<float, access::read> ground, uint2 at, constant Shown &how, constant Canvas &canvas) {
+    struct Canvas { uint command, wordCount, name, ground, hasAlpha, isWeakened, shownWidth, shownHeight; int groundPlace[2], canvasPlace[2], clip[4]; uint width, height, rowPixels, isLast, groundColor, overRow, overPlace, isAim, place; };
+    // What is above the canvas, and then all of it as the window has it.
+    static uchar4 withOver(float3 color, uint2 at, device const uint *over, constant Canvas &canvas) {
+        if (canvas.overRow) {
+            float4 above = unpack_unorm4x8_to_float(over[at.y * canvas.overRow + at.x]).bgra;
+            color = above.rgb + color * (1 - above.a);
+        }
+        return uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
+    }
+    template <typename Picture> static uchar4 onGround(Picture from, texture2d<float, access::read> ground, uint2 at, constant Shown &how, device const uint *over, constant Canvas &canvas) {
         float3 color = ground.read(at + uint2(canvas.groundPlace[0], canvas.groundPlace[1])).gba;
         int2 place = int2(at) + int2(canvas.canvasPlace[0], canvas.canvasPlace[1]);
         if (int(at.x) >= canvas.clip[0] && int(at.y) >= canvas.clip[1] && int(at.x) < canvas.clip[2] && int(at.y) < canvas.clip[3] && all(place >= 0) && place.x < int(canvas.shownWidth) && place.y < int(canvas.shownHeight)) {
             float4 own = colorShown(from, uint2(place), how);
             color = own.rgb + color * (1 - own.a);
         }
-        return uchar4(255, uchar3(saturate(color) * 255.0 + 0.5));
+        return withOver(color, at, over, canvas);
     }
-    kernel void showCanvasSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]]) {
-        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, canvas);
+    kernel void showCanvasSamples(uint2 at [[thread_position_in_grid]], texture2d_ms<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]], device const uint *over [[buffer(3)]]) {
+        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, over, canvas);
     }
-    kernel void showCanvasPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]]) {
-        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, canvas);
+    kernel void showCanvasPlain(uint2 at [[thread_position_in_grid]], texture2d<float, access::read> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], constant Shown &how [[buffer(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]], device const uint *over [[buffer(3)]]) {
+        to[at.y * canvas.rowPixels + at.x] = onGround(from, ground, at, how, over, canvas);
+    }
+    // The same for one in its size or a larger one, where each pixel is of the four around its place.
+    static float4 smoothColor(texture2d<float> from, float2 place, constant Canvas &canvas) {
+        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+        place = (place + 0.5) / float2(canvas.shownWidth, canvas.shownHeight);
+        return from.sample(smooth, float2(place.x, 1 - place.y));
+    }
+    kernel void showCanvasSmooth(uint2 at [[thread_position_in_grid]], texture2d<float> from [[texture(0)]], texture2d<float, access::read> ground [[texture(1)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]], device const uint *over [[buffer(3)]]) {
+        int2 place = int2(at) + int2(canvas.canvasPlace[0], canvas.canvasPlace[1]);
+        float4 own = 0;
+        if (int(at.x) >= canvas.clip[0] && int(at.y) >= canvas.clip[1] && int(at.x) < canvas.clip[2] && int(at.y) < canvas.clip[3] && all(place >= 0) && place.x < int(canvas.shownWidth) && place.y < int(canvas.shownHeight)) {
+            own = smoothColor(from, float2(place), canvas);
+            own.a = canvas.hasAlpha ? own.a : 1.0;
+            own.rgb = min(own.rgb, own.a);
+        }
+        float3 color = own.rgb;
+        if (own.a < 1) color += ground.read(at + uint2(canvas.groundPlace[0], canvas.groundPlace[1])).gba * (1 - own.a);
+        to[at.y * canvas.rowPixels + at.x] = withOver(color, at, over, canvas);
+    }
+    // One that is all there is to be seen, with a color behind it.
+    kernel void showCanvasWhole(uint2 at [[thread_position_in_grid]], texture2d<float> from [[texture(0)]], device uchar4 *to [[buffer(1)]], constant Canvas &canvas [[buffer(2)]], device const uint *over [[buffer(3)]]) {
+        float4 own = smoothColor(from, float2(int2(at) + int2(canvas.canvasPlace[0], canvas.canvasPlace[1])), canvas);
+        own.a = canvas.hasAlpha ? own.a : 1.0;
+        to[at.y * canvas.rowPixels + at.x] = withOver(min(own.rgb, own.a) + unpack_unorm4x8_to_float(canvas.groundColor).bgr * (1 - own.a), at, over, canvas);
     }
     // FacetLayersCommand in Facet.h.
     struct Layers {

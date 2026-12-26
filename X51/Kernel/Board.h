@@ -58,6 +58,7 @@ void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
 void movePointer(uint32_t x, uint32_t y);
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount);     // shares are addresses in it; done on return. Others may be in the kernel meanwhile
+void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount);       // the same for a thread that can sleep until it is done; the list is not needed after it sleeps
 int helpWithDrawing(void);          // an idle processor does part of a list that others draw; 0: there was none
 uint64_t nextFrameTime(void);       // 0: the board calls frameHasStarted
 uint32_t frameCount(void);

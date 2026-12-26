@@ -95,8 +95,10 @@
 #define PRISM_DRAW_FAILURES         0x48
 #define PRISM_MEMORY_ADDRESS        0x4C    // video memory: where it begins, and how much there is
 #define PRISM_MEMORY_SIZE           0x50
+#define PRISM_DRAW_APART            0x54    // writing begins to draw that many commands, of which the memory is free at once; reading: how many such lists are done
 #define PRISM_CAUSE_FRAME_START     1
 #define PRISM_CAUSE_DRAWING_DONE    2
+#define PRISM_CAUSE_APART_DONE      4       // a list drawn apart
 
 #define TOUCH_BASE          0xF0005000u
 #define TOUCH_EVENT_COUNT           0x00
@@ -150,7 +152,7 @@
 #define FACET_DONE                  0x1C    // its line goes up when a run is done; writing takes it down
 // What is to be done: commands and what belongs to them (Facet.h), of which so many bytes at the start are
 // commands; more memory that results may go to (0 bytes: none); and the context. isBusy is 1 until it is done.
-struct FacetRun { uint32_t workAddress, workBytes, commandBytes, aimAddress, aimBytes, context; volatile uint32_t isBusy, failed; uint32_t isLater; };
+struct FacetRun { uint32_t workAddress, workBytes, commandBytes, aimAddress, aimBytes, context; volatile uint32_t isBusy, failed; uint32_t isLater, overAddress, overBytes; };
 #define FACET_CONTEXT_COUNT 32u
 
 #define ANTENNA_BASE        0xF000B000u

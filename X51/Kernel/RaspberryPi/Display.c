@@ -394,6 +394,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     enterKernel();
     giveBackFloatingPoint();
 }
+void runDrawListAsleep(const struct X51DrawCommand *list, uint32_t commandCount) { runDrawList(list, commandCount); }
 
 // MARK: - Start
 

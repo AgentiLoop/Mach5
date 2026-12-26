@@ -10,7 +10,7 @@
 
 const CardHost *cardHost;           // NULL: there is none
 
-#define COMMAND_ROOM (512u << 10)   // at the start of the memory; the rest is for what belongs to them
+#define COMMAND_ROOM (1u << 20)   // at the start of the memory; the rest is for what belongs to them
 static struct { int isOpen, hasFailed; uint32_t names, commands, bytes; } card;
 
 int hasCard(void) {
@@ -298,6 +298,10 @@ int showStraight(Gl *gl) {
     return flushCard();
 }
 
+int needsNoGround(const Image *image, int width, int height) { return !cardHost->isDirect && (!image->board->gl->hasAlpha || image->board->gl->isWeakened) && width >= image->bitmap.width && height >= image->bitmap.height; }
+int isInSpace(const Image *image) { return image->board && image->board->gl; }
+int isSeenThrough(const Image *image) { return image->board->gl->hasAlpha; }
+
 int canShowCanvas(const Image *image) {
     const Gl *gl = image->board ? image->board->gl : NULL;
     return gl && cardHost && cardHost->aim && gl->color.isOnCard && gl->color.width == image->bitmap.width && gl->color.height == image->bitmap.height && hasCard();
@@ -305,10 +309,12 @@ int canShowCanvas(const Image *image) {
 
 static int addCanvas(const CanvasPlace *canvas, Area area, uint32_t rowPixels, int isAim, uint32_t place) {
     const Gl *gl = canvas->image->board->gl;
-    FacetCanvasCommand command = { .name = gl->color.card, .ground = canvas->ground->name, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .shownWidth = (uint32_t)canvas->width, .shownHeight = (uint32_t)canvas->height,
+    FacetCanvasCommand command = { .name = gl->color.card, .ground = canvas->ground ? canvas->ground->name : 0, .hasAlpha = (uint32_t)gl->hasAlpha, .isWeakened = (uint32_t)gl->isWeakened, .shownWidth = (uint32_t)canvas->width, .shownHeight = (uint32_t)canvas->height,
         .groundPlace = { area.left - canvas->groundArea.left, area.top - canvas->groundArea.top }, .canvasPlace = { area.left - canvas->left, area.top - canvas->top },
         .clip = { canvas->clip.left - area.left, canvas->clip.top - area.top, canvas->clip.right - area.left, canvas->clip.bottom - area.top },
         .width = (uint32_t)(area.right - area.left), .height = (uint32_t)(area.bottom - area.top), .rowPixels = rowPixels, .isAim = (uint32_t)isAim, .place = place, .isLast = gl->isShown && !gl->isKept };
+    command.groundColor = canvas->groundColor;
+    if (canvas->over) { command.overRow = (uint32_t)canvas->overRow; command.overPlace = (uint32_t)((const uint8_t *)canvas->over - cardHost->over); }
     ADD(command, FacetShowCanvas);
     return 1;
 }

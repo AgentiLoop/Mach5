@@ -1,14 +1,15 @@
 import Foundation
 import Metal
 
-/// This Mac's GPU by Metal 4, and one line in which all its work for the Mach5 stands: what is handed over first is done
-/// first, whoever hands it over.
+/// This Mac's GPU by Metal 4, and two lines in which its work for the Mach5 stands: one for the pictures on the glass and what
+/// is copied in them, one for all that is drawn in space, which may take long. In each, what is handed over first is done
+/// first, whoever hands it over; neither waits for the other.
 public final class SharedGPU: @unchecked Sendable {
     /// Nil on a Mac whose GPU does not know Metal 4.
     public static let board = SharedGPU()
 
     public let device: MTLDevice, pipelines: PipelineStore
-    private let queue: MTL4CommandQueue
+    private let queue: MTL4CommandQueue, pictureQueue: MTL4CommandQueue
     /// Metal does not keep it.
     private static let feedbackQueue = DispatchQueue(label: "Mach5 GPU", qos: .userInteractive)
     /// What the GPU can always get at: the guest's memory. All else is in the set of the work that needs it.
@@ -19,24 +20,26 @@ public final class SharedGPU: @unchecked Sendable {
     private init?() {
         let own = MTL4CommandQueueDescriptor()
         own.feedbackQueue = Self.feedbackQueue
-        guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.metal4), let queue = try? device.makeMTL4CommandQueue(descriptor: own),
+        guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.metal4), let queue = try? device.makeMTL4CommandQueue(descriptor: own), let pictureQueue = try? device.makeMTL4CommandQueue(descriptor: own),
               let lasting = try? device.makeResidencySet(descriptor: MTLResidencySetDescriptor()), let pipelines = PipelineStore(device) else { return nil }
-        self.device = device; self.queue = queue; self.lasting = lasting; self.pipelines = pipelines
-        queue.addResidencySet(lasting)
+        self.device = device; self.queue = queue; self.pictureQueue = pictureQueue; self.lasting = lasting; self.pipelines = pipelines
+        queue.addResidencySet(lasting); pictureQueue.addResidencySet(lasting)
     }
 
     func add(_ buffer: MTLBuffer) { lock.withLock { lasting.addAllocation(buffer); lasting.commit() } }
     func remove(_ buffer: MTLBuffer) { lock.withLock { lasting.removeAllocation(buffer); lasting.commit() } }
     /// A layer looks after its own pictures' set.
-    public func add(_ layerSet: MTLResidencySet) { lock.withLock { queue.addResidencySet(layerSet) } }
+    public func add(_ layerSet: MTLResidencySet) { lock.withLock { pictureQueue.addResidencySet(layerSet) } }
 
-    public func makeWork() -> GPUWork? {
+    /// `isPicture`: it stands in the line of those.
+    public func makeWork(isPicture: Bool = false) -> GPUWork? {
         guard let kit = lock.withLock({ kits.popLast() }) ?? GPUWork.Kit(device) else { return nil }
-        return GPUWork(kit, self)
+        return GPUWork(kit, self, isPicture: isPicture)
     }
 
     fileprivate func commit(_ work: GPUWork, _ options: MTL4CommitOptions, showing drawable: MTLDrawable?) {
         lock.withLock {
+            let queue = work.isPicture ? pictureQueue : queue
             if let drawable { queue.waitForDrawable(drawable) }
             queue.commit([work.kit.commands], options: options)
             if let drawable { queue.signalDrawable(drawable) }
@@ -47,7 +50,7 @@ public final class SharedGPU: @unchecked Sendable {
 }
 
 /// Something for the GPU to do. Metal 4 looks after nothing by itself: so all that the work uses is kept, and kept within the
-/// GPU's reach, until it is done, and each encoder begins when everything before it, in the whole line, has ended.
+/// GPU's reach, until it is done, and each encoder begins when everything before it, in its line, has ended.
 public final class GPUWork: @unchecked Sendable {
     /// What a piece of work is written with; used again when the GPU is done with it.
     fileprivate final class Kit {
@@ -66,7 +69,7 @@ public final class GPUWork: @unchecked Sendable {
         }
     }
 
-    fileprivate let kit: Kit
+    fileprivate let kit: Kit, isPicture: Bool
     private let board: SharedGPU
     private var kept: [ObjectIdentifier: AnyObject] = [:], reached: Set<ObjectIdentifier> = []
     private var usedBlocks = 0, blockPlace = 0
@@ -78,8 +81,8 @@ public final class GPUWork: @unchecked Sendable {
     public var pixels: MTL4ArgumentTable { kit.pixels }
     public var kernels: MTL4ArgumentTable { kit.kernels }
 
-    fileprivate init(_ kit: Kit, _ board: SharedGPU) {
-        self.kit = kit; self.board = board
+    fileprivate init(_ kit: Kit, _ board: SharedGPU, isPicture: Bool) {
+        self.kit = kit; self.board = board; self.isPicture = isPicture
         kit.commands.beginCommandBuffer(allocator: kit.allocator)
         kit.commands.useResidencySet(kit.reach)
     }
@@ -141,6 +144,8 @@ public final class GPUWork: @unchecked Sendable {
         board.commit(self, options, showing: drawable)
     }
 
+    /// Whether it is done.
+    public var isOver: Bool { done.wait(timeout: .now()) == .success }
     /// Until it is done. Whether it went well.
     @discardableResult public func wait() -> Bool { done.wait(); return isGood }
 }

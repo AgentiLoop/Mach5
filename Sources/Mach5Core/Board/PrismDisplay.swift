@@ -10,7 +10,7 @@ public final class PrismDisplay: RegisterDevice {
     static let commandSize = 80
     static let largestDrawList = 65536
     struct InterruptCause {
-        static let frameStart: UInt32 = 1, drawingFinished: UInt32 = 2
+        static let frameStart: UInt32 = 1, drawingFinished: UInt32 = 2, apartFinished: UInt32 = 4
     }
 
     private let bus: MemoryBus
@@ -93,6 +93,30 @@ public final class PrismDisplay: RegisterDevice {
         return true
     }
 
+    /// Large lists of a processor of this Mac's own are drawn on a thread of their own, one after the other, while that one goes on.
+    private static let drawQueue = DispatchQueue(label: "Mach5 Prism", qos: .userInteractive)
+    private let apartLock = NSLock()
+    private var apartStarted: UInt32 = 0, apartFinished: UInt32 = 0, apartTold: UInt32 = 0     // all but the first under the lock
+    /// Whether one is being drawn.
+    public var isDrawing: Bool { apartLock.withLock { apartFinished != apartStarted } }
+    /// Told on that thread when one is done.
+    var onDrawn: () -> Void = {}
+    private static let largeList = 400_000      // pixels; fewer are drawn in the time it takes to sleep and wake up
+
+    private func drawApart(commandCount: Int) {
+        guard let commands = readList(commandCount) else { drawFailures &+= 1; finishApart(); return }
+        let pixels = commands.reduce(0) { $0 + max(0, min(Int($1.destinationWidth), Int($1.clipWidth))) * max(0, min(Int($1.destinationHeight), Int($1.clipHeight))) }
+        guard bus.isLittleEndian, pixels >= Self.largeList else { apartLock.withLock { apartStarted &+= 1 }; draw(commands); finishApart(); return }
+        apartLock.withLock { apartStarted &+= 1 }
+        Self.drawQueue.async { [self] in
+            draw(commands)
+            finishCopies()      // the guest may change what they are of now
+            finishApart()
+            onDrawn()
+        }
+    }
+    private func finishApart() { apartLock.withLock { apartFinished &+= 1 } }
+
     var raisesInterrupt: Bool { interruptCauses & enabledCauses != 0 }
 
     func reset() {
@@ -102,6 +126,8 @@ public final class PrismDisplay: RegisterDevice {
         interruptCauses = 0; enabledCauses = 0; cyclesIntoFrame = 0; frameCount = 0
         pointerEnabled = false; pointerImageAddress = 0; pointerHotSpot = 0; pointerX = 0; pointerY = 0; pointerSize = 32
         drawListAddress = 0; drawFailures = 0
+        Self.drawQueue.sync {}
+        apartLock.withLock { apartStarted = 0; apartFinished = 0; apartTold = 0 }
     }
 
     override func readRegister(_ offset: UInt32) -> UInt32 {
@@ -124,6 +150,7 @@ public final class PrismDisplay: RegisterDevice {
         case 0x48: return drawFailures
         case 0x4C: return UInt32(videoMemory.lowerBound)
         case 0x50: return UInt32(videoMemory.count)
+        case 0x54: return apartLock.withLock { apartFinished }
         case 0x34: return UInt32(sizeNumber)
         case 0x38: return UInt32(sizes.count)
         case 0x80..<0x100:
@@ -151,6 +178,7 @@ public final class PrismDisplay: RegisterDevice {
         case 0x3C: if Self.pointerImageSizes.contains(Int(value)) { pointerSize = Int(value) }
         case 0x40: drawListAddress = value
         case 0x44: draw(commandCount: Int(value))
+        case 0x54: drawApart(commandCount: Int(value))
         default: break
         }
     }
@@ -158,6 +186,7 @@ public final class PrismDisplay: RegisterDevice {
     var cyclesUntilEvent: Int { max(0, Mach5Computer.coreFrequency / Self.framesPerSecond - cyclesIntoFrame) }
 
     @inline(__always) func advance(_ cycles: Int) {
+        if apartLock.withLock({ defer { apartTold = apartFinished }; return apartTold != apartFinished }) { interruptCauses |= InterruptCause.apartFinished }
         cyclesIntoFrame += cycles
         let cyclesPerFrame = Mach5Computer.coreFrequency / Self.framesPerSecond
         guard cyclesIntoFrame >= cyclesPerFrame else { return }
@@ -173,17 +202,16 @@ public final class PrismDisplay: RegisterDevice {
     private func draw(commandCount: Int) {
         defer { interruptCauses |= InterruptCause.drawingFinished }
         guard commandCount > 0 else { return }
-        guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
-              Int(drawListAddress) + commandCount * Self.commandSize <= bus.memorySize else { drawFailures &+= 1; return }
+        guard let commands = readList(commandCount) else { drawFailures &+= 1; return }
+        draw(commands)
+    }
+
+    /// The list that the guest has made. Nil: it is not all there.
+    private func readList(_ commandCount: Int) -> [PrismCommand]? {
+        guard commandCount >= 0, commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
+              Int(drawListAddress) + commandCount * Self.commandSize <= bus.memorySize else { return nil }
         let isLittleEndian = bus.isLittleEndian
-        let listStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), processorStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-        defer {
-            measure.lists += 1
-            measure.seconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
-            measure.processorSeconds += Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processorStart) / 1e9
-        }
-        var isCopying = false
-        for index in 0..<commandCount {
+        return (0..<commandCount).map { index in
             let words = UnsafeRawPointer(bus.ramPointer + Int(drawListAddress) + index * Self.commandSize)
             func word(_ number: Int) -> UInt32 {
                 let stored = words.loadUnaligned(fromByteOffset: number * 4, as: UInt32.self)
@@ -206,6 +234,18 @@ public final class PrismDisplay: RegisterDevice {
             command.opacity = word(11); command.cornerRadius = word(12)
             (command.clipX, command.clipY) = pair(13)
             (command.clipWidth, command.clipHeight) = pair(14)
+            return command
+        }
+    }
+
+    private func draw(_ commands: [PrismCommand]) {
+        let listStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), processorStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        defer {
+            measure.lists += 1
+            measure.seconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - listStart) / 1e9
+            measure.processorSeconds += Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processorStart) / 1e9
+        }
+        for var command in commands {
             var firstChangedByte = 0, changedByteCount = 0
             var commandStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let seenWidth = min(Int(command.destinationX) + Int(command.destinationWidth), Int(command.clipX) + Int(command.clipWidth)) - max(Int(command.destinationX), Int(command.clipX), 0)
@@ -215,9 +255,10 @@ public final class PrismDisplay: RegisterDevice {
                 measure.commands[slot] += 1; measure.pixels[slot] += seenPixels
                 measure.operationSeconds[slot] += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - commandStart) / 1e9
             }
-            if copyLarge(command) { isCopying = true; note(8); continue }
-            if hasCopier && (isCopying || index == 0) {     // the GPU's copies, and the glass taking the picture, come first
-                copier?.finish(); isCopying = false
+            if copyLarge(command) { note(8); continue }
+            if hasCopier && seenPixels > 0 { // the GPU's copies there, and the glass taking the picture, come first
+                let first = Int(command.destinationAddress) + max(0, Int(command.destinationY), Int(command.clipY)) * Int(command.destinationBytesPerRow), from = Int(command.sourceAddress) + max(0, Int(command.sourceY)) * Int(command.sourceBytesPerRow)
+                copier?.finish(reading: from..<from + max(0, Int(command.sourceHeight)) * Int(command.sourceBytesPerRow), writing: first..<first + seenHeight * Int(command.destinationBytesPerRow))
                 let waitEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 measure.glassWaitSeconds += Double(waitEnd - commandStart) / 1e9
                 commandStart = waitEnd
@@ -226,7 +267,7 @@ public final class PrismDisplay: RegisterDevice {
             note(command.operation >= 1 && command.operation <= 7 ? Int(command.operation) : 0)
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
-        commandsDrawn &+= UInt64(commandCount)
+        commandsDrawn &+= UInt64(commands.count)
     }
 
     private static let largeCopy = 700_000      // pixels; the GPU's answer takes as long as fewer do here
@@ -333,6 +374,7 @@ public final class PrismDisplay: RegisterDevice {
 
     /// The same as `copyPicture(into:)` for memory that still has what was copied there with `copied`.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>, since copied: CopiedPicture) {
+        Self.drawQueue.sync {}
         finishCopies()
         let address = Int(shownAddress), byteCount = width * 4 * height
         guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.memorySize, !pointerEnabled || pointerIsSeparate else {
@@ -366,6 +408,7 @@ public final class PrismDisplay: RegisterDevice {
     /// Copies the picture on the glass, with the pointer unless that is separate, as rows of width × 4 bytes in
     /// x, red, green, blue order. Black when the display is off or points outside memory.
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>) {
+        Self.drawQueue.sync {}
         if hasCopier { copier?.finish() }
         let rowBytes = width * 4
         guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,
