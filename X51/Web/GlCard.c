@@ -29,9 +29,17 @@ static int flushCard(void) { // 0: something of it was not done
     return isDone;
 }
 
+static void sendOn(void) { // the same, where nobody asks how it went
+    CardHost *host = (CardHost *)cardHost;
+    int was = host->showsLater;
+    if (!host->isDirect) host->showsLater = 1;
+    flushCard();
+    host->showsLater = was;
+}
+
 static int makeRoom(size_t commandBytes, size_t byteCount) {
     if (byteCount > cardHost->size - COMMAND_ROOM) return 0;
-    if (card.commands + commandBytes > COMMAND_ROOM || card.bytes + byteCount > cardHost->size) flushCard();
+    if (card.commands + commandBytes > COMMAND_ROOM || card.bytes + byteCount > cardHost->size) sendOn();
     return 1;
 }
 static uint32_t take(size_t byteCount, uint32_t step) { // room for it was made
@@ -528,7 +536,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
 void forgetCardPicture(CardPicture *there) {
     if (!there->name) return;
     forgetOnCard(there->name, 0);
-    flushCard();
+    sendOn();
     *there = (CardPicture){ 0, 0, 0 };
 }
 

@@ -16,6 +16,7 @@ final class FacetContext {
     private var gpu: GPUWork?, pass: MTL4RenderCommandEncoder?, passTargets: Targets?
     private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
     private var hasResults = false
+    private var late: GPUWork?          // it may still draw in the guest's memory, and nobody has waited for it
     private var takes: [(from: MTLBuffer, place: Int, count: Int)] = []     // results that are not in the guest's memory yet
     private var ram: MTLBuffer?, ramPlace = 0, aim = 0..<0      // all of the guest's memory, and where the work is in it
     private var work: MTLBuffer!, memory = UnsafeMutableRawBufferPointer(start: nil, count: 0)
@@ -24,13 +25,14 @@ final class FacetContext {
 
     // MARK: Work
 
-    func run(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, ram: MTLBuffer?, ramPlace: Int, aim: Range<Int> = 0..<0) -> (failed: Int, draws: Int, hasWritten: Bool) {
+    func run(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, ram: MTLBuffer?, ramPlace: Int, aim: Range<Int> = 0..<0, isLater: Bool = false, copy: MTLBuffer? = nil) -> (failed: Int, draws: Int, hasWritten: Bool) {
+        if commandBytes == 0 { return (finish() ? 0 : 1, 0, true) }
         self.memory = memory
         self.ram = ram; self.ramPlace = ramPlace; self.aim = aim
         defer { self.memory = UnsafeMutableRawBufferPointer(start: nil, count: 0); work = nil }
         // The guest uses its memory again at once, so the GPU has a copy: of all but the places at the
         // end that results go to.
-        guard let copy = renderer.device.makeBuffer(bytes: memory.baseAddress!, length: Self.sentBytes(UnsafeRawBufferPointer(memory), commandBytes), options: .storageModeShared) else { return (1, 0, false) }
+        guard let copy = copy ?? renderer.device.makeBuffer(bytes: memory.baseAddress!, length: Self.sentBytes(UnsafeRawBufferPointer(memory), commandBytes), options: .storageModeShared) else { return (1, 0, false) }
         work = copy
         var place = 0, failed = 0, draws = 0
         while place + 8 <= commandBytes {
@@ -48,7 +50,7 @@ final class FacetContext {
             renderer.room.wait()
             let room = renderer.room
             gpu.commit { _ in room.signal() }
-            if hasWritten {
+            if hasWritten && isLater && takes.isEmpty { finish(); late = gpu } else if hasWritten {
                 if !gpu.wait() { failed += 1 }
                 for take in takes { memcpy(memory.baseAddress! + take.place, take.from.contents(), take.count) }
             }
@@ -58,6 +60,9 @@ final class FacetContext {
         return (failed, draws, hasWritten)
     }
 
+    /// Until all that was to come later is there. Whether it went well.
+    @discardableResult func finish() -> Bool { defer { late = nil }; return late?.wait() ?? true }
+
     /// Where the GPU puts a result: straight into the guest's memory, which is the GPU's as well.
     private func result(_ place: UInt32, _ count: Int) -> (buffer: MTLBuffer, offset: Int)? {
         hasResults = true
@@ -65,6 +70,12 @@ final class FacetContext {
         guard let buffer = renderer.device.makeBuffer(length: count, options: .storageModeShared) else { return nil }
         takes.append((buffer, Int(place), count))
         return (buffer, 0)
+    }
+
+    /// All of it, if nothing in it is written any more: then the guest can go on as soon as this is there. On any thread.
+    static func taken(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, _ renderer: FacetRenderer) -> MTLBuffer? {
+        guard commandBytes > 0, sentBytes(UnsafeRawBufferPointer(memory), commandBytes) == memory.count else { return nil }
+        return renderer.device.makeBuffer(bytes: memory.baseAddress!, length: memory.count, options: .storageModeShared)
     }
 
     private static func sentBytes(_ memory: UnsafeRawBufferPointer, _ commandBytes: Int) -> Int {

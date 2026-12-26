@@ -1113,14 +1113,18 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
 
 // A canvas that is drawn in space, with what is behind it, by Facet and without a copy here. Only the rows in
 // which something else is over it are put together aside. 0: it is to be done like everything else.
-static struct { Area aside; int isOver, isLate; } late;       // what is over a canvas that a GPU may still be at
+static struct { Area aside; int isOver, isLate, isThere; } late;       // what is over a canvas that a GPU may still be at
 
 int isCanvasLate(void) { return late.isLate; }
+void awaitLateCanvas(void) {
+    if (late.isLate && !late.isThere && cardHost->awaitCanvas) cardHost->awaitCanvas();
+    late.isThere = 1;
+}
 // Waits for that, and draws what is over it.
 void finishLateCanvas(const Page *page, double scroll, const Picture *picture) {
     if (!late.isLate) return;
+    awaitLateCanvas();
     late.isLate = 0;
-    if (cardHost->awaitCanvas) cardHost->awaitCanvas();
     int next = 0, first;
     bounds = late.aside;
     if (!late.isOver || (first = seenCanvas(page, scroll, picture, &next)) < 0) return;
@@ -1175,6 +1179,7 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
         host->showsLater = mayBeLate && host->awaitCanvas;
         int isShown = showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture);
         late.isLate = isShown && host->showsLater;
+        late.isThere = 0;
         host->showsLater = 0;
         if (!isShown) return 0;
         late.aside = aside;

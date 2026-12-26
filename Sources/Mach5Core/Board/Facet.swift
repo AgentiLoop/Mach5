@@ -24,9 +24,11 @@ public final class Facet: RegisterDevice {
 
     /// The work is done on a thread of its own while the guest sleeps; whatever contexts and the renderer have is only touched there.
     private static let queue = DispatchQueue(label: "Mach5 Facet", qos: .userInteractive)
+    private static let copyQueue = DispatchQueue(label: "Mach5 Facet copies", qos: .userInteractive)
     private struct Outcome { let failed: Int, draws: Int, hasWritten: Bool }
     private let lock = NSLock(), done = DispatchSemaphore(value: 0)
     private var outcome: Outcome?       // under the lock, until the computer's thread has taken it
+    private var laterFailed = 0, laterDraws = 0     // under it too: of work the guest did not wait for
     private(set) var isBusy = false
     private(set) var raisesInterrupt = false
     private var started = 0.0
@@ -37,7 +39,7 @@ public final class Facet: RegisterDevice {
     public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() {
-        Self.queue.sync { contexts = [:] }
+        Self.queue.sync { for context in contexts.values { context.finish() }; contexts = [:] }
         settle()
         address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
@@ -47,7 +49,7 @@ public final class Facet: RegisterDevice {
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
         case 0x10: run(Int(value))
-        case 0x18: Self.queue.async { self.contexts[value] = nil }
+        case 0x18: Self.queue.sync { contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
         case 0x1C: raisesInterrupt = false
         default: break
         }
@@ -63,21 +65,33 @@ public final class Facet: RegisterDevice {
 
     /// A FacetRun (Mach5Board.h) at that address says what is to be done. Its isBusy falls when it is, and the line goes up.
     private func run(_ place: Int) {
-        guard !isBusy, place & 3 == 0, place + 32 <= bus.memorySize else { failureCount += 1; return }
+        guard !isBusy, place & 3 == 0, place + 36 <= bus.memorySize else { failureCount += 1; return }
         runAddress = place
         (address, byteCount, aimAddress, aimBytes) = (word(0), word(1), word(3), word(4))
-        let commandBytes = word(2), number = UInt32(word(5))
+        let commandBytes = word(2), number = UInt32(word(5)), isLater = word(8) != 0
         guard number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
               commandBytes <= byteCount, address + byteCount <= bus.memorySize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.memorySize else { failureCount += 1; answer(failed: 1); raisesInterrupt = true; return }
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
         let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), address = address, ram = bus.gpuMemory?.buffer, aim = aimAddress..<aimAddress + aimBytes
-        Self.queue.async { [self] in
-            let context = contexts[number] ?? FacetContext(renderer)
-            contexts[number] = context
-            let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address, aim: aim) }
-            lock.withLock { outcome = Outcome(failed: result.failed, draws: result.draws, hasWritten: result.hasWritten) }
+        func tell(_ failed: Int, _ draws: Int, _ hasWritten: Bool) {
+            lock.withLock { outcome = Outcome(failed: failed + laterFailed, draws: draws + laterDraws, hasWritten: hasWritten); laterFailed = 0; laterDraws = 0 }
             done.signal()
+        }
+        func work(_ copy: MTLBuffer?) {
+            Self.queue.async { [self] in
+                let context = contexts[number] ?? FacetContext(renderer)
+                contexts[number] = context
+                let result = autoreleasepool { context.run(memory, commandBytes: commandBytes, ram: ram, ramPlace: address, aim: aim, isLater: isLater, copy: copy) }
+                if copy != nil { lock.withLock { laterFailed += result.failed; laterDraws += result.draws } } else { tell(result.failed, result.draws, result.hasWritten) }
+            }
+        }
+        guard isLater else { work(nil); return }
+        // What came before may still be worked on, but the guest need not wait for that.
+        Self.copyQueue.async {
+            let copy = autoreleasepool { FacetContext.taken(memory, commandBytes: commandBytes, renderer) }
+            work(copy)
+            if copy != nil { tell(0, 0, false) }
         }
     }
 

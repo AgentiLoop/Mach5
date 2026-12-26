@@ -598,6 +598,7 @@ void freeMotions(Document *document);
 void forgetLooks(Document *document);
 void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
 // For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
+extern unsigned sheetReadings;      // how often sheets were read: the same rules as long as it stays
 int borrowSheets(Document *document);           // 1: another one's were in use and have to be given back
 void returnSheets(void);
 Style *styleUnder(Node *node, const Style *around, Pool *pool);
@@ -771,6 +772,7 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
 Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);     // what all it has drawn is in, in pixels
 void letCanvasBeLate(int may);         // a GPU may still be at it after these; then nothing may be drawn there before finishLateCanvas
 int isCanvasLate(void);
+void awaitLateCanvas(void);             // until the GPU is done with it
 void finishLateCanvas(const Page *page, double scroll, const Picture *picture);
 int paintAroundCanvas(const Page *page, double scroll, const Picture *picture);     // all of it, where a GPU shows a canvas; 0: it is to be painted like any other
 // Rows of the page that are drawn before they are in sight, for paintScrolled.

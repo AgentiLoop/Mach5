@@ -150,7 +150,7 @@
 #define FACET_DONE                  0x1C    // its line goes up when a run is done; writing takes it down
 // What is to be done: commands and what belongs to them (Facet.h), of which so many bytes at the start are
 // commands; more memory that results may go to (0 bytes: none); and the context. isBusy is 1 until it is done.
-struct FacetRun { uint32_t workAddress, workBytes, commandBytes, aimAddress, aimBytes, context; volatile uint32_t isBusy, failed; };
+struct FacetRun { uint32_t workAddress, workBytes, commandBytes, aimAddress, aimBytes, context; volatile uint32_t isBusy, failed; uint32_t isLater; };
 #define FACET_CONTEXT_COUNT 32u
 
 #define ANTENNA_BASE        0xF000B000u

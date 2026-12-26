@@ -274,7 +274,7 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
     if (work.aim && (!aim || aim->kind != X51ShareVideo || surfaceRows(work.aim, 0, 4, &aimPlace) < 0)) return -X51ErrorInvalid;
     // No signal ends this: the results come straight into the program's memory.
     facetIsBusy = 1;
-    *facetRun = (struct FacetRun){ place, work.byteCount, work.commandBytes, aimPlace, aim ? aim->byteCount : 0, number, 1, 0 };
+    *facetRun = (struct FacetRun){ place, work.byteCount, work.commandBytes, aimPlace, aim ? aim->byteCount : 0, number, 1, 0, work.isLater };
     writeBoardRegister(FACET_BASE, FACET_RUN, boardAddress(facetRun));
     while (facetRun->isBusy) sleepOn(&facetWork, 0, 0);
     work.failed = facetRun->failed;

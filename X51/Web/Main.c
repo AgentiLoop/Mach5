@@ -906,6 +906,8 @@ static void setSize(const struct X51WebMessage *message) {
 }
 
 
+static double preciseTime(void) { struct X51Clock clock; x51ReadUptime(&clock); return clock.uptimeSeconds * 1e3 + clock.uptimeMicroseconds / 1e3; }
+
 static const Picture *latePicture;      // the window a canvas is still on its way to, while scripts already draw the next one
 
 static void takePicture(const struct X51WebMessage *message) {
@@ -963,8 +965,20 @@ static void takePicture(const struct X51WebMessage *message) {
     if (isCanvasLate()) {
         latePicture = &picture;
         document->holdsFrames = 0;
-        if (scripts && isComplete && !document->hasNewPixels) runScripts(scripts);
+        // The next picture may be due before the GPU is done with this one. Then scripts begin it on time, and all pictures come
+        // equally far apart; else one would come early and the one after it late.
+        static double usual;                // milliseconds the GPU takes
+        double begun = preciseTime();
+        for (int turn = 0; scripts && isComplete && !document->hasNewPixels && turn < 20; turn++) {
+            int pause = runScripts(scripts);
+            if (document->hasNewPixels || wanted.what != WantNothing || pause < 0 || preciseTime() + pause - begun > usual) break;
+            x51Sleep((uint32_t)(pause ? pause : 1));
+        }
         latePicture = NULL;
+        double waited = preciseTime();
+        awaitLateCanvas();
+        double now = preciseTime();
+        usual = now - waited > 0.3 && now - begun < 100 ? now - begun : usual * 0.998;
         finishLateCanvas(&page, scroll, &picture);
     }
     if (isAll) paintScroller(scrollerOf(&page, scroll, height), &picture);

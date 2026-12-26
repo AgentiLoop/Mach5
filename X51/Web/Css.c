@@ -2649,8 +2649,10 @@ static void readSource(SheetSource *source) {
     sheet.document->readSheets++;
 }
 
+unsigned sheetReadings;
 static void readAllSheets(Document *document, double width, double height) {
     int position = 0;
+    sheetReadings++;
     emptyPool(&document->sheetPool);
     memset(&sheet, 0, sizeof sheet);
     document->hasCheckRules = document->hasOtherSheets = document->readSheets = 0;
@@ -2677,6 +2679,7 @@ static void readAllSheets(Document *document, double width, double height) {
 // can be for. 0: one is gone or another, and all have to be read again.
 static int readMoreSheets(Document *document) {
     int position = 0, count = 0;
+    sheetReadings++;
     for (SheetSource *source = document->sheets; source; source = source->next) if (source->isRead) { if (!isInUse(source)) return 0; count++; }
     if (count != document->readSheets) return 0;
     sheet.pool = &document->sheetPool;

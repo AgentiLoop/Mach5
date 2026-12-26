@@ -1389,9 +1389,82 @@ static void drawElement(const Scene *scene, Node *node) {
     free(clips[2]);
 }
 
-// MARK: - The whole of it
+// MARK: - Drawn before
+
+// A page makes the same small drawings again and again: the digits of a clock, the marks of a list. What one looks like is
+// written down here, with all that it comes from, and what was drawn is kept with it. What needs more than shapes and colors is not kept.
+#define KEPT_DRAWINGS 64
+#define KEPT_PIXELS (1 << 18)       // of one
+#define KEPT_LONGEST (1 << 16)      // what is written about one
+static struct { Buffer says; uint32_t sum, *pixels; int width, height; unsigned used; } drawnBefore[KEPT_DRAWINGS];
+static unsigned drawnCount;
+
+static void sayWord(Buffer *to, const char *word) { if (word) addToBuffer(to, word, strlen(word) + 1); else addToBuffer(to, "\1", 2); }
+
+static int sayStyle(Buffer *to, const Style *style) { // 0: it needs something else of the page
+    if (!style) { sayWord(to, NULL); return 1; }
+    const Ink *ink = style->ink ? style->ink : &usualInk;
+    if (style->cut || style->filter || style->mask.count || ink->fill.kind == PaintServer || ink->stroke.kind == PaintServer) return 0;
+    const double numbers[] = { style->color, style->font.size, style->isHidden, style->display, style->opacity, ink->fill.kind, ink->fill.color, ink->stroke.kind, ink->stroke.color, ink->fillOpacity, ink->strokeOpacity,
+        ink->width, ink->miter, ink->dashOffset, ink->dashCount, ink->isEvenOdd, ink->end, ink->join };
+    addToBuffer(to, numbers, sizeof numbers);
+    if (ink->dashCount) addToBuffer(to, ink->dashes, (size_t)ink->dashCount * sizeof *ink->dashes);
+    sayWord(to, style->turn);
+    return 1;
+}
+
+static int sayElement(Buffer *to, Document *document, const Node *node, int depth) {
+    if (depth > 12 || to->length > KEPT_LONGEST || !isAmong(node->name, "svg g a symbol defs title desc path rect circle ellipse line polyline polygon use")) return 0;
+    sayWord(to, node->name);
+    for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next) { sayWord(to, attribute->name); sayWord(to, attribute->value); }
+    sayWord(to, NULL);
+    if (!sayStyle(to, node->style)) return 0;
+    if (strcmp(node->name, "use") == 0) {
+        const char *reference = referenceOf(node);
+        const Node *target = targetIn(document, reference);
+        if ((reference && *reference != '#') || (target && !sayElement(to, document, target, depth + 1))) return 0;
+    }
+    for (const Node *child = node->first; child; child = child->next) if (child->kind == NodeElement && !sayElement(to, document, child, depth + 1)) return 0;
+    sayWord(to, NULL);
+    return 1;
+}
+
+static uint32_t *drawnAnew(const Drawing *drawing, int width, int height, double across, double down);
 
 uint32_t *drawnPixels(const Drawing *drawing, int width, int height, double across, double down) {
+    static Buffer says;
+    size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+    const double numbers[] = { width, height, across, down, sheetReadings };
+    int oldest = 0;
+    says.length = 0;
+    if (isNested || width < 1 || height < 1 || (double)width * height > KEPT_PIXELS || drawing->document != drawing->host) return drawnAnew(drawing, width, height, across, down);
+    addToBuffer(&says, numbers, sizeof numbers);
+    if (!sayElement(&says, drawing->document, drawing->root, 0)) return drawnAnew(drawing, width, height, across, down);
+    uint32_t sum = 0;
+    for (size_t index = 0; index < says.length; index++) sum = (sum ^ (uint8_t)says.bytes[index]) * 0x01000193u;
+    for (int index = 0; index < KEPT_DRAWINGS; index++) {
+        if (drawnBefore[index].used < drawnBefore[oldest].used) oldest = index;
+        if (!drawnBefore[index].pixels || drawnBefore[index].sum != sum || drawnBefore[index].says.length != says.length || memcmp(drawnBefore[index].says.bytes, says.bytes, says.length) != 0) continue;
+        uint32_t *copy = malloc(bytes);
+        if (copy) memcpy(copy, drawnBefore[index].pixels, bytes);
+        drawnBefore[index].used = ++drawnCount;
+        return copy;
+    }
+    uint32_t *pixels = drawnAnew(drawing, width, height, across, down), *copy = pixels ? malloc(bytes) : NULL;
+    if (!copy) return pixels;
+    memcpy(copy, pixels, bytes);
+    free(drawnBefore[oldest].pixels);
+    drawnBefore[oldest].pixels = copy;
+    drawnBefore[oldest].sum = sum;
+    drawnBefore[oldest].used = ++drawnCount;
+    drawnBefore[oldest].says.length = 0;
+    addToBuffer(&drawnBefore[oldest].says, says.bytes, says.length);
+    return pixels;
+}
+
+// MARK: - The whole of it
+
+static uint32_t *drawnAnew(const Drawing *drawing, int width, int height, double across, double down) {
     Canvas canvas = { width, height, NULL, NULL };
     Pool pool = { 0 };
     Node *root = drawing->root;
