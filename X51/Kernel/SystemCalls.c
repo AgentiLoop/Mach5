@@ -14,7 +14,6 @@ static int systemInformation(UserAddress address) {
     information.freeVideoBytes = information.videoBytes - usedVideoBytes();
     information.processorMegahertz = processorMegahertz();
     information.startHoldMilliseconds = startHoldMilliseconds();
-    information.holdEndsInConsole = (uint32_t)holdEndsInConsole();
     readSerialNumber(information.serialNumber);
     for (Process *process = allProcesses; process; process = process->nextProcess) information.processCount++;
     return copyToUser(address, &information, sizeof information);

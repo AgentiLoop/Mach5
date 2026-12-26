@@ -620,8 +620,8 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(try remote("ls /Home").output.contains("done"))
     }
 
-    /// As on the Pi 5: a count from 10 to the shell, which the keyboard types at, or with a key to the desktop.
-    func testItCountsDownToTheShell() throws {
+    /// As on the Pi 5: a moment to read, and then the desktop; or with a key the console alone, which the keyboard types at.
+    func testTheDesktopStartsByItselfOrAKeyKeepsTheConsole() throws {
         guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
         try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4Radio"])
         let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4Radio")
@@ -650,16 +650,15 @@ final class RaspberryPiTests: DesktopTestCase {
                 for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(80_000) }
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
             }
-            try waitFor("starts in 8 ")
-            if presses { press("spc") } else { for left in 0..<8 { try waitFor("starts in \(7 - left) ") }; try waitFor("The console alone") }
+            try waitFor("The desktop starts in a moment; any key keeps the console alone ......")
+            if presses { press("spc"); try waitFor("The console alone;") }
             try waitFor("~ # ")
-            XCTAssertEqual(lock.withLock { text }.contains("starts in 0 "), !presses)
-            if !presses { press("e c h o spc k e y s spc shift-dot spc slash shift-h o m e slash k ret") }
+            if presses { press("e c h o spc k e y s spc shift-dot spc slash shift-h o m e slash k ret") }
             sleep(3)
             input.fileHandleForWriting.write(Data("ps; cat /Home/k; echo fin''ished\n".utf8))
             try waitFor("\nfinished")
-            XCTAssertEqual(lock.withLock { text }.contains(" windowserver"), presses)
-            XCTAssertEqual(lock.withLock { text }.contains("\nkeys\n"), !presses)
+            XCTAssertEqual(lock.withLock { text }.contains(" windowserver"), !presses)
+            XCTAssertEqual(lock.withLock { text }.contains("\nkeys\n"), presses)
         }
     }
 

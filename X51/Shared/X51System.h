@@ -129,7 +129,6 @@ struct X51SystemInformation {
     uint32_t processorMegahertz, processCount;  // 0 MHz: not known
     uint32_t videoBytes, freeVideoBytes;
     uint32_t startHoldMilliseconds;     // how long what was said while starting should stay to be read; 0: nobody looks
-    uint32_t holdEndsInConsole;         // after it the console is left alone, unless a key was pressed; 0: the other way round
     uint32_t serialNumber[2];           // of this one computer; zeros: it has none
 };
 

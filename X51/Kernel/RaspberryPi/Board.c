@@ -18,11 +18,10 @@ uint32_t processorMegahertz(void) {
     return megahertz;
 }
 #if RASPBERRY_PI == 5 || (RASPBERRY_PI == 4 && defined HAS_RADIO)     // the second for trying it on the Mac
-uint32_t startHoldMilliseconds(void) { return 10000; }
+uint32_t startHoldMilliseconds(void) { return 3000; }       // as in the Mach5's window
 #else
 uint32_t startHoldMilliseconds(void) { return 0; }
 #endif
-int holdEndsInConsole(void) { return 1; }
 void timerWasSet(void) {}           // its line falls by itself
 
 // MARK: - The serial console: a PL011 UART, 115200 bits a second
