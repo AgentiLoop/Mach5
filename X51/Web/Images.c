@@ -7,7 +7,7 @@
 
 static int begins(const char *text, const char *start) { return strncmp(text, start, strlen(start)) == 0; }
 
-Image *imageAt(Document *document, const char *base, const char *reference) {
+static Image *askedImageAt(Document *document, const char *base, const char *reference, int asks) {
     char address[ADDRESS_LIMIT + 1];
     if (!document->address) return NULL;
     while (isBlank(*reference)) reference++;
@@ -21,10 +21,12 @@ Image *imageAt(Document *document, const char *base, const char *reference) {
         if (!begins(address, "http:") && !begins(address, "https:") && !(begins(address, "file:") && begins(document->address, "file:"))) return NULL;
         reference = address;
     }
+    if (isInside) asks = 0;
     Image **place = &document->images;
-    for (; *place; place = &(*place)->next) if (strcmp((*place)->address, reference) == 0) return *place;
+    for (; *place; place = &(*place)->next) if ((*place)->asks == asks && strcmp((*place)->address, reference) == 0) return *place;
     Image *image = *place = takeFromPool(&document->pool, sizeof *image);
     image->address = copyToPool(&document->pool, reference, strlen(reference));
+    image->asks = asks;
     if (begins(reference, "data:image/svg")) { // nobody has to fetch it
         Buffer text = { 0 };
         decodeInside(reference, &text);
@@ -33,6 +35,8 @@ Image *imageAt(Document *document, const char *base, const char *reference) {
     }
     return image;
 }
+
+Image *imageAt(Document *document, const char *base, const char *reference) { return askedImageAt(document, base, reference, 0); }
 
 void freeImages(Document *document) {
     for (int isDrawing = 0; isDrawing < 2; isDrawing++) for (Image *image = isDrawing ? document->drawings : document->images; image; image = image->next) {
@@ -47,7 +51,7 @@ void freeImages(Document *document) {
 }
 
 // The one of a list like "small.png 400w, large.png 800w" that is sharp enough, and no larger than that.
-static Image *pickImage(Document *document, const char *list, const char *sizes, double *density) {
+static Image *pickImage(Document *document, const char *list, const char *sizes, double *density, int asks) {
     char best[ADDRESS_LIMIT + 1] = "";
     double wanted = document->scale > 1 ? document->scale : 1, found = 0, slot = 0;
     for (const char *from = list; *from;) {
@@ -70,18 +74,20 @@ static Image *pickImage(Document *document, const char *list, const char *sizes,
         from = to;
     }
     *density = found;
-    return found ? imageAt(document, NULL, best) : NULL;
+    return found ? askedImageAt(document, NULL, best, asks) : NULL;
 }
 
 static int canRead(const char *type) { return !type || isAmong(type, "image/png image/jpeg image/jpg image/gif image/webp image/apng image/svg+xml"); }
 
 static Image *chooseImage(Document *document, Node *node) {
     const char *source = attributeOf(node, "src"), *list = attributeOf(node, "srcset"), *width = attributeOf(node, "width"), *height = attributeOf(node, "height");
+    const char *permission = attributeOf(node, "crossorigin");
+    int asks = !permission ? 0 : isSameWord(permission, "use-credentials") ? 2 : 1;
     Image *image = NULL;
     if (width && height && atoi(width) <= 1 && atoi(height) <= 1) return NULL;   // only there to count who comes
     if (node->parent && strcmp(node->parent->name, "picture") == 0) for (Node *other = node->parent->first; other && other != node && !image; other = other->next) {
         const char *media = other->kind == NodeElement ? attributeOf(other, "media") : NULL, *others = other->kind == NodeElement ? attributeOf(other, "srcset") : NULL;
-        if (others && canRead(attributeOf(other, "type")) && (!media || mediaQueryHolds(media))) image = pickImage(document, others, attributeOf(other, "sizes"), &node->density);
+        if (others && canRead(attributeOf(other, "type")) && (!media || mediaQueryHolds(media))) image = pickImage(document, others, attributeOf(other, "sizes"), &node->density, asks);
         if (image && image->state == ImageFailed) image = NULL;
     }
     if (!image && (!source || strncmp(source, "data:", 5) == 0)) { // a script would put the real one there
@@ -94,9 +100,9 @@ static Image *chooseImage(Document *document, Node *node) {
             if (later || laterList) { source = later; list = laterList; }
         }
     }
-    if (!image && list) image = pickImage(document, list, attributeOf(node, "sizes"), &node->density);
+    if (!image && list) image = pickImage(document, list, attributeOf(node, "sizes"), &node->density, asks);
     if (image && image->state == ImageFailed && source) image = NULL;
-    if (!image && source) { node->density = 1; image = imageAt(document, NULL, source); }
+    if (!image && source) { node->density = 1; image = askedImageAt(document, NULL, source, asks); }
     return image;
 }
 

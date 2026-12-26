@@ -9,13 +9,21 @@
 
 typedef struct Piece { _Alignas(8) struct Piece *next; uint32_t size, list; } Piece;    // in front of each; list LARGE: it is malloc's
 _Static_assert(sizeof(Piece) % 8 == 0, "what comes after it begins at a multiple of 8");
-#define LISTS 52
+#define LISTS 60                    // the last ones are for up to 1 MB
+#define PIECE_MOST (1u << 20)
 #define LARGE LISTS
+#define SHARED (LISTS + 1)          // it is a share of its own
 #define SHEET_BYTES (256u << 10)    // that they are cut from
 
 static Piece *pieces[LISTS];
 static char *sheet;
-static size_t sheetLeft;
+static size_t sheetLeft, sheetTotal;
+// A program has half a gigabyte of addresses for its heap, whatever there is of memory, and what is not a script's needs some of
+// that too. So a page that wants much gets it as shares, of which there may be more, but only so many.
+#define SHARES_FROM (32u << 20)     // when so much has come from the heap
+#define SHARE_SHEET (8u << 20)
+
+static void *shared(size_t size) { uint32_t share; return x51CreateShare((uint32_t)size, X51ShareMain, &share); }
 
 static uint32_t listFor(size_t size, uint32_t *rounded) {
     if (size <= 64) { uint32_t list = size ? (uint32_t)(size - 1) / 16 : 0; *rounded = (list + 1) * 16; return list; }
@@ -29,9 +37,11 @@ static uint32_t listFor(size_t size, uint32_t *rounded) {
 static void *takeMemory(void *context, size_t size) {
     uint32_t rounded, list = LARGE;
     if (size > 0x40000000) return NULL;
-    if (size <= SHEET_BYTES) list = listFor(size, &rounded);
+    if (size <= PIECE_MOST) list = listFor(size, &rounded);
     if (list >= LISTS) {
-        Piece *piece = malloc(sizeof *piece + size);
+        Piece *piece = shared(sizeof *piece + size);        // which is given back at once
+        if (piece) { *piece = (Piece){ NULL, (uint32_t)size, SHARED }; return piece + 1; }
+        piece = malloc(sizeof *piece + size);
         if (!piece) return NULL;
         *piece = (Piece){ NULL, (uint32_t)size, LARGE };
         return piece + 1;
@@ -40,10 +50,15 @@ static void *takeMemory(void *context, size_t size) {
     if (piece) { pieces[list] = piece->next; return piece + 1; }
     size_t needed = sizeof *piece + rounded;
     if (sheetLeft < needed) { // what is left of the old one is lost, which is less than a piece
-        size_t bytes = needed > SHEET_BYTES / 8 ? needed : SHEET_BYTES;
-        char *taken = malloc(bytes);
-        if (!taken) return NULL;
-        if (bytes == needed) { piece = (Piece *)(void *)taken; *piece = (Piece){ NULL, rounded, list }; return piece + 1; }
+        size_t bytes = SHARE_SHEET;
+        char *taken = sheetTotal >= SHARES_FROM ? shared(bytes) : NULL;
+        if (!taken) {
+            bytes = needed > SHEET_BYTES / 8 ? needed : SHEET_BYTES;
+            taken = malloc(bytes);
+            if (!taken) return NULL;
+            sheetTotal += bytes;
+            if (bytes == needed) { piece = (Piece *)(void *)taken; *piece = (Piece){ NULL, rounded, list }; return piece + 1; }
+        }
         sheet = taken;
         sheetLeft = bytes;
     }
@@ -58,6 +73,7 @@ static void giveMemory(void *context, void *memory) {
     Piece *piece = (Piece *)memory - 1;
     if (!memory) return;
     if (piece->list == LARGE) { free(piece); return; }
+    if (piece->list == SHARED) { x51UnmapShare(piece); return; }
     piece->next = pieces[piece->list];
     pieces[piece->list] = piece;
 }

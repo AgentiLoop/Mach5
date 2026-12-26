@@ -50,7 +50,7 @@ uint8_t *bytesOfValue(JSContext *context, JSValueConst value, size_t *length) {
 // Whether a picture came from where the page did: another site's is not for scripts to look at.
 static int isOwn(const Document *document, const Image *image) {
     const char *here = document->address, *there = image->address;
-    if (strncmp(there, "data:", 5) == 0) return 1;
+    if (image->asks || strncmp(there, "data:", 5) == 0) return 1;     // if it was asked for its server's permission, it would not be here without that
     if (!here) return 0;
     const char *end = strstr(here, "://");
     if (!end) return 0;

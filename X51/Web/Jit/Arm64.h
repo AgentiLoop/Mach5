@@ -308,6 +308,8 @@ static int newStop(Translator *t, int reason)
     memcpy(stop->entries, t->before, sizeof(Entry) * (size_t)t->depthBefore);
     return (int)t->asideCount++;
 }
+// There is none if memory has run out; what is made then is thrown away.
+static Stop *stopAt(Translator *t, int stop) { static Stop spare; return t->hasFailed || (uint32_t)stop >= t->asideCount ? &spare : &t->aside[stop]; }
 static void branchTo(Translator *t, uint32_t instruction, int stop)
 {
     if (!jitGrow(t, &t->stops, t->stopCount, &t->stopCapacity, sizeof *t->stops)) return;
@@ -725,8 +727,8 @@ static int translateProperty(Translator *t, int opcode, int way)
         useOf(t, &t->entries[index], -1);
         pop(t);
         t->uses[lowTaken]--; t->uses[highTaken]--;
-        t->aside[stop].depthAfter = t->depth;
-        t->aside[stop].resultLow = None;
+        stopAt(t, stop)->depthAfter = t->depth;
+        stopAt(t, stop)->resultLow = None;
     } else {
         int resultLow = takeRegister(t), resultHigh = takeRegister(t);
         emitLoadTwo(t, resultLow, resultHigh, 16, 0);
@@ -743,13 +745,13 @@ static int translateProperty(Translator *t, int opcode, int way)
         }
         t->uses[lowTaken]--; t->uses[highTaken]--;
         pushPair(t, resultLow, resultHigh);
-        t->aside[stop].depthAfter = t->depth;
-        t->aside[stop].resultLow = (uint8_t)resultLow;
-        t->aside[stop].resultHigh = (uint8_t)resultHigh;
+        stopAt(t, stop)->depthAfter = t->depth;
+        stopAt(t, stop)->resultLow = (uint8_t)resultLow;
+        stopAt(t, stop)->resultHigh = (uint8_t)resultHigh;
     }
-    t->aside[stop].isCall = 1;
+    stopAt(t, stop)->isCall = 1;
     emitReached(t, opcode, way);        // the long way comes back behind this
-    t->aside[stop].back = t->count;
+    stopAt(t, stop)->back = t->count;
     return 1;
 }
 

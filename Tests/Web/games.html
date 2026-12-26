@@ -1,0 +1,107 @@
+<!doctype html><title>What games need</title><p>WebAssembly, workers, sound, and streams as answers: what is not as it should be is noted.</p>
+<!-- The module, in WebAssembly's text format (wat2wasm makes the bytes below of it); what it gives was compared with V8.
+(module
+ (import "env" "log" (func $log (param i32 i64 f64) (result i32)))
+ (memory (export "mem") 1 4) (table (export "tab") 4 funcref) (global $g (export "g") (mut i32) (i32.const 5))
+ (type $bin (func (param i32 i32) (result i32)))
+ (func $add (export "add") (type $bin) (i32.add (local.get 0) (local.get 1)))
+ (func $sub (type $bin) (i32.sub (local.get 0) (local.get 1)))
+ (elem (i32.const 0) $add $sub)
+ (data (i32.const 16) "hello")
+ (func $fib (export "fib") (param $n i32) (result i32) (if (result i32) (i32.lt_s (local.get $n) (i32.const 2)) (then (local.get $n)) (else (i32.add (call $fib (i32.sub (local.get $n) (i32.const 1))) (call $fib (i32.sub (local.get $n) (i32.const 2)))))))
+ (func (export "ind") (param i32 i32 i32) (result i32) (call_indirect (type $bin) (local.get 1) (local.get 2) (local.get 0)))
+ (func (export "sum") (param $n i32) (result i64) (local $i i32) (local $s i64) (block (loop (br_if 1 (i32.ge_u (local.get $i) (local.get $n))) (local.set $s (i64.add (local.get $s) (i64.extend_i32_u (local.get $i)))) (local.set $i (i32.add (local.get $i) (i32.const 1))) (br 0))) (local.get $s))
+ (func (export "swap") (param i32 i32) (result i32 i32) (local.get 1) (local.get 0))
+ (func (export "tee") (param $a i32) (result i32) (local.get $a) (local.set $a (i32.add (local.get $a) (i32.const 10))) (i32.mul (local.get $a) (i32.const 100)) (i32.add))
+ (func (export "sw") (param i32) (result i32) (block (block (block (br_table 0 1 2 (local.get 0))) (return (i32.const 10))) (return (i32.const 20))) (i32.const 30))
+ (func (export "swv") (param i32) (result i32) (block (result i32) (block (result i32) (i32.const 7) (local.get 0) (br_table 0 1 0)) (i32.const 100) (i32.add)))
+ (func (export "host") (result i32) (call $log (i32.const -3) (i64.const 0x7fffffffffffffff) (f64.const 1.5)))
+ (func (export "div") (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))
+ (func (export "trunc") (param f64) (result i32) (i32.trunc_f64_s (local.get 0)))
+ (func (export "sat") (param f64) (result i32) (i32.trunc_sat_f64_u (local.get 0)))
+ (func (export "near") (param f64) (result f64) (f64.nearest (local.get 0)))
+ (func (export "oob") (param i32) (result i32) (i32.load offset=4 (local.get 0)))
+ (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+ (func (export "fill") (memory.fill (i32.const 100) (i32.const 7) (i32.const 10)) (memory.copy (i32.const 200) (i32.const 95) (i32.const 10)))
+ (func $deep (export "deep") (param i32) (result i32) (call $deep (local.get 0)))
+ (func (export "loopv") (param i32) (result i32) (i32.const 1) (loop (param i32) (result i32) (i32.const 2) (i32.mul) (local.set 0 (i32.sub (local.get 0) (i32.const 1))) (br_if 0 (local.get 0))))
+ (func (export "sel") (param i32) (result f32) (select (f32.const 1.5) (f32.const 2.5) (local.get 0)))
+)
+-->
+<script>
+const same = (name, is, wanted) => { is = typeof is === "bigint" ? is + "n" : Array.isArray(is) ? "[" + is + "]" : String(is); if (is !== wanted) console.log("DIFF " + name + " is " + is + ", not " + wanted); };
+const wanted = { "add": "5", "fib": "6765", "ind0": "10", "ind1": "4", "ind2": "RuntimeError", "ind9": "RuntimeError", "sum": "4999950000n", "swap": "[2,1]", "tee": "1505", "sw": "[10,20,30,30]", "swv": "[107,7,107]", "host": "42 -3,9223372036854775807,1.5", "div": "-3", "div0": "RuntimeError", "divo": "RuntimeError", "trunc": "-3", "truncn": "RuntimeError", "sat": "4294967295", "near": "[2,4,-0,-2]", "oob": "RuntimeError", "oobn": "RuntimeError", "mem": "hello", "grow": "1 196608 0", "growtoo": "-1", "jsgrow": "3 262144", "fill": "[0,0,0,0,0,0,0,7,7,7,7,7,0,0]", "deep": "RangeError", "loopv": "32", "sel": "1.5 2.5", "g": "9", "tab": "4 5 null true", "tabset": "55", "bad": "CompileError", "valid": "true false", "link": "LinkError" };
+const P = (name, make) => { let is; try { is = make(); } catch (problem) { is = problem.name; } same(name, is, wanted[name]); };
+if (typeof WebAssembly === "undefined") console.log("no WebAssembly here"); else {
+    const b = Uint8Array.from(atob("AGFzbQEAAAABPAtgAn9/AX9gA39+fAF/YAF/AX9gA39/fwF/YAF/AX5gAn9/An9/YAABf2ABfAF/YAF8AXxgAABgAX8BfQILAQNlbnYDbG9nAAEDFRQAAAIDBAUCAgIGAAcHCAICCQICCgQEAXAABAUEAQEBBAYGAX8BQQULB4wBFgNtZW0CAAN0YWIBAAFnAwADYWRkAAEDZmliAAMDaW5kAAQDc3VtAAUEc3dhcAAGA3RlZQAHAnN3AAgDc3d2AAkEaG9zdAAKA2RpdgALBXRydW5jAAwDc2F0AA0EbmVhcgAOA29vYgAPBGdyb3cAEARmaWxsABEEZGVlcAASBWxvb3B2ABMDc2VsABQJCAEAQQALAgECCrcCFAcAIAAgAWoLBwAgACABawscACAAQQJIBH8gAAUgAEEBaxADIABBAmsQA2oLCwsAIAEgAiAAEQAACyYCAX8BfgJAA0AgASAATw0BIAIgAa18IQIgAUEBaiEBDAALCyACCwYAIAEgAAsSACAAIABBCmohACAAQeQAbGoLGgACQAJAAkAgAA4CAAECC0EKDwtBFA8LQR4LFQACfwJ/QQcgAA4CAAEAC0HkAGoLCxoAQX1C////////////AEQAAAAAAAD4PxAACwcAIAAgAW0LBQAgAKoLBgAgAPwDCwUAIACeCwcAIAAoAgQLBgAgAEAACxgAQeQAQQdBCvwLAEHIAUHfAEEK/AoAAAsGACAAEBILFQBBAQMCQQJsIABBAWshACAADQALCw8AQwAAwD9DAAAgQCAAGwsLCwEAQRALBWhlbGxv"), letter => letter.charCodeAt(0));
+    let last="";const m=new WebAssembly.Module(b);
+    const i=new WebAssembly.Instance(m,{env:{log(a,b,c){last=a+","+b+","+c;return e.add(40,2)}}}),e=i.exports;
+    
+    P("add",()=>e.add(2,3));
+    P("fib",()=>e.fib(20));
+    P("ind0",()=>e.ind(0,7,3));
+    P("ind1",()=>e.ind(1,7,3));
+    P("ind2",()=>e.ind(2,7,3));
+    P("ind9",()=>e.ind(9,7,3));
+    P("sum",()=>e.sum(100000));
+    P("swap",()=>e.swap(1,2));
+    P("tee",()=>e.tee(5));
+    
+    P("sw",()=>[0,1,2,9].map(x=>e.sw(x)));
+    P("swv",()=>[0,1,2].map(x=>e.swv(x)));
+    P("host",()=>e.host()+" "+last);
+    P("div",()=>e.div(-7,2));
+    P("div0",()=>e.div(1,0));
+    P("divo",()=>e.div(-2147483648,-1));
+    P("trunc",()=>e.trunc(-3.9));
+    P("truncn",()=>e.trunc(NaN));
+    P("sat",()=>e.sat(5e9)>>>0);
+    P("near",()=>[2.5,3.5,-0.4,-2.5].map(x=>Object.is(e.near(x),-0)?"-0":e.near(x)));
+    
+    P("oob",()=>e.oob(65530));
+    P("oobn",()=>e.oob(-1));
+    P("mem",()=>new TextDecoder().decode(new Uint8Array(e.mem.buffer,16,5)));const old=e.mem.buffer;
+    P("grow",()=>e.grow(2)+" "+e.mem.buffer.byteLength+" "+old.byteLength);
+    P("growtoo",()=>e.grow(9));
+    P("jsgrow",()=>e.mem.grow(1)+" "+e.mem.buffer.byteLength);
+    
+    P("fill",()=>{e.fill();return [...new Uint8Array(e.mem.buffer,198,14)];});
+    P("deep",()=>e.deep(1));
+    P("loopv",()=>e.loopv(5));
+    P("sel",()=>e.sel(1)+" "+e.sel(0));
+    P("g",()=>{e.g.value=9;return e.g.value});
+    P("tab",()=>e.tab.length+" "+e.tab.get(1)(9,4)+" "+e.tab.get(3)+" "+(e.tab.get(0)===e.add));
+    P("tabset",()=>{e.tab.set(3,e.fib);return e.tab.get(3)(10)});
+    P("bad",()=>new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,9])));
+    P("valid",()=>WebAssembly.validate(b)+" "+WebAssembly.validate(new Uint8Array(4)));
+    P("link",()=>new WebAssembly.Instance(m,{env:{}}));
+    console.log("module done");
+}
+
+(async () => {
+    // Answers made of a stream, as those who show how far a download is make them.
+    const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([123, 34, 97])); controller.enqueue(new Uint8Array([34, 58, 55, 125])); controller.close(); } });
+    same("a stream's text", JSON.stringify(await new Response(stream).json()), '{"a":7}');
+    same("one that was cloned", await (async () => { const one = new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([65, 66])); controller.close(); } })), other = one.clone(); return await one.text() + await other.text(); })(), "ABAB");
+
+    // A worker has a world of its own; what is transferred is gone here.
+    const text = `let count = 0; onmessage = event => { const { data } = event; count++; postMessage({ count, sum: new Uint8Array(data.bytes).reduce((a, b) => a + b, 0), isOwn: data.bytes instanceof ArrayBuffer && data.floats instanceof Float32Array && data.map instanceof Map, window: typeof window, name: self.name, one: data.map.get("a") }, [data.bytes]); if (count === 2) throw new Error("on purpose"); };`;
+    const worker = new Worker(URL.createObjectURL(new Blob([text])), { name: "helper" }), said = [], problem = new Promise(yes => { worker.onerror = event => { event.preventDefault(); yes(event.message); }; });
+    const both = new Promise(yes => { worker.onmessage = event => { said.push(event.data); if (said.length === 2) yes(); }; });
+    const bytes = new Uint8Array([1, 2, 3]).buffer; worker.postMessage({ bytes, floats: new Float32Array(2), map: new Map([["a", 5]]) }, [bytes]); same("what was transferred", bytes.byteLength, "0");
+    worker.postMessage({ bytes: new Uint8Array([9]).buffer, floats: new Float32Array(1), map: new Map() });
+    await both; same("a worker's first answer", JSON.stringify(said[0]), '{"count":1,"sum":6,"isOwn":true,"window":"undefined","name":"helper","one":5}'); same("its answer is one of this page's things", said[0] instanceof Object, "true"); same("the second", said[1].sum, "9");
+    same("what went wrong in it", await problem, "Uncaught Error: on purpose"); worker.terminate();
+
+    // Sound: a WAV of two channels, and values that change with time.
+    const wav = new DataView(new ArrayBuffer(52)); [..."RIFF"].forEach((c, i) => wav.setUint8(i, c.charCodeAt(0))); [..."WAVEfmt "].forEach((c, i) => wav.setUint8(8 + i, c.charCodeAt(0))); wav.setUint32(4, 44, true); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 2, true); wav.setUint32(24, 22050, true); wav.setUint32(28, 88200, true); wav.setUint16(32, 4, true); wav.setUint16(34, 16, true); [..."data"].forEach((c, i) => wav.setUint8(36 + i, c.charCodeAt(0))); wav.setUint32(40, 8, true); [16384, -16384, 8192, 0].forEach((v, i) => wav.setInt16(44 + i * 2, v, true));
+    const sound = new AudioContext(), read = await sound.decodeAudioData(wav.buffer); same("a sound", [read.numberOfChannels, read.length, read.sampleRate, ...read.getChannelData(0), ...read.getChannelData(1)], "[2,2,22050,0.5,0.25,-0.5,0]");
+    same("before somebody does something", sound.state, "suspended"); same("a kind nobody knows", await sound.decodeAudioData(new ArrayBuffer(100)).catch(problem => problem.name), "EncodingError");
+
+    // Timers get their turn when every picture is late.
+    let ticks = 0, pictures = 0; const timer = setInterval(() => ticks++, 5);
+    await new Promise(yes => { const draw = () => { const end = performance.now() + 25; while (performance.now() < end); if (++pictures < 12) requestAnimationFrame(draw); else yes(); }; requestAnimationFrame(draw); });
+    clearInterval(timer); same("timers beside late pictures", ticks > 5, "true");
+    console.log("games done");
+})().catch(problem => console.log("DIFF " + problem + problem.stack));
+</script>

@@ -18,7 +18,9 @@ const traceOf = problem => {
     for (let depth = 0; problem?.stack && depth < 4; depth++) { text += "\n" + problem.stack; problem = problem.cause; if (problem) text += "caused by " + problem; }
     return text;
 };
+let elsewhere = null;               // what a worker's problems are told, while something of it runs
 const report = problem => {
+    if (elsewhere) { elsewhere(problem); return; }
     native.note("error: " + (problem && problem.message !== undefined ? (problem.name || "Error") + ": " + problem.message : problem) + traceOf(problem));
     const event = new ErrorEvent("error", { message: "Uncaught " + problem, error: problem, cancelable: true, filename: location.href });
     if (!reporting) { reporting = true; try { fire(window, event); } finally { reporting = false; } }
@@ -822,26 +824,42 @@ expose({
     setTimeout: (call, pause, ...values) => startTimer(call, pause, false, values), setInterval: (call, pause, ...values) => startTimer(call, pause, true, values), clearTimeout(number) { timers.delete(+number); }, clearInterval(number) { timers.delete(+number); },
     requestAnimationFrame(call) { frames.push({ number: ++timerCount, call }); return timerCount; }, cancelAnimationFrame(number) { frames = frames.filter(one => one.number !== number); },
     requestIdleCallback: (call, options) => startTimer(() => call({ didTimeout: false, timeRemaining: () => 20 }), 1, false, []), cancelIdleCallback(number) { timers.delete(number); }, queueMicrotask: call => { Promise.resolve().then(() => { try { call(); } catch (problem) { report(problem); } }); },
-    structuredClone: value => cloned(value, new Map())
+    structuredClone: (value, options) => cloned(value, new Map(), window, movedOf(options))
 });
-const cloned = (value, seen) => {
+const kindOf = value => Object.prototype.toString.call(value).slice(8, -1);
+// A copy for somebody else, made of what is global there; what is in `moved` goes there itself.
+const cloned = (value, seen, home = window, moved = []) => {
     if (typeof value === "function" || typeof value === "symbol") fail("DataCloneError", "That cannot be copied");
     if (typeof value !== "object" || value === null) return value;
     if (seen.has(value)) return seen.get(value);
-    if (value instanceof Date) return new Date(value); if (value instanceof RegExp) return new RegExp(value); if (value instanceof ArrayBuffer) return value.slice(0); if (ArrayBuffer.isView(value)) return value.slice ? value.slice() : new DataView(value.buffer.slice(0));
+    const keep = made => { seen.set(value, made); return made; }, kind = kindOf(value), again = one => cloned(one, seen, home, moved);
+    if (kind === "Date") return keep(new home.Date(+value)); if (kind === "RegExp") return keep(new home.RegExp(value.source, value.flags));
+    if (kind === "ArrayBuffer") { if (moved.includes(value)) return keep(home.ArrayBuffer.prototype.transfer.call(value)); const made = new home.ArrayBuffer(value.byteLength); new Uint8Array(made).set(new Uint8Array(value)); return keep(made); }
+    if (ArrayBuffer.isView(value)) {
+        const Kind = home[kind], count = kind === "DataView" ? value.byteLength : value.length;
+        if (moved.includes(value.buffer) || seen.has(value.buffer)) { const place = value.byteOffset; return keep(new Kind(again(value.buffer), place, count)); }
+        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength), made = new home.ArrayBuffer(bytes.length); new Uint8Array(made).set(bytes); return keep(new Kind(made));
+    }
     if (value instanceof Node) fail("DataCloneError", "An element cannot be copied");
-    const made = value instanceof Map ? new Map() : value instanceof Set ? new Set() : Array.isArray(value) ? new Array(value.length) : value instanceof Error ? Object.assign(new value.constructor(value.message), {}) : {};
-    seen.set(value, made);
-    if (value instanceof Map) for (const [key, one] of value) made.set(cloned(key, seen), cloned(one, seen)); else if (value instanceof Set) for (const one of value) made.add(cloned(one, seen)); else for (const key of Object.keys(value)) made[key] = cloned(value[key], seen);
+    if (value instanceof Blob || value instanceof ImageBitmap || value instanceof ImageData || value instanceof WebAssembly.Module || moved.includes(value)) return value;
+    if (kind === "Error") { const made = new (home[value.name] ?? home.Error)(value.message); if (value.stack) made.stack = value.stack; return keep(made); }
+    if (kind === "Map") { const made = keep(new home.Map()); for (const [key, one] of [...value]) made.set(again(key), again(one)); return made; }
+    if (kind === "Set") { const made = keep(new home.Set()); for (const one of [...value]) made.add(again(one)); return made; }
+    if (kind === "Number" || kind === "String" || kind === "Boolean") return keep(new home[kind](value.valueOf()));
+    const made = keep(Array.isArray(value) ? new home.Array(value.length) : new home.Object());
+    for (const key of Object.keys(value)) made[key] = again(value[key]);
     return made;
 };
+const movedOf = options => [...(Array.isArray(options) || kindOf(options) === "Array" ? options : options?.transfer ?? [])];
 const frameLength = 1000 / 60;      // milliseconds
-let lastFrame = 0;
+let lastFrame = 0, isAfterFrame = false;
 native.setClock(isHeld => { // does one thing that is due; how long until the next, or -1. isHeld: what was drawn last has not been seen yet, so nothing is drawn for the next picture
     const now = performance.now();
-    if (!isHeld && frames.length && now - lastFrame >= frameLength - 0.5) { lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
     let next = null, nextNumber = 0;
     for (const [number, one] of timers) if (!next || one.moment < next.moment) { next = one; nextNumber = number; }
+    // What is late waits for one picture, not for all of them, if those are late too.
+    if (!isHeld && frames.length && now - lastFrame >= frameLength - 0.5 && !(isAfterFrame && next && next.moment <= now)) { isAfterFrame = true; lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
+    isAfterFrame = false;
     if (next && next.moment <= now) {
         if (next.isRepeated) next.moment = Math.max(now, next.moment + next.pause); else timers.delete(nextNumber);
         try { if (typeof next.call === "function") next.call.apply(window, next.values); else (0, eval)(String(next.call)); } catch (problem) { report(problem); }
@@ -914,10 +932,16 @@ native.setAnswer((number, ...answer) => { const done = pending.get(number); if (
 const stopAsking = number => { if (pending.delete(number)) native.stopFetching(number); };
 const headersOf = (lines, isOpen) => new Headers(lines.split("\r\n").filter(Boolean).map(line => { const mark = line.indexOf(":"); return [line.slice(0, mark), line.slice(mark + 1)]; }));
 const bodyMembers = {
-    get body() { const own = this[hidden]; if (!own.bytes) return null; return own.stream ??= { locked: false, getReader: () => { let isRead = false; return { read: () => { if (isRead) return Promise.resolve({ done: true, value: undefined }); isRead = true; this[hidden].isUsed = true; return Promise.resolve({ done: false, value: own.bytes }); }, cancel: () => Promise.resolve(), releaseLock() {}, closed: Promise.resolve() }; }, cancel: () => Promise.resolve() }; }, get bodyUsed() { return this[hidden].isUsed; },
+    get body() { const own = this[hidden]; if (own.source) return own.source; if (!own.bytes) return null; return own.stream ??= { locked: false, getReader: () => { let isRead = false; return { read: () => { if (isRead) return Promise.resolve({ done: true, value: undefined }); isRead = true; this[hidden].isUsed = true; return Promise.resolve({ done: false, value: own.bytes }); }, cancel: () => Promise.resolve(), releaseLock() {}, closed: Promise.resolve() }; }, cancel: () => Promise.resolve() }; }, get bodyUsed() { return this[hidden].isUsed; },
     text() { return takeBody(this).then(bytes => new TextDecoder().decode(bytes)); }, json() { return this.text().then(JSON.parse); }, arrayBuffer() { return takeBody(this).then(bytes => bytes.slice().buffer); }, bytes() { return takeBody(this); }, blob() { return takeBody(this).then(bytes => new Blob([bytes], { type: this.headers.get("content-type") ?? "" })); }, formData() { return this.text().then(text => { const made = new FormData(); for (const [name, value] of new URLSearchParams(text)) made.append(name, value); return made; }); }
 };
-const takeBody = from => { const own = from[hidden]; if (own.isUsed) return Promise.reject(new TypeError("It was read already")); own.isUsed = true; return Promise.resolve(own.bytes ?? new Uint8Array(0)); };
+// All of a stream's pieces, one after the other.
+const readAll = async stream => {
+    const reader = stream.getReader(), parts = [];
+    for (;;) { const { value, done } = await reader.read(); if (done) break; parts.push(typeof value === "string" ? new TextEncoder().encode(value) : value); }
+    return new Blob(parts)[hidden];
+};
+const takeBody = from => { const own = from[hidden]; if (own.isUsed) return Promise.reject(new TypeError("It was read already")); own.isUsed = true; if (own.source) return readAll(own.source); return Promise.resolve(own.bytes ?? new Uint8Array(0)); };
 const asBytes = body => typeof body === "string" ? new TextEncoder().encode(body) : body;
 class Request {
     constructor(from, init = {}) {
@@ -930,8 +954,8 @@ class Request {
     clone() { return new Request(this); }
 }
 class Response {
-    constructor(body = null, init = {}) { const [bytes, kind] = bodyOf(body); this.status = init.status ?? 200; this.statusText = init.statusText ?? ""; this.headers = new Headers(init.headers); this.type = "default"; this.url = ""; this.redirected = false; if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind); define(this, hidden, { value: { bytes: asBytes(bytes), isUsed: false } }); }
-    get ok() { return this.status >= 200 && this.status < 300; } clone() { const made = new Response(this[hidden].bytes, this); made.url = this.url; made.type = this.type; return made; }
+    constructor(body = null, init = {}) { const source = typeof body?.getReader === "function" ? body : null, [bytes, kind] = source ? [null, null] : bodyOf(body); this.status = init.status ?? 200; this.statusText = init.statusText ?? ""; this.headers = new Headers(init.headers); this.type = "default"; this.url = ""; this.redirected = false; if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind); define(this, hidden, { value: { bytes: asBytes(bytes), isUsed: false, source } }); }
+    get ok() { return this.status >= 200 && this.status < 300; } clone() { const own = this[hidden]; let from = own.bytes; if (own.source) [own.source, from] = own.source.tee(); const made = new Response(from, this); made.url = this.url; made.type = this.type; return made; }
     static json(value, init = {}) { const made = new Response(JSON.stringify(value), init); made.headers.set("content-type", "application/json"); return made; } static error() { const made = new Response(); made.status = 0; made.type = "error"; return made; } static redirect(address, status = 302) { return new Response(null, { status, headers: { location: address } }); }
 }
 copy(Request.prototype, bodyMembers); copy(Response.prototype, bodyMembers);
@@ -1309,6 +1333,248 @@ class ReadableStream {
 }
 expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {}, NamedNodeMap: Array });
 
+// MARK: WebAssembly, and workers
+
+if (native.wasm) {
+    const wasm = native.wasm, shown = new Map(), Raw = Symbol("raw");     // shown: what scripts have for what is in Wasm.c
+    class CompileError extends Error { get name() { return "CompileError"; } } class LinkError extends Error { get name() { return "LinkError"; } } class RuntimeError extends Error { get name() { return "RuntimeError"; } }
+    const errors = { CompileError, LinkError, RuntimeError, RangeError };
+    wasm.setErrors((kind, text) => new errors[kind](text));
+    const limits = from => { if (typeof from !== "object" || from === null || from.initial === undefined && from.minimum === undefined) throw new TypeError("It has to say how large it is"); const least = Number(from.initial ?? from.minimum), most = from.maximum === undefined ? undefined : Number(from.maximum); if (!(least >= 0 && least <= 4294967295) || most !== undefined && !(most >= 0 && most <= 4294967295)) throw new TypeError("A size is wrong"); if (most < least) throw new RangeError("It is larger than it may become"); return [least, most]; };
+    const keep = (one, raw) => { define(one, hidden, { value: raw }); shown.set(raw, one); return one; };
+    class Memory { constructor(from) { if (from?.[Raw]) return keep(this, from[Raw]); const [least, most] = limits(from); if (from.shared) throw new TypeError("Shared memory is not known here"); if (least > 65536 || most > 65536) throw new RangeError("A memory has 65536 pages at most"); keep(this, wasm.memory(least, most)); } get buffer() { return wasm.buffer(this[hidden]); } grow(more) { return wasm.grow(this[hidden], more); } }
+    class Table { constructor(from, value) { if (from?.[Raw]) return keep(this, from[Raw]); const [least, most] = limits(from); if (!/^(anyfunc|funcref)$/.test(from.element)) throw new TypeError("A table of that is not known here"); keep(this, wasm.table(least, most, value)); } get length() { return wasm.tableLength(this[hidden]); } get(index) { return wasm.tableGet(this[hidden], index); } set(index, value) { wasm.tableSet(this[hidden], index, value); } grow(more, value) { return wasm.grow(this[hidden], more, value); } }
+    class Global { constructor(from, value) { if (from?.[Raw]) return keep(this, from[Raw]); keep(this, wasm.global(String(from?.value), !!from?.mutable, value === undefined && from?.value === "i64" ? 0n : value)); } get value() { return wasm.globalGet(this[hidden]); } set value(value) { wasm.globalSet(this[hidden], value); } valueOf() { return this.value; } }
+    const kinds = { memory: Memory, table: Table, global: Global };
+    class Module {
+        constructor(bytes) { define(this, hidden, { value: wasm.compile(bytes) }); }
+        static imports(module) { return module[hidden][1].map(([from, name, kind]) => ({ module: from, name, kind })); } static exports(module) { return module[hidden][2].map(([name, kind]) => ({ name, kind })); } static customSections() { return []; }
+    }
+    class Instance {
+        constructor(module, from) {
+            if (!(module instanceof Module)) throw new TypeError("That is not a module");
+            const [raw, imports, exports] = module[hidden], given = {};
+            if (imports.length && (typeof from !== "object" || from === null)) throw new TypeError("It wants things from outside");
+            const values = imports.map(([place, name]) => { const part = from[place]; if (part === null || typeof part !== "object" && typeof part !== "function") throw new TypeError("There is no " + place + " in what it is given"); const value = part[name]; return value?.[hidden] ?? value; });
+            const made = wasm.instantiate(raw, values);
+            exports.forEach(([name, kind], index) => define(given, name, { value: kinds[kind] ? shown.get(made[index]) ?? new kinds[kind]({ [Raw]: made[index] }) : made[index], enumerable: true }));
+            define(this, "exports", { value: Object.freeze(Object.setPrototypeOf(given, null)), enumerable: true });
+        }
+    }
+    const later = make => new Promise((yes, no) => { queueMicrotask(() => { try { yes(make()); } catch (problem) { no(problem); } }); }), fetched = async from => { const answer = await from; if (!(answer instanceof Response) || !answer.ok) throw new TypeError("WebAssembly did not come"); return answer.arrayBuffer(); };
+    const instantiate = (from, given) => later(() => { if (from instanceof Module) return new Instance(from, given); const module = new Module(from); return { module, instance: new Instance(module, given) }; });
+    const WebAssembly = { Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError, compile: bytes => later(() => new Module(bytes)), instantiate, validate(bytes) { if (!(ArrayBuffer.isView(bytes) || kindOf(bytes) === "ArrayBuffer")) throw new TypeError("WebAssembly wants bytes"); try { new Module(bytes); return true; } catch { return false; } }, compileStreaming: async from => new Module(await fetched(from)), instantiateStreaming: async (from, given) => instantiate(await fetched(from), given) };
+    for (const name of ["Module", "Instance", "Memory", "Table", "Global"]) tag(WebAssembly[name].prototype, "WebAssembly." + name);
+    tag(WebAssembly, "WebAssembly"); give(window, { WebAssembly });
+}
+const WebAssembly = window.WebAssembly ?? { Module: class Module {} };       // some computers have none
+
+// A worker has a world of its own in this same program: its turn comes when nobody else has one.
+class Worker extends EventTarget {
+    constructor(address, options = {}) {
+        super();
+        const url = new URL(address, document.baseURI).href, own = { waiting: [], scope: null, isOver: false, number: -1 };
+        define(this, hidden, { value: own, configurable: true });
+        if (!/^(blob|data):/.test(url) && new URL(url).origin !== location.origin) fail("SecurityError", "A worker of another site");
+        const failed = problem => { native.note("error: in a worker: " + (problem?.message ?? problem) + traceOf(problem)); fire(this, new ErrorEvent("error", { message: "Uncaught " + problem, error: problem, filename: url, cancelable: true })); };
+        fetch(url).then(answer => { if (!answer.ok) throw new TypeError("The worker did not come"); return answer.text(); }).then(text => {
+            if (own.isOver) return;
+            const [number, home] = native.makeRealm(), scope = new EventTarget(), timers_ = new Set(); own.number = number; own.timers = timers_;
+            addHandlers(scope, ["message", "messageerror", "error"]);
+            const start = (call, pause, isRepeated, values) => { const made = startTimer((...n) => { if (!isRepeated) timers_.delete(made); if (own.isOver) return; try { if (typeof call === "function") call.apply(home, n); else native.runIn(number, String(call), url, false); } catch (problem) { failed(problem); } }, pause, isRepeated, values); timers_.add(made); return made; }, stop = which => { timers_.delete(+which); timers.delete(+which); };
+            const lent = {};
+            for (const name of ["AbortController", "AbortSignal", "Blob", "File", "FileReader", "FormData", "Headers", "Request", "Response", "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "WebAssembly", "Event", "EventTarget", "MessageEvent", "ErrorEvent", "CustomEvent", "MessageChannel", "BroadcastChannel", "DOMException", "ImageData", "ImageBitmap", "createImageBitmap", "OffscreenCanvas", "Path2D", "ReadableStream", "WebSocket", "XMLHttpRequest", "EventSource", "crypto", "performance", "console", "queueMicrotask", "atob", "btoa", "DOMMatrix", "DOMPoint"]) if (window[name] !== undefined) lent[name] = window[name];
+            const { userAgent, language, languages, platform, hardwareConcurrency, onLine } = navigator, place = new URL(url);
+            Object.assign(lent, {
+                self: home, name: String(options.name ?? ""), navigator: { userAgent, language, languages, platform, hardwareConcurrency, onLine }, location: { href: url, origin: place.origin, protocol: place.protocol, host: place.host, hostname: place.hostname, port: place.port, pathname: place.pathname, search: place.search, hash: place.hash, toString: () => url }, origin: location.origin, isSecureContext: window.isSecureContext, crossOriginIsolated: false,
+                fetch: (from, init) => fetch(typeof from === "string" || kindOf(from) === "String" ? new URL(from, /^blob:/.test(url) ? document.baseURI : url).href : from, init), structuredClone: (value, how) => cloned(value, new Map(), home, movedOf(how)),
+                setTimeout: (call, pause, ...values) => start(call, pause, false, values), setInterval: (call, pause, ...values) => start(call, pause, true, values), clearTimeout: stop, clearInterval: stop, requestAnimationFrame: call => start(() => call.call(home, performance.now()), 16, false, []), cancelAnimationFrame: stop,
+                addEventListener: (...n) => scope.addEventListener(...n), removeEventListener: (...n) => scope.removeEventListener(...n), dispatchEvent: event => scope.dispatchEvent(event), close: () => this.terminate(),
+                postMessage: (data, moved) => { const copied = cloned(data, new Map(), window, movedOf(moved)); setTimeout(() => { if (!own.isOver) fire(this, new MessageEvent("message", { data: copied })); }, 0); },
+                importScripts: (...addresses) => { for (const one of addresses) { const at = new URL(one, /^blob:/.test(url) ? document.baseURI : url).href, blob = blobs.get(at), text = blob ? new TextDecoder().decode(blob[hidden]) : native.fetchNow(at); if (text === null) fail("NetworkError", "The script " + at + " did not come"); native.runIn(number, text, at, false); } },
+                WorkerGlobalScope: class WorkerGlobalScope {}, DedicatedWorkerGlobalScope: class DedicatedWorkerGlobalScope {}, reportError: failed
+            });
+            for (const name in lent) define(home, name, { value: lent[name], writable: true, configurable: true, enumerable: false });
+            for (const type of ["message", "messageerror", "error"]) define(home, "on" + type, { get: () => scope["on" + type], set: call => { scope["on" + type] = call; }, configurable: true, enumerable: true });
+            own.scope = scope; own.home = home; own.failed = failed;
+            try { const result = native.runIn(number, text, url, options.type === "module"); if (options.type === "module") result?.catch?.(failed); } catch (problem) { failed(problem); }
+            const said = Object.getOwnPropertyDescriptor(home, "onmessage"); if (typeof said?.value === "function") scope.onmessage = said.value;        // by `function onmessage`
+            for (const [data, moved] of own.waiting.splice(0)) this.postMessage(data, moved);
+        }).catch(failed);
+    }
+    postMessage(data, options) {
+        const own = this[hidden], moved = movedOf(options);
+        if (own.isOver) return;
+        if (!own.scope) { own.waiting.push([cloned(data, new Map(), window, moved), []]); return; }
+        const copied = cloned(data, new Map(), own.home, moved);
+        setTimeout(() => { if (own.isOver) return; elsewhere = own.failed; try { fire(own.scope, new MessageEvent("message", { data: copied })); } finally { elsewhere = null; } }, 0);
+    }
+    terminate() { const own = this[hidden]; if (own.isOver) return; own.isOver = true; for (const one of own.timers ?? []) timers.delete(one); own.scope = own.home = null; if (own.number >= 0) native.endRealm(own.number); }
+}
+addHandlers(Worker.prototype, ["message", "messageerror", "error"]);
+expose({ Worker });
+
+// MARK: Sound
+
+// What a page plays goes through nodes that lead to each other (webaudio.github.io/web-audio-api). It is mixed here in blocks, as
+// this computer has it: one channel, 22050 samples a second, some of them ahead of time.
+const SOUND_RATE = 22050, SOUND_BLOCK = 256, SOUND_AHEAD = 0.12;       // samples, and seconds
+let hasTouched = false;             // nothing is heard before somebody has done something
+const contexts = new Set(), touched = () => { if (hasTouched) return; hasTouched = true; for (const one of contexts) if (one[hidden].wantsStart) one.resume(); };
+class AudioParam {
+    constructor(value, context) { define(this, hidden, { value: { value, list: [], context } }); this.defaultValue = value; this.minValue = -3.4028234663852886e38; this.maxValue = 3.4028234663852886e38; this.automationRate = "a-rate"; }
+    get value() { const own = this[hidden]; return own.list.length ? this.at(own.context.currentTime) : own.value; } set value(value) { const own = this[hidden]; own.value = +value; own.list = own.list.length ? [{ kind: "set", value: +value, time: own.context.currentTime }] : []; }
+    add(one) { const { list } = this[hidden]; if (!Number.isFinite(one.value) || !(one.time >= 0)) throw new TypeError("That is no number"); let place = list.length; while (place && list[place - 1].time > one.time) place--; list.splice(place, 0, one); return this; }
+    setValueAtTime(value, time) { return this.add({ kind: "set", value: +value, time: +time }); } linearRampToValueAtTime(value, time) { return this.add({ kind: "line", value: +value, time: +time }); } exponentialRampToValueAtTime(value, time) { return this.add({ kind: "curve", value: +value, time: +time }); } setTargetAtTime(value, time, constant) { return this.add({ kind: "aim", value: +value, time: +time, constant: +constant }); }
+    setValueCurveAtTime(values, time, length) { values = [...values]; values.forEach((value, index) => this.add({ kind: index ? "line" : "set", value: +value, time: +time + length * index / Math.max(1, values.length - 1) })); return this; } cancelScheduledValues(time) { const own = this[hidden]; own.list = own.list.filter(one => one.time < time); return this; } cancelAndHoldAtTime(time) { const value = this.at(time); this.cancelScheduledValues(time); return this.setValueAtTime(value, time); }
+    at(time) {
+        const own = this[hidden]; let { value } = own, since = 0, aim = null;
+        const now = when => aim ? aim.value + (value - aim.value) * (aim.constant > 0 ? Math.exp(-(when - aim.time) / aim.constant) : 0) : value;
+        for (let index = 0; index < own.list.length; index++) {
+            const one = own.list[index];
+            if (one.kind === "line" || one.kind === "curve") {
+                const from = now(Math.min(time, one.time));
+                if (time < one.time) { const part = one.time > since ? (time - since) / (one.time - since) : 1; if (time < since) return from; return one.kind === "line" || !(from * one.value > 0) ? from + (one.value - from) * part : from * Math.pow(one.value / from, part); }
+                value = one.value; aim = null;
+            } else { if (time < one.time) break; if (one.kind === "aim") { value = now(one.time); aim = one; } else { value = one.value; aim = null; } }
+            since = one.time;
+        }
+        if (own.list.length > 40) { while (own.list.length > 2 && own.list[1].time < time - 1 && own.list[1].kind === "set") own.list.shift(); }
+        return now(time);
+    }
+}
+class AudioNode extends EventTarget {
+    constructor(context) { super(); define(this, hidden, { value: { context, from: new Set(), to: new Set(), block: -1, sound: new Float32Array(SOUND_BLOCK), isSilent: true } }); this.channelCount = 2; this.channelCountMode = "max"; this.channelInterpretation = "speakers"; this.numberOfInputs = 1; this.numberOfOutputs = 1; }
+    get context() { return this[hidden].context; }
+    connect(to) { if (to instanceof AudioParam) return; if (!(to instanceof AudioNode)) throw new TypeError("That is not a node for sound"); this[hidden].to.add(to); to[hidden].from.add(this); return to; }
+    disconnect(to) { for (const one of to instanceof AudioNode ? [to] : [...this[hidden].to]) { this[hidden].to.delete(one); one[hidden].from.delete(this); } }
+    take(block, time) { // what comes out of it
+        const own = this[hidden];
+        if (own.block === block) return own;
+        own.block = block; own.isSilent = true;
+        for (const one of own.from) { const other = one.take(block, time); if (other.isSilent) continue; const { sound } = own, more = other.sound; if (own.isSilent) sound.set(more); else for (let index = 0; index < SOUND_BLOCK; index++) sound[index] += more[index]; own.isSilent = false; }
+        this.change(own, time);
+        return own;
+    }
+    change() {}
+}
+class GainNode extends AudioNode {
+    constructor(context, options = {}) { super(context); this.gain = new AudioParam(options.gain ?? 1, context); }
+    change(own, time) { if (own.isSilent) return; const { sound } = own, end = this.gain.at(time + SOUND_BLOCK / SOUND_RATE); let level = this.gain.at(time); if (level === 1 && end === 1) return; if (level === 0 && end === 0) { own.isSilent = true; return; } const step = (end - level) / SOUND_BLOCK; for (let index = 0; index < SOUND_BLOCK; index++) { sound[index] *= level; level += step; } }
+}
+class AudioBuffer {
+    constructor({ numberOfChannels = 1, length, sampleRate }) { if (!(length > 0) || !(sampleRate > 0)) fail("NotSupportedError", "A sound of that size"); define(this, hidden, { value: { channels: Array.from({ length: numberOfChannels }, () => new Float32Array(length)) } }); this.numberOfChannels = numberOfChannels; this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; }
+    getChannelData(index) { const found = this[hidden].channels[index]; if (!found) fail("IndexSizeError", "There is no such channel"); return found; } copyFromChannel(to, index, start = 0) { to.set(this.getChannelData(index).subarray(start, start + to.length)); } copyToChannel(from, index, start = 0) { this.getChannelData(index).set(from.subarray(0, this.length - start), start); }
+    get mixed() { const { channels } = this[hidden]; if (channels.length === 1) return channels[0]; const made = new Float32Array(this.length), part = 1 / channels.length; for (const one of channels) for (let index = 0; index < made.length; index++) made[index] += one[index] * part; return made; }
+}
+class AudioScheduledSourceNode extends AudioNode {
+    constructor(context) { super(context); this.numberOfInputs = 0; Object.assign(this[hidden], { start: -1, stop: Infinity, isOver: false, place: 0 }); }
+    begin(when) { const own = this[hidden]; if (own.start >= 0) fail("InvalidStateError", "It was started already"); own.start = Math.max(+when || 0, own.context.currentTime); own.context[hidden].sources.add(this); pump(); }
+    stop(when = 0) { const own = this[hidden]; if (own.start < 0) fail("InvalidStateError", "It was not started"); own.stop = Math.max(+when || 0, own.context.currentTime); }
+    end() { const own = this[hidden]; if (own.isOver) return; own.isOver = true; own.context[hidden].sources.delete(this); setTimeout(() => fire(this, new Event("ended")), 0); }
+    change(own, time) {
+        own.isSilent = true;
+        if (own.start < 0 || own.isOver) return;
+        const first = Math.max(0, Math.ceil((own.start - time) * SOUND_RATE)), last = Math.min(SOUND_BLOCK, Math.ceil((own.stop - time) * SOUND_RATE));
+        if (first < SOUND_BLOCK && last > first) { own.sound.fill(0); own.isSilent = false; if (!this.make(own, first, last, time)) this.end(); }
+        if (last < SOUND_BLOCK) this.end();
+    }
+}
+addHandlers(AudioScheduledSourceNode.prototype, ["ended"]);
+class AudioBufferSourceNode extends AudioScheduledSourceNode {
+    constructor(context, options = {}) { super(context); this.buffer = options.buffer ?? null; this.playbackRate = new AudioParam(options.playbackRate ?? 1, context); this.detune = new AudioParam(options.detune ?? 0, context); this.loop = !!options.loop; this.loopStart = options.loopStart ?? 0; this.loopEnd = options.loopEnd ?? 0; }
+    start(when = 0, offset = 0, length) { const own = this[hidden]; own.place = Math.max(0, +offset || 0) * (this.buffer?.sampleRate ?? 0); this.begin(when); if (length !== undefined) own.stop = own.start + +length; }
+    make(own, first, last, time) {
+        const { buffer } = this; if (!buffer) return false;
+        const from = own.mixed ??= buffer.mixed, count = from.length, { sound } = own, step = buffer.sampleRate / SOUND_RATE * this.playbackRate.at(time) * Math.pow(2, this.detune.at(time) / 1200);
+        let { place } = own, start = 0, end = count;
+        if (this.loop) { start = this.loopStart * buffer.sampleRate; end = this.loopEnd > this.loopStart ? Math.min(count, this.loopEnd * buffer.sampleRate) : count; if (!(end > start)) { start = 0; end = count; } }
+        for (let index = first; index < last; index++) {
+            if (place >= end) { if (!this.loop) return false; place = start + (place - start) % (end - start); }
+            const whole = place | 0, part = place - whole, one = from[whole], next = whole + 1 < end ? from[whole + 1] : this.loop ? from[start | 0] : 0;
+            sound[index] = one + (next - one) * part;
+            place += step;
+        }
+        own.place = place;
+        return true;
+    }
+}
+class OscillatorNode extends AudioScheduledSourceNode {
+    constructor(context, options = {}) { super(context); this.type = options.type ?? "sine"; this.frequency = new AudioParam(options.frequency ?? 440, context); this.detune = new AudioParam(options.detune ?? 0, context); }
+    start(when = 0) { this.begin(when); } setPeriodicWave() { this.type = "custom"; }
+    make(own, first, last, time) { const { sound } = own, step = this.frequency.at(time) * Math.pow(2, this.detune.at(time) / 1200) / SOUND_RATE, { type } = this; let { place } = own; for (let index = first; index < last; index++) { sound[index] = type === "square" ? place < 0.5 ? 1 : -1 : type === "sawtooth" ? place < 0.5 ? 2 * place : 2 * place - 2 : type === "triangle" ? place < 0.25 ? 4 * place : place < 0.75 ? 2 - 4 * place : 4 * place - 4 : Math.sin(place * 2 * Math.PI); place += step; place -= Math.floor(place); } own.place = place; return true; }
+}
+class ConstantSourceNode extends AudioScheduledSourceNode { constructor(context, options = {}) { super(context); this.offset = new AudioParam(options.offset ?? 1, context); } start(when = 0) { this.begin(when); } make(own, first, last, time) { own.sound.fill(this.offset.at(time), first, last); return true; } }
+class BiquadFilterNode extends AudioNode {
+    constructor(context, options = {}) { super(context); this.type = options.type ?? "lowpass"; this.frequency = new AudioParam(options.frequency ?? 350, context); this.detune = new AudioParam(options.detune ?? 0, context); this.Q = new AudioParam(options.Q ?? 1, context); this.gain = new AudioParam(options.gain ?? 0, context); this[hidden].kept = [0, 0, 0, 0]; }
+    change(own, time) {
+        if (own.isSilent) { own.kept.fill(0); return; }
+        const w = 2 * Math.PI * Math.min(0.499, Math.max(1e-5, this.frequency.at(time) * Math.pow(2, this.detune.at(time) / 1200) / SOUND_RATE)), q = this.Q.at(time), { type } = this, isPass = type === "lowpass" || type === "highpass", c = Math.cos(w), s = Math.sin(w), alpha = s / (2 * (isPass ? Math.pow(10, q / 20) : Math.max(1e-4, q))), A = Math.pow(10, this.gain.at(time) / 40), shelf = 2 * Math.sqrt(A) * s / 2 * Math.SQRT2;
+        const [b0, b1, b2, a0, a1, a2] = type === "lowpass" ? [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha] : type === "highpass" ? [(1 + c) / 2, -1 - c, (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha] : type === "bandpass" ? [alpha, 0, -alpha, 1 + alpha, -2 * c, 1 - alpha] : type === "notch" ? [1, -2 * c, 1, 1 + alpha, -2 * c, 1 - alpha] : type === "allpass" ? [1 - alpha, -2 * c, 1 + alpha, 1 + alpha, -2 * c, 1 - alpha] : type === "peaking" ? [1 + alpha * A, -2 * c, 1 - alpha * A, 1 + alpha / A, -2 * c, 1 - alpha / A]
+            : type === "lowshelf" ? [A * (A + 1 - (A - 1) * c + shelf), 2 * A * (A - 1 - (A + 1) * c), A * (A + 1 - (A - 1) * c - shelf), A + 1 + (A - 1) * c + shelf, -2 * (A - 1 + (A + 1) * c), A + 1 + (A - 1) * c - shelf] : [A * (A + 1 + (A - 1) * c + shelf), -2 * A * (A - 1 + (A + 1) * c), A * (A + 1 + (A - 1) * c - shelf), A + 1 - (A - 1) * c + shelf, 2 * (A - 1 - (A + 1) * c), A + 1 - (A - 1) * c - shelf];
+        const { sound } = own; let [x1, x2, y1, y2] = own.kept; for (let index = 0; index < SOUND_BLOCK; index++) { const x = sound[index], y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0; x2 = x1; x1 = x; y2 = y1; y1 = y; sound[index] = y; } own.kept = Number.isFinite(y1) ? [x1, x2, y1, y2] : [0, 0, 0, 0];
+    }
+    getFrequencyResponse() {}
+}
+class DelayNode extends AudioNode {
+    constructor(context, options = {}) { super(context); this.delayTime = new AudioParam(options.delayTime ?? 0, context); this[hidden].store = new Float32Array(Math.ceil((options.maxDelayTime ?? 1) * SOUND_RATE) + SOUND_BLOCK + 1); this[hidden].place = 0; }
+    change(own, time) { const { store, sound } = own, size = store.length, back = Math.min(size - 1, Math.max(0, Math.round(this.delayTime.at(time) * SOUND_RATE))); for (let index = 0; index < SOUND_BLOCK; index++) { store[own.place] = own.isSilent ? 0 : sound[index]; sound[index] = store[(own.place - back + size) % size]; own.place = (own.place + 1) % size; } own.isSilent = false; }
+}
+class StereoPannerNode extends AudioNode { constructor(context, options = {}) { super(context); this.pan = new AudioParam(options.pan ?? 0, context); } }
+class PannerNode extends AudioNode { constructor(context) { super(context); for (const name of ["positionX", "positionY", "positionZ", "orientationX", "orientationY", "orientationZ"]) this[name] = new AudioParam(0, context); this.panningModel = "equalpower"; this.distanceModel = "inverse"; this.refDistance = 1; this.maxDistance = 10000; this.rolloffFactor = 1; } setPosition() {} setOrientation() {} }
+class DynamicsCompressorNode extends AudioNode { constructor(context) { super(context); for (const [name, value] of [["threshold", -24], ["knee", 30], ["ratio", 12], ["attack", 0.003], ["release", 0.25]]) this[name] = new AudioParam(value, context); this.reduction = 0; } }
+class ConvolverNode extends AudioNode { constructor(context) { super(context); this.buffer = null; this.normalize = true; } }
+class WaveShaperNode extends AudioNode { constructor(context) { super(context); this.curve = null; this.oversample = "none"; } change(own) { const { curve } = this, { sound } = own; if (!curve || own.isSilent) return; for (let index = 0; index < SOUND_BLOCK; index++) { const at = (Math.max(-1, Math.min(1, sound[index])) + 1) / 2 * (curve.length - 1), whole = Math.min(curve.length - 2, at | 0); sound[index] = curve[whole] + (curve[whole + 1] - curve[whole]) * (at - whole); } } }
+class AnalyserNode extends AudioNode { constructor(context) { super(context); this.fftSize = 2048; this.minDecibels = -100; this.maxDecibels = -30; this.smoothingTimeConstant = 0.8; } get frequencyBinCount() { return this.fftSize / 2; } getByteFrequencyData(to) { to.fill(0); } getFloatFrequencyData(to) { to.fill(-Infinity); } getByteTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 128 : 128 + 127 * sound[index % SOUND_BLOCK]; } getFloatTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 0 : sound[index % SOUND_BLOCK]; } }
+class AudioDestinationNode extends AudioNode { constructor(context) { super(context); this.numberOfOutputs = 0; this.maxChannelCount = 2; } }
+class ThroughNode extends AudioNode {}
+// Sounds as files have them: only WAV, of whole numbers or floats.
+const readSound = bytes => {
+    const view = new DataView(bytes), word = at => String.fromCharCode(...new Uint8Array(bytes, at, 4)); let place = 12, form = null;
+    if (bytes.byteLength < 44 || word(0) !== "RIFF" || word(8) !== "WAVE") return null;
+    while (place + 8 <= bytes.byteLength) {
+        const name = word(place), size = Math.min(view.getUint32(place + 4, true), bytes.byteLength - place - 8), at = place + 8;
+        if (name === "fmt ") form = { kind: view.getUint16(at, true) === 0xFFFE ? view.getUint16(at + 24, true) : view.getUint16(at, true), channels: view.getUint16(at + 2, true), rate: view.getUint32(at + 4, true), bits: view.getUint16(at + 14, true) };
+        if (name === "data" && form) {
+            const { kind, channels, rate, bits } = form, step = bits / 8, length = Math.floor(size / step / channels); if (!length || !channels || channels > 32 || !(kind === 1 && /^(8|16|24|32)$/.test(bits) || kind === 3 && bits === 32)) return null;
+            const made = new AudioBuffer({ numberOfChannels: channels, length, sampleRate: rate });
+            for (let channel = 0; channel < channels; channel++) { const to = made.getChannelData(channel); for (let index = 0, from = at + channel * step; index < length; index++, from += step * channels) to[index] = kind === 3 ? view.getFloat32(from, true) : bits === 16 ? view.getInt16(from, true) / 32768 : bits === 8 ? (view.getUint8(from) - 128) / 128 : bits === 24 ? (view.getInt8(from + 2) * 65536 + view.getUint16(from, true)) / 8388608 : view.getInt32(from, true) / 2147483648; }
+            return made;
+        }
+        place = at + size + (size & 1);
+    }
+    return null;
+};
+class BaseAudioContext extends EventTarget {
+    constructor() { super(); define(this, hidden, { value: { state: "suspended", past: 0, since: 0, written: 0, block: 0, sources: new Set(), wantsStart: true } }); this.sampleRate = 44100; this.destination = new AudioDestinationNode(this); this.listener = { setPosition() {}, setOrientation() {} }; for (const name of ["positionX", "positionY", "positionZ", "forwardX", "forwardY", "forwardZ", "upX", "upY", "upZ"]) this.listener[name] = new AudioParam(0, this); }
+    get state() { return this[hidden].state; } get currentTime() { const own = this[hidden]; return own.state === "running" ? own.past + (performance.now() - own.since) / 1000 : own.past; }
+    createGain() { return new GainNode(this); } createBufferSource() { return new AudioBufferSourceNode(this); } createOscillator() { return new OscillatorNode(this); } createConstantSource() { return new ConstantSourceNode(this); } createBiquadFilter() { return new BiquadFilterNode(this); } createDelay(maxDelayTime = 1) { return new DelayNode(this, { maxDelayTime }); } createStereoPanner() { return new StereoPannerNode(this); } createPanner() { return new PannerNode(this); } createDynamicsCompressor() { return new DynamicsCompressorNode(this); } createConvolver() { return new ConvolverNode(this); } createWaveShaper() { return new WaveShaperNode(this); } createAnalyser() { return new AnalyserNode(this); } createChannelSplitter() { return new ThroughNode(this); } createChannelMerger() { return new ThroughNode(this); } createPeriodicWave() { return {}; }
+    createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
+    decodeAudioData(bytes, done, failed) { const result = new Promise((yes, no) => { if (kindOf(bytes) !== "ArrayBuffer") throw new TypeError("That is not an ArrayBuffer"); const found = readSound(bytes); if (found) yes(found); else no(new DOMException("A sound of this kind is not known here", "EncodingError")); }); if (done || failed) result.then(done, failed ?? (() => {})); return result; }
+}
+class AudioContext extends BaseAudioContext {
+    constructor() { super(); contexts.add(this); this.baseLatency = SOUND_BLOCK / SOUND_RATE; this.outputLatency = SOUND_AHEAD; if (hasTouched) setTimeout(() => { if (this[hidden].wantsStart) this.resume(); }, 0); }
+    become(state) { const own = this[hidden]; if (own.state === state) return; own.past = this.currentTime; own.since = performance.now(); own.state = state; own.written = own.past; setTimeout(() => simple(this, "statechange"), 0); pump(); }
+    resume() { const own = this[hidden]; if (own.state === "closed") return Promise.reject(new DOMException("It is closed", "InvalidStateError")); own.wantsStart = true; if (hasTouched) this.become("running"); return Promise.resolve(); } suspend() { this[hidden].wantsStart = false; if (this.state !== "closed") this.become("suspended"); return Promise.resolve(); } close() { this[hidden].wantsStart = false; this.become("closed"); contexts.delete(this); return Promise.resolve(); }
+}
+addHandlers(BaseAudioContext.prototype, ["statechange"]);
+let pumping = 0;
+const pump = () => { if (!pumping) pumping = startTimer(playAhead, 0, false, []); };
+const playAhead = () => {
+    pumping = 0;
+    let isPlaying = false;
+    for (const context of contexts) {
+        const own = context[hidden], now = context.currentTime, blocks = [];
+        if (own.state !== "running" || !own.sources.size) continue;
+        isPlaying = true;
+        if (own.written < now) own.written = now;           // it was late, or has just begun
+        for (; own.written < now + SOUND_AHEAD; own.written += SOUND_BLOCK / SOUND_RATE) { const { sound, isSilent } = context.destination.take(++own.block, own.written), bytes = new Uint8Array(SOUND_BLOCK * 2); if (!isSilent) for (let index = 0; index < SOUND_BLOCK; index++) { const sample = Math.max(-1, Math.min(1, sound[index])) * 32767 | 0; bytes[index * 2] = sample >> 8; bytes[index * 2 + 1] = sample; } blocks.push(bytes); }
+        if (blocks.length) native.playSound(new Blob(blocks)[hidden]);
+    }
+    if (isPlaying && !pumping) pumping = startTimer(playAhead, 25, false, []);
+};
+expose({ AudioContext, webkitAudioContext: AudioContext, BaseAudioContext, AudioParam, AudioNode, GainNode, AudioBuffer, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode, ConstantSourceNode, BiquadFilterNode, DelayNode, StereoPannerNode, PannerNode, DynamicsCompressorNode, ConvolverNode, WaveShaperNode, AnalyserNode, AudioDestinationNode });
+
 // MARK: The window
 
 const written = value => { if (typeof value === "string") return value; if (value instanceof Error) return value + traceOf(value); if (native.isNode(value)) return value.nodeType === 1 ? "<" + value.localName + (value.id ? " id=" + value.id : "") + ">" : value.nodeName; if (typeof value === "object" && value !== null) try { return JSON.stringify(value) ?? String(value); } catch { return Object.prototype.toString.call(value); } return String(value); };
@@ -1333,11 +1599,11 @@ expose({
     console, navigator, Navigator: class Navigator {}, clientInformation: navigator, MediaQueryList, matchMedia: media => new MediaQueryList(media), getComputedStyle, CSS, getSelection: () => selection,
     scrollTo: scrollWindow, scroll: scrollWindow, scrollBy(x, y) { scrollWindow(0, window.scrollY + ((typeof x === "object" && x ? x.top : y) || 0)); },
     alert(text = "") { native.say(String(text)); }, confirm: text => native.ask(String(text ?? "")), prompt: () => null, print() {}, open(address) { if (address) location.href = address; return null; }, close() {}, focus() {}, blur() {}, stop() {}, moveTo() {}, resizeTo() {},
-    postMessage(data) { const copied = structuredClone(data); setTimeout(() => fire(window, new MessageEvent("message", { data: copied, origin: location.origin, source: window })), 0); },
+    postMessage(data, where, moved) { const copied = structuredClone(data, { transfer: movedOf(typeof where === "string" ? moved : where) }); setTimeout(() => fire(window, new MessageEvent("message", { data: copied, origin: location.origin, source: window })), 0); },
     name: "", status: "", closed: false, length: 0, opener: null, frameElement: null, isSecureContext: native.address().startsWith("https:"), origin: location.origin, devicePixelRatio: native.view()[3], screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, external: {}, chrome: undefined, scrollbars: { visible: true }, visualViewport: Object.assign(new EventTarget(), { scale: 1, offsetLeft: 0, offsetTop: 0, get width() { return window.innerWidth; }, get height() { return window.innerHeight; }, get pageTop() { return window.scrollY; } })
 });
 delete window.chrome;
-expose({ MessageChannel: class MessageChannel { constructor() { const make = () => Object.assign(new EventTarget(), { start() {}, close() {} }), [one, other] = [make(), make()], link = (from, to) => { from.postMessage = data => { const copied = structuredClone(data); setTimeout(() => { const event = new MessageEvent("message", { data: copied }); fire(to, event); }, 0); }; addHandlers(from, ["message"]); }; link(one, other); link(other, one); this.port1 = one; this.port2 = other; } }, BroadcastChannel: class BroadcastChannel extends EventTarget { constructor(name) { super(); this.name = name; } postMessage() {} close() {} } });
+expose({ MessageChannel: class MessageChannel { constructor() { const make = () => Object.assign(new EventTarget(), { start() {}, close() {} }), [one, other] = [make(), make()], link = (from, to) => { from.postMessage = (data, moved) => { const copied = structuredClone(data, { transfer: movedOf(moved) }); setTimeout(() => { const event = new MessageEvent("message", { data: copied }); fire(to, event); }, 0); }; addHandlers(from, ["message"]); }; link(one, other); link(other, one); this.port1 = one; this.port2 = other; } }, BroadcastChannel: class BroadcastChannel extends EventTarget { constructor(name) { super(); this.name = name; } postMessage() {} close() {} } });
 for (const name of ["window", "self", "frames", "parent", "top"]) define(window, name, { value: window, configurable: true, writable: name !== "window", enumerable: true });
 define(window, "document", { value: document, enumerable: true, configurable: true });
 for (const [name, get] of Object.entries({ innerWidth: () => native.view()[0], innerHeight: () => native.view()[1], outerWidth: () => native.view()[0], outerHeight: () => native.view()[1], scrollY: () => native.view()[2], pageYOffset: () => native.view()[2], scrollX: () => 0, pageXOffset: () => 0, screen: () => ({ width: Math.max(1024, native.view()[0]), height: Math.max(768, native.view()[1]), availWidth: Math.max(1024, native.view()[0]), availHeight: Math.max(768, native.view()[1]), colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0, addEventListener() {} } }), event: () => current }))
@@ -1380,11 +1646,12 @@ const keyNumbers = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9, " ": 32, Arrow
 const kindsOfEvents = { click: MouseEvent, dblclick: MouseEvent, mousedown: MouseEvent, mouseup: MouseEvent, mousemove: MouseEvent, mouseover: MouseEvent, mouseout: MouseEvent, mouseenter: MouseEvent, mouseleave: MouseEvent, pointerdown: PointerEvent, pointerup: PointerEvent, pointermove: PointerEvent, pointerover: PointerEvent, pointerout: PointerEvent, pointerenter: PointerEvent, pointerleave: PointerEvent, wheel: WheelEvent, keydown: KeyboardEvent, keyup: KeyboardEvent, keypress: KeyboardEvent, focus: FocusEvent, blur: FocusEvent, focusin: FocusEvent, focusout: FocusEvent, input: InputEvent, beforeinput: InputEvent, submit: SubmitEvent };
 const quiet = new Set(["focus", "blur", "mouseenter", "mouseleave", "pointerenter", "pointerleave", "load", "error", "toggle", "scroll", "invalid"]), final = new Set(["input", "change", "focus", "blur", "focusin", "focusout", "load", "error", "toggle", "scroll", "mouseenter", "mouseleave", "pointerenter", "pointerleave"]);
 let holder = null;      // the element that gets what the pointer does wherever it is, until the button is up
+for (const type of ["keydown", "mousedown", "pointerdown", "touchstart", "click"]) window.addEventListener(type, event => { if (event.isTrusted) touched(); }, true);
 native.setTeller((target, type, x, y, button, clicks, modifiers, key, code, text, down, other) => {
     if (holder && !holder.isConnected) holder = null;
     if (holder && /^pointer(move|up)$/.test(type)) target = holder;
     const kind = kindsOfEvents[type] ?? Event, number = keyNumbers[key] ?? (key?.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
-    const event = new kind(type, { bubbles: !quiet.has(type), cancelable: !final.has(type), composed: true, view: window, detail: clicks, clientX: x, clientY: y, screenX: x, screenY: y, button, buttons: /down|move/.test(type) && clicks ? 1 : 0, shiftKey: !!(modifiers & 1), ctrlKey: !!(modifiers & 2), altKey: !!(modifiers & 4), metaKey: !!(modifiers & 8), key, code, keyCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : number, which: type === "keypress" ? key?.charCodeAt(0) ?? 0 : kind === KeyboardEvent ? number : 1, charCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : 0, data: text ?? null, inputType: text ? "insertText" : "deleteContentBackward", deltaY: down, submitter: other, relatedTarget: other });
+    const event = new kind(type, { bubbles: !quiet.has(type), cancelable: !final.has(type), composed: true, view: window, detail: kind === KeyboardEvent ? 0 : clicks, repeat: kind === KeyboardEvent && !!clicks, clientX: x, clientY: y, screenX: x, screenY: y, button, buttons: /down|move/.test(type) && clicks ? 1 : 0, shiftKey: !!(modifiers & 1), ctrlKey: !!(modifiers & 2), altKey: !!(modifiers & 4), metaKey: !!(modifiers & 8), key, code, keyCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : number, which: type === "keypress" ? key?.charCodeAt(0) ?? 0 : kind === KeyboardEvent ? number : 1, charCode: type === "keypress" ? key?.charCodeAt(0) ?? 0 : 0, data: text ?? null, inputType: text ? "insertText" : "deleteContentBackward", deltaY: down, submitter: other, relatedTarget: other });
     const before = current; current = event;
     try { return fire(target ?? document, event); } finally { current = before; if (type === "pointerup" && holder) { const held = holder; holder = null; fire(held, new PointerEvent("lostpointercapture", { bubbles: true })); } }
 });

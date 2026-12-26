@@ -18,6 +18,12 @@ Boards *boardsOf(JSContext *context);
 void addBoards(JSContext *context, JSValue native);     // what they call, to what Page.js has
 void addGl(JSContext *context, JSValue native);
 void endBoards(JSContext *context);
+struct Wasm;
+struct Wasm **wasmPlace(JSContext *context);            // where Wasm.c has what it needs
+void addWasm(JSContext *context, JSValue native);
+void endWasm(JSContext *context);
+void freeWasm(struct Wasm *wasm);
+int mustStopScripts(JSContext *context);                // for what may take long
 // The bytes of an ArrayBuffer or of what looks into one. NULL: it is neither.
 uint8_t *bytesOfValue(JSContext *context, JSValueConst value, size_t *length);
 // The pixels of an <img> or a <canvas>, 0xAARRGGBB and weakened by alpha. 0: there are none. `owned` is to be freed.

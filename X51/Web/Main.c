@@ -153,7 +153,7 @@ static Load *startLoadIn(Load *load, const Wish *wish) {
     load->sheet = wish->sheet;
     load->image = wish->image;
     load->file = wish->file;
-    load->request = wish->request;
+    load->request = wish->image ? NULL : wish->request;
     if (wish->image) wish->image->state = ImageLoading;
     if (wish->file) wish->file->state = FileLoading;
     if (wish->request) wish->request->isStarted = 1;
@@ -552,7 +552,7 @@ static void fetchPictures(void) {
     if (!document || arriving || isStopped) return;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request) return;
     for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image })) return;
+        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return;
     }
 }
 
@@ -1356,9 +1356,7 @@ static void usePointer(const struct X51WebMessage *message) {
 
 enum { KeyReturn = 0x28, KeyEscape, KeyBackspace, KeyTab, KeySpace, KeyHome = 0x4A, KeyPageUp, KeyDelete, KeyEnd, KeyPageDown, KeyRight, KeyLeft, KeyDown, KeyUp, KeyEnter = 0x58 };
 
-static ScriptEvent keyUp;
-static char keyUpKey[16], keyUpCode[16];
-static int hasKeyUp;
+static uint8_t heldKeys[256];           // by their usage, those that scripts have been told of
 
 static int useKeyInChoices(uint32_t usage, const char *text) {
     if (!choices.rows) return 0;
@@ -1426,30 +1424,48 @@ static int useKeyInField(uint32_t usage, int modifiers, const char *text) {
     return 1;
 }
 
-// What a key is called for scripts, and whether they keep it for themselves.
-static int tellKey(uint32_t usage, int modifiers, const char *text) {
+static int modifiersFor(int modifiers) { return (modifiers & X51_MODIFIER_SHIFT ? 1 : 0) | (modifiers & X51_MODIFIER_CONTROL ? 2 : 0) | (modifiers & X51_MODIFIER_OPTION ? 4 : 0) | (modifiers & X51_MODIFIER_COMMAND ? 8 : 0); }
+
+// What a key is called for scripts. `letter`: what it types, or 0.
+static ScriptEvent nameKey(uint32_t usage, char letter) {
     static const char *const names[] = { "Enter", "Escape", "Backspace", "Tab", " " }, *const codes[] = { "Enter", "Escape", "Backspace", "Tab", "Space" };
+    static const char *const signs[] = { "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash", "CapsLock" };
     static const char *const moves[] = { "Home", "PageUp", "Delete", "End", "PageDown", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp" };
-    char letter[2] = { text[0], 0 }, code[8] = "";
-    if (!scripts) return 0;
-    ScriptEvent event = { .key = letter[0] >= ' ' ? letter : "Unidentified", .code = code };
+    static const char *const holds[] = { "Control", "Shift", "Alt", "Meta" }, *const holdCodes[] = { "ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft", "ControlRight", "ShiftRight", "AltRight", "MetaRight" };
+    static char key[4], code[8];
+    key[0] = letter; key[1] = code[0] = 0;
+    ScriptEvent event = { .key = letter >= ' ' ? key : "Unidentified", .code = code };
     if (usage >= KeyReturn && usage <= KeySpace) { event.key = names[usage - KeyReturn]; event.code = codes[usage - KeyReturn]; }
+    else if (usage > KeySpace && usage <= 0x39) event.code = signs[usage - KeySpace - 1];
+    else if (usage >= 0x3A && usage < 0x3A + 12) { snprintf(code, sizeof code, "F%d", (int)usage - 0x39); snprintf(key, sizeof key, "F%d", (int)usage - 0x39); event.key = key; }
     else if (usage >= KeyHome && usage <= KeyUp) event.key = event.code = moves[usage - KeyHome];
     else if (usage == KeyEnter) { event.key = "Enter"; event.code = "NumpadEnter"; }
     else if (usage >= 4 && usage < 4 + 26) snprintf(code, sizeof code, "Key%c", 'A' + (int)usage - 4);
     else if (usage >= 0x1E && usage < 0x28) snprintf(code, sizeof code, "Digit%c", usage == 0x27 ? '0' : '1' + (int)usage - 0x1E);
-    event.modifiers = (modifiers & X51_MODIFIER_SHIFT ? 1 : 0) | (modifiers & X51_MODIFIER_CONTROL ? 2 : 0) | (modifiers & X51_MODIFIER_OPTION ? 4 : 0) | (modifiers & X51_MODIFIER_COMMAND ? 8 : 0);
+    else if (usage >= 0xE0 && usage < 0xE8) { event.key = holds[usage % 4]; event.code = holdCodes[usage - 0xE0]; }
+    return event;
+}
+
+// Whether scripts keep it for themselves.
+static int tellKey(uint32_t usage, int modifiers, const char *text) {
+    if (!scripts) return 0;
+    ScriptEvent event = nameKey(usage, text[0]);
+    event.modifiers = modifiersFor(modifiers);
+    if (usage < sizeof heldKeys) { event.clicks = heldKeys[usage] != 0; heldKeys[usage] = text[0] >= ' ' ? (uint8_t)text[0] : 1; }      // it goes down again and again while it is held
     Node *node = page.focus ? (Node *)page.focus : document->body;
     int isTaken = tellScripts(scripts, node, "keydown", &event);
-    if (!isTaken && (letter[0] >= ' ' || usage == KeyReturn || usage == KeyEnter) && usage != KeyDelete) { if (usage == KeyReturn || usage == KeyEnter) event.key = "Enter"; isTaken = tellScripts(scripts, node, "keypress", &event); }
-    keyUp = event;          // StrataSphere only says when one goes down
-    snprintf(keyUpKey, sizeof keyUpKey, "%s", event.key);
-    snprintf(keyUpCode, sizeof keyUpCode, "%s", event.code);
-    keyUp.key = keyUpKey;
-    keyUp.code = keyUpCode;
-    hasKeyUp = 1;
-    showChanges(0);
+    if (!isTaken && (text[0] >= ' ' || usage == KeyReturn || usage == KeyEnter) && usage != KeyDelete) { if (usage == KeyReturn || usage == KeyEnter) event.key = "Enter"; isTaken = tellScripts(scripts, node, "keypress", &event); }
     return isTaken;
+}
+
+static void releaseKey(uint32_t usage) { // 0: all of them
+    for (uint32_t one = usage ? usage : 1; one < sizeof heldKeys && (!usage || one == usage); one++) {
+        if (!heldKeys[one]) continue;
+        ScriptEvent event = nameKey(one, heldKeys[one] >= ' ' ? (char)heldKeys[one] : 0);
+        heldKeys[one] = 0;
+        if (scripts && document) tellScripts(scripts, page.focus ? (Node *)page.focus : document->body, "keyup", &event);
+    }
+    if (!usage && scripts) tellWindow(scripts, "blur");
 }
 
 static void useKey(uint32_t usage, int modifiers, const char *text) {
@@ -1694,16 +1710,47 @@ static void sendFor(Node *form, Node *button) {
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
 static int randomFor(void *bytes, size_t count) { return x51Random(bytes, count) < 0 ? -1 : 0; }
 
+// Numbers of 16 bits with the higher byte first, made as loud as Settings says.
+static void playSound(const void *samples, size_t byteCount) {
+    static int device = -1, hasFailed, volume;
+    static uint32_t lookTime;
+    static uint8_t bytes[8192];
+    uint32_t now = x51Milliseconds();
+    if (device < 0 && !hasFailed) { device = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC); hasFailed = device < 0; }
+    if (device < 0) return;
+    if (!lookTime || now - lookTime > 1000) {
+        char path[X51_LONGEST_PATH], value[16] = "";
+        const char *home = getenv("HOME");
+        snprintf(path, sizeof path, "%.900s/.desktop/System", home ? home : "/Home");
+        volume = x51GetAttribute(path, "volume", value, sizeof value - 1) > 0 ? atoi(value) : 100;
+        if (volume < 0 || volume > 100) volume = 100;
+        lookTime = now | 1;
+    }
+    if (!volume) return;
+    for (const uint8_t *from = samples; byteCount >= 2;) {
+        size_t part = byteCount < sizeof bytes ? byteCount & ~(size_t)1 : sizeof bytes;
+        for (size_t index = 0; index < part; index += 2) {
+            int sample = (int16_t)(from[index] << 8 | from[index + 1]) * (volume * volume) / 10000;
+            bytes[index] = (uint8_t)(sample >> 8);
+            bytes[index + 1] = (uint8_t)sample;
+        }
+        write(device, bytes, part);
+        from += part;
+        byteCount -= part;
+    }
+}
+
 static void beginScripts(void) {
+    memset(heldKeys, 0, sizeof heldKeys);
     if (!runsScripts || !hasScripts(document)) return;
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = together < TOGETHER ? 30000 : 10000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .isSlow = together < TOGETHER
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .isSlow = together < TOGETHER
     };
-    uint64_t third = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 3 : 0;
-    if (third > host.memory) host.memory = third > 384u << 20 ? 384u << 20 : (size_t)third;
+    uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
+    if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
     scripts = startScripts(document, history[visit].address, &host);
 }
 
@@ -1744,7 +1791,6 @@ static int arePicturesDone(void) {
 #define FRAME_PATIENCE 100              // milliseconds
 static int serveScripts(void) {
     if (!scripts) return -1;
-    if (hasKeyUp) { hasKeyUp = 0; tellScripts(scripts, page.focus ? (Node *)page.focus : document->body, "keyup", &keyUp); }
     if (hasScrolled) { hasScrolled = 0; lookAgain(scripts); tellWindow(scripts, "scroll"); }
     // Scripts draw the next picture when the last one has been taken: what comes before that nobody would see. A window
     // out of sight takes none, and there they go on slowly.
@@ -1805,6 +1851,7 @@ static void hear(struct X51WebMessage *message) {
         break;
     }
     case X51WebKey: isSettling = 0; useKey(message->value, message->x, text); break;
+    case X51WebKeyUp: releaseKey(message->value); break;
     case X51WebTakePicture: takePicture(message); break;
     default: break;
     }

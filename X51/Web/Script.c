@@ -14,6 +14,7 @@
 #define PATIENCE_LIMIT 3            // scripts that never end, before none are run any more
 #define STACK_BYTES (3u << 20)      // of the 8 MB a program of X51 has
 #define NESTED_WRITES 20
+#define REALMS 64
 
 // One of the page's scripts, or one another script has put in.
 typedef struct Entry {
@@ -47,6 +48,8 @@ struct Scripts {
     JSValue protos, watcher, answer, teller, windowTeller, reporter, clock, listKinds[2];
     JSValue importMap, empty;
     Boards boards;
+    struct Wasm *wasm;
+    JSContext *realms[REALMS];      // of workers, which run here too, one after the other; NULL: there is none
 };
 
 static Scripts *scriptsOf(JSContext *context) { return JS_GetContextOpaque(context); }
@@ -80,6 +83,7 @@ Node *nodeOfValue(JSContext *context, JSValueConst value) { return nodeIn(contex
 Document *documentOf(JSContext *context) { return scriptsOf(context)->document; }
 int isSlowComputer(JSContext *context) { return scriptsOf(context)->host.isSlow; }
 Boards *boardsOf(JSContext *context) { return &scriptsOf(context)->boards; }
+struct Wasm **wasmPlace(JSContext *context) { return &scriptsOf(context)->wasm; }
 static Node *neededNode(JSContext *context, JSValueConst value) {
     Node *node = nodeIn(context, value);
     if (!node) JS_ThrowTypeError(context, "That is not a node");
@@ -119,6 +123,8 @@ static int isInterrupted(JSContext *context, void *opaque) {
     if (!scripts->host.isUnwanted()) return 0;
     return scripts->isStopped = 1;
 }
+
+int mustStopScripts(JSContext *context) { return isInterrupted(context, scriptsOf(context)); }
 
 static void enter(Scripts *scripts) { if (!scripts->depth++) scripts->start = scripts->host.milliseconds(); }
 
@@ -1145,7 +1151,50 @@ static JSValue keep(JSContext *context, JSValueConst this, int count, JSValueCon
 }
 ASK(setListKinds) { Scripts *scripts = scriptsOf(context); for (int index = 0; index < 2; index++) scripts->listKinds[index] = JS_DupValue(context, values[index]); return JS_UNDEFINED; }
 
+static JSValue playSound(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
+    const ScriptHost *host = &scriptsOf(context)->host;
+    size_t length = 0;
+    const uint8_t *bytes = count && host->playSound ? bytesOfValue(context, values[0], &length) : NULL;
+    if (bytes) host->playSound(bytes, length);
+    return JS_UNDEFINED;
+}
+
+// A world of its own for a worker: its number, and what is global there.
+static JSValue makeRealm(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
+    Scripts *scripts = scriptsOf(context);
+    int number = 0;
+    while (number < REALMS && scripts->realms[number]) number++;
+    JSContext *own = number < REALMS ? JS_NewContext(scripts->runtime) : NULL;
+    if (!own) return JS_ThrowRangeError(context, "There are too many workers");
+    JS_SetContextOpaque(own, scripts);
+    scripts->realms[number] = own;
+    JSValue made = JS_NewArray(context);
+    JS_SetPropertyUint32(context, made, 0, JS_NewInt32(context, number));
+    JS_SetPropertyUint32(context, made, 1, JS_GetGlobalObject(own));
+    return made;
+}
+static JSContext *realmAt(JSContext *context, int count, JSValueConst *values) { int number = numberAt(context, count, values, 0); return number >= 0 && number < REALMS ? scriptsOf(context)->realms[number] : NULL; }
+static JSValue runIn(JSContext *context, JSValueConst this, int count, JSValueConst *values) { // the realm, a text, its address, whether it is a module
+    JSContext *own = realmAt(context, count, values);
+    if (!own) return JS_UNDEFINED;
+    size_t length;
+    const char *text = count > 1 ? JS_ToCStringLen(context, &length, values[1]) : NULL, *name = count > 2 ? JS_ToCString(context, values[2]) : NULL;
+    int isModule = count > 3 && JS_ToBool(context, values[3]) > 0;
+    JSValue result = text && name ? JS_Eval(own, text, length, name, isModule ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    JS_FreeCString(context, text);
+    JS_FreeCString(context, name);
+    return result;
+}
+static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
+    JSContext *own = realmAt(context, count, values);
+    if (!own) return JS_UNDEFINED;
+    scriptsOf(context)->realms[numberAt(context, count, values, 0)] = NULL;
+    JS_FreeContext(own);        // it is there as long as something of it is used
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry natives[] = {
+    JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
     JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
     JS_CFUNC_DEF("head", 0, headOf), JS_CFUNC_DEF("body", 0, bodyOf), JS_CFUNC_DEF("byIdentity", 1, byIdentity), JS_CFUNC_DEF("currentScript", 0, currentScript), JS_CFUNC_DEF("box", 1, boxOf), JS_CFUNC_DEF("pageHeight", 0, pageHeight), JS_CFUNC_DEF("view", 0, view),
@@ -1285,6 +1334,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     static const struct { const char *name; const JSCFunctionListEntry *list; int count; } parts[] = { { "node", nodeMembers, sizeof nodeMembers / sizeof *nodeMembers }, { "element", elementMembers, sizeof elementMembers / sizeof *elementMembers }, { "list", listMembers, 1 } };
     JS_SetPropertyFunctionList(context, native, natives, sizeof natives / sizeof *natives);
     addBoards(context, native);
+    addWasm(context, native);
     for (int index = 0; index < 3; index++) { members[index] = JS_NewObject(context); JS_SetPropertyFunctionList(context, members[index], parts[index].list, parts[index].count); JS_SetPropertyStr(context, native, parts[index].name, members[index]); }
     JS_SetPropertyStr(context, native, "protos", JS_DupValue(context, scripts->protos));
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
@@ -1327,9 +1377,12 @@ void endScripts(Scripts *scripts) {
     }
     for (size_t index = 0; index < sizeof kept / sizeof *kept; index++) JS_FreeValue(context, *kept[index]);
     endBoards(context);
+    endWasm(context);
     free(scripts->wrapped);
+    for (int number = 0; number < REALMS; number++) if (scripts->realms[number]) JS_FreeContext(scripts->realms[number]);
     JS_FreeContext(context);
     JS_FreeRuntime(scripts->runtime);
+    freeWasm(scripts->wasm);
     for (ScriptFile *file = scripts->files; file; file = file->next) free(file->text);      // the rest of them is the document's
     freeBuffer(&scripts->written);
     free(scripts);

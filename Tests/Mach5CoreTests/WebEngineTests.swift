@@ -1619,6 +1619,48 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertGreaterThan(shades.count, 1, "it did not move")
     }
 
+    /// WebAssembly, workers, sound and streams (Tests/Web/games.html). ct.gokart.games did not start without each of these.
+    func testWhatGamesNeed() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/games.html"), text = try String(contentsOf: file, encoding: .utf8)
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let computer = try browsingComputer()
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+        XCTAssertFalse(shown.contains("DIFF"), shown)
+        XCTAssertTrue(shown.contains("games done"), shown)
+        if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
+    }
+
+    /// A page is told when a key is let go, not at once: games look at what is held for every picture. And a picture of another site
+    /// may be looked at if that says so, which it is asked for with crossorigin.
+    func testKeysAreHeldAndPicturesAskForPermission() throws {
+        let dot = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
+        let other = try WebServer { path, _, send in
+            var answer = Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(dot.count)\r\n\(path == "/open.png" ? "Access-Control-Allow-Origin: *\r\n" : "")Connection: close\r\n\r\n".utf8)
+            answer.append(dot)
+            send(answer)
+        }
+        let html = """
+            <title>Wait</title><p>x<script>
+            const load = (path, asks) => new Promise(yes => { const image = new Image(); if (asks) image.crossOrigin = "anonymous"; image.onload = () => { const pen = document.createElement("canvas").getContext("2d"); pen.drawImage(image, 0, 0); try { yes("" + pen.getImageData(0, 0, 1, 1).data[3]); } catch (problem) { yes(problem.name); } }; image.onerror = () => yes("nothing"); image.src = "http://10.0.51.1:\(other.port)/" + path; });
+            const held = new Set(); let most = 0, pictures = 0, repeats = 0;
+            addEventListener("keydown", event => { held.add(event.code); if (event.repeat) repeats++; }); addEventListener("keyup", event => { held.delete(event.code); document.title = "Let go of " + event.code + " " + event.key + (pictures > 5 ? " later" : " at once"); });
+            const look = () => { if (held.size) { pictures++; most = Math.max(most, held.size); if (pictures === 20) document.title = "Held " + [...held].sort(); } requestAnimationFrame(look); }; look();
+            Promise.all([load("open.png", true), load("open.png", false), load("closed.png", true)]).then(all => { document.title = "Pictures " + all.join(" "); });
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(html)) }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Pictures 255 SecurityError nothing", computer)
+        computer.input.key(usage: 0x52, down: true, modifiers: 0)
+        computer.input.key(usage: 0x1D, down: true, modifiers: 0)
+        _ = try waitForWindow("Held ArrowUp,KeyZ", computer)
+        computer.input.key(usage: 0x52, down: false, modifiers: 0)
+        _ = try waitForWindow("Let go of ArrowUp ArrowUp later", computer)
+        computer.input.key(usage: 0x1D, down: false, modifiers: 0)
+        _ = try waitForWindow("Let go of KeyZ z later", computer)
+    }
+
     func testAPageThatAnswersTheUser() throws {
         var asked: [String] = []
         let lock = NSLock()

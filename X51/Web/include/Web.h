@@ -64,6 +64,7 @@ typedef struct Image {
     Bitmap bitmap;                  // of a drawing only its size, unless it is too large to be drawn as it is shown
     Drawing *drawing;               // or NULL
     int tries;                      // to fetch it
+    int asks;                       // crossorigin: its server has to say that scripts may look at it. 1: without cookies, 2: with them
     int isContent;                  // of an <img>, which shows something else if there is no picture
     int movesPage;                  // the layout will be another one when it is here
     uint32_t *shown;                // in the size it was drawn in last
@@ -827,6 +828,7 @@ typedef struct {
     void (*click)(Node *node);                          // as if somebody had
     int (*randomBytes)(void *bytes, size_t count);      // 0: it has them
     const char *referrer;                               // the page that led here, or NULL
+    void (*playSound)(const void *samples, size_t byteCount);      // goes on where the last ones end; as /dev/sound wants them. NULL: there is none
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 

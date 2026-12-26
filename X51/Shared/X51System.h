@@ -294,6 +294,7 @@ enum X51WebMessageKind {
                             // All in the display's pixels. x, y; width: 1 when it is in sight; height: 1 when something
                             // is in front of it; value: how round its lower corners are; text: the parts to leave
                             // to X51's own picture, each a struct X51WebCover
+    X51WebKeyUp,            // value: USB HID usage of a key let go; 0: all of them, as they go to another window now
     // From the page.
     X51WebTitle = 100, X51WebAddress,   // text
     X51WebProgress,         // value: percent
