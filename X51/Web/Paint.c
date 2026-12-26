@@ -906,6 +906,7 @@ static int paintItems(const Page *page, int first, int end, int veil, int depth,
 // All of the page that is in one part of the picture.
 // Everything below the first thing whose picture is kept: it stays the same while that moves, but for what is `old` in it.
 static struct { Picture picture; Area area, old; double scroll; const Node *node; int first; CardPicture card; int unsent, unsentEnd, isStill; uint32_t plain; int isUnsure; } behind;     // pixels NULL: there is none; unsent: the first row that is another on Facet; isStill: it was right for this picture already
+static int mayBeLate;               // whoever has a canvas painted calls finishLateCanvas
 static int isAgain;                 // the same page is drawn as before, but for what moves
 
 static int isWithin(Area area, Area other) { return area.left >= other.left && area.top >= other.top && area.right <= other.right && area.bottom <= other.bottom; }
@@ -1059,6 +1060,23 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
 
 // A canvas that is drawn in space, with what is behind it, by Facet and without a copy here. Only the rows in
 // which something else is over it are put together aside. 0: it is to be done like everything else.
+static struct { Area aside; int isOver, isLate; } late;       // what is over a canvas that a GPU may still be at
+
+int isCanvasLate(void) { return late.isLate; }
+// Waits for that, and draws what is over it.
+void finishLateCanvas(const Page *page, double scroll, const Picture *picture) {
+    if (!late.isLate) return;
+    late.isLate = 0;
+    if (cardHost->awaitCanvas) cardHost->awaitCanvas();
+    int next = 0, first;
+    bounds = late.aside;
+    if (!late.isOver || (first = seenCanvas(page, scroll, picture, &next)) < 0) return;
+    paintedPage = page;
+    if (page->document) useFonts(page->document);
+    openWindow();
+    paintItems(page, first + 1, page->count, next, 0, scroll, picture);
+}
+
 static int paintCanvas(const Page *page, double scroll, const Picture *picture, Area area) {
     int next = 0, scale = picture->scale;
     Area all, clip;
@@ -1099,8 +1117,16 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
     behind.unsent = behind.unsentEnd = 0;
     CanvasPlace canvas = { item->node->image, &behind.card, behind.area, clip, all.left, all.top, all.right - all.left, all.bottom - all.top };
     Area straight[2] = { { area.left, area.top, area.right, over }, { area.left, overEnd, area.right, area.bottom } }, aside = { area.left, over, area.right, overEnd };
-    if (over < overEnd && all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom) { // all of it goes to the window at once: what is over it is drawn there
-        if (!showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture)) return 0;
+    if (all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom) { // all of it goes to the window at once: what is over it is drawn there
+        CardHost *host = (CardHost *)cardHost;
+        host->showsLater = mayBeLate && host->awaitCanvas;
+        int isShown = showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture);
+        late.isLate = isShown && host->showsLater;
+        host->showsLater = 0;
+        if (!isShown) return 0;
+        late.aside = aside;
+        late.isOver = over < overEnd;
+        if (late.isLate || !late.isOver) return 1;
         bounds = aside;
         paintItems(page, first + 1, page->count, next, 0, scroll, picture);
         return 1;
@@ -1402,6 +1428,8 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
         paintRegions(page, scroll, picture, &(Regions){ .list = { regions.list[index] }, .count = 1 }, own);
     }
 }
+
+void letCanvasBeLate(int may) { mayBeLate = may; }
 
 Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches) {
     Regions regions = { .count = 0 };

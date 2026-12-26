@@ -793,6 +793,7 @@ typedef struct {
     GpuOrder queue[GPU_QUEUE];                  // a ring of what is to be done still; the first is in work
     uint32_t queueStart, queueCount, given, finished;        // how many there were
     int queueError;
+    int isAiming;                               // one with memory of the program itself is in the queue
     int isSorted;                               // the first one's shapes are, ahead of time
     int side;                                   // where the memory of the first one is that was added: from below or from above;
     uint32_t added[2];                          // how much there is on each side
@@ -1120,7 +1121,8 @@ static void runQueues(void *unused) {
             continue;
         }
         isTesting = 1;
-        int status = context->queueError ? context->queueError : runLists(context);
+        int isAimed = context->queue[context->queueStart].aimBytes != 0, status = context->queueError ? context->queueError : runLists(context);
+        if (isAimed) context->isAiming = 0;
         if (status < 0) context->queueError = status;
         context->queueStart = (context->queueStart + 1) % GPU_QUEUE;
         context->queueCount--;
@@ -1150,14 +1152,16 @@ static int moveMemory(Context *context, DeviceRequest *request) {
 
 static int queueRun(Context *context, GpuOrder *order) {
     uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
-    if (!isWorkerRunning || (aimPages && order->kind == GpuRunLater) || order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
-    if (aimPages) { // the program waits, so its memory stays its own
+    if (!isWorkerRunning || order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
+    if (aimPages) { // the program waits before it gives that memory away, and its end waits in closeContext
+        while (context->isAiming) if (sleepOn(&context->queueCount, 0) < 0) sleepMilliseconds(1);
         if (!showAim(context, order->aim, aimPages)) return -X51ErrorBadAddress;
         settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);
     }
     settleParts(context, order);                // while the GPU may still be at another
     memset(order->settles, 0, sizeof order->settles);
     context->queue[(context->queueStart + context->queueCount++) % GPU_QUEUE] = *order;
+    if (aimPages) context->isAiming = 1;
     queued++;
     uint32_t number = ++context->given;
     wake(&queued);
@@ -1176,6 +1180,14 @@ static int writeContext(void *place, DeviceRequest *request) {
     memcpy(&order, request->bytes, sizeof order);
     context->movesLeft = 0;
     int isRun = order.kind == GpuRun || order.kind == GpuRunLater, waits;
+    if (order.kind == GpuAwait) {
+        while (context->isAiming) if (sleepOn(&context->queueCount, 0) < 0) sleepMilliseconds(1);
+        if (order.aimBytes > AIM_LIMIT || order.aim + order.aimBytes < order.aim) return -X51ErrorInvalid;
+        for (uint32_t byte = 0; byte < order.aimBytes; byte += PAGE_BYTES) if (findPage((order.aim + byte) / PAGE_BYTES * PAGE_BYTES) == 1) return -X51ErrorBadAddress;
+        if (order.aimBytes && findPage((order.aim + order.aimBytes - 1) / PAGE_BYTES * PAGE_BYTES) == 1) return -X51ErrorBadAddress;
+        settleMemory((const void *)(uintptr_t)order.aim, order.aimBytes);       // what the processor has read ahead of it
+        return context->queueError ? context->queueError : (int)sizeof order;
+    }
     while (context->queueCount > (isRun ? GPU_QUEUE - 1 : 0)) if ((waits = sleepOn(&context->queueCount, 0)) < 0) return waits;
     if (context->queueError) return context->queueError;
     if (isRun) return queueRun(context, &order);

@@ -763,6 +763,9 @@ typedef struct { void *pixels; uint32_t bytesPerRow; int width, height, scale; }
 // The same when only the scrolling is another since the picture was drawn, with a scroller on it. What is still right is moved.
 void paintScrolled(const Page *page, double before, double scroll, const Picture *picture);
 Patch paintPatches(const Page *page, double scroll, const Picture *picture, const Patches *patches);     // what all it has drawn is in, in pixels
+void letCanvasBeLate(int may);         // a GPU may still be at it after these; then nothing may be drawn there before finishLateCanvas
+int isCanvasLate(void);
+void finishLateCanvas(const Page *page, double scroll, const Picture *picture);
 int paintAroundCanvas(const Page *page, double scroll, const Picture *picture);     // all of it, where a GPU shows a canvas; 0: it is to be painted like any other
 // Rows of the page that are drawn before they are in sight, for paintScrolled.
 int paintAhead(const Page *page, double before, double scroll, const Picture *like);       // one part more, for a picture of that size, first where it was scrolled to; 0: there is no more to do

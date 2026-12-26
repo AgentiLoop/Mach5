@@ -19,8 +19,9 @@
 
 #define GPU_AIM 0x40000000u             // where GpuRun has the memory of `aim`, as far into its first page as it is here
 
-enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle, GpuCompute, GpuRunLater };
-// GpuRunLater is GpuRun without `aim`, but the write does not wait: up to GPU_QUEUE of them are done one after the other, and
+enum GpuOrderKind { GpuKeep = 0x47505531, GpuGiveBack, GpuPut, GpuTake, GpuRun, GpuShow, GpuSettle, GpuCompute, GpuRunLater, GpuAwait };
+// GpuAwait waits until the last order with that `aim` is done, but not for others. Until then the program leaves that memory alone.
+// GpuRunLater is GpuRun, but the write does not wait: up to GPU_QUEUE of them are done one after the other, and
 // every other order waits until they are. So what they look at must stay as it is until then. If one fails the next order says so.
 #define GPU_QUEUE 24
 #define GPU_SETTLES 6

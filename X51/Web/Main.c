@@ -903,6 +903,8 @@ static void setSize(const struct X51WebMessage *message) {
 }
 
 
+static const Picture *latePicture;      // the window a canvas is still on its way to, while scripts already draw the next one
+
 static void takePicture(const struct X51WebMessage *message) {
     static uint32_t share;
     static char *memory;
@@ -921,6 +923,7 @@ static void takePicture(const struct X51WebMessage *message) {
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
     facet.aimBytes = message->byteOffset + (size_t)message->bytesPerRow * (size_t)message->height;
     Patch drawn = { 0, 0, message->width, message->height };
+    letCanvasBeLate(!choices.rows);
     int isPart = !isWhole && !hasMoved && !choices.rows;        // the scroller stays as it is
     if (isPart) shiftPatches();
     for (int index = 0; index < patches.count; index++) if (patches.list[index].right >= width - 2 * SCROLLER_WIDTH) isPart = 0;
@@ -937,22 +940,32 @@ static void takePicture(const struct X51WebMessage *message) {
             movePause = took < 16 ? 16 : took > 1000 ? 1000 : took;
         }
     }
+    letCanvasBeLate(0);
     patches.count = 0;
     hasMoved = 0;
     drawnScroll = scroll;
-    if (!isPart || drawn.right > (width - SCROLLER_WIDTH) * scale) { // what is blurred reaches farther
-        if (isPart) paintScrolled(&page, scroll, scroll, &picture);
-        drawn = (Patch){ 0, 0, message->width, message->height };
-        paintScroller(scrollerOf(&page, scroll, height), &picture);
-    }
-    paintChoices(&choices, &picture);
     isStale = 0;
-    Said *said = firstSaid;
-    while (said->next) said = said->next;
-    if (drawn.left >= drawn.right || drawn.top >= drawn.bottom) return;
-    said->message.x = (int32_t)drawn.left; said->message.y = (int32_t)drawn.top;
-    said->message.width = (int32_t)(drawn.right - drawn.left);
-    said->message.height = (int32_t)(drawn.bottom - drawn.top);
+    int isAll = !isPart || drawn.right > (width - SCROLLER_WIDTH) * scale;       // what is blurred reaches farther
+    if (isAll) {
+        if (isPart) { finishLateCanvas(&page, scroll, &picture); paintScrolled(&page, scroll, scroll, &picture); }
+        drawn = (Patch){ 0, 0, message->width, message->height };
+    }
+    if (drawn.left < drawn.right && drawn.top < drawn.bottom) {
+        Said *said = firstSaid;
+        while (said->next) said = said->next;
+        said->message.x = (int32_t)drawn.left; said->message.y = (int32_t)drawn.top;
+        said->message.width = (int32_t)(drawn.right - drawn.left);
+        said->message.height = (int32_t)(drawn.bottom - drawn.top);
+    }
+    if (isCanvasLate()) {
+        latePicture = &picture;
+        document->holdsFrames = 0;
+        if (scripts && isComplete && !document->hasNewPixels) runScripts(scripts);
+        latePicture = NULL;
+        finishLateCanvas(&page, scroll, &picture);
+    }
+    if (isAll) paintScroller(scrollerOf(&page, scroll, height), &picture);
+    paintChoices(&choices, &picture);
 }
 
 
@@ -1659,6 +1672,7 @@ static void writeStore(void) {
 static void sayAloud(const char *text) { if (browser < 0) printf("%s\n", text); else say(X51WebQuestion, 0, text); }
 static int askUser(const char *text) {
     if (browser < 0) return 0;
+    if (latePicture) finishLateCanvas(&page, scroll, latePicture);      // it is said to be taken before the answer comes
     say(X51WebQuestion, 1, text);
     for (;;) {
         Heard *heard = keepHeard(-1);
@@ -1735,7 +1749,7 @@ static int serveScripts(void) {
     // Scripts draw the next picture when the last one has been taken: what comes before that nobody would see. A window
     // out of sight takes none, and there they go on slowly.
     int patience = isAnnounced ? (int)(announcedTime + FRAME_PATIENCE - x51Milliseconds()) : 0;
-    document->holdsFrames = patience > 0;
+    document->holdsFrames = patience > 0 || document->hasNewPixels;
     int pause = runScripts(scripts);
     if (patience > 0 && (pause < 0 || patience < pause)) pause = patience;
     uint32_t now = x51Milliseconds();

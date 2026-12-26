@@ -16,6 +16,8 @@ typedef struct {
     size_t aimBytes;
     int isDirect;                   // this program has the GPU itself (GpuCard.c): it only draws for canvases, and keeps halves of floats
     int canCopy;                                // it knows FacetCopy
+    int showsLater;                             // a canvas may still be on its way into the aim when it is said to be done,
+    int (*awaitCanvas)(void);                    // until this has been called; it says whether there was one
     int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
 } CardHost;
 extern const CardHost *cardHost;

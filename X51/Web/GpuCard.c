@@ -42,6 +42,7 @@ typedef struct { Block block; int number; } Leaving;        // number: of the la
 static Leaving *leaving;                // those that what is not drawn yet may still look into
 static int leavingCount, leavingRoom;
 static int isDrawing(void);
+static const CardHost *ownHost;         // it knows where a window is
 static int isAhead;                     // orders were given that nobody has waited for: what they look at must stay as it is
 static void allIsDone(void);
 static int heldCount(void);
@@ -51,6 +52,14 @@ static int give(const GpuOrder *order) {
     int isDone = !hasFailed && write(file, order, sizeof *order) == sizeof *order;
     if (order->kind == GpuRunLater) isAhead = 1; else if (isAhead) { isAhead = 0; allIsDone(); }
     return isDone;
+}
+static uint32_t lateAim, lateBytes;      // where a canvas is on its way to; 0: none
+static int awaitCanvas(void) {
+    if (!lateBytes) return 0;
+    GpuOrder order = { .kind = GpuAwait, .aim = lateAim, .aimBytes = lateBytes };
+    lateBytes = 0;
+    if (hasFailed || write(file, &order, sizeof order) != sizeof order) hasFailed = 1;      // others are still ahead
+    return 1;
 }
 static int waitForAll(void) { return !isAhead || give(&(GpuOrder){ .kind = GpuSettle }); }
 
@@ -552,9 +561,9 @@ static int endPass(int isPictureWanted) {
     for (int index = 0; index < HOLDS && unread; index++) if (!holds[index].count) held = &holds[index];
     makeDrawing(isPictureWanted, pass.drops | (held ? unread : 0), 0, &start, &end);
     joined.texture = NULL;
-    int isLater = !isPictureWanted || !pictureGoes.aimBytes;
+    int isLater = !isPictureWanted || !pictureGoes.aimBytes || ownHost->showsLater;
     GpuOrder order = { .kind = isLater ? GpuRunLater : GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = start, .listEnd = end, .isApart = !pass.needsEarlier };
-    if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; }
+    if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; if (isLater && order.aimBytes) { lateAim = order.aim; lateBytes = order.aimBytes; } }
     if (pass.drawCount) { order.sortStart = addressOf(sortStart); order.sortEnd = addressOf(sortEnd); }
     if (held) {
         *held = (Held){ .order = order, .number = pass.number, .turn = draftTurn, .inputCount = pass.inputCount };
@@ -1433,7 +1442,6 @@ static int clear(const FacetClearCommand *command) {
 
 // MARK: - A canvas on what is behind it, straight into the memory of a window
 
-static const CardHost *ownHost;               // it knows where that is
 
 static Program *showingProgram(void) {
     static Program *made;
@@ -1822,6 +1830,6 @@ int openGpu(CardHost *host) {
     draft = draftHere[0];
     if (!draft || !draftHere[1]) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .canDraw = canDraw };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .canDraw = canDraw };
     return 1;
 }
