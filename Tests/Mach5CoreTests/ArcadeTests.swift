@@ -143,6 +143,17 @@ final class ArcadeTests: DesktopTestCase {
         }
     }
 
+    /// Not only the superuser of the console: what is complete on this Mac is so for the desktop's user.
+    func testTheDesktopsUserHasTheGames() throws {
+        let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
+        let count = (0..<Int(collection.pointee.gameCount)).filter { collection.pointee.games[$0].missingCount == 0 }.count
+        let computer = try startedComputer()
+        try computer.typeOnKeyboard("/Apps/Arcade -l > games\n")      // in the Terminal's window
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        let said = try output(of: "tail -n 1 /Home/games", computer)
+        XCTAssertTrue(said.contains("\n\(count) games of "), "\(count) on this Mac, but \(said)")
+    }
+
     func testAGameIsPlayedInItsWindow() throws {
         let home = folder.appendingPathComponent("Home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

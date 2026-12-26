@@ -31,6 +31,7 @@ for processor in PowerPC Arm64; do
     mkdir -p $root/System/Arcade
     cp X51/Arcade/Games $root/System/Arcade/
     [[ ! -d Roms ]] || cp -R Roms $root/System/Arcade/
+    chmod -R u+rwX,go+rX $root/System/Arcade      # the desktop's user reads them, whoever may on this Mac
     if [[ $processor = Arm64 ]]; then   # cc, with what it needs, and something to compile
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
