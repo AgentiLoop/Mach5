@@ -309,6 +309,10 @@ int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count,
     int hasAside = aside.left < aside.right && aside.top < aside.bottom;
     size_t row = (size_t)(aside.right - aside.left) * 4, bytes = hasAside ? row * (size_t)(aside.bottom - aside.top) : 0;
     if (!makeRoom((size_t)(count + 1) * sizeof(FacetCanvasCommand), bytes + 16)) return 0;
+    // All of the canvas at once, if all of it is to be seen: the GPU can give that to the window while it draws. What is aside comes over it afterwards.
+    Area whole = { canvas->left, canvas->top, canvas->left + canvas->width, canvas->top + canvas->height };
+    if (count == 2 && cardHost->canCopy && straight[0].top <= straight[0].bottom && whole.left == straight[0].left && whole.right == straight[0].right && whole.top == straight[0].top
+        && whole.bottom == (straight[1].top < straight[1].bottom ? straight[1].bottom : hasAside ? aside.bottom : straight[0].bottom)) { straight = &whole; count = 1; }
     for (int index = 0; index < count; index++) {
         const Area *area = &straight[index];
         if (area->left >= area->right || area->top >= area->bottom) continue;

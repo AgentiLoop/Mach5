@@ -799,6 +799,7 @@ static uint8_t *ownFaultPage;
 static const char runSignal;
 
 static int isGlassWanted;                       // the window server waits for its turn: it is the next
+static int isChasing;                           // a part of a window is on the glass: nobody may draw into windows until the rest is
 
 static void enterPiece(Context *context, uint32_t index, const uint8_t *piece) {
     uint32_t page = piece ? ENTRY_USABLE | (uint32_t)(physicalAddress(piece) / PAGE_BYTES) : 0, *entries = context->table + index * (GPU_PIECE / PAGE_BYTES);
@@ -1125,7 +1126,7 @@ static int writeContext(void *place, DeviceRequest *request) {
     if (!isPieces && order.kind != GpuRun && order.kind != GpuCompute) return -X51ErrorInvalid;
     if (isPieces && (order.address % GPU_PIECE || order.byteCount % GPU_PIECE || order.address > GPU_MEMORY_END || order.byteCount > GPU_MEMORY_END - order.address)) return -X51ErrorInvalid;
     if (order.kind == GpuGiveBack && !isWholeShown(context, order.address, order.byteCount)) return -X51ErrorInvalid;
-    while (isTesting || isGlassWanted) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
+    while (isTesting || isGlassWanted || (isChasing && order.aimBytes)) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
     isTesting = 1;
     status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuCompute ? runGroups(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
     isTesting = 0;
@@ -1215,19 +1216,38 @@ static void moveRows(uint32_t code, uint32_t address, uint32_t bytesPerRow, int 
 #define ROWS_BETWEEN            45u             // that pass between two pictures
 #define ROWS_AHEAD              24u             // that the chip has fetched already, and then some
 
-static uint32_t copyMicroseconds = 2000;        // that a copy takes at least, by the last ones
+static uint32_t copyMicroseconds = 2000;        // that a copy of all takes at least, by the last ones
+#define LEAST_ROWS              96u             // that are worth a job of their own
 
-// How long until a copy of the rows from `top` to `bottom` can begin. The beam and the copy both go down, and the copy is faster: all is
-// well if the beam is so far ahead that it is through before the fastest copy could reach it, or has not come to the first row yet.
-static uint32_t beamIsInTheWay(uint32_t top, uint32_t bottom) {
-    uint32_t row = readRegister(BEAM) & BEAM_ROW, all = glass.height + ROWS_BETWEEN, passes = copyMicroseconds / 2 * all / FRAME_MICROSECONDS, free = bottom + ROWS_AHEAD > passes ? bottom + ROWS_AHEAD - passes : 0;
-    if (free <= top || row + ROWS_AHEAD < top || row >= free) return 0;
-    return (free - row) * FRAME_MICROSECONDS / all + 1;
+// A copy goes down behind the beam, so that nobody sees a part of the old picture with one of the new one: what the beam has passed gets the new
+// one, and has to have it before the beam comes again. That leaves nearly all of the time between two pictures, and others may draw in between.
+typedef struct { uint32_t next, bottom, rowsPassed; uint64_t start; } Chase;     // next: the row it goes on with. rowsPassed: by the beam at `start`, counted from the top of the picture that is passed
+
+static uint32_t beamRow(void) { return readRegister(BEAM) & BEAM_ROW; }
+static void beginChase(Chase *chase) {
+    uint32_t row = beamRow();
+    chase->start = uptimeMicroseconds();
+    chase->rowsPassed = row + ROWS_AHEAD < chase->next ? row + glass.height + ROWS_BETWEEN : row;      // it has not come to the first row yet: the last time it has passed all
+}
+// Up to which row the copy may go now, or how long it has to wait for the next ones.
+static uint32_t chaseEnd(const Chase *chase, uint32_t *wait) {
+    uint32_t all = glass.height + ROWS_BETWEEN, passed = chase->rowsPassed + (uint32_t)((uptimeMicroseconds() - chase->start) * all / FRAME_MICROSECONDS), row = beamRow();
+    int32_t off = (int32_t)(row - passed % all);           // the clock says which picture it is, the beam where in it
+    if (off > (int32_t)all / 2) off -= (int32_t)all;
+    if (off < -(int32_t)all / 2) off += (int32_t)all;
+    passed += (uint32_t)off;
+    uint32_t gains = copyMicroseconds / 2 * all / FRAME_MICROSECONDS, enough = chase->bottom + ROWS_AHEAD - gains, end = passed > ROWS_AHEAD ? (passed - ROWS_AHEAD) / 16 * 16 : 0;     // gains: how far the beam goes while all is copied
+    if (enough < chase->next + ROWS_AHEAD) enough = chase->next + ROWS_AHEAD;
+    if (passed >= enough || end >= chase->bottom) return chase->bottom;
+    if (end >= chase->next + LEAST_ROWS) return end;
+    uint32_t wanted = chase->next + LEAST_ROWS + ROWS_AHEAD + 16;
+    if (wanted > enough) wanted = enough;
+    *wait = wanted > passed ? (wanted - passed) * FRAME_MICROSECONDS / all + 1 : 1;
+    return 0;
 }
 
 // Every tile is taken from the window and goes to both. Its end; it begins at `start`.
-static uint32_t makePartList(const GpuGlassOrder *order, uint32_t which, uint32_t from, uint32_t shown, uint32_t onGlass, uint32_t *start) {
-    const GpuGlassPart *part = &order->parts[which];
+static uint32_t makePartList(const GpuGlassOrder *order, const GpuGlassPart *part, uint32_t which, uint32_t from, uint32_t shown, uint32_t onGlass, uint32_t *start) {
     uint32_t base = PART_LISTS + which * PAGE_BYTES, across = (part->width + TILE - 1) / TILE, down = (part->height + TILE - 1) / TILE, wide = 1, high = 1;
     list = partLists + which * PAGE_BYTES;
     listLength = 0;
@@ -1275,52 +1295,67 @@ static int isInGlass(const GpuGlassOrder *order, const GpuGlassPart *part) {
         && (part->fromX + part->width) * 4 <= order->sourceBytesPerRow && (part->x + part->width) * 4 <= order->shownBytesPerRow;
 }
 
-static int bringToGlass(const GpuGlassOrder *order) {
-    uint32_t moreBytes = 0, starts[GPU_GLASS_PARTS], ends[GPU_GLASS_PARTS], top = ~0u, bottom = 0, fromTop = ~0u, fromBottom = 0;
-    if (!showContext(glassContext)) return -X51ErrorDevice;
-    length = errorCount = 0;
+// What all parts together reach over: rows of the glass and of the source, and where those are for the GPU.
+typedef struct { uint32_t top, bottom, fromTop, fromBottom, from, shown, place; } Reach;
+
+static int showParts(const GpuGlassOrder *order, Reach *reach) {
+    *reach = (Reach){ .top = ~0u, .fromTop = ~0u };
     for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) {
         const GpuGlassPart *part = &order->parts[which];
         if (!part->width) continue;
         if (!isInGlass(order, part)) return -X51ErrorInvalid;
-        if (part->y < top) top = part->y;
-        if (part->y + part->height > bottom) bottom = part->y + part->height;
-        if (part->fromY < fromTop) fromTop = part->fromY;
-        if (part->fromY + part->height > fromBottom) fromBottom = part->fromY + part->height;
+        if (part->y < reach->top) reach->top = part->y;
+        if (part->y + part->height > reach->bottom) reach->bottom = part->y + part->height;
+        if (part->fromY < reach->fromTop) reach->fromTop = part->fromY;
+        if (part->fromY + part->height > reach->fromBottom) reach->fromBottom = part->fromY + part->height;
     }
-    if (!bottom) return sizeof *order;
-    uint32_t from = order->source + fromTop * order->sourceBytesPerRow, shown = order->shown + top * order->shownBytesPerRow, place = glass.address + top * glass.bytesPerRow;
-    uint32_t *entries = glassContext->table + GLASS_ADDRESS / PAGE_BYTES, pages = (place % PAGE_BYTES + (bottom - top) * glass.bytesPerRow + PAGE_BYTES - 1) / PAGE_BYTES;
-    if (!enterPages(SOURCE_ADDRESS, from, (fromBottom - fromTop) * order->sourceBytesPerRow, TILE * order->sourceBytesPerRow) || !enterPages(SHOWN_ADDRESS, shown, (bottom - top) * order->shownBytesPerRow, 0)) return -X51ErrorBadAddress;
-    for (uint32_t page = 0; page < pages; page++) entries[page] = ENTRY_USABLE | (place / PAGE_BYTES + page);
+    if (!reach->bottom) return 0;
+    reach->from = order->source + reach->fromTop * order->sourceBytesPerRow; reach->shown = order->shown + reach->top * order->shownBytesPerRow; reach->place = glass.address + reach->top * glass.bytesPerRow;
+    uint32_t rows = reach->bottom - reach->top, *entries = glassContext->table + GLASS_ADDRESS / PAGE_BYTES, pages = (reach->place % PAGE_BYTES + rows * glass.bytesPerRow + PAGE_BYTES - 1) / PAGE_BYTES;
+    if (!enterPages(SOURCE_ADDRESS, reach->from, (reach->fromBottom - reach->fromTop) * order->sourceBytesPerRow, TILE * order->sourceBytesPerRow) || !enterPages(SHOWN_ADDRESS, reach->shown, rows * order->shownBytesPerRow, 0)) return -X51ErrorBadAddress;
+    for (uint32_t page = 0; page < pages; page++) entries[page] = ENTRY_USABLE | (reach->place / PAGE_BYTES + page);
     settleMemory(entries, pages * 4);
-    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) {
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) if (order->parts[which].width) {
         const GpuGlassPart *part = &order->parts[which];
-        if (!part->width) continue;
         settleRows(order->source + part->fromY * order->sourceBytesPerRow + part->fromX * 4, order->sourceBytesPerRow, part);
         settleRows(order->shown + part->y * order->shownBytesPerRow + part->x * 4, order->shownBytesPerRow, part);
-        ends[which] = makePartList(order, which, SOURCE_ADDRESS + from % PAGE_BYTES + (part->fromY - fromTop) * order->sourceBytesPerRow + part->fromX * 4, SHOWN_ADDRESS + shown % PAGE_BYTES + (part->y - top) * order->shownBytesPerRow + part->x * 4,
-            GLASS_ADDRESS + place % PAGE_BYTES + (part->y - top) * glass.bytesPerRow + part->x * 4, &starts[which]);
     }
-    if (!forgetMap()) return -X51ErrorDevice;
+    return 0;
+}
+
+// The rows of all parts from `first` to `end`.
+static int bringRows(const GpuGlassOrder *order, const Reach *reach, uint32_t first, uint32_t end) {
+    uint32_t moreBytes = 0, starts[GPU_GLASS_PARTS], ends[GPU_GLASS_PARTS], isWanted[GPU_GLASS_PARTS];
+    length = errorCount = 0;
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) {
+        GpuGlassPart part = order->parts[which];
+        uint32_t cut = part.y < first ? first - part.y : 0, bottom = part.y + part.height < end ? part.y + part.height : end;
+        isWanted[which] = part.width && part.y + cut < bottom;
+        if (!isWanted[which]) continue;
+        part.y += cut; part.fromY += cut; part.height = bottom - part.y;
+        ends[which] = makePartList(order, &part, which, SOURCE_ADDRESS + reach->from % PAGE_BYTES + (part.fromY - reach->fromTop) * order->sourceBytesPerRow + part.fromX * 4, SHOWN_ADDRESS + reach->shown % PAGE_BYTES + (part.y - reach->top) * order->shownBytesPerRow + part.x * 4,
+            GLASS_ADDRESS + reach->place % PAGE_BYTES + (part.y - reach->top) * glass.bytesPerRow + part.x * 4, &starts[which]);
+    }
+    if (!showContext(glassContext) || !forgetMap()) return -X51ErrorDevice;
     writeRegister(CORE_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_CLEAR, ~0u);
     uint64_t start = uptimeMicroseconds();
     int isDone = 1;
     for (uint32_t which = 0; which < GPU_GLASS_PARTS && isDone; which++) {
-        if (!order->parts[which].width) continue;
+        if (!isWanted[which]) continue;
         writeRegister(CORE_CAUSES_CLEAR, ~0u);
         forgetCaches();
         writeRegister(LIST_START, starts[which]);
         writeRegister(LIST_END, ends[which]);
         isDone = waitForCause(glassContext, CAUSE_PICTURE_DONE, &moreBytes) && settleCaches();
     }
-    uint32_t took = (uint32_t)(uptimeMicroseconds() - start);
-    copyMicroseconds = took < copyMicroseconds ? took : copyMicroseconds + (took - copyMicroseconds) / 64;      // faster at once, slower by and by
-    if (copyMicroseconds > FRAME_MICROSECONDS) copyMicroseconds = FRAME_MICROSECONDS;
-    for (uint32_t which = 0; which < GPU_GLASS_PARTS && isDone; which++) if (order->parts[which].width) settleRows(order->shown + order->parts[which].y * order->shownBytesPerRow + order->parts[which].x * 4, order->shownBytesPerRow, &order->parts[which]);       // what the processor has read ahead of it
-    if (isDone && !errorCount) return sizeof *order;
+    if (first == reach->top && end == reach->bottom) {
+        uint32_t took = (uint32_t)(uptimeMicroseconds() - start);
+        copyMicroseconds = took < copyMicroseconds ? took : copyMicroseconds + (took - copyMicroseconds) / 64;      // faster at once, slower by and by
+        if (copyMicroseconds > FRAME_MICROSECONDS / 4) copyMicroseconds = FRAME_MICROSECONDS / 4;
+    }
+    if (isDone && !errorCount) return 0;
     say("a window for the glass: list at %x\n", readRegister(LIST_PLACE));
     tellTrouble();
     leave(1);
@@ -1329,23 +1364,19 @@ static int bringToGlass(const GpuGlassOrder *order) {
     return -X51ErrorDevice;
 }
 
-static uint32_t beamBlocks(const GpuGlassOrder *order) {
-    uint32_t top = ~0u, bottom = 0;
-    for (uint32_t which = 0; which < GPU_GLASS_PARTS; which++) if (order->parts[which].width && order->parts[which].y < glass.height && order->parts[which].height <= glass.height) {
-        if (order->parts[which].y < top) top = order->parts[which].y;
-        if (order->parts[which].y + order->parts[which].height > bottom) bottom = order->parts[which].y + order->parts[which].height;
-    }
-    return bottom ? beamIsInTheWay(top, bottom) : 0;
-}
-
 static int writeGlass(void *place, DeviceRequest *request) {
     static GpuGlassOrder order;
-    int status = 0;
+    Reach reach;
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
-    for (;;) {
-        uint32_t wait = beamBlocks((const GpuGlassOrder *)request->bytes);
-        if (wait) { // others may use the GPU until then
-            if ((status = sleepOn(&isGlassWanted, (wait + 999) / 1000)) < 0) return status;
+    memcpy(&order, request->bytes, sizeof order);
+    int status = showParts(&order, &reach);
+    if (status < 0 || !reach.bottom) return status < 0 ? status : (int)sizeof order;
+    Chase chase = { .next = reach.top, .bottom = reach.bottom };
+    while (chase.next < chase.bottom && status >= 0) {
+        uint32_t wait = 0;
+        if (chase.next == reach.top) beginChase(&chase);
+        if (!chaseEnd(&chase, &wait)) { // others may use the GPU until then
+            if ((status = sleepOn(&isGlassWanted, (wait + 999) / 1000)) < 0) break;
             continue;
         }
         while (isTesting) {
@@ -1353,16 +1384,20 @@ static int writeGlass(void *place, DeviceRequest *request) {
             if ((status = sleepOn(&isTesting, 0)) < 0) break;
         }
         isGlassWanted = 0;
-        if (status < 0) { wake(&isTesting); return status; }
-        if (!beamBlocks((const GpuGlassOrder *)request->bytes)) break;
-        wake(&isTesting);           // it was not free in time: the next one's turn
+        if (status < 0) { wake(&isTesting); break; }
+        if (chase.next == reach.top) beginChase(&chase);
+        uint32_t end = chaseEnd(&chase, &wait);
+        if (!end) { wake(&isTesting); continue; }       // it was not free in time: the next one's turn
+        isTesting = 1;
+        status = bringRows(&order, &reach, chase.next, end);
+        chase.next = end;
+        isChasing = end < chase.bottom;     // its source stays as it is until all is there
+        isTesting = 0;
+        wake(&isTesting);
     }
-    isTesting = 1;
-    memcpy(&order, request->bytes, sizeof order);
-    status = bringToGlass(&order);
-    isTesting = isGlassWanted = 0;
-    wake(&isTesting);
-    return status;
+    if (isChasing) { isChasing = 0; wake(&isTesting); }
+    for (uint32_t which = 0; which < GPU_GLASS_PARTS && status >= 0; which++) if (order.parts[which].width) settleRows(order.shown + order.parts[which].y * order.shownBytesPerRow + order.parts[which].x * 4, order.shownBytesPerRow, &order.parts[which]);       // what the processor has read ahead of it
+    return status < 0 ? status : (int)sizeof order;
 }
 
 static void closeGlass(void *place) {

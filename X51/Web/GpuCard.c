@@ -202,6 +202,9 @@ typedef struct {
     GpuLayout joinedLayout;
     Block joined;
     int isJoined, hasLost;
+    int isBlended;                      // what is behind the canvas is in `joined` already
+    int isPlain;                        // the program has put the same color everywhere, those four bytes:
+    uint8_t plain[4];
 } Texture;
 
 typedef struct Variant { uint32_t kind; GpuCode codes[3]; uint32_t addresses[3]; Block block; const char *problem; struct Variant *next; } Variant;      // for pixels, corners, and corners when they are sorted
@@ -403,8 +406,8 @@ static int endPass(int isPictureWanted) {
         bits(19, 1, (uint32_t)pictureGoes.isWindow);
         bits(20, 1, 1);                     // blue where red was
         bits(28, 20, pictureGoes.rowBytes);
-        if (pictureGoes.height) { bits(7, 1, 1); bits(48, 16, (uint32_t)pictureGoes.height); }        // the lowest row comes first there
-        bits(64, 32, pictureGoes.address);
+        if (pictureGoes.height) bits(7, 1, 1);      // its first row is the last there, and the next ones go up from it
+        bits(64, 32, pictureGoes.address + (pictureGoes.height ? (uint32_t)(pictureGoes.height - 1) * pictureGoes.rowBytes : 0));
         hasStores = 1;
     }
     if (!hasStores) { begin(StoreTile, 13); bits(0, 4, NothingOfTile); }
@@ -506,7 +509,7 @@ static int beginPass(const Targets *targets) {
         pass.samples = texture->samples;
         pass.clears[which] = takeClear(target);
         if (texture->hasLost && !pass.clears[which].what) pass.clears[which] = (Clear){ .target = target, .what = which < FACET_COLORS ? 1 : 6, .depth = 1 };
-        texture->isJoined = texture->hasLost = 0;       // from now on it is another picture
+        texture->isJoined = texture->hasLost = texture->isBlended = texture->isPlain = 0;       // from now on it is another picture
     }
     chooseTiles();
     uint32_t tiles = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth * ((pass.height + pass.tileHeight - 1) / pass.tileHeight));
@@ -602,6 +605,13 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     if (command->slice >= (uint32_t)slices || count < 1 || first < 0 || first + count > height || own + stencils > room) return 0;
     Target target = { command->name, command->slice, command->level };
     int isWhole = !isTaken && first == 0 && count == height;
+    if (!isTaken && texture->format == FacetBytes && (isWhole || texture->isPlain)) {
+        const uint32_t *pixels = (const uint32_t *)(const void *)bytes;
+        size_t all = (size_t)smaller(texture->width, command->level) * (size_t)count, index = 0;
+        while (index < all && pixels[index] == pixels[0]) index++;
+        texture->isPlain = index == all && texture->levels == 1 && texture->slices == 1 && (isWhole || memcmp(texture->plain, pixels, 4) == 0);
+        memcpy(texture->plain, pixels, 4);
+    }
     if (isWhole) { takeClear(target); texture->hasLost = 0; } else applyClear(target);
     if (texture->hasLost && !isDepth(texture) && !restoreSamples(texture)) return 0;
     texture->isJoined = texture->isJoined && isTaken;
@@ -1315,13 +1325,60 @@ static void aimAt(const uint8_t *first, uint32_t rowBytes, uint32_t byteCount, i
     pictureGoes.address = GPU_AIM + pictureGoes.aim % GPU_PAGE;
 }
 
+static int drawOver(const uint32_t *const uniformValues, Program *program, FacetDrawCommand *made);
+
+// The canvas in the pass that is open gets what is behind it, of one color, and hides everything from then on: a window's pixels do.
+static int finishCanvas(const FacetCanvasCommand *command, const Texture *canvas, const uint8_t *behind) {
+    static Program *program;
+    static const char corners[] = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
+    static const char pixels[] = "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 o; void main() { o = color; }";
+    if (!program) {
+        Shader *read[2] = { readShader(corners, 0, 1), readShader(pixels, 1, 1) };
+        if (read[0]->problem || read[1]->problem || !(program = calloc(1, sizeof *program))) return 0;
+        for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
+        program->flat = calloc(MOST_LINKS, 1);
+    }
+    static FacetDrawCommand made;
+    memset(&made, 0, sizeof made);
+    made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1;
+    made.viewport[2] = made.area[2] = canvas->width; made.viewport[3] = made.area[3] = canvas->height;
+    made.colors[0].name = command->name;
+    made.depth = (FacetTarget){ pass.targets.depth.name, pass.targets.depth.slice, pass.targets.depth.level };
+    made.colorMask = behind ? 15 : 8;
+    if (behind) {
+        made.blends = 1;
+        for (int which = 0; which < 2; which++) { made.blendEquation[which] = 0x8006; made.blendFrom[which] = 0x305; made.blendTo[which] = 1; }       // as much of it as can be seen through
+    }
+    uint32_t color[4] = { bitsOf(behind ? behind[1] / 255.0f : 0), bitsOf(behind ? behind[2] / 255.0f : 0), bitsOf(behind ? behind[3] / 255.0f : 0), bitsOf(1) };
+    return drawOver(color, program, &made);
+}
+
+static int drawOver(const uint32_t *const uniformValues, Program *program, FacetDrawCommand *made) { // of programs with one uniform, a vec4 for the pixels
+    uint32_t uniformWords[4] = { 0 }, nothing[1] = { 0 };
+    const uint32_t *uniforms[2] = { nothing, uniformWords }, *same[2];
+    Word *numbers[2] = { NULL, NULL };
+    memcpy(uniformWords, uniformValues, 16);
+    for (int side = 0; side < 2; side++) {
+        const Shader *one = &program->shaders[side];
+        Word (*registers)[LANES] = calloc((size_t)one->registerCount + 1, sizeof *registers);
+        numbers[side] = calloc((size_t)one->sameCount + 1, sizeof(Word));
+        if (registers && numbers[side]) prepareShader(one, (const Word *)(const void *)uniforms[side], numbers[side], registers);
+        same[side] = (const uint32_t *)(const void *)numbers[side];
+        free(registers);
+    }
+    int isDone = numbers[0] && numbers[1] && program->shaders[1].uniformWords == 4 && draw(made, program, uniforms, same);
+    free(numbers[0]);
+    free(numbers[1]);
+    return isDone;
+}
+
 static int showCanvas(const FacetCanvasCommand *command) {
     Texture *canvas = textureOf(command->name), *ground = textureOf(command->ground);
     Program *program = showingProgram();
     uint32_t rowBytes = command->rowPixels * 4, byteCount = rowBytes * (command->height - 1) + command->width * 4;
     // In another size it is made of what is fetched.
     if (!program || !canvas || canvas->format != FacetBytes || canvas->shape != FacetFlat) return 0;
-    int hidesGround = !command->hasAlpha && command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= (int32_t)command->width && command->clip[3] >= (int32_t)command->height
+    int hidesGround = (!command->hasAlpha || canvas->isBlended) && command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= (int32_t)command->width && command->clip[3] >= (int32_t)command->height
         && command->canvasPlace[0] >= 0 && command->canvasPlace[1] >= 0 && command->canvasPlace[0] + (int32_t)command->width <= canvas->width && command->canvasPlace[1] + (int32_t)command->height <= canvas->height;
     if (command->ground || !hidesGround) { if (!ground || ground->format != FacetBytes || ground->shape != FacetFlat || ground->samples != 1) return 0; }
     if ((int)command->shownWidth != canvas->width || (int)command->shownHeight != canvas->height || !command->width || !command->height || command->width > 4096 || command->height > 4096 || command->rowPixels < command->width || command->rowPixels > 16384) return 0;
@@ -1331,16 +1388,22 @@ static int showCanvas(const FacetCanvasCommand *command) {
     applyClears(command->ground);
     Target target = { command->name, 0, 0 };
     int isDrawn = pass.isOpen && !joined.texture && isSame(pass.targets.colors[0], target);
-    int isStraight = command->isAim && hidesGround && !command->canvasPlace[0] && !command->canvasPlace[1] && (int)command->width == canvas->width && (int)command->height == canvas->height;       // then the tiles go to the window as they are
+    int isWhole = command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= canvas->width && command->clip[3] >= canvas->height && !command->canvasPlace[0] && !command->canvasPlace[1] && (int)command->width == canvas->width && (int)command->height == canvas->height;
+    int isBlended = command->hasAlpha && command->isWeakened && command->isLast && ground && ground->isPlain;
+    int isStraight = command->isAim && isWhole && (!command->hasAlpha || isBlended) && !(canvas->samples > 1 ? canvas->isJoined : !isDrawn);       // then the tiles go to the window
     if (canvas->samples > 1 && !canvas->isJoined) {
         if (!isDrawn) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
+        if (isStraight && !finishCanvas(command, canvas, isBlended ? ground->plain : NULL)) return 0;
         if (!joinCanvas(canvas)) return 0;
         if (command->isLast) unwanted = canvas;
         if (isStraight) aimAt(ownHost->aim + command->place, rowBytes, byteCount, canvas->height);
         if (!endPass(isStraight)) return 0;
         canvas->isJoined = 1;
+        canvas->isBlended = isStraight && isBlended;
         if (isStraight) return 1;
     } else if (isDrawn) {
+        if (isStraight && !finishCanvas(command, canvas, isBlended ? ground->plain : NULL)) return 0;
+        if (isStraight && isBlended) canvas->isBlended = 1;
         if (command->isLast) unwanted = canvas;
         if (isStraight) { aimAt(ownHost->aim + command->place, rowBytes, byteCount, canvas->height); return endPass(1); }
     }
@@ -1364,7 +1427,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     const Shader *shader = &program->shaders[1];
     uint32_t uniformWords[64] = { 0 }, nothing[1] = { 0 };
     const int32_t values[3][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },
-        { canvas->width, canvas->height, (command->hasAlpha != 0) | (command->isWeakened != 0) << 1, hidesGround } };
+        { canvas->width, canvas->height, (command->hasAlpha && !canvas->isBlended) | (command->isWeakened != 0) << 1, hidesGround } };
     static const char *const names[3] = { "places", "clip", "how" };
     if (shader->uniformWords > 64) return 0;
     for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 3; which++) if (strcmp(field->name, names[which]) == 0) memcpy(uniformWords + field->slot, values[which], 16);
