@@ -72,6 +72,7 @@ char *readClipboard(int *length) {
 void setField(TextField *field, const char *text) {
     strlcpy(field->text, text, sizeof field->text);
     field->caret = (int)strlen(field->text);
+    field->shift = 0;
 }
 
 int editField(TextField *field, uint32_t usage, uint32_t modifiers) {
@@ -92,13 +93,31 @@ int editField(TextField *field, uint32_t usage, uint32_t modifiers) {
     return 1;
 }
 
-void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive, int isSelected) {
+// How far the text is moved to the left, so that the caret is in sight. A click does not move it.
+static int shiftOf(const TextField *field, int room, int *caretX) {
     static char before[X51_LONGEST_PATH];
-    fill(surface, frame.x, frame.y, frame.width, frame.height, isActive ? COLOR_ACCENT : COLOR_EDGE)->cornerRadius = 6;
-    fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, 0xFF121A26)->cornerRadius = 5;
     strlcpy(before, field->text, sizeof before);
     before[field->caret] = 0;
-    int caretX = textWidth(&smallFont, before), room = frame.width - 20, offset = caretX > room ? caretX - room : 0;
+    *caretX = textWidth(&smallFont, before);
+    int shift = field->shift < *caretX ? field->shift : *caretX;
+    return *caretX - room > shift ? *caretX - room : shift;
+}
+
+void clickField(TextField *field, Rectangle frame, int x) {
+    int caretX, shift = shiftOf(field, frame.width - 20, &caretX), letter = 0;
+    for (int left = frame.x + 9 - shift; field->text[letter]; letter++) {
+        int width = textWidth(&smallFont, (char[]){ field->text[letter], 0 });
+        if (x < left + width / 2) break;
+        left += width;
+    }
+    field->caret = letter;
+    field->shift = shift;
+}
+
+void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive, int isSelected) {
+    fill(surface, frame.x, frame.y, frame.width, frame.height, isActive ? COLOR_ACCENT : COLOR_EDGE)->cornerRadius = 6;
+    fill(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, 0xFF121A26)->cornerRadius = 5;
+    int caretX, offset = shiftOf(field, frame.width - 20, &caretX);
     int top = frame.y + (frame.height - smallFont.cellHeight) / 2;
     setClip((Rectangle){ frame.x + 6, frame.y, frame.width - 12, frame.height });
     if (isSelected && field->text[0]) fill(surface, frame.x + 7 - offset, top, textWidth(&smallFont, field->text) + 4, smallFont.cellHeight, 0xFF2F5F96)->cornerRadius = 3;
@@ -116,11 +135,20 @@ static void (*textAnswered)(const char *text);
 static TextField dialogField;
 static int hasField, noChoice;
 
+static Rectangle dialogFieldFrame(const Window *window) { return (Rectangle){ 18, 68, window->width - 36, 28 }; }
+
+static void clickDialog(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    Rectangle frame = dialogFieldFrame(window);
+    if (!hasField || kind != WindowButtonDown || button || isEmpty(intersection(frame, (Rectangle){ x, y, 1, 1 }))) return;
+    clickField(&dialogField, frame, x);
+    redrawWindow(window);
+}
+
 static void drawDialog(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
     drawText(&boldFont, &window->surface, 18, 18, fittedText(&boldFont, dialogTitle, window->width - 36), COLOR_INK);
     drawText(&smallFont, &window->surface, 18, 42, dialogDetail, COLOR_INK_QUIET);
-    if (hasField) drawField(&window->surface, (Rectangle){ 18, 68, window->width - 36, 28 }, &dialogField, window->isFocused, 0);
+    if (hasField) drawField(&window->surface, dialogFieldFrame(window), &dialogField, window->isFocused, 0);
 }
 
 static void closeDialog(Window *window) { dialog = NULL; closeWindow(window); }
@@ -170,6 +198,7 @@ static void openDialog(const char *title, const char *detail, const char *const 
     dialog->closeWanted = declineDialog;
     noChoice = labelCount - 1;
     dialog->keyPressed = pressDialogKey;
+    dialog->pointerEvent = clickDialog;
     dialog->focusChanged = redrawWindow;
     for (int index = 0; index < labelCount; index++) {
         addButton(dialog, width - 18 - (labelCount - index) * 110 + 10, height - 44, 100, 30, labels[index], answerDialog)->tag = index;

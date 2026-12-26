@@ -195,10 +195,11 @@ char *readClipboard(int *length);                   // to be freed; NULL when th
 
 // MARK: A line of text to type in (Dialog.c)
 
-typedef struct { char text[X51_LONGEST_PATH]; int caret; } TextField;
+typedef struct { char text[X51_LONGEST_PATH]; int caret, shift; } TextField;     // shift: points of it left of the frame since the last click
 void setField(TextField *field, const char *text);
 int editField(TextField *field, uint32_t usage, uint32_t modifiers);    // whether the key did something
 void drawField(const Surface *surface, Rectangle frame, const TextField *field, int isActive, int isSelected);
+void clickField(TextField *field, Rectangle frame, int x);     // puts the caret between the letters nearest to x
 
 // MARK: Questions (Dialog.c). One at a time; a new one takes the place of the old.
 

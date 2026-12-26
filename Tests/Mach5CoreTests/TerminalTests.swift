@@ -52,6 +52,58 @@ final class TerminalTests: DesktopTestCase {
         XCTAssertTrue(try kept(computer).contains("ok"))
     }
 
+    /// One click on the command that is being typed puts the caret there, also in one of several rows.
+    func testAClickMovesTheCaretInACommand() throws {
+        let computer = try startedComputer(), window = try window("Terminal", computer)
+        func clickCell(_ row: Int, _ column: Int) throws { try click((window.x + 10 + 9 * column + 4, window.y + 32 + 10 + 18 * row + 9), computer) }
+        try type("clear\n", computer)
+        try type("echo one two > at", computer)
+        try clickCell(0, 4 + 9)
+        try type("X-", computer)
+        try clickCell(0, 60)                        // right of it all: the end
+        try type("tic", computer)
+        try clickCell(0, 1)                         // the prompt: the beginning
+        try type("echo no; ", computer)
+        try clickCell(9, 3)                         // nothing is there
+        try type("true; \n", computer)
+        XCTAssertEqual(try contents("/Home/attic", computer), "[one X-two]")
+        XCTAssertTrue(try kept(computer).contains("no"))
+        // Three rows: letters put in and taken out in each, and what is shown is what is carried out.
+        try type("clear\n", computer)
+        var digits = Array(String(repeating: "0123456789", count: 18))
+        try type("echo " + String(digits) + " > long", computer)
+        func putIn(_ letter: String, _ row: Int, _ column: Int) throws { // the text begins at cell 9
+            try clickCell(row, column)
+            try type(letter, computer)
+            digits.insert(Character(letter), at: row * 80 + column - 9)
+        }
+        try putIn("A", 0, 12)
+        try putIn("B", 2, 5)
+        try putIn("C", 1, 0)
+        try putIn("D", 0, 79)
+        try putIn("E", 1, 79)
+        try clickCell(1, 40)
+        try press(0x2A, computer)
+        digits.remove(at: 80 + 40 - 9 - 1)
+        let command = Array("~ $ echo " + String(digits) + " > long")
+        try type("\necho after\n", computer)
+        XCTAssertEqual(try contents("/Home/long", computer), "[" + String(digits) + "]")
+        // And what is on the screen is that, once, with nothing over it.
+        let rows = stride(from: 0, to: command.count, by: 80).map { String(command[$0..<min($0 + 80, command.count)]) }
+        let lines = try kept(computer)
+        XCTAssertEqual(Array(lines.drop { $0 != rows[0] }.prefix(5)), rows + ["", "~ $ echo after"], "\(lines.suffix(12))")
+        // One that ends with a full row, and the row after it.
+        try type("clear\n", computer)
+        try type("echo " + String(repeating: "z", count: 80 - 9 - 6) + " > ful", computer)
+        try type("l", computer)
+        for _ in 0..<3 { try press(0x50, computer) }
+        try press(0x4F, computer)
+        try type("u", computer)
+        try clickCell(0, 9)
+        try type("y\n", computer)
+        XCTAssertEqual(try contents("/Home/fuull", computer), "[y" + String(repeating: "z", count: 80 - 9 - 6) + "]")
+    }
+
     func testTheTitleIsTheProgramsWhileItWantsOne() throws {
         let computer = try startedComputer()
         _ = try show("~E[22t~E]2;A program~E\\\\", computer)

@@ -2384,6 +2384,8 @@ static int entryCount, entryCapacity, isEntryOpen;  // isEntryOpen: what comes n
 static int scrolledUp, rowTotal;                    // rows
 static X51Text draft;
 static size_t draftPlace;
+static int draftTop;                // the first of its rows in the box
+static void placeInDraft(int row, int column);
 static int asking;                                  // 1: the box is for the answer to a question, 2: which nobody should see
 static int isWorking, isQueued, isEnding, question; // question: 1 while one waits for its answer, which it then is
 static const char *questionTool, *questionInput;
@@ -2722,6 +2724,7 @@ static void useMouse(const X51ScreenEvent *event) {
         if (event->button) break;
         if (question && row == choiceRow) for (int index = 0; index < 3; index++) if (column >= choiceColumns[index] && column < choiceColumns[index + 1] - 2) { question = "yna"[index]; return; }
         for (int index = 0; index < linkPlaceCount; index++) if (linkPlaces[index].row == row && column >= linkPlaces[index].start && column < linkPlaces[index].end) { openAddress(linkPlaces[index].address); return; }
+        if (!question && isIn(&areas[2], row, column)) placeInDraft(draftTop + row - areas[2].row, column - areas[2].column);
         if (isOverFiles && column == areas[1].column) { dragsDivider = 1; return; }
         for (int index = 0; index < 3; index++) if (isIn(&areas[index], row, column)) { selection.area = areas[index]; selection.isHeld = 1; selection.startRow = selection.row = row; selection.startColumn = selection.column = column; break; }
         break;
@@ -2820,6 +2823,7 @@ static void showAll(void) {
     x51PutFrame(boxTop, 0, boxRows + 2, columns, frame);
     {
         int top = caretRow >= boxRows ? caretRow - boxRows + 1 : 0, ignored;
+        draftTop = top;
         x51PutText(boxTop + 1, 2, 1, "❯", frame);
         if (!draft.length) x51PutText(boxTop + 1, 4, inside, isWorking ? "" : asking ? "Your answer" : "Say what you want", (X51ScreenStyle){ X51_PALETTE(8), 0, X51_MARK_DIM });
         layDraft(draftPlace, inside, &ignored, &ignored, top, boxRows, boxTop + 1);
@@ -2880,10 +2884,22 @@ static void setDraft(const char *text) {
     insertDraft(text);
 }
 
+// Puts the caret on the letter there, or after the last one of that row.
+static void placeInDraft(int row, int column) {
+    size_t best = draftPlace;
+    for (size_t place = 0;; place = letterAfter(place)) {
+        int atRow, atColumn;
+        layDraft(place, x51ScreenColumns() - 6, &atRow, &atColumn, -1, 0, 0);
+        if (atRow == row && atColumn <= column) best = place;
+        if (place >= draft.length || atRow > row) break;
+    }
+    draftPlace = best;
+}
+
 // Up or down in the draft, or from its first or last row on to what was said before.
 static void moveUpOrDown(int isDown) {
     if (asking) return;
-    int columns = x51ScreenColumns() - 6, row, column, lastRow, atRow, atColumn;
+    int columns = x51ScreenColumns() - 6, row, column, lastRow, atColumn;
     layDraft(draftPlace, columns, &row, &column, -1, 0, 0);
     layDraft(draft.length, columns, &lastRow, &atColumn, -1, 0, 0);
     if (isDown ? row == lastRow : row == 0) {
@@ -2892,13 +2908,7 @@ static void moveUpOrDown(int isDown) {
         setDraft(saidPlace < saidCount ? said[saidPlace] : "");
         return;
     }
-    size_t best = draftPlace;
-    for (size_t place = 0;; place = letterAfter(place)) {
-        layDraft(place, columns, &atRow, &atColumn, -1, 0, 0);
-        if (atRow == row + (isDown ? 1 : -1) && atColumn <= column) best = place;
-        if (place >= draft.length || atRow > row + 1) break;
-    }
-    draftPlace = best;
+    placeInDraft(row + (isDown ? 1 : -1), column);
 }
 
 // The clipboard has only text; a picture is the path of one.

@@ -189,6 +189,22 @@ final class EditorTests: DesktopTestCase {
         XCTAssertEqual(try contents("/Home/note", computer), "[alpha B\nG found delta]")
     }
 
+    /// In the text and in the line of what is looked for, one click puts the caret there.
+    func testOneClickMovesTheCaret() throws {
+        let computer = try computerEditing("1234 beta\ngamma delta 12X34")
+        let note = try window("note", computer)
+        try click((note.x + 12 + 9 * 5, note.y + 32 + 8 + 27), computer)
+        try computer.typeOnKeyboard("X")
+        try press(commandF, modifiers: 8, computer)
+        try computer.typeOnKeyboard("1234")
+        try click((note.x + 54 + 9 + 16, note.y + 32 + 20), computer)      // after "12"
+        try computer.typeOnKeyboard("X\n")
+        try press(0x29, modifiers: 0, computer)
+        try computer.typeOnKeyboard("found")
+        try press(commandS, modifiers: 8, computer)
+        XCTAssertEqual(try contents("/Home/note", computer), "[1234 beta\ngammaX delta found]")
+    }
+
     func testClosingAsksAndAChangedFileIsNotWrittenOver() throws {
         let computer = try computerEditing("first")
         // Changed by someone else while nobody has typed: the Editor follows.

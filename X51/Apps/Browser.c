@@ -53,6 +53,7 @@ static double shownProgress = 100;      // where the bar is: it glides to `progr
 static int isPictureOnly;               // nothing but `arrived` is to be drawn
 static void redrawBar(Window *shown) { isPictureOnly = 0; redrawWindow(shown); }
 
+static Rectangle fieldFrame(const Window *shown) { return (Rectangle){ FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 }; }
 static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawBar(window); }
 static void enterField(void) { fieldIsActive = replacesAll = 1; setField(&field, address); redrawBar(window); }
 
@@ -98,7 +99,7 @@ static void awaitPicture(void) {
 }
 
 static void drawBrowser(Window *shown) {
-    Rectangle frame = { FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 };
+    Rectangle frame = fieldFrame(shown);
     if (shown->needsEverything) {
         const Surface *before = &shown->before;
         int keepsPicture = IS_OWN_ENGINE && page >= 0 && before->memory && before->scale == shown->surface.scale;
@@ -170,7 +171,11 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         lastPress = now; pressX = x; pressY = y;
         if (y < TOOLBAR_HEIGHT) {       // one click more puts the caret there, a double click takes the whole address
             if (x < FIELD_LEFT) return;
-            if (fieldIsActive) { replacesAll = isRepeated; redrawBar(shown); } else enterField();
+            if (fieldIsActive) {
+                replacesAll = isRepeated;
+                if (!isRepeated) clickField(&field, fieldFrame(shown), x);
+                redrawBar(shown);
+            } else enterField();
             return;
         }
         if (fieldIsActive) leaveField();

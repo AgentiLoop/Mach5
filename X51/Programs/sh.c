@@ -1255,16 +1255,57 @@ static void keepDirectory(void) {
     strcpy(kept, path);
 }
 
-typedef struct { char text[1024]; int length, cursor; const char *prompt; } EditedLine;
+typedef struct { char text[1024]; int length, cursor, row; const char *prompt; } EditedLine;    // row: of the caret on the screen, from the prompt's
 
 static void writeText(const char *text) { write(1, text, strlen(text)); }
 
-static void showLine(const EditedLine *line) {
-    char output[2048];
-    int count = snprintf(output, sizeof output, "\r%s%.*s\x1b[K", line->prompt, line->length, line->text);
-    if (line->cursor < line->length) count += snprintf(output + count, sizeof output - (size_t)count, "\x1b[%dD", line->length - line->cursor);
-    write(1, output, (size_t)count);
+static int cellsOf(const char *text, int byteCount) { int count = 0; while (byteCount--) count += (*text++ & 0xC0) != 0x80; return count; }
+
+// Where the caret is on the screen with `cursor` bytes before it. After the last letter of a full row it stays in that row.
+typedef struct { int row, column, isBeyond; } ScreenPlace;
+static ScreenPlace placeOf(const EditedLine *line, int cursor) {
+    struct X51TerminalSettings settings;
+    int cells = cellsOf(line->prompt, (int)strlen(line->prompt)) + cellsOf(line->text, cursor);
+    int columns = x51GetTerminalSettings(0, &settings) == 0 && settings.columns ? (int)settings.columns : 1 << 20;
+    if (cursor == line->length && cells && cells % columns == 0) return (ScreenPlace){ cells / columns - 1, columns - 1, 1 };
+    return (ScreenPlace){ cells / columns, cells % columns, 0 };
 }
+
+static void goToPlace(EditedLine *line, ScreenPlace place) {
+    char codes[48];
+    int count = 0;
+    if (place.row != line->row) count = snprintf(codes, sizeof codes, "\x1b[%d%c", abs(place.row - line->row), place.row < line->row ? 'A' : 'B');
+    count += snprintf(codes + count, sizeof codes - (size_t)count, "\r");
+    if (place.column) snprintf(codes + count, sizeof codes - (size_t)count, "\x1b[%dC", place.column);
+    writeText(codes);
+    line->row = place.row;
+}
+
+static void showLine(EditedLine *line) {
+    char output[2048];
+    ScreenPlace end = placeOf(line, line->length), caret = placeOf(line, line->cursor);
+    int hasRows = line->row || end.row || end.isBeyond, count;
+    if (hasRows) goToPlace(line, (ScreenPlace){ 0, 0, 0 });
+    if (hasRows) count = snprintf(output, sizeof output, "\x1b[J%s%.*s", line->prompt, line->length, line->text);
+    else count = snprintf(output, sizeof output, "\r%s%.*s\x1b[K", line->prompt, line->length, line->text);
+    if (!hasRows && line->cursor < line->length) count += snprintf(output + count, sizeof output - (size_t)count, "\x1b[%dD", end.column - caret.column);
+    write(1, output, count < (int)sizeof output ? (size_t)count : sizeof output - 1);
+    line->row = end.row;
+    if (hasRows && line->cursor < line->length) goToPlace(line, caret);
+}
+
+// A letter to the left or right.
+static void moveCursor(EditedLine *line, int step) {
+    int cursor = line->cursor;
+    do cursor += step; while (cursor > 0 && cursor < line->length && (line->text[cursor] & 0xC0) == 0x80);
+    if (cursor < 0 || cursor > line->length) return;
+    ScreenPlace before = placeOf(line, line->cursor), after = placeOf(line, cursor);
+    line->cursor = cursor;
+    if (before.row != after.row || before.isBeyond || after.isBeyond) goToPlace(line, after); else writeText(step < 0 ? "\b" : "\x1b[C");
+}
+
+// Below all of it, for what comes next.
+static void leaveLine(EditedLine *line) { ScreenPlace end = placeOf(line, line->length); if (line->row != end.row) goToPlace(line, end); }
 
 static void replaceLine(EditedLine *line, const char *text) {
     line->length = line->cursor = (int)strlcpy(line->text, text, sizeof line->text);
@@ -1278,7 +1319,7 @@ static void insertText(EditedLine *line, const char *text) {
     memmove(line->text + line->cursor + count, line->text + line->cursor, (size_t)(line->length - line->cursor));
     memcpy(line->text + line->cursor, text, (size_t)count);
     line->length += count; line->cursor += count;
-    if (line->cursor == line->length) writeText(text); else showLine(line);
+    if (line->cursor == line->length) { writeText(text); line->row = placeOf(line, line->cursor).row; } else showLine(line);
 }
 
 static void removeText(EditedLine *line, int start, int end) {
@@ -1336,9 +1377,11 @@ static void completeWord(EditedLine *line) {
         if (added[0]) insertText(line, added);
         else if (matches.count > 1) {
             qsort(matches.items, (size_t)matches.count, sizeof(char *), compareText);
+            leaveLine(line);
             writeText("\n");
             for (int index = 0; index < matches.count; index++) { writeText(matches.items[index]); writeText("  "); }
             writeText("\n");
+            line->row = 0;
             showLine(line);
         }
     }
@@ -1353,7 +1396,7 @@ static char *editLine(const char *prompt) {
     static EditedLine line;
     struct X51TerminalSettings usualSettings;
     int historyPosition = historyCount, isFinished = 0;
-    line.length = line.cursor = 0;
+    line.length = line.cursor = line.row = 0;
     line.prompt = prompt;
     if (x51GetTerminalSettings(0, &usualSettings) < 0) return NULL;
     setTerminalFlags(0);
@@ -1365,14 +1408,14 @@ static char *editLine(const char *prompt) {
         case '\r': case '\n': isFinished = 1; break;
         case 1: line.cursor = 0; showLine(&line); break;
         case 5: line.cursor = line.length; showLine(&line); break;
-        case 2: if (line.cursor) { line.cursor--; writeText("\b"); } break;
-        case 6: if (line.cursor < line.length) { line.cursor++; writeText("\x1b[C"); } break;
-        case 3: writeText("^C"); line.length = 0; isFinished = 1; lastStatus = 130; break;
+        case 2: moveCursor(&line, -1); break;
+        case 6: moveCursor(&line, 1); break;
+        case 3: leaveLine(&line); writeText("^C"); line.length = 0; isFinished = 1; lastStatus = 130; break;
         case 4: if (line.length == 0) isFinished = -1; else removeText(&line, line.cursor, line.cursor + 1); break;
         case 8: case 127: removeText(&line, line.cursor - 1, line.cursor); break;
         case 9: completeWord(&line); break;
         case 11: removeText(&line, line.cursor, line.length); break;
-        case 12: writeText("\x1b[2J\x1b[H"); showLine(&line); break;
+        case 12: writeText("\x1b[2J\x1b[H"); line.row = 0; showLine(&line); break;
         case 21: removeText(&line, 0, line.cursor); break;
         case 23: {
             int start = line.cursor;
@@ -1387,8 +1430,8 @@ static char *editLine(const char *prompt) {
             if (sequence[0] == 'O') break;
             if (sequence[1] == 'A' && historyPosition > 0) replaceLine(&line, history[--historyPosition]);
             if (sequence[1] == 'B' && historyPosition < historyCount) { historyPosition++; replaceLine(&line, historyPosition < historyCount ? history[historyPosition] : ""); }
-            if (sequence[1] == 'C' && line.cursor < line.length) { line.cursor++; writeText("\x1b[C"); }
-            if (sequence[1] == 'D' && line.cursor > 0) { line.cursor--; writeText("\b"); }
+            if (sequence[1] == 'C') moveCursor(&line, 1);
+            if (sequence[1] == 'D') moveCursor(&line, -1);
             if (sequence[1] == 'H') { line.cursor = 0; showLine(&line); }
             if (sequence[1] == 'F') { line.cursor = line.length; showLine(&line); }
             if (sequence[1] < '0' || sequence[1] > '9') break;
@@ -1402,6 +1445,7 @@ static char *editLine(const char *prompt) {
             if ((unsigned char)key >= 32) { char text[2] = { key, 0 }; insertText(&line, text); }
         }
     }
+    leaveLine(&line);
     writeText("\n");
     setTerminalFlags(usualSettings.flags);
     line.text[line.length] = 0;

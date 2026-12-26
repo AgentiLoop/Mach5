@@ -176,6 +176,20 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try output(of: "layer", computer).split(separator: "\n").filter { $0.contains("generation") }.count, 1)
     }
 
+    /// A name that is being typed stays open for a click in it, which puts the caret there; one beside it takes the name.
+    func testAClickMovesTheCaretInAName() throws {
+        let computer = try clearedComputer("echo it > middle; chmod 666 middle")
+        let tile = try place(of: "middle", computer)
+        try click(icon(tile), computer)
+        try press(0x08, command: true, computer) // e
+        try click((tile.x + 9, tile.y + 76), computer)
+        try computer.typeOnKeyboard("A")
+        try click((tile.x + 150, tile.y + 76), computer)
+        try computer.typeOnKeyboard("Z")
+        try click((900, 300), computer)
+        XCTAssertEqual(try contents("/Home/AmiddleZ", computer), "[it]")
+    }
+
     func testAFileLetGoOverTheTerminalIsTyped() throws {
         let computer = try clearedComputer("mv Welcome.txt 'it is.txt'")
         try click(Self.dockSlots[6], computer)

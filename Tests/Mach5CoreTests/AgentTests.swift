@@ -850,7 +850,9 @@ final class AgentTests: DesktopTestCase {
         try wait(until: { server.requests.count == 2 }, computer)
         for _ in 0..<100 { try step(computer) }
         try type("/plan\n")
-        try type("/Home/w is where\n")
+        try type("/Home/w where")
+        try click(place(rows - 3, 4 + 8), computer)     // one click puts the caret there
+        try type("is \n")
         try wait(until: { server.requests.count == 3 }, computer)
         for _ in 0..<100 { try step(computer) }
         let text = try shown().joined(separator: "\n")

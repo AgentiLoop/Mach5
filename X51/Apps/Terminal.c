@@ -443,6 +443,11 @@ static void writeLine(FILE *file, const Cell *line) {
     fputs(!written.letter && !written.ink && !written.paper ? "\n" : "\x1b[0m\n", file);
 }
 
+static int shellIsAtPrompt(void) {
+    struct X51TerminalSettings settings;
+    return x51GetTerminalSettings(controller, &settings) == 0 && settings.flags == 0 && settings.foregroundGroup == shellProcess;
+}
+
 // Written beside the old one and moved over it, so that there is always a whole one.
 static void keepText(void) {
     char path[X51_LONGEST_PATH], newPath[X51_LONGEST_PATH], shape[48];
@@ -456,8 +461,7 @@ static void keepText(void) {
     FILE *file = descriptor < 0 ? NULL : fdopen(descriptor, "w");
     if (!file) { fprintf(stderr, "Terminal: the text is not kept: %s\n", strerror(errno)); if (descriptor >= 0) close(descriptor); return; }
     // The next shell writes a prompt of its own: one that waits for a command is left out.
-    struct X51TerminalSettings settings;
-    int isAtPrompt = x51GetTerminalSettings(controller, &settings) == 0 && settings.flags == 0 && settings.foregroundGroup == shellProcess;
+    int isAtPrompt = shellIsAtPrompt();
     int column = usesOther ? leftPlace.column : cursorColumn, end = (usesOther ? leftPlace.row : cursorRow) + (!isAtPrompt && column > 0), before = limited(firstLine, KEPT_LINES - rowCount);
     for (int row = -before; row < end; row++) writeLine(file, usualLineAt(row));
     int hasFailed = ferror(file);
@@ -694,6 +698,16 @@ static void tellMouse(int code, int isRelease) {
     answer(text);
 }
 
+// A click on the command that is being typed puts the shell's caret there, by as many arrow keys as it takes: the shell
+// stops at the ends of what was typed. Rows belong to it if they are full, up to the caret's.
+static void moveShellCaret(int row, int column) {
+    if (usesOther || scrolledBack || !shellIsAtPrompt()) return;
+    for (int full = row < cursorRow ? row : cursorRow; full < (row < cursorRow ? cursorRow : row); full++) if (!(lineAt(full)[columnCount - 1].letter & LETTER_BITS)) return;
+    int distance = (row - cursorRow) * columnCount + column - cursorColumn - (wrapsNext != 0);
+    for (; distance > 0; distance--) answer("\x1b[C");
+    for (; distance < 0; distance++) answer("\x1b[D");
+}
+
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static const int numbers[3] = { 0, 2, 1 };      // the right one is the second here
     int column = limited((x - TEXT_MARGIN) / cellFont->cellWidth, columnCount - 1), row = limited((y - TEXT_MARGIN) / cellFont->cellHeight, rowCount - 1);
@@ -701,7 +715,11 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     int hasMoved = column != pointerColumn || row != pointerRow;
     pointerColumn = column;
     pointerRow = row;
-    if (!mouseMode) { heldButton = -1; return; }
+    if (!mouseMode) {
+        heldButton = -1;
+        if (kind == WindowButtonDown && button == 0) moveShellCaret(row, column);
+        return;
+    }
     if (kind == WindowPointerMoved) {
         if (hasMoved && (mouseMode == 1003 || (mouseMode == 1002 && heldButton >= 0))) tellMouse(32 + (heldButton < 0 ? 3 : heldButton), 0);
     } else if (button < 3) {

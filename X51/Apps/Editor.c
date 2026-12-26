@@ -618,6 +618,8 @@ static int find(Document *document, int from, int step) {
     return 0;
 }
 
+static Rectangle findFrame(const Window *window) { return (Rectangle){ 54, 7, window->width - 54 - 190, 27 }; }
+
 static void beginFinding(Document *document) {
     int start = selectionStart(document), length = selectionEnd(document) - start;
     char text[128];
@@ -714,7 +716,7 @@ static void drawDocument(Window *window) {
     fill(surface, 0, 0, window->width, FIND_HEIGHT, COLOR_PAPER_RAISED);
     fill(surface, 0, FIND_HEIGHT - 1, window->width, 1, COLOR_EDGE);
     drawText(&boldFont, surface, MARGIN, 11, "Find", COLOR_INK);
-    drawField(surface, (Rectangle){ 54, 7, window->width - 54 - 190, 27 }, &document->wanted, window->isFocused, 0);
+    drawField(surface, findFrame(window), &document->wanted, window->isFocused, 0);
     drawText(&smallFont, surface, window->width - 178, 11, "Return: next  Esc: done", COLOR_INK_QUIET);
 }
 
@@ -802,6 +804,8 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     Document *document = window->context;
     int pageTop = document->isFinding ? FIND_HEIGHT : 0;
     if (kind == WindowButtonDown && button == 0) {
+        Rectangle field = findFrame(window);
+        if (document->isFinding && x >= field.x && x < field.x + field.width && y >= field.y && y < field.y + field.height) { clickField(&document->wanted, field, x); showAll(document); return; }
         if (y < pageTop || y >= window->height - STATUS_HEIGHT) return;
         if (x >= window->width - KNOB_WIDTH - 2 && document->lineCount > rowsOf(document)) {
             document->isHoldingKnob = 1;

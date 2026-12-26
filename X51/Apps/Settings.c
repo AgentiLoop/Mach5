@@ -90,6 +90,14 @@ static char chosenName[X51_LONGEST_RADIO_NAME + 4], joiningName[X51_LONGEST_RADI
 static char radioTrouble[160];          // what went wrong the last time
 static TextField password;
 static Button *lookButton, *leaveButton, *joinButton, *showButton;
+
+static Rectangle passwordFrame(void) { return (Rectangle){ PASSWORD_LEFT, PASSWORD_TOP, showButton->frame.x - PASSWORD_LEFT - 14, 28 }; }
+// As it is to be seen: in stars, unless that is switched off.
+static TextField shownPassword(void) {
+    TextField shown = password;
+    if (!showButton->isOn) memset(shown.text, '*', strlen(shown.text));
+    return shown;
+}
 static enum RadioTask runningTask, nextTask;
 static int radioProcess, radioOutput, hasLooked;
 static char radioSaid[256];
@@ -313,15 +321,9 @@ static void drawRadio(const Surface *surface) {
 
     const struct X51RadioFound *chosen = chosenNetwork();
     if (needsPassword(chosen)) {
-        static TextField hidden;
-        const TextField *field = &password;
-        if (!showButton->isOn) {
-            hidden = password;
-            memset(hidden.text, '*', strlen(password.text));
-            field = &hidden;
-        }
+        TextField field = shownPassword();
         drawHeading(PASSWORD_TOP + 5, "Password");
-        drawField(surface, (Rectangle){ PASSWORD_LEFT, PASSWORD_TOP, showButton->frame.x - PASSWORD_LEFT - 14, 28 }, field, window->isFocused, 0);
+        drawField(surface, passwordFrame(), &field, window->isFocused, 0);
     } else drawNote(PASSWORD_TOP + 5, !chosen ? "Choose a network to join it." : isJoined(chosen->name) ? "This is the network X51 is in." : "An open network: others can listen in.");
 }
 
@@ -477,7 +479,16 @@ static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, in
 // The volume follows the held pointer, and is set and heard when that lets go.
 static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     chooseBackdrop(shown, kind, x, y, button);
-    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageRadio) chooseNetwork(x, y);
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageRadio) {
+        Rectangle frame = passwordFrame();
+        if (needsPassword(chosenNetwork()) && !isEmpty(intersection(frame, (Rectangle){ x, y, 1, 1 }))) {
+            TextField field = shownPassword();
+            clickField(&field, frame, x);
+            password.caret = field.caret;
+            password.shift = field.shift;
+            redrawWindow(shown);
+        } else chooseNetwork(x, y);
+    }
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
     if (!isSettingVolume || kind == WindowPointerLeft) return;
     int volume = ((x - CHOICES_LEFT) * 100 + VOLUME_WIDTH / 2) / VOLUME_WIDTH;

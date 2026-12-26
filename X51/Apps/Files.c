@@ -113,7 +113,7 @@ typedef struct View {
     Place ghosts[GHOST_LIMIT];  // where it would go on the desktop
     int ghostCount;
 
-    int isRenaming, caret;
+    int isRenaming, caret, typedShift;      // typedShift: how much of the name is left of its field since the last click
     char renamedName[NAME_SIZE], typedName[NAME_SIZE];
 
     Rectangle dirty, lastBand, lastGhosts;
@@ -868,18 +868,29 @@ static void runTransfer(int choice) {
 
 // MARK: - Drawing icons
 
+static const View *typedView;           // whose field that was,
+static Rectangle typedFrame;            // and where
+
+// The first letter of the name that is shown, and how wide those before it are, so that the caret is in sight.
+static const char *firstTyped(const View *view, int width, int caretX, int *skipped) {
+    const char *text = view->typedName;
+    int offset = view->typedShift < caretX ? view->typedShift : caretX;
+    if (caretX - width + 14 > offset) offset = caretX - width + 14;
+    for (*skipped = 0; offset > *skipped && *text;) *skipped += letterWidth(*text++);
+    return text;
+}
+
 static void drawTypedName(const Surface *surface, const View *view, Rectangle field) {
-    int offset = 0, width = field.width;
+    int width = field.width, skipped;
     char beforeCaret[NAME_SIZE];
+    typedView = view;
+    typedFrame = field;
     snprintf(beforeCaret, sizeof beforeCaret, "%.*s", view->caret, view->typedName);
     int caretX = textWidth(nameFont, beforeCaret);
-    if (caretX > width - 14) offset = caretX - width + 14;
     fill(surface, field.x, field.y, width, field.height, COLOR_ACCENT_WARM)->cornerRadius = 5;
     fill(surface, field.x + 1, field.y + 1, width - 2, field.height - 2, 0xFFF6F8FB)->cornerRadius = 4;
     // The parts before and after the field are drawn over by nobody: the text starts later instead.
-    const char *text = view->typedName;
-    int skipped = 0;
-    while (offset > skipped && *text) skipped += letterWidth(*text++);
+    const char *text = firstTyped(view, width, caretX, &skipped);
     char shown[NAME_SIZE];
     strlcpy(shown, text, sizeof shown);
     while (textWidth(nameFont, shown) > width - 8 && shown[0]) shown[strlen(shown) - 1] = 0;
@@ -892,6 +903,20 @@ static void drawIcon(const Surface *surface, const Entry *entry, int left, int t
     struct X51DrawCommand *picture = placeSurface(X51DrawScaleBlend, entry->icon, surface, left, top);
     picture->destinationWidth = picture->destinationHeight = (int16_t)size;
     picture->opacity = entry->isCarried ? 80 : 255;
+}
+
+// Puts the caret between the letters nearest to it; whether that was in the field.
+static int clickTypedName(View *view, int x, int y) {
+    if (typedView != view || x < typedFrame.x || x >= typedFrame.x + typedFrame.width || y < typedFrame.y || y >= typedFrame.y + typedFrame.height) return 0;
+    char beforeCaret[NAME_SIZE];
+    int skipped, left = typedFrame.x + 5;
+    snprintf(beforeCaret, sizeof beforeCaret, "%.*s", view->caret, view->typedName);
+    const char *text = firstTyped(view, typedFrame.width, textWidth(nameFont, beforeCaret), &skipped);
+    for (; *text && x >= left + letterWidth(*text) / 2; text++) left += letterWidth(*text);
+    view->caret = (int)(text - view->typedName);
+    view->typedShift = skipped;
+    redrawWindow(view->window);
+    return 1;
 }
 
 static int isRenamed(const View *view, const Entry *entry) { return view->isRenaming && strcmp(view->renamedName, entry->name) == 0; }
@@ -1387,6 +1412,7 @@ static void finishRenaming(View *view, int keeps);
 
 static void pressInView(View *view, int x, int y) {
     Window *window = view->window;
+    if (view->isRenaming && clickTypedName(view, x, y)) return;
     if (view->isRenaming) finishRenaming(view, 1);
     if (!view->isDesktop && y >= window->height - STRIP_HEIGHT) {
         for (int index = 0; layerCount && index <= layerCount; index++) if (abs(x - layerDotX(view, index)) <= 12) {
@@ -1605,6 +1631,8 @@ static void beginRenaming(View *view, const Entry *entry) {
     strlcpy(view->renamedName, entry->name, sizeof view->renamedName);
     strlcpy(view->typedName, entry->name, sizeof view->typedName);
     view->caret = (int)strlen(view->typedName);
+    view->typedShift = 0;
+    typedView = NULL;
     redrawWindow(view->window);
 }
 
