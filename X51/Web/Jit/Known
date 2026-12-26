@@ -122,6 +122,7 @@ reach OP_sub 2
 reach OP_swap 1
 reach OP_undefined 1
 reach OP_xor 2
+yes JS_AutoInitProperty fbe833604d2e7c6c
 yes JS_FreeValueRT 0e37f8cdcd681600
 yes JS_ToBoolFree f8ad25b21b966ba1
 yes OP_add 952bfb0b7e246ad7

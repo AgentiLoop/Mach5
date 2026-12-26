@@ -250,6 +250,15 @@ done("the rest");
     changed.pc = 0x90000000; note(changed.run(3000)); changed.pc = 0x10000000; changed.view = new DataView(new ArrayBuffer(64)); try { note(changed.run(9000)); } catch (e) { note(String(e)); } changed.view = { getUint16: () => 0x1123, getUint32: () => 1.5, setUint32() {}, setUint16() {} }; note(changed.run(3000)); changed.r = [1, 2, 3, 4, 5, 6, 7, 8]; try { note(changed.run(3000)); } catch (e) { note(String(e)); }
     done("a small processor");
 }
+// The same functions work for one object for long, and then for another of the same class with other properties; or they take turns.
+{
+    class Kind { constructor(more) { if (more) this.first = 7; this.v = 1; this.n = 0; if (more > 1) this.last = 1; } get1(a) { return this.v + a; } add(a) { this.n = this.n + this.get1(a) | 0; return this.n; } }
+    const work = new Function("o", "n", "let s = 0; for (let i = 0; i < n; i++) { s = (s + o.add(i) + o.get1(1) + o.v) | 0; if (o.nothing) s++; } return s;"), turns = new Function("a", "b", "c", "n", "let s = 0; for (let i = 0; i < n; i++) { const o = i % 3 ? i % 2 ? a : b : c; s = (s + o.add(i) + o.get1(1) + o.v) | 0; } return s;");
+    const made = [0, 1, 2].map(more => new Kind(more));
+    for (let round = 0; round < 4; round++) for (const o of made) note(work(o, 3000));
+    note(turns(...made, 9000)); made[1].extra = 5; note(turns(...made, 9000)); for (const o of made) { note(work(o, 3000)); o.nothing = 1; note(work(o, 3000)); note([o.n, o.v]); }
+    done("one kind after the other");
+}
 // Short methods that are in their callers, and then have to do much more than usual.
 {
     class Small { constructor(v) { this.v = v; } one(a) { return this.v; } two(a, b) { return this.one(a) + b; } three(a, b, c) { return this.two(a, b) + c; } }

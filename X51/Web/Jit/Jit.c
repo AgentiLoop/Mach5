@@ -23,6 +23,7 @@ typedef struct JitFrame {
     uint8_t *pc;                // and where that was
     void *out;                  // how the machine code is left
     uint64_t isCalled;          // by other machine code, not by the interpreter
+    uint64_t isFilled;          // called ones fill in most of this, and their JSStackFrame, only before somebody else may look
 } JitFrame;
 
 // What machine code that is called has on the processor's stack. Behind it: room for the arguments, which are used where the
@@ -73,7 +74,9 @@ _Static_assert(JS_PROP_TMASK == 3 << 4 && JS_PROP_C_W_E == 7 && JS_TAG_INT == 0 
 // MARK: - What is kept of a translated function
 
 enum { WayIntegers = 0, WayNumbers = 1, WayQuickJS = 255 };    // of an instruction; for arrays: the class of the typed array
-enum { WaySlot = 0, WayGuess = 1, WayHeld = 2 };                // of a property: by the object's shape; by its place in any shape; by the shape, but what comes may be new
+// Of a property: by the object's shape; by its place in any shape; by the shape, but what comes may be new; and by a shape that
+// is another one again and again, so nothing is made for it.
+enum { WaySlot = 0, WayGuess = 1, WayHeld = 2, WayLoose = 3 };
 // Of a call: a function; Math.imul; a DataView's, + the kind of number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
 enum { WayCall = 0, WayImul = 1, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
 #define KIND_OF_VIEW(class) ((class) - JS_CLASS_UINT8C_ARRAY)
@@ -83,6 +86,13 @@ enum { StoppedHere = 0, StoppedByException = 1, StoppedByGuess = 2 };
 // Where a property is in objects of a shape: at (their properties & mask) + add. So it can also be one of an object they inherit
 // from. The shape is not held: whoever changes or frees it, or changes such an object, says so first (Tools/addjit.py).
 typedef struct { JSShape *shape; uintptr_t mask, add; } JitSlot;
+#define GLOBAL_SLOT 1                       // as mask: at add there is a global variable
+enum { InChain = 1, HasGlobals = 2 };       // of an object: what is remembered of it
+
+// A shape that offsets in machine code are made for. When that shape changes or is no more, it is NULL and stays so: then the
+// function has to be translated again. isChain: something was found in what the objects inherit from.
+typedef struct { JSShape *shape; uint64_t isChain; } JitShape;
+#define MOST_FIXED 60           // translations: later ones remember shapes only in slots, which can be filled again
 
 // A function that is inside another: `place` is the call it was; its slots are copies, from slotBase on.
 typedef struct { JSFunctionBytecode *function; uint32_t place, slotBase; } JitInside;      // function NULL: it is no more
@@ -97,9 +107,12 @@ typedef struct JitCode {
     JitSlot *slots;             // likewise; guesses has their numbers, one behind its own
     uint32_t slotCount, ownSlots;       // and behind its own those of functions that are inside
     JitInside *guards;                  // those functions
+    JitShape *shapes;
+    uint32_t shapeCount, hasDeadShape;
     uint32_t refreshes;
     uint32_t guardCount, readyCount;    // readyCount: of the calls in it that could be inside when it was translated
     uint8_t *ways, *misses;     // of each instruction
+    uint8_t *arrayClasses;      // of each variable: the class of the typed array it was the last time
     uint8_t *madeWays;          // the ways its machine code goes; `ways` may have learned more since
     int translations, stops;
     uint32_t entered, looks;
@@ -148,8 +161,10 @@ static void jitGiveBack(JSRuntime *rt, JitCode *jit)
     js_free_rt(rt, jit->guesses);
     js_free_rt(rt, jit->slots);
     js_free_rt(rt, jit->guards);
+    js_free_rt(rt, jit->shapes);
     js_free_rt(rt, jit->ways);
     js_free_rt(rt, jit->madeWays);
+    js_free_rt(rt, jit->arrayClasses);
     js_free_rt(rt, jit->misses);
     js_free_rt(rt, jit);
 }
@@ -190,18 +205,59 @@ static void jitForgetShape(JSRuntime *rt, JSShape *sh)
 {
     sh->jit_watched = 0;
     for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
+    {
         for (uint32_t index = 0; index < jit->slotCount; index++) if (jit->slots[index].shape == sh) jit->slots[index].shape = NULL;
+        for (uint32_t index = 0; index < jit->shapeCount; index++) if (jit->shapes[index].shape == sh) { jit->shapes[index].shape = NULL; jit->hasDeadShape = 1; }
+    }
+}
+
+// Whether objects of this shape inherit from p.
+static int inheritsFrom(const JSShape *shape, const JSObject *p)
+{
+    for (const JSObject *one = shape->proto; one; one = one->shape ? one->shape->proto : NULL) if (one == p) return 1;      // one without a shape is being freed
+    return 0;
 }
 
 static void jitObjectChanges(JSRuntime *rt, JSObject *p)
 {
+    if (rt->jit_only_made) return;
     if (p->jit_in_chain) {
+        int isInherited = p->jit_in_chain & InChain, isGlobal = p->jit_in_chain & HasGlobals;
         p->jit_in_chain = 0;
-        for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
-            for (uint32_t index = 0; index < jit->slotCount; index++) if (!jit->slots[index].mask) jit->slots[index].shape = NULL;
+        for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next) {
+            for (uint32_t index = 0; index < jit->slotCount; index++) {
+                JitSlot *slot = &jit->slots[index];
+                if (slot->shape && (slot->mask == GLOBAL_SLOT ? isGlobal : !slot->mask && isInherited && inheritsFrom(slot->shape, p))) slot->shape = NULL;
+            }
+            if (isInherited) for (uint32_t index = 0; index < jit->shapeCount; index++) {
+                JitShape *cell = &jit->shapes[index];
+                if (cell->isChain && cell->shape && inheritsFrom(cell->shape, p)) { cell->shape = NULL; jit->hasDeadShape = 1; }
+            }
+        }
     }
     // One that others have, too, stays as it is: the object gets another.
     if (p->shape->jit_watched && (!p->shape->is_hashed || JS_REF_COUNT(p->shape) == 1)) jitForgetShape(rt, p->shape);
+}
+
+// Where an object of this shape has a property itself.
+static int jitFindInShape(JSShape *shape, JSAtom atom, int isPut, JitSlot *slot)
+{
+    const JSShapeProperty *properties = get_shape_prop(shape);
+    for (int index = 0; index < shape->prop_count; index++) {
+        if (properties[index].atom != atom) continue;
+        if (properties[index].flags & JS_PROP_TMASK || (isPut && (properties[index].flags & JS_PROP_C_W_E) != JS_PROP_C_W_E)) return 0;
+        *slot = (JitSlot){ shape, ~(uintptr_t)0, sizeof(JSProperty) * (size_t)index };
+        return 1;
+    }
+    return 0;
+}
+
+// Whether something it was made for is no more. Then it is translated again, but not for each time.
+static int jitIsOutdated(JSFunctionBytecode *b, JitCode *jit)
+{
+    if (!jit->hasDeadShape) return 0;
+    if (!jit->isStale && ++jit->stops > jit->translations * jit->translations / 2) jitIsStale(b, jit);
+    return 1;
 }
 
 static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut, JitSlot *slot)    // whether it could
@@ -223,7 +279,7 @@ static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut,
             found = find_own_property(&property, holder, atom);
         } while (!found);
         if (found->flags & JS_PROP_TMASK) return 0;
-        for (JSObject *one = object; one != holder;) { one = one->shape->proto; one->jit_in_chain = 1; }
+        for (JSObject *one = object; one != holder;) { one = one->shape->proto; one->jit_in_chain |= InChain; }
         *slot = (JitSlot){ object->shape, 0, (uintptr_t)property };
     }
     object->shape->jit_watched = 1;
@@ -276,6 +332,10 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
             const JSObject *p = JS_VALUE_GET_OBJ(sp[object]);
             int class = p->class_id;
             if (class == (*way ? *way : JS_CLASS_ARRAY) && ++jit->misses[place] < 4) return;    // beyond its end: that happens
+            if (*way && class != *way && !jit->misses[place]) { // it was only thought to be that
+                jit->misses[place] = 1;
+                next = class == JS_CLASS_ARRAY ? 0 : class >= JS_CLASS_UINT8C_ARRAY && class <= JS_CLASS_FLOAT64_ARRAY ? (uint8_t)class : WayQuickJS;
+            }
             if (*way == 0 && class >= JS_CLASS_UINT8C_ARRAY && class <= JS_CLASS_FLOAT64_ARRAY && class < WayQuickJS) next = (uint8_t)class;
         }
     }
@@ -297,15 +357,26 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
     JSProperty *property;
     JitCode *jit = frame->b->jit;
     uint32_t number = (uint32_t)(pc - frame->b->byte_code_buf);
+    uint8_t *way = &jit->ways[number], *misses = &jit->misses[number];
     if (JS_VALUE_GET_TAG(object) == JS_TAG_OBJECT) {
-        if (!isGuess) isKept = jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, place);
-        else if (find_own_property(&property, JS_VALUE_GET_OBJ(object), get_u32(pc + 1))) *(uint32_t *)place = (uint32_t)(property - JS_VALUE_GET_OBJ(object)->prop);
+        if (!isGuess) {
+            JitSlot *slot = place;
+            const JSShape *before = slot->shape;
+            isKept = jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, slot);
+            if (isKept && before && before != slot->shape && (*way == WaySlot || *way == WayHeld)) {
+                // Another kind of object comes here now: it is made for that one, unless they take turns.
+                jit->hasDeadShape = 1;
+                if (++*misses >= 4) { *misses = 0; *way = WayLoose; }
+            }
+        } else if (find_own_property(&property, JS_VALUE_GET_OBJ(object), get_u32(pc + 1))) *(uint32_t *)place = (uint32_t)(property - JS_VALUE_GET_OBJ(object)->prop);
     }
     // Objects of many shapes, or something that cannot be remembered.
-    if (jit->misses[number] < 100 && ++jit->misses[number] == 100 && jit->translations <= MOST_TRANSLATIONS && jit->ways[number] < WayQuickJS) {
-        jit->misses[number] = 0;
-        jit->ways[number] = jit->ways[number] == WayGuess ? WayQuickJS : WayGuess;
-        jitIsStale(frame->b, jit);
+    if (!jitIsOutdated(frame->b, jit) && *misses < 100 && ++*misses == 100 && jit->translations <= MOST_TRANSLATIONS && *way < WayQuickJS) {
+        *misses = 0;
+        if (!isKept || ((JitSlot *)place)->mask) { // not for what it only inherits
+            *way = *way == WayGuess ? WayQuickJS : WayGuess;
+            jitIsStale(frame->b, jit);
+        }
     }
     int status = jitCases[opcode](frame, sp, pc, opcode);
     if (status || isKept || isGuess || opcode == OP_put_field || JS_VALUE_GET_TAG(sp[opcode == OP_get_field2 ? 0 : -1]) >= 0) return status;
@@ -323,8 +394,10 @@ static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitS
     JSShapeProperty *found = find_own_property(&property, declared, get_u32(pc + 1));
     if (!found) found = find_own_property(&property, others, get_u32(pc + 1));
     if (found && !(found->flags & JS_PROP_TMASK) && !JS_IsUninitialized(property->u.value)) {
-        *slot = (JitSlot){ others->shape, 0, (uintptr_t)property };
-        declared->jit_in_chain = others->jit_in_chain = others->shape->jit_watched = 1;
+        *slot = (JitSlot){ others->shape, GLOBAL_SLOT, (uintptr_t)property };
+        declared->jit_in_chain |= HasGlobals;
+        others->jit_in_chain |= HasGlobals;
+        others->shape->jit_watched = 1;
     }
     return jitCases[opcode](frame, sp, pc, opcode);
 }
@@ -504,6 +577,7 @@ static int jitRefresh(JitCode *jit, uint32_t place)
             if (!from->slots[number].shape || memcmp(slot, &from->slots[number], sizeof *slot) == 0) continue;
             *slot = from->slots[number];
             isNew = 1;
+            jit->hasDeadShape = 1;
         }
     }
     jit->refreshes += (uint32_t)isNew;
@@ -521,7 +595,8 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
     if (place & WAS_INLINE) { // and something was not as the function had learned: it learns more first, but not for ever
         JitCode *jit = frame->b->jit;
         place &= ~WAS_INLINE;
-        if (!jitRefresh(jit, place) && jit->misses[place] < 90 && ++jit->misses[place] % 30 == 0) { if (jit->misses[place] == 90) jit->ways[place] = WayQuickJS; jitIsStale(frame->b, jit); }
+        int isNew = jitRefresh(jit, place);
+        if (!jitIsOutdated(frame->b, jit) && !isNew && jit->misses[place] < 90 && ++jit->misses[place] % 30 == 0) { if (jit->misses[place] == 90) jit->ways[place] = WayQuickJS; jitIsStale(frame->b, jit); }
     }
     if (likely(JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(function);
@@ -593,6 +668,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     frame.sf = sf; frame.ctx = b->realm; frame.caller_ctx = caller_ctx; frame.rt = rt; frame.b = b; frame.function = p;
     frame.this_obj = this_obj; frame.new_target = new_target; frame.argc = argc; frame.flags = flags; frame.argv = argv;
     frame.isCalled = 0;
+    frame.isFilled = 1;
     int64_t reason = jitRun(jit, &frame, jit->entries[place]);
     if (reason == StoppedByGuess) jitLearn(jit, &frame);
     return (JitPlace){ (JSValue *)((uintptr_t)frame.sp | (reason == StoppedByException)), frame.pc };
