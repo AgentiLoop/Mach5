@@ -1,8 +1,9 @@
 // Arcade: plays the games of arcade boards from their chips. The boards are in X51/Arcade, the games
-// they know in /System/Arcade/Games. Chips are looked for in /System/Arcade and in /Home/Arcade,
-// in any folders and .zip archives there, whatever their names are.
+// they know in /System/Arcade/Games. Chips are looked for in /System/Arcade/Roms and in
+// /Home/Arcade, in any folders and .zip archives there, whatever their names are; the list shows the games under those.
 //   Arcade [GAME]                 the window, with the game if one is named
 //   Arcade -l                     says which games are complete, and which files belong to none
+//   Arcade -t                     the folders and archives with their games
 //   Arcade -c GAME PICTURES       plays without a window or anybody at it; the last picture's checksum and the time it took
 #include <errno.h>
 #include <fcntl.h>
@@ -15,10 +16,13 @@
 #include "Toolkit.h"
 
 #define SYSTEM_FOLDER "/System/Arcade"
+#define ROMS_FOLDER SYSTEM_FOLDER "/Roms"
 #define OWN_FOLDER "/Home/Arcade"
 #define ROW_HEIGHT 24
 #define LIST_WIDTH 330
 #define MARGIN 14
+#define INDENT 16
+#define LONGEST_OPEN_LIST 2048  // bytes of the setting that says which folders are open
 #define SWITCHES_TOP 216
 #define SHORTEST_HOLD 4         // pictures: how long a game sees a key that was only touched
 #define MOST_PICTURES_AT_ONCE 4 // when the time for more has passed, they are left out
@@ -29,7 +33,11 @@ enum { KeyA = 0x04, KeyC = 0x06, KeyD = 0x07, KeyP = 0x13, KeyQ = 0x14, KeyR = 0
 static Collection collection;
 static Game **shownGames;       // those that are complete, by title
 static int shownCount, unknownCount;
-static int chosenRow, topRow;   // the row after the games stands for the files nobody knows
+typedef enum { RowPlace, RowGame, RowUnknown } RowKind;     // RowUnknown: the files nobody knows, last
+typedef struct { RowKind kind; int depth, place; Game *game; } Row;     // place: of a game, the one it is listed under
+static Row *rows;               // what is to be seen of the tree
+static int rowCount, rowCapacity, chosenRow, topRow;
+static uint8_t *openPlaces;     // for each place whether what is in it is shown
 static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;     // of each of them
 static MenuItem *screenItem, *startItem, *pauseItem, *soundItem, *listItem, *resetItem, *coinItem;
@@ -52,7 +60,7 @@ static int compareGames(const void *left, const void *right) {
 static void findGames(void) {
     readGames(&collection, SYSTEM_FOLDER "/Games");
     readGames(&collection, OWN_FOLDER "/Games");
-    findFiles(&collection, SYSTEM_FOLDER);
+    findFiles(&collection, ROMS_FOLDER);
     findFiles(&collection, OWN_FOLDER);
     matchFiles(&collection);
     shownGames = calloc((size_t)collection.gameCount + 1, sizeof *shownGames);
@@ -60,6 +68,93 @@ static void findGames(void) {
     if (shownGames) qsort(shownGames, (size_t)shownCount, sizeof *shownGames, compareGames);
     for (int number = 0; number < collection.fileCount; number++) if (!collection.files[number].isKnown) unknownCount++;
 }
+
+// MARK: The tree of folders and archives
+
+static void addRow(Row row) {
+    if (rowCount == rowCapacity) {
+        Row *grown = realloc(rows, (size_t)(rowCapacity + 64) * sizeof *rows);
+        if (!grown) return;
+        rows = grown;
+        rowCapacity += 64;
+    }
+    rows[rowCount++] = row;
+}
+
+static int isWithin(int place, int around) { while (place >= 0 && place != around) place = collection.places[place].parent; return place >= 0; }
+
+// Those with games or files, not the folders that are only parts of another one's games.
+static int isInTree(int place) {
+    if (collection.places[place].parent < 0) return 0;
+    for (int other = 0; other < collection.placeCount; other++) if (collection.places[other].isSet && isWithin(other, place)) return 1;
+    return 0;
+}
+
+static int comparePlaces(const void *left, const void *right) {
+    const Place *first = &collection.places[*(const int *)left], *second = &collection.places[*(const int *)right];
+    int order = strcasecmp(first->name, second->name);
+    return order ? order : strcmp(first->path, second->path);
+}
+
+static void addPlaces(const int *parents, int parentCount, int depth, int showsAll) {
+    int *inner = malloc((size_t)collection.placeCount * sizeof *inner + 1), count = 0;
+    if (!inner) return;
+    for (int place = 0; place < collection.placeCount; place++) for (int number = 0; number < parentCount; number++) {
+        if (collection.places[place].parent == parents[number] && isInTree(place)) inner[count++] = place;
+    }
+    if (count) qsort(inner, (size_t)count, sizeof *inner, comparePlaces);
+    for (int number = 0; number < count; number++) {
+        addRow((Row){ RowPlace, depth, inner[number], NULL });
+        if (showsAll || openPlaces[inner[number]]) addPlaces(&inner[number], 1, depth + 1, showsAll);
+    }
+    free(inner);
+    for (int number = 0; number < collection.listedCount; number++) for (int parent = 0; parent < parentCount; parent++) {
+        if (collection.listed[number].place == parents[parent]) addRow((Row){ RowGame, depth, parents[parent], collection.listed[number].game });
+    }
+}
+
+// What is in the two folders where chips are looked for stands side by side.
+static void makeRows(int showsAll) {
+    int roots[2], count = 0;
+    rowCount = 0;
+    for (int place = 0; place < collection.placeCount && count < 2; place++) if (collection.places[place].parent < 0) roots[count++] = place;
+    addPlaces(roots, count, 0, showsAll);
+    if (unknownCount) addRow((Row){ RowUnknown, 0, -1, NULL });
+}
+
+static void saveOpenPlaces(void) {
+    char text[LONGEST_OPEN_LIST] = "";
+    for (int place = 0; place < collection.placeCount; place++) {
+        const char *path = collection.places[place].path;
+        if (!openPlaces[place] || strlen(text) + strlen(path) + 2 > sizeof text) continue;
+        strlcat(text, path, sizeof text);
+        strlcat(text, "\n", sizeof text);
+    }
+    saveSetting("Arcade", "Open", text);
+}
+
+// As they were the last time. At first one that is alone is open, as nobody would want it closed.
+static void loadOpenPlaces(void) {
+    static char text[LONGEST_OPEN_LIST];
+    openPlaces = calloc((size_t)collection.placeCount + 1, 1);
+    if (!openPlaces) { fprintf(stderr, "Arcade: out of memory\n"); exit(1); }
+    if (loadSetting("Arcade", "Open", text, sizeof text) >= 0) {
+        for (char *line = text, *end; (end = strchr(line, '\n')); line = end + 1) {
+            *end = 0;
+            for (int place = 0; place < collection.placeCount; place++) if (strcmp(collection.places[place].path, line) == 0) openPlaces[place] = 1;
+        }
+    }
+    makeRows(0);
+    if (!text[0] && rowCount == 1 + (unknownCount > 0) && rows[0].kind == RowPlace) { openPlaces[rows[0].place] = 1; makeRows(0); }
+}
+
+static void openPlace(int row, int opens) {
+    openPlaces[rows[row].place] = (uint8_t)opens;
+    saveOpenPlaces();
+    makeRows(0);
+}
+
+static Game *chosenGame(void) { return chosenRow < rowCount && rows[chosenRow].kind == RowGame ? rows[chosenRow].game : NULL; }
 
 // A game's switches are kept as a digit for each.
 static void loadSwitches(Game *one) {
@@ -87,7 +182,7 @@ static void showItems(void) {
     pauseItem->isChecked = isPaused;
     screenItem->isChecked = window != home;
     redrawMenu(pauseItem->menu);
-    playButton->page = board || chosenRow >= shownCount;    // of a page that is never shown
+    playButton->page = board || !chosenGame();      // of a page that is never shown
     isNewScene = 1;
     redrawWindow(window);
 }
@@ -242,15 +337,14 @@ static void drawGame(Window *shown) {
 // MARK: The list
 
 static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
-static int rowCount(void) { return shownCount + (unknownCount > 0); }
 
 static void chooseRow(int row) {
-    int last = rowCount() - 1;
+    int last = rowCount - 1;
     chosenRow = row > last ? last : row;
     if (chosenRow < 0) chosenRow = 0;
     if (chosenRow < topRow) topRow = chosenRow;
     if (chosenRow >= topRow + visibleRows()) topRow = chosenRow - visibleRows() + 1;
-    playButton->page = chosenRow >= shownCount;
+    playButton->page = !chosenGame();
     redrawWindow(window);
 }
 
@@ -284,8 +378,74 @@ static void drawUnknownFiles(const Surface *surface, int left) {
     for (int number = 0; number < collection.fileCount && top < window->height - 20; number++) {
         char line[256];
         if (collection.files[number].isKnown) continue;
-        snprintf(line, sizeof line, "%08x  %s, %u bytes", (unsigned)collection.files[number].checksum, collection.files[number].name, (unsigned)collection.files[number].size);
+        snprintf(line, sizeof line, "%08x  %s, %u bytes", (unsigned)collection.files[number].packing.checksum, collection.files[number].name, (unsigned)collection.files[number].packing.size);
         top = detail(surface, left, top, line, COLOR_INK);
+    }
+}
+
+// A folder with its tab, or a parcel with a zipper.
+static void drawPlaceSign(const Surface *surface, int left, int top, int isArchive) {
+    if (!isArchive) {
+        fill(surface, left, top, 7, 5, 0xFFF2B95A)->cornerRadius = 1;
+        fill(surface, left, top + 2, 15, 10, 0xFF7CC3E6)->cornerRadius = 2;
+        return;
+    }
+    fill(surface, left + 1, top, 13, 12, 0xFFF2B95A)->cornerRadius = 2;
+    for (int tooth = 0; tooth < 4; tooth++) fill(surface, left + 6 + tooth % 2 * 2, top + 1 + tooth * 2, 2, 2, 0xFF6B4A12);
+    fill(surface, left + 6, top + 9, 4, 2, 0xFF6B4A12);
+}
+
+static void drawRow(const Surface *surface, int row, int top) {
+    const Row *one = &rows[row];
+    int isChosen = row == chosenRow, left = MARGIN + one->depth * INDENT, right = LIST_WIDTH - MARGIN, textTop = top + (ROW_HEIGHT - smallFont.cellHeight) / 2;
+    uint32_t ink = isChosen ? 0xFFFFFFFF : one->kind == RowUnknown ? COLOR_INK_QUIET : COLOR_INK;
+    char line[32];
+    if (isChosen) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
+    if (one->kind == RowPlace) {
+        const Place *place = &collection.places[one->place];
+        double middle = top + ROW_HEIGHT / 2.0;
+        uint32_t quiet = isChosen ? 0xFFFFFFFF : COLOR_INK_QUIET;
+        if (openPlaces[one->place]) { drawLine(surface, left, middle - 2, left + 4, middle + 2, 1.6, quiet); drawLine(surface, left + 4, middle + 2, left + 8, middle - 2, 1.6, quiet); }
+        else { drawLine(surface, left + 2, middle - 4, left + 6, middle, 1.6, quiet); drawLine(surface, left + 6, middle, left + 2, middle + 4, 1.6, quiet); }
+        drawPlaceSign(surface, left + 14, top + 6, place->isArchive);
+        snprintf(line, sizeof line, "%d", place->gameCount);
+        right -= textWidth(&smallFont, line);
+        drawText(&smallFont, surface, right, textTop, line, quiet);
+        left += 34;
+        right -= 8;
+        drawText(&smallFont, surface, left, textTop, fittedText(&smallFont, place->name, right - left), ink);
+        return;
+    }
+    if (one->kind == RowUnknown) snprintf(line, sizeof line, "%d files of no known game", unknownCount);
+    drawText(&smallFont, surface, left, textTop, fittedText(&smallFont, one->kind == RowGame ? one->game->title : line, right - left), ink);
+}
+
+// What is in a folder or an archive, and if that is no whole game, what comes closest to one.
+static void drawPlace(const Surface *surface, int left, int number) {
+    const Place *place = &collection.places[number];
+    int right = window->width - MARGIN;
+    char line[256];
+    setClip((Rectangle){ left, 0, right - left, 52 });
+    paragraph(&boldFont, surface, left, MARGIN, right, place->name, COLOR_INK);
+    clearClip();
+    int top = detail(surface, left, 58, place->isArchive ? "Zip archive" : "Folder", COLOR_INK_QUIET);
+    snprintf(line, sizeof line, place->gameCount == 1 ? "1 game" : "%d games", place->gameCount);
+    top = detail(surface, left, top, line, COLOR_INK) + 8;
+    if (place->isDamaged) top = paragraph(&smallFont, surface, left, top, right, "Not all of it can be read: it is damaged, needs a password, is larger than 32 MB or is packed in a way Arcade does not know.", COLOR_ACCENT_WARM) + 8;
+    if (place->gameCount) { detail(surface, left, top, openPlaces[number] ? "Return closes it" : "Return shows them", COLOR_INK_QUIET); return; }
+    const Game *closest = NULL;
+    int most = 0;
+    for (int other = 0; other < collection.gameCount; other++) {
+        int count = collection.games[other].missingCount ? countChips(&collection, &collection.games[other], number) : 0;
+        if (count > most) { most = count; closest = &collection.games[other]; }
+    }
+    if (!closest) return;
+    snprintf(line, sizeof line, "Closest to a game: %s. Still missing:", closest->title);
+    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK) + 4;
+    for (int index = 0; index < closest->chipCount && top < window->height - 20; index++) {
+        if (closest->chips[index].source >= 0) continue;
+        snprintf(line, sizeof line, "%08x  %s", (unsigned)closest->chips[index].checksum, closest->chips[index].name);
+        top = detail(surface, left, top, line, COLOR_INK_QUIET);
     }
 }
 
@@ -294,7 +454,7 @@ static void drawList(Window *shown) {
     int left = LIST_WIDTH + MARGIN;
     char line[256];
     fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
-    if (!rowCount()) {
+    if (!rowCount) {
         int top = paragraph(&boldFont, surface, MARGIN, MARGIN, shown->width - MARGIN, "There are no games yet", COLOR_INK) + 8;
         top = paragraph(&smallFont, surface, MARGIN, top, shown->width - MARGIN, "Put the files from their chips, or .zip archives of them, into " OWN_FOLDER " and choose Look Again. They are known by what is in them, not by their names.", COLOR_INK_QUIET) + 8;
         if (collection.complaint[0]) paragraph(&smallFont, surface, MARGIN, top, shown->width - MARGIN, collection.complaint, COLOR_ACCENT_WARM);
@@ -302,14 +462,10 @@ static void drawList(Window *shown) {
     }
     fill(surface, 0, 0, LIST_WIDTH, shown->height, 0xFF131B27);
     fill(surface, LIST_WIDTH, 0, 1, shown->height, COLOR_EDGE);
-    for (int row = topRow; row < rowCount() && row < topRow + visibleRows(); row++) {
-        int top = MARGIN + (row - topRow) * ROW_HEIGHT, isChosen = row == chosenRow;
-        if (isChosen) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
-        if (row < shownCount) strlcpy(line, shownGames[row]->title, sizeof line); else snprintf(line, sizeof line, "%d files of no known game", unknownCount);
-        drawText(&smallFont, surface, MARGIN, top + (ROW_HEIGHT - smallFont.cellHeight) / 2, fittedText(&smallFont, line, LIST_WIDTH - 2 * MARGIN), isChosen ? 0xFFFFFFFF : row < shownCount ? COLOR_INK : COLOR_INK_QUIET);
-    }
-    if (chosenRow >= shownCount) { drawUnknownFiles(surface, left); return; }
-    const Game *one = shownGames[chosenRow];
+    for (int row = topRow; row < rowCount && row < topRow + visibleRows(); row++) drawRow(surface, row, MARGIN + (row - topRow) * ROW_HEIGHT);
+    if (rows[chosenRow].kind == RowUnknown) { drawUnknownFiles(surface, left); return; }
+    if (rows[chosenRow].kind == RowPlace) { drawPlace(surface, left, rows[chosenRow].place); return; }
+    const Game *one = rows[chosenRow].game;
     setClip((Rectangle){ left, 0, shown->width - left - MARGIN, 52 });
     paragraph(&boldFont, surface, left, MARGIN, shown->width - MARGIN, one->title, COLOR_INK);
     clearClip();
@@ -343,7 +499,19 @@ static void draw(Window *shown) {
 
 // MARK: What hands do
 
-static void play(Window *shown, Button *button) { if (chosenRow < shownCount) playGame(shownGames[chosenRow]); }
+static void play(Window *shown, Button *button) { if (chosenGame()) playGame(chosenGame()); }
+
+static void toggleRow(int row) { openPlace(row, !openPlaces[rows[row].place]); chooseRow(row); }
+
+// Right opens a folder, or goes into one that is open; Left closes it, or goes to the one around.
+static void goAcross(int isRight) {
+    if (chosenRow >= rowCount) return;
+    const Row *one = &rows[chosenRow];
+    int isOpen = one->kind == RowPlace && openPlaces[one->place];
+    if (one->kind == RowPlace && isOpen != isRight) toggleRow(chosenRow);
+    else if (isRight) { if (isOpen && chosenRow + 1 < rowCount && rows[chosenRow + 1].depth > one->depth) chooseRow(chosenRow + 1); }
+    else for (int row = chosenRow; row >= 0; row--) if (rows[row].kind == RowPlace && rows[row].depth < one->depth) { chooseRow(row); break; }
+}
 
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (modifiers & X51_MODIFIER_COMMAND || shown != window) return;
@@ -352,10 +520,12 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
         int typed = usage >= KeyA && usage <= KeyZ ? (int)('a' + usage - KeyA) : 0;
         if (usage == KeyUp) chooseRow(chosenRow - 1);
         else if (usage == KeyDown) chooseRow(chosenRow + 1);
-        else if (usage == KeyReturn) play(shown, playButton);
-        for (int step = 1; typed && step <= shownCount; step++) {
-            int row = (chosenRow + step) % shownCount;
-            if ((shownGames[row]->title[0] | 32) == typed) { chooseRow(row); break; }
+        else if (usage == KeyRight || usage == KeyLeft) goAcross(usage == KeyRight);
+        else if (usage == KeyReturn) { if (chosenRow < rowCount && rows[chosenRow].kind == RowPlace) toggleRow(chosenRow); else play(shown, playButton); }
+        for (int step = 1; typed && step <= rowCount; step++) {
+            int row = (chosenRow + step) % rowCount;
+            const char *name = rows[row].kind == RowGame ? rows[row].game->title : rows[row].kind == RowPlace ? collection.places[rows[row].place].name : "";
+            if ((name[0] | 32) == typed) { chooseRow(row); break; }
         }
         return;
     }
@@ -375,17 +545,19 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     if (kind != WindowButtonDown || button || board) return;
     int row = topRow + (y - MARGIN) / ROW_HEIGHT;
     if (x < LIST_WIDTH) {
-        if (y < MARGIN || row >= rowCount() || row >= topRow + visibleRows()) return;
+        if (y < MARGIN || row >= rowCount || row >= topRow + visibleRows()) return;
         uint32_t time = x51Milliseconds();
         int isSecond = row == lastRow && time - lastClick < 400;
         lastRow = row; lastClick = time;
+        int isPlace = rows[row].kind == RowPlace, arrow = MARGIN + rows[row].depth * INDENT;
+        if (isPlace && (isSecond || (x >= arrow - 4 && x < arrow + 14))) { lastRow = -1; toggleRow(row); return; }
         chooseRow(row);
         if (isSecond) play(shown, playButton);
         return;
     }
     int number = (y - SWITCHES_TOP) / ROW_HEIGHT;
-    if (y < SWITCHES_TOP || y > shown->height - 56 || chosenRow >= shownCount || number >= shownGames[chosenRow]->controls->switchCount) return;
-    Game *one = shownGames[chosenRow];
+    if (y < SWITCHES_TOP || y > shown->height - 56 || !chosenGame() || number >= chosenGame()->controls->switchCount) return;
+    Game *one = chosenGame();
     if (!one->controls->switches[number].settingCount) return;
     one->chosen[number] = (one->chosen[number] + 1) % one->controls->switches[number].settingCount;
     saveSwitches(one);
@@ -393,7 +565,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
 }
 
 static void scroll(Window *shown, int lines) {
-    int last = rowCount() - visibleRows();
+    int last = rowCount - visibleRows();
     if (board) return;
     topRow += lines;
     if (topRow > last) topRow = last;
@@ -436,10 +608,22 @@ static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); 
 
 static int listGames(void) {
     for (int number = 0; number < shownCount; number++) printf("%-12s %-10s %s\n", shownGames[number]->name, shownGames[number]->kind->name, shownGames[number]->title);
-    for (int number = 0; number < collection.fileCount; number++) if (!collection.files[number].isKnown) printf("unknown %08x %s %s\n", (unsigned)collection.files[number].checksum, collection.files[number].path, collection.files[number].name);
+    for (int number = 0; number < collection.fileCount; number++) if (!collection.files[number].isKnown) printf("unknown %08x %s/%s\n", (unsigned)collection.files[number].packing.checksum, collection.places[collection.files[number].place].path, collection.files[number].name);
     printf("%d games of %d are complete, %d files belong to none\n", shownCount, collection.gameCount, unknownCount);
     if (collection.complaint[0]) printf("%s\n", collection.complaint);
     return collection.complaint[0] != 0;
+}
+
+static int listTree(void) {
+    makeRows(1);
+    for (int row = 0; row < rowCount; row++) {
+        const Row *one = &rows[row];
+        printf("%*s", one->depth * 4, "");
+        if (one->kind == RowUnknown) printf("%d files of no known game\n", unknownCount);
+        else if (one->kind == RowGame) printf("%s\n", one->game->title);
+        else printf("[%s] %d%s\n", collection.places[one->place].name, collection.places[one->place].gameCount, collection.places[one->place].isDamaged ? ", not all of it can be read" : "");
+    }
+    return 0;
 }
 
 static int checkGame(const char *name, int pictures) {
@@ -474,11 +658,13 @@ static Button *prepareWindow(Window *made) {
 int main(int count, char **arguments) {
     findGames();
     if (count == 2 && strcmp(arguments[1], "-l") == 0) return listGames();
+    if (count == 2 && strcmp(arguments[1], "-t") == 0) return listTree();
     if (count == 4 && strcmp(arguments[1], "-c") == 0) return checkGame(arguments[2], atoi(arguments[3]));
     startApplication("Arcade");
     loadSystemSettings();
     mkdir(OWN_FOLDER, 0755);
     for (int number = 0; number < shownCount; number++) loadSwitches(shownGames[number]);
+    loadOpenPlaces();
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     home = window = createWindow("Arcade", 640, 600, WindowStyleResizable | WindowStyleFillsItself);
     home->smallestWidth = 560;
@@ -504,7 +690,13 @@ int main(int count, char **arguments) {
     Game *wanted = count == 2 ? findGame(&collection, arguments[1]) : NULL;
     showItems();
     if (wanted && !wanted->missingCount) {
-        for (int row = 0; row < shownCount; row++) if (shownGames[row] == wanted) chooseRow(row);
+        for (int number = 0; number < collection.listedCount; number++) {
+            if (collection.listed[number].game != wanted) continue;
+            for (int place = collection.listed[number].place; place >= 0; place = collection.places[place].parent) openPlaces[place] = 1;
+            break;
+        }
+        makeRows(0);
+        for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
         playGame(wanted);
     }
     runApplication();

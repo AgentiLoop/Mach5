@@ -127,22 +127,43 @@ typedef struct Game {
     int *chosen;                    // for each switch the number of its setting
 } Game;
 
-typedef struct { char *path, *name; uint32_t checksum, size, packedSize, offset; uint8_t method, isKnown; } FoundFile;  // in an archive: where in it
+// Where bytes lie in an archive, and how they are packed; all 0 for a file of its own.
+typedef struct { uint32_t offset, packedSize, size, checksum; uint8_t method; } Packing;
+
+// A folder or an archive, which may be in another archive.
+typedef struct {
+    char *name, *path;              // the path goes on into archives: /Home/Arcade/all.zip/pacman.zip
+    int parent;                     // its number among the places, or -1: one that findFiles was given
+    Packing packing;                // in the archive it is in
+    uint8_t isArchive, isDamaged;   // isDamaged: not all of it can be read
+    uint8_t hasChips;               // of known games, not counting those of places within it
+    uint8_t isSet;                  // games are listed under it. A folder with chips takes what is in the folders within
+                                    // it for its own, and an archive all that is in it, as games share chips
+    uint8_t hasWholeGame;           // all chips of at least one
+    int gameCount;                  // listed under it and under all within it
+} Place;
+typedef struct { char *name; int place; Packing packing; uint8_t isKnown; } FoundFile;
+typedef struct { Game *game; int place; } Listed;
 
 typedef struct Collection {
-    int gameCount, controlsCount, fileCount;
+    int gameCount, controlsCount, fileCount, placeCount, listedCount;
     Game *games;
     Controls **controls;
     FoundFile *files;
+    Place *places;
+    Listed *listed;                 // the complete games and the sets they are in, by title
     char complaint[160];            // the first thing that was wrong with a file of games, or empty
 } Collection;
 
 // Adds the games a text file describes; without the file, none.
 void readGames(Collection *collection, const char *path);
-// Adds every file in a folder and those within it, and what is in .zip archives there.
+// Adds every file in a folder and those within it, and what is in .zip archives there and in archives in those.
 void findFiles(Collection *collection, const char *folder);
 // Finds out for every game which files are its chips. They are known by what is in them, not by their names.
+// Then lists the complete games under the sets that they are from.
 void matchFiles(Collection *collection);
+// How many of a game's chips a set has.
+int countChips(const Collection *collection, const Game *game, int set);
 Game *findGame(Collection *collection, const char *name);
 // Puts the chips in and switches it on. NULL: no memory, or a file cannot be read any more.
 Board *openBoard(const Collection *collection, const Game *game);

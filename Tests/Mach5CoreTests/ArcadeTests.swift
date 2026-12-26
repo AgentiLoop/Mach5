@@ -41,12 +41,26 @@ final class ArcadeTests: DesktopTestCase {
         }
         try Data("nobody's".utf8).write(to: folder.appendingPathComponent("a9"))
         try Data(text.utf8).write(to: games.appendingPathComponent("Games"))
+        try pack(["a0", "a1", "a2", "a3", "a9"], into: games.appendingPathComponent("some.zip"))
+    }
+
+    /// Files and folders in `folder`, by their names there.
+    private func pack(_ names: [String], into archive: URL, _ options: [String] = []) throws {
         let zip = Process()
         zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        zip.arguments = ["-q", "-j", games.appendingPathComponent("some.zip").path] + ["a0", "a1", "a2", "a3", "a9"].map { folder.appendingPathComponent($0).path }
+        zip.currentDirectoryURL = folder
+        zip.arguments = ["-q", "-r"] + options + [archive.path] + names
         try zip.run()
         zip.waitUntilExit()
         XCTAssertEqual(zip.terminationStatus, 0)
+    }
+
+    /// Each complete game with the folder or archive that it is listed under.
+    private func listed(_ collection: UnsafeMutablePointer<Collection>) -> [String] {
+        (0..<Int(collection.pointee.listedCount)).map { number in
+            let one = collection.pointee.listed[number], root = String(cString: collection.pointee.places[0].path) + "/"
+            return String(cString: collection.pointee.places[Int(one.place)].path).replacingOccurrences(of: root, with: "") + ": " + String(cString: one.game.pointee.title)
+        }.sorted()
     }
 
     private func readCollection(games: URL, files: URL) -> UnsafeMutablePointer<Collection> {
@@ -88,6 +102,7 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(complaint(collection), "")
         XCTAssertEqual(collection.pointee.fileCount, 5)
         XCTAssertEqual((0..<5).filter { collection.pointee.files[$0].isKnown == 0 }.map { String(cString: collection.pointee.files[$0].name) }, ["a9"])
+        XCTAssertEqual(listed(collection), ["some.zip: Lamp"])
         let game = try XCTUnwrap(findGame(collection, "lamp"))
         XCTAssertEqual(game.pointee.missingCount, 0)
         let board = try XCTUnwrap(openBoard(collection, game))
@@ -107,6 +122,81 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(color(holding: 0), 0xFF0000FF)
         XCTAssertEqual(board.pointee.ports.2, 0xFE, "a switch did not turn")
         XCTAssertEqual(board.pointee.soundCount, 364, accuracy: 1)
+    }
+
+    /// Folders with archives, archives in archives, folders in archives, a game's folder with others in it, and archives nobody can read.
+    func testGamesAreListedUnderTheirFoldersAndArchives() throws {
+        try makeLamp(in: folder)
+        let manager = FileManager.default, chips = ["a0", "a1", "a2", "a3"], games = folder.appendingPathComponent("Arcade/Games"), shelf = folder.appendingPathComponent("Shelf")
+        for name in ["Shelf/Boards", "Shelf/Loose/part", "Shelf/Group/Inner", "Shelf/Empty", "in", "deep"] { try manager.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true) }
+        for (name, place) in zip(chips, ["Loose", "Loose", "Loose/part", "Loose/part"]) { try manager.copyItem(at: folder.appendingPathComponent(name), to: shelf.appendingPathComponent("\(place)/\(name)")) }
+        for name in chips { try manager.copyItem(at: folder.appendingPathComponent(name), to: shelf.appendingPathComponent("Group/Inner/\(name)")); try manager.copyItem(at: folder.appendingPathComponent(name), to: folder.appendingPathComponent("in/\(name)")) }
+        try pack(chips, into: shelf.appendingPathComponent("Boards/lamp.zip"))
+        try pack(["in", "a9"], into: shelf.appendingPathComponent("folders.ZIP"))
+        try pack(chips, into: folder.appendingPathComponent("deep/lamp.zip"), ["-0"])
+        try pack(["deep"], into: shelf.appendingPathComponent("outer.zip"))
+        try pack(["a0", "a1"], into: shelf.appendingPathComponent("half.zip"))
+        try pack(chips, into: shelf.appendingPathComponent("secret.zip"), ["-P", "word"])
+        try Data("this is no archive, though it says so".utf8).write(to: shelf.appendingPathComponent("broken.zip"))
+        let collection = readCollection(games: games, files: shelf)
+        XCTAssertEqual(listed(collection), ["Boards/lamp.zip: Lamp", "Group/Inner: Lamp", "Loose: Lamp", "folders.ZIP: Lamp", "outer.zip: Lamp"])
+        let places = (0..<Int(collection.pointee.placeCount)).map { collection.pointee.places[$0] }
+        XCTAssertEqual(Set(places.filter { $0.isDamaged != 0 }.map { String(cString: $0.name) }), ["broken.zip", "secret.zip"])
+        XCTAssertEqual(places.first { String(cString: $0.name) == "Group" }?.gameCount, 1)
+        XCTAssertEqual(places[0].gameCount, 5)
+        let half = try XCTUnwrap(places.firstIndex { String(cString: $0.name) == "half.zip" })
+        XCTAssertEqual(countChips(collection, findGame(collection, "lamp"), Int32(half)), 2)
+        // From each alone it can be played: what is in the archives is really read.
+        for name in ["Boards", "Loose", "Group", "folders.ZIP", "outer.zip"] {
+            let alone = folder.appendingPathComponent("alone-\(name)")
+            try manager.createDirectory(at: alone, withIntermediateDirectories: true)
+            try manager.moveItem(at: shelf.appendingPathComponent(name), to: alone.appendingPathComponent(name))
+            let one = readCollection(games: games, files: alone), board = try XCTUnwrap(openBoard(one, findGame(one, "lamp")), name)
+            for _ in 0..<3 { board.pointee.soundCount = 0; board.pointee.kind.pointee.runPicture(board) }
+            XCTAssertEqual(board.pointee.picture[0], 0xFF0000FF, name)
+            closeBoard(board)
+        }
+    }
+
+    /// Two games that share all but one chip, in archives of their own as MAME has them: whole ones, and one with only what is new.
+    func testAGameIsListedUnderTheArchiveWithItsOwnChips() throws {
+        try makeLamp(in: folder)
+        let games = folder.appendingPathComponent("Arcade/Games"), shelf = folder.appendingPathComponent("Shelf"), wave = [UInt8](repeating: 0, count: 64) + [UInt8](repeating: 15, count: 192)
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try Data(wave).write(to: folder.appendingPathComponent("b3"))
+        var text = try String(contentsOf: games, encoding: .utf8)
+        let lamp = text.components(separatedBy: "\n").filter { $0.hasPrefix("chip") && !$0.hasPrefix("chip sound") }
+        text += "game torch 2026 pacman 90 none lamp Torch\n" + (lamp + ["chip sound 0 100 \(String(checksumOf(0, wave, wave.count), radix: 16)) torch.3"]).joined(separator: "\n") + "\n"
+        try Data(text.utf8).write(to: games)
+        try pack(["a0", "a1", "a2", "a3"], into: shelf.appendingPathComponent("lamp.zip"))
+        try pack(["b3"], into: shelf.appendingPathComponent("torch.zip"))
+        XCTAssertEqual(listed(readCollection(games: games, files: shelf)), ["lamp.zip: Lamp", "torch.zip: Torch"])
+        try pack(["a0", "a1", "a2", "a3", "b3"], into: shelf.appendingPathComponent("all.zip"))
+        XCTAssertEqual(listed(readCollection(games: games, files: shelf)), ["all.zip: Lamp", "all.zip: Torch", "lamp.zip: Lamp", "torch.zip: Torch"])
+    }
+
+    /// An archive that is cut off or has wrong bytes in it gives no wrong game, and nothing is read beyond its end.
+    func testDamagedArchivesGiveNoWrongGames() throws {
+        try makeLamp(in: folder)
+        let games = folder.appendingPathComponent("Arcade/Games"), shelf = folder.appendingPathComponent("Shelf"), file = shelf.appendingPathComponent("some.zip")
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try pack(["Arcade/some.zip", "a0"], into: folder.appendingPathComponent("nested.zip"), ["-0"])
+        var number: UInt32 = 2463534242
+        func random(_ limit: Int) -> Int { number ^= number << 13; number ^= number >> 17; number ^= number << 5; return Int(number) % limit }
+        for name in ["Arcade/some.zip", "nested.zip"] {
+            let whole = [UInt8](try Data(contentsOf: folder.appendingPathComponent(name)))
+            for _ in 0..<300 {
+                var bytes = random(3) == 0 ? Array(whole.prefix(random(whole.count) + 1)) : whole
+                for _ in 0..<random(6) { bytes[random(4) == 0 ? random(bytes.count) : max(0, bytes.count - 1 - random(min(500, bytes.count)))] = UInt8(random(256)) }
+                try Data(bytes).write(to: file)
+                let collection = readCollection(games: games, files: shelf), game = try XCTUnwrap(findGame(collection, "lamp"))
+                guard game.pointee.missingCount == 0, let board = openBoard(collection, game) else { continue }
+                board.pointee.kind.pointee.runPicture(board)
+                board.pointee.kind.pointee.runPicture(board)
+                XCTAssertEqual(board.pointee.picture[0], 0xFF0000FF)
+                closeBoard(board)
+            }
+        }
     }
 
     func testMistakesInAFileOfGamesAreNamed() throws {
@@ -168,11 +258,23 @@ final class ArcadeTests: DesktopTestCase {
         try click(Self.dockSlots[8], computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Arcade")
-        while try title(inFront: computer) != "Lamp" {     // among those of Roms, if there are any: L goes to the next with that letter
-            try press(0x0F, computer)
-            try press(0x28, computer)
-            if try title(inFront: computer) != "Lamp" { return XCTFail("L and Return did not start Lamp") }
-        }
+        // It is in some.zip, beside what is in Roms if there is anything: S goes to the next with that letter, Right
+        // opens it if it is not open. Left twice closes it, and Return opens it again.
+        let list = try self.window("Arcade", computer)
+        func rowsInSight() -> [UInt8] { let shown = picture(computer); return (list.y + 40..<list.y + 400).flatMap { shown[($0 * 1280 + list.x + 20) * 4 ..< ($0 * 1280 + list.x + 300) * 4] } }
+        try press(0x16, computer)
+        try press(0x4F, computer)
+        try press(0x0F, computer)
+        let opened = rowsInSight()
+        try press(0x50, computer)
+        try press(0x50, computer)
+        XCTAssertNotEqual(rowsInSight(), opened)
+        try press(0x28, computer)
+        try press(0x0F, computer)
+        XCTAssertEqual(rowsInSight(), opened)
+        try press(0x28, computer)
+        XCTAssertEqual(try title(inFront: computer), "Lamp", "L and Return did not start it")
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Arcade Open", computer).contains("/Home/Arcade/some.zip"))
         let window = try window("Lamp", computer)
         func color() -> [UInt8] {       // alpha, red, green, blue
             let start = ((window.y + 32 + (window.height - 32) / 2) * 1280 + window.x + window.width / 2) * 4

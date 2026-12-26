@@ -9,6 +9,7 @@
 #define LARGEST_ARCHIVE (32 * 1024 * 1024)
 #define LONGEST_LINE 512
 #define DEEPEST_FOLDER 8
+#define DEEPEST_ARCHIVE 3       // archives in archives
 
 const BoardKind *const boardKinds[] = { &pacManKind, &pacManLargeKind, &piranhaKind, &galaxianKind, &crazyMazeyKind, &worldCupKind };
 const int boardKindCount = sizeof boardKinds / sizeof boardKinds[0];
@@ -311,57 +312,180 @@ static uint8_t *readWhole(const char *path, size_t limit, size_t *size) {
 
 static uint32_t littleNumber(const uint8_t *bytes, int count) { uint32_t number = 0; while (count--) number = number << 8 | bytes[count]; return number; }
 
-static void addFile(Collection *collection, const char *path, const char *name, int nameLength, FoundFile found) {
-    FoundFile *file = addItem(&collection->files, &collection->fileCount, sizeof *file);
-    if (!file) return;
-    *file = found;
-    file->path = strdup(path);
-    file->name = strndup(name, (size_t)nameLength);
-    if (file->path && file->name) return;
-    free(file->path);
-    free(file->name);
-    collection->fileCount--;
+static int endsWith(const char *text, const char *end) { size_t length = strlen(text), endLength = strlen(end); return length > endLength && strcasecmp(text + length - endLength, end) == 0; }
+
+// Its number, or -1 without memory.
+static int addPlace(Collection *collection, int parent, const char *name, Place found) {
+    const char *before = parent < 0 ? "" : collection->places[parent].path;
+    size_t length = strlen(before) + strlen(name) + 2;
+    found.parent = parent;
+    found.name = strdup(name);
+    found.path = malloc(length);
+    if (found.path) snprintf(found.path, length, "%s%s%s", before, parent < 0 ? "" : "/", name);
+    Place *place = found.name && found.path ? addItem(&collection->places, &collection->placeCount, sizeof *place) : NULL;
+    if (!place) { free(found.name); free(found.path); return -1; }
+    *place = found;
+    return collection->placeCount - 1;
 }
 
-// The list of an archive's files is at its end and has their checksums, so nothing has to be unpacked yet.
-static void lookIntoArchive(Collection *collection, const char *path, const uint8_t *bytes, size_t size) {
+static void addFile(Collection *collection, int place, const char *name, Packing packing) {
+    char *kept = strdup(name);
+    FoundFile *file = kept ? addItem(&collection->files, &collection->fileCount, sizeof *file) : NULL;
+    if (!file) { free(kept); return; }
+    *file = (FoundFile){ .name = kept, .place = place, .packing = packing };
+}
+
+// What is packed at a place in an archive; NULL if it is not what it should be.
+static uint8_t *takeOut(const uint8_t *bytes, size_t size, const Packing *packing) {
+    if (size < 30 || packing->offset > size - 30) return NULL;
+    const uint8_t *head = bytes + packing->offset;
+    size_t start = packing->offset + 30 + littleNumber(head + 26, 2) + littleNumber(head + 28, 2);
+    if (start > size || packing->packedSize > size - start) return NULL;
+    uint8_t *unpacked = malloc(packing->size);
+    if (!unpacked) return NULL;
+    int isWhole = packing->method ? unpack(bytes + start, packing->packedSize, unpacked, packing->size) : packing->packedSize == packing->size;
+    if (isWhole && !packing->method) memcpy(unpacked, bytes + start, packing->size);
+    if (isWhole && checksumOf(0, unpacked, packing->size) == packing->checksum) return unpacked;
+    free(unpacked);
+    return NULL;
+}
+
+// The list of an archive's files is at its end and has their checksums, so only archives in it have to be unpacked.
+static void lookIntoArchive(Collection *collection, int archive, const uint8_t *bytes, size_t size, int depth) {
     size_t end = size >= 22 ? size - 22 : 0;
     while (end && littleNumber(bytes + end, 4) != 0x06054B50) end--;
-    if (!end) return;
+    if (!end) { collection->places[archive].isDamaged = 1; return; }
     size_t place = littleNumber(bytes + end + 16, 4);
-    for (uint32_t left = littleNumber(bytes + end + 10, 2); left && place + 46 <= size && littleNumber(bytes + place, 4) == 0x02014B50; left--) {
+    for (uint32_t left = littleNumber(bytes + end + 10, 2); left; left--) {
+        if (place > size || size - place < 46 || littleNumber(bytes + place, 4) != 0x02014B50) { collection->places[archive].isDamaged = 1; return; }
         const uint8_t *entry = bytes + place;
-        uint32_t nameLength = littleNumber(entry + 28, 2);
-        FoundFile file = { .method = entry[10], .checksum = littleNumber(entry + 16, 4), .packedSize = littleNumber(entry + 20, 4), .size = littleNumber(entry + 24, 4), .offset = littleNumber(entry + 42, 4) };
+        size_t nameLength = littleNumber(entry + 28, 2);
+        Packing packing = { .method = entry[10], .checksum = littleNumber(entry + 16, 4), .packedSize = littleNumber(entry + 20, 4), .size = littleNumber(entry + 24, 4), .offset = littleNumber(entry + 42, 4) };
+        if (nameLength > size - place - 46) { collection->places[archive].isDamaged = 1; return; }
         place += 46 + nameLength + littleNumber(entry + 30, 2) + littleNumber(entry + 32, 2);
-        if (place > size) return;
-        if (file.size && file.size <= LARGEST_CHIP && (file.method == 0 || file.method == 8)) addFile(collection, path, (const char *)entry + 46, (int)nameLength, file);
+        char *name = strndup((const char *)entry + 46, nameLength);
+        if (!name) return;
+        const char *slash = strrchr(name, '/'), *last = slash ? slash + 1 : name;
+        int isInner = endsWith(name, ".zip"), canRead = !(entry[8] & 1) && (packing.method == 0 || packing.method == 8);
+        if (!packing.size || last[0] == '.' || strncmp(name, "__MACOSX/", 9) == 0) {}     // folders, and what a Mac puts beside files
+        else if (!canRead) collection->places[archive].isDamaged = 1;
+        else if (isInner) {
+            int inner = addPlace(collection, archive, name, (Place){ .isArchive = 1, .packing = packing });
+            size_t innerSize = packing.size;
+            uint8_t *unpacked = inner >= 0 && depth < DEEPEST_ARCHIVE && innerSize <= LARGEST_ARCHIVE ? takeOut(bytes, size, &packing) : NULL;
+            if (unpacked) lookIntoArchive(collection, inner, unpacked, innerSize, depth + 1);
+            else if (inner >= 0) collection->places[inner].isDamaged = 1;
+            if (inner >= 0 && collection->places[inner].isDamaged) collection->places[archive].isDamaged = 1;
+            free(unpacked);
+        } else if (packing.size <= LARGEST_CHIP) addFile(collection, archive, name, packing);
+        free(name);
     }
 }
 
-static int endsWith(const char *text, const char *end) { size_t length = strlen(text), endLength = strlen(end); return length > endLength && strcasecmp(text + length - endLength, end) == 0; }
-
-static void findFilesWithin(Collection *collection, const char *folder, int depth) {
-    DIR *directory = depth < DEEPEST_FOLDER ? opendir(folder) : NULL;
+static void findFilesWithin(Collection *collection, int folder, int depth) {
+    DIR *directory = depth < DEEPEST_FOLDER ? opendir(collection->places[folder].path) : NULL;
     if (!directory) return;
     for (struct dirent *entry; (entry = readdir(directory));) {
-        if (entry->d_name[0] == '.') continue;
-        size_t length = strlen(folder) + strlen(entry->d_name) + 2, size;
+        if (entry->d_name[0] == '.' || strcmp(entry->d_name, "Games") == 0) continue;
+        const char *before = collection->places[folder].path;
+        size_t length = strlen(before) + strlen(entry->d_name) + 2, size;
         char *path = malloc(length);
         if (!path) break;
-        snprintf(path, length, "%s/%s", folder, entry->d_name);
+        snprintf(path, length, "%s/%s", before, entry->d_name);
         DIR *inner = opendir(path);
-        if (inner) { closedir(inner); findFilesWithin(collection, path, depth + 1); free(path); continue; }
-        int isArchive = endsWith(path, ".zip");
-        uint8_t *bytes = strcmp(entry->d_name, "Games") ? readWhole(path, isArchive ? LARGEST_ARCHIVE : LARGEST_CHIP, &size) : NULL;
-        if (bytes && isArchive) lookIntoArchive(collection, path, bytes, size);
-        else if (bytes) addFile(collection, path, entry->d_name, (int)strlen(entry->d_name), (FoundFile){ .checksum = checksumOf(0, bytes, size), .size = (uint32_t)size });
-        free(bytes);
+        int isArchive = !inner && endsWith(path, ".zip"), place = inner || isArchive ? addPlace(collection, folder, entry->d_name, (Place){ .isArchive = (uint8_t)isArchive }) : -1;
+        if (inner) {
+            closedir(inner);
+            if (place >= 0) findFilesWithin(collection, place, depth + 1);
+        } else {
+            uint8_t *bytes = readWhole(path, isArchive ? LARGEST_ARCHIVE : LARGEST_CHIP, &size);
+            if (isArchive && place >= 0) { if (bytes) lookIntoArchive(collection, place, bytes, size, 1); else collection->places[place].isDamaged = 1; }
+            else if (bytes && !isArchive) addFile(collection, folder, entry->d_name, (Packing){ .checksum = checksumOf(0, bytes, size), .size = (uint32_t)size });
+            free(bytes);
+        }
         free(path);
     }
     closedir(directory);
 }
-void findFiles(Collection *collection, const char *folder) { findFilesWithin(collection, folder, 0); }
+void findFiles(Collection *collection, const char *folder) {
+    int root = addPlace(collection, -1, folder, (Place){ .isArchive = 0 });
+    if (root >= 0) findFilesWithin(collection, root, 0);
+}
+
+// MARK: Which games are where
+
+static int isOf(const FoundFile *file, const Chip *chip) { return file->packing.checksum == chip->checksum && file->packing.size >= chip->from + chip->byteCount; }
+
+// The set that a place belongs to: the outermost archive, or else the outermost folder with chips, or itself. The
+// folder that findFiles was given is only for the files right in it.
+static int setOf(const Collection *collection, int place) {
+    int set = place;
+    for (int around = place; collection->places[around].parent >= 0; around = collection->places[around].parent) {
+        const Place *one = &collection->places[around];
+        if (one->isArchive || one->hasChips) set = around;
+        if (one->isArchive && !collection->places[one->parent].isArchive) break;
+    }
+    return set;
+}
+
+int countChips(const Collection *collection, const Game *game, int set) {
+    int count = 0;
+    for (int index = 0; index < game->chipCount; index++) for (int file = 0; file < collection->fileCount; file++) {
+        if (isOf(&collection->files[file], &game->chips[index]) && setOf(collection, collection->files[file].place) == set) { count++; break; }
+    }
+    return count;
+}
+
+static int compareListed(const void *left, const void *right) {
+    const Listed *first = left, *second = right;
+    int order = strcasecmp(first->game->title, second->game->title);
+    if (!order) order = strcmp(first->game->name, second->game->name);
+    return order ? order : first->place - second->place;
+}
+
+// For each set how many of the game's chips it has; with `uses`, only of those that so few games have.
+static void countHeld(const Collection *collection, const Game *game, const int *uses, int fewest, int *held, int *lastChip) {
+    memset(held, 0, (size_t)collection->placeCount * sizeof *held);
+    memset(lastChip, 0, (size_t)collection->placeCount * sizeof *lastChip);
+    for (int index = 0; index < game->chipCount; index++) for (int file = 0; file < collection->fileCount; file++) {
+        if ((uses && uses[index] != fewest) || !isOf(&collection->files[file], &game->chips[index])) continue;
+        int set = setOf(collection, collection->files[file].place);
+        if (lastChip[set] == index + 1) continue;
+        lastChip[set] = index + 1;
+        held[set]++;
+    }
+}
+
+// A game is from the sets with those of its chips that the fewest others have. One that has another game whole, and of
+// this one only a part, only has them because that game has them too.
+static void listGame(Collection *collection, Game *game, int *held, int *rare, int *lastChip) {
+    int fewest = 0, mostRare = 0, most = 0, isPlain = 0;
+    int *uses = calloc((size_t)game->chipCount, sizeof *uses);
+    if (!uses) return;
+    for (int index = 0; index < game->chipCount; index++) {
+        for (int other = 0; other < collection->gameCount; other++) {
+            const Game *one = &collection->games[other];
+            for (int chip = 0; chip < one->chipCount; chip++) if (one->chips[chip].checksum == game->chips[index].checksum) { uses[index]++; break; }
+        }
+        if (!index || uses[index] < fewest) fewest = uses[index];
+    }
+    countHeld(collection, game, NULL, 0, held, lastChip);
+    countHeld(collection, game, uses, fewest, rare, lastChip);
+    free(uses);
+    for (int place = 0; place < collection->placeCount; place++) if (rare[place] > mostRare) mostRare = rare[place];
+    for (int place = 0; place < collection->placeCount; place++) {
+        if (rare[place] != mostRare) continue;
+        if (held[place] > most) most = held[place];
+        if (held[place] == game->chipCount || !collection->places[place].hasWholeGame) isPlain = 1;
+    }
+    for (int place = 0; place < collection->placeCount; place++) {
+        if (rare[place] != mostRare || (isPlain ? held[place] != game->chipCount && collection->places[place].hasWholeGame : held[place] != most)) continue;
+        Listed *listed = addItem(&collection->listed, &collection->listedCount, sizeof *listed);
+        if (!listed) return;
+        *listed = (Listed){ game, place };
+        for (int around = place; around >= 0; around = collection->places[around].parent) collection->places[around].gameCount++;
+    }
+}
 
 void matchFiles(Collection *collection) {
     for (int number = 0; number < collection->gameCount; number++) {
@@ -371,28 +495,62 @@ void matchFiles(Collection *collection) {
             Chip *chip = &game->chips[index];
             chip->source = -1;
             for (int file = 0; file < collection->fileCount; file++) {
-                if (collection->files[file].checksum != chip->checksum || collection->files[file].size < chip->from + chip->byteCount) continue;
-                collection->files[file].isKnown = 1;
+                FoundFile *found = &collection->files[file];
+                if (!isOf(found, chip)) continue;
+                found->isKnown = collection->places[found->place].hasChips = 1;
                 if (chip->source < 0) chip->source = file;
             }
             if (chip->source < 0) game->missingCount++;
         }
     }
+    for (int file = 0; file < collection->fileCount; file++) collection->places[setOf(collection, collection->files[file].place)].isSet = 1;
+    for (int place = 0; place < collection->placeCount; place++) if (collection->places[place].isArchive) collection->places[setOf(collection, place)].isSet = 1;
+    int count = collection->placeCount, *held = calloc((size_t)count * 3 + 1, sizeof *held);
+    for (int lists = 0; held && lists < 2; lists++) for (int number = 0; number < collection->gameCount; number++) {
+        Game *game = &collection->games[number];
+        if (!game->chipCount || game->missingCount) continue;
+        if (lists) { listGame(collection, game, held, held + count, held + 2 * count); continue; }
+        countHeld(collection, game, NULL, 0, held, held + count);
+        for (int place = 0; place < count; place++) if (held[place] == game->chipCount) collection->places[place].hasWholeGame = 1;
+    }
+    free(held);
+    if (collection->listedCount) qsort(collection->listed, (size_t)collection->listedCount, sizeof *collection->listed, compareListed);
 }
 
-static uint8_t *readFound(const FoundFile *file) {
-    size_t size;
-    uint8_t *bytes = readWhole(file->path, LARGEST_ARCHIVE, &size), *unpacked = NULL;
-    if (!bytes) return NULL;
-    if (!file->offset && !file->packedSize && size == file->size) return bytes;     // no archive
-    if (file->offset + 30 <= size) {
-        size_t start = file->offset + 30 + littleNumber(bytes + file->offset + 26, 2) + littleNumber(bytes + file->offset + 28, 2);
-        if (start <= size && file->packedSize <= size - start) unpacked = malloc(file->size);
-        if (unpacked && file->method == 0 && file->packedSize == file->size) memcpy(unpacked, bytes + start, file->size);
-        else if (unpacked && !unpack(bytes + start, file->packedSize, unpacked, file->size)) { free(unpacked); unpacked = NULL; }
+// MARK: Reading them again
+
+// The archive that was read last: a game's chips are mostly in the same.
+typedef struct { uint8_t *bytes; size_t size; int place; } OpenArchive;
+
+static uint8_t *readArchive(const Collection *collection, int place, size_t *size) {
+    const Place *archive = &collection->places[place];
+    if (!collection->places[archive->parent].isArchive) return readWhole(archive->path, LARGEST_ARCHIVE, size);
+    size_t outerSize;
+    uint8_t *outer = readArchive(collection, archive->parent, &outerSize), *bytes = outer ? takeOut(outer, outerSize, &archive->packing) : NULL;
+    free(outer);
+    *size = archive->packing.size;
+    return bytes;
+}
+
+static uint8_t *readFound(const Collection *collection, const FoundFile *file, OpenArchive *open) {
+    const Place *place = &collection->places[file->place];
+    if (!place->isArchive) {
+        size_t length = strlen(place->path) + strlen(file->name) + 2, size = 0;
+        char *path = malloc(length);
+        if (!path) return NULL;
+        snprintf(path, length, "%s/%s", place->path, file->name);
+        uint8_t *bytes = readWhole(path, LARGEST_CHIP, &size);
+        free(path);
+        if (bytes && size == file->packing.size) return bytes;
+        free(bytes);
+        return NULL;
     }
-    free(bytes);
-    return unpacked;
+    if (!open->bytes || open->place != file->place) {
+        free(open->bytes);
+        open->bytes = readArchive(collection, file->place, &open->size);
+        open->place = file->place;
+    }
+    return open->bytes ? takeOut(open->bytes, open->size, &file->packing) : NULL;
 }
 
 // MARK: Switching on
@@ -426,13 +584,15 @@ Board *openBoard(const Collection *collection, const Game *game) {
     board->state = place; place += stateSize;
     board->picture = (uint32_t *)place; place += pictureSize;
     for (int region = 0; region < RegionCount; region++) { board->regions[region] = place; board->regionSizes[region] = kind->regionSizes[region]; place += kind->regionSizes[region]; }
+    OpenArchive open = { NULL, 0, -1 };
     for (int index = 0; index < game->chipCount; index++) {
         const Chip *chip = &game->chips[index];
-        uint8_t *bytes = chip->source < 0 ? NULL : readFound(&collection->files[chip->source]);
-        if (!bytes) { free(board); return NULL; }
+        uint8_t *bytes = chip->source < 0 ? NULL : readFound(collection, &collection->files[chip->source], &open);
+        if (!bytes) { free(open.bytes); free(board); return NULL; }
         for (uint32_t byte = 0; byte < chip->byteCount; byte++) board->regions[chip->region][chip->to + byte * chip->step] = bytes[chip->from + byte];
         free(bytes);
     }
+    free(open.bytes);
     decipher(game, board);
     setPorts(board, game, 0);
     kind->start(board);
