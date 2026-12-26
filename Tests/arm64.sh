@@ -7,6 +7,11 @@ cd "$(dirname "$0")/.."
 swift test list -c release > /dev/null   # builds them
 bundle="$(swift build -c release --show-bin-path)/Mach5CoreTests.xctest"
 platform="$(xcrun --sdk macosx --show-sdk-platform-path)/Developer"
+# One at a time, from whichever checkout: two of these computers are more than a Mac with 16 GB can hold.
+turn=/tmp/mach5-arm64-tests.lock
+zmodload zsh/system
+: >> $turn
+zsystem flock -t 0 $turn || { echo "Another run of these tests is not over yet; waiting for it" >&2; zsystem flock $turn }
 runner=.build/xctest-arm64
 cp "$(xcrun -f xctest)" $runner
 codesign --force --sign - --entitlements Mach5.entitlements $runner 2> /dev/null
