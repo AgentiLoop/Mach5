@@ -241,7 +241,7 @@ enum X51InputKind {
 };
 struct X51InputEvent {
     uint32_t kind;
-    uint32_t code;              // key: USB HID usage; button: its number; scroll: points, a signed half word, or 0 if only lines are known
+    uint32_t code;              // key: USB HID usage; button: its number, and the modifiers held << 8; scroll: points, a signed half word, or 0 if only lines are known
     uint32_t value;             // key: modifiers; pointer and button: x << 16 | y; scroll: lines
     uint32_t milliseconds;      // since the machine started
 };

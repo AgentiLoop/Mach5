@@ -33,6 +33,7 @@ int askUsbDevice(UsbDevice *device, uint32_t kindAndRequest, uint32_t value, uin
 // Is this interface a keyboard or a pointer? `reader` is then filled in, but for the endpoint.
 int openKeyboard(UsbReader *reader, uint32_t subclass, uint32_t protocol);
 int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength);
+uint32_t heldModifiers(void);       // on any keyboard, as in input events
 void repeatKeys(void);              // of all keyboards; often
 
 #endif

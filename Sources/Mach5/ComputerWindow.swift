@@ -169,7 +169,7 @@ final class ComputerView: NSView, PageGlass {
     }
     private func passButton(_ event: NSEvent, down: Bool) {
         passPosition(event)
-        input.button(UInt32(event.buttonNumber), down: down)
+        input.button(UInt32(event.buttonNumber), down: down, modifiers: Self.modifiers(of: event))
     }
     override func mouseMoved(with event: NSEvent) { passPosition(event) }
     override func mouseExited(with event: NSEvent) { passPosition(event) }  // to the edge it left by, where a hidden dock waits
@@ -201,6 +201,9 @@ final class ComputerView: NSView, PageGlass {
 
     private func passKey(_ event: NSEvent, down: Bool) {
         guard let usage = MacKeys.usages[event.keyCode] else { return }
+        input.key(usage: usage, down: down, modifiers: Self.modifiers(of: event))
+    }
+    private static func modifiers(of event: NSEvent) -> UInt32 {
         let flags = event.modifierFlags
         var modifiers: UInt32 = 0
         if flags.contains(.shift) { modifiers |= 1 }
@@ -208,7 +211,7 @@ final class ComputerView: NSView, PageGlass {
         if flags.contains(.option) { modifiers |= 4 }
         if flags.contains(.command) { modifiers |= 8 }
         if flags.contains(.capsLock) { modifiers |= 16 }
-        input.key(usage: usage, down: down, modifiers: modifiers)
+        return modifiers
     }
     override func keyDown(with event: NSEvent) { passKey(event, down: true) }
     override func keyUp(with event: NSEvent) { passKey(event, down: false) }

@@ -138,7 +138,7 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
         uint32_t pressed = (uint32_t)fieldValue(&mouse->buttons, report), changed = pressed ^ mouse->pressed;
         mouse->pressed = pressed;
         for (uint32_t button = 0; button < BUTTON_LIMIT; button++) {
-            if (changed >> button & 1) addInputEvent(pressed >> button & 1 ? X51InputButtonDown : X51InputButtonUp, button, place);
+            if (changed >> button & 1) addInputEvent(pressed >> button & 1 ? X51InputButtonDown : X51InputButtonUp, button | heldModifiers() << 8, place);
         }
     }
     if (hasField(mouse, &mouse->wheel, report, byteCount)) {
@@ -150,7 +150,7 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
 static void leaveMouse(UsbReader *reader) {
     Mouse *mouse = reader->state;
     for (uint32_t button = 0; button < BUTTON_LIMIT; button++) {
-        if (mouse->pressed >> button & 1) addInputEvent(X51InputButtonUp, button, (uint32_t)pointerX << 16 | (uint32_t)pointerY);
+        if (mouse->pressed >> button & 1) addInputEvent(X51InputButtonUp, button | heldModifiers() << 8, (uint32_t)pointerX << 16 | (uint32_t)pointerY);
     }
 }
 

@@ -45,6 +45,8 @@ static void takeKeys(UsbReader *reader, const uint8_t *report, uint32_t byteCoun
     memcpy(keyboard->keys, keys, KEY_COUNT);
 }
 
+uint32_t heldModifiers(void) { return modifiers; }
+
 void repeatKeys(void) {
     if (!repeatedKey || (int32_t)(uptimeMilliseconds() - repeatTime) < 0) return;
     repeatTime = uptimeMilliseconds() + REPEAT_EVERY;

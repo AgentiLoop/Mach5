@@ -1317,7 +1317,7 @@ static void pressButton(uint32_t button) {
     }
 }
 
-static void releaseButton(uint32_t button) {
+static void releaseButton(uint32_t button, uint32_t modifiers) {
     if (button != actionButton) return;
     if (carry.isActive) {
         DeskWindow *target = carry.over;
@@ -1345,7 +1345,7 @@ static void releaseButton(uint32_t button) {
     } else if (finished == ActionFill) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(FILL_CENTER, window)) {
-            if (window->style & WindowStyleFillsItself) sendTo(window, (struct WindowMessage){ .kind = WindowFillWanted }); else toggleFill(window);
+            if (window->style & WindowStyleFillsItself && !(modifiers & X51_MODIFIER_OPTION)) sendTo(window, (struct WindowMessage){ .kind = WindowFillWanted }); else toggleFill(window);
         }
     } else if (finished == ActionMinimize) {
         drawTitle(window);
@@ -1363,8 +1363,8 @@ static void handleInput(const struct X51InputEvent *event) {
     case X51InputKeyDown: noteUse(focused); sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
     case X51InputKeyUp: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code }); break;
     case X51InputPointerMoved: movePointer(event->value); break;
-    case X51InputButtonDown: movePointer(event->value); pressButton(event->code); break;
-    case X51InputButtonUp: movePointer(event->value); releaseButton(event->code); break;
+    case X51InputButtonDown: movePointer(event->value); pressButton(event->code & 255); break;
+    case X51InputButtonUp: movePointer(event->value); releaseButton(event->code & 255, event->code >> 8); break;
     case X51InputScrolled: {
         DeskWindow *window = windowAt(pointerX, pointerY);
         noteUse(window);

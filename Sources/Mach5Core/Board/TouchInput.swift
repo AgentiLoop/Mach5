@@ -32,9 +32,10 @@ public final class TouchInput: RegisterDevice {
         }
     }
 
-    public func button(_ number: UInt32, down: Bool) {
+    /// `modifiers` as for a key.
+    public func button(_ number: UInt32, down: Bool, modifiers: UInt32 = 0) {
         lock.withLock { buttons = down ? buttons | 1 << number : buttons & ~(1 << number) }
-        append(Event(kind: down ? .buttonDown : .buttonUp, code: number, value: lock.withLock { pointerX << 16 | pointerY & 0xFFFF }))
+        append(Event(kind: down ? .buttonDown : .buttonUp, code: number | modifiers << 8, value: lock.withLock { pointerX << 16 | pointerY & 0xFFFF }))
     }
 
     /// Positive scrolls towards the end of the document. A trackpad also knows how many `points` that is, and tells

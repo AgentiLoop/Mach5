@@ -198,6 +198,19 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(heard.count, 0, "a game that waits is heard")
         try press(0x13, computer)
         XCTAssertGreaterThan(heard.count, 1000)
+        // The green button with Option: the window reaches the screen's edges, title and all, and comes back.
+        func clickFillWithOption() throws {
+            let shown = try self.window("Lamp", computer)
+            computer.input.movePointer(x: shown.x + 42, y: shown.y + 16)
+            for isDown in [true, false] { computer.input.button(0, down: isDown, modifiers: 4); try computer.run(Mach5Computer.coreFrequency / 50) }
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        try clickFillWithOption()
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Lamp" }.map { [$0.x, $0.y, $0.width, $0.height] }, [[0, 0, 1280, 800]])
+        XCTAssertNotEqual(Array(picture(computer)[(16 * 1280 + 700) * 4 ..< (16 * 1280 + 700) * 4 + 4]), [255, 0, 0, 0], "it has no title")
+        XCTAssertTrue(try menuTitles(computer).contains("Lamp") || menuTitles(computer).contains("Arcade"))
+        try clickFillWithOption()
+        XCTAssertEqual(try self.window("Lamp", computer), window)
         // The green button: the game has the whole screen, dock, menus and corners, and still hears keys. Escape: it goes on in its window.
         func corners() -> [[UInt8]] { let shown = picture(computer); return [0, 1279, 799 * 1280, 800 * 1280 - 1].map { Array(shown[$0 * 4 ..< $0 * 4 + 4]) } }
         func middle() -> [UInt8] { Array(picture(computer)[(400 * 1280 + 700) * 4 ..< (400 * 1280 + 700) * 4 + 4]) }
