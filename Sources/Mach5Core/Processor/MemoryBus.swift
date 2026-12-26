@@ -33,8 +33,12 @@ public final class MemoryBus {
     /// RAM contents (copy; use `ramPointer` for fast access).
     public var ram: [UInt8] { Array(UnsafeBufferPointer(start: ramPointer, count: ramSize)) }
     public let ramPointer: UnsafeMutablePointer<UInt8>
-    /// Main memory and, right after it, video memory.
+    /// Main memory and, right after it, video memory: what is at the processor's addresses from 0 on.
     public let ramSize: Int
+    /// With what is only for programs, which an Arm64 processor finds at `moreMemoryBase`. Devices are given places in all of
+    /// it, where that follows video memory at once: so 32 bits are enough for them.
+    public let memorySize: Int
+    public static let moreMemoryBase: UInt64 = 1 << 32
     public let rom: [UInt8]
     /// How the processor keeps numbers in memory, and so the lists and messages it hands to the
     /// devices. Pixels and sounds are bytes in one order for all.
@@ -71,7 +75,7 @@ public final class MemoryBus {
 
     /// Device transfers: plain RAM can be copied at once; device accesses retain byte ordering.
     public func readDMA(_ address: UInt32, count: Int) -> [UInt8] {
-        if count > 0 && UInt64(address) + UInt64(count) <= UInt64(ramSize) {
+        if count > 0 && UInt64(address) + UInt64(count) <= UInt64(memorySize) {
             return Array(UnsafeBufferPointer(start: ramPointer + Int(address), count: count))
         }
         return (0..<count).map { UInt8((try? read(address &+ UInt32($0), width: 1)) ?? 0) }
@@ -79,7 +83,7 @@ public final class MemoryBus {
 
     public func writeDMA(_ address: UInt32, bytes: ArraySlice<UInt8>) {
         let count = bytes.count
-        if count > 0 && UInt64(address) + UInt64(count) <= UInt64(ramSize) {
+        if count > 0 && UInt64(address) + UInt64(count) <= UInt64(memorySize) {
             bytes.withUnsafeBufferPointer { source in
                 guard let base = source.baseAddress else { return }
                 (ramPointer + Int(address)).update(from: base, count: count)
@@ -107,19 +111,21 @@ public final class MemoryBus {
     }
     private var devices: [Mapping] = []
 
-    public init(ramSize: Int = 64 * 1024 * 1024, rom: [UInt8]) throws {
+    public init(ramSize: Int = 64 * 1024 * 1024, moreSize: Int = 0, rom: [UInt8]) throws {
         guard ramSize > 0, ramSize <= 3 << 30 else {
             throw EmulationError.configuration("Memory must be between 1 byte and 3 GiB")
         }
+        guard moreSize >= 0, ramSize + moreSize <= 4 << 30 else { throw EmulationError.configuration("A Mach5 has no more than 4 GiB") }
         guard rom.count == Self.romSize else {
             throw EmulationError.configuration("The Mach5 boot ROM is exactly 1 MiB; got \(rom.count) bytes")
         }
         self.ramSize = ramSize
+        memorySize = ramSize + moreSize
         // Zeros from the system, which gives this Mac's memory only for the parts that are used.
-        guard let memory = mmap(nil, ramSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), memory != MAP_FAILED else { throw EmulationError.configuration("This Mac has no \(ramSize >> 20) MB for the Mach5's memory") }
+        guard let memory = mmap(nil, memorySize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), memory != MAP_FAILED else { throw EmulationError.configuration("This Mac has no \(memorySize >> 20) MB for the Mach5's memory") }
         ramPointer = memory.assumingMemoryBound(to: UInt8.self)
-        pageVersions = .allocate(capacity: (ramSize >> 12) + 1)
-        pageVersions.initialize(repeating: 0, count: (ramSize >> 12) + 1)
+        pageVersions = .allocate(capacity: (memorySize >> 12) + 1)
+        pageVersions.initialize(repeating: 0, count: (memorySize >> 12) + 1)
         self.rom = rom
         // On a page of this Mac's, which a virtual machine wants.
         romPointer = UnsafeMutableRawPointer.allocate(byteCount: rom.count, alignment: Int(getpagesize())).assumingMemoryBound(to: UInt8.self)
@@ -127,9 +133,9 @@ public final class MemoryBus {
     }
 
     /// All of the RAM for the GPU; nil on a Mac without one.
-    private(set) lazy var gpuMemory = GuestMemory(ramPointer, ramSize)
+    private(set) lazy var gpuMemory = GuestMemory(ramPointer, memorySize)
 
-    deinit { gpuMemory = nil; munmap(ramPointer, ramSize); romPointer.deallocate(); pageVersions.deallocate() }
+    deinit { gpuMemory = nil; munmap(ramPointer, memorySize); romPointer.deallocate(); pageVersions.deallocate() }
     /// One counter per 4 KiB page of RAM, moved by every write into that page, however it
     /// is made (processor stores, DMA, firmware and patches). A compiled block whose page
     /// counter has not moved since its words were last compared need not compare them again.
@@ -137,12 +143,12 @@ public final class MemoryBus {
     public let pageVersions: UnsafeMutablePointer<UInt32>
     /// `count` bytes of RAM from `address` were written outside `write`/`writeDMA`.
     public func touched(_ address: Int, _ count: Int) {
-        guard count > 0, address < ramSize else { return }
-        let last = (min(ramSize, address + count) - 1) >> 12
+        guard count > 0, address < memorySize else { return }
+        let last = (min(memorySize, address + count) - 1) >> 12
         for page in max(0, address) >> 12...last { pageVersions[page] &+= 1 }
     }
     /// Anything in RAM may have been written outside `write`/`writeDMA`.
-    public func touchedAll() { touched(0, ramSize) }
+    public func touchedAll() { touched(0, memorySize) }
 
     @inline(__always) static func load(_ p: UnsafeMutablePointer<UInt8>, _ width: Int) -> UInt32 {
         switch width {

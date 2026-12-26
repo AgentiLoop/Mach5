@@ -40,7 +40,7 @@ public final class Satchel: RegisterDevice {
         }
     }
 
-    private func isBlock(_ count: Int) -> Bool { count > 0 && count <= Self.blockBytes && Int(address) + count <= bus.ramSize }
+    private func isBlock(_ count: Int) -> Bool { count > 0 && count <= Self.blockBytes && Int(address) + count <= bus.memorySize }
 
     private func receive(_ count: Int) {
         receivedCount = 0

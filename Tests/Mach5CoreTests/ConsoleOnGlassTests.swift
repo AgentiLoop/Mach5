@@ -62,7 +62,7 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         let lines = try XCTUnwrap(linesOnGlass(computer))
         XCTAssertEqual(lines.map { $0.replacingOccurrences(of: "█", with: "") }, said)
         XCTAssertEqual(lines.count, 4, "\(lines)")
-        XCTAssertTrue(lines[0].hasPrefix("Mach5 ") && lines[0].hasSuffix(", 1024 MB"), lines[0])
+        XCTAssertTrue(lines[0].hasPrefix("Mach5 ") && lines[0].hasSuffix(", \(Mach5Computer.defaultMemorySize(computer.processorKind) >> 20) MB"), lines[0])
         XCTAssertEqual(lines[1], "X51 1.0")
         XCTAssertTrue(lines[2].hasPrefix("Volume \"Mach5\", generation "), lines[2])
         XCTAssertTrue(lines[3].hasPrefix(Self.waiting) && lines[3].hasSuffix(".█"), lines[3])

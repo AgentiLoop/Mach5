@@ -21,6 +21,9 @@
 #define KEYSTONE_START_PROCESSORS   0x2C    // those after the first wait: writing an address starts them in the boot ROM,
                                             // which sends each there, translating as the first was sent to the kernel,
                                             // with its number in x19
+#define KEYSTONE_MORE_MEMORY_SIZE   0x30    // what there is besides KEYSTONE_MEMORY_SIZE, from KEYSTONE_MORE_MEMORY on. The
+                                            // board's devices know it by the addresses that follow video memory
+#define KEYSTONE_MORE_MEMORY        0x100000000u
 #define KEYSTONE_IDENTIFIER_VALUE   0x4D434835u
 #define KEYSTONE_POWER_OFF          0x4F464621u
 #define KEYSTONE_RESTART            0x52534554u

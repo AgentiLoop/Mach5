@@ -56,7 +56,7 @@ public final class Antenna: RegisterDevice {
         case 0x08: describe(radio.state)
         case 0x0C where value == 1: radio.look()
         case 0x0C where value == 2:
-            guard Int(address) + Self.nameRoom + Self.passwordRoom <= bus.ramSize else { return }
+            guard Int(address) + Self.nameRoom + Self.passwordRoom <= bus.memorySize else { return }
             let bytes = bus.readDMA(address, count: Self.nameRoom + Self.passwordRoom)
             let name = bytes[..<Self.longestName].prefix { $0 != 0 }, password = bytes[Self.nameRoom...].prefix(Self.longestPassword).prefix { $0 != 0 }
             if !name.isEmpty { radio.join(Array(name), password: String(decoding: password, as: UTF8.self)) }
@@ -83,6 +83,6 @@ public final class Antenna: RegisterDevice {
             add(UInt32(network.channel))
             add(network.isSecret ? 1 : 0)
         }
-        if Int(address) + bytes.count <= bus.ramSize { bus.writeDMA(address, bytes: bytes[...]) }
+        if Int(address) + bytes.count <= bus.memorySize { bus.writeDMA(address, bytes: bytes[...]) }
     }
 }

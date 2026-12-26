@@ -113,6 +113,7 @@ private final class Machine {
         do {
             let anything = hv_memory_flags_t(HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC)
             try check(hv_vm_map(bus.ramPointer, 0, bus.ramSize, anything), "have its memory")
+            if bus.memorySize > bus.ramSize { try check(hv_vm_map(bus.ramPointer + bus.ramSize, MemoryBus.moreMemoryBase, bus.memorySize - bus.ramSize, anything), "have more memory") }
             try check(hv_vm_map(bus.romPointer, UInt64(MemoryBus.romBase), MemoryBus.romSize, hv_memory_flags_t(HV_MEMORY_READ | HV_MEMORY_EXEC)), "have its boot ROM")
         } catch { hv_vm_destroy(); throw error }
         threadsLeft = cores.count

@@ -63,12 +63,12 @@ public final class Facet: RegisterDevice {
 
     /// A FacetRun (Mach5Board.h) at that address says what is to be done. Its isBusy falls when it is, and the line goes up.
     private func run(_ place: Int) {
-        guard !isBusy, place & 3 == 0, place + 32 <= bus.ramSize else { failureCount += 1; return }
+        guard !isBusy, place & 3 == 0, place + 32 <= bus.memorySize else { failureCount += 1; return }
         runAddress = place
         (address, byteCount, aimAddress, aimBytes) = (word(0), word(1), word(3), word(4))
         let commandBytes = word(2), number = UInt32(word(5))
         guard number < Self.contextCount, isEnabled, bus.isLittleEndian, let renderer, address & 4095 == 0, byteCount > 0, byteCount <= Int(FACET_LONGEST_WORK),
-              commandBytes <= byteCount, address + byteCount <= bus.ramSize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.ramSize else { failureCount += 1; answer(failed: 1); raisesInterrupt = true; return }
+              commandBytes <= byteCount, address + byteCount <= bus.memorySize, aimAddress & 4095 == 0, aimAddress + aimBytes <= bus.memorySize else { failureCount += 1; answer(failed: 1); raisesInterrupt = true; return }
         isBusy = true
         started = ProcessInfo.processInfo.systemUptime
         let memory = UnsafeMutableRawBufferPointer(start: bus.ramPointer + address, count: byteCount), address = address, ram = bus.gpuMemory?.buffer, aim = aimAddress..<aimAddress + aimBytes

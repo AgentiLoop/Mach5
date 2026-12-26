@@ -7,7 +7,18 @@
 const char boardName[] = "Mach5 " PROCESSOR_NAME, boardHostName[] = "mach5";
 
 uint32_t mainMemorySize(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE); }
+#if UINTPTR_MAX > UINT32_MAX
+uint64_t moreMemorySize(PhysicalAddress *start) { *start = KEYSTONE_MORE_MEMORY; return readBoardRegister(KEYSTONE_BASE, KEYSTONE_MORE_MEMORY_SIZE); }
+uint32_t addressForBoard(PhysicalAddress address) {
+    static uint32_t videoEnd;
+    if (address < KEYSTONE_MORE_MEMORY) return (uint32_t)address;
+    if (!videoEnd) videoEnd = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS) + readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
+    return (uint32_t)(address - KEYSTONE_MORE_MEMORY) + videoEnd;
+}
+#else
 uint64_t moreMemorySize(PhysicalAddress *start) { *start = 0; return 0; }
+uint32_t addressForBoard(PhysicalAddress address) { return address; }
+#endif
 int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end) {
     uint32_t size = index ? 0 : readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE);
     *start = readBoardRegister(PRISM_BASE, PRISM_MEMORY_ADDRESS);
@@ -50,8 +61,8 @@ void interruptProcessor(uint32_t number) { (void)number; }
 #endif
 void timerWasSet(void) { writeBoardRegister(SIGNAL_ROUTER_BASE, SIGNAL_TIMER_SET, 1); }
 
-// The board's registers and lists hold 32-bit addresses: all of its memory is below 4 GB.
-static uint32_t boardAddress(const void *memory) { return (uint32_t)physicalAddress(memory); }
+// The board's registers and lists hold 32-bit addresses.
+static uint32_t boardAddress(const void *memory) { return addressForBoard(physicalAddress(memory)); }
 
 // MARK: - Storage
 

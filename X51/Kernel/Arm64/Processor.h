@@ -12,7 +12,7 @@
 #ifdef RASPBERRY_PI
 #define KERNEL_REACHES (512u << 20)
 #else
-#define KERNEL_REACHES (1024u << 20)
+#define KERNEL_REACHES (1536u << 20)
 #endif
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
 #include "Mach5Board.h"

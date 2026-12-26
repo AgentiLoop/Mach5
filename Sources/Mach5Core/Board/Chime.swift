@@ -29,7 +29,7 @@ public final class Chime: RegisterDevice {
     }
 
     private func play(sampleCount: Int, _ listener: (([Int16]) -> Void)?) {
-        guard let listener, sampleCount > 0, sampleCount <= Self.longestSound, Int(address) + sampleCount * 2 <= bus.ramSize else { return }
+        guard let listener, sampleCount > 0, sampleCount <= Self.longestSound, Int(address) + sampleCount * 2 <= bus.memorySize else { return }
         let bytes = bus.readDMA(address, count: sampleCount * 2)
         listener((0..<sampleCount).map { Int16(bitPattern: UInt16(bytes[$0 * 2]) << 8 | UInt16(bytes[$0 * 2 + 1])) })
     }

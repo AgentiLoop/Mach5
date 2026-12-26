@@ -94,7 +94,7 @@ static int32_t rowsOfSurface(uint32_t shareIdentifier, uint32_t byteOffset, uint
         if (region->kind != RegionShared || region->share->identifier != shareIdentifier) continue;
         if (bytesPerRow == 0 || (byteOffset & 3) || byteOffset > region->share->byteCount) return -1;
         *share = region->share;
-        *address = (uint32_t)region->share->physicalStart + byteOffset;
+        *address = addressForBoard(region->share->physicalStart) + byteOffset;
         uint32_t rows = (region->share->byteCount - byteOffset) / bytesPerRow;
         return rows > 32767 ? 32767 : (int32_t)rows;
     }

@@ -467,6 +467,52 @@ void reachOfText(const FontChoice *font, const char *text, int length, double *a
     }
 }
 
+int inkOfText(const FontChoice *font, const char *text, double box[4]) {
+    double at = 0, above, below;
+    int isDrawn = 0;
+    const char *start = text, *end = text + strlen(text);
+    reachOfText(font, text, (int)(end - text), &above, &below);     // pictures have no lines
+    while (text < end) {
+        Letter letter;
+        LetterLines lines = { NULL, 0 };
+        double pen;
+        nextLetter(font, start, &text, end, &letter);
+        int count = linesOfLetter(font, &letter, &lines, &pen);
+        for (int index = 0; index < count; index++) for (int side = 0; side < 2; side++) {
+            const LetterLine *line = &lines.list[index];
+            double x = at + letter.shift + (side ? line->toX : line->fromX), y = side ? line->toY : line->fromY;
+            if (!isDrawn) { box[0] = box[2] = x; box[1] = box[3] = y; isDrawn = 1; }
+            box[0] = fmin(box[0], x - pen / 2); box[1] = fmin(box[1], y - pen / 2); box[2] = fmax(box[2], x + pen / 2); box[3] = fmax(box[3], y + pen / 2);
+        }
+        free(lines.list);
+        if (!count && letter.face && letter.face->file == FileEmoji && letter.advance > 0) {
+            if (!isDrawn) { box[0] = at; box[1] = -above; box[2] = at; box[3] = below; isDrawn = 1; }
+            box[0] = fmin(box[0], at); box[1] = fmin(box[1], -above); box[2] = fmax(box[2], at + letter.advance); box[3] = fmax(box[3], below);
+        }
+        at += letter.advance;
+    }
+    return isDrawn;
+}
+
+int askForFont(const FontChoice *font, const char *text) {
+    int state = 0;
+    for (const char *start = text, *end = text + strlen(text); text < end;) {
+        Letter letter;
+        const char *here = text;
+        nextLetter(font, start, &text, end, &letter);      // they are fetched from here on
+        const FaceSet *set = setFor(font);
+        unsigned character = nextCharacter(&here);
+        for (int index = 0; index < set->count; index++) {
+            const Face *face = &set->faces[index];
+            if (!face->own || !isIn(face->own, character) || face->own->state == FontFailed) continue;
+            if (!face->font) return 1;
+            state = 2;
+            break;
+        }
+    }
+    return state;
+}
+
 int isFixedFont(const FontChoice *font) { return setFor(font)->isFixed; }
 
 // MARK: - Which glyph it is

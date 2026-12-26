@@ -136,7 +136,7 @@ void bootMain(void) {
     uint32_t megahertz = readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_MEGAHERTZ);
     printText("\nMach5 " PROCESSOR_NAME ", ");
     if (megahertz) { printNumber(megahertz); printText(" MHz, "); }
-    printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE) >> 20);
+    printNumber(readBoardRegister(KEYSTONE_BASE, KEYSTONE_MEMORY_SIZE) / 0x100000 + readBoardRegister(KEYSTONE_BASE, KEYSTONE_MORE_MEMORY_SIZE) / 0x100000);
     printText(" MB\n");
     if (!readBoardRegister(VAULT_BASE, VAULT_PRESENT)) stopBooting("there is no drive");
     memset(treeBufferBlock, 0, sizeof treeBufferBlock);

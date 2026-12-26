@@ -109,7 +109,7 @@ public final class VaultStorage: RegisterDevice {
         if command == .flush { try file.synchronize(); return }
         let byteCount = Int(blocksToTransfer) * Self.blockSize
         guard blocksToTransfer > 0, UInt64(blockNumber) + UInt64(blocksToTransfer) <= UInt64(blockCount),
-              Int(memoryAddress) + byteCount <= bus.ramSize else {
+              Int(memoryAddress) + byteCount <= bus.memorySize else {
             throw EmulationError.configuration("Transfer outside the drive or memory")
         }
         try file.seek(toOffset: UInt64(blockNumber) * UInt64(Self.blockSize))

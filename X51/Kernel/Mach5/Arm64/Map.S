@@ -7,10 +7,16 @@
     .globl  kernelLevel1
 kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is physical 0
     .quad   kernelLevel2Memory - KERNEL_BASE + DESCRIPTOR_TABLE
-    .quad   0, 0
+    .quad   0x40000000 + BLOCK_MEMORY       // main memory to KERNEL_REACHES, then video memory
+    .quad   0
     .quad   kernelLevel2Board - KERNEL_BASE + DESCRIPTOR_TABLE
-    .fill   508, 8, 0
-kernelLevel2Memory:             // two megabytes each: 1024 MB of memory
+    .set    address, 0x100000000            // KEYSTONE_MORE_MEMORY
+    .rept   4
+    .quad   address + BLOCK_MEMORY
+    .set    address, address + 0x40000000
+    .endr
+    .fill   504, 8, 0
+kernelLevel2Memory:             // two megabytes each: the first 1024 MB of memory
     .set    address, 0
     .rept   512
     .quad   address + BLOCK_MEMORY

@@ -69,14 +69,14 @@ public final class Causeway: RegisterDevice {
     }
 
     private func transmit(byteCount: Int) {
-        guard cable != nil, (14...Self.longestFrame).contains(byteCount), Int(transmitAddress) + byteCount <= bus.ramSize else { return }
+        guard cable != nil, (14...Self.longestFrame).contains(byteCount), Int(transmitAddress) + byteCount <= bus.memorySize else { return }
         hasSent = true
         look(sending: [bus.readDMA(transmitAddress, count: byteCount)])
     }
 
     private func receive() {
         receivedLength = 0
-        guard takenCount < waiting.count, Int(receiveAddress) + Self.bufferBytes <= bus.ramSize else { return }
+        guard takenCount < waiting.count, Int(receiveAddress) + Self.bufferBytes <= bus.memorySize else { return }
         let frame = waiting[takenCount]
         takenCount += 1
         if takenCount == waiting.count { waiting.removeAll(keepingCapacity: true); takenCount = 0 }

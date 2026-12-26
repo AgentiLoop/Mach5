@@ -277,6 +277,33 @@ ASK(measureText) { // the text and its font: how wide it is, and how far it reac
     free(numbers);
     return JS_NewArrayFrom(context, 5, list);
 }
+ASK(inkOfTextFor) { // the text and its font: left, top, right and bottom of what is drawn
+    int numberCount;
+    double *numbers = numbersOf(context, values[1], &numberCount), box[4] = { 0 };
+    const char *text = JS_ToCString(context, values[0]);
+    if (!text) { free(numbers); return JS_EXCEPTION; }
+    FontChoice font = fontFrom(numbers, numberCount);
+    inkOfText(&font, text, box);
+    JSValue list[4];
+    for (int index = 0; index < 4; index++) list[index] = JS_NewFloat64(context, box[index]);
+    JS_FreeCString(context, text);
+    free(numbers);
+    return JS_NewArrayFrom(context, 4, list);
+}
+ASK(askForFontFor) { // the text and its font, as above; or nothing: is any on its way?
+    Document *document = documentOf(context);
+    int state = 0, numberCount;
+    if (count < 2) { for (const WebFont *font = document->fonts; font; font = font->next) state |= font->state == FontWanted || font->state == FontLoading; return JS_NewInt32(context, state); }
+    double *numbers = numbersOf(context, values[1], &numberCount);
+    const char *text = JS_ToCString(context, values[0]);
+    if (!text) { free(numbers); return JS_EXCEPTION; }
+    FontChoice font = fontFrom(numbers, numberCount);
+    state = askForFont(&font, text);
+    if (state == 1) document->asksForFonts = 1;
+    JS_FreeCString(context, text);
+    free(numbers);
+    return JS_NewInt32(context, state);
+}
 ASK(familyOf) { const char *names = JS_ToCString(context, values[0]); if (!names) return JS_EXCEPTION; int number = familyNumber(names); JS_FreeCString(context, names); return JS_NewInt32(context, number); }
 ASK(colorOf) { const char *text = JS_ToCString(context, values[0]); uint32_t color = 0; if (!text) return JS_EXCEPTION; int isColor = readColor(text, &color); JS_FreeCString(context, text); return isColor ? JS_NewInt64(context, color) : JS_NewInt32(context, -1); }
 
@@ -393,7 +420,7 @@ ASK(readFile) { // a picture's bytes onto a canvas, which gets its size
 }
 
 static const JSCFunctionListEntry natives[] = {
-    JS_CFUNC_DEF("openBoard", 1, openBoard), JS_CFUNC_DEF("clearBoard", 1, clearBoard), JS_CFUNC_DEF("drawBoard", 9, drawBoard), JS_CFUNC_DEF("clipBoard", 5, clipBoard), JS_CFUNC_DEF("keepBoard", 2, keepBoard), JS_CFUNC_DEF("measureText", 2, measureText),
+    JS_CFUNC_DEF("openBoard", 1, openBoard), JS_CFUNC_DEF("clearBoard", 1, clearBoard), JS_CFUNC_DEF("drawBoard", 9, drawBoard), JS_CFUNC_DEF("clipBoard", 5, clipBoard), JS_CFUNC_DEF("keepBoard", 2, keepBoard), JS_CFUNC_DEF("measureText", 2, measureText), JS_CFUNC_DEF("inkOfText", 2, inkOfTextFor), JS_CFUNC_DEF("askForFont", 2, askForFontFor),
     JS_CFUNC_DEF("familyOf", 1, familyOf), JS_CFUNC_DEF("colorOf", 1, colorOf), JS_CFUNC_DEF("readBoard", 5, readBoard), JS_CFUNC_DEF("writeBoard", 10, writeBoard), JS_CFUNC_DEF("pictureFile", 1, pictureFile), JS_CFUNC_DEF("readFile", 2, readFile)
 };
 

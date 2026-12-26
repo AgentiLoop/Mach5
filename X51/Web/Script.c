@@ -8,6 +8,7 @@
 #include <string.h>
 #include "QuickJS/quickjs.h"
 #include "Script.h"
+#include "Sound.h"
 #include "PageScript.h"
 
 #define ADDRESS_LIMIT 2300
@@ -1159,6 +1160,22 @@ static JSValue playSound(JSContext *context, JSValueConst this, int count, JSVal
     return JS_UNDEFINED;
 }
 
+// A file with sound: its number while it is read, or -1.
+ASK(readSoundFile) { size_t length; const uint8_t *bytes = bytesOfValue(context, values[0], &length); return JS_NewInt32(context, bytes ? beginSound(bytes, length) : -1); }
+static void freeSamples(JSRuntime *runtime, void *opaque, void *samples) { free(samples); }
+static void *resizeSamples(JSRuntime *runtime, void *opaque, void *samples, size_t size) { if (!size) freeSamples(runtime, opaque, samples); return NULL; }
+// What is in it: samples a second, and the bytes of each channel's. Nothing: not yet; null: it could not be read.
+ASK(soundOfFile) {
+    int number = -1;
+    Sound sound = { 0 };
+    JS_ToInt32(context, &number, values[0]);
+    int state = takeSound(number, &sound);
+    if (state <= 0) return state ? JS_NULL : JS_UNDEFINED;
+    JSValue list[1 + SOUND_CHANNELS] = { JS_NewInt32(context, SOUND_FILE_RATE) };
+    for (int channel = 0; channel < sound.channels; channel++) list[channel + 1] = JS_NewArrayBuffer(context, (uint8_t *)sound.samples[channel], sound.length * sizeof(float), 0, resizeSamples, NULL, 0);
+    return JS_NewArrayFrom(context, 1 + sound.channels, list);
+}
+
 // A world of its own for a worker: its number, and what is global there.
 static JSValue makeRealm(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
     Scripts *scripts = scriptsOf(context);
@@ -1194,7 +1211,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 }
 
 static const JSCFunctionListEntry natives[] = {
-    JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
+    JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
     JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
     JS_CFUNC_DEF("head", 0, headOf), JS_CFUNC_DEF("body", 0, bodyOf), JS_CFUNC_DEF("byIdentity", 1, byIdentity), JS_CFUNC_DEF("currentScript", 0, currentScript), JS_CFUNC_DEF("box", 1, boxOf), JS_CFUNC_DEF("pageHeight", 0, pageHeight), JS_CFUNC_DEF("view", 0, view),
@@ -1376,6 +1393,7 @@ void endScripts(Scripts *scripts) {
         JS_FreeValue(context, object);
     }
     for (size_t index = 0; index < sizeof kept / sizeof *kept; index++) JS_FreeValue(context, *kept[index]);
+    endSounds();
     endBoards(context);
     endWasm(context);
     free(scripts->wrapped);

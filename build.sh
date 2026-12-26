@@ -24,6 +24,7 @@ for processor in PowerPC Arm64; do
     cp $build/Sounds/* $root/System/Sounds/
     cp $build/Kernel.elf $root/System/Kernel
     cp X51/Web/QuickJS/LICENSE $root/System/Licenses/QuickJS
+    cp X51/Web/Opus/LICENSE $root/System/Licenses/Opus
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     cp $build/Programs/webpage $root/System/Programs/
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
@@ -38,6 +39,7 @@ for processor in PowerPC Arm64; do
         mkdir -p $root/System/Sources
         cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,Compiler,Drivers,Web,Space} $root/System/Sources/
         find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
+        rm -r $root/System/Sources/Web/Opus
         cp -R $build/Drivers $root/System/
     else
         rm -r $root/System/Examples

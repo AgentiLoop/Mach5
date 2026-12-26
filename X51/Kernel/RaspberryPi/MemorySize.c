@@ -106,6 +106,8 @@ uint64_t moreMemorySize(PhysicalAddress *start) {
     return (uint64_t)gigabyteCount * GIGABYTE - *start;
 }
 
+uint32_t addressForBoard(PhysicalAddress address) { return (uint32_t)address; }
+
 PhysicalAddress endOfMoreVideo(void) { return endOfVideo(gigabyteCount); }
 
 void tellMemorySize(void) { kernelPrint("Memory: %u GB, as %s\n", (unsigned)gigabyteCount, toldBy); }

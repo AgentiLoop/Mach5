@@ -64,6 +64,9 @@ WEB_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/*.c))
 # QuickJS, which runs their scripts, unchanged (MIT; Web/QuickJS/LICENSE). __DJGPP is how it calls
 # a small system: one without threads. Its clocks and random numbers come from Web/Machine.c.
 SCRIPT_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/QuickJS/*.c))
+# libopus 1.5.2, which reads their sounds: the files a decoder needs, unchanged (BSD; Web/Opus/LICENSE).
+OPUS_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/Opus/*/*.c))
+OPUS_FLAGS := -w -fno-builtin -fno-strict-aliasing -DOPUS_BUILD -DVAR_ARRAYS -DDISABLE_DEBUG_FLOAT -IWeb/Opus/include -IWeb/Opus/celt -IWeb/Opus/silk -IWeb/Opus/src
 SCRIPT_FLAGS := $(COMMON) -w -fno-builtin -fno-strict-aliasing -fwrapv -funsigned-char -DNDEBUG -D__DJGPP -DQJS_DISABLE_OS_CLOCK -Dalloca=__builtin_alloca
 
 all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
@@ -172,7 +175,7 @@ $(BUILD)/Apps/Arcade.o: PROGRAM_FLAGS += -IArcade
 $(BUILD)/Apps/Arcade.o: $(wildcard Arcade/*.h)
 $(BUILD)/Apps/Arcade: $(BUILD)/Apps/Arcade.o $(ARCADE_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
-$(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
+$(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(OPUS_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
@@ -191,6 +194,9 @@ $(BUILD)/Web/QuickJS/quickjs.o: $(BUILD)/Web/Jit/quickjs.c $(wildcard Web/QuickJ
 	$(CC) $(SCRIPT_FLAGS) -IWeb/QuickJS -IWeb/Jit -I$(BUILD)/Web/Jit -c $< -o $@ || \
 	    { echo "addjit: the copy with the JIT cannot be compiled; scripts run without it" >&2; $(CC) $(SCRIPT_FLAGS) -c Web/QuickJS/quickjs.c -o $@; }
 endif
+$(BUILD)/Web/Opus/%.o: Web/Opus/%.c $(wildcard Web/Opus/*/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(OPUS_FLAGS) -c $< -o $@
 # What pages find besides the language, written in it.
 Web/PageScript.h: Web/Page.js Tools/buildscript.sh
 	Tools/buildscript.sh $< $@

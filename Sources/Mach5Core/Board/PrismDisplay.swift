@@ -174,7 +174,7 @@ public final class PrismDisplay: RegisterDevice {
         defer { interruptCauses |= InterruptCause.drawingFinished }
         guard commandCount > 0 else { return }
         guard commandCount <= Self.largestDrawList, drawListAddress & 3 == 0,
-              Int(drawListAddress) + commandCount * Self.commandSize <= bus.ramSize else { drawFailures &+= 1; return }
+              Int(drawListAddress) + commandCount * Self.commandSize <= bus.memorySize else { drawFailures &+= 1; return }
         let isLittleEndian = bus.isLittleEndian
         let listStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), processorStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         defer {
@@ -222,7 +222,7 @@ public final class PrismDisplay: RegisterDevice {
                 measure.glassWaitSeconds += Double(waitEnd - commandStart) / 1e9
                 commandStart = waitEnd
             }
-            if prismExecute(bus.ramPointer, bus.ramSize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
+            if prismExecute(bus.ramPointer, bus.memorySize, &command, &firstChangedByte, &changedByteCount) == 0 { drawFailures &+= 1 }
             note(command.operation >= 1 && command.operation <= 7 ? Int(command.operation) : 0)
             noteChange(from: firstChangedByte, byteCount: changedByteCount, bytesPerRow: Int(command.destinationBytesPerRow))
         }
@@ -243,7 +243,7 @@ public final class PrismDisplay: RegisterDevice {
         guard column >= 0, row >= 0, (column + width) * 4 <= sourceBytes else { return false }
         let source = Int(command.sourceAddress) + row * sourceBytes + column * 4, sourceEnd = source + (height - 1) * sourceBytes + width * 4
         let first = Int(command.destinationAddress) + top * bytesPerRow + left * 4, end = first + (height - 1) * bytesPerRow + width * 4
-        guard sourceEnd <= bus.ramSize, end <= bus.ramSize, sourceEnd <= first || end <= source, let copier else { return false }
+        guard sourceEnd <= bus.memorySize, end <= bus.memorySize, sourceEnd <= first || end <= source, let copier else { return false }
         hasCopier = true
         guard copier.copy(from: source, bytesPerRow: sourceBytes, to: Int(command.destinationAddress), bytesPerRow: bytesPerRow, x: left, y: top, width: width, height: height) else { return false }
         noteChange(from: first, byteCount: end - first, bytesPerRow: bytesPerRow)
@@ -268,7 +268,7 @@ public final class PrismDisplay: RegisterDevice {
     public var pictureState: PictureState {
         var writeCount: UInt64 = 0
         func countWrites(from address: UInt32, byteCount: Int) {
-            guard byteCount > 0, Int(address) + byteCount <= bus.ramSize else { return }
+            guard byteCount > 0, Int(address) + byteCount <= bus.memorySize else { return }
             for page in Int(address) >> 12...(Int(address) + byteCount - 1) >> 12 { writeCount &+= UInt64(bus.pageVersions[page]) }
         }
         if shownEnabled { countWrites(from: shownAddress, byteCount: Int(shownBytesPerRow) * height) }
@@ -288,7 +288,7 @@ public final class PrismDisplay: RegisterDevice {
     /// Nil while there is none to see.
     public var pointer: Pointer? {
         let byteCount = pointerSize * pointerSize * 4
-        guard pointerEnabled, shownEnabled, Int(pointerImageAddress) + byteCount <= bus.ramSize else { return nil }
+        guard pointerEnabled, shownEnabled, Int(pointerImageAddress) + byteCount <= bus.memorySize else { return nil }
         let writeCount = (Int(pointerImageAddress) >> 12...(Int(pointerImageAddress) + byteCount - 1) >> 12).reduce(UInt64(0)) { $0 &+ UInt64(bus.pageVersions[$1]) }
         return Pointer(left: Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16), top: Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF),
                        size: pointerSize, imageVersion: UInt64(pointerImageAddress) << 32 &+ writeCount)
@@ -307,7 +307,7 @@ public final class PrismDisplay: RegisterDevice {
     /// copied. Nil if the picture is not one that can be taken from there as it is; then `copyPicture(into:)` has to do it.
     public func changedPart(since copied: CopiedPicture) -> (address: Int, bytesPerRow: Int, x: Int, y: Int, width: Int, height: Int)? {
         let address = Int(shownAddress), rowBytes = width * 4, byteCount = rowBytes * height
-        guard shownEnabled, Int(shownBytesPerRow) == rowBytes, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate, copier != nil else { copied.address = -1; return nil }
+        guard shownEnabled, Int(shownBytesPerRow) == rowBytes, address & 4095 == 0, address + byteCount <= bus.memorySize, !pointerEnabled || pointerIsSeparate, copier != nil else { copied.address = -1; return nil }
         hasCopier = true
         let versions = bus.pageVersions + (address >> 12), pageCount = (byteCount + 4095) >> 12
         func noteCopy(_ pixels: Int) { measure.glassFrames += 1; measure.glassPixels += pixels; measure.largestGlassPixels = max(measure.largestGlassPixels, pixels) }
@@ -335,7 +335,7 @@ public final class PrismDisplay: RegisterDevice {
     public func copyPicture(into picture: UnsafeMutablePointer<UInt8>, since copied: CopiedPicture) {
         finishCopies()
         let address = Int(shownAddress), byteCount = width * 4 * height
-        guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.ramSize, !pointerEnabled || pointerIsSeparate else {
+        guard shownEnabled, Int(shownBytesPerRow) == width * 4, address & 4095 == 0, address + byteCount <= bus.memorySize, !pointerEnabled || pointerIsSeparate else {
             copied.address = -1
             copyPicture(into: picture)
             return
@@ -369,7 +369,7 @@ public final class PrismDisplay: RegisterDevice {
         if hasCopier { copier?.finish() }
         let rowBytes = width * 4
         guard shownEnabled, Int(shownBytesPerRow) >= rowBytes,
-              Int(shownAddress) + Int(shownBytesPerRow) * (height - 1) + rowBytes <= bus.ramSize else {
+              Int(shownAddress) + Int(shownBytesPerRow) * (height - 1) + rowBytes <= bus.memorySize else {
             picture.update(repeating: 0, count: rowBytes * height)
             return
         }
@@ -380,7 +380,7 @@ public final class PrismDisplay: RegisterDevice {
             for row in rows * band / bandCount..<rows * (band + 1) / bandCount { (picture + row * rowBytes).update(from: source + row * sourceRowBytes, count: rowBytes) }
         }
         let size = pointerSize
-        guard pointerEnabled, !pointerIsSeparate, Int(pointerImageAddress) + size * size * 4 <= bus.ramSize else { return }
+        guard pointerEnabled, !pointerIsSeparate, Int(pointerImageAddress) + size * size * 4 <= bus.memorySize else { return }
         let left = Int(Int32(bitPattern: pointerX)) - Int(pointerHotSpot >> 16)
         let top = Int(Int32(bitPattern: pointerY)) - Int(pointerHotSpot & 0xFFFF)
         for row in 0..<size where top + row >= 0 && top + row < height {

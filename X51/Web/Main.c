@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -499,6 +500,7 @@ static void tellProgress(void) {
     say(X51WebProgress, all == done || isStopped ? 100 : (uint32_t)(60 + 39 * done / all), "");
 }
 
+static void endPlaying(void);
 // Everything it needs is here: it takes the place of the page in sight.
 static void beginScripts(void);
 static void writeStore(void);
@@ -513,6 +515,7 @@ static void showArriving(void) {
     writeStore();
     endRequests();
     endScripts(scripts);
+    endPlaying();
     scripts = NULL;
     wanted.what = WantNothing;
     forgetPointer();
@@ -1710,14 +1713,55 @@ static void sendFor(Node *form, Node *button) {
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
 static int randomFor(void *bytes, size_t count) { return x51Random(bytes, count) < 0 ? -1 : 0; }
 
+// What is to be heard next. /dev/sound takes only a little ahead, and scripts may be busy for longer than that lasts: so
+// a thread gives it what it needs when it needs it.
+#define STORE_BYTES (22050 * 2 * 2)     // two seconds
+#define PART_BYTES 1024                 // a 43rd of one
+static pthread_mutex_t storeMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hasSound = PTHREAD_COND_INITIALIZER;
+static uint8_t soundStore[STORE_BYTES];
+static size_t soundStart, soundBytes;
+static int soundDevice = -1;
+
+static void *feedSound(void *nothing) {
+    (void)nothing;
+    double until = 0;           // what was written lasts, in milliseconds
+    for (;;) {
+        uint8_t part[PART_BYTES];
+        size_t count = 0;
+        pthread_mutex_lock(&storeMutex);
+        while (!soundBytes) pthread_cond_wait(&hasSound, &storeMutex);
+        for (; count < sizeof part && soundBytes; count++, soundBytes--) { part[count] = soundStore[soundStart]; soundStart = (soundStart + 1) % STORE_BYTES; }
+        pthread_mutex_unlock(&storeMutex);
+        write(soundDevice, part, count);
+        double now = x51Milliseconds();
+        if (until < now || until > now + 1000) until = now;
+        until += count / 44.1;
+        if (until > now + 100) x51Sleep((uint32_t)(until - now - 100));
+    }
+    return NULL;
+}
+static void endPlaying(void) { pthread_mutex_lock(&storeMutex); soundBytes = 0; pthread_mutex_unlock(&storeMutex); }
+
+static void keepSound(const uint8_t *bytes, size_t count) {
+    static int hasFeeder;
+    pthread_t thread;
+    if (!hasFeeder) { hasFeeder = pthread_create(&thread, NULL, feedSound, NULL) == 0 ? 1 : -1; if (hasFeeder > 0) pthread_detach(thread); }
+    if (hasFeeder < 0) { write(soundDevice, bytes, count); return; }
+    pthread_mutex_lock(&storeMutex);
+    for (size_t index = 0; index < count && soundBytes < STORE_BYTES; index++) soundStore[(soundStart + soundBytes++) % STORE_BYTES] = bytes[index];
+    pthread_cond_signal(&hasSound);
+    pthread_mutex_unlock(&storeMutex);
+}
+
 // Numbers of 16 bits with the higher byte first, made as loud as Settings says.
 static void playSound(const void *samples, size_t byteCount) {
-    static int device = -1, hasFailed, volume;
+    static int hasFailed, volume;
     static uint32_t lookTime;
     static uint8_t bytes[8192];
     uint32_t now = x51Milliseconds();
-    if (device < 0 && !hasFailed) { device = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC); hasFailed = device < 0; }
-    if (device < 0) return;
+    if (soundDevice < 0 && !hasFailed) { soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC); hasFailed = soundDevice < 0; }
+    if (soundDevice < 0) return;
     if (!lookTime || now - lookTime > 1000) {
         char path[X51_LONGEST_PATH], value[16] = "";
         const char *home = getenv("HOME");
@@ -1734,7 +1778,7 @@ static void playSound(const void *samples, size_t byteCount) {
             bytes[index] = (uint8_t)(sample >> 8);
             bytes[index + 1] = (uint8_t)sample;
         }
-        write(device, bytes, part);
+        keepSound(bytes, part);
         from += part;
         byteCount -= part;
     }
@@ -1889,7 +1933,8 @@ static void run(uint32_t limit) {
                 continue;
             }
         }
-        if (browser >= 0) { fetchFonts(); fetchPictures(); }
+        if (browser >= 0 || (document && document->asksForFonts)) fetchFonts();
+        if (browser >= 0) fetchPictures();
         fetchForScripts();
         noteStates();
         uint32_t begin = x51Milliseconds();

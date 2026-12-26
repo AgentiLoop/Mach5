@@ -144,7 +144,7 @@ public final class PortholeView {
             }
             let box = request.value != 0 ? (left: 0, top: 0, right: pictureWidth, bottom: pictureHeight) : changed
             let bytesPerRow = Int(request.bytesPerRow), start = Int(request.pictureAddress)
-            guard let box, bytesPerRow >= pictureWidth * 4, start + bytesPerRow * pictureHeight <= bus.ramSize else { return }
+            guard let box, bytesPerRow >= pictureWidth * 4, start + bytesPerRow * pictureHeight <= bus.memorySize else { return }
             changed = nil
             for row in box.top..<box.bottom {
                 let from = (row * pictureWidth + box.left) * 4
@@ -158,7 +158,7 @@ public final class PortholeView {
     /// The picture as it is, from the top left; what it does not reach has the colors of its edges.
     private func fitPicture(_ request: PortholeMessage, into bus: MemoryBus) -> Bool {
         let bytesPerRow = Int(request.bytesPerRow), start = Int(request.pictureAddress), rowBytes = pictureWidth * 4, kept = min(request.width, pictureWidth) * 4
-        guard bytesPerRow >= request.width * 4, start + bytesPerRow * request.height <= bus.ramSize else { return false }
+        guard bytesPerRow >= request.width * 4, start + bytesPerRow * request.height <= bus.memorySize else { return false }
         var row: [UInt8] = []
         for number in 0..<request.height {
             if number < pictureHeight {
@@ -243,7 +243,7 @@ public final class Porthole: RegisterDevice {
     }
 
     private func send(to number: UInt32) {
-        guard let view = views[number], Int(messageAddress) + PortholeMessage.byteCount <= bus.ramSize,
+        guard let view = views[number], Int(messageAddress) + PortholeMessage.byteCount <= bus.memorySize,
               let message = PortholeMessage(bytes: bus.readDMA(messageAddress, count: PortholeMessage.byteCount), isLittleEndian: bus.isLittleEndian) else { return }
         if message.kind == .takePicture { view.takePicture(message, into: bus) } else { view.onMessage?(message) }
     }

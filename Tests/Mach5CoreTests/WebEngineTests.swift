@@ -1622,7 +1622,14 @@ final class WebEngineTests: DesktopTestCase {
     /// WebAssembly, workers, sound and streams (Tests/Web/games.html). ct.gokart.games did not start without each of these.
     func testWhatGamesNeed() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/games.html"), text = try String(contentsOf: file, encoding: .utf8)
-        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let isDone = DispatchSemaphore(value: 0)
+        let server = try WebServer { [self] path, _, send in
+            switch path {
+            case "/held": _ = isDone.wait(timeout: .now() + 60); send(page("", "text/plain"))
+            case "/done": isDone.signal(); send(page("", "text/plain"))
+            default: send(page(text))
+            }
+        }
         let computer = try browsingComputer()
         let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
         XCTAssertFalse(shown.contains("DIFF"), shown)

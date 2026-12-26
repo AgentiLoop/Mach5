@@ -525,7 +525,7 @@ expose({ Image: function (width, height) { const made = document.createElement("
 window.Image.prototype = window.HTMLImageElement.prototype;
 const pictureAddress = Object.getOwnPropertyDescriptor(protos.img, "src");
 define(protos.img, "src", { ...pictureAddress, set(value) { const blob = /^blob:/.test(value) ? blobs.get(String(value)) : null; pictureAddress.set.call(this, blob ? "data:" + (blob.type || "image/png") + ";base64," + encodeBytes(blob[hidden]) : value); } });
-const media = { play() { return Promise.reject(new DOMException("There is no sound or film here", "NotSupportedError")); }, pause() {}, load() {}, canPlayType() { return ""; }, get paused() { return true; }, get duration() { return NaN; }, currentTime: 0, volume: 1, playbackRate: 1, get textTracks() { return listLike([...this.querySelectorAll("track")].map(one => one.track)); }, addTextTrack() { return { addCue() {}, removeCue() {}, cues: listLike([]), mode: "hidden" }; }, get currentSrc() { return this.src; }, get seeking() { return false; }, get videoWidth() { return 0; }, get videoHeight() { return 0; }, get readyState() { return 0; }, get networkState() { return 3; }, get ended() { return false; }, get error() { return null; }, get buffered() { return { length: 0 }; } };
+const media = { play() { return Promise.reject(new DOMException("There is no sound or film here", "NotSupportedError")); }, pause() {}, load() {}, canPlayType(kind) { return /^audio\/(ogg.*opus|wav)/i.test(kind) ? "probably" : ""; }, get paused() { return true; }, get duration() { return NaN; }, currentTime: 0, volume: 1, playbackRate: 1, get textTracks() { return listLike([...this.querySelectorAll("track")].map(one => one.track)); }, addTextTrack() { return { addCue() {}, removeCue() {}, cues: listLike([]), mode: "hidden" }; }, get currentSrc() { return this.src; }, get seeking() { return false; }, get videoWidth() { return 0; }, get videoHeight() { return 0; }, get readyState() { return 0; }, get networkState() { return 3; }, get ended() { return false; }, get error() { return null; }, get buffered() { return { length: 0 }; } };
 element("HTMLVideoElement", "video", "preload width height", "autoplay controls loop muted playsInline", "", "src poster", media); element("HTMLAudioElement", "audio", "preload", "autoplay controls loop muted", "", "src", media);
 expose({ HTMLMediaElement: window.HTMLVideoElement, Audio: function (address) { const made = document.createElement("audio"); if (address) made.src = address; return made; } });
 element("HTMLTemplateElement", "template", "", "", "", "", { get content() { return native.contents(this); }, get innerHTML() { return native.writeHtml(this, true); }, set innerHTML(html) { this.content.replaceChildren(native.readHtml(String(html))); } });
@@ -623,7 +623,7 @@ class Document extends Node {
     get currentScript() { return native.currentScript(); } get styleSheets() { return listLike([...this.querySelectorAll("style,link[rel~=stylesheet]")].map(one => one.sheet).filter(Boolean)); } get adoptedStyleSheets() { return adopted; } set adoptedStyleSheets(list) { adopted = [...list]; for (const sheet of adopted) if (!sheet.ownerNode) { sheet.ownerNode = this.head.appendChild(this.createElement("style")); sheet.renew(); } }
     get forms() { return this.getElementsByTagName("form"); } get images() { return this.getElementsByTagName("img"); } get scripts() { return this.getElementsByTagName("script"); } get links() { return this.querySelectorAll("a[href],area[href]"); } get anchors() { return this.querySelectorAll("a[name]"); } get embeds() { return this.getElementsByTagName("embed"); } get all() { return this.getElementsByTagName("*"); }
     get implementation() { return { hasFeature: () => true, createHTMLDocument: title => partDocument("<title>" + (title ?? "") + "</title>"), createDocument: () => partDocument("") }; }
-    get fonts() { return { ready: Promise.resolve(), status: "loaded", load: () => Promise.resolve([]), check: () => true, add() {}, addEventListener() {}, forEach() {}, size: 0 }; }
+    get fonts() { return pageFonts; }
     createElement(name, options) { name = small(name); const kind = definitions.get(name); return kind ? new kind.maker() : native.createElement(name); }
     createElementNS(space, name) { const made = native.createElement(space === "http://www.w3.org/2000/svg" ? String(name) : small(name)); if (space === "http://www.w3.org/2000/svg") native.makeSvg(made); return made; }
     createTextNode(text) { return native.createText(String(text)); } createComment(text) { return native.createComment(String(text)); } createDocumentFragment() { return native.createFragment(); } createAttribute(name) { return new Attr(null, small(name)); } createCDATASection(text) { return this.createTextNode(text); }
@@ -852,14 +852,13 @@ const cloned = (value, seen, home = window, moved = []) => {
 };
 const movedOf = options => [...(Array.isArray(options) || kindOf(options) === "Array" ? options : options?.transfer ?? [])];
 const frameLength = 1000 / 60;      // milliseconds
-let lastFrame = 0, isAfterFrame = false;
+let lastFrame = 0, frameEnd = 0;
 native.setClock(isHeld => { // does one thing that is due; how long until the next, or -1. isHeld: what was drawn last has not been seen yet, so nothing is drawn for the next picture
     const now = performance.now();
     let next = null, nextNumber = 0;
     for (const [number, one] of timers) if (!next || one.moment < next.moment) { next = one; nextNumber = number; }
-    // What is late waits for one picture, not for all of them, if those are late too.
-    if (!isHeld && frames.length && now - lastFrame >= frameLength - 0.5 && !(isAfterFrame && next && next.moment <= now)) { isAfterFrame = true; lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } return 0; }
-    isAfterFrame = false;
+    // What was late when a picture was done comes before the next one, however late that is.
+    if (!isHeld && frames.length && now - lastFrame >= frameLength - 0.5 && !(next && next.moment <= frameEnd)) { lastFrame = Math.max(lastFrame + frameLength, now - frameLength); const list = frames; frames = []; for (const one of list) try { one.call.call(window, now); } catch (problem) { report(problem); } frameEnd = performance.now(); return 0; }
     if (next && next.moment <= now) {
         if (next.isRepeated) next.moment = Math.max(now, next.moment + next.pause); else timers.delete(nextNumber);
         try { if (typeof next.call === "function") next.call.apply(window, next.values); else (0, eval)(String(next.call)); } catch (problem) { report(problem); }
@@ -1142,6 +1141,13 @@ class TextMetrics {}
 const colorText = color => { const [alpha, red, green, blue] = [color / 16777216 & 255, color >> 16 & 255, color >> 8 & 255, color & 255]; return alpha === 255 ? "#" + [red, green, blue].map(one => one.toString(16).padStart(2, "0")).join("") : "rgba(" + [red, green, blue, Math.round(alpha / 255 * 1000) / 1000].join(", ") + ")"; };
 const usualBoard = () => ({ fill: "#000000", stroke: "#000000", fillColor: 0xFF000000, strokeColor: 0xFF000000, alpha: 1, how: "source-over", width: 1, cap: "butt", join: "miter", miter: 10, dashes: [], dashOffset: 0, font: "10px sans-serif", fontNumbers: null, align: "start", baseline: "alphabetic", isSmooth: true, shadowColor: "rgba(0, 0, 0, 0)", shadowInk: 0, shadowBlur: 0, shadowX: 0, shadowY: 0, matrix: [1, 0, 0, 1, 0, 0] });
 const readFontText = text => { const found = /^\s*(.*?)(\d*\.?\d+)(px|pt|em|rem|%)(?:\s*\/\s*[\w.%]+)?\s+(.+)$/i.exec(text); if (!found) return null; const words = small(found[1]).split(/\s+/), weight = words.map(one => ({ bold: 700, bolder: 700, lighter: 300 })[one] ?? (/^\d+$/.test(one) ? +one : 0)).find(Boolean) ?? 400; return [found[2] * ({ pt: 4 / 3, em: 10, rem: 16, "%": 0.1 }[small(found[3])] ?? 1), weight, words.some(one => /^(italic|oblique)$/.test(one)) ? 1 : 0, native.familyOf(found[4])]; };
+// The page's own fonts are fetched when something is written in them, or when a script asks for them here.
+const whenFontsAre = isComing => new Promise(yes => { const last = performance.now() + 10000, look = () => { if (isComing() && performance.now() < last) startTimer(look, 10, false, []); else yes(); }; look(); });
+const stateOfFont = (font, text) => { const numbers = readFontText(String(font)); if (!numbers) fail("SyntaxError", "That is not a font"); return native.askForFont(String(text) || " ", numbers); };
+const pageFonts = {
+    async load(font, text = " ") { stateOfFont(font, text); await whenFontsAre(() => stateOfFont(font, text) === 1); return stateOfFont(font, text) === 2 ? [{ family: /(?:px|pt|em|%)\S*\s+["']?([^,"']+)/i.exec(font)?.[1].trim() ?? "", status: "loaded" }] : []; }, check: (font, text = " ") => stateOfFont(font, text) !== 1,
+    get ready() { return whenFontsAre(() => native.askForFont() === 1).then(() => pageFonts); }, get status() { return native.askForFont() === 1 ? "loading" : "loaded"; }, add() { return this; }, delete: () => false, clear() {}, has: () => false, addEventListener() {}, removeEventListener() {}, forEach() {}, size: 0, [Symbol.iterator]: () => [][Symbol.iterator]()
+};
 class CanvasRenderingContext2D {
     constructor(key, canvas, options) {
         if (key !== hidden) throw new TypeError("Illegal constructor");
@@ -1169,8 +1175,9 @@ class CanvasRenderingContext2D {
     isPointInPath(path, x, y, rule) { if (typeof path !== "object") { rule = y; y = x; x = path; path = null; } return isInPath(pathOf(this, path), +x, +y, rule === "evenodd"); } isPointInStroke() { return false; }
     fillText(text, x, y, most) { paintText(this, text, x, y, most, false); } strokeText(text, x, y, most) { paintText(this, text, x, y, most, true); }
     measureText(text) {
-        const [width, ascent, descent, above, below] = native.measureText(String(text), fontOf(this)), [left, up] = placeOfText(this, width, ascent, descent);
-        return Object.assign(new TextMetrics(), { width, actualBoundingBoxLeft: -left, actualBoundingBoxRight: width + left, actualBoundingBoxAscent: above - up, actualBoundingBoxDescent: below + up, fontBoundingBoxAscent: ascent - up, fontBoundingBoxDescent: descent + up, alphabeticBaseline: -up, emHeightAscent: ascent - up, emHeightDescent: descent + up });
+        text = String(text).replace(/[\t\n\f\r]/g, " ");
+        const [width, ascent, descent] = native.measureText(text, fontOf(this)), [left, up] = placeOfText(this, width, ascent, descent), [first, top, last, bottom] = native.inkOfText(text, fontOf(this));
+        return Object.assign(new TextMetrics(), { width, actualBoundingBoxLeft: -left - first, actualBoundingBoxRight: last + left, actualBoundingBoxAscent: -top - up, actualBoundingBoxDescent: bottom + up, fontBoundingBoxAscent: ascent - up, fontBoundingBoxDescent: descent + up, alphabeticBaseline: -up, emHeightAscent: ascent - up, emHeightDescent: descent + up });
     }
     createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient(hidden, 1, [+x0, +y0, +x1, +y1, 0, 0]); } createRadialGradient(x0, y0, r0, x1, y1, r1) { if (r0 < 0 || r1 < 0) fail("IndexSizeError", "A radius is negative"); return new CanvasGradient(hidden, 2, [+x0, +y0, +r0, +x1, +y1, +r1]); } createConicGradient(start, x, y) { return new CanvasGradient(hidden, 2, [+x, +y, 0, +x, +y, 1e6]); }
     createPattern(from, repeat) { const kind = { "": 3, repeat: 3, "repeat-x": 1, "repeat-y": 2, "no-repeat": 0 }[repeat ?? ""]; if (kind === undefined) fail("SyntaxError", "It does not repeat like that"); return new CanvasPattern(hidden, drawable(from), kind); }
@@ -1417,8 +1424,9 @@ expose({ Worker });
 // MARK: Sound
 
 // What a page plays goes through nodes that lead to each other (webaudio.github.io/web-audio-api). It is mixed here in blocks, as
-// this computer has it: one channel, 22050 samples a second, some of them ahead of time.
-const SOUND_RATE = 22050, SOUND_BLOCK = 256, SOUND_AHEAD = 0.12;       // samples, and seconds
+// this computer has it: one channel, 22050 samples a second, some of them ahead of time: more if scripts are long in coming back to it.
+const SOUND_RATE = 22050, SOUND_BLOCK = 256, SOUND_AHEAD = 0.12, SOUND_AHEAD_MOST = 1.5;      // samples, and seconds
+let soundAhead = SOUND_AHEAD, lastPumped = 0;
 let hasTouched = false;             // nothing is heard before somebody has done something
 const contexts = new Set(), touched = () => { if (hasTouched) return; hasTouched = true; for (const one of contexts) if (one[hidden].wantsStart) one.resume(); };
 class AudioParam {
@@ -1463,7 +1471,7 @@ class GainNode extends AudioNode {
     change(own, time) { if (own.isSilent) return; const { sound } = own, end = this.gain.at(time + SOUND_BLOCK / SOUND_RATE); let level = this.gain.at(time); if (level === 1 && end === 1) return; if (level === 0 && end === 0) { own.isSilent = true; return; } const step = (end - level) / SOUND_BLOCK; for (let index = 0; index < SOUND_BLOCK; index++) { sound[index] *= level; level += step; } }
 }
 class AudioBuffer {
-    constructor({ numberOfChannels = 1, length, sampleRate }) { if (!(length > 0) || !(sampleRate > 0)) fail("NotSupportedError", "A sound of that size"); define(this, hidden, { value: { channels: Array.from({ length: numberOfChannels }, () => new Float32Array(length)) } }); this.numberOfChannels = numberOfChannels; this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; }
+    constructor({ numberOfChannels = 1, length, sampleRate }, key, channels) { if (!(length > 0) || !(sampleRate > 0)) fail("NotSupportedError", "A sound of that size"); define(this, hidden, { value: { channels: key === hidden ? channels : Array.from({ length: numberOfChannels }, () => new Float32Array(length)) } }); this.numberOfChannels = numberOfChannels; this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; }
     getChannelData(index) { const found = this[hidden].channels[index]; if (!found) fail("IndexSizeError", "There is no such channel"); return found; } copyFromChannel(to, index, start = 0) { to.set(this.getChannelData(index).subarray(start, start + to.length)); } copyToChannel(from, index, start = 0) { this.getChannelData(index).set(from.subarray(0, this.length - start), start); }
     get mixed() { const { channels } = this[hidden]; if (channels.length === 1) return channels[0]; const made = new Float32Array(this.length), part = 1 / channels.length; for (const one of channels) for (let index = 0; index < made.length; index++) made[index] += one[index] * part; return made; }
 }
@@ -1471,7 +1479,7 @@ class AudioScheduledSourceNode extends AudioNode {
     constructor(context) { super(context); this.numberOfInputs = 0; Object.assign(this[hidden], { start: -1, stop: Infinity, isOver: false, place: 0 }); }
     begin(when) { const own = this[hidden]; if (own.start >= 0) fail("InvalidStateError", "It was started already"); own.start = Math.max(+when || 0, own.context.currentTime); own.context[hidden].sources.add(this); pump(); }
     stop(when = 0) { const own = this[hidden]; if (own.start < 0) fail("InvalidStateError", "It was not started"); own.stop = Math.max(+when || 0, own.context.currentTime); }
-    end() { const own = this[hidden]; if (own.isOver) return; own.isOver = true; own.context[hidden].sources.delete(this); setTimeout(() => fire(this, new Event("ended")), 0); }
+    end() { const own = this[hidden]; if (own.isOver) return; own.isOver = true; own.context[hidden].sources.delete(this); setTimeout(() => fire(this, new Event("ended")), Math.max(0, own.context[hidden].written - own.context.currentTime) * 1000); }
     change(own, time) {
         own.isSilent = true;
         if (own.start < 0 || own.isOver) return;
@@ -1528,7 +1536,7 @@ class WaveShaperNode extends AudioNode { constructor(context) { super(context); 
 class AnalyserNode extends AudioNode { constructor(context) { super(context); this.fftSize = 2048; this.minDecibels = -100; this.maxDecibels = -30; this.smoothingTimeConstant = 0.8; } get frequencyBinCount() { return this.fftSize / 2; } getByteFrequencyData(to) { to.fill(0); } getFloatFrequencyData(to) { to.fill(-Infinity); } getByteTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 128 : 128 + 127 * sound[index % SOUND_BLOCK]; } getFloatTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 0 : sound[index % SOUND_BLOCK]; } }
 class AudioDestinationNode extends AudioNode { constructor(context) { super(context); this.numberOfOutputs = 0; this.maxChannelCount = 2; } }
 class ThroughNode extends AudioNode {}
-// Sounds as files have them: only WAV, of whole numbers or floats.
+// Sounds as files have them: WAV, of whole numbers or floats, read here, and Opus, which Sound.c reads.
 const readSound = bytes => {
     const view = new DataView(bytes), word = at => String.fromCharCode(...new Uint8Array(bytes, at, 4)); let place = 12, form = null;
     if (bytes.byteLength < 44 || word(0) !== "RIFF" || word(8) !== "WAVE") return null;
@@ -1550,7 +1558,8 @@ class BaseAudioContext extends EventTarget {
     get state() { return this[hidden].state; } get currentTime() { const own = this[hidden]; return own.state === "running" ? own.past + (performance.now() - own.since) / 1000 : own.past; }
     createGain() { return new GainNode(this); } createBufferSource() { return new AudioBufferSourceNode(this); } createOscillator() { return new OscillatorNode(this); } createConstantSource() { return new ConstantSourceNode(this); } createBiquadFilter() { return new BiquadFilterNode(this); } createDelay(maxDelayTime = 1) { return new DelayNode(this, { maxDelayTime }); } createStereoPanner() { return new StereoPannerNode(this); } createPanner() { return new PannerNode(this); } createDynamicsCompressor() { return new DynamicsCompressorNode(this); } createConvolver() { return new ConvolverNode(this); } createWaveShaper() { return new WaveShaperNode(this); } createAnalyser() { return new AnalyserNode(this); } createChannelSplitter() { return new ThroughNode(this); } createChannelMerger() { return new ThroughNode(this); } createPeriodicWave() { return {}; }
     createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
-    decodeAudioData(bytes, done, failed) { const result = new Promise((yes, no) => { if (kindOf(bytes) !== "ArrayBuffer") throw new TypeError("That is not an ArrayBuffer"); const found = readSound(bytes); if (found) yes(found); else no(new DOMException("A sound of this kind is not known here", "EncodingError")); }); if (done || failed) result.then(done, failed ?? (() => {})); return result; }
+    decodeAudioData(bytes, done, failed) { const result = new Promise((yes, no) => { if (kindOf(bytes) !== "ArrayBuffer") throw new TypeError("That is not an ArrayBuffer"); const found = readSound(bytes), number = found ? -1 : native.readSoundFile(bytes), wrong = text => no(new DOMException(text, "EncodingError"));
+        if (found) yes(found); else if (number < 0) wrong("A sound of this kind is not known here"); else { const look = () => { const parts = native.soundOfFile(number); if (parts === undefined) startTimer(look, 5, false, []); else if (!parts) wrong("This sound is broken"); else { const [sampleRate, ...bytes] = parts, channels = bytes.map(one => new Float32Array(one)); yes(new AudioBuffer({ numberOfChannels: channels.length, length: channels[0].length, sampleRate }, hidden, channels)); } }; look(); } }); if (done || failed) result.then(done, failed ?? (() => {})); return result; }
 }
 class AudioContext extends BaseAudioContext {
     constructor() { super(); contexts.add(this); this.baseLatency = SOUND_BLOCK / SOUND_RATE; this.outputLatency = SOUND_AHEAD; if (hasTouched) setTimeout(() => { if (this[hidden].wantsStart) this.resume(); }, 0); }
@@ -1563,14 +1572,17 @@ const pump = () => { if (!pumping) pumping = startTimer(playAhead, 0, false, [])
 const playAhead = () => {
     pumping = 0;
     let isPlaying = false;
+    const moment = performance.now();
+    if (lastPumped) soundAhead = Math.max(SOUND_AHEAD, Math.min(SOUND_AHEAD_MOST, Math.max(soundAhead * 0.99, (moment - lastPumped) * 0.0015)));
     for (const context of contexts) {
         const own = context[hidden], now = context.currentTime, blocks = [];
         if (own.state !== "running" || !own.sources.size) continue;
         isPlaying = true;
         if (own.written < now) own.written = now;           // it was late, or has just begun
-        for (; own.written < now + SOUND_AHEAD; own.written += SOUND_BLOCK / SOUND_RATE) { const { sound, isSilent } = context.destination.take(++own.block, own.written), bytes = new Uint8Array(SOUND_BLOCK * 2); if (!isSilent) for (let index = 0; index < SOUND_BLOCK; index++) { const sample = Math.max(-1, Math.min(1, sound[index])) * 32767 | 0; bytes[index * 2] = sample >> 8; bytes[index * 2 + 1] = sample; } blocks.push(bytes); }
+        for (; own.written < now + soundAhead; own.written += SOUND_BLOCK / SOUND_RATE) { const { sound, isSilent } = context.destination.take(++own.block, own.written), bytes = new Uint8Array(SOUND_BLOCK * 2); if (!isSilent) for (let index = 0; index < SOUND_BLOCK; index++) { const sample = Math.max(-1, Math.min(1, sound[index])) * 32767 | 0; bytes[index * 2] = sample >> 8; bytes[index * 2 + 1] = sample; } blocks.push(bytes); }
         if (blocks.length) native.playSound(new Blob(blocks)[hidden]);
     }
+    lastPumped = isPlaying ? moment : 0;
     if (isPlaying && !pumping) pumping = startTimer(playAhead, 25, false, []);
 };
 expose({ AudioContext, webkitAudioContext: AudioContext, BaseAudioContext, AudioParam, AudioNode, GainNode, AudioBuffer, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode, ConstantSourceNode, BiquadFilterNode, DelayNode, StereoPannerNode, PannerNode, DynamicsCompressorNode, ConvolverNode, WaveShaperNode, AnalyserNode, AudioDestinationNode });

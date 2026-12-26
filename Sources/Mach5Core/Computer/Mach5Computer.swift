@@ -6,9 +6,14 @@ public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
     public static let coreFrequency = 200_000_000
     public static let timeBaseFrequency = 25_000_000
-    public static let defaultMemorySize = 1024 << 20
+    /// What programs have. An Arm64 Mach5 has the memory of a Raspberry Pi 5 with 4 GB, shared out as there; a PowerPC's kernel
+    /// reaches no more than one gigabyte.
+    public static func defaultMemorySize(_ kind: ProcessorKind) -> Int { kind == .arm64 ? 2560 << 20 : 1024 << 20 }
     /// Pictures have a memory of their own, at the addresses after main memory's.
-    public static let defaultVideoMemorySize = 2048 << 20
+    public static func defaultVideoMemorySize(_ kind: ProcessorKind) -> Int { kind == .arm64 ? 1536 << 20 : 2048 << 20 }
+    /// The board is behind the first three gigabytes, and an Arm64 kernel reaches so much of them in front of video memory.
+    /// What does not fit there is behind the first four (MemoryBus.moreMemoryBase).
+    private static let mostFirstMemory = 1536 << 20
 
     public let bus: MemoryBus
     public enum ProcessorKind { case powerPC, arm64 }
@@ -42,16 +47,18 @@ public final class Mach5Computer {
     private static let sliceLength = 256
 
     /// `processorCount` is for an Arm64 boot ROM; the PowerPC is always one.
-    public init(rom: [UInt8], ramSize: Int = Mach5Computer.defaultMemorySize, videoMemorySize: Int = Mach5Computer.defaultVideoMemorySize, processorCount: Int = 1) throws {
+    public init(rom: [UInt8], ramSize: Int? = nil, videoMemorySize: Int? = nil, processorCount: Int = 1) throws {
         guard Self.arm64ProcessorCounts.contains(processorCount) else { throw EmulationError.configuration("A Mach5 has 1, 2 or 4 processors, not \(processorCount)") }
-        bus = try MemoryBus(ramSize: ramSize + videoMemorySize, rom: rom)
         processorKind = Self.processorKind(for: rom)
+        let ramSize = ramSize ?? Self.defaultMemorySize(processorKind), videoMemorySize = videoMemorySize ?? Self.defaultVideoMemorySize(processorKind)
+        let firstSize = processorKind == .arm64 ? min(ramSize, Self.mostFirstMemory, (3 << 30) - videoMemorySize) : ramSize
+        bus = try MemoryBus(ramSize: firstSize + videoMemorySize, moreSize: ramSize - firstSize, rom: rom)
         self.processorCount = processorKind == .arm64 ? processorCount : 1
         bus.isLittleEndian = processorKind == .arm64
         powerPC = processorKind == .powerPC ? PowerPC750(bus: bus) : nil
         powerPC?.timeBaseDivider = UInt32(Self.coreFrequency / Self.timeBaseFrequency)
         storage = VaultStorage(bus: bus)
-        display = PrismDisplay(bus: bus, videoMemory: ramSize..<ramSize + videoMemorySize)
+        display = PrismDisplay(bus: bus, videoMemory: firstSize..<firstSize + videoMemorySize)
         porthole = Porthole(bus: bus)
         chime = Chime(bus: bus)
         causeway = Causeway(bus: bus)
@@ -64,7 +71,7 @@ public final class Mach5Computer {
         guard processorKind == .powerPC else { throw EmulationError.configuration("An Arm64 Mach5 runs only on a Mac with Apple silicon") }
         let timeBaseFrequency = Self.timeBaseFrequency
         #endif
-        keystone = Keystone(memorySize: ramSize, timeBaseFrequency: timeBaseFrequency, coreMegahertz: processorKind == .powerPC ? Self.coreFrequency / 1_000_000 : HostProcessor.topMegahertz,
+        keystone = Keystone(memorySize: firstSize, moreMemorySize: ramSize - firstSize, timeBaseFrequency: timeBaseFrequency, coreMegahertz: processorKind == .powerPC ? Self.coreFrequency / 1_000_000 : HostProcessor.topMegahertz,
                             processorCount: self.processorCount)
         let devices: [(UInt32, RegisterDevice)] = [
             (BoardAddress.keystone, keystone), (BoardAddress.signalRouter, signalRouter), (BoardAddress.console, console),

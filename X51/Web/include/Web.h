@@ -203,6 +203,7 @@ typedef struct Document {
     int stylePieces;                // how much memory they took when all were made
     // What scripts have changed since the last time (see updateDocument):
     enum { ChangedNothing, ChangedSome, ChangedAll } wantsStyles;
+    int asksForFonts;               // a script does, whether or not anything is shown in them
     int wantsLayout, hasMovedSheets, hasMovedControls, hasNewScripts;
     NodeChange changed[CHANGED_LIMIT];
     const Node *hovered, *pressed, *focused;    // what the pointer is over, the button is held on, and keys go to; or NULL
@@ -625,6 +626,8 @@ double ascentOf(const FontChoice *font);
 double descentOf(const FontChoice *font);
 double usualLineHeight(const FontChoice *font);
 void reachOfText(const FontChoice *font, const char *text, int length, double *above, double *below);
+int inkOfText(const FontChoice *font, const char *text, double box[4]);     // left, top, right and bottom of what is drawn, from where it begins on its line; 0: nothing is
+int askForFont(const FontChoice *font, const char *text);      // the page's own fonts these letters are in: 0 there are none, 1 they are to come, 2 they are here
 int isFixedFont(const FontChoice *font);
 int isRightToLeft(unsigned character);
 int isWordRightToLeft(const char *text, int length);
