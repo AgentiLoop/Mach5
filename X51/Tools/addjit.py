@@ -69,7 +69,7 @@ def fingerprint(text):
 # MARK: The hooks
 
 def add_hooks(source):
-    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call;\n} JSFunctionBytecode;", "a function's machine code")
+    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method;\n} JSFunctionBytecode;", "a function's machine code")
     # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
     source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    uint8_t jit_only_made;\n", "the runtime")
     source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
@@ -265,7 +265,7 @@ def fingerprints(source, cases, macros):
 
 def jit_source():
     parts = []
-    for name in ("Jit.c", "Arm64.h"):
+    for name in ("Jit.c", "Arm64.h"):      # Sh4.h is for one game, and has tests of its own
         with open(os.path.join(JIT_FOLDER, name)) as file:
             parts.append(file.read())
     return parts

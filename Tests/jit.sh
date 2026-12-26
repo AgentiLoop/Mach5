@@ -32,4 +32,5 @@ for worker in 0 1 2 3 4 5; do
     pids+=($!)
 done
 for pid in $pids; do wait $pid || failed=1; done
+python3 Tests/Jit/sh4.py $build $first $((number / 20 + 6)) || failed=1       # a game's processor, which has a way of its own (Sh4.h)
 exit $failed

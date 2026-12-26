@@ -1445,6 +1445,23 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(missing.count, 0, missing.prefix(3).joined(separator: "\n"))
     }
 
+    /// A game's processor in C (X51/Web/Jit/Sh4.h) does what it does as JavaScript: one more space in its source, and it is not known.
+    func testAGamesProcessorDoesTheSame() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Jit/sh4.js"), script = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(script.contains("}call(e,n={}"))
+        let server = try WebServer { [self] path, _, send in
+            let known = script.replacingOccurrences(of: "SEED", with: String(path.last!))
+            send(page(path.hasPrefix("/known") ? known : known.replacingOccurrences(of: "}call(e,n={}", with: "}call(e, n={}"), "text/javascript"))
+        }
+        let computer = try browsingComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the PowerPC has no machine code of its own for scripts") }
+        for seed in 1...4 {
+            let said = try ["known", "other"].map { try outputInTime(of: "fetch -o /Temporary/a.js http://10.0.51.1:\(server.port)/\($0)\(seed) && js /Temporary/a.js", computer, seconds: 120).split(separator: "\n").dropFirst().first.map(String.init) ?? "" }
+            XCTAssertTrue(said[0].contains("SH4: "), said[0])
+            XCTAssertEqual(said[0], said[1], "program \(seed)")
+        }
+    }
+
     /// The page tries what scripts can do and notes what was not as it should be.
     func testWhatScriptsCanDo() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/scripts.html"), text = try String(contentsOf: file, encoding: .utf8)

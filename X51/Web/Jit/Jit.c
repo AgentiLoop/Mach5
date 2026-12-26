@@ -182,8 +182,10 @@ static void jitEndDead(JSRuntime *rt)
     while (rt->jit_dead) { JitCode *jit = rt->jit_dead; rt->jit_dead = jit->next; jitGiveBack(rt, jit); }
 }
 
+static void coreForget(JSRuntime *rt, JSFunctionBytecode *b);
 static void jitForget(JSRuntime *rt, JSFunctionBytecode *b)
 {
+    coreForget(rt, b);
     if (b->jit) { jitUnlink(rt, b->jit); jitGiveBack(rt, b->jit); }
     b->jit = NULL;
     b->jit_call = NULL;
@@ -692,6 +694,7 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
 }
 
 #include "Arm64.h"
+#include "Sh4.h"
 
 // MARK: - In and out
 
@@ -705,6 +708,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     JitFrame frame;
     b->jit_heat = JIT_HOT;
     if (rt->jit_dead && !sf->prev_frame) jitEndDead(rt);
+    if (b->byte_code_len > 200 && b->byte_code_len < 400 && place && coreEnter(caller_ctx, sf, p, place, this_obj)) return (JitPlace){ sp, pc };
     if (jit && !(++jit->entered & 255)) jitLookAgain(b);
     if (!jit || jit->isStale) {
         jit = jitTranslate(rt, b, jit);
