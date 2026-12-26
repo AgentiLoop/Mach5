@@ -165,7 +165,7 @@ static void playSound(void) {
 #endif
             board->sound[number] = (int16_t)sample;
         }
-        if (write(soundDevice, board->sound, (size_t)board->soundCount * 2) < 0) { close(soundDevice); soundDevice = -1; }  // a computer without sound
+        write(soundDevice, board->sound, (size_t)board->soundCount * 2);    // fails where there is no sound; one that failed is not the end of it
     }
     board->soundCount = 0;
 }

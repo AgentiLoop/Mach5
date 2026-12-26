@@ -6,13 +6,11 @@ import Mach5Core
 final class SoundPlayer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ai.agentiloop.mach5.sound", qos: .userInteractive)
     private var player: AVAudioPlayer?      // only used on the queue, as all that follows
-    private let engine = AVAudioEngine(), stream = AVAudioPlayerNode()
-    private let format = AVAudioFormat(standardFormatWithSampleRate: Double(Chime.samplesPerSecond), channels: 1)!
-    private var isPrepared = false
-    private var waitingSamples = 0          // given to the stream and not played yet
-    private var goings = 0
-    /// So much stays between what comes and what is heard, as neither the computer nor this Mac is always on time.
-    private static let cushion = Chime.samplesPerSecond / 20, mostWaiting = Chime.samplesPerSecond / 5
+    private let stream = SoundStream()
+    private var engine: AVAudioEngine?
+    private var goings = 0, takingsBefore = 0, lastTaking = 0.0, lastStart = -Double.infinity
+    /// If the Mac has taken nothing for so many seconds, or could not begin, it is tried anew.
+    private static let patience = 0.5
 
     func play(_ samples: [Int16]) {
         let file = Self.waveFile(samples)
@@ -23,36 +21,40 @@ final class SoundPlayer: @unchecked Sendable {
         }
     }
 
-    /// Plays them after those before. What would be heard much too late, because more comes than is played, is left out.
+    /// Plays them after those before.
     func goOn(_ samples: [Int16]) {
+        stream.add(samples)
         queue.async { [self] in
-            guard waitingSamples < Self.mostWaiting else { return }
             goings += 1
-            if !engine.isRunning {
-                do {
-                    if !isPrepared { engine.attach(stream); try engine.connectNode(stream, to: engine.mainMixerNode, fromBus: 0, toBus: 0, format: format); isPrepared = true }
-                    try engine.start()
-                    try stream.playAudio()
-                } catch { return }
-            }
-            if waitingSamples == 0 { schedule([Int16](repeating: 0, count: Self.cushion)) }
-            schedule(samples)
+            keepPlaying()
+            let last = goings       // if nothing more comes, the engine need not run
+            queue.asyncAfter(deadline: .now() + 2) { [self] in if goings == last { engine?.stop(); engine = nil } }
         }
     }
 
-    private func schedule(_ samples: [Int16]) {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)), let levels = buffer.floatChannelData?[0] else { return }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        for (index, sample) in samples.enumerated() { levels[index] = Float(sample) / 32768 }
-        waitingSamples += samples.count
-        stream.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [self] _ in
-            queue.async { [self] in
-                waitingSamples -= samples.count
-                guard waitingSamples == 0 else { return }
-                let last = goings       // if nothing more comes, the engine need not run
-                queue.asyncAfter(deadline: .now() + 2) { [self] in if goings == last { stream.stop(); engine.stop() } }
+    /// The engine stops by itself when the Mac gets another loudspeaker, or sleeps, and may stand still without saying so.
+    /// A new one takes over then: nothing of the old one is worth keeping.
+    private func keepPlaying() {
+        let now = ProcessInfo.processInfo.systemUptime, takings = stream.takingCount
+        if takings != takingsBefore { takingsBefore = takings; lastTaking = now }
+        if let engine, engine.isRunning, now - max(lastTaking, lastStart) < Self.patience { return }
+        guard now - lastStart >= Self.patience || engine?.isRunning == false else { return }
+        lastStart = now
+        engine?.stop()
+        engine = nil
+        let started = AVAudioEngine(), format = AVAudioFormat(standardFormatWithSampleRate: Double(SoundStream.samplesPerSecond), channels: 1)!
+        let source = AVAudioSourceNode(format: format) { [stream] _, _, count, buffers in
+            for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
+                if let levels = buffer.mData?.assumingMemoryBound(to: Float.self) { stream.take(into: levels, count: Int(count)) }
             }
+            return noErr
         }
+        started.attach(source)
+        do {
+            try started.connectNode(source, to: started.mainMixerNode, fromBus: 0, toBus: 0, format: format)
+            try started.start()
+            engine = started
+        } catch { started.stop() }      // there is no loudspeaker now
     }
 
     private static func waveFile(_ samples: [Int16]) -> Data {

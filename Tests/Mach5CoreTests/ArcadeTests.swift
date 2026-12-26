@@ -192,6 +192,23 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(Double(heard.count), 22050, accuracy: 1200)
         let rises = zip(heard, heard.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
         XCTAssertEqual(Double(rises) * 22050 / Double(max(heard.count, 1)), 439, accuracy: 6)
+        // Nor is it late while the screen is kept busy: at no moment is more owed than the Mac has in store.
+        heard = []
+        var owed = 0.0, mostOwed = 0.0
+        for step in 0..<400 {
+            if step == 20 { computer.console.type("/Apps/Editor & /Apps/Settings & /Apps/Browser & true\n") }
+            if step == 200 { computer.console.type("for a in 1 2 3 4 5 6 7 8; do ls -l /System/Programs; done\n") }
+            if step > 250 { computer.input.movePointer(x: 200 + step, y: 300 + step / 4) }
+            let before = heard.count
+            try computer.run(Mach5Computer.coreFrequency / 100)
+            owed = max(0, owed + 220.5 - Double(heard.count - before))
+            mostOwed = max(mostOwed, owed)
+        }
+        // The PowerPC's 200 MHz are not enough to open three programs meanwhile: it is some 200 ms late then.
+        if computer.processorKind == .arm64 { XCTAssertLessThan(mostOwed, Double(SoundStream.leastCushion)) }
+        _ = try output(of: "true", computer)
+        try click(Self.dockSlots[8], computer)
+        XCTAssertEqual(try title(inFront: computer), "Lamp")
         try press(0x13, computer)   // P
         heard = []
         try computer.run(Mach5Computer.coreFrequency / 2)
