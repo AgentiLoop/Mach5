@@ -189,6 +189,42 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
     return 0;
 }
 
+// The first gap between what is above the heap that is long enough; 0: there is none.
+static UserAddress findRoom(AddressSpace *space, uintptr_t byteCount) {
+    UserAddress start = USER_SHARE_START;
+    while (byteCount <= USER_SHARE_END - start) {
+        UserAddress end = start + byteCount, blockedUntil = 0;
+        for (uint32_t index = 0; index < REGION_LIMIT; index++) {
+            Region *region = &space->regions[index];
+            if (region->kind != RegionFree && region->start < end && start < region->end && region->end > blockedUntil) blockedUntil = region->end;
+        }
+        if (!blockedUntil) return start;
+        start = blockedUntil;
+    }
+    return 0;
+}
+
+int mapMemory(AddressSpace *space, uintptr_t byteCount, UserAddress *result) {
+    if (byteCount == 0 || byteCount > USER_SHARE_END - USER_SHARE_START) return -X51ErrorInvalid;
+    byteCount = ROUND_UP_TO_PAGE(byteCount);
+    UserAddress start = byteCount / PAGE_SIZE > freePageCount() ? 0 : findRoom(space, byteCount);
+    if (!start) return -X51ErrorOutOfMemory;
+    int status = addRegion(space, RegionPrivate, start, start + byteCount, NULL);
+    if (status < 0) return status;
+    if (space->losesPages) releaseUserPages(space, start, start + byteCount);       // what replaceLostPage put there
+    *result = start;
+    return 0;
+}
+
+int unmapMemory(AddressSpace *space, UserAddress address) {
+    Region *region = address >= USER_SHARE_START && address < USER_SHARE_END ? regionFor(space, address) : NULL;
+    if (!region || region->kind != RegionPrivate || region->start != address) return -X51ErrorInvalid;
+    if (currentProcess->threadCount > 1) space->losesPages = 1;
+    region->kind = RegionFree;
+    releaseUserPages(space, region->start, region->end);
+    return 0;
+}
+
 // Only shares are in video memory, so what they leave between them is what is free.
 
 uint32_t usedVideoBytes(void) {
@@ -266,17 +302,8 @@ void releaseShareAt(void *held) {
 }
 
 int mapShare(AddressSpace *space, Share *share, UserAddress *result) {
-    UserAddress start = USER_SHARE_START;
-    for (;;) { // the first gap that is long enough
-        UserAddress end = start + share->byteCount, blockedUntil = 0;
-        if (end > USER_SHARE_END) return -X51ErrorOutOfMemory;
-        for (uint32_t index = 0; index < REGION_LIMIT; index++) {
-            Region *region = &space->regions[index];
-            if (region->kind == RegionShared && region->start < end && start < region->end && region->end > blockedUntil) blockedUntil = region->end;
-        }
-        if (!blockedUntil) break;
-        start = blockedUntil;
-    }
+    UserAddress start = findRoom(space, share->byteCount);
+    if (!start) return -X51ErrorOutOfMemory;
     int status = addRegion(space, RegionShared, start, start + share->byteCount, share);
     if (status < 0) return status;
     if (space->losesPages) releaseUserPages(space, start, start + share->byteCount);    // what replaceLostPage put there

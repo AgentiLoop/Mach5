@@ -118,6 +118,7 @@ typedef struct JitCode {
     int translations, stops;
     uint32_t entered, looks;
     uint8_t isStale, usesArguments;
+    uint64_t watched[4];        // a bit for each shape in slots and shapes, and perhaps for others: most code has nothing of one that goes
 } JitCode;
 
 #ifdef __APPLE__
@@ -204,13 +205,25 @@ static void jitIsStale(JSFunctionBytecode *b, JitCode *jit)
 
 // MARK: - What is remembered of shapes
 
+static uint32_t jitWatchBit(const JSShape *shape) { return (uint32_t)((uint64_t)(uintptr_t)shape * 0x9E3779B97F4A7C15u >> 56); }
+static void jitWatch(JitCode *jit, const JSShape *shape) { if (shape) { uint32_t bit = jitWatchBit(shape); jit->watched[bit / 64] |= (uint64_t)1 << bit % 64; } }
+static void jitWatchAll(JitCode *jit)
+{
+    memset(jit->watched, 0, sizeof jit->watched);
+    for (uint32_t index = 0; index < jit->slotCount; index++) jitWatch(jit, jit->slots[index].shape);
+    for (uint32_t index = 0; index < jit->shapeCount; index++) jitWatch(jit, jit->shapes[index].shape);
+}
+
 static void jitForgetShape(JSRuntime *rt, JSShape *sh)
 {
+    uint32_t bit = jitWatchBit(sh);
     sh->jit_watched = 0;
     for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
     {
+        if (!(jit->watched[bit / 64] >> bit % 64 & 1)) continue;
         for (uint32_t index = 0; index < jit->slotCount; index++) if (jit->slots[index].shape == sh) jit->slots[index].shape = NULL;
         for (uint32_t index = 0; index < jit->shapeCount; index++) if (jit->shapes[index].shape == sh) { jit->shapes[index].shape = NULL; jit->hasDeadShape = 1; }
+        jitWatchAll(jit);
     }
 }
 
@@ -356,10 +369,10 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
 }
 
 // A property that is not where it was expected: looks where it is, and does what the instruction does. `place`: a JitSlot of the
-// machine code's, or with BY_GUESS where it was in the object.
+// machine code's, which is `owner`, or with BY_GUESS where it was in the object.
 #define BY_GUESS 0x100
 #define JIT_NEW 1
-static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, void *place)
+static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, void *place, JitCode *owner)
 {
     int isGuess = opcode & BY_GUESS, isKept = 0;
     opcode &= ~BY_GUESS;
@@ -373,6 +386,7 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
             JitSlot *slot = place;
             const JSShape *before = slot->shape;
             isKept = jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, slot);
+            if (isKept) jitWatch(owner, slot->shape);
             if (isKept && before && before != slot->shape && (*way == WaySlot || *way == WayHeld)) {
                 // Another kind of object comes here now: it is made for that one, unless they take turns.
                 jit->hasDeadShape = 1;
@@ -398,7 +412,7 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
 // A function that is made. Those without a prototype of their own have the same two properties, so all but the first get them at
 // once; and the name, which the next instruction (OP_set_name) would give it, too. *slot has their shape.
 #define HAS_NAME 0x200
-static int jitClosure(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot)
+static int jitClosure(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot, JitCode *owner)
 {
     JSContext *ctx = frame->ctx;
     int hasName = opcode & HAS_NAME, isShort = (opcode & 0xFF) == OP_fclosure8;
@@ -429,13 +443,14 @@ static int jitClosure(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, Jit
         && properties[0].flags == JS_PROP_CONFIGURABLE && properties[1].flags == JS_PROP_CONFIGURABLE && shape->proto == JS_VALUE_GET_OBJ(ctx->function_proto)) {
         *slot = (JitSlot){ shape, ~(uintptr_t)0, 0 };
         shape->jit_watched = 1;
+        jitWatch(owner, shape);
     }
     sp[0] = made;
     return 0;
 }
 
 // The same for a global variable, which does not move as long as neither of the objects that have them changes.
-static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot)
+static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot, JitCode *owner)
 {
     JSContext *ctx = frame->ctx;
     JSObject *declared = JS_VALUE_GET_OBJ(ctx->global_var_obj), *others = JS_VALUE_GET_OBJ(ctx->global_obj);
@@ -447,6 +462,7 @@ static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitS
         declared->jit_in_chain |= HasGlobals;
         others->jit_in_chain |= HasGlobals;
         others->shape->jit_watched = 1;
+        jitWatch(owner, others->shape);
     }
     return jitCases[opcode](frame, sp, pc, opcode);
 }
@@ -626,6 +642,7 @@ static int jitRefresh(JitCode *jit, uint32_t place)
             JitSlot *slot = &jit->slots[inside->slotBase + number];
             if (!from->slots[number].shape || memcmp(slot, &from->slots[number], sizeof *slot) == 0) continue;
             *slot = from->slots[number];
+            jitWatch(jit, slot->shape);
             isNew = 1;
             jit->hasDeadShape = 1;
         }

@@ -166,6 +166,8 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallVerifyVolume: result = verifyVolume(a); break;
     case X51CallGrowHeap: result = growHeapCall((intptr_t)a); break;
     case X51CallForgetMemory: result = forgetMemory(currentProcess->addressSpace, a, b); break;
+    case X51CallMapMemory: { UserAddress address; int status = mapMemory(currentProcess->addressSpace, a, &address); result = status < 0 ? status : (intptr_t)address; break; }
+    case X51CallUnmapMemory: result = unmapMemory(currentProcess->addressSpace, a); break;
     case X51CallCreateShare: result = createMappedShare((uint32_t)a, (uint32_t)b, c); break;
     case X51CallMapShare: result = mapExistingShare((uint32_t)a); break;
     case X51CallUnmapShare: result = unmapShare(currentProcess->addressSpace, a); break;

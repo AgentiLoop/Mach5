@@ -1669,6 +1669,32 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
     }
 
+    /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
+    func testAnswersAreKeptAsLongAsServersAllow() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1]), isKnown = head.contains("If-None-Match: \"one\"")
+            lock.withLock { asked.append(path + (isKnown ? " again" : "")) }
+            func answer(_ status: String, _ lines: String, _ text: String) { send(Data("HTTP/1.1 \(status)\r\nContent-Type: text/plain\r\nContent-Length: \(text.utf8.count)\r\n\(lines)Connection: close\r\n\r\n\(text)".utf8)) }
+            switch path {
+            case "/kept": answer("200 OK", "Cache-Control: public, max-age=600\r\nX-Own: yes\r\n", "kept")
+            case "/checked": if isKnown { answer("304 Not Modified", "ETag: \"one\"\r\n", "") } else { answer("200 OK", "Cache-Control: max-age=0\r\nETag: \"one\"\r\n", "checked") }
+            case "/never": answer("200 OK", "Cache-Control: no-store, max-age=600\r\n", "never")
+            case "/person": answer("200 OK", "Cache-Control: max-age=600\r\nVary: Cookie\r\n", "person")
+            case "/new": answer("200 OK", "Cache-Control: max-age=600\r\n", "new")
+            default: send(page("<p id=x>x<script>(async () => { let all = ''; for (const one of ['kept', 'checked', 'never', 'person']) all += await (await fetch(one)).text() + ' '; all += (await fetch('kept')).headers.get('x-own') + ' ' + await (await fetch('new', { cache: 'reload' })).text(); document.getElementById('x').textContent = 'GOT ' + all; })()</script>"))
+            }
+        }
+        let computer = try browsingComputer()
+        for _ in 0..<2 {
+            let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 40)
+            XCTAssertTrue(shown.contains("GOT kept checked never person yes new"), shown)
+        }
+        let all = lock.withLock { asked }
+        XCTAssertEqual(all, ["/", "/kept", "/checked", "/never", "/person", "/new", "/", "/checked again", "/never", "/person", "/new"])
+    }
+
     /// A page is told when a key is let go, not at once: games look at what is held for every picture. And a picture of another site
     /// may be looked at if that says so, which it is asked for with crossorigin.
     func testKeysAreHeldAndPicturesAskForPermission() throws {

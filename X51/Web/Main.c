@@ -136,12 +136,15 @@ static int startFetcher(Fetcher *fetcher) {
     return 1;
 }
 
+enum Going { GoingOn, GoingBack, GoingForward, GoingAgain, GoingOver };     // over: in place of the page that led there by itself
+static enum Going going;
+
 static Load *startLoadIn(Load *load, const Wish *wish) {
     Fetcher *fetcher = &fetchers[load - loads];
     if (!fetcher->process && !startFetcher(fetcher)) return NULL;
-    if (!sendWish(fetcher->orders, wish)) { // it has ended by itself
+    if (!sendWish(fetcher->orders, wish, going == GoingAgain)) { // it has ended by itself
         endFetcher(fetcher);
-        if (!startFetcher(fetcher) || !sendWish(fetcher->orders, wish)) { endFetcher(fetcher); return NULL; }
+        if (!startFetcher(fetcher) || !sendWish(fetcher->orders, wish, going == GoingAgain)) { endFetcher(fetcher); return NULL; }
     }
     uint32_t name = originName(wish->address);
     int place = 0;
@@ -254,7 +257,6 @@ static const char startPage[] =
     "<p class=quiet>Pages can have text, links, pictures, lists, tables, style sheets, forms and scripts.</p>";
 
 typedef struct { char address[ADDRESS_LIMIT]; double scroll; Submission form; unsigned page; } Visit;      // form: what was sent to get there; without a kind: nothing. page: scripts can give one several addresses
-enum Going { GoingOn, GoingBack, GoingForward, GoingAgain, GoingOver };     // over: in place of the page that led there by itself
 
 static Document *document, *arriving;   // the one in sight; the one whose style sheets are still on their way
 static Page page;
@@ -274,7 +276,6 @@ static Node *elementAt(int x, int y);
 static const Node *heldOn;              // where the button went down
 static Visit history[HISTORY_LIMIT];
 static int visitCount, visit = -1;
-static enum Going going;
 static char arrivingAddress[ADDRESS_LIMIT], arrivingFrom[ADDRESS_LIMIT];
 static Submission arrivingForm;         // what is sent for it, as in a Visit
 static uint32_t moveTime;               // when the page leads on by itself; 0: it does not
@@ -1806,7 +1807,7 @@ static void beginScripts(void) {
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .isSlow = together < TOGETHER
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .isSlow = together < TOGETHER
     };
     uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
     if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;

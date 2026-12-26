@@ -1,10 +1,12 @@
 // The programs that fetch: one order at a time, and an answer to it. They read pictures too: one
 // that is damaged, or too large, takes nothing along but them. See Fetch.h.
 #include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "X51Http.h"
 #include "X51Secure.h"
@@ -71,18 +73,94 @@ void takeCookies(char *lines) {
     freeBuffer(&text);
 }
 
+// MARK: - The shelf
+
+#define SHELF_MOST (512u << 20)     // bytes, on a large volume; on a small one an eighth of it
+#define SHELF_LOOKS (16u << 20)     // after so much more it is looked at whether that is too much
+
+// Names begin with a dot, as the volume keeps no older versions of such files.
+static void shelfPath(char *path, size_t capacity, uint64_t name) {
+    const char *home = getenv("HOME");
+    int length = snprintf(path, capacity, "%.900s/.desktop/Shelf", home ? home : "/Home");
+    if (name) snprintf(path + length, capacity - (size_t)length, "/.%08x%08x", (unsigned)(name >> 32), (unsigned)name);
+}
+
+static void tidyShelf(size_t added) {
+    static size_t since = SHELF_LOOKS;
+    char folder[X51_LONGEST_PATH], path[X51_LONGEST_PATH + 128], oldest[X51_LONGEST_PATH + 128];
+    struct X51VolumeInformation volume;
+    since += added;
+    if (since < SHELF_LOOKS || x51VolumeInformation(&volume) < 0) return;
+    since = 0;
+    uint64_t most = (uint64_t)volume.blockCount * volume.blockSize / 8, free = (uint64_t)volume.freeBlockCount * volume.blockSize;
+    if (most > SHELF_MOST) most = SHELF_MOST;
+    shelfPath(folder, sizeof folder, 0);
+    for (int turn = 0; turn < 1000; turn++) {
+        struct X51FileInformation information;
+        uint64_t all = 0, size = 0;
+        uint32_t time = 0;
+        DIR *directory = opendir(folder);
+        if (!directory) return;
+        for (struct dirent *entry; (entry = readdir(directory));) {
+            if (strlen(entry->d_name) < 17) continue;       // . and ..
+            snprintf(path, sizeof path, "%s/%s", folder, entry->d_name);
+            if (x51FileInformation(path, &information, 0) < 0) continue;
+            all += information.size;
+            if (!size || information.modifiedTime < time) { time = information.modifiedTime; size = information.size | 1; strcpy(oldest, path); }
+        }
+        closedir(directory);
+        if (!size || (all <= most && free >= most) || unlink(oldest) < 0) return;
+        free += size;
+    }
+}
+
+static int openForShelf(char *fresh, size_t capacity, uint64_t name) {
+    shelfPath(fresh, capacity, 0);
+    mkdir(fresh, 0700);
+    shelfPath(fresh, capacity, name);
+    snprintf(fresh + strlen(fresh), capacity - strlen(fresh), ".%d", (int)getpid());
+    return open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+}
+static void putOnShelf(int file, const char *fresh, uint64_t name, int isRight, size_t length) {
+    char path[X51_LONGEST_PATH];
+    shelfPath(path, sizeof path, name);
+    close(file);
+    if (!isRight || rename(fresh, path) < 0) { unlink(fresh); return; }
+    tidyShelf(length);
+}
+
+void keepOnShelf(uint64_t name, const void *bytes, size_t length) {
+    char fresh[X51_LONGEST_PATH + 16];
+    int file = openForShelf(fresh, sizeof fresh, name);
+    if (file >= 0) putOnShelf(file, fresh, name, write(file, bytes, length) == (ssize_t)length, length);
+}
+
+char *takeFromShelf(uint64_t name, size_t *length) {
+    char path[X51_LONGEST_PATH], *bytes = NULL;
+    struct X51FileInformation information;
+    shelfPath(path, sizeof path, name);
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return NULL;
+    if (x51DescriptorInformation(file, &information) == 0 && information.size && information.size <= LARGEST_FILE && (bytes = malloc(information.size))) {
+        *length = information.size;
+        if (read(file, bytes, *length) != (ssize_t)*length) { free(bytes); bytes = NULL; }
+    }
+    close(file);
+    return bytes;
+}
+
 // MARK: - Orders
 
 // What of a wish goes to the program. The texts follow, each with a zero at its end, and the body.
 enum { TextAddress, TextFrom, TextMethod, TextHeaders, TextKind, TEXT_COUNT };
-typedef struct { int isGuess, isPart, isPicture, isPosted, isScript, hasBody, isOpen, isSimple, sendsCookies; uint32_t lengths[TEXT_COUNT], bodyLength; } OrderHead;
+typedef struct { int isAgain, isGuess, isPart, isPicture, isPosted, isScript, hasBody, isOpen, isSimple, sendsCookies; uint32_t lengths[TEXT_COUNT], bodyLength; } OrderHead;
 
-int sendWish(int pipe, const Wish *wish) {
+int sendWish(int pipe, const Wish *wish, int isAgain) {
     const Request *request = wish->request;
     const Submission *form = wish->form;
     const Buffer *content = request ? &request->body : form ? &form->body : NULL;
     const char *texts[TEXT_COUNT] = { wish->address, wish->from, request ? request->method : "", request ? request->headers : "", form ? form->kind : "" };
-    OrderHead head = { .isGuess = wish->isGuess, .isPart = wish->sheet || wish->image || wish->file, .isPicture = wish->image != NULL, .isPosted = form != NULL, .isScript = request != NULL, .bodyLength = content ? (uint32_t)content->length : 0 };
+    OrderHead head = { .isAgain = isAgain, .isGuess = wish->isGuess, .isPart = wish->sheet || wish->image || wish->file, .isPicture = wish->image != NULL, .isPosted = form != NULL, .isScript = request != NULL, .bodyLength = content ? (uint32_t)content->length : 0 };
     Buffer all = { 0 };
     if (request) { head.hasBody = request->hasBody; head.isOpen = request->isOpen; head.isSimple = request->isSimple; head.sendsCookies = request->sendsCookies; }
     for (int index = 0; index < TEXT_COUNT; index++) head.lengths[index] = (uint32_t)strlen(texts[index]) + 1;
@@ -101,7 +179,7 @@ int sendWish(int pipe, const Wish *wish) {
 }
 
 // The same in that program.
-typedef struct { const char *address, *from; int isGuess, isPart, isPicture; const Request *request; const Submission *form; } Order;
+typedef struct { const char *address, *from; int isAgain, isGuess, isPart, isPicture; const Request *request; const Submission *form; } Order;
 
 static struct {
     int isAnswered, isFile, isPicture, takesCookies;
@@ -113,6 +191,19 @@ static struct {
     int isForeign, isWithCookies, allowsCookies;
 } fetching;                             // for the order that is served
 static X51HttpKeeper *keeper;
+
+// An answer that is kept: this, its headers as they came, each a line, and its contents.
+#define KEPT_MARK 0x4B455032u
+typedef struct { uint32_t mark, time, seconds, headerBytes, length; char address[ADDRESS_LIMIT], tag[128]; } KeptAnswer;    // seconds: how long it is right without asking; tag: what the server calls it
+static struct {
+    KeptAnswer answer;
+    uint64_t name;                      // on the shelf; 0: this one is not kept
+    int file, isRight, isChecked;       // isChecked: the server is asked whether the one that is kept is still right
+    uint32_t age;
+    long length;                        // as the server says, or -1: it comes in pieces, or -2: it does not say
+    Buffer headers;
+    char fresh[X51_LONGEST_PATH + 16];
+} keeping;
 
 static void writeBytes(const void *memory, size_t count) {
     for (const char *bytes = memory; count;) {
@@ -165,9 +256,35 @@ static void sortHeaders(void) {
     fetching.headers = kept;
 }
 
-static void takeStatus(void *context, int status) { fetching.answer.status = status; }
+static void takeStatus(void *context, int status) { fetching.answer.status = status; if (status != 200) keeping.isRight = 0; }
+
+// What the server says about how long its answer may be kept (RFC 9111).
+static void noteForShelf(const char *name, const char *value) {
+    char text[512];
+    size_t length = 0;
+    if (!keeping.name) return;
+    for (; value[length] && length + 1 < sizeof text; length++) text[length] = value[length] == ',' ? ' ' : (char)tolower((unsigned char)value[length]);
+    text[length] = 0;
+    if (isSameWord(name, "cache-control")) {
+        const char *age = strstr(text, "max-age=");
+        if (strstr(text, "no-store") || strstr(text, "no-cache")) keeping.isRight = 0;
+        if (age) { long seconds = strtol(age + 8, NULL, 10); keeping.answer.seconds = seconds < 0 ? 0 : seconds > 31536000 ? 31536000 : (uint32_t)seconds; }
+    }
+    if (isSameWord(name, "vary")) for (char *word = text, *end; *(word += strspn(word, " ")); word = end) {
+        end = word + strcspn(word, " ");
+        if (*end) *end++ = 0;
+        if (!isAmong(word, "accept-encoding origin")) keeping.isRight = 0;     // Origin: it is part of the name
+    }
+    if (isSameWord(name, "set-cookie")) keeping.isRight = 0;
+    if (isSameWord(name, "age")) keeping.age = (uint32_t)strtoul(value, NULL, 10);
+    if (isSameWord(name, "etag")) { if (strlcpy(keeping.answer.tag, value, sizeof keeping.answer.tag) >= sizeof keeping.answer.tag) keeping.answer.tag[0] = 0; }
+    if (isSameWord(name, "content-length")) keeping.length = strtol(value, NULL, 10);
+    if (isSameWord(name, "transfer-encoding") && strstr(text, "chunked")) keeping.length = -1;
+    if (keeping.headers.length < 65536) { const char *const parts[] = { name, ": ", value, "\r\n" }; for (int index = 0; index < 4; index++) addToBuffer(&keeping.headers, parts[index], strlen(parts[index])); }
+}
 
 static void takeHeader(void *context, const char *name, const char *value) {
+    noteForShelf(name, value);
     if (isSameWord(name, "location")) strlcpy(fetching.movedTo, value, sizeof fetching.movedTo);
     if (isSameWord(name, "set-cookie") && fetching.takesCookies && fetching.cookies.length < 65536 && !strpbrk(value, "\t\n")) {
         const char *const parts[] = { fetching.answer.address, "\t", value, "\n" };
@@ -187,7 +304,23 @@ static void takeHeader(void *context, const char *name, const char *value) {
 
 static int isMove(int status) { return status >= 300 && status < 400 && fetching.movedTo[0]; }
 
+static void keepBody(const char *bytes, size_t count) {
+    KeptAnswer *answer = &keeping.answer;
+    if (!keeping.name || !keeping.isRight) return;
+    if (keeping.file < 0) { // the first of it
+        if (!answer->seconds && !answer->tag[0]) { keeping.isRight = 0; return; }
+        keeping.file = openForShelf(keeping.fresh, sizeof keeping.fresh, keeping.name);
+        answer->mark = KEPT_MARK;
+        answer->time = universalTime() - keeping.age;
+        answer->headerBytes = (uint32_t)keeping.headers.length;
+        if (keeping.file < 0 || write(keeping.file, answer, sizeof *answer) != sizeof *answer || write(keeping.file, keeping.headers.bytes, keeping.headers.length) != (ssize_t)keeping.headers.length) keeping.isRight = 0;
+    }
+    if (keeping.isRight && write(keeping.file, bytes, count) != (ssize_t)count) keeping.isRight = 0;
+    answer->length += (uint32_t)count;
+}
+
 static int takeBody(void *context, const char *bytes, size_t count) {
+    keepBody(bytes, count);
     if (isMove(fetching.answer.status)) return 0;       // what is written there is of no use, but behind it the connection goes on
     if (fetching.isPicture) { addToBuffer(&fetching.picture, bytes, count); return fetching.picture.length > LARGEST_FILE; }
     if (fetching.request && !fetching.isAnswered) sortHeaders();
@@ -323,6 +456,101 @@ static int hasPermission(const char *here, const Request *request) {
     return 1;
 }
 
+// Only what is asked for plainly is kept, and for each site by itself. 0: it is not.
+static uint64_t shelfName(const Order *wish) {
+    const Request *request = wish->request;
+    uint64_t name = 0xCBF29CE484222325u;
+    if (wish->form || !(wish->isPart || request) || strncmp(wish->address, "http", 4) != 0) return 0;
+    if (request && (request->hasBody || strcmp(request->method, "GET") != 0 || request->isOpen || request->sendsCookies)) return 0;
+    if (request) for (const char *line = request->headers, *end; (end = strstr(line, "\r\n")); line = end + 2) if (strncmp(line, "accept", 6) != 0) return 0;      // a part of it, a password, or it is to be new
+    const char *const parts[] = { wish->address, request ? "\nscript " : "\npage ", wish->from, request ? request->headers : "" };
+    for (int part = 0; part < 4; part++) {
+        size_t length = part == 2 ? (size_t)originLength(parts[part]) : strlen(parts[part]);
+        for (size_t index = 0; index < length; index++) name = (name ^ (uint8_t)parts[part][index]) * 0x100000001B3u;
+    }
+    return name | 1;
+}
+
+// Answers with what is kept, as if it had just come. 0: there is nothing that is right.
+static int answerFromShelf(void) {
+    char path[X51_LONGEST_PATH], bytes[16384];
+    KeptAnswer *answer = &keeping.answer;
+    shelfPath(path, sizeof path, keeping.name);
+    int file = open(path, O_RDONLY | O_CLOEXEC), count;
+    if (file < 0) return 0;
+    uint64_t name = keeping.name;
+    char *headers = NULL;
+    int isRight = lseek(file, sizeof *answer, SEEK_SET) >= 0 && answer->headerBytes <= 65536 + 32768 && (headers = malloc(answer->headerBytes + 1u)) && read(file, headers, answer->headerBytes) == (ssize_t)answer->headerBytes;
+    if (isRight) {
+        headers[answer->headerBytes] = 0;
+        keeping.name = 0;       // it is there already
+        freeBuffer(&fetching.headers);
+        fetching.answer.kind[0] = 0;
+        strcpy(fetching.answer.address, answer->address);
+        takeStatus(NULL, 200);
+        for (char *line = headers, *end; (end = strstr(line, "\r\n")); line = end + 2) {
+            char *value = strstr(line, ": ");
+            *end = 0;
+            if (!value || value > end) continue;
+            *value = 0;
+            takeHeader(NULL, line, value + 2);
+        }
+        while ((count = (int)read(file, bytes, sizeof bytes)) > 0 && !takeBody(NULL, bytes, (size_t)count)) {}
+        keeping.name = name;
+    }
+    free(headers);
+    close(file);
+    return isRight;
+}
+
+static int isKept(const Order *wish) { // and what is known of it
+    char path[X51_LONGEST_PATH];
+    struct X51FileInformation information;
+    KeptAnswer *answer = &keeping.answer;
+    shelfPath(path, sizeof path, keeping.name);
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return 0;
+    int isRight = read(file, answer, sizeof *answer) == sizeof *answer && answer->mark == KEPT_MARK && strcmp(answer->address, wish->address) == 0 && memchr(answer->tag, 0, sizeof answer->tag)
+        && x51DescriptorInformation(file, &information) == 0 && information.size == sizeof *answer + (uint64_t)answer->headerBytes + answer->length;
+    close(file);
+    return isRight;
+}
+static void stillKept(void) { // the server says that it is right
+    char path[X51_LONGEST_PATH];
+    keeping.answer.time = universalTime();
+    shelfPath(path, sizeof path, keeping.name);
+    int file = open(path, O_WRONLY | O_CLOEXEC);
+    if (file < 0) return;
+    write(file, &keeping.answer, sizeof keeping.answer);
+    close(file);
+}
+
+static void beginKeeping(const char *address) {
+    memset(&keeping.answer, 0, sizeof keeping.answer);
+    strlcpy(keeping.answer.address, address, sizeof keeping.answer.address);
+    freeBuffer(&keeping.headers);
+    keeping.isRight = 1;
+    keeping.isChecked = 0;
+    keeping.age = 0;
+    keeping.length = -2;
+    keeping.file = -1;
+}
+static void endKeeping(int status) {
+    if (keeping.file < 0) return;
+    int isWhole = status == 200 && keeping.isRight && (keeping.length == -1 || keeping.length == (long)keeping.answer.length);
+    if (isWhole) isWhole = lseek(keeping.file, 0, SEEK_SET) == 0 && write(keeping.file, &keeping.answer, sizeof keeping.answer) == sizeof keeping.answer;      // now its length is known
+    putOnShelf(keeping.file, keeping.fresh, keeping.name, isWhole, keeping.answer.length);
+    keeping.file = -1;
+}
+
+static void finishFetching(const Request *request, int status) {
+    if (request && !fetching.isAnswered) {
+        sortHeaders();
+        if (status >= 0 && !isForScript()) { freeBuffer(&fetching.headers); status = request->isOpen ? 0 : -X51ErrorNotPermitted; }    // an open one only wants it sent
+    }
+    if (fetching.isPicture) answerWithPicture(status < 0 || status >= 200 ? status : -X51ErrorInvalid); else answerWith(status);
+}
+
 static void fetchAll(const Order *wish) {
     char here[ADDRESS_LIMIT];
     int status = 0, isGuess = wish->isGuess;        // nobody said https, so if that does not work it is http
@@ -335,6 +563,16 @@ static void fetchAll(const Order *wish) {
     if (strncmp(wish->address, "data:", 5) == 0) { decodeInside(wish->address, &fetching.picture); answerWithPicture(0); return; }
     strlcpy(here, wish->address, sizeof here);
     if (strncmp(here, "file://", 7) == 0) { strcpy(fetching.answer.address, here); fetchFile(here); return; }
+    beginKeeping(here);
+    keeping.name = shelfName(wish);
+    if (keeping.name && isKept(wish)) {
+        uint32_t age = universalTime() - keeping.answer.time;
+        if (request) fetching.isForeign = originLength(here) != (int)strlen(fetching.origin) || strncmp(here, fetching.origin, strlen(fetching.origin)) != 0;
+        if (!wish->isAgain && age < keeping.answer.seconds && answerFromShelf()) { finishFetching(request, 200); return; }
+        keeping.isChecked = keeping.answer.tag[0] != 0;
+    }
+    if (!keeping.isChecked) beginKeeping(here);
+    KeptAnswer known = keeping.answer;
     x51ControlNetwork(X51NetworkWait, PATIENCE);
     for (int moves = 0; moves <= MOVE_LIMIT; moves++) {
         if (request) {
@@ -347,6 +585,8 @@ static void fetchAll(const Order *wish) {
             freeBuffer(&fetching.headers);
         }
         composeHeaders(&headers, here, wish, form);
+        if (moves) keeping.name = 0;        // what it was sent on to belongs to another address
+        if (keeping.name && keeping.isChecked) { const char *const parts[] = { "If-None-Match: ", known.tag, "\r\n" }; for (int index = 0; index < 3; index++) addToBuffer(&headers, parts[index], strlen(parts[index])); beginKeeping(here); keeping.isChecked = 1; }
         X51HttpRequest asked = { .address = here, .patience = isGuess ? SHORT_PATIENCE : PATIENCE, .headers = headers.bytes, .keeper = keeper, .answered = takeStatus, .headerReceived = takeHeader, .bodyReceived = takeBody };
         if (form) { asked.body = form->body.bytes; asked.bodyLength = form->body.length; }
         if (request) { asked.method = method; if (hasBody) { asked.body = request->body.bytes; asked.bodyLength = request->body.length; } }
@@ -354,6 +594,18 @@ static void fetchAll(const Order *wish) {
         fetching.answer.isPost = form != NULL;
         strcpy(fetching.answer.address, here);
         status = x51RequestHttp(&asked);
+        endKeeping(status);
+        if (status == 304 && keeping.name && keeping.isChecked) {
+            keeping.answer = known;
+            stillKept();
+            if (answerFromShelf()) status = 200;
+            else if (!fetching.isAnswered) { // it has just gone, for something newer: all of it is asked for
+                beginKeeping(here);
+                moves--;
+                continue;
+            } else status = -X51ErrorConnectionLost;
+            break;
+        }
         if (isGuess && status < 0 && !fetching.isAnswered && status != -X51ErrorNotFound && status != -X51ErrorNoNetwork) {
             memmove(here + 4, here + 5, strlen(here + 5) + 1);
             isGuess = 0;
@@ -374,11 +626,8 @@ static void fetchAll(const Order *wish) {
         else if (form && wasSafe && strncmp(here, "https:", 6) != 0) { status = -X51ErrorNotPermitted; break; }
         status = -X51ErrorTooManySymbolicLinks;
     }
-    if (request && !fetching.isAnswered) {
-        sortHeaders();
-        if (status >= 0 && !isForScript()) { freeBuffer(&fetching.headers); status = request->isOpen ? 0 : -X51ErrorNotPermitted; }    // an open one only wants it sent
-    }
-    if (fetching.isPicture) answerWithPicture(status < 0 || status >= 200 ? status : -X51ErrorInvalid); else answerWith(status);
+    freeBuffer(&headers);
+    finishFetching(request, status);
 }
 
 // MARK: - One after another
@@ -414,7 +663,7 @@ static void serveWish(void) {
     if (head.isScript) request = (Request){ .method = texts[TextMethod], .address = texts[TextAddress], .headers = texts[TextHeaders], .body = body, .hasBody = head.hasBody, .isOpen = head.isOpen, .isSimple = head.isSimple, .sendsCookies = head.sendsCookies };
     if (head.isPosted) { strlcpy(form.kind, texts[TextKind], sizeof form.kind); form.body = body; }
     readCookies();
-    fetchAll(&(Order){ .address = texts[TextAddress], .from = texts[TextFrom], .isGuess = head.isGuess, .isPart = head.isPart, .isPicture = head.isPicture, .request = head.isScript ? &request : NULL, .form = head.isPosted ? &form : NULL });
+    fetchAll(&(Order){ .address = texts[TextAddress], .from = texts[TextFrom], .isAgain = head.isAgain, .isGuess = head.isGuess, .isPart = head.isPart, .isPicture = head.isPicture, .request = head.isScript ? &request : NULL, .form = head.isPosted ? &form : NULL });
     static const uint32_t end = 0;
     writeBytes(&end, sizeof end);
     freeBuffer(&fetching.picture);

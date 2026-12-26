@@ -15,8 +15,16 @@
 typedef struct FreeMemory { size_t byteCount; struct FreeMemory *next; } FreeMemory; // byteCount includes this header
 #define HEADER_BYTES 16u        // keeps what malloc returns aligned for doubles
 #define SMALLEST_GROWTH (64u * 1024)
+// Between what a program keeps the heap has gaps, of which none may be long enough for something large, and it ends where
+// shares begin. So once it is large, what is large and fits into no gap has memory of its own. The last one given back stays for the
+// next: a page may want as much for every picture.
+#define USUAL_HEAP (128u << 20)
+#define LARGE (1u << 20)
 
 static FreeMemory *firstFree;
+static char *heapEnd;               // as far as it has grown; what lies behind that has memory of its own
+static size_t heapBytes;
+static FreeMemory *spare;           // such memory that nobody has
 static int memoryLock;
 void lockMemoryForFork(void) { lockWord(&memoryLock); }
 void unlockMemoryAfterFork(void) { unlockWord(&memoryLock); }
@@ -28,6 +36,20 @@ static void addFree(FreeMemory *added) {
     if (previous) previous->next = added; else firstFree = added;
     if (next && (char *)added + added->byteCount == (char *)next) { added->byteCount += next->byteCount; added->next = next->next; }
     if (previous && (char *)previous + previous->byteCount == (char *)added) { previous->byteCount += added->byteCount; previous->next = added->next; }
+}
+
+static void dropSpare(void) {
+    if (spare) x51UnmapMemory(spare);
+    spare = NULL;
+}
+
+static FreeMemory *takeOwn(size_t needed) {
+    FreeMemory *own = spare;
+    if (own && own->byteCount >= needed && own->byteCount - needed <= needed / 4) { spare = NULL; return own; }
+    own = x51MapMemory(needed);
+    if (!own && spare) { dropSpare(); own = x51MapMemory(needed); }
+    if (own) own->byteCount = needed;
+    return own;
 }
 
 static void *takeFree(size_t byteCount) {
@@ -48,9 +70,15 @@ static void *takeFree(size_t byteCount) {
             return (char *)piece + HEADER_BYTES;
         }
         if (hasGrown) return NULL;
+        if (needed >= LARGE && heapBytes >= USUAL_HEAP) {
+            FreeMemory *own = takeOwn(needed);
+            if (own) return (char *)own + HEADER_BYTES;
+        }
         size_t growth = needed > SMALLEST_GROWTH ? needed : SMALLEST_GROWTH;
         FreeMemory *grown = sbrk((intptr_t)growth);
         if (grown == (void *)-1) return NULL;
+        heapEnd = (char *)grown + growth;
+        heapBytes += growth;
         grown->byteCount = growth;
         addFree(grown);
     }
@@ -69,14 +97,16 @@ void *malloc(size_t byteCount) {
 
 void x51ForgetFreeMemory(void) {
     lockWord(&memoryLock);
+    dropSpare();
     for (FreeMemory *piece = firstFree; piece; piece = piece->next) if (piece->byteCount >= SMALLEST_GROWTH) x51ForgetMemory(piece + 1, piece->byteCount - sizeof *piece);
     unlockWord(&memoryLock);
 }
 
 void free(void *memory) {
     if (!memory) return;
+    FreeMemory *piece = (FreeMemory *)((char *)memory - HEADER_BYTES);
     lockWord(&memoryLock);
-    addFree((FreeMemory *)((char *)memory - HEADER_BYTES));
+    if ((char *)piece >= heapEnd) { dropSpare(); spare = piece; } else addFree(piece);
     unlockWord(&memoryLock);
 }
 
@@ -91,6 +121,7 @@ void *realloc(void *memory, size_t byteCount) {
     size_t available = ((FreeMemory *)((char *)memory - HEADER_BYTES))->byteCount - HEADER_BYTES;
     if (byteCount <= available) return memory;
     void *moved = malloc(byteCount > available * 2 ? byteCount : available * 2);
+    if (!moved) moved = malloc(byteCount);
     if (!moved) return NULL;
     memcpy(moved, memory, available);
     free(memory);

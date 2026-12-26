@@ -187,7 +187,7 @@ static void prepareProgram(Program *program, const char *cornerText, const char 
     }
     for (int index = 0; index < 8; index++) inputs[index] = -1;
     for (const ShaderField *field = program->cornerShader->inputs; field; field = field->next) for (int one = 0; one < 4; one++) inputs[(strcmp(field->name, "place") == 0 ? 0 : 4) + one] = program->cornerShader->inputRegisters[field->slot + one];
-    program->pixels = translatePixels(program->pixelShader, program->links, flat, program->linkCount, &target, 1);
+    program->pixels = translatePixels(program->pixelShader, program->links, flat, program->linkCount, &target, 1, 0);
     stopIfBad(&program->pixels, pixelText);
     program->corners = translateCorners(program->cornerShader, inputs, 8, program->cornerLinks, program->linkCount, 0, 0);
     program->sorting = translateCorners(program->cornerShader, inputs, 8, NULL, 0, 0, 1);
@@ -553,7 +553,7 @@ static int tryTranslation(const char *corners, const char *pixels) {
         GpuCode code;
         if (isPixels) {
             for (int index = 0; index < shader->inputWords; index++) if (shader->inputRegisters[index] >= 0) registers[linkCount++] = shader->inputRegisters[index];
-            code = translatePixels(shader, registers, flat, linkCount, &target, 1);
+            code = translatePixels(shader, registers, flat, linkCount, &target, 1, 0);
         } else code = translateCorners(shader, shader->inputRegisters, shader->inputWords, shader->outputRegisters, shader->outputWords, 0, 0);
         printf("%-7s %5d steps, %d textures: %s, %d instructions, %d numbers, %d registers\n", isPixels ? "pixels" : "corners", shader->stepCount, shader->textureCount, code.problem ? code.problem : "translated", code.wordCount, code.numberCount, code.registerCount);
         bad |= code.problem != NULL;

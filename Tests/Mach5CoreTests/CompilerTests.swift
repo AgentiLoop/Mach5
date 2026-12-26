@@ -136,6 +136,12 @@ final class CompilerTests: XCTestCase {
         XCTAssertTrue(output.contains(RaspberryPiTests.drawnTogether) && output.contains(RaspberryPiTests.calculatedTogether), output)
     }
 
+    /// A page of ct.gokart.games with its menu's leavings had no room for the city, with 2 GB free.
+    func testLargeThingsFindRoomWhenTheHeapIsFullOfGaps() throws {
+        let output = try runX51("cd /Home; ./large; shutdown", files: [try made("large")], seconds: 60)
+        XCTAssertTrue(output.contains("\nall right\n"), output)
+    }
+
     /// One of Tests/Compiler, by the cc of this Mac.
     private func made(_ name: String) throws -> URL {
         let program = folder.appendingPathComponent(name), result = try start(compiler, ["-o", program.path, Self.project.appendingPathComponent("Tests/Compiler/\(name).c").path])

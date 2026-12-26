@@ -14,7 +14,7 @@ typedef enum { // of the half that adds, and from Multiply on of the other
     OpNothing, OpAddFloat, OpSubtractFloat, OpLeastFloat, OpMostFloat, OpCompareFloat, OpAdd, OpSubtract, OpLeast, OpMost, OpLeastUnsigned, OpMostUnsigned,
     OpLeft, OpRight, OpRightSigned, OpAnd, OpOr, OpXor, OpNot, OpNegate, OpSetMask, OpPlaceX, OpPlaceY, OpIsBack, OpThread, OpLane, OpSettled, OpBarrier, OpIsThere,
     OpInverse, OpInverseRoot, OpExponential, OpLogarithm, OpSine, OpReadCorner, OpWriteCorner,
-    OpRound, OpToNearest, OpTruncate, OpToWhole, OpFloor, OpToUnsigned, OpCeiling, OpAcross, OpDown, OpFromWhole, OpFromUnsigned,
+    OpRound, OpToNearest, OpTruncate, OpToWhole, OpFloor, OpToUnsigned, OpCeiling, OpToSamples, OpAcross, OpDown, OpFromWhole, OpFromUnsigned,
     OpMove, OpAbsolute, OpHalfLow, OpHalfHigh, OpPackHalves,
     OpMultiply, OpMultiplyHigh, OpMultiplyLow, OpMoveToo, OpAddToo, OpSubtractToo,
     // Not of either half:
@@ -33,7 +33,7 @@ static const struct { uint8_t code; int8_t b; uint8_t operands, order; } operati
     [OpInverse] = { 188, 32, 1, 0 }, [OpInverseRoot] = { 188, 33, 1, 0 }, [OpExponential] = { 188, 34, 1, 0 }, [OpLogarithm] = { 188, 35, 1, 0 }, [OpSine] = { 188, 36, 1, 0 },
     [OpReadCorner] = { 188, 0, 1, 0 }, [OpWriteCorner] = { 190, -1, 2, 0 },
     [OpRound] = { 245, 4, 1, 0 }, [OpToNearest] = { 245, 7, 1, 0 }, [OpTruncate] = { 245, 20, 1, 0 }, [OpToWhole] = { 245, 23, 1, 0 }, [OpFloor] = { 245, 36, 1, 0 },
-    [OpToUnsigned] = { 245, 39, 1, 0 }, [OpCeiling] = { 245, 52, 1, 0 }, [OpAcross] = { 246, 4, 1, 0 }, [OpDown] = { 246, 20, 1, 0 }, [OpFromWhole] = { 246, 32, 1, 0 }, [OpFromUnsigned] = { 246, 36, 1, 0 },
+    [OpToUnsigned] = { 245, 39, 1, 0 }, [OpCeiling] = { 245, 52, 1, 0 }, [OpToSamples] = { 245, 55, 1, 0 }, [OpAcross] = { 246, 4, 1, 0 }, [OpDown] = { 246, 20, 1, 0 }, [OpFromWhole] = { 246, 32, 1, 0 }, [OpFromUnsigned] = { 246, 36, 1, 0 },
     [OpMove] = { 249, 3, 1, 0 }, [OpAbsolute] = { 249, 0, 1, 0 }, [OpHalfLow] = { 249, 8, 1, 0 }, [OpHalfHigh] = { 249, 12, 1, 0 }, [OpPackHalves] = { 53, -1, 2, 0 },
     [OpMultiply] = { 21, -1, 2, 0 }, [OpMultiplyHigh] = { 10, -1, 2, 0 }, [OpMultiplyLow] = { 3, -1, 2, 0 }, [OpMoveToo] = { 14, 3, 1, 0 }, [OpAddToo] = { 1, -1, 2, 0 }, [OpSubtractToo] = { 2, -1, 2, 0 }
 };
@@ -1172,7 +1172,7 @@ static void readLink(int to, int isFlat) {
     add(OpAddFloat, to, product, REAL(0))->isFixed = 1;
 }
 
-static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int putsAside) {
+static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades, int putsAside) {
     GpuCode code = { 0 };
     if (!begin(shader, 1, putsAside)) { code.problem = "there is no memory for it"; return code; }
     // At the start rf1 to rf3 have what the pixel is: w at its middle, its depth, and w.
@@ -1194,16 +1194,19 @@ static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t 
         // All that is wanted is made ready first: nothing may come between what is written to the tile.
         int results[GPU_COLORS * 4], deep = shader->depth >= 0 ? RESULT(shader->depth) : NONE;
         for (int index = 0; index < targetCount * 4; index++) results[index] = targets[index / 4] == GpuNoTarget ? NONE : RESULT(index < shader->outputWords ? shader->outputRegisters[index] : -1);
+        // How much of it can be seen says how many of its samples are drawn.
+        int alpha = fades && shader->outputWords > 3 ? shader->outputRegisters[3] : -1, samples = alpha >= 0 ? new2(OpAnd, new1(OpIsThere, NONE), new1(OpToSamples, from(alpha))) : NONE;
         g.isInParts = 1;            // at its last part a pixel waits for those before it at the same place
         beginLastPart();
         g.flagsOf = NONE;
+        if (samples != NONE) add(OpSetMask, TO_NOTHING, samples, NONE);
         if (shader->discarded >= 0) {
             needFlags(from(shader->discarded));
             add(OpSetMask, TO_NOTHING, SMALL(0), NONE)->when = (uint8_t)whenTrue();
         }
         int isSeen = 0;             // it has to write something
         for (int which = 0; which < targetCount; which++) isSeen |= targets[which] != GpuNoTarget;
-        code.writesDepth = shader->discarded >= 0 || shader->depth >= 0 || !isSeen;
+        code.writesDepth = shader->discarded >= 0 || shader->depth >= 0 || samples != NONE || !isSeen;
         if (code.writesDepth) add(OpMove, TO_TILE_AS_SAID, deep == NONE ? REAL(0) : deep, NONE)->number = (GpuNumber){ GpuConstant, deep == NONE ? 0xFFFFFF84u : 0xFFFFFF8Cu };     // the pixel's own depth, or this
         for (int which = 0; which < targetCount; which++) {
             const int *color = &results[which * 4];
@@ -1254,9 +1257,9 @@ static GpuCode cornersWith(const Shader *shader, const int *inputs, int inputCou
     return code;
 }
 
-GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount) {
-    GpuCode code = pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, 0);
-    return code.problem == tooMany ? pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, 1) : code;
+GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades) {
+    GpuCode code = pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, fades, 0);
+    return code.problem == tooMany ? pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, fades, 1) : code;
 }
 GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting) {
     GpuCode code = cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 0);

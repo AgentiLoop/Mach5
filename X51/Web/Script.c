@@ -1109,6 +1109,32 @@ ASK(fetchNow) {
     free(text);
     return result;
 }
+// A name for something: a number made of a text and of bytes.
+static uint64_t sumFor(JSContext *context, JSValueConst text, JSValueConst bytes) {
+    uint64_t name = 0xCBF29CE484222325u;
+    size_t length = 0;
+    const char *letters = JS_ToCStringLen(context, &length, text);
+    for (size_t index = 0; letters && index < length; index++) name = (name ^ (uint8_t)letters[index]) * 0x100000001B3u;
+    if (letters) JS_FreeCString(context, letters);
+    const uint8_t *from = JS_IsObject(bytes) ? JS_GetUint8Array(context, &length, bytes) : NULL;
+    for (size_t index = 0; from && index < length; index++) name = (name ^ from[index]) * 0x100000001B3u;
+    return name | 1;
+}
+ASK(sumOf) { char text[24]; uint64_t name = sumFor(context, values[0], values[1]); snprintf(text, sizeof text, "%08x%08x", (unsigned)(name >> 32), (unsigned)name); return JS_NewString(context, text); }
+ASK(keepFor) { // under the name of a text
+    size_t length = 0;
+    const uint8_t *bytes = JS_GetUint8Array(context, &length, values[1]);
+    if (!bytes) return JS_EXCEPTION;
+    if (HOST->keep && length) HOST->keep(sumFor(context, values[0], JS_UNDEFINED), bytes, length);
+    return JS_UNDEFINED;
+}
+ASK(recallFor) {
+    size_t length = 0;
+    char *bytes = HOST->recall ? HOST->recall(sumFor(context, values[0], JS_UNDEFINED), &length) : NULL;
+    JSValue result = bytes ? JS_NewUint8ArrayCopy(context, (const uint8_t *)bytes, length) : JS_NULL;
+    free(bytes);
+    return result;
+}
 ASK(cookies) { Buffer text = { 0 }; HOST->cookies(&text); return bufferToText(context, &text); }
 enum { TakeCookie, SayText, AskText, NoteText };
 static JSValue passText(JSContext *context, JSValueConst this, int count, JSValueConst *values, int what) {
@@ -1219,7 +1245,7 @@ static const JSCFunctionListEntry natives[] = {
     JS_CFUNC_DEF("selectedText", 0, selectedPart), JS_CFUNC_DEF("picture", 1, pictureOf), JS_CFUNC_DEF("value", 1, controlValue), JS_CFUNC_DEF("checked", 1, controlChecked), JS_CFUNC_DEF("selection", 1, selectionOf), JS_CFUNC_DEF("formOf", 1, formOf),
     JS_CFUNC_DEF("send", 2, sendForm), JS_CFUNC_DEF("reset", 1, resetFields), JS_CFUNC_DEF("focus", 1, focusOn), JS_CFUNC_DEF("focused", 0, focusedNode), JS_CFUNC_DEF("click", 1, clickOn), JS_CFUNC_DEF("changeSheet", 3, changeSheet), JS_CFUNC_DEF("write", 1, writeText),
     JS_CFUNC_DEF("retitle", 0, retitle), JS_CFUNC_DEF("watch", 1, watch), JS_CFUNC_DEF("look", 0, look), JS_CFUNC_DEF("address", 0, address), JS_CFUNC_DEF("resolve", 1, resolve), JS_CFUNC_MAGIC_DEF("lead", 2, goSomewhere, GoTo), JS_CFUNC_MAGIC_DEF("visit", 2, goSomewhere, VisitAs),
-    JS_CFUNC_DEF("move", 1, moveInHistory), JS_CFUNC_DEF("visitCount", 0, visitCountOf), JS_CFUNC_DEF("fetch", 8, fetchFor), JS_CFUNC_DEF("stopFetching", 1, stopFetching), JS_CFUNC_DEF("fetchNow", 1, fetchNow), JS_CFUNC_DEF("cookies", 0, cookies),
+    JS_CFUNC_DEF("move", 1, moveInHistory), JS_CFUNC_DEF("visitCount", 0, visitCountOf), JS_CFUNC_DEF("fetch", 8, fetchFor), JS_CFUNC_DEF("stopFetching", 1, stopFetching), JS_CFUNC_DEF("fetchNow", 1, fetchNow), JS_CFUNC_DEF("sum", 2, sumOf), JS_CFUNC_DEF("keep", 2, keepFor), JS_CFUNC_DEF("recall", 1, recallFor), JS_CFUNC_DEF("cookies", 0, cookies),
     JS_CFUNC_MAGIC_DEF("takeCookie", 1, passText, TakeCookie), JS_CFUNC_MAGIC_DEF("say", 1, passText, SayText), JS_CFUNC_MAGIC_DEF("ask", 1, passText, AskText), JS_CFUNC_MAGIC_DEF("note", 1, passText, NoteText), JS_CFUNC_DEF("readStore", 0, readStore), JS_CFUNC_DEF("writeStore", 1, writeStore),
     JS_CFUNC_DEF("encode", 1, encode), JS_CFUNC_DEF("decode", 1, decode), JS_CFUNC_DEF("random", 1, randomFor), JS_CFUNC_DEF("setListKinds", 2, setListKinds), JS_CFUNC_MAGIC_DEF("setWatcher", 1, keep, KeepWatcher), JS_CFUNC_MAGIC_DEF("setAnswer", 1, keep, KeepAnswer),
     JS_CFUNC_MAGIC_DEF("setTeller", 1, keep, KeepTeller), JS_CFUNC_MAGIC_DEF("setWindowTeller", 1, keep, KeepWindowTeller), JS_CFUNC_MAGIC_DEF("setReporter", 1, keep, KeepReporter), JS_CFUNC_MAGIC_DEF("setClock", 1, keep, KeepClock)
@@ -1327,6 +1353,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     scripts->runtime = JS_NewRuntime3(host->machine);
     if (!scripts->runtime) { free(scripts); return NULL; }
     JS_SetMemoryLimit(scripts->runtime, host->memory);
+    JS_SetGCThreshold(scripts->runtime, host->memory / 16);     // a page that makes much looks through it again and again otherwise
     JS_SetMaxStackSize(scripts->runtime, STACK_BYTES);
     JSContext *context = scripts->context = JS_NewContext(scripts->runtime);
     if (!context) { JS_FreeRuntime(scripts->runtime); free(scripts); return NULL; }

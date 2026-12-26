@@ -842,6 +842,8 @@ typedef struct {
     int (*randomBytes)(void *bytes, size_t count);      // 0: it has them
     const char *referrer;                               // the page that led here, or NULL
     void (*playSound)(const void *samples, size_t byteCount);      // goes on where the last ones end; as /dev/sound wants them. NULL: there is none
+    void (*keep)(uint64_t name, const void *bytes, size_t length);  // on this computer, for the next time,
+    char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 

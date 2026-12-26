@@ -67,7 +67,7 @@ void clearVideoMemory(PhysicalAddress physical, uint32_t pages);
 // MARK: AddressSpace.c
 
 #define USER_IMAGE_START    0x10000000u
-#define USER_SHARE_START    0x30000000u  // room for the pictures of every window, in the window server
+#define USER_SHARE_START    0x30000000u  // room for the pictures of every window, in the window server, and for large things a heap has no room for
 #define USER_SHARE_END      0x80000000u  // an address is never mistaken for an error
 #define USER_STACK_TOP      0xB0000000u
 #define USER_STACK_LIMIT    (8u << 20)
@@ -108,6 +108,8 @@ int handlePageFault(AddressSpace *space, UserAddress address, int isWrite);
 int replaceLostPage(AddressSpace *space, UserAddress address);
 int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd);
 int forgetMemory(AddressSpace *space, UserAddress address, uintptr_t byteCount);
+int mapMemory(AddressSpace *space, uintptr_t byteCount, UserAddress *address);  // where shares are, too
+int unmapMemory(AddressSpace *space, UserAddress address);
 int createShare(uint32_t byteCount, uint32_t kind, Share **share);
 uint32_t usedVideoBytes(void);
 uint32_t videoMemorySize(void);         // 0: no display

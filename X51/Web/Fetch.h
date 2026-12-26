@@ -22,9 +22,14 @@ typedef struct Request { int number, isStarted; char *method, *address, *headers
 // What is wanted. `from` is the page it is for, or whose link or form leads there; "": nobody's.
 typedef struct { const char *address, *from; int isGuess; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; const Submission *form; } Wish;
 
-int sendWish(int pipe, const Wish *wish);       // to a fetching program; 0: it is not there any more
+int sendWish(int pipe, const Wish *wish, int isAgain);      // to a fetching program; 0: it is not there any more. isAgain: servers are asked whether what is kept is still right
 void serveWishes(void) __attribute__((noreturn));      // that program: orders come from descriptor 0, answers go to 1
 int originLength(const char *address);          // where an address belongs, like https://example.org:8000
+
+// What is kept on the volume, in .desktop/Shelf: answers as long as their servers allow, and what took long to work out. The
+// oldest goes when it gets too much.
+void keepOnShelf(uint64_t name, const void *bytes, size_t length);
+char *takeFromShelf(uint64_t name, size_t *length);        // to be freed; NULL: it is not there
 
 // Cookies are those of all windows together, in a file only its owner can read.
 extern Jar jar;

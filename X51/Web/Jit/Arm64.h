@@ -532,6 +532,7 @@ static void emitCase(Translator *t, uint32_t place, int depth)
         if (t->jit->ways[place] != WayQuickJS && JIT_KNOWS(opcode)) {
             if (t->jit->ways[place] != WayGuess) emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->slotNumbers[place + 1] + t->slotBase]);
             else { emitConstant(t, 3, (uint64_t)opcode | BY_GUESS); emitAddConstant(t, 4, Guesses, place * 4); }
+            emitConstant(t, 5, (uintptr_t)t->jit);
             emitCall(t, (const void *)jitProperty);
             emitCompareWord(t, 0, 0);
             emitBranchBack(t, BRANCH_IF(Less), t->failing);
@@ -540,12 +541,14 @@ static void emitCase(Translator *t, uint32_t place, int depth)
     }
     if ((opcode == OP_get_var || opcode == OP_get_var_undef) && JIT_KNOWS(opcode)) {
         emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->slotNumbers[place + 1] + t->slotBase]);
+        emitConstant(t, 5, (uintptr_t)t->jit);
         emitCall(t, (const void *)jitGlobal);
         goto called;
     }
     if ((opcode == OP_fclosure8 || opcode == OP_fclosure) && JIT_KNOWS(opcode)) {
         if (namesFunction(t, place)) emitConstant(t, 3, (uint64_t)opcode | HAS_NAME);
         emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->jit->guesses[place + 1]]);
+        emitConstant(t, 5, (uintptr_t)t->jit);
         emitCall(t, (const void *)jitClosure);
         emitReached(t, opcode, 0);
         goto called;
@@ -2675,6 +2678,7 @@ done:;
         old->next = rt->jit_dead;
         rt->jit_dead = old;
     }
+    jitWatchAll(jit);
     jit->next = rt->jit_codes;
     if (jit->next) jit->next->previous = jit;
     rt->jit_codes = b->jit = jit;

@@ -49,7 +49,7 @@ enum GpuTarget { GpuNoTarget, GpuHalfTarget, GpuFloatTarget, GpuWholeTarget };  
 
 // `links`: for each number that goes from corners to pixels its register in the pixels' program. isFlat: all of a
 // triangle have that of its last corner.
-GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount);
+GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades);     // fades: its alpha says how many of four samples are drawn
 // `inputs`: for each number of the attributes, in their order, its register or -1. `links`: for each number that goes to
 // the pixels its register here or -1. isSorting: only for where the corners are.
 GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting);

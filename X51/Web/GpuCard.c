@@ -887,7 +887,8 @@ static int readShaderOf(Program *program, int side, const FacetShader *from, con
     return 1;
 }
 
-#define POINTS 256u                     // of a Variant's kind: it draws points; the bits below: two for each color's enum GpuTarget
+#define FADES 512u                      // of a Variant's kind: alpha says how many samples are drawn
+#define POINTS 256u                     // likewise: it draws points; the bits below: two for each color's enum GpuTarget
 static Variant *variantFor(Program *program, uint32_t kind) {
     for (Variant *variant = program->variants; variant; variant = variant->next) if (variant->kind == kind) return variant->problem ? NULL : variant;
     Variant *made = calloc(1, sizeof *made);
@@ -897,7 +898,7 @@ static Variant *variantFor(Program *program, uint32_t kind) {
     for (int which = 0; which < FACET_COLORS; which++) targets[which] = (enum GpuTarget)(kind >> which * 2 & 3);
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) for (int one = 0; one < 4; one++) inputs[inputCount++] = program->inputs[attribute][one];
     made->kind = kind;
-    made->codes[0] = translatePixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS);
+    made->codes[0] = translatePixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS, (kind & FADES) != 0);
     for (int isSorting = 0; isSorting < 2; isSorting++) made->codes[1 + isSorting] = translateCorners(&program->shaders[0], inputs, inputCount, program->links[0], isSorting ? 0 : program->linkCount, (kind & POINTS) != 0, isSorting);
     uint32_t place = 0, places[3];
     for (int which = 0; which < 3; which++) {
@@ -984,7 +985,8 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         if (which < FACET_COLORS) { plan->targets.colors[which] = target; kind |= (uint32_t)formats[texture->format].target << which * 2; isWide |= formats[texture->format].wide == 2; }
         else plan->targets.depth = target;
     }
-    if (!samples || (command->fadesByAlpha && samples > 1) || (command->blends && isWide)) return 0;
+    if (!samples || (command->blends && isWide)) return 0;
+    if (command->fadesByAlpha && samples > 1) kind |= FADES;
     const Shader *pixel = &program->shaders[1];
     if ((pixel->pointPlace[0] >= 0 || pixel->pointPlace[1] >= 0) && command->mode != GL_POINTS) return 0;
     for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) {
