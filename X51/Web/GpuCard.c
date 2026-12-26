@@ -1040,6 +1040,7 @@ static float *viewScale(const FacetDrawCommand *command) { // half of its width 
     static float scale[6];
     scale[0] = (float)command->viewport[2] / 2; scale[1] = (float)command->viewport[3] / 2;
     scale[2] = (command->depthRange[1] - command->depthRange[0]) / 2; scale[3] = (command->depthRange[1] + command->depthRange[0]) / 2;
+    if (command->fromZero) { scale[2] = command->depthRange[1] - command->depthRange[0]; scale[3] = command->depthRange[0]; }
     scale[4] = (float)command->viewport[0] + scale[0]; scale[5] = (float)command->viewport[1] + scale[1];
     return scale;
 }
@@ -1183,7 +1184,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     bits(0, 1, !isTriangles || command->culls != 0x404); bits(1, 1, !isTriangles || command->culls != 0x405); bits(2, 1, command->front == 0x900); bits(3, 1, command->offsets && isTriangles); bits(6, 2, pass.samples > 1);
     int isTested = command->depth.name && command->depthFunction;
     bits(12, 3, isTested ? testOf(command->depthFunction) : Always); bits(15, 1, isTested && command->writesDepth);
-    bits(18, 1, command->hasStencil != 0); bits(19, 1, command->blends != 0); bits(22, 2, 1);
+    bits(18, 1, command->hasStencil != 0); bits(19, 1, command->blends != 0); bits(22, 2, command->fromZero ? 2 : 1);     // what is cut off at which depth
     if (command->offsets && isTriangles) { begin(106, 9); bits(0, 16, bitsOf(command->offsetFactor) >> 16); bits(16, 16, bitsOf(command->offsetUnits) >> 16); }
     begin(104, 5); number(0, 1);
     begin(105, 5); number(0, 1);

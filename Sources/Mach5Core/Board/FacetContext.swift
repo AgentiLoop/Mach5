@@ -771,6 +771,8 @@ final class FacetContext {
             table.setAddress(work.gpuAddress + UInt64(same[side]), index: 1)
         }
         gpu.corners.setAddress(gpu.bytes(&kept, kept.count * MemoryLayout<Attribute>.stride), index: 2)
+        var fromZero = command.fromZero
+        gpu.corners.setAddress(gpu.bytes(&fromZero, 4), index: 3)
         for (index, buffer) in attributeBuffers { gpu.use(buffer); gpu.corners.setAddress(buffer.gpuAddress, index: index) }
         for one in looked {
             let table = one.side == 0 ? gpu.corners : gpu.pixels

@@ -658,6 +658,12 @@ GL(texSubImage) {
     return JS_UNDEFINED;
 }
 // Which packed textures are known from now on.
+GL(controlClip) { // where a picture begins can only be below
+    SELF;
+    if (N(0) != 0x8CA1 || (N(1) != 0x935E && N(1) != 0x935F)) FAIL(GL_INVALID_ENUM);
+    gl->fromZero = N(1) == 0x935F;
+    return JS_UNDEFINED;
+}
 GL(allowPacked) { SELF; gl->packedKinds |= N(0); return JS_UNDEFINED; }
 static int isInBlocks(int target, int level, int width, int height) { return target != GL_TEXTURE_3D && !((width | height) << level & 3); }
 static int isAllowed(const Gl *gl, int format) { return (packedExtension(format) & gl->packedKinds) != 0; }
@@ -1047,7 +1053,9 @@ GL(getParameter) {
     case 0x9241: return JS_NewBool(context, gl->weakens);
     case 0x80A9: return JS_NewInt32(context, gl->color.samples > 1 ? gl->color.samples : 0);
     case 0xD55: return JS_NewInt32(context, gl->hasAlpha ? 8 : 0);
-    case 0xD56: return JS_NewInt32(context, gl->hasDepth ? 24 : 0);
+    case 0xD56: return JS_NewInt32(context, gl->hasDepth ? 32 : 0);         // floats
+    case 0x935C: return JS_NewInt32(context, 0x8CA1);
+    case 0x935D: return JS_NewInt32(context, gl->fromZero ? 0x935F : 0x935E);
     case 0xD57: return JS_NewInt32(context, gl->hasStencil ? 8 : 0);
     case 0x8B8D: return objectOf(context, gl->program ? &gl->program->thing : NULL);
     case 0x8894: return objectOf(context, gl->arrayBuffer ? &gl->arrayBuffer->thing : NULL);
@@ -1113,7 +1121,7 @@ static const JSCFunctionListEntry members[] = {
     UNIFORMS("1f", 1, KindFloat), UNIFORMS("2f", 2, KindFloat), UNIFORMS("3f", 3, KindFloat), UNIFORMS("4f", 4, KindFloat), UNIFORMS("1i", 1, KindWhole), UNIFORMS("2i", 2, KindWhole), UNIFORMS("3i", 3, KindWhole), UNIFORMS("4i", 4, KindWhole), UNIFORMS("1ui", 1, KindUnsigned), UNIFORMS("2ui", 2, KindUnsigned), UNIFORMS("3ui", 3, KindUnsigned), UNIFORMS("4ui", 4, KindUnsigned),
     MATRIX("2", 2, 2), MATRIX("3", 3, 3), MATRIX("4", 4, 4), MATRIX("2x3", 2, 3), MATRIX("3x2", 3, 2), MATRIX("2x4", 2, 4), MATRIX("4x2", 4, 2), MATRIX("3x4", 3, 4), MATRIX("4x3", 4, 3),
     PLAIN(activeTexture), PLAIN(bindTexture), PLAIN(bindSampler), JS_CFUNC_MAGIC_DEF("texParameteri", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("texParameterf", 3, changeTexture, 0), JS_CFUNC_MAGIC_DEF("samplerParameteri", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("samplerParameterf", 3, changeTexture, 1), JS_CFUNC_MAGIC_DEF("getTexParameter", 2, tellLooking, 0), JS_CFUNC_MAGIC_DEF("getSamplerParameter", 2, tellLooking, 1), PLAIN(texImage), PLAIN(texSubImage),
-    PLAIN(allowPacked), PLAIN(packedImage), PLAIN(packedPart), JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
+    PLAIN(controlClip), PLAIN(allowPacked), PLAIN(packedImage), PLAIN(packedPart), JS_CFUNC_MAGIC_DEF("texStorage2D", 5, texStorage, 0), JS_CFUNC_MAGIC_DEF("texStorage3D", 6, texStorage, 1), PLAIN(generateMipmap), JS_CFUNC_MAGIC_DEF("copyTexImage2D", 8, copyToTexture, 0), JS_CFUNC_MAGIC_DEF("copyTexSubImage2D", 8, copyToTexture, 1), JS_CFUNC_MAGIC_DEF("copyTexSubImage3D", 9, copyToTexture, 2),
     PLAIN(bindFramebuffer), PLAIN(bindRenderbuffer), JS_CFUNC_MAGIC_DEF("renderbufferStorage", 4, storeRenderbuffer, 0), JS_CFUNC_MAGIC_DEF("renderbufferStorageMultisample", 5, storeRenderbuffer, 1), JS_CFUNC_MAGIC_DEF("framebufferTexture2D", 5, attach, AttachTexture), JS_CFUNC_MAGIC_DEF("framebufferTextureLayer", 5, attach, AttachLayer), JS_CFUNC_MAGIC_DEF("framebufferRenderbuffer", 4, attach, AttachBuffer),
     PLAIN(checkFramebufferStatus), PLAIN(getFramebufferAttachmentParameter), PLAIN(getRenderbufferParameter), PLAIN(getInternalformatParameter), PLAIN(drawBuffers), PLAIN(readBuffer), PLAIN(invalidateFramebuffer), PLAIN(blitFramebuffer), PLAIN(readPixels), PLAIN(clear), JS_CFUNC_MAGIC_DEF("clearBufferfv", 3, clearBuffer, KindFloat), JS_CFUNC_MAGIC_DEF("clearBufferiv", 3, clearBuffer, KindWhole), JS_CFUNC_MAGIC_DEF("clearBufferuiv", 3, clearBuffer, KindUnsigned), JS_CFUNC_MAGIC_DEF("clearBufferfi", 4, clearBuffer, KindTruth),
     JS_CFUNC_MAGIC_DEF("drawArrays", 3, draw, 0), JS_CFUNC_MAGIC_DEF("drawElements", 4, draw, 1), JS_CFUNC_MAGIC_DEF("drawArraysInstanced", 4, draw, 2), JS_CFUNC_MAGIC_DEF("drawElementsInstanced", 5, draw, 3), JS_CFUNC_MAGIC_DEF("drawRangeElements", 6, draw, 5), PLAIN(beginQuery), PLAIN(endQuery), PLAIN(getQuery), PLAIN(getQueryParameter), PLAIN(getError), PLAIN(getParameter), PLAIN(getIndexedParameter)

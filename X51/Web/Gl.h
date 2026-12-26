@@ -136,6 +136,7 @@ typedef struct Gl {
     int viewport[4], scissor[4];
     int culls, tests, stencils, blends, cuts, offsets, isDropped, fadesByAlpha;
     int culled, front, depthFunction, writesDepth, colorMask;
+    int fromZero;                   // what is seen is as deep as 0 to its w, not -w to w: EXT_clip_control
     float depthRange[2], offsetFactor, offsetUnits, clearDepth, clearColor[4], blendColor[4], lineWidth;
     int clearStencil;
     Stencil stencil[2];

@@ -511,6 +511,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
     command.elementType = (uint32_t)elementType; command.elementOffset = (uint32_t)offset;
     for (int index = 0; index < 4; index++) { command.viewport[index] = gl->viewport[index]; command.area[index] = area[index]; command.blendColor[index] = gl->blendColor[index]; }
+    command.fromZero = (uint32_t)gl->fromZero;
     command.depthRange[0] = gl->depthRange[0]; command.depthRange[1] = gl->depthRange[1];
     command.offsets = (uint32_t)gl->offsets; command.offsetFactor = gl->offsetFactor; command.offsetUnits = gl->offsetUnits;
     command.culls = gl->culls ? (uint32_t)gl->culled : 0; command.front = (uint32_t)gl->front;
