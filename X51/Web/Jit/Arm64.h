@@ -13,49 +13,71 @@ enum { FirstRegister = 5, LastRegister = 15, FirstDouble = 16, LastDouble = 23, 
 enum { Equal = 0, NotEqual = 1, CarrySet = 2, CarryClear = 3, Minus = 4, Overflow = 6, Higher = 8, LowerOrSame = 9, GreaterOrEqual = 10, Less = 11, Greater = 12, LessOrEqual = 13, Always = 14 };
 
 // Kinds of an entry. Known: `value` with the tag in `reg`. Pooled: a constant of the function's.
-enum { OnStack, Known, InVariable, Pooled, InRegister, InDouble, Pair };
+// InMemory: at `value` from the register `reg`; it is somebody else's there. InSlot: the method that slot `value` has.
+enum { OnStack, Known, InVariable, Pooled, InRegister, InDouble, Pair, InMemory, InSlot };
 // What is known of a value.
 enum { Anything, Integer, Double, Boolean, Nothing, Object, OtherReference };
 
-typedef struct { uint8_t kind, type, reg, reg2; int32_t value; } Entry;
-typedef struct { uint8_t type, reg, isDouble, isCaptured, isInitialized; } VariableState;
+typedef struct { uint8_t kind, type, reg, reg2, isBorrowed; int32_t value; uint32_t from; } Entry;      // from: of a method, 1 + the place of the instruction that got it
+// isBorrowed: a Pair without a reference: what it was taken from stays, and has one. Before anything can change that, it gets its own (settleBorrowed).
+typedef struct { uint8_t type, reg, isDouble, isCaptured, isInitialized, base; uint32_t offset; } VariableState;       // base, offset: where it is, if the function is inside another
+typedef struct { uint8_t reg, isDouble, base; uint32_t offset; } Cached;                // a register that has what is there
 typedef struct { uint32_t at, target; } Branch;             // an instruction, and the bytecode or the stop it leads to
 enum { TargetForward = 1, TargetOpen = 2 };                 // where a jump leads: only from before; or from anywhere, and from the interpreter
 #define IS_INITIALIZED 0x80                                 // with the type of a variable, at such a place
-enum { CaseInstruction = 1, CaseCall, CaseThrown };         // of a stop that comes back: how
+enum { CaseInstruction = 1, CaseCall, CaseThrown, CaseInline };         // of a stop that comes back: how
 typedef struct {                                            // away from the straight way
     uint8_t reason, opcode, resultLow, resultHigh, isCall;  // stops; or does the instruction by QuickJS's source or by jitCall and comes back
     uint32_t place, back;
-    int depth, depthAfter, argumentCount, isMethod;
-    uint32_t next;
-    Entry *entries;
+    int depth, depthAfter, argumentCount, isMethod, isInlined, isTail;
+    uint32_t next, at;                                      // at: where its machine code is, once it is made
+    Entry result, *entries;                                 // result: of what was called inline, as the straight way has it
+    Cached *cached;                                         // what else is in registers where it comes back
+    int cachedCount;
 } Stop;
 
 #define MOST_ON_STACK 200
 #define MOST_VARIABLES 1000
 #define MOST_INSTRUCTIONS 200000
 
+// A short function that is called may be translated right where that is, as a level of its own. Its arguments, variables and
+// stack are further places on the stack; what does not fit on the function's own is at the processor's, INLINE_ROOM of them.
+#define INLINE_ROOM 32
+#define INLINE_BYTES (INLINE_ROOM * sizeof(JSValue))
+#define LEVEL_FIELDS \
+    JSFunctionBytecode *b; \
+    const uint8_t *code, *ways;                     /* of its instructions */ \
+    const uint32_t *slotNumbers; \
+    uint32_t slotBase;                              /* where its slots begin in the code's */ \
+    VariableState *variables; \
+    int variableCount, base;                        /* base: where its stack begins on the function's */ \
+    int firstVariable, sameAsThis;                  /* of one inside another: a place on the stack; and the variable that is only `this` */ \
+    struct Level *outer;                            /* what that is inside of */ \
+    const uint8_t *isTarget; \
+    const uint16_t *depths; \
+    uint32_t *landings;                             /* for each place a jump leads to: where its machine code is */ \
+    uint8_t **merged;                               /* and what is known there of the variables, then of what is on the stack */ \
+    uint8_t *mayHold;                               /* of each variable: whether there may ever be something in it that is counted */ \
+    uint32_t place;                                 /* the instruction being translated */
+typedef struct Level { LEVEL_FIELDS } Level;
+
 typedef struct {
     JSRuntime *rt;
-    JSFunctionBytecode *b;
     JitCode *jit;
-    const uint8_t *code;
+    union { Level level; struct { LEVEL_FIELDS }; };
+    int stackSize, inlineDepth, inlineFloor, elsewhere, hasEffect;     // Floor: what is below on the stack is the caller's; elsewhere: the whole call as a call; hasEffect: that is too late
+    int64_t inlineSite, inlineFailed;               // where the outermost of them is called; and where that did not work, or -1
+    uint32_t slotsUsed, guardsUsed;
     uint32_t *out, count, capacity;
-    Entry entries[MOST_ON_STACK + 8], before[MOST_ON_STACK + 8];    // now; and when the instruction began
-    int depth, depthBefore, variableCount, stopHere, leaveHere;
+    Entry entries[MOST_ON_STACK + INLINE_ROOM + 8], before[MOST_ON_STACK + INLINE_ROOM + 8];    // now; and when the instruction began
+    int depth, depthBefore, stopHere, leaveHere;
     uint8_t uses[32], doubleUses[32], held[32], doubleHeld[32];     // held: by an instruction, for the case that it has to stop
-    VariableState *variables;
     Branch *jumps, *stops;
     uint32_t jumpCount, jumpCapacity, stopCount, stopCapacity;
     Stop *aside;
     uint32_t asideCount, asideCapacity;
-    uint32_t place, leaving, failing, freeing;      // the instruction being translated; and pieces of machine code all use
+    uint32_t leaving, failing, freeing;             // pieces of machine code all use
     int hasFailed, hasLoop, instructionCount;
-    const uint8_t *isTarget;
-    const uint16_t *depths;
-    uint32_t *landings;                             // for each place a jump leads to: where its machine code is
-    uint8_t **merged;                               // and what is known there of the variables, then of what is on the stack
-    uint8_t *mayHold;                               // of each variable: whether there may ever be something in it that is counted
     Branch *returns;
     uint32_t returnCount, returnCapacity, calledOut, slotCount;
     int hasStartLoop;                               // a jump leads to the beginning
@@ -186,8 +208,15 @@ static int typeOfTag(int64_t tag)
     default: return tag < 0 ? OtherReference : Anything;
     }
 }
+static void placeOnStack(const Translator *t, int index, int *base, size_t *offset)
+{
+    int isOwn = index < t->stackSize;
+    *base = isOwn ? Stack : 31;
+    *offset = sizeof(JSValue) * (size_t)(isOwn ? index : index - t->stackSize);
+}
 static void placeOfVariable(const Translator *t, int variable, int *base, size_t *offset)
 {
+    if (t->inlineDepth) { *base = t->variables[variable].base; *offset = t->variables[variable].offset; return; }
     int isLocal = variable >= t->b->arg_count;
     *base = isLocal ? Variables : Arguments;
     *offset = sizeof(JSValue) * (size_t)(isLocal ? variable - t->b->arg_count : variable);
@@ -204,7 +233,11 @@ static void forgetRegister(Translator *t, VariableState *variable)
     if (variable->isDouble) t->doubleUses[variable->reg]--; else t->uses[variable->reg]--;
     variable->reg = None;
 }
-static void forgetRegisters(Translator *t) { for (int index = 0; index < t->variableCount; index++) forgetRegister(t, &t->variables[index]); }
+static void forgetRegisters(Translator *t)
+{
+    for (int index = 0; index < t->variableCount; index++) forgetRegister(t, &t->variables[index]);
+    for (Level *level = t->outer; level; level = level->outer) for (int index = 0; index < level->variableCount; index++) forgetRegister(t, &level->variables[index]);
+}
 // Somebody else has had a chance to change what variables hold.
 static void forgetVariables(Translator *t, int all)
 {
@@ -215,29 +248,48 @@ static void forgetVariables(Translator *t, int all)
     }
 }
 
+// The method a slot has, into x0 and x1: `this` is on the stack below it already.
+static void emitSlotValue(Translator *t, const Entry *entry, int index)
+{
+    size_t offset;
+    int base;
+    placeOnStack(t, index - 1, &base, &offset);
+    emitConstant(t, 3, (uintptr_t)&t->jit->slots[entry->value]);
+    emitLoad(t, 0, base, offset);
+    emitLoad(t, 0, 0, offsetof(JSObject, prop));
+    emitLoadTwo(t, 1, 2, 3, offsetof(JitSlot, mask));
+    emit(t, 0x8A000000u | R3(0, 0, 1));
+    emit(t, 0x8B000000u | R3(3, 0, 2));
+    emitLoadTwo(t, 0, 1, 3, 0);
+}
+
 // Writes an entry to its place on the stack, with a reference.
 static void emitWriteEntry(Translator *t, const Entry *entry, int index)
 {
-    size_t offset = sizeof(JSValue) * (size_t)index, from;
-    int base;
+    size_t offset, from;
+    int base, to;
+    placeOnStack(t, index, &to, &offset);
     switch (entry->kind) {
     case OnStack: return;
     case Known:
         if (entry->value) emitConstant(t, 0, (uint32_t)entry->value);
         if (entry->reg) emitConstant(t, 1, entry->reg);
-        emitStoreTwo(t, entry->value ? 0 : Zero, entry->reg ? 1 : Zero, Stack, offset);
+        emitStoreTwo(t, entry->value ? 0 : Zero, entry->reg ? 1 : Zero, to, offset);
         return;
     case InRegister:
         if (entry->type == Boolean) emitConstant(t, 1, JS_TAG_BOOL);
-        emitStoreTwo(t, entry->reg, entry->type == Boolean ? 1 : Zero, Stack, offset);
+        emitStoreTwo(t, entry->reg, entry->type == Boolean ? 1 : Zero, to, offset);
         return;
     case InDouble:
-        emitStoreDouble(t, entry->reg, Stack, offset);
-        emitStore(t, TagDouble, Stack, offset + 8);
+        emitStoreDouble(t, entry->reg, to, offset);
+        emitStore(t, TagDouble, to, offset + 8);
         return;
     case Pair:
-        emitStoreTwo(t, entry->reg, entry->reg2, Stack, offset);
+        if (entry->isBorrowed) emitHold(t, entry->reg, entry->reg2, entry->type);
+        emitStoreTwo(t, entry->reg, entry->reg2, to, offset);
         return;
+    case InMemory: emitLoadTwo(t, 0, 1, entry->reg, (size_t)entry->value); break;
+    case InSlot: emitSlotValue(t, entry, index); break;
     case InVariable:
         placeOfVariable(t, entry->value, &base, &from);
         emitLoadTwo(t, 0, 1, base, from);
@@ -248,7 +300,7 @@ static void emitWriteEntry(Translator *t, const Entry *entry, int index)
         break;
     }
     emitHold(t, 0, 1, entry->type);
-    emitStoreTwo(t, 0, 1, Stack, offset);
+    emitStoreTwo(t, 0, 1, to, offset);
 }
 static void writeEntry(Translator *t, int index)
 {
@@ -256,8 +308,16 @@ static void writeEntry(Translator *t, int index)
     emitWriteEntry(t, entry, index);
     useOf(t, entry, -1);
     entry->kind = OnStack;
+    entry->isBorrowed = 0;
 }
-static void writeEntries(Translator *t, int count) { for (int index = 0; index < count; index++) writeEntry(t, index); }
+static void settleBorrowed(Translator *t)
+{
+    for (int index = 0; index < t->depth; index++) if (t->entries[index].isBorrowed) {
+        emitHold(t, t->entries[index].reg, t->entries[index].reg2, t->entries[index].type);
+        t->entries[index].isBorrowed = 0;
+    }
+}
+static void writeEntries(Translator *t, int count) { for (int index = t->inlineDepth ? t->base : 0; index < count; index++) writeEntry(t, index); }       // what is below is the caller's, and stays as it is
 
 static int takeRegister(Translator *t)
 {
@@ -273,11 +333,13 @@ static int takeDouble(Translator *t)
 }
 static int countFree(const uint8_t *uses, int first, int last) { int count = 0; for (int number = first; number <= last; number++) count += !uses[number]; return count; }
 // Before an instruction, so that nothing has to leave its register in the middle of it.
-static void freeRegisters(Translator *t)
+static void freeRegisters(Translator *t, int opcode)
 {
-    if (countFree(t->uses, FirstRegister, LastRegister) >= 7 && countFree(t->doubleUses, FirstDouble, LastDouble) >= 4) return;
+    // Those that move several entries want most of them.
+    int wanted = opcode == OP_insert3 || opcode == OP_insert2 || opcode == OP_perm3 || opcode == OP_rot3l || opcode == OP_swap || opcode == OP_nip || opcode == OP_dup ? 7 : 6;
+    if (countFree(t->uses, FirstRegister, LastRegister) >= wanted && countFree(t->doubleUses, FirstDouble, LastDouble) >= 4) return;
     forgetRegisters(t);
-    for (int index = 0; index < t->depth && (countFree(t->uses, FirstRegister, LastRegister) < 7 || countFree(t->doubleUses, FirstDouble, LastDouble) < 4); index++) writeEntry(t, index);
+    for (int index = t->inlineDepth ? t->base : 0; index < t->depth && (countFree(t->uses, FirstRegister, LastRegister) < wanted || countFree(t->doubleUses, FirstDouble, LastDouble) < 4); index++) writeEntry(t, index);
 }
 
 // What the entries had when an instruction began must still be there if it stops, whatever they have become in it.
@@ -323,15 +385,45 @@ static int newStop(Translator *t, int reason)
 }
 // There is none if memory has run out; what is made then is thrown away.
 static Stop *stopAt(Translator *t, int stop) { static Stop spare; return t->hasFailed || (uint32_t)stop >= t->asideCount ? &spare : &t->aside[stop]; }
+
+// What the variables have in registers now, for a stop that comes back here.
+static void keepCached(Translator *t, int number)
+{
+    Stop *stop = stopAt(t, number);
+    int count = 0;
+    if (t->hasFailed) return;
+    for (int index = 0; index < t->variableCount; index++) count += t->variables[index].reg != None;
+    if (!count) return;
+    stop->cached = js_malloc_rt(t->rt, (size_t)count * sizeof *stop->cached);
+    if (!stop->cached) { t->hasFailed = 1; return; }
+    for (int index = 0; index < t->variableCount; index++) {
+        const VariableState *variable = &t->variables[index];
+        int base;
+        size_t offset;
+        if (variable->reg == None) continue;
+        placeOfVariable(t, index, &base, &offset);
+        stop->cached[stop->cachedCount++] = (Cached){ .reg = variable->reg, .isDouble = variable->isDouble, .base = (uint8_t)base, .offset = (uint32_t)offset };
+    }
+}
+
 static void branchTo(Translator *t, uint32_t instruction, int stop)
 {
     if (!jitGrow(t, &t->stops, t->stopCount, &t->stopCapacity, sizeof *t->stops)) return;
     t->stops[t->stopCount++] = (Branch){ t->count, (uint32_t)stop };
     emit(t, instruction);
 }
+// In a function that is translated where it is called: what it holds is given back, and all of the call is done as a call.
+static void failInline(Translator *t) { if (t->inlineFailed < 0) t->inlineFailed = t->inlineSite; t->hasFailed = 1; }
+static void stopInline(Translator *t, uint32_t instruction)
+{
+    if (t->hasEffect) { failInline(t); return; }
+    if (t->stopHere < 0) { t->stopHere = newStop(t, StoppedHere); stopAt(t, t->stopHere)->isCall = CaseInline; stopAt(t, t->stopHere)->next = (uint32_t)t->elsewhere; }
+    branchTo(t, instruction, t->stopHere);
+}
 // If so, this is not what was expected: the interpreter does the instruction, from its beginning.
 static void stopIf(Translator *t, uint32_t instruction)
 {
+    if (t->inlineDepth) { stopInline(t, instruction); return; }
     if (t->stopHere < 0) t->stopHere = newStop(t, StoppedByGuess);
     branchTo(t, instruction, t->stopHere);
 }
@@ -344,7 +436,7 @@ static void mergeInto(Translator *t, uint32_t place)
     uint8_t *merged = t->merged[place];
     for (int index = 0; index < count; index++) {
         const VariableState *variable = &t->variables[index];
-        uint8_t type = index < t->variableCount ? (uint8_t)(variable->type | (variable->isInitialized ? IS_INITIALIZED : 0)) : t->entries[index - t->variableCount].type;
+        uint8_t type = index < t->variableCount ? (uint8_t)(variable->type | (variable->isInitialized ? IS_INITIALIZED : 0)) : t->entries[t->base + index - t->variableCount].type;
         if (isFirst) merged[index] = type;
         else if (merged[index] != type) merged[index] = (uint8_t)(((merged[index] ^ type) & 0x7F ? Anything : type & 0x7F) | (merged[index] & type & IS_INITIALIZED));
     }
@@ -374,14 +466,16 @@ static void emitCase(Translator *t, uint32_t place, int depth)
     emitConstant(t, 3, (uint64_t)opcode);
     if (opcode == OP_get_field || opcode == OP_get_field2 || opcode == OP_put_field) {
         if (t->jit->ways[place] != WayQuickJS && JIT_KNOWS(opcode)) {
-            if (t->jit->ways[place] == WaySlot) emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->jit->guesses[place + 1]]);
+            if (t->jit->ways[place] != WayGuess) emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->slotNumbers[place + 1] + t->slotBase]);
             else { emitConstant(t, 3, (uint64_t)opcode | BY_GUESS); emitAddConstant(t, 4, Guesses, place * 4); }
             emitCall(t, (const void *)jitProperty);
-            goto called;
+            emitCompareWord(t, 0, 0);
+            emitBranchBack(t, BRANCH_IF(Less), t->failing);
+            return;
         }
     }
     if ((opcode == OP_get_var || opcode == OP_get_var_undef) && JIT_KNOWS(opcode)) {
-        emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->jit->guesses[place + 1]]);
+        emitConstant(t, 4, (uintptr_t)&t->jit->slots[t->slotNumbers[place + 1] + t->slotBase]);
         emitCall(t, (const void *)jitGlobal);
         goto called;
     }
@@ -410,26 +504,29 @@ static void readEntry(Translator *t, int index, int *low, int *high)
     size_t offset;
     int base;
     switch (entry->kind) {
-    case OnStack: emitLoadTwo(t, *low, *high, Stack, sizeof(JSValue) * (size_t)index); return;
+    case OnStack: placeOnStack(t, index, &base, &offset); emitLoadTwo(t, *low, *high, base, offset); return;
     case InVariable: placeOfVariable(t, entry->value, &base, &offset); emitLoadTwo(t, *low, *high, base, offset); return;
     case Pooled: emitConstant(t, 3, (uintptr_t)&t->b->cpool[entry->value]); emitLoadTwo(t, *low, *high, 3, 0); return;
     case Pair: *low = entry->reg; *high = entry->reg2; return;
+    case InMemory: emitLoadTwo(t, *low, *high, entry->reg, (size_t)entry->value); return;
     case Known: emitConstant(t, *low, (uint32_t)entry->value); emitConstant(t, *high, entry->reg); return;
     case InRegister: *low = entry->reg; emitConstant(t, *high, entry->type == Boolean ? JS_TAG_BOOL : JS_TAG_INT); return;
     default: emit(t, 0x9E660000u | R3(*low, entry->reg, 0)); *high = TagDouble; return;
     }
 }
-static int isOwned(const Entry *entry) { return (entry->kind == OnStack || entry->kind == Pair) && !isPlain(entry->type); }
+static int isOwned(const Entry *entry) { return (entry->kind == OnStack || (entry->kind == Pair && !entry->isBorrowed)) && !isPlain(entry->type); }
 
 // Off the stack, into registers: it can go to another place then.
 static void liftEntry(Translator *t, int index)
 {
     Entry *entry = &t->entries[index];
-    size_t offset = sizeof(JSValue) * (size_t)index;
+    size_t offset;
+    int from;
+    placeOnStack(t, index, &from, &offset);
     if (entry->kind != OnStack) return;
-    if (entry->type == Integer || entry->type == Boolean) { entry->kind = InRegister; entry->reg = (uint8_t)takeRegister(t); emitLoadWord(t, entry->reg, Stack, offset); }
-    else if (entry->type == Double) { entry->kind = InDouble; entry->reg = (uint8_t)takeDouble(t); emitLoadDouble(t, entry->reg, Stack, offset); }
-    else { entry->kind = Pair; entry->reg = (uint8_t)takeRegister(t); entry->reg2 = (uint8_t)takeRegister(t); emitLoadTwo(t, entry->reg, entry->reg2, Stack, offset); }
+    if (entry->type == Integer || entry->type == Boolean) { entry->kind = InRegister; entry->reg = (uint8_t)takeRegister(t); emitLoadWord(t, entry->reg, from, offset); }
+    else if (entry->type == Double) { entry->kind = InDouble; entry->reg = (uint8_t)takeDouble(t); emitLoadDouble(t, entry->reg, from, offset); }
+    else { entry->kind = Pair; entry->reg = (uint8_t)takeRegister(t); entry->reg2 = (uint8_t)takeRegister(t); emitLoadTwo(t, entry->reg, entry->reg2, from, offset); }
 }
 // The same once more, not from the stack itself.
 static Entry anotherOf(Translator *t, int index)
@@ -437,7 +534,7 @@ static Entry anotherOf(Translator *t, int index)
     liftEntry(t, index);
     Entry entry = t->entries[index];
     useOf(t, &entry, 1);
-    if (entry.kind == Pair) emitHold(t, entry.reg, entry.reg2, entry.type);
+    if (entry.kind == Pair && !entry.isBorrowed) emitHold(t, entry.reg, entry.reg2, entry.type);
     return entry;
 }
 
@@ -451,8 +548,10 @@ static void becomes(Translator *t, int index, int kind, int type, int reg)
 static int integerOf(Translator *t, int index)
 {
     Entry *entry = &t->entries[index];
-    int variable = entry->kind == InVariable ? entry->value : -1, base = Stack, reg;
-    size_t offset = sizeof(JSValue) * (size_t)index;
+    int variable = entry->kind == InVariable ? entry->value : -1, base, reg;
+    size_t offset;
+    placeOnStack(t, index, &base, &offset);
+    if (entry->kind == InMemory) { base = entry->reg; offset = (size_t)entry->value; }
     if (entry->kind == InRegister && entry->type == Integer) return entry->reg;
     if (entry->type != Integer && entry->type != Anything) {
         stopIf(t, BRANCH);
@@ -487,8 +586,10 @@ static int integerOf(Translator *t, int index)
 static int doubleOf(Translator *t, int index)
 {
     Entry *entry = &t->entries[index];
-    int variable = entry->kind == InVariable ? entry->value : -1, base = Stack, reg;
-    size_t offset = sizeof(JSValue) * (size_t)index;
+    int variable = entry->kind == InVariable ? entry->value : -1, base, reg;
+    size_t offset;
+    placeOnStack(t, index, &base, &offset);
+    if (entry->kind == InMemory) { base = entry->reg; offset = (size_t)entry->value; }
     if (entry->kind == InDouble) return entry->reg;
     if (entry->type == Integer) {
         if (entry->kind == Known) {
@@ -600,6 +701,7 @@ static void setVariable(Translator *t, int variable, int isKept)
     state->type = last.type;
     state->isInitialized = !(last.kind == Known && last.reg == JS_TAG_UNINITIALIZED);
     if (!isPlain(last.type)) t->mayHold[variable] = 1;
+    if (t->inlineDepth && variable >= t->b->arg_count) t->entries[t->firstVariable + variable - t->b->arg_count].type = last.type;       // for whoever gives it back
     if (last.kind == InRegister || last.kind == InDouble) { state->reg = last.reg; state->isDouble = last.kind == InDouble; }
 }
 
@@ -727,22 +829,33 @@ static void objectOf(Translator *t, int index, int *low, int *high, int elsewher
     if (elsewhere >= 0) branchTo(t, BRANCH_IF(NotEqual), elsewhere); else stopIf(t, BRANCH_IF(NotEqual));
 }
 
-// A property where it was the last time.
+// Whether what is in the object stays as long as nothing is changed: somebody else has it, who stays, too.
+static int staysThere(const Entry *entry) { return entry->kind == InVariable || entry->kind == InMemory || (entry->kind == Pair && entry->isBorrowed); }
+
+// A property where it was the last time. The straight way writes nothing to the stack; the long way, aside, writes all of it,
+// and takes back what was only borrowed.
 static int translateProperty(Translator *t, int opcode, int way)
 {
     int index = t->depth - (opcode == OP_put_field ? 2 : 1), low = takeRegister(t), high = takeRegister(t), lowTaken = low, highTaken = high, stop, isKept = opcode == OP_get_field2;
     uint32_t atom = get_u32(t->code + t->place + 1);
     int isObjectOwned;
     if (way == WayQuickJS || (t->entries[index].type != Anything && t->entries[index].type != Object)) { t->uses[low]--; t->uses[high]--; return 0; }
-    // The long way comes back with nothing in registers.
-    writeEntries(t, index);
-    forgetVariables(t, 0);
-    memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
-    stop = newStop(t, StoppedHere);
+    if (t->inlineDepth) { // there is no long way
+        if (way != WaySlot && way != WayHeld) { failInline(t); return 1; }
+        stopInline(t, BRANCH);
+        t->count -= !t->hasFailed;
+        t->stopCount -= !t->hasFailed;
+        stop = t->stopHere;
+        if (t->hasFailed) return 1;
+    } else {
+        // It may run functions, which may change what they share with this one.
+        for (int variable = 0; variable < t->variableCount; variable++) if (t->variables[variable].isCaptured) { forgetRegister(t, &t->variables[variable]); t->variables[variable].type = Anything; t->variables[variable].isInitialized = 0; }
+        stop = newStop(t, StoppedHere);
+    }
     objectOf(t, index, &low, &high, stop);
     isObjectOwned = isOwned(&t->entries[index]);
-    if (way == WaySlot) {
-        const JitSlot *slot = &t->jit->slots[t->jit->guesses[t->place + 1]];
+    if (way != WayGuess) {
+        const JitSlot *slot = &t->jit->slots[t->slotNumbers[t->place + 1] + t->slotBase];
         emitConstant(t, 3, (uintptr_t)slot);
         emitLoad(t, 0, low, offsetof(JSObject, shape));
         emitLoadTwo(t, 1, 2, 3, offsetof(JitSlot, shape));
@@ -769,36 +882,37 @@ static int translateProperty(Translator *t, int opcode, int way)
         emitLoad(t, 16, low, offsetof(JSObject, prop));
         emit(t, 0x8B001000u | R3(16, 16, 1));                               // + 16 times it
     }
+    int resultLow = None, resultHigh = None;
     if (opcode == OP_put_field) {
+        t->hasEffect = 1;
         useOf(t, &t->entries[index], 1);
         storeLast(t, 16, 0, Anything, 0);
         if (isObjectOwned) emitRelease(t, low, high, Object);
         useOf(t, &t->entries[index], -1);
         pop(t);
         t->uses[lowTaken]--; t->uses[highTaken]--;
-        stopAt(t, stop)->depthAfter = t->depth;
-        stopAt(t, stop)->resultLow = None;
     } else {
-        int resultLow = takeRegister(t), resultHigh = takeRegister(t);
+        int isBorrowed = way == WaySlot && staysThere(&t->entries[index]);
+        resultLow = takeRegister(t); resultHigh = takeRegister(t);
         emitLoadTwo(t, resultLow, resultHigh, 16, 0);
-        emitHold(t, resultLow, resultHigh, Anything);
-        if (isKept) {
-            // Under the result the object stays, on the stack in both ways.
-            emitWriteEntry(t, &t->entries[index], index);
-            useOf(t, &t->entries[index], -1);
-            t->entries[index].kind = OnStack;
-            t->entries[index].type = Anything;
-        } else {
+        if (!isBorrowed) emitHold(t, resultLow, resultHigh, Anything);
+        if (!isKept) {
             if (isObjectOwned) emitRelease(t, low, high, Object);
             pop(t);
         }
         t->uses[lowTaken]--; t->uses[highTaken]--;
         pushPair(t, resultLow, resultHigh);
-        stopAt(t, stop)->depthAfter = t->depth;
-        stopAt(t, stop)->resultLow = (uint8_t)resultLow;
-        stopAt(t, stop)->resultHigh = (uint8_t)resultHigh;
+        t->entries[t->depth - 1].isBorrowed = (uint8_t)isBorrowed;
+        if (isKept) t->entries[t->depth - 1].from = t->place + 1;
     }
+    if (t->inlineDepth) return 1;
+    keepCached(t, stop);
+    stopAt(t, stop)->depthAfter = t->depth;
+    stopAt(t, stop)->resultLow = (uint8_t)resultLow;
+    stopAt(t, stop)->resultHigh = (uint8_t)resultHigh;
+    if (resultLow != None) stopAt(t, stop)->result = t->entries[t->depth - 1];      // whether it is borrowed
     stopAt(t, stop)->isCall = CaseInstruction;
+    stopAt(t, stop)->next = (uint32_t)(isKept ? index + 1 : index);        // so many are still there
     emitReached(t, opcode, way);        // the long way comes back behind this
     stopAt(t, stop)->back = t->count;
     return 1;
@@ -807,11 +921,12 @@ static int translateProperty(Translator *t, int opcode, int way)
 // A global variable where it was the last time.
 static void translateGlobal(Translator *t)
 {
+    if (t->inlineDepth) { failInline(t); return; }
     writeEntries(t, t->depth);
     forgetVariables(t, 0);
     memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
     int stop = newStop(t, StoppedHere), low = takeRegister(t), high = takeRegister(t);
-    emitConstant(t, 3, (uintptr_t)&t->jit->slots[t->jit->guesses[t->place + 1]]);
+    emitConstant(t, 3, (uintptr_t)&t->jit->slots[t->slotNumbers[t->place + 1] + t->slotBase]);
     emitLoad(t, 0, 3, offsetof(JitSlot, shape));
     emitLoad(t, 16, 3, offsetof(JitSlot, add));
     branchTo(t, 0xB4000000u, stop);
@@ -822,6 +937,7 @@ static void translateGlobal(Translator *t)
     stopAt(t, stop)->resultLow = (uint8_t)low;
     stopAt(t, stop)->resultHigh = (uint8_t)high;
     stopAt(t, stop)->isCall = CaseInstruction;
+    stopAt(t, stop)->next = 0;
     emitReached(t, t->code[t->place], 0);
     stopAt(t, stop)->back = t->count;
 }
@@ -865,6 +981,7 @@ static int translateElement(Translator *t, int opcode, int way)
         stopIf(t, BRANCH_NOT_ZERO(0));
     }
     emitLoad(t, 16, low, offsetof(JSObject, u.array.u.values));
+    t->hasEffect |= isPut;
     if (!way) {
         emit(t, 0x8B001000u | R3(16, 16, at));
         if (isPut) {
@@ -874,12 +991,13 @@ static int translateElement(Translator *t, int opcode, int way)
             useOf(t, &t->entries[index], -1);
             pop(t); pop(t);
         } else {
-            int resultLow = takeRegister(t), resultHigh = takeRegister(t);
+            int resultLow = takeRegister(t), resultHigh = takeRegister(t), isBorrowed = opcode == OP_get_array_el && staysThere(&t->entries[index]);
             emitLoadTwo(t, resultLow, resultHigh, 16, 0);
-            emitHold(t, resultLow, resultHigh, Anything);
+            if (!isBorrowed) emitHold(t, resultLow, resultHigh, Anything);
             pop(t);
             if (opcode == OP_get_array_el) { if (isObjectOwned) emitRelease(t, low, high, Object); pop(t); }
             pushPair(t, resultLow, resultHigh);
+            t->entries[t->depth - 1].isBorrowed = (uint8_t)isBorrowed;
         }
         t->uses[lowTaken]--; t->uses[highTaken]--;
         return 1;
@@ -1042,7 +1160,10 @@ static void translateCondition(Translator *t, int opcode, uint32_t target, int w
     writeEntries(t, t->depth);
     forgetVariables(t, 0);
     emitMove(t, 0, Context);
-    emitLoadTwo(t, 1, 2, Stack, sizeof(JSValue) * (size_t)(t->depth - 1));
+    int base;
+    size_t offset;
+    placeOnStack(t, t->depth - 1, &base, &offset);
+    emitLoadTwo(t, 1, 2, base, offset);
     emitCall(t, (const void *)JS_ToBoolFree);
     t->depth--;
     jumpTo(t, ifTrue ? BRANCH_NOT_ZERO(0) : BRANCH_ZERO(0), target);
@@ -1302,7 +1423,7 @@ static int translateKnownCall(Translator *t, int way, int count)
         emit(t, 0x8B000000u | R3(0, 0, 1));
         emit(t, 0xEB00001Fu | R3(0, 0, 3));
         stopIf(t, BRANCH_IF(Higher));
-        if (isSet) { emitLoadByte(t, 0, 2, offsetof(JSArrayBuffer, immutable)); stopIf(t, BRANCH_NOT_ZERO(0)); }
+        if (isSet) { emitLoadByte(t, 0, 2, offsetof(JSArrayBuffer, immutable)); stopIf(t, BRANCH_NOT_ZERO(0)); t->hasEffect = 1; }
         emitLoad(t, 2, 2, offsetof(JSArrayBuffer, data));
         emit(t, 0x8B000000u | R3(16, 2, 1));
         t->uses[lowTaken]--; t->uses[highTaken]--;
@@ -1336,7 +1457,7 @@ static int translateKnownCall(Translator *t, int way, int count)
 }
 #endif
 
-static void emitCallByC(Translator *t, uint32_t next, int depth, int count, int isMethod, uint32_t place)
+static void emitCallByC(Translator *t, uint32_t next, int depth, int count, int isMethod, uint32_t place)     // place: with WAS_INLINE
 {
     emitMove(t, 0, Frame);
     emitAddConstant(t, 1, Stack, (uint32_t)(sizeof(JSValue) * (size_t)depth));
@@ -1357,12 +1478,285 @@ static int knowsCalls(void)
 #endif
 }
 
+#if JIT_KNOWS_CALLS
+static int jitFindDepths(Translator *t, uint16_t *depths, uint8_t *isTarget, uint32_t *waiting);
+static int changesSomething(const Translator *t, int opcode, uint32_t place);
+
+static void placeOfThis(const Translator *t, int index, int *base, size_t *offset)
+{
+    const Entry *entry = &t->entries[index];
+    if (entry->kind == InMemory) { *base = entry->reg; *offset = (size_t)entry->value; } else placeOnStack(t, index, base, offset);
+}
+
+// The machine code of the function called, instead of the call. It may only stop before it has changed anything: then the call
+// is done as one. 0: it cannot be, and nothing was written yet.
+static int translateInline(Translator *t, int opcode, uint32_t next, int count)
+{
+    int first = t->depth - count, isOutermost = !t->inlineDepth, from = (int)t->entries[first - 1].from, wasEffect = t->hasEffect;
+    JSFunctionBytecode *b = from ? jitCalleeAt(t->jit->slots + t->slotBase, t->slotNumbers, (uint32_t)from - 1) : NULL;
+    uint32_t firstJump = t->jumpCount, place, following, length;
+    if (!b || t->count > MOST_INSTRUCTIONS / 2 || !jitCanInline(b, count, t->inlineDepth, t->b->realm) || t->guardsUsed == t->jit->guardCount || t->slotsUsed + b->jit->ownSlots > t->jit->slotCount || t->depth + b->var_count + b->stack_size > t->stackSize + INLINE_ROOM) return 0;
+    length = (uint32_t)b->byte_code_len;
+    // What is in registers goes to the stack, but numbers stay in them, too; what is in variables stays there. The method is
+    // left where it was found: only a call done as one needs it again.
+    VariableState given[256];
+    int low = 0, high = 1, base;
+    size_t offset;
+    if (b->arg_count > 200) return 0;
+    for (int index = 0; index < t->depth; index++) {
+        Entry *entry = &t->entries[index];
+        if (index == first - 1 || entry->kind == InVariable || entry->kind == InMemory || entry->kind == InSlot) continue;
+        if (index >= first && index < first + b->arg_count && (entry->kind == InDouble || (entry->kind == InRegister && entry->type == Integer))) {
+            given[index - first] = (VariableState){ .reg = entry->reg, .isDouble = entry->kind == InDouble };
+            useOf(t, entry, 1);
+        } else if (index >= first && index < first + b->arg_count) given[index - first] = (VariableState){ .reg = None };
+        writeEntry(t, index);
+    }
+    for (int index = 0; index < b->arg_count; index++) {
+        Entry *entry = &t->entries[first + index];
+        VariableState *state = &given[index];
+        if (entry->kind == InVariable) {
+            *state = t->variables[entry->value];
+            if (state->reg != None) { if (state->isDouble) t->doubleUses[state->reg]++; else t->uses[state->reg]++; }
+            placeOfVariable(t, entry->value, &base, &offset);
+        } else if (entry->kind == InMemory) { *state = (VariableState){ .reg = None }; base = entry->reg; offset = (size_t)entry->value; }
+        else placeOnStack(t, first + index, &base, &offset);
+        state->type = entry->type;
+        state->isInitialized = 1; state->isCaptured = 0;
+        state->base = (uint8_t)base; state->offset = (uint32_t)offset;
+    }
+    if (t->hasFailed) return 1;
+    // Is it that function? The guard is NULL when that is no more.
+    t->jit->guards[t->guardsUsed] = b;
+    if (isOutermost) {
+        Entry *method = &t->entries[first - 1], was = *method;
+        *method = (Entry){ .kind = InSlot, .type = Object, .value = (int32_t)(t->slotNumbers[from] + t->slotBase) };
+        memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
+        *method = was;
+        t->depthBefore = t->inlineFloor = t->depth;
+        t->inlineSite = t->place;
+        t->elsewhere = newStop(t, StoppedHere);
+        stopAt(t, t->elsewhere)->isCall = CaseCall;
+        stopAt(t, t->elsewhere)->next = next;
+        stopAt(t, t->elsewhere)->argumentCount = count;
+        stopAt(t, t->elsewhere)->isMethod = stopAt(t, t->elsewhere)->isInlined = 1;
+        stopAt(t, t->elsewhere)->isTail = opcode == OP_tail_call_method;
+        t->hasEffect = 0;
+        t->stopHere = -1;
+        if (isOwned(&was)) { writeEntry(t, first - 1); stopAt(t, t->elsewhere)->entries[first - 1] = t->entries[first - 1]; }
+    } else if (isOwned(&t->entries[first - 1])) { failInline(t); return 1; }
+    t->inlineDepth++;
+    readEntry(t, first - 1, &low, &high);
+    if (t->entries[first - 1].type != Object) { emit(t, 0x3100041Fu | (uint32_t)high << 5); stopInline(t, BRANCH_IF(NotEqual)); }
+    emitConstant(t, 2, (uintptr_t)&t->jit->guards[t->guardsUsed++]);
+    emitLoad(t, 0, low, offsetof(JSObject, u.func.function_bytecode));
+    emitLoad(t, 2, 2, 0);
+    emit(t, 0xEB00001Fu | R3(0, 0, 2));
+    stopInline(t, BRANCH_IF(NotEqual));
+    t->inlineDepth--;
+    letGoOfRegisters(t);
+    memset(t->held, 0, sizeof t->held);
+    memset(t->doubleHeld, 0, sizeof t->doubleHeld);
+    if (t->entries[first - 1].kind != OnStack) { useOf(t, &t->entries[first - 1], -1); t->entries[first - 1] = (Entry){ .kind = InSlot, .type = Object, .value = (int32_t)(t->slotNumbers[from] + t->slotBase) }; }
+    // The entries' variables are not those of the function inside.
+    Entry *kept = js_malloc_rt(t->rt, sizeof(Entry) * (size_t)(t->depth + 1));
+    if (!kept) { t->hasFailed = 1; return 1; }
+    memcpy(kept, t->entries, sizeof(Entry) * (size_t)t->depth);
+    for (int index = 0; index < t->depth; index++) if (t->entries[index].kind == InVariable) {
+        placeOfVariable(t, t->entries[index].value, &base, &offset);
+        t->entries[index] = (Entry){ .kind = InMemory, .type = t->entries[index].type, .reg = (uint8_t)base, .value = (int32_t)offset };
+    }
+
+    Level outer = t->level;
+    int hadLoop = t->hasLoop, instructions = t->instructionCount, hadStartLoop = t->hasStartLoop, after = t->depth, variables = b->arg_count + b->var_count;
+    uint8_t *isTarget = js_mallocz_rt(t->rt, length + 1);
+    uint16_t *depths = js_malloc_rt(t->rt, (length + 1) * sizeof *depths);
+    uint32_t *waiting = js_malloc_rt(t->rt, (length + 1) * sizeof *waiting);
+    t->inlineDepth++;
+    t->b = b; t->code = b->byte_code_buf; t->ways = b->jit->ways; t->slotNumbers = b->jit->guesses; t->slotBase = t->slotsUsed;
+    memcpy(t->jit->slots + t->slotsUsed, b->jit->slots, b->jit->ownSlots * sizeof *t->jit->slots);
+    t->slotsUsed += b->jit->ownSlots;
+    t->variableCount = 0; t->outer = &outer; t->firstVariable = after; t->base = after + b->var_count; t->sameAsThis = -1;
+    t->variables = js_mallocz_rt(t->rt, sizeof *t->variables * (size_t)(variables + 1));
+    t->mayHold = js_mallocz_rt(t->rt, (size_t)variables + 1);
+    t->landings = js_mallocz_rt(t->rt, (length + 1) * sizeof *t->landings);
+    t->merged = js_mallocz_rt(t->rt, (length + 1) * sizeof *t->merged);
+    t->isTarget = isTarget; t->depths = depths;
+    if (!isTarget || !depths || !waiting || !t->variables || !t->mayHold || !t->landings || !t->merged) { t->hasFailed = 1; goto done; }
+    if (jitFindDepths(t, depths, isTarget, waiting) < 0) { failInline(t); goto done; }
+    isTarget[length] = TargetForward;           // its end, with the result on the stack
+    depths[length] = 1;
+    for (int index = 0; index < variables; index++) {
+        if (index < b->arg_count) { t->variables[index] = given[index]; continue; }
+        placeOnStack(t, after + index - b->arg_count, &base, &offset);
+        t->variables[index] = (VariableState){ .reg = None, .type = Nothing, .isInitialized = 1, .base = (uint8_t)base, .offset = (uint32_t)offset };
+    }
+    t->variableCount = variables;
+    if (b->var_count) emitConstant(t, 0, JS_TAG_UNDEFINED);
+    for (int index = 0; index < b->var_count; index++) {
+        placeOnStack(t, t->depth, &base, &offset);
+        emitStoreTwo(t, Zero, 0, base, offset);
+        push(t, OnStack, Nothing);
+    }
+    place = 0;
+    int thisVariable = jitThisVariable(b, &place);
+    // `this` has to be an object, which it is not checked for again.
+    if (t->entries[first - 2].type != Object) {
+        memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
+        t->depthBefore = t->depth;
+        t->stopHere = -1;
+        placeOfThis(t, first - 2, &base, &offset);
+        emitLoad(t, 0, base, offset + 8);
+        emit(t, 0x3100041Fu);
+        stopInline(t, BRANCH_IF(NotEqual));
+        t->entries[first - 2].type = Object;
+    }
+    if (thisVariable >= 0) {
+        t->sameAsThis = b->arg_count + thisVariable;
+        placeOfThis(t, first - 2, &base, &offset);
+        t->variables[t->sameAsThis].type = Object; t->variables[t->sameAsThis].base = (uint8_t)base; t->variables[t->sameAsThis].offset = (uint32_t)offset;
+    }
+    int goesOn = 1;
+    for (; place < length && !t->hasFailed; place = following) {
+        int instruction = t->code[place], itsWay = t->ways[place];
+        following = place + short_opcode_info(instruction).size;
+        if (depths[place] == 0xFFFF) { goesOn = 0; continue; }
+        t->place = place;
+        if (isTarget[place] || !goesOn) {
+            if (goesOn) { writeEntries(t, t->depth); mergeInto(t, place); }
+            const uint8_t *merged = t->merged[place];
+            forgetRegisters(t);
+            if (place && !merged) { failInline(t); break; }
+            t->depth = t->base + depths[place];
+            for (int index = 0; merged && index < variables; index++) {
+                t->variables[index].type = merged[index] & 0x7F; t->variables[index].isInitialized = merged[index] >> 7;
+                if (index >= b->arg_count) t->entries[after + index - b->arg_count].type = index == t->sameAsThis ? Nothing : merged[index] & 0x7F;
+            }
+            for (int index = 0; merged && index < depths[place]; index++) t->entries[t->base + index] = (Entry){ .kind = OnStack, .type = merged[variables + index] };
+            t->landings[place] = t->count * 4;
+        }
+        if (t->depth != t->base + depths[place]) { failInline(t); break; }
+        goesOn = 1;
+        freeRegisters(t, instruction);
+        if (changesSomething(t, instruction, place)) settleBorrowed(t);
+        memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
+        t->depthBefore = t->depth;
+        t->stopHere = -1;
+        holdRegisters(t);
+        switch (instruction) {
+        case OP_goto: case OP_goto8: case OP_goto16: writeEntries(t, t->depth); jumpTo(t, BRANCH, jumpTarget(t->code, place)); goesOn = 0; break;
+        case OP_if_true: case OP_if_false: case OP_if_true8: case OP_if_false8:
+            if (itsWay == WayQuickJS && t->entries[t->depth - 1].type != Integer && t->entries[t->depth - 1].type != Boolean) { failInline(t); break; }
+            translateCondition(t, instruction, jumpTarget(t->code, place), itsWay);
+            break;
+        case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
+            int isJump = following < length && isCondition(t->code[following]) && !isTarget[following], condition = JIT_KNOWS(instruction) ? translateComparison(t, instruction, itsWay) : -1;
+            if (condition < 0) { failInline(t); break; }
+            if (isJump) {
+                writeEntries(t, t->depth);
+                jumpTo(t, BRANCH_IF(jumpsIfTrue(t->code[following]) ? condition : condition ^ 1), jumpTarget(t->code, following));
+                following += short_opcode_info(t->code[following]).size;
+            } else { int to = takeRegister(t); emitSetIf(t, to, condition); pushRegister(t, Boolean, to); }
+            break;
+        }
+        case OP_push_this: {
+            placeOfThis(t, first - 2, &base, &offset);
+            push(t, InMemory, Object)->reg = (uint8_t)base;
+            t->entries[t->depth - 1].value = (int32_t)offset;
+            break;
+        }
+        case OP_call_method: case OP_tail_call_method: {
+            int given = get_u16(t->code + place + 1);
+            if (!(itsWay != WayCall && itsWay != WayQuickJS && translateKnownCall(t, itsWay, given)) && !(itsWay == WayCall && translateInline(t, instruction, following, given))) { failInline(t); break; }
+            if (instruction == OP_tail_call_method) goto returned;
+            break;
+        }
+        case OP_return_undef: pushKnown(t, JS_TAG_UNDEFINED, 0);
+        // fall through
+        case OP_return:
+        returned:
+            if (t->depth != t->base + 1) { failInline(t); break; }
+            goesOn = 0;
+            if (following >= length && !t->merged[length]) { goesOn = 1; break; }       // the only end there is
+            writeEntries(t, t->depth);
+            if (following < length) jumpTo(t, BRANCH, length); else mergeInto(t, length);
+            break;
+        default:
+            if (!JIT_KNOWS(instruction) || !translateFast(t, place, instruction, itsWay)) failInline(t);
+            break;
+        }
+        letGoOfRegisters(t);
+    }
+    if (t->hasFailed) goto done;
+    if (t->merged[length]) {
+        const uint8_t *merged = t->merged[length];
+        forgetRegisters(t);
+        t->landings[length] = t->count * 4;
+        t->depth = t->base + 1;
+        t->entries[t->base] = (Entry){ .kind = OnStack, .type = merged[variables] };
+        for (int index = b->arg_count; index < variables; index++) t->entries[after + index - b->arg_count].type = index == t->sameAsThis ? Nothing : merged[index] & 0x7F;
+    }
+    // The result goes into registers, with a reference of its own.
+    {
+        Entry *result = &t->entries[t->base];
+        if (result->kind == OnStack) liftEntry(t, t->base);
+        else if (result->kind == Pair && result->isBorrowed) { emitHold(t, result->reg, result->reg2, result->type); result->isBorrowed = 0; }
+        else if (result->kind == InVariable || result->kind == InMemory || result->kind == Pooled) {
+            if (result->type == Integer) integerOf(t, t->base);
+            else if (result->type == Double) doubleOf(t, t->base);
+            else {
+                int type = result->type, own = takeRegister(t), tag = takeRegister(t);
+                low = own; high = tag;
+                readEntry(t, t->base, &low, &high);
+                emitHold(t, low, high, type);
+                becomes(t, t->base, Pair, type, low);
+                result->reg2 = (uint8_t)high;
+            }
+        }
+    }
+    for (int index = 0; index < variables; index++) forgetRegister(t, &t->variables[index]);
+    for (int index = first - 2; index < t->base; index++) giveBack(t, index);
+    for (uint32_t index = firstJump; index < t->jumpCount; index++) {
+        uint32_t landing = t->landings[t->jumps[index].target];
+        if (!landing) { failInline(t); goto done; }
+        fillBranch(t, t->jumps[index].at, t->out[t->jumps[index].at], landing / 4);
+    }
+    t->jumpCount = firstJump;
+done:
+    if (t->merged) for (uint32_t index = 0; index <= length; index++) js_free_rt(t->rt, t->merged[index]);
+    js_free_rt(t->rt, t->merged); js_free_rt(t->rt, t->landings); js_free_rt(t->rt, t->mayHold); js_free_rt(t->rt, t->variables);
+    js_free_rt(t->rt, isTarget); js_free_rt(t->rt, depths); js_free_rt(t->rt, waiting);
+    Entry result = t->entries[t->base];
+    result.from = 0;
+    if (result.type == OtherReference) result.type = Anything;
+    t->level = outer;
+    t->inlineDepth--;
+    t->hasLoop = hadLoop; t->instructionCount = instructions; t->hasStartLoop = hadStartLoop;
+    t->depth = first - 2;
+    for (int index = 0; index < t->depth; index++) if (t->entries[index].kind == InMemory) t->entries[index] = kept[index];
+    js_free_rt(t->rt, kept);
+    t->entries[t->depth++] = result;
+    if (isOutermost) {
+        keepCached(t, t->elsewhere);
+        stopAt(t, t->elsewhere)->depthAfter = t->depth;
+        stopAt(t, t->elsewhere)->result = result;
+        stopAt(t, t->elsewhere)->back = t->count;
+        t->hasEffect = wasEffect;
+        t->stopHere = -1;
+    }
+    memset(t->held, 0, sizeof t->held);
+    memset(t->doubleHeld, 0, sizeof t->doubleHeld);
+    return 1;
+}
+#endif
+
 static void translateCall(Translator *t, int opcode, uint32_t next)
 {
     int isMethod = opcode == OP_call_method || opcode == OP_tail_call_method, count = opcode >= OP_call0 && opcode <= OP_call3 ? opcode - OP_call0 : get_u16(t->code + t->place + 1), first = t->depth - count;
 #if JIT_KNOWS_CALLS
-    int way = t->jit->ways[t->place];
-    if (opcode == OP_call_method && way != WayCall && way != WayQuickJS && knowsCalls() && translateKnownCall(t, way, count)) return;
+    int way = t->ways[t->place];
+    if (isMethod && way != WayCall && way != WayQuickJS && knowsCalls() && translateKnownCall(t, way, count)) return;
+    if (isMethod && way == WayCall && knowsCalls() && translateInline(t, opcode, next, count)) return;
 #endif
     writeEntries(t, t->depth);
     forgetVariables(t, 0);
@@ -1430,7 +1824,7 @@ static void translateReturn(Translator *t, int hasResult, uint64_t place)
         if (hasResult) {
             int low = 5, high = 6;
             const Entry *entry = &t->entries[t->depth - 1];
-            if (entry->kind == Pair) { emitMove(t, 0, entry->reg); emitMove(t, 1, entry->reg2); emitMove(t, 5, 0); emitMove(t, 6, 1); }
+            if (entry->kind == Pair) { emitMove(t, 0, entry->reg); emitMove(t, 1, entry->reg2); emitMove(t, 5, 0); emitMove(t, 6, 1); if (entry->isBorrowed) emitHold(t, 5, 6, entry->type); }
             else if (entry->kind == InRegister && entry->reg == 6) { emitMove(t, 5, 6); emitConstant(t, 6, entry->type == Boolean ? JS_TAG_BOOL : JS_TAG_INT); }
             else {
                 readEntry(t, t->depth - 1, &low, &high);
@@ -1471,7 +1865,7 @@ static int jitFindDepths(Translator *t, uint16_t *depths, uint8_t *isTarget, uin
         next = place + short_opcode_info(opcode).size;
         if (next > length) return -1;
         t->instructionCount += (opcode >= OP_call0 && opcode <= OP_call3) || opcode == OP_call || opcode == OP_call_method ? JIT_SHORT / 2 : 1;       // calls are faster from here
-        if (opcode == OP_get_field || opcode == OP_get_field2 || opcode == OP_put_field || opcode == OP_get_var || opcode == OP_get_var_undef) t->jit->guesses[place + 1] = t->slotCount++;
+        if (opcode == OP_get_field || opcode == OP_get_field2 || opcode == OP_put_field || opcode == OP_get_var || opcode == OP_get_var_undef) { if (!t->inlineDepth) t->jit->guesses[place + 1] = t->slotCount++; }
         format = short_opcode_info(opcode).fmt;
         depth += short_opcode_info(opcode).n_push - short_opcode_info(opcode).n_pop;
         if (format == OP_FMT_npop || format == OP_FMT_npop_u16) depth -= get_u16(t->code + place + 1);
@@ -1481,7 +1875,7 @@ static int jitFindDepths(Translator *t, uint16_t *depths, uint8_t *isTarget, uin
         switch (opcode) {
         case OP_with_get_var: case OP_with_put_var: case OP_with_delete_var: case OP_with_make_ref: case OP_with_get_ref: case OP_with_get_ref_undef: return -1;
         case OP_eval: case OP_apply_eval: return -1;
-        case OP_special_object: case OP_rest: t->jit->usesArguments = 1; break;
+        case OP_special_object: case OP_rest: if (t->inlineDepth) return -1; t->jit->usesArguments = 1; break;
         case OP_goto: case OP_goto8: case OP_goto16: hasTarget = 1; goesOn = 0; break;
         case OP_if_true: case OP_if_false: case OP_if_true8: case OP_if_false8: case OP_catch: hasTarget = 1; break;
         case OP_gosub: hasTarget = 1; targetDepth++; if (next < length) isTarget[next] = TargetOpen; break;
@@ -1518,6 +1912,7 @@ static void emitShared(Translator *t)
     emitConstant(t, Guesses, (uintptr_t)t->jit->guesses);
     emitConstant(t, Bytecode, (uintptr_t)t->code);
     emitConstant(t, TagDouble, JS_TAG_FLOAT64);
+    emit(t, 0xD1000000u | R3(31, 31, 0) | (uint32_t)INLINE_BYTES << 10);     // sub sp, sp, ...
     uint32_t toOut = emitHole(t);                                           // adr x6, to where this is left
     emitStore(t, 6, Frame, offsetof(JitFrame, out));
     emit(t, 0xD61F0000u | 1 << 5);
@@ -1529,6 +1924,7 @@ static void emitShared(Translator *t)
     emitLoad(t, 16, Frame, offsetof(JitFrame, out));
     emit(t, 0xD61F0000u | 16 << 5);
     fillHere(t, toOut, 0x10000000u | 6);
+    emit(t, 0x910003BFu);                                                   // mov sp, x29
     for (int pair = 0; pair < 5; pair++) emit(t, 0xA9400000u | (uint32_t)(19 + 2 * pair) | 31u << 5 | (uint32_t)(20 + 2 * pair) << 10 | (uint32_t)(2 + 2 * pair) << 15);
     emit(t, 0xA8C67BFDu);                                                   // ldp x29, x30, [sp], #96
     emit(t, 0xD65F03C0u);
@@ -1555,7 +1951,7 @@ static void emitCalled(Translator *t)
     JSFunctionBytecode *b = t->b;
     const size_t frameAt = offsetof(JitCalled, state.frame), room = (sizeof(JitCalled) + 15) & ~(size_t)15, variablesAt = room + sizeof(JSValue) * b->arg_count, stackAt = variablesAt + sizeof(JSValue) * b->var_count;
     const size_t closuresAt = stackAt + sizeof(JSValue) * ((size_t)b->stack_size + 1);
-    const uint32_t bytes = (uint32_t)((closuresAt + sizeof(JSVarRef *) * b->var_ref_count + 15) & ~(size_t)15);
+    const uint32_t bytes = (uint32_t)((INLINE_BYTES + closuresAt + sizeof(JSVarRef *) * b->var_ref_count + 15) & ~(size_t)15);
     uint64_t facts = 0;
     JSStackFrame like = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode, .is_constructor = false };
     _Static_assert(offsetof(JSStackFrame, var_ref_count) % 8 == 0 && offsetof(JSStackFrame, is_constructor) < offsetof(JSStackFrame, var_ref_count) + 8, "they fit in one register");
@@ -1619,7 +2015,7 @@ static void emitCalled(Translator *t)
     emit(t, 0x910003FDu);
     if (bytes >> 12) emit(t, 0xD1400000u | R3(31, 31, 0) | (bytes >> 12) << 10);
     if (bytes & 4095) emit(t, 0xD1000000u | R3(31, 31, 0) | (bytes & 4095) << 10);
-    emit(t, 0x910003E0u | Frame);                                           // mov x19, sp
+    emit(t, 0x910003E0u | Frame | (uint32_t)INLINE_BYTES << 10);            // add x19, sp, ...
     emitMove(t, 8, Context);
     emitConstant(t, Context, (uintptr_t)b->realm);
     emitConstant(t, Bytecode, (uintptr_t)t->code);
@@ -1680,13 +2076,52 @@ static void emitCalled(Translator *t)
 }
 #endif
 
+// After the long way: the first `count` entries were written for it, with references of their own. What the straight way has
+// only borrowed is given back, and what it has in registers comes back there.
+static void emitComeBack(Translator *t, const Stop *stop, int count)
+{
+    for (int index = 0; index < count; index++) {
+        const Entry *entry = &stop->entries[index];
+        size_t offset = sizeof(JSValue) * (size_t)index;
+        int isUnowned = entry->kind != OnStack && !isOwned(entry) && !isPlain(entry->type);
+        if (entry->kind == InRegister) emitLoadWord(t, entry->reg, Stack, offset);
+        if (entry->kind == InDouble) emitLoadDouble(t, entry->reg, Stack, offset);
+        if (entry->kind == Pair) emitLoadTwo(t, entry->reg, entry->reg2, Stack, offset);
+        if (isUnowned) { emitLoadTwo(t, 0, 1, Stack, offset); emitRelease(t, 0, 1, entry->type); }
+    }
+    for (int index = 0; index < stop->cachedCount; index++) {
+        const Cached *cached = &stop->cached[index];
+        if (cached->isDouble) emitLoadDouble(t, cached->reg, cached->base, cached->offset); else emitLoadWord(t, cached->reg, cached->base, cached->offset);
+    }
+}
+
+// What an instruction changes, and so what was borrowed might not stay for.
+static int changesSomething(const Translator *t, int opcode, uint32_t place)
+{
+    const uint8_t *operand = t->code + place + 1;
+    int arguments = t->b->arg_count, variable;
+    switch (opcode) {
+    case OP_put_field: case OP_put_array_el:
+    case OP_put_var_ref: case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3: case OP_put_var_ref_check: case OP_set_var_ref: case OP_set_var_ref0: case OP_set_var_ref1: case OP_set_var_ref2: case OP_set_var_ref3: return 1;
+    case OP_put_loc: case OP_set_loc: case OP_put_loc_check: case OP_set_loc_uninitialized: variable = arguments + get_u16(operand); break;
+    case OP_put_loc8: case OP_set_loc8: case OP_inc_loc: case OP_dec_loc: case OP_add_loc: variable = arguments + operand[0]; break;
+    case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3: variable = arguments + opcode - OP_put_loc0; break;
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: variable = arguments + opcode - OP_set_loc0; break;
+    case OP_put_arg: case OP_set_arg: variable = get_u16(operand); break;
+    case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3: variable = opcode - OP_put_arg0; break;
+    case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: variable = opcode - OP_set_arg0; break;
+    default: return 0;
+    }
+    return variable >= t->variableCount || !isPlain(t->variables[variable].type);       // gives back what was in it
+}
+
 static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_t *isTarget)
 {
     uint32_t length = (uint32_t)t->b->byte_code_len, next;
     int goesOn = 0;
     emitShared(t);
     for (uint32_t place = 0; place < length && !t->hasFailed; place = next) {
-        int opcode = t->code[place], way = t->jit->ways[place];
+        int opcode = t->code[place], way = t->ways[place];
         next = place + short_opcode_info(opcode).size;
         if (depths[place] == NotReached) { goesOn = 0; continue; }
         t->place = place;
@@ -1707,7 +2142,8 @@ static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_
         }
         if (t->depth != depths[place]) { t->hasFailed = 1; return; }
         goesOn = 1;
-        freeRegisters(t);
+        freeRegisters(t, opcode);
+        if (changesSomething(t, opcode, place)) settleBorrowed(t);
         memcpy(t->before, t->entries, sizeof(Entry) * (size_t)t->depth);
         t->depthBefore = t->depth;
         t->stopHere = t->leaveHere = -1;
@@ -1770,11 +2206,57 @@ static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_
     for (uint32_t number = 0; number < t->asideCount && !t->hasFailed; number++) {
         const Stop *stop = &t->aside[number];
         for (uint32_t index = 0; index < t->stopCount; index++) if (t->stops[index].target == number) fillBranch(t, t->stops[index].at, t->out[t->stops[index].at], t->count);
+        t->aside[number].at = t->count;
+        if (stop->isCall == CaseInline) {
+            for (int index = t->aside[stop->next].depth; index < stop->depth; index++) {
+                int low = 0, high = 1;
+                t->entries[index] = stop->entries[index];
+                if (!isOwned(&t->entries[index])) continue;
+                readEntry(t, index, &low, &high);
+                emitRelease(t, low, high, t->entries[index].type);
+            }
+            emitBranchBack(t, BRANCH, t->aside[stop->next].at);
+            continue;
+        }
         for (int index = 0; index < stop->depth; index++) emitWriteEntry(t, &stop->entries[index], index);
         if (!stop->isCall || stop->isCall == CaseThrown) { emitLeave(t, stop->reason, stop->depth, stop->isCall ? stop->next : stop->place); continue; }
-        if (stop->isCall == CaseCall) emitCallByC(t, stop->next, stop->depth, stop->argumentCount, stop->isMethod, stop->place);
+        if (stop->isCall == CaseCall) emitCallByC(t, stop->next, stop->depth, stop->argumentCount, stop->isMethod, stop->place | (stop->isInlined ? WAS_INLINE : 0));
         else emitCase(t, stop->place, stop->depth);
+        if (stop->isInlined) { // the result has to be as it is on the straight way
+            const Entry *result = &stop->result;
+            uint32_t others[2], otherCount = 0;
+            emitLoadTwo(t, 0, 1, Stack, sizeof(JSValue) * (size_t)(stop->depthAfter - 1));
+            int tag = result->kind == Known ? result->reg : result->type == Integer ? JS_TAG_INT : result->type == Boolean ? JS_TAG_BOOL : JS_TAG_FLOAT64;
+            if (result->kind != Pair) { emitCompareWord(t, 1, (uint32_t)tag); others[otherCount++] = emitHole(t); }
+            else if (result->type == Object) { emit(t, 0x3100041Fu | 1 << 5); others[otherCount++] = emitHole(t); }
+            else if (result->type == Nothing) { emit(t, 0x51000800u | R3(2, 1, 0)); emitCompareWord(t, 2, 2); others[otherCount++] = emitHole(t); }
+            if (result->kind == Known && result->type != Nothing) { emitConstant(t, 2, (uint32_t)result->value); emitCompareWords(t, 0, 2); others[otherCount++] = emitHole(t); }
+            if (result->kind == InRegister) emitMoveWord(t, result->reg, 0);
+            else if (result->kind == InDouble) emit(t, 0x9E670000u | R3(result->reg, 0, 0));
+            else if (result->kind == Pair) { emitMove(t, result->reg, 0); emitMove(t, result->reg2, 1); }
+            emitComeBack(t, stop, stop->depthAfter - 1);
+            emitBranchBack(t, BRANCH, stop->back);
+            for (uint32_t index = 0; index < otherCount; index++) fillHere(t, others[index], BRANCH_IF(result->kind == Pair && result->type == Nothing ? CarrySet : NotEqual));
+            if (!otherCount) continue;
+            emitConstant(t, 0, StoppedHere);
+            emitAddConstant(t, 1, Stack, (uint32_t)(sizeof(JSValue) * (size_t)stop->depthAfter));
+            if (stop->isTail) emitConstant(t, 2, (uintptr_t)jitReturn); else emitAddConstant(t, 2, Bytecode, stop->next);
+            emitBranchBack(t, BRANCH, t->leaving);
+            continue;
+        }
         if (stop->resultLow != None) emitLoadTwo(t, stop->resultLow, stop->resultHigh, Stack, sizeof(JSValue) * (size_t)(stop->depthAfter - 1));
+        if (stop->isCall == CaseInstruction) {
+            uint32_t isNew = 0;
+            if (stop->resultLow != None && stop->result.isBorrowed) isNew = emitHole(t);
+            emitComeBack(t, stop, (int)stop->next);
+            if (isNew) {
+                emitRelease(t, stop->resultLow, stop->resultHigh, Anything);
+                emitBranchBack(t, BRANCH, stop->back);
+                fillHere(t, isNew, BRANCH_NOT_ZERO(0));
+                emitLeave(t, StoppedHere, stop->depthAfter, stop->place + (uint32_t)short_opcode_info(t->code[stop->place]).size);
+                continue;
+            }
+        }
         emitBranchBack(t, BRANCH, stop->back);
     }
     for (uint32_t index = 0; index < t->jumpCount && !t->hasFailed; index++) {
@@ -1790,6 +2272,7 @@ static void jitTranslateCode(Translator *t, const uint16_t *depths, const uint8_
 // Translates a function, or, if `old` turned out wrong, once more. NULL: it stays with the interpreter.
 static JitCode *jitTranslate(JSRuntime *rt, JSFunctionBytecode *b, JitCode *old)
 {
+again:;
     size_t length = (size_t)b->byte_code_len;
     Translator *t = js_mallocz_rt(rt, sizeof *t);
     JitCode *jit = js_mallocz_rt(rt, sizeof *jit);
@@ -1805,36 +2288,47 @@ static JitCode *jitTranslate(JSRuntime *rt, JSFunctionBytecode *b, JitCode *old)
     t->landings = js_mallocz_rt(rt, length * sizeof *t->landings);
     t->merged = js_mallocz_rt(rt, length * sizeof *t->merged);
     t->isTarget = isTarget; t->depths = depths;
+    t->stackSize = b->stack_size; t->inlineFailed = -1; t->sameAsThis = -1;
     jit->entries = js_mallocz_rt(rt, length * sizeof *jit->entries);
     jit->depths = js_mallocz_rt(rt, length * sizeof *jit->depths);
     jit->guesses = js_malloc_rt(rt, (length + 1) * sizeof *jit->guesses);
     jit->ways = js_mallocz_rt(rt, length);
     jit->misses = js_mallocz_rt(rt, length);
-    if (!t->variables || !t->mayHold || !t->landings || !t->merged || !jit->entries || !jit->depths || !jit->guesses || !jit->ways || !jit->misses) goto done;
+    jit->madeWays = js_mallocz_rt(rt, length);
+    if (!t->variables || !t->mayHold || !t->landings || !t->merged || !jit->entries || !jit->depths || !jit->guesses || !jit->ways || !jit->misses || !jit->madeWays) goto done;
     memset(jit->guesses, 0xFF, length * sizeof *jit->guesses);
     if (old) { memcpy(jit->ways, old->ways, length); memcpy(jit->misses, old->misses, length); memcpy(jit->guesses, old->guesses, length * sizeof *jit->guesses); jit->translations = old->translations + 1; }
     for (int index = 0; index < t->variableCount; index++) { t->variables[index].reg = None; t->variables[index].isCaptured = b->vardefs[index].is_captured; }
     if (jitFindDepths(t, depths, isTarget, waiting) < 0) goto done;
-    jit->slots = js_mallocz_rt(rt, (t->slotCount + 1) * sizeof *jit->slots);
-    if (!jit->slots) goto done;
-    jit->slotCount = t->slotCount;
+    jit->ownSlots = jit->slotCount = t->slotsUsed = t->slotCount;
+#if JIT_KNOWS_CALLS
+    if (old && knowsCalls()) jit->readyCount = jitReady(b, old, &jit->slotCount, &jit->guardCount);
+#endif
+    jit->slots = js_mallocz_rt(rt, (jit->slotCount + 1) * sizeof *jit->slots);
+    jit->guards = js_mallocz_rt(rt, (jit->guardCount + 1) * sizeof *jit->guards);
+    if (!jit->slots || !jit->guards) goto done;
+    if (old) memcpy(jit->slots, old->slots, old->ownSlots * sizeof *jit->slots);
+    t->ways = jit->ways; t->slotNumbers = jit->guesses;
     if (jit->usesArguments) for (int index = 0; index < t->variableCount; index++) t->variables[index].isCaptured = 1;     // `arguments` may be another way to them
     jitTranslateCode(t, depths, isTarget);
     if (t->hasFailed) goto done;
     jit->codeBytes = t->count * sizeof *t->out;
     jit->code = jitTakeCode(rt, t->out, jit->codeBytes);
     isMade = jit->code != NULL;
+    memcpy(jit->madeWays, jit->ways, length);
     if (b->jit_call) b->jit_call = isMade ? jit->code + ((uintptr_t)b->jit_call - 1) : NULL;
     b->jit_is_short = !t->hasLoop && t->instructionCount < JIT_SHORT;
-done:
+done:;
+    int64_t failed = t ? t->inlineFailed : -1;
     if (t) {
         if (t->merged) for (size_t place = 0; place < length; place++) js_free_rt(rt, t->merged[place]);
         js_free_rt(rt, t->merged); js_free_rt(rt, t->landings); js_free_rt(rt, t->mayHold); js_free_rt(rt, t->returns);
-        for (uint32_t index = 0; index < t->asideCount; index++) js_free_rt(rt, t->aside[index].entries);
+        for (uint32_t index = 0; index < t->asideCount; index++) { js_free_rt(rt, t->aside[index].entries); js_free_rt(rt, t->aside[index].cached); }
         js_free_rt(rt, t->aside); js_free_rt(rt, t->jumps); js_free_rt(rt, t->stops); js_free_rt(rt, t->out); js_free_rt(rt, t->variables);
         js_free_rt(rt, t);
     }
     js_free_rt(rt, isTarget); js_free_rt(rt, depths); js_free_rt(rt, waiting);
+    if (!isMade && failed >= 0 && old) { old->ways[failed] = WayQuickJS; if (jit) jitGiveBack(rt, jit); b->jit_call = NULL; goto again; }     // without this one inside
     if (!isMade) { b->jit_call = NULL; if (jit) jitGiveBack(rt, jit); return NULL; }
     if (old) { // somebody may be in the middle of it, and goes on with it
         jitUnlink(rt, old);
