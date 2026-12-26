@@ -359,6 +359,26 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(color(), blue, "the game does not go on in its window")
         try press(0x29, computer)   // Escape
         XCTAssertEqual(try title(inFront: computer), "Arcade")
+        // The option beside the list turns it on and off, and Play follows it.
+        let shown = try self.window("Arcade", computer), option = (x: shown.x + shown.width - 40, y: shown.y + 32 + 198 + 13)
+        func setting() throws -> String { try output(of: "attr /Home/.desktop/Arcade 'Full Screen'", computer) }
+        try click(option, computer)
+        XCTAssertTrue(try setting().contains("yes"))
+        try click((shown.x + 500, shown.y + 32 + 166), computer)       // Play
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try place(), whole)
+        try press(0x29, computer)
+        try press(0x29, computer)
+        XCTAssertEqual(try title(inFront: computer), "Arcade")
+        try click(option, computer)
+        XCTAssertTrue(try setting().contains("no"))
+        // On the full screen it is on; turned off there, the list is back in its window.
+        try press(0x09, command: true, computer)
+        XCTAssertTrue(try windows(computer).contains { $0.width == 1280 })
+        try click((344 + 440 - 30, 198 + 13), computer)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertFalse(try windows(computer).contains { $0.width == 1280 })
+        XCTAssertTrue(try setting().contains("no"))
         // Told to start so, every game does; Escape twice is the list again.
         try click(item(1, of: try menu("Arcade", computer)), computer)      // Game
         try click(item(4, of: try menu("Game", computer)), computer)        // Start in Full Screen

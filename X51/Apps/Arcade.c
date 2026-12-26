@@ -24,7 +24,12 @@
 #define MARGIN 14
 #define INDENT 16
 #define LONGEST_OPEN_LIST 2048  // bytes of the setting that says which folders are open
-#define SWITCHES_TOP 216
+#define WIDEST_PANEL 440        // beside the list, however wide the window is
+#define PLAY_TOP 148            // from here on what is beside the list stays where it is, whatever game is chosen
+#define SCREEN_TOP 198          // the option for the full screen
+#define SWITCHES_TOP 258        // the switches inside the cabinet
+#define OPTION_HEIGHT 26
+#define HINTS_HEIGHT 72         // the keys, along the bottom
 #define SHORTEST_HOLD 4         // pictures: how long a game sees a key that was only touched
 #define MOST_PICTURES_AT_ONCE 4 // when the time for more has passed, they are left out
 
@@ -38,6 +43,8 @@ typedef enum { RowPlace, RowGame, RowUnknown } RowKind;     // RowUnknown: the f
 typedef struct { RowKind kind; int depth, place; Game *game; } Row;     // place: of a game, the one it is listed under
 static Row *rows;               // what is to be seen of the tree
 static int rowCount, rowCapacity, chosenRow, topRow;
+enum { NoOption = -2, ScreenOption = -1 };  // the others are the numbers of switches
+static int optionUnderPointer = NoOption;
 static uint8_t *openPlaces;     // for each place whether what is in it is shown
 static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;     // of each of them
@@ -467,6 +474,107 @@ static void drawPlace(const Surface *surface, int left, int number) {
     }
 }
 
+static int panelRight(void) { return (window->width < LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN ? window->width : LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN) - MARGIN; }
+static int stepperLeft(void) { return LIST_WIDTH + MARGIN + (panelRight() - LIST_WIDTH - MARGIN) * 45 / 100; }
+static int opensWholeScreen(void) { return startItem->isChecked || window != home; }
+
+// Those there is room for.
+static int switchesInSight(const Game *one) {
+    int room = (window->height - HINTS_HEIGHT - SWITCHES_TOP) / OPTION_HEIGHT;
+    return room < 0 ? 0 : room < one->controls->switchCount ? room : one->controls->switchCount;
+}
+
+static int optionAt(int x, int y) {
+    const Game *one = chosenGame();
+    if (board || !one || x < LIST_WIDTH + MARGIN || x >= panelRight()) return NoOption;
+    if (y >= SCREEN_TOP && y < SCREEN_TOP + OPTION_HEIGHT) return ScreenOption;
+    int number = (y - SWITCHES_TOP) / OPTION_HEIGHT;
+    return y >= SWITCHES_TOP && number < switchesInSight(one) && one->controls->switches[number].settingCount ? number : NoOption;
+}
+
+static int isOnOrOff(const Switch *one) {
+    if (one->settingCount != 2) return 0;
+    const char *first = one->settings[0].name, *second = one->settings[1].name;
+    return (strcmp(first, "On") == 0 && strcmp(second, "Off") == 0) || (strcmp(first, "Off") == 0 && strcmp(second, "On") == 0);
+}
+
+static void drawCard(const Surface *surface, int left, int top, int right, int count) {
+    fill(surface, left, top - 1, right - left, count * OPTION_HEIGHT + 2, COLOR_EDGE)->cornerRadius = 8;
+    fill(surface, left + 1, top, right - left - 2, count * OPTION_HEIGHT, 0xFF212C3E)->cornerRadius = 7;
+    for (int number = 1; number < count; number++) fill(surface, left + 10, top + number * OPTION_HEIGHT, right - left - 20, 1, 0xFF2C394E);
+}
+
+static void drawOptionTitle(const Surface *surface, int left, int top, int width, const char *title, int option) {
+    drawText(&smallFont, surface, left + 12, top + (OPTION_HEIGHT - smallFont.cellHeight) / 2, fittedText(&smallFont, title, width), option == optionUnderPointer ? 0xFFFFFFFF : COLOR_INK);
+}
+
+// As the switches of the toolkit, but at the end of its row.
+static void drawOnOrOff(const Surface *surface, int right, int top, int isOn) {
+    int left = right - 48;
+    top += (OPTION_HEIGHT - 20) / 2;
+    fill(surface, left, top, 38, 20, COLOR_EDGE)->cornerRadius = 10;
+    drawGradient(surface, left + 1, top + 1, 36, 18, isOn ? 0xFFC07F2A : 0xFF1F2A3B, isOn ? 0xFFF2B95A : 0xFF3A4A62)->cornerRadius = 9;
+    drawGradient(surface, left + (isOn ? 20 : 2), top + 2, 16, 16, 0xFFFFFFFF, 0xFFC3CEDC)->cornerRadius = 8;
+}
+
+// The setting between two arrows, which lead to the one before and the next.
+static void drawStepper(const Surface *surface, int left, int right, int top, const char *name, int isUnderPointer) {
+    uint32_t color = isUnderPointer ? 0xFFFFFFFF : COLOR_INK_QUIET;
+    double middle = top + OPTION_HEIGHT / 2.0;
+    drawLine(surface, left + 11, middle - 4, left + 7, middle, 1.6, color);
+    drawLine(surface, left + 7, middle, left + 11, middle + 4, 1.6, color);
+    drawLine(surface, right - 15, middle - 4, right - 11, middle, 1.6, color);
+    drawLine(surface, right - 11, middle, right - 15, middle + 4, 1.6, color);
+    name = fittedText(&smallFont, name, right - left - 40);
+    drawText(&smallFont, surface, (left + right - 4 - textWidth(&smallFont, name)) / 2, top + (OPTION_HEIGHT - smallFont.cellHeight) / 2, name, COLOR_ACCENT);
+}
+
+static void drawOptions(const Surface *surface, const Game *one, int left, int right) {
+    int count = switchesInSight(one), middle = stepperLeft();
+    drawCard(surface, left, SCREEN_TOP, right, 1);
+    drawOptionTitle(surface, left, SCREEN_TOP, right - left - 70, "Full screen", ScreenOption);
+    drawOnOrOff(surface, right, SCREEN_TOP, opensWholeScreen());
+    if (!count) return;
+    drawText(&smallFont, surface, left, SWITCHES_TOP - 6 - smallFont.cellHeight, "Cabinet settings", COLOR_INK_QUIET);
+    drawCard(surface, left, SWITCHES_TOP, right, count);
+    for (int number = 0; number < count; number++) {
+        const Switch *each = &one->controls->switches[number];
+        int top = SWITCHES_TOP + number * OPTION_HEIGHT, isSimple = isOnOrOff(each);
+        if (!each->settingCount) continue;
+        const char *name = each->settings[one->chosen[number]].name;
+        drawOptionTitle(surface, left, top, (isSimple ? right - 58 : middle) - left - 16, each->title, number);
+        if (isSimple) drawOnOrOff(surface, right, top, strcmp(name, "On") == 0);
+        else drawStepper(surface, middle, right, top, name, number == optionUnderPointer);
+    }
+}
+
+// Keys as they are on the keyboard, and what they do.
+static void drawHints(const Surface *surface, int left, int right) {
+    const struct { const char *key, *meaning; } hints[] = { { "Arrows", "Move" }, { "5", "Coin" }, { "1", "" }, { "2", "Start" }, { "P", "Pause" }, { "Esc", window == home ? "Back to the list" : "Leave full screen" } };
+    int x = left, top = window->height - HINTS_HEIGHT + 14;
+    fill(surface, left, top - 9, right - left, 1, 0xFF2C394E);
+    for (size_t number = 0; number < sizeof hints / sizeof hints[0]; number++) {
+        int keyWidth = textWidth(&smallFont, hints[number].key) + 12, width = keyWidth + 6 + textWidth(&smallFont, hints[number].meaning);
+        if (keyWidth < 20) { width += 20 - keyWidth; keyWidth = 20; }
+        if (x > left && x + width > right) { x = left; top += 25; }
+        fill(surface, x, top, keyWidth, 20, COLOR_EDGE)->cornerRadius = 5;
+        drawGradient(surface, x + 1, top + 1, keyWidth - 2, 17, 0xFF3D4D67, 0xFF2A374C)->cornerRadius = 4;
+        drawText(&smallFont, surface, x + (keyWidth - textWidth(&smallFont, hints[number].key)) / 2, top + (19 - smallFont.cellHeight) / 2, hints[number].key, COLOR_INK);
+        drawText(&smallFont, surface, x + keyWidth + 6, top + (20 - smallFont.cellHeight) / 2, hints[number].meaning, COLOR_INK_QUIET);
+        x += width + (hints[number].meaning[0] ? 12 : -2);
+    }
+}
+
+// It is what one comes here for, so it has a colour of its own.
+static void drawPlayButton(const Surface *surface, const Button *button, double centerX, double centerY) {
+    Rectangle frame = button->frame;
+    int isSunk = button->isPressed && button->isUnderPointer, width = textWidth(&boldFont, button->label) + 20;
+    double left = centerX - width / 2.0;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, isSunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF6BB0F5 : COLOR_ACCENT, isSunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF3A7FCB : 0xFF2F6DB3)->cornerRadius = 6;
+    for (int step = 0; step <= 8; step++) drawLine(surface, left + step, centerY - 5 + step * 5 / 8.0, left + step, centerY + 5 - step * 5 / 8.0, 1.6, 0xFFFFFFFF);
+    drawText(&boldFont, surface, (int)left + 20, (int)centerY - boldFont.cellHeight / 2, button->label, 0xFFFFFFFF);
+}
+
 static void drawList(Window *shown) {
     const Surface *surface = &shown->surface;
     int left = LIST_WIDTH + MARGIN;
@@ -484,27 +592,19 @@ static void drawList(Window *shown) {
     if (rows[chosenRow].kind == RowUnknown) { drawUnknownFiles(surface, left); return; }
     if (rows[chosenRow].kind == RowPlace) { drawPlace(surface, left, rows[chosenRow].place); return; }
     const Game *one = rows[chosenRow].game;
-    setClip((Rectangle){ left, 0, shown->width - left - MARGIN, 52 });
-    paragraph(&boldFont, surface, left, MARGIN, shown->width - MARGIN, one->title, COLOR_INK);
+    int right = panelRight(), lowest = MARGIN + 2 * (boldFont.cellHeight + 2);     // two lines of a title
+    setClip((Rectangle){ left, 0, right - left, lowest });
+    int top = paragraph(&boldFont, surface, left, MARGIN, right, one->title, COLOR_INK);
     clearClip();
     snprintf(line, sizeof line, "%s%s%s", one->maker, one->maker[0] ? ", " : "", one->year);
-    int top = detail(surface, left, 58, line, COLOR_INK_QUIET);
+    top = detail(surface, left, (top < lowest ? top : lowest) + 2, line, COLOR_INK_QUIET);
     snprintf(line, sizeof line, "Board: %s", one->kind->title);
     top = detail(surface, left, top, line, COLOR_INK);
-    setClip((Rectangle){ left, top, shown->width - left - MARGIN, 36 });
-    paragraph(&smallFont, surface, left, top, shown->width - MARGIN, one->kind->parts, COLOR_INK_QUIET);
+    setClip((Rectangle){ left, top, right - left, PLAY_TOP - 6 - top });
+    paragraph(&smallFont, surface, left, top, right, one->kind->parts, COLOR_INK_QUIET);
     clearClip();
-    for (int number = 0; number < one->controls->switchCount; number++) {
-        const Switch *each = &one->controls->switches[number];
-        int place = SWITCHES_TOP + number * ROW_HEIGHT;
-        if (place + ROW_HEIGHT > shown->height - 56 || !each->settingCount) continue;
-        const char *name = each->settings[one->chosen[number]].name;
-        int middle = left + (shown->width - left - MARGIN) / 2;
-        drawText(&smallFont, surface, left, place, fittedText(&smallFont, each->title, middle - left - 8), COLOR_INK_QUIET);
-        drawText(&smallFont, surface, middle, place, fittedText(&smallFont, name, shown->width - middle - MARGIN), COLOR_ACCENT);
-    }
-    detail(surface, left, shown->height - 46, "Arrows play, 5 is a coin, 1 and 2 start,", COLOR_INK_QUIET);
-    detail(surface, left, shown->height - 28, window == home ? "P waits, Escape comes back here" : "P waits, Escape leaves the full screen", COLOR_INK_QUIET);
+    drawOptions(surface, one, left, right);
+    drawHints(surface, left, right);
 }
 
 static void draw(Window *shown) {
@@ -557,9 +657,20 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
 static void releaseKey(Window *shown, uint32_t usage) { heldActions &= ~(1u << actionOfKey(usage)); }
 static void changeFocus(Window *shown) { heldActions = 0; }     // who let go afterwards would not be heard
 
+static void switchStart(MenuItem *item);
+
+// Turned off on the full screen, it leaves that too.
+static void switchWholeScreen(void) {
+    int isInUse = window != home;
+    if (startItem->isChecked || !isInUse) switchStart(startItem);
+    if (isInUse) repeatEvery(1, leaveScreen);      // not now, as this is about something in that window
+}
+
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static uint32_t lastClick;
     static int lastRow = -1;
+    int option = kind == WindowPointerLeft ? NoOption : optionAt(x, y);
+    if (option != optionUnderPointer) { optionUnderPointer = option; if (!board) redrawWindow(shown); }
     if (kind != WindowButtonDown || button || board) return;
     int row = topRow + (y - MARGIN) / ROW_HEIGHT;
     if (x < LIST_WIDTH) {
@@ -573,11 +684,12 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         if (isSecond) play(shown, playButton);
         return;
     }
-    int number = (y - SWITCHES_TOP) / ROW_HEIGHT;
-    if (y < SWITCHES_TOP || y > shown->height - 56 || !chosenGame() || number >= chosenGame()->controls->switchCount) return;
+    if (option == ScreenOption) switchWholeScreen();
+    if (option < 0) return;
     Game *one = chosenGame();
-    if (!one->controls->switches[number].settingCount) return;
-    one->chosen[number] = (one->chosen[number] + 1) % one->controls->switches[number].settingCount;
+    const Switch *turned = &one->controls->switches[option];
+    int goesBack = !isOnOrOff(turned) && x >= stepperLeft() && x < stepperLeft() + 20;
+    one->chosen[option] = (one->chosen[option] + (goesBack ? turned->settingCount - 1 : 1)) % turned->settingCount;
     saveSwitches(one);
     redrawWindow(shown);
 }
@@ -594,7 +706,7 @@ static void scroll(Window *shown, int lines) {
 static void changeSize(Window *shown) {
     if (shown != window) return;
     isNewScene = 1;
-    playButton->frame.x = shown->width - 104;
+    playButton->frame.width = panelRight() - playButton->frame.x;
     if (!board) chooseRow(chosenRow);
 }
 
@@ -618,6 +730,7 @@ static void switchStart(MenuItem *item) {
     item->isChecked = !item->isChecked;
     redrawMenu(item->menu);
     saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
+    if (!board) redrawWindow(window);
 }
 // Begins anew as a program, which forgets everything there was.
 static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); }
@@ -689,7 +802,9 @@ static Button *prepareWindow(Window *made) {
     made->pointerEvent = usePointer;
     made->scrolled = scroll;
     made->resized = changeSize;
-    return addButton(made, made->width - 104, 164, 90, 32, "Play", play);
+    Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
+    button->drawSign = drawPlayButton;
+    return button;
 }
 
 int main(int count, char **arguments) {
@@ -703,9 +818,9 @@ int main(int count, char **arguments) {
     for (int number = 0; number < shownCount; number++) loadSwitches(shownGames[number]);
     loadOpenPlaces();
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
-    home = window = createWindow("Arcade", 640, 600, WindowStyleResizable | WindowStyleFillsItself);
-    home->smallestWidth = 560;
-    home->smallestHeight = 480;
+    home = window = createWindow("Arcade", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
+    home->smallestWidth = 660;
+    home->smallestHeight = 540;
     home->fillWanted = fillScreen;
     rememberWindow(home, "");
     homeButton = playButton = prepareWindow(home);
