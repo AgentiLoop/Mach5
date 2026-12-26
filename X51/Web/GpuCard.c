@@ -204,7 +204,7 @@ typedef struct {
     // Of several samples: all of each pixel together, when it was shown. isJoined: that is as new; hasLost: and the samples are not there any more.
     GpuLayout joinedLayout;
     Block joined;
-    int isJoined, hasLost;
+    int isJoined, hasLost, drawnIn;     // drawnIn: the number of the last pass that draws in it
     int isBlended;                      // what is behind the canvas is in `joined` already
     int isPlain;                        // the program has put the same color everywhere, those four bytes:
     uint8_t plain[4];
@@ -254,7 +254,9 @@ static uint8_t *draft;                  // what the GPU finds at draftBlock: tha
 static uint8_t *draftHere[2];
 static Block drafts[2];                 // one after the other: what is held stays in one for a while
 static int draftTurn;
-static Block draftBlock, tileBlock, stateBlock, pictureBlock, asideBlock;
+static Block draftBlock, tileBlocks[2], stateBlocks[2], pictureBlock, asideBlock;       // tiles and states: of one pass and the next in turn, so that one is sorted while the other is drawn
+#define tileBlock tileBlocks[pass.number & 1]
+#define stateBlock stateBlocks[pass.number & 1]
 static uint32_t sortStart, sortEnd, dataStart = SORT_ROOM, dataEnd = SORT_ROOM;      // of the pass that is made now; before it is what the GPU may still be at
 static int isDraft(uint32_t address) { return address >= draftBlock.address && address - draftBlock.address < DRAFT_ROOM; }
 static void nextDraft(void) { sortStart = sortEnd = (sortEnd + 255) / 256 * 256; dataStart = dataEnd = (dataEnd + 255) / 256 * 256; }
@@ -307,6 +309,7 @@ static int clearCount;
 static struct {
     uint32_t inputs[PASS_INPUTS];       // the names of what is looked at; one more than there is room for: it is not known
     int inputCount;
+    int needsEarlier;                   // its corners look at what was drawn just before
     int drops;                          // which of the targets need not be kept, the lowest bit is the first color's
     int isOpen, number, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
     Targets targets;
@@ -550,7 +553,7 @@ static int endPass(int isPictureWanted) {
     makeDrawing(isPictureWanted, pass.drops | (held ? unread : 0), 0, &start, &end);
     joined.texture = NULL;
     int isLater = !isPictureWanted || !pictureGoes.aimBytes;
-    GpuOrder order = { .kind = isLater ? GpuRunLater : GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = start, .listEnd = end };
+    GpuOrder order = { .kind = isLater ? GpuRunLater : GpuRun, .tiles = tiles, .tilesBytes = tileBlock.byteCount, .states = stateBlock.address, .listStart = start, .listEnd = end, .isApart = !pass.needsEarlier };
     if (isPictureWanted) { order.aim = pictureGoes.aim; order.aimBytes = pictureGoes.aimBytes; }
     if (pass.drawCount) { order.sortStart = addressOf(sortStart); order.sortEnd = addressOf(sortEnd); }
     if (held) {
@@ -621,6 +624,7 @@ static int beginPass(const Targets *targets) {
         pass.height = smaller(texture->height, target.level);
         pass.samples = texture->samples;
         pass.clears[which] = takeClear(target);
+        texture->drawnIn = number;
         if (texture->hasLost && !pass.clears[which].what) pass.clears[which] = (Clear){ .target = target, .what = which < FACET_COLORS ? 1 : 6, .depth = 1 };
         texture->isJoined = texture->hasLost = texture->isBlended = texture->isPlain = 0;       // from now on it is another picture
     }
@@ -1142,7 +1146,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     if (pass.isOpen && (dataEnd + room > DRAFT_ROOM || sortEnd + 1024 > SORT_ROOM) && !endPass(0)) return 0;
     if (!pass.isOpen && dataEnd + room > DRAFT_ROOM && (!drawAllHeld() || !waitForAll())) return 0;
     if (room > DRAFT_ROOM - SORT_ROOM || !beginPass(&plan.targets)) return 0;
-    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) { Texture *texture = textureOf(command->textures[side][program->units[side][index]].name); if (texture) { texture->lookedIn = pass.number; noteInput(texture->name); } }
+    for (int side = 0; side < 2; side++) for (int index = 0; index < program->shaders[side].textureCount; index++) { Texture *texture = textureOf(command->textures[side][program->units[side][index]].name); if (texture) { texture->lookedIn = pass.number; noteInput(texture->name); if (!side && texture->drawnIn && texture->drawnIn > pass.number - 3) pass.needsEarlier = 1; } }
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) noteInput(command->attributes[attribute].buffer);
     noteInput(command->elements);
 
@@ -1641,6 +1645,7 @@ static int copyPicture(const FacetCopyCommand *command) {
         if (!pass.isOpen || which == FACET_COLORS) { Targets targets = { .colors = { from } }; which = 0; if (!beginPass(&targets)) return 0; }
         if (!beforeChange(to.name)) return 0;
         takeClear(to);
+        aim->drawnIn = pass.number;
         joined.texture = aim; joined.target = to; joined.from = which;
         return 1;                       // at the end of the pass: until then it may be said that nobody wants the samples
     }

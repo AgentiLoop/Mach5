@@ -32,6 +32,7 @@ typedef struct {
     // GpuCompute: the seven from sortStart to listEnd are the words that say how many groups there are, how they are put
     // together, and where the program and its numbers are. The write waits for the end.
     uint32_t aim, aimBytes;                                     // GpuShow: where the share is in the program, of whole pieces. GpuRun: memory of the program itself, a window's, that it may draw in as well; 0: none
+    uint32_t isApart;                                           // GpuRun, GpuRunLater: its shapes can be sorted while the order before is still drawn, as they need nothing of that; tiles and states have to be others then
 } GpuOrder;
 
 // /dev/gpuglass is for the window server alone: a write of one GpuGlassOrder brings parts of a picture into the one that is

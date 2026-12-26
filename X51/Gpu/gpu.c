@@ -791,8 +791,11 @@ typedef struct {
     uint8_t isShown[PIECE_COUNT];               // it is the program's own
     Shown shown[SHOWN_LIMIT];
     GpuOrder queue[GPU_QUEUE];                  // a ring of what is to be done still; the first is in work
-    uint32_t queueStart, queueCount;
+    uint32_t queueStart, queueCount, given, finished;        // how many there were
     int queueError;
+    int isSorted;                               // the first one's shapes are, ahead of time
+    int side;                                   // where the memory of the first one is that was added: from below or from above;
+    uint32_t added[2];                          // how much there is on each side
 } Context;
 static Context *contexts[GPU_CONTEXTS];
 static uint8_t *ownFaultPage;
@@ -994,53 +997,97 @@ static int runGroups(Context *context, const GpuOrder *order) {
     return -X51ErrorDevice;
 }
 
-static int runLists(Context *context, const GpuOrder *order) {
-    uint32_t moreBytes = 0;
-    if (!hasShown(context)) return -X51ErrorBadAddress;
-    if (!showContext(context)) return -X51ErrorDevice;
-    settleParts(context, order);
-    length = errorCount = 0;
-    uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
-    if (order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
-    if (aimPages) {
-        if (!showAim(context, order->aim, aimPages)) return -X51ErrorBadAddress;
-        if (!forgetMap()) { hideAim(context, aimPages); return -X51ErrorDevice; }
-        settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);
+// More memory to sort into, where the GPU asks for it. 0: there is none as long as the other side is in use.
+static int addMemory(Context *context, int side) {
+    if (context->added[0] + context->added[1] + MORE_BYTES > GPU_AIM - GPU_MEMORY_END) return 0;
+    uint32_t more = side ? GPU_AIM - context->added[1] - MORE_BYTES : GPU_MEMORY_END + context->added[0];
+    if (keepPieces(context, more, MORE_BYTES) < 0) return 0;
+    context->added[side] += MORE_BYTES;
+    writeRegister(CORE_CAUSES_CLEAR, CAUSE_MORE_WANTED);
+    writeRegister(SORT_MORE, more);
+    writeRegister(SORT_MORE_BYTES, MORE_BYTES);
+    return 1;
+}
+
+static void beginSorting(Context *context, const GpuOrder *order, int side) {
+    context->added[side] = 0;
+    writeRegister(CORE_CAUSES_CLEAR, CAUSE_SORTING_DONE | CAUSE_MORE_WANTED);
+    forgetCaches();
+    writeRegister(SORT_MORE_BYTES, 0);
+    writeRegister(SORT_TILES, order->tiles);
+    writeRegister(SORT_TILES_BYTES, order->tilesBytes);
+    writeRegister(SORT_STATES, order->states | 2);
+    writeRegister(SORT_START, order->sortStart);
+    writeRegister(SORT_END, order->sortEnd);
+}
+
+// The order after the first one, if its shapes can be sorted while that is drawn.
+static const GpuOrder *orderAhead(const Context *context) {
+    const GpuOrder *order = &context->queue[context->queueStart], *next = &context->queue[(context->queueStart + 1) % GPU_QUEUE];
+    return context->queueCount > 1 && next->isApart && next->sortEnd != next->sortStart && next->tiles != order->tiles && next->states != order->states ? next : NULL;
+}
+
+// Waits for the shapes or the picture; *isAhead: whether the next one's shapes may be sorted meanwhile (0), or are (1); NULL: they may not.
+static int waitForRun(Context *context, uint32_t wanted, int side, int *isAhead) {
+    uint64_t start = uptimeMicroseconds();
+    int isShort = 0;                            // the memory waits for the picture
+    for (;;) {
+        uint32_t causes = readRegister(CORE_CAUSES);
+        if (causes & wanted) return 1;
+        if (causes & CAUSE_MORE_WANTED && !isShort && !addMemory(context, side)) {
+            if (wanted == CAUSE_SORTING_DONE) return 0;
+            isShort = 1;
+        }
+        const GpuOrder *next = isAhead && !*isAhead ? orderAhead(context) : NULL;
+        if (next) { beginSorting(context, next, side); *isAhead = 1; }
+        if (errorCount >= ERROR_LIMIT || uptimeMicroseconds() - start > LONGEST_RUN * 1000ull) return 0;
+        writeRegister(CORE_CAUSES_SHOW, wanted | (isShort ? 0 : CAUSE_MORE_WANTED));
+        if (sleepOn(&runSignal, 20) < 0) sleepMilliseconds(10);
     }
+}
+
+// Does the first order of the queue.
+static int runLists(Context *context) {
+    const GpuOrder *order = &context->queue[context->queueStart];
+    uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
+    int isAhead = 0, isSorted = context->isSorted, isDone = 0;
+    context->isSorted = 0;
+    if (!hasShown(context)) return -X51ErrorBadAddress;
+    if (!showContext(context) || (aimPages && !forgetMap())) return -X51ErrorDevice;
+    length = errorCount = 0;
     writeRegister(CORE_CAUSES_HIDE, ~0u);
     writeRegister(HUB_CAUSES_HIDE, ~0u);
-    writeRegister(CORE_CAUSES_CLEAR, ~0u);
     writeRegister(HUB_CAUSES_CLEAR, ~0u);
-    forgetCaches();
-    int isSorted = 1, isDone = 0;
-    if (order->sortEnd != order->sortStart) {
-        writeRegister(SORT_MORE_BYTES, 0);
-        writeRegister(SORT_TILES, order->tiles);
-        writeRegister(SORT_TILES_BYTES, order->tilesBytes);
-        writeRegister(SORT_STATES, order->states | 2);
-        writeRegister(SORT_START, order->sortStart);
-        writeRegister(SORT_END, order->sortEnd);
-        isSorted = waitForCause(context, CAUSE_SORTING_DONE, &moreBytes);
-        if (isSorted) forgetCaches();
+    if (!isSorted) {
+        context->side = 0;
+        isSorted = order->sortEnd == order->sortStart;
+        if (!isSorted) { beginSorting(context, order, 0); isSorted = waitForRun(context, CAUSE_SORTING_DONE, 0, NULL); }
     }
     if (isSorted) {
+        writeRegister(CORE_CAUSES_CLEAR, CAUSE_PICTURE_DONE);
+        forgetCaches();
         writeRegister(LIST_START, order->listStart);
         writeRegister(LIST_END, order->listEnd);
-        isDone = waitForCause(context, CAUSE_PICTURE_DONE, &moreBytes) && settleCaches();
+        isDone = waitForRun(context, CAUSE_PICTURE_DONE, !context->side, &isAhead) && settleCaches();
+        context->added[context->side] = 0;
+        context->side = !context->side;
+        if (isDone && isAhead) { // others may use the GPU after this: so that has to be finished
+            isDone = waitForRun(context, CAUSE_SORTING_DONE, context->side, NULL);
+            context->isSorted = isDone;
+        }
     }
-    if (aimPages && isDone) {
+    if (aimPages) {
         hideAim(context, aimPages);
         if (!forgetMap()) isDone = 0;
-        settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);     // what the processor has read ahead of it
     }
-    if (isDone && !errorCount) return sizeof *order;
+    if (isDone && !errorCount) return 0;
     say("a program's drawing: sorted %d, drawn %d; sorting at %x of %x, list at %x of %x\n", isSorted, isDone, readRegister(SORT_PLACE), order->sortEnd, readRegister(LIST_PLACE), order->listEnd);
     listLength = 0;
     tellTrouble();
     leave(1);
-    if (aimPages) hideAim(context, aimPages);
     seenContext = NULL;
     isShowing = 0;
+    context->isSorted = 0;
     return -X51ErrorDevice;
 }
 
@@ -1065,13 +1112,19 @@ static void runQueues(void *unused) {
     while (!isWorkerEnding) {
         if (!queued) { sleepOn(&queued, 0); continue; }
         while (isTesting || isGlassWanted) sleepOn(&isTesting, 0);
+        if (!queued) continue;
         do turn = (turn + 1) % GPU_CONTEXTS; while (!contexts[turn] || !contexts[turn]->queueCount);
         Context *context = contexts[turn];
+        if (isChasing && context->queue[context->queueStart].aimBytes) { // nobody draws into windows now
+            sleepOn(&isTesting, 1);
+            continue;
+        }
         isTesting = 1;
-        int status = context->queueError ? context->queueError : runLists(context, &context->queue[context->queueStart]);
+        int status = context->queueError ? context->queueError : runLists(context);
         if (status < 0) context->queueError = status;
         context->queueStart = (context->queueStart + 1) % GPU_QUEUE;
         context->queueCount--;
+        context->finished++;
         queued--;
         isTesting = 0;
         wake(&isTesting);
@@ -1095,6 +1148,26 @@ static int moveMemory(Context *context, DeviceRequest *request) {
     return (int)count;
 }
 
+static int queueRun(Context *context, GpuOrder *order) {
+    uint32_t aimPages = order->aimBytes ? (order->aim % PAGE_BYTES + order->aimBytes + PAGE_BYTES - 1) / PAGE_BYTES : 0;
+    if (!isWorkerRunning || (aimPages && order->kind == GpuRunLater) || order->aimBytes > AIM_LIMIT || order->aim + order->aimBytes < order->aim) return -X51ErrorInvalid;
+    if (aimPages) { // the program waits, so its memory stays its own
+        if (!showAim(context, order->aim, aimPages)) return -X51ErrorBadAddress;
+        settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);
+    }
+    settleParts(context, order);                // while the GPU may still be at another
+    memset(order->settles, 0, sizeof order->settles);
+    context->queue[(context->queueStart + context->queueCount++) % GPU_QUEUE] = *order;
+    queued++;
+    uint32_t number = ++context->given;
+    wake(&queued);
+    wake(&runSignal);                           // its shapes may be sorted at once
+    if (order->kind == GpuRunLater) return sizeof *order;
+    while ((int32_t)(context->finished - number) < 0) if (sleepOn(&context->queueCount, 0) < 0) sleepMilliseconds(1);
+    if (aimPages) settleMemory((const void *)(uintptr_t)order->aim, order->aimBytes);       // what the processor has read ahead of it
+    return context->queueError ? context->queueError : (int)sizeof *order;
+}
+
 static int writeContext(void *place, DeviceRequest *request) {
     Context *context = *(Context **)place;
     GpuOrder order;
@@ -1102,18 +1175,10 @@ static int writeContext(void *place, DeviceRequest *request) {
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
     memcpy(&order, request->bytes, sizeof order);
     context->movesLeft = 0;
-    int isLater = order.kind == GpuRunLater, waits;
-    while (context->queueCount > (isLater ? GPU_QUEUE - 1 : 0)) if ((waits = sleepOn(&context->queueCount, 0)) < 0) return waits;
+    int isRun = order.kind == GpuRun || order.kind == GpuRunLater, waits;
+    while (context->queueCount > (isRun ? GPU_QUEUE - 1 : 0)) if ((waits = sleepOn(&context->queueCount, 0)) < 0) return waits;
     if (context->queueError) return context->queueError;
-    if (isLater) {
-        if (order.aimBytes || !isWorkerRunning) return -X51ErrorInvalid;
-        settleParts(context, &order);           // while the GPU may still be at another
-        memset(order.settles, 0, sizeof order.settles);
-        context->queue[(context->queueStart + context->queueCount++) % GPU_QUEUE] = order;
-        queued++;
-        wake(&queued);
-        return sizeof order;
-    }
+    if (isRun) return queueRun(context, &order);
     if (order.kind == GpuPut || order.kind == GpuTake) {
         if (!isKept(context, order.address, order.byteCount)) return -X51ErrorInvalid;
         context->movesAt = order.address;
@@ -1123,12 +1188,12 @@ static int writeContext(void *place, DeviceRequest *request) {
     }
     if (order.kind == GpuSettle) { settleParts(context, &order); return sizeof order; }
     int isPieces = order.kind == GpuKeep || order.kind == GpuGiveBack || order.kind == GpuShow, status;
-    if (!isPieces && order.kind != GpuRun && order.kind != GpuCompute) return -X51ErrorInvalid;
+    if (!isPieces && order.kind != GpuCompute) return -X51ErrorInvalid;
     if (isPieces && (order.address % GPU_PIECE || order.byteCount % GPU_PIECE || order.address > GPU_MEMORY_END || order.byteCount > GPU_MEMORY_END - order.address)) return -X51ErrorInvalid;
     if (order.kind == GpuGiveBack && !isWholeShown(context, order.address, order.byteCount)) return -X51ErrorInvalid;
-    while (isTesting || isGlassWanted || (isChasing && order.aimBytes)) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
+    while (isTesting || isGlassWanted) if ((status = sleepOn(&isTesting, 0)) < 0) return status;     // another one's turn
     isTesting = 1;
-    status = order.kind == GpuRun ? runLists(context, &order) : order.kind == GpuCompute ? runGroups(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
+    status = order.kind == GpuCompute ? runGroups(context, &order) : order.kind == GpuKeep ? keepPieces(context, order.address, order.byteCount) : order.kind == GpuShow ? showMemory(context, &order) : giveBackPieces(context, order.address, order.byteCount);
     isTesting = 0;
     wake(&isTesting);
     return status < 0 ? status : (int)sizeof order;
