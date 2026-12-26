@@ -383,9 +383,40 @@ static uint32_t shadeAt(const Painter *painter, int column, int row) {
     return painter->shades[part <= 0 ? 0 : part >= 1 ? SHADES - 1 : (int)(part * (SHADES - 1) + 0.5)];
 }
 
+// Whether a picture is only moved by whole pixels, as `drawImage` often does: then each is one of its own, not a mixture of four.
+static int isStraight(const Painter *painter) {
+    const Matrix *back = &painter->back;
+    return painter->kind == InkPicture && (painter->color & 7) == 4 && back->a == 1 && back->b == 0 && back->c == 0 && back->d == 1 && fabs(back->e) < 1e6 && fabs(back->f) < 1e6 && back->e == floor(back->e) && back->f == floor(back->f);
+}
+static uint32_t straightAt(const Painter *painter, int column, int row) { // as pictureAt
+    int left = (int)floor(painter->x), top = (int)floor(painter->y), right = (int)ceil(painter->focusX) - 1, bottom = (int)ceil(painter->focusY) - 1;
+    column += (int)painter->back.e; row += (int)painter->back.f;
+    if (column > right) column = right;
+    if (column < left) column = left;
+    if (row > bottom) row = bottom;
+    if (row < top) row = top;
+    if (column < 0 || row < 0 || column >= painter->tile.width || row >= painter->tile.height) return 0;
+    return painter->tile.pixels[(size_t)row * (size_t)painter->tile.width + (size_t)column];
+}
+// Pixels beside each other that are all of the shape, in a plain color or a straight picture.
+static void fillWhole(uint32_t *pixels, const Painter *painter, uint32_t plain, int column, int end, int row) {
+    if (painter->kind == InkPlain) {
+        if (plain >> 24 == 255) for (; column < end; column++) pixels[column] = plain;
+        else if (plain) for (; column < end; column++) pixels[column] = over(pixels[column], plain);
+        return;
+    }
+    int shift = (int)painter->back.e, line = row + (int)painter->back.f, first = (int)floor(painter->x) - shift, last = (int)ceil(painter->focusX) - shift;     // where it is not only its edge
+    int isIn = line >= floor(painter->y) && line < ceil(painter->focusY) && line >= 0 && line < painter->tile.height && first + shift >= 0 && last + shift <= painter->tile.width;
+    const uint32_t *from = painter->tile.pixels + (isIn ? (ptrdiff_t)line * painter->tile.width + shift : 0);
+    for (; column < end; column++) {
+        uint32_t color = isIn && column >= first && column < last ? from[column] : straightAt(painter, column, row);
+        if (color) pixels[column] = color >> 24 == 255 || !pixels[column] ? color : over(pixels[column], color);
+    }
+}
+
 // Paints what is between the sides.
 static void fillSides(Canvas *canvas, const Painter *painter, int isEvenOdd) {
-    int parts = sides.parts, width = canvas->width, next = 0, activeCount = 0, whole = 256 * parts;
+    int parts = sides.parts, width = canvas->width, next = 0, activeCount = 0, whole = 256 * parts, isExact = isStraight(painter);
     if (!sides.count) return;
     int *active = malloc((size_t)sides.count * sizeof *active), *covered = calloc((size_t)width + 2, sizeof *covered);
     if (!active || !covered) { free(active); free(covered); return; }
@@ -428,10 +459,17 @@ static void fillSides(Canvas *canvas, const Painter *painter, int isEvenOdd) {
         for (int column = least; column < width && column <= most + 1; column++) {
             sum += covered[column];
             if (sum <= 0) continue;
+            if (sum >= whole && !clip && painter->strength == 255 && (isExact || painter->kind == InkPlain)) {
+                int end = column + 1;
+                while (end < width && end <= most + 1 && !covered[end]) end++;
+                fillWhole(pixels, painter, plain, column, end, row);
+                column = end - 1;
+                continue;
+            }
             uint32_t strength = sum >= whole ? 255 : (uint32_t)(sum * 255 / whole);
             if (clip) strength = (strength * clip[column] + 127) / 255;
             if (!strength) continue;
-            uint32_t color = painter->kind == InkPlain ? plain : weakenedBy(shadeAt(painter, column, row), painter->strength);
+            uint32_t color = painter->kind == InkPlain ? plain : weakenedBy(isExact ? straightAt(painter, column, row) : shadeAt(painter, column, row), painter->strength);
             if (color) pixels[column] = over(pixels[column], weakenedBy(color, strength));
         }
         for (int column = least; column <= most + 1 && column < width + 2; column++) covered[column] = 0;
@@ -1596,10 +1634,11 @@ void drawOnCanvas(const Bitmap *bitmap, const CanvasShape *shape, const CanvasPa
     addCanvasShape(&layer, shape);
     fillSides(&layer, &painter, !shape->pen && shape->isEvenOdd);
     if (isOver) return;
+    int isOut = strcmp(how, "destination-out") == 0;     // as clearRect does: the same as `composed`, without looking its name up for each
     for (size_t index = 0; index < count; index++) {
         uint32_t strength = clip ? clip[index] : 255, under = bitmap->pixels[index];
         if (!strength) continue;
-        uint32_t made = composed(how, under, layer.pixels[index]);
+        uint32_t gone = layer.pixels[index] >> 24, made = isOut ? gone == 255 ? 0 : weakenedBy(under, 255 - gone) : composed(how, under, layer.pixels[index]);
         bitmap->pixels[index] = strength == 255 ? made : weakenedBy(made, strength) + weakenedBy(under, 255 - strength);
     }
     free(layer.pixels);

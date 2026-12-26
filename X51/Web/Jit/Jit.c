@@ -708,7 +708,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     JitFrame frame;
     b->jit_heat = JIT_HOT;
     if (rt->jit_dead && !sf->prev_frame) jitEndDead(rt);
-    if (b->byte_code_len > 200 && b->byte_code_len < 400 && place && coreEnter(caller_ctx, sf, p, place, this_obj)) return (JitPlace){ sp, pc };
+    if (b->byte_code_len > 200 && b->byte_code_len < 400 && (place ? coreEnter(caller_ctx, sf, p, place, this_obj) : coreIsCall(rt, b))) return (JitPlace){ sp, pc };
     if (jit && !(++jit->entered & 255)) jitLookAgain(b);
     if (!jit || jit->isStale) {
         jit = jitTranslate(rt, b, jit);

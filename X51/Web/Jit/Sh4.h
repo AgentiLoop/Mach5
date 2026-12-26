@@ -558,6 +558,13 @@ static void coreRun(Core *core, int64_t home, int64_t limit)
     }
 }
 
+// Whether it is `call`: that never becomes machine code, whose loop would do every step in JavaScript and not ask here.
+static int coreIsCall(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    CoreFacts *facts = b->jit_core ? b->jit_core : coreLearn(rt, b);
+    return facts && facts->isIt > 0;
+}
+
 // At a jump in `call`, or in a function that may be it: 1 if this has done some of it, and the interpreter goes on there.
 static int coreEnter(JSContext *ctx, JSStackFrame *sf, JSObject *function, uint32_t place, JSValueConst this_obj)
 {
