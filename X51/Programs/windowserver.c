@@ -1351,6 +1351,7 @@ static void releaseButton(uint32_t button) {
 static void handleInput(const struct X51InputEvent *event) {
     switch (event->kind) {
     case X51InputKeyDown: noteUse(focused); sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
+    case X51InputKeyUp: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code }); break;
     case X51InputPointerMoved: movePointer(event->value); break;
     case X51InputButtonDown: movePointer(event->value); pressButton(event->code); break;
     case X51InputButtonUp: movePointer(event->value); releaseButton(event->code); break;

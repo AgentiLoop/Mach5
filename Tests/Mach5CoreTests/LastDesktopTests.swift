@@ -153,7 +153,7 @@ final class LastDesktopTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "attr /Home/.desktop/Terminals/1 shape", computer).contains("80 25 0"))
         // A new one after the last was closed is empty.
         try press(0x1A, command: true, computer)
-        for place in Self.dockSlots.dropLast() where try !windows(computer).contains(where: { $0.title == "Terminal" }) {   // the order is that of use
+        for place in Self.dockSlots[..<7] + [Self.dockSlots[8]] where try !windows(computer).contains(where: { $0.title == "Terminal" }) {   // the order is that of use
             try click(place, computer)
             try computer.run(Mach5Computer.coreFrequency)
         }

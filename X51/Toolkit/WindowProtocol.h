@@ -69,7 +69,8 @@ enum WindowMessageKind {
     WindowListed,           // window: its serial number; value: its group; detail: focused; x, y, width, height; text
     WindowMinimized,        // to the dock: value: a window's serial number; detail: 1 when it is minimized, 0 when no longer;
                             // text: its program
-    WindowMinimizedTitle    // to the dock, after that and when it changes: value: the serial number; text: the title
+    WindowMinimizedTitle,   // to the dock, after that and when it changes: value: the serial number; text: the title
+    WindowKeyUp             // value: USB HID usage, of a key let go
 };
 
 enum WindowStyle {

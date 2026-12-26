@@ -55,6 +55,7 @@ struct Window {
     void (*draw)(Window *window);
     Rectangle changed;
     void (*keyPressed)(Window *window, uint32_t usage, uint32_t modifiers);
+    void (*keyReleased)(Window *window, uint32_t usage);    // not of one let go while the keys went elsewhere
     void (*pointerEvent)(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button);
     void (*scrolled)(Window *window, int lines);
     void (*scrolledFinely)(Window *window, int lines, int points);  // instead, for a program that can; points: 0 if only lines are known

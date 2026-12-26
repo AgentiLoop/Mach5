@@ -273,7 +273,7 @@ void closeWebView(uint32_t number);
 int webViewIsWaiting(uint32_t number);
 int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking);
 int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount);
-int playSound(UserAddress address, uint32_t byteCount);
+int playSound(UserAddress address, uint32_t byteCount, int goesOn);     // goesOn: after the one before, not in its place
 int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset);
 int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset);
 void finishClipboard(void);     // all of it has been written

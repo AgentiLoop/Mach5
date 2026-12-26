@@ -277,10 +277,10 @@ int writeFacet(uint32_t number, UserAddress address, uint32_t byteCount) {
 
 static void *soundSamples;      // where Chime takes them from, at once
 
-int playSound(UserAddress address, uint32_t byteCount) {
+int playSound(UserAddress address, uint32_t byteCount, int goesOn) {
     if (byteCount > X51_LONGEST_SOUND || byteCount % 2) return -X51ErrorInvalid;
     memcpy(soundSamples, (const void *)address, byteCount);
-    writeBoardRegister(CHIME_BASE, CHIME_SAMPLE_COUNT, byteCount / 2);
+    writeBoardRegister(CHIME_BASE, goesOn ? CHIME_MORE_SAMPLES : CHIME_SAMPLE_COUNT, byteCount / 2);
     return (int)byteCount;
 }
 

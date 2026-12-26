@@ -27,11 +27,15 @@ for processor in PowerPC Arm64; do
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     cp $build/Programs/webpage $root/System/Programs/
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
+    # The games Arcade knows, and the chips there are on this Mac: they are somebody's, so not in this repository.
+    mkdir -p $root/System/Arcade
+    cp X51/Arcade/Games $root/System/Arcade/
+    [[ ! -d Roms ]] || cp -R Roms $root/System/Arcade/
     if [[ $processor = Arm64 ]]; then   # cc, with what it needs, and something to compile
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Compiler,Drivers,Web,Space} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Arcade,Compiler,Drivers,Web,Space} $root/System/Sources/
         find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
         cp -R $build/Drivers $root/System/
     else

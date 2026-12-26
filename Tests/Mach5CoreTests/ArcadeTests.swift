@@ -1,0 +1,193 @@
+import XCTest
+import Arcade
+@testable import Mach5Core
+
+/// Arcade's boards on this Mac, and its window in X51. The game is one made for these tests, so
+/// that they need nobody's chips; those in Roms, if there are any, are all tried too.
+final class ArcadeTests: DesktopTestCase {
+    private var folder: URL!
+    private static let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("arcade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: folder); super.tearDown() }
+
+    /// Lamp, for the Pac-Man board: the whole screen is blue, green while the lever is pushed right
+    /// and red while it is pushed down, and a tone of 439 Hz sounds. In an archive, under names that say nothing.
+    private func makeLamp(in home: URL) throws {
+        let program: [UInt8] = [
+            0xF3, 0x31, 0xF0, 0x4F,                                                         // no interrupts; a stack
+            0x3E, 0x01, 0x21, 0x00, 0x44, 0x77, 0x11, 0x01, 0x44, 0x01, 0xFF, 0x03, 0xED, 0xB0, // color group 1 everywhere
+            0x32, 0x01, 0x50, 0x32, 0x53, 0x50,                                             // sound on; the tone is 0x12C0
+            0x3E, 0x02, 0x32, 0x52, 0x50, 0x3E, 0x0C, 0x32, 0x51, 0x50, 0x3E, 0x0F, 0x32, 0x55, 0x50,
+            0x32, 0xC0, 0x50, 0x3A, 0x00, 0x50, 0x0F, 0x0F, 0xE6, 0x03,                     // 0x27: all is well; right and down
+            0x21, 0x00, 0x40, 0x77, 0x11, 0x01, 0x40, 0x01, 0xFF, 0x03, 0xED, 0xB0, 0xC3, 0x27, 0x00
+        ]
+        XCTAssertEqual(program[0x27], 0x32)
+        var tiles = [UInt8](repeating: 0, count: 0x2000), colors = [UInt8](repeating: 0, count: 0x120)
+        for tile in 0..<256 { for byte in 0..<16 { tiles[tile * 16 + byte] = (tile & 2 != 0 ? 0xF0 : 0) | (tile & 1 != 0 ? 0x0F : 0) } }
+        colors.replaceSubrange(1..<4, with: [0x07, 0x38, 0xC0])         // red, green, blue
+        colors.replaceSubrange(0x24..<0x28, with: [0, 1, 2, 3])
+        let wave = [UInt8](repeating: 15, count: 16) + [UInt8](repeating: 0, count: 240)
+        let chips = [("program", program + [UInt8](repeating: 0, count: 0x4000 - program.count)), ("tiles", tiles), ("colors", colors), ("sound", wave)]
+        let games = home.appendingPathComponent("Arcade")
+        try FileManager.default.createDirectory(at: games, withIntermediateDirectories: true)
+        var text = "controls lamp\nidle 0 ff\nhold 0 04 right\nhold 0 08 down\nswitch 2 03 01 Oil\nis 01 Full\nis 02 Half\ngame lamp 2026 pacman 90 none lamp Lamp\nby Nobody\n"
+        for (index, chip) in chips.enumerated() {
+            try Data(chip.1).write(to: folder.appendingPathComponent("a\(index)"))
+            text += "chip \(chip.0) 0 \(String(chip.1.count, radix: 16)) \(String(checksumOf(0, chip.1, chip.1.count), radix: 16)) lamp.\(index)\n"
+        }
+        try Data("nobody's".utf8).write(to: folder.appendingPathComponent("a9"))
+        try Data(text.utf8).write(to: games.appendingPathComponent("Games"))
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "-j", games.appendingPathComponent("some.zip").path] + ["a0", "a1", "a2", "a3", "a9"].map { folder.appendingPathComponent($0).path }
+        try zip.run()
+        zip.waitUntilExit()
+        XCTAssertEqual(zip.terminationStatus, 0)
+    }
+
+    private func readCollection(games: URL, files: URL) -> UnsafeMutablePointer<Collection> {
+        let collection = UnsafeMutablePointer<Collection>.allocate(capacity: 1)      // stays until the tests end
+        collection.initialize(to: Collection())
+        readGames(collection, games.path)
+        findFiles(collection, files.path)
+        matchFiles(collection)
+        return collection
+    }
+    private func complaint(_ collection: UnsafeMutablePointer<Collection>) -> String { withUnsafeBytes(of: collection.pointee.complaint) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
+
+    /// 20 million cycles of whatever random memory says, and the sum of all that came of it. The number is from
+    /// the day this Z80 passed `zexall`, which compares every instruction and flag with a real one's.
+    func testTheProcessorDoesWhatItDidWhenAllItsInstructionsWereCompared() {
+        let processor = UnsafeMutablePointer<Processor>.allocate(capacity: 1), memory = UnsafeMutablePointer<UInt8>.allocate(capacity: 0x10000)
+        defer { processor.deallocate(); memory.deallocate() }
+        processor.initialize(to: Processor())
+        processor.pointee.readPort = { _, port in UInt8(truncatingIfNeeded: port &* 7) }
+        processor.pointee.writePort = { _, _, _ in }
+        var number: UInt32 = 0x12345678, sum: UInt32 = 0
+        for _ in 0..<200 {
+            for place in 0..<0x10000 { number ^= number << 13; number ^= number >> 17; number ^= number << 5; memory[place] = UInt8(truncatingIfNeeded: number) }
+            resetProcessor(processor)
+            placeMemory(processor, 0, 0x10000, memory, memory)
+            for _ in 0..<10 {
+                runProcessor(processor, 10000)
+                processor.pointee.hasUrgentInterrupt = 1
+                withUnsafeBytes(of: processor.pointee.registers) { sum = checksumOf(sum, $0.bindMemory(to: UInt8.self).baseAddress, 8) }
+            }
+            sum = checksumOf(sum, memory, 0x10000)
+        }
+        XCTAssertEqual(String(sum, radix: 16), "b0acb6e2")
+    }
+
+    func testAGameThatWasAddedIsFoundInAnArchiveAndPlayed() throws {
+        try makeLamp(in: folder)
+        let games = folder.appendingPathComponent("Arcade"), collection = readCollection(games: games.appendingPathComponent("Games"), files: games)
+        XCTAssertEqual(complaint(collection), "")
+        XCTAssertEqual(collection.pointee.fileCount, 5)
+        XCTAssertEqual((0..<5).filter { collection.pointee.files[$0].isKnown == 0 }.map { String(cString: collection.pointee.files[$0].name) }, ["a9"])
+        let game = try XCTUnwrap(findGame(collection, "lamp"))
+        XCTAssertEqual(game.pointee.missingCount, 0)
+        let board = try XCTUnwrap(openBoard(collection, game))
+        defer { closeBoard(board) }
+        func color(holding held: UInt32) -> UInt32 {
+            setPorts(board, game, held)
+            for _ in 0..<3 { board.pointee.soundCount = 0; board.pointee.kind.pointee.runPicture(board) }
+            let pixels = UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)
+            XCTAssertEqual(Set(pixels).count, 1)
+            return pixels[0]
+        }
+        XCTAssertEqual(color(holding: 0), 0xFF0000FF)
+        XCTAssertEqual(color(holding: 1 << ActionRight.rawValue), 0xFF00FF00)
+        XCTAssertEqual(color(holding: 1 << ActionDown.rawValue), 0xFFFF0000)
+        XCTAssertEqual(board.pointee.ports.2, 0xFD)
+        game.pointee.chosen[0] = 1
+        XCTAssertEqual(color(holding: 0), 0xFF0000FF)
+        XCTAssertEqual(board.pointee.ports.2, 0xFE, "a switch did not turn")
+        XCTAssertEqual(board.pointee.soundCount, 364, accuracy: 1)
+    }
+
+    func testMistakesInAFileOfGamesAreNamed() throws {
+        for (text, expected) in [("game a 1980 pacman 90 none nobody A", "line 1: no controls"), ("controls c\n\ngame a 1980 toaster 90 none c A", "line 3: there is no such board"),
+                                 ("controls c\ngame a 1980 pacman 90 none c A\nchip tiles 1fff 2 12345678 a", "line 3: that is not on this board"),
+                                 ("controls c\ngame a 1980 pacman 90 none c A\nchip tiles 0 2 12345678 a 0 ff000002", "line 3: that is not on this board"),
+                                 ("controls c\nhold 7 01 up", "line 2: a port is"), ("controls c\nhold 0 01 dance", "line 2: nobody can"), ("tea", "line 1: nothing it could belong to")] {
+            let file = folder.appendingPathComponent("Games")
+            try Data(text.utf8).write(to: file)
+            let found = complaint(readCollection(games: file, files: folder))
+            XCTAssertTrue(found.contains(expected), "\(text): \(found)")
+        }
+    }
+
+    /// The file of games is right, and each game there are chips for on this Mac shows something and is heard.
+    func testEveryGameThereAreChipsForPlays() throws {
+        let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
+        XCTAssertEqual(complaint(collection), "")
+        XCTAssertGreaterThan(collection.pointee.gameCount, 100)
+        for number in 0..<Int(collection.pointee.gameCount) where collection.pointee.games[number].missingCount == 0 {
+            let game = collection.pointee.games + number, name = String(cString: game.pointee.name)
+            let board = try XCTUnwrap(openBoard(collection, game), name)
+            defer { closeBoard(board) }
+            var loudest: Int16 = 0
+            for picture in 0..<1800 {
+                setPorts(board, game, (900..<908).contains(picture) ? 1 << ActionCoin1.rawValue : (1000..<1008).contains(picture) ? 1 << ActionStart1.rawValue : 0)
+                board.pointee.soundCount = 0
+                board.pointee.kind.pointee.runPicture(board)
+                withUnsafeBytes(of: &board.pointee.sound) { for sample in $0.bindMemory(to: Int16.self).prefix(Int(board.pointee.soundCount)) { loudest = max(loudest, sample) } }
+            }
+            let colors = Set(UnsafeBufferPointer(start: board.pointee.picture, count: Int(board.pointee.kind.pointee.width * board.pointee.kind.pointee.height)))
+            XCTAssertGreaterThan(colors.count, 3, "\(name) shows nothing")
+            XCTAssertGreaterThan(loudest, 1000, "\(name) is silent")
+        }
+    }
+
+    func testAGameIsPlayedInItsWindow() throws {
+        let home = folder.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        var heard: [Int16] = []
+        let computer = try startedComputer(build: folder) { $0.chime.onGoOn = { heard += $0 } }
+        XCTAssertTrue(try output(of: "/Apps/Arcade -l", computer).contains("lamp         pacman     Lamp\n"))
+        try click(Self.dockSlots[8], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "Arcade")
+        while try title(inFront: computer) != "Lamp" {     // among those of Roms, if there are any: L goes to the next with that letter
+            try press(0x0F, computer)
+            try press(0x28, computer)
+            if try title(inFront: computer) != "Lamp" { return XCTFail("L and Return did not start Lamp") }
+        }
+        let window = try window("Lamp", computer)
+        func color() -> [UInt8] {       // alpha, red, green, blue
+            let start = ((window.y + 32 + (window.height - 32) / 2) * 1280 + window.x + window.width / 2) * 4
+            return Array(picture(computer)[start..<start + 4])
+        }
+        let green: [UInt8] = [255, 0, 255, 0], blue: [UInt8] = [255, 0, 0, 255]
+        XCTAssertEqual(color(), blue)
+        computer.input.key(usage: 0x4F, down: true, modifiers: 0)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(color(), green, "right is held")
+        computer.input.key(usage: 0x4F, down: false, modifiers: 0)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(color(), blue, "right was let go")
+        // A second of its sound is a second long, and the tone is right.
+        heard = []
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(Double(heard.count), 22050, accuracy: 1200)
+        let rises = zip(heard, heard.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+        XCTAssertEqual(Double(rises) * 22050 / Double(max(heard.count, 1)), 439, accuracy: 6)
+        try press(0x13, computer)   // P
+        heard = []
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(heard.count, 0, "a game that waits is heard")
+        try press(0x13, computer)
+        XCTAssertGreaterThan(heard.count, 1000)
+        try press(0x29, computer)   // Escape
+        XCTAssertEqual(try title(inFront: computer), "Arcade")
+    }
+}

@@ -478,14 +478,14 @@ final class ScreenTests: DesktopTestCase {
     func testTheDockPutsWhatIsUsedMostFirst() throws {
         let computer = try startedComputer()
         XCTAssertEqual(try dockOrder([1, 3, 4, 6], computer), ["Clock", "Home", "Monitor", "Terminal"])
-        func dock() -> [UInt8] { part(picture(computer), x: 345, y: 716, width: 504, height: 60) }
+        func dock() -> [UInt8] { part(picture(computer), x: 309, y: 716, width: 576, height: 60) }
         // Work in the Terminal, with the pointer away from the dock.
         computer.input.movePointer(x: 640, y: 300)
         try computer.run(Mach5Computer.coreFrequency)
         let before = dock()
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertNotEqual(dock(), before)
-        XCTAssertEqual(try dockOrder([0, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
         computer.input.movePointer(x: 640, y: 300)
 
         // It is remembered from one start to the next.
@@ -494,7 +494,7 @@ final class ScreenTests: DesktopTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try dockOrder([0, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {

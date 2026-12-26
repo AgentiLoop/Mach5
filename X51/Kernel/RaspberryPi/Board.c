@@ -277,7 +277,7 @@ void closeWebView(uint32_t number) { (void)number; }
 int webViewIsWaiting(uint32_t number) { (void)number; return 0; }
 int readWebView(uint32_t number, UserAddress address, uint32_t byteCount, int isNonblocking) { (void)number; (void)address; (void)byteCount; (void)isNonblocking; return -X51ErrorDevice; }
 int writeWebView(uint32_t number, UserAddress address, uint32_t byteCount) { (void)number; (void)address; (void)byteCount; return -X51ErrorDevice; }
-int playSound(UserAddress address, uint32_t byteCount) { (void)address; (void)byteCount; return -X51ErrorDevice; }
+int playSound(UserAddress address, uint32_t byteCount, int goesOn) { (void)address; (void)byteCount; (void)goesOn; return -X51ErrorDevice; }
 int readClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 int writeClipboard(UserAddress address, uint32_t byteCount, uint32_t offset) { (void)address; (void)byteCount; (void)offset; return -X51ErrorDevice; }
 void finishClipboard(void) {}

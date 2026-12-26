@@ -273,9 +273,9 @@ final class EditorTests: DesktopTestCase {
         try press(40, 236)              // nothing glides
         try showPage(.look, of: settings, computer)
         try press(40, 312)
-        // Programs in rows of three: Browser, Clock, Editor; Monitor, Settings, StrataSphere; Terminal. Without Clock and Monitor, with the Editor.
+        // Programs in rows of three: Arcade, Browser, Clock; Editor, Monitor, Settings; StrataSphere, Terminal. Without Clock and Monitor, with the Editor.
         try showPage(.startup, of: settings, computer)
-        for program in 1..<4 { try click(gridPlace(program, of: settings), computer) }
+        for program in 2..<5 { try click(gridPlace(program, of: settings), computer) }
         try press(40, 294)              // and not the windows of the last time
         XCTAssertEqual(terminal.width, try window("Terminal", computer).width)
 
@@ -326,7 +326,7 @@ final class EditorTests: DesktopTestCase {
         try showPage(.windows, of: settings, computer)
         /// Where the programs that run stand, Files being at 0.
         func title(at place: Int) throws -> String? {
-            try click((345 + place * 72, 745), computer)
+            try click((309 + place * 72, 745), computer)
             return try self.title(inFront: computer)
         }
         /// Other windows may cover Settings, so it comes from its place in the dock.
@@ -336,28 +336,28 @@ final class EditorTests: DesktopTestCase {
             try computer.run(Mach5Computer.coreFrequency)
         }
         try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)    // a known order to begin with
-        try choose(2, settingsAt: 5)
-        XCTAssertEqual(try title(at: 7), "Terminal")
+        try choose(2, settingsAt: 6)
+        XCTAssertEqual(try title(at: 8), "Terminal")
         // Terminal to the place after Files, which stays where it is even when something is dragged over it.
-        try drag((345 + 7 * 72, 745), (345 + 72, 745), computer)
+        try drag((309 + 8 * 72, 745), (309 + 72, 745), computer)
         XCTAssertEqual(try title(at: 0), "Home")
         XCTAssertEqual(try title(at: 1), "Terminal")
-        XCTAssertEqual(try title(at: 3), "Clock")
-        try drag((345 + 3 * 72, 745), (300, 600), computer)
+        XCTAssertEqual(try title(at: 4), "Clock")
+        try drag((309 + 4 * 72, 745), (264, 600), computer)
         XCTAssertEqual(try title(at: 1), "Clock")
         XCTAssertEqual(try title(at: 2), "Terminal")
         XCTAssertEqual(try title(at: 0), "Home")
         // Files itself is not to be moved.
-        try drag((345, 745), (345 + 3 * 72, 745), computer)
+        try drag((309, 745), (309 + 3 * 72, 745), computer)
         XCTAssertEqual(try title(at: 0), "Home")
         // Use changes nothing.
         try click(window("Monitor", computer).handle, computer)
         for _ in 0..<8 { try computer.typeOnKeyboard(" "); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertEqual(try title(at: 1), "Clock")
         // Another order and back: it is as it was arranged.
-        try choose(1, settingsAt: 6)
-        XCTAssertEqual(try title(at: 7), "Terminal")
-        try choose(2, settingsAt: 5)
+        try choose(1, settingsAt: 7)
+        XCTAssertEqual(try title(at: 8), "Terminal")
+        try choose(2, settingsAt: 6)
         XCTAssertEqual(try title(at: 1), "Clock")
         XCTAssertEqual(try title(at: 2), "Terminal")
 

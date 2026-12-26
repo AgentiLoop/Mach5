@@ -105,6 +105,19 @@ static void drawMonitor(void) {
     for (int bar = 0; bar < 7; bar++) box(12.5 + bar * 5.7, 47 - heights[bar], 4.4, heights[bar], 1.6, paint(bar == 4 ? 0xFFD98A : 0xA8FFE9, 1), paint(bar == 4 ? 0xF2A03A : 0x35C9A9, 1));
 }
 
+static void drawArcade(void) { // a cabinet's lever and buttons under its monitor
+    tile(0xF0B53A, 0x9A3D1E);
+    box(13, 9, 38, 26, 5, paint(0x0A1018, 1), paint(0x16203A, 1));
+    ring(25, 22, 4.2, 8.4, 0, paint(0xFFE03A, 1));
+    polygon(paint(0x0E1628, 1), paint(0x0E1628, 1), 3, 25, 22, 35, 16, 35, 28);
+    for (int dot = 0; dot < 3; dot++) ring(35 + dot * 5.5, 22, 0.8, 1.6, 0, paint(0xFFD9C2, 1));
+    polygon(paint(0x3A1A12, 1), paint(0x1E0C08, 1), 4, 13, 39, 51, 39, 56, 55, 8, 55);
+    line(23, 48, 21, 39, 2.8, paint(0xC9D2DE, 1));
+    ring(20.8, 37.6, 2.3, 4.6, 0, paint(0xE8483F, 1));
+    ring(37, 47, 1.7, 3.4, 0, paint(0x7EE0A1, 1));
+    ring(45, 47, 1.7, 3.4, 0, paint(0x7CC0FF, 1));
+}
+
 static void drawPower(void) {
     tile(0x8B5560, 0x3A1C26);
     ring(32, 32, 14, 4.6, 0.62, paint(0xFFE9E4, 1));
@@ -228,7 +241,7 @@ static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
-    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Power", drawPower }, { "Program", drawProgram }
+    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "Power", drawPower }, { "Program", drawProgram }
 };
 
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }

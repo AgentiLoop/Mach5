@@ -270,7 +270,8 @@ struct X51DriverInformation { char name[X51_LONGEST_DRIVER_NAME + 1]; uint32_t m
 #define X51_LONGEST_CLIPBOARD (4 * 1024 * 1024)     // bytes
 
 // Each write to /dev/sound is one sound, played in place of the one before: 16-bit samples, one
-// channel, 22050 a second. The writer does not wait for it to end.
+// channel, 22050 a second. The writer does not wait for it to end. If it was opened with X51_OPEN_APPEND, each
+// write goes on where the one before ends, beside such sounds; what would be heard far too late is left out.
 #define X51_LONGEST_SOUND 65536     // bytes
 
 // Every opening of /dev/web is a web page of its own, drawn by the computer underneath. It is

@@ -163,6 +163,15 @@ $(BUILD)/Programs/agent.o: PROGRAM_FLAGS += -IAgent
 $(BUILD)/Programs/agent.o: $(wildcard Agent/*.h)
 $(BUILD)/Programs/agent: $(BUILD)/Programs/agent.o $(AGENT_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+# Arcade has its boards in a folder of its own.
+ARCADE_OBJECTS := $(patsubst Arcade/%.c,$(BUILD)/Arcade/%.o,$(wildcard Arcade/*.c))
+$(BUILD)/Arcade/%.o: Arcade/%.c $(wildcard Arcade/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Apps/Arcade.o: PROGRAM_FLAGS += -IArcade
+$(BUILD)/Apps/Arcade.o: $(wildcard Arcade/*.h)
+$(BUILD)/Apps/Arcade: $(BUILD)/Apps/Arcade.o $(ARCADE_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld

@@ -1,0 +1,3585 @@
+# The games Arcade knows, for X51/Arcade/Games.c. Made by X51/Tools/listgames.py out of the drivers of
+# MAME (BSD-3-Clause), whose authors found all this out.
+#
+# More can be added in a file of the same kind, /Home/Arcade/Games:
+#
+#   controls NAME                     what a cabinet has; the games after it can use it
+#   idle PORT BITS                    what a port says when nobody touches anything
+#   hold PORT BITS ACTION             which bits turn over while up, coin1, start1... is held
+#   switch PORT BITS USUAL TITLE      a switch inside, and its settings:
+#   is BITS NAME
+#   game NAME YEAR BOARD TURN CIPHER CONTROLS TITLE
+#       BOARD: pacman, pacman32k, piranha, galaxian, crazymazey or worldcup
+#       TURN of the monitor: 0, 90 or 270; CIPHER: none, eyes or crazy
+#   by MAKER
+#   chip REGION TO COUNT CHECKSUM NAME [FROM [STEP]]
+#       REGION: program, program2, program3, tiles, tiles2, sprites, colors or sound
+#       CHECKSUM: CRC-32 of the whole file, which is how it is found; NAME only helps people
+#
+# Numbers are hexadecimal, but for YEAR and TURN.
+
+controls pacman
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+
+game puckman 1980 pacman 90 none pacman Puck Man (Japan, set 1)
+by Namco
+chip program 0000 0800 f36e88ab pm1_prg1.6e
+chip program 0800 0800 618bd9b3 pm1_prg2.6k
+chip program 1000 0800 7d177853 pm1_prg3.6f
+chip program 1800 0800 d3e8914c pm1_prg4.6m
+chip program 2000 0800 6bf4f625 pm1_prg5.6h
+chip program 2800 0800 a948ce83 pm1_prg6.6n
+chip program 3000 0800 b6289b26 pm1_prg7.6j
+chip program 3800 0800 17a88c13 pm1_prg8.6p
+chip tiles 0000 0800 2066a0b7 pm1_chg1.5e
+chip tiles 0800 0800 3591b89d pm1_chg2.5h
+chip tiles 1000 0800 9e39323a pm1_chg3.5f
+chip tiles 1800 0800 1b1d9096 pm1_chg4.5j
+chip colors 0000 0020 2fc650bd pm1-1.7f
+chip colors 0020 0100 3eb3a8e4 pm1-4.4a
+chip sound 0000 0100 a9cc86bf pm1-3.1m
+chip sound 0100 0100 77245b66 pm1-2.3m
+
+game puckmanb 1980 pacman 90 none pacman Puck Man (bootleg, set 1)
+by bootleg
+chip program 0000 1000 fee263b3 namcopac.6e
+chip program 1000 1000 39d1fc83 namcopac.6f
+chip program 2000 1000 02083b03 namcopac.6h
+chip program 3000 1000 7a36fe55 namcopac.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game puckmanf 1980 pacman 90 none pacman Puck Man (speedup hack)
+by hack
+chip program 0000 1000 fee263b3 namcopac.6e
+chip program 1000 1000 51b38db9 nampfast.6f
+chip program 2000 1000 02083b03 namcopac.6h
+chip program 3000 1000 7a36fe55 namcopac.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game puckmanh 1980 pacman 90 none pacman Puck Man (bootleg, set 2)
+by bootleg (Falcom?)
+chip program 0000 1000 5fe8610a pm01.6e
+chip program 1000 1000 61d38c6c pm02.6f
+chip program 2000 1000 4e7ef99f pm03.6h
+chip program 3000 1000 8939ddd2 pm04.6j
+chip tiles 0000 0800 2229ab07 pm9.5e
+chip tiles 0800 0800 3591b89d pm11.5h
+chip tiles 1000 0800 9e39323a pm10.5f
+chip tiles 1800 0800 1b1d9096 pm12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game puckmanb3 1981 pacman 90 none pacman Puck Man (bootleg, set 3)
+by bootleg
+chip program 0000 0800 2c0fa0ab 1.6e
+chip program 0800 0800 afeca2f1 2.6k
+chip program 1000 0800 7d177853 3.6f
+chip program 1800 0800 d3e8914c 4.6m
+chip program 2000 0800 9045a44c 5.6h
+chip program 2800 0800 93f344c5 6.6n
+chip program 3000 0800 727ea0e9 7.6j
+chip program 3800 0800 64cf4fd2 8.6p
+chip tiles 0000 0800 2229ab07 9.5e
+chip tiles 0800 0800 3591b89d 10.5h
+chip tiles 1000 0800 9e39323a 11.5f
+chip tiles 1800 0800 1b1d9096 12.5j
+chip colors 0000 0020 2fc650bd prom.7f
+chip colors 0020 0100 3eb3a8e4 prom.4a
+chip sound 0000 0100 a9cc86bf prom.1m
+chip sound 0100 0100 77245b66 prom.3m
+
+game pacman 1980 pacman 90 none pacman Pac-Man (Midway)
+by Namco (Midway license)
+chip program 0000 1000 c1e6ab10 pacman.6e
+chip program 1000 1000 1a6fb2d4 pacman.6f
+chip program 2000 1000 bcdd1beb pacman.6h
+chip program 3000 1000 817d94e3 pacman.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmanso 1980 pacman 90 none pacman Pac-Man (SegaSA / Sonic)
+by Namco (Sonic license)
+chip program 0000 0800 76dbed21 pm-1r.6e
+chip program 0800 0800 965bb9b2 pm-5r.6k
+chip program 1000 0800 7d177853 pm-2r.6f
+chip program 1800 0800 d3e8914c pm-6r.6m
+chip program 2000 0800 a5af382c pm-3r.6h
+chip program 2800 0800 a948ce83 pm-7r.6n
+chip program 3000 0800 cd03135a pm-4r.6j
+chip program 3800 0800 fb397ced pm-8r.6p
+chip tiles 0000 0800 2ee076d2 pm-9s.5e
+chip tiles 0800 0800 3591b89d pm-11s.5h
+chip tiles 1000 0800 9e39323a pm-10s.5f
+chip tiles 1800 0800 1b1d9096 pm-12s.5j
+chip colors 0000 0020 2fc650bd pm1-1.7f
+chip colors 0020 0100 3eb3a8e4 pm1-4.4a
+chip sound 0000 0100 a9cc86bf pm1-3.1m
+chip sound 0100 0100 77245b66 pm1-2.3m
+
+game pacmanvg 1980 pacman 90 none pacman Pac-Man (Video Game SA bootleg)
+by bootleg (Video Game SA)
+chip program 0000 0800 76dbed21 pm-1r.6e
+chip program 0800 0800 965bb9b2 pm-5r.6k
+chip program 1000 0800 7d177853 pm-2r.6f
+chip program 1800 0800 d3e8914c pm-6r.6m
+chip program 2000 0800 a5af382c pm-3r.6h
+chip program 2800 0800 a948ce83 pm-7r.6n
+chip program 3000 0800 7c42d9be pm-4r.6j
+chip program 3800 0800 68a7300d pm-8r.6p
+chip tiles 0000 0800 2229ab07 pm-9s.5e
+chip tiles 0800 0800 3591b89d pm-11s.5h
+chip tiles 1000 0800 9e39323a pm-10s.5f
+chip tiles 1800 0800 1b1d9096 pm-12s.5j
+chip colors 0000 0020 2fc650bd pm1-1.7f
+chip colors 0020 0100 3eb3a8e4 pm1-4.4a
+chip sound 0000 0100 a9cc86bf pm1-3.1m
+chip sound 0100 0100 77245b66 pm1-2.3m
+
+game pacmanf 1980 pacman 90 none pacman Pac-Man (Midway, speedup hack)
+by hack
+chip program 0000 1000 c1e6ab10 pacman.6e
+chip program 1000 1000 720dc3ee pacfast.6f
+chip program 2000 1000 bcdd1beb pacman.6h
+chip program 3000 1000 817d94e3 pacman.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game puckmod 1981 pacman 90 none pacman Puck Man (Japan, set 2)
+by Namco
+chip program 0000 1000 fee263b3 namcopac.6e
+chip program 1000 1000 39d1fc83 namcopac.6f
+chip program 2000 1000 02083b03 namcopac.6h
+chip program 3000 1000 7d98d5f5 npacmod.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmod 1981 pacman 90 none pacman Pac-Man (Midway, harder)
+by Namco (Midway license)
+chip program 0000 1000 3b2ec270 pacmanh.6e
+chip program 1000 1000 1a6fb2d4 pacman.6f
+chip program 2000 1000 18811780 pacmanh.6h
+chip program 3000 1000 5c96a733 pacmanh.6j
+chip tiles 0000 1000 299fb17a pacmanh.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmanjpm 1981 pacman 90 none pacman Pac-Man (JPM bootleg)
+by bootleg (JPM)
+chip program 0000 0800 2c0fa0ab jpm1
+chip program 0800 0800 afeca2f1 jpm5
+chip program 1000 0800 7d177853 jpm2
+chip program 1800 0800 d3e8914c jpm6
+chip program 2000 0800 9045a44c jpm3
+chip program 2800 0800 93f344c5 jpm7
+chip program 3000 0800 258580a2 jpm4
+chip program 3800 0800 b4d7ee8c jpm8
+chip tiles 0000 0800 2066a0b7 jpm9
+chip tiles 0800 0800 3591b89d jpm11
+chip tiles 1000 0800 9e39323a jpm10
+chip tiles 1800 0800 1b1d9096 jpm12
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmanmr 1981 pacman 90 none pacman Pac-Man (Model Racing bootleg)
+by bootleg (Model Racing)
+chip program 0000 0800 2c0fa0ab pacm.7f
+chip program 0800 0800 afeca2f1 pacm.7l
+chip program 1000 0800 7d177853 pacm.7h
+chip program 1800 0800 d3e8914c pacm.7m
+chip program 2000 0800 9045a44c pacm.7j
+chip program 2800 0800 93f344c5 pacm.7n-1
+chip program 3000 0800 cd9f1fa7 pacm.7k
+chip program 3800 0800 124d8ddf pacm.7p
+chip tiles 0000 0800 3ed40275 pacm-0.5e
+chip tiles 0800 0800 3591b89d pacm-1.5h
+chip tiles 1000 0800 9e39323a pacm-0.5f
+chip tiles 1800 0800 1b1d9096 pacm-1.5j
+chip colors 0000 0020 2c3cc909 pacm.8h
+chip colors 0020 0100 3eb3a8e4 pacm.4a
+chip sound 0000 0100 3cb61034 pacm.1m
+chip sound 0100 0100 77245b66 pacm.3m
+
+controls pacmanpe
+idle 0 ff
+idle 1 ff
+idle 2 cc
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 80 service
+hold 0 20 coin2
+hold 0 40 coin1
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+switch 2 03 00 Coinage
+is 03 2C/1C, 1C/1C
+is 01 1C/2C, 1C/3C
+is 02 1C/1C, 1C/3C
+is 00 1C/1C, 1C/2C
+switch 2 04 04 Lives
+is 00 2
+is 04 3
+
+game pacmanpe 1980 pacman 90 none pacmanpe Come Come (Petaco SA bootleg of Puck Man)
+by bootleg (Petaco SA)
+chip program 0000 0800 183d235a come1.6e
+chip program 0800 0800 2771c530 come5.6k
+chip program 1000 0800 7d177853 come2.6f
+chip program 1800 0800 d3e8914c come6.6m
+chip program 2000 0800 cc92abb1 come3.6h
+chip program 2800 0800 8810b38e come7.6n
+chip program 3000 0800 a02ce07f come4.6j
+chip program 3800 0800 34e9566d come8.6p
+chip tiles 0000 0800 2229ab07 come9.5e
+chip tiles 0800 0800 3591b89d come11.5h
+chip tiles 1000 0800 9e39323a come10.5f
+chip tiles 1800 0800 1b1d9096 come12.5j
+chip colors 0000 0020 2fc650bd pm1-1.7f
+chip colors 0020 0100 3eb3a8e4 pm1-4.4a
+chip sound 0000 0100 a9cc86bf pm1-3.1m
+chip sound 0100 0100 77245b66 pm1-2.3m
+
+controls newpuc2
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+switch 2 30 00 Extra life at
+is 00 20000
+is 10 25000
+is 20 30000
+
+game newpuc2 1980 pacman 90 none newpuc2 Newpuc2 (set 1)
+by hack
+chip program 0000 0800 69496a98 6e.cpu
+chip program 0800 0800 158fc01c 6k.cpu
+chip program 1000 0800 7d177853 6f.cpu
+chip program 1800 0800 70810ccf 6m.cpu
+chip program 2000 0800 81719de8 6h.cpu
+chip program 2800 0800 3f250c58 6n.cpu
+chip program 3000 0800 e6675736 6j.cpu
+chip program 3800 0800 1f81e765 6p.cpu
+chip tiles 0000 0800 2066a0b7 5e.cpu
+chip tiles 0800 0800 777c70d3 5h.cpu
+chip tiles 1000 0800 ca8c184c 5f.cpu
+chip tiles 1800 0800 7dc75a81 5j.cpu
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls newpuc2b
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+switch 2 30 00 Extra life at
+is 00 30000
+is 10 60000
+is 20 90000
+
+game newpuc2b 1980 pacman 90 none newpuc2b Newpuc2 (set 2)
+by hack
+chip program 0000 0800 9d027c4a np2b1.bin
+chip program 0800 0800 158fc01c 6k.cpu
+chip program 1000 0800 7d177853 6f.cpu
+chip program 1800 0800 70810ccf 6m.cpu
+chip program 2000 0800 f5e4b2b1 np2b3.bin
+chip program 2800 0800 3f250c58 6n.cpu
+chip program 3000 0800 f068e009 np2b4.bin
+chip program 3800 0800 1fadcc2f np2b8.bin
+chip tiles 0000 0800 2066a0b7 5e.cpu
+chip tiles 0800 0800 777c70d3 5h.cpu
+chip tiles 1000 0800 ca8c184c 5f.cpu
+chip tiles 1800 0800 7dc75a81 5j.cpu
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game newpuckx 1980 pacman 90 none pacman New Puck-X (set 1)
+by hack
+chip program 0000 1000 a8ae23c5 puckman.6e
+chip program 1000 1000 1a6fb2d4 pacman.6f
+chip program 2000 1000 197443f8 puckman.6h
+chip program 3000 1000 2e64a3ba puckman.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game newpuckxb 1980 pacman 90 none pacman New Puck-X (set 2)
+by hack
+chip program 0000 0800 d844b679 npc1_2716.bin
+chip program 0800 0800 55a581fb npc5_2716.bin
+chip program 1000 0800 7d177853 npc2_2716.bin
+chip program 1800 0800 b3c8d32e npc6_2716.bin
+chip program 2000 0800 9045a44c npc3_2716.bin
+chip program 2800 0800 888f3c3e npc7_2716.bin
+chip program 3000 0800 e1b3ea3e npc4_2716.bin
+chip program 3800 0800 5c31050f npc8_2716.bin
+chip tiles 0000 0800 a4bf9b96 100_2516.bin
+chip tiles 0800 0800 3591b89d 202_2716.bin
+chip tiles 1000 0800 9e39323a 201_2716.bin
+chip tiles 1800 0800 1b1d9096 203_2716.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacheart 1981 pacman 90 none pacman Pac-Man (Hearts)
+by hack
+chip program 0000 0800 d844b679 pacheart1.6e
+chip program 0800 0800 b9152a38 pacheart.pg2
+chip program 1000 0800 7d177853 pacheart2.6f
+chip program 1800 0800 842d6574 pacheart.pg4
+chip program 2000 0800 9045a44c pacheart3.6h
+chip program 2800 0800 888f3c3e pacheart7.6n
+chip program 3000 0800 f5265c10 pacheart.pg7
+chip program 3800 0800 1a21a381 pacheart.pg8
+chip tiles 0000 0800 c62bbabf pacheart.ch1
+chip tiles 0800 0800 3591b89d chg2
+chip tiles 1000 0800 ca8c184c pacheart.ch3
+chip tiles 1800 0800 1b1d9096 pacheart.ch4
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game bucaner 1981 pacman 90 none pacman Buccaneer (set 1)
+by hack (Video Research)
+chip program 0000 0800 2c0fa0ab buc1.6e
+chip program 0800 0800 afeca2f1 buc5.6k
+chip program 1000 0800 6b53ada9 buc2.6f
+chip program 1800 0800 35f3ca84 buc6.6m
+chip program 2000 0800 9045a44c buc3.6h
+chip program 2800 0800 888f3c3e buc7.6n
+chip program 3000 0800 292de161 buc4.6j
+chip program 3800 0800 884af858 buc8.6p
+chip tiles 0000 0800 4060c077 buc9.5e
+chip tiles 0800 0800 e3861283 buc11.5h
+chip tiles 1000 0800 09f66dec buc10.5f
+chip tiles 1800 0800 653314e7 buc12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game bucanera 1981 pacman 90 none pacman Buccaneer (set 2)
+by hack (Video Research)
+chip program 0000 0800 2c0fa0ab 1.6e
+chip program 0800 0800 afeca2f1 5.6k
+chip program 1000 0800 6b53ada9 2.6f
+chip program 1800 0800 35f3ca84 6.6m
+chip program 2000 0800 9045a44c 3.6h
+chip program 2800 0800 888f3c3e 7.6n
+chip program 3000 0800 292de161 4.6j
+chip program 3800 0800 e037834d 8.6p
+chip tiles 0000 0800 f814796f 9.5e
+chip tiles 0800 0800 e3861283 11.5h
+chip tiles 1000 0800 09f66dec 10.5f
+chip tiles 1800 0800 653314e7 12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game hangly 1981 pacman 90 none pacman Hangly-Man (set 1)
+by hack (Igleck)
+chip program 0000 1000 5fe8610a hangly.6e
+chip program 1000 1000 73726586 hangly.6f
+chip program 2000 1000 4e7ef99f hangly.6h
+chip program 3000 1000 7f4147e6 hangly.6j
+chip tiles 0000 1000 0c944964 pacman.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game hangly2 1981 pacman 90 none pacman Hangly-Man (set 2)
+by hack (Igleck)
+chip program 0000 1000 5fe8610a hangly.6e
+chip program 1000 0800 5ba228bb hangly2.6f
+chip program 1800 0800 baf5461e hangly2.6m
+chip program 2000 1000 4e7ef99f hangly.6h
+chip program 3000 0800 51305374 hangly2.6j
+chip program 3800 0800 427c9d4d hangly2.6p
+chip tiles 0000 1000 299fb17a pacmanh.5e
+chip tiles 1000 1000 958fedf9 pacman.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game hangly3 1981 pacman 90 none pacman Hangly-Man (set 3)
+by hack (Igleck)
+chip program 0000 0800 9d027c4a hm1.6e
+chip program 0800 0800 194c7189 hm5.6k
+chip program 1000 0800 5ba228bb hangly2.6f
+chip program 1800 0800 baf5461e hangly2.6m
+chip program 2000 0800 08419c4a hm3.6h
+chip program 2800 0800 ab74b51f hm7.6n
+chip program 3000 0800 5039b082 hm4.6j
+chip program 3800 0800 931770d7 hm8.6p
+chip tiles 0000 0800 5f4be3cc hm9.5e
+chip tiles 0800 0800 3591b89d hm11.5h
+chip tiles 1000 0800 9e39323a hm10.5f
+chip tiles 1800 0800 1b1d9096 hm12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmanvcc 1982 pacman 90 none pacman Pac-Man (VCC hack)
+by hack (VCC)
+chip program 0000 1000 532bd09f pac4_6e_vcc.6e
+chip program 1000 1000 b9062f57 pac4_6f_vcc.6f
+chip program 2000 1000 519b3c57 pac4_6h_vcc.6h
+chip program 3000 1000 8c2b0871 pac4_6j_vcc.6j
+chip tiles 0000 1000 0c944964 pacman_5e_vcc.5e
+chip tiles 1000 1000 958fedf9 pacman_5f_vcc.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game baracuda 1981 pacman 90 none pacman Barracuda
+by hack (Coinex)
+chip program 0000 1000 5fe8610a bcuda_prg1.bin
+chip program 1000 1000 61d38c6c bcuda_prg2.bin
+chip program 2000 1000 4e7ef99f bcuda_prg3.bin
+chip program 3000 1000 55e86c2b bcuda_prg4.bin
+chip tiles 0000 0800 3fc4030c bcuda_gfx1.bin
+chip tiles 0800 0800 ea7fba5e bcuda_gfx3.bin
+chip tiles 1000 0800 f3e9c9d5 bcuda_gfx2.bin
+chip tiles 1800 0800 133d720d bcuda_gfx4.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game popeyeman 1981 pacman 90 none pacman Popeye-Man
+by hack
+chip program 0000 0800 9d027c4a pop1.6e
+chip program 0800 0800 194c7189 pop5.6k
+chip program 1000 0800 5ba228bb pop2.6f
+chip program 1800 0800 baf5461e pop6.6m
+chip program 2000 0800 08419c4a pop3.6h
+chip program 2800 0800 ab74b51f pop7.6n
+chip program 3000 0800 5039b082 pop4.6j
+chip program 3800 0800 931770d7 pop8.6p
+chip tiles 0000 0800 b569c4c1 pop9.5e
+chip tiles 0800 0800 3591b89d pop11.5h
+chip tiles 1000 0800 014fb5a4 pop10.5f
+chip tiles 1800 0800 21b91c64 pop12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls pacuman
+idle 0 ff
+idle 1 ff
+idle 2 c8
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+switch 2 03 00 Coinage
+is 03 1C/2C, 1C/5C
+is 01 1C/2C, 1C/4C
+is 02 1C/2C, 1C/4C
+is 00 1C/1C, 1C/2C
+
+game pacuman 1980 pacman 90 none pacuman Pacu-Man (Spanish bootleg of Puck Man)
+by bootleg (Recreativos Franco S.A.)
+chip program 0000 0800 ec8c1ed8 pacuman01.bin
+chip program 0800 0800 40edaf56 pacuman02.bin
+chip program 1000 0800 db4f702b pacuman03.bin
+chip program 1800 0800 28f7257d pacuman04.bin
+chip program 2000 0800 212acb41 pacuman05.bin
+chip program 2800 0800 e73dd1b9 pacuman06.bin
+chip program 3000 0800 908a2cb2 pacuman07.bin
+chip program 3800 0800 cf4ba26c pacuman08.bin
+chip tiles 0000 0800 2066a0b7 pm1chg1.bin
+chip tiles 0800 0800 3591b89d pm1chg2.bin
+chip tiles 1000 0800 9e39323a pm1chg3.bin
+chip tiles 1800 0800 1b1d9096 pm1chg4.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game crockman 1980 pacman 90 none pacman Crock-Man
+by bootleg (Rene Pierre)
+chip program 0000 0800 2c0fa0ab p1.6e
+chip program 0800 0800 afeca2f1 p5.6k
+chip program 1000 0800 7d177853 p2.6f
+chip program 1800 0800 d3e8914c p6.6m
+chip program 2000 0800 9045a44c p3.6h
+chip program 2800 0800 93f344c5 p7.6n
+chip program 3000 0800 bed4a077 p4.6j
+chip program 3800 0800 800be41e p8.6p
+chip tiles 0000 0800 a10218c4 p9.5e
+chip tiles 0800 0800 3591b89d p11.5h
+chip tiles 1000 0800 9e39323a p10.5f
+chip tiles 1800 0800 1b1d9096 p12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game crockmnf 1980 pacman 90 none pacman Crock-Man (Marti Colls bootleg of Rene Pierre Crock-Man)
+by bootleg (Marti Colls)
+chip program 0000 0800 2c0fa0ab crockmc_01.bin
+chip program 0800 0800 afeca2f1 crockmc_05.bin
+chip program 1000 0800 7d177853 crockmc_02.bin
+chip program 1800 0800 d3e8914c crockmc_06.bin
+chip program 2000 0800 9045a44c crockmc_03.bin
+chip program 2800 0800 93f344c5 crockmc_07.bin
+chip program 3000 0800 bed4a077 crockmc_04.bin
+chip program 3800 0800 800be41e crockmc_08.bin
+chip tiles 0000 0800 581d0c11 crockmc_09.bin
+chip tiles 0800 0800 3591b89d crockmc_11.bin
+chip tiles 1000 0800 9e39323a crockmc_10.bin
+chip tiles 1800 0800 1b1d9096 crockmc_12.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game puckmana 1980 pacman 90 none pacman Puck Man (Alca bootleg)
+by bootleg (Alca)
+chip program 0000 0800 2c0fa0ab 1.6e
+chip program 0800 0800 afeca2f1 5.6k
+chip program 1000 0800 7d177853 2.6f
+chip program 1800 0800 d3e8914c 6.6m
+chip program 2000 0800 9045a44c 3.6h
+chip program 2800 0800 93f344c5 7.6n
+chip program 3000 0800 bed4a077 4.6j
+chip program 3800 0800 800be41e 8.6p
+chip tiles 0000 0800 35de2118 9a.5e
+chip tiles 0800 0800 3591b89d 11.5h
+chip tiles 1000 0800 9e39323a 10.5f
+chip tiles 1800 0800 1b1d9096 12.5j
+chip colors 0000 0020 2fc650bd mb7051.7f
+chip colors 0020 0100 3eb3a8e4 6301.4a
+chip sound 0000 0100 a9cc86bf 6301.1m
+chip sound 0100 0100 77245b66 6301.3m
+
+game joyman 1982 pacman 90 none pacman Joyman
+by hack
+chip program 0000 0800 d844b679 joy1.6e
+chip program 0800 0800 ab9c8f29 joy5.6k
+chip program 1000 0800 7d177853 joy2.6f
+chip program 1800 0800 b3c8d32e joy6.6m
+chip program 2000 0800 9045a44c joy3.6h
+chip program 2800 0800 888f3c3e joy7.6n
+chip program 3000 0800 00b553f8 joy4.6j
+chip program 3800 0800 5d5ce992 joy8.6p
+chip tiles 0000 0800 39b557bc joy9.5e
+chip tiles 0800 0800 33e0289e joy11.5h
+chip tiles 1000 0800 338771a6 joy10.5f
+chip tiles 1800 0800 f4f0add5 joy12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game ctrpllrp 1982 pacman 90 none pacman Caterpillar Pacman Hack
+by hack
+chip program 0000 0800 9d027c4a c1.bin
+chip program 0800 0800 f39846d3 c5.bin
+chip program 1000 0800 afa149a8 c2.bin
+chip program 1800 0800 baf5461e c6.bin
+chip program 2000 0800 6bb282a1 c3.bin
+chip program 2800 0800 fa2140f5 c7.bin
+chip program 3000 0800 86c91e0e c4.bin
+chip program 3800 0800 3d28134e c8.bin
+chip tiles 0000 0800 1c4617be c9.bin
+chip tiles 0800 0800 46f72fef c11.bin
+chip tiles 1000 0800 ba9ec199 c10.bin
+chip tiles 1800 0800 41c09655 c12.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls mspacman
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+
+game piranha 1981 piranha 90 eyes mspacman Piranha
+by GL (US Billiards license)
+chip program 0000 0800 69a3e6ea pir1.7e
+chip program 0800 0800 245e753f pir5.6e
+chip program 1000 0800 62cb6954 pir2.7f
+chip program 1800 0800 cb0700bc pir6.6f
+chip program 2000 0800 843fbfe5 pir3.7h
+chip program 2800 0800 73084d5e pir7.6h
+chip program 3000 0800 4cdf6704 pir4.7j
+chip program 3800 0800 b86fedb3 pir8.6j
+chip tiles 0000 0800 0f19eb28 pir9.5e
+chip tiles 0800 0800 5f8bdabe pir11.5h
+chip tiles 1000 0800 d19399fb pir10.5f
+chip tiles 1800 0800 cfb4403d pir12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 08c9447b piranha.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game piranhao 1981 piranha 90 eyes mspacman Piranha (older)
+by GL (US Billiards license)
+chip program 0000 0800 c6ce1bfc p1.7e
+chip program 0800 0800 a2655a33 p5.6e
+chip program 1000 0800 62cb6954 pir2.7f
+chip program 1800 0800 cb0700bc pir6.6f
+chip program 2000 0800 843fbfe5 pir3.7h
+chip program 2800 0800 73084d5e pir7.6h
+chip program 3000 0800 9363a4d1 p4.7j
+chip program 3800 0800 2769979c p8.6j
+chip tiles 0000 0800 94eb7563 p9.5e
+chip tiles 0800 0800 a3606973 p11.5h
+chip tiles 1000 0800 84165a2c p10.5f
+chip tiles 1800 0800 2699ba9e p12.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 08c9447b piranha.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacmab3 1981 piranha 90 eyes mspacman Ms. Pac-Man (bootleg, set 3)
+by bootleg
+chip program 0000 1000 50b38941 p1.6ef
+chip program 1000 1000 195883b8 p2.7ef
+chip program 2000 1000 124a4507 p3.bin
+chip program 3000 1000 08ac65da p4.bin
+chip program 8000 1000 50b29f09 d5.6fh
+chip program 9000 0800 33b09ed9 d6.6j
+chip tiles 0000 0800 b5d8c872 d7.5de
+chip tiles 0800 0800 9b2b936c d9.5fh
+chip tiles 1000 0800 a70a6ac4 d8.5ef
+chip tiles 1800 0800 53368498 d10.5j
+chip colors 0000 0020 2fc650bd 6331.8h
+chip colors 0020 0100 720528b4 6301.4a
+chip sound 0000 0100 459d2618 63s141.1k
+chip sound 0100 0100 fcc24d5d 63s141.3k
+
+game mspacmab5 1981 piranha 90 eyes mspacman Ms. Pac-Man (bootleg, set 5)
+by bootleg
+chip program 0000 1000 50b38941 d1.d7
+chip program 1000 1000 713af282 d2.e7
+chip program 2000 1000 124a4507 d3.g7
+chip program 3000 1000 08ac65da d4.j7
+chip program 8000 1000 50b29f09 d5.g6
+chip program 9000 0800 33b09ed9 d6.j6
+chip tiles 0000 0800 b5d8c872 d7.d5
+chip tiles 0800 0800 9b2b936c d9.g5
+chip tiles 1000 0800 a70a6ac4 d8.e5
+chip tiles 1800 0800 53368498 d10.j5
+chip colors 0000 0020 2fc650bd 6331.8h
+chip colors 0020 0100 08c9447b 6301.4a
+chip sound 0000 0100 a9cc86bf 63s141.1k
+chip sound 0100 0100 77245b66 63s141.3k
+
+game abscam 1981 piranha 90 eyes mspacman Abscam
+by GL (US Billiards license)
+chip program 0000 0800 0b102302 as0.bin
+chip program 0800 0800 3116a8ec as4.bin
+chip program 1000 0800 bc0281e0 as1.bin
+chip program 1800 0800 428ee2e8 as5.bin
+chip program 2000 0800 e05d46ad as2.bin
+chip program 2800 0800 3ae9a8cb as6.bin
+chip program 3000 0800 b39eb940 as3.bin
+chip program 3800 0800 16cf1c67 as7.bin
+chip tiles 0000 0800 61daabe5 as8.bin
+chip tiles 0800 0800 81d50c98 as10.bin
+chip tiles 1000 0800 a3bd1613 as9.bin
+chip tiles 1800 0800 9d802b68 as11.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 1605b324 as4a.bin
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game piranhah 1981 pacman 90 none mspacman Piranha (hack)
+by hack
+chip program 0000 1000 bc5ad024 pr1.cpu
+chip program 1000 1000 1a6fb2d4 pacman.6f
+chip program 2000 1000 473c379d pr3.cpu
+chip program 3000 1000 63fbf895 pr4.cpu
+chip tiles 0000 0800 3fc4030c pr5.cpu
+chip tiles 0800 0800 30b9a010 pr7.cpu
+chip tiles 1000 0800 f3e9c9d5 pr6.cpu
+chip tiles 1800 0800 133d720d pr8.cpu
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game titanpac 1981 piranha 90 eyes mspacman Titan (hack of Pac-Man)
+by hack (NSM)
+chip program 0000 0800 5538c288 t101.7e
+chip program 0800 0800 095f5a5f t105.7e
+chip program 1000 0800 8117a6a2 t102.7f
+chip program 1800 0800 cb0700bc t106.6f
+chip program 2000 0800 060e514e t103.7h
+chip program 2800 0800 9209882a t107.6h
+chip program 3000 0800 2c8c7299 t104.7j
+chip program 3800 0800 ff943d70 t108.6j
+chip tiles 0000 0800 412e723e t109.5e
+chip tiles 0800 0800 87d28931 t111.5h
+chip tiles 1000 0800 3be1601b t110.5f
+chip tiles 1800 0800 f773cb8b t112.5j
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 b67a0c10 titan.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game pacmanfm 1980 pacman 90 none pacman Pac Man (FAMARE S.A. bootleg of Puck Man)
+by bootleg (FAMARE S.A.)
+chip program 0000 0800 f36e88ab pacfama_01.bin
+chip program 0800 0800 618bd9b3 pacfama_05.bin
+chip program 1000 0800 7d177853 pacfama_02.bin
+chip program 1800 0800 d3e8914c pacfama_06.bin
+chip program 2000 0800 6bf4f625 pacfama_03.bin
+chip program 2800 0800 a948ce83 pacfama_07.bin
+chip program 3000 0800 b6289b26 pacfama_04.bin
+chip program 3800 0800 17a88c13 pacfama_08.bin
+chip tiles 0000 0800 7a7b48b3 pacfama_09.bin
+chip tiles 0800 0800 3591b89d pacfama_11.bin
+chip tiles 1000 0800 9e39323a pacfama_10.bin
+chip tiles 1800 0800 1b1d9096 pacfama_12.bin
+chip colors 0000 0020 2fc650bd pm1-1.7f
+chip colors 0020 0100 3eb3a8e4 pm1-4.4a
+chip sound 0000 0100 a9cc86bf pm1-3.1m
+chip sound 0100 0100 77245b66 pm1-2.3m
+
+game pacmanug 1980 pacman 90 none pacman Pac Man (U.Games bootleg of Puck Man)
+by bootleg (U.Games)
+chip program 0000 0800 f36e88ab 1p.6e
+chip program 0800 0800 618bd9b3 5p.6k
+chip program 1000 0800 7d177853 2p.6f
+chip program 1800 0800 d3e8914c 6p.6m
+chip program 2000 0800 6bf4f625 3p.6h
+chip program 2800 0800 a948ce83 7p.6n
+chip program 3000 0800 b6289b26 4p.6j
+chip program 3800 0800 17a88c13 8p.6p
+chip tiles 0000 0800 dc9f2a7b p9bfz.5e
+chip tiles 0800 0800 3591b89d 11p.5h
+chip tiles 1000 0800 9e39323a 10p.5f
+chip tiles 1800 0800 1b1d9096 12p.5j
+chip colors 0000 0020 2fc650bd sig82s123.7f
+chip colors 0020 0100 3eb3a8e4 mmi6301-1j.4a
+chip sound 0000 0100 a9cc86bf mmi6301-1j.1m
+chip sound 0100 0100 deadc015 mmi63s141j.3m
+
+game mspacmab 1981 pacman32k 90 none mspacman Ms. Pac-Man (bootleg, set 1)
+by bootleg
+chip program 0000 1000 d16b31b7 boot1
+chip program 1000 1000 0d32de5e boot2
+chip program 2000 1000 1821ee0b boot3
+chip program 3000 1000 165a9dd8 boot4
+chip program 8000 1000 8c3e6de6 boot5
+chip program 9000 1000 368cb165 boot6
+chip tiles 0000 1000 5c281d01 5e
+chip tiles 1000 1000 615af909 5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacmab2 1981 pacman32k 90 none mspacman Ms. Pac-Man (bootleg, set 2)
+by bootleg
+chip program 0000 2000 39ae7b16 2764_a.a
+chip program 2000 2000 09d86ef8 2764_b.b
+chip program 8000 2000 9921d46f 2764_c.c
+chip tiles 0000 1000 5c281d01 2732_e.5e
+chip tiles 1000 1000 615af909 2732_f.5f
+chip colors 0000 0020 2fc650bd tbp18s030_p1.7f
+chip colors 0020 0100 3eb3a8e4 pac.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 63s141.3m
+
+game mspacmab4 1981 pacman32k 90 none mspacman Ms. Pac-Man (bootleg, set 4)
+by bootleg
+chip program 0000 2000 3ed9d3ca sub1.bin
+chip program 2000 2000 988db4af sub2.bin
+chip program 8000 2000 9921d46f sub3.bin
+chip tiles 0000 1000 5c281d01 5e
+chip tiles 1000 1000 615af909 5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacmab6 1981 pacman32k 90 none mspacman Ms. Pac-Man (bootleg, set 6)
+by bootleg
+chip program 0000 1000 d16b31b7 1.7c
+chip program 1000 1000 a8d6c227 2_faspac.7d
+chip program 2000 1000 1821ee0b 3.7e
+chip program 3000 1000 66e68887 4.7f
+chip program 8000 1000 8c3e6de6 5.7h
+chip program 9000 1000 368cb165 6.7k
+chip tiles 0000 0800 0a91fe67 7.5e
+chip tiles 0800 0800 112b5ed2 8.5f
+chip tiles 1000 0800 0a91fe67 7.5e 800
+chip tiles 1800 0800 112b5ed2 8.5f 800
+chip colors 0000 0020 2fc650bd 82s123.8h
+chip colors 0020 0100 3eb3a8e4 mb7052.4a
+chip sound 0000 0100 a9cc86bf mb7052.1k
+chip sound 0100 0100 77245b66 mb7052.3k
+
+game mspacmbmc 1982 pacman32k 90 none mspacman Ms. Pac-Man (Marti Colls bootleg)
+by bootleg (Marti Colls)
+chip program 0000 1000 d16b31b7 misspacmanfalgas_0.bin
+chip program 1000 1000 0d32de5e misspacmanfalgas_1.bin
+chip program 2000 1000 1821ee0b misspacmanfalgas_2.bin
+chip program 3000 1000 e086219d misspacmanfalgas_3.bin
+chip program 8000 1000 8c3e6de6 misspacmanfalgas_4.bin
+chip program 9000 1000 206a9623 misspacmanfalgas_5.bin
+chip tiles 0000 1000 5c281d01 5e
+chip tiles 1000 1000 615af909 5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacmanlai 1982 pacman32k 90 none mspacman Ms. Pac-Man (Leisure and Allied bootleg)
+by bootleg (Leisure and Allied)
+chip program 0000 1000 d16b31b7 1-cpu.6e
+chip program 1000 1000 0d32de5e 2-cpu.6f
+chip program 2000 1000 1821ee0b 3-cpu.6h
+chip program 3000 1000 e30f2dae 4-cpu.6j
+chip program 8000 1000 8c3e6de6 5-cpu.6k
+chip program 9000 0800 286041cf 6-cpu.6m
+chip tiles 0000 0800 93933d1d 4-vid.5e
+chip tiles 0800 0800 ec7caeba 2-vid.5h
+chip tiles 1000 0800 22b0188a 3-vid.5f
+chip tiles 1800 0800 50c7477d 1-vid.5j
+chip colors 0000 0020 2fc650bd 82s123-cpu.7f
+chip colors 0020 0100 3eb3a8e4 82s129-vid.4a
+chip sound 0000 0100 a9cc86bf 82s129-vid.1m
+chip sound 0100 0100 77245b66 82s129-vid.3m
+
+game mspacmane 1983 pacman32k 90 none mspacman Ms. Pac-Man (Elmac bootleg, earlier)
+by bootleg (Elmac)
+chip program 0000 1000 d16b31b7 7f
+chip program 1000 1000 0d32de5e 7h
+chip program 2000 1000 1821ee0b 7j
+chip program 3000 1000 629c4399 7k
+chip program 8000 1000 8c3e6de6 7m
+chip program 9000 0800 286041cf 7n
+chip tiles 0000 0800 93933d1d 5e
+chip tiles 0800 0800 7409fbec 5h
+chip tiles 1000 0800 22b0188a 5f
+chip tiles 1800 0800 50c7477d 5l
+chip colors 0000 0020 2c3cc909 8h
+chip colors 0020 0100 3eb3a8e4 4a
+chip sound 0000 0100 0922b031 1m
+chip sound 0100 0100 77245b66 3m
+
+game mspacmane2 1984 pacman32k 90 none mspacman Ms. Pac-Man (Elmac bootleg, later)
+by bootleg (Elmac)
+chip program 0000 1000 3ad0ae2f mpe1.6e
+chip program 1000 1000 0d32de5e mpe2.6f
+chip program 2000 1000 1821ee0b mpe3.6h
+chip program 3000 1000 d5e5d2aa mpe4.6j
+chip program 8000 1000 8c3e6de6 mpe5.6l
+chip program 9000 1000 375f0693 mpe6.6m
+chip tiles 0000 0800 93933d1d mpe7.5e
+chip tiles 0800 0800 7409fbec mpe9.5h
+chip tiles 1000 0800 22b0188a mpe8.5f
+chip tiles 1800 0800 50c7477d mpe10.5j
+chip colors 0000 0020 2c3cc909 8h
+chip colors 0020 0100 4c8e83a4 4a
+chip sound 0000 0100 7b1f9b71 1m
+chip sound 0100 0100 05197026 3m
+
+game pacgal 1981 pacman32k 90 none mspacman Pac-Gal (set 1)
+by hack
+chip program 0000 1000 d16b31b7 boot1
+chip program 1000 1000 0d32de5e boot2
+chip program 2000 1000 513f4d5c pacman.7fh
+chip program 3000 1000 70694c8e pacman.7hj
+chip program 8000 1000 8c3e6de6 boot5
+chip program 9000 1000 368cb165 boot6
+chip tiles 0000 1000 5c281d01 5e
+chip tiles 1000 0800 65a3ee71 pacman.5ef
+chip tiles 1800 0800 50c7477d pacman.5hj
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 63efb927 82s129.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacpls 1981 pacman32k 90 none mspacman Ms. Pac-Man Plus
+by hack
+chip program 0000 1000 d16b31b7 boot1
+chip program 1000 1000 0af09d31 mspacatk.2
+chip program 2000 1000 1821ee0b boot3
+chip program 3000 1000 165a9dd8 boot4
+chip program 8000 1000 e6e06954 mspacatk.5
+chip program 9000 1000 3b5db308 mspacatk.6
+chip tiles 0000 1000 5c281d01 5e
+chip tiles 1000 1000 615af909 5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game mspacmanhnc 1986 pacman32k 90 none mspacman Super Ms. Pac-Man (turbo hack, NVC284/NVC285 hardware)
+by hack
+chip program 0000 1000 db164116 6f.bin
+chip program 1000 1000 db164116 6f.bin 2000
+chip program 2000 2000 db164116 6f.bin 6000
+chip program 8000 1000 db164116 6f.bin 1000
+chip program 9000 0800 db164116 6f.bin 3000
+chip tiles 0000 0800 93933d1d 5e.bin
+chip tiles 0800 0800 7409fbec 5h.bin
+chip tiles 1000 0800 22b0188a 5f.bin
+chip tiles 1800 0800 50c7477d 5j.bin
+chip colors 0000 0020 2fc650bd 82s123-cpu.7f
+chip colors 0020 0100 3eb3a8e4 82s129-vid.4a
+chip sound 0000 0100 a9cc86bf 82s129-vid.1m
+chip sound 0100 0100 77245b66 82s129-vid.3m
+
+game mspacmanbg 198? pacman32k 90 none mspacman Ms. Pac-Man ('Made in Greece' bootleg, set 1)
+by bootleg
+chip program 0000 4000 97c64918 9.g5
+chip program 8000 4000 97c64918 9.g5 4000
+chip tiles 0000 0800 f2c5da43 10.e5
+chip tiles 0800 0800 f2c5da43 10.e5 1000
+chip tiles 1000 0800 f2c5da43 10.e5 800
+chip tiles 1800 0800 f2c5da43 10.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanbg2 1997 pacman32k 90 none mspacman Ms. Pac-Man ('Made in Greece' bootleg, set 2)
+by bootleg
+chip program 0000 4000 e11d4132 11-prg.bin
+chip program 8000 4000 e11d4132 11-prg.bin 4000
+chip tiles 0000 0800 8ee4a3b0 13-chr.bin
+chip tiles 0800 0800 8ee4a3b0 13-chr.bin 1000
+chip tiles 1000 0800 8ee4a3b0 13-chr.bin 800
+chip tiles 1800 0800 8ee4a3b0 13-chr.bin 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanbgd 1992 pacman32k 90 none mspacman Miss Pukman ('Made in Greece' Datamat bootleg)
+by bootleg (Datamat)
+chip program 0000 4000 5bcc195e 27256.01
+chip program 8000 4000 5bcc195e 27256.01 4000
+chip tiles 0000 0800 f2c5da43 10.e5
+chip tiles 0800 0800 f2c5da43 10.e5 1000
+chip tiles 1000 0800 f2c5da43 10.e5 800
+chip tiles 1800 0800 f2c5da43 10.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanblt 1992 pacman32k 90 none mspacman Come-Cocos (Ms. Pac-Man) ('Made in Greece' Triunvi bootleg, set 1)
+by bootleg (Triunvi)
+chip program 0000 4000 d9da2917 triunvi.1.bin
+chip program 8000 4000 d9da2917 triunvi.1.bin 4000
+chip tiles 0000 0800 e6446f49 triunvi.2.bin
+chip tiles 0800 0800 e6446f49 triunvi.2.bin 1000
+chip tiles 1000 0800 e6446f49 triunvi.2.bin 800
+chip tiles 1800 0800 e6446f49 triunvi.2.bin 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanblt2 1992 pacman32k 90 none mspacman Come-Cocos (Ms. Pac-Man) ('Made in Greece' Triunvi bootleg, set 2)
+by bootleg (Triunvi)
+chip program 0000 4000 763c2abb 11.bin
+chip program 8000 4000 763c2abb 11.bin 4000
+chip tiles 0000 0800 f2c5da43 13.bin
+chip tiles 0800 0800 f2c5da43 13.bin 1000
+chip tiles 1000 0800 f2c5da43 13.bin 800
+chip tiles 1800 0800 f2c5da43 13.bin 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanblt3 1992 pacman32k 90 none mspacman Come-Cocos (Ms. Pac-Man) ('Made in Greece' Triunvi bootleg, set 3)
+by bootleg (Triunvi)
+chip program 0000 4000 3e2fb093 11.bin
+chip program 8000 4000 3e2fb093 11.bin 4000
+chip tiles 0000 0800 f2c5da43 13.bin
+chip tiles 0800 0800 f2c5da43 13.bin 1000
+chip tiles 1000 0800 f2c5da43 13.bin 800
+chip tiles 1800 0800 f2c5da43 13.bin 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanblt4 1991 pacman32k 90 none mspacman Ms. Pac-Man ('Made in Greece' Triunvi bootleg)
+by bootleg (Triunvi)
+chip program 0000 4000 24edc6b7 11.g5
+chip program 8000 4000 24edc6b7 11.g5 4000
+chip tiles 0000 0800 f2c5da43 rc.e5
+chip tiles 0800 0800 f2c5da43 rc.e5 1000
+chip tiles 1000 0800 f2c5da43 rc.e5 800
+chip tiles 1800 0800 f2c5da43 rc.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanbcc 1991 pacman32k 90 none mspacman Come-Cocos (Ms. Pac-Man) ('Made in Greece' Tecnausa bootleg)
+by bootleg (Tecnausa)
+chip program 0000 4000 220eccae comecocos.bin
+chip program 8000 4000 220eccae comecocos.bin 4000
+chip tiles 0000 0800 f2c5da43 10.e5
+chip tiles 0800 0800 f2c5da43 10.e5 1000
+chip tiles 1000 0800 f2c5da43 10.e5 800
+chip tiles 1800 0800 f2c5da43 10.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanbhe 1991 pacman32k 90 none mspacman Come-Cocos (Ms. Pac-Man) ('Made in Greece' Herle SA bootleg)
+by bootleg (Herle SA)
+chip program 0000 4000 b256540f 11.g5
+chip program 8000 4000 b256540f 11.g5 4000
+chip tiles 0000 0800 8ee4a3b0 13.e5
+chip tiles 0800 0800 8ee4a3b0 13.e5 1000
+chip tiles 1000 0800 8ee4a3b0 13.e5 800
+chip tiles 1800 0800 8ee4a3b0 13.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+controls mspacman
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+
+game mspacmanbgc 1992 pacman32k 90 none mspacman Ms. Pac-Man ('Made in Greece' Enavi bootleg)
+by bootleg (Enavi)
+chip program 0000 4000 a846bd10 9cl.g5
+chip program 8000 4000 a846bd10 9cl.g5 4000
+chip tiles 0000 0800 f2c5da43 10.e5
+chip tiles 0800 0800 f2c5da43 10.e5 1000
+chip tiles 1000 0800 f2c5da43 10.e5 800
+chip tiles 1800 0800 f2c5da43 10.e5 1800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s129-1.a9
+chip sound 0100 0100 77245b66 82s129-2.c9
+
+game mspacmanbpl 1993 pacman32k 90 none mspacman Ms. Pac-Man (Playmark bootleg)
+by bootleg (Playmark)
+chip program 0000 4000 31e24ca4 playmark.ic12 8000
+chip program 4000 4000 31e24ca4 playmark.ic12 4000
+chip program 8000 4000 31e24ca4 playmark.ic12 c000
+chip tiles 0000 0800 3944ea2d playmark.ic13 c000
+chip tiles 0800 0800 3944ea2d playmark.ic13 d000
+chip tiles 1000 0800 3944ea2d playmark.ic13 c800
+chip tiles 1800 0800 3944ea2d playmark.ic13 d800
+chip colors 0000 0020 3545e7e9 82s123.h7
+chip colors 0020 0100 3eb3a8e4 82s129-3.d1
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls pacmansp
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 service
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+switch 0 10 10 Rack Test (Cheat)
+is 10 Off
+is 00 On
+switch 1 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard (Invalid)
+
+game pacmansp 198? pacman 90 none pacmansp Puck Man (Spanish, 'Made in Greece' bootleg)
+by bootleg (Video Game SA)
+chip program 0000 4000 f2404b4d 1.bin
+chip program 8000 4000 f2404b4d 1.bin 4000
+chip tiles 0000 0800 7a75b696 2.bin
+chip tiles 0800 0800 7a75b696 2.bin 1000
+chip tiles 1000 0800 7a75b696 2.bin 800
+chip tiles 1800 0800 7a75b696 2.bin 1800
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls eyes
+idle 0 ff
+idle 1 ff
+idle 2 fb
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 80 coin2
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 10 button1
+hold 1 20 start1
+hold 1 40 start2
+hold 1 80 button1-2
+switch 0 10 10 Test
+is 10 Off
+is 00 On
+switch 2 03 03 Coinage
+is 01 2 coins a game
+is 03 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 0c 2
+is 08 3
+is 04 4
+is 00 5
+switch 2 30 30 Extra life at
+is 30 50000
+is 20 75000
+is 10 100000
+is 00 125000
+switch 2 40 40 Cabinet
+is 40 Upright
+is 00 Cocktail
+
+game eyes 1982 pacman 90 eyes eyes Eyes (US, set 1)
+by Techstar (Rock-Ola license)
+chip program 0000 1000 3b09ac89 d7
+chip program 1000 1000 97096855 e7
+chip program 2000 1000 731e294e f7
+chip program 3000 1000 22f7a719 h7
+chip tiles 0000 1000 d6af0030 d5
+chip tiles 1000 1000 a42b5201 e5
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 d8d78829 82s129.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game eyes2 1982 pacman 90 eyes eyes Eyes (US, set 2)
+by Techstar (Rock-Ola license)
+chip program 0000 1000 2cda7185 g38201.7d
+chip program 1000 1000 b9fe4f59 g38202.7e
+chip program 2000 1000 d618ba66 g38203.7f
+chip program 3000 1000 cf038276 g38204.7h
+chip tiles 0000 1000 03b1b4c7 g38205.5d
+chip tiles 1000 1000 a42b5201 g38206.5e
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 d8d78829 82s129.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game eyesb 1982 pacman 90 eyes eyes Eyes (bootleg, set 1)
+by bootleg
+chip program 0000 0800 339d279a 1.bin
+chip program 0800 0800 1b68a61d 5.bin
+chip program 1000 0800 d4f9aaf8 2.bin
+chip program 1800 0800 6b41bb80 6.bin
+chip program 2000 0800 748e0e48 3.bin
+chip program 2800 0800 7b7f4a74 7.bin
+chip program 3000 0800 367a3884 4.bin
+chip program 3800 0800 2baaadae 8.bin
+chip tiles 0000 0800 342c0653 9.bin
+chip tiles 0800 0800 99af4b30 12.bin
+chip tiles 1000 0800 b247b82c 10.bin
+chip tiles 1800 0800 aaa7a537 11.bin
+chip colors 0000 0020 2c3cc909 7051.bin
+chip colors 0020 0100 d8d78829 7051-3.bin
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 7051-2.bin
+
+game eyeszac 1982 pacman 90 eyes eyes Eyes (Italy)
+by Techstar (Zaccaria license)
+chip program 0000 1000 e555b265 1.7e
+chip program 1000 1000 d6d73eb5 2.7f
+chip program 2000 1000 604c940c 3.7h
+chip program 3000 1000 acc9cd8b 4.7i
+chip tiles 0000 1000 d6af0030 5.5d
+chip tiles 1000 1000 a42b5201 6.5f
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 d8d78829 82s129.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game eyeszacb 1982 pacman 90 none eyes Eyes (bootleg, set 2, decrypted)
+by bootleg
+chip program 0000 0800 a4a9d7a0 zacb_1.bin
+chip program 0800 0800 c32b3f73 zacb_5.bin
+chip program 1000 0800 195b9473 zacb_2.bin
+chip program 1800 0800 292886cb zacb_6.bin
+chip program 2000 0800 ff94b015 zacb_3.bin
+chip program 2800 0800 9271c58c zacb_7.bin
+chip program 3000 0800 965cf32b zacb_4.bin
+chip program 3800 0800 c254e92e zacb_8.bin
+chip tiles 0000 0800 59dce22e x.bin
+chip tiles 0800 0800 aaa7a537 c.bin
+chip tiles 1000 0800 1969792b b.bin
+chip tiles 1800 0800 99af4b30 p.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 d8d78829 82s129.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls mrtnt
+idle 0 ff
+idle 1 ff
+idle 2 fb
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 80 coin2
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 10 button1
+hold 1 20 start1
+hold 1 40 start2
+hold 1 80 button1-2
+switch 0 10 10 Test
+is 10 Off
+is 00 On
+switch 2 03 03 Coinage
+is 01 2 coins a game
+is 03 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 0c 2
+is 08 3
+is 04 4
+is 00 5
+switch 2 30 30 Extra life at
+is 30 75000
+is 20 100000
+is 10 125000
+is 00 150000
+switch 2 40 40 Cabinet
+is 40 Upright
+is 00 Cocktail
+
+game mrtnt 1983 pacman 90 eyes mrtnt Mr. TNT
+by Techstar (Telko license)
+chip program 0000 1000 0e836586 tnt.1
+chip program 1000 1000 779c4c5b tnt.2
+chip program 2000 1000 ad6fc688 tnt.3
+chip program 3000 1000 d77557b3 tnt.4
+chip tiles 0000 1000 3038cc0e tnt.5
+chip tiles 1000 1000 97634d8b tnt.6
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game gorkans 1983 pacman 90 none mrtnt Gorkans
+by Techstar
+chip program 0000 0800 55100b18 gorkans8.rom
+chip program 0800 0800 b5c604bf gorkans4.rom
+chip program 1000 0800 b8c6def4 gorkans7.rom
+chip program 1800 0800 4602c840 gorkans3.rom
+chip program 2000 0800 21412a62 gorkans6.rom
+chip program 2800 0800 a013310b gorkans2.rom
+chip program 3000 0800 122969b2 gorkans5.rom
+chip program 3800 0800 f2524b11 gorkans1.rom
+chip tiles 0000 0800 39cd0dbc gorkgfx4.rom
+chip tiles 0800 0800 33d52535 gorkgfx2.rom
+chip tiles 1000 0800 4b6b7970 gorkgfx3.rom
+chip tiles 1800 0800 ed70bb3c gorkgfx1.rom
+chip colors 0000 0020 2fc650bd gorkprom.4
+chip colors 0020 0100 3eb3a8e4 gorkprom.1
+chip sound 0000 0100 a9cc86bf gorkprom.3
+chip sound 0100 0100 77245b66 gorkprom.2
+
+controls lizwiz
+idle 0 ff
+idle 1 ff
+idle 2 fb
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 80 coin2
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 10 button1
+hold 1 20 start1
+hold 1 40 start2
+hold 1 80 button1-2
+switch 0 10 10 Test
+is 10 Off
+is 00 On
+switch 2 03 03 Coinage
+is 01 2 coins a game
+is 03 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 0c 2
+is 08 3
+is 04 4
+is 00 5
+switch 2 30 30 Extra life at
+is 30 75000
+is 20 100000
+is 10 125000
+is 00 150000
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+
+game lizwiz 1985 pacman32k 90 none lizwiz Lizard Wizard
+by Techstar (Sunn license)
+chip program 0000 1000 32bc1990 6e.cpu
+chip program 1000 1000 ef24b414 6f.cpu
+chip program 2000 1000 30bed83d 6h.cpu
+chip program 3000 1000 dd09baeb 6j.cpu
+chip program 8000 1000 f6dea3a6 wiza
+chip program 9000 1000 f27fb5a8 wizb
+chip tiles 0000 1000 45059e73 5e.cpu
+chip tiles 1000 1000 d2469717 5f.cpu
+chip colors 0000 0020 7549a947 7f.cpu
+chip colors 0020 0100 5fdca536 4a.cpu
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+game eggor 1983 pacman 90 eyes mrtnt Eggor
+by Telko
+chip program 0000 0800 818ed154 1.bin
+chip program 0800 0800 a4b21d93 5.bin
+chip program 1000 0800 5d7a23ed 2.bin
+chip program 1800 0800 e9dbca8d 6.bin
+chip program 2000 0800 4318ab85 3.bin
+chip program 2800 0800 03214d7f 7.bin
+chip program 3000 0800 dc805be4 4.bin
+chip program 3800 0800 f9ae204b 8.bin
+chip tiles 0000 0800 96ad8626 9.bin
+chip tiles 0800 0800 cc324017 11.bin
+chip tiles 1000 0800 7c97f513 10.bin
+chip tiles 1800 0800 2e930602 12.bin
+chip colors 0000 0020 2fc650bd 82s123.7f
+chip colors 0020 0100 3eb3a8e4 82s126.4a
+chip sound 0000 0100 a9cc86bf 82s126.1m
+chip sound 0100 0100 77245b66 82s126.3m
+
+controls theglobp
+idle 0 ff
+idle 1 ff
+idle 2 df
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 20 coin1
+hold 0 80 button2-2
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 10 button1-2
+hold 1 20 button1
+hold 1 40 button2
+switch 0 10 10 Test
+is 10 Off
+is 00 On
+switch 1 80 80 Cabinet
+is 80 Upright
+is 00 Cocktail
+switch 2 03 03 Lives
+is 03 3
+is 02 4
+is 01 5
+is 00 6
+switch 2 1c 1c Difficulty
+is 1c Easiest
+is 18 Very Easy
+is 14 Easy
+is 10 Normal
+is 0c Difficult
+is 08 Very Difficult
+is 04 Very Hard
+is 00 Hardest
+switch 2 20 00 Demo sounds
+is 20 Off
+is 00 On
+
+game theglobme 1983 pacman32k 90 none theglobp The Glob (Pac-Man hardware, Magic Electronics)
+by Epos Corporation (Magic Electronics Inc. license)
+chip program 0000 4000 57252220 globo_1-8_a.6e
+chip tiles 0000 0800 36408c76 globo-10_b.5e
+chip tiles 0800 0800 b8ba069c globo-12_b.5h
+chip tiles 1000 0800 890b8ebf globo-11_b.5f
+chip tiles 1800 0800 7c4456a4 globo-13_b.5j
+chip colors 0000 0020 1f617527 n82s123an_a.7f
+chip colors 0020 0100 28faa769 n82s129n_b.4a
+chip sound 0000 0100 a9cc86bf 63s141_b.1m
+chip sound 0100 0100 77245b66 63s141_b.3m
+
+game sprglbpg 1984 pacman 90 none theglobp Super Glob (Pac-Man hardware, German bootleg)
+by bootleg (Software Labor)
+chip program 0000 1000 a2df2073 ic8.1
+chip program 1000 1000 3d2c22d9 ic7.2
+chip program 2000 1000 a252047f ic15.3
+chip program 3000 1000 7efa81f1 ic14.4
+chip tiles 0000 2000 e54f484d ic92.5
+chip colors 0000 0020 1f617527 ic78.prm
+chip colors 0020 0100 28faa769 ic88.prm
+chip sound 0000 0100 c29dea27 ic51.prm
+chip sound 0100 0100 77245b66 ic70.prm
+
+controls galaxian
+idle 0 00
+idle 1 00
+idle 2 04
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 03 00 Extra life at
+is 00 7000
+is 01 10000
+is 02 12000
+is 03 20000
+switch 2 04 04 Lives
+is 00 2
+is 04 3
+
+game galaxian 1979 galaxian 90 none galaxian Galaxian (Namco set 1)
+by Namco
+chip program 0000 0800 745e2d61 galmidw.u
+chip program 0800 0800 9c999a40 galmidw.v
+chip program 1000 0800 b5894925 galmidw.w
+chip program 1800 0800 6b3ca10b galmidw.y
+chip program 2000 0800 1b933207 7l
+chip tiles 0000 0800 39fb43a4 1h.bin
+chip tiles 0800 0800 7e3f56a2 1k.bin
+chip tiles2 0000 0800 39fb43a4 1h.bin
+chip tiles2 0800 0800 7e3f56a2 1k.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls superg
+idle 0 00
+idle 1 00
+idle 2 01
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 03 01 Extra life at
+is 00 None
+is 01 4000
+is 02 5000
+is 03 7000
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+
+game galaxiana 1979 galaxian 90 none superg Galaxian (Namco set 2)
+by Namco
+chip program 0000 1000 4335b1de 7f.bin
+chip program 1000 1000 4e6f66a1 7j.bin
+chip program 2000 0800 5341d75a 7l.bin
+chip tiles 0000 0800 39fb43a4 1h.bin
+chip tiles 0800 0800 7e3f56a2 1k.bin
+chip tiles2 0000 0800 39fb43a4 1h.bin
+chip tiles2 0800 0800 7e3f56a2 1k.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxianm 1979 galaxian 90 none galaxian Galaxian (Midway set 1)
+by Namco (Midway license)
+chip program 0000 0800 745e2d61 galmidw.u
+chip program 0800 0800 9c999a40 galmidw.v
+chip program 1000 0800 b5894925 galmidw.w
+chip program 1800 0800 6b3ca10b galmidw.y
+chip program 2000 0800 cb24f797 galmidw.z
+chip tiles 0000 0800 84decf98 galaxian.j1
+chip tiles 0800 0800 c31ada9e galaxian.l1
+chip tiles2 0000 0800 84decf98 galaxian.j1
+chip tiles2 0800 0800 c31ada9e galaxian.l1
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls galaxianmo
+idle 0 00
+idle 1 00
+idle 2 04
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 04 04 Lives
+is 00 2
+is 04 3
+switch 2 03 00 Extra life at
+is 00 None
+is 01 3000
+is 02 4000
+is 03 5000
+
+game galaxianmo 1979 galaxian 90 none galaxianmo Galaxian (Midway set 2)
+by Namco (Midway license)
+chip program 0000 0800 fac42d34 galaxian.u
+chip program 0800 0800 f58283e3 galaxian.v
+chip program 1000 0800 4c7031c0 galaxian.w
+chip program 1800 0800 96a7ac94 galaxian.y
+chip program 2000 0800 5341d75a 7l.bin
+chip tiles 0000 0800 84decf98 galaxian.j1
+chip tiles 0800 0800 c31ada9e galaxian.l1
+chip tiles2 0000 0800 84decf98 galaxian.j1
+chip tiles2 0800 0800 c31ada9e galaxian.l1
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxiant 1979 galaxian 90 none superg Galaxian (Taito)
+by Namco (Taito license)
+chip program 0000 0800 e8f3aa67 gl-03.8g
+chip program 0800 0800 f58283e3 gl-04.8f
+chip program 1000 0800 4c7031c0 gl-05.8e
+chip program 1800 0800 097d92a2 gl-06.8d
+chip program 2000 0800 5341d75a gl-07.8c
+chip tiles 0000 0800 d14f7510 gl-02.1k
+chip tiles 0800 0800 968b6016 gl-01.1j
+chip tiles2 0000 0800 d14f7510 gl-02.1k
+chip tiles2 0800 0800 968b6016 gl-01.1j
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxiani 1979 galaxian 90 none superg Galaxian (Irem)
+by Namco (Irem license)
+chip program 0000 0800 e8f3aa67 cp-1.8g
+chip program 0800 0800 f58283e3 cp-2.8f
+chip program 1000 0800 4c7031c0 cp-3.8e
+chip program 1800 0800 097d92a2 cp-4.8d
+chip program 2000 0800 5341d75a cp-5.8c
+chip tiles 0000 0800 287159b7 cp-7.1k
+chip tiles 0800 0800 6fb54cb1 cp-6.1j
+chip tiles2 0000 0800 287159b7 cp-7.1k
+chip tiles2 0800 0800 6fb54cb1 cp-6.1j
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game superg 1979 galaxian 90 none superg Super Galaxians (hack of 'Galaxian (Namco set 2)')
+by hack
+chip program 0000 1000 4335b1de 7f.bin
+chip program 1000 0800 ddeabdae superg.w
+chip program 1800 0800 9463f753 superg.y
+chip program 2000 0800 e6312e35 superg.z
+chip tiles 0000 0800 84decf98 galmidw.1j
+chip tiles 0800 0800 c31ada9e galmidw.1k
+chip tiles2 0000 0800 84decf98 galmidw.1j
+chip tiles2 0800 0800 c31ada9e galmidw.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game supergs 1979 galaxian 90 none superg Super Galaxians (Silver Systems)
+by hack
+chip program 0000 1000 4335b1de 7f.bin
+chip program 1000 0800 ddeabdae superg.w
+chip program 1800 0800 9463f753 superg.y
+chip program 2000 0800 95e9005c supergs.z
+chip tiles 0000 0800 84decf98 galmidw.1j
+chip tiles 0800 0800 c31ada9e galmidw.1k
+chip tiles2 0000 0800 84decf98 galmidw.1j
+chip tiles2 0800 0800 c31ada9e galmidw.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game fntspcian 1979 galaxian 90 none superg Fantastic Spacians (hack of 'Super Galaxians')
+by hack (Hoei)
+chip program 0000 0800 e8f3aa67 fs-3_7d.bin
+chip program 0800 0800 f58283e3 fs-4_7e.bin
+chip program 1000 0800 ddeabdae fs-5_7j.bin
+chip program 1800 0800 9463f753 fs-6_7n.bin
+chip program 2000 0800 6a8715fd fs-7_7p.bin
+chip tiles 0000 0800 977e37cf fs-1_1k.bin
+chip tiles 0800 0800 d0ba22c9 fs-2_1h.bin
+chip tiles2 0000 0800 977e37cf fs-1_1k.bin
+chip tiles2 0800 0800 d0ba22c9 fs-2_1h.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galturbo 1979 galaxian 90 none superg Galaxian Turbo (hack of 'Super Galaxians')
+by hack
+chip program 0000 0800 e8f3aa67 galturbo.u
+chip program 0800 0800 bc16064e galx.v
+chip program 1000 0800 ddeabdae superg.w
+chip program 1800 0800 a44f450f galturbo.y
+chip program 2000 0800 3247f3d4 galturbo.z
+chip tiles 0000 0800 a713fd1a galturbo.1h
+chip tiles 0800 0800 28511790 galturbo.1k
+chip tiles2 0000 0800 a713fd1a galturbo.1h
+chip tiles2 0800 0800 28511790 galturbo.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galap1 1979 galaxian 90 none superg Space Invaders Galactica (hack of 'Galaxian (Namco set 2)')
+by hack
+chip program 0000 1000 4335b1de 7f.bin
+chip program 1000 0800 4c7031c0 galaxian.w
+chip program 1800 0800 e71e1d9e galx_1_4.rom
+chip program 2000 0800 6e65a3b2 galx_1_5.rom
+chip tiles 0000 0800 84decf98 galmidw.1j
+chip tiles 0800 0800 c31ada9e galmidw.1k
+chip tiles2 0000 0800 84decf98 galmidw.1j
+chip tiles2 0800 0800 c31ada9e galmidw.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galap2 1979 galaxian 90 none superg GX Part 2 (hack of Galaxian)
+by hack (International Scientific)
+chip program 0000 0800 acfde501 p2-1.1
+chip program 0800 0800 65cf3c77 p2-2.2
+chip program 1000 0800 9eef9ae6 p2-3.3
+chip program 1800 0800 56a5ddd1 p2-4.4
+chip program 2000 0800 f4bc7262 p2-5.5
+chip tiles 0000 0800 3dcdb3d2 galii.1j
+chip tiles 0800 0800 25789c21 galii.1k
+chip tiles2 0000 0800 3dcdb3d2 galii.1j
+chip tiles2 0800 0800 25789c21 galii.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galap4 1979 galaxian 90 none superg Galaxian Part 4 (hack)
+by hack (G.G.I)
+chip program 0000 0800 acfde501 galnamco.u
+chip program 0800 0800 65cf3c77 galnamco.v
+chip program 1000 0800 9eef9ae6 galnamco.w
+chip program 1800 0800 56a5ddd1 galnamco.y
+chip program 2000 0800 f4bc7262 galnamco.z
+chip tiles 0000 0800 d5e88ab4 galx_4c1.rom
+chip tiles 0800 0800 a57b83e4 galx_4c2.rom
+chip tiles2 0000 0800 d5e88ab4 galx_4c1.rom
+chip tiles2 0800 0800 a57b83e4 galx_4c2.rom
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls zerotime
+idle 0 00
+idle 1 40
+idle 2 03
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 40 Coinage
+is 40 A 1C/1C 2C/2C B 1C/2C
+is c0 A 1C/1C 2C/3C B 1C/3C
+is 00 A 1C/2C 2C/4C B 1C/4C
+is 80 A 1C/2C 2C/5C B 1C/5C
+switch 2 03 03 Extra life at
+is 03 6000
+is 02 7000
+is 01 9000
+is 00 None
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+switch 2 08 00 Difficulty
+is 00 Easy
+is 08 Hard
+
+game zerotime 1979 galaxian 90 none zerotime Zero Time (Petaco S.A.)
+by bootleg? (Petaco S.A.)
+chip program 0000 0800 90a2bc61 zt-p01c.016
+chip program 0800 0800 a433067e zt-2.016
+chip program 1000 0800 aaf038d4 zt-3.016
+chip program 1800 0800 786d690a zt-4.016
+chip program 2000 0800 af9260d7 zt-5.016
+chip tiles 0000 0800 1b13ca05 ztc-2.016
+chip tiles 0800 0800 5cd7df03 ztc-1.016
+chip tiles2 0000 0800 1b13ca05 ztc-2.016
+chip tiles2 0800 0800 5cd7df03 ztc-1.016
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaktron 1979 galaxian 90 none zerotime Galaktron (Petaco S.A.)
+by bootleg (Petaco S.A.)
+chip program 0000 0800 ac64aabe galaktron_g1.bin
+chip program 0800 0800 a433067e galaktron_g2.bin
+chip program 1000 0800 aaf038d4 galaktron_g3.bin
+chip program 1800 0800 786d690a galaktron_g4.bin
+chip program 2000 0800 9c1821bb galaktron_g5.bin
+chip tiles 0000 0800 1b13ca05 galaktron_c2.bin
+chip tiles 0800 0800 5cd7df03 galaktron_c1.bin
+chip tiles2 0000 0800 1b13ca05 galaktron_c2.bin
+chip tiles2 0800 0800 5cd7df03 galaktron_c1.bin
+chip colors 0000 0020 6a0c7d87 galaktron_pr.bin
+
+game galaktrons3 1979 galaxian 90 none zerotime Galaktron (Sede 3)
+by bootleg (Sede 3)
+chip program 0000 0400 7fa16c70 1b.1b
+chip program 0400 0400 afec8adb 2b.2b
+chip program 0800 0400 770988b5 3b.3b
+chip program 0c00 0400 de7e7770 4b.4b
+chip program 1000 0400 8718391e 5b.5b
+chip program 1400 0400 9175882b 6b.6b
+chip program 1800 0400 6a57f9e8 7a.7a
+chip program 1c00 0400 8eeb4c6f 8a.8a
+chip program 2000 0400 7bd2befa 9a.9a
+chip program 2400 0400 05bf58ed 10a.10a
+chip tiles 0000 0800 833e112c 7.7a
+chip tiles 0800 0800 eca21395 9.9a
+chip tiles2 0000 0800 833e112c 7.7a
+chip tiles2 0800 0800 eca21395 9.9a
+chip colors 0000 0020 24652bc4 ims5610.bin
+
+game galkamika 1979 galaxian 90 none zerotime Kamikaze (Electrogame, Spanish bootleg of Galaxian)
+by bootleg (Electrogame)
+chip program 0000 0800 51ba70ac 3.bin
+chip program 0800 0800 a433067e 2.bin
+chip program 1000 0800 aaf038d4 1.bin
+chip program 1800 0800 786d690a 4.bin
+chip program 2000 0800 b1a8dfea 5.bin
+chip tiles 0000 0800 5f1b4996 hj.bin
+chip tiles 0800 0800 5cd7df03 kl.bin
+chip tiles2 0000 0800 5f1b4996 hj.bin
+chip tiles2 0800 0800 5cd7df03 kl.bin
+chip colors 0000 0020 b549ad5a m866l_im5610.6l
+
+game zerotimed 1979 galaxian 90 none zerotime Zero Time (Datamat)
+by bootleg (Datamat)
+chip program 0000 4000 be60834b zerotime_datamat.bin
+chip tiles 0000 0800 1b13ca05 ztc-2.016
+chip tiles 0800 0800 5cd7df03 ztc-1.016
+chip tiles2 0000 0800 1b13ca05 ztc-2.016
+chip tiles2 0800 0800 5cd7df03 ztc-1.016
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game zerotimemc 1979 galaxian 90 none zerotime Zero Time (Marti Colls)
+by bootleg (Marti Colls)
+chip program 0000 0800 ac64aabe 4_7k.bin
+chip program 0800 0800 a433067e 5_7j.bin
+chip program 1000 0800 7c86fc8a 6_7h.bin
+chip program 1800 0800 786d690a 7_7f.bin
+chip program 2000 0800 af9260d7 3_7l.bin
+chip tiles 0000 0800 bc7d0985 2_1hj.bin
+chip tiles 0800 0800 c48b88d0 1_1kl.bin
+chip tiles2 0000 0800 bc7d0985 2_1hj.bin
+chip tiles2 0800 0800 c48b88d0 1_1kl.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game zerotimea 1979 galaxian 90 none zerotime Zero Time (Spanish bootleg, set 1)
+by bootleg
+chip program 0000 0800 ac64aabe 1.bin
+chip program 0800 0800 a433067e 2.bin
+chip program 1000 0800 aaf038d4 3.bin
+chip program 1800 0800 786d690a 4.bin
+chip program 2000 0800 af9260d7 5.bin
+chip tiles 0000 0800 84decf98 hj.bin
+chip tiles 0800 0800 18df5c90 kl.bin
+chip tiles2 0000 0800 84decf98 hj.bin
+chip tiles2 0800 0800 18df5c90 kl.bin
+chip colors 0000 0020 c3ac9467 82s123.bin
+
+game zerotimeb 1979 galaxian 90 none zerotime Zero Time (Spanish bootleg, set 2)
+by bootleg
+chip program 0000 0800 90a2bc61 p01-6b52-2716.bin
+chip program 0800 0800 a433067e p02-f499-2716.bin
+chip program 1000 0800 aaf038d4 p03a-eh61-2716.bin
+chip program 1800 0800 786d690a p04-17c7-2716.bin
+chip program 2000 0800 af9260d7 p05-07fe-2716.bin
+chip tiles 0000 0800 39546539 7-2716.bin
+chip tiles 0800 0800 d10337c3 6-2716.bin
+chip tiles2 0000 0800 39546539 7-2716.bin
+chip tiles2 0800 0800 d10337c3 6-2716.bin
+chip colors 0000 0020 c3ac9467 mb7051.6l
+
+game galaxcirsa 1979 galaxian 90 none zerotime Galaxian (Cirsa Spanish bootleg)
+by bootleg (Cirsa)
+chip program 0000 0800 ac64aabe cirsagal.1
+chip program 0800 0800 a433067e cirsagal.2
+chip program 1000 0800 7c86fc8a cirsagal.3
+chip program 1800 0800 786d690a cirsagal.4
+chip program 2000 0800 863a688f cirsagal.5
+chip tiles 0000 0800 6babd14e cirsagal.h
+chip tiles 0800 0800 0997e81b cirsagal.i
+chip tiles2 0000 0800 6babd14e cirsagal.h
+chip tiles2 0800 0800 0997e81b cirsagal.i
+chip colors 0000 0020 c3ac9467 6113_1.bin
+
+controls swarm
+idle 0 00
+idle 1 00
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 03 00 Extra life at
+is 01 10000
+is 02 20000
+is 03 40000
+is 00 None
+switch 2 04 00 Lives
+is 00 3
+is 04 4
+switch 2 08 00 Difficulty
+is 00 Easy
+is 08 Hard
+
+game starfght 1979 galaxian 90 none swarm Star Fighter
+by bootleg (Jeutel)
+chip program 0000 0400 c6ab558b ja.1
+chip program 0400 0400 34b99fed jb.2
+chip program 0800 0400 30e28016 jc.3
+chip program 0c00 0400 de7e7770 jd.4
+chip program 1000 0400 a916c919 je.5
+chip program 1400 0400 9175882b jf.6
+chip program 1800 0400 707c0f02 jg.7
+chip program 1c00 0400 5dd26461 jh.8
+chip program 2000 0400 6651fe93 ji.9
+chip program 2400 0400 12c721b9 jj.10
+chip tiles 0000 0800 977e37cf k1.7a
+chip tiles 0800 0800 15e387ce k2.9a
+chip tiles2 0000 0800 977e37cf k1.7a
+chip tiles2 0800 0800 15e387ce k2.9a
+chip colors 0000 0020 24652bc4 mmi6331.7f
+
+game galaxbsf 1979 galaxian 90 none galaxian Galaxian (bootleg, set 1)
+by bootleg
+chip program 0000 0400 cc37b774 1.bn
+chip program 0400 0400 c6d21f03 2.bn
+chip program 0800 0400 30e28016 3.bn
+chip program 0c00 0400 de7e7770 4.bn
+chip program 1000 0400 a916c919 5.bn
+chip program 1400 0400 9175882b 6.bn
+chip program 1800 0400 1237b9da 7.bn
+chip program 1c00 0400 78c53607 8.bn
+chip program 2000 0400 901894cc 9.bn
+chip program 2400 0400 5876f695 10.bn
+chip tiles 0000 0800 39fb43a4 11.bn
+chip tiles 0800 0800 7e3f56a2 12.bn
+chip tiles2 0000 0800 39fb43a4 11.bn
+chip tiles2 0800 0800 7e3f56a2 12.bn
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls galaxianbl
+idle 0 00
+idle 1 00
+idle 2 04
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 04 04 Lives
+is 00 2
+is 04 3
+switch 2 03 00 Extra life at
+is 00 None
+is 01 10000
+is 02 20000
+is 03 30000
+
+game galaxianbl 1979 galaxian 90 none galaxianbl Galaxian (bootleg, set 2)
+by bootleg
+chip program 0000 0400 7c44510c gal00eg.ic4
+chip program 0400 0400 2a426500 gal01eg.ic5
+chip program 0800 0400 30e28016 gal02.ic6
+chip program 0c00 0400 de7e7770 gal03.ic7
+chip program 1000 0400 a916c919 gal04.ic8
+chip program 1400 0400 9175882b gal05.ic9
+chip program 1800 0400 1237b9da gal06.ic10
+chip program 1c00 0400 16144658 gal07eg.ic11
+chip program 2000 0400 901894cc gal08.ic12
+chip program 2400 0400 5876f695 gal09.ic13
+chip tiles 0000 0800 39fb43a4 galaxian.1h
+chip tiles 0800 0800 7e3f56a2 galaxian.1k
+chip tiles2 0000 0800 39fb43a4 galaxian.1h
+chip tiles2 0800 0800 7e3f56a2 galaxian.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxbsf2 1979 galaxian 90 none galaxian Galaxian (bootleg, set 3)
+by bootleg
+chip program 0000 0400 7c44510c gal00eg.ic41
+chip program 0400 0400 2a426500 gal01eg.ic5
+chip program 0800 0400 30e28016 gal02.ic6
+chip program 0c00 0400 de7e7770 gal03.ic7
+chip program 1000 0400 a916c919 gal04.ic8
+chip program 1400 0400 9175882b gal05.ic9
+chip program 1800 0400 1237b9da gal06.ic10
+chip program 1c00 0400 16144658 gal07eg.ic11
+chip program 2000 0400 901894cc gal08.ic12
+chip program 2400 0400 5876f695 gal09.ic13
+chip tiles 0000 0800 39fb43a4 galaxian.1h
+chip tiles 0800 0800 7e3f56a2 galaxian.1k
+chip tiles2 0000 0800 39fb43a4 galaxian.1h
+chip tiles2 0800 0800 7e3f56a2 galaxian.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxiamv 1979 galaxian 90 none galaxian Diviertate Galaxia (Multivideo, Spanish bootleg of Galaxian)
+by bootleg (Multivideo)
+chip program 0000 0400 7fa16c70 1-2708.bin
+chip program 0400 0400 afec8adb 2-2708.bin
+chip program 0800 0400 770988b5 3-2708.bin
+chip program 0c00 0400 de7e7770 4-2708.bin
+chip program 1000 0400 a916c919 5-2708.bin
+chip program 1400 0400 9175882b 6-2708.bin
+chip program 1800 0400 6a57f9e8 7-2708.bin
+chip program 1c00 0400 8eeb4c6f 8-2708.bin
+chip program 2000 0400 de598114 9-2708.bin
+chip program 2400 0400 9ec63321 10-2708.bin
+chip tiles 0000 0800 977e37cf 11-tms2516.bin
+chip tiles 0800 0800 d0ba22c9 12-tms2516.bin
+chip tiles2 0000 0800 977e37cf 11-tms2516.bin
+chip tiles2 0800 0800 d0ba22c9 12-tms2516.bin
+chip colors 0000 0020 24652bc4 mmi6331.bin
+
+game galaxianbl2 1979 galaxian 90 none galaxianbl Galaxian (bootleg, set 4)
+by bootleg
+chip program 0000 0800 d09b9f1a h7.7h
+chip program 0800 0800 f58283e3 j7.7j
+chip program 1000 0800 4c7031c0 k7.7k
+chip program 1800 0800 9471cdd3 l7.7l
+chip program 2000 0800 5766c95b m7.7m
+chip tiles 0000 0800 977e37cf kl1.1kl
+chip tiles 0800 0800 d0ba22c9 hj1.1hj
+chip tiles2 0000 0800 977e37cf kl1.1kl
+chip tiles2 0800 0800 d0ba22c9 hj1.1hj
+chip colors 0000 0020 c3ac9467 6331-1j.6l
+
+game galaxianbl3 1979 galaxian 90 none zerotime Galaxian (Spanish bootleg)
+by bootleg
+chip program 0000 0800 ac64aabe 1r.bin
+chip program 0800 0800 a433067e 2r.bin
+chip program 1000 0800 aaf038d4 3r.bin
+chip program 1800 0800 89b76ca0 4r.bin
+chip program 2000 0800 863a688f 5r.bin
+chip tiles 0000 0800 977e37cf 1kl.bin
+chip tiles 0800 0800 d0ba22c9 2hj.bin
+chip tiles2 0000 0800 977e37cf 1kl.bin
+chip tiles2 0800 0800 d0ba22c9 2hj.bin
+chip colors 0000 0020 4a3c88a5 im8610.6l
+
+game galaxianoly 1979 galaxian 90 none galaxianbl Galaxian (Olympia bootleg)
+by bootleg (Olympia)
+chip program 0000 0400 164b5c73 20.bin
+chip program 0400 0400 cad1e702 21.bin
+chip program 0800 0400 30e28016 22.bin
+chip program 0c00 0400 de7e7770 23.bin
+chip program 1000 0400 a916c919 24.bin
+chip program 1400 0400 9175882b 25.bin
+chip program 1800 0400 5af35f13 26.bin
+chip program 1c00 0400 47f0d18a 27.bin
+chip program 2000 0400 44b93d2e 28.bin
+chip program 2400 0400 ad127c30 29.bin
+chip tiles 0000 0800 724a2044 1h.bin
+chip tiles 0800 0800 656000a7 1k.bin
+chip tiles2 0000 0800 724a2044 1h.bin
+chip tiles2 0800 0800 656000a7 1k.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls galaxrf
+idle 0 00
+idle 1 00
+idle 2 01
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 03 01 Bonus Life / Enemy Bullet Speed
+is 00 None, Slow
+is 01 12000, Medium
+is 02 20000, Fast
+is 03 30000, Fastest
+switch 2 04 00 Lives
+is 00 2
+is 04 3
+switch 2 08 00 Player Bullet Speed
+is 00 Slow
+is 08 Fast
+
+game galaxianem 1980 galaxian 90 none galaxrf Galaxian (Electromar Spanish bootleg)
+by bootleg (Electromar)
+chip program 0000 0800 3d5d9bae fg1.bin
+chip program 0800 0800 a433067e fg2.bin
+chip program 1000 0800 7c86fc8a fg3.bin
+chip program 1800 0800 d74bdd2a fg4.bin
+chip program 2000 0800 f93fdd30 fg5.bin
+chip tiles 0000 0800 5f1b4996 hj.bin
+chip tiles 0800 0800 18df5c90 kl.bin
+chip tiles2 0000 0800 5f1b4996 hj.bin
+chip tiles2 0800 0800 18df5c90 kl.bin
+chip colors 0000 0020 4e3caeab im5610.bin
+
+game galaxrf 1980 galaxian 90 none galaxrf Galaxian (Recreativos Franco S.A. Spanish bootleg)
+by bootleg (Recreativos Franco S.A.)
+chip program 0000 0800 3d5d9bae princip1.u
+chip program 0800 0800 a433067e princip2.v
+chip program 1000 0800 aaf038d4 princip3.w
+chip program 1800 0800 d74bdd2a princip4.y
+chip program 2000 0800 7eeb9e63 princip5.z
+chip tiles 0000 0800 39fb43a4 graphhj.j1
+chip tiles 0800 0800 7e3f56a2 graphkl.l1
+chip tiles2 0000 0800 39fb43a4 graphhj.j1
+chip tiles2 0800 0800 7e3f56a2 graphkl.l1
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxrfgg 1980 galaxian 90 none galaxrf Galaxian Growing Galaxip / Galaxian Nave Creciente (Recreativos Franco S.A. Spanish bootleg)
+by bootleg (Recreativos Franco S.A.)
+chip program 0000 1000 c06eeb10 gxrf.7f
+chip program 1000 1000 182ff334 gxrf.7j
+chip program 2000 0800 ee827e75 gxrf.7l
+chip tiles 0000 0800 23e627ff gxrf.1jh
+chip tiles 0800 0800 0dbcee5b gxrf.1lk
+chip tiles2 0000 0800 23e627ff gxrf.1jh
+chip tiles2 0800 0800 0dbcee5b gxrf.1lk
+chip colors 0000 0020 992350e5 gxrf.6l
+
+game galaxrcgg 1980 galaxian 90 none galaxrf Galaxian Growing Galaxip / Galaxian Nave Creciente (Recreativos Covadonga Spanish bootleg)
+by bootleg (Recreativos Covadonga)
+chip program 0000 1000 c06eeb10 7f.bin
+chip program 1000 1000 182ff334 7j.bin
+chip program 2000 1000 420dbbf6 7l.bin
+chip tiles 0000 0800 23e627ff 1hj.bin
+chip tiles 0800 0800 0dbcee5b 1kl.bin
+chip tiles2 0000 0800 23e627ff 1hj.bin
+chip tiles2 0800 0800 0dbcee5b 1kl.bin
+chip colors 0000 0020 992350e5 gxrf.6l
+
+game galaxianrp 1979 galaxian 90 none superg Galaxian (Rene Pierre bootleg)
+by bootleg (Valadon Automation / Rene Pierre)
+chip program 0000 0800 e8f3aa67 4.7k
+chip program 0800 0800 f58283e3 5.7j
+chip program 1000 0800 4c7031c0 6.7h
+chip program 1800 0800 097d92a2 7.7f
+chip program 2000 0800 5341d75a 3.7l
+chip tiles 0000 0800 b8629cc6 2.1j
+chip tiles 0800 0800 6d42351c 1.1l
+chip tiles2 0000 0800 b8629cc6 2.1j
+chip tiles2 0800 0800 6d42351c 1.1l
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galaxyx 1979 galaxian 90 none superg Galaxy X (bootleg of Galaxian)
+by bootleg
+chip program 0000 0800 d493cfd1 sg1
+chip program 0800 0800 f58283e3 sg2
+chip program 1000 0800 4c7031c0 sg3
+chip program 1800 0800 04329e33 sg4
+chip program 2000 0800 878de26d sg5.7l
+chip tiles 0000 0800 39fb43a4 sg6.1h
+chip tiles 0800 0800 7e3f56a2 sg7.1k
+chip tiles2 0000 0800 39fb43a4 sg6.1h
+chip tiles2 0800 0800 7e3f56a2 sg7.1k
+chip colors 0000 0020 c3ac9467 sgprom.6l
+
+game mcwars 1979 galaxian 90 none superg Macro-Cosm Wars (bootleg of Galaxian)
+by bootleg
+chip program 0000 0800 d493cfd1 1.7f
+chip program 0800 0800 f58283e3 2.7h
+chip program 1000 0800 4c7031c0 3.7k
+chip program 1800 0800 04329e33 4.7m
+chip program 2000 0800 b71fc917 5.8f
+chip tiles 0000 0800 39fb43a4 6.1h
+chip tiles 0800 0800 7e3f56a2 7.1k
+chip tiles2 0000 0800 39fb43a4 6.1h
+chip tiles2 0800 0800 7e3f56a2 7.1k
+chip colors 0000 0020 c3ac9467 82s123.6l
+
+game galaxianiii 1979 galaxian 90 none galaxian Galaxian III (bootleg of Galaxian)
+by bootleg
+chip program 0000 0800 e8f3aa67 galiii_u.u
+chip program 0800 0800 f58283e3 galiii_v.v
+chip program 1000 0800 ddeabdae galiii_x.x
+chip program 1800 0800 87b24ab8 galiii_y.y
+chip program 2000 0800 b960abbd galiii_z.z
+chip tiles 0000 0800 84decf98 1h
+chip tiles 0800 0800 c31ada9e 1k
+chip tiles2 0000 0800 84decf98 1h
+chip tiles2 0800 0800 c31ada9e 1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game sgalwars 1979 galaxian 90 none galaxian Super Galactic Wars (bootleg of Galaxian)
+by bootleg (Competitive Video)
+chip program 0000 0800 e8f3aa67 2716.5
+chip program 0800 0800 f58283e3 2716.4
+chip program 1000 0800 ddeabdae 2716.3
+chip program 1800 0800 9463f753 2716.2
+chip program 2000 0800 dfc20e57 2716.1
+chip tiles 0000 0800 84decf98 2716.1jh
+chip tiles 0800 0800 c31ada9e 2716.1lk
+chip tiles2 0000 0800 84decf98 2716.1jh
+chip tiles2 0800 0800 c31ada9e 2716.1lk
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game moonaln 1979 galaxian 90 none superg Moon Alien
+by Namco / Nichibutsu (Karateco license?)
+chip program 0000 0800 79e4007d galx.u
+chip program 0800 0800 59580b30 prg2.bin
+chip program 1000 0800 b64e9d12 prg3.bin
+chip program 1800 0800 9463f753 superg.y
+chip program 2000 0800 8bb78987 prg5.bin
+chip tiles 0000 0800 074271dd ca1.bin
+chip tiles 0800 0800 84d90397 ca2.bin
+chip tiles2 0000 0800 074271dd ca1.bin
+chip tiles2 0800 0800 84d90397 ca2.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game galapx 1979 galaxian 90 none superg Galaxian Part X (hack of 'Moon Alien')
+by hack
+chip program 0000 0800 79e4007d galx.u
+chip program 0800 0800 bc16064e galx.v
+chip program 1000 0800 72d2d3ee galx.w
+chip program 1800 0800 afe397f3 galx.y
+chip program 2000 0800 778c0d3c galx.z
+chip tiles 0000 0800 e8810654 galx.1h
+chip tiles 0800 0800 cbe84a76 galx.1k
+chip tiles2 0000 0800 e8810654 galx.1h
+chip tiles2 0800 0800 cbe84a76 galx.1k
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls kamikazp
+idle 0 00
+idle 1 80
+idle 2 08
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 80 Extra life at
+is 00 None
+is 40 4000
+is 80 5000
+is c0 7000 (buggy FREE PLAY message)
+switch 2 0f 08 Coinage
+is 02 4 coins a game
+is 07 6C / 2C
+is 0c 3 coins a game
+is 03 6C / 3C
+is 0b 7C / 3C
+is 0d 4C 2C
+is 04 2 coins a game
+is 09 3C 2C
+is 05 4C 3C
+is 08 1 coin a game
+is 06 1C / 1C (duplicate 1)
+is 0a 1C / 1C (duplicate 2)
+is 0e 1C / 1C (duplicate 3)
+is 00 1 coin, 2 games
+is 01 2 coins, 3 games
+is 0f Free
+
+game kamikazp 1979 galaxian 90 none kamikazp Kamikaze (Potomac Games, bootleg of Galaxian)
+by bootleg (Potomac Games)
+chip program 0000 0800 4a29bbe4 kk1pmc.bin
+chip program 0800 0800 65c57131 kk2pmc.bin
+chip program 1000 0800 24cf6da0 kk3pmc.bin
+chip program 1800 0800 5e5ebca8 kk4pmc.bin
+chip program 2000 0800 6d325b14 kk5pmc.bin
+chip program 2800 0800 05883c29 kk6pmc.bin
+chip tiles 0000 0800 96b268b1 kk8pmc.bin
+chip tiles 0800 0800 58673a07 kk7pmc.bin
+chip tiles2 0000 0800 96b268b1 kk8pmc.bin
+chip tiles2 0800 0800 58673a07 kk7pmc.bin
+chip colors 0000 0020 6a0c7d87 prom.6l
+
+game swarm 1979 galaxian 90 none swarm Swarm (bootleg?)
+by bootleg? (Subelectro)
+chip program 0000 0800 21eba3d0 swarm1.bin
+chip program 0800 0800 f3a436cd swarm2.bin
+chip program 1000 0800 2915e38b swarm3.bin
+chip program 1800 0800 8bbbf486 swarm4.bin
+chip program 2000 0800 f1b1987e swarm5.bin
+chip tiles 0000 0800 ef8657bb swarma.bin
+chip tiles 0800 0800 60c4bd31 swarmb.bin
+chip tiles2 0000 0800 ef8657bb swarma.bin
+chip tiles2 0800 0800 60c4bd31 swarmb.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game astrians 1980 galaxian 90 none swarm Astrians (clone of Swarm)
+by bootleg (BGV Ltd.)
+chip program 0000 0800 21eba3d0 astrians.7h
+chip program 0800 0800 f3a436cd astrians.7j
+chip program 1000 0800 2915e38b astrians.7k
+chip program 1800 0800 2db56b2f astrians.7l
+chip program 2000 0800 41075efb astrians.7m
+chip tiles 0000 0800 77c074b4 astrians.1h
+chip tiles 0800 0800 c30fcc46 astrians.1k
+chip tiles2 0000 0800 77c074b4 astrians.1h
+chip tiles2 0800 0800 c30fcc46 astrians.1k
+chip colors 0000 0020 6a0c7d87 prom.6l
+
+game tst_galx 19?? galaxian 90 none galaxian Galaxian Test ROM
+by <unknown>
+chip program 0000 0800 0614cd7f test.u
+chip program 0800 0800 9c999a40 galmidw.v
+chip program 1000 0800 b5894925 galmidw.w
+chip program 1800 0800 6b3ca10b galmidw.y
+chip program 2000 0800 1b933207 7l
+chip tiles 0000 0800 39fb43a4 1h.bin
+chip tiles 0800 0800 7e3f56a2 1k.bin
+chip tiles2 0000 0800 39fb43a4 1h.bin
+chip tiles2 0800 0800 7e3f56a2 1k.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls blkhole
+idle 0 00
+idle 1 00
+idle 2 02
+hold 0 01 coin1
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 1 c0 00 Coinage
+is c0 2 coins a game
+is 00 1 coin a game
+is 40 1 coin, 2 games
+is 80 1 coin, 3 games
+switch 2 01 00 Extra life at
+is 00 5000
+is 01 10000
+switch 2 02 02 Cabinet
+is 02 Upright
+is 00 Cocktail
+
+game blkhole 1981 galaxian 90 none blkhole Black Hole
+by TDS & MINTS
+chip program 0000 0800 64998819 bh1
+chip program 0800 0800 26f26ce4 bh2
+chip program 1000 0800 3418bc45 bh3
+chip program 1800 0800 735ff481 bh4
+chip program 2000 0800 3f657be9 bh5
+chip program 2800 0800 a057ab35 bh6
+chip tiles 0000 0800 975ba821 bh7
+chip tiles 0800 0800 03d11020 bh8
+chip tiles2 0000 0800 975ba821 bh7
+chip tiles2 0800 0800 03d11020 bh8
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls orbitron
+idle 0 00
+idle 1 40
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 10 button1
+hold 0 04 left
+hold 0 08 right
+hold 0 20 down2
+hold 0 40 down
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+hold 1 10 button1-2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 80 up2
+switch 1 60 40 Coinage
+is 00 A 2C/1C B 1C/3C
+is 20 A 2C/1C B 1C/3C (duplicate)
+is 40 A 1C/1C B 1C/6C
+is 60 A 1C/1C B 1C/6C (duplicate)
+switch 2 04 00 Lives
+is 04 2
+is 00 3
+switch 2 08 00 Cabinet
+is 00 Upright
+is 08 Cocktail
+
+game orbitron 1982 galaxian 270 none orbitron Orbitron
+by Comsoft (Signatron USA license)
+chip program 0000 0200 419f9c9b orbitron.3 600
+chip program 0200 0200 419f9c9b orbitron.3 400
+chip program 0400 0200 419f9c9b orbitron.3 200
+chip program 0600 0200 419f9c9b orbitron.3
+chip program 0800 0200 44ad56ac orbitron.4 600
+chip program 0a00 0200 44ad56ac orbitron.4 400
+chip program 0c00 0200 44ad56ac orbitron.4 200
+chip program 0e00 0200 44ad56ac orbitron.4
+chip program 1000 0200 da3f5168 orbitron.1 600
+chip program 1200 0200 da3f5168 orbitron.1 400
+chip program 1400 0200 da3f5168 orbitron.1 200
+chip program 1600 0200 da3f5168 orbitron.1
+chip program 1800 0200 a3b813fc orbitron.2 600
+chip program 1a00 0200 a3b813fc orbitron.2 400
+chip program 1c00 0200 a3b813fc orbitron.2 200
+chip program 1e00 0200 a3b813fc orbitron.2
+chip program 2000 0800 20cd8bb8 orbitron.5
+chip tiles 0000 0800 2c91b83f orbitron.6
+chip tiles 0800 0800 46f4cca4 orbitron.7
+chip tiles2 0000 0800 2c91b83f orbitron.6
+chip tiles2 0800 0800 46f4cca4 orbitron.7
+chip colors 0000 0020 6a0c7d87 l06_prom.bin
+
+controls luctoday
+idle 0 00
+idle 1 00
+idle 2 00
+hold 0 01 coin1
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 1 01 start1
+
+game luctoday 1980 galaxian 270 none luctoday Lucky Today
+by Sigma
+chip program 0000 0800 59c389b9 ltprog1.bin
+chip program 2000 0800 ac3893b1 ltprog2.bin
+chip tiles 0000 0800 8cd73bdc ltchar2.bin
+chip tiles 0800 0800 b5ba9946 ltchar1.bin
+chip tiles2 0000 0800 8cd73bdc ltchar2.bin
+chip tiles2 0800 0800 b5ba9946 ltchar1.bin
+chip colors 0000 0020 24652bc4 74s288.ch
+
+game chewing 19?? galaxian 90 none luctoday Chewing Gum
+by <unknown>
+chip program 0000 1000 7470b347 1.bin
+chip program 2000 0800 78ebed36 7l.bin
+chip tiles 0000 0800 88c605f3 2.bin
+chip tiles 0800 0800 77ac016a 3.bin
+chip tiles2 0000 0800 88c605f3 2.bin
+chip tiles2 0800 0800 77ac016a 3.bin
+chip colors 0000 0020 24652bc4 74s288.ch
+
+controls catacomb
+idle 0 00
+idle 1 40
+idle 2 04
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 1 40 40 Coin 1
+is 00 2 coins a game
+is 40 1 coin a game
+switch 1 80 00 Coin 2
+is 00 1 coin, 3 games
+is 80 1 coin, 5 games
+switch 2 04 04 Lives
+is 04 3
+is 00 5
+
+game catacomb 1982 galaxian 90 none catacomb Catacomb
+by MTM Games
+chip program 0000 0800 35cc28d2 catacomb.u
+chip program 0800 0800 1d1ce133 catacomb.v
+chip program 1000 0800 479bbde7 catacomb.w
+chip program 2000 0800 5e3da534 catacomb.y
+chip tiles 0000 0800 e871e65c cat-gfx1
+chip tiles 0800 0800 b14dafaa cat-gfx2
+chip tiles2 0000 0800 e871e65c cat-gfx1
+chip tiles2 0800 0800 b14dafaa cat-gfx2
+chip colors 0000 0020 7e0b79cb 74s288.bin
+
+controls omegab
+idle 0 00
+idle 1 c0
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 1 40 40 Coin 1
+is 00 2 coins a game
+is 40 1 coin a game
+switch 1 80 80 Coin 2
+is 80 1 coin, 3 games
+is 00 1 coin, 5 games
+switch 2 01 00 Extra life at
+is 00 10000
+is 01 20000
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+switch 2 08 00 Cabinet
+is 00 Upright
+is 08 Cocktail
+
+game omegab 19?? galaxian 270 none omegab Omega (bootleg?)
+by bootleg?
+chip program 0000 0800 fc2a096b omega1.bin
+chip program 0800 0800 ad100357 omega2.bin
+chip program 1000 0800 d7e3be79 omega3.bin
+chip program 1800 0800 42068171 omega4.bin
+chip program 2000 0800 d8a93383 omega5.bin
+chip program 2800 0800 32a42f44 omega6.bin
+chip tiles 0000 0800 527fd384 omega1h.bin
+chip tiles 0800 0800 36de42c6 omega1k.bin
+chip tiles2 0000 0800 527fd384 omega1h.bin
+chip tiles2 0800 0800 36de42c6 omega1k.bin
+chip colors 0000 0020 6a0c7d87 mmi6331-1j.86
+
+controls warofbug
+idle 0 00
+idle 1 00
+idle 2 0a
+hold 0 01 coin1
+hold 0 10 button1
+hold 0 02 up2
+hold 0 04 left
+hold 0 08 right
+hold 0 40 down
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+hold 1 10 button1-2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 20 down2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is c0 Free
+switch 2 03 02 Lives
+is 00 1
+is 01 2
+is 02 3
+is 03 4
+switch 2 08 08 Extra life at
+is 08 500000
+is 00 750000
+
+game warofbug 1981 galaxian 90 none warofbug War of the Bugs or Monsterous Manouvers in a Mushroom Maze
+by Armenia / Food and Fun Corp
+chip program 0000 0800 b8dfb7e3 warofbug.u
+chip program 0800 0800 fd8854e0 warofbug.v
+chip program 1000 0800 4495aa14 warofbug.w
+chip program 1800 0800 c14a541f warofbug.y
+chip program 2000 0800 c167fe55 warofbug.z
+chip tiles 0000 0800 8100fa85 warofbug.1k
+chip tiles 0800 0800 d1220ae9 warofbug.1j
+chip tiles2 0000 0800 8100fa85 warofbug.1k
+chip tiles2 0800 0800 d1220ae9 warofbug.1j
+chip colors 0000 0020 8688e64b warofbug.clr
+
+game warofbugu 1981 galaxian 90 none warofbug War of the Bugs or Monsterous Manouvers in a Mushroom Maze (US)
+by Armenia / Super Video Games
+chip program 0000 0800 b8dfb7e3 wb-prog-1.7d
+chip program 0800 0800 fd8854e0 wb-prog-2.7e
+chip program 1000 0800 4495aa14 wb-prog-3.7j
+chip program 1800 0800 e4bd257c wb-prog-4.7n
+chip program 2000 0800 71257bb4 wb-prog-5.7p
+chip tiles 0000 0800 8100fa85 warofbug.1k
+chip tiles 0800 0800 d1220ae9 warofbug.1j
+chip tiles2 0000 0800 8100fa85 warofbug.1k
+chip tiles2 0800 0800 d1220ae9 warofbug.1j
+chip colors 0000 0020 8688e64b warofbug.clr
+
+controls redufo
+idle 0 00
+idle 1 c0
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 40 40 Coin 2
+is 00 2 coins a game
+is 40 1 coin a game
+switch 1 80 80 Coin 1
+is 80 1 coin, 3 games
+is 00 1 coin, 5 games
+switch 2 01 00 Extra life at
+is 00 7000
+is 01 None
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+switch 2 08 00 Cabinet
+is 00 Upright
+is 08 Cocktail
+
+game redufo 1981 galaxian 270 none redufo Defend the Terra Attack on the Red UFO
+by Artic
+chip program 0000 0800 6a3b873c redufo.1
+chip program 0800 0800 202eda3b redufo.2
+chip program 1000 0800 bf7030e8 redufo.3
+chip program 1800 0800 8c1c2ef9 redufo.4
+chip program 2000 0800 ef965b24 redufo.5
+chip program 2800 0800 58b3e39b redufo.6
+chip program 3000 0800 fd07d811 redufo.7
+chip tiles 0000 0800 b34c7cb4 redufo.8
+chip tiles 0800 0800 50a2d447 redufo.9
+chip tiles2 0000 0800 b34c7cb4 redufo.8
+chip tiles2 0800 0800 50a2d447 redufo.9
+chip colors 0000 0020 6a0c7d87 tbp18s030n.6l
+
+controls redufob
+idle 0 00
+idle 1 00
+idle 2 02
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 A 2C/1C B 1C/3C
+is 00 A 1C/1C B 1C/6C
+is 80 A 1C/2C B 1C/12C
+is c0 Free
+switch 2 03 02 Extra life at
+is 01 4000
+is 02 5000
+is 03 7000
+is 00 None
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+
+game redufob 1981 galaxian 90 none redufob Defend the Terra Attack on the Red UFO (bootleg, set 1)
+by bootleg
+chip program 0000 0800 5a8e4f37 ru1a
+chip program 0800 0800 c624f52d ru2a
+chip program 1000 0800 e1030d1c ru3a
+chip program 1800 0800 7692069e ru4a
+chip program 2000 0800 cb648ff3 ru5a
+chip program 2800 0800 e1a9f58e ru6a
+chip tiles 0000 0800 8a422b0d ruhja
+chip tiles 0800 0800 1eb84cb1 rukla
+chip tiles2 0000 0800 8a422b0d ruhja
+chip tiles2 0800 0800 1eb84cb1 rukla
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game redufob2 1981 galaxian 90 none redufob Defend the Terra Attack on the Red UFO (bootleg, set 2)
+by bootleg
+chip program 0000 0800 ad9930d3 5049.7f
+chip program 0800 0800 9ad86f24 5049.7h
+chip program 1000 0800 e1030d1c 5049.7k
+chip program 1800 0800 75db0aea 5049.7m
+chip program 2000 0800 f1e46275 5049.5
+chip program 2800 0800 e1a9f58e 5049.6
+chip tiles 0000 0800 8a422b0d 5049.1h
+chip tiles 0800 0800 1eb84cb1 5049.1k
+chip tiles2 0000 0800 8a422b0d 5049.1h
+chip tiles2 0800 0800 1eb84cb1 5049.1k
+chip colors 0000 0020 c3ac9467 5049.6l
+
+controls redufob3
+idle 0 00
+idle 1 00
+idle 2 02
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 80 service
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 0 40 00 Test
+is 00 Off
+is 40 On
+switch 1 c0 00 Coinage
+is 40 2 coins a game
+is 00 1 coin a game
+is 80 1 coin, 2 games
+is c0 Free
+switch 2 03 02 Extra life at
+is 01 4000
+is 02 5000
+is 03 7000
+is 00 None
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+
+game redufob3 1981 galaxian 90 none redufob3 Defend the Terra Attack on the Red UFO (bootleg, set 3)
+by bootleg
+chip program 0000 0800 ad9930d3 1.rom1
+chip program 0800 0800 65d1792d 2.rom2
+chip program 1000 0800 e1030d1c 3.rom3
+chip program 1800 0800 d801b80d 4.rom4
+chip program 2000 0800 f1e46275 5.rom5
+chip program 2800 0800 98513f8a 6.rom6
+chip program 3000 0800 fd07d811 7.rom7
+chip tiles 0000 0800 8a422b0d gfx.1h
+chip tiles 0800 0800 1eb84cb1 gfx.1k
+chip tiles2 0000 0800 8a422b0d gfx.1h
+chip tiles2 0800 0800 1eb84cb1 gfx.1k
+chip colors 0000 0020 c3ac9467 82s123.6l
+
+game exodus 19?? galaxian 90 none redufo Exodus (bootleg?)
+by bootleg? (Subelectro)
+chip program 0000 0800 5dfe65e1 exodus1.bin
+chip program 0800 0800 6559222f exodus2.bin
+chip program 1000 0800 bf7030e8 exodus3.bin
+chip program 1800 0800 3607909e exodus4.bin
+chip program 2000 0800 994a90c4 exodus9.bin
+chip program 2800 0800 fbd11187 exodus10.bin
+chip program 3000 0800 fd07d811 exodus11.bin
+chip tiles 0000 0800 b34c7cb4 exodus5.bin
+chip tiles 0800 0800 50a2d447 exodus6.bin
+chip tiles2 0000 0800 b34c7cb4 exodus5.bin
+chip tiles2 0800 0800 50a2d447 exodus6.bin
+chip colors 0000 0020 6a0c7d87 l06_prom.bin
+
+controls tdpgal
+idle 0 00
+idle 1 00
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 20 down
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+
+game tdpgal 1983 galaxian 90 none tdpgal Triple Draw Poker (Design Labs / Thomas Automatics)
+by Design Labs / Thomas Automatics
+chip program 0000 0800 7be819fe 1.bin
+chip program 0800 0800 70c83a5e 2.bin
+chip program 1000 0800 475eb5a0 3.bin
+chip program 1800 0800 20a71943 4.bin
+chip program 2000 0800 72c4f2dc 5.bin
+chip program 2800 0800 fa4e2be4 6.bin
+chip tiles 0000 0800 d701b1d4 8.bin
+chip tiles 0800 0800 3113bcfd 7.bin
+chip tiles2 0000 0800 d701b1d4 8.bin
+chip tiles2 0800 0800 3113bcfd 7.bin
+chip colors 0000 0020 2b4cf53f bprom.bin
+
+game tdpgala 1984 galaxian 90 none tdpgal Triple Draw Poker (Video Village)
+by Video Village
+chip program 0000 0800 7be819fe g8
+chip program 0800 0800 d6641a10 f8
+chip program 1000 0800 e6c85dca e8
+chip program 1800 0800 a7dfcfe7 d8
+chip program 2000 1000 01484c16 c8
+chip tiles 0000 0800 39eec13f j1
+chip tiles 0800 0800 3113bcfd k1
+chip tiles2 0000 0800 39eec13f j1
+chip tiles2 0800 0800 3113bcfd k1
+chip colors 0000 0020 2b4cf53f 74s472.gg
+
+game kamakazi3 1979 galaxian 90 none superg Kamakazi III (hack of 'Super Galaxians')
+by hack
+chip program 0000 0800 e8f3aa67 f_r_a.bin
+chip program 0800 0800 f58283e3 f_a.bin
+chip program 1000 0800 ddeabdae f_b.bin
+chip program 1800 0800 c8530a88 f_r_c.bin
+chip program 2000 0800 da2d77e0 f_r_d.bin
+chip tiles 0000 0800 977e37cf r_b.bin
+chip tiles 0800 0800 d0ba22c9 r_a.bin
+chip tiles2 0000 0800 977e37cf r_b.bin
+chip tiles2 0800 0800 d0ba22c9 r_a.bin
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+game spacian2 1979 galaxian 90 none superg T.T Spacian Part-2
+by Namco / Taito
+chip program 0000 0800 e8f3aa67 an1.7k
+chip program 0800 0800 f58283e3 an2.7j
+chip program 1000 0800 ddeabdae an3.7h
+chip program 1800 0800 232dd045 an4.7f
+chip program 2000 0800 e80fec29 an5.7l
+chip tiles 0000 0800 b4784fac an-2g.1k
+chip tiles 0800 0800 a32b7270 an-1g.1h
+chip tiles2 0000 0800 b4784fac an-2g.1k
+chip tiles2 0800 0800 a32b7270 an-1g.1h
+chip colors 0000 0020 c3ac9467 6l.bpr
+
+controls streakng
+idle 0 00
+idle 1 40
+idle 2 06
+hold 0 01 coin1
+hold 0 02 up2
+hold 0 04 left
+hold 0 08 right
+hold 0 40 down
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 20 down2
+switch 0 20 00 Cabinet
+is 00 Upright
+is 20 Cocktail
+switch 1 c0 40 Extra life at
+is 40 10000
+is 80 15000
+is c0 20000
+is 00 None
+switch 2 03 02 Coinage
+is 00 2 coins a game
+is 02 1 coin a game
+is 01 1 coin, 2 games
+is 03 Free
+switch 2 0c 04 Lives
+is 0c 1
+is 08 2
+is 04 3
+is 00 5
+
+game streakng 1980 galaxian 90 none streakng Streaking (set 1)
+by Shoei
+chip program 0000 1000 c8866ccb sk1
+chip program 1000 1000 7caea29b sk2
+chip program 2000 1000 7b4bfa76 sk3
+chip program 3000 1000 056fc921 sk4
+chip tiles 0000 1000 d27f1e0c sk5
+chip tiles2 0000 1000 a7089588 sk6
+chip colors 0000 0020 bce79607 sk.bpr
+
+game streaknga 1980 galaxian 90 none streakng Streaking (set 2)
+by Shoei
+chip program 0000 0800 c827e124 st1.bin
+chip program 0800 0800 b01d4f8f st2.bin
+chip program 1000 0800 c7a9c493 st3.bin
+chip program 1800 0800 12487c75 st4.bin
+chip program 2000 0800 f9f9e2be 5st.bin
+chip program 2800 0800 c22fe6c2 6st.bin
+chip program 3000 0800 9cd7869a 7st.bin
+chip program 3800 0800 5e750ad3 8st.bin
+chip tiles 0000 0800 cddd8924 11.bin
+chip tiles 0800 0800 10cda095 12.bin
+chip tiles2 0000 0800 6a2a8a0f 9.bin
+chip tiles2 0800 0800 3563dfbe 10.bin
+chip colors 0000 0020 bce79607 sk.bpr
+
+controls pacmanbl
+idle 0 00
+idle 1 c0
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 20 down
+hold 0 40 up2
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 20 down2
+switch 1 40 40 Coin 1
+is 00 2 coins a game
+is 40 1 coin a game
+switch 1 80 80 Coin 2
+is 80 1 coin, 3 games
+is 00 1 coin, 5 games
+switch 2 02 00 Difficulty
+is 00 Easy
+is 02 Hard
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+switch 2 08 00 Cabinet
+is 00 Upright
+is 08 Cocktail
+switch 2 01 00 Extra life at
+is 00 15000
+is 01 20000
+
+game pacmanbl 1981 galaxian 270 none pacmanbl Pac-Man (bootleg on Galaxian hardware, set 1)
+by bootleg
+chip program 0000 0800 6718df42 1
+chip program 0800 0800 33be3648 2
+chip program 1000 0800 f98c0ceb 3
+chip program 1800 0800 a9cd0082 4
+chip program 2000 0800 6d475afc 5
+chip program 2800 0800 cbe863d3 6
+chip program 3000 0800 7daef758 7
+chip tiles 0000 0800 b2ed320b 12
+chip tiles 0800 0800 ab88b2c4 11
+chip tiles2 0000 0800 44a45b72 10
+chip tiles2 0800 0800 fa84659f 9
+chip colors 0000 0020 24652bc4 sn74s288n.6l
+
+game pacmanbla 1981 galaxian 270 none pacmanbl Pac-Man (bootleg on Galaxian hardware, set 2)
+by bootleg
+chip program 0000 0800 75e4f967 rom1.bin
+chip program 0800 0800 5b2e4293 rom2.bin
+chip program 1000 0800 c06e30a4 rom3.bin
+chip program 1800 0800 592b4ba8 rom4.bin
+chip program 2000 0800 75e4f967 rom1.bin 800
+chip program 2800 0800 5b2e4293 rom2.bin 800
+chip program 3000 0800 c06e30a4 rom3.bin 800
+chip program 3800 0800 592b4ba8 rom4.bin 800
+chip tiles 0000 0800 f2d8c01e rom5.bin 800
+chip tiles 0800 0800 346a1720 rom6.bin 800
+chip tiles2 0000 0800 f2d8c01e rom5.bin
+chip tiles2 0800 0800 346a1720 rom6.bin
+chip colors 0000 0020 24652bc4 sn74s288n.6l
+
+controls pacmanblb
+idle 0 00
+idle 1 c0
+idle 2 00
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 up
+hold 0 40 down2
+hold 0 80 down
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 up2
+switch 1 40 40 Coin 1
+is 00 2 coins a game
+is 40 1 coin a game
+switch 1 80 80 Coin 2
+is 80 1 coin, 3 games
+is 00 1 coin, 5 games
+switch 2 02 00 Difficulty
+is 00 Easy
+is 02 Hard
+switch 2 04 00 Lives
+is 00 3
+is 04 5
+switch 2 08 00 Cabinet
+is 00 Upright
+is 08 Cocktail
+switch 2 01 00 Extra life at
+is 00 15000
+is 01 20000
+
+game pacmanblb 1981 galaxian 90 none pacmanblb Pac-Man (bootleg on Moon Alien 'AL-10A1' hardware)
+by bootleg
+chip program 0000 0800 06b60bca moon2
+chip program 0800 0800 88eca6fb moon4
+chip program 1000 0800 cf25a673 moon5
+chip program 1800 0800 86230500 moon6
+chip program 2000 0800 287fcbe0 moon7
+chip program 2800 0800 d1542234 moon1
+chip program 3000 0800 93d22cee moon3
+chip tiles 0000 0800 f2d8c01e moon_4l.bin 800
+chip tiles 0800 0800 346a1720 moon_h5.bin 800
+chip tiles2 0000 0800 f2d8c01e moon_4l.bin
+chip tiles2 0800 0800 346a1720 moon_h5.bin
+chip colors 0000 0020 4e3caeab mb7051.6l
+
+game pacmanblc 1981 galaxian 270 none pacmanbl Pac-Man (Calfesa, Spanish bootleg on Galaxian hardware)
+by bootleg (Calfesa)
+chip program 0000 0800 032dc67e pr_1.bin
+chip program 0800 0800 3954e41c pr_2.bin
+chip program 1000 0800 f98c0ceb pr_3.bin
+chip program 1800 0800 a9cd0082 pr_4.bin
+chip program 2000 0800 6d475afc pr_5.bin
+chip program 2800 0800 cbe863d3 pr_6.bin
+chip program 3000 0800 2bbed46e pr_7.bin
+chip tiles 0000 0800 b2ed320b p_13.bin
+chip tiles 0800 0800 ab88b2c4 p_14.bin
+chip tiles2 0000 0800 44a45b72 p_11.bin
+chip tiles2 0800 0800 03ba0eae p_12.bin
+chip colors 0000 0020 6a0c7d87 im5610.bin
+
+game pacmanblci 1981 galaxian 270 none pacmanbl Pac-Man (Cirsa, Spanish bootleg on Galaxian hardware)
+by bootleg (Cirsa)
+chip program 0000 1000 9f4bb149 a-cc-tms2532.bin
+chip program 1000 1000 b3d4b7d9 b-cc-tms2532.bin
+chip program 2000 1000 be402132 c-cc-tms2532.bin
+chip program 3000 1000 664cd028 f-cc-tms2532.bin
+chip tiles 0000 0800 f567b3a1 i-cc-tms2532.bin 800
+chip tiles 0800 0800 0bd4b686 h-cc-tms2532.bin 800
+chip tiles2 0000 0800 f567b3a1 i-cc-tms2532.bin
+chip tiles2 0800 0800 0bd4b686 h-cc-tms2532.bin
+chip colors 0000 0020 6a0c7d87 sn74s288n.bin
+
+game pacmanblco 1981 galaxian 270 none pacmanbl Pac-Man (Cocamatic, Spanish bootleg on Galaxian hardware)
+by bootleg (Cocamatic)
+chip program 0000 0800 6718df42 co01.bin
+chip program 0800 0800 3954e41c co02.bin
+chip program 1000 0800 f98c0ceb co03.bin
+chip program 1800 0800 a9cd0082 co04.bin
+chip program 2000 0800 6d475afc co05.bin
+chip program 2800 0800 cbe863d3 co06.bin
+chip program 3000 0800 9b6ee47a co07.bin
+chip tiles 0000 0800 b2ed320b co10.bin
+chip tiles 0800 0800 ab88b2c4 co09.bin
+chip tiles2 0000 0800 44a45b72 co11.bin
+chip tiles2 0800 0800 fa84659f co12.bin
+chip colors 0000 0020 6a0c7d87 cocamatic_prom.bin
+
+game komemokos 199? galaxian 270 none pacmanbl Komemokos (hack of 'Pac-Man (Cirsa, Spanish bootleg)')
+by hack
+chip program 0000 1000 9f4bb149 a-cc-tms2532.bin
+chip program 1000 1000 b3d4b7d9 b-cc-tms2532.bin
+chip program 2000 1000 be402132 c-cc-tms2532.bin
+chip program 3000 0800 ce153274 am2716.bin
+chip program 3800 0800 664cd028 f-cc-tms2532.bin 800
+chip tiles 0000 0800 f567b3a1 i-cc-tms2532.bin 800
+chip tiles 0800 0800 0bd4b686 h-cc-tms2532.bin 800
+chip tiles2 0000 0800 f567b3a1 i-cc-tms2532.bin
+chip tiles2 0800 0800 0bd4b686 h-cc-tms2532.bin
+chip colors 0000 0020 6a0c7d87 nmi6331.bin
+
+game pacmanblv 1981 galaxian 270 none pacmanbl Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)
+by bootleg (Video Dens)
+chip program 0000 0800 590de3f3 pacvideodens-1-2516.bin
+chip program 0800 0800 3954e41c pacvideodens-2-2516.bin
+chip program 1000 0800 f98c0ceb pacvideodens-3-2516.bin
+chip program 1800 0800 a9cd0082 pacvideodens-4-2516.bin
+chip program 2000 0800 42f08538 pacvideodens-9-2516.bin
+chip program 2800 0800 7aa90d69 pacvideodens-10-2516.bin
+chip program 3000 0800 2bbed46e pacvideodens-11-2716.bin
+chip tiles 0000 0800 b2ed320b pacvideodens-15-2716.bin
+chip tiles 0800 0800 ab88b2c4 pacvideodens-14-2716.bin
+chip tiles2 0000 0800 44a45b72 pacvideodens-17-2716.bin
+chip tiles2 0800 0800 fa84659f pacvideodens-16-2716.bin
+chip colors 0000 0020 c3ac9467 pacvideodens-im5610cpe.6l
+
+game pacmanblva 1981 galaxian 270 none pacmanbl Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)
+by bootleg (Video Dens)
+chip program 0000 0800 590de3f3 pac-1-2716.bin
+chip program 0800 0800 3954e41c pac-2-2716.bin
+chip program 1000 0800 f98c0ceb pac-3-2716.bin
+chip program 1800 0800 a9cd0082 pac-4-2716.bin
+chip program 2000 0800 42f08538 pac-5-2716.bin
+chip program 2800 0800 7aa90d69 pac-6-2716.bin
+chip program 3000 0800 2bbed46e pac-7-2716.bin
+chip tiles 0000 0800 f2d8c01e 1-2732.hj 800
+chip tiles 0800 0800 346a1720 2732.kl 800
+chip tiles2 0000 0800 f2d8c01e 1-2732.hj
+chip tiles2 0800 0800 346a1720 2732.kl
+chip colors 0000 0020 6a0c7d87 82s123.6l
+
+game crazym 1982 crazymazey 90 crazy pacmanblb Crazy Mazey
+by bootleg (Game-A-Tron)
+chip program 0000 0800 d1f2e906 cm.7f
+chip program 0800 0800 27aeff15 cm.7h
+chip program 1000 0800 0ae404f3 cm.7k
+chip program 1800 0800 f553eca3 cm.7m
+chip program 2000 0800 d1f2e906 cm.7f 800
+chip program 2800 0800 27aeff15 cm.7h 800
+chip program 3000 0800 0ae404f3 cm.7k 800
+chip program 3800 0800 f553eca3 cm.7m 800
+chip tiles 0000 1000 5b347525 cm.1h
+chip tiles 1000 1000 30203318 cm.1k
+chip colors 0000 0020 fbb00a71 cm.6l
+
+game ghostmun 1981 galaxian 90 none streakng Ghost Muncher
+by bootleg (Leisure and Allied)
+chip program 0000 1000 19338c70 pac1.bin
+chip program 1000 1000 18db074d pac2.bin
+chip program 2000 1000 abb98b1d pac3.bin
+chip program 3000 1000 2403c78e pac4.bin
+chip tiles 0000 0800 b2ed320b blpac12b
+chip tiles 0800 0800 ab88b2c4 blpac11b
+chip tiles2 0000 0800 44a45b72 blpac10b
+chip tiles2 0800 0800 fa84659f blpac9b
+chip colors 0000 0020 759647e3 ghostmun.clr
+
+controls atlantib
+idle 0 00
+idle 1 80
+idle 2 fd
+hold 0 01 coin1
+hold 0 02 coin2
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 20 down
+hold 0 40 up2
+hold 0 80 up
+hold 1 01 start1
+hold 1 02 start2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+hold 1 20 down2
+switch 1 80 80 Coin 2
+is 80 1 coin, 3 games
+is 00 1 coin, 5 games
+switch 1 40 00 Coin 1
+is 40 2 coins a game
+is 00 1 coin a game
+switch 2 02 00 Difficulty
+is 00 Easy
+is 02 Hard
+switch 2 04 04 Lives
+is 04 3
+is 00 5
+switch 2 08 08 Cabinet
+is 08 Upright
+is 00 Cocktail
+
+game atlantisb 1981 galaxian 270 none atlantib Battle of Atlantis (bootleg)
+by bootleg
+chip program 0000 0800 2b612351 1
+chip program 0800 0800 b1c970e9 2
+chip program 1800 0800 63c3783e 3
+chip program 2000 0800 45f7cf34 4
+chip program 2800 0800 f335b96b 5
+chip program 3000 0800 a50bf8d5 6
+chip tiles 0000 0800 55cd5acd 8
+chip tiles 0800 0800 72e773b8 7
+chip colors 0000 0020 6a0c7d87 sn74s288n.6l
+
+controls pac90
+idle 0 ff
+idle 1 ff
+idle 2 c9
+idle 3 ff
+idle 4 0f
+hold 0 01 up
+hold 0 02 down
+hold 0 04 left
+hold 0 08 right
+hold 0 10 button1
+hold 0 20 button2
+hold 1 01 up2
+hold 1 02 down2
+hold 1 04 left2
+hold 1 08 right2
+hold 1 10 button1-2
+hold 1 20 button2-2
+hold 4 01 coin1
+hold 4 02 coin2
+hold 4 04 start1
+hold 4 08 start2
+switch 2 03 01 Coinage
+is 03 2 coins a game
+is 01 1 coin a game
+is 02 1 coin, 2 games
+is 00 Free
+switch 2 0c 08 Lives
+is 00 1
+is 04 2
+is 08 3
+is 0c 5
+switch 2 30 00 Extra life at
+is 00 10000
+is 10 15000
+is 20 20000
+is 30 None
+switch 2 40 40 Difficulty
+is 40 Normal
+is 00 Hard
+switch 2 80 80 Ghost Names
+is 80 Normal
+is 00 Alternate
+
+game pac90 199? worldcup 90 none pac90 Pac-Man (bootleg on World Cup '90 hardware)
+by bootleg (Macro)
+chip program 0000 8000 8af34306 rom1.ic87
+chip program2 0000 10000 bc9bfdf2 rom2.ic67
+chip program3 0000 10000 1c4d17fd rom3.ic54
+chip tiles 0000 10000 70941a50 char.ic85
+chip sprites 0000 10000 190852ea sprite1.ic50 0 2
+chip sprites 0001 10000 33effbea sprite2.ic60 0 2
+chip sound 0000 10000 abc61f3d voice.ic82

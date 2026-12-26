@@ -416,7 +416,9 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil, processorCount: Int =
     }
     computer.compilesBlocks = true
     computer.startHoldMilliseconds = 3000   // somebody looks at this one
-    computer.chime.onPlay = SoundPlayer().play
+    let sounds = SoundPlayer()
+    computer.chime.onPlay = sounds.play
+    computer.chime.onGoOn = sounds.goOn
     if computer.processorKind == .arm64 { Facet.prepare() }
     computer.causeway.cable = Gateway()
     MacClipboard.attach(to: computer.satchel)

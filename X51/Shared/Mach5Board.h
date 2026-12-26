@@ -118,6 +118,7 @@
 #define CHIME_BASE          0xF0007000u
 #define CHIME_SAMPLES_ADDRESS       0x00    // 16 bits each, one channel, 22050 a second
 #define CHIME_SAMPLE_COUNT          0x04    // writing takes that many and plays them in place of the sound before
+#define CHIME_MORE_SAMPLES          0x08    // the same, but they go on where the ones before end, beside such a sound
 
 #define CAUSEWAY_BASE       0xF0008000u
 #define CAUSEWAY_PRESENT            0x00    // 1: there is a cable, for as long as the computer runs

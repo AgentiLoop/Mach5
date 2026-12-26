@@ -604,7 +604,7 @@ int writeDescriptor(int32_t descriptor, UserAddress address, uint32_t byteCount)
         if (file->driverDevice) return useDriverDevice(file->driverDevice, address, byteCount, &file->offset, isNonblocking, 1);
         if (file->deviceNumber == X51DeviceWeb) return writeWebView(file->webView, address, byteCount);
         if (file->deviceNumber == X51DeviceFacet) return writeFacet(file->facet, address, byteCount);
-        if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount);
+        if (file->deviceNumber == X51DeviceSound) return playSound(address, byteCount, (file->flags & X51_OPEN_APPEND) != 0);
         if (file->deviceNumber == X51DeviceClipboard) return useClipboard(file, address, byteCount, 1);
         return file->deviceNumber == X51DeviceNull || file->deviceNumber == X51DeviceZero ? (int)byteCount : -X51ErrorDevice;
     case FilePipe: return writePipe(file->pipe, bytes, byteCount, isNonblocking);

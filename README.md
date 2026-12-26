@@ -74,6 +74,22 @@ Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions und
 
 `<GL/gl.h>` is desktop OpenGL, for a space made with `SpaceDesktop`: most of version 2.1, with `glBegin`, matrices, lights, fog and lists, and shaders in GLSL 1.10 to 3.30; `<GL/glu.h>` has a few of the functions beside it. What is missing is said at the top of `gl.h`.
 
+## Arcade
+
+`Arcade` in the dock plays the games of old arcade boards from the contents of their chips (`X51/Apps/Arcade.c`, the boards in `X51/Arcade`). It is C without anything of one processor in it, and the same program on the Arm64 Mach5 and on the Raspberry Pi 5. There, sound is still to come, so the games are silent.
+
+| Board | Parts | Games |
+|---|---|---|
+| `pacman`, `pacman32k`, `piranha`: Namco Pac-Man, 1980 | Z80 at 3.072 MHz, Namco's 3 voices, 8 sprites | Puck Man, Pac-Man, Hangly-Man, Piranha, Abscam, Titan and many more |
+| `galaxian`, `crazymazey`: Namco Galaxian, 1979 | Z80 at 3.072 MHz, sounds from timers and noise, 8 sprites | Pac-Man as others made it for this board, Ghost Muncher, Crazy Mazey |
+| `worldcup`: Tecmo World Cup '90, 1989 | two Z80s at 8 MHz and one at 4 MHz, YM2608 | Pac-Man as somebody made it for this one |
+
+The chips belong to somebody and are not in this repository. Put them into `Roms` beside `build.sh`, which brings them into `/System/Arcade`, on the Mach5's volume and on the card for a Pi; do not give such a card or volume away. Or put them into `/Home/Arcade` in X51 and choose Look Again; `./remote.sh -i 'cat > /Home/Arcade/game.zip' < game.zip` brings a file to a Pi. Folders and `.zip` archives in any order will do: a chip is known by the checksum of what is in it, not by its name.
+
+The arrows play, 5 is a coin, 1 and 2 start, P waits and Escape goes back to the list. The switches inside a cabinet, such as how many lives there are, are beside the list; a click turns one. `Arcade -l` says in a Terminal which games are complete, and the checksums of files that belong to none.
+
+`X51/Arcade/Games` says which chips a game has, which board it is for and what its levers and switches do. A game for one of these boards that is not in it needs no program, only its lines in `/Home/Arcade/Games`; what they mean is at the top of `X51/Arcade/Games`. Another board is a file like `X51/Arcade/PacMan.c` and its name in `Games.c`. The list is made by `X51/Tools/listgames.py` from the drivers of MAME (BSD-3-Clause), whose authors found out what is known about these boards. Of the games in it, those tried here are the 50 complete in MAME's archive `puckman`. A picture, which has a sixtieth of a second, takes a Pi 5 0.7 ms, and 2.8 ms for the World Cup board.
+
 ## Drivers
 
 A driver is a C file that `cc -driver` makes part of the running kernel, in X51 or on the Mac; both make the same file. `X51/Shared/Driver.h` has all it can use: registers, interrupts, memory, tasks, the Raspberry Pi's firmware, and devices in `/dev` that programs read and write.
@@ -132,7 +148,7 @@ Programs run on all processors at the same time, on an Arm64 Mach5 with several 
 | Vault | storage in 4 KB blocks, moved by the controller |
 | Prism | display of 1024 × 640 to 5120 × 2880, every pixel of the Mac's own screen among them (1280 × 800 at power-on); 5K and Retina screens are 2x, with two pixels to a point each way with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
 | Touch | keyboard and pointer events |
-| Chime | short sounds, one at a time: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
+| Chime | short sounds, one at a time, and beside them one that goes on for as long as a program likes: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
 | Causeway | Ethernet: whole frames in and out of memory |
 | Satchel | the Mac's clipboard, for text; `/dev/clipboard` in X51 |
 | Antenna | the Mac's Wi-Fi: the networks in reach, and joining and leaving them |
