@@ -62,6 +62,7 @@ struct Window {
     void (*fitSize)(Window *window, int *width, int *height);   // may change a wanted size
     void (*resized)(Window *window);    // before the first drawing at a new size
     void (*focusChanged)(Window *window);
+    void (*fillWanted)(Window *window);     // the green button of a WindowStyleFillsItself window
     void (*closeWanted)(Window *window);    // NULL: it closes
     void (*tornOff)(Window *window);
     void (*moved)(Window *window, int x, int y);

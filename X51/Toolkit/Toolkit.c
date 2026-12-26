@@ -407,6 +407,7 @@ static void handleMessage(const struct WindowMessage *message) {
         window->isFocused = message->value != 0;
         if (window->focusChanged) window->focusChanged(window);
         break;
+    case WindowFillWanted: if (window->fillWanted) window->fillWanted(window); break;
     case WindowCloseWanted: if (window->closeWanted) window->closeWanted(window); else closeWindow(window); break;
     case WindowSizeWanted: takeSize(window, message->width, message->height); break;
     case WindowShown: window->awaitsShown = 0; break;

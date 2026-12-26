@@ -198,7 +198,56 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(heard.count, 0, "a game that waits is heard")
         try press(0x13, computer)
         XCTAssertGreaterThan(heard.count, 1000)
+        // The green button: the game has the whole screen, dock, menus and corners, and still hears keys. Escape: it goes on in its window.
+        func corners() -> [[UInt8]] { let shown = picture(computer); return [0, 1279, 799 * 1280, 800 * 1280 - 1].map { Array(shown[$0 * 4 ..< $0 * 4 + 4]) } }
+        func middle() -> [UInt8] { Array(picture(computer)[(400 * 1280 + 700) * 4 ..< (400 * 1280 + 700) * 4 + 4]) }
+        let black: [UInt8] = [255, 0, 0, 0], whole = [0, 0, 1280, 800]
+        func place() throws -> [Int] { let front = try XCTUnwrap(windows(computer).first(where: \.isFocused)); XCTAssertEqual(front.title, "Lamp"); return [front.x, front.y, front.width, front.height] }
+        let ordinary = try place()
+        try click((window.x + 42, window.y + 16), computer)
+        XCTAssertEqual(try place(), whole)
+        XCTAssertEqual(corners(), [black, black, black, black])
+        XCTAssertEqual(Array(picture(computer)[(745 * 1280 + 640) * 4 ..< (745 * 1280 + 640) * 4 + 4]), black, "the dock is in front")
+        XCTAssertEqual(middle(), blue)
+        computer.input.key(usage: 0x4F, down: true, modifiers: 0)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(middle(), green, "right is held")
+        computer.input.key(usage: 0x4F, down: false, modifiers: 0)
+        // What opens meanwhile does not take the keys away.
+        _ = try output(of: "/Apps/Editor & true", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try place(), whole)
+        XCTAssertEqual(corners(), [black, black, black, black])
+        try press(0x29, computer)
+        XCTAssertTrue(try windows(computer).contains { $0.title == "Lamp" && [$0.x, $0.y, $0.width, $0.height] == ordinary })
+        XCTAssertFalse(try windows(computer).contains { $0.width == 1280 })
+        XCTAssertNotEqual(corners()[0], black)
+        try click(window.handle, computer)
+        XCTAssertEqual(color(), blue, "the game does not go on in its window")
         try press(0x29, computer)   // Escape
         XCTAssertEqual(try title(inFront: computer), "Arcade")
+        // Told to start so, every game does; Escape twice is the list again.
+        try click(item(1, of: try menu("Arcade", computer)), computer)      // Game
+        try click(item(4, of: try menu("Game", computer)), computer)        // Start in Full Screen
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/Arcade 'Full Screen'", computer).contains("yes"))
+        try press(0x14, command: true, computer)
+        try click(Self.dockSlots[8], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        for _ in 0..<20 where try title(inFront: computer) != "Lamp" {
+            try press(0x29, computer); try press(0x29, computer)
+            try press(0x0F, computer); try press(0x28, computer)
+        }
+        XCTAssertEqual(try place(), whole)
+        try press(0x29, computer)
+        XCTAssertEqual(try place()[2...], ordinary[2...])
+        // Command-F is there and back; Command-Q from there leaves nothing behind.
+        try press(0x09, command: true, computer)
+        XCTAssertEqual(try place(), whole)
+        try press(0x09, command: true, computer)
+        XCTAssertEqual(try place()[2...], ordinary[2...])
+        try press(0x09, command: true, computer)
+        try press(0x14, command: true, computer)
+        XCTAssertFalse(try windows(computer).contains { ["Lamp", "Arcade"].contains($0.title) })
+        XCTAssertNotEqual(corners()[0], black)
     }
 }

@@ -70,7 +70,8 @@ enum WindowMessageKind {
     WindowMinimized,        // to the dock: value: a window's serial number; detail: 1 when it is minimized, 0 when no longer;
                             // text: its program
     WindowMinimizedTitle,   // to the dock, after that and when it changes: value: the serial number; text: the title
-    WindowKeyUp             // value: USB HID usage, of a key let go
+    WindowKeyUp,            // value: USB HID usage, of a key let go
+    WindowFillWanted        // to a window that is WindowStyleFillsItself: its green button was clicked
 };
 
 enum WindowStyle {
@@ -81,7 +82,10 @@ enum WindowStyle {
     WindowStylePanel = 16,      // bare contents above the windows, never with the focus; what is clear in them
                                 // (alpha under WINDOW_SOLID) lets the pointer through
     WindowStyleDesktop = 32,    // bare contents over the whole screen, below every window; can have the focus
-    WindowStyleRemembered = 128 // comes back with the desktop the next time, where and as large as it was
+    WindowStyleWhole = 64,      // bare contents over the whole screen, above everything, menus and dock too; has the
+                                // focus for as long as it is there
+    WindowStyleRemembered = 128, // comes back with the desktop the next time, where and as large as it was
+    WindowStyleFillsItself = 256 // its green button does not make it as large as the screen, but tells the program
 };
 // A program's main menu is WindowStyleMenu | WindowStyleStays. All main menus share one place.
 

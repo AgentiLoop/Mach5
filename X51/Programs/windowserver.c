@@ -101,9 +101,11 @@ static void stopWith(const char *what, int status) {
 static int isMenu(const DeskWindow *window) { return (window->style & WindowStyleMenu) != 0; }
 static int isPanel(const DeskWindow *window) { return (window->style & WindowStylePanel) != 0; }
 static int isDesktop(const DeskWindow *window) { return (window->style & WindowStyleDesktop) != 0; }
-static int isBare(const DeskWindow *window) { return isPanel(window) || isDesktop(window); }
+static int isWhole(const DeskWindow *window) { return (window->style & WindowStyleWhole) != 0; }
+static int isBare(const DeskWindow *window) { return isPanel(window) || isDesktop(window) || isWhole(window); }
 // The desktop is below the windows, they are below panels, and panels below menus.
-static int layerOf(const DeskWindow *window) { return isMenu(window) ? 2 : isPanel(window) ? 1 : isDesktop(window) ? -1 : 0; }
+static int layerOf(const DeskWindow *window) { return isWhole(window) ? 3 : isMenu(window) ? 2 : isPanel(window) ? 1 : isDesktop(window) ? -1 : 0; }
+static int canHaveFocus(const DeskWindow *window) { return layerOf(window) <= 0 || isWhole(window); }
 static int isMainMenu(const DeskWindow *window) { return isMenu(window) && window->style & WindowStyleStays && !(window->style & WindowStyleAttached); }
 static int titleHeight(const DeskWindow *window) { return isBare(window) ? 0 : isMenu(window) ? MENU_TITLE_HEIGHT : TITLE_HEIGHT; }
 static int fullHeight(const DeskWindow *window) { return window->contents.height + titleHeight(window); }   // rolled up or not
@@ -604,8 +606,14 @@ static void focusOn(DeskWindow *window) {
 }
 
 static DeskWindow *frontWindow(void) {
-    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !windows[index]->isMinimized && !windows[index]->isAway && layerOf(windows[index]) <= 0) return windows[index];
+    for (int index = windowCount - 1; index >= 0; index--) if (windows[index]->phase != PhaseClosing && !windows[index]->isMinimized && !windows[index]->isAway && canHaveFocus(windows[index])) return windows[index];
     return NULL;
+}
+
+// Gives the focus to a window that is wanted in front, unless one is there that is above everything: nobody would see where the keys go.
+static void focusInFront(DeskWindow *window) {
+    DeskWindow *front = frontWindow();
+    focusOn(front && isWhole(front) ? front : window);
 }
 
 static void beginLeaving(DeskWindow *window) {
@@ -641,7 +649,7 @@ static void bringFromDock(DeskWindow *window) {
 }
 
 // Whether it is a window, and not the desktop, of a program with this name.
-static int isOfProgram(const DeskWindow *window, const char *name) { return window->client && layerOf(window) == 0 && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0; }
+static int isOfProgram(const DeskWindow *window, const char *name) { return window->client && (layerOf(window) == 0 || isWhole(window)) && window->phase != PhaseClosing && strcmp(window->client->name, name) == 0; }
 
 // Takes every window of the programs with this name off the screen, or of all the others, but not
 // the desktop. They stay joined to each other. Minimized ones stay in the dock.
@@ -677,7 +685,7 @@ static void bringForward(DeskWindow *window) {
     if (window->isMinimized) bringFromDock(window);
     if (window->isAway) showProgram(window->client->name);
     markGroup(window);
-    for (int layer = -1; layer < 3; layer++) {
+    for (int layer = -1; layer <= 3; layer++) {
         for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && !windows[index]->isMarked) ordered[count++] = windows[index];
         for (int index = 0; index < windowCount; index++) if (layerOf(windows[index]) == layer && windows[index]->isMarked && windows[index] != window) ordered[count++] = windows[index];
         if (layerOf(window) == layer) ordered[count++] = window;
@@ -686,7 +694,7 @@ static void bringForward(DeskWindow *window) {
         if (windows[index] != ordered[index]) damageWindow(ordered[index]);
         windows[index] = ordered[index];
     }
-    if (layerOf(window) <= 0) focusOn(window);
+    if (canHaveFocus(window)) focusInFront(window);
 }
 
 // MARK: - Carrying
@@ -922,7 +930,7 @@ static void finishComingBack(void) {
         }
         damageWindow(window);
     }
-    if (front) focusOn(front);
+    if (front) focusInFront(front);
     free(lastWindows);
     lastWindows = NULL;
     lastWindowCount = 0;
@@ -1336,7 +1344,9 @@ static void releaseButton(uint32_t button) {
         if (isInside(window, pointerX, pointerY) && isOver(closeCenter(window), window)) sendTo(window, (struct WindowMessage){ .kind = WindowCloseWanted });
     } else if (finished == ActionFill) {
         drawTitle(window);
-        if (isInside(window, pointerX, pointerY) && isOver(FILL_CENTER, window)) toggleFill(window);
+        if (isInside(window, pointerX, pointerY) && isOver(FILL_CENTER, window)) {
+            if (window->style & WindowStyleFillsItself) sendTo(window, (struct WindowMessage){ .kind = WindowFillWanted }); else toggleFill(window);
+        }
     } else if (finished == ActionMinimize) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(minimizeCenter(window), window)) minimizeWindow(window);
@@ -1426,7 +1436,8 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     }
     window->x = last ? last->x : message->x;
     window->y = last ? last->y : message->y;
-    if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
+    if (isWhole(window)) window->x = window->y = 0;
+    else if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
         window->x = 140 + cascade % 8 * 36;
         window->y = 40 + cascade % 8 * 34;
         cascade += layerOf(window) == 0;
@@ -1444,7 +1455,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     if (last) bringBack(window, last);
     if (window->isMinimized) tellMinimized(window);
     damageWindow(window);
-    if (layerOf(window) == 0 && !window->isMinimized && action == ActionNone && !captured) focusOn(window);
+    if (isWhole(window) || (layerOf(window) == 0 && !window->isMinimized && action == ActionNone && !captured)) focusInFront(window);
     // One program may open several; the next is started after the one that was waited for.
     if (layerOf(window) <= 0 && (!isComingBack || nextLastWindow == 0 || lastWindows[nextLastWindow - 1].isBack)) startNextProgram();
     return 0;
@@ -1454,7 +1465,7 @@ static void listWindows(const Client *client, int wantsMenus) {
     struct WindowMessage answer = { .kind = WindowListed };
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
-        if (!isPresent(window) || isBare(window) || isMenu(window) != wantsMenus) continue;
+        if (!isPresent(window) || (isBare(window) && !isWhole(window)) || isMenu(window) != wantsMenus) continue;
         markGroup(windows[index]);
         answer.window = answer.value = window->serial;
         for (int other = 0; other < windowCount; other++) if (windows[other]->isMarked && windows[other]->serial < answer.value) answer.value = windows[other]->serial;
@@ -1675,8 +1686,9 @@ static Rectangle findCovered(int *covering) {
     *covering = -1;
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
-        if (window->isHidden || isBare(window) || !window->frame.memory || window->phase != PhaseSteady) continue;
-        Rectangle inner = intersection((Rectangle){ window->x + window->lagX, window->y + window->lagY + CORNER_RADIUS, window->width, shownHeight(window) - 2 * CORNER_RADIUS }, stale);
+        if (window->isHidden || (isBare(window) && !isWhole(window)) || !(isWhole(window) ? &window->contents : &window->frame)->memory || window->phase != PhaseSteady) continue;
+        int corner = isWhole(window) ? 0 : CORNER_RADIUS;
+        Rectangle inner = intersection((Rectangle){ window->x + window->lagX, window->y + window->lagY + corner, window->width, shownHeight(window) - 2 * corner }, stale);
         if (isEmpty(inner) || inner.width * inner.height < largest.width * largest.height) continue;
         largest = inner;
         *covering = index;
@@ -1808,6 +1820,7 @@ static void showStale(void) {
         if (index == covering && inside.width == seen.width && inside.height == seen.height) { isOwed = 1; straight = seen; }
         else payOwed(window);
     }
+    if (covering >= 0 && isWhole(windows[covering])) isOwed = 1;    // it has no frame
     int right = all.x + all.width, bottom = all.y + all.height, innerRight = inner.x + inner.width, innerBottom = inner.y + inner.height;
     if (covering < 0) drawPart(all, -1, 0);
     else {

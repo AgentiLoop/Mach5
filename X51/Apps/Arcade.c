@@ -30,9 +30,9 @@ static Collection collection;
 static Game **shownGames;       // those that are complete, by title
 static int shownCount, unknownCount;
 static int chosenRow, topRow;   // the row after the games stands for the files nobody knows
-static Window *window;
-static Button *playButton;
-static MenuItem *pauseItem, *soundItem, *listItem, *resetItem, *coinItem;
+static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
+static Button *homeButton, *playButton;     // of each of them
+static MenuItem *screenItem, *startItem, *pauseItem, *soundItem, *listItem, *resetItem, *coinItem;
 
 static Board *board;            // NULL while the list is shown
 static Game *game;
@@ -85,11 +85,41 @@ static int64_t now(void) { struct X51Clock clock; x51ReadUptime(&clock); return 
 static void showItems(void) {
     pauseItem->isDisabled = resetItem->isDisabled = coinItem->isDisabled = listItem->isDisabled = !board;
     pauseItem->isChecked = isPaused;
+    screenItem->isChecked = window != home;
     redrawMenu(pauseItem->menu);
     playButton->page = board || chosenRow >= shownCount;    // of a page that is never shown
     isNewScene = 1;
     redrawWindow(window);
 }
+
+static void changeSize(Window *shown);
+static Button *prepareWindow(Window *made);
+
+static void enterScreen(void) {
+    if (window != home) return;
+    struct X51DisplayInformation display = readDisplay();
+    home->isAnimating = 0;
+    window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
+    window->isAuxiliary = 1;
+    playButton = prepareWindow(window);
+    changeSize(window);
+    showItems();
+}
+
+// The game goes on where it is.
+static void leaveScreen(void) {
+    Window *screen = window;
+    stopRepeating(leaveScreen);
+    if (screen == home) return;
+    window = home;
+    playButton = homeButton;
+    closeWindow(screen);
+    heldActions = 0;
+    changeSize(window);
+    showItems();
+}
+
+static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
 
 static void leaveGame(void) {
     if (!board) return;
@@ -98,14 +128,19 @@ static void leaveGame(void) {
     game = NULL;
     isPaused = 0;
     window->isAnimating = 0;
-    retitleWindow(window, "Arcade");
-    rememberWindow(window, "");
+    retitleWindow(home, "Arcade");
+    rememberWindow(home, "");
+    if (window != home) retitleWindow(window, home->title);
     showItems();
 }
 
 static void playGame(Game *one) {
     Board *opened = openBoard(&collection, one);
-    if (!opened) { showNotice(one->title, "Its chips cannot be read, or there is not enough memory."); return; }
+    if (!opened) {
+        if (window != home) repeatEvery(1, leaveScreen);    // which the notice would be behind; not now, as a button of it may be what was pressed
+        showNotice(one->title, "Its chips cannot be read, or there is not enough memory.");
+        return;
+    }
     closeBoard(board);
     board = opened;
     game = one;
@@ -114,8 +149,9 @@ static void playGame(Game *one) {
     pictureCount = SHORTEST_HOLD;
     memset(touchedAt, 0, sizeof touchedAt);
     dueTime = now();
-    retitleWindow(window, one->title);
-    rememberWindow(window, one->name);
+    retitleWindow(home, one->title);
+    rememberWindow(home, one->name);
+    if (window != home) retitleWindow(window, one->title); else if (startItem->isChecked) enterScreen();
     showItems();
 }
 
@@ -294,10 +330,11 @@ static void drawList(Window *shown) {
         drawText(&smallFont, surface, middle, place, fittedText(&smallFont, name, shown->width - middle - MARGIN), COLOR_ACCENT);
     }
     detail(surface, left, shown->height - 46, "Arrows play, 5 is a coin, 1 and 2 start,", COLOR_INK_QUIET);
-    detail(surface, left, shown->height - 28, "P waits, Escape comes back here", COLOR_INK_QUIET);
+    detail(surface, left, shown->height - 28, window == home ? "P waits, Escape comes back here" : "P waits, Escape leaves the full screen", COLOR_INK_QUIET);
 }
 
 static void draw(Window *shown) {
+    if (shown != window) { fill(&shown->surface, 0, 0, shown->width, shown->height, 0xFF000000); return; }     // it is behind the other
     if (!board) { drawList(shown); return; }
     if (!isPaused) runGame();
     drawGame(shown);
@@ -309,7 +346,8 @@ static void draw(Window *shown) {
 static void play(Window *shown, Button *button) { if (chosenRow < shownCount) playGame(shownGames[chosenRow]); }
 
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
-    if (modifiers & X51_MODIFIER_COMMAND) return;
+    if (modifiers & X51_MODIFIER_COMMAND || shown != window) return;
+    if (usage == KeyEscape && window != home) { leaveScreen(); return; }
     if (!board) {
         int typed = usage >= KeyA && usage <= KeyZ ? (int)('a' + usage - KeyA) : 0;
         if (usage == KeyUp) chooseRow(chosenRow - 1);
@@ -364,6 +402,7 @@ static void scroll(Window *shown, int lines) {
 }
 
 static void changeSize(Window *shown) {
+    if (shown != window) return;
     isNewScene = 1;
     playButton->frame.x = shown->width - 104;
     if (!board) chooseRow(chosenRow);
@@ -382,6 +421,13 @@ static void switchSound(MenuItem *item) {
     item->isChecked = !item->isChecked;
     redrawMenu(item->menu);
     saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
+}
+static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); else leaveScreen(); }
+static void fillScreen(Window *shown) { enterScreen(); }
+static void switchStart(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    redrawMenu(item->menu);
+    saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
 }
 // Begins anew as a program, which forgets everything there was.
 static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); }
@@ -413,6 +459,18 @@ static int checkGame(const char *name, int pictures) {
     return 0;
 }
 
+// What it does, and its Play button.
+static Button *prepareWindow(Window *made) {
+    made->draw = draw;
+    made->keyPressed = pressKey;
+    made->keyReleased = releaseKey;
+    made->focusChanged = changeFocus;
+    made->pointerEvent = usePointer;
+    made->scrolled = scroll;
+    made->resized = changeSize;
+    return addButton(made, made->width - 104, 164, 90, 32, "Play", play);
+}
+
 int main(int count, char **arguments) {
     findGames();
     if (count == 2 && strcmp(arguments[1], "-l") == 0) return listGames();
@@ -422,23 +480,21 @@ int main(int count, char **arguments) {
     mkdir(OWN_FOLDER, 0755);
     for (int number = 0; number < shownCount; number++) loadSwitches(shownGames[number]);
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
-    window = createWindow("Arcade", 640, 600, WindowStyleResizable);
-    window->smallestWidth = 560;
-    window->smallestHeight = 480;
-    window->draw = draw;
-    window->keyPressed = pressKey;
-    window->keyReleased = releaseKey;
-    window->focusChanged = changeFocus;
-    window->pointerEvent = usePointer;
-    window->scrolled = scroll;
-    window->resized = changeSize;
-    rememberWindow(window, "");
-    playButton = addButton(window, window->width - 104, 164, 90, 32, "Play", play);
+    home = window = createWindow("Arcade", 640, 600, WindowStyleResizable | WindowStyleFillsItself);
+    home->smallestWidth = 560;
+    home->smallestHeight = 480;
+    home->fillWanted = fillScreen;
+    rememberWindow(home, "");
+    homeButton = playButton = prepareWindow(home);
+    watchDisplay(takeDisplay);
     Menu *menu = createMainMenu("Arcade", "Games of old arcade boards, from their chips."), *view = addSubmenu(menu, "Game");
     char setting[8];
     coinItem = addMenuItem(view, "Insert Coin", 'i', insertCoin);
     pauseItem = addMenuItem(view, "Pause", 'p', pauseGame);
     resetItem = addMenuItem(view, "Reset", 'r', resetGame);
+    screenItem = addMenuItem(view, "Full Screen", 'f', switchScreen);
+    startItem = addMenuItem(view, "Start in Full Screen", 0, switchStart);
+    startItem->isChecked = loadSetting("Arcade", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
     soundItem = addMenuItem(view, "Sound", 's', switchSound);
     soundItem->isChecked = loadSetting("Arcade", "Sound", setting, sizeof setting) < 0 || setting[0] == 'y';
     listItem = addMenuItem(menu, "All Games", 'g', showList);
