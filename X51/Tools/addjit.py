@@ -4,7 +4,7 @@
     addjit.py QUICKJS OUTPUT        makes OUTPUT/quickjs.c and OUTPUT/JitCases.h from QUICKJS/quickjs.c
     addjit.py QUICKJS --check       only says what would happen
 
-QuickJS keeps running every script. The copy has six small hooks, by which a function that is busy goes on in
+QuickJS keeps running every script. The copy has a few small hooks, by which a function that is busy goes on in
 machine code (Web/Jit/Jit.c) and comes back to the interpreter, at any instruction, for what that does not know.
 
 What most instructions do is not written a second time: this cuts each one out of the interpreter's own source
@@ -69,7 +69,20 @@ def fingerprint(text):
 # MARK: The hooks
 
 def add_hooks(source):
-    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n} JSFunctionBytecode;", "a function's machine code")
+    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call;\n} JSFunctionBytecode;", "a function's machine code")
+    # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
+    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n", "the runtime")
+    source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
+                          "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\n"
+                          "static int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n", "the shapes")
+    source = replace_once(source, "    int deleted_prop_count;\n", "    int deleted_prop_count;\n    uint8_t jit_watched;\n", "a shape")
+    source = replace_once(source, "    sh->is_hashed = false;\n    sh->prop_hash_seed = rt->prop_hash_seed;\n", "    sh->is_hashed = false;\n    sh->jit_watched = 0;\n    sh->prop_hash_seed = rt->prop_hash_seed;\n", "a new shape")
+    source = replace_once(source, "    uint8_t is_HTMLDDA : 1;", "    uint8_t jit_in_chain : 1;\n    uint8_t is_HTMLDDA : 1;", "an object")
+    source = replace_once(source, "    p->is_prototype = 0;\n", "    p->is_prototype = 0;\n    p->jit_in_chain = 0;\n", "a new object")
+    changes = "    if (unlikely(p->jit_in_chain || p->shape->jit_watched)) jitObjectChanges(ctx->rt, p);\n"
+    source = replace_once(source, "    sh = p->shape;\n    if (sh->is_hashed) {\n        if (JS_REF_COUNT(sh) != 1) {\n", changes + "    sh = p->shape;\n    if (sh->is_hashed) {\n        if (JS_REF_COUNT(sh) != 1) {\n", "where a shape changes")
+    source = replace_once(source, "    sh = p->shape;\n    if (sh->is_hashed) {\n        /* try to find an existing shape */\n", changes + "    sh = p->shape;\n    if (sh->is_hashed) {\n        /* try to find an existing shape */\n", "where an object gets a property")
+    source = replace_once(source, "    if (sh->is_hashed)\n        js_shape_hash_unlink(rt, sh);\n    if (sh->proto != NULL) {\n", "    if (sh->jit_watched)\n        jitForgetShape(rt, sh);\n    if (sh->is_hashed)\n        js_shape_hash_unlink(rt, sh);\n    if (sh->proto != NULL) {\n", "the end of a shape")
     source = replace_once(source, INTERPRETER, '#include "JitHook.h"\n' + INTERPRETER, "the interpreter's beginning")
     source = replace_once(source, "static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)\n{\n    int i;\n",
                           "static void jitForget(JSRuntime *rt, JSFunctionBytecode *b);\n"
@@ -214,8 +227,9 @@ def write_cases(cases, macros, formats, known, trusted, knows_all, knows_calls):
 # MARK: What has been learned
 
 # If one of these has a source Jit.c is not right for, nothing is translated: it is what all of the machine code does itself.
-EVERYTHING = ["js_dup", "JS_FreeValueRT", "set_value", "js_poll_interrupts", "get_shape_prop", "find_own_property", "compute_stack_size", "JS_ToBoolFree", "typed_array_is_immutable"]
-STRUCTS = ["JSMallocBlockHeader", "JSObject", "JSShape", "JSShapeProperty", "JSProperty", "JSVarRef", "JSStackFrame", "JSTypedArray", "JSArrayBuffer", "JSAsyncFunctionState"]
+EVERYTHING = ["js_dup", "JS_FreeValueRT", "set_value", "js_poll_interrupts", "get_shape_prop", "find_own_property", "compute_stack_size", "JS_ToBoolFree", "typed_array_is_immutable",
+              "add_property", "add_shape_property", "js_shape_prepare_update", "js_clone_shape", "js_free_shape0", "js_dataview_getValue", "js_dataview_setValue", "js_uint32"]
+STRUCTS = ["JSMallocBlockHeader", "JSObject", "JSShape", "JSShapeProperty", "JSProperty", "JSVarRef", "JSStackFrame", "JSTypedArray", "JSArrayBuffer", "JSAsyncFunctionState", "JSFunctionBytecode"]
 JUMPS = ["OP_goto", "OP_goto8", "OP_goto16", "OP_if_true", "OP_if_false", "OP_if_true8", "OP_if_false8", "OP_catch", "OP_return", "OP_return_undef",
          "OP_call", "OP_call0", "OP_call1", "OP_call2", "OP_call3", "OP_call_method", "OP_tail_call", "OP_tail_call_method"]
 CORE = set(EVERYTHING + JUMPS) | {"struct-" + name for name in STRUCTS}

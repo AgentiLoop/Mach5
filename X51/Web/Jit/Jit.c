@@ -21,7 +21,13 @@ typedef struct JitFrame {
     JSValueConst *argv;
     JSValue *stack, *sp;        // where the interpreter's stack begins; and how far it goes when the machine code stops
     uint8_t *pc;                // and where that was
+    void *out;                  // how the machine code is left
+    uint64_t isCalled;          // by other machine code, not by the interpreter
 } JitFrame;
+
+// What machine code that is called has on the processor's stack. Behind it: room for the arguments, which are used where the
+// caller has them, the variables, the stack, and what closures have of the variables.
+typedef struct { JitFrame frame; JSAsyncFunctionState state; } JitCalled;
 
 #include "JitCases.h"
 
@@ -57,25 +63,37 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     return (JitPlace){ sp, pc };
 }
 static void jitForget(JSRuntime *rt, JSFunctionBytecode *b) {}
+static void jitObjectChanges(JSRuntime *rt, JSObject *p) {}
+static void jitForgetShape(JSRuntime *rt, JSShape *sh) {}
 #else
 
-_Static_assert(sizeof(JSValue) == 16 && offsetof(JSValue, tag) == 8 && sizeof(JSProperty) == 16 && sizeof(JSShapeProperty) == 8, "as the instructions here expect");
+_Static_assert(sizeof(JSValue) == 16 && offsetof(JSValue, tag) == 8 && sizeof(JSProperty) == 16 && sizeof(JSShapeProperty) == 8 && offsetof(JitCalled, frame) == 0 && offsetof(JSRuntime, stack_limit) < 30000 && offsetof(JSRuntime, current_stack_frame) < 30000, "as the instructions here expect");
 _Static_assert(JS_PROP_TMASK == 3 << 4 && JS_PROP_C_W_E == 7 && JS_TAG_INT == 0 && JS_TAG_BOOL == 1 && JS_TAG_UNDEFINED == 3 && JS_TAG_FLOAT64 == 8 && JS_TAG_OBJECT == -1, "as the instructions here expect");
 
 // MARK: - What is kept of a translated function
 
 enum { WayIntegers = 0, WayNumbers = 1, WayQuickJS = 255 };    // of an instruction; for arrays: the class of the typed array
+enum { WaySlot = 0, WayGuess = 1 };                             // of a property: by the object's shape; by its place in any shape
+// Of a call: a function; Math.imul; a DataView's, + the kind of number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
+enum { WayCall = 0, WayImul = 1, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
+#define KIND_OF_VIEW(class) ((class) - JS_CLASS_UINT8C_ARRAY)
 enum { StoppedHere = 0, StoppedByException = 1, StoppedByGuess = 2 };
 
+// Where a property is in objects of a shape: at (their properties & mask) + add. So it can also be one of an object they inherit
+// from. The shape is not held: whoever changes or frees it, or changes such an object, says so first (Tools/addjit.py).
+typedef struct { JSShape *shape; uintptr_t mask, add; } JitSlot;
+
 typedef struct JitCode {
-    struct JitCode *older;      // still being run by somebody
+    struct JitCode *next, *previous;        // of all there are; or of those that have been replaced, which somebody may still be running
     uint8_t *code;
     size_t codeBytes;
     uint32_t *entries;          // for each place in the bytecode where a jump leads: where its machine code is
     uint16_t *depths;           // and how much is on the stack there
     uint32_t *guesses;          // for each instruction with a property: where in the object it was
+    JitSlot *slots;             // likewise; guesses has their numbers, one behind its own
+    uint32_t slotCount;
     uint8_t *ways, *misses;     // of each instruction
-    int activeCount, translations;
+    int translations, stops;
     uint8_t isStale, usesArguments;
 } JitCode;
 
@@ -119,15 +137,83 @@ static void jitGiveBack(JSRuntime *rt, JitCode *jit)
     js_free_rt(rt, jit->entries);
     js_free_rt(rt, jit->depths);
     js_free_rt(rt, jit->guesses);
+    js_free_rt(rt, jit->slots);
     js_free_rt(rt, jit->ways);
     js_free_rt(rt, jit->misses);
     js_free_rt(rt, jit);
 }
 
+static void jitUnlink(JSRuntime *rt, JitCode *jit)
+{
+    if (jit->previous) jit->previous->next = jit->next; else if (rt->jit_codes == jit) rt->jit_codes = jit->next;
+    if (jit->next) jit->next->previous = jit->previous;
+    jit->next = jit->previous = NULL;
+}
+// Those that were replaced. Nobody is in the middle of one when no function runs.
+static void jitEndDead(JSRuntime *rt)
+{
+    while (rt->jit_dead) { JitCode *jit = rt->jit_dead; rt->jit_dead = jit->next; jitGiveBack(rt, jit); }
+}
+
 static void jitForget(JSRuntime *rt, JSFunctionBytecode *b)
 {
-    for (JitCode *jit = b->jit, *older; jit; jit = older) { older = jit->older; jitGiveBack(rt, jit); }
+    if (b->jit) { jitUnlink(rt, b->jit); jitGiveBack(rt, b->jit); }
     b->jit = NULL;
+    b->jit_call = NULL;
+    if (!rt->current_stack_frame) jitEndDead(rt);
+}
+
+// It expects something wrong: the next to come here translates it again.
+static void jitIsStale(JSFunctionBytecode *b, JitCode *jit)
+{
+    jit->isStale = 1;
+    b->jit_is_short = 0;
+    b->jit_call = NULL;
+}
+
+// MARK: - What is remembered of shapes
+
+static void jitForgetShape(JSRuntime *rt, JSShape *sh)
+{
+    sh->jit_watched = 0;
+    for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
+        for (uint32_t index = 0; index < jit->slotCount; index++) if (jit->slots[index].shape == sh) jit->slots[index].shape = NULL;
+}
+
+static void jitObjectChanges(JSRuntime *rt, JSObject *p)
+{
+    if (p->jit_in_chain) {
+        p->jit_in_chain = 0;
+        for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
+            for (uint32_t index = 0; index < jit->slotCount; index++) if (!jit->slots[index].mask) jit->slots[index].shape = NULL;
+    }
+    // One that others have, too, stays as it is: the object gets another.
+    if (p->shape->jit_watched && (!p->shape->is_hashed || JS_REF_COUNT(p->shape) == 1)) jitForgetShape(rt, p->shape);
+}
+
+static void jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut, JitSlot *slot)
+{
+    JSProperty *property;
+    JSShapeProperty *found = find_own_property(&property, object, atom);
+    JSObject *holder = object;
+    if (__JS_AtomIsTaggedInt(atom)) return;
+    if (found) {
+        if (found->flags & JS_PROP_TMASK || (isPut && (found->flags & JS_PROP_C_W_E) != JS_PROP_C_W_E)) return;
+        *slot = (JitSlot){ object->shape, ~(uintptr_t)0, (uintptr_t)((char *)property - (char *)object->prop) };
+    } else {
+        // Exotic objects answer for names of their own, but arrays only for numbers.
+        if (isPut || JS_AtomIsNumericIndex(ctx, atom) != 0) return;
+        do {
+            if (holder->is_exotic && !holder->fast_array) return;
+            holder = holder->shape->proto;
+            if (!holder) return;
+            found = find_own_property(&property, holder, atom);
+        } while (!found);
+        if (found->flags & JS_PROP_TMASK) return;
+        for (JSObject *one = object; one != holder;) { one = one->shape->proto; one->jit_in_chain = 1; }
+        *slot = (JitSlot){ object->shape, 0, (uintptr_t)property };
+    }
+    object->shape->jit_watched = 1;
 }
 
 // MARK: - What the machine code calls
@@ -137,10 +223,7 @@ static uint8_t jitReturn[] = { OP_return };     // for a call at a function's en
 static int64_t jitRun(JitCode *jit, JitFrame *frame, uint32_t entry)
 {
     typedef int64_t Enter(JitFrame *, void *, JSValue *, JSValue *, JSValue *, JSVarRef **);
-    jit->activeCount++;
-    int64_t reason = ((Enter *)(void *)jit->code)(frame, jit->code + entry, frame->stack, frame->sf->var_buf, frame->sf->arg_buf, frame->function->u.func.var_refs);
-    jit->activeCount--;
-    return reason;
+    return ((Enter *)(void *)jit->code)(frame, jit->code + entry, frame->stack, frame->sf->var_buf, frame->sf->arg_buf, frame->function->u.func.var_refs);
 }
 
 // The machine code expected something else of the instruction it stopped at: from now on it is to expect this.
@@ -150,8 +233,9 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
     const JSValue *sp = frame->sp;
     uint32_t place = (uint32_t)(pc - frame->b->byte_code_buf);
     uint8_t *way = &jit->ways[place], next = WayQuickJS;
+    if (jit->isStale) return;
     int first, second = JS_TAG_INT, object = 0;
-    if (*way == WayQuickJS) return;
+    if (*way == WayQuickJS) { if (++jit->stops > jit->translations * jit->translations) jitIsStale(frame->b, jit); return; }      // which it does not know yet
     switch (*pc) {
     case OP_get_array_el: case OP_get_array_el2: object = -2; break;
     case OP_put_array_el: object = -3; break;
@@ -180,82 +264,105 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
             if (*way == 0 && class >= JS_CLASS_UINT8C_ARRAY && class <= JS_CLASS_FLOAT64_ARRAY && class < WayQuickJS) next = (uint8_t)class;
         }
     }
-    *way = jit->translations > 12 ? WayQuickJS : next;
-    jit->isStale = 1;
-    frame->b->jit_is_short = 0;     // so that it is translated again
+    if (*pc == OP_call_method && *way == WayGetView + KIND_OF_VIEW(JS_CLASS_UINT32_ARRAY)) next = WayGetFar;
+    *way = jit->translations > 40 ? WayQuickJS : next;
+    // A long function has much to learn, and is not translated for each of it.
+    if (++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit);
 }
 
-// A property that is not where it was expected: looks where it is, and does what the instruction does.
-static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, uint32_t *guess)
+// A property that is not where it was expected: looks where it is, and does what the instruction does. `place`: a JitSlot of the
+// machine code's, or with BY_GUESS where it was in the object.
+#define BY_GUESS 0x100
+static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, void *place)
 {
+    int isGuess = opcode & BY_GUESS;
+    opcode &= ~BY_GUESS;
     JSValue object = sp[opcode == OP_put_field ? -2 : -1];
     JSProperty *property;
     JitCode *jit = frame->b->jit;
-    uint32_t place = (uint32_t)(pc - frame->b->byte_code_buf);
-    if (JS_VALUE_GET_TAG(object) == JS_TAG_OBJECT && find_own_property(&property, JS_VALUE_GET_OBJ(object), get_u32(pc + 1))) *guess = (uint32_t)(property - JS_VALUE_GET_OBJ(object)->prop);
-    if (jit->misses[place] < 100 && ++jit->misses[place] == 100 && jit->translations <= 12) { jit->ways[place] = WayQuickJS; jit->isStale = 1; frame->b->jit_is_short = 0; }
+    uint32_t number = (uint32_t)(pc - frame->b->byte_code_buf);
+    if (JS_VALUE_GET_TAG(object) == JS_TAG_OBJECT) {
+        if (!isGuess) jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, place);
+        else if (find_own_property(&property, JS_VALUE_GET_OBJ(object), get_u32(pc + 1))) *(uint32_t *)place = (uint32_t)(property - JS_VALUE_GET_OBJ(object)->prop);
+    }
+    // Objects of many shapes, or something that cannot be remembered.
+    if (jit->misses[number] < 100 && ++jit->misses[number] == 100 && jit->translations <= 40 && jit->ways[number] < WayQuickJS) {
+        jit->misses[number] = 0;
+        jit->ways[number] = jit->ways[number] == WaySlot ? WayGuess : WayQuickJS;
+        jitIsStale(frame->b, jit);
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+
+// The same for a global variable, which does not move as long as neither of the objects that have them changes.
+static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot)
+{
+    JSContext *ctx = frame->ctx;
+    JSObject *declared = JS_VALUE_GET_OBJ(ctx->global_var_obj), *others = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSProperty *property;
+    JSShapeProperty *found = find_own_property(&property, declared, get_u32(pc + 1));
+    if (!found) found = find_own_property(&property, others, get_u32(pc + 1));
+    if (found && !(found->flags & JS_PROP_TMASK) && !JS_IsUninitialized(property->u.value)) {
+        *slot = (JitSlot){ others->shape, 0, (uintptr_t)property };
+        declared->jit_in_chain = others->jit_in_chain = others->shape->jit_watched = 1;
+    }
     return jitCases[opcode](frame, sp, pc, opcode);
 }
 
 #if JIT_KNOWS_CALLS
-// A call of a function that has machine code: what JS_CallInternal does around a function, without the interpreter.
-// The arguments become the function's: their places are left with nothing in them.
-static JSValue jitCallTranslated(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValue *argv)
+// Machine code calls a function, but there is no time or no stack left, or too few arguments: as the interpreter does it.
+static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *argv, int argc, JSContext *caller_ctx)
 {
-    JSRuntime *rt = caller_ctx->rt;
-    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
-    JSFunctionBytecode *b = p->u.func.function_bytecode;
-    JitCode *jit = b->jit;
-    JSAsyncFunctionState state;
-    JSStackFrame *sf = &state.frame;
-    JitFrame frame;
-    JSValue *values, result;
-    size_t bytes = sizeof(JSValue) * (b->arg_count + b->var_count + b->stack_size) + sizeof(JSVarRef *) * b->var_ref_count;
-    int i, given = min_int(argc, b->arg_count);
-    if (js_poll_interrupts(caller_ctx)) return JS_EXCEPTION;
-    if (js_check_stack_overflow(rt, bytes)) return JS_ThrowStackOverflow(caller_ctx);
-    values = alloca(bytes);
-    for (i = 0; i < given; i++) { values[i] = argv[i]; argv[i] = JS_UNDEFINED; }
-    for (; i < b->arg_count + b->var_count; i++) values[i] = JS_UNDEFINED;
-    sf->is_strict_mode = b->is_strict_mode;
-    sf->is_constructor = false;
-    sf->arg_count = b->arg_count;
-    sf->cur_func = unsafe_unconst(func_obj);
-    sf->arg_buf = values;
-    sf->var_buf = values + b->arg_count;
-    frame.stack = sf->var_buf + b->var_count;
-    sf->var_refs = (JSVarRef **)(frame.stack + b->stack_size);
-    sf->var_ref_count = b->var_ref_count;
-    for (i = 0; i < b->var_ref_count; i++) sf->var_refs[i] = NULL;
-    sf->cur_gc_obj = NULL;
-    sf->cur_pc = NULL;
-    sf->cur_sp = NULL;
-    sf->prev_frame = rt->current_stack_frame;
-    rt->current_stack_frame = sf;
-    frame.sf = sf; frame.ctx = b->realm; frame.caller_ctx = caller_ctx; frame.rt = rt; frame.b = b; frame.function = p;
-    frame.this_obj = this_obj; frame.new_target = JS_UNDEFINED; frame.argc = argc; frame.flags = 0; frame.argv = vc(argv);
-    int64_t reason = jitRun(jit, &frame, jit->entries[0]);
-    if (reason == StoppedByGuess) jitLearn(jit, &frame);
-    if (reason == StoppedByException || (*frame.pc != OP_return && *frame.pc != OP_return_undef)) {
-        // The interpreter goes on, as it does with a function that has waited.
+    return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, JS_UNDEFINED, argc, vc(argv), 0);
+}
+
+// A function that was called by machine code has stopped somewhere: the interpreter goes on with it, as it does with one that
+// has waited. That gives back everything from its arguments on, so they come to where they are in front of the variables.
+static JSValue jitFinish(JitFrame *frame, int64_t reason)
+{
+    JitCalled *called = (JitCalled *)frame;
+    JSAsyncFunctionState *state = &called->state;
+    JSStackFrame *sf = &state->frame;
+    JSFunctionBytecode *b = frame->b;
+    JSRuntime *rt = frame->rt;
+    JSValue result, *old = sf->arg_buf, *arguments = sf->var_buf - b->arg_count;
+    if (reason == StoppedByGuess && b->jit) jitLearn(b->jit, frame);
+    if (reason == StoppedByException || (*frame->pc != OP_return && *frame->pc != OP_return_undef)) {
+        for (int index = 0; index < b->arg_count; index++) { arguments[index] = old[index]; old[index] = JS_UNDEFINED; }
+        for (int index = 0; index < b->var_ref_count; index++) {
+            JSVarRef *one = sf->var_refs[index];
+            if (one && one->pvalue >= old && one->pvalue < old + b->arg_count) one->pvalue += arguments - old;
+        }
+        sf->arg_buf = arguments;
         rt->current_stack_frame = sf->prev_frame;
-        state.this_val = JS_UNDEFINED;
-        state.argc = argc;
-        state.throw_flag = reason == StoppedByException;
-        sf->cur_sp = frame.sp;
-        sf->cur_pc = frame.pc;
-        if (caller_ctx->interrupt_counter < 2) caller_ctx->interrupt_counter = 2;       // it asks first; not twice for one call
-        return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, &state), this_obj, JS_UNDEFINED, argc, vc(argv), JS_CALL_FLAG_GENERATOR);
+        state->this_val = JS_UNDEFINED;
+        state->argc = frame->argc;
+        state->throw_flag = reason == StoppedByException;
+        sf->cur_sp = frame->sp;
+        sf->cur_pc = frame->pc;
+        if (frame->caller_ctx->interrupt_counter < 2) frame->caller_ctx->interrupt_counter = 2;       // it asks first; not twice for one call
+        return JS_CallInternal(frame->caller_ctx, JS_MKPTR(JS_TAG_INT, state), frame->this_obj, JS_UNDEFINED, frame->argc, frame->argv, JS_CALL_FLAG_GENERATOR);
     }
-    result = *frame.pc == OP_return ? *--frame.sp : JS_UNDEFINED;
+    result = *frame->pc == OP_return ? *--frame->sp : JS_UNDEFINED;
     if (sf->var_ref_count) close_var_refs(rt, sf);
-    for (JSValue *value = values; value < frame.sp; value++) JS_FreeValueRT(rt, *value);
+    for (JSValue *value = sf->var_buf; value < frame->sp; value++) JS_FreeValueRT(rt, *value);
     rt->current_stack_frame = sf->prev_frame;
     return result;
 }
+
+// Some functions of QuickJS's own have a way in machine code.
+static int wayOfCall(const JSObject *p, int argc)
+{
+    if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_math_imul && argc == 2) return WayImul;
+    if (p->u.cfunc.cproto != JS_CFUNC_generic_magic) return WayQuickJS;
+    int isGet = p->u.cfunc.c_function.generic_magic == js_dataview_getValue, kind = KIND_OF_VIEW(p->u.cfunc.magic);
+    if (!isGet && p->u.cfunc.c_function.generic_magic != js_dataview_setValue) return WayQuickJS;
+    if (p->u.cfunc.magic == JS_CLASS_BIG_INT64_ARRAY || p->u.cfunc.magic == JS_CLASS_BIG_UINT64_ARRAY || p->u.cfunc.magic == JS_CLASS_FLOAT16_ARRAY) return WayQuickJS;
+    return argc < (isGet ? 1 : 2) || argc > (isGet ? 2 : 3) ? WayQuickJS : (isGet ? WayGetView : WaySetView) + kind;
+}
 #endif
 
-static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMethod)
+static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMethod, uint32_t place)
 {
     JSContext *ctx = frame->ctx;
     JSValue *arguments = sp - argc, function = arguments[-1], result;
@@ -264,17 +371,17 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
 #if JIT_KNOWS_CALLS
     if (likely(JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(function);
-        if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
-            JitCode *jit = p->u.func.function_bytecode->jit;
-#ifdef JIT_LEARN
-            if (jitLeftOut[0]) jit = NULL; else jitReached[0][0]++;
-#endif
-            if (jit && jit->code && !jit->isStale && !jit->usesArguments) { result = jitCallTranslated(ctx, function, this_obj, argc, arguments); goto called; }
-        } else if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) {
-            // Math.sqrt and its like.
-            JSValue number = arguments[0];
-            if (JS_VALUE_GET_TAG(number) == JS_TAG_FLOAT64) { result = js_number(p->u.cfunc.c_function.f_f(JS_VALUE_GET_FLOAT64(number))); goto called; }
-            if (JS_VALUE_GET_TAG(number) == JS_TAG_INT) { result = js_number(p->u.cfunc.c_function.f_f(JS_VALUE_GET_INT(number))); goto called; }
+        if (p->class_id == JS_CLASS_C_FUNCTION) {
+            JitCode *jit = frame->b->jit;
+            if (isMethod && jit->ways[place] == WayCall && jit->misses[place] < 20 && ++jit->misses[place] == 20) {
+                jit->ways[place] = (uint8_t)wayOfCall(p, argc);
+                if (jit->ways[place] != WayQuickJS && ++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit);
+            }
+            if (p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) { // Math.sqrt and its like
+                JSValue number = arguments[0];
+                if (JS_VALUE_GET_TAG(number) == JS_TAG_FLOAT64) { result = js_number(p->u.cfunc.c_function.f_f(JS_VALUE_GET_FLOAT64(number))); goto called; }
+                if (JS_VALUE_GET_TAG(number) == JS_TAG_INT) { result = js_number(p->u.cfunc.c_function.f_f(JS_VALUE_GET_INT(number))); goto called; }
+            }
         }
     }
 #endif
@@ -301,6 +408,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     uint32_t place = (uint32_t)(pc - b->byte_code_buf);
     JitFrame frame;
     b->jit_heat = JIT_HOT;
+    if (rt->jit_dead && !sf->prev_frame) jitEndDead(rt);
     if (!jit || jit->isStale) {
         jit = jitTranslate(rt, b, jit);
         if (!jit) { b->jit_heat = INT32_MIN; return (JitPlace){ sp, pc }; }
@@ -310,6 +418,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     if (!jit->entries[place] || jit->depths[place] != sp - frame.stack) return (JitPlace){ sp, pc };
     frame.sf = sf; frame.ctx = b->realm; frame.caller_ctx = caller_ctx; frame.rt = rt; frame.b = b; frame.function = p;
     frame.this_obj = this_obj; frame.new_target = new_target; frame.argc = argc; frame.flags = flags; frame.argv = argv;
+    frame.isCalled = 0;
     int64_t reason = jitRun(jit, &frame, jit->entries[place]);
     if (reason == StoppedByGuess) jitLearn(jit, &frame);
     return (JitPlace){ (JSValue *)((uintptr_t)frame.sp | (reason == StoppedByException)), frame.pc };

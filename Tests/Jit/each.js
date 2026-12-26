@@ -164,4 +164,62 @@ attempt(["o"], loop("r = o.x ??= 5; r = [r, o.y ||= i, o.z &&= 2, o.l[0] ??= 3, 
 attempt(["l", "s"], loop("({ a: l[i], b: l[i + 1] } = s); [l[0], l[2]] = [l[2], i]; r = [r, l[i], l[0]]; r = [String(r).length, l.length];"), [[[1, 2, 3], { a: 5, b: "x" }]], [[1.5], { a: {} }], [{}, 5], ["ab", { a: 1 }]);
 attempt([], "class P { #v = 1; get #p() { return this.#v; } set #p(v) { this.#v = v; } go(n) { let r = 0; for (let i = 0; i < n; i++) { this.#p = i; r += this.#p; } return r; } } const p = new P; return [p.go(5), p.go(9)];", [[], []], []);
 done("the rest");
+
+// What machine code remembers of an object's class, and of the functions it calls, must be forgotten when it is no longer so.
+// Each work is learned first (many times), then something changes, then it is done again.
+{
+    const make = () => {
+        class Base { constructor(v) { this.v = v; } one() { return this.v; } two() { return "two"; } get got() { return this.v + 1; } add(x) { this.v = x; return this; } }
+        class More extends Base { constructor(v) { super(v); this.w = 1; } three(x, y) { return [this.one(), x, y]; } }
+        return { Base, More, o: new More(5), p: new More(6), q: new Base(7) };
+    };
+    const works = {
+        "one": s => s.o.one(), "two of three": s => [s.o.two(), s.p.two(), s.q.two()], "a function on a prototype": s => s.o.one, "none": s => s.o.nothing, "three": s => s.o.three(1, 2),
+        "own": s => s.o.v, "own of another": s => { s.p.v = 8; return s.p.v; }, "a getter": s => s.o.got, "add": s => s.o.add(3).v, "too few": s => s.o.three(1), "too many": s => s.o.three(1, 2, 3, 4), "of an array": s => [1, 2, 3].at(1), "of a view": s => new Uint8Array(3).fill(1).at(1),
+    };
+    const changes = {
+        "nothing": s => {}, "another function": s => { s.Base.prototype.one = () => "new"; }, "one closer": s => { s.More.prototype.one = () => "closer"; }, "one of its own": s => { s.o.one = () => "own"; }, "none": s => { delete s.Base.prototype.one; },
+        "many more": s => { for (let i = 0; i < 40; i++) s.Base.prototype["more" + i] = i; s.Base.prototype.two = () => "2nd"; }, "others gone": s => { delete s.Base.prototype.two; s.Base.prototype.two = () => "back"; }, "another prototype": s => { Object.setPrototypeOf(s.o, { one: () => "elsewhere", two: () => 2, nothing: 1 }); },
+        "another in between": s => { Object.setPrototypeOf(s.More.prototype, { one: () => "between", two: () => 22 }); }, "a getter": s => { Object.defineProperty(s.Base.prototype, "one", { get() { return () => "got" + this.v; } }); }, "a getter of its own": s => { Object.defineProperty(s.o, "v", { get: () => "mine" }); },
+        "frozen": s => { Object.freeze(s.o); Object.freeze(s.p); }, "something at the root": s => { Object.prototype.nothing = 9; }, "nothing left": s => { delete s.o.v; delete s.o.w; }, "in another order": s => { delete s.o.v; s.o.v = 11; }, "an array's": s => { const own = Array.prototype.at; Array.prototype.at = () => "at"; s.end = () => { Array.prototype.at = own; }; },
+        "one that needs more": s => { s.More.prototype.three = function (x, y, z) { return [z, y, x]; }; }, "one that changes what it gets": s => { s.More.prototype.three = function (x, y) { x = [y]; y = this; const f = () => x; return f(); }; }, "one that throws": s => { s.More.prototype.three = function () { throw this.v; }; },
+        "no function": s => { s.More.prototype.three = 5; s.Base.prototype.one = null; }, "one of QuickJS's own": s => { s.Base.prototype.one = Object.prototype.toString; s.More.prototype.three = Math.max; }, "a generator": s => { s.More.prototype.three = function* (x) { yield x; }; }, "a class": s => { s.More.prototype.three = class {}; }, "a bound one": s => { s.More.prototype.three = ((a, b) => [a, b]).bind(null, 3); },
+        "one with arguments": s => { s.More.prototype.three = function () { return arguments.length + this.v; }; }, "one that goes deep": s => { let n = 0; s.More.prototype.three = function f(x, y) { return ++n % 50 ? this.three(y, x) : n; }; },
+    };
+    for (const work in works) for (const change in changes) {
+        // Twice: a new function for each, and one that has seen it all.
+        const s = make(), again = new Function("s", "work", "const list = []; for (let i = 0; i < 60; i++) list[i & 3] = work(s, i); return list;"), say = () => { try { note(again(s, works[work])); } catch (e) { note(String(e)); } };
+        say(); changes[change](s); say(); say(); s.end?.(); delete Object.prototype.nothing;
+    }
+    done("what changes");
+    // Shapes that go, and whose place is taken by others.
+    for (let round = 0; round < 60; round++) { const o = {}; for (let i = 0; i <= round % 7; i++) o["k" + (round * 3 + i) % 11] = i; class A { m() { return this.k3 ?? round; } } Object.setPrototypeOf(o, A.prototype); let sum = 0; for (let i = 0; i < 40; i++) sum += o.m(); note(sum); }
+    done("shapes that go");
+    // Globals; the ends of functions in the middle of something; truth as a number.
+    globalThis.shared = 1; const read = new Function("n", "let r = 0; for (let i = 0; i < n; i++) r += (typeof shared).length + shared + Math.abs(-1) + (typeof neverThere).length; return r;"), again = () => { try { note(read(50)); note(read(3)); } catch (e) { note(String(e)); } };
+    again(); globalThis.shared = 2; again(); delete globalThis.shared; again(); globalThis.shared = 4; for (let i = 0; i < 50; i++) globalThis["another" + i] = i; again(); Object.defineProperty(globalThis, "shared", { get: () => 7, configurable: true }); again(); delete globalThis.shared; Object.prototype.shared = 5; again(); delete Object.prototype.shared; again();
+    const abs = Math.abs; Math.abs = () => 100; globalThis.shared = "x"; again(); Math.abs = abs;
+    const ends = new Function("a", "o", "switch (a) { case 1: return o; case 2: switch (o) { case o: { const s = [a]; return s; } } case 'x': return; case o: return +(a === o); default: for (const x of [o, 2]) { try { return x; } finally { if (a === 9) return +(a < o); } } }");
+    const callEnds = new Function("f", "list", "const r = []; for (let i = 0; i < 40; i++) for (const a of list) r[i % 30] = f(a, list[i % list.length]); return r;"), object = { x: 1 };
+    for (let round = 0; round < 3; round++) note(callEnds(ends, [1, 2, "x", object, 5, 9, 1.5, null, "yz"]));
+    done("globals and ends");
+}
+{
+    const kinds = ["Int8", "Uint8", "Int16", "Uint16", "Int32", "Uint32", "Float32", "Float64"], places = [0, 1, 7, 8, 9, 14, 15, 16, 17, -1, 4294967295, 0.5, "2", undefined, 1e20], values = [0, 1, -1, 127, 128, 255, 65535, 2147483647, 2147483648, 4294967295, -2147483648, 1.5, -0, NaN, Infinity, 1e300, "3", null, {}, 5n];
+    for (const kind of kinds) for (const order of [", true", ", false", ""]) {
+        const get = new Function("d", "at", `for (let i = 0; i < 40; i++) d.get${kind}(i & 7${order}); return d.get${kind}(at${order});`), set = new Function("d", "at", "v", `for (let i = 0; i < 40; i++) d.set${kind}(i & 7, i${order}); d.set${kind}(at, v${order}); return new Uint8Array(d.buffer);`);
+        const getAll = new Function("d", "list", `const got = []; for (const at of list) try { got.push(d.get${kind}(at${order})); } catch (e) { got.push(String(e)); } return got;`), setAll = new Function("d", "list", "values", `const got = []; for (const at of list) for (const v of values) try { got.push(d.set${kind}(at, v${order}), new Uint8Array(d.buffer).join()); } catch (e) { got.push(String(e)); } return got;`);
+        const full = () => { const d = new DataView(new ArrayBuffer(20), 2, 16); for (let i = 0; i < 16; i++) d.setUint8(i, i * 37 + 129); return d; };
+        for (const at of places) { try { note(get(full(), at)); } catch (e) { note(String(e)); } for (const v of [1, 2147483648, "x"]) try { note(set(full(), at, v)); } catch (e) { note(String(e)); } }
+        for (let round = 0; round < 4; round++) { note(getAll(full(), places)); note(setAll(full(), places, values)); }
+        // Its memory goes, or becomes shorter; and others are asked the same.
+        const work = new Function("d", `for (let i = 0; i < 60; i++) d.get${kind}(0${order}); return d.get${kind}(8${order});`), gone = full(), short = new DataView(new ArrayBuffer(32, { maxByteLength: 64 }), 0, 24);
+        note(work(gone)); gone.buffer.transfer(); try { note(work(gone)); } catch (e) { note(String(e)); }
+        note(work(short)); short.buffer.resize(10); try { note(work(short)); } catch (e) { note(String(e)); } short.buffer.resize(40); note(work(short));
+        for (const other of [{ ["get" + kind]: () => "other" }, new Uint8Array(20), null, Object.create(full())]) try { note(work(other)); } catch (e) { note(String(e)); }
+    }
+    const times = new Function("a", "b", "let r = []; for (let i = 0; i < 40; i++) r[i & 3] = Math.imul(a + i, b); return r;");
+    for (const a of values) for (const b of values) try { note(times(a, b)); } catch (e) { note(String(e)); }
+    done("views and imul");
+}
 Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r += await i; for await (const v of [i, Promise.resolve(1)]) r += v; } note(r); done("async"); });
