@@ -32,7 +32,8 @@
 <figure><img src="/desktop.png" width="1280" height="800" alt="The X51 desktop on the Mach5, with a Terminal listing commands and processes" fetchpriority="high"><figcaption>The X51 desktop, with a Terminal open.</figcaption></figure>
 <section id="stratasphere-3d"><h2>3D games in StrataSphere: making strides</h2>
 <p>We’re making strides toward getting 3D games working directly in the StrataSphere web browser. Crazy Taxi already works on Mach5 Arm64 in a virtual machine on macOS.</p>
-<p>Next up: bringing that same speed to the Raspberry Pi 5 with 4GB of RAM. Performance work on the Pi is still in progress.</p>
+<p>It also runs on a real Raspberry Pi 5 with 4GB of RAM. There the Pi’s own graphics chip, a VideoCore VII, draws the 3D. X51 has its own driver for the chip and its own WebGL backend, which turns a page’s shaders into the chip’s instructions.</p>
+<p>The game is not at full speed on the Pi yet. The processor still runs its scripts and paints what lies over the 3D picture, and that is what we are making faster. The goal is 60 pictures a second.</p>
 <figure><img src="/stratasphere-crazy-taxi.png" width="960" height="540" alt="Crazy Taxi displayed in the StrataSphere web browser on the X51 desktop" loading="lazy"><figcaption>Crazy Taxi in StrataSphere. Our next goal is matching the Mac VM’s speed on the Raspberry Pi 5 4GB.</figcaption></figure>
 </section>
 <section id="desktop"><h2>A desktop with its own habits</h2>
@@ -62,7 +63,7 @@
 <article class="card"><h3>Its own C compiler</h3><p>On Arm64, <code>cc</code> compiles C11 inside X51: your programs, X51’s apps and the compiler itself. <a href="https://github.com/AgentiLoop/Mach5#compiling-in-x51">How to use it</a>.</p></article>
 <article class="card"><h3>Drivers while it runs</h3><p>On Arm64, <code>cc -driver</code> makes a driver from a C file, and X51 loads it into the running kernel. <a href="https://github.com/AgentiLoop/Mach5#drivers">Write one</a>.</p></article>
 <article class="card"><h3>Two processors</h3><p>X51 runs on the PowerPC and the Arm64 Mach5, with the same files on both.</p></article>
-<article class="card"><h3>On a real Raspberry Pi 5</h3><p>On December 25, 2026, X51 started on a real <a href="https://github.com/AgentiLoop/Mach5#raspberry-pi-5">Raspberry Pi 5</a>, to its desktop. Keyboard, trackpad and Wi-Fi are tested there. 3D for the StrataSphere Internet Browser is being worked on.</p></article>
+<article class="card"><h3>On a real Raspberry Pi 5</h3><p>On December 25, 2026, X51 started on a real <a href="https://github.com/AgentiLoop/Mach5#raspberry-pi-5">Raspberry Pi 5</a>, to its desktop. Keyboard, trackpad and Wi-Fi are tested there. The Pi’s graphics chip draws the 3D in the StrataSphere Internet Browser.</p></article>
 </div>
 </section>
 <section class="sister"><h2>Mach5, the computer it runs on</h2><p>A PowerPC 750 on a board that was never built, emulated on your Mac. Building it builds X51 too, ready to start.</p><a class="button primary" href="https://mach5.xcf.ai">Get the emulator at mach5.xcf.ai</a></section>
