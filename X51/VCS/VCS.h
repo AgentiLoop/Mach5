@@ -1,0 +1,36 @@
+// Original VCS prototype; no emulator implementation is imported.
+#ifndef VCS_H
+#define VCS_H
+#include <stddef.h>
+#include <stdint.h>
+
+enum { VCSWidth = 160, VCSHeight = 192 };
+enum { VCSCarry = 1, VCSZero = 2, VCSInterrupt = 4, VCSDecimal = 8,
+       VCSBreak = 16, VCSUnused = 32, VCSOverflow = 64, VCSNegative = 128 };
+typedef struct {
+    uint8_t cartridge[4096], ram[128], tia[64], collisions[8];
+    uint8_t accumulator, x, y, stack, status, bus;
+    uint16_t programCounter, stoppedAt;
+    uint8_t stoppedOpcode;
+    int stopped, cartridgeSize;
+    uint64_t cycles;
+    unsigned horizontal, line, frames;
+    int waitsForSync;
+    uint8_t timer, timerFlag, portA, directionA, portB, directionB;
+    unsigned timerInterval, timerRemaining;
+    uint8_t joystick, switches, triggers[2], latchedTriggers[2];
+    int position[5];
+    uint8_t delayedPlayers[2], delayedBall;
+    uint8_t picture[VCSWidth * VCSHeight]; // TIA color codes, not host byte order
+} VCS;
+
+// Only flat 2 KB and 4 KB cartridges. Failure leaves the previous machine untouched.
+int vcsLoad(VCS *machine, const uint8_t *cartridge, size_t size);
+void vcsReset(VCS *machine);
+void vcsStep(VCS *machine);
+// Bounded even when a cartridge never generates VSYNC. Returns zero on unsupported opcode.
+int vcsRunFrame(VCS *machine);
+// One bus cycle each; reads honor WSYNC. Also used by the hardware regression tests.
+uint8_t vcsRead(VCS *machine, uint16_t address);
+void vcsWrite(VCS *machine, uint16_t address, uint8_t value);
+#endif
