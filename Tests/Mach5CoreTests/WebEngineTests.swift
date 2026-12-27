@@ -1478,6 +1478,7 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertFalse(shown.contains("DIFF"), shown)
         for line in ["sync done 0", "async done 0", "external external.js", "attr click", "module 42", "dcl", "load complete", "written", "my1", "TypeError: cannot read property 'x' of null"] { XCTAssertTrue(shown.contains(line), "no \(line) in\n\(shown)") }
         XCTAssertFalse(shown.contains("\nno\n"), "what is for browsers without scripts is shown")
+        XCTAssertFalse(shown.contains("error: Page.js"), "what QuickJS made of Page.js when X51 was built is not used:\n\(shown)")
     }
 
     func testScriptsDrawOnACanvasAndInSpace() throws {

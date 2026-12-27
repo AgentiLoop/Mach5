@@ -10,6 +10,9 @@
 #include "Script.h"
 #include "Sound.h"
 #include "PageScript.h"
+#ifdef HAS_PAGE_CODE
+#include "PageCode.h"
+#endif
 
 #define ADDRESS_LIMIT 2300
 #define PATIENCE_LIMIT 3            // scripts that never end, before none are run any more
@@ -1330,20 +1333,33 @@ int hasScripts(Document *document) {
 }
 
 // What Page.js is for QuickJS. Reading its text takes ten times as long as reading what QuickJS has
-// made of it, so that is kept for the next page.
-static JSValue readPageScript(JSContext *context) {
-    static uint8_t *made;
+// made of it: that is in this program (Tools/buildpagecode.c), or is kept for the next page. It
+// never comes from anywhere else, as QuickJS believes whatever is in it.
+static JSValue readPageScript(JSContext *context, const ScriptHost *host) {
+    static const uint8_t *made;
     static size_t length;
-    JSValue code = JS_UNDEFINED;
-    if (made) code = JS_ReadObject(context, made, length, JS_READ_OBJ_BYTECODE);
-    else {
-        code = JS_Eval(context, pageScript, sizeof pageScript - 1, "Page.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
-        size_t size = 0;
-        uint8_t *written = JS_IsException(code) ? NULL : JS_WriteObject(context, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
-        if (written && (made = malloc(size))) { memcpy(made, written, size); length = size; }
-        js_free(context, written);
+#ifdef HAS_PAGE_CODE
+    static int hasLooked;
+    if (!hasLooked) {
+        hasLooked = 1;
+        if (strcmp(pageCodeVersion, JS_GetVersion()) == 0) { made = pageCode; length = sizeof pageCode; }
+        else host->note("error: Page.js: its bytecode is for another QuickJS");
     }
-    return JS_IsException(code) ? code : JS_EvalFunction(context, code);
+#endif
+    if (made) {
+        JSValue code = JS_ReadObject(context, made, length, JS_READ_OBJ_BYTECODE);
+        if (!JS_IsException(code)) return JS_EvalFunction(context, code);
+        JS_FreeValue(context, JS_GetException(context));
+        host->note("error: Page.js: QuickJS does not take its bytecode");
+        made = NULL;
+    }
+    JSValue code = JS_Eval(context, pageScript, sizeof pageScript - 1, "Page.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(code)) return code;
+    size_t size = 0;
+    uint8_t *written = JS_WriteObject(context, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE), *kept = written ? malloc(size) : NULL;
+    if (kept) { memcpy(kept, written, size); made = kept; length = size; }
+    js_free(context, written);
+    return JS_EvalFunction(context, code);
 }
 
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host) {
@@ -1384,7 +1400,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
     JS_SetPropertyStr(context, native, "document", objectFor(scripts, scripts->top));
     enter(scripts);
-    JSValue function = readPageScript(context), values[] = { native, global };
+    JSValue function = readPageScript(context, host), values[] = { native, global };
     JSValue result = JS_IsException(function) ? JS_EXCEPTION : JS_Call(context, function, JS_UNDEFINED, 2, (JSValueConst *)values);
     if (JS_IsException(result)) { // it does not belong to the page, so it is not its business either
         JSValue problem = JS_GetException(context), stack = JS_GetPropertyStr(context, problem, "stack");

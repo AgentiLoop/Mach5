@@ -200,6 +200,17 @@ $(BUILD)/Web/Opus/%.o: Web/Opus/%.c $(wildcard Web/Opus/*/*.h) $(HEADERS)
 # What pages find besides the language, written in it.
 Web/PageScript.h: Web/Page.js Tools/buildscript.sh
 	Tools/buildscript.sh $< $@
+# And what QuickJS makes of that, so that no page waits for it. It has the byte order of this Mac: the PowerPC reads the text.
+ifeq ($(PROCESSOR),Arm64)
+$(BUILD)/buildpagecode: Tools/buildpagecode.c $(wildcard Web/QuickJS/*.[ch])
+	@mkdir -p $(@D)
+	/usr/bin/clang -O2 -w -DNDEBUG -D_GNU_SOURCE -fwrapv -funsigned-char $(filter %.c,$^) -o $@
+$(BUILD)/Web/PageCode.h: Web/Page.js $(BUILD)/buildpagecode
+	@mkdir -p $(@D)
+	$(BUILD)/buildpagecode $< $@
+$(BUILD)/Web/Script.o: PROGRAM_FLAGS += -DHAS_PAGE_CODE -I$(BUILD)/Web
+$(BUILD)/Web/Script.o: $(BUILD)/Web/PageCode.h
+endif
 $(BUILD)/Web/%.o: Web/%.c Web/PageScript.h $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -IWeb/include -c $< -o $@
