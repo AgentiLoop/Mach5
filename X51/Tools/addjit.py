@@ -68,18 +68,31 @@ def fingerprint(text):
 
 # MARK: The hooks
 
+NEXT_ELEMENT = """
+// Whether this element of an Array is the first that is not there yet, and nothing speaks against it.
+static inline bool jitIsNext(JSValueConst list, int64_t index, int flags)
+{
+    const JSObject *p = JS_VALUE_GET_TAG(list) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(list) : NULL;
+    return p && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible && flags == (JS_PROP_C_W_E | JS_PROP_THROW) && index == p->u.array.count;
+}
+"""
+
+
 def add_hooks(source):
     source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method;\n} JSFunctionBytecode;", "a function's machine code")
-    source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator)\n        jitDropIterator(rt);\n", "the garbage collection")
+    source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator || rt->jit_held || rt->jit_spare)\n        jitDropKept(rt);\n", "the garbage collection")
     # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
-    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
+    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    struct JSShape **jit_held;\n    struct JitSpare *jit_spare;\n    uint32_t jit_drops;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
     source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
-                          "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\nstatic void jitDropIterator(JSRuntime *rt);\n"
+                          "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\nstatic void jitDropKept(JSRuntime *rt);\n"
+                          "static int add_fast_array_element(JSContext *ctx, JSObject *p, JSValue val, int flags);\nstatic inline bool jitIsNext(JSValueConst list, int64_t index, int flags);\n"
                           "static int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n", "the shapes")
     source = replace_once(source, "    int deleted_prop_count;\n", "    int deleted_prop_count;\n    uint8_t jit_watched;\n", "a shape")
     source = replace_once(source, "    sh->is_hashed = false;\n    sh->prop_hash_seed = rt->prop_hash_seed;\n", "    sh->is_hashed = false;\n    sh->jit_watched = 0;\n    sh->prop_hash_seed = rt->prop_hash_seed;\n", "a new shape")
     source = replace_once(source, "    uint8_t is_HTMLDDA : 1;", "    uint8_t jit_in_chain : 2;\n    uint8_t is_HTMLDDA : 1;", "an object")
     source = replace_once(source, "    p->is_prototype = 0;\n", "    p->is_prototype = 0;\n    p->jit_in_chain = 0;\n", "a new object")
+    text = function_text(source, "add_fast_array_element")
+    source = replace_once(source, text, NEXT_ELEMENT[1:] + "\n" + text, "a new element")
     changes = "    if (unlikely(p->jit_in_chain || p->shape->jit_watched)) jitObjectChanges(ctx->rt, p);\n"
     source = replace_once(source, "    sh = p->shape;\n    if (sh->is_hashed) {\n        if (JS_REF_COUNT(sh) != 1) {\n", changes + "    sh = p->shape;\n    if (sh->is_hashed) {\n        if (JS_REF_COUNT(sh) != 1) {\n", "where a shape changes")
     source = replace_once(source, "    sh = p->shape;\n    if (sh->is_hashed) {\n        /* try to find an existing shape */\n", changes + "    sh = p->shape;\n    if (sh->is_hashed) {\n        /* try to find an existing shape */\n", "where an object gets a property")
@@ -91,9 +104,21 @@ def add_hooks(source):
     source = replace_once(source, "static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)\n{\n    int i;\n",
                           "static void jitForget(JSRuntime *rt, JSFunctionBytecode *b);\n"
                           "static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)\n{\n    int i;\n\n    jitForget(rt, b);\n", "the end of a function")
+    source = replace_once(source, "    return JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,\n                           argc, argv, JS_CALL_FLAG_COPY_ARGV);", "    JIT_CALL_HERE();\n    return JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,\n                           argc, argv, JS_CALL_FLAG_COPY_ARGV);", "where QuickJS calls a function")
+    source = replace_once(source, "    if (psc->has_method) {\n        argv[0] = ap->val;\n        argv[1] = bp->val;\n        res = JS_Call(ctx, psc->method, JS_UNDEFINED, 2, argv);\n",
+                          "    if (psc->has_method) {\n        argv[0] = ap->val;\n        argv[1] = bp->val;\n        if (!jitDifference(psc->method, argv, &res))\n            res = JS_Call(ctx, psc->method, JS_UNDEFINED, 2, argv);\n", "what sort compares with")
+    source = replace_once(source, "\nstatic JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,\n                             int argc, JSValueConst *argv)\n{\n",
+                          "\n#include \"JitSort.h\"\nstatic JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,\n                             int argc, JSValueConst *argv)\n{\n", "sort")
+    text = function_text(source, "js_array_sort")
+    source = replace_once(source, text, replace_once(text, "    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);\n", "    if (!asc.has_method || !jitSortNumbers(ctx, array, pos, asc.method))\n        rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);\n", "sort's order"), "sort")
+    for name in "JS_DefinePropertyValueInt64", "JS_DefinePropertyValueInt64Const":
+        text = function_text(source, name)
+        value = "js_dup(val)" if name.endswith("Const") else "val"
+        source = replace_once(source, text, text.replace("\n{\n", "\n{\n    if (jitIsNext(this_obj, idx, flags))\n        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), " + value + ", flags);\n", 1), "a new element")
     start = source.index(INTERPRETER)
     end = end_of_block(source, start)
     body = replace_once(source[start:end], "\n restart:\n", "\n    JIT_HOOK();\n restart:\n", "where a function begins")
+    body = replace_once(body, "    b = p->u.func.function_bytecode;\n\n    if (unlikely(argc < b->arg_count", "    b = p->u.func.function_bytecode;\n    JIT_CALL_HOOK();\n\n    if (unlikely(argc < b->arg_count", "where a function is called")
     body, jumps = re.subn(r"(if \(unlikely\(js_poll_interrupts\(ctx\)\)\)\s*goto exception;)", r"\1 JIT_HOOK();", body)
     if jumps < 7:
         raise DoesNotFit(f"jumps: {jumps} found, not 7 or more")

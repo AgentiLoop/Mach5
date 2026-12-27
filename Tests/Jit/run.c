@@ -37,6 +37,15 @@ int main(int count, char **arguments) {
     if (isWrong) { JSValue error = JS_GetException(context); show(context, JS_UNDEFINED, 1, (JSValueConst *)&error); JS_FreeValue(context, error); }
     JS_FreeValue(context, result);
     while (JS_ExecutePendingJob(runtime, &next) > 0) {}
+    // What a page's clock does: `clock`, if the script has made one, is called with no function below it, until it says that it is done.
+    JSValue all = JS_GetGlobalObject(context), clock = JS_GetPropertyStr(context, all, "clock"), said = JS_UNDEFINED;
+    for (int turn = 0; turn < 100000 && !isWrong && JS_IsFunction(context, clock) && !JS_ToBool(context, said); turn++) {
+        JS_FreeValue(context, said);
+        said = JS_Call(context, clock, JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(said)) { JSValue error = JS_GetException(context); show(context, JS_UNDEFINED, 1, (JSValueConst *)&error); JS_FreeValue(context, error); isWrong = 1; }
+        while (JS_ExecutePendingJob(runtime, &next) > 0) {}
+    }
+    JS_FreeValue(context, said); JS_FreeValue(context, clock); JS_FreeValue(context, all);
     // What is not given back by now is said by its number: with and without the JIT it has to be the same.
     JSMemoryUsage usage;
     JS_RunGC(runtime);

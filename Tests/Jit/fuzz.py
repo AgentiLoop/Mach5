@@ -14,7 +14,7 @@ def make(r):
     names=["a","b","c","d"]; nums=r.random()<.6
     def lit(): return r.choice(N if nums or r.random()<.6 else V)
     def ex(d=0):
-        k=r.randrange(31) if d<4 else r.randrange(4)
+        k=r.randrange(33) if d<4 else r.randrange(4)
         if k<2: return r.choice(names)
         if k==2: return "i"
         if k==3: return "("+lit()+")"
@@ -38,6 +38,8 @@ def make(r):
         if k==27: return "Math.imul(%s,%s)"%(ex(d+1),ex(d+1))
         if k==28: return "%s(%s)"%(r.choice(["change","keep","few","many","deep"]),",".join(ex(d+2) for _ in range(r.randrange(1,4))))
         if k==29: return "%s.two(%s.v, %s)"%(who,who,ex(d+1))
+        if k==30: return r.choice(["({x:%s,y:%s,z:i}).%s"%(ex(d+1),ex(d+1),r.choice("xyz")),"({x:{y:%s},y:%s}).x.y"%(ex(d+1),ex(d+1)),"arr.%s(%s => %s).length"%(r.choice(["map","filter"]),r.choice(["e","(e, i)"]),ex(d+2)),"arr.reduce((e, i) => %s)"%ex(d+2)])
+        if k==31: return "String(%s)[%s]"%(ex(d+1),r.choice(["0","i&3",ex(d+2)]))
         return "new %s(%s).%s"%(r.choice(["M","N"]),ex(d+1),r.choice(["v","sum(1)","w"]))
     def st(d=0):
         k=r.randrange(20)

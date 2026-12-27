@@ -375,3 +375,84 @@ Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r
     const own = [1, 2]; own[Symbol.iterator] = () => ({ next: () => ({ done: true }) }); for (let turn = 0; turn < 20; turn++) note(sum(own) + two(own));
     const waits = [1, 2, 3].map(n => slowly([n, n + 1, n + 2])); let text = ""; for (let turn = 0; turn < 5; turn++) for (const one of waits) text += one.next().value + ","; note(text); waits[0].return(); done("lists: several at once");
 }
+
+// What the faster ways of new objects, constructors, loops, callbacks and characters expect, and what they do not.
+{
+    const litter = () => { let list = []; for (let i = 0; i < 3000; i++) list = i % 100 ? [list, { i }] : []; return list.length; };      // so that the garbage collection comes in between
+    const run = work => { try { note(work()); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); } };
+    // Constructors, and what happens to what they inherit after they have been learned.
+    const changes = {
+        nothing: () => {}, "a setter": P => Object.defineProperty(P.prototype, "y", { set(v) { this.seen = v; }, get() { return "got"; }, configurable: true }), "read only": P => Object.defineProperty(P.prototype, "y", { value: 5, writable: false }),
+        "a setter further up": P => Object.defineProperty(Object.prototype, "y", { set(v) { this.up = v; }, configurable: true }), "another prototype": P => { P.prototype = { other: 1 }; }, "no prototype": P => { P.prototype = 5; }, "its prototype's": P => Object.setPrototypeOf(P.prototype, { set y(v) { this.z = v; } }),
+        "a proxy above": P => Object.setPrototypeOf(P.prototype, new Proxy({}, { set(target, key, value, receiver) { return Reflect.defineProperty(receiver, "p" + String(key), { value, enumerable: true, configurable: true, writable: true }); } })), litter,
+    };
+    const bodies = ["this.x = a; this.y = b;", "'use strict'; this.x = a; this.y = b; this.z = a;", "this.y = b; this.x = a; this.y = a;", "this.x = a; Object.preventExtensions(this); this.y = b;", "'use strict'; this.x = a; Object.freeze(this); this.y = b;", "this.x = a; this.y = b; return { a };", "this.x = a; this.y = b; return 5;",
+        "this.x = new.target === undefined; this.y = this instanceof Object;", "for (const name of ['x', 'y', 'k' + a % 3]) this[name] = b;", "this.x = { x: a, y: b }; this.y = [a]; this.a1 = 1; this.a2 = 2; this.a3 = 3; this.a4 = 4; this.a5 = 5;", "if (a > 60) throw new Error('at ' + a); this.x = a; this.y = b;", "if (a & 1) this.x = a; this.y = b; if (a & 2) this.x = b;", "this.y = b; delete this.y; this.y = a; this.x = b;"];
+    for (const body of bodies) for (const [name, change] of Object.entries(changes)) {
+        const P = new Function("a", "b", body), make = new Function("P", "n", "let last; for (let i = 0; i < n; i++) last = new P(i, 'b'); return last;"), few = new Function("P", "n", "let last; for (let i = 0; i < n; i++) last = new P(i); return last;");
+        run(() => make(P, 40)); run(() => make(P, 9)); change(P);
+        run(() => make(P, 40)); run(() => Object.keys(make(P, 3))); run(() => few(P, 9)); run(() => P(1, 2)); run(() => Object.keys(Reflect.construct(P, [1, 2], Array))); run(() => Object.getPrototypeOf(make(P, 2)) === P.prototype);
+        delete Object.prototype.y;
+    }
+    done("constructors");
+    {
+        class A { constructor(a) { this.a = a; this.target = new.target.name; } } class B extends A { b = 1; #c = 2; constructor(a) { super(a); this.d = this.#c; } } class C extends B { constructor(...all) { super(all.length); } }
+        const make = new Function("A", "n", "let last; for (let i = 0; i < n; i++) last = new A(i, 1); return last;");
+        for (const K of [A, B, C, A, C]) run(() => make(K, 30)); run(() => A(1)); run(() => make(() => 1, 3)); run(() => make(Map, 3)); run(() => make(5, 3)); run(() => make(A.bind(null, "bound"), 30)); run(() => make(new Proxy(A, {}), 30)); run(() => new Error("x", { cause: 1 }).cause);
+        done("classes that are made");
+    }
+    // Literals.
+    for (const body of ["r = { a, b, c: i };", "r = { a, a: b, b, a: i };", "r = { a: { a, b: { b } }, c: { a: i } };", "r = { a, get b() { return 7; }, c: i };", "r = { a, ...b, c: i };", "r = { a, ['k' + i]: b, c: i };", "r = { a, __proto__: { z: 1 }, c: i };", "r = { a, f() { return 1; }, c: i };", "r = { 1: a, 0: b, c: i };",
+        "r = { a: a ? 1 : 2, b: b || 3, c: i };", "r = { a, b: i == 2 ? (() => { throw a; })() : 1, c: i };", "const o = { a, b }; o.c = i; delete o.a; o.a = 1; r = o;", "const o = { a, b }; Object.freeze(o); o.a = 5; r = o;", "const o = { a, b, c: 1 }; Object.defineProperty(o, 'b', { enumerable: false }); r = Object.keys(o);", "r = [r, { a, b }].map(x => x && x.a);", "r = { a, b: { a, b }.b, c: { a, b } }.c;",
+        "const o = {}; o.a = a; o.b = b; r = o;", "const o = {}; o.b = b; o.a = a; r = [o, { a, b }];"]) {
+        const known = [[1, 2], [3, 4]];
+        attempt(["a", "b"], loop(body), known, ["s", { q: 1 }], [1.5, null], [[1], undefined]);
+        litter();
+        attempt(["a", "b"], "let all = []; for (let i = 0; i < 50; i++) { let r; " + body + " all.push(r); } return all.length + JSON.stringify(all).length + JSON.stringify(all[49]) + JSON.stringify(all[0]);", known);
+    }
+    run(() => { Object.defineProperty(Object.prototype, "a", { set(v) { note("never"); }, configurable: true }); try { let r; for (let i = 0; i < 20; i++) r = { a: i, b: 1 }; return r; } finally { delete Object.prototype.a; } });
+    done("literals");
+    // Loops: what is in registers there, and what a variable is when it begins.
+    const loops = ["let s = a; for (let i = 0; i < n; i++) s = s + i; return s;", "let s = a, t = b; for (let i = 0; i < n; i++) { const u = s; s = t; t = u; } return [s, t];", "let s = a, t = b, u = 1, v = 2; for (let i = 0; i < n; i++) { const w = s; s = t; t = u; u = v; v = w; } return [s, t, u, v];",
+        "let s = a; for (let i = 0; i < n; i++) { if (i % 3 == 0) continue; if (i > 20) break; s += b; } return s;", "let s = 0, i = 0; do { s += a; i++; } while (i < n); return s;", "let s = a, i = 0; while (true) { if (i++ >= n) return s; s = i & 1 ? s * 0.5 : s + 1; }", "let s = 0; for (let i = 0; i < n; i++) for (let j = 0; j < 4; j++) for (let k = a; k < 3; k++) s += i * j - k; return s;",
+        "let last; for (let i = 0; i < n; i++) last = i; return last;", "let last = a; for (let i = 0; i < n; i++) { if (i == 7) last = b; if (i == 9) last = a; } return last;", "let c = 1, d = 2, e = 3, f = 4, g = 5, h = 6, j = 7, k = 8, l = 9, m = 10; for (let i = 0; i < n; i++) { c += d; d ^= e; e += f; f -= g; g += h | 1; h ^= j; j += k; k -= l; l += m; m ^= c; c &= 65535; g &= 1023; j &= 4095; l &= 255; e &= 4095; } return [c, d, e, f, g, h, j, k, l, m, a];",
+        "let c = .1, d = .2, e = .3, f = .4, g = .5, h = .6, j = .7, k = .8, l = .9, m = 1.5, o = 2.5, p = 3.5; for (let i = 0; i < n; i++) { c += d * e; d = f - g; e = h * .5 + j; f = k - l; g = m * .25; h = o - p; j = c * .5; k = d + e; l = f; m = g + 1; o = h; p = j - a; } return [c, d, e, f, g, h, j, k, l, m, o, p];",
+        "let s = a; const f = []; for (let i = 0; i < n; i++) { f.push(() => s + i); s = s + 1; } return f.map(x => x()).join();", "let s = 0; for (let i = 0; i < n; i++) { try { if (i == 5) throw i; s += i; } catch (x) { s -= x; } finally { s += 1; } } return [s, a];", "let s = 0, t = new Uint8Array(8); for (let i = 0; i < n; i++) { s += t[i & 7]; t[i & 7] = i; if (i == 11) t = new Float64Array(8).fill(.5); if (i == 15) t = [1, 2, 3]; if (i == 19) t = 'text'; } return [s, a];",
+        "let s = a; for (let i = 0; i < n; i++) { s = -s; } return s;", "let s = 1; for (let i = n; i > 0; i--) s = s * a % 1000; return s;", "arguments[0] = 9; let s = 0; for (let i = 0; i < n; i++) { s += a; arguments[0]++; } return s;", "for (let i = 0; i < n; i++) { a = i; b = a + .5; } return [a, b];", "let s = 2147483600; for (let i = 0; i < n; i++) s += 10; return s;", "let x = a, y = 0; for (let i = 0; i < n; i++) { y = x; x = y + 1; if (x > 1e9) x = 'big'; } return [x, y];",
+        "outer: for (let i = 0; i < n; i++) { for (let j = 0; ; j++) { if (j > i) continue outer; if (i + j > 30) break outer; a += j; } } return a;"];
+    const starts = [0, 5, -0, 0.5, "s", null, undefined, true, 3n, 2147483647, NaN, { valueOf: () => 2 }];
+    for (const body of loops) for (const first of [0, 1.5, "t"]) {
+        const work = new Function("a", "b", "n", body);
+        for (const start of [first, first, ...starts, first]) for (const count of [0, 1, 30]) { run(() => work(start, 1, count)); run(() => work(1, start, count)); }
+    }
+    done("loops");
+    // The rest of a division.
+    for (const a of [5, -5, 0, -0, 7.5, -7.5, 1e10, -1e10, 4294967296, 9007199254740991, 9007199254740992, 1e17, 9223372036854775807, 1e300, NaN, Infinity, -Infinity]) for (const b of [3, -3, 1, -1, 0, -0, .5, 2.5, 1e10, 9007199254740992, 1e300, NaN, Infinity]) attempt(["a", "b"], loop("r = a % b;"), [[1e10, 7], [2.5, 2]], [a, b], [b, a]);
+    done("rests");
+    // Functions that QuickJS's own call.
+    const list = Array.from({ length: 60 }, (_, i) => i * 7919 % 101 - 50);
+    for (const call of ["l.map(f)", "l.filter(f)", "l.reduce(f)", "l.reduceRight(f, 1)", "l.forEach(f)", "l.some(f)", "l.every(f)", "l.find(f)", "l.findLast(f)", "l.flatMap(f)", "[...l].sort(f)", "Array.from(l, f)", "'a1b2c3'.replace(/\\d/g, f)", "new Map(l.map(x => [x, x])).forEach(f)", "Float64Array.from(l).map(f)", "Int8Array.from(l).sort(f)"])
+        for (const f of ["x => x + 1", "(x, y) => x - y", "(x, y) => y - x", "(x, y) => x > y ? 1 : -1", "x => { x = 5; return x; }", "function (x) { return arguments.length + (this === undefined ? 1 : 2); }", "function (x, y) { 'use strict'; x = this; return y; }", "(x, y, z, w) => w === undefined ? z && z.length : w", "x => { if (x == 7) throw 'seven'; return x & 1; }", "(x, y = 3) => x * y", "(...all) => all.length", "x => { const g = () => x; x = 1; return g(); }", "x => ({ x }).x", "(x, y) => 0", "(x, y) => NaN", "x => { l.length = 40; return x; }", "async x => x"])
+            { const work = new Function("l", `const f = ${f}; return ${call};`); for (let turn = 0; turn < 3; turn++) run(() => work([...list])); }
+    done("callbacks");
+    for (const values of [[3, 1, 2], [.5, -0, 0, -1, 1e300, -1e300], [NaN, 1, 0], [5, undefined, 3], ["10", 9, 8], [1n, 0n], [Infinity, -Infinity, Infinity], [{ valueOf: () => 4 }, 3], [2147483647, -2147483648, 0]]) for (const f of [(a, b) => a - b, (a, b) => b - a]) {
+        const many = Array.from({ length: 120 }, (_, i) => values[i * 7 % values.length]);
+        run(() => many.sort(f)); run(() => values.sort(f)); delete many[60]; run(() => many.sort(f));
+    }
+    done("sorted numbers");
+    // Characters.
+    for (const text of ["word", "\u00e4\u00ff", "\u4e2d\ud83d\ude00", "", "x".repeat(300), "x".repeat(300).slice(5, 290)]) for (const place of [0, 1, 2, 3, -1, 289, 1e9, 0.5, "1", "length", NaN]) {
+        attempt(["t", "p"], loop("r = [t[p], t.charAt(p), t.charCodeAt(p), t.codePointAt(p), t.at(p)];"), [["abc", 1]], [text, place]);
+        attempt(["t", "p"], loop("let c = t[p]; c += 'z'; r = [c, t[p], t[p] === 'x'];"), [["abc", 1]], [text, place]);
+    }
+    done("characters");
+    // Globals and what closures share, while it changes.
+    globalThis.shared = { v: 1 };
+    run(new Function("let s = 0; for (let i = 0; i < 40; i++) { const a = shared; shared = { v: i }; s += a.v + shared.v; if (i == 20) Object.defineProperty(globalThis, 'shared', { get() { return { v: 100 }; }, set(x) { }, configurable: true }); } return s;"));
+    delete globalThis.shared;
+    run(() => { let o = { v: 1 }; const f = () => o, g = x => { o = x; }; let s = 0; for (let i = 0; i < 40; i++) { const a = f(); g({ v: i }); s += a.v + f().v; } return s; });
+    run(() => { let o = [1, 2]; const f = i => { const a = o; o = [i, a[0]]; return a[1] + o[1]; }; let s = 0; for (let i = 0; i < 60; i++) s += f(i); return s; });
+    run(() => { const a = []; for (let i = 0; i < 100; i++) a.push({ i }, [i], "s" + i); a.push(); a.push(1, 2); Object.freeze(a); a.length; a.push(3); });
+    run(() => { const a = [1]; Object.defineProperty(a, "length", { writable: false }); for (let i = 0; i < 5; i++) a.push(i); });
+    done("shared");
+}

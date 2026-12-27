@@ -1066,4 +1066,13 @@ lists: changed in the middle 297643731 629
 lists: next is asked for 297643731 629
 lists: one that is held 723686248 1073
 lists: several at once 400972967 497
+constructors 74336268 14242
+classes that are made 628006751 {a:29,target:"A"} {a:29,target:"B",b:1,d:2} {a:2,target:"C",b:1,d:2} {a:29,target:"A"} {a:2,target:"C",b:1,d:2} "TypeError:class constructors must be invoked with 'new'" "TypeError:not a constructor" "TypeError:value is not iterable" "TypeError:not a function" {a:"bound",target:"A"} {a:29,target:"A"} 1 
+literals 110563337 7563
+loops 750588339 96777
+rests 327930034 6860
+callbacks 431016991 69915
+sorted numbers 721351365 22327
+characters 524799816 14684
+shared 468285150 4201 1522 3368 "TypeError:object is not extensible" "TypeError:'length' is read-only" 
 async 263904 81 

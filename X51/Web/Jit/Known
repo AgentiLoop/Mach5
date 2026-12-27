@@ -2,8 +2,11 @@
 reach OP_add 2
 reach OP_add_loc 1
 reach OP_and 2
+reach OP_call_constructor 1
+reach OP_check_ctor 1
 reach OP_dec 2
 reach OP_dec_loc 1
+reach OP_define_field 1
 reach OP_div 1
 reach OP_drop 1
 reach OP_dup 1
@@ -58,6 +61,7 @@ reach OP_neq 2
 reach OP_nip 1
 reach OP_not 2
 reach OP_null 1
+reach OP_object 1
 reach OP_or 2
 reach OP_perm3 1
 reach OP_plus 1
@@ -138,10 +142,13 @@ yes OP_call0 0067a659f1a8619e
 yes OP_call1 0067a659f1a8619e
 yes OP_call2 0067a659f1a8619e
 yes OP_call3 0067a659f1a8619e
+yes OP_call_constructor 15394ca45eaa8a6c
 yes OP_call_method a9f7976e1354c043
 yes OP_catch 7ddc47c06bc77cba
+yes OP_check_ctor 06f29a53cd6d4ca2
 yes OP_dec 120cbc01a31febde
 yes OP_dec_loc 380330f113f37751
+yes OP_define_field 3f953643ee733984
 yes OP_div 255e7924d0feeaa6
 yes OP_drop 3c9a7d8867688209
 yes OP_dup 06f1dbd1cacbd388
@@ -203,6 +210,7 @@ yes OP_neq a6c12afb6304816b
 yes OP_nip b54b57fe5a98723d
 yes OP_not 3e2de99a42aaaea0
 yes OP_null d0ecea32bdbb90b5
+yes OP_object 2a29d98eb8cf8517
 yes OP_or c7946cff570931db
 yes OP_perm3 4ef06dc11938e637
 yes OP_plus 528001c8d23f3e9c
