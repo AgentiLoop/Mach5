@@ -106,7 +106,7 @@ enum { InChain = 1, HasGlobals = 2 };       // of an object: what is remembered 
 // A shape that offsets in machine code are made for. When that shape changes or is no more, it is NULL and stays so: then the
 // function has to be translated again. isChain: something was found in what the objects inherit from.
 typedef struct { JSShape *shape; uint64_t isChain; } JitShape;
-#define MOST_FIXED 60           // translations: later ones remember shapes only in slots, which can be filled again
+#define MOST_FIXED 200           // translations: later ones remember shapes only in slots, which can be filled again
 
 // A function that is inside another: `place` is the call it was; its slots are copies, from slotBase on.
 typedef struct { JSFunctionBytecode *function; uint32_t place, slotBase; } JitInside;      // function NULL: it is no more
@@ -134,9 +134,10 @@ typedef struct JitCode {
     int translations, stops;
     uint8_t waits, tries;       // waits: for a function it calls to become machine code, so that that can be inside
     uint32_t entered, looks;
-    uint8_t isStale, usesArguments;
+    uint8_t isStale, hasNew, usesArguments;     // hasNew: shapes are known that were not when it was translated. Both are looked at together (emitShared)
     uint64_t watched[4];        // a bit for each shape in slots and shapes, and perhaps for others: most code has nothing of one that goes
 } JitCode;
+_Static_assert(offsetof(JitCode, hasNew) == offsetof(JitCode, isStale) + 1 && offsetof(JitCode, isStale) % 2 == 0, "one load for both");
 
 #ifdef __APPLE__
 #include <sys/mman.h>
@@ -421,8 +422,16 @@ static void jitDropKept(JSRuntime *rt)
 static void jitHoldShape(JSRuntime *rt, JSShape *shape)
 {
     if (!rt->jit_held && !(rt->jit_held = js_mallocz_rt(rt, MOST_HELD * sizeof *rt->jit_held))) return;
-    JSShape **place = &rt->jit_held[jitWatchBit(shape)], *before = *place;
-    if (before == shape) return;
+    // Eight places it may have: were it one, two shapes of the same objects could drive each other out for every object.
+    uint32_t first = jitWatchBit(shape);
+    JSShape **place = NULL, *before;
+    for (uint32_t index = 0; index < 8; index++) {
+        JSShape **one = &rt->jit_held[(first + index) % MOST_HELD];
+        if (*one == shape) return;
+        if (!*one && !place) place = one;
+    }
+    if (!place) place = &rt->jit_held[(first + rt->jit_turn++ % 8) % MOST_HELD];
+    before = *place;
     *place = js_dup_shape(shape);
     if (before) js_free_shape(rt, before);
 }
@@ -815,6 +824,7 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
             const JSShape *before = slot->shape;
             isKept = jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, slot);
             if (isKept) jitWatch(frame->ctx->rt, owner, slot->shape);
+            if (isKept && !before && !jit->isStale && jit->translations < MOST_FIXED) { jit->hasNew = 1; if (++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit); }
             if (isKept && before && before != slot->shape && (*way == WaySlot || *way == WayHeld)) {
                 // Another kind of object comes here now: it is made for that one, unless they take turns.
                 jit->hasDeadShape = 1;
@@ -1735,6 +1745,17 @@ slowly:
     return jitCases[opcode](frame, sp, pc, opcode);
 }
 
+// A function of whole numbers that calls itself (Arm64.h, translateWhole) met something else: it was all done for nothing.
+static void jitNotWhole(JSFunctionBytecode *b) { if (++b->jit_not_whole == 3 && b->jit) jitIsStale(b, b->jit); }
+// It has called itself for long. Whether it is to stop.
+static int jitAskWhole(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!rt->interrupt_handler || !rt->interrupt_handler(rt, rt->interrupt_opaque)) return 0;
+    ctx->interrupt_counter = 1;         // whoever does it the usual way asks at once
+    return 1;
+}
+
 #include "Arm64.h"
 #include "Sh4.h"
 
@@ -1752,6 +1773,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     if (rt->jit_dead && !sf->prev_frame) jitEndDead(rt);
     if (b->byte_code_len > 200 && b->byte_code_len < 400 && (place ? coreEnter(caller_ctx, sf, p, place, this_obj) : coreIsCall(rt, b))) return (JitPlace){ sp, pc };
     if (jit && !(++jit->entered & 255)) jitLookAgain(b);
+    if (jit && jit->hasNew && place && !jit->isStale) jitIsStale(b, jit);         // a loop that goes on for long: it is worth it
     if (jit && jit->waits && place && jit->tries < 4 && !jit->isStale) jitIsStale(b, jit);         // in a loop its variables are there, and what it calls may be machine code by now
     if (!jit || jit->isStale) {
         jit = jitTranslate(rt, b, jit);

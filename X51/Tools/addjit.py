@@ -87,12 +87,12 @@ static inline bool jitJoinsText(JSValueConst list, int64_t index, JSValue *text)
 
 
 def add_hooks(source):
-    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method, jit_keeps_arguments, jit_has_rest;\n} JSFunctionBytecode;", "a function's machine code")
+    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method, jit_keeps_arguments, jit_has_rest, jit_not_whole;\n} JSFunctionBytecode;", "a function's machine code")
     source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator || rt->jit_held || rt->jit_spare || rt->jit_characters)\n        jitDropKept(rt);\n", "the garbage collection")
     text = function_text(source, "js_trigger_gc")
     source = replace_once(source, text, replace_once(text, "        JS_RunGC(rt);\n", "        rt->jit_goes_on = 1;\n        JS_RunGC(rt);\n        rt->jit_goes_on = 0;\n", "when memory has grown"), "when memory has grown")
     # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
-    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    struct JSShape **jit_held;\n    struct JitSpare *jit_spare;\n    struct JSString **jit_characters;\n    uint8_t jit_goes_on;\n    uint32_t jit_drops;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
+    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    struct JSShape **jit_held;\n    struct JitSpare *jit_spare;\n    struct JSString **jit_characters;\n    uint8_t jit_goes_on;\n    uint32_t jit_drops, jit_turn;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
     source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
                           "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\nstatic void jitDropKept(JSRuntime *rt);\n"
                           "static int add_fast_array_element(JSContext *ctx, JSObject *p, JSValue val, int flags);\nstatic inline bool jitIsNext(JSValueConst list, int64_t index, int flags);\n"

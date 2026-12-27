@@ -541,3 +541,23 @@ Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r
     });
     done("many kinds");
 }
+
+// Small arrays whose place was another's before: made by [a, b], by rest arguments and by QuickJS's own, given back by machine code and by C.
+{
+    const f = (...a) => a, g = (...a) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s + a.length * 1000; }, h = (x, ...a) => [x, ...a, a.map(v => v + 1).join(), Array.isArray(a), a.indexOf(2), JSON.stringify(a), Object.keys(a).join()];
+    let sum = 0;
+    for (let i = 0; i < 3000; i++) {
+        const p = [i, 1], q = f(i, 2, 3), r = h(1, 2, i), e = [], n = [[i], [[i, i]], "t" + i], { x, ...o } = { x: 1, y: i }; sum += p[0] + g(i, 1); q.push(4); e.push(i); e[1] = 5; n.length = i % 4;
+        if (i % 300 === 7) { q.name = "own"; Object.freeze(p); note([p, q, r, e, n, o, q.name, Object.isFrozen(p), Object.isFrozen([1, 2]), [1, 2].name, f().length, f(1, 2, 3, 4, 5, 6, 7, 8, 9).length]); try { "use strict"; p.push(1); } catch (problem) { note(problem.message); } }
+    }
+    note(sum); done("small arrays again and again");
+    // Numbers that call themselves: what is not whole, too large, too deep, or no longer itself.
+    const run = work => { try { note(work()); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); } };
+    const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2), fact = n => n <= 1 ? 1 : n * fact(n - 1), gcd = (a, b) => b === 0 ? a : gcd(b, a % b), ack = (m, n) => m === 0 ? n + 1 : n === 0 ? ack(m - 1, 1) : ack(m - 1, ack(m, n - 1)), tak = (x, y, z) => y >= x ? z : tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y)), deep = n => n === 0 ? 0 : 1 + deep(n - 1), ever = n => ever(n + 1) + 1, zero = n => n <= 0 ? 0 : -1 * zero(n - 1), steps = (n, c) => { if (n === 1) return c; const next = (n & 1) !== 0 ? n * 3 + 1 : n >> 1; return steps(next, c + 1); };
+    const looped = (n, d) => { let s = 0; for (let i = 0; i < n; i++) { if (i === 3) continue; s += d > 0 ? looped(i, d - 1) : i; } return s; }, early = n => { if (n < 0) return u; let u = 5; return n > 3 ? u : early(n + 1); }, few = (a, b) => a < 1 ? b : few(a - 1), kept = (n, m) => { const old = n; n = n - 1; return old < 1 ? m : old + kept(n, m) * 2 % 7; };
+    for (let turn = 0; turn < 3; turn++) for (const work of [() => fib(18), () => fib(12.5), () => fib("9"), () => fact(10), () => fact(15), () => fact(25), () => gcd(1071, 462), () => gcd(-9, 6), () => gcd(9, 0.5), () => ack(2, 6), () => tak(9, 5, 2), () => deep(500), () => { try { return ever(0); } catch (e) { return e.name; } }, () => Object.is(zero(3), -0), () => steps(97, 0), () => steps(837799, 0), () => looped(6, 3), () => early(-1), () => early(1), () => few(4, 9), () => kept(9, 3), () => fib(undefined), () => fib(null), () => fib(), () => fib(5n), () => [1, 5, 9].map(fib)]) run(work);
+    run(() => { let f = n => n < 2 ? n : f(n - 1) + f(n - 2); const own = f, out = [f(15)]; f = n => 100; out.push(own(15), f(3)); f = own; out.push(own(15)); return out; });
+    globalThis.global = new Function("n", "return n < 2 ? n : global(n - 1) + global(n - 2);"); run(() => { const own = globalThis.global, out = [own(15), own(16)]; globalThis.global = () => 1; out.push(own(15)); delete globalThis.global; try { own(4); } catch (e) { out.push(e.name); } return out; });
+    done("numbers that call themselves");
+}
+
