@@ -8,12 +8,12 @@ From the X51 terminal:
 
 - `/Apps/GameChanger` uses the saved display mode (widescreen initially).
 - `/Apps/GameChanger --widescreen` fills the display.
-- `/Apps/GameChanger --letterbox` centers an undistorted 16:9 viewport. Displays taller than 16:9 get top/bottom bars; wider displays get side bars.
+- `/Apps/GameChanger --letterbox` centers an undistorted 16:9 viewport. Taller displays get top/bottom bars; wider displays get side bars.
 - `/Apps/GameChanger --check-layout` checks 19 resolutions in both modes, from 640×480 through 5120×2880.
 
 **L** changes and saves the mode. Command-line overrides affect that launch; pressing L saves a new preference. Display changes resize the running launcher. Artwork stays square; background images are cropped to fill rather than distorted.
 
-Implementation: `X51/Apps/GameChanger.c:99–137,169–187,344–348,401–437` (line positions may change with later edits).
+Implementation: `X51/Apps/GameChanger.c:101–139,171–190,375–379,443–468` (`makeLayout`, `changedSize`, `toggleLetterbox`, `checkLayouts`, and launch options).
 
 ## Controls
 
@@ -22,31 +22,48 @@ Implementation: `X51/Apps/GameChanger.c:99–137,169–187,344–348,401–437` 
 | Left / Right | Previous / next carousel item; wraps between pages |
 | Down / Return / Space | Activate the selected carousel item |
 | Up / Backspace | Return home, or leave grid mode |
-| Escape | Switch between pointer selection and movement-driven carousel navigation |
+| Escape | Toggle actual cursor visibility and pointer-selection mode |
 | G | Toggle grid |
 | L | Toggle and save 16:9 letterbox mode |
-| Q | Quit |
+| Command-V | Open the native VCS browser |
+| Command-A | Open the native Arcade browser |
+| Q / Command-Q | Quit |
+| Pointer movement, cursor hidden | Accumulate horizontal movement toward previous / next selection |
 | Pointer click, in pointer mode | Activate an item or page indicator |
 | Horizontal drag, in pointer mode | Change carousel selection |
 | Right mouse button | Back |
 | Middle mouse button | Activate carousel selection |
 | Mouse wheel | Change carousel selection, or scroll the grid vertically |
 
-Escape currently changes input behavior and the hint, **not actual cursor visibility**. In grid mode, switch to pointer mode to click entries. The first 20 catalog items are displayed; entries without an explicit action do not navigate to sections from the grid.
+Navigation mode starts with the cursor hidden. Visibility is focus-scoped: launching another application restores its cursor, returning to the launcher hides it again, and quitting restores the desktop cursor. Escape switches between the two input modes. Vertical-only pointer events preserve horizontal progress in either direction; the selection threshold is 175 points.
+
+In grid mode, switch to pointer mode to click entries. The first 20 catalog items are displayed; entries without an explicit action do not navigate to sections from the grid.
 
 ## X51 launch mappings
 
-| Supplied entry | X51 behavior |
+| Supplied entry / shortcut | X51 behavior |
 | --- | --- |
 | Safari | Launch `/Apps/Browser` |
 | Arcade64 | Launch `/Apps/Arcade` from the carousel |
 | Pac Man | Launch `/Apps/Arcade puckman` |
+| Command-A | Launch `/Apps/Arcade` |
+| Command-V | Launch `/Apps/VCS` |
 | Quit | Close the launcher |
 | Restart / Power | Require a second activation, then request restart / power-off |
 | Sleep / BigPEmu | Explain that sleep / Wine is unavailable |
 | Other unconfigured entries | Show a notice in the carousel; no action in the grid |
 
-Launching an application hides the launcher; its exit callback restores the launcher. These mappings do not install ROMs, Wine, or additional emulators. Browser launch/return is covered by regression tests; actual arcade game execution is not covered by these tests.
+Launching an application hides the launcher; its exit callback restores the launcher and its selection. These mappings do not install ROMs, Wine, or additional emulators. Native game launch, fullscreen input and return are tested using the original Lamp arcade diagnostic and Lane Catch VCS fixture, not downloaded commercial games. Command-F toggles fullscreen in those native applications; Command-Q closes them and returns to Game Changer.
+
+## Presentation
+
+The launcher uses the supplied catalog, background/logo/icons, imported sizing profiles and rasterized Avenir Next labels. Carousel highlights blend white over the backdrop rather than replacing it with translucent pixels. Inactive labels are blue; page slides take 0.6 seconds and section fades take 0.75 seconds.
+
+Startup has a 0.5-second linear fade from black and independently staggered card springs. The springs use the original startup parameters: 0.1–0.2-second delays, 25–75-point upward displacement (scaled to the native layout), 1.75-second response and 0.5 damping fraction. Native drawing stops the spring after four seconds per card. This is an explicit damped-spring implementation, not SwiftUI's animation engine.
+
+Grid labels use 18-point system text, at most two centered lines, imported at 2x resolution. Cells center the icon/label stack using its rendered text height and a scaled seven-point gap. Cells retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide. Narrower viewports scale down to keep all five columns accessible; short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
+
+Reference startup behavior: `../GameChanger/Sources/GameChanger/App/AppDelegate.swift:70–94` and `../GameChanger/Sources/GameChanger/Views/Components/AppIconView.swift:93–110`. Native implementation: `X51/Apps/GameChanger.c:191–218,321–326,481–486`. Grid rendering: `X51/Tools/importgamechanger.swift:70–91` and `X51/Apps/GameChanger.c:220–246`.
 
 ## Importing the supplied assets
 
@@ -63,7 +80,7 @@ The importer reads `Resources/app_items.json`, `Resources/gamechanger-ui.json`, 
 - `X51/Files/System/GameChanger/Artwork` — packed raster artwork and text.
 - Copies of both JSON inputs beside the artwork archive.
 
-The importer requires Avenir Next and AppKit. JSON files are import inputs, not live runtime configuration: reimport and rebuild after changing the source catalog or sizing. The importer does not download games or music (`X51/Tools/importgamechanger.swift:1–89`).
+The importer requires Avenir Next, AppKit and SwiftUI. JSON files are import inputs, not live runtime configuration: reimport and rebuild after changing the source catalog or sizing. No music or games are downloaded by the importer.
 
 ## Verification
 
@@ -72,32 +89,37 @@ Run these **serially**, from the repository root, after `./build.sh`:
 ```sh
 swift test -c release --filter GameChangerTests
 Tests/arm64.sh GameChangerTests
+swift test -c release --filter ArcadeTests.testLauncherPlaysNativeGamesAndReturns
+Tests/arm64.sh ArcadeTests/testLauncherPlaysNativeGamesAndReturns
 ```
 
-The four regression tests cover:
+The Arm64 script requires a slash between class and method; a dot selects no tests.
+
+Eight launcher regression tests cover:
 
 - 38 layout checks; launch, artwork, carousel section navigation, letterbox toggling and quit.
-- Browser launch and return.
+- Browser launch and return, including cursor visibility.
 - 2560×1080 pillarboxing, 2560×1440 HiDPI, and live resolution rollback to 1280×800.
-- Black grid background, grid action semantics, retained click selection, bounded vertical scrolling, browser launch from the grid and saved letterbox preference.
+- Black grid background, action semantics, retained click selection, bounded scrolling, label placement and saved letterbox preference.
+- Native VCS and Arcade browser round trips in both layouts.
+- Highlight blending, including antialiased corners, without darkening the backdrop.
+- Left/right movement with interleaved vertical-only events, preserving progress until 175 points.
+- Startup animation without input and stable card pixels after settling, in both layouts.
 
-Tests run on temporary copies of the built disk images (`Tests/Mach5CoreTests/DesktopTestCase.swift:29–39`), not the live images.
+The additional gameplay test opens Arcade and VCS from each launcher layout, plays the local fixtures with held directional input, toggles fullscreen and verifies return to the unchanged launcher. All eight launcher tests and this gameplay test passed on both PowerPC and Arm64 on December 27, 2026.
 
-## Parity status and remaining work
+Tests use temporary copies of built disk images (`Tests/Mach5CoreTests/DesktopTestCase.swift:29–39`; `Tests/Mach5CoreTests/ArcadeTests.swift:248–309`), not the user's live desktop image.
 
-This is a working native port, **not a verified pixel-exact replica**. It uses the supplied catalog, original background/logo/icons, imported sizing profiles and rasterized Avenir Next labels; the carousel includes white selection highlighting, blue inactive labels, page slides and section fades.
+## Fidelity boundaries
 
-Grid labels now use the original SwiftUI text settings: 18-point system font, at most two centered lines, imported at 2x resolution. The importer additionally requires SwiftUI. Native cells center the icon/label stack using its rendered text height and a scaled seven-point gap. Regression checks cover label visibility and vertical centering (`X51/Tools/importgamechanger.swift:70–91`, `X51/Apps/GameChanger.c:224–237`, `Tests/Mach5CoreTests/GameChangerTests.swift:83–89`).
+The native functionality above is implemented and tested. **Pixel-exact parity with the macOS app is not certified.** Specifically:
 
-Cells retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide; narrower viewports scale down to keep all five columns accessible. Short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
+- No side-by-side screenshot or pixel-difference validation against the original has been completed.
+- Native startup fades from black; the original fades its transparent window over the underlying desktop. Spring parameters match the reference, but SwiftUI's exact interpolation is not reproduced or visually certified.
+- Typography rasterization, clock spacing and layout on unmatched resolutions have not been visually certified.
+- Startup sound is not included.
+- macOS-only application/system actions are replaced by the X51 mappings above. Screen recording, camera and microphone shortcuts are not ported.
+- Gameplay tests establish the launcher integration with the fixtures, not compatibility with every commercial ROM.
+- Trackpad behavior is covered by synthetic pointer-event regression tests; physical trackpad feel has not been manually verified.
 
-Known differences still requiring work:
-
-* No side-by-side screenshot or pixel-difference validation against the original macOS app.
-* Original spring/bounce animations and startup window fade are not reproduced.
-* Cursor hiding is not implemented.
-* Typography rasterization, clock spacing and layout on unmatched resolutions have not been visually certified.
-* Startup sound is not included.
-* macOS-only application/system actions are replaced by the limited X51 mappings above.
-
-The original grid is defined in `../GameChanger/Sources/GameChanger/Views/Main/GameGridView.swift:8–104`; the native geometry and drawing are in `X51/Apps/GameChanger.c:210–237`. Passing the regression tests establishes the listed behavior and display checks, not complete visual or emulator parity.
+Passing these tests establishes the listed native behaviors and display checks, not complete visual or emulator parity.
