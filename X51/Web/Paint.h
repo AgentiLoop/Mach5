@@ -99,7 +99,8 @@ typedef struct { const Image *image; const CardPicture *ground;     /* NULL: nee
 
 // Over.c:
 #define OVER_PARTS 32
-typedef struct { uint32_t *pixels; int width, height, scale; double scroll; const Node *node; const Document *document; int isAll, count; Area list[OVER_PARTS]; const Node *canvases[4]; int canvasCount; } Over;    // node: the canvas; list: what of it is old, or isAll; canvases: those above it that were drawn on
+#define OVER_BAND 8
+typedef struct { uint32_t *pixels; int width, height, scale; double scroll; const Node *node; const Document *document; int isAll, count; Area list[OVER_PARTS]; const Node *canvases[4]; int canvasCount; struct { int left, right; } unsent[1024]; } Over;    // node: the canvas; list: what of it is old, or isAll; canvases: those above it that were drawn on; unsent: what the GPU has not been given, of OVER_BAND rows each
 extern Over over;
 int canShowCanvas(const Image *image);
 int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count, Area aside, const Picture *picture, const Picture *part);     // 0: it has to be done here

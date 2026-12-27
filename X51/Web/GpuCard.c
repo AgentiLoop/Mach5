@@ -239,7 +239,7 @@ static uint32_t thingRoom;
 
 static Named *thingOf(uint32_t name, int kind) { return name && name < thingRoom && things[name].kind == kind ? &things[name] : NULL; }
 #define OWN_NAMES (1u << 30)            // of textures no page knows: ownTextures
-enum { ShownTexture, SamplesTexture, SourceTexture, JoinedTexture, OwnCount };
+enum { ShownTexture, SamplesTexture, SourceTexture, JoinedTexture, OverTexture, OwnCount };
 static Texture *ownTextures[OwnCount];
 static Texture *textureOf(uint32_t name) { if (name >= OWN_NAMES) return name - OWN_NAMES < OwnCount ? ownTextures[name - OWN_NAMES] : NULL; Named *thing = thingOf(name, TextureThing); return thing ? thing->texture : NULL; }
 static Named *placeFor(uint32_t name) {
@@ -1449,17 +1449,18 @@ static int clear(const FacetClearCommand *command) {
 static Program *showingProgram(void) {
     static Program *made;
     static const char corners[] = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
-    static const char pixels[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D canvas; uniform highp sampler2D ground; uniform ivec4 places, clip, how; out vec4 o;\n"
+    static const char pixels[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D canvas; uniform highp sampler2D ground; uniform highp sampler2D over; uniform ivec4 places, clip, how, above; out vec4 o;\n"
         "void main() { ivec2 at = ivec2(gl_FragCoord.xy), p = at + places.xy; vec3 color = vec3(0.0); if (how.w == 0) color = texelFetch(ground, at + places.zw, 0).gba;\n"
         "if (at.x >= clip.x && at.y >= clip.y && at.x < clip.z && at.y < clip.w && p.x >= 0 && p.y >= 0 && p.x < how.x && p.y < how.y) { p.y = how.y - 1 - p.y; vec4 own;\n"
         "own = texelFetch(canvas, p, 0);\n"
-        "if ((how.z & 1) == 0) own.a = 1.0; if ((how.z & 2) == 0) own.rgb *= own.a; own.rgb = min(own.rgb, vec3(own.a)); color = own.rgb + color * (1.0 - own.a); } o = vec4(color, 1.0); }";     // it would be brighter than it can be
+        "if ((how.z & 1) == 0) own.a = 1.0; if ((how.z & 2) == 0) own.rgb *= own.a; own.rgb = min(own.rgb, vec3(own.a)); color = own.rgb + color * (1.0 - own.a); }\n"
+        "if (above.x != 0) { vec4 more = texelFetch(over, at + above.yz, 0); color = more.bgr + color * (1.0 - more.a); } o = vec4(color, 1.0); }";     // it would be brighter than it can be
     if (made) return made;
     Program *program = calloc(1, sizeof *program);
     Shader *read[2] = { readShader(corners, 0, 1), readShader(pixels, 1, 1) };
     if (!program || read[0]->problem || read[1]->problem) { free(program); return NULL; }
     for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
-    for (const ShaderField *field = read[1]->uniforms; field; field = field->next) for (int index = 0; index < read[1]->textureCount; index++) if (read[1]->textures[index].slot == field->slot) program->units[1][index] = strcmp(field->name, "ground") == 0;
+    for (const ShaderField *field = read[1]->uniforms; field; field = field->next) for (int index = 0; index < read[1]->textureCount; index++) if (read[1]->textures[index].slot == field->slot) program->units[1][index] = strcmp(field->name, "ground") == 0 ? 1 : strcmp(field->name, "over") == 0 ? 2 : 0;
     program->flat = calloc(MOST_LINKS, 1);
     return made = program;
 }
@@ -1541,7 +1542,10 @@ static int showCanvas(const FacetCanvasCommand *command) {
     int isDrawn = pass.isOpen && !joined.texture && isSame(pass.targets.colors[0], target);
     int isWhole = command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= canvas->width && command->clip[3] >= canvas->height && !command->canvasPlace[0] && !command->canvasPlace[1] && (int)command->width == canvas->width && (int)command->height == canvas->height;
     int isBlended = command->hasAlpha && command->isWeakened && command->isLast && ground && ground->isPlain;
-    int isStraight = command->isAim && isWhole && (!command->hasAlpha || isBlended) && !(canvas->samples > 1 ? canvas->isJoined : !isDrawn);       // then the tiles go to the window
+    const Texture *over = command->overRow ? ownTextures[OverTexture] : NULL;
+    if (command->overRow && (!over || (command->overPlace & 0xFFFF) + command->width > (uint32_t)over->width || (command->overPlace >> 16) + command->height > (uint32_t)over->height)) return 0;
+    // What is over it does not get into the canvas itself, which may be shown again with something else there.
+    int isStraight = !over && command->isAim && isWhole && (!command->hasAlpha || isBlended) && !(canvas->samples > 1 ? canvas->isJoined : !isDrawn);       // then the tiles go to the window
     if (canvas->samples > 1 && !canvas->isJoined) {
         if (!isDrawn) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
         if (isStraight && !finishCanvas(command, canvas, isBlended ? ground->plain : NULL)) return 0;
@@ -1577,11 +1581,11 @@ static int showCanvas(const FacetCanvasCommand *command) {
 
     const Shader *shader = &program->shaders[1];
     uint32_t uniformWords[64] = { 0 }, nothing[1] = { 0 };
-    const int32_t values[3][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },
-        { canvas->width, canvas->height, (command->hasAlpha && !canvas->isBlended) | (command->isWeakened != 0) << 1, hidesGround } };
-    static const char *const names[3] = { "places", "clip", "how" };
+    const int32_t values[4][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },
+        { canvas->width, canvas->height, (command->hasAlpha && !canvas->isBlended) | (command->isWeakened != 0) << 1, hidesGround }, { over != NULL, (int32_t)(command->overPlace & 0xFFFF), (int32_t)(command->overPlace >> 16), 0 } };
+    static const char *const names[4] = { "places", "clip", "how", "above" };
     if (shader->uniformWords > 64) return 0;
-    for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 3; which++) if (strcmp(field->name, names[which]) == 0) memcpy(uniformWords + field->slot, values[which], 16);
+    for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 4; which++) if (strcmp(field->name, names[which]) == 0) memcpy(uniformWords + field->slot, values[which], 16);
     const uint32_t *uniforms[2] = { nothing, uniformWords }, *same[2];
     Word *numbers[2] = { NULL, NULL };
     for (int side = 0; side < 2; side++) {
@@ -1597,7 +1601,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1; made.colorMask = 15;
     made.viewport[2] = made.area[2] = (int32_t)command->width; made.viewport[3] = made.area[3] = (int32_t)command->height;
     made.colors[0].name = OWN_NAMES + ShownTexture;
-    for (int unit = 0; unit < 2; unit++) made.textures[1][unit] = (FacetTexture){ .name = unit ? command->ground : canvasName, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F } };
+    for (int unit = 0; unit < 3; unit++) made.textures[1][unit] = (FacetTexture){ .name = unit == 2 ? over ? over->name : 0 : unit ? command->ground : canvasName, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F } };
     int isDone = numbers[0] && numbers[1];
     if (isDone) {
         Targets targets = { .colors = { { OWN_NAMES + ShownTexture, 0, 0 } } };
@@ -1816,6 +1820,35 @@ static int canDraw(const void *bytes) {
     return thing && !hasFailed && makePlan(command, thing->program, &plan);
 }
 
+static uint8_t *makeOver(size_t byteCount) { CardHost *host = (CardHost *)ownHost; free(host->over); return host->over = calloc(1, byteCount); }
+
+// Only a picture that is shown looks at it, and the last one is there by now. So this waits for nothing that is still being drawn.
+static int putOver(int width, int height, const int part[4]) {
+    int left = part[0] / 4 * 4, top = part[1] / 4 * 4, right = part[2], bottom = part[3];
+    Texture **over = &ownTextures[OverTexture];
+    if (lateBytes) awaitCanvas();
+    if (*over && ((*over)->width != width || (*over)->height != height)) { giveBlock(&(*over)->block); free(*over); *over = NULL; }
+    if (!*over) {
+        Texture *made = calloc(1, sizeof *made);
+        if (!made) return 0;
+        *made = (Texture){ .name = OWN_NAMES + OverTexture, .format = FacetBytes, .shape = FacetFlat, .width = width, .height = height, .depth = 1, .levels = 1, .samples = 1, .slices = 1 };
+        made->layout = layoutTexture(width, height, 1, 1, 1, 4, 0);
+        made->block = takeBlock(made->layout.bytes);
+        if (!made->block.address || !hereOf(made->block.address)) { giveBlock(&made->block); free(made); return 0; }
+        *over = made;
+        left = top = 0; right = width; bottom = height;
+    }
+    uint32_t address = (*over)->block.address + placeOfTexel(&(*over)->layout, 0, 0, 0, 0);
+    uint8_t *there = hereOf(address);
+    const uint32_t *pixels = (const uint32_t *)(const void *)ownHost->over;
+    for (int y = top; y < bottom; y += 4) for (int x = left; x < right; x += 4) { // four by four pixels are together there
+        uint8_t *to = there + (placeOfTexel(&(*over)->layout, 0, 0, x, y) - placeOfTexel(&(*over)->layout, 0, 0, 0, 0));
+        size_t bytes = (size_t)(width - x < 4 ? width - x : 4) * 4;
+        for (int row = 0; row < 4 && y + row < height; row++) memcpy(to + row * 16, pixels + (size_t)(y + row) * (size_t)width + x, bytes);
+    }
+    return noteWritten(address, (*over)->layout.level[0].sliceBytes);
+}
+
 int openGpu(CardHost *host) {
     for (int index = 0; index < GPU_CONTEXTS && file < 0; index++) {
         char path[16] = "/dev/gpu0";
@@ -1833,6 +1866,6 @@ int openGpu(CardHost *host) {
     draft = draftHere[0];
     if (!draft || !draftHere[1]) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .canDraw = canDraw };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw };
     return 1;
 }

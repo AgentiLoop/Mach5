@@ -126,7 +126,7 @@ typedef struct {
     uint32_t width, height, rowPixels;      // of the result
     uint32_t isLast;                        // as above
     uint32_t groundColor;                   // 0xAARRGGBB, all there is behind it if `ground` is 0; the canvas is then all of the result, in its size or a larger one
-    uint32_t overRow, overPlace;            // what is over all of the result, 0xAARRGGBB weakened by alpha: pixels in a row, or 0 if there is nothing; and where it begins in `over`
+    uint32_t overRow, overPlace;            // what is over all of the result, 0xAARRGGBB weakened by alpha: pixels in a row, or 0 if there is nothing; and where it begins in `over`. On the Pi (GpuCard.c): 1, and row << 16 | column
     uint32_t isAim, place;                  // place: in the aim, or else in the work
 } FacetCanvasCommand;
 

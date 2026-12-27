@@ -1163,6 +1163,14 @@ static void mixOverRows(void *context, int from, int until) { // drawn on black 
     }
 }
 
+static void noteUnsent(Area area) {
+    for (int band = area.top / OVER_BAND; band * OVER_BAND < area.bottom; band++) {
+        if (over.unsent[band].left >= over.unsent[band].right) { over.unsent[band].left = area.left; over.unsent[band].right = area.right; }
+        if (area.left < over.unsent[band].left) over.unsent[band].left = area.left;
+        if (area.right > over.unsent[band].right) over.unsent[band].right = area.right;
+    }
+}
+
 // A canvas of which only the pixels are others, with nothing else at its place: they are what is to be seen. 0: it has to be painted like all else.
 static int copyOver(const Page *page, const Node *node, int first, double scroll, const Picture *picture) {
     const Item *item = NULL;
@@ -1197,6 +1205,7 @@ static int copyOver(const Page *page, const Node *node, int first, double scroll
         memcpy(to + start, from + start, (size_t)(some - start) * 4);
         if (end > some) to[some] = from[some - 1];
     }
+    noteUnsent(all);
     double one = 1.0 / over.scale, side = round * one, left = all.left * one, top = all.top * one, right = all.right * one, bottom = all.bottom * one, less = 2 * one;      // forgetOverAt takes two pixels more
     if (round) for (int corner = 0; corner < 4; corner++) {
         double x = corner & 1 ? right - side : left, y = corner >> 1 ? bottom - side : top;
@@ -1205,11 +1214,25 @@ static int copyOver(const Page *page, const Node *node, int first, double scroll
     return 1;
 }
 
+// Where the GPU has a copy it gets what is another now.
+static int sendOver(void) {
+    int bands = (over.height + OVER_BAND - 1) / OVER_BAND;
+    for (int first = 0, end; first < bands; first = end) {
+        end = first + 1;
+        if (over.unsent[first].left >= over.unsent[first].right) continue;
+        while (end < bands && over.unsent[end].left == over.unsent[first].left && over.unsent[end].right == over.unsent[first].right) end++;
+        int last = end * OVER_BAND < over.height ? end * OVER_BAND : over.height;
+        if (!cardHost->putOver(over.width, over.height, (int[]){ over.unsent[first].left, first * OVER_BAND, over.unsent[first].right, last })) { forgetOver(); return 0; }
+    }
+    memset(over.unsent, 0, sizeof over.unsent);
+    return 1;
+}
+
 // Has the picture of what is above a canvas that is all of the window. 0: that cannot be: something changes what is behind it, or there is no memory.
 static int paintOver(const Page *page, const Node *node, int first, int veil, double scroll, const Picture *picture) {
     const CardHost *host = cardHost;
     Area bounds_ = bounds, all = { 0, 0, picture->width, picture->height };
-    if (host->isDirect || !host->makeOver || page->height * picture->scale > picture->height + 0.5) return 0;     // the scroller is above it as well
+    if (!host->makeOver || picture->height > OVER_BAND * (int)(sizeof over.unsent / sizeof over.unsent[0]) || page->height * picture->scale > picture->height + 0.5) return 0;     // the scroller is above it as well
     for (int index = first; index < page->count; index++) if (page->items[index].style->filters[1] && isSeen(&page->items[index], scroll, picture)) return 0;
     if (!over.pixels || over.width != picture->width || over.height != picture->height) {
         over.pixels = (uint32_t *)(void *)host->makeOver((size_t)picture->width * (size_t)picture->height * 4);
@@ -1221,6 +1244,7 @@ static int paintOver(const Page *page, const Node *node, int first, int veil, do
     over.scale = picture->scale; over.scroll = scroll; over.node = node; over.document = page->document;
     if (over.isAll) {
         memset(over.pixels, 0, (size_t)over.width * (size_t)over.height * 4);
+        noteUnsent(all);
         over.isAll = 0;
         over.count = 0;
         for (int index = first; index < page->count; index++) {
@@ -1248,10 +1272,11 @@ static int paintOver(const Page *page, const Node *node, int first, int veil, do
         if (isThere) doRows(mixOverRows, &(OverMixing){ parts, area }, area.top, area.bottom, (area.right - area.left) * 2);
         for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], area);
         if (!isThere) { bounds = bounds_; forgetOver(); return 0; }
+        noteUnsent(area);
     }
     over.count = 0;
     bounds = bounds_;
-    return 1;
+    return !host->putOver || sendOver();
 }
 
 static int paintCanvas(const Page *page, double scroll, const Picture *picture, Area area) {

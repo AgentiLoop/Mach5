@@ -314,7 +314,9 @@ static int addCanvas(const CanvasPlace *canvas, Area area, uint32_t rowPixels, i
         .clip = { canvas->clip.left - area.left, canvas->clip.top - area.top, canvas->clip.right - area.left, canvas->clip.bottom - area.top },
         .width = (uint32_t)(area.right - area.left), .height = (uint32_t)(area.bottom - area.top), .rowPixels = rowPixels, .isAim = (uint32_t)isAim, .place = place, .isLast = gl->isShown && !gl->isKept };
     command.groundColor = canvas->groundColor;
-    if (canvas->over) { command.overRow = (uint32_t)canvas->overRow; command.overPlace = (uint32_t)((const uint8_t *)canvas->over - cardHost->over); }
+    size_t start = canvas->over ? (size_t)(canvas->over - (const uint32_t *)(const void *)cardHost->over) : 0;
+    if (canvas->over && cardHost->isDirect) { command.overRow = 1; command.overPlace = (uint32_t)(start / (size_t)canvas->overRow) << 16 | (uint32_t)(start % (size_t)canvas->overRow); }
+    else if (canvas->over) { command.overRow = (uint32_t)canvas->overRow; command.overPlace = (uint32_t)((const uint8_t *)canvas->over - cardHost->over); }
     ADD(command, FacetShowCanvas);
     return 1;
 }

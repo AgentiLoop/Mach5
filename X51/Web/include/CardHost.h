@@ -20,6 +20,7 @@ typedef struct {
     int (*awaitCanvas)(void);                    // until this has been called; it says whether there was one
     uint8_t *(*makeOver)(size_t byteCount);     // so much memory it can read while it shows a canvas, `over`, instead of what it was; NULL: there is none
     uint8_t *over;
+    int (*putOver)(int width, int height, const int part[4]);   // from left and top to right and bottom of it something is another now; all of it the first time. NULL: that need not be said. 0: it cannot be shown
     int (*canDraw)(const void *command);        // whether it can do this FacetDrawCommand, after all that was run before; or NULL: it can
 } CardHost;
 extern const CardHost *cardHost;
