@@ -133,6 +133,53 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x14, computer)
     }
 
+    func testNativeGameBrowsersReturnToBothLayouts() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 2)
+            let before = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
+            for (key, title) in [(UInt32(0x19), "VCS"), (UInt32(0x04), "Arcade")] {
+                try press(key, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency * 2)
+                XCTAssertEqual(try self.title(inFront: computer), title)
+                XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+                XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == before, "return must preserve the launcher layout")
+            }
+            try press(0x14, computer)
+        }
+    }
+
+    func testHighlightNeverDarkensTheBackdrop() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        let selected = picture(computer)
+        try press(0x29, computer)
+        computer.input.movePointer(x: 640, y: 100)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        let unselected = picture(computer)
+        var brighter = 0
+        // First card: (73,282), 195-square; icon: (86,295), 168-square.
+        // Check the whole border, including its antialiased rounded corners.
+        for y in 280..<479 { for x in 71..<270 where x < 86 || x >= 254 || y < 295 || y >= 463 {
+            let pixel = (y * 1280 + x) * 4
+            for channel in 1...3 {
+                if selected[pixel + channel] > unselected[pixel + channel] { brighter += 1 }
+                XCTAssertGreaterThanOrEqual(selected[pixel + channel], unselected[pixel + channel], "dark border at \(x),\(y)")
+            }
+            XCTAssertEqual(selected[pixel], 255, "highlight must remain opaque over the backdrop")
+        } }
+        XCTAssertGreaterThan(brighter, 100)
+        try press(0x14, computer)
+    }
+
     func testBrowserLaunchAndReturn() throws {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
