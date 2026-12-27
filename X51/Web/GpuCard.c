@@ -105,9 +105,9 @@ static int movePart(uint32_t kind, uint32_t address, void *bytes, uint32_t byteC
     return 1;
 }
 static int isDraft(uint32_t address);
-static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount) {
+static int putMemory(uint32_t address, const void *bytes, uint32_t byteCount, int isFresh) { // isFresh: nothing that is still drawn can look at it
     uint8_t *here = hereOf(address);
-    if (!isDraft(address) && !waitForAll()) return 0;
+    if (!isFresh && !isDraft(address) && !waitForAll()) return 0;
     if (!here) return movePart(GpuPut, address, (void *)(uintptr_t)bytes, byteCount);
     if (here != bytes) memcpy(here, bytes, byteCount);
     return noteWritten(address, byteCount);
@@ -215,6 +215,7 @@ typedef struct {
     Block joined;
     int isJoined, hasLost, drawnIn;     // drawnIn: the number of the last pass that draws in it
     int isBlended;                      // what is behind the canvas is in `joined` already
+    int isApart;                        // the last time it was shown something was above it, so it went to the window by a pass of its own
     int isPlain;                        // the program has put the same color everywhere, those four bytes:
     uint8_t plain[4];
     int isUnread, idle, isHeld;         // nobody has looked at it since it was drawn; how often it was cleared like that, one time after the other; it is in one of `holds`
@@ -576,7 +577,7 @@ static int endPass(int isPictureWanted) {
         makeDrawing(0, ~unread, 1, &held->order.listStart, &held->order.listEnd);
         for (int which = 0; which <= FACET_COLORS; which++) if (unread >> which & 1) { held->targets[which] = which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth; held->count++; }
     }
-    int isDone = (!pass.drawCount || putMemory(addressOf(sortStart), draft + sortStart, sortEnd - sortStart)) && putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart);
+    int isDone = (!pass.drawCount || putMemory(addressOf(sortStart), draft + sortStart, sortEnd - sortStart, 0)) && putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart, 0);
     memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
     writtenCount = 0;
     isDone = isDone && give(&order);
@@ -759,7 +760,7 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
         uint8_t *here = isWhole ? hereOf(address) : lookAt(address, size), *there = here ? here : calloc(1, size);
         int isRight = there && (here || isWhole || takeMemory(address, there, size));
         if (isRight) moveRows(texture, layout, command->level, there, bytes + (part ? own : 0), part ? 1 : ownBytes, first, count, isTaken);
-        if (isRight && !isTaken) isRight = putMemory(address, there, size);
+        if (isRight && !isTaken) isRight = putMemory(address, there, size, 0);
         if (!here) free(there);
         if (!isRight) return 0;
     }
@@ -825,14 +826,15 @@ static int putBuffer(const FacetBufferCommand *command, const uint8_t *bytes) {
     Named *thing = placeFor(command->name);
     if (!thing || !command->size || command->offset > command->size || command->byteCount > command->size - command->offset) return 0;
     if (thing->kind != BufferThing) *thing = (Named){ .kind = BufferThing };
-    int isAll = !command->offset && command->byteCount == command->size;
+    int isAll = !command->offset && command->byteCount == command->size, isFresh = 0;
     if (!isAll && !beforeChange(command->name)) return 0;
     if (!command->offset && (pass.isOpen || (isAll && (isAhead || heldCount())) || thing->buffer.byteCount != command->size + BEHIND)) {     // something may still be drawn with what was there
         if (!isAll && !beforeChange(command->name)) return 0;
         giveBlock(&thing->buffer);
         thing->buffer = takeBlock(command->size + BEHIND);
+        isFresh = 1;
     }
-    return thing->buffer.address && putMemory(thing->buffer.address + command->offset, bytes, command->byteCount);
+    return thing->buffer.address && putMemory(thing->buffer.address + command->offset, bytes, command->byteCount, isFresh);
 }
 
 // MARK: - Programs
@@ -921,7 +923,7 @@ static Variant *variantFor(Program *program, uint32_t kind) {
     }
     for (int which = 0; which < 3 && !made->problem; which++) {
         made->addresses[which] = made->block.address + places[which];
-        if (!putMemory(made->addresses[which], made->codes[which].words, (uint32_t)made->codes[which].wordCount * 8)) made->problem = "it cannot be sent";
+        if (!putMemory(made->addresses[which], made->codes[which].words, (uint32_t)made->codes[which].wordCount * 8, 0)) made->problem = "it cannot be sent";
     }
     made->next = program->variants;
     program->variants = made;
@@ -1021,7 +1023,7 @@ static uint32_t emptyTexture(int isShadow, int isWhole) {
         if (!words || !block.address) { free(words); return 0; }
         for (int slice = 0; slice < 6; slice++) for (int texel = 0; texel < 16; texel++) words[slice * 16 + texel] = 0xFF000000;
         for (int slice = 0; slice < 6; slice++) for (int texel = 0; texel < 4; texel++) words[GPU_PAGE / 4 + slice * 16 + texel * 4 + 3] = 1;
-        putMemory(block.address, words, GPU_PAGE * 2);
+        putMemory(block.address, words, GPU_PAGE * 2, 0);
         free(words);
     }
     return block.address + (isShadow ? 1024 : isWhole ? GPU_PAGE : 0);
@@ -1287,7 +1289,7 @@ static int makeKernel(const FacetKernelCommand *command, const uint8_t *work, ui
     }
     made->kernel = translateKernel(shader);
     if (!made->kernel.problem) made->kernelBlock = takeBlock((uint32_t)made->kernel.wordCount * 8 + 256);      // it reads ahead
-    if (made->kernel.problem || !made->kernelBlock.address || !putMemory(made->kernelBlock.address, made->kernel.words, (uint32_t)made->kernel.wordCount * 8)) { freeProgram(made); return 0; }
+    if (made->kernel.problem || !made->kernelBlock.address || !putMemory(made->kernelBlock.address, made->kernel.words, (uint32_t)made->kernel.wordCount * 8, 0)) { freeProgram(made); return 0; }
     *thing = (Named){ .kind = ProgramThing, .program = made };
     return 1;
 }
@@ -1370,7 +1372,7 @@ static int compute(const FacetComputeCommand *command, const uint8_t *work, uint
         .listStart = program->kernelBlock.address | (uint32_t)code->isFourWay | (code->isInParts ? 0 : 2) };
     if (isRight) {
         order.listEnd = putNumbers(code, program, 0, command->textures, NULL, (const uint32_t *)(const void *)(work + command->uniforms), (const uint32_t *)(const void *)(work + command->same), (const uint32_t (*)[2])looks, &calculation);
-        isRight = putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart);
+        isRight = putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart, 0);
         memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
         writtenCount = 0;
         if (isRight && !give(&order)) { hasFailed = 1; isRight = 0; }
@@ -1578,6 +1580,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     if (command->overRow && (!over || (command->overPlace & 0xFFFF) + command->width > (uint32_t)over->width || (command->overPlace >> 16) + command->height > (uint32_t)over->height)) return 0;
     // What is over it does not get into the canvas itself, which may be shown again with something else there.
     int isStraight = !over && command->isAim && isWhole && (!command->hasAlpha || isBlended) && !(canvas->samples > 1 ? canvas->isJoined : !isDrawn);       // then the tiles go to the window
+    canvas->isApart = over != NULL;
     if (canvas->samples > 1 && !canvas->isJoined) {
         if (!isDrawn) { Targets targets = { .colors = { target } }; if (!beginPass(&targets)) return 0; }
         if (isStraight && !finishCanvas(command, canvas, isBlended ? ground->plain : NULL)) return 0;
@@ -1882,6 +1885,19 @@ static int putOver(int width, int height, const int part[4]) {
     return noteWritten(address, (*over)->layout.level[0].sliceBytes);
 }
 
+// What showCanvas does first with a canvas that something is above, as soon as the scripts are done with it: the GPU draws it while
+// the processor paints that.
+static void beginCanvas(uint32_t name) {
+    Texture *canvas = textureOf(name);
+    if (!canvas || canvas->samples < 2 || canvas->isJoined || !canvas->isApart) return;
+    applyClears(name);
+    if (!pass.isOpen || joined.texture || !isSame(pass.targets.colors[0], (Target){ name, 0, 0 }) || !joinCanvas(canvas)) return;
+    unwanted = canvas;
+    if (!endPass(0)) return;
+    canvas->isJoined = 1;
+    canvas->isBlended = 0;
+}
+
 int openGpu(CardHost *host) {
     for (int index = 0; index < GPU_CONTEXTS && file < 0; index++) {
         char path[16] = "/dev/gpu0";
@@ -1899,6 +1915,6 @@ int openGpu(CardHost *host) {
     draft = draftHere[0];
     if (!draft || !draftHere[1]) { close(file); file = -1; free(work); return 0; }
     ownHost = host;
-    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .makeOver = makeOver, .putOver = putOver, .canDraw = canDraw };
+    *host = (CardHost){ .aim = host->aim, .aimBytes = host->aimBytes, .memory = work, .size = WORK_BYTES, .open = host->open, .run = runCommands, .forget = host->forget, .isDirect = 1, .canCopy = 1, .awaitCanvas = awaitCanvas, .makeOver = makeOver, .putOver = putOver, .beginCanvas = beginCanvas, .canDraw = canDraw };
     return 1;
 }

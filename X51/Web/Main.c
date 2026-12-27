@@ -977,6 +977,7 @@ static void takePicture(const struct X51WebMessage *message) {
             x51Sleep((uint32_t)(pause ? pause : 1));
         }
         latePicture = NULL;
+        if (document->hasNewPixels) beginCanvases(document);
         double waited = preciseTime();
         awaitLateCanvas();
         double now = preciseTime();
@@ -1878,6 +1879,7 @@ static int serveScripts(void) {
     }
     if (document->hasNewPixels) {
         showGls(document);
+        beginCanvases(document);
         shiftPatches();
         showCanvases(document, &page, scroll, height, &patches);
         showPatches();

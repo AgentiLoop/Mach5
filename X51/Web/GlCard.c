@@ -321,6 +321,18 @@ static int addCanvas(const CanvasPlace *canvas, Area area, uint32_t rowPixels, i
     return 1;
 }
 
+// Scripts have drawn a picture, which is to be shown next: what they draw after that begins with a clear canvas.
+void beginCanvases(Document *document) {
+    if (!cardHost || !cardHost->beginCanvas) return;
+    for (Image *image = document->drawings; image; image = image->next) {
+        Gl *gl = image->isChanged && image->board ? image->board->gl : NULL;
+        if (!gl || !gl->color.isOnCard || gl->isKept) continue;
+        gl->isShown = 1;
+        flushCard();
+        cardHost->beginCanvas(gl->color.card);
+    }
+}
+
 int showCanvasOnCard(const CanvasPlace *canvas, const Area *straight, int count, Area aside, const Picture *picture, const Picture *part) {
     int hasAside = aside.left < aside.right && aside.top < aside.bottom;
     size_t row = (size_t)(aside.right - aside.left) * 4, bytes = hasAside ? row * (size_t)(aside.bottom - aside.top) : 0;

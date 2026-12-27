@@ -295,6 +295,7 @@ void touchCanvas(Document *document, Image *image);         // something was dra
 void emptyBoard(Image *image);                              // it has another size
 void freeBoard(Image *image);
 void showGls(Document *document);                           // what was drawn in space gets into the pictures
+void beginCanvases(Document *document);     // and the GPU can begin with them
 
 // MARK: Forms (Forms.c)
 
