@@ -1,10 +1,13 @@
 // The first process: has the drivers loaded, gives the console a shell, starts the window server, and takes in
 // processes whose parents ended. Where somebody looks at the computer while it starts, it waits a moment
 // before the desktop, and any key then keeps the console alone.
+#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "X51.h"
@@ -52,10 +55,68 @@ static int waitToBeRead(uint32_t milliseconds) {
     return wasPressed;
 }
 
+static void copyCartridges(const char *from, const char *to) {
+    struct X51FileInformation source, target;
+    if (x51FileInformation(from, &source, 0) < 0) return;
+    int present = x51FileInformation(to, &target, 0) == 0;
+    if (source.kind == X51KindDirectory) {
+        if (present && target.kind != X51KindDirectory) return;
+        if (!present && mkdir(to, 0755) < 0) return;
+        DIR *directory = opendir(from);
+        if (!directory) return;
+        struct dirent *entry;
+        while ((entry = readdir(directory))) {
+            if (entry->d_name[0] == '.') continue;
+            if (strcmp(from, "/System/Arcade/Roms") == 0 && strcmp(entry->d_name, "VCS") == 0) continue;
+            char input[X51_LONGEST_PATH], output[X51_LONGEST_PATH];
+            int a = snprintf(input, sizeof input, "%s/%s", from, entry->d_name);
+            int b = snprintf(output, sizeof output, "%s/%s", to, entry->d_name);
+            if (a > 0 && a < (int)sizeof input && b > 0 && b < (int)sizeof output) copyCartridges(input, output);
+        }
+        closedir(directory);
+    } else if (source.kind == X51KindFile && !present) {
+        int input = open(from, O_RDONLY);
+        if (input < 0) return;
+        int output = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (output < 0) { close(input); return; }
+        char buffer[16384];
+        ssize_t count;
+        int failed = 0;
+        while ((count = read(input, buffer, sizeof buffer)) > 0) {
+            ssize_t done = 0;
+            while (done < count) {
+                ssize_t written = write(output, buffer + done, (size_t)(count - done));
+                if (written <= 0) { failed = 1; break; }
+                done += written;
+            }
+            if (failed) break;
+        }
+        if (count < 0) failed = 1;
+        close(input);
+        if (close(output) < 0) failed = 1;
+        if (failed) { unlink(to); fprintf(stderr, "Cannot copy cartridge to %s\n", to); }
+    }
+}
+
+static void prepareCartridges(void) {
+    int child = fork();
+    if (child == 0) {
+        if (setuid(DESKTOP_USER) < 0) _exit(1);
+        mkdir("/Home/VCS", 0755);
+        mkdir("/Home/Arcade", 0755);
+        copyCartridges("/System/VCS", "/Home/VCS");
+        copyCartridges("/System/Arcade/Roms/VCS", "/Home/VCS");
+        copyCartridges("/System/Arcade/Roms", "/Home/Arcade");
+        _exit(0);
+    }
+    if (child > 0) while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+}
+
 int main(void) {
     open("/dev/console", O_RDWR);
     dup2(0, 1);
     dup2(0, 2);
+    prepareCartridges();
     struct X51DisplayInformation display;
     int hasDisplay = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display) == 0;
     start("/System/Programs/driver", "driver", "start", 0, 0);
