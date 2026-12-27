@@ -208,6 +208,13 @@ static int readFacts(uint8_t *bytes, uint32_t from, uint32_t end) {
     return 1;
 }
 
+// A monitor may still expect the scrambled signal of a size before the restart, which the firmware does not take back: it stays dark then.
+static void expectPlainSignal(void) {
+    uint8_t setting = 0;
+    if (readDevice(SCRAMBLER) & 1 || !askMonitor(MONITOR_LINK, LINK_SETTING, &setting, 1) || !(setting & 3)) return;
+    kernelPrint("The monitor still expected a scrambled signal: %s\n", tellMonitor(LINK_SETTING, 0) ? "told" : "it does not listen");
+}
+
 static uint32_t valveSetting, scanoutList;      // as the firmware has them
 
 uint32_t findHdmiModes(HdmiMode *modes) {
@@ -222,6 +229,7 @@ uint32_t findHdmiModes(HdmiMode *modes) {
         if ((readDevice(SCANOUT + 0x4000 + scanoutList * 4) & 0xFF00801F) != 0x60008007 || (readDevice(VALVE + 0x10) & 0xFFFF) * 2 != across) { valveSetting = 0; return 0; }
     }
     if (!readFacts(bytes, 0, 128)) return 0;
+    expectPlainSignal();
     uint32_t length = bytes[126] && readFacts(bytes, 128, 256) ? 256 : 128;
     return readHdmiModes(bytes, length, modes);
 }
