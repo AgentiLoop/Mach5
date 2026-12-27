@@ -36,19 +36,27 @@ static Surface *picture(const char *name) {
     for (int index = 0; index < artworkCount; index++) if (!strcmp(artwork[index].name, name)) return &artwork[index].surface;
     return NULL;
 }
+static void *artworkMemory;
 static int readArtwork(void) {
     FILE *file = fopen("/System/GameChanger/Artwork", "rb");
     uint32_t header[2];
     if (!file) return 0;
     if (fread(header, sizeof header, 1, file) != 1 || bigEndian(header[0]) != 0x4743494d || bigEndian(header[1]) > COUNT(artwork)) { fclose(file); return 0; }
     int count = (int)bigEndian(header[1]);
+    fseek(file, 0, SEEK_END);
+    long bytes = ftell(file);
+    fseek(file, 8, SEEK_SET);
+    uint32_t share, offset = 0;
+    artworkMemory = x51CreateShare((uint32_t)bytes, X51ShareVideo, &share);
+    if (!artworkMemory) { fclose(file); return 0; }
     for (int index = 0; index < count; index++) {
         Artwork *one = &artwork[index];
         if (fread(one->name, sizeof one->name, 1, file) != 1 || !memchr(one->name, 0, sizeof one->name) || fread(header, sizeof header, 1, file) != 1) break;
         int width = (int)bigEndian(header[0]), height = (int)bigEndian(header[1]);
-        if (width < 1 || width > 4096 || height < 1 || height > 4096) break;
-        one->surface = createSurfaceAt(width, height, 4, 1);
-        if (!one->surface.memory || fread(one->surface.memory, (size_t)width * height * 4, 1, file) != 1) { releaseSurface(&one->surface); break; }
+        if (width < 1 || width > 4096 || height < 1 || height > 4096 || (uint32_t)width * height * 4 > (uint32_t)bytes - offset) break;
+        one->surface = (Surface){share, (uint32_t)width * 4, width, height, 1, (char *)artworkMemory + offset, NULL};
+        if (fread(one->surface.memory, (size_t)width * height * 4, 1, file) != 1) break;
+        offset += (uint32_t)width * height * 4;
         artworkCount++;
     }
     fclose(file);
@@ -104,6 +112,7 @@ static void stretch(const Surface *source, const Surface *target, Rectangle dest
     command->destinationWidth = (int16_t)destination.width;
     command->destinationHeight = (int16_t)destination.height;
     command->opacity = (uint32_t)opacity;
+    command->sourceByteOffset = (uint32_t)((char *)source->memory - (char *)artworkMemory);
     command->cornerRadius = (uint32_t)radius;
 }
 static void image(const Surface *target, const char *name, int center, int top, double scale, int opacity) {
@@ -164,6 +173,7 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
             // Tint the white label through an alpha-mask surface for the original blue unselected labels.
             struct X51DrawCommand *command = placeSurface(X51DrawScaleBlend, label, target, card.x + (card.width - width) / 2, layout.labelY);
             command->destinationWidth = (int16_t)width; command->destinationHeight = (int16_t)height;
+            command->sourceByteOffset = (uint32_t)((char *)label->memory - (char *)artworkMemory);
             command->opacity = (uint32_t)(opacity * (chosen ? 0.85 : 0.8));
         }
     }
