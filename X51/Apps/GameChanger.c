@@ -10,7 +10,7 @@
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
 typedef struct { char name[64]; Surface surface; } Artwork;
 typedef struct {
-    Rectangle viewport, cards[4], icons[4], dots[16];
+    Rectangle viewport, cards[4], icons[4], dots[16], games[2];
     const LauncherSizing *sizing;
     double scale;
     int titleY, labelY, dotCount;
@@ -136,6 +136,11 @@ static Layout makeLayout(int width, int height, int boxed, int numberOfPages) {
         made.dots[index] = (Rectangle){made.viewport.x + (made.viewport.width - total) / 2 + index % 12 * stride,
             made.viewport.y + made.viewport.height - rounded((54 + row * 28) * scale), diameter, diameter};
     }
+    double buttonScale = scale * s->icon / 84;
+    for (int index = 0; index < 2; index++) made.games[index] = (Rectangle){
+        made.viewport.x + made.viewport.width - rounded((322 - index * 152) * buttonScale),
+        made.viewport.y + made.viewport.height - rounded(74 * buttonScale),
+        rounded(140 * buttonScale), rounded(44 * buttonScale)};
     return made;
 }
 static int contains(Rectangle r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height; }
@@ -312,6 +317,16 @@ static void draw(Window *shown) {
         drawLine(target, x - direction * 5 * scale, y - 8 * scale, x + direction * 5 * scale, y, 3 * scale, 0xcc00cc00);
         drawLine(target, x + direction * 5 * scale, y, x - direction * 5 * scale, y + 8 * scale, 3 * scale, 0xcc00cc00);
     }
+    for (int index = 0; index < 2; index++) {
+        Rectangle button = layout.games[index];
+        double buttonScale = scale * s->icon / 84;
+        const char *title = index ? "Arcade" : "VCS", *shortcut = index ? "Cmd-A" : "Cmd-V";
+        fill(target, button.x, button.y, button.width, button.height, 0xff1b2433)->cornerRadius = rounded(8 * buttonScale);
+        string(target, title, button.x + (button.width - stringWidth(title, 18 * buttonScale)) / 2,
+            button.y + rounded(2 * buttonScale), 18 * buttonScale, 255);
+        string(target, shortcut, button.x + (button.width - stringWidth(shortcut, 11 * buttonScale)) / 2,
+            button.y + rounded(26 * buttonScale), 11 * buttonScale, 179);
+    }
     if (notice[0]) {
         int width = v.width - 40, y = v.y + v.height - 112;
         fill(target, v.x + 20, y, width, 52, 0xf01b2433)->cornerRadius = 8;
@@ -420,6 +435,10 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (!contains(layout.viewport, x, y)) return;
     if (!pointerMode) { selectItem(); return; }
     if (abs(x - dragX) > rounded(50 * layout.scale)) { moveSelection(x < dragX ? 1 : -1); return; }
+    for (int index = 0; index < 2; index++) if (contains(layout.games[index], x, y)) {
+        if (index) launchArcade(NULL); else launchVCS(NULL);
+        return;
+    }
     if (grid) {
         for (int index = 0; index < 20; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateItem(index); return; }
     } else {
@@ -452,6 +471,10 @@ static int checkLayouts(void) {
             if (card && one.cards[card - 1].x + one.cards[card - 1].width > r.x) return 2;
         }
         for (int dot = 0; dot < one.dotCount; dot++) if (!contains(v, one.dots[dot].x, one.dots[dot].y)) return 3;
+        for (int index = 0; index < 2; index++) {
+            Rectangle button = one.games[index];
+            if (!contains(v, button.x, button.y) || !contains(v, button.x + button.width - 1, button.y + button.height - 1)) return 5;
+        }
         if (boxed && abs(v.width * 9 - v.height * 16) > 16) return 4;
         printf("%dx%d %s: %d,%d %dx%d, square icons %d\n", sizes[index][0], sizes[index][1], boxed ? "letterbox" : "widescreen", v.x, v.y, v.width, v.height, one.icons[0].width);
     }
