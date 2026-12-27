@@ -130,7 +130,11 @@ static uint32_t readChecked(uint64_t address) {
     checkBus("reading", address, value);
     return value;
 }
-static void writeChecked(uint64_t address, uint32_t value) {
+static void writeChecked(uint64_t address, uint32_t value) { // an error may come later: something has to be read before anyone else runs, which waits for it
+    writeRegister(address, value);
+    checkBus("writing", address, value);
+}
+static void writeAndWait(uint64_t address, uint32_t value) {
     writeRegister(address, value);
     waitMicroseconds(3);
     checkBus("writing", address, value);
@@ -377,7 +381,7 @@ static int waitFor(uint64_t address, uint32_t bits, uint32_t wanted, uint32_t mi
 }
 
 static void changePower(uint64_t address, uint32_t cleared, uint32_t set) {
-    writeRegister(address, POWER_PASSWORD | (((readRegister(address) & 0xFFFFFF) & ~cleared) | set));
+    writeAndWait(address, POWER_PASSWORD | (((readRegister(address) & 0xFFFFFF) & ~cleared) | set));
 }
 
 // What lets it sleep has to be ready with its own part first: in the middle of that a reset leaves it isolated for good.
@@ -387,13 +391,13 @@ static int reset(void) {
     int isAwake = 1;
     if (!tryRegister(SLEEP + 0x400, &slept)) { say("it does not answer\n"); return 0; }
     for (int turn = 0; turn < 3; turn++) {
-        writeRegister(SLEEP, 4);                // begins anew
+        writeAndWait(SLEEP, 4);                // begins anew
         for (uint64_t start = uptimeMicroseconds(); isResetting() && uptimeMicroseconds() - start < 100000;) waitMicroseconds(5);
         changePower(POWER_RESET, POWER_NOT_RESET, 0);
         waitMicroseconds(10);
         changePower(POWER_RESET, 0, POWER_NOT_RESET);
         waitMicroseconds(10);
-        writeRegister(SLEEP + 0x400, 1u << 29); // awake
+        writeAndWait(SLEEP + 0x400, 1u << 29); // awake
         isAwake = waitFor(SLEEP + 0x400, 15, 0, 100);
         if (isAwake && !isResetting() && (readRegister(HUB_IDENTITY(1)) & 0xFF) == 0x17) break;
         say("reset %u: %x %x\n", turn, readRegister(SLEEP + 0x400), readRegister(SLEEP));
@@ -455,9 +459,9 @@ static int switchOn(void) {
 // that it wakes up again.
 static void leave(int hangs) {
     if (!isOn) return;
-    writeRegister(CORE_CAUSES_HIDE, ~0u);
+    writeAndWait(CORE_CAUSES_HIDE, ~0u);
     if (hangs) {
-        writeRegister(MAP_CONTROL, 0);
+        writeAndWait(MAP_CONTROL, 0);
         int isBack = reset();
         say("it hung and was reset: %d, version %x\n", isBack, readRegister(HUB_IDENTITY(1)));
     }
@@ -479,9 +483,9 @@ static int forgetMap(void) {
 
 static int startMap(void) {
     settleMemory(table, TABLE_BYTES);
-    writeRegister(MAP_TABLE, (uint32_t)(physicalAddress(table) / PAGE_BYTES));
-    writeRegister(MAP_CONTROL, MAP_SETTINGS);
-    writeRegister(MAP_FAULT_PAGE, (uint32_t)(physicalAddress(faultPage) / PAGE_BYTES) | 1u << 31);
+    writeAndWait(MAP_TABLE, (uint32_t)(physicalAddress(table) / PAGE_BYTES));
+    writeAndWait(MAP_CONTROL, MAP_SETTINGS);
+    writeAndWait(MAP_FAULT_PAGE, (uint32_t)(physicalAddress(faultPage) / PAGE_BYTES) | 1u << 31);
     if (forgetMap()) { say("its map is taken\n"); return !errorCount; }
     say("its map is not taken: %x %x\n", readRegister(MAP_CACHE), readRegister(MAP_CONTROL));
     return 0;
@@ -928,7 +932,7 @@ static int showContext(Context *context) {
 }
 
 static void handleCoreInterrupt(void *context) {
-    writeRegister(CORE_CAUSES_HIDE, ~0u);
+    writeAndWait(CORE_CAUSES_HIDE, ~0u);
     wake(&runSignal);
 }
 
@@ -947,7 +951,7 @@ static int waitForCause(Context *context, uint32_t wanted, uint32_t *moreBytes) 
             continue;
         }
         if (errorCount >= ERROR_LIMIT || uptimeMicroseconds() - start > LONGEST_RUN * 1000ull) return 0;
-        writeRegister(CORE_CAUSES_SHOW, wanted | CAUSE_MORE_WANTED);
+        writeAndWait(CORE_CAUSES_SHOW, wanted | CAUSE_MORE_WANTED);
         // Its memory may not go while it draws, even if the program is to end.
         if (sleepOn(&runSignal, 20) < 0) sleepMilliseconds(10);
     }
@@ -1042,7 +1046,7 @@ static int waitForRun(Context *context, uint32_t wanted, int side, int *isAhead)
         const GpuOrder *next = isAhead && !*isAhead ? orderAhead(context) : NULL;
         if (next) { beginSorting(context, next, side); *isAhead = 1; }
         if (errorCount >= ERROR_LIMIT || uptimeMicroseconds() - start > LONGEST_RUN * 1000ull) return 0;
-        writeRegister(CORE_CAUSES_SHOW, wanted | (isShort ? 0 : CAUSE_MORE_WANTED));
+        writeAndWait(CORE_CAUSES_SHOW, wanted | (isShort ? 0 : CAUSE_MORE_WANTED));
         if (sleepOn(&runSignal, 20) < 0) sleepMilliseconds(10);
     }
 }
@@ -1529,7 +1533,7 @@ int stopDriver(void) {
     isWorkerEnding = 1;
     wake(&queued);
     while (isWorkerRunning) sleepOn(&isWorkerRunning, 100);
-    if (isBoard("Raspberry Pi 5") && isOn) writeRegister(CORE_CAUSES_HIDE, ~0u);
+    if (isBoard("Raspberry Pi 5") && isOn) writeAndWait(CORE_CAUSES_HIDE, ~0u);
     if (arena) release(arena, ARENA_BYTES);
     if (ownFaultPage) release(ownFaultPage, PAGE_BYTES);
     arena = NULL;
