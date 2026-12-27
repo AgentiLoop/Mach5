@@ -116,7 +116,7 @@ static int rowAt(int position) {
 }
 static int positionOf(int row) { int position = 0; for (int before = 0; before < row; before++) position += isVisible(before); return position; }
 static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
-static int canPlay(void) { return chosenRow >= 0 && chosenRow < cartridgeCount && !cartridges[chosenRow].isFolder && (cartridges[chosenRow].size == 2048 || cartridges[chosenRow].size == 4096); }
+static int canPlay(void) { return chosenRow >= 0 && chosenRow < cartridgeCount && !cartridges[chosenRow].isFolder && (cartridges[chosenRow].size == 2048 || cartridges[chosenRow].size == 4096 || cartridges[chosenRow].size == 8192); }
 static int panelRight(void) { return (window->width < LIST_WIDTH + 468 ? window->width : LIST_WIDTH + 468) - MARGIN; }
 
 static void showItems(void) {
@@ -181,11 +181,11 @@ static void switchStart(MenuItem *item) {
 }
 
 static int loadCartridge(const char *path) {
-    uint8_t bytes[4097];
+    uint8_t bytes[8193];
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
     size_t size = fread(bytes, 1, sizeof bytes, file);
-    int good = !ferror(file) && (size == 2048 || size == 4096);
+    int good = !ferror(file) && (size == 2048 || size == 4096 || size == 8192);
     fclose(file);
     if (!good || !vcsLoad(&machine, bytes, size)) return 0;
     isLoaded = 1; isPaused = 0; dueTime = now();
@@ -202,12 +202,12 @@ static int loadCartridge(const char *path) {
 static void chooseCartridge(const char *path) {
     if (path && *path && !loadCartridge(path)) {
         if (window != home) repeatEvery(1, leaveScreen);
-        showNotice("VCS", "Cannot read this cartridge. This prototype accepts only flat 2048-byte or 4096-byte ROM files.");
+        showNotice("VCS", "Cannot read this cartridge. Use a flat 2 KB / 4 KB or an 8 KB F8 ROM file.");
     }
 }
 static void openCartridge(MenuItem *item) {
     if (window != home) leaveScreen();
-    askForText("Open cartridge", "Path of a 2 KB or 4 KB ROM in X51 (or drop a file on VCS).", cartridgePath[0] ? cartridgePath : "/Home/VCS/", "Open", chooseCartridge);
+    askForText("Open cartridge", "Path of a 2 KB / 4 KB / 8 KB F8 ROM in X51 (or drop a file).", cartridgePath[0] ? cartridgePath : "/Home/VCS/", "Open", chooseCartridge);
 }
 static void play(Window *shown, Button *button) { if (canPlay()) chooseCartridge(cartridges[chosenRow].path); }
 static void showGames(MenuItem *item) {
@@ -374,7 +374,7 @@ static void drawList(Window *shown) {
     top = paragraph(&smallFont, surface, left, top, right, "Atari 2600 / NTSC", COLOR_INK_QUIET);
     top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK);
     paragraph(&smallFont, surface, left, top, right, "6507 CPU, TIA video, RIOT", COLOR_INK_QUIET);
-    if (!canPlay()) paragraph(&smallFont, surface, left, PLAY_TOP, right, "Unsupported cartridge size. Only flat 2 KB / 4 KB ROMs can play.", COLOR_ACCENT_WARM);
+    if (!canPlay()) paragraph(&smallFont, surface, left, PLAY_TOP, right, "Unsupported cartridge size. Only flat 2 KB / 4 KB or 8 KB F8 ROMs can play.", COLOR_ACCENT_WARM);
     fill(surface, left, SCREEN_TOP - 1, right - left, 28, COLOR_EDGE)->cornerRadius = 8;
     fill(surface, left + 1, SCREEN_TOP, right - left - 2, 26, 0xFF212C3E)->cornerRadius = 7;
     drawText(&smallFont, surface, left + 12, SCREEN_TOP + (26 - smallFont.cellHeight) / 2, "Full screen", COLOR_INK);
@@ -430,7 +430,7 @@ int main(int count, char **arguments) {
         if (count != 4) { fprintf(stderr, "usage: VCS -c ROM FRAMES\n"); return 2; }
         char *end; long frames = strtol(arguments[3], &end, 10);
         if (*end || frames < 1 || frames > 36000) { fprintf(stderr, "VCS: frames must be 1..36000\n"); return 2; }
-        if (!loadCartridge(arguments[2])) { fprintf(stderr, "VCS: expected a readable flat 2 KB or 4 KB cartridge\n"); return 1; }
+        if (!loadCartridge(arguments[2])) { fprintf(stderr, "VCS: expected a readable flat 2 KB / 4 KB or 8 KB F8 cartridge\n"); return 1; }
         for (long frame = 0; frame < frames; frame++) if (!vcsRunFrame(&machine)) {
             fprintf(stderr, "VCS: unsupported opcode $%02X at $%04X\n", machine.stoppedOpcode, machine.stoppedAt); return 1;
         }
@@ -446,7 +446,7 @@ int main(int count, char **arguments) {
     home->smallestWidth = 660; home->smallestHeight = 540; home->fillWanted = fillScreen;
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
-    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB ROMs; no sound yet."), *game = addSubmenu(menu, "Game");
+    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB or 8 KB F8 ROMs; no sound yet."), *game = addSubmenu(menu, "Game");
     pauseItem = addMenuItem(game, "Pause", 'p', pauseGame);
     resetItem = addMenuItem(game, "Reset", 'r', restart);
     screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
