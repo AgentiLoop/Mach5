@@ -155,6 +155,38 @@ final class GameChangerTests: DesktopTestCase {
         }
     }
 
+    func testVisibleNativeGameButtons() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 5)
+            try press(0x29, computer) // Show pointer to click the visible controls.
+            let top = mode == "--letterbox" ? 686 : 726
+            for grid in [false, true] {
+                if grid { try press(0x0A, computer) }
+                let before = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
+                for (left, title) in [(958, "VCS"), (1110, "Arcade")] {
+                    let pixels = picture(computer)
+                    XCTAssertEqual(part(pixels, x: left + 10, y: top + 20, width: 1, height: 1), [255, 27, 36, 51])
+                    let label = part(pixels, x: left + 20, y: top + 2, width: 100, height: 24)
+                    XCTAssertTrue(stride(from: 1, to: label.count, by: 4).contains { label[$0] > 200 }, "\(title) label missing, \(mode), grid=\(grid)")
+                    let shortcut = part(pixels, x: left + 20, y: top + 26, width: 100, height: 16)
+                    XCTAssertTrue(stride(from: 1, to: shortcut.count, by: 4).contains { shortcut[$0] > 120 }, "\(title) shortcut missing")
+                    try click((left + 70, top + 22), computer)
+                    try computer.run(Mach5Computer.coreFrequency * 2)
+                    XCTAssertEqual(try self.title(inFront: computer), title)
+                    try press(0x14, command: true, computer)
+                    try computer.run(Mach5Computer.coreFrequency)
+                    XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                    XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
+                    XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == before, "click-launch-return must preserve selection and layout")
+                }
+            }
+            try press(0x14, computer)
+        }
+    }
+
     func testHighlightNeverDarkensTheBackdrop() throws {
         let computer = try startedComputer()
         computer.display.pointerIsSeparate = true
