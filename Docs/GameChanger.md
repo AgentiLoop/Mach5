@@ -30,7 +30,7 @@ Implementation: `X51/Apps/GameChanger.c:99–137,169–187,344–348,401–437` 
 | Horizontal drag, in pointer mode | Change carousel selection |
 | Right mouse button | Back |
 | Middle mouse button | Activate carousel selection |
-| Mouse wheel | Change carousel selection |
+| Mouse wheel | Change carousel selection, or scroll the grid vertically |
 
 Escape currently changes input behavior and the hint, **not actual cursor visibility**. In grid mode, switch to pointer mode to click entries. The first 20 catalog items are displayed; entries without an explicit action do not navigate to sections from the grid.
 
@@ -79,7 +79,7 @@ The four regression tests cover:
 - 38 layout checks; launch, artwork, carousel section navigation, letterbox toggling and quit.
 - Browser launch and return.
 - 2560×1080 pillarboxing, 2560×1440 HiDPI, and live resolution rollback to 1280×800.
-- Black grid background, grid action semantics, browser launch from the grid and saved letterbox preference.
+- Black grid background, grid action semantics, retained click selection, bounded vertical scrolling, browser launch from the grid and saved letterbox preference.
 
 Tests run on temporary copies of the built disk images (`Tests/Mach5CoreTests/DesktopTestCase.swift:29–39`), not the live images.
 
@@ -92,9 +92,9 @@ Known differences still requiring work:
 - No side-by-side screenshot or pixel-difference validation against the original macOS app.
 - Original spring/bounce animations and startup window fade are not reproduced.
 - Cursor hiding is not implemented.
-- Grid geometry is scaled to fit instead of preserving the original fixed-size scrolling grid. Grid labels use the imported Avenir Next labels rather than the original system-font, two-line text; selection highlighting follows hover instead of retaining the last clicked cell.
+- Grid labels still use imported Avenir Next labels rather than the original system-font, two-line text, and their vertical alignment is not yet matched. Cells now retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide; narrower viewports scale down to keep all five columns accessible. Short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
 - Typography rasterization, clock spacing and layout on unmatched resolutions have not been visually certified.
 - Startup sound is not included.
 - macOS-only application/system actions are replaced by the limited X51 mappings above.
 
-The original grid is defined in `../GameChanger/Sources/GameChanger/Views/Main/GameGridView.swift:8–104`; the current native grid is in `X51/Apps/GameChanger.c:209–224`. Passing the regression tests establishes the listed behavior and display checks, not complete visual or emulator parity.
+The original grid is defined in `../GameChanger/Sources/GameChanger/Views/Main/GameGridView.swift:8–104`; the native geometry and drawing are in `X51/Apps/GameChanger.c:210–233`. Passing the regression tests establishes the listed behavior and display checks, not complete visual or emulator parity.
