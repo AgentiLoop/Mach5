@@ -195,7 +195,7 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         card.x += offset; icon.x += offset;
         int chosen = highlight && (pointerMode ? hovered == index : selected % 4 == index);
         uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
-        if (chosen) fill(target, card.x, card.y, card.width, card.width, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
+        if (chosen) drawGradient(target, card.x, card.y, card.width, card.width, highlightColor, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
         stretch(picture(launcherItems[number].icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
         char key[24]; snprintf(key, sizeof key, "label%d", number);
         Surface *label = chosen ? picture(key) : &blueLabels[number];
