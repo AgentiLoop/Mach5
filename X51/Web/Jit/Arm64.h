@@ -553,6 +553,11 @@ static void emitCase(Translator *t, uint32_t place, int depth)
         emitReached(t, opcode, 0);
         goto called;
     }
+    if ((opcode == OP_for_of_start || opcode == OP_for_of_next || opcode == OP_iterator_close) && JIT_KNOWS(opcode)) {
+        emitCall(t, opcode == OP_for_of_start ? (const void *)jitForOfStart : opcode == OP_for_of_next ? (const void *)jitForOfNext : (const void *)jitIteratorClose);
+        emitReached(t, opcode, 0);
+        goto called;
+    }
     emitCall(t, opcode == OP_get_length ? (const void *)jitLength : (const void *)jitCases[opcode]);
 called:
     emitBranchBack(t, BRANCH_NOT_ZERO(0), t->failing);
@@ -1581,12 +1586,55 @@ static int translateFast(Translator *t, uint32_t place, int opcode, int way)
 static void expectClass(Translator *t, int low, int class) { emitLoadHalf(t, 0, low, offsetof(JSObject, class_id)); emitCompareWord(t, 0, (uint32_t)class); stopIf(t, BRANCH_IF(NotEqual)); }
 static void giveBack(Translator *t, int index) { int low = 0, high = 1; if (!isOwned(&t->entries[index])) return; readEntry(t, index, &low, &high); emitRelease(t, low, high, t->entries[index].type); }
 
-// Math.imul, and numbers of a DataView with the lower byte first. Below the arguments: the function, and what it is called on.
+// One of Math's, from what is in registers. QuickJS gives a whole number wherever there is one; so does this if it is for them.
+static void translateMath(Translator *t, int way, int first)
+{
+    int isTwo = way == WayMin || way == WayMax || way == (WayMin | WAY_REAL) || way == (WayMax | WAY_REAL), kind = way & ~WAY_REAL, type = t->entries[first].type, other = isTwo ? t->entries[first + 1].type : Integer, isWhole = !(way & WAY_REAL), to;
+    if (way != WaySqrt && type == Integer && other == Integer) isWhole = 1;
+    else if (kind >= WayAbs && (type == Double || other == Double)) isWhole = 0;
+    if (isWhole && (kind >= WayAbs || type == Integer)) {
+        int a = integerOf(t, first), b = isTwo ? integerOf(t, first + 1) : 0;
+        to = takeRegister(t);
+        if (isTwo) { emitCompareWords(t, a, b); emit(t, 0x1A800000u | R3(to, a, b) | (uint32_t)(kind == WayMin ? Less : Greater) << 12); }
+        else if (kind == WayAbs) {
+            emit(t, 0x7100001Fu | (uint32_t)a << 5);
+            emit(t, 0x5A800400u | R3(to, a, a) | (uint32_t)GreaterOrEqual << 12);          // the other way round if it is less
+            emitCompareWord(t, to, 0);
+            stopIf(t, BRANCH_IF(Less));         // the least there is
+        } else emitMoveWord(t, to, a);
+        pushRegister(t, Integer, to);
+        return;
+    }
+    int a = doubleOf(t, first);
+    if (!isWhole) {
+        static const uint32_t ops[] = { 0x1E654000u, 0x1E64C000u, 0x1E65C000u, 0x1E60C000u, 0x1E605800u, 0x1E604800u, 0x1E61C000u };
+        int b = isTwo ? doubleOf(t, first + 1) : 0;
+        to = takeDouble(t);
+        emit(t, ops[kind - WayFloor] | R3(to, a, b));
+        pushDouble(t, to);
+        return;
+    }
+    emit(t, (kind == WayFloor ? 0x9E700000u : kind == WayCeil ? 0x9E680000u : 0x9E780000u) | R3(0, a, 0));
+    emit(t, 0xEB20C01Fu | R3(0, 0, 0));             // is it more than 32 bits?
+    stopIf(t, BRANCH_IF(NotEqual));
+    uint32_t over = emitHole(t);                    // 0 may be -0, or what comes of no number: not from 0 to just below 1
+    emit(t, 0x9E660000u | R3(1, a, 0));
+    emit(t, 0xD2E7FE02u);
+    emit(t, 0xEB00001Fu | R3(0, 1, 2));
+    stopIf(t, BRANCH_IF(CarrySet));
+    fillBranch(t, over, BRANCH_NOT_ZERO(0), t->count);
+    to = takeRegister(t);
+    emitMoveWord(t, to, 0);
+    pushRegister(t, Integer, to);
+}
+
+// Math.imul and others of Math, and numbers of a DataView with the lower byte first. Below the arguments: the function, and what it is called on.
 static int translateKnownCall(Translator *t, int way, int count)
 {
+    int isMath = way >= WayFloor && way <= WaySqrt;
     int first = t->depth - count, isImul = way == WayImul, isSet = way >= WaySetView, class = way == WayGetFar ? JS_CLASS_UINT32_ARRAY : (way & 0x3F) + JS_CLASS_UINT8C_ARRAY;
-    int size = isImul ? 0 : 1 << typed_array_size_log2(class), valueCount = isSet ? 2 : 1, isDouble = class == JS_CLASS_FLOAT32_ARRAY || class == JS_CLASS_FLOAT64_ARRAY, value = 0, to = 0, low, high, isWhole;
-    if (isImul) { if (!mayBeNumber(t->entries[first].type) || !mayBeNumber(t->entries[first + 1].type)) return 0; }
+    int size = isImul || isMath ? 0 : 1 << typed_array_size_log2(class), valueCount = isSet ? 2 : 1, isDouble = class == JS_CLASS_FLOAT32_ARRAY || class == JS_CLASS_FLOAT64_ARRAY, value = 0, to = 0, low, high, isWhole;
+    if (isImul || isMath) { for (int index = first; index < t->depth; index++) if (!mayBeNumber(t->entries[index].type)) return 0; }
     else {
         const Entry *order = count > valueCount ? &t->entries[first + valueCount] : NULL;
         if (size > 1 && !(order && order->kind == Known && order->type == Boolean && order->value)) return 0;
@@ -1600,11 +1648,22 @@ static int translateKnownCall(Translator *t, int way, int count)
     objectOf(t, first - 1, &low, &high, -1);
     expectClass(t, low, JS_CLASS_C_FUNCTION);
     emitLoad(t, 0, low, offsetof(JSObject, u.cfunc.c_function));
-    emitConstant(t, 1, isImul ? (uintptr_t)js_math_imul : isSet ? (uintptr_t)js_dataview_setValue : (uintptr_t)js_dataview_getValue);
+    static double (*const ofMath[])(double) = { js_math_floor, js_math_ceil, js_math_trunc, js_math_fabs, NULL, NULL, js_math_sqrt };
+    int kind = way & ~WAY_REAL, isTwo = isMath && (kind == WayMin || kind == WayMax);
+    emitConstant(t, 1, isTwo ? (uintptr_t)js_math_min_max : isMath ? (uintptr_t)ofMath[kind - WayFloor] : isImul ? (uintptr_t)js_math_imul : isSet ? (uintptr_t)js_dataview_setValue : (uintptr_t)js_dataview_getValue);
     emit(t, 0xEB00001Fu | R3(0, 0, 1));
     stopIf(t, BRANCH_IF(NotEqual));
-    if (!isImul) { emitLoadHalf(t, 0, low, offsetof(JSObject, u.cfunc.magic)); emitCompareWord(t, 0, (uint32_t)class); stopIf(t, BRANCH_IF(NotEqual)); }
+    if (!isImul && (!isMath || isTwo)) { emitLoadHalf(t, 0, low, offsetof(JSObject, u.cfunc.magic)); emitCompareWord(t, 0, isTwo ? kind == WayMax : (uint32_t)class); stopIf(t, BRANCH_IF(NotEqual)); }
     t->uses[lowTaken]--; t->uses[highTaken]--;
+    if (isMath) {
+        translateMath(t, way, first);
+        Entry made = t->entries[--t->depth];        // its register stays taken
+        giveBack(t, first - 1);
+        giveBack(t, first - 2);
+        while (t->depth > first - 2) pop(t);
+        t->entries[t->depth++] = made;
+        return 1;
+    }
     if (isImul) {
         int a = bitsOf(t, first), b = bitsOf(t, first + 1);
         to = takeRegister(t);

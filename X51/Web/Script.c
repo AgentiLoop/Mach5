@@ -1353,7 +1353,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     scripts->runtime = JS_NewRuntime3(host->machine);
     if (!scripts->runtime) { free(scripts); return NULL; }
     JS_SetMemoryLimit(scripts->runtime, host->memory);
-    JS_SetGCThreshold(scripts->runtime, host->memory / 16);     // a page that makes much looks through it again and again otherwise
+    JS_SetGCThreshold(scripts->runtime, host->memory / 4);      // a page that makes much looks through it again and again otherwise, and finds next to nothing while it comes
     JS_SetMaxStackSize(scripts->runtime, STACK_BYTES);
     JSContext *context = scripts->context = JS_NewContext(scripts->runtime);
     if (!context) { JS_FreeRuntime(scripts->runtime); free(scripts); return NULL; }

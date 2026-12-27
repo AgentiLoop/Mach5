@@ -328,3 +328,50 @@ Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r
     delete base.length; all("nobody says so"); Object.defineProperty(base, "length", usual); all("as before");
     if (arrays[1].buffer.transfer) { arrays[1].buffer.transfer(); all("its memory has gone"); }
 }
+
+// Math's, with numbers of every kind, and with others in their place.
+{
+    const numbers = [0, -0, 1, -1, 0.5, -0.5, 0.9999999999999999, -0.9999999999999999, 1.5, -1.5, 2147483647, -2147483648, 2147483647.5, -2147483648.5, 2147483648, -2147483649, 4294967296.25, 1e300, -1e300, 5e-324, -5e-324, NaN, Infinity, -Infinity], others = ["7.5", null, undefined, true, "x", [3.5], { valueOf() { return -2.5; } }];
+    const said = n => Object.is(n, -0) ? "-0" : String(n), ones = { floor: a => Math.floor(a), ceil: a => Math.ceil(a), trunc: a => Math.trunc(a), abs: a => Math.abs(a), sqrt: a => Math.sqrt(a) }, twos = { min: (a, b) => Math.min(a, b), max: (a, b) => Math.max(a, b) };
+    const list = Array.from({ length: 40 }, (_, index) => index * 3), at = x => list[Math.floor(x)], between = (x, low, high) => list[Math.max(low, Math.min(high, x))], cell = (a, b) => Math.floor(Math.max(a, b) / 64), size = (x, y) => Math.sqrt(x * x + y * y), none = () => [Math.floor(), Math.max(), Math.min(5), Math.max(1, 7, 3), Math.floor(2.5, 9)].join();
+    const work = usual => { let text = ""; for (const name in ones) { for (let turn = 0; turn < 60; turn++) ones[name](usual[turn % usual.length]); for (const n of numbers) text += said(ones[name](n)) + " "; } for (const name in twos) { for (let turn = 0; turn < 60; turn++) twos[name](usual[turn % usual.length], usual[(turn + 1) % usual.length]); for (const a of numbers) for (const b of numbers) text += said(twos[name](a, b)) + " "; } return text; };
+    for (const usual of [[1, 2, 3], [1.5, 2.25], [-0, 0.5], [1, 2.5], [NaN], [1e10, -1e10]]) { note(work(usual)); note(work(usual)); }
+    for (let turn = 0; turn < 300; turn++) { const x = turn / 7.3; note([at(x), between(turn - 50, 0, 39), between(x, 0, 39), cell(turn * 11.5 - 900, -turn), size(turn, x), none()].join()); }
+    for (const n of others) for (const name in ones) { try { note(said(ones[name](n))); note(said(twos.max(n, 1)) + said(twos.min(2, n))); } catch (problem) { note(problem.name); } }
+    for (const name in ones) try { ones[name](5n); } catch (problem) { note(problem.name); }
+    const floor = Math.floor, max = Math.max; Math.floor = a => "mine " + a; Math.max = Math.min; note(ones.floor(2.5) + twos.max(3, 4)); Math.floor = floor; Math.max = max; note(ones.floor(2.5) + twos.max(3, 4));
+    done("math");
+}
+
+// Going through lists, and taking them apart: as usual, and where somebody has changed how, or the list, meanwhile.
+{
+    const sum = list => { let text = ""; for (const one of list) text += one + ","; return text; }, two = list => { const [a, b] = list; return a + "|" + b; }, rest = list => { const [a, , b = "none", ...c] = list; return [a, b, c.length, c].join(); }, first = list => { for (const one of list) return one; }, nested = list => { let n = 0; for (const [a, [b, c]] of list) for (const d of [a, b, c]) n += d; return n; };
+    const grows = () => { const list = [1, 2, 3]; let text = ""; for (const one of list) { if (list.length < 9) list.push(one * 2); text += one; } return text; }, shrinks = () => { const list = [1, 2, 3, 4, 5]; let text = ""; for (const one of list) { list.pop(); text += one; } return text; }, sparse = () => { const list = [1, , 3]; list[6] = 7; return sum(list); }, becomes = () => { const list = [1, 2, 3, 4]; let text = ""; for (const one of list) { if (one === 2) Object.defineProperty(list, 2, { get: () => "got" }); text += one; } return text; };
+    const throws = () => { try { for (const one of [1, 2, 3]) if (one === 2) throw new Error("at " + one); } catch (problem) { return problem.message; } }, slowly = function* (list) { for (const one of list) yield one; const [a, b] = list; yield a + b; }, both = () => { const a = [1, 2], b = [3, 4]; let text = ""; for (const x of a) for (const y of b) for (const z of a) text += x + y + z; return text; }, again = n => { const [a, b] = [n, n + 1]; return a + b + (n > 0 ? again(n - 1) : 0); }, skips = () => { let n = 0; out: for (const a of [1, 2, 3]) for (const b of [1, 2, 3]) { if (b === 2) continue out; if (a === 3) break out; n += a * b; } return n; }, swaps = () => { let a = 1, b = 2; for (let turn = 0; turn < 5; turn++) [a, b] = [b, a + b]; return a + "," + b; };
+    class Own extends Array { } class Other extends Array { *[Symbol.iterator]() { yield "other"; yield this.length; } }
+    const lists = () => [[1, 2, 3], [], ["a"], new Own(4, 5, 6), Other.of(7, 8), new Uint8Array([9, 8]), "text", new Set([1, 2]), new Map([[1, 2]]), Object.freeze([5, 6]), [[1, 2], [3]], [undefined, null], (function () { return arguments; })(1, 2, 3), new Proxy([1, 2], {}), { length: 2 }, null, 5], takers = [sum, two, rest, first];
+    const calls = [grows, shrinks, sparse, becomes, throws, both, skips, swaps, () => nested([[1, [2, 3]], [4, [5, 6]]]), () => again(12), () => [...slowly([1, 2, 3])], () => [...[1, 2], ...[3]].length, () => Math.max(...[4, 9, 2])];
+    // The loops here have no lists, as those may be gone through in another way now.
+    const all = (what, change = () => 0, undo = () => 0) => {
+        const text = [], given = lists(); let count = 0;
+        const say = call => { try { text[count++] = String(call()); } catch (problem) { text[count++] = problem.name; } };
+        change();
+        for (let turn = 0; turn < 40; turn++) { count = 0; for (let index = 0; index < given.length; index++) for (let taker = 0; taker < takers.length; taker++) say(() => takers[taker](given[index])); for (let index = 0; index < calls.length; index++) say(calls[index]); }
+        undo();
+        note(text.join(";")); done("lists: " + what);
+    };
+    all("as usual");
+    const kind = Object.getPrototypeOf([][Symbol.iterator]()), next = kind.next, values = Array.prototype[Symbol.iterator], kept = [];
+    all("next is another", () => { kind.next = function () { const result = next.call(this); if (!result.done) result.value = "n" + result.value; return result; }; }, () => { kind.next = next; }); all("as before");
+    all("told of the end", () => { kind.return = function () { kept[kept.length] = this; return {}; }; }, () => { delete kind.return; }); note(kept.length + " " + kept.slice(0, 3).map(one => [...one].length)); all("told no more");
+    all("a wrong answer to the end", () => { Object.prototype.return = () => 5; }, () => { delete Object.prototype.return; });
+    const usual = () => { Array.prototype[Symbol.iterator] = values; };
+    all("another way", () => { Array.prototype[Symbol.iterator] = function* () { yield "p"; yield "q"; }; }, usual); all("keys", () => { Array.prototype[Symbol.iterator] = Array.prototype.keys; }, usual); all("as before again");
+    all("changed in the middle", () => { let count = 0; kind.next = function () { if (++count === 7) kind.next = next; return next.call(this); }; }, () => { kind.next = next; });
+    all("next is asked for", () => { Object.defineProperty(kind, "next", { get: () => next, configurable: true }); }, () => { Object.defineProperty(kind, "next", { value: next, writable: true, configurable: true }); });
+    { // One that somebody else has, too.
+        const inside = list => { let text = ""; for (const one of [1, 2]) text += two(list) + one; return text; }; let text = ""; for (let turn = 0; turn < 30; turn++) { const held = [turn, 2, 3, 4, 5, 6, 7][Symbol.iterator](), list = [0]; list[Symbol.iterator] = () => held; text += inside(list) + sum([7, 8]) + held.next().value + sum(list) + sum([7, 8]); const again = held.next(); text += again.value + String(again.done) + sum(list) + [...held].length; } note(text); done("lists: one that is held");
+    }
+    const own = [1, 2]; own[Symbol.iterator] = () => ({ next: () => ({ done: true }) }); for (let turn = 0; turn < 20; turn++) note(sum(own) + two(own));
+    const waits = [1, 2, 3].map(n => slowly([n, n + 1, n + 2])); let text = ""; for (let turn = 0; turn < 5; turn++) for (const one of waits) text += one.next().value + ","; note(text); waits[0].return(); done("lists: several at once");
+}

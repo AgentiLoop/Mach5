@@ -10,6 +10,8 @@ reach OP_dup 1
 reach OP_eq 2
 reach OP_fclosure 1
 reach OP_fclosure8 1
+reach OP_for_of_next 1
+reach OP_for_of_start 1
 reach OP_get_arg 1
 reach OP_get_arg0 1
 reach OP_get_arg1 1
@@ -45,6 +47,7 @@ reach OP_insert3 1
 reach OP_is_null 1
 reach OP_is_undefined 1
 reach OP_is_undefined_or_null 1
+reach OP_iterator_close 1
 reach OP_lnot 1
 reach OP_lt 2
 reach OP_lte 2
@@ -145,6 +148,8 @@ yes OP_dup 06f1dbd1cacbd388
 yes OP_eq d0ed7e795604d1b7
 yes OP_fclosure 631b52fc02191258
 yes OP_fclosure8 dc4a030cc70436cf
+yes OP_for_of_next 068b3b1711265c36
+yes OP_for_of_start 86f91cd1a248f46e
 yes OP_get_arg 9b33a887d8e936cb
 yes OP_get_arg0 e48d0b8a253a6a92
 yes OP_get_arg1 fba164e7a367ea42
@@ -187,6 +192,7 @@ yes OP_insert3 4fe4e2e3e5297906
 yes OP_is_null cab4f9578719f1ff
 yes OP_is_undefined 098d53be501fdef6
 yes OP_is_undefined_or_null 41c1a7fe8597c2d8
+yes OP_iterator_close 8c59753b23b6f524
 yes OP_lnot db27e617c1fab056
 yes OP_lt 654820c6545f7c79
 yes OP_lte 1761b22bf9e85461

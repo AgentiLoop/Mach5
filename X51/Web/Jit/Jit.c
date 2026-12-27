@@ -67,6 +67,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
 static void jitForget(JSRuntime *rt, JSFunctionBytecode *b) {}
 static void jitObjectChanges(JSRuntime *rt, JSObject *p) {}
 static void jitForgetShape(JSRuntime *rt, JSShape *sh) {}
+static void jitDropIterator(JSRuntime *rt) {}
 #else
 
 _Static_assert(sizeof(JSValue) == 16 && offsetof(JSValue, tag) == 8 && sizeof(JSProperty) == 16 && sizeof(JSShapeProperty) == 8 && offsetof(JitCalled, frame) == 0 && offsetof(JSRuntime, stack_limit) < 30000 && offsetof(JSRuntime, current_stack_frame) < 30000, "as the instructions here expect");
@@ -78,7 +79,10 @@ enum { WayIntegers = 0, WayNumbers = 1, WayQuickJS = 255 };    // of an instruct
 // Of a property: by the object's shape; by its place in any shape; by the shape, but what comes may be new; and by a shape that
 // is another one again and again, so nothing is made for it.
 enum { WaySlot = 0, WayGuess = 1, WayHeld = 2, WayLoose = 3 };
-// Of a call: a function; Math.imul; a DataView's, + the kind of number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
+// Of a call: a function; Math.imul; others of Math, which give a whole number, or with WAY_REAL any; a DataView's, + the kind of
+// number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
+#define WAY_REAL 0x10
+enum { WayFloor = 2, WayCeil, WayTrunc, WayAbs, WayMin, WayMax, WaySqrt = 8 | WAY_REAL };
 enum { WayCall = 0, WayImul = 1, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
 #define KIND_OF_VIEW(class) ((class) - JS_CLASS_UINT8C_ARRAY)
 #define MOST_TRANSLATIONS 200           // of a function: later ones wait longer (jitLearn, jitLookAgain)
@@ -352,6 +356,111 @@ static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut,
 
 // MARK: - What the machine code calls
 
+// for (const one of list), const [a, b] = list: where list is an Array and nobody has changed how those are gone through, there is
+// one object for it that is used again and again, as nobody ever sees it. QuickJS's garbage collection begins without it, for it
+// holds what a whole context has. It is one of QuickJS's own, so the interpreter can go on with it.
+static void jitDropIterator(JSRuntime *rt)
+{
+    JSObject *p = rt->jit_iterator;
+    rt->jit_iterator = NULL;
+    if (p) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+}
+
+// What an object has or inherits under this name, if that is a plain value. NULL: it is something else; undefined: nothing.
+static const JSValue *jitLookUp(JSObject *p, JSAtom atom)
+{
+    static const JSValue nothing = { .tag = JS_TAG_UNDEFINED };
+    for (JSObject *one = p; one; one = one->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *found = find_own_property(&property, one, atom);
+        if (found) return found->flags & JS_PROP_TMASK ? NULL : &property->u.value;
+        if (one->is_exotic && !one->fast_array) return NULL;
+    }
+    return &nothing;
+}
+static int isArrayNext(JSValueConst method)
+{
+    const JSObject *p = JS_VALUE_GET_TAG(method) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(method) : NULL;
+    return p && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.cproto == JS_CFUNC_iterator_next && p->u.cfunc.c_function.iterator_next == js_array_iterator_next;
+}
+static JSArrayIteratorData *jitIterator(JSValueConst value)
+{
+    JSObject *p = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value) : NULL;
+    return p && p->class_id == JS_CLASS_ARRAY_ITERATOR ? p->u.opaque : NULL;
+}
+// It is not needed any more: it is kept, or given back.
+static void jitIteratorEnds(JSContext *ctx, JSValue value)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(value);
+    JSArrayIteratorData *it = p->u.opaque;
+    if (ctx->rt->jit_iterator || JS_REF_COUNT(p) != 1 || p->shape->prop_count || it->kind != JS_ITERATOR_KIND_VALUE) { JS_FreeValue(ctx, value); return; }
+    JSValue list = it->obj;
+    it->obj = JS_UNDEFINED;
+    ctx->rt->jit_iterator = p;
+    JS_FreeValue(ctx, list);
+}
+
+static no_inline int jitForOfStart(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSContext *ctx = frame->ctx;
+    JSObject *list = JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(sp[-1]) : NULL, *p = ctx->rt->jit_iterator, *usual = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY_ITERATOR]);
+    if (!p || !list || list->class_id != JS_CLASS_ARRAY || p->shape->proto != usual) goto slowly;
+    const JSValue *method = jitLookUp(list, JS_ATOM_Symbol_iterator), *next;
+    const JSObject *how = method && JS_VALUE_GET_TAG(*method) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(*method) : NULL;
+    if (!how || how->class_id != JS_CLASS_C_FUNCTION || how->u.cfunc.cproto != JS_CFUNC_generic_magic || how->u.cfunc.c_function.generic_magic != js_create_array_iterator || how->u.cfunc.magic != JS_ITERATOR_KIND_VALUE || how->u.cfunc.realm != ctx) goto slowly;
+    next = jitLookUp(usual, JS_ATOM_next);
+    if (!next || !isArrayNext(*next)) goto slowly;
+    JSArrayIteratorData *it = p->u.opaque;
+    ctx->rt->jit_iterator = NULL;
+    it->obj = sp[-1];
+    it->idx = 0;
+    sp[-1] = JS_MKPTR(JS_TAG_OBJECT, p);
+    sp[0] = js_dup(*next);
+    sp[1] = JS_NewCatchOffset(ctx, 0);
+    return 0;
+slowly:
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+
+static no_inline int jitForOfNext(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSValue *place = sp - 3 - pc[1];
+    JSArrayIteratorData *it = jitIterator(place[0]);
+    if (it && it->kind == JS_ITERATOR_KIND_VALUE && isArrayNext(place[1]) && JS_VALUE_GET_TAG(it->obj) == JS_TAG_OBJECT) {
+        const JSObject *list = JS_VALUE_GET_OBJ(it->obj);
+        if (list->class_id == JS_CLASS_ARRAY && list->fast_array && JS_VALUE_GET_TAG(list->prop[0].u.value) == JS_TAG_INT) {
+            uint32_t length = (uint32_t)JS_VALUE_GET_INT(list->prop[0].u.value);
+            if (it->idx < length && it->idx < list->u.array.count) {
+                sp[0] = js_dup(list->u.array.u.values[it->idx++]);
+                sp[1] = JS_FALSE;
+                return 0;
+            }
+            if (it->idx >= length) {
+                JSValue ended = place[0];
+                place[0] = JS_UNDEFINED;
+                sp[0] = JS_UNDEFINED;
+                sp[1] = JS_TRUE;
+                jitIteratorEnds(frame->ctx, ended);
+                return 0;
+            }
+        }
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+
+static no_inline int jitIteratorClose(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    if (jitIterator(sp[-3]) && isArrayNext(sp[-2])) {
+        const JSValue *closes = jitLookUp(JS_VALUE_GET_OBJ(sp[-3]), JS_ATOM_return);
+        if (closes && JS_VALUE_GET_TAG(*closes) == JS_TAG_UNDEFINED) {
+            JS_FreeValue(frame->ctx, sp[-2]);
+            jitIteratorEnds(frame->ctx, sp[-3]);
+            return 0;
+        }
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+
 // OP_get_length: a typed array's is what a function of what it inherits from says, which most loops ask for each time.
 static no_inline int jitLength(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
 {
@@ -413,6 +522,11 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
         first = JS_VALUE_GET_TAG(sp[-1]);
     numbers:
         if (*way == WayIntegers && (first == JS_TAG_INT || first == JS_TAG_FLOAT64) && (second == JS_TAG_INT || second == JS_TAG_FLOAT64)) next = WayNumbers;
+        break;
+    case OP_call_method: case OP_tail_call_method:
+        if (*way < WayFloor || *way > WayMax) break;
+        if (*way <= WayTrunc && ++jit->misses[place] < 60) return;         // -0, or none: that happens
+        next = *way | WAY_REAL;
         break;
     default: break;
     }
@@ -683,8 +797,14 @@ static JSValue jitFinish(JitFrame *frame, int64_t reason)
 }
 
 // Some functions of QuickJS's own have a way in machine code.
-static int wayOfCall(const JSObject *p, int argc)
+static int wayOfCall(const JSObject *p, int argc, const JSValue *arguments)
 {
+    if (p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) {
+        JSCFunctionType is = p->u.cfunc.c_function;
+        return is.f_f == js_math_floor ? WayFloor : is.f_f == js_math_ceil ? WayCeil : is.f_f == js_math_trunc ? WayTrunc : is.f_f == js_math_sqrt ? WaySqrt : is.f_f != js_math_fabs ? WayQuickJS : JS_VALUE_GET_TAG(arguments[0]) == JS_TAG_INT ? WayAbs : WayAbs | WAY_REAL;
+    }
+    if (p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_math_min_max && argc == 2)
+        return (p->u.cfunc.magic ? WayMax : WayMin) | (JS_VALUE_GET_TAG(arguments[0]) == JS_TAG_INT && JS_VALUE_GET_TAG(arguments[1]) == JS_TAG_INT ? 0 : WAY_REAL);
     if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_math_imul && argc == 2) return WayImul;
     if (p->u.cfunc.cproto != JS_CFUNC_generic_magic) return WayQuickJS;
     int isGet = p->u.cfunc.c_function.generic_magic == js_dataview_getValue, kind = KIND_OF_VIEW(p->u.cfunc.magic);
@@ -755,7 +875,7 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
         if (p->class_id == JS_CLASS_C_FUNCTION) {
             JitCode *jit = frame->b->jit;
             if (isMethod && jit->ways[place] == WayCall && jit->misses[place] < 20 && ++jit->misses[place] == 20) {
-                jit->ways[place] = (uint8_t)wayOfCall(p, argc);
+                jit->ways[place] = (uint8_t)wayOfCall(p, argc, arguments);
                 if (jit->ways[place] != WayQuickJS && ++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit);
             }
             if (p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) { // Math.sqrt and its like

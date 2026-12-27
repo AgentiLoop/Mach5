@@ -1052,4 +1052,18 @@ how long: all of them say so 614653736 "189:21,16:4,153:17,261:29,16:4,49:7,1:1,
 how long: nobody says so 981745660 "0:undefined,0:undefined,0:undefined,0:undefined,16:4,0:undefined,0:undefined,0:undefined,4:2,16:4,36:6,0:undefined,TypeError,0:undefined" 
 how long: as before 73588530 "25:5,9:3,4:2,49:7,16:4,9:3,0:0,0:0,4:2,16:4,36:6,0:undefined,TypeError,TypeError" 
 how long: its memory has gone 960837395 "25:5,0:0,4:2,49:7,16:4,9:3,0:0,0:0,4:2,16:4,36:6,0:undefined,TypeError,TypeError" 
+math 163507253 142734
+lists: as usual 297643731 629
+lists: next is another 625681898 907
+lists: as before 297643731 629
+lists: told of the end 297643731 629
+lists: told no more 993997447 642
+lists: a wrong answer to the end 994658298 814
+lists: another way 823721068 568
+lists: keys 446438323 562
+lists: as before again 297643731 629
+lists: changed in the middle 297643731 629
+lists: next is asked for 297643731 629
+lists: one that is held 723686248 1073
+lists: several at once 400972967 497
 async 263904 81 
