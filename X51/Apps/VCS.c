@@ -1,5 +1,7 @@
 // VCS: original Atari 2600 prototype for X51. VCS [ROM], or VCS -c ROM FRAMES.
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,10 @@ static int isLoaded, isPaused;
 static char cartridgePath[X51_LONGEST_PATH];
 static uint32_t palette[256];
 static uint64_t dueTime;
+static unsigned dueRemainder;
+static int soundDevice = -1;
+static uint8_t previousPicture[VCSWidth * VCSHeight];
+static uint32_t presentedPicture[VCSWidth * VCSHeight];
 
 static uint64_t now(void) {
     struct X51Clock clock; x51ReadUptime(&clock);
@@ -124,7 +130,7 @@ static void showItems(void) {
     pauseItem->isDisabled = resetItem->isDisabled = listItem->isDisabled = !isLoaded;
     pauseItem->isChecked = isPaused;
     screenItem->isChecked = window != home;
-    playButton->page = isLoaded || !canPlay();
+    playButton->page = isLoaded || chosenRow < 0 || chosenRow >= cartridgeCount || cartridges[chosenRow].isFolder;
     redrawMenu(pauseItem->menu); redrawMenu(listItem->menu);
     redrawWindow(window);
 }
@@ -180,6 +186,12 @@ static void switchStart(MenuItem *item) {
     showItems();
 }
 
+static void clearPresentation(void) {
+    dueRemainder = 0;
+    memset(previousPicture, 0, sizeof previousPicture);
+    for (size_t pixel = 0; pixel < VCSWidth * VCSHeight; pixel++) presentedPicture[pixel] = palette[0];
+}
+
 static int loadCartridge(const char *path) {
     uint8_t bytes[8193];
     FILE *file = fopen(path, "rb");
@@ -188,7 +200,7 @@ static int loadCartridge(const char *path) {
     int good = !ferror(file) && (size == 2048 || size == 4096 || size == 8192);
     fclose(file);
     if (!good || !vcsLoad(&machine, bytes, size)) return 0;
-    isLoaded = 1; isPaused = 0; dueTime = now();
+    isLoaded = 1; isPaused = 0; dueTime = now(); clearPresentation();
     strlcpy(cartridgePath, path, sizeof cartridgePath);
     if (window) {
         const char *title = strrchr(path, '/'); title = title ? title + 1 : path;
@@ -216,7 +228,7 @@ static void showGames(MenuItem *item) {
     if (window != home) retitleWindow(window, "VCS");
     showItems();
 }
-static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaused = 0; dueTime = now(); showItems(); } }
+static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaused = 0; dueTime = now(); clearPresentation(); showItems(); } }
 static void pauseGame(MenuItem *item) { if (isLoaded) { isPaused = !isPaused; dueTime = now(); showItems(); } }
 static void dropped(Window *shown, int x, int y, const char *payload) {
     char path[X51_LONGEST_PATH]; int left, top;
@@ -289,13 +301,42 @@ static void advance(void) {
     if (!isLoaded || isPaused || machine.stopped) return;
     uint64_t time = now();
     if (time < dueTime) return;
-    // At most two frames per visit: the event loop must remain responsive to a slow cartridge.
-    for (int frame = 0; frame < 2 && dueTime <= time; frame++) {
-        if (!vcsRunFrame(&machine)) break;
-        dueTime += 16667;
+    int changed = 0;
+    // Bounded chunks are not necessarily frames: charge only their actual CPU time.
+    for (int chunk = 0; chunk < 4 && dueTime <= time; chunk++) {
+        uint64_t before = machine.cycles;
+        unsigned frame = machine.frames;
+        int running = vcsRunFrame(&machine);
+        uint64_t elapsed = (machine.cycles - before) * 1000000 + dueRemainder;
+        dueTime += elapsed / 1193182;
+        dueRemainder = (unsigned)(elapsed % 1193182);
+        if (soundDevice >= 0 && machine.soundCount) {
+            uint8_t bytes[sizeof machine.sound];
+            int volume = systemSettings.volume * systemSettings.volume;
+            for (unsigned sample = 0; sample < machine.soundCount; sample++) {
+                uint16_t value = (uint16_t)(machine.sound[sample] * volume / 10000);
+                bytes[sample * 2] = (uint8_t)(value >> 8);
+                bytes[sample * 2 + 1] = (uint8_t)value;
+            }
+            write(soundDevice, bytes, machine.soundCount * 2);
+        }
+        machine.soundCount = 0;
+        if (machine.frames != frame || !running || machine.line >= 524) {
+            // Average two completed frames so multiplexed objects do not blink out.
+            for (size_t pixel = 0; pixel < sizeof previousPicture; pixel++) {
+                uint32_t current = bigEndian(palette[machine.picture[pixel]]);
+                uint32_t previous = bigEndian(palette[previousPicture[pixel]]);
+                uint32_t mixed = ((current & 0x00FEFEFE) >> 1) + ((previous & 0x00FEFEFE) >> 1)
+                    + (current & previous & 0x00010101);
+                presentedPicture[pixel] = bigEndian(0xFF000000u | mixed);
+                previousPicture[pixel] = machine.picture[pixel];
+            }
+            changed = 1;
+        }
+        if (!running) break;
     }
-    if (dueTime < time) dueTime = time + 16667;
-    redrawWindow(window);
+    if (dueTime + 100000 < time) dueTime = time;
+    if (changed) redrawWindow(window);
 }
 
 static int paragraph(const Font *font, const Surface *surface, int left, int top, int right, const char *text, uint32_t color) {
@@ -386,7 +427,7 @@ static void drawList(Window *shown) {
     if (strcmp(one->path, "/System/VCS/LaneCatch.bin") == 0 || strcmp(one->path, "/System/VCS/LaneDodge.bin") == 0) {
         top = paragraph(&smallFont, surface, left, top, right, "Original silent CC0 test game. Tap Left / Right to change lanes. Space restarts. Green: success; red: miss.", COLOR_INK) + 12;
     }
-    top = paragraph(&smallFont, surface, left, top, right, "Early NTSC video; sound is not implemented yet.", COLOR_INK_QUIET) + 12;
+    top = paragraph(&smallFont, surface, left, top, right, "NTSC video with frame blending and two-channel TIA sound.", COLOR_INK_QUIET) + 12;
     setClip((Rectangle){ left, top, right - left, shown->height - HINTS_HEIGHT - top });
     paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET);
     clearClip(); drawHints(surface, left, right);
@@ -404,7 +445,7 @@ static void draw(Window *shown) {
         int left = (width - VCSWidth * 2 * factor) / 2, top = (available - VCSHeight * factor) / 2;
         for (int y = 0; y < VCSHeight * factor; y++) {
             uint32_t *row = (uint32_t *)((uint8_t *)surface->memory + (size_t)(top + y) * surface->bytesPerRow) + left;
-            for (int x = 0; x < VCSWidth * 2 * factor; x++) row[x] = palette[machine.picture[(y / factor) * VCSWidth + x / (2 * factor)]];
+            for (int x = 0; x < VCSWidth * 2 * factor; x++) row[x] = presentedPicture[(y / factor) * VCSWidth + x / (2 * factor)];
         }
     }
     if (machine.stopped || isPaused) {
@@ -441,12 +482,13 @@ int main(int count, char **arguments) {
     }
     if (count > 2) { fprintf(stderr, "usage: VCS [ROM] | VCS -c ROM FRAMES\n"); return 2; }
     startApplication("VCS"); makePalette();
+    soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     mkdir("/Home/VCS", 0755); lookAgain(NULL);
     home = window = createWindow("VCS", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
     home->smallestWidth = 660; home->smallestHeight = 540; home->fillWanted = fillScreen;
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
-    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB or 8 KB F8 ROMs; no sound yet."), *game = addSubmenu(menu, "Game");
+    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB or 8 KB F8 ROMs; two-channel TIA sound."), *game = addSubmenu(menu, "Game");
     pauseItem = addMenuItem(game, "Pause", 'p', pauseGame);
     resetItem = addMenuItem(game, "Reset", 'r', restart);
     screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
