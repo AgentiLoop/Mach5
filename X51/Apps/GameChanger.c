@@ -362,7 +362,7 @@ static void toggleLetterbox(MenuItem *item) {
 }
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (usage == 0x14) exit(0);                       // Q
-    if (usage == 0x29) { pointerMode = !pointerMode; hovered = -1; motion = 0; pointerX = -1; }
+    if (usage == 0x29) { pointerMode = !pointerMode; tellServer(WindowPointerVisibility, pointerMode ? "visible" : "hidden"); hovered = -1; motion = 0; pointerX = -1; }
     else if (usage == 0x0a) { grid = !grid; hovered = -1; gridSelected = -1; gridScroll = 0; }
     else if (usage == 0x0f) { toggleLetterbox(NULL); return; }
     else if (usage == 0x50) moveSelection(-1);
@@ -458,6 +458,7 @@ int main(int count, char **arguments) {
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
+    tellServer(WindowPointerVisibility, "hidden");
     watchDisplay(displayChanged); repeatEvery(1000, tick);
     runApplication();
     return 0;
