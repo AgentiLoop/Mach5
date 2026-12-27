@@ -157,6 +157,29 @@ final class ScreenTests: DesktopTestCase {
             try press(0x29, computer)
             XCTAssertEqual(try window(title, computer), before)
         }
+        for title in ["Clock", "Monitor"] {
+            try click(try window(title, computer).handle, computer)
+            let before = try window(title, computer)
+            func fill() throws {
+                let shown = try window(title, computer)
+                computer.input.movePointer(x: shown.x + 40, y: shown.y + 16)
+                for down in [true, false] { computer.input.button(0, down: down, modifiers: 4); try computer.run(Mach5Computer.coreFrequency / 50) }
+                try computer.run(Mach5Computer.coreFrequency)
+            }
+            try fill()
+            let filled = try window(title, computer)
+            XCTAssertEqual([filled.x, filled.y, filled.width, filled.height], [0, 0, 1280, 800])
+            try click((40, 16), computer)
+            let whole = try window(title, computer)
+            XCTAssertEqual([whole.x, whole.y, whole.width, whole.height], [0, 0, 1280, 800])
+            XCTAssertTrue(whole.isFocused)
+            try drag((1274, 794), (1100, 650), computer)
+            XCTAssertEqual(try window(title, computer), whole, "full screen must not have resize grips")
+            try press(0x29, computer)
+            XCTAssertEqual(try window(title, computer), filled)
+            try fill()
+            XCTAssertEqual(try window(title, computer), before)
+        }
     }
 
     func testWindowsSnapTogetherMoveTogetherAndPart() throws {
