@@ -12,7 +12,7 @@
 #define ROW_HEIGHT 24
 #define PLAY_TOP 148
 #define SCREEN_TOP 198
-#define HINTS_HEIGHT 72
+#define HINTS_HEIGHT 100
 
 typedef struct {
     char path[X51_LONGEST_PATH], title[116];
