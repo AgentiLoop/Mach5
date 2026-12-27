@@ -36,6 +36,7 @@ static Surface *picture(const char *name) {
     for (int index = 0; index < artworkCount; index++) if (!strcmp(artwork[index].name, name)) return &artwork[index].surface;
     return NULL;
 }
+static Surface blueLabels[COUNT(launcherItems)];
 static void *artworkMemory;
 static int readArtwork(void) {
     FILE *file = fopen("/System/GameChanger/Artwork", "rb");
@@ -46,8 +47,19 @@ static int readArtwork(void) {
     fseek(file, 0, SEEK_END);
     long bytes = ftell(file);
     fseek(file, 8, SEEK_SET);
+    uint32_t labelBytes = 0;
+    for (int index = 0; index < count; index++) {
+        char name[64];
+        if (fread(name, sizeof name, 1, file) != 1 || fread(header, sizeof header, 1, file) != 1) { fclose(file); return 0; }
+        uint32_t width = bigEndian(header[0]), height = bigEndian(header[1]);
+        if (!width || width > 4096 || !height || height > 4096) { fclose(file); return 0; }
+        uint32_t size = width * height * 4;
+        if (!strncmp(name, "label", 5)) labelBytes += size;
+        fseek(file, size, SEEK_CUR);
+    }
+    fseek(file, 8, SEEK_SET);
     uint32_t share, offset = 0;
-    artworkMemory = x51CreateShare((uint32_t)bytes, X51ShareVideo, &share);
+    artworkMemory = x51CreateShare((uint32_t)bytes + labelBytes, X51ShareVideo, &share);
     if (!artworkMemory) { fclose(file); return 0; }
     for (int index = 0; index < count; index++) {
         Artwork *one = &artwork[index];
@@ -60,7 +72,26 @@ static int readArtwork(void) {
         artworkCount++;
     }
     fclose(file);
-    return artworkCount == count;
+    if (artworkCount != count) return 0;
+    for (int index = 0; index < COUNT(launcherItems); index++) {
+        char key[24]; snprintf(key, sizeof key, "label%d", index);
+        Surface *label = picture(key);
+        if (!label) return 0;
+        uint32_t size = label->bytesPerRow * label->height;
+        if (size > (uint32_t)bytes + labelBytes - offset) return 0;
+        blueLabels[index] = *label;
+        blueLabels[index].memory = (char *)artworkMemory + offset;
+        const unsigned char *white = label->memory;
+        unsigned char *blue = blueLabels[index].memory;
+        for (uint32_t pixel = 0; pixel < size; pixel += 4) {
+            blue[pixel] = white[pixel];
+            blue[pixel + 1] = 0;
+            blue[pixel + 2] = (white[pixel] * 158 + 127) / 255;
+            blue[pixel + 3] = white[pixel];
+        }
+        offset += size;
+    }
+    return 1;
 }
 
 // Sizes come from the original JSON. Width AND height determine the design size, so a
@@ -162,19 +193,16 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         Rectangle card = layout.cards[index], icon = layout.icons[index];
         card.x += offset; icon.x += offset;
         int chosen = highlight && (pointerMode ? hovered == index : selected % 4 == index);
-        if (chosen) fill(target, card.x, card.y, card.width, card.width, 0x33333333)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
+        uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
+        if (chosen) fill(target, card.x, card.y, card.width, card.width, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
         stretch(picture(launcherItems[number].icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
         char key[24]; snprintf(key, sizeof key, "label%d", number);
-        Surface *label = picture(key);
+        Surface *label = chosen ? picture(key) : &blueLabels[number];
         if (label) {
             double scale = layout.sizing->label / 54 * layout.scale;
             int width = rounded(label->width * scale), height = rounded(label->height * scale);
             if (width > card.width + rounded(layout.sizing->gap * layout.scale)) { double fit = (card.width + layout.sizing->gap * layout.scale) / width; width = rounded(width * fit); height = rounded(height * fit); }
-            // Tint the white label through an alpha-mask surface for the original blue unselected labels.
-            struct X51DrawCommand *command = placeSurface(X51DrawScaleBlend, label, target, card.x + (card.width - width) / 2, layout.labelY);
-            command->destinationWidth = (int16_t)width; command->destinationHeight = (int16_t)height;
-            command->sourceByteOffset = (uint32_t)((char *)label->memory - (char *)artworkMemory);
-            command->opacity = (uint32_t)(opacity * (chosen ? 0.85 : 0.8));
+            stretch(label, target, (Rectangle){card.x + (card.width - width) / 2, layout.labelY, width, height}, rounded(opacity * (chosen ? 0.85 : 0.8)), 0);
         }
     }
 }
@@ -193,6 +221,15 @@ static void drawGrid(const Surface *target) {
         char label[24]; snprintf(label, sizeof label, "label%d", index);
         image(target, label, cell.x + cell.width / 2, cell.y + size + 7, cell.width / 160.0 / 3, 255);
     }
+}
+static double slideProgress(double elapsed) {
+    double low = 0, high = 1, t = 0;
+    for (int step = 0; step < 16; step++) {
+        t = (low + high) / 2;
+        double x = 3 * (1 - t) * (1 - t) * t * 0.33 + 3 * (1 - t) * t * t * 0.1 + t * t * t;
+        if (x < elapsed) low = t; else high = t;
+    }
+    return 3 * (1 - t) * t * t + t * t * t;
 }
 static void draw(Window *shown) {
     const Surface *target = &shown->surface;
@@ -217,7 +254,7 @@ static void draw(Window *shown) {
         char title[24]; snprintf(title, sizeof title, "title%d", section);
         image(target, title, v.x + v.width / 2, layout.titleY, s->title / 72 * scale, opacity);
         if (slideDirection && elapsed < 0.6) {
-            double t = elapsed / 0.6, eased = 1 - pow(1 - t, 3);
+            double eased = slideProgress(elapsed / 0.6);
             int offset = rounded(slideDirection * v.width * (1 - eased));
             drawItems(target, oldSection, oldPage, offset - slideDirection * v.width, opacity, 0);
             drawItems(target, section, page(), offset, opacity, 1);
