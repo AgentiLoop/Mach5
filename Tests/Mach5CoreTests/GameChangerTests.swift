@@ -48,6 +48,7 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
             _ = try output(of: "/Apps/GameChanger --letterbox & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 2)
+            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
             let shown = try window("Game Changer", computer)
             XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, width / scale, height / scale])
             let pixels = picture(computer)
@@ -60,6 +61,7 @@ final class GameChangerTests: DesktopTestCase {
             // Settings' unanswered trial restores the display while the launcher is running.
             try computer.run(Mach5Computer.coreFrequency * 16)
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [1280, 800, 1])
+            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "resize must preserve cursor visibility")
             let resized = try window("Game Changer", computer)
             XCTAssertEqual([resized.x, resized.y, resized.width, resized.height], [0, 0, 1280, 800])
             let restored = picture(computer)
@@ -118,6 +120,7 @@ final class GameChangerTests: DesktopTestCase {
         try click((320, 290), computer) // Safari, first cell of the second row
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try title(inFront: computer), "Start")
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")
         try press(0x14, command: true, computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Game Changer")
@@ -134,15 +137,23 @@ final class GameChangerTests: DesktopTestCase {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "navigation mode must hide the cursor")
+        try press(0x29, computer)
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "Escape must show the cursor")
+        try press(0x29, computer)
+        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
         for _ in 0..<3 { try press(0x4F, computer) }
         try press(0x28, computer) // Internet
         try computer.run(Mach5Computer.coreFrequency)
         try press(0x28, computer) // Safari maps to X51 Browser
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try title(inFront: computer), "Start")
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")
         try press(0x14, command: true, computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Game Changer")
+        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "return must hide the pointer again")
         try press(0x14, computer)
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "quit must restore the pointer")
     }
 }
