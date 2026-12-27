@@ -153,8 +153,6 @@ static void lookAgain(MenuItem *item) {
     char selected[X51_LONGEST_PATH] = "";
     if (chosenRow >= 0 && chosenRow < cartridgeCount) strlcpy(selected, cartridges[chosenRow].path, sizeof selected);
     cartridgeCount = 0; topRow = 0;
-    readFolder("/System/VCS", "Bundled games", -1, 0);
-    readFolder("/System/Arcade/Roms/VCS", "Local cartridges", -1, 0);
     readFolder("/Home/VCS", "My cartridges", -1, 0);
     chosenRow = cartridgeCount ? 0 : -1;
     for (int row = 0; row < cartridgeCount; row++) if (strcmp(cartridges[row].path, selected) == 0) { chosenRow = row; break; }
