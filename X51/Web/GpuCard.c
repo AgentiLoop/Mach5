@@ -315,11 +315,13 @@ typedef struct { Target target; int what; uint32_t color[4]; float depth; uint32
 static Clear clears[CLEARS];            // those that are done when a pass begins
 static int clearCount;
 
+enum Early { AnyDepth, NearerDepth, FartherDepth, LateDepth };
 static struct {
     uint32_t inputs[PASS_INPUTS];       // the names of what is looked at; one more than there is room for: it is not known
     int inputCount;
     int needsEarlier;                   // its corners look at what was drawn just before
     int drops;                          // which of the targets need not be kept, the lowest bit is the first color's
+    int early;                          // enum Early: which way depths go in it, so that what is behind them needs no program; Late: both ways
     int isOpen, number, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
     Targets targets;
     Clear clears[FACET_COLORS + 1];     // what of them is cleared, instead of loaded
@@ -436,6 +438,9 @@ static const Texture *unwanted;         // whose colors and depths nobody wants 
 static struct { uint32_t address, rowBytes, aim, aimBytes; int isWindow, height; } pictureGoes;       // height: of a canvas that goes to a window as it is, turned over; or 0       // isWindow: with alpha in the first byte, and it is all that is kept
 
 // Runs the pass. If a picture is wanted, the first color also goes where pictureGoes says, as words 0xAARRGGBB, the lowest row first.
+// The hardware may bring depths wrongly from memory for this if a side is odd.
+static int canTestEarly(const Texture *depth, const Clear *clearsDepth) { return depth && (pass.early == NearerDepth || pass.early == FartherDepth) && (clearsDepth->what & 2 || !((pass.width | pass.height) & 1)); }
+
 // The list for all tiles of the pass. without: the targets that are not stored, a bit for each; isAgain: only the others are.
 static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t *start, uint32_t *end) {
     uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
@@ -499,7 +504,7 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
     uint32_t drawStart = dataEnd, base = 0;
     begin(121, 9);
     bits(4, 4, pass.colorCount ? (uint32_t)pass.colorCount - 1 : 0); bits(8, 16, (uint32_t)pass.width); bits(24, 16, (uint32_t)pass.height);
-    bits(42, 1, pass.samples > 1); bits(46, 1, 1); bits(52, 3, (uint32_t)log2Of(pass.tileWidth) - 3); bits(55, 3, (uint32_t)log2Of(pass.tileHeight) - 3);
+    bits(42, 1, pass.samples > 1); bits(45, 1, pass.early == FartherDepth); bits(46, 1, !canTestEarly(depth, clearsDepth)); bits(52, 3, (uint32_t)log2Of(pass.tileWidth) - 3); bits(55, 3, (uint32_t)log2Of(pass.tileHeight) - 3);
     for (int which = 0; which < (pass.colorCount ? pass.colorCount : 1); which++) {
         const Texture *texture = pass.colorCount ? textureOf(pass.targets.colors[which].name) : NULL;
         const uint32_t *color = pass.clears[which].color;
@@ -1059,6 +1064,7 @@ static uint32_t putNumbers(const GpuCode *code, const Program *program, int side
         case GpuConstant: bits = value; break;
         case GpuSame: bits = same[value]; break;
         case GpuUniform: bits = uniforms[value]; break;
+        case GpuSameInverse: { Word one; one.u = same[value]; bits = bitsOf(1 / one.f); break; }
         case GpuScaleX: bits = bitsOf(scale[0] * 64); break;
         case GpuScaleY: bits = bitsOf(scale[1] * 64); break;
         case GpuScaleZ: bits = bitsOf(scale[2]); break;
@@ -1076,7 +1082,8 @@ static uint32_t putNumbers(const GpuCode *code, const Program *program, int side
         case GpuTextureSize: {
             const FacetTexture *looked = &textures[program->units[side][value >> 4]];
             const Texture *texture = textureOf(looked->name);
-            if (texture) bits = (uint32_t)((value & 15) == 0 ? smaller(texture->width, looked->base) : (value & 15) == 1 ? smaller(texture->height, looked->base) : texture->shape == FacetDeep ? smaller(texture->depth, looked->base) : texture->slices);
+            if (texture) bits = (uint32_t)((value & 7) == 0 ? smaller(texture->width, looked->base) : (value & 7) == 1 ? smaller(texture->height, looked->base) : texture->shape == FacetDeep ? smaller(texture->depth, looked->base) : texture->slices);
+            if (value & 8) bits = bitsOf((float)bits);
             break;
         }
         }
@@ -1119,6 +1126,26 @@ static void putStencil(const FacetStencil *own, int isBack) {
     begin(80, 6);
     bits(0, 8, own->reference); bits(8, 8, own->reads); bits(16, 3, testOf(own->function)); bits(19, 3, changeOf(own->fails)); bits(22, 3, changeOf(own->depthFails)); bits(25, 3, changeOf(own->passes));
     bits(28 + (uint32_t)isBack, 1, 1); bits(32, 8, own->writes);
+}
+
+// Hidden pixels are left out before their program runs, by depths that are kept for that in a tile. These have to go one way only
+// in a pass. 1: not for this drawing, as its hidden pixels do something, or its depths are not known before.
+static int isTestedLate(const FacetDrawCommand *command, int hasOwnDepth) {
+    int isTested = command->depth.name && command->depthFunction, writes = isTested && command->writesDepth, isLate;
+    uint32_t test = isTested ? testOf(command->depthFunction) : Always;
+    int way = test == 1 || test == 3 ? NearerDepth : test == 4 || test == 6 ? FartherDepth : AnyDepth;
+    isLate = hasOwnDepth || test == 5 || test == Always;
+    if (command->hasStencil) for (int side = 0; side < 2; side++) {
+        const FacetStencil *own = &command->stencils[side];
+        int mayFail = testOf(own->function) != Always;
+        if (mayFail && writes) pass.early = LateDepth;                  // then it does not write what it seems to
+        if (own->writes && (changeOf(own->depthFails) != 1 || (mayFail && changeOf(own->fails) != 1))) isLate = 1;
+    }
+    if (writes && (hasOwnDepth || test == 5 || test == Always)) pass.early = LateDepth;
+    if (way == AnyDepth || pass.early == LateDepth) return isLate;
+    if (pass.early == AnyDepth) { if (!isLate) pass.early = way; else if (writes) pass.early = LateDepth; }
+    else if (pass.early != way) { isLate = 1; if (writes) pass.early = LateDepth; }
+    return isLate;
 }
 
 static void putMiddle(float middle, uint32_t *fine, uint32_t *coarse) { // coarse: in 64 pixels, for what is below 0
@@ -1170,7 +1197,7 @@ static int draw(const FacetDrawCommand *command, Program *program, const uint32_
     int attributeCount = putAttributes(command, program, attributes, &isInstanced);
     for (int which = 0; which < 2; which++) sizes[which] = most(((uint32_t)attributeCount * 4 + (uint32_t)codes[1 + which].readsNumber + (uint32_t)codes[1 + which].readsInstance + 7) / 8, ((uint32_t)codes[1 + which].outputWords + 7) / 8);
     record[0] = (uint32_t)(command->mode == GL_POINTS) | 1u << 1 | (uint32_t)codes[2].readsNumber << 2 | (uint32_t)codes[2].readsInstance << 3 | (uint32_t)codes[1].readsNumber << 5 | (uint32_t)codes[1].readsInstance << 6
-        | (codes[0].writesDepth ? 3u << 8 : 0) | 1u << 12 | (codes[0].readsPoint ? 0 : 1u << 18) | (uint32_t)linkCount << 24;
+        | (uint32_t)codes[0].writesDepth << 8 | (uint32_t)isTestedLate(command, program->shaders[1].depth >= 0) << 9 | 1u << 12 | (codes[0].readsPoint ? 0 : 1u << 18) | (uint32_t)linkCount << 24;
     record[1] = sizes[1] | sizes[0] << 16;
     for (int which = 0; which < 3; which++) {
         int side = which == 0;

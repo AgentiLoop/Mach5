@@ -11,11 +11,12 @@
 enum GpuNumberKind {
     GpuConstant,                    // the bits themselves
     GpuSame, GpuUniform,            // of those prepareShader has made, or of the program's uniforms
+    GpuSameInverse,                 // 1 / the first
     GpuScaleX, GpuScaleY,           // half of the viewport in 64ths of a pixel
     GpuScaleZ, GpuOffsetZ,          // from -1 ... 1 to the range of depths
     // Of the shader's textures; `value` / 16 says which one of them:
     GpuTexture, GpuSampler,         // the address of what GpuTexture.c says about it, and the last four bits
-    GpuTextureSize,                 // of its first level; the last four bits: 0 its width, 1 its height, 2 how deep it is
+    GpuTextureSize,                 // of its first level; the last four bits: 0 its width, 1 its height, 2 how deep it is; and 8: as a float
     GpuUniformPlace,                // the address of that one of the uniforms, where all of them are in memory
     GpuAside,                       // the address of GPU_ASIDE_BYTES for all programs together, for what does not fit into the registers
     // Of one that calculates; the memories are its storages, and after them what a group has together:

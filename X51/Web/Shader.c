@@ -470,17 +470,48 @@ static int isBits(int value, uint32_t bits) { return isConstant(value) && make.v
 #define ONE 0x3F800000u
 #define ALL 0xFFFFFFFFu
 
+#define isNone(value) (isBits(value, 0) || isBits(value, 0x80000000u))         // of a float
+static int isTruth(int value) { // all bits or none
+    const Value *one = &make.values[value];
+    if (one->doing == DoAnd || one->doing == DoOr) return isTruth(one->a) && isTruth(one->b);
+    return (one->doing >= DoLess && one->doing <= DoIsInfinite) || (one->doing >= DoLessWhole && one->doing <= DoDifferentWhole) || (one->doing == DoNot && isTruth(one->a)) || (one->doing == DoConstant && (!one->constant.u || one->constant.u == ALL));
+}
+
 static int apply3(Doing doing, int a, int b, int c) {
     if (make.problem) return 0;
     const Value *va = &make.values[a], *vb = &make.values[b], *vc = &make.values[c];
     if (isConstant(a) && isConstant(b) && isConstant(c)) return constant(calculate(doing, va->constant, vb->constant, vc->constant).u);
     switch (doing) {
-    case DoAdd: if (isBits(a, 0)) return b; if (isBits(b, 0)) return a; break;
+    case DoAdd:
+        if (isNone(a)) return b;
+        if (isNone(b)) return a;
+        for (int side = 0; side < 2; side++) { // from + part * (to - from), as mix() has it, where part is a truth: one of them
+            int from = side ? a : b, truth = -1, way = -1;
+            const Value *product = &make.values[side ? b : a];
+            if (product->doing != DoMultiply) continue;
+            for (int one = 0; one < 2; one++) {
+                const Value *part = &make.values[one ? product->b : product->a];
+                if (part->doing == DoAnd && isBits(part->a, ONE) && isTruth(part->b)) truth = part->b; else if (part->doing == DoAnd && isBits(part->b, ONE) && isTruth(part->a)) truth = part->a; else continue;
+                way = one ? product->a : product->b;
+                break;
+            }
+            if (truth >= 0 && make.values[way].doing == DoSubtract && make.values[way].b == from) return apply3(DoChoose, truth, make.values[way].a, from);
+        }
+        break;
     case DoSubtract: if (isBits(b, 0)) return a; if (isBits(a, 0)) return apply3(DoNegate, b, make.zero, make.zero); break;
-    case DoMultiply: if (isBits(a, 0) || isBits(b, 0)) return make.zero; if (isBits(a, ONE)) return b; if (isBits(b, ONE)) return a; break;
+    case DoMultiply: if (isNone(a) || isNone(b)) return make.zero; if (isBits(a, ONE)) return b; if (isBits(b, ONE)) return a; break;
     case DoDivide: if (isBits(a, 0)) return make.zero; if (isConstant(b) && vb->constant.f != 0) return apply3(DoMultiply, a, constantFloat(1 / vb->constant.f), make.zero); break;
     case DoNegate: if (va->doing == DoNegate) return va->a; break;
-    case DoLeast: case DoMost: case DoLeastWhole: case DoMostWhole: if (a == b) return a; break;
+    case DoLeast: case DoMost: case DoLeastWhole: case DoMostWhole:
+        if (a == b) return a;
+        for (int side = 0; side < 2 && doing <= DoMost; side++) { // between two that leave only one: clamp(x, 1.0, 1.0)
+            int limit = side ? a : b, other = side ? b : a;
+            const Value *inner = &make.values[other];
+            if (!isConstant(limit) || inner->doing != (doing == DoLeast ? DoMost : DoLeast) || !(isConstant(inner->a) || isConstant(inner->b))) continue;
+            float outer = make.values[limit].constant.f, from = make.values[isConstant(inner->a) ? inner->a : inner->b].constant.f;
+            if (doing == DoLeast ? from >= outer : from <= outer) return limit;
+        }
+        break;
     case DoPower: if (isConstant(b) && vb->constant.f == 2) return apply3(DoMultiply, a, a, make.zero); if (isBits(b, ONE)) return a; break;
     case DoAddWhole: if (isBits(a, 0)) return b; if (isBits(b, 0)) return a; break;
     case DoSubtractWhole: if (isBits(b, 0)) return a; break;

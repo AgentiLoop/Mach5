@@ -66,14 +66,18 @@ typedef struct {
     int to, a, b;
     int target;                                 // of a branch: which label; of a label: its number
     GpuNumber number;                           // of OpLoad, and of what goes to TO_TILE_AS_SAID
-    int partner;                                // the one that shares its instruction, or NONE
+    int partners[2];                            // those that share its instruction, or NONE: one that adds, one that multiplies and one that loads can
     int isTaken;                                // it is another one's partner
+    int joins;                                  // it was made to share with the one before
     int isFirst;                                // of those that belong together
     int isSwitch;                               // two instructions later others go on, until what was looked up is there
 } Op;
 
+#define INVERSES 8
 static struct {
     const Shader *shader;
+    struct { int of, is; } inverses[INVERSES];  // registers whose inverse is known already
+    int inverseCount;
     Op *ops;
     int count, room, registers, labels;
     int flagsOf, flagsAreTurned;                // which register's truth is in the flags; NONE: another thing
@@ -94,7 +98,8 @@ static Op *add(Operation op, int to, int a, int b) {
         g.room = room;
     }
     Op *made = &g.ops[g.count++];
-    *made = (Op){ .op = (uint8_t)op, .to = to, .a = a, .b = b, .partner = NONE };
+    *made = (Op){ .op = (uint8_t)op, .to = to, .a = a, .b = b, .partners = { NONE, NONE } };
+    for (int one = 0; one < INVERSES; one++) if (to >= 0 && g.inverses[one].of == to) g.inverses[one].of = NONE;
     if (to >= 0 && to == g.flagsOf) g.flagsOf = NONE;
     return made;
 }
@@ -153,7 +158,8 @@ static void needFlags(int truth) {
 }
 static enum When whenTrue(void) { return g.flagsAreTurned ? WhenNotSet : WhenSet; }
 
-static void place(int label) { add(OpLabel, NONE, NONE, NONE)->target = label; g.flagsOf = NONE; }
+static void forgetInverses(void) { for (int one = 0; one < INVERSES; one++) g.inverses[one].of = NONE; }
+static void place(int label) { add(OpLabel, NONE, NONE, NONE)->target = label; g.flagsOf = NONE; forgetInverses(); }
 
 // MARK: - Mathematics
 
@@ -161,7 +167,23 @@ static int multiply(int a, int b) { return new2(OpMultiply, a, b); }
 static int plus(int a, int b) { return new2(OpAddFloat, a, b); }
 static int minus(int a, int b) { return new2(OpSubtractFloat, a, b); }
 static int times(int a, float b) { return multiply(a, number(b)); }
+static int inverseOf(int which) { // of a step's register: many things are often divided by the same
+    int spread = g.spreadOf[which];
+    if (spread >= 0) { // the same everywhere
+        int same = g.shader->spread[spread].same;
+        return same < g.shader->sameCount - g.shader->beforeCount ? new1(OpInverse, from(which)) : loadNumber(GpuSameInverse, (uint32_t)same);
+    }
+    for (int one = 0; one < INVERSES && !g.putsAside; one++) if (g.inverses[one].of == which) return g.inverses[one].is;
+    int is = new1(OpInverse, which), next = g.inverseCount++ % INVERSES;
+    g.inverses[next].of = which;
+    g.inverses[next].is = is;
+    return is;
+}
 static int root(int x) { return new1(OpInverse, new1(OpInverseRoot, new2(OpMostFloat, x, SMALL(0)))); }
+static int isAlways(int which) { // a number that is known and not 0
+    int spread = g.spreadOf[which], same = spread < 0 ? -1 : g.shader->spread[spread].same;
+    return same >= 0 && same < g.shader->sameCount - g.shader->beforeCount && g.shader->sameStart[same].f != 0;
+}
 static int logarithm2(int x) { return new2(OpMostFloat, new1(OpLogarithm, x), number(-1e30f)); }
 static int choose(int isTurned, int yes, int no) { // by the flags
     int to = fresh();
@@ -241,7 +263,7 @@ static int offsetOf(int which) { // it has to be known now
 // The level for how fast the place moves from pixel to pixel.
 static int levelOfSlopes(const TextureUse *use) {
     int sizes[3], most = NONE, axes = use->shape == SamplerCube || use->shape == SamplerDeep ? 3 : 2;
-    for (int axis = 0; axis < axes; axis++) sizes[axis] = use->shape == SamplerCube && axis ? sizes[0] : new1(OpFromWhole, numberOfTexture(GpuTextureSize, use, (uint32_t)axis));
+    for (int axis = 0; axis < axes; axis++) sizes[axis] = use->shape == SamplerCube && axis ? sizes[0] : numberOfTexture(GpuTextureSize, use, 8 | (uint32_t)axis);
     for (int side = 0; side < 2; side++) {
         int sum = NONE;
         for (int axis = 0; axis < axes; axis++) {
@@ -250,7 +272,7 @@ static int levelOfSlopes(const TextureUse *use) {
         }
         most = most == NONE ? sum : new2(OpMostFloat, most, sum);
     }
-    int level = times(logarithm2(most), 0.5f);
+    int level = times(new1(OpLogarithm, most), 0.5f);
     return use->shape == SamplerCube ? minus(level, SMALL(40)) : level;
 }
 
@@ -471,10 +493,10 @@ static void translateStep(const Step *step) {
     case DoAdd: do2(OpAddFloat, to, a, b); break;
     case DoSubtract: do2(OpSubtractFloat, to, a, b); break;
     case DoMultiply: do2(OpMultiply, to, a, b); break;
-    case DoDivide: do2(OpMultiply, to, a, new1(OpInverse, b)); break;
+    case DoDivide: do2(OpMultiply, to, a, inverseOf(step->b)); break;
     case DoMultiplyAdd: do2(OpAddFloat, to, multiply(a, b), c); break;
     case DoNegate: do2(OpXor, to, a, constant(0x80000000u)); break;
-    case DoAbsolute: do2(OpAnd, to, a, constant(0x7FFFFFFFu)); break;
+    case DoAbsolute: do1(OpAbsolute, to, a); break;
     case DoSign: {
         int less = number(-1);
         compare(OpCompareFloat, SetsIfNegative, SMALL(0), a);
@@ -518,7 +540,7 @@ static void translateStep(const Step *step) {
     }
     case DoArcCosineH: do2(OpMultiply, to, logarithm2(plus(a, root(minus(multiply(a, a), SMALL(40))))), number(0.69314718f)); break;
     case DoArcTangentH: do2(OpMultiply, to, logarithm2(multiply(plus(a, SMALL(40)), new1(OpInverse, minus(SMALL(40), a)))), number(0.5f * 0.69314718f)); break;
-    case DoPower: do1(OpExponential, to, multiply(logarithm2(a), b)); break;
+    case DoPower: do1(OpExponential, to, multiply(isAlways(step->b) ? new1(OpLogarithm, a) : logarithm2(a), b)); break;       // of 0 the logarithm has no end, which times 0 is no number
     case DoExponential: do1(OpExponential, to, times(a, 1.44269504f)); break;
     case DoLogarithm: do2(OpMultiply, to, logarithm2(a), number(0.69314718f)); break;
     case DoExponential2: do1(OpExponential, to, a); break;
@@ -624,6 +646,17 @@ static int loadUniforms(const Step *step, int most) {
     return count;
 }
 
+// A way only some go that is over soon: all go it, which is cheaper than a jump. What is made there nobody else looks at.
+#define SHORT 16
+static int isShort(const Step *step) {
+    if (step->doing != DoIf) return 0;
+    const Step *end = &g.shader->steps[step->extra];
+    if (end - step > SHORT) return 0;
+    for (const Step *one = step + 1; one < end; one++) if ((one->doing < DoAdd || one->doing > DoLogarithm2) && (one->doing < DoLess || one->doing > DoChoose || (one->doing >= DoDivideWhole && one->doing <= DoRestUnsigned)) && one->doing != DoIf && one->doing != DoEnd) return 0;
+    return 1;
+}
+static int isAimedAt(int index) { for (int one = index; one-- > 0;) if (g.shader->steps[one].doing == DoIf && g.shader->steps[one].extra == index) return !isShort(&g.shader->steps[one]); return 1; }
+
 // Labels are numbered by the step that comes after them.
 static void translateSteps(void) {
     const Shader *shader = g.shader;
@@ -634,8 +667,12 @@ static void translateSteps(void) {
         const Step *step = &shader->steps[index];
         switch (step->doing) {
         case DoFinish: return;
-        case DoLoop: case DoEnd: place(index); break;
-        case DoIf: case DoWhile: {
+        case DoEnd: if (!isAimedAt(index)) break;
+            // fall through
+        case DoLoop: place(index); break;
+        case DoIf: if (isShort(step)) break;
+            // fall through
+        case DoWhile: {
             needFlags(from(step->a));
             Op *branch = add(OpBranch, NONE, NONE, NONE);
             branch->target = step->doing == DoIf ? step->extra : step->extra + 1;
@@ -933,6 +970,7 @@ static int giveRegisters(int available, int firstFree) {
             int one = wanted[which];
             if (one < 0 || real[one] >= 0) continue;
             int place = -1;
+            if (which == 2 && op->op == OpMove && op->when == Always && index >= prologue && wanted[0] >= 0 && real[wanted[0]] >= 0 && !HAS(after, wanted[0])) place = real[wanted[0]];        // then it need not move
             for (int free = lowest; free < available && place < 0; free++) if (owner[free] == NONE || (which == 2 && !HAS(after, owner[free]) && owner[free] != op->to && op->op != OpMultiplyHigh)) place = free;
             if (place < 0) { free(real); return 0; }
             if (owner[place] != NONE && owner[place] != one) { // its last use is right here: both operands are read before
@@ -951,6 +989,9 @@ static int giveRegisters(int available, int firstFree) {
         if (changed->to >= 0) changed->to = REAL(real[changed->to]);
     }
     free(real);
+    int kept = 0;
+    for (int index = 0; index < g.count; index++) { const Op *op = &g.ops[index]; if (op->op != OpMove || !IS_REAL(op->to) || op->to != op->a || op->sets || op->isFixed) g.ops[kept++] = *op; }
+    g.count = kept;
     return most ? most : 1;
 }
 
@@ -977,6 +1018,7 @@ static int otherHalf(int op) { return op == OpMove ? OpMoveToo : op == OpAdd ? O
 
 static int canShare(Op *first, Op *second) {
     if (takesNumber(first) && takesNumber(second)) return 0;
+    if (isLoad(first) && isLoad(second)) return 0;
     if (isLoad(first) || isLoad(second)) { // it takes the bits that would say what is done with the flags, and which number is small
         const Op *other = isLoad(first) ? second : first;
         return other->when == Always && !other->sets && !hasSmall(other);
@@ -993,21 +1035,32 @@ static int canShare(Op *first, Op *second) {
     return 0;
 }
 
+// Two are in there already. One of the three has to be a load, and the others may not both want the same half; canShare changes which one that is.
+static int canBeThird(Op *first, Op *second, Op *third) {
+    if (isLoad(first) + isLoad(second) + isLoad(third) != 1) return 0;
+    Op *load = isLoad(first) ? first : isLoad(second) ? second : third, *one = load == first ? second : first, *other = load == third ? second : third;
+    if (one->when != Always || one->sets || hasSmall(one) || other->when != Always || other->sets || hasSmall(other) || takesNumber(one) || takesNumber(other)) return 0;
+    return canShare(one, other);
+}
+
 #define LOOKS_AHEAD 16
 static void share(void) {
     for (int index = 0; index < g.count; index++) {
         Op *first = &g.ops[index];
-        if (first->isTaken || stays(first)) continue;
-        for (int one = index + 1; one < g.count && one <= index + LOOKS_AHEAD; one++) {
+        if (first->isTaken) continue;
+        for (int one = 0; one < 2 && index + one + 1 < g.count && g.ops[index + one + 1].joins; one++) { first->partners[one] = index + one + 1; g.ops[index + one + 1].isTaken = 1; }
+        if (stays(first)) continue;
+        int count = 0;
+        for (int one = index + 1; one < g.count && one <= index + LOOKS_AHEAD && count < 2; one++) {
             Op *second = &g.ops[one];
             if (second->op == OpBranch || second->op == OpLabel) break;
-            if (second->isTaken || stays(second) || second->partner != NONE) continue;
-            int isFree = isFreeOf(second, first, 1);
+            if (second->isTaken || stays(second) || second->joins) continue;
+            Op *other = count ? &g.ops[first->partners[0]] : NULL;
+            int isFree = isFreeOf(second, first, 1) && (!other || isFreeOf(second, other, 1));
             for (int between = index + 1; between < one && isFree; between++) if (!g.ops[between].isTaken) isFree = isFreeOf(second, &g.ops[between], 0);
-            if (!isFree || !canShare(first, second)) continue;
-            first->partner = one;
+            if (!isFree || !(other ? canBeThird(first, other, second) : canShare(first, second))) continue;
+            first->partners[count++] = one;
             second->isTaken = 1;
-            break;
         }
     }
 }
@@ -1066,10 +1119,10 @@ static int writeWords(GpuCode *code) {
             for (int one = 0; one < 4; one++) code->words[words++] = WORD_NOTHING;      // the three after it are done in any case
             continue;
         }
-        const Op *both[2] = { op, op->partner != NONE ? &g.ops[op->partner] : NULL }, *adder = NULL, *multiplier = NULL, *load = NULL;
+        const Op *both[3] = { op, op->partners[0] != NONE ? &g.ops[op->partners[0]] : NULL, op->partners[1] != NONE ? &g.ops[op->partners[1]] : NULL }, *adder = NULL, *multiplier = NULL, *load = NULL;
         uint64_t word = WORD_NOTHING;
         uint32_t signal = 0, bits = 0;
-        for (int one = 0; one < 2 && both[one]; one++) {
+        for (int one = 0; one < 3 && both[one]; one++) {
             const Op *half = both[one];
             if (takesNumber(half)) code->numbers[numbers++] = half->number;
             if (half->op == OpLoad || half->op == OpVarying || half->op == OpResult) { load = half; signal = half->op == OpLoad ? SignalLoad : half->op == OpVarying ? SignalVarying : SignalResult; continue; }
@@ -1112,6 +1165,7 @@ static int begin(const Shader *shader, int isPixels, int putsAside) {
     g.isInParts = putsAside;
     g.registers = shader->registerCount;
     g.flagsOf = NONE;
+    forgetInverses();
     g.spreadOf = malloc((size_t)(shader->registerCount + 1) * sizeof *g.spreadOf);
     if (!g.spreadOf) return 0;
     for (int index = 0; index < shader->registerCount; index++) g.spreadOf[index] = -1;
@@ -1160,16 +1214,19 @@ static void finish(GpuCode *code, int firstFree) {
 }
 
 // Between the corners a number is `share` * w + rf0, which comes an instruction later than the share.
-static void readLink(int to, int isFlat) {
-    int part = fresh(), product = fresh();
-    add(OpVarying, part, NONE, NONE)->isFixed = 1;
-    if (isFlat) {
-        add(OpNothing, TO_NOTHING, NONE, NONE)->isFixed = 1;
-        add(OpMove, to, REAL(0), NONE)->isFixed = 1;
-        return;
+static void readLinks(const int *links, const uint8_t *isFlat, int count) {
+    // The hardware gives how it changes, and an instruction later what it is at the corner, in rf0. So three are at it at the same time:
+    // for one the last part is done, for the next one the second, and the one after that is fetched.
+    int parts[2] = { NONE, NONE }, products[2] = { NONE, NONE };
+    for (int turn = 0; turn < count + 2 && count; turn++) {
+        int isFirst = 1;
+        #define JOINED(op) do { Op *made = (op); made->isFixed = 1; made->joins = !isFirst; isFirst = 0; } while (0)
+        if (turn >= 2) JOINED(isFlat[turn - 2] ? add(OpMove, links[turn - 2], REAL(0), NONE) : add(OpAddFloat, links[turn - 2], products[turn & 1], REAL(0)));
+        if (turn >= 1 && turn <= count && !isFlat[turn - 1]) { products[(turn - 1) & 1] = fresh(); JOINED(add(OpMultiply, products[(turn - 1) & 1], parts[(turn - 1) & 1], REAL(3))); }
+        if (turn < count) { parts[turn & 1] = fresh(); JOINED(add(OpVarying, parts[turn & 1], NONE, NONE)); }
+        if (isFirst) JOINED(add(OpNothing, TO_NOTHING, NONE, NONE));        // it takes its time all the same
+        #undef JOINED
     }
-    add(OpMultiply, product, part, REAL(3))->isFixed = 1;
-    add(OpAddFloat, to, product, REAL(0))->isFixed = 1;
 }
 
 static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades, int putsAside) {
@@ -1178,9 +1235,9 @@ static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t 
     // At the start rf1 to rf3 have what the pixel is: w at its middle, its depth, and w.
     if (shader->pointPlace[0] >= 0 || shader->pointPlace[1] >= 0) {
         code.readsPoint = 1;
-        for (int axis = 0; axis < 2; axis++) readLink(shader->pointPlace[axis] >= 0 ? shader->pointPlace[axis] : fresh(), 0);
+        for (int axis = 0; axis < 2; axis++) { int place = shader->pointPlace[axis] >= 0 ? shader->pointPlace[axis] : fresh(); uint8_t isFlatPlace = 0; readLinks(&place, &isFlatPlace, 1); }
     }
-    for (int index = 0; index < linkCount; index++) readLink(links[index], isFlat[index]);
+    readLinks(links, isFlat, linkCount);
     int w = fresh();
     if (shader->fragPlace[2] >= 0) add(OpMove, shader->fragPlace[2], REAL(2), NONE)->isFixed = 1;
     if (shader->fragPlace[3] >= 0) add(OpMove, w, REAL(3), NONE)->isFixed = 1;

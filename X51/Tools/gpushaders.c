@@ -143,6 +143,7 @@ static uint32_t numbersFor(const GpuCode *code, const Shader *shader, const uint
         case GpuConstant: to[index] = number->value; break;
         case GpuSame: to[index] = same[number->value].u; break;
         case GpuUniform: to[index] = uniforms[number->value]; break;
+        case GpuSameInverse: to[index] = bitsOf(1 / same[number->value].f); break;
         case GpuScaleX: to[index] = bitsOf(WIDTH / 2 * 64.0f); break;
         case GpuScaleY: to[index] = bitsOf(HEIGHT / 2 * 64.0f); break;
         case GpuScaleZ: case GpuOffsetZ: to[index] = bitsOf(0.5f); break;
@@ -151,7 +152,7 @@ static uint32_t numbersFor(const GpuCode *code, const Shader *shader, const uint
         case GpuUniformPlace: to[index] = uniformPlace + number->value * 4; break;
         case GpuAside: to[index] = aside; break;
         default: break;         // only those that calculate want these
-        case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); to[index] = (uint32_t)((number->value & 15) == 0 ? one->width : (number->value & 15) == 1 ? one->height : one->depth); break; }
+        case GpuTextureSize: { const Sample *one = sampleOf(shader, number->value >> 4); to[index] = (uint32_t)((number->value & 7) == 0 ? one->width : (number->value & 7) == 1 ? one->height : one->depth); if (number->value & 8) to[index] = bitsOf((float)to[index]); break; }
         }
     }
     free(same);
