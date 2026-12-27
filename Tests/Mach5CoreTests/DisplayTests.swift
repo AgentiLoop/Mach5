@@ -5,6 +5,8 @@ import XCTest
 /// The size of the screen, changed in Settings with the mouse.
 final class DisplayTests: DesktopTestCase {
     private static let sizes = [[1024, 640], [1280, 800], [1440, 900], [1680, 1050], [1920, 1200]]
+    /// Where in Settings those are, then 5120 x 2880, and a larger one that was added. Between them are the sizes that are there with and without HiDPI.
+    private static let places = [0, 1, 2, 3, 6, 11, 12]
 
     private func size(_ computer: Mach5Computer) -> [Int] { [computer.display.width, computer.display.height] }
 
@@ -21,9 +23,10 @@ final class DisplayTests: DesktopTestCase {
         try showPage(.screen, of: settings, computer)
     }
 
-    private func choose(_ number: Int, _ computer: Mach5Computer) throws {
+    private func choose(_ number: Int, _ computer: Mach5Computer) throws { try choose(place: Self.places[number], computer) }
+    private func choose(place: Int, _ computer: Mach5Computer) throws {
         let settings = try XCTUnwrap(try windows(computer).last { $0.title == "Settings" && $0.height > 300 })
-        try click(gridPlace(number, of: settings), computer)
+        try click(gridPlace(place, of: settings), computer)
         try computer.run(Mach5Computer.coreFrequency / 2)
     }
 
@@ -242,14 +245,14 @@ final class DisplayTests: DesktopTestCase {
             XCTAssertFalse($0.display.addSize(width: 9000, height: 5000, scale: 2))
             XCTAssertFalse($0.display.addSize(width: 2048, height: 1280, scale: 2))
         }
-        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height, $0.scale] }, Self.sizes.map { $0 + [1] } + [[5120, 2880, 2], [5760, 3240, 2]])
+        XCTAssertEqual(computer.display.sizes.map { [$0.width, $0.height, $0.scale] }, Self.sizes[..<4].map { $0 + [1] } + [[1920, 1080, 1], [1920, 1080, 2], [1920, 1200, 1], [2560, 1440, 1], [2560, 1440, 2], [3840, 2160, 1], [3840, 2160, 2], [5120, 2880, 2], [5760, 3240, 2]])
         try openSettings(computer)
         try choose(0, computer)
         try answer(1, computer)
         let atFirst = try freeMegabytes(computer), sizes = Dictionary(uniqueKeysWithValues: try windows(computer).map { ($0.title, [$0.width, $0.height]) })
         for number in [5, 6, 5, 1, 6, 5] {
             try choose(number, computer)
-            let size = computer.display.sizes[number]
+            let size = computer.display.sizes[Self.places[number]]
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [size.width, size.height, size.scale])
             assertPictureReachesTheEdges(computer)
             try answer(1, computer)
@@ -297,6 +300,26 @@ final class DisplayTests: DesktopTestCase {
         let large = try window("Terminal", computer), backdrops = 6 * 152 * 72 * 4 * 3
         let growth = ((large.width * large.height - terminal.width * terminal.height) * 4 * 2 + backdrops) >> 20
         XCTAssertLessThanOrEqual(abs(try freeMegabytes(computer) + growth - atFirst), 2)
+        XCTAssertFalse(computer.console.transcriptText.contains("panic"))
+    }
+
+    /// 1080p, 1440p and 4K are there with one pixel to a point and with two, and the choice is kept.
+    func testTheUsualSizesHaveHiDPIToo() throws {
+        let computer = try startedComputer()
+        try openSettings(computer)
+        for (place, width, height, scale) in [(4, 1920, 1080, 1), (5, 1920, 1080, 2), (7, 2560, 1440, 1), (8, 2560, 1440, 2), (9, 3840, 2160, 1), (10, 3840, 2160, 2), (9, 3840, 2160, 1)] {
+            try choose(place: place, computer)
+            XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
+            assertPictureReachesTheEdges(computer)
+            try answer(1, computer)
+            XCTAssertNil(try question(computer))
+            XCTAssertTrue(try output(of: "attr /Home/.desktop/System", computer).contains("displaySize: \(width) \(height) \(scale)"))
+            for window in try windows(computer) { XCTAssertTrue(window.right <= width / scale && window.bottom <= height / scale, "\(window) at \(width) x \(height), \(scale)") }
+        }
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [3840, 2160, 1])
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 

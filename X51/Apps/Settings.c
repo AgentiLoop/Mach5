@@ -453,7 +453,7 @@ static void drawSettings(Window *shown) {
     case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
         drawHeading(HEADING_TOP, "Screen size");
-        drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "2x draws everything with twice the detail, not smaller." : "You are asked to keep it, or it goes back.");
+        drawNote(NOTE_TOP, sizes.count && sizes.sizes[sizes.count - 1].scale == 2 ? "HiDPI draws everything with twice the detail, for Retina and 4K displays." : "You are asked to keep it, or it goes back.");
         break;
     case PageNetwork: drawNetwork(); break;
     case PageRadio: drawRadio(&shown->surface); break;
@@ -533,7 +533,7 @@ static void switchStart(Window *shown, Button *button) {
 
 static const char *nameOfSize(DisplaySize size) {
     static char name[32];
-    snprintf(name, sizeof name, "%d x %d%s", size.width, size.height, size.scale == 2 ? " (2x)" : "");
+    snprintf(name, sizeof name, "%d x %d%s", size.width, size.height, size.scale == 2 ? " HiDPI" : "");
     return name;
 }
 

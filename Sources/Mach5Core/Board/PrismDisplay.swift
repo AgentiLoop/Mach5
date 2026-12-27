@@ -23,7 +23,9 @@ public final class PrismDisplay: RegisterDevice {
     /// high a point should be drawn at each. Which one is used is taken up at the
     /// next frame, with the picture's address and row length.
     public private(set) var sizes = [(width: 1024, height: 640, scale: 1), (width: 1280, height: 800, scale: 1), (width: 1440, height: 900, scale: 1),
-                                     (width: 1680, height: 1050, scale: 1), (width: 1920, height: 1200, scale: 1), (width: 5120, height: 2880, scale: 2)]
+                                     (width: 1680, height: 1050, scale: 1), (width: 1920, height: 1080, scale: 1), (width: 1920, height: 1080, scale: 2),
+                                     (width: 1920, height: 1200, scale: 1), (width: 2560, height: 1440, scale: 1), (width: 2560, height: 1440, scale: 2),
+                                     (width: 3840, height: 2160, scale: 1), (width: 3840, height: 2160, scale: 2), (width: 5120, height: 2880, scale: 2)]
     static let sizeAtPowerOn = 1
     private var sizeNumber = PrismDisplay.sizeAtPowerOn
     static let largestSize = (width: 6016, height: 3384)
