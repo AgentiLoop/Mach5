@@ -203,7 +203,7 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
                 * (cos(damped * elapsed) + frequency * 0.5 / damped * sin(damped * elapsed)));
         }
         card.y += bounce; icon.y += bounce;
-        int chosen = highlight && (pointerMode ? hovered == index : selected % 4 == index);
+        int chosen = highlight && selected % 4 == index;
         uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
         if (chosen) drawGradient(target, card.x, card.y, card.width, card.width, highlightColor, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
         stretch(picture(launcherItems[number].icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));

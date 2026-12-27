@@ -161,9 +161,7 @@ final class GameChangerTests: DesktopTestCase {
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 5)
         let selected = picture(computer)
-        try press(0x29, computer)
-        computer.input.movePointer(x: 640, y: 100)
-        try computer.run(Mach5Computer.coreFrequency / 2)
+        try press(0x4F, computer)
         let unselected = picture(computer)
         var brighter = 0
         // First card: (73,282), 195-square; icon: (86,295), 168-square.
@@ -209,6 +207,30 @@ final class GameChangerTests: DesktopTestCase {
                     XCTAssertTrue(cards() == expected, "pan must change selection exactly at 175 points")
                 }
             }
+            try press(0x14, computer)
+        }
+    }
+
+    func testKeyboardSelectionSurvivesPointerMode() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 5)
+            func cards() -> [UInt8] { part(picture(computer), x: 70, y: 280, width: 1140, height: 230) }
+            let first = cards()
+            try press(0x4F, computer)
+            let second = cards()
+            XCTAssertTrue(first != second)
+            try press(0x50, computer)
+            try press(0x29, computer)
+            try press(0x4F, computer)
+            XCTAssertTrue(cards() == second, "Right must highlight the selected card with the pointer visible, \(mode)")
+            computer.input.movePointer(x: 640, y: 100)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+            XCTAssertTrue(cards() == second, "moving away from cards must preserve selection, \(mode)")
+            try press(0x50, computer)
+            XCTAssertTrue(cards() == first, "Left must restore the first highlight, \(mode)")
             try press(0x14, computer)
         }
     }
