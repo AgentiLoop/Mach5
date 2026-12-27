@@ -69,6 +69,37 @@ final class GameChangerTests: DesktopTestCase {
         XCTAssertFalse(computer.console.transcriptText.contains("panic"))
     }
 
+    func testGridActionsAndSavedLetterbox() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try press(0x29, computer) // Pointer mode
+        let home = part(picture(computer), x: 100, y: 300, width: 1000, height: 200)
+        try press(0x0A, computer) // Grid
+        let grid = picture(computer)
+        XCTAssertEqual(part(grid, x: 10, y: 350, width: 10, height: 10), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 100).flatMap { $0 })
+        XCTAssertNotEqual(part(grid, x: 100, y: 300, width: 1000, height: 200), home)
+        try click((320, 100), computer) // Arcade has no direct action in grid mode
+        try press(0x0A, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(part(picture(computer), x: 100, y: 300, width: 1000, height: 200), home)
+        try press(0x0A, computer)
+        try click((320, 290), computer) // Safari, first cell of the second row
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(try title(inFront: computer), "Start")
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "Game Changer")
+        try press(0x52, computer) // Leave grid
+        try press(0x0F, computer) // Save letterbox
+        try press(0x14, computer)
+        _ = try output(of: "/Apps/GameChanger & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(part(picture(computer), x: 100, y: 10, width: 1000, height: 1), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 1000).flatMap { $0 })
+        try press(0x14, computer)
+    }
+
     func testBrowserLaunchAndReturn() throws {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
