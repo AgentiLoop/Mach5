@@ -387,7 +387,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
             if (!grid && hovered >= 0) selected = page() * 4 + hovered;
         } else if (pointerX >= 0 && contains(layout.viewport, x, y)) {
             int difference = x - pointerX;
-            if ((difference < 0) != (motion < 0)) motion = 0;
+            if (difference && (difference < 0) != (motion < 0)) motion = 0;
             motion += difference;
             if (difference) lastMovement = milliseconds();
             if (abs(motion) >= 175) { moveSelection(motion > 0 ? 1 : -1); motion = 0; }

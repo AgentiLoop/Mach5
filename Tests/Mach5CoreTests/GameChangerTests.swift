@@ -180,6 +180,39 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x14, computer)
     }
 
+    func testPanningPreservesProgressThroughVerticalMovement() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 2)
+            func cards() -> [UInt8] { part(picture(computer), x: 100, y: 280, width: 1000, height: 200) }
+            func progress() -> [UInt8] { part(picture(computer), x: 590, y: 510, width: 100, height: 110) }
+            let first = cards()
+            try press(0x4F, computer)
+            let second = cards()
+            XCTAssertTrue(first != second)
+            for direction in [-1, 1] {
+                // Rebase without contributing a horizontal movement.
+                try press(0x29, computer)
+                try press(0x29, computer)
+                computer.input.movePointer(x: 640, y: 150)
+                try computer.run(Mach5Computer.coreFrequency / 20)
+                for step in 1...7 {
+                    computer.input.movePointer(x: 640 + direction * step * 25, y: 150 + step - 1)
+                    try computer.run(Mach5Computer.coreFrequency / 20)
+                    let beforeVertical = progress()
+                    computer.input.movePointer(x: 640 + direction * step * 25, y: 150 + step)
+                    try computer.run(Mach5Computer.coreFrequency / 20)
+                    XCTAssertTrue(progress() == beforeVertical, "vertical movement reset \(direction) pan at step \(step), \(mode)")
+                    let expected = (direction < 0) == (step == 7) ? first : second
+                    XCTAssertTrue(cards() == expected, "pan must change selection exactly at 175 points")
+                }
+            }
+            try press(0x14, computer)
+        }
+    }
+
     func testBrowserLaunchAndReturn() throws {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
