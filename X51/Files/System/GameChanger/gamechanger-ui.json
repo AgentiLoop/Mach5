@@ -1,0 +1,373 @@
+{
+    "GameChangerUI": {
+        "common": {
+            "mouseSensitivity": 175.0,
+            "enableScreenshots": false,
+            "bounceEnabled": true,
+            "fonts": {
+                "title": "Avenir Next Medium",
+                "label": "Avenir Next",
+                "clock": "Avenir Next Medium"
+            },
+            "colors": {
+                "mouseIndicator": {
+                    "background": [0.5, 0.5, 0.5, 0.2],
+                    "progress": [0.0, 1.0, 0.0, 0.8]
+                },
+                "text": {
+                    "selected": [1.0, 1.0, 1.0, 0.85],
+                    "unselected": [0.0, 0.62, 1.0, 0.8]
+                },
+                "logo": {
+                    "blue": [0.0, 0.62, 1.0, 1.0],
+                    "red": [0.831, 0.098, 0.125, 1.0],
+                    "white": [1.0, 1.0, 1.0, 1.0],
+                    "black": [0.0, 0.0, 0.0, 1.0]
+                },
+                "svg": {
+                    "blue": "#0088ef",
+                    "red": "#D41920",
+                    "black": "#000000",
+                    "white": "#ffffff"
+                }
+            },
+            "mouseIndicator": {
+                "inactivityTimeout": 5.0
+            },
+            "animations": {
+                "slideEnabled": true,
+                "fadeEnabled": true,
+                "bounceEnabled": true,
+                "slide": {
+                    "duration": 0.6,
+                    "curve": {
+                        "x1": 0.33,
+                        "y1": 0.0,
+                        "x2": 0.1,
+                        "y2": 1.0
+                    }
+                },
+                "fade": {
+                    "duration": 0.75
+                }
+            },
+            "opacities": {
+                "selectionHighlight": 0.2,
+                "clockDateText": 0.7
+            },
+            "fontWeights": {
+                "mouseIndicatorIcon": "semibold"
+            },
+            "multipliers": {
+                "iconSize": 2.0,
+                "cornerRadius": 1.334,
+                "gridSpacing": 0.4,
+                "mouseIndicatorIconSize": 0.28
+            },
+            "navigationDots": {
+                "size": 14.0,
+                "spacing": 28.0,
+                "bottomPadding": 40
+            }
+        },
+        "resolutions": {
+            "5120x2880": {
+                "carousel": {
+                    "iconSize": 334,
+                    "iconPadding": 168,
+                    "cornerRadius": 101,
+                    "gridSpacing": 107,
+                    "titleSize": 160,
+                    "labelSize": 107,
+                    "selectionPadding": 107
+                },
+                "title": {
+                    "size": 144,
+                    "topPadding": 534
+                },
+                "clock": {
+                    "timeSize": 112.0,
+                    "dateSize": 48.0,
+                    "spacing": -13,
+                    "topPadding": 53,
+                    "trailingPadding": 80
+                },
+                "mouseIndicator": {
+                    "size": 256.0,
+                    "strokeWidth": 12.0,
+                    "bottomPadding": 474
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 16,
+                    "subtitleSize": 14
+                }
+            },
+            "2880x1620": {
+                "carousel": {
+                    "iconSize": 216,
+                    "iconPadding": 102,
+                    "cornerRadius": 67,
+                    "gridSpacing": 72,
+                    "titleSize": 100,
+                    "labelSize": 67,
+                    "selectionPadding": 72
+                },
+                "title": {
+                    "size": 90,
+                    "topPadding": 384
+                },
+                "clock": {
+                    "timeSize": 78.0,
+                    "dateSize": 30.0,
+                    "spacing": -10,
+                    "topPadding": 38,
+                    "trailingPadding": 60
+                },
+                "mouseIndicator": {
+                    "size": 160.0,
+                    "strokeWidth": 8.0,
+                    "bottomPadding": 324
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 14,
+                    "subtitleSize": 12
+                }
+            },
+            "2560x1440": {
+                "carousel": {
+                    "iconSize": 166,
+                    "iconPadding": 84,
+                    "cornerRadius": 51,
+                    "gridSpacing": 53,
+                    "titleSize": 80,
+                    "labelSize": 53,
+                    "selectionPadding": 53
+                },
+                "title": {
+                    "size": 72,
+                    "topPadding": 300
+                },
+                "clock": {
+                    "timeSize": 56.0,
+                    "dateSize": 24.0,
+                    "spacing": -7,
+                    "topPadding": 27,
+                    "trailingPadding": 40
+                },
+                "mouseIndicator": {
+                    "size": 128.0,
+                    "strokeWidth": 6.0,
+                    "bottomPadding": 246
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 13,
+                    "subtitleSize": 11
+                }
+            },
+            "2048x1152": {
+                "carousel": {
+                    "iconSize": 125,
+                    "iconPadding": 63,
+                    "cornerRadius": 38,
+                    "gridSpacing": 40,
+                    "titleSize": 60,
+                    "labelSize": 40,
+                    "selectionPadding": 40
+                },
+                "title": {
+                    "size": 54,
+                    "topPadding": 225
+                },
+                "clock": {
+                    "timeSize": 42.0,
+                    "dateSize": 18.0,
+                    "spacing": -5,
+                    "topPadding": 20,
+                    "trailingPadding": 30
+                },
+                "mouseIndicator": {
+                    "size": 96.0,
+                    "strokeWidth": 4.5,
+                    "bottomPadding": 190
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 12,
+                    "subtitleSize": 10
+                }
+            },
+            "1920x1080": {
+                "carousel": {
+                    "iconSize": 125,
+                    "iconPadding": 63,
+                    "cornerRadius": 38,
+                    "gridSpacing": 40,
+                    "titleSize": 60,
+                    "labelSize": 40,
+                    "selectionPadding": 40
+                },
+                "title": {
+                    "size": 54,
+                    "topPadding": 200
+                },
+                "clock": {
+                    "timeSize": 42.0,
+                    "dateSize": 18.0,
+                    "spacing": -5,
+                    "topPadding": 20,
+                    "trailingPadding": 30
+                },
+                "mouseIndicator": {
+                    "size": 96.0,
+                    "strokeWidth": 4.5,
+                    "bottomPadding": 190
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 12,
+                    "subtitleSize": 10
+                }
+            },
+            "1600x900": {
+                "carousel": {
+                    "iconSize": 104,
+                    "iconPadding": 52,
+                    "cornerRadius": 32,
+                    "gridSpacing": 33,
+                    "titleSize": 50,
+                    "labelSize": 33,
+                    "selectionPadding": 33
+                },
+                "title": {
+                    "size": 45,
+                    "topPadding": 167
+                },
+                "clock": {
+                    "timeSize": 35.0,
+                    "dateSize": 15.0,
+                    "spacing": -4,
+                    "topPadding": 17,
+                    "trailingPadding": 25
+                },
+                "mouseIndicator": {
+                    "size": 80.0,
+                    "strokeWidth": 3.7,
+                    "bottomPadding": 161
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 11,
+                    "subtitleSize": 9
+                }
+            },
+            "1440x810": {
+                "carousel": {
+                    "iconSize": 94,
+                    "iconPadding": 47,
+                    "cornerRadius": 29,
+                    "gridSpacing": 30,
+                    "titleSize": 45,
+                    "labelSize": 30,
+                    "selectionPadding": 30
+                },
+                "title": {
+                    "size": 41,
+                    "topPadding": 150
+                },
+                "clock": {
+                    "timeSize": 32.0,
+                    "dateSize": 14.0,
+                    "spacing": -4,
+                    "topPadding": 15,
+                    "trailingPadding": 23
+                },
+                "mouseIndicator": {
+                    "size": 72.0,
+                    "strokeWidth": 3.4,
+                    "bottomPadding": 148
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 10,
+                    "subtitleSize": 8
+                }
+            },
+            "1366x1024": {
+                "carousel": {
+                    "iconSize": 89,
+                    "iconPadding": 45,
+                    "cornerRadius": 27,
+                    "gridSpacing": 29,
+                    "titleSize": 43,
+                    "labelSize": 30,
+                    "selectionPadding": 29
+                },
+                "title": {
+                    "size": 55,
+                    "topPadding": 160
+                },
+                "clock": {
+                    "timeSize": 40.0,
+                    "dateSize": 20.0,
+                    "spacing": -2.5,
+                    "topPadding": 14,
+                    "trailingPadding": 22
+                },
+                "mouseIndicator": {
+                    "size": 100.0,
+                    "strokeWidth": 5.0,
+                    "bottomPadding": 175
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 9.5,
+                    "subtitleSize": 7.5
+                }
+            },
+            "1280x720": {
+                "carousel": {
+                    "iconSize": 84,
+                    "iconPadding": 42,
+                    "cornerRadius": 25,
+                    "gridSpacing": 27,
+                    "titleSize": 40,
+                    "labelSize": 27,
+                    "selectionPadding": 27
+                },
+                "title": {
+                    "size": 36,
+                    "topPadding": 134
+                },
+                "clock": {
+                    "timeSize": 28.0,
+                    "dateSize": 12.0,
+                    "spacing": -3,
+                    "topPadding": 13,
+                    "trailingPadding": 20
+                },
+                "mouseIndicator": {
+                    "size": 64.0,
+                    "strokeWidth": 3.0,
+                    "bottomPadding": 134
+                },
+                "shortcut": {
+                    "leadingPadding": 30,
+                    "bottomPadding": 30,
+                    "titleSize": 9,
+                    "subtitleSize": 7
+                }
+            }
+        }
+    }
+} 
