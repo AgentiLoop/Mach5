@@ -23,6 +23,8 @@ import tempfile
 
 sys.dont_write_bytecode = True
 import addjit
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Tests", "Jit"))
+import fuzz
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 TESTS = os.path.join(ROOT, "Tests", "Jit")
@@ -40,6 +42,10 @@ class Laboratory:
         self.quickjs, self.folder = quickjs, folder
         self.has_own_tests = os.path.exists(os.path.join(quickjs.folder, "qjs.c")) and os.path.isdir(os.path.join(quickjs.folder, "tests"))
         self.expected, self.counterexamples, self.round = {}, [], 0
+
+    @staticmethod
+    def is_right(said, expected):
+        return said is not None and expected is not None and fuzz.is_same(expected, said)
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -94,9 +100,9 @@ class Laboratory:
         """Whether the JIT, without these ways, does what QuickJS does."""
         self.round += 1
         for path in self.counterexamples:       # what was different once is likely to be again
-            if self.run("jit", path, without, seconds=60) != self.expected[path]:
+            if not self.is_right(self.run("jit", path, without, seconds=60), self.expected[path]):
                 return False
-        if self.run("jit", self.each, without, reach) != self.expected[self.each]:
+        if not self.is_right(self.run("jit", self.each, without, reach), self.expected[self.each]):
             return False
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             if not all(pool.map(lambda path: self.run("jit-own", path, without, seconds=120) == self.expected[path], self.own)):

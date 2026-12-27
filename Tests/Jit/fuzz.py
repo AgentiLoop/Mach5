@@ -4,10 +4,10 @@
 Each is run by FOLDER/plain and FOLDER/jit, which must print the same. One that does not is kept in FOLDER."""
 import os
 import random
+import re
 import subprocess
 import sys
 
-folder, seed0, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 V=["0","1","-1","2","7","-0","0.5","-2.5","1e10","2147483647","-2147483648","2147483648","4294967295","NaN","Infinity","-Infinity","1e300","'5'","'ab'","''","null","undefined","true","false","3n","[1,2,3]","{v:1}","1.5e-9","65536","46341","{valueOf(){return 3}}","{valueOf(){return 2.5}}","{toString(){return 'q'}}"]
 N=V[:17]
 def make(r):
@@ -85,25 +85,35 @@ function h(x, y) { let s = x; for (let i = 0; i < 3; i++) { s = s + y; if (typeo
  return [a,b,c,d,m.v,m.n1,n.v,n.n1,n.w,new Uint8Array(dv.buffer),o,arr,u8,i16,f64,f32,i32,u32,c8,p,p2,outer]; }
 for (let k = 0; k < 4; k++) { try { console.log(S(%s)); } catch (e) { console.log('T', e && e.name ? e.name + ': ' + e.message : S(e), e && e.stack ? e.stack.split('\\n').filter(l => l.includes('script.js')).map(l => l.trim()).join('|') : ''); } }
 """%("'use strict'; " if r.random()<.5 else "",kind,init,r.choice([4,20,90]),body,y,call)
-bad = slow = 0
-for seed in range(seed0, seed0 + count):
-    source, path = make(random.Random(seed)), os.path.join(folder, f"script-{seed0}.js")
-    with open(path, "w") as file:
-        file.write(source)
-    said = []
-    for program, seconds in (("plain", 20), ("jit", 90)):
-        try:
-            result = subprocess.run([os.path.join(folder, program), path], capture_output=True, timeout=seconds)
-            said.append((result.returncode, result.stdout))
-        except subprocess.TimeoutExpired:
-            said.append(None)
-            break
-    if said[0] is None:
-        slow += 1
-    elif len(said) < 2 or said[0] != said[1]:
-        bad += 1
-        with open(os.path.join(folder, f"wrong-{seed}.js"), "w") as file:
+def is_same(plain, jit):
+    """What both said. The JIT shares strings of one character, so it may have fewer of them left, but never more."""
+    counts = [re.findall(rb"^left: .*, (\d+) strings$", said[1] or b"", re.M) for said in (plain, jit)]
+    texts = [re.sub(rb"(?m)^(left: .*), \d+ strings$", rb"\1", said[1] or b"") for said in (plain, jit)]
+    return plain[0] == jit[0] and texts[0] == texts[1] and len(counts[0]) == len(counts[1]) and all(int(b) <= int(a) for a, b in zip(*counts))
+def main():
+    folder, seed0, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    bad = slow = 0
+    for seed in range(seed0, seed0 + count):
+        source, path = make(random.Random(seed)), os.path.join(folder, f"script-{seed0}.js")
+        with open(path, "w") as file:
             file.write(source)
-        print(f"different: {folder}/wrong-{seed}.js", flush=True)
-print(f"{count} programs from {seed0} on: {bad} different" + (f", {slow} too slow to compare" if slow else ""), flush=True)
-sys.exit(bad > 0)
+        said = []
+        for program, seconds in (("plain", 20), ("jit", 90)):
+            try:
+                result = subprocess.run([os.path.join(folder, program), path], capture_output=True, timeout=seconds)
+                said.append((result.returncode, result.stdout))
+            except subprocess.TimeoutExpired:
+                said.append(None)
+                break
+        if said[0] is None:
+            slow += 1
+        elif len(said) < 2 or not is_same(said[0], said[1]):
+            bad += 1
+            with open(os.path.join(folder, f"wrong-{seed}.js"), "w") as file:
+                file.write(source)
+            print(f"different: {folder}/wrong-{seed}.js", flush=True)
+    print(f"{count} programs from {seed0} on: {bad} different" + (f", {slow} too slow to compare" if slow else ""), flush=True)
+    sys.exit(bad > 0)
+
+if __name__ == "__main__":
+    main()

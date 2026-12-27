@@ -89,7 +89,7 @@ enum { WaySlot = 0, WayGuess = 1, WayHeld = 2, WayLoose = 3 };
 // number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
 #define WAY_REAL 0x10
 enum { WayFloor = 2, WayCeil, WayTrunc, WayAbs, WayMin, WayMax, WaySqrt = 8 | WAY_REAL };
-enum { WayCall = 0, WayImul = 1, WayPush = 0x20, WayCharCode = 0x21, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
+enum { WayCall = 0, WayImul = 1, WayPush = 0x20, WayCharCode = 0x21, WayMapGet = 0x22, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
 #define KIND_OF_VIEW(class) ((class) - JS_CLASS_UINT8C_ARRAY)
 #define MOST_TRANSLATIONS 200           // of a function: later ones wait longer (jitLearn, jitLookAgain)
 enum { StoppedHere = 0, StoppedByException = 1, StoppedByGuess = 2, StoppedByLoop = 3 };     // ByLoop: above that the type that was expected, 4 bits, the variable, 12, and the loop
@@ -450,6 +450,12 @@ static JSString **jitCharacters(JSContext *ctx)
     if (likely(rt->jit_characters)) return rt->jit_characters;
     JSString **all = js_mallocz_rt(rt, 256 * sizeof *all);
     for (int index = 0; all && index < 256; index++) {
+        if (index < '0' || index > '9') { // a name, so that others know it by its address; numbers have no names
+            JSValue made = js_new_string_char(ctx, (uint16_t)index);
+            JSAtom atom = JS_IsException(made) ? JS_ATOM_NULL : JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(made));
+            if (atom != JS_ATOM_NULL) { all[index] = JS_VALUE_GET_STRING(JS_AtomToString(ctx, atom)); JS_FreeAtom(ctx, atom); continue; }
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
         all[index] = js_alloc_string_rt(rt, 1, 0);
         if (!all[index]) { while (index) js_free_string(rt, all[--index]); js_free_rt(rt, all); return NULL; }
         str8(all[index])[0] = (uint8_t)index;
@@ -516,12 +522,15 @@ static void jitLearnAdd(JSContext *ctx, JSObject *p, JSShape *before, JSAtom ato
 
 // { a: 1, b: 2 } begins with the shape it had in the end the last time, and its values are only put in. Nobody sees it before that:
 // should the interpreter go on in the middle, it defines what is there already once more, which comes to the same.
-static int jitObject(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot)
+static int jitObject(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitSlot *slot, JitCode *owner, int hasFields)
 {
     JSRuntime *rt = frame->rt;
     JSShape *shape = slot->shape ? slot->shape : find_hashed_shape_proto(rt, JS_VALUE_GET_OBJ(frame->ctx->class_proto[JS_CLASS_OBJECT]));
     if (!shape) return jitCases[opcode](frame, sp, pc, opcode);
-    if (!slot->shape) jitHoldShape(rt, shape);
+    if (!slot->shape) {
+        jitHoldShape(rt, shape);
+        if (!hasFields && jitMayLearn(rt, owner)) { *slot = (JitSlot){ shape, NEW_SLOT, 0 }; shape->jit_watched = 1; jitWatch(rt, owner, shape); }
+    }
     JSValue made = jitNewPlain(frame->ctx, js_dup_shape(shape));
     if (JS_IsException(made)) { frame->sp = sp; frame->pc = pc + 1; return -1; }
     JSProperty *properties = JS_VALUE_GET_OBJ(made)->prop;
@@ -725,7 +734,7 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
         if (*way == WayIntegers && (first == JS_TAG_INT || first == JS_TAG_FLOAT64) && (second == JS_TAG_INT || second == JS_TAG_FLOAT64)) next = WayNumbers;
         break;
     case OP_call_method: case OP_tail_call_method:
-        if ((*way == WayPush || *way == WayCharCode) && ++jit->misses[place] < 60) return;       // there was no room, or no such character
+        if ((*way == WayPush || *way == WayCharCode || *way == WayMapGet) && ++jit->misses[place] < 60) return;       // there was no room, or no such character
         if (*way < WayFloor || *way > WayMax) break;
         if (*way <= WayTrunc && ++jit->misses[place] < 60) return;         // -0, or none: that happens
         next = *way | WAY_REAL;
@@ -741,6 +750,7 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
         if (JS_VALUE_GET_TAG(sp[object]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[object + 1]) == JS_TAG_INT) {
             const JSObject *p = JS_VALUE_GET_OBJ(sp[object]);
             int class = p->class_id;
+            if (*pc == OP_put_array_el && !*way && class == JS_CLASS_ARRAY && (uint32_t)JS_VALUE_GET_INT(sp[object + 1]) == p->u.array.count && ++jit->misses[place] < 100) return;      // it only had to grow
             if (class == (*way ? *way : JS_CLASS_ARRAY) && ++jit->misses[place] < 4) return;    // beyond its end: that happens
             if (*way && class != *way && !jit->misses[place]) { // it was only thought to be that
                 jit->misses[place] = 1;
@@ -1296,7 +1306,7 @@ static void jitLookAgain(JSFunctionBytecode *b)
 
 // Machine code calls a function, but there is no time or no stack left, or too few arguments: as the interpreter does it.
 static void jitFillFrame(JitFrame *frame, JSRuntime *rt);
-static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *argv, int argc, JSContext *caller_ctx, JitFrame *caller)
+static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *argv, int argc, JSContext *caller_ctx, JitFrame *caller, JSObject *newTarget)
 {
     if (caller) jitFillFrame(caller, caller_ctx->rt);
     if (caller_ctx->interrupt_counter <= 0) {
@@ -1304,7 +1314,7 @@ static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *
         jitLookAgain(function->u.func.function_bytecode);
         if (JS_VALUE_GET_TAG(caller) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(caller)->class_id == JS_CLASS_BYTECODE_FUNCTION) jitLookAgain(JS_VALUE_GET_OBJ(caller)->u.func.function_bytecode);
     }
-    return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, JS_UNDEFINED, argc, vc(argv), 0);
+    return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, newTarget ? JS_MKPTR(JS_TAG_OBJECT, newTarget) : JS_UNDEFINED, argc, vc(argv), newTarget ? JS_CALL_FLAG_CONSTRUCTOR : 0);
 }
 
 // A function that was called by machine code has stopped somewhere: the interpreter goes on with it, as it does with one that
@@ -1354,6 +1364,7 @@ static int wayOfCall(const JSObject *p, int argc, const JSValue *arguments)
         return (p->u.cfunc.magic ? WayMax : WayMin) | (JS_VALUE_GET_TAG(arguments[0]) == JS_TAG_INT && JS_VALUE_GET_TAG(arguments[1]) == JS_TAG_INT ? 0 : WAY_REAL);
     if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_math_imul && argc == 2) return WayImul;
     if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_string_charCodeAt && argc == 1) return WayCharCode;
+    if (p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_map_get && !p->u.cfunc.magic && argc == 1) return WayMapGet;
     if (p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_array_push && !p->u.cfunc.magic && argc == 1) return WayPush;
     if (p->u.cfunc.cproto != JS_CFUNC_generic_magic) return WayQuickJS;
     int isGet = p->u.cfunc.c_function.generic_magic == js_dataview_getValue, kind = KIND_OF_VIEW(p->u.cfunc.magic);
@@ -1474,6 +1485,13 @@ static inline JSValue jitInvoke(JSContext *ctx, JSObject *p, JSValueConst this_o
     return (JSValue){ .u.ptr = x0, .tag = (int64_t)x1 };
 }
 
+
+// map.get(key) of a Map: without a reference.
+static JSValue jitMapGet(JSContext *ctx, const JSMapState *map, JSValue key)
+{
+    const JSMapRecord *found = map_find_record(ctx, (JSMapState *)map, map_normalize_key(ctx, key));
+    return found ? found->value : JS_UNDEFINED;
+}
 
 // A function of QuickJS's own, as js_call_c_function calls the most frequent kinds. Whether this has.
 static inline int jitCallC(JSContext *caller_ctx, JSObject *p, JSValue function, JSValueConst this_obj, int argc, JSValue *arguments, JSValue *result)
@@ -1690,6 +1708,7 @@ static int jitConstruct(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, J
             *slot = (JitSlot){ shape, NEW_SLOT, 0 };
             shape->jit_watched = 1;
             jitWatch(ctx->rt, owner, shape);
+            if (jitRemember(ctx, p, JS_ATOM_prototype, 0, &slot[1])) jitWatch(ctx->rt, owner, slot[1].shape);       // where the constructor has its prototype
         }
     } else {
         made = jitNewPlain(ctx, js_dup_shape(slot->shape));
