@@ -335,6 +335,8 @@ static void launch(const char *path, const char *argument) {
     if (result < 0) { say(strerror(-result)); return; }
     tellServer(WindowHide, "");
 }
+static void launchVCS(MenuItem *item) { launch("/Apps/VCS", NULL); }
+static void launchArcade(MenuItem *item) { launch("/Apps/Arcade", NULL); }
 static void activateItem(int number) {
     if (fading || slideDirection || number < 0 || number >= COUNT(launcherItems)) return;
     const LauncherItem *item = &launcherItems[number];
@@ -455,6 +457,8 @@ int main(int count, char **arguments) {
     window->draw = draw; window->resized = changedSize; window->pointerEvent = pointer;
     window->keyPressed = pressKey; window->scrolled = scroll;
     Menu *menu = createMainMenu("GameChanger", "Game Changer, with its original artwork and catalog, for X51.");
+    addMenuItem(menu, "VCS", 'v', launchVCS);
+    addMenuItem(menu, "Arcade", 'a', launchArcade);
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
