@@ -553,7 +553,7 @@ static void emitCase(Translator *t, uint32_t place, int depth)
         emitReached(t, opcode, 0);
         goto called;
     }
-    emitCall(t, (const void *)jitCases[opcode]);
+    emitCall(t, opcode == OP_get_length ? (const void *)jitLength : (const void *)jitCases[opcode]);
 called:
     emitBranchBack(t, BRANCH_NOT_ZERO(0), t->failing);
 }
@@ -991,7 +991,8 @@ static int translateProperty(Translator *t, int opcode, int way)
         emit(t, 0x8B000000u | R3(16, 16, 3));
     } else {
         emitLoad(t, 0, low, offsetof(JSObject, shape));
-        emitLoadWord(t, 1, Guesses, t->place * 4);
+        emitAddConstant(t, 1, Guesses, t->place * 4 & ~4095u);          // a long function has more places than fit into the next instruction
+        emitLoadWord(t, 1, 1, t->place * 4 & 4095);
         emitLoadWord(t, 2, 0, offsetof(JSShape, prop_count));
         emitCompareWords(t, 1, 2);
         branchTo(t, BRANCH_IF(CarrySet), stop);
@@ -2678,7 +2679,7 @@ done:;
         old->next = rt->jit_dead;
         rt->jit_dead = old;
     }
-    jitWatchAll(jit);
+    jitWatchAll(rt, jit);
     jit->next = rt->jit_codes;
     if (jit->next) jit->next->previous = jit;
     rt->jit_codes = b->jit = jit;

@@ -280,3 +280,51 @@ done("the rest");
     done("more than usual");
 }
 Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r += await i; for await (const v of [i, Promise.resolve(1)]) r += v; } note(r); done("async"); });
+
+// What objects have not, and what many kinds of them have or inherit: remembered until it is no longer so.
+{
+    class Root { constructor(kind) { this.kind = kind; } said() { return "root"; } }
+    class Middle extends Root { }
+    const kinds = [];
+    for (let kind = 0; kind < 24; kind++) { const Kind = class extends (kind & 1 ? Middle : Root) { constructor() { super(kind); for (let n = 0; n <= kind % 5; n++) this["own" + kind + n] = n; } }; kinds.push(Kind); }
+    const objects = kinds.map(Kind => new Kind());
+    const look = o => `${o.isIt} ${o.isLate} ${o.kind} ${typeof o.said}`, one = o => o.isIt, late = o => o.isLate, call = o => o.said(), kind = o => o.kind;
+    const all = what => { let text = ""; for (let turn = 0; turn < 60; turn++) { text = ""; for (const o of objects) text += [one(o), late(o), kind(o), call(o)].join() + ";"; for (let n = 0; n < 6; n++) text += one(objects[3]) + look(objects[3]); } note(text); done("not there: " + what); };
+    all("absent");
+    objects[3].isIt = 1; all("one has it");
+    kinds[4].prototype.isIt = 2; all("a class has it");
+    Middle.prototype.isIt = 3; all("what classes come from has it");
+    delete objects[3].isIt; all("one has it no more");
+    delete Middle.prototype.isIt; all("nor what it comes from");
+    Object.prototype.isLate = 4; all("everything has it");
+    delete Object.prototype.isLate; all("nothing has it");
+    Object.setPrototypeOf(Middle.prototype, { said() { return "other"; }, isLate: 5 }); all("another comes before");
+    Object.setPrototypeOf(objects[6], { isIt: 6, said: () => "alone" }); all("one comes from another");
+    Object.defineProperty(Root.prototype, "isIt", { get() { return "got " + this.kind; }, configurable: true }); all("it is asked for");
+    delete Root.prototype.isIt; all("no longer");
+    Root.prototype.said = function () { return "new " + this.kind; }; all("a method is another");
+    objects[2] = new Proxy(objects[2], { get: (o, name) => name === "isIt" ? "by proxy" : o[name] }); all("a proxy");
+    Object.setPrototypeOf(kinds[8].prototype, new Proxy({ said: () => "behind" }, { get: (o, name) => name === "isLate" ? "late" : o[name] })); all("a proxy behind");
+    Object.freeze(objects[10]); objects[12] = [1, 2, 3]; objects[13] = () => 0; objects[14] = new Float32Array(3); objects[15] = "text"; objects[16] = 5; Array.prototype.said = Function.prototype.said = Float32Array.prototype.said = String.prototype.said = Number.prototype.said = () => "built in"; all("other things");
+    Array.prototype.isIt = 7; Float32Array.prototype.isIt = 8; all("those have it");
+    delete Array.prototype.isIt; delete Float32Array.prototype.isIt;
+    for (let turn = 0; turn < 3000; turn++) { const o = { ["n" + turn % 40]: 1 }; if (turn % 7 === 0) o.isIt = turn; if (one(o) !== (turn % 7 === 0 ? turn : undefined)) { note("a shape that came where another was " + turn); break; } }
+    all("after many that came and went");
+    delete Array.prototype.said; delete Function.prototype.said; delete Float32Array.prototype.said; delete String.prototype.said; delete Number.prototype.said;
+}
+
+// How long typed arrays are, which a function of what they inherit from says.
+{
+    const long = o => { let n = 0; for (let i = 0; i < o.length && i < 9; i++) n += o.length; return n + ":" + o.length; }, all = what => { for (let turn = 0; turn < 40; turn++) { const text = []; for (const o of arrays) { try { text.push(long(o)); } catch (problem) { text.push(problem.name); } } if (turn === 39) note(text.join()); } done("how long: " + what); };
+    class Own extends Float32Array { }
+    class Said extends Uint8Array { get length() { return 4; } }
+    const moving = new ArrayBuffer(16, { maxByteLength: 64 }), arrays = [new Float32Array(5), new Uint8Array(3), new BigInt64Array(2), new Own(7), new Said(9), new Uint16Array(moving), new Uint16Array(moving, 4, 4), new Float64Array(0), [1, 2], "text", { length: 6 }, new DataView(moving), null, Object.create(new Int8Array(4))];
+    all("as made");
+    moving.resize(40); all("more memory"); moving.resize(6); all("less memory");
+    Object.defineProperty(arrays[0], "length", { value: 2, configurable: true }); all("one says so itself"); delete arrays[0].length;
+    Object.defineProperty(Uint8Array.prototype, "length", { get() { return 8; }, configurable: true }); all("a kind says so"); delete Uint8Array.prototype.length;
+    const base = Object.getPrototypeOf(Uint8Array.prototype), usual = Object.getOwnPropertyDescriptor(base, "length");
+    Object.defineProperty(base, "length", { get() { return this.byteLength + 1; }, configurable: true }); all("all of them say so");
+    delete base.length; all("nobody says so"); Object.defineProperty(base, "length", usual); all("as before");
+    if (arrays[1].buffer.transfer) { arrays[1].buffer.transfer(); all("its memory has gone"); }
+}

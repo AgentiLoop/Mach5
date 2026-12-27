@@ -1501,7 +1501,6 @@ class GainNode extends AudioNode {
 class AudioBuffer {
     constructor({ numberOfChannels = 1, length, sampleRate }, key, channels) { if (!(length > 0) || !(sampleRate > 0)) fail("NotSupportedError", "A sound of that size"); define(this, hidden, { value: { channels: key === hidden ? channels : Array.from({ length: numberOfChannels }, () => new Float32Array(length)) } }); this.numberOfChannels = numberOfChannels; this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; }
     getChannelData(index) { const found = this[hidden].channels[index]; if (!found) fail("IndexSizeError", "There is no such channel"); return found; } copyFromChannel(to, index, start = 0) { to.set(this.getChannelData(index).subarray(start, start + to.length)); } copyToChannel(from, index, start = 0) { this.getChannelData(index).set(from.subarray(0, this.length - start), start); }
-    get mixed() { const { channels } = this[hidden]; if (channels.length === 1) return channels[0]; const made = new Float32Array(this.length), part = 1 / channels.length; for (const one of channels) for (let index = 0; index < made.length; index++) made[index] += one[index] * part; return made; }
 }
 class AudioScheduledSourceNode extends AudioNode {
     constructor(context) { super(context); this.numberOfInputs = 0; Object.assign(this[hidden], { start: -1, stop: Infinity, isOver: false, place: 0 }); }
@@ -1522,17 +1521,20 @@ class AudioBufferSourceNode extends AudioScheduledSourceNode {
     start(when = 0, offset = 0, length) { const own = this[hidden]; own.place = Math.max(0, +offset || 0) * (this.buffer?.sampleRate ?? 0); this.begin(when); if (length !== undefined) own.stop = own.start + +length; }
     make(own, first, last, time) {
         const { buffer } = this; if (!buffer) return false;
-        const from = own.mixed ??= buffer.mixed, count = from.length, { sound } = own, step = buffer.sampleRate / SOUND_RATE * this.playbackRate.at(time) * Math.pow(2, this.detune.at(time) / 1200);
-        let { place } = own, start = 0, end = count;
+        const { channels } = buffer[hidden], count = channels[0].length, share = 1 / channels.length, { sound } = own, step = buffer.sampleRate / SOUND_RATE * this.playbackRate.at(time) * Math.pow(2, this.detune.at(time) / 1200);
+        let place, start = 0, end = count;
         if (this.loop) { start = this.loopStart * buffer.sampleRate; end = this.loopEnd > this.loopStart ? Math.min(count, this.loopEnd * buffer.sampleRate) : count; if (!(end > start)) { start = 0; end = count; } }
-        for (let index = first; index < last; index++) {
-            if (place >= end) { if (!this.loop) return false; place = start + (place - start) % (end - start); }
-            const whole = place | 0, part = place - whole, one = from[whole], next = whole + 1 < end ? from[whole + 1] : this.loop ? from[start | 0] : 0;
-            sound[index] = one + (next - one) * part;
-            place += step;
+        for (const from of channels) { // together only as they are played: a song has millions of samples
+            place = own.place;
+            for (let index = first; index < last; index++) {
+                if (place >= end) { if (!this.loop) break; place = start + (place - start) % (end - start); }
+                const whole = place | 0, part = place - whole, one = from[whole], next = whole + 1 < end ? from[whole + 1] : this.loop ? from[start | 0] : 0;
+                sound[index] += (one + (next - one) * part) * share;
+                place += step;
+            }
         }
         own.place = place;
-        return true;
+        return this.loop || place < end;
     }
 }
 class OscillatorNode extends AudioScheduledSourceNode {

@@ -159,8 +159,11 @@ static void *jitTakeCode(JSRuntime *rt, const uint32_t *code, size_t bytes)
 static void jitGiveCode(JSRuntime *rt, void *code, size_t bytes) { free(code); }
 #endif
 
+static void jitWatchNoMore(JSRuntime *rt, JitCode *jit, uint32_t bit);
+static void jitEndWatching(JSRuntime *rt);
 static void jitGiveBack(JSRuntime *rt, JitCode *jit)
 {
+    for (uint32_t bit = 0; bit < 256; bit++) if (jit->watched[bit / 64] >> bit % 64 & 1) jitWatchNoMore(rt, jit, bit);
     if (jit->code) jitGiveCode(rt, jit->code, jit->codeBytes);
     js_free_rt(rt, jit->entries);
     js_free_rt(rt, jit->depths);
@@ -197,6 +200,7 @@ static void jitForget(JSRuntime *rt, JSFunctionBytecode *b)
     for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
         for (uint32_t index = 0; index < jit->guardCount; index++) if (jit->guards[index].function == b) jit->guards[index].function = NULL;
     if (!rt->current_stack_frame) jitEndDead(rt);
+    if (!rt->jit_codes && !rt->jit_dead) jitEndWatching(rt);
 }
 
 // It expects something wrong: the next to come here translates it again.
@@ -210,25 +214,65 @@ static void jitIsStale(JSFunctionBytecode *b, JitCode *jit)
 // MARK: - What is remembered of shapes
 
 static uint32_t jitWatchBit(const JSShape *shape) { return (uint32_t)((uint64_t)(uintptr_t)shape * 0x9E3779B97F4A7C15u >> 56); }
-static void jitWatch(JitCode *jit, const JSShape *shape) { if (shape) { uint32_t bit = jitWatchBit(shape); jit->watched[bit / 64] |= (uint64_t)1 << bit % 64; } }
-static void jitWatchAll(JitCode *jit)
+// The code that has shapes with a bit: some shapes go all the time, and most code has nothing of them. Lost: no memory for that, so all code is looked through.
+typedef struct JitWatchers { JitCode **codes; uint32_t count, room; } JitWatchers;
+static void jitWatch(JSRuntime *rt, JitCode *jit, const JSShape *shape)
 {
-    memset(jit->watched, 0, sizeof jit->watched);
-    for (uint32_t index = 0; index < jit->slotCount; index++) jitWatch(jit, jit->slots[index].shape);
-    for (uint32_t index = 0; index < jit->shapeCount; index++) jitWatch(jit, jit->shapes[index].shape);
+    uint32_t bit = shape ? jitWatchBit(shape) : 0;
+    if (!shape || jit->watched[bit / 64] >> bit % 64 & 1) return;
+    jit->watched[bit / 64] |= (uint64_t)1 << bit % 64;
+    if (!rt->jit_watchers && !(rt->jit_watchers = js_mallocz_rt(rt, 256 * sizeof *rt->jit_watchers))) { rt->jit_lost = 1; return; }
+    JitWatchers *these = &rt->jit_watchers[bit];
+    if (these->count == these->room) {
+        JitCode **larger = js_realloc_rt(rt, these->codes, (these->room * 2 + 8) * sizeof *larger);
+        if (!larger) { rt->jit_lost = 1; return; }
+        these->codes = larger;
+        these->room = these->room * 2 + 8;
+    }
+    these->codes[these->count++] = jit;
+}
+static void jitWatchAll(JSRuntime *rt, JitCode *jit)
+{
+    for (uint32_t index = 0; index < jit->slotCount; index++) jitWatch(rt, jit, jit->slots[index].shape);
+    for (uint32_t index = 0; index < jit->shapeCount; index++) jitWatch(rt, jit, jit->shapes[index].shape);
+}
+static void jitWatchNoMore(JSRuntime *rt, JitCode *jit, uint32_t bit)
+{
+    jit->watched[bit / 64] &= ~((uint64_t)1 << bit % 64);
+    JitWatchers *these = rt->jit_watchers ? &rt->jit_watchers[bit] : NULL;
+    for (uint32_t index = these ? these->count : 0; index-- > 0;) if (these->codes[index] == jit) { these->codes[index] = these->codes[--these->count]; break; }
+}
+
+static void jitEndWatching(JSRuntime *rt)       // when there is no code
+{
+    if (rt->jit_watchers) for (uint32_t bit = 0; bit < 256; bit++) js_free_rt(rt, rt->jit_watchers[bit].codes);
+    js_free_rt(rt, rt->jit_watchers);
+    rt->jit_watchers = NULL;
+    rt->jit_lost = 0;
+}
+
+static void jitForgetIn(JSRuntime *rt, JitCode *jit, uint32_t bit, const JSShape *sh)
+{
+    int isLeft = 0;         // another with this bit
+    for (uint32_t index = 0; index < jit->slotCount; index++) {
+        JSShape **one = &jit->slots[index].shape;
+        if (*one == sh) *one = NULL; else if (*one && jitWatchBit(*one) == bit) isLeft = 1;
+    }
+    for (uint32_t index = 0; index < jit->shapeCount; index++) {
+        JSShape **one = &jit->shapes[index].shape;
+        if (*one == sh) { *one = NULL; jit->hasDeadShape = 1; } else if (*one && jitWatchBit(*one) == bit) isLeft = 1;
+    }
+    if (!isLeft) jitWatchNoMore(rt, jit, bit);
 }
 
 static void jitForgetShape(JSRuntime *rt, JSShape *sh)
 {
     uint32_t bit = jitWatchBit(sh);
     sh->jit_watched = 0;
-    for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
-    {
-        if (!(jit->watched[bit / 64] >> bit % 64 & 1)) continue;
-        for (uint32_t index = 0; index < jit->slotCount; index++) if (jit->slots[index].shape == sh) jit->slots[index].shape = NULL;
-        for (uint32_t index = 0; index < jit->shapeCount; index++) if (jit->shapes[index].shape == sh) { jit->shapes[index].shape = NULL; jit->hasDeadShape = 1; }
-        jitWatchAll(jit);
-    }
+    if (rt->jit_lost) {
+        for (int isDead = 0; isDead < 2; isDead++) for (JitCode *jit = isDead ? rt->jit_dead : rt->jit_codes; jit; jit = jit->next)
+            if (jit->watched[bit / 64] >> bit % 64 & 1) jitForgetIn(rt, jit, bit, sh);
+    } else if (rt->jit_watchers) for (uint32_t index = rt->jit_watchers[bit].count; index-- > 0;) jitForgetIn(rt, rt->jit_watchers[bit].codes[index], bit, sh);
 }
 
 // Whether objects of this shape inherit from p.
@@ -307,6 +351,24 @@ static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut,
 }
 
 // MARK: - What the machine code calls
+
+// OP_get_length: a typed array's is what a function of what it inherits from says, which most loops ask for each time.
+static no_inline int jitLength(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSObject *object = JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(sp[-1]) : NULL;
+    if (object && is_typed_array(object->class_id)) for (JSObject *one = object; one && (one == object || !one->is_exotic); one = one->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *found = find_own_property(&property, one, JS_ATOM_length);
+        if (!found) continue;
+        JSObject *getter = (found->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? property->u.getset.getter : NULL;
+        if (!getter || getter->class_id != JS_CLASS_C_FUNCTION || getter->u.cfunc.cproto != JS_CFUNC_getter || getter->u.cfunc.c_function.getter != js_typed_array_get_length) break;
+        JSValue length = js_typed_array_get_length(frame->ctx, sp[-1]);
+        JS_FreeValue(frame->ctx, sp[-1]);
+        sp[-1] = length;
+        return 0;
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
 
 static uint8_t jitReturn[] = { OP_return };     // for a call at a function's end: where the interpreter goes on with its result
 
@@ -390,7 +452,7 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
             JitSlot *slot = place;
             const JSShape *before = slot->shape;
             isKept = jitRemember(frame->ctx, JS_VALUE_GET_OBJ(object), get_u32(pc + 1), opcode == OP_put_field, slot);
-            if (isKept) jitWatch(owner, slot->shape);
+            if (isKept) jitWatch(frame->ctx->rt, owner, slot->shape);
             if (isKept && before && before != slot->shape && (*way == WaySlot || *way == WayHeld)) {
                 // Another kind of object comes here now: it is made for that one, unless they take turns.
                 jit->hasDeadShape = 1;
@@ -447,7 +509,7 @@ static int jitClosure(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, Jit
         && properties[0].flags == JS_PROP_CONFIGURABLE && properties[1].flags == JS_PROP_CONFIGURABLE && shape->proto == JS_VALUE_GET_OBJ(ctx->function_proto)) {
         *slot = (JitSlot){ shape, ~(uintptr_t)0, 0 };
         shape->jit_watched = 1;
-        jitWatch(owner, shape);
+        jitWatch(ctx->rt, owner, shape);
     }
     sp[0] = made;
     return 0;
@@ -466,7 +528,7 @@ static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitS
         declared->jit_in_chain |= HasGlobals;
         others->jit_in_chain |= HasGlobals;
         others->shape->jit_watched = 1;
-        jitWatch(owner, others->shape);
+        jitWatch(ctx->rt, owner, others->shape);
     }
     return jitCases[opcode](frame, sp, pc, opcode);
 }
@@ -634,7 +696,7 @@ static int wayOfCall(const JSObject *p, int argc)
 
 // What was remembered of shapes and has been forgotten, or is another now, a function finds again when it is called; those
 // that are inside others get it from there. Whether there was something.
-static int jitRefresh(JitCode *jit, uint32_t place)
+static int jitRefresh(JSRuntime *rt, JitCode *jit, uint32_t place)
 {
     int isNew = 0;
     if (jit->refreshes > 5000) return 0;        // it goes back and forth
@@ -646,7 +708,7 @@ static int jitRefresh(JitCode *jit, uint32_t place)
             JitSlot *slot = &jit->slots[inside->slotBase + number];
             if (!from->slots[number].shape || memcmp(slot, &from->slots[number], sizeof *slot) == 0) continue;
             *slot = from->slots[number];
-            jitWatch(jit, slot->shape);
+            jitWatch(rt, jit, slot->shape);
             isNew = 1;
             jit->hasDeadShape = 1;
         }
@@ -666,7 +728,7 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
     if (place & WAS_INLINE) { // and something was not as the function had learned: it learns more first, but not for ever
         JitCode *jit = frame->b->jit;
         place &= ~WAS_INLINE;
-        int isNew = jitRefresh(jit, place);
+        int isNew = jitRefresh(ctx->rt, jit, place);
         if (!jitIsOutdated(frame->b, jit) && !isNew && jit->misses[place] < 90 && ++jit->misses[place] % 30 == 0) { if (jit->misses[place] == 90) jit->ways[place] = WayQuickJS; jitIsStale(frame->b, jit); }
     }
     if (likely(JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT)) {

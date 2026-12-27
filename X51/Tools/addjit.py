@@ -71,7 +71,7 @@ def fingerprint(text):
 def add_hooks(source):
     source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method;\n} JSFunctionBytecode;", "a function's machine code")
     # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
-    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    uint8_t jit_only_made;\n", "the runtime")
+    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
     source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
                           "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\n"
                           "static int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n", "the shapes")
