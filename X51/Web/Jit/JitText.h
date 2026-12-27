@@ -94,3 +94,62 @@ failed:
     string_buffer_free(b);
     return JS_EXCEPTION;
 }
+
+// The parts of a text between one character, put into a new array. Whether it did: if not, the array is as it was.
+static bool jitSplit(JSContext *ctx, JSValueConst list, JSString *text, JSString *by)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    if (text->is_wide_char || by->is_wide_char || p->class_id != JS_CLASS_ARRAY || !p->fast_array || p->u.array.count) return false;
+    const uint8_t *start = str8(text), *end = start + text->len;
+    uint8_t character = str8(by)[0];
+    uint32_t count = 1, made = 0;
+    for (const uint8_t *at = start; at < end; at++) count += *at == character;
+    if (count > p->u.array.u1.size && expand_fast_array(ctx, p, count)) { JS_FreeValue(ctx, JS_GetException(ctx)); return false; }
+    JSValue *values = p->u.array.u.values;
+    for (const uint8_t *from = start; made < count; made++) {
+        const uint8_t *to = from;
+        while (to < end && *to != character) to++;
+        values[made] = js_sub_string(ctx, text, (int)(from - start), (int)(to - start));
+        if (JS_IsException(values[made])) { // the usual way says so once more
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            while (made) JS_FreeValue(ctx, values[--made]);
+            return false;
+        }
+        from = to + 1;
+    }
+    p->u.array.count = count;
+    p->prop[0].u.value = js_int32((int32_t)count);
+    return true;
+}
+
+// All of an array's texts and whole numbers in one, with something in between. JS_UNINITIALIZED: there is something else.
+static JSValue jitJoinAll(JSContext *ctx, JSValueConst list, int64_t count, JSString *between, int character)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(list);
+    if (p->class_id != JS_CLASS_ARRAY || !p->fast_array || count < 2 || count != p->u.array.count || (character < 0 && between->is_wide_char)) return JS_UNINITIALIZED;
+    const JSValue *values = p->u.array.u.values;
+    uint32_t gap = character >= 0 ? 1 : between->len;
+    uint64_t length = (uint64_t)gap * (uint64_t)(count - 1);
+    char digits[16];
+    for (int64_t index = 0; index < count; index++) {
+        if (JS_VALUE_GET_TAG(values[index]) == JS_TAG_STRING) { const JSString *one = JS_VALUE_GET_STRING(values[index]); if (one->is_wide_char) return JS_UNINITIALIZED; length += one->len; }
+        else if (JS_VALUE_GET_TAG(values[index]) == JS_TAG_INT) length += (uint64_t)i32toa(digits, JS_VALUE_GET_INT(values[index]));
+        else return JS_UNINITIALIZED;
+        if (length > JS_STRING_LEN_MAX) return JS_UNINITIALIZED;
+    }
+    if (!length) return JS_UNINITIALIZED;
+    JSString *whole = js_alloc_string_rt(ctx->rt, (int)length, 0);
+    if (!whole) return JS_UNINITIALIZED;
+    uint8_t *to = str8(whole);
+    for (int64_t index = 0; index < count; index++) {
+        if (index) { if (character >= 0) *to++ = (uint8_t)character; else { memcpy(to, str8(between), gap); to += gap; } }
+        if (JS_VALUE_GET_TAG(values[index]) == JS_TAG_INT) { to += i32toa((char *)to, JS_VALUE_GET_INT(values[index])); continue; }
+        JSString *one = JS_VALUE_GET_STRING(values[index]);
+        const uint8_t *from = str8(one);
+        uint32_t size = one->len;
+        if (size < 8) for (uint32_t at = 0; at < size; at++) to[at] = from[at]; else memcpy(to, from, size);
+        to += size;
+    }
+    *to = 0;
+    return JS_MKPTR(JS_TAG_STRING, whole);
+}

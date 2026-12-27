@@ -87,12 +87,12 @@ static inline bool jitJoinsText(JSValueConst list, int64_t index, JSValue *text)
 
 
 def add_hooks(source):
-    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method, jit_keeps_arguments, jit_has_rest, jit_not_whole;\n} JSFunctionBytecode;", "a function's machine code")
-    source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator || rt->jit_held || rt->jit_spare || rt->jit_characters)\n        jitDropKept(rt);\n", "the garbage collection")
+    source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method, jit_keeps_arguments, jit_has_rest, jit_not_whole, jit_is_accessor, jit_is_loop;\n} JSFunctionBytecode;", "a function's machine code")
+    source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator || rt->jit_held || rt->jit_spare || rt->jit_characters || rt->jit_loops)\n        jitDropKept(rt);\n", "the garbage collection")
     text = function_text(source, "js_trigger_gc")
     source = replace_once(source, text, replace_once(text, "        JS_RunGC(rt);\n", "        rt->jit_goes_on = 1;\n        JS_RunGC(rt);\n        rt->jit_goes_on = 0;\n", "when memory has grown"), "when memory has grown")
     # What the machine code remembers of objects' shapes is forgotten when it is no longer so.
-    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    struct JSShape **jit_held;\n    struct JitSpare *jit_spare;\n    struct JSString **jit_characters;\n    uint8_t jit_goes_on;\n    uint32_t jit_drops, jit_turn;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
+    source = replace_once(source, "struct JSRuntime {\n", "struct JSRuntime {\n    struct JitCode *jit_codes, *jit_dead;\n    struct JitWatchers *jit_watchers;\n    struct JSObject *jit_iterator;\n    struct JSShape **jit_held;\n    struct JitSpare *jit_spare;\n    struct JitLoop *jit_loops;\n    struct JSString **jit_characters;\n    uint8_t jit_goes_on;\n    uint32_t jit_drops, jit_turn;\n    uint8_t jit_only_made, jit_lost;\n", "the runtime")
     source = replace_once(source, "\nstatic int add_shape_property(JSContext *ctx, JSShape **psh,\n                              JSObject *p, JSAtom atom, int prop_flags);\n",
                           "\nstatic void jitObjectChanges(JSRuntime *rt, JSObject *p);\nstatic void jitForgetShape(JSRuntime *rt, JSShape *sh);\nstatic void jitDropKept(JSRuntime *rt);\n"
                           "static int add_fast_array_element(JSContext *ctx, JSObject *p, JSValue val, int flags);\nstatic inline bool jitIsNext(JSValueConst list, int64_t index, int flags);\n"
@@ -127,6 +127,9 @@ def add_hooks(source):
     source = replace_once(source, text, replace_once(text, "    for(k = 0; k < len; k++) {\n", "    for(k = 0; k < len; k++) {\n        if (!(k & 63)) {\n            k = jitEvery(ctx, obj, func, this_arg, k, len, special, ret, &n);\n            if (k < 0)\n                goto exception;\n            if (k & JIT_DECIDED) {\n                ret = special == special_every ? JS_FALSE : JS_TRUE;\n                goto done;\n            }\n            if (k >= len)\n                break;\n        }\n", "what every element is given to"), "map and its like")
     text = function_text(source, "js_array_reduce")
     source = replace_once(source, text, replace_once(text, "    for (; k < len; k++) {\n", "    for (; k < len; k++) {\n        if (!(k & 63) && !special) {\n            k = jitReduce(ctx, obj, func, k, len, &acc);\n            if (k < 0)\n                goto exception;\n            if (k >= len)\n                break;\n        }\n", "what reduce gives to its function"), "reduce")
+    # The loops around what an array's methods call are not the script's: no error names them.
+    text = function_text(source, "build_backtrace")
+    source = replace_once(source, text, replace_once(text, "        p = JS_VALUE_GET_OBJ(sf->cur_func);\n        b = NULL;\n", "        p = JS_VALUE_GET_OBJ(sf->cur_func);\n        if (js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode->jit_is_loop)\n            continue;\n        b = NULL;\n", "where an error was"), "where an error was")
     # What scripts do with text.
     text = function_text(source, "js_regexp_Symbol_replace")
     source = replace_once(source, text, '#include "JitText.h"\n' + replace_once(text, "    if (rp && rp->len == 0 && is_global", "    res = jitReplace(ctx, rx, str, rep, rp, is_global, fullUnicode);\n    if (JS_VALUE_GET_TAG(res) != JS_TAG_UNINITIALIZED)\n        goto done;\n    if (rp && rp->len == 0 && is_global", "replace"), "replace")
@@ -140,6 +143,14 @@ def add_hooks(source):
         text = function_text(source, name)
         flags = "flags" if "Define" in name else "flags | JS_PROP_C_W_E"
         source = replace_once(source, text, text.replace("\n{\n", "\n{\n    if (jitIsNext(this_obj, idx, " + flags + "))\n        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), val, flags);\n", 1), "a new element")
+    # Room for a getter or setter that is put into its caller, and what it is called with.
+    source = replace_once(source, "    b->stack_size = stack_size;\n", "    b->stack_size = stack_size + 2;\n", "the size of a stack")
+    text = function_text(source, "js_string_split")
+    source = replace_once(source, text, replace_once(text, "    if (s == 0) {\n", "    if (lim == 0xffffffff && r == 1 && s > 0 && jitSplit(ctx, A, sp, rp))\n        goto done;\n    if (s == 0) {\n", "split"), "split")
+    text = function_text(source, "js_array_join")
+    source = replace_once(source, text, replace_once(text, "    string_buffer_init(ctx, b, 0);\n", "    if (!toLocaleString) {\n        JSValue whole = jitJoinAll(ctx, obj, n, p, c);\n        if (JS_VALUE_GET_TAG(whole) == JS_TAG_STRING) {\n            JS_FreeValue(ctx, sep);\n            JS_FreeValue(ctx, obj);\n            return whole;\n        }\n    }\n    string_buffer_init(ctx, b, 0);\n", "join"), "join")
+    source = replace_once(source, "\nstatic JSValue js_array_join(", "\nstatic JSValue jitJoinAll(JSContext *ctx, JSValueConst list, int64_t count, JSString *between, int character);\nstatic JSValue js_array_join(", "join")
+    source = replace_once(source, "\nstatic JSValue js_string_split(", "\nstatic bool jitSplit(JSContext *ctx, JSValueConst list, JSString *text, JSString *by);\nstatic JSValue js_string_split(", "split")
     for name in "JS_DefinePropertyValueInt64", "JS_DefinePropertyValueInt64Const":
         text = function_text(source, name)
         value = "js_dup(val)" if name.endswith("Const") else "val"
