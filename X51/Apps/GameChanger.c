@@ -21,6 +21,7 @@ static Window *window;
 static Surface backdrop;
 static Layout layout;
 static int section, selected, pointerMode, hovered = -1, letterbox, grid;
+static int gridSelected = -1, gridScroll;
 static int oldSection, oldPage, slideDirection, fading, pendingSection;
 static uint32_t transitionTime, lastMovement, lastClick;
 static int pointerX = -1, dragX, dragging, motion;
@@ -206,17 +207,25 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         }
     }
 }
+static double gridScale(void) { return fmin(1, layout.viewport.width / 968.0); }
+static int gridScrollLimit(void) {
+    int limit = rounded(880 * gridScale()) - layout.viewport.height;
+    return limit > 0 ? limit : 0;
+}
 static Rectangle gridCell(int index) {
-    double scale = fmin(layout.viewport.width / 930.0, layout.viewport.height / 864.0);
+    double scale = gridScale();
     int left = layout.viewport.x + (layout.viewport.width - rounded(904 * scale)) / 2;
-    int top = layout.viewport.y + (layout.viewport.height - rounded(816 * scale)) / 2;
+    int height = rounded(880 * scale);
+    int top = layout.viewport.y + (layout.viewport.height > height ? (layout.viewport.height - height) / 2 : 0) + rounded(32 * scale);
+    if (gridScroll > gridScrollLimit()) gridScroll = gridScrollLimit();
+    top -= gridScroll;
     return (Rectangle){left + rounded((index % 5) * 186 * scale), top + rounded((index / 5) * 208 * scale), rounded(160 * scale), rounded(192 * scale)};
 }
 static void drawGrid(const Surface *target) {
     for (int index = 0; index < 20; index++) {
         Rectangle cell = gridCell(index);
         int size = cell.width * 144 / 160, icon = cell.width * 112 / 160;
-        fill(target, cell.x + (cell.width - size) / 2, cell.y, size, size, hovered == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = cell.width * 12 / 160;
+        fill(target, cell.x + (cell.width - size) / 2, cell.y, size, size, gridSelected == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = cell.width * 12 / 160;
         stretch(picture(launcherItems[index].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, cell.y + (size - icon) / 2, icon, icon}, 255, 0);
         char label[24]; snprintf(label, sizeof label, "label%d", index);
         image(target, label, cell.x + cell.width / 2, cell.y + size + 7, cell.width / 160.0 / 3, 255);
@@ -350,12 +359,15 @@ static void toggleLetterbox(MenuItem *item) {
 static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (usage == 0x14) exit(0);                       // Q
     if (usage == 0x29) { pointerMode = !pointerMode; hovered = -1; motion = 0; pointerX = -1; }
-    else if (usage == 0x0a) { grid = !grid; hovered = -1; }
+    else if (usage == 0x0a) { grid = !grid; hovered = -1; gridSelected = -1; gridScroll = 0; }
     else if (usage == 0x0f) { toggleLetterbox(NULL); return; }
     else if (usage == 0x50) moveSelection(-1);
     else if (usage == 0x4f) moveSelection(1);
     else if (usage == 0x52 || usage == 0x2a) back();
-    else if (usage == 0x51 || usage == 0x28 || usage == 0x2c) { if (grid && hovered >= 0) activateItem(hovered); else selectItem(); }
+    else if (usage == 0x51 || usage == 0x28 || usage == 0x2c) {
+        if (grid) { if (hovered >= 0) { gridSelected = hovered; activateItem(hovered); } }
+        else selectItem();
+    }
     redrawWindow(shown);
 }
 static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
@@ -388,7 +400,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (!pointerMode) { selectItem(); return; }
     if (abs(x - dragX) > rounded(50 * layout.scale)) { moveSelection(x < dragX ? 1 : -1); return; }
     if (grid) {
-        for (int index = 0; index < 20; index++) if (contains(gridCell(index), x, y)) { hovered = index; activateItem(index); return; }
+        for (int index = 0; index < 20; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateItem(index); return; }
     } else {
         int count = launcherSections[section].count - page() * 4;
         for (int index = 0; index < count && index < 4; index++) if (contains(layout.cards[index], x, y)) { selected = page() * 4 + index; selectItem(); return; }
@@ -397,7 +409,15 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     uint32_t now = milliseconds();
     if (lastClick && now - lastClick < 400) { back(); lastClick = 0; } else lastClick = now;
 }
-static void scroll(Window *shown, int lines) { if (lines) moveSelection(lines > 0 ? 1 : -1); }
+static void scroll(Window *shown, int lines) {
+    if (grid) {
+        gridScroll += lines * rounded(32 * gridScale());
+        if (gridScroll < 0) gridScroll = 0;
+        if (gridScroll > gridScrollLimit()) gridScroll = gridScrollLimit();
+        hovered = -1;
+        redrawWindow(shown);
+    } else if (lines) moveSelection(lines > 0 ? 1 : -1);
+}
 static void tick(void) { if (motion && milliseconds() - lastMovement >= 5000) motion = 0; redrawWindow(window); }
 static void displayChanged(int width, int height) { resizeWindow(window, width, height); }
 static int checkLayouts(void) {
