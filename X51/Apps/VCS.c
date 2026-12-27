@@ -33,7 +33,11 @@ static uint32_t palette[256];
 static uint64_t dueTime;
 static unsigned dueRemainder;
 static int soundDevice = -1;
-static uint8_t previousPicture[VCSWidth * VCSHeight];
+enum { OriginalFrames, BlendedFrames, PersistentFrames };
+static int videoMode = BlendedFrames;
+static MenuItem *videoItems[3];
+static uint8_t previousPicture[4][VCSWidth * VCSHeight];
+static unsigned pictureSlot, pictureCount;
 static uint32_t presentedPicture[VCSWidth * VCSHeight];
 
 static uint64_t now(void) {
@@ -188,8 +192,41 @@ static void switchStart(MenuItem *item) {
 
 static void clearPresentation(void) {
     dueRemainder = 0;
+    pictureSlot = pictureCount = 0;
     memset(previousPicture, 0, sizeof previousPicture);
     for (size_t pixel = 0; pixel < VCSWidth * VCSHeight; pixel++) presentedPicture[pixel] = palette[0];
+}
+
+static void presentPicture(void) {
+    memcpy(previousPicture[pictureSlot], machine.picture, sizeof machine.picture);
+    if (pictureCount < 4) pictureCount++;
+    for (size_t pixel = 0; pixel < sizeof machine.picture; pixel++) {
+        uint32_t current = bigEndian(palette[machine.picture[pixel]]), result = current;
+        if (videoMode == BlendedFrames) {
+            uint32_t previous = bigEndian(palette[previousPicture[(pictureSlot + 3) % 4][pixel]]);
+            result = ((current & 0x00FEFEFE) >> 1) + ((previous & 0x00FEFEFE) >> 1)
+                + (current & previous & 0x00010101);
+        } else if (videoMode == PersistentFrames) {
+            // Keep the brightest whole color, not independently mixed RGB channels.
+            unsigned brightest = 0;
+            for (unsigned age = 0; age < pictureCount; age++) {
+                uint32_t color = bigEndian(palette[previousPicture[(pictureSlot + 4 - age) % 4][pixel]]);
+                unsigned light = 77 * ((color >> 16) & 255) + 150 * ((color >> 8) & 255) + 29 * (color & 255);
+                if (age == 0 || light > brightest) { brightest = light; result = color; }
+            }
+        }
+        presentedPicture[pixel] = bigEndian(0xFF000000u | result);
+    }
+    pictureSlot = (pictureSlot + 1) % 4;
+}
+
+static void switchVideo(MenuItem *item) {
+    for (int mode = 0; mode < 3; mode++) if (item == videoItems[mode]) videoMode = mode;
+    for (int mode = 0; mode < 3; mode++) videoItems[mode]->isChecked = mode == videoMode;
+    saveSetting("VCS", "Video Mode", videoMode == OriginalFrames ? "original" : videoMode == BlendedFrames ? "blend" : "persist");
+    clearPresentation();
+    if (isLoaded) presentPicture();
+    redrawMenu(item->menu); redrawWindow(window);
 }
 
 static int loadCartridge(const char *path) {
@@ -322,15 +359,7 @@ static void advance(void) {
         }
         machine.soundCount = 0;
         if (machine.frames != frame || !running || machine.line >= 524) {
-            // Average two completed frames so multiplexed objects do not blink out.
-            for (size_t pixel = 0; pixel < sizeof previousPicture; pixel++) {
-                uint32_t current = bigEndian(palette[machine.picture[pixel]]);
-                uint32_t previous = bigEndian(palette[previousPicture[pixel]]);
-                uint32_t mixed = ((current & 0x00FEFEFE) >> 1) + ((previous & 0x00FEFEFE) >> 1)
-                    + (current & previous & 0x00010101);
-                presentedPicture[pixel] = bigEndian(0xFF000000u | mixed);
-                previousPicture[pixel] = machine.picture[pixel];
-            }
+            presentPicture();
             changed = 1;
         }
         if (!running) break;
@@ -493,8 +522,17 @@ int main(int count, char **arguments) {
     resetItem = addMenuItem(game, "Reset", 'r', restart);
     screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
     startItem = addMenuItem(game, "Start in Full Screen", 0, switchStart);
-    char setting[8];
+    char setting[16];
     startItem->isChecked = loadSetting("VCS", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
+    Menu *video = addSubmenu(menu, "Video");
+    videoItems[OriginalFrames] = addMenuItem(video, "Original frames", 0, switchVideo);
+    videoItems[BlendedFrames] = addMenuItem(video, "Blend two frames", 0, switchVideo);
+    videoItems[PersistentFrames] = addMenuItem(video, "Anti-flicker (4 frames)", 0, switchVideo);
+    if (loadSetting("VCS", "Video Mode", setting, sizeof setting) > 0) {
+        if (strcmp(setting, "original") == 0) videoMode = OriginalFrames;
+        else if (strcmp(setting, "persist") == 0) videoMode = PersistentFrames;
+    }
+    videoItems[videoMode]->isChecked = 1;
     listItem = addMenuItem(menu, "All Games", 'g', showGames);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open cartridge...", 'o', openCartridge);
