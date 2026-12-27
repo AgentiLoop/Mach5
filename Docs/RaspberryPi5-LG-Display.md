@@ -130,6 +130,56 @@ configuration. No display mode was changed by this diagnostic, and no real
 
 
 
+-based detailed timing selection
+
+Cycle 3 adds `X51/Tools/edidtimings.c`, a standalone capture inspector and
+candidate selector. It is not wired into the kernel or Settings and does not
+change the current output. Build on the Mac with clang, or with X51's Arm64
+compiler; pass a binary EDID file, optionally followed by width and height.
+
+The tool selects the first supported detailed descriptor matching those
+pixels, preserving base-block order rather than using the CTA native flag.
+For the exact capture below, both the host build and the X51-compiled program
+run on the real Pi returned:
+
+| Requested pixels | Selected pixel clock | Horizontal active/front/sync/back | Vertical active/front/sync/back |
+| --- | --- | --- | --- |
+| 3840 × 2160 | 533,250,000 Hz | 3840/48/32/80 | 2160/3/5/54 |
+| 2560 × 1440 | 241,500,000 Hz | 2560/48/32/80 | 1440/3/5/33 |
+
+The file used on the Pi was copied from this recorded capture, **not freshly
+read from DDC**. Running the inspector there tests the compiled program, not
+HDMI output. Temporary program/capture files were removed after the run.
+
+Validation covers the header, supported EDID version, full block count,
+checksums, CTA data/descriptor boundaries, nonnegative porches, and candidate
+capacity. Interlaced, stereo, bordered and non-separate-sync detailed timings
+are skipped. Unknown extension kinds are counted and skipped. The inspector
+is deliberately incomplete: it does not expand VIC-only, established or
+standard timings, and does not validate monitor ranges, link bandwidth,
+colour format or board clock limits. A missing candidate is not proof that
+the monitor lacks that resolution. No monitor-specific timings are compiled
+into the tool.
+
+`Tests/edid-timings.c` passed 31 fixture cases and 50,000 deterministic malformed
+captures with AddressSanitizer, UndefinedBehaviorSanitizer and warnings as
+errors. The tool also built with X51's compiler. Its four detailed descriptors
+match the recorded decoder results, including both 4K rates. Field layouts
+were cross-checked against these pinned primary sources (hardware-format
+facts only, not copied driver implementation):
+
+```text
+https://raw.githubusercontent.com/torvalds/linux/v6.12/include/drm/drm_edid.h
+https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/gpu/drm/drm_edid.c
+```
+
+**Still required:** a live EDID path feeding mode selection, validation of the
+Pi's clock/link/scanout configuration, coordinated output switching and
+rollback, and verification of a real 1440p or 4K signal. This tool supplies
+candidate timing data only; the overall display goal is not reached.
+
+## Capture
+
 ## Captured EDID
 
 ```text
