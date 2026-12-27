@@ -1,5 +1,5 @@
 // How fast a Raspberry Pi 5's processor runs. The firmware starts it at the slowest it has, and leaves it to X51 to ask for more:
-// this asks for the most, and for the least again while the processor is too hot.
+// this asks for the most, and while the processor is hot for as much as keeps it from getting hotter.
 //
 //   cat /dev/speed              megahertz, and the temperature
 //   echo 1500 > /dev/speed      never more than that from now on; `echo auto`: as much as there is
@@ -11,10 +11,12 @@
 #define TAG_CLOCK_LEAST     0x00030007
 #define TAG_CLOCK_SET       0x00038002
 #define PROCESSOR_CLOCK     3u
-#define TOO_HOT             82000u          // thousandths of a degree; from 80000 on the firmware takes some of it away itself
-#define COOL_AGAIN          74000u
+#define TOO_HOT             81000u          // thousandths of a degree; from 80000 on the firmware takes some of it away itself, at 85000 much
+#define COOL_ENOUGH         79000u
+#define SLOWER              200u            // megahertz a second
+#define FASTER              100u
 
-static uint32_t least, most, limit, isHot, isEnding, isRunning;
+static uint32_t least, most, limit, allowed, isEnding, isRunning;     // allowed: by the temperature
 
 static uint32_t clockOf(uint32_t tag) { // 0: the firmware does not say
     uint32_t values[2] = { PROCESSOR_CLOCK, 0 };
@@ -27,8 +29,10 @@ static uint32_t temperature(void) {
 
 static void chooseClock(void) {
     uint32_t now = temperature();
-    if (!now || now >= TOO_HOT) isHot = 1; else if (now <= COOL_AGAIN) isHot = 0;
-    uint32_t wanted = isHot ? least : limit;
+    if (!now) allowed = least;
+    else if (now >= TOO_HOT) allowed = allowed > least + SLOWER ? allowed - SLOWER : least;
+    else if (now <= COOL_ENOUGH) allowed = allowed + FASTER < most ? allowed + FASTER : most;
+    uint32_t wanted = allowed < limit ? allowed : limit;
     if (clockOf(TAG_CLOCK) == wanted) return;
     uint32_t values[3] = { PROCESSOR_CLOCK, wanted * 1000000, 0 };
     askFirmware(TAG_CLOCK_SET, values, 3);
@@ -44,7 +48,7 @@ static int readSpeed(void *context, DeviceRequest *request) {
     static char text[80];
     if (*request->position == 0) {
         uint32_t now = temperature();
-        formatText(text, sizeof text, "%u of %u MHz, %u.%u degrees%s\n", clockOf(TAG_CLOCK), most, now / 1000, now % 1000 / 100, isHot ? ", too hot" : "");
+        formatText(text, sizeof text, "%u of %u MHz, %u.%u degrees%s\n", clockOf(TAG_CLOCK), most, now / 1000, now % 1000 / 100, allowed < most ? ", slower to stay cool" : "");
     }
     return answerText(request, text);
 }
@@ -64,7 +68,7 @@ static const DeviceCalls calls = { .read = readSpeed, .write = writeSpeed };
 int startDriver(void) {
     if (!isBoard("Raspberry Pi 5")) return -X51ErrorNotSupported;
     least = clockOf(TAG_CLOCK_LEAST);
-    most = limit = clockOf(TAG_CLOCK_MOST);
+    most = limit = allowed = clockOf(TAG_CLOCK_MOST);
     if (!least || most < least) return -X51ErrorDevice;
     int status = publishDevice("speed", 0644, &calls, NULL);
     if (status == 0) status = startTask("speed", watchClock, NULL);
