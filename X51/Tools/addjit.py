@@ -130,6 +130,14 @@ def add_hooks(source):
     # The loops around what an array's methods call are not the script's: no error names them.
     text = function_text(source, "build_backtrace")
     source = replace_once(source, text, replace_once(text, "        p = JS_VALUE_GET_OBJ(sf->cur_func);\n        b = NULL;\n", "        p = JS_VALUE_GET_OBJ(sf->cur_func);\n        if (js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode->jit_is_loop)\n            continue;\n        b = NULL;\n", "where an error was"), "where an error was")
+    # Objects kept for the next ones are given back before memory is refused.
+    source = replace_once(source, "\nvoid *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)\n{\n", "\nstatic int jitDropSpares(JSRuntime *rt);\nvoid *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)\n{\n", "memory")
+    for name, wanted in ("js_malloc_rt", "size"), ("js_calloc_rt", "count, size"), ("js_realloc_rt", "ptr, size"):
+        text = function_text(source, name)
+        changed, refusals = re.subn(r"(s->malloc_limit - 1\)+\n\s*)return NULL;", r"\1return jitDropSpares(rt) ? " + name + "(rt, " + wanted + ") : NULL;", text)
+        if refusals != 1:
+            raise DoesNotFit("where memory is refused looks different")
+        source = replace_once(source, text, changed, "memory")
     # What scripts do with text.
     text = function_text(source, "js_regexp_Symbol_replace")
     source = replace_once(source, text, '#include "JitText.h"\n' + replace_once(text, "    if (rp && rp->len == 0 && is_global", "    res = jitReplace(ctx, rx, str, rep, rp, is_global, fullUnicode);\n    if (JS_VALUE_GET_TAG(res) != JS_TAG_UNINITIALIZED)\n        goto done;\n    if (rp && rp->len == 0 && is_global", "replace"), "replace")

@@ -13,11 +13,15 @@ _Static_assert(sizeof(Piece) % 8 == 0, "what comes after it begins at a multiple
 #define PIECE_MOST (1u << 20)
 #define LARGE LISTS
 #define SHARED (LISTS + 1)          // it is a share of its own
+#define GROWING (LISTS + 2)         // it has addresses behind it, too, which are no memory until something is written there: `next` says how many bytes in all
+#define GROWS_TO 16                 // times what it is
+#define MOST_GROWING (64u << 20)    // bytes of addresses for one,
+#define ALL_GROWING (256u << 20)    // and for all: others need addresses, too
 #define SHEET_BYTES (256u << 10)    // that they are cut from
 
 static Piece *pieces[LISTS];
 static char *sheet;
-static size_t sheetLeft, sheetTotal;
+static size_t sheetLeft, sheetTotal, growingTotal;
 // A program has half a gigabyte of addresses for its heap, whatever there is of memory, and what is not a script's needs some of
 // that too. So a page that wants much gets it as shares, of which there may be more, but only so many.
 #define SHARES_FROM (32u << 20)     // when so much has come from the heap
@@ -74,6 +78,7 @@ static void giveMemory(void *context, void *memory) {
     if (!memory) return;
     if (piece->list == LARGE) { free(piece); return; }
     if (piece->list == SHARED) { x51UnmapShare(piece); return; }
+    if (piece->list == GROWING) { growingTotal -= (uintptr_t)piece->next; x51UnmapMemory(piece); return; }
     piece->next = pieces[piece->list];
     pieces[piece->list] = piece;
 }
@@ -90,6 +95,21 @@ static void *resizeMemory(void *context, void *memory, size_t size) {
     if (!size) { giveMemory(NULL, memory); return NULL; }
     size_t old = sizeOfMemory(memory);
     if (size <= old && size >= old / 2) return memory;
+    Piece *piece = (Piece *)memory - 1;
+    if (size > old && size <= 0x40000000) {
+        if (piece->list == GROWING && size <= (uintptr_t)piece->next - sizeof *piece) { piece->size = (uint32_t)size; return memory; }
+        size_t bytes = size < MOST_GROWING / GROWS_TO ? size * GROWS_TO : MOST_GROWING;
+        if (size > PIECE_MOST && size <= MOST_GROWING / 2 && growingTotal + bytes <= ALL_GROWING) { // so the next times nothing has to be moved
+            Piece *grown = x51MapMemory(bytes);
+            if (grown) {
+                growingTotal += bytes;
+                *grown = (Piece){ (Piece *)(uintptr_t)bytes, (uint32_t)size, GROWING };
+                memcpy(grown + 1, memory, old);
+                giveMemory(NULL, memory);
+                return grown + 1;
+            }
+        }
+    }
     // Large things that grow will go on growing.
     void *moved = takeMemory(NULL, size > old && size > 4096 ? size + size / 2 : size);
     if (!moved && size > old) moved = takeMemory(NULL, size);

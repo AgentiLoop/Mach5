@@ -3507,10 +3507,10 @@ static void emitSpares(Translator *t)
     none[2] = emitHole(t);
     emitLoad(t, 16, 0, offsetof(JSObject, u.opaque));
     emitStore(t, 16, 2, offsetof(JitSpare, objects));
-    emit(t, 0x8B000000u | R3(2, 17, 4));
-    emitLoadByte(t, 16, 2, offsetof(JitSpare, counts));
+    emit(t, 0x8B000800u | R3(2, 17, 4));                                    // add x2, x17, x4, lsl #2
+    emitLoadWord(t, 16, 2, offsetof(JitSpare, counts));
     emit(t, 0x51000400u | R3(16, 16, 0));
-    emit(t, 0x39000000u | R3(16, 2, 0) | (uint32_t)offsetof(JitSpare, counts) << 10);
+    emitStoreWord(t, 16, 2, offsetof(JitSpare, counts));
     emitCountWord(t, 0xB8400000u, 3);
     emit(t, 0x11000400u | R3(4, 4, 0));
     emitCountWord(t, 0xB8000000u, 3);
@@ -3545,10 +3545,10 @@ static void emitSpareArrays(Translator *t)
     none[1] = emitHole(t);
     emitLoad(t, 16, 0, offsetof(JSObject, first_weak_ref));
     emitStore(t, 16, 2, offsetof(JitSpare, arrays));
-    emit(t, 0x8B000000u | R3(2, 17, 4));
-    emitLoadByte(t, 16, 2, offsetof(JitSpare, arrayCounts));
+    emit(t, 0x8B000800u | R3(2, 17, 4));                                    // add x2, x17, x4, lsl #2
+    emitLoadWord(t, 16, 2, offsetof(JitSpare, arrayCounts));
     emit(t, 0x51000400u | R3(16, 16, 0));
-    emit(t, 0x39000000u | R3(16, 2, 0) | (uint32_t)offsetof(JitSpare, arrayCounts) << 10);
+    emitStoreWord(t, 16, 2, offsetof(JitSpare, arrayCounts));
     emitStoreWord(t, 4, 0, offsetof(JSObject, u.array.count));
     emitLoad(t, 2, 0, offsetof(JSObject, prop));
     emitStoreTwo(t, 4, Zero, 2, 0);                                         // its length
@@ -3573,7 +3573,7 @@ static void emitSpareArrays(Translator *t)
     emitConstant(t, 0, 0);
     emit(t, 0xD65F03C0u);
 }
-// The object in x1, with the tag x2, is no more. If it is a plain one that holds nothing counted, it is put aside for the next (jitFree) and
+// The object in x1, with the tag x2, is no more. If it is a plain one that holds nothing counted, or one thing that others hold, too, it is put aside for the next (jitFree) and
 // this returns; otherwise it goes on behind this, with x1 and x2 as they were.
 static void emitFreePlain(Translator *t)
 {
@@ -3601,15 +3601,24 @@ static void emitFreePlain(Translator *t)
     emitLoadTwo(t, 3, 16, 1, offsetof(JSObject, shape));                    // and its properties
     emitLoadWord(t, 4, 3, offsetof(JSShape, prop_count));
     emitLoadWord(t, 0, 3, offsetof(JSShape, prop_hash_mask));
+    emit(t, 0x9E670000u | R3(0, Zero, 0));                                  // fmov d0, xzr: what it holds that is counted
     uint32_t hasNone = emitHole(t);
     emit(t, 0x8B204800u | R3(2, 3, 0));                                     // add x2, x3, w0, uxtw #2
     emitAddConstant(t, 2, 2, (uint32_t)offsetof(JSShape, hash_table) + 4);
     uint32_t again = t->count;
     emitLoad(t, 0, 16, 8);
     emitLoadWord(t, 17, 2, 0);
-    OTHER(0xB7F80000u);                                                     // tbnz x0, #63: it is counted
     emit(t, 0x530E7C00u | R3(17, 17, 0) | 16u << 16);                       // lsr w17, w17, #30
     OTHER(BRANCH_NOT_ZERO(17));
+    uint32_t isPlainOne = emitHole(t);                                      // tbz x0, #63
+    emit(t, 0x9E660000u | R3(0, 0, 0));                                     // fmov x0, d0
+    OTHER(0xB5000000u);                                                     // the second one
+    emitLoad(t, 0, 16, 0);
+    emit(t, 0xB8400000u | R3(17, 0, 0) | ((uint32_t)COUNT_OFFSET & 511) << 12);
+    emitCompareWord(t, 17, 1);
+    OTHER(BRANCH_IF(LessOrEqual));                                          // it would go, too
+    emit(t, 0x9E670000u | R3(0, 0, 0));                                     // fmov d0, x0
+    fillHere(t, isPlainOne, 0xB6F80000u);
     emitAddConstant(t, 16, 16, sizeof(JSProperty));
     emitAddConstant(t, 2, 2, sizeof(JSShapeProperty));
     emit(t, 0x71000400u | R3(4, 4, 0));
@@ -3620,9 +3629,9 @@ static void emitFreePlain(Translator *t)
     emitLoadWord(t, 0, 3, offsetof(JSShape, prop_size));
     emitCompareWord(t, 0, SPARE_SIZES);
     OTHER(BRANCH_IF(CarrySet));
-    emit(t, 0x8B000000u | R3(2, 17, 0));
-    emitLoadByte(t, 16, 2, offsetof(JitSpare, counts));
-    emitCompareWord(t, 16, MOST_SPARE);
+    emit(t, 0x8B000800u | R3(2, 17, 0));
+    emitLoadWord(t, 16, 2, offsetof(JitSpare, counts));
+    emit(t, 0x7140001Fu | 16 << 5 | (uint32_t)(MOST_SPARE >> 12) << 10);     // cmp w16, #..., lsl #12
     OTHER(BRANCH_IF(CarrySet));
     emitCountWord(t, 0xB8400000u, 3);
     emitCompareWord(t, 4, 1);
@@ -3630,7 +3639,7 @@ static void emitFreePlain(Translator *t)
     emit(t, 0x51000400u | R3(4, 4, 0));
     emitCountWord(t, 0xB8000000u, 3);
     emit(t, 0x11000400u | R3(16, 16, 0));
-    emit(t, 0x39000000u | R3(16, 2, 0) | (uint32_t)offsetof(JitSpare, counts) << 10);
+    emitStoreWord(t, 16, 2, offsetof(JitSpare, counts));
     emit(t, 0x8B000C00u | R3(2, 17, 0));
     emitLoadTwo(t, 3, 4, 1, 0);                                             // out of the list of all objects
     emitStore(t, 4, 3, offsetof(struct list_head, next));
@@ -3641,8 +3650,14 @@ static void emitFreePlain(Translator *t)
     emitLoad(t, 0, 2, offsetof(JitSpare, objects));
     emitStore(t, 0, 1, offsetof(JSObject, u.opaque));
     emitStore(t, 1, 2, offsetof(JitSpare, objects));
+    emit(t, 0x9E660000u | R3(0, 0, 0));
+    uint32_t heldNone = emitHole(t);
+    emitCountWord(t, 0xB8400000u, 0);
+    emit(t, 0x51000400u | R3(4, 4, 0));
+    emitCountWord(t, 0xB8000000u, 0);
+    fillHere(t, heldNone, 0xB4000000u);
     emit(t, 0xD65F03C0u);
-    // A small array (jitFreeArray).
+    // A small array.
     fillHere(t, isArray, BRANCH_IF(Equal));
     emitAddConstant(t, 3, Runtime, (uint32_t)phase);
     emitLoadByte(t, 0, 3, 0);
@@ -3658,9 +3673,9 @@ static void emitFreePlain(Translator *t)
     OTHER(BRANCH_IF(CarrySet));
     emitLoad(t, 17, Runtime, offsetof(JSRuntime, jit_spare));
     OTHER(0xB4000000u | 17);
-    emit(t, 0x8B000000u | R3(2, 17, 0));
-    emitLoadByte(t, 16, 2, offsetof(JitSpare, arrayCounts));
-    emitCompareWord(t, 16, MOST_SPARE);
+    emit(t, 0x8B000800u | R3(2, 17, 0));
+    emitLoadWord(t, 16, 2, offsetof(JitSpare, arrayCounts));
+    emit(t, 0x7140001Fu | 16 << 5 | (uint32_t)(MOST_SPARE >> 12) << 10);     // cmp w16, #..., lsl #12
     OTHER(BRANCH_IF(CarrySet));
     emitLoadWord(t, 4, 1, offsetof(JSObject, u.array.count));
     emitLoad(t, 16, 1, offsetof(JSObject, u.array.u.values));
@@ -3674,9 +3689,9 @@ static void emitFreePlain(Translator *t)
     emitCountWord(t, 0xB8400000u, 3);                                       // the context has it, too
     emit(t, 0x51000400u | R3(4, 4, 0));
     emitCountWord(t, 0xB8000000u, 3);
-    emitLoadByte(t, 16, 2, offsetof(JitSpare, arrayCounts));
+    emitLoadWord(t, 16, 2, offsetof(JitSpare, arrayCounts));
     emit(t, 0x11000400u | R3(16, 16, 0));
-    emit(t, 0x39000000u | R3(16, 2, 0) | (uint32_t)offsetof(JitSpare, arrayCounts) << 10);
+    emitStoreWord(t, 16, 2, offsetof(JitSpare, arrayCounts));
     emitLoadWord(t, 0, 1, offsetof(JSObject, u.array.u1.size));
     emit(t, 0x8B000C00u | R3(2, 17, 0));
     emitLoadTwo(t, 3, 4, 1, 0);

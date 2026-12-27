@@ -26,6 +26,7 @@ int main(int count, char **arguments) {
     length = fread(text, 1, length, file);
     text[length] = 0;
     JSRuntime *runtime = JS_NewRuntime();
+    if (getenv("MEGABYTES")) JS_SetMemoryLimit(runtime, (size_t)atoi(getenv("MEGABYTES")) << 20);      // as a page has it
     JSContext *context = JS_NewContext(runtime), *next;
     JSValue global = JS_GetGlobalObject(context), console = JS_NewObject(context);
     JS_SetPropertyStr(context, console, "log", JS_NewCFunction(context, show, "log", 1));

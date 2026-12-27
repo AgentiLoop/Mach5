@@ -21,13 +21,16 @@ if [[ $1 == speed ]]; then
              END { print "              plain     JIT"; for (i = 1; i <= count; i++) printf "%-10s %7.1f %7.1f  %5.2f times as fast\n", order[i], least["plain", order[i]], least["jit", order[i]], least["plain", order[i]] / least["jit", order[i]] }'
     exit
 fi
-make_one jit $build/quickjs.c -O1 -g -fsanitize=address -DJIT_HOT=2 -DJIT_SHORT=0
+make_one jit $build/quickjs.c -O1 -g -fsanitize=address -DJIT_HOT=2 -DJIT_SHORT=0 &
+make_one reusing $build/quickjs.c -O1 -DJIT_HOT=2 -DJIT_SHORT=0        # memory checked, it does not use objects again
 wait
 export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
 $build/plain Tests/Jit/each.js | grep -v "^left:" > Tests/Jit/each.expected        # for what runs it in X51 (WebEngineTests)
 cmp <($build/plain Tests/Jit/each.js) <($build/jit Tests/Jit/each.js) && echo "every instruction with every kind of value: the same"
 cmp <($build/plain Tests/Jit/clock.js) <($build/jit Tests/Jit/clock.js) && echo "functions with none below them: the same"
 cmp <($build/plain Tests/Jit/accessors.js) <($build/jit Tests/Jit/accessors.js) && echo "getters, setters, conditions, arrays that grow, split and join: the same"
+for script in each accessors clock; do cmp <($build/plain Tests/Jit/$script.js | grep -v "^left:") <($build/reusing Tests/Jit/$script.js | grep -v "^left:"); done && echo "with objects used again: the same"
+cmp <(MEGABYTES=48 $build/plain Tests/Jit/limit.js) <(MEGABYTES=48 $build/reusing Tests/Jit/limit.js) && echo "with little memory: the same"
 number=${1:-2000} first=$((RANDOM * 100000)) failed=0 pids=()
 for worker in 0 1 2 3 4 5; do
     python3 Tests/Jit/fuzz.py $build $((first + worker * 10000)) $((number / 6 + 1)) &

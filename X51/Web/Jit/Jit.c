@@ -70,6 +70,7 @@ static void jitForget(JSRuntime *rt, JSFunctionBytecode *b) {}
 static void jitObjectChanges(JSRuntime *rt, JSObject *p) {}
 static void jitForgetShape(JSRuntime *rt, JSShape *sh) {}
 static void jitDropKept(JSRuntime *rt) {}
+static int jitDropSpares(JSRuntime *rt) { return 0; }
 static int64_t jitEvery(JSContext *ctx, JSValueConst list, JSValueConst function, JSValueConst this_arg, int64_t at, int64_t length, int special, JSValueConst made, int64_t *madeCount) { return at; }
 static int64_t jitReduce(JSContext *ctx, JSValueConst list, JSValueConst function, int64_t at, int64_t length, JSValue *sum) { return at; }
 static JSValue jitCharacter(JSContext *ctx, int character) { return js_new_string_char(ctx, (uint16_t)character); }
@@ -464,12 +465,13 @@ static int jitLearnAccessor(JitFrame *frame, JSObject *object, const uint8_t *pc
 #if __has_feature(address_sanitizer)
 #define MOST_SPARE 0            // it is to see who uses what is no more
 #else
-#define MOST_SPARE 64
+#define MOST_SPARE (256 << 12)   // a multiple of 4096: the memory of those beyond it would not go back to X51 either
 #endif
 #endif
 #define SPARE_SIZES 9
+#define MOST_AT_ONCE 64         // new plain objects: 2, 4, 8 and so on, the more are wanted
 // Plain objects that are no more, with room for so many properties: the next ones begin in their place. And strings of one character.
-typedef struct JitSpare { JSObject *objects[SPARE_SIZES], *arrays[SPARE_SIZES]; uint8_t counts[SPARE_SIZES], arrayCounts[SPARE_SIZES]; } JitSpare;      // arrays: with room for so many elements, one after the other by first_weak_ref
+typedef struct JitSpare { JSObject *objects[SPARE_SIZES], *arrays[SPARE_SIZES]; uint32_t counts[SPARE_SIZES], arrayCounts[SPARE_SIZES], made[SPARE_SIZES]; } JitSpare;      // arrays: with room for so many elements, one after the other by first_weak_ref
 static JitSpare *jitSpare(JSRuntime *rt) { if (!rt->jit_spare) rt->jit_spare = js_mallocz_rt(rt, sizeof *rt->jit_spare); return rt->jit_spare; }
 static void jitDropLoops(JSRuntime *rt)
 {
@@ -486,6 +488,19 @@ static void jitDropLoops(JSRuntime *rt)
     }
     if (isEmpty) { rt->jit_loops = NULL; js_free_rt(rt, loops); }
 }
+// Whether there were any.
+static int jitDropSpares(JSRuntime *rt)
+{
+    JitSpare *spare = rt->jit_spare;
+    int any = 0;
+    for (int size = 0; spare && size < SPARE_SIZES; size++) {
+        JSObject *one;
+        while ((one = spare->objects[size])) { spare->objects[size] = one->u.opaque; js_free_rt(rt, one->prop); js_free_rt(rt, one); any = 1; }
+        while ((one = spare->arrays[size])) { spare->arrays[size] = (JSObject *)one->first_weak_ref; js_free_rt(rt, one->u.array.u.values); js_free_rt(rt, one->prop); js_free_rt(rt, one); any = 1; }
+        spare->counts[size] = spare->arrayCounts[size] = 0;
+    }
+    return any;
+}
 static void jitDropKept(JSRuntime *rt)
 {
     JSObject *p = rt->jit_iterator;
@@ -493,13 +508,9 @@ static void jitDropKept(JSRuntime *rt)
     rt->jit_iterator = NULL;
     rt->jit_held = NULL;
     rt->jit_drops++;
-    JitSpare *spare = rt->jit_spare;
+    jitDropSpares(rt);
+    js_free_rt(rt, rt->jit_spare);
     rt->jit_spare = NULL;
-    if (spare) {
-        for (int size = 0; size < SPARE_SIZES; size++) while (spare->objects[size]) { JSObject *one = spare->objects[size]; spare->objects[size] = one->u.opaque; js_free_rt(rt, one->prop); js_free_rt(rt, one); }
-        for (int size = 0; size < SPARE_SIZES; size++) while (spare->arrays[size]) { JSObject *one = spare->arrays[size]; spare->arrays[size] = (JSObject *)one->first_weak_ref; js_free_rt(rt, one->u.array.u.values); js_free_rt(rt, one->prop); js_free_rt(rt, one); }
-        js_free_rt(rt, spare);
-    }
     jitDropLoops(rt);
     JSString **characters = rt->jit_goes_on ? NULL : rt->jit_characters;        // they hold nothing, so they go only when somebody counts
     if (characters) {
@@ -528,9 +539,39 @@ static void jitHoldShape(JSRuntime *rt, JSShape *shape)
     if (before) js_free_shape(rt, before);
 }
 // A plain object without properties yet, though it may have a shape that says otherwise. The shape is its own then.
+// Several at once, so that most new objects are made by machine code. If there is no memory, the usual way says so.
+static no_inline void jitMakeSpares(JSRuntime *rt, int size)
+{
+    if (!MOST_SPARE || !jitSpare(rt)) return;
+    uint32_t count = rt->jit_spare->made[size] * 2;
+    count = count < 2 ? 2 : count > MOST_AT_ONCE ? MOST_AT_ONCE : count;
+    js_trigger_gc(rt, (sizeof(JSObject) + sizeof(JSProperty) * (size_t)size) * count);      // may end those there are
+    JitSpare *spare = jitSpare(rt);
+    if (!spare) return;
+    spare->made[size] = count;
+    JSObject *first = NULL, **link = &first;
+    uint32_t made = 0;
+    for (; made < count; made++) {
+        JSObject *p = js_malloc_rt(rt, sizeof *p);
+        JSProperty *properties = p ? js_malloc_rt(rt, sizeof *properties * (size_t)size) : NULL;
+        if (!properties) { js_free_rt(rt, p); break; }
+        memset(p, 0, sizeof *p);
+        p->extensible = 1;
+        JS_GC_MARK(&p->header) = 0;     // machine code leaves both as they are
+        JS_GC_TYPE(&p->header) = JS_GC_OBJ_TYPE_JS_OBJECT;
+        p->free_mark = 1;
+        p->prop = properties;
+        *link = p;                      // in the order of their addresses
+        link = (JSObject **)&p->u.opaque;
+    }
+    spare->counts[size] += made;        // those there were may have gone for these
+    *link = spare->objects[size];
+    spare->objects[size] = first;
+}
 static JSValue jitNewPlain(JSContext *ctx, JSShape *shape)
 {
     JSRuntime *rt = ctx->rt;
+    if (shape->prop_size < SPARE_SIZES && (!rt->jit_spare || !rt->jit_spare->objects[shape->prop_size])) jitMakeSpares(rt, shape->prop_size);
     JitSpare *spare = rt->jit_spare;
     if (!spare || shape->prop_size >= SPARE_SIZES || !spare->objects[shape->prop_size]) return JS_NewObjectFromShape(ctx, shape, JS_CLASS_OBJECT, NULL);
     JSObject *p = spare->objects[shape->prop_size];
@@ -1027,26 +1068,6 @@ static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitS
     return status ? status : JS_VALUE_GET_TAG(sp[0]) < 0 ? JIT_NEW : 0;
 }
 
-// A small array is kept for the next one of that size.
-static int jitFreeArray(JSRuntime *rt, JSObject *p)
-{
-    uint32_t size = p->u.array.u1.size, count = p->u.array.count;
-    JitSpare *spare = !MOST_SPARE || size >= SPARE_SIZES || !p->fast_array || rt->gc_phase != JS_GC_PHASE_NONE || p->first_weak_ref || p->shape->prop_count != 1 || JS_VALUE_HAS_REF_COUNT(p->prop[0].u.value) || p->is_prototype || !p->extensible || p->tmp_mark ? NULL : jitSpare(rt);
-    if (!spare || spare->arrayCounts[size] >= MOST_SPARE) return 0;
-    JSValue held[SPARE_SIZES];
-    if (count) memcpy(held, p->u.array.u.values, count * sizeof *held);
-    js_free_shape(rt, p->shape);
-    remove_gc_object(&p->header);
-    p->shape = NULL;
-    p->free_mark = 1;
-    p->class_id = 0;
-    p->u.array.count = 0;
-    p->first_weak_ref = (JSWeakRefRecord *)spare->arrays[size];
-    spare->arrays[size] = p;
-    spare->arrayCounts[size]++;
-    while (count) JS_FreeValueRT(rt, held[--count]);
-    return 1;
-}
 
 static JSObject *jitTakeArray(JSContext *ctx, uint32_t count)
 {
@@ -1268,38 +1289,71 @@ static no_inline int jitPutElement(JitFrame *frame, JSValue *sp, uint8_t *pc, in
     return jitCases[opcode](frame, sp, pc, opcode);
 }
 
-// The last reference is gone, mostly to a plain object: as js_free_value_rt and free_object do it.
-static void jitFree(JSRuntime *rt, JSValue value)
+// Is it a plain object, or an Array as they are made, whose end is only to give back what it holds?
+static inline int jitEndsPlainly(const JSRuntime *rt, const JSObject *p)
+{
+    if (rt->gc_phase != JS_GC_PHASE_NONE || p->first_weak_ref) return 0;
+    const JSShape *shape = p->shape;
+    if (p->class_id == JS_CLASS_ARRAY) return p->fast_array && shape->prop_count == 1 && !JS_VALUE_HAS_REF_COUNT(p->prop[0].u.value);
+    if (p->class_id != JS_CLASS_OBJECT || shape->prop_count > 16 || rt->class_array[JS_CLASS_OBJECT].finalizer) return 0;
+    const JSShapeProperty *properties = get_shape_prop(shape);
+    int flags = 0;
+    for (int index = 0; index < shape->prop_count; index++) flags |= properties[index].flags;
+    return !(flags & JS_PROP_TMASK);
+}
+// The last reference to it is gone. Such an object waits for its turn, one after the other by the list it was in: so a long
+// chain needs no stack.
+static inline void jitEnd(JSRuntime *rt, JSValue value, JSObject **waiting)
 {
     JSObject *p = JS_VALUE_GET_OBJ(value);
-    if (JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && jitFreeArray(rt, p)) return;
-    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || rt->gc_phase != JS_GC_PHASE_NONE || p->first_weak_ref || rt->class_array[JS_CLASS_OBJECT].finalizer) { js_free_value_rt(rt, value); return; }
-    JSShape *shape = p->shape;
-    const JSShapeProperty *properties = get_shape_prop(shape);
-    int count = shape->prop_count, flags = 0;
-    if (count > 16) { js_free_value_rt(rt, value); return; }
-    for (int index = 0; index < count; index++) flags |= properties[index].flags;
-    if (flags & JS_PROP_TMASK) { js_free_value_rt(rt, value); return; }
-    JSProperty *values = p->prop;
-    JSValue held[16];
-    int heldCount = 0;
-    for (int index = 0; index < count; index++) if (JS_VALUE_HAS_REF_COUNT(values[index].u.value)) held[heldCount++] = values[index].u.value;
-    int size = shape->prop_size;
-    js_free_shape(rt, shape);
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || !jitEndsPlainly(rt, p)) { js_free_value_rt(rt, value); return; }
     remove_gc_object(&p->header);
-    JitSpare *spare = !MOST_SPARE || size >= SPARE_SIZES || p->is_prototype || p->is_exotic || !p->extensible || p->tmp_mark || p->is_HTMLDDA || p->is_constructor || p->is_uncatchable_error ? NULL : jitSpare(rt);
-    if (spare && spare->counts[size] < MOST_SPARE) {
+    p->header.link.next = (struct list_head *)*waiting;
+    *waiting = p;
+}
+static inline void jitRelease(JSRuntime *rt, JSValue value, JSObject **waiting)
+{
+    if (JS_VALUE_HAS_REF_COUNT(value) && JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(value)) <= 0) jitEnd(rt, value, waiting);
+}
+static void jitFree(JSRuntime *rt, JSValue value)
+{
+    JSObject *waiting = NULL;
+    jitEnd(rt, value, &waiting);
+    while (waiting) {
+        JSObject *p = waiting;
+        JSProperty *properties = p->prop;
+        int isArray = p->class_id == JS_CLASS_ARRAY, size = isArray ? (int)p->u.array.u1.size : p->shape->prop_size;
+        waiting = (JSObject *)p->header.link.next;
+        if (isArray) {
+            const JSValue *values = p->u.array.u.values;
+            uint32_t count = p->u.array.count;
+            for (uint32_t index = 0; index < count; index++) {
+                if (index + 8 < count && JS_VALUE_HAS_REF_COUNT(values[index + 8])) __builtin_prefetch((char *)JS_VALUE_GET_PTR(values[index + 8]) + offsetof(JSObject, shape), 1);
+                jitRelease(rt, values[index], &waiting);
+            }
+        } else for (int index = 0; index < p->shape->prop_count; index++) jitRelease(rt, properties[index].u.value, &waiting);
+        js_free_shape(rt, p->shape);
+        JitSpare *spare = !MOST_SPARE || size < 0 || size >= SPARE_SIZES || p->is_prototype || (!isArray && p->is_exotic) || !p->extensible || p->tmp_mark || p->is_HTMLDDA || p->is_constructor || p->is_uncatchable_error ? NULL : jitSpare(rt);
+        if (!spare || (isArray ? spare->arrayCounts : spare->counts)[size] >= MOST_SPARE) {
+            if (isArray) js_free_rt(rt, p->u.array.u.values);
+            js_free_rt(rt, properties);
+            js_free_rt(rt, p);
+            continue;
+        }
         p->free_mark = 1;
         p->class_id = 0;
         p->shape = NULL;
-        p->u.opaque = spare->objects[size];
-        spare->objects[size] = p;
-        spare->counts[size]++;
-    } else {
-        js_free_rt(rt, values);
-        js_free_rt(rt, p);
+        if (isArray) {
+            p->u.array.count = 0;
+            p->first_weak_ref = (JSWeakRefRecord *)spare->arrays[size];
+            spare->arrays[size] = p;
+            spare->arrayCounts[size]++;
+        } else {
+            p->u.opaque = spare->objects[size];
+            spare->objects[size] = p;
+            spare->counts[size]++;
+        }
     }
-    while (heldCount) JS_FreeValueRT(rt, held[--heldCount]);
 }
 
 #if !JIT_KNOWS_CALLS
