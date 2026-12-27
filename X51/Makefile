@@ -166,6 +166,13 @@ $(BUILD)/Programs/agent.o: PROGRAM_FLAGS += -IAgent
 $(BUILD)/Programs/agent.o: $(wildcard Agent/*.h)
 $(BUILD)/Programs/agent: $(BUILD)/Programs/agent.o $(AGENT_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+# VCS is an original Atari 2600 implementation, separate from the arcade boards.
+$(BUILD)/VCS/VCS.o: VCS/VCS.c VCS/VCS.h $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Apps/VCS.o: VCS/VCS.h
+$(BUILD)/Apps/VCS: $(BUILD)/Apps/VCS.o $(BUILD)/VCS/VCS.o $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 # Arcade has its boards in a folder of its own.
 ARCADE_OBJECTS := $(patsubst Arcade/%.c,$(BUILD)/Arcade/%.o,$(wildcard Arcade/*.c))
 $(BUILD)/Arcade/%.o: Arcade/%.c $(wildcard Arcade/*.h) $(HEADERS)
