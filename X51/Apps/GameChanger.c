@@ -23,7 +23,8 @@ static Layout layout;
 static int section, selected, pointerMode, hovered = -1, letterbox, grid;
 static int gridSelected = -1, gridScroll;
 static int oldSection, oldPage, slideDirection, fading, pendingSection;
-static uint32_t transitionTime, lastMovement, lastClick;
+static uint32_t transitionTime, lastMovement, lastClick, startupTime;
+static double startupDelay[4], startupHeight[4];
 static int pointerX = -1, dragX, dragging, motion;
 static int confirmsPower;
 static char notice[256];
@@ -193,6 +194,15 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         int number = items->first + whichPage * 4 + index;
         Rectangle card = layout.cards[index], icon = layout.icons[index];
         card.x += offset; icon.x += offset;
+        double elapsed = (milliseconds() - startupTime) / 1000.0 - startupDelay[index];
+        int bounce = 0;
+        if (elapsed >= 0 && elapsed < 4) {
+            // The original startup spring: response 1.75 seconds, damping fraction 0.5.
+            double frequency = 2 * M_PI / 1.75, damped = frequency * sqrt(0.75);
+            bounce = rounded(-startupHeight[index] * layout.scale * exp(-frequency * 0.5 * elapsed)
+                * (cos(damped * elapsed) + frequency * 0.5 / damped * sin(damped * elapsed)));
+        }
+        card.y += bounce; icon.y += bounce;
         int chosen = highlight && (pointerMode ? hovered == index : selected % 4 == index);
         uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
         if (chosen) drawGradient(target, card.x, card.y, card.width, card.width, highlightColor, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
@@ -203,7 +213,7 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
             double scale = layout.sizing->label / 54 * layout.scale;
             int width = rounded(label->width * scale), height = rounded(label->height * scale);
             if (width > card.width + rounded(layout.sizing->gap * layout.scale)) { double fit = (card.width + layout.sizing->gap * layout.scale) / width; width = rounded(width * fit); height = rounded(height * fit); }
-            stretch(label, target, (Rectangle){card.x + (card.width - width) / 2, layout.labelY, width, height}, rounded(opacity * (chosen ? 0.85 : 0.8)), 0);
+            stretch(label, target, (Rectangle){card.x + (card.width - width) / 2, layout.labelY + bounce, width, height}, rounded(opacity * (chosen ? 0.85 : 0.8)), 0);
         }
     }
 }
@@ -308,7 +318,12 @@ static void draw(Window *shown) {
         drawText(&textFont, target, v.x + 32, y + 15, fittedText(&textFont, notice, width - 24), COLOR_INK);
     }
     clearClip();
-    shown->isAnimating = fading || slideDirection;
+    uint32_t startupElapsed = milliseconds() - startupTime;
+    if (startupElapsed < 500) {
+        uint32_t black = (uint32_t)rounded(255 * (1 - startupElapsed / 500.0)) << 24;
+        drawGradient(target, 0, 0, shown->width, shown->height, black, black);
+    }
+    shown->isAnimating = fading || slideDirection || startupElapsed < 4200;
 }
 static void say(const char *message) { strlcpy(notice, message, sizeof notice); redrawWindow(window); }
 static void changeSection(int next) {
@@ -463,6 +478,12 @@ int main(int count, char **arguments) {
     letterboxItem->isChecked = letterbox;
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
     tellServer(WindowPointerVisibility, "hidden");
+    startupTime = milliseconds();
+    srand(startupTime);
+    for (int index = 0; index < 4; index++) {
+        startupDelay[index] = 0.1 + (rand() % 101) / 1000.0;
+        startupHeight[index] = 25 + rand() % 51;
+    }
     watchDisplay(displayChanged); repeatEvery(1000, tick);
     runApplication();
     return 0;
