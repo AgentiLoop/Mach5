@@ -122,7 +122,8 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer(), before = try window("Terminal", computer)
         func clickFill() throws {
             let window = try window("Terminal", computer)
-            try computer.click(x: window.x + 40, y: window.y + 16)
+            computer.input.movePointer(x: window.x + 40, y: window.y + 16)
+            for isDown in [true, false] { computer.input.button(0, down: isDown, modifiers: 4); try computer.run(Mach5Computer.coreFrequency / 50) }
             try computer.run(Mach5Computer.coreFrequency)
         }
         try clickFill()
@@ -136,6 +137,26 @@ final class ScreenTests: DesktopTestCase {
         let clock = try window("Clock", computer)
         try clickFill()
         XCTAssertEqual(try window("Clock", computer), clock)
+    }
+
+    func testGreenButtonsEnterFullScreenAndEscapeRestoresTheWindow() throws {
+        let computer = try startedComputer()
+        for title in ["Terminal", "Terminal"] {
+            let before = try window(title, computer)
+            try click((before.x + 40, before.y + 16), computer)
+            let whole = try window(title, computer)
+            XCTAssertEqual([whole.x, whole.y, whole.width, whole.height], [0, 0, 1280, 800])
+            let shown = picture(computer)
+            let paper = Array(shown[(400 * 1280 + 1200) * 4 ..< (400 * 1280 + 1200) * 4 + 4])
+            for pixel in [0, 1279, 799 * 1280, 800 * 1280 - 1, 745 * 1280 + 640] {
+                XCTAssertEqual(Array(shown[pixel * 4 ..< pixel * 4 + 4]), paper, "a title, menu, dock or corner covers full screen")
+            }
+            try computer.typeOnKeyboard("echo whole > fullscreen-test\n")
+            try computer.run(Mach5Computer.coreFrequency / 5)
+            XCTAssertTrue(try output(of: "cat /Home/fullscreen-test", computer).contains("whole\n"))
+            try press(0x29, computer)
+            XCTAssertEqual(try window(title, computer), before)
+        }
     }
 
     func testWindowsSnapTogetherMoveTogetherAndPart() throws {

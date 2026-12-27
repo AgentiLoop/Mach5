@@ -59,6 +59,7 @@ typedef struct DeskWindow {
     int hasFrameBefore;             // where it was before a size of the display was tried,
     Rectangle frameBefore, frameAfter;  // and where that put it
     Rectangle unfilled;             // where it was before it filled the screen; empty: it is not known
+    Rectangle beforeWhole;          // before server-managed full screen; empty: the program manages it
     int hasAim, aimX, aimY;         // where it goes once it has the size it was asked for
     int watchesSight;
     struct WindowMessage sightTold;     // the last WindowSight
@@ -1173,6 +1174,36 @@ static void toggleFill(DeskWindow *window) {
     clearTitles();
 }
 
+// Ordinary windows use the same whole-screen layer as programs that manage it themselves.
+static void toggleWhole(DeskWindow *window) {
+    Rectangle aim = { 0, 0, glass.width, glass.height };
+    damageWindow(window);
+    if (isWhole(window)) {
+        aim = window->beforeWhole;
+        window->beforeWhole = (Rectangle){ 0, 0, 0, 0 };
+        window->style &= ~WindowStyleWhole;
+    } else {
+        if (window->isShaded) toggleShade(window);
+        window->beforeWhole = frameOf(window);
+        window->style |= WindowStyleWhole;
+    }
+    window->lagX = window->lagY = window->lagHeight = 0;
+    window->keepsRight = 0;
+    unlinkWindow(window);
+    int status = adoptContents(window, window->contents.share, window->contents.width, window->contents.height | window->contents.scale << 16);
+    if (status < 0) { endClient(window->client); return; }
+    window->wantedWidth = aim.width;
+    window->wantedHeight = aim.height - titleHeight(window);
+    window->askedWidth = window->askedHeight = -1;
+    window->hasAim = 1;
+    window->aimX = aim.x;
+    window->aimY = aim.y;
+    askForSize(window);
+    reachAim(window);
+    bringForward(window);
+    clearTitles();
+}
+
 // Notes a press on the title; whether it is the second of a double click.
 static int completesDoubleClick(const DeskWindow *window) {
     uint32_t now = x51Milliseconds();
@@ -1303,7 +1334,7 @@ static void pressButton(uint32_t button) {
         else if (button == 0 && completesDoubleClick(window)) toggleShade(window);
         else if (window->style & WindowStyleAttached) beginDrag(window, 0);     // torn off once it has moved a little
         else beginDrag(window, button != 0 || (isMenu(window) && !isMainMenu(window))); // the other button takes the window out of its group
-    } else if (button == 0 && window->style & WindowStyleResizable && (fromLeft < GRIP_SIZE || fromRight <= GRIP_SIZE) && fromBottom <= GRIP_SIZE) {
+    } else if (button == 0 && !isBare(window) && window->style & WindowStyleResizable && (fromLeft < GRIP_SIZE || fromRight <= GRIP_SIZE) && fromBottom <= GRIP_SIZE) {
         action = ActionResize;
         actedOn = window;
         window->keepsRight = fromRight > GRIP_SIZE;
@@ -1345,7 +1376,9 @@ static void releaseButton(uint32_t button, uint32_t modifiers) {
     } else if (finished == ActionFill) {
         drawTitle(window);
         if (isInside(window, pointerX, pointerY) && isOver(FILL_CENTER, window)) {
-            if (window->style & WindowStyleFillsItself && !(modifiers & X51_MODIFIER_OPTION)) sendTo(window, (struct WindowMessage){ .kind = WindowFillWanted }); else toggleFill(window);
+            if (modifiers & X51_MODIFIER_OPTION) toggleFill(window);
+            else if (window->style & WindowStyleFillsItself) sendTo(window, (struct WindowMessage){ .kind = WindowFillWanted });
+            else toggleWhole(window);
         }
     } else if (finished == ActionMinimize) {
         drawTitle(window);
@@ -1360,7 +1393,11 @@ static void releaseButton(uint32_t button, uint32_t modifiers) {
 
 static void handleInput(const struct X51InputEvent *event) {
     switch (event->kind) {
-    case X51InputKeyDown: noteUse(focused); sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value }); break;
+    case X51InputKeyDown:
+        noteUse(focused);
+        if (event->code == 0x29 && focused && !isEmpty(focused->beforeWhole)) toggleWhole(focused);
+        else sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value });
+        break;
     case X51InputKeyUp: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code }); break;
     case X51InputPointerMoved: movePointer(event->value); break;
     case X51InputButtonDown: movePointer(event->value); pressButton(event->code & 255); break;
@@ -1957,6 +1994,11 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
     int isArranged[WINDOW_LIMIT] = { 0 };
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
+        if (!isEmpty(window->beforeWhole)) {
+            window->wantedWidth = glass.width;
+            window->wantedHeight = glass.height;
+            askForSize(window);
+        }
         if (isPanel(window)) window->y += glass.height - heightBefore;  // it hangs on the bottom edge
         if (isArranged[index] || isBare(window) || window->phase == PhaseClosing) continue;
         Rectangle bounds = { 0, 0, 0, 0 };
