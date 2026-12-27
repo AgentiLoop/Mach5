@@ -1,6 +1,7 @@
 // USB mice, and other things that move the pointer. Where in its reports a mouse says what, it
-// tells in a description, which is read here as far as that goes.
-#include "Usb.h"
+// tells in a description, which is read here as far as that goes. Apple's trackpads have no wheel:
+// they are told to say where the fingers are, and what those mean is worked out here.
+#include "UsbController.h"
 
 #define PAGE_DESKTOP 0x01u
 #define PAGE_BUTTONS 0x09u
@@ -14,11 +15,32 @@
 #define DESCRIPTION_LIMIT 1024u
 #define BUTTON_LIMIT 8u
 #define LINES_PER_NOTCH 3
+#define MAKER_APPLE 0x05ACu
+#define TRACKPAD_LIGHTNING 0x0265u  // the Magic Trackpad 2, and the one with USB-C
+#define TRACKPAD_USB_C 0x0324u
+#define FINGERS_REPORT 2u           // the number of their only report, and of the setting that has the fingers in it
+#define FINGERS_START 12u           // bytes; as a mouse they send 8
+#define FINGER_BYTES 9u
+#define FINGER_LIMIT 5u             // as many as fit into one packet
+#define SLOWEST 32                  // points in 256 steps of the trackpad, of which a millimeter has 48
+#define FASTEST 96
+#define POINTS_PER_LINE 16
+#define REST_AFTER_SCROLLING 100u   // milliseconds: fingers do not leave together
 #define SIZE_WITHOUT_DISPLAY_X 1280
 #define SIZE_WITHOUT_DISPLAY_Y 800
 
 typedef struct { uint32_t bit, bitCount; int32_t smallest, largest; uint8_t report, isRelative; } Field;    // bitCount 0: there is none
-typedef struct { Field x, y, wheel, buttons; int hasReportNumbers; uint32_t pressed; } Mouse;
+typedef struct { int number, x, y; } Finger;
+typedef struct {
+    Field x, y, wheel, buttons;
+    int hasReportNumbers;
+    uint32_t pressed;
+    // Of a trackpad that tells its fingers:
+    int hasFingers, isContinued;        // the next packet is the rest of a long report
+    Finger fingers[FINGER_LIMIT];
+    uint32_t fingerCount, scrollTime;
+    int restX, restY, restPoints, restLines;    // less than a point (in 256ths), and than a line
+} Mouse;
 
 static int pointerX = -1, pointerY; // of all mice; -1: not known yet
 static int pointerScale = 1;        // of the display's size they are for
@@ -72,7 +94,7 @@ static int readDescription(Mouse *mouse, const uint8_t *text, uint32_t length) {
             break;
         case 0x80: {                // something the device reports
             uint32_t bit = bits[globals.report], isConstant = value & 1, isRelative = value >> 2 & 1;
-            if (globals.bitCount > 32 || globals.count > 512) return 0;
+            if (globals.bitCount > 32 || globals.count > 0xFFFF || bit + globals.bitCount * globals.count > 0xFFFF) return 0;     // a trackpad has one of 1387 bytes
             bits[globals.report] = (uint16_t)(bit + globals.bitCount * globals.count);
             if (!pointerDepth || isConstant) break;
             if (globals.page == PAGE_BUTTONS) {
@@ -114,6 +136,61 @@ static int moved(const Field *field, int32_t value, int position, int size, int 
     return next < 0 ? 0 : next >= size ? size - 1 : (int)next;
 }
 
+// MARK: - Fingers
+
+static int32_t signedBits(uint32_t value, uint32_t start, uint32_t count) { return (int32_t)(value << (32 - start - count)) >> (32 - count); }
+static int sizeOf(int value) { return value < 0 ? -value : value; }
+
+// Whole points for a way on the trackpad; the faster, the more.
+static int pointsOf(int way, int pace, int *rest) {
+    int speed = SLOWEST + pace / 2;
+    *rest += way * (speed < FASTEST ? speed : FASTEST);
+    int points = *rest / 256;
+    *rest -= points * 256;
+    return points;
+}
+
+// One finger moves the pointer, also beside one that holds the button; two scroll, and the page goes with them.
+static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount, int *x, int *y, int scale) {
+    Finger fingers[FINGER_LIMIT];
+    uint32_t count = 0, known = 0;
+    int wayX = 0, wayY = 0, sumY = 0;
+    for (const uint8_t *next = report + FINGERS_START; next + FINGER_BYTES <= report + byteCount && count < FINGER_LIMIT; next += FINGER_BYTES) {
+        uint32_t places = next[0] | (uint32_t)next[1] << 8 | (uint32_t)next[2] << 16 | (uint32_t)next[3] << 24;
+        if (places >> 30 != 2) continue;            // it is only coming or going
+        Finger finger = { next[8] & 15, signedBits(places, 0, 13), -signedBits(places, 13, 13) };       // up is more there
+        for (uint32_t index = 0; index < mouse->fingerCount; index++) {
+            if (mouse->fingers[index].number != finger.number) continue;
+            int x = finger.x - mouse->fingers[index].x, y = finger.y - mouse->fingers[index].y;
+            if (sizeOf(x) + sizeOf(y) > sizeOf(wayX) + sizeOf(wayY)) { wayX = x; wayY = y; }
+            sumY += y;
+            known++;
+        }
+        fingers[count++] = finger;
+    }
+    memcpy(mouse->fingers, fingers, count * sizeof *fingers);
+    mouse->fingerCount = count;
+    if (count == 0) mouse->restX = mouse->restY = mouse->restPoints = mouse->restLines = 0;
+    if (known != count || count == 0) return;       // one has just come
+
+    if (count == 2 && !(report[1] & 1)) {
+        int points = -pointsOf(sumY / 2, sizeOf(sumY / 2), &mouse->restPoints);
+        mouse->scrollTime = uptimeMilliseconds();
+        if (!points) return;
+        mouse->restLines += points;
+        int lines = mouse->restLines / POINTS_PER_LINE;
+        mouse->restLines -= lines * POINTS_PER_LINE;
+        addInputEvent(X51InputScrolled, (uint32_t)points & 0xFFFF, (uint32_t)lines);
+        return;
+    }
+    if (count > 2 || (mouse->scrollTime && uptimeMilliseconds() - mouse->scrollTime < REST_AFTER_SCROLLING)) return;
+    int pace = sizeOf(wayX) > sizeOf(wayY) ? sizeOf(wayX) : sizeOf(wayY);
+    *x += pointsOf(wayX, pace, &mouse->restX) * scale;
+    *y += pointsOf(wayY, pace, &mouse->restY) * scale;
+}
+
+static int within(int position, int size) { return position < 0 ? 0 : position >= size ? size - 1 : position; }
+
 static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byteCount) {
     Mouse *mouse = reader->state;
     struct X51DisplaySizes sizes;
@@ -125,10 +202,21 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
     else if (scale != pointerScale) { pointerX = pointerX / pointerScale * scale; pointerY = pointerY / pointerScale * scale; }     // and leaves it
     pointerScale = scale;
     if (byteCount == 0) return;
+    if (mouse->hasFingers) {
+        int isRest = mouse->isContinued;
+        mouse->isContinued = byteCount == reader->packetSize;
+        if (isRest) return;
+    }
 
     int x = pointerX, y = pointerY;
-    if (hasField(mouse, &mouse->x, report, byteCount)) x = moved(&mouse->x, fieldValue(&mouse->x, report), x, width, scale);
-    if (hasField(mouse, &mouse->y, report, byteCount)) y = moved(&mouse->y, fieldValue(&mouse->y, report), y, height, scale);
+    if (mouse->hasFingers && report[0] == FINGERS_REPORT && byteCount >= FINGERS_START) {
+        takeFingers(mouse, report, byteCount, &x, &y, scale);
+        x = within(x, width);
+        y = within(y, height);
+    } else {
+        if (hasField(mouse, &mouse->x, report, byteCount)) x = moved(&mouse->x, fieldValue(&mouse->x, report), x, width, scale);
+        if (hasField(mouse, &mouse->y, report, byteCount)) y = moved(&mouse->y, fieldValue(&mouse->y, report), y, height, scale);
+    }
     int hasMoved = x != pointerX || y != pointerY;
     pointerX = x;
     pointerY = y;
@@ -154,6 +242,17 @@ static void leaveMouse(UsbReader *reader) {
     }
 }
 
+// Has a trackpad of Apple's tell its fingers. One that refuses stays the mouse it is.
+static void askForFingers(UsbReader *reader, Mouse *mouse) {
+    uint8_t text[18], setting[2] = { FINGERS_REPORT, 1 };
+    if (askUsbDevice(reader->device, USB_REQUEST(0x80, 6), 0x0100, 0, text, sizeof text) < 0) return;
+    uint32_t maker = text[8] | (uint32_t)text[9] << 8, model = text[10] | (uint32_t)text[11] << 8;
+    if (mouse->hasReportNumbers && maker == MAKER_APPLE && (model == TRACKPAD_LIGHTNING || model == TRACKPAD_USB_C)) {
+        mouse->hasFingers = askUsbDevice(reader->device, USB_REQUEST(0x21, 9), 0x0300 | FINGERS_REPORT, reader->interfaceNumber, setting, sizeof setting) == 0;
+    }
+    tellUsb("USB: pointer %04x:%04x, %s\n", (unsigned)maker, (unsigned)model, mouse->hasFingers ? "tells its fingers" : mouse->wheel.bitCount ? "with a wheel" : "without a wheel");
+}
+
 int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t descriptionLength) {
     Mouse *mouse = kernelAllocate(sizeof *mouse);
     uint8_t *description = kernelAllocate(DESCRIPTION_LIMIT);
@@ -172,6 +271,7 @@ int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t 
     }
     if (status == 0) {
         askUsbDevice(reader->device, USB_REQUEST(0x21, 10), 0, reader->interfaceNumber, NULL, 0);  // only when something changes
+        askForFingers(reader, mouse);
         reader->state = mouse;
         reader->stateSize = sizeof *mouse;
         reader->take = takeMovement;
