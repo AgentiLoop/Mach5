@@ -14,13 +14,13 @@ In X51, launch `/Apps/VCS`, or `/Apps/VCS /Home/VCS/game.bin`.
 - Command-P: pause/resume; Command-R: power cycle.
 - `/Apps/VCS -c /Home/VCS/game.bin 120`: run 120 bounded frame steps and print a picture checksum. A step ends at VSYNC or a cycle budget; it is not necessarily one complete video frame.
 
-Cartridges must currently be flat 2048-byte or 4096-byte images. Unsupported sizes are rejected; unsupported opcodes stop execution with an address and opcode report.
+Cartridges may be flat 2048-byte or 4096-byte images, or 8192-byte F8 images. Unsupported sizes are rejected; unsupported opcodes stop execution with an address and opcode report.
 
 ## Implemented milestone and limits
 
 The core provides documented CPU instruction decoding, bus-cycle stepping, three TIA clocks per CPU cycle, WSYNC read stalls, mirrored RAM, input ports, a timer, and initial playfield/player/missile/ball rendering and collisions.
 
-Video uses an approximate palette and a fixed 160 by 192 crop beginning at scanline 40. TIA positioning, motion and register timing are simplified. Audio, PAL, paddles, bank switching and undocumented CPU opcodes are not implemented. Passing the current fixtures does not establish hardware accuracy or game compatibility.
+Video uses an approximate palette and a fixed 160 by 192 crop beginning at scanline 40. TIA positioning, motion and register timing are simplified. Audio, PAL, paddles, bank-switching schemes other than F8 and undocumented CPU opcodes are not implemented. Passing the current fixtures does not establish hardware accuracy or game compatibility.
 
 ## Regression checks
 
@@ -46,11 +46,17 @@ Source: `Tests/vcs-games.py`; regenerate with `python3 Tests/vcs-games.py X51/Fi
 
 `Tests/vcs-games.c`, linked with `X51/VCS/VCS.c` under AddressSanitizer and UndefinedBehaviorSanitizer, passed input/release, catch/dodge outcome, fire restart and 1,610-VSYNC execution checks for each cartridge. This is core-level testing, not GUI input validation or proof of hardware accuracy.
 
-## 
+## Local Asteroids cartridge
 
-## External test games: pending
+The user-supplied `Asteroids.bin` is kept locally at `Roms/VCS/Asteroids.bin`, outside Git. `build.sh` packages it at `/System/Arcade/Roms/VCS/Asteroids.bin`; select Asteroids under Local cartridges in VCS and choose Play. This is not a public-domain cartridge or a repository asset.
 
-No third-party game binary has been downloaded or bundled for this milestone. Candidate review is not a completed provenance audit.
+The 8192-byte cartridge uses F8 banking. `Tests/vcs-f8.c` checks bank-switch reads/writes, mirrors, reset, ROM write protection and flat-cartridge regressions. It optionally accepts a local ROM path for 1800 bounded steps with reset, joystick and fire input. Build it with the sanitizer flags above, substituting `Tests/vcs-f8.c` for `Tests/vcs.c`.
+
+PowerPC and Arm64 headless runs on disposable volumes each reported 120 frame steps, 60 VSYNC and picture checksum `c30fc68d` for the supplied cartridge. This is a loading/execution smoke test, not verification of complete gameplay or graphical controls.
+
+## External public-domain test games: pending
+
+No third-party game binary has been downloaded or committed for this milestone. The local user-supplied cartridge above is separate from the public-domain candidate review, which is not a completed provenance audit.
 
 Core Escape, repository `MuriloMGrosso/Core-Escape`, revision `8cdce9be1d4df120ba5a8fa3b8608876d287467f`, has a repository-level CC0 license and includes a separate DASM companion `macro.h` crediting multiple authors. The rights applicable to those bundled contributions have not been established here, so its ROM has not been accepted under the no-GPL/public-domain requirement. This is an unresolved provenance question, not a determination that the game is GPL.
 
