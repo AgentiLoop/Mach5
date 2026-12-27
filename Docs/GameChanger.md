@@ -87,14 +87,17 @@ Tests run on temporary copies of the built disk images (`Tests/Mach5CoreTests/De
 
 This is a working native port, **not a verified pixel-exact replica**. It uses the supplied catalog, original background/logo/icons, imported sizing profiles and rasterized Avenir Next labels; the carousel includes white selection highlighting, blue inactive labels, page slides and section fades.
 
+Grid labels now use the original SwiftUI text settings: 18-point system font, at most two centered lines, imported at 2x resolution. The importer additionally requires SwiftUI. Native cells center the icon/label stack using its rendered text height and a scaled seven-point gap. Regression checks cover label visibility and vertical centering (`X51/Tools/importgamechanger.swift:70–91`, `X51/Apps/GameChanger.c:224–237`, `Tests/Mach5CoreTests/GameChangerTests.swift:83–89`).
+
+Cells retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide; narrower viewports scale down to keep all five columns accessible. Short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
+
 Known differences still requiring work:
 
-- No side-by-side screenshot or pixel-difference validation against the original macOS app.
-- Original spring/bounce animations and startup window fade are not reproduced.
-- Cursor hiding is not implemented.
-- Grid labels still use imported Avenir Next labels rather than the original system-font, two-line text, and their vertical alignment is not yet matched. Cells now retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide; narrower viewports scale down to keep all five columns accessible. Short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
-- Typography rasterization, clock spacing and layout on unmatched resolutions have not been visually certified.
-- Startup sound is not included.
-- macOS-only application/system actions are replaced by the limited X51 mappings above.
+* No side-by-side screenshot or pixel-difference validation against the original macOS app.
+* Original spring/bounce animations and startup window fade are not reproduced.
+* Cursor hiding is not implemented.
+* Typography rasterization, clock spacing and layout on unmatched resolutions have not been visually certified.
+* Startup sound is not included.
+* macOS-only application/system actions are replaced by the limited X51 mappings above.
 
-The original grid is defined in `../GameChanger/Sources/GameChanger/Views/Main/GameGridView.swift:8–104`; the native geometry and drawing are in `X51/Apps/GameChanger.c:210–233`. Passing the regression tests establishes the listed behavior and display checks, not complete visual or emulator parity.
+The original grid is defined in `../GameChanger/Sources/GameChanger/Views/Main/GameGridView.swift:8–104`; the native geometry and drawing are in `X51/Apps/GameChanger.c:210–237`. Passing the regression tests establishes the listed behavior and display checks, not complete visual or emulator parity.
