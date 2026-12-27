@@ -82,8 +82,10 @@ uint8_t vcsRead(VCS *machine, uint16_t address) {
     cycle(machine);
     address &= 0x1FFF;
     uint8_t value = machine->bus;
-    if (address & 0x1000) value = machine->cartridge[address & (machine->cartridgeSize == 2048 ? 2047 : 4095)];
-    else if (!(address & 0x80)) {
+    if (address & 0x1000) {
+        if (machine->cartridgeSize == 8192 && (address == 0x1FF8 || address == 0x1FF9)) machine->cartridgeBank = address & 1;
+        value = machine->cartridge[machine->cartridgeBank * 4096 + (address & (machine->cartridgeSize == 2048 ? 2047 : 4095))];
+    } else if (!(address & 0x80)) {
         unsigned reg = address & 15;
         if (reg < 8) value = (value & 63) | machine->collisions[reg];
         else if (reg < 12) value &= 127; // no paddles connected
@@ -106,7 +108,10 @@ void vcsWrite(VCS *machine, uint16_t address, uint8_t value) {
     cycle(machine); // RDY stops reads only, including on a read-modify-write instruction.
     machine->bus = value;
     address &= 0x1FFF;
-    if (address & 0x1000) return;
+    if (address & 0x1000) {
+        if (machine->cartridgeSize == 8192 && (address == 0x1FF8 || address == 0x1FF9)) machine->cartridgeBank = address & 1;
+        return;
+    }
     if (!(address & 0x80)) {
         unsigned reg = address & 63;
         if (reg == 0 && (value & 2) && !(machine->tia[0] & 2)) { machine->frames++; machine->line = 0; }
@@ -326,6 +331,7 @@ void vcsStep(VCS *machine) {
 }
 
 void vcsReset(VCS *machine) {
+    machine->cartridgeBank = machine->cartridgeSize == 8192 ? 1 : 0;
     machine->accumulator = machine->x = machine->y = machine->stack = 0;
     machine->status = VCSUnused | VCSInterrupt;
     machine->stopped = machine->waitsForSync = 0;
@@ -351,7 +357,7 @@ void vcsReset(VCS *machine) {
 }
 
 int vcsLoad(VCS *machine, const uint8_t *cartridge, size_t size) {
-    if (!cartridge || (size != 2048 && size != 4096)) return 0;
+    if (!cartridge || (size != 2048 && size != 4096 && size != 8192)) return 0;
     memcpy(machine->cartridge, cartridge, size);
     machine->cartridgeSize = (int)size;
     vcsReset(machine);
