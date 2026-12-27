@@ -72,6 +72,63 @@ Do not hardcode this monitor's timings as capabilities of other monitors.
 At an actual 3840 × 2160 output, 1× would give 3840 × 2160 logical units;
 2× would give 1920 × 1080 logical units. Scaling and HDMI timing are separate
 choices. A 4K desktop downsampled into a 1080p framebuffer is not 4K output.
+## Read-only HDMI register snapshot
+
+`X51/Tools/hdmitiming.c` reads the programmed transmitter timing independently
+of the firmware framebuffer query. It is an opt-in diagnostic, not an
+installed startup driver. The diagnostic built with X51's Arm64 compiler and
+was loaded on the real Pi 5, read through `/dev/hdmitiming`, then removed.
+It makes no register writes.
+
+Captured values:
+
+| Register | HDMI 0 | HDMI 1 |
+| --- | --- | --- |
+| VID_CTL | 80010000 | 98010000 |
+| HORZA | 0058c780 | 00100280 |
+| HORZB | 0094002c | 00300060 |
+| VERTA0 / VERTA1 | 05000438 | 020001e0 |
+| VERTB0 / VERTB1 | 00000024 | 00000021 |
+| MISC | 00000000 | 00000000 |
+| SCHEDULER | 000cb00b | 000cb008 |
+
+**HDMI 0 has 1920 × 1080 active dimensions programmed**, with equal field
+registers and no pixel repetition. Horizontal active/front/sync/back values
+are 1920/88/44/148 (2200 total). The vertical fields decode as 1080/0/5/36
+(1121 total). The zero front porch is what was read; it is not silently
+replaced with a conventional 1080p timing. This snapshot does not measure
+pixel clock, refresh rate, transmitted frames, or receiver lock.
+
+HDMI 1 has 640 × 480 active dimensions programmed. That does not prove a
+second monitor is connected or receiving video: the earlier DDC scan returned
+no EDID there. The enable bit alone is not a connection test.
+
+Hardware-field references are the Raspberry Pi Linux `rpi-6.12.y` sources:
+`drivers/gpu/drm/vc4/vc4_hdmi.c` (VC5 masks and BCM2712 timing callback),
+`vc4_hdmi_regs.h` (VC6 register offsets), `vc4_regs.h` (vertical back porch
+and video-enable bit), and `arch/arm64/boot/dts/broadcom/bcm2712.dtsi`
+(register regions). Only hardware facts were used; no Linux driver code was
+incorporated. The corresponding source URLs are:
+
+```text
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/gpu/drm/vc4/vc4_hdmi.c
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/gpu/drm/vc4/vc4_hdmi_regs.h
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/gpu/drm/vc4/vc4_regs.h
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/arch/arm64/boot/dts/broadcom/bcm2712.dtsi
+```
+
+`Tests/hdmi-timing.c` passed nine host fixture cases under AddressSanitizer
+and UndefinedBehaviorSanitizer, with warnings treated as errors. Fixtures
+cover the captured HDMI0 values, synthetic 4K, repetition, invalid dimensions,
+unequal fields, inaccessible registers, HDMI1 addressing, and wrong-board
+rejection. The test exposes no register-write function. Synthetic 4K decoding
+is **not** a successful hardware mode switch.
+
+The next step remains an output-selection path with verified clock and scanout
+configuration. No display mode was changed by this diagnostic, and no real
+1440p or 4K output switch has been verified.
+
+
 
 ## Captured EDID
 
