@@ -1,6 +1,7 @@
 // Imports only the supplied launcher's artwork and configuration. No emulator or game is downloaded.
 import AppKit
 import Foundation
+import SwiftUI
 
 let arguments = CommandLine.arguments
 let source = URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : "../GameChanger/Sources/GameChanger")
@@ -66,6 +67,28 @@ for value in 32...126 { text("glyph\(value)", String(UnicodeScalar(value)!), siz
 text("hideMouse", "Hide Mouse", size: 24)
 text("showMouse", "Show Mouse", size: 24)
 text("escape", "Press esc key", size: 20)
+// Render the same SwiftUI text as GameGridItemView, at 2x for fine displays.
+@MainActor func gridLabel(_ key: String, _ name: String) {
+    let label = Text(verbatim: name.isEmpty ? "Empty" : name)
+        .foregroundColor(.white)
+        .font(.system(size: 18))
+        .lineLimit(2)
+        .multilineTextAlignment(.center)
+        .opacity(name.isEmpty ? 0.5 : 1)
+        .frame(width: 160)
+        .fixedSize(horizontal: false, vertical: true)
+    let renderer = ImageRenderer(content: label)
+    renderer.scale = 2
+    guard let bitmap = renderer.cgImage else { fatalError("Cannot render grid label \(name)") }
+    let image = NSImage(cgImage: bitmap, size: NSSize(width: bitmap.width, height: bitmap.height))
+    pictures.append((key, image, bitmap.width, bitmap.height))
+}
+MainActor.assumeIsolated {
+    let items = sections.flatMap { $0["items"] as! [[String: Any]] }
+    for (index, item) in items.prefix(20).enumerated() {
+        gridLabel("gridLabel\(index)", item["name"] as! String)
+    }
+}
 word(0x4743494d); word(pictures.count)
 for (name, image, width, height) in pictures {
     var key = Data(name.utf8); precondition(key.count < 64); key.append(Data(repeating: 0, count: 64 - key.count)); packed.append(key)
