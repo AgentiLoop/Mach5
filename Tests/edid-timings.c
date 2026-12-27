@@ -50,8 +50,159 @@ static void omitted(unsigned offset, uint8_t value) {
     cases++;
 }
 
+static void expectsReason(const char *actual, const char *wanted) {
+    if (wanted) assert(actual && !strcmp(actual, wanted));
+    else assert(!actual);
+    cases++;
+}
+static Limits checkedLimits(uint8_t *bytes, const char *wanted) {
+    checksum(bytes); checksum(bytes + 128);
+    Timings timings;
+    assert(!readTimings(bytes, 256, &timings));
+    Limits limits;
+    expectsReason(readLimits(bytes, 256, &limits), wanted);
+    return limits;
+}
+static void changedLimit(unsigned offset, uint8_t value, const char *wanted) {
+    uint8_t bytes[256];
+    memcpy(bytes, original, sizeof bytes);
+    bytes[offset] = value;
+    checkedLimits(bytes, wanted);
+}
+// A separate CTA layout makes short and repeated vendor blocks independently testable.
+static void vendorCapture(uint8_t *bytes, unsigned hdmiSize, unsigned forumSize, unsigned repeat) {
+    memcpy(bytes, original, 128);
+    memset(bytes + 128, 0, 128);
+    bytes[128] = 2; bytes[129] = 3;
+    unsigned end = 132;
+    for (unsigned index = 0; index < repeat; index++) {
+        if (hdmiSize) {
+            bytes[end++] = (uint8_t)(0x60 | hdmiSize);
+            memcpy(bytes + end, original + 151, hdmiSize);
+            end += hdmiSize;
+        }
+        if (forumSize) {
+            bytes[end++] = (uint8_t)(0x60 | forumSize);
+            memcpy(bytes + end, original + 165, forumSize);
+            end += forumSize;
+        }
+    }
+    bytes[130] = (uint8_t)(end - 128);
+}
+static void preflightTests(void) {
+    uint8_t bytes[256];
+    memcpy(bytes, original, sizeof bytes);
+    Limits limits = checkedLimits(bytes, NULL), changed;
+    assert(limits.minimumVertical == 56 && limits.maximumVertical == 61);
+    assert(limits.minimumHorizontal == 30000 && limits.maximumHorizontal == 135000);
+    assert(limits.clock == 600000000 && limits.tmds == 600000000 && limits.scdc && limits.highRate);
+    Timings timings;
+    assert(!readTimings(bytes, sizeof bytes, &timings));
+    for (unsigned index = 0; index < timings.count; index++)
+        expectsReason(preflightTiming(&timings.timings[index], &limits), index == 1 ? "vertical frequency outside monitor range" : NULL);
+    Timing base = *chooseTiming(&timings, 3840, 2160), timing;
+    changedLimit(20, 0, "analog EDID is outside RGB8 HDMI preflight");
+    changedLimit(93, 0xfc, "monitor range descriptor missing");
+    changedLimit(92, 1, "invalid monitor range header");
+    changedLimit(94, 1, "invalid monitor range header");
+    changedLimit(95, 0, "invalid monitor frequency range");
+    changedLimit(96, 55, "invalid monitor frequency range");
+    changedLimit(97, 136, "invalid monitor frequency range");
+    changedLimit(98, 0, "invalid monitor frequency range");
+    changedLimit(99, 0, "monitor pixel clock limit unspecified");
+    changedLimit(99, 255, "monitor pixel clock limit unspecified");
+    changedLimit(100, 3, "unsupported monitor range formula");
+    changedLimit(100, 4, "unsupported monitor range formula");
+    changedLimit(128, 0x70, "unknown extension prevents preflight");
+    changedLimit(168, 2, "unsupported HDMI Forum version");
+    changedLimit(169, 68, "invalid HDMI Forum TMDS rate");
+    changedLimit(173, 0x79, "HDMI Forum extended data block not supported");
+    changedLimit(173, 0x78, "HDMI Forum extended data block not supported");
+    memcpy(bytes, original, 256); memcpy(bytes + 108, bytes + 90, 18);
+    checkedLimits(bytes, "multiple monitor range descriptors");
+    memcpy(bytes, original, 256); bytes[19] = 4; bytes[20] = 0x90;
+    checkedLimits(bytes, "EDID specifies only 6 bits per color");
+    bytes[20] = 0xa0; bytes[94] = 15;
+    changed = checkedLimits(bytes, NULL);
+    assert(changed.minimumVertical == 311 && changed.maximumVertical == 316);
+    assert(changed.minimumHorizontal == 285000 && changed.maximumHorizontal == 390000);
+    bytes[94] = 0; bytes[100] = 1; checkedLimits(bytes, NULL);
+    bytes[100] = 4; bytes[101] = 0x11; bytes[102] = 0x11; bytes[103] = 0x40;
+    changed = checkedLimits(bytes, NULL);
+    assert(changed.clock == 599000000 && changed.width == 2560);
+    expectsReason(preflightTiming(&base, &changed), "width exceeds CVT range limit");
+    bytes[101] = 0x10; checkedLimits(bytes, "invalid CVT range precision");
+    bytes[101] = 0x11; bytes[99] = 1; bytes[102] = 252;
+    checkedLimits(bytes, "invalid CVT range precision");
+    vendorCapture(bytes, 13, 7, 1); checkedLimits(bytes, NULL);
+    vendorCapture(bytes, 13, 0, 1); changed = checkedLimits(bytes, NULL);
+    assert(changed.tmds == 300000000 && !changed.highRate);
+    expectsReason(preflightTiming(&base, &changed), "RGB8 clock exceeds advertised TMDS limit");
+    vendorCapture(bytes, 0, 7, 1); checkedLimits(bytes, "HDMI vendor block missing; DVI is outside this preflight");
+    vendorCapture(bytes, 2, 0, 1); checkedLimits(bytes, "truncated vendor identifier");
+    vendorCapture(bytes, 4, 0, 1); checkedLimits(bytes, "truncated HDMI vendor block");
+    vendorCapture(bytes, 5, 0, 1); checkedLimits(bytes, "HDMI TMDS limit unspecified");
+    vendorCapture(bytes, 13, 6, 1); checkedLimits(bytes, "truncated HDMI Forum vendor block");
+    vendorCapture(bytes, 13, 0, 2); checkedLimits(bytes, "multiple HDMI vendor blocks");
+    vendorCapture(bytes, 0, 7, 2); checkedLimits(bytes, "multiple HDMI Forum vendor blocks");
+    memcpy(bytes, original, 256); bytes[170] = 0; changed = checkedLimits(bytes, NULL);
+    expectsReason(preflightTiming(&base, &changed), "RGB8 above 340 MHz requires advertised SCDC support");
+    memcpy(bytes, original, 256); bytes[157] = 120; bytes[169] = 0; changed = checkedLimits(bytes, NULL);
+    expectsReason(preflightTiming(&base, &changed), "RGB8 above 340 MHz requires a nonzero HDMI Forum TMDS rate");
+    changed = limits; changed.clock = base.clock - 1;
+    expectsReason(preflightTiming(&base, &changed), "clock exceeds monitor range limit");
+    changed.clock = base.clock; expectsReason(preflightTiming(&base, &changed), NULL);
+    changed = limits; changed.maximumHorizontal = 133312;
+    expectsReason(preflightTiming(&base, &changed), "horizontal frequency outside monitor range");
+    changed.maximumHorizontal++; expectsReason(preflightTiming(&base, &changed), NULL);
+    changed = limits; changed.minimumHorizontal = 133313;
+    expectsReason(preflightTiming(&base, &changed), "horizontal frequency outside monitor range");
+    changed = limits; changed.minimumVertical = 60;
+    expectsReason(preflightTiming(&base, &changed), "vertical frequency outside monitor range");
+    changed = limits; changed.maximumVertical = 59;
+    expectsReason(preflightTiming(&base, &changed), "vertical frequency outside monitor range");
+    // Isolate register and source-clock bounds from the monitor's ranges.
+    changed = limits; changed.minimumHorizontal = changed.minimumVertical = 0;
+    changed.maximumHorizontal = changed.maximumVertical = 1000000;
+    changed.clock = changed.tmds = 1000000000;
+    timing = base; timing.clock = 600000000; expectsReason(preflightTiming(&timing, &changed), NULL);
+    timing.clock++; expectsReason(preflightTiming(&timing, &changed), "clock exceeds Pi 5 600 MHz ceiling");
+    changed.scdc = changed.highRate = 0;
+    timing.clock = 340000000; expectsReason(preflightTiming(&timing, &changed), NULL);
+    timing.clock++; expectsReason(preflightTiming(&timing, &changed), "RGB8 above 340 MHz requires advertised SCDC support");
+    changed.scdc = changed.highRate = 1;
+    for (unsigned index = 0; index < 8; index++) {
+        timing = base;
+        uint32_t *fields[] = { &timing.width, &timing.front, &timing.sync, &timing.back, &timing.height, &timing.above, &timing.pulse, &timing.below };
+        static const uint32_t maxima[] = { 16383, 8191, 2047, 2047, 8191, 127, 31, 511 };
+        *fields[index] = maxima[index]; expectsReason(preflightTiming(&timing, &changed), NULL);
+        (*fields[index])++; expectsReason(preflightTiming(&timing, &changed), "timing exceeds HDMI register field");
+    }
+    timing = base; timing.clock = 0;
+    expectsReason(preflightTiming(&timing, &limits), "zero active size, clock or sync");
+    // Keep the valid timing descriptors, fuzz only range and link metadata so preflight is reached.
+    uint32_t state = 17;
+    for (unsigned round = 0; round < 20000; round++) {
+        memcpy(bytes, original, sizeof bytes);
+        for (unsigned index = 94; index <= 107; index++) {
+            state = state * 1664525u + 1013904223u; bytes[index] = (uint8_t)(state >> 24);
+        }
+        for (unsigned index = 156; index <= 171; index++) {
+            if (index == 164) continue;
+            state = state * 1664525u + 1013904223u; bytes[index] = (uint8_t)(state >> 24);
+        }
+        checksum(bytes); checksum(bytes + 128);
+        assert(!readTimings(bytes, sizeof bytes, &timings));
+        if (!readLimits(bytes, sizeof bytes, &changed)) {
+            assert(changed.clock && changed.tmds);
+            for (unsigned index = 0; index < timings.count; index++) (void)preflightTiming(&timings.timings[index], &changed);
+        }
+    }
+}
+
 int main(void) {
     for (unsigned index = 0; index < sizeof original; index++) original[index] = (uint8_t)strtoul(capture + index * 3, NULL, 16);
+    preflightTests();
     Timings result;
     assert(!readTimings(original, sizeof original, &result));
     assert(result.count == 4 && !result.skipped && !result.unknown);
@@ -133,7 +284,12 @@ int main(void) {
             assert(timing->front + timing->sync + timing->back <= 4095);
             assert(timing->above + timing->pulse + timing->below <= 4095);
         }
+        if (!error) {
+            Limits limits;
+            if (!readLimits(bytes, 256, &limits))
+                for (unsigned index = 0; index < result.count; index++) (void)preflightTiming(&result.timings[index], &limits);
+        }
     }
-    printf("EDID timing selection: %u fixture cases and 50000 malformed captures passed; no hardware access.\n", cases);
+    printf("EDID timing selection: %u fixture cases, 50000 malformed captures and 20000 metadata mutations passed; no hardware access.\n", cases);
     return 0;
 }
