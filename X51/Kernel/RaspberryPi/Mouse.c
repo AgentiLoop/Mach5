@@ -24,6 +24,7 @@
 #define FINGER_LIMIT 5u             // as many as fit into one packet
 #define SLOWEST 32                  // points in 256 steps of the trackpad, of which a millimeter has 48
 #define FASTEST 96
+#define SCROLL_UNITS_PER_POINT 8    // constant travel, independent of how the trackpad divides its reports
 #define POINTS_PER_LINE 16
 #define REST_AFTER_SCROLLING 100u   // milliseconds: fingers do not leave together
 #define SIZE_WITHOUT_DISPLAY_X 1280
@@ -39,7 +40,8 @@ typedef struct {
     int hasFingers, isContinued;        // the next packet is the rest of a long report
     Finger fingers[FINGER_LIMIT];
     uint32_t fingerCount, scrollTime;
-    int restX, restY, restPoints, restLines;    // less than a point (in 256ths), and than a line
+    int restX, restY;                         // less than a pointer point, in 256ths
+    int restPoints, restLines;                // summed finger units, and points short of a line
 } Mouse;
 
 static int pointerX = -1, pointerY; // of all mice; -1: not known yet
@@ -174,7 +176,10 @@ static void takeFingers(Mouse *mouse, const uint8_t *report, uint32_t byteCount,
     if (known != count || count == 0) return;       // one has just come
 
     if (count == 2 && !(report[1] & 1)) {
-        int points = -pointsOf(sumY / 2, sizeOf(sumY / 2), &mouse->restPoints);
+        // Keep the sum until division, so a half-unit average is not lost on each report.
+        mouse->restPoints -= sumY;
+        int points = mouse->restPoints / (2 * SCROLL_UNITS_PER_POINT);
+        mouse->restPoints -= points * (2 * SCROLL_UNITS_PER_POINT);
         mouse->scrollTime = uptimeMilliseconds();
         if (!points) return;
         mouse->restLines += points;
