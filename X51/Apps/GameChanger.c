@@ -234,7 +234,7 @@ static double slideProgress(double elapsed) {
 static void draw(Window *shown) {
     const Surface *target = &shown->surface;
     if (!backdrop.memory || backdrop.scale != displayScale) changedSize(shown);
-    if (backdrop.memory) placeSurface(X51DrawCopy, &backdrop, target, 0, 0);
+    if (!grid && backdrop.memory) placeSurface(X51DrawCopy, &backdrop, target, 0, 0);
     else fill(target, 0, 0, shown->width, shown->height, 0xff000000);
     setClip(layout.viewport);
     const LauncherSizing *s = layout.sizing;
