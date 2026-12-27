@@ -325,7 +325,8 @@ static void launch(const char *path, const char *argument) {
 static void activateItem(int number) {
     if (fading || slideDirection || number < 0 || number >= COUNT(launcherItems)) return;
     const LauncherItem *item = &launcherItems[number];
-    for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, launcherSections[index].name)) { changeSection(index); return; }
+    if (!grid) for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, launcherSections[index].name)) { changeSection(index); return; }
+    if (grid && !item->action[0]) return;
     if (!strcmp(item->action, "quit")) { exit(0); }
     if (!strcmp(item->name, "Pac Man")) { launch("/Apps/Arcade", "puckman"); return; }
     if (!strcmp(item->name, "Arcade64")) { launch("/Apps/Arcade", NULL); return; }
