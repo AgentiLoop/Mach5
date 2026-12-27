@@ -136,6 +136,7 @@ int openCanvas(Image *image) {
 void touchCanvas(Document *document, Image *image) { image->isChanged = document->hasNewPixels = 1; }
 
 Image *imageOf(Document *document, Node *node) {
+    if (node->image && node->image->isAway) { node->image->isAway = 0; node->image->next = document->drawings; document->drawings = node->image; }
     if (node->hasChosenImage) return node->image;
     if (node->isSvg) { // a drawing in the page; what is in one is its own business
         node->hasChosenImage = 1;

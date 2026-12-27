@@ -897,25 +897,25 @@ uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area 
 
 // Three boxes one after another are nearly a bell curve. What is outside counts as nothing.
 #define PORTION(size) ((1u << 24) / (size) + 1)       // times a sum of so many bytes, its highest byte is their mean
-static void blurAcross(uint8_t *row, uint8_t *copy, int width, int reach) {
+static void blurAcross(uint8_t *row, uint8_t *copy, int width, int parts, int reach) { // parts: the bytes of a pixel
     uint32_t size = (uint32_t)reach * 2 + 1, portion = PORTION(size);
     for (int turn = 0; turn < 3; turn++) {
-        memcpy(copy, row, (size_t)width * 4);
-        for (int part = 0; part < 4; part++) {
+        memcpy(copy, row, (size_t)width * (size_t)parts);
+        for (int part = 0; part < parts; part++) {
             uint32_t sum = size / 2;
-            for (int index = 0; index < reach && index < width; index++) sum += copy[index * 4 + part];
+            for (int index = 0; index < reach && index < width; index++) sum += copy[index * parts + part];
             for (int index = 0; index < width; index++) {
-                if (index + reach < width) sum += copy[(index + reach) * 4 + part];
-                row[index * 4 + part] = (uint8_t)(sum * portion >> 24);
-                if (index >= reach) sum -= copy[(index - reach) * 4 + part];
+                if (index + reach < width) sum += copy[(index + reach) * parts + part];
+                row[index * parts + part] = (uint8_t)(sum * portion >> 24);
+                if (index >= reach) sum -= copy[(index - reach) * parts + part];
             }
         }
     }
 }
 
-static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, int count, int height, int reach) { // `count` columns, row by row, as memory is read
+static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, int parts, int count, int height, int reach) { // `count` columns, row by row, as memory is read
     uint32_t size = (uint32_t)reach * 2 + 1, portion = PORTION(size);
-    size_t rowSize = (size_t)width * 4, partSize = (size_t)count * 4;
+    size_t rowSize = (size_t)width * (size_t)parts, partSize = (size_t)count * (size_t)parts;
     for (int turn = 0; turn < 3; turn++) {
         for (int row = 0; row < height; row++) memcpy(copy + (size_t)row * rowSize, pixels + (size_t)row * rowSize, partSize);
         for (size_t index = 0; index < partSize; index++) sums[index] = size / 2;
@@ -929,25 +929,25 @@ static void blurDown(uint8_t *pixels, uint8_t *copy, uint32_t *sums, int width, 
     }
 }
 
-typedef struct { uint8_t *pixels, *copy; uint32_t *sums; int width, height, reach; } Blurring;
+typedef struct { uint8_t *pixels, *copy; uint32_t *sums; int width, parts, height, reach; } Blurring;
 static void blurSomeRows(void *context, int from, int until) {
     const Blurring *all = context;
-    for (int row = from; row < until; row++) { size_t start = (size_t)row * (size_t)all->width * 4; blurAcross(all->pixels + start, all->copy + start, all->width, all->reach); }
+    for (int row = from; row < until; row++) { size_t start = (size_t)row * (size_t)all->width * (size_t)all->parts; blurAcross(all->pixels + start, all->copy + start, all->width, all->parts, all->reach); }
 }
 static void blurSomeColumns(void *context, int from, int until) {
     const Blurring *all = context;
-    blurDown(all->pixels + from * 4, all->copy + from * 4, all->sums + from * 4, all->width, until - from, all->height, all->reach);
+    blurDown(all->pixels + from * all->parts, all->copy + from * all->parts, all->sums + from * all->parts, all->width, all->parts, until - from, all->height, all->reach);
 }
 
-static void blurAll(uint32_t *pixels, int width, int height, double softness) {
+static void blurAll(void *pixels, int width, int parts, int height, double softness) {
     int reach = (int)((sqrt(4 * softness * softness + 1) - 1) / 2 + 0.5);
     if (reach < 1) return;
-    uint8_t *copy = malloc((size_t)width * (size_t)height * 4);
-    uint32_t *sums = malloc((size_t)width * 4 * sizeof *sums);
+    uint8_t *copy = malloc((size_t)width * (size_t)height * (size_t)parts);
+    uint32_t *sums = malloc((size_t)width * (size_t)parts * sizeof *sums);
     if (copy && sums) {
-        Blurring all = { (uint8_t *)pixels, copy, sums, width, height, reach };
-        doRows(blurSomeRows, &all, 0, height, width * 8);
-        doRows(blurSomeColumns, &all, 0, width, height * 8);
+        Blurring all = { pixels, copy, sums, width, parts, height, reach };
+        doRows(blurSomeRows, &all, 0, height, width * parts * 2);
+        doRows(blurSomeColumns, &all, 0, width, height * parts * 2);
     }
     free(copy);
     free(sums);
@@ -994,7 +994,7 @@ static Small smallBlur(const uint32_t *pixels, size_t rowPixels, int width, int 
     small.pixels = malloc((size_t)small.columns * (size_t)small.rows * 4);
     if (small.pixels) doRows(shrinkRows, &(Shrinking){ pixels, rowPixels, width, height, less, small, hasFailed }, 0, small.rows, width * less);
     if (failed) { free(small.pixels); small.pixels = NULL; }
-    if (small.pixels) blurAll(small.pixels, small.columns, small.rows, sqrt(softness * softness - less * less / 4.0) / less);
+    if (small.pixels) blurAll(small.pixels, small.columns, 4, small.rows, sqrt(softness * softness - less * less / 4.0) / less);
     return small;
 }
 
@@ -1042,9 +1042,33 @@ static void blur(uint32_t *pixels, int width, int height, double softness) {
     int less = lessFor(softness);
     Small small = { NULL, 0, 0, 1 };
     if (less > 1) small = smallBlur(pixels, (size_t)width, width, height, softness, less);
-    if (!small.pixels) { blurAll(pixels, width, height, softness); return; }
+    if (!small.pixels) { blurAll(pixels, width, 4, height, softness); return; }
     doRows(stretchRows, &(Stretching){ &small, pixels, width }, 0, height, width * 4);
     free(small.pixels);
+}
+
+// How strong the shadow of a text is, from how strong its letters are: the same as what filterPart gives with a blur. Texts are drawn again
+// for every picture, and in each twice, so the last ones are kept. NULL: it has to be done the other way.
+#define SOFT_TEXTS 12
+#define SOFT_ROOM 1000000               // pixels
+const uint8_t *softText(const uint8_t *letters, int width, int height, double softness) {
+    static struct { uint8_t *letters, *soft; int width, height; double softness; unsigned lastUse; } list[SOFT_TEXTS], *own = list;
+    static unsigned uses;
+    size_t count = (size_t)width * (size_t)height;
+    if (lessFor(softness) > 1 || count > SOFT_ROOM) return NULL;
+    for (int index = 0; index < SOFT_TEXTS; index++) if (list[index].letters && list[index].width == width && list[index].height == height && list[index].softness == softness && memcmp(list[index].letters, letters, count) == 0) { list[index].lastUse = ++uses; return list[index].soft; }
+    own = list;
+    for (int index = 1; index < SOFT_TEXTS; index++) if (list[index].lastUse < own->lastUse) own = &list[index];
+    free(own->letters);
+    own->letters = malloc(count * 2);
+    own->lastUse = ++uses;
+    if (!own->letters) return NULL;
+    own->soft = own->letters + count;
+    own->width = width; own->height = height; own->softness = softness;
+    memcpy(own->letters, letters, count);
+    memcpy(own->soft, letters, count);
+    blurAll(own->soft, width, 1, height, softness);
+    return own->soft;
 }
 
 static uint32_t changedColor(uint32_t color, const Filter *filter) { // premultiplied

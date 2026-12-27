@@ -379,10 +379,15 @@ static void blurredText(const Item *item, const Shadow *shadow, int baseline, co
     bounds = window = area;
     paintLetters(&black, &style->font, style->letterSpacing, item->text, item->length, item->x + shadow->x, baseline + down, 0xFFFFFFFF);
     window = window_; bounds = bounds_;
+    int width = area.right - area.left, height = area.bottom - area.top;
+    uint8_t *letters = malloc((size_t)width * (size_t)height);
+    if (letters) for (int row = 0; row < height; row++) { const uint32_t *from = rowAt(&black, area.top + row) + area.left; uint8_t *to = letters + (size_t)row * (size_t)width; for (int place = 0; place < width; place++) to[place] = (uint8_t)(inMemory(from[place]) & 255); }
+    const uint8_t *strengths = letters ? softText(letters, width, height, shadow->softness / 2 * scale) : NULL;
+    free(letters);
     const Filter soft = { .kind = FilterBlur, .amount = shadow->softness / 2 };
-    filterPart(&soft, &black, NULL, area, scale);
+    if (!strengths) filterPart(&soft, &black, NULL, area, scale);
     for (int row = area.top > window.top ? area.top : window.top; row < area.bottom && row < window.bottom; row++) for (int place = area.left > window.left ? area.left : window.left; place < area.right && place < window.right; place++) {
-        uint32_t strength = (rowAt(&black, row)[place] & 255) * (color >> 24) / 255, *to = &rowAt(picture, row)[place];
+        uint32_t own = strengths ? strengths[(size_t)(row - area.top) * (size_t)width + (size_t)(place - area.left)] : rowAt(&black, row)[place] & 255, strength = own * (color >> 24) / 255, *to = &rowAt(picture, row)[place];
         if (strength) *to = inMemory(mix(inMemory(*to), color, strength));
     }
     freePart(&black, area);
@@ -1171,6 +1176,15 @@ static void noteUnsent(Area area) {
     }
 }
 
+// Whether a text beside something stays beside it. What reachOf leaves around letters is for the largest there are; to the side they
+// hardly go beyond their place.
+static int isTextBeside(const Item *item, const Picture *picture) {
+    if (item->kind != ItemText || item->turned) return 0;
+    double more = item->style->font.size / 4;
+    for (const Shadow *shadow = item->style->textShadows; shadow; shadow = shadow->next) more = fmax(more, item->style->font.size / 4 + fabs(shadow->x) + shadow->softness * 1.5);
+    return (item->x + item->width + more) * picture->scale < bounds.left || (item->x - item->lead - more) * picture->scale > bounds.right;
+}
+
 // A canvas of which only the pixels are others, with nothing else at its place: they are what is to be seen. 0: it has to be painted like all else.
 static int copyOver(const Page *page, const Node *node, int first, double scroll, const Picture *picture) {
     const Item *item = NULL;
@@ -1190,7 +1204,7 @@ static int copyOver(const Page *page, const Node *node, int first, double scroll
     int isAlone = 1;
     for (int index = first; index < page->count && isAlone; index++) {
         const Item *other = &page->items[index];
-        if (index == which || (other->kind == ItemBox && !isDrawn(other->style)) || !isSeen(other, scroll, picture)) continue;
+        if (index == which || (other->kind == ItemBox && !isDrawn(other->style)) || !isSeen(other, scroll, picture) || isTextBeside(other, picture)) continue;
         // Its own box may have a border and a shadow around it, but nothing under it.
         if (other->node != node || other->kind != ItemBox || other->style->background >> 24 || other->style->backdrop.count || other->style->filters[1]) isAlone = 0;
     }

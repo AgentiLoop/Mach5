@@ -1563,12 +1563,15 @@ int openDrawing(Document *host, Image *image, const char *bytes, size_t length) 
 }
 
 void forgetDrawings(Document *document, int hasNewPicture) {
-    for (int isFile = 0; isFile <= hasNewPicture; isFile++) for (Image *image = isFile ? document->images : document->drawings; image; image = image->next) {
-        if (!image->drawing) continue;
-        free(image->shown);
-        image->shown = NULL;
-        free(image->bitmap.pixels);
-        image->bitmap.pixels = NULL;
+    for (int isFile = 0; isFile <= hasNewPicture; isFile++) for (Image **place = isFile ? &document->images : &document->drawings, *image; (image = *place);) {
+        if (image->drawing) {
+            free(image->shown);
+            image->shown = NULL;
+            free(image->bitmap.pixels);
+            image->bitmap.pixels = NULL;
+        }
+        // Scripts make new ones all the time, as the digits of a clock.
+        if (!isFile && image->drawing && !isInDocument(document, image->drawing->root)) { image->isAway = 1; *place = image->next; } else place = &image->next;
     }
 }
 

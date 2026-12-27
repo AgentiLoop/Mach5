@@ -56,6 +56,7 @@ Picture partOf(const Picture *picture, Area area);
 void freePart(Picture *part, Area area);
 int hasCover(const Style *style);                               // it is not seen everywhere
 uint8_t *coverFor(const Item *item, double scroll, const Picture *picture, Area area);      // how much is seen of every pixel, to be freed
+const uint8_t *softText(const uint8_t *letters, int width, int height, double softness);
 void filterPart(const Filter *filters, Picture *black, const Picture *white, Area area, int scale);  // the same thing drawn on both; `black` becomes what is seen of it, premultiplied
 double filterReach(const Filter *filters);
 

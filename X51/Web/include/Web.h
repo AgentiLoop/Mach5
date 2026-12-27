@@ -71,6 +71,7 @@ typedef struct Image {
     int shownWidth, shownHeight;
     struct Board *board;            // what scripts draw it with, of a <canvas>, or NULL
     struct Node *canvas;            // that <canvas>
+    int isAway;                     // a drawing whose element is not in the page any more, and which is on no list until it is again
     int isChanged, isForeign;       // isChanged: it was drawn on since it was shown; isForeign: something of another site is in it, so nobody may read it
     struct Image *next;
 } Image;
