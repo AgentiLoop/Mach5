@@ -3,9 +3,10 @@
 // Programs draw in memory of their own; what changes of the picture shown is brought to the frame
 // buffer at once, in the order of colours that has, and the pointer is put above it on the way.
 //
-// The Pi 5's firmware cannot be relied on to change the monitor's size, so that stays as it is: a picture of
-// another size is stretched to it on the way. QEMU's Pi 4 has a glass of any size, and gets that of the picture.
+// The Pi 5's firmware does not change the monitor's size, so Hdmi.c does, to one the monitor says it has. A picture of
+// another size is stretched on the way. QEMU's Pi 4 has a glass of any size, and gets that of the picture.
 #include "Peripherals.h"
+#include "Hdmi.h"
 #include "Mach5Raster.h"
 #include "Translation.h"
 
@@ -108,6 +109,67 @@ static void changeGlass(uint32_t width, uint32_t height) {
     uint32_t widthBefore = (uint32_t)glass.width, heightBefore = (uint32_t)glass.height;
     if (askForGlass(width, height) < 0) askForGlass(widthBefore, heightBefore);
 }
+
+// What the monitor can be sent, beside what the firmware sends: only known on a Pi 5.
+static HdmiMode monitorModes[HDMI_MODE_LIMIT];
+static uint32_t monitorModeCount;
+
+#if RASPBERRY_PI == 5
+static const HdmiMode *sentMode;    // NULL: still the firmware's
+static uint8_t *ownGlass;           // with room for the largest of them
+
+static uint32_t roomForModes(void) {
+    uint32_t most = 0;
+    for (uint32_t index = 0; index < monitorModeCount; index++) if (monitorModes[index].width * monitorModes[index].height * 4 > most) most = monitorModes[index].width * monitorModes[index].height * 4;
+    return (most + LARGE_PAGE - 1) & ~(LARGE_PAGE - 1);
+}
+
+// That of the picture, or the next larger one of the monitor's own shape, or the largest.
+static const HdmiMode *modeForPicture(uint32_t width, uint32_t height) {
+    const HdmiMode *best = NULL, *largest = monitorModes, *own = monitorModes;      // the first is the one the monitor likes best
+    for (const HdmiMode *mode = monitorModes; mode < monitorModes + monitorModeCount; mode++) {
+        if (mode->width == width && mode->height == height) return mode;
+        if (mode->width * mode->height > largest->width * largest->height) largest = mode;
+        if (mode->width * own->height != mode->height * own->width || mode->width < width || mode->height < height) continue;
+        if (!best || mode->width < best->width) best = mode;
+    }
+    return best ? best : largest;
+}
+
+static void useOwnGlass(const HdmiMode *mode) {
+    glass.memory = ownGlass;
+    glass.bytesPerRow = mode->width * 4;
+    glass.bytesPerPixel = 4;
+    glass.width = (int)mode->width;
+    glass.height = (int)mode->height;
+    memset(ownGlass, 0, (size_t)glass.bytesPerRow * mode->height);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void sendSizeFor(uint32_t width, uint32_t height) {
+    if (!monitorModeCount) return;
+    const HdmiMode *mode = modeForPicture(width, height), *before = sentMode;
+    if (mode == sentMode || (!sentMode && mode->width == (uint32_t)glass.width && mode->height == (uint32_t)glass.height)) return;
+    if (!before) before = modeForPicture((uint32_t)glass.width, (uint32_t)glass.height);
+    useOwnGlass(mode);
+    sentMode = mode;
+    if (sendHdmiMode(mode, (uint32_t)physicalAddress(ownGlass), glass.bytesPerRow)) return;
+    kernelPrint("Display: %u x %u could not be sent.\n", (unsigned)mode->width, (unsigned)mode->height);
+    useOwnGlass(before);
+    sentMode = before;
+    sendHdmiMode(before, (uint32_t)physicalAddress(ownGlass), glass.bytesPerRow);
+}
+
+// Drivers ask the firmware for the glass, which knows only its own. 0: it is something else they ask.
+int answerForGlass(uint32_t tag, uint32_t *values, uint32_t valueCount) {
+    if (!sentMode) return 0;
+    if (tag == TAG_GET_SIZE && valueCount >= 2) { values[0] = (uint32_t)glass.width; values[1] = (uint32_t)glass.height; }
+    else if (tag == TAG_ALLOCATE && valueCount >= 2) { values[0] = (uint32_t)physicalAddress(glass.memory); values[1] = glass.bytesPerRow * (uint32_t)glass.height; }
+    else if (tag == TAG_GET_PITCH) values[0] = glass.bytesPerRow;
+    else return 0;
+    return 1;
+}
+#endif
 
 // MARK: - Bringing it to the glass
 
@@ -303,6 +365,9 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     shownSize = sizeNumber;
     picture = NULL;
     if (GLASS_CAN_CHANGE && (width != glass.width || height != glass.height)) changeGlass((uint32_t)width, (uint32_t)height);
+#if RASPBERRY_PI == 5
+    sendSizeFor((uint32_t)width, (uint32_t)height);
+#endif
     placePicture(width, height);
     picture = kernelAddress(address);
     pictureBytesPerRow = bytesPerRow;
@@ -407,22 +472,36 @@ static void listSize(uint32_t width, uint32_t height) {
     }
 }
 
-// Every size of these, and the monitor's own, which is shown first. The picture is made as large or small as the monitor.
+typedef struct { uint32_t width, height; } Size;
+static uint32_t entriesOf(Size size) { return size.width >= CHOICE_WIDTH && size.height >= CHOICE_HEIGHT ? 2 : 1; }
+
+// Adds it in its place, by width and then height, if it is not there and there is room for it.
+static void addSize(Size *sizes, uint32_t *count, uint32_t width, uint32_t height) {
+    Size size = { width, height };
+    uint32_t place = 0, entries = entriesOf(size);
+    for (uint32_t index = 0; index < *count; index++) {
+        if (sizes[index].width == width && sizes[index].height == height) return;
+        if (sizes[index].width < width || (sizes[index].width == width && sizes[index].height < height)) place = index + 1;
+        entries += entriesOf(sizes[index]);
+    }
+    if (entries > X51_DISPLAY_SIZE_LIMIT) return;
+    for (uint32_t index = *count; index > place; index--) sizes[index] = sizes[index - 1];
+    sizes[place] = size;
+    ++*count;
+}
+
+// The one the glass has, which is shown first, what else the monitor can be sent, and every size of these. The picture is made as large or small as the glass.
 static void listSizes(uint32_t width, uint32_t height) {
     static const uint16_t usual[][2] = { { 1024, 640 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 },
                                          { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 } };
-    enum { UsualCount = sizeof usual / sizeof usual[0] };
-    _Static_assert(UsualCount + 7 <= X51_DISPLAY_SIZE_LIMIT, "there is room for the monitor's own, and for five and that one to be there twice");
-    int isOwnListed = 0;
-    for (uint32_t index = 0; index <= UsualCount; index++) {
-        uint32_t nextWidth = index < UsualCount ? usual[index][0] : ~0u, nextHeight = index < UsualCount ? usual[index][1] : ~0u;
-        if (!isOwnListed && (width < nextWidth || (width == nextWidth && height <= nextHeight))) {
-            listSize(width, height);
-            shownSize = displaySizes.count - (width >= FINE_WIDTH && height >= FINE_HEIGHT ? 1 : width >= CHOICE_WIDTH && height >= CHOICE_HEIGHT ? 2 : 1);
-            isOwnListed = 1;
-        }
-        if (index == UsualCount || (nextWidth == width && nextHeight == height)) continue;
-        listSize(nextWidth, nextHeight);
+    Size sizes[X51_DISPLAY_SIZE_LIMIT];
+    uint32_t count = 0;
+    addSize(sizes, &count, width, height);
+    for (uint32_t index = 0; index < monitorModeCount; index++) addSize(sizes, &count, monitorModes[index].width, monitorModes[index].height);
+    for (uint32_t index = 0; index < sizeof usual / sizeof usual[0]; index++) addSize(sizes, &count, usual[index][0], usual[index][1]);
+    for (uint32_t index = 0; index < count; index++) {
+        listSize(sizes[index].width, sizes[index].height);
+        if (sizes[index].width == width && sizes[index].height == height) shownSize = displaySizes.count - (width >= FINE_WIDTH && height >= FINE_HEIGHT ? 1 : entriesOf(sizes[index]));
     }
 }
 
@@ -439,9 +518,18 @@ void startDisplay(void) {
     if (askForGlass(width, height) < 0) return;
     uintptr_t address = physicalAddress(glass.memory);
     videoEnd = (memoryEnd > FIRST_VIDEO_ADDRESS && memoryEnd < address ? memoryEnd : address) & ~(uintptr_t)(LARGE_PAGE - 1);
+#if RASPBERRY_PI == 5
+    if (glass.bytesPerPixel == 4) monitorModeCount = findHdmiModes(monitorModes);
+    if (monitorModeCount) {
+        videoEnd -= roomForModes();
+        ownGlass = kernelAddress(videoEnd);
+        mapLargePages(videoEnd, videoEnd + roomForModes(), BLOCK_GLASS);
+    }
+#endif
     mapLargePages(FIRST_VIDEO_ADDRESS, videoEnd, BLOCK_MEMORY);
     listSizes((uint32_t)glass.width, (uint32_t)glass.height);
     placePicture(glass.width, glass.height);
     startMessages();
     kernelPrint("Display: %u x %u, %u bits a pixel\n", (unsigned)glass.width, (unsigned)glass.height, (unsigned)glass.bytesPerPixel * 8);
+    for (uint32_t index = 0; index < monitorModeCount; index++) kernelPrint("The monitor has %u x %u\n", (unsigned)monitorModes[index].width, (unsigned)monitorModes[index].height);
 }

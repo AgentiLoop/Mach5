@@ -1,5 +1,6 @@
 // The Raspberry Pi as the kernel's board: the serial console, the volume on the card, time, and
 // the power switch. There is no sound yet.
+#include "Hdmi.h"
 #include "Radio.h"
 #include "Translation.h"
 
@@ -243,6 +244,9 @@ int readRandomWord(uint32_t *word) { (void)word; return 0; }
 #define KIND_STAY_OFF           0x555u      // the firmware sees this and does not start again
 
 void switchPower(uint32_t action) {
+#if RASPBERRY_PI == 5
+    leaveHdmiMode();
+#endif
     if (action != X51PowerRestart) writeDevice(POWER_RESTART_KIND, POWER_PASSWORD | readDevice(POWER_RESTART_KIND) | KIND_STAY_OFF);
     writeDevice(POWER_WATCHDOG, POWER_PASSWORD | 10);
     writeDevice(POWER_RESTART, POWER_PASSWORD | (readDevice(POWER_RESTART) & ~0x30u) | 0x20);

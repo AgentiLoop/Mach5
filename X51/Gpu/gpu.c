@@ -1254,7 +1254,11 @@ static Context *glassContext;                   // its list is a page for each p
 static uint8_t *partLists;
 static struct { uint32_t address, bytesPerRow, width, height; } glass;       // address 0: there is none that can be used
 
+#define GLASS_SHAPE             0x107C580030    // the display chip's own word for the size it shows
+static uint32_t glassShape;                     // when the glass was found: another one means another glass
+
 static int findGlass(void) {
+    glassShape = readRegister(GLASS_SHAPE);
     uint32_t size[2] = { 0, 0 }, pitch[1] = { 0 }, order[1] = { 1 }, place[2] = { PAGE_BYTES, 0 };
     if (askFirmware(TAG_GLASS_SIZE, size, 2) < 0 || askFirmware(TAG_GLASS_PITCH, pitch, 1) < 0 || askFirmware(TAG_GLASS_ORDER, order, 1) < 0 || askFirmware(TAG_GLASS, place, 2) < 0) return 0;
     if (order[0] || pitch[0] < size[0] * 4 || !size[0] || !size[1] || place[1] < pitch[0] * size[1]) return 0;
@@ -1445,6 +1449,7 @@ static int writeGlass(void *place, DeviceRequest *request) {
     static GpuGlassOrder order;
     Reach reach;
     if (request->byteCount != sizeof order) return -X51ErrorInvalid;
+    if (readRegister(GLASS_SHAPE) != glassShape && !findGlass()) { glassShape = 0; return -X51ErrorNotSupported; }
     memcpy(&order, request->bytes, sizeof order);
     int status = showParts(&order, &reach);
     if (status < 0 || !reach.bottom) return status < 0 ? status : (int)sizeof order;

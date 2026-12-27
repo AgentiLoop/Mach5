@@ -104,6 +104,9 @@ void tellMemorySize(void);
 
 // Display.c
 void startDisplay(void);
+#if RASPBERRY_PI == 5
+int answerForGlass(uint32_t tag, uint32_t *values, uint32_t valueCount);
+#endif
 void readGlassSize(uint32_t *width, uint32_t *height);
 void clearGlass(void);
 void putGrayOnGlass(uint32_t x, uint32_t y, uint8_t gray);

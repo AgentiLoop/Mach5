@@ -53,6 +53,9 @@ int askFirmware(uint32_t *message) {
 
 int askBoardFirmware(uint32_t tag, uint32_t *values, uint32_t valueCount) {
     if (valueCount == 0 || valueCount > 256) return -X51ErrorInvalid;
+#if RASPBERRY_PI == 5
+    if (answerForGlass(tag, values, valueCount)) return 0;
+#endif
     uint32_t *message = allocatePage();
     if (!message) return -X51ErrorOutOfMemory;
     uint32_t place = addTag(message, tag, valueCount, 0, 0);
