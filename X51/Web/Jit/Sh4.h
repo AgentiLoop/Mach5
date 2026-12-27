@@ -29,6 +29,7 @@ typedef struct {
     JSObject *prototype;                    // whose methods were right, with this shape
     JSShape *shape;
     int shapeCount;
+    struct CoreCode *codes[2];
     JSAtom fields[CORE_FIELDS];
     int places[CORE_FIELDS];
 } CoreFacts;
@@ -100,6 +101,12 @@ typedef struct {
     uint32_t menuFrom, menuUntil;
     int32_t fb, t, s, q, mq, sz, gbr, mach, macl, fpul;
     int64_t pr, pc, steps;
+    // For Sh4Code.h.
+    uint64_t site;
+    uint8_t *map;
+    void *pages, *epochs, *angles;
+    int32_t budget;
+    uint32_t epoch;
 } Core;
 
 static int coreNumber(const Core *core, int field, int64_t *to)
@@ -224,13 +231,18 @@ static inline uint32_t coreRead(const uint8_t *ram, uint32_t a, int size)
     if (likely(IN_RAM(a))) memcpy(&value, ram + (a & 0xFFFFFF), (size_t)size);
     return value;
 }
-static inline void coreWrite(uint8_t *ram, uint32_t a, uint32_t value, int size) { if (likely(IN_RAM(a))) memcpy(ram + (a & 0xFFFFFF), &value, (size_t)size); }
+static inline void coreWrite(Core *core, uint32_t a, uint32_t value, int size)
+{
+    if (unlikely(!IN_RAM(a))) return;
+    memcpy(core->ram + (a & 0xFFFFFF), &value, (size_t)size);
+    if (core->map && core->map[(a & 0xFFFFFF) >> 6]) core->epoch++;         // the program itself
+}
 #define R8(a) coreRead(ram, a, 1)
 #define R16(a) coreRead(ram, a, 2)
 #define R32(a) coreRead(ram, a, 4)
-#define W8(a, v) coreWrite(ram, a, (uint32_t)(v), 1)
-#define W16(a, v) coreWrite(ram, a, (uint32_t)(v), 2)
-#define W32(a, v) coreWrite(ram, a, (uint32_t)(v), 4)
+#define W8(a, v) coreWrite(core, a, (uint32_t)(v), 1)
+#define W16(a, v) coreWrite(core, a, (uint32_t)(v), 2)
+#define W32(a, v) coreWrite(core, a, (uint32_t)(v), 4)
 
 static no_inline int coreFloat(Core *core, uint32_t n)
 {
@@ -516,46 +528,59 @@ static inline int coreJumps(uint32_t n)
     return kind == 10 || kind == 11 || (kind == 8 && (n >> 8 & 9) == 9) || (kind == 0 && (n == 11 || o == 3 || o == 35)) || (kind == 4 && (o == 11 || o == 43));
 }
 
-// Goes on until it comes to `home`, or to something that is not usual, or for a while.
-static void coreRun(Core *core, int64_t home, int64_t limit)
+// Does the next one; with a jump also the one behind it. 0: it is not usual, and has not begun.
+static int coreStep(Core *core)
 {
     const uint8_t *ram = core->ram;
     const int32_t *c = core->r;
+    uint32_t t = (uint32_t)core->pc, n, target, next, link = 0;
+    if (unlikely((t & 0xFFFFFF) > 0xFFFFFC || !IN_RAM(t))) return 0;
+    n = R16(t);
+    if (likely(!coreJumps(n))) {
+        if (!coreInstruction(core, n, t)) return 0;
+        core->pc = (uint32_t)(t + 2);
+        core->steps++;
+        return 1;
+    }
+    uint32_t r = n >> 8 & 15, o = n & 255;
+    int isTaken = 1, isPlain = 0;
+    switch (n >> 12) {
+    case 0: target = n == 11 ? (uint32_t)core->pr : t + 4 + (uint32_t)c[r]; link = n != 11 && o == 3; break;
+    case 4: target = (uint32_t)c[r]; link = o == 11; break;
+    case 8:
+        isTaken = core->t == (r == 9 || r == 13);
+        isPlain = 1;
+        target = t + 4 + (uint32_t)(int8_t)o * 2;
+        if (r == 9 || r == 11) { core->pc = isTaken ? target : (uint32_t)(t + 2); core->steps++; return 1; }
+        break;
+    default: target = t + 4 + (uint32_t)((int32_t)(n << 20) >> 20) * 2; link = n >> 12 == 11; break;
+    }
+    int way = isPlain ? 1 : coreGo(core, target);
+    next = R16(t + 2);
+    if (!way || coreJumps(next)) return 0;
+    int64_t before = core->pr;
+    if (link) core->pr = (uint32_t)(t + 4);
+    if (!coreInstruction(core, next, t + 2)) { core->pr = before; return 0; }
+    core->steps += 2;
+    if (way == 2) { core->r[0] = 0; core->f.bits[core->fb] = 0; core->pc = core->pr; }
+    else core->pc = isTaken ? target : (uint32_t)(t + 4);
+    return 1;
+}
+
+#include "Sh4Code.h"
+
+// Goes on until it comes to `home`, or to something that is not usual, or for a while.
+static void coreRun(Core *core, CoreFacts *facts, int64_t home, int64_t limit)
+{
     int64_t rest = core->steps + 1000000;       // then the interpreter asks whether it may go on
+    CoreCode *code = home >= 0 && home >> 24 == 0x0C ? NULL : codeFor(facts->codes, core);
     if (rest < limit) limit = rest;
     while (core->pc != home && core->steps <= limit) {
-        uint32_t t = (uint32_t)core->pc, n, target, next, link = 0;
-        if (unlikely((t & 0xFFFFFF) > 0xFFFFFC || !IN_RAM(t))) return;
-        n = R16(t);
-        if (likely(!coreJumps(n))) {
-            if (!coreInstruction(core, n, t)) return;
-            core->pc = (uint32_t)(t + 2);
-            core->steps++;
-            continue;
-        }
-        uint32_t r = n >> 8 & 15, o = n & 255;
-        int isTaken = 1, isPlain = 0;
-        switch (n >> 12) {
-        case 0: target = n == 11 ? (uint32_t)core->pr : t + 4 + (uint32_t)c[r]; link = n != 11 && o == 3; break;
-        case 4: target = (uint32_t)c[r]; link = o == 11; break;
-        case 8:
-            isTaken = core->t == (r == 9 || r == 13);
-            isPlain = 1;
-            target = t + 4 + (uint32_t)(int8_t)o * 2;
-            if (r == 9 || r == 11) { core->pc = isTaken ? target : (uint32_t)(t + 2); core->steps++; continue; }
-            break;
-        default: target = t + 4 + (uint32_t)((int32_t)(n << 20) >> 20) * 2; link = n >> 12 == 11; break;
-        }
-        int way = isPlain ? 1 : coreGo(core, target);
-        next = R16(t + 2);
-        if (!way || coreJumps(next)) return;
-        int64_t before = core->pr;
-        if (link) core->pr = (uint32_t)(t + 4);
-        if (!coreInstruction(core, next, t + 2)) { core->pr = before; return; }
-        core->steps += 2;
-        if (way == 2) { core->r[0] = 0; core->f.bits[core->fb] = 0; core->pc = core->pr; }
-        else core->pc = isTaken ? target : (uint32_t)(t + 4);
+        int isStep = 1;
+        if (code) core->steps += codeRun(code, core, limit + 1 - core->steps, &isStep);
+        if (isStep && core->steps <= limit && !coreStep(core)) break;
     }
+    if (code) code->epoch = core->epoch;
 }
 
 // Whether it is `call`: that never becomes machine code, whose loop would do every step in JavaScript and not ask here.
@@ -582,7 +607,7 @@ static int coreEnter(JSContext *ctx, JSStackFrame *sf, JSObject *function, uint3
     double most = JS_VALUE_GET_TAG(limit) == JS_TAG_INT ? JS_VALUE_GET_INT(limit) : JS_VALUE_GET_FLOAT64(limit);
     if (!(most > -9e15 && most < 9e15)) return 0;
     from = core.steps;
-    coreRun(&core, JS_VALUE_GET_INT(home), (int64_t)floor(most));
+    coreRun(&core, facts, JS_VALUE_GET_INT(home), (int64_t)floor(most));
     if (core.steps != from) coreStore(&core);
     return 1;
 }
@@ -592,6 +617,7 @@ static void coreForget(JSRuntime *rt, JSFunctionBytecode *b)
     CoreFacts *facts = b->jit_core;
     if (!facts) return;
     for (int field = 0; field < CORE_FIELDS; field++) if (facts->fields[field]) JS_FreeAtomRT(rt, facts->fields[field]);
+    for (int which = 0; which < 2; which++) codeFree(facts->codes[which]);
     js_free_rt(rt, facts);
     b->jit_core = NULL;
 }

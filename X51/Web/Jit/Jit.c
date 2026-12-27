@@ -138,11 +138,8 @@ static void *jitTakeCode(JSRuntime *rt, const uint32_t *code, size_t bytes)
 static void jitGiveCode(JSRuntime *rt, void *code, size_t bytes) { munmap(code, bytes); }
 #else
 // X51 runs what is in a program's own memory, its heap, but not in shares, where much of a large page's is (Machine.c). The processor has to be told that there is something new.
-static void *jitTakeCode(JSRuntime *rt, const uint32_t *code, size_t bytes)
+static void jitSeeCode(void *place, size_t bytes)
 {
-    char *place = malloc(bytes);
-    if (!place) return NULL;
-    memcpy(place, code, bytes);
     uint64_t kind;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(kind));
     uintptr_t dataLine = 4u << (kind >> 16 & 15), codeLine = 4u << (kind & 15), end = (uintptr_t)place + bytes;
@@ -150,6 +147,13 @@ static void *jitTakeCode(JSRuntime *rt, const uint32_t *code, size_t bytes)
     __asm__ volatile("dsb ish" ::: "memory");
     for (uintptr_t at = (uintptr_t)place & ~(codeLine - 1); at < end; at += codeLine) __asm__ volatile("ic ivau, %0" :: "r"(at) : "memory");
     __asm__ volatile("dsb ish; isb" ::: "memory");
+}
+static void *jitTakeCode(JSRuntime *rt, const uint32_t *code, size_t bytes)
+{
+    char *place = malloc(bytes);
+    if (!place) return NULL;
+    memcpy(place, code, bytes);
+    jitSeeCode(place, bytes);
     return place;
 }
 static void jitGiveCode(JSRuntime *rt, void *code, size_t bytes) { free(code); }

@@ -332,6 +332,13 @@ static JSValue fixAttribute(JSContext *context, JSValueConst this, int count, JS
 
 // MARK: - Programs
 
+// The streets of ct.gokart.games: where they are far away it takes up to 6 times 6 looks at a texture for one pixel, so that they
+// do not shimmer. The Raspberry Pi 5's GPU needs 130 ms a picture for that, and 40 with one look. Its pictures have four samples anyway.
+static void lookLess(char *source) {
+    static const char how[] = " = int(clamp(ceil(length(dd", most[] = " * texels), 1.0, 6.0));";
+    if (!cardHost || !cardHost->isDirect || !strstr(source, "uniform float atlasScale;")) return;
+    for (char *at = source; (at = strstr(at, how)); at += sizeof how) { char *end = at + sizeof how - 1 + 2; if (strncmp(end, most, sizeof most - 1) == 0) end[strlen(" * texels), 1.0, ")] = '1'; }
+}
 GL(shaderSource) {
     SELF;
     GlShader *shader = THING(0, ThingShader);
@@ -340,6 +347,7 @@ GL(shaderSource) {
     if (!shader) { JS_FreeCString(context, text); FAIL(GL_INVALID_VALUE); }
     free(shader->source);
     shader->source = strdup(text);
+    if (shader->source) lookLess(shader->source);
     JS_FreeCString(context, text);
     return JS_UNDEFINED;
 }

@@ -42,6 +42,9 @@ for (let round = 0; round < 6; round++) {
     const start = () => { for (let k = 0; k < 8; k++) cpu.r[k] = any([0, 1, -1, 2, 31, 255, -128, 65535, 0x7FFFFFFF, -0x80000000, next() << 16 | next(), next()]); for (let k = 8; k < 12; k++) cpu.r[k] = data + (next() & 511) * 4; cpu.r[12] = 40; cpu.r[13] = 80; cpu.r[14] = any([base + 0x8000, base + 0x8004, base + 0x8008, base + 0x9000, base + 40]); cpu.r[15] = data; for (let k = 0; k < 32; k++) cpu.fvals[k] = next() & 1 ? any(floats) : (next() - 32768) / 256; cpu.gbr = data - 1024 + (next() & 63) * 4; };
     for (let k = 0; k < 14; k++) {
         start();
+        // The program is another one now and then: because JavaScript changes it, or it does so itself.
+        if (k % 3 === 2) for (let j = 0; j < 6; j++) cpu.w16(base + next() % 128, plain());
+        if (k % 4 === 1) { cpu.r[8 + (next() & 3)] = base + (next() & 127) * 4; if (next() & 1) cpu.gbr = base + (next() & 63) * 4; }
         try { note(cpu.call(k < 11 ? base + (next() % 64) * 2 : any([base, base + 1, 0x0CFFFFFA, 0x8C001000, 0x1C001000, 0]), { r4: k, fr4: 1.5 }, any([50, 400, 3000, 3000, 0]))); } catch (e) { note(String(e)); say.push(String(e)); }
         state(cpu, data - 2048); note(calls.length > 60 ? calls.length : calls.join());
         if (k === 6 && round === 1) cpu.extra = 5; if (k === 8 && round === 2) cpu.r = new Int32Array(cpu.r); if (k === 9 && round === 2) cpu.t = 1.5; if (k === 9 && round === 3) cpu.r8 = function (e) { return 7; }; if (k === 10 && round === 3) cpu.steps = 2 ** 32 + 5;
