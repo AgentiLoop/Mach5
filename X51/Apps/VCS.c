@@ -39,7 +39,7 @@ static int loadCartridge(const char *path) {
     if (!good || !vcsLoad(&machine, bytes, size)) return 0;
     isLoaded = 1; isPaused = 0; dueTime = now();
     strlcpy(cartridgePath, path, sizeof cartridgePath);
-    if (window) { retitleWindow(window, "VCS"); rememberWindow(window, cartridgePath); redrawWindow(window); }
+    if (window) { window->page = 2; retitleWindow(window, "VCS"); rememberWindow(window, cartridgePath); redrawWindow(window); }
     return 1;
 }
 
@@ -47,7 +47,15 @@ static void chooseCartridge(const char *path) {
     if (path && *path && !loadCartridge(path)) showNotice("VCS", "Cannot read this cartridge. This prototype accepts only flat 2048-byte or 4096-byte ROM files.");
 }
 static void openCartridge(MenuItem *item) {
-    askForText("Open cartridge", "Path of a 2 KB or 4 KB ROM in X51 (or drop a file on VCS).", cartridgePath[0] ? cartridgePath : "/Home/VCS/", "Open", chooseCartridge);
+    askForText("Open cartridge", "Path of a 2 KB or 4 KB ROM in X51 (or drop a file on VCS).", cartridgePath[0] ? cartridgePath : "/System/VCS/", "Open", chooseCartridge);
+}
+static void playBundled(Window *shown, Button *button) {
+    chooseCartridge(button->tag ? "/System/VCS/LaneDodge.bin" : "/System/VCS/LaneCatch.bin");
+}
+static void showGames(MenuItem *item) {
+    isLoaded = 0; isPaused = 0; window->page = 1;
+    machine.stopped = 0; cartridgePath[0] = 0;
+    rememberWindow(window, ""); redrawWindow(window);
 }
 static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaused = 0; dueTime = now(); redrawWindow(window); } }
 static void pauseGame(MenuItem *item) { isPaused = !isPaused; dueTime = now(); redrawWindow(window); }
@@ -87,9 +95,12 @@ static void draw(Window *shown) {
     fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
     if (!isLoaded) {
         drawText(&boldFont, surface, 20, 24, "VCS - Atari 2600 prototype", COLOR_INK);
-        drawText(&smallFont, surface, 20, 64, "Open a cartridge with Command-O, or drop a ROM here.", COLOR_INK);
-        drawText(&smallFont, surface, 20, 94, "Original implementation. Flat 2 KB / 4 KB cartridges only.", COLOR_INK_QUIET);
-        drawText(&smallFont, surface, 20, 124, "Early NTSC video; sound is not implemented yet.", COLOR_INK_QUIET);
+        drawText(&smallFont, surface, 20, 64, "Choose a bundled game:", COLOR_INK);
+        drawText(&smallFont, surface, 20, 150, "Catch falling blocks, or dodge them. Tap Left / Right.", COLOR_INK);
+        drawText(&smallFont, surface, 20, 180, "Space restarts. Green: success. Red: miss.", COLOR_INK_QUIET);
+        drawText(&smallFont, surface, 20, 230, "Two original, silent CC0 test games.", COLOR_INK_QUIET);
+        drawText(&smallFont, surface, 20, 260, "Command-O or drop: open another flat 2 KB / 4 KB ROM.", COLOR_INK_QUIET);
+        drawText(&smallFont, surface, 20, 290, "Early NTSC video; sound is not implemented yet.", COLOR_INK_QUIET);
     } else {
         finishDrawing();
         int scale = surface->scale, width = shown->width * scale, available = (shown->height - 48) * scale;
@@ -107,7 +118,7 @@ static void draw(Window *shown) {
     if (machine.stopped) snprintf(status, sizeof status, "Unsupported opcode $%02X at $%04X - cartridge stopped", machine.stoppedOpcode, machine.stoppedAt);
     else strlcpy(status, isPaused ? "Paused - Command-P resumes" : "Arrows: joystick   Space: fire   1: reset switch   2: select", sizeof status);
     drawText(&smallFont, surface, 12, shown->height - 42, status, COLOR_INK);
-    drawText(&smallFont, surface, 12, shown->height - 22, "Command-O: open   Command-P: pause   Command-R: power cycle", COLOR_INK_QUIET);
+    drawText(&smallFont, surface, 12, shown->height - 22, "Cmd-G: games   Cmd-O: open   Cmd-P: pause   Cmd-R: restart", COLOR_INK_QUIET);
 }
 
 int main(int count, char **arguments) {
@@ -130,8 +141,13 @@ int main(int count, char **arguments) {
     window->smallestWidth = 640; window->smallestHeight = 432;
     window->draw = draw; window->keyPressed = keyPressed; window->keyReleased = keyReleased;
     window->focusChanged = releaseControls; window->dropped = dropped;
+    window->page = 1;
+    addButton(window, 20, 100, 200, 36, "Play Lane Catch", playBundled)->page = 1;
+    Button *dodge = addButton(window, 240, 100, 200, 36, "Play Lane Dodge", playBundled);
+    dodge->page = 1; dodge->tag = 1;
     rememberWindow(window, "");
     Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB ROMs; no sound yet.");
+    addMenuItem(menu, "Games", 'g', showGames);
     addMenuItem(menu, "Open cartridge...", 'o', openCartridge);
     addMenuItem(menu, "Pause / Resume", 'p', pauseGame);
     addMenuItem(menu, "Power cycle", 'r', restart);
