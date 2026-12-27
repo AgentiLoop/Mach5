@@ -8,7 +8,7 @@ final class GameChangerTests: DesktopTestCase {
         XCTAssertTrue(checked.contains("all 38 layouts passed"), checked)
         XCTAssertTrue(checked.contains("status=0"), checked)
         _ = try output(of: "/Apps/GameChanger --letterbox & true", computer)
-        try computer.run(Mach5Computer.coreFrequency * 2)
+        try computer.run(Mach5Computer.coreFrequency * 5)
         XCTAssertTrue(try windows(computer).contains { $0.title == "Game Changer" }, computer.console.transcriptText)
         let shown = try window("Game Changer", computer)
         XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, 1280, 800])
@@ -47,7 +47,7 @@ final class GameChangerTests: DesktopTestCase {
             try click(gridPlace(index, of: settings), computer)
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
             _ = try output(of: "/Apps/GameChanger --letterbox & true", computer)
-            try computer.run(Mach5Computer.coreFrequency * 2)
+            try computer.run(Mach5Computer.coreFrequency * 5)
             XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
             let shown = try window("Game Changer", computer)
             XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, width / scale, height / scale])
@@ -75,7 +75,7 @@ final class GameChangerTests: DesktopTestCase {
         let computer = try startedComputer()
         computer.display.pointerIsSeparate = true
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
-        try computer.run(Mach5Computer.coreFrequency * 2)
+        try computer.run(Mach5Computer.coreFrequency * 5)
         try press(0x29, computer) // Pointer mode
         let home = part(picture(computer), x: 100, y: 300, width: 1000, height: 200)
         try press(0x0A, computer) // Grid
@@ -128,7 +128,7 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x0F, computer) // Save letterbox
         try press(0x14, computer)
         _ = try output(of: "/Apps/GameChanger & true", computer)
-        try computer.run(Mach5Computer.coreFrequency * 2)
+        try computer.run(Mach5Computer.coreFrequency * 5)
         XCTAssertEqual(part(picture(computer), x: 100, y: 10, width: 1000, height: 1), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 1000).flatMap { $0 })
         try press(0x14, computer)
     }
@@ -138,7 +138,7 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
-            try computer.run(Mach5Computer.coreFrequency * 2)
+            try computer.run(Mach5Computer.coreFrequency * 5)
             let before = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
             for (key, title) in [(UInt32(0x19), "VCS"), (UInt32(0x04), "Arcade")] {
                 try press(key, command: true, computer)
@@ -159,7 +159,7 @@ final class GameChangerTests: DesktopTestCase {
         let computer = try startedComputer()
         computer.display.pointerIsSeparate = true
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
-        try computer.run(Mach5Computer.coreFrequency * 2)
+        try computer.run(Mach5Computer.coreFrequency * 5)
         let selected = picture(computer)
         try press(0x29, computer)
         computer.input.movePointer(x: 640, y: 100)
@@ -185,7 +185,7 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
-            try computer.run(Mach5Computer.coreFrequency * 2)
+            try computer.run(Mach5Computer.coreFrequency * 5)
             func cards() -> [UInt8] { part(picture(computer), x: 100, y: 280, width: 1000, height: 200) }
             func progress() -> [UInt8] { part(picture(computer), x: 590, y: 510, width: 100, height: 110) }
             let first = cards()
@@ -213,10 +213,34 @@ final class GameChangerTests: DesktopTestCase {
         }
     }
 
+    func testStartupMotionSettlesInBothLayouts() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            func cards() -> [UInt8] { part(picture(computer), x: 70, y: 200, width: 1140, height: 350) }
+            var previous = cards(), changes = 0
+            // Loading the artwork takes different amounts of guest time on each processor.
+            for _ in 0..<60 {
+                try computer.run(Mach5Computer.coreFrequency / 10)
+                let frame = cards()
+                if frame != previous { changes += 1 }
+                previous = frame
+            }
+            XCTAssertGreaterThan(changes, 3, "startup must animate without input, \(mode)")
+            try computer.run(Mach5Computer.coreFrequency * 2)
+            let settled = cards()
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertTrue(cards() == settled, "the spring must stop redrawing at rest")
+            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+            try press(0x14, computer)
+        }
+    }
+
     func testBrowserLaunchAndReturn() throws {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
-        try computer.run(Mach5Computer.coreFrequency * 2)
+        try computer.run(Mach5Computer.coreFrequency * 5)
         XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "navigation mode must hide the cursor")
         try press(0x29, computer)
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "Escape must show the cursor")
