@@ -38,6 +38,16 @@ The Python generator emits an original silent 4 KB raster/input fixture, not a d
 
 Never run integration checks against the user's Desktop.img or the build's original X51.img: create a disposable volume or copy first.
 
+Included test games
+
+Two original silent 4 KB mini-games are bundled at `/System/VCS/LaneCatch.bin` and `/System/VCS/LaneDodge.bin`. Launch either with `/Apps/VCS PATH`, or Command-O in VCS. Tap Left/Right to switch lanes; Space or 1 restarts. Catch the falling block in Lane Catch; avoid it in Lane Dodge. Green means success, red means a miss. The same lanes repeat on both screen halves. These deliberately simple games have no on-screen score or game-over.
+
+Source: `Tests/vcs-games.py`; regenerate with `python3 Tests/vcs-games.py X51/Files/System/VCS`. The generator and cartridges are original CC0-1.0 material with no external assets. Instructions and checksums are in `X51/Files/System/VCS/README.txt`.
+
+`Tests/vcs-games.c`, linked with `X51/VCS/VCS.c` under AddressSanitizer and UndefinedBehaviorSanitizer, passed input/release, catch/dodge outcome, fire restart and 1,610-VSYNC execution checks for each cartridge. This is core-level testing, not GUI input validation or proof of hardware accuracy.
+
+## 
+
 ## External test games: pending
 
 No third-party game binary has been downloaded or bundled for this milestone. Candidate review is not a completed provenance audit.
