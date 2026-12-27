@@ -2,6 +2,7 @@
 // function is checked when its module is read, and turned into steps that say from which places of its frame they take something
 // and where to they put it: the arguments, its other variables, and then what the format has on a stack. What it only gets from
 // a variable or a number there needs no step of its own. Page.js has the classes scripts see; here is what they stand for.
+// On Arm64 what is run often becomes machine code (WasmCode.h); Tests/wasm.sh compares both.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +27,7 @@ typedef struct { uint16_t op, to, a, b; union { Place k; struct { int32_t target
 enum ThingKind { ThingFunction, ThingTable, ThingMemory, ThingGlobal, ThingModule };
 typedef struct Thing { enum ThingKind kind; JSValue object; struct Thing *next; } Thing;      // object: what scripts have of it
 typedef struct { Step *steps; int count, placeCount, frame; } Body;     // placeCount: arguments and variables
-typedef struct Function { Thing thing; const Type *type; struct Instance *instance; const Body *body; JSContext *context; JSValue host, shown; } Function;      // body NULL: `host`, a script's; shown: as scripts call it
+typedef struct Function { Thing thing; const Type *type; struct Instance *instance; const Body *body; JSContext *context; JSValue host, shown; int heat; struct WasmCode *made; void *direct; } Function;      // body NULL: `host`, a script's; shown: as scripts call it; the rest is WasmCode.h's
 typedef struct { Thing thing; uint8_t *bytes; uint64_t size; uint32_t pages, most; JSValue buffer; } Memory;
 typedef struct { Thing thing; Function **list; uint32_t count, most; } Table;
 typedef struct { Thing thing; Place value; uint8_t type, isVariable; } Global;
@@ -62,6 +63,7 @@ typedef struct Wasm {
     int depth;
     void **givenAway;               // what a script has taken out of its ArrayBuffer: that stays until the end
     int givenCount;
+    struct WasmCode *code;          // all there is
 } Wasm;
 
 static Wasm *wasmOf(JSContext *context) { return *wasmPlace(context); }
@@ -271,7 +273,7 @@ typedef struct {
     int count, room, height, heldRoom, blockCount, blockRoom, placeCount, most, fresh;      // fresh: the step that made what is on top of the stack, if nothing can jump behind it; or -1
 } Maker;
 
-#define OWN(maker, index) ((uint16_t)((maker)->placeCount + (index)))
+#define OWN(maker, index) ((uint16_t)((maker)->placeCount + 1 + (index)))       // the one between is WasmCode.h's
 
 static int add(Maker *maker, int op, uint16_t to, uint16_t a, uint16_t b) {
     if (maker->count == maker->room) {
@@ -731,7 +733,7 @@ static void readBody(Wasm *wasm, Reader *all, const Module *module, const Type *
         memcpy(body->steps, maker.steps, (size_t)maker.count * sizeof *body->steps);
         body->count = maker.count;
         body->placeCount = maker.placeCount;
-        body->frame = maker.placeCount + maker.most + type->resultCount + 2;
+        body->frame = maker.placeCount + maker.most + type->resultCount + 3;
     } else failed(all, maker.from.problem);
     free(maker.types); free(maker.steps); free(maker.held); free(maker.blocks);
 }
@@ -993,17 +995,53 @@ static int initMemory(const Instance *instance, uint32_t data, uint32_t to, uint
     return TrapNone;
 }
 
-static int run(JSContext *context, Wasm *wasm, const Function *function, Place *p);
-static int callFunction(JSContext *context, Wasm *wasm, const Function *function, Place *places) {
+// Steps that are not run often, for the interpreter and for machine code.
+static int seldom(const Function *function, const Step *s, Place *p) {
+    const Instance *instance = function->instance;
+    Memory *memory = instance->memory;
+    Table *table = s->op >= OpTableGet && s->op <= OpTableCopy ? instance->tables[s->offset] : NULL;
+    uint32_t to = p[s->to].u32, a = p[s->a].u32, count = p[s->b].u32;
+    switch (s->op) {
+    case OpMemorySize: p[s->to].u32 = memory->pages; break;
+    case OpMemoryGrow: p[s->to].i32 = (int32_t)growMemory(function->context, memory, a); break;
+    case OpMemoryCopy: if ((uint64_t)to + count > memory->size || (uint64_t)a + count > memory->size) return TrapMemory; if (count) memmove(memory->bytes + to, memory->bytes + a, count); break;
+    case OpMemoryFill: if ((uint64_t)to + count > memory->size) return TrapMemory; if (count) memset(memory->bytes + to, (int)a, count); break;
+    case OpMemoryInit: return initMemory(instance, s->offset, to, a, count);
+    case OpDataDrop: instance->isDropped[instance->module->elementCount + s->offset] = 1; break;
+    case OpElementDrop: instance->isDropped[s->offset] = 1; break;
+    case OpTableGet: if (a >= table->count) return TrapTable; p[s->to].function = table->list[a]; break;
+    case OpTableSet: if (a >= table->count) return TrapTable; table->list[a] = p[s->b].function; break;
+    case OpTableSize: p[s->to].u32 = table->count; break;
+    case OpTableGrow: p[s->to].i32 = (int32_t)growTable(table, count, p[s->a].function); break;
+    case OpTableFill: if ((uint64_t)to + count > table->count) return TrapTable; for (uint32_t index = 0; index < count; index++) table->list[to + index] = p[s->a].function; break;
+    case OpTableCopy: { const Table *from = instance->tables[s->extra]; if ((uint64_t)to + count > table->count || (uint64_t)a + count > from->count) return TrapTable; if (count) memmove(table->list + to, from->list + a, count * sizeof *table->list); break; }
+    case OpTableInit: return initTable(instance, s->extra, s->offset, to, a, count);
+    case OpFunctionOf: p[s->to].function = instance->functions[s->offset]; break;
+    default: break;
+    }
+    return TrapNone;
+}
+
+#ifdef __aarch64__
+#include "WasmCode.h"
+#endif
+
+static int run(JSContext *context, Wasm *wasm, Function *function, Place *p);
+static int callFunction(JSContext *context, Wasm *wasm, Function *function, Place *places) {
     if (wasm->depth >= DEPTH_MOST) return TrapDeep;
     wasm->depth++;
+#ifdef __aarch64__
+    if (function->body && !function->made && ++function->heat >= WASM_HOT) makeCode(wasm, function);
+    int trap = !function->body ? callHost(function, places) : function->made ? enterCode(function->made->bytes, places, wasm->stack + STACK_PLACES) : run(context, wasm, function, places);
+#else
     int trap = function->body ? run(context, wasm, function, places) : callHost(function, places);
+#endif
     wasm->depth--;
     return trap;
 }
 
 // The arguments are at p, and there the results will be. Labels are clang's and gcc's: each step goes straight to the next.
-static int run(JSContext *context, Wasm *wasm, const Function *function, Place *p) {
+static int run(JSContext *context, Wasm *wasm, Function *function, Place *p) {
     static const void *const labels[] = {
 #define X(code, name, ...) &&Do##name, &&Do##name##K,
         BINARIES(X)
@@ -1071,7 +1109,13 @@ static int run(JSContext *context, Wasm *wasm, const Function *function, Place *
     DoJumpIf: if (p[s->a].u32) { s = steps + s->target; GO; } NEXT;
     DoJumpIfNot: if (!p[s->a].u32) { s = steps + s->target; GO; } NEXT;
     DoJumpTable: { uint32_t which = p[s->a].u32; s += 1 + (which < s->offset ? which : s->offset); GO; }
-    DoTick: if (--ticks < 0) { ticks = TICKS; if (mustStopScripts(context)) FAIL(TrapTime); } NEXT;
+    DoTick:
+#ifdef __aarch64__
+        if (!function->made && ++function->heat >= WASM_HOT) makeCode(wasm, function);
+        if (function->made) { trap = enterLoop(function, (int)(s - steps), p, wasm->stack + STACK_PLACES); goto end; }
+#endif
+        if (--ticks < 0) { ticks = TICKS; if (mustStopScripts(context)) FAIL(TrapTime); }
+        NEXT;
     DoReturn: for (int index = 0; index < s->b; index++) p[index] = p[s->a + index]; goto end;
     DoReturnOne: p[0] = p[s->a]; goto end;
     DoCall: if ((trap = callFunction(context, wasm, instance->functions[s->offset], p + s->to))) goto end; SEE_MEMORY; NEXT;
@@ -1079,7 +1123,7 @@ static int run(JSContext *context, Wasm *wasm, const Function *function, Place *
         const Table *table = instance->tables[s->extra];
         uint32_t index = p[s->a].u32;
         if (index >= table->count) FAIL(TrapTable);
-        const Function *aim = table->list[index];
+        Function *aim = table->list[index];
         if (!aim) FAIL(TrapNull);
         if (aim->type != instance->module->types[s->offset]) FAIL(TrapOther);
         if ((trap = callFunction(context, wasm, aim, p + s->to))) goto end;
@@ -1088,21 +1132,10 @@ static int run(JSContext *context, Wasm *wasm, const Function *function, Place *
     }
     DoGetGlobal: p[s->to] = instance->globals[s->offset]->value; NEXT;
     DoSetGlobal: instance->globals[s->offset]->value = p[s->a]; NEXT;
-    DoMemorySize: p[s->to].u32 = instance->memory->pages; NEXT;
-    DoMemoryGrow: p[s->to].i32 = (int32_t)growMemory(context, instance->memory, p[s->a].u32); SEE_MEMORY; NEXT;
-    DoMemoryCopy: { uint32_t to = p[s->to].u32, from = p[s->a].u32, count = p[s->b].u32; if ((uint64_t)to + count > size || (uint64_t)from + count > size) FAIL(TrapMemory); if (count) memmove(memory + to, memory + from, count); NEXT; }
-    DoMemoryFill: { uint32_t to = p[s->to].u32, count = p[s->b].u32; if ((uint64_t)to + count > size) FAIL(TrapMemory); if (count) memset(memory + to, (int)p[s->a].u32, count); NEXT; }
-    DoMemoryInit: if ((trap = initMemory(instance, s->offset, p[s->to].u32, p[s->a].u32, p[s->b].u32))) goto end; NEXT;
-    DoDataDrop: instance->isDropped[instance->module->elementCount + s->offset] = 1; NEXT;
-    DoElementDrop: instance->isDropped[s->offset] = 1; NEXT;
-    DoTableGet: { const Table *table = instance->tables[s->offset]; uint32_t index = p[s->a].u32; if (index >= table->count) FAIL(TrapTable); p[s->to].function = table->list[index]; NEXT; }
-    DoTableSet: { const Table *table = instance->tables[s->offset]; uint32_t index = p[s->a].u32; if (index >= table->count) FAIL(TrapTable); table->list[index] = p[s->b].function; NEXT; }
-    DoTableSize: p[s->to].u32 = instance->tables[s->offset]->count; NEXT;
-    DoTableGrow: p[s->to].i32 = (int32_t)growTable(instance->tables[s->offset], p[s->b].u32, p[s->a].function); NEXT;
-    DoTableFill: { const Table *table = instance->tables[s->offset]; uint32_t to = p[s->to].u32, count = p[s->b].u32; if ((uint64_t)to + count > table->count) FAIL(TrapTable); for (uint32_t index = 0; index < count; index++) table->list[to + index] = p[s->a].function; NEXT; }
-    DoTableCopy: { const Table *into = instance->tables[s->offset], *table = instance->tables[s->extra]; uint32_t to = p[s->to].u32, from = p[s->a].u32, count = p[s->b].u32; if ((uint64_t)to + count > into->count || (uint64_t)from + count > table->count) FAIL(TrapTable); if (count) memmove(into->list + to, table->list + from, count * sizeof *table->list); NEXT; }
-    DoTableInit: if ((trap = initTable(instance, s->extra, s->offset, p[s->to].u32, p[s->a].u32, p[s->b].u32))) goto end; NEXT;
-    DoFunctionOf: p[s->to].function = instance->functions[s->offset]; NEXT;
+    DoMemorySize: DoMemoryGrow: DoMemoryCopy: DoMemoryFill: DoMemoryInit: DoDataDrop: DoElementDrop: DoTableGet: DoTableSet: DoTableSize: DoTableGrow: DoTableFill: DoTableCopy: DoTableInit: DoFunctionOf:
+        if ((trap = seldom(function, s, p))) goto end;
+        SEE_MEMORY;
+        NEXT;
     DoIsNull: p[s->to].u32 = p[s->a].function == NULL; NEXT;
 end:
     return trap;
@@ -1239,6 +1272,9 @@ static Function *makeFunction(Wasm *wasm, const Type *type) {
     addThing(wasm, &function->thing, ThingFunction);
     function->type = type;
     function->host = function->shown = JS_UNDEFINED;
+#ifdef __aarch64__
+    function->direct = machine()->slowly;
+#endif
     return function;
 }
 
@@ -1426,6 +1462,9 @@ void freeWasm(Wasm *wasm) {
     for (int index = 0; index < wasm->givenCount; index++) free(wasm->givenAway[index]);
     free(wasm->givenAway);
     free(wasm->stack);
+#ifdef __aarch64__
+    for (WasmCode *code = wasm->code, *next; code; code = next) { next = code->next; freeCode(code); }
+#endif
     emptyPool(&wasm->pool);
     free(wasm);
 }
