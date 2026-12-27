@@ -8,11 +8,11 @@ enum { VCSWidth = 160, VCSHeight = 192 };
 enum { VCSCarry = 1, VCSZero = 2, VCSInterrupt = 4, VCSDecimal = 8,
        VCSBreak = 16, VCSUnused = 32, VCSOverflow = 64, VCSNegative = 128 };
 typedef struct {
-    uint8_t cartridge[4096], ram[128], tia[64], collisions[8];
+    uint8_t cartridge[8192], ram[128], tia[64], collisions[8];
     uint8_t accumulator, x, y, stack, status, bus;
     uint16_t programCounter, stoppedAt;
     uint8_t stoppedOpcode;
-    int stopped, cartridgeSize;
+    int stopped, cartridgeSize, cartridgeBank;
     uint64_t cycles;
     unsigned horizontal, line, frames;
     int waitsForSync;
@@ -24,7 +24,7 @@ typedef struct {
     uint8_t picture[VCSWidth * VCSHeight]; // TIA color codes, not host byte order
 } VCS;
 
-// Only flat 2 KB and 4 KB cartridges. Failure leaves the previous machine untouched.
+// Flat 2 KB / 4 KB and 8 KB F8 cartridges. Failure leaves the previous machine untouched.
 int vcsLoad(VCS *machine, const uint8_t *cartridge, size_t size);
 void vcsReset(VCS *machine);
 void vcsStep(VCS *machine);
