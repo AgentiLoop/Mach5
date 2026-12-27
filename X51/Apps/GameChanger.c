@@ -15,7 +15,7 @@ typedef struct {
     double scale;
     int titleY, labelY, dotCount;
 } Layout;
-static Artwork artwork[192];
+static Artwork artwork[256];
 static int artworkCount;
 static Window *window;
 static Surface backdrop;
