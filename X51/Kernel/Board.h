@@ -39,6 +39,13 @@ void interruptProcessor(uint32_t number);   // so that it comes to the kernel
 void timerWasSet(void);             // the processor's own timer, for the next interrupt
 void switchPower(uint32_t action) __attribute__((noreturn));
 
+// Starting another kernel for once (X51UpdateOperation).
+uint32_t startSectorCount(void);    // of what the firmware starts from; 0: this board has nothing like that
+int transferStartSectors(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite);
+int prepareTrial(void);             // the next start is one. 0 or an error
+int isTrialStart(uint32_t *secondsLeft);    // this start is one, and nobody has kept it yet
+void keepTrial(void);
+
 // For drivers that are loaded.
 void setWallClock(uint32_t seconds);    // does nothing if the computer has a clock of its own
 // 0 or an error. Without a handler: nobody wants the interrupt any more.

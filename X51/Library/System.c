@@ -189,6 +189,7 @@ int x51ProcessorCount(void) { return CALL1(X51CallProcessIdentity, X51IdentityPr
 int x51KeepTime(int keepsTime) { return CALL1(X51CallKeepTime, keepsTime); }
 int x51ListProcessors(uint32_t *busyMilliseconds, uint32_t capacity) { return CALL2(X51CallListProcessors, busyMilliseconds, capacity); }
 long sysconf(int what) { if (what == _SC_NPROCESSORS_ONLN) return x51ProcessorCount(); errno = EINVAL; return -1; }
+int x51ControlUpdate(enum X51UpdateOperation operation, uint32_t sector, uint32_t count, void *memory) { return CALL4(X51CallControlUpdate, operation, sector, count, memory); }
 int x51SwitchPower(enum X51PowerAction action) { return CALL1(X51CallPower, action); }
 int x51LoadDriver(const char *path) { return CALL2(X51CallControlDriver, X51DriverLoad, path); }
 int x51RemoveDriver(const char *name) { return CALL2(X51CallControlDriver, X51DriverRemove, name); }

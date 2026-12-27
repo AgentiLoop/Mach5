@@ -34,6 +34,56 @@ static void commitRegularly(void) {
     }
 }
 
+// MARK: - A new system on trial. It is /System.next until a start that is a trial, and the one before it is /System.before
+// until somebody keeps the new one: a usual start that finds that takes it back. The same with /Apps.
+
+static int rootHas(const char *name) {
+    uint32_t node;
+    return strataLookup(volume, 0, STRATA_ROOT_NODE, name, (uint32_t)strlen(name), &node) == 0;
+}
+static int renameInRoot(const char *from, const char *to) {
+    uint32_t nodeToFree;
+    if (!rootHas(from)) return 0;
+    if (rootHas(to)) return -X51ErrorExists;
+    return strataRename(volume, STRATA_ROOT_NODE, from, (uint32_t)strlen(from), STRATA_ROOT_NODE, to, (uint32_t)strlen(to), &nodeToFree);
+}
+
+static void chooseSystem(void) {
+    uint32_t secondsLeft;
+    int status = 0;
+    lockVolume();
+    if (isTrialStart(&secondsLeft)) {
+        if (!rootHas("System.next") || rootHas("System.before") || rootHas("Apps.before")) { unlockVolume(); kernelPrint("On trial: this kernel.\n"); return; }
+        status = renameInRoot("System", "System.before");
+        if (status == 0) status = renameInRoot("System.next", "System");
+        if (status == 0 && rootHas("Apps.next")) {
+            status = renameInRoot("Apps", "Apps.before");
+            if (status == 0) status = renameInRoot("Apps.next", "Apps");
+        }
+        kernelPrint("On trial: this kernel and a new system.\n");
+    } else if (rootHas("System.before")) {
+        status = renameInRoot("System", "System.failed");
+        if (status == 0) status = renameInRoot("System.before", "System");
+        if (status == 0 && rootHas("Apps.before")) {
+            status = renameInRoot("Apps", "Apps.failed");
+            if (status == 0) status = renameInRoot("Apps.before", "Apps");
+        }
+        kernelPrint("Nobody kept the new system: the one before it is back.\n");
+    }
+    if (status == 0) status = strataCommit(volume);
+    unlockVolume();
+    if (status < 0) kernelPrint("The system could not be changed: error %d\n", -status);
+}
+
+int keepNewSystem(void) {
+    lockVolume();
+    int status = renameInRoot("Apps.before", "Apps.old");
+    if (status == 0) status = renameInRoot("System.before", "System.old");
+    if (status == 0) status = strataCommit(volume);
+    unlockVolume();
+    return status;
+}
+
 // Runs in the first process, since mounting sleeps.
 void initializeFiles(void) {
     uint32_t started = uptimeMilliseconds();
@@ -46,6 +96,7 @@ void initializeFiles(void) {
     noteTime(information.committedTime);
     kernelPrint("Volume \"%s\", generation %u, %u of %u blocks free, mounted in %u ms\n", information.volumeName, (unsigned)information.generation,
                 (unsigned)information.freeBlockCount, (unsigned)information.blockCount, (unsigned)(uptimeMilliseconds() - started));
+    chooseSystem();
     currentProcess->workingDirectory = volumeRoot;
     holdNode(volumeRoot);
     startKernelProcess("volume saver", commitRegularly);

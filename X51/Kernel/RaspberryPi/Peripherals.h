@@ -101,6 +101,8 @@ int askFirmware(uint32_t *message); // 0 or an error
 // MemorySize.c
 PhysicalAddress endOfMoreVideo(void);   // pictures have what is between the first gigabyte and there
 void tellMemorySize(void);
+void beginTrial(void);              // the device tree says that this start is one
+void tendTrial(void);               // with every turn of the first processor
 
 // Display.c
 void startDisplay(void);

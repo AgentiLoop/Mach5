@@ -21,6 +21,16 @@ static const char *toldBy = "nobody says more";
 
 uint32_t mainMemorySize(void) { return SHARED_MEMORY_ADDRESS; }     // what is behind belongs to the devices too
 
+// Said by tryboot.txt, which ./update.sh writes, or by the firmware itself.
+static int saysTrial(const char *name, const uint32_t *value, uint32_t length, int isLoader) {
+    static const char word[] = "x51.trial";
+    if (isLoader) return strcmp(name, "tryboot") == 0 && length == 4 && *value;
+    if (strcmp(name, "bootargs") != 0) return 0;
+    const char *text = (const char *)value;
+    for (uint32_t at = 0; at + sizeof word - 1 <= length; at++) if (memcmp(text + at, word, sizeof word - 1) == 0) return 1;
+    return 0;
+}
+
 static uint32_t treeWord(const uint32_t *word) { return __builtin_bswap32(*word); }
 
 // The firmware's device tree is a list of words with the highest byte first. How many gigabytes in a row, from address 0,
@@ -30,7 +40,7 @@ static uint32_t readGigabytes(const uint32_t *tree) {
     if (treeWord(tree) != TREE_MARK || bytes > LARGE_PAGE) return 0;
     const uint32_t *word = tree + treeWord(tree + 2) / 4, *end = tree + bytes / 4;
     const char *names = (const char *)tree + treeWord(tree + 3);
-    uint32_t depth = 0, addressWords = 2, sizeWords = 1, isMemory = 0;
+    uint32_t depth = 0, addressWords = 2, sizeWords = 1, isMemory = 0, isChosen = 0, isLoader = 0, isTrial = 0;
     uint64_t gigabytes = 0;     // a bit for each that is memory
     while (word < end) {
         uint32_t kind = treeWord(word++);
@@ -38,8 +48,10 @@ static uint32_t readGigabytes(const uint32_t *tree) {
             const char *name = (const char *)word;
             depth++;
             if (depth == 2) isMemory = memcmp(name, "memory", 6) == 0 && (name[6] == 0 || name[6] == '@');
+            if (depth == 2) isChosen = strcmp(name, "chosen") == 0;
+            if (depth == 3) isLoader = isChosen && strcmp(name, "bootloader") == 0;
             word += strlen(name) / 4 + 1;
-        } else if (kind == TREE_NODE_END) { if (depth-- == 2) isMemory = 0; }
+        } else if (kind == TREE_NODE_END) { if (depth == 2) isMemory = isChosen = 0; if (depth-- == 3) isLoader = 0; }
         else if (kind == TREE_PROPERTY) {
             uint32_t length = treeWord(word), count = length / 4;
             const char *name = names + treeWord(word + 1);
@@ -47,6 +59,7 @@ static uint32_t readGigabytes(const uint32_t *tree) {
             word = value + (length + 3) / 4;
             if (depth == 1 && strcmp(name, "#address-cells") == 0) addressWords = treeWord(value);
             if (depth == 1 && strcmp(name, "#size-cells") == 0) sizeWords = treeWord(value);
+            if ((depth == 2 && isChosen) || (depth == 3 && isLoader)) isTrial |= (uint32_t)saysTrial(name, value, length, (int)isLoader);
             if (depth != 2 || !isMemory || strcmp(name, "reg") != 0 || addressWords < 1 || addressWords > 2 || sizeWords < 1 || sizeWords > 2) continue;
             for (; count >= addressWords + sizeWords; count -= addressWords + sizeWords) {
                 uint64_t from = 0, size = 0;
@@ -57,6 +70,7 @@ static uint32_t readGigabytes(const uint32_t *tree) {
             }
         } else if (kind != TREE_NOTHING) break;
     }
+    if (isTrial) beginTrial();
     uint32_t count = 0;
     while (count < 64 && gigabytes >> count & 1) count++;
     return count;

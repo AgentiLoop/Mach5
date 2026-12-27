@@ -97,6 +97,12 @@ int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory) { return 
 int writeBlocks(uint32_t firstBlock, uint32_t blockCount, const void *memory) { return runVaultCommand(VAULT_COMMAND_WRITE, firstBlock, blockCount, memory); }
 int flushBlocks(void) { return runVaultCommand(VAULT_COMMAND_FLUSH, 0, 0, NULL); }
 
+uint32_t startSectorCount(void) { return 0; }
+int transferStartSectors(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite) { (void)firstSector; (void)sectorCount; (void)memory; (void)isWrite; return -X51ErrorNotSupported; }
+int prepareTrial(void) { return -X51ErrorNotSupported; }
+int isTrialStart(uint32_t *secondsLeft) { *secondsLeft = 0; return 0; }
+void keepTrial(void) {}
+
 int prepareStorage(void) {
     storageDevice.blockCount = readBoardRegister(VAULT_BASE, VAULT_BLOCK_COUNT);
     return 0;

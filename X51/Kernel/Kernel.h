@@ -379,6 +379,7 @@ void holdNode(Location location);
 void releaseNode(Location location);
 int mayAccess(const StrataNodeInformation *information, uint32_t wantedPermissions);
 void synchronizeVolume(void);
+int keepNewSystem(void);            // the one before it is /System.old then
 
 int openFile(UserAddress path, uint32_t flags, uint32_t permissions);
 int closeDescriptor(int32_t descriptor);

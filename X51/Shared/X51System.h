@@ -43,6 +43,7 @@ enum X51Call {
     X51CallKeepTime,                // the calling thread has to be on time (1), or not (0)
     X51CallMapMemory,               // empty memory besides the heap, for one large thing; its address
     X51CallUnmapMemory,             // all of it
+    X51CallControlUpdate,           // an X51UpdateOperation, a sector, how many, and the program's memory
     X51CallCount
 };
 
@@ -133,6 +134,13 @@ struct X51SystemInformation {
 };
 
 enum X51PowerAction { X51PowerOff = 1, X51PowerRestart = 2, X51PowerAllProcessors = 3 };     // the last starts those that do not run yet
+
+// A new kernel and system for a computer nobody is near (./update.sh). What the firmware starts from has sectors of 512
+// bytes. The next start can be a trial: of another kernel, with /System.next and /Apps.next in place of /System and /Apps.
+// If nobody keeps it in time, the computer starts again as before. Only for user 0.
+enum X51UpdateOperation { X51UpdateGetState = 1, X51UpdateRead, X51UpdateWrite, X51UpdateTry, X51UpdateKeep };
+#define X51_UPDATE_SECTORS 128          // at once
+struct X51UpdateState { uint32_t sectorCount, isTrial, secondsLeft; };
 
 // Waiting on descriptors.
 #define X51_POLL_READ   1

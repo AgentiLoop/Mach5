@@ -52,6 +52,7 @@ int x51ProcessorCount(void);                    // how many run programs
 // when it wakes up, whatever they compute; but all such threads together have no more than three quarters of the processors' time that way.
 int x51KeepTime(int keepsTime);
 int x51ListProcessors(uint32_t *busyMilliseconds, uint32_t capacity);  // how long each of them was busy since the start; how many they are
+int x51ControlUpdate(enum X51UpdateOperation operation, uint32_t sector, uint32_t count, void *memory);
 int x51SwitchPower(enum X51PowerAction action);
 int x51LoadDriver(const char *path);
 int x51RemoveDriver(const char *name);

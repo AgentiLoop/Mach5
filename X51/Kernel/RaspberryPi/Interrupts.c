@@ -55,12 +55,17 @@ int handleBoardInterrupt(uint32_t number, void (*handler)(void *context), void *
 
 static uint32_t processorBits[PROCESSOR_LIMIT];     // what the controller calls them
 
+static void handleTurn(void) {
+    if (processorNumber() == 0) tendTrial();
+    handleTimerInterrupt();
+}
+
 void prepareProcessorInterrupts(void) {
     uint32_t bits = readDevice(DISTRIBUTOR_TARGET) & 0xFF;      // each reads its own there
     processorBits[processorNumber()] = bits ? bits : 1u << processorNumber();
     writeDevice(PROCESSOR_MASK, 0xFF);      // none is too unimportant
     writeDevice(PROCESSOR_CONTROL, 1);
-    handleInterrupt(TIMER_INTERRUPT, handleTimerInterrupt);
+    handleInterrupt(TIMER_INTERRUPT, handleTurn);
     handleInterrupt(CALL_INTERRUPT, NULL);
 }
 

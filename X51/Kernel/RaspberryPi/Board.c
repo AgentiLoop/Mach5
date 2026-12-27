@@ -112,8 +112,10 @@ static void listenToConsole(void) {
 
 #define SECTORS_PER_BLOCK (STRATA_BLOCK_SIZE / 512)
 #define PARTITION_KIND 0x51         // X51's (CardImage.swift)
+#define FIRMWARE_KIND 0x0C
 
 static uint32_t volumeStart;        // in sectors
+static uint32_t firmwareStart, firmwareSectors;     // the partition with the kernel, which the firmware reads
 static int cardIsBusy;
 
 static uint32_t littleEndianAt(const uint8_t *bytes) { return bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24; }
@@ -149,6 +151,7 @@ int prepareStorage(void) {
     if (status == 0) {
         status = -X51ErrorNotFound;
         for (uint8_t *entry = sector + 446; sector[510] == 0x55 && sector[511] == 0xAA && entry < sector + 510; entry += 16) {
+            if (entry[4] == FIRMWARE_KIND && !firmwareSectors) { firmwareStart = littleEndianAt(entry + 8); firmwareSectors = littleEndianAt(entry + 12); }
             if (entry[4] != PARTITION_KIND) continue;
             growPartition(sector, entry);
             volumeStart = littleEndianAt(entry + 8);
@@ -170,14 +173,24 @@ int prepareStorage(void) {
     return status;
 }
 
-static int transferBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory, int isWrite) {
-    if (firstBlock > storageDevice.blockCount || blockCount > storageDevice.blockCount - firstBlock) return -X51ErrorInvalid;
+static int transferInTurn(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite) {
     while (cardIsBusy) sleepOn(&cardIsBusy, 0, 0);
     cardIsBusy = 1;
-    int status = transferSectors(volumeStart + firstBlock * SECTORS_PER_BLOCK, blockCount * SECTORS_PER_BLOCK, memory, isWrite);
+    int status = transferSectors(firstSector, sectorCount, memory, isWrite);
     cardIsBusy = 0;
     wakeSleepers(&cardIsBusy);
     return status;
+}
+
+static int transferBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory, int isWrite) {
+    if (firstBlock > storageDevice.blockCount || blockCount > storageDevice.blockCount - firstBlock) return -X51ErrorInvalid;
+    return transferInTurn(volumeStart + firstBlock * SECTORS_PER_BLOCK, blockCount * SECTORS_PER_BLOCK, memory, isWrite);
+}
+
+uint32_t startSectorCount(void) { return firmwareSectors; }
+int transferStartSectors(uint32_t firstSector, uint32_t sectorCount, void *memory, int isWrite) {
+    if (firstSector > firmwareSectors || sectorCount > firmwareSectors - firstSector) return -X51ErrorInvalid;
+    return transferInTurn(firmwareStart + firstSector, sectorCount, memory, isWrite);
 }
 
 int readBlocks(uint32_t firstBlock, uint32_t blockCount, void *memory) { return transferBlocks(firstBlock, blockCount, memory, 0); }
@@ -259,6 +272,66 @@ void switchPower(uint32_t action) {
     for (;;) {}
 }
 #endif
+
+// MARK: - A start on trial
+
+// The firmware starts from tryboot.txt in place of config.txt, once, if it was asked to before the restart. A trial that
+// nobody keeps ends with another restart, which is a usual one; if the kernel hangs the watchdog sees to that.
+#define TRIAL_SECONDS 180u
+#define GET_RESTART_FLAGS 0x00030064u
+#define SET_RESTART_FLAGS 0x00038064u
+#define RESTART_TRIES 1u
+
+static int isTrial;
+static uint64_t trialEnd;
+
+static void feedWatchdog(void) {
+#if RASPBERRY_PI == 5       // QEMU's bites at once
+    writeDevice(POWER_WATCHDOG, POWER_PASSWORD | 0xFFFFF);      // 16 seconds
+    writeDevice(POWER_RESTART, POWER_PASSWORD | (readDevice(POWER_RESTART) & 0xFFFFCFu) | 0x20);
+#endif
+}
+
+void beginTrial(void) {
+    isTrial = 1;
+    trialEnd = readTimeBase() + (uint64_t)TRIAL_SECONDS * timeBaseFrequency();
+    feedWatchdog();
+}
+
+void tendTrial(void) {
+    static uint64_t fedAt;
+    if (!isTrial) return;
+    uint64_t now = readTimeBase();
+    if (now >= trialEnd) {
+        kernelPrint("Nobody kept this trial: X51 starts again as before.\n");
+        switchPower(X51PowerRestart);
+    }
+    if (now - fedAt < timeBaseFrequency()) return;
+    fedAt = now;
+    feedWatchdog();
+}
+
+int isTrialStart(uint32_t *secondsLeft) {
+    uint64_t now = readTimeBase();
+    *secondsLeft = isTrial && now < trialEnd ? (uint32_t)((trialEnd - now) / timeBaseFrequency()) : 0;
+    return isTrial;
+}
+
+void keepTrial(void) {
+    isTrial = 0;
+#if RASPBERRY_PI == 5
+    writeDevice(POWER_RESTART, POWER_PASSWORD | 0x102);     // the watchdog rests
+#endif
+}
+
+int prepareTrial(void) {
+    uint32_t flags = RESTART_TRIES;
+    int status = askBoardFirmware(SET_RESTART_FLAGS, &flags, 1);
+    if (status < 0) return status;
+    flags = 0;
+    status = askBoardFirmware(GET_RESTART_FLAGS, &flags, 1);
+    return status < 0 ? status : flags & RESTART_TRIES ? 0 : -X51ErrorDevice;
+}
 
 // Whoever is far away cannot press a button: X51 starts again by itself, when there was time to read why it stopped.
 #define PANIC_SECONDS 60u

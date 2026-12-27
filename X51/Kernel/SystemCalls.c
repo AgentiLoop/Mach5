@@ -114,6 +114,29 @@ static int switchPowerCall(uint32_t action) {
     switchPower(action);
 }
 
+static int updateCall(uint32_t operation, uint32_t sector, uint32_t count, UserAddress address) {
+    if (currentProcess->user != 0) return -X51ErrorNotPermitted;
+    if (operation == X51UpdateGetState) {
+        struct X51UpdateState state = { .sectorCount = startSectorCount() };
+        state.isTrial = (uint32_t)isTrialStart(&state.secondsLeft);
+        return copyToUser(address, &state, sizeof state);
+    }
+    if (operation == X51UpdateTry) return prepareTrial();
+    if (operation == X51UpdateKeep) {
+        int status = keepNewSystem();
+        if (status == 0) keepTrial();
+        return status;
+    }
+    if ((operation != X51UpdateRead && operation != X51UpdateWrite) || count == 0 || count > X51_UPDATE_SECTORS) return -X51ErrorInvalid;
+    uint8_t *memory = kernelAllocate(count * 512);
+    if (!memory) return -X51ErrorOutOfMemory;
+    int isWrite = operation == X51UpdateWrite, status = isWrite ? copyFromUser(memory, address, count * 512) : 0;
+    if (status >= 0) status = transferStartSectors(sector, count, memory, isWrite);
+    if (status >= 0 && !isWrite) status = copyToUser(address, memory, count * 512);
+    kernelRelease(memory, count * 512);
+    return status;
+}
+
 void handleSystemCall(TrapFrame *frame) {
     uintptr_t a = systemCallArgument(frame, 0), b = systemCallArgument(frame, 1), c = systemCallArgument(frame, 2), d = systemCallArgument(frame, 3);
     intptr_t result;
@@ -191,6 +214,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallWakeWaiters: result = wakeWaiters(a, (uint32_t)b); break;
     case X51CallListProcessors: result = listProcessors(a, (uint32_t)b); break;
     case X51CallKeepTime: currentThread->keepsTime = a != 0; result = 0; break;
+    case X51CallControlUpdate: result = updateCall((uint32_t)a, (uint32_t)b, (uint32_t)c, d); break;
     default: result = -X51ErrorNotSupported;
     }
     releaseUsedFile();
