@@ -130,7 +130,7 @@ configuration. No display mode was changed by this diagnostic, and no real
 
 
 
--based detailed timing selection
+## Capture-based detailed timing selection
 
 Cycle 3 adds `X51/Tools/edidtimings.c`, a standalone capture inspector and
 candidate selector. It is not wired into the kernel or Settings and does not
@@ -173,12 +173,79 @@ https://raw.githubusercontent.com/torvalds/linux/v6.12/include/drm/drm_edid.h
 https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/gpu/drm/drm_edid.c
 ```
 
-**Still required:** a live EDID path feeding mode selection, validation of the
-Pi's clock/link/scanout configuration, coordinated output switching and
-rollback, and verification of a real 1440p or 4K signal. This tool supplies
-candidate timing data only; the overall display goal is not reached.
+**Required after cycle 3:** a live EDID path feeding mode selection, validation
+of the Pi's clock/link/scanout configuration, coordinated output switching and
+rollback, and verification of a real 1440p or 4K signal. Cycle 4 below adds
+live acquisition for the standalone selector only; the overall goal remains unmet.
 
-## Capture
+## Live DDC feeding the selector (cycle 4)
+
+`X51/Tools/hdmiedid.c` is an opt-in loadable driver, not installed at startup.
+On loading it captures each HDMI port once; `/dev/hdmiedid0` and
+`/dev/hdmiedid1` return binary snapshots directly usable by `edidtimings`.
+Reload to refresh a snapshot. This is a live acquisition path for the candidate
+selector, not integration into Settings or kernel output-mode selection.
+
+Both tools built with X51's Arm64 compiler. On the real Pi, the selector read
+`/dev/hdmiedid0` directly and selected 3840 × 2160 at 59.997 Hz and
+2560 × 1440 at 59.951 Hz, with the clocks and porches in the table above.
+Two fresh 256-byte captures matched each other and the recorded EDID below;
+both checksums were zero modulo 256. HDMI1 returned a read error, not
+fabricated capabilities. The first before/after timing comparison reused a
+load-time snapshot and was invalid. The check was repeated by removing and
+reloading the timing diagnostic on each side of a fresh DDC acquisition.
+All reported HDMI0 values matched, including 1920 × 1080 active dimensions.
+HDMI1 timing fields matched, but VID_CTL changed from 98010000 to 98090000;
+the cause was not established. This is not evidence that every HDMI register
+was unchanged. Temporary drivers were removed, their absence checked with
+`driver list`, and all uploaded files removed. No card flashing or deliberate
+output-mode switch occurred.
+
+The driver performs DDC controller writes to send byte-offset requests and
+read replies. It does not write HDMI timing, clock or scanout registers.
+It saves and restores the five configuration/transmit registers it changes;
+transaction status is cleared and receive-data registers are not restored.
+Busy/inaccessible controllers and interrupt-enabled ownership are rejected.
+There is no arbitration with a firmware master: use only as an opt-in
+acquisition tool while no other DDC owner is active, not as a periodic poller.
+Transactions busy-wait for at most 100 ms each without yielding; failed
+captures expose an error rather than a partial EDID. Header/checksum failures
+are rejected. Only a base block plus one extension is supported; additional
+extensions return an error rather than being silently dropped. E-DDC segment
+addressing and hotplug handling remain unimplemented.
+
+`Tests/hdmi-edid.c` passed 49 host fixtures with AddressSanitizer,
+UndefinedBehaviorSanitizer and warnings as errors. The model covers both
+ports, one/two-block reads, partial userspace reads and EOF, every transaction
+failing by NACK or timeout, every saved-register probe failing, busy and
+interrupt-owned controllers, invalid headers/checksums, too many extensions,
+wrong-board rejection and publication errors. It checks configuration
+restoration on success/failure and restricts writes to the DDC register set.
+Mock restoration checks are not a physical bus-recovery or concurrency test.
+
+The four references were opened with `web.run` during this cycle's final
+verification, after the live tests. In `i2c-brcmstb.c`, lines 14–68 define
+the eight-word data banks, control/status bits and register order used here.
+In `bcm2712.dtsi`, lines 175–179 and 310–328 establish the address translation
+and DDC regions, yielding 0x107d508200 and 0x107d508280.
+These are hardware-field checks, not proof of safe concurrent ownership.
+
+```text
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/i2c/busses/i2c-brcmstb.c
+https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/arch/arm64/boot/dts/broadcom/bcm2712.dtsi
+```
+
+For the pinned Linux v6.12 EDID references above, `drm_edid.h:63–85` and
+`drm_edid.c:3344–3351` agree with the active/blanking, sync offset/width and
+polarity fields in `edidtimings.c:26–39`. Earlier cycle-3 completion and the
+initial cycle-4 draft asserted web checks before retained tool evidence
+supported them. Those assertions were premature; this final verification
+supplies the source-access evidence. No Linux implementation was copied.
+
+Next is a validated clock/link/scanout mode-switch path with rollback and
+actual receiver/output verification. Neither the new live acquisition nor
+the prior capture selector implements that. The overall display goal remains
+unreached; selecting a candidate is not switching the HDMI output.
 
 ## Captured EDID
 
