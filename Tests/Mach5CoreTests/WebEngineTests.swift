@@ -1695,6 +1695,33 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(all, ["/", "/kept", "/checked", "/never", "/person", "/new", "/", "/checked again", "/never", "/person", "/new"])
     }
 
+    /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;
+    /// and a part of something is asked for as it is.
+    func testPackedAnswersAreUnpacked() throws {
+        let gzip = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAC/+3JwQmAQAwAwVZSgE2JBgzIeY987F6xDee5O31kbNV3rGOPfmPmNc+MGlG9fAdjjDHGGGOMMcYYY4wxxhhjjDHGGGOMMcYYY4wxxj/jB+N46tdwMAAA"))
+        let brotli = try XCTUnwrap(Data(base64Encoded: "4XiDwW+kqv01CFoanWIpS1GEOS1dcMMhm+1FL6AANAA="))
+        var heads: [String: String] = [:]
+        let lock = NSLock()
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { heads[path] = head.lowercased() }
+            func answer(_ packing: String, _ body: Data) { send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=600\r\n\(packing)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body) }
+            switch path {
+            case "/gzip": answer("Content-Encoding: gzip\r\n", gzip)
+            case "/brotli": answer("Content-Encoding: br\r\n", brotli)
+            case "/cutgzip": answer("Content-Encoding: gzip\r\n", gzip.dropLast(9))
+            case "/cutbrotli": answer("Content-Encoding: br\r\n", brotli.dropLast(1))
+            case "/part": answer("", Data("part".utf8))
+            default: send(page("<p id=x>x<script>(async () => { const right = 'the city and the people in it, '.repeat(400); let all = ''; for (const one of ['gzip', 'brotli', 'gzip', 'brotli', 'cutgzip', 'cutbrotli']) { try { all += (await (await fetch(one)).text() === right ? 'right' : 'wrong') + ' '; } catch (error) { all += 'failed '; } } all += await (await fetch('part', { headers: { Range: 'bytes=0-3' } })).text(); document.getElementById('x').textContent = 'GOT ' + all; })()</script>"))
+            }
+        }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", try browsingComputer(), seconds: 40)
+        XCTAssertTrue(shown.contains("GOT right right right right failed failed part"), shown)
+        let all = lock.withLock { heads }
+        XCTAssertTrue(all["/gzip"]?.contains("accept-encoding: gzip") == true, all["/gzip"] ?? "")
+        XCTAssertTrue(all["/part"]?.contains("accept-encoding: identity") == true, all["/part"] ?? "")
+    }
+
     /// A page is told when a key is let go, not at once: games look at what is held for every picture. And a picture of another site
     /// may be looked at if that says so, which it is asked for with crossorigin.
     func testKeysAreHeldAndPicturesAskForPermission() throws {

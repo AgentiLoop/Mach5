@@ -51,5 +51,8 @@ int colorGlyph(FontFile *font, unsigned glyph, double perEm, uint32_t textColor,
 uint8_t *unpackFont(const uint8_t *bytes, size_t length, size_t *unpackedLength);
 const char *fontFolder(void);
 size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t room);   // how much there is of it
+// The same where nobody has said how much that will be. To be freed; NULL: it is damaged, not all there, or more than `most`.
+uint8_t *unpackAllBrotli(const uint8_t *bytes, size_t length, size_t most, size_t *unpacked);
+int knowsBrotliWords(void);     // which it needs for text; they are in a file
 
 #endif

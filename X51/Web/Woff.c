@@ -189,7 +189,10 @@ static size_t addWord(uint8_t *to, size_t room, uint32_t number, unsigned length
     return count;
 }
 
-size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t room) {
+// Into *memory, which has *room; with `most` it is made larger where that is not enough, up to so much. isWhole: whether its end was there.
+static size_t unpackInto(const uint8_t *bytes, size_t length, uint8_t **memory, size_t *memoryRoom, size_t most, int *isWhole) {
+    uint8_t *to = *memory;
+    size_t room = *memoryRoom;
     BitReader reader = { bytes, bytes + length, 0, 0, 0 }, *in = &reader;
     size_t done = 0;
     int windowBits = 16, isLast = 0, isGood = 1;
@@ -209,7 +212,15 @@ size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t roo
             continue;
         }
         size_t left = (size_t)takeBits(in, (nibbles + 4) * 4) + 1;
-        if (left > room - done) return done;
+        if (left > room - done) {
+            size_t more = room + room / 2 > done + left ? room + room / 2 : done + left;
+            if (left > most || done > most - left) return done;
+            if (more > most) more = most;
+            uint8_t *larger = realloc(to, more);
+            if (!larger) return done;
+            to = *memory = larger;
+            room = *memoryRoom = more;
+        }
         if (!isLast && takeBits(in, 1)) { // as it is
             takeBits(in, in->count & 7);
             for (; left && in->missing <= 4; left--) to[done++] = (uint8_t)takeBits(in, 8);
@@ -285,8 +296,25 @@ size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t roo
         free(letters.bytes); free(commands.bytes); free(ways.bytes);
         free(letterMap); free(wayMap);
     }
+    *isWhole = isGood && isLast && in->missing * 8 <= in->count;       // it reads ahead, but none of what was not there has been used
     return isGood ? done : 0;
 }
+
+size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t room) {
+    int isWhole;
+    return unpackInto(bytes, length, &to, &room, 0, &isWhole);
+}
+
+uint8_t *unpackAllBrotli(const uint8_t *bytes, size_t length, size_t most, size_t *unpacked) {
+    size_t room = length < most / 4 ? length * 4 + 64 : most;
+    uint8_t *to = malloc(room);
+    int isWhole = 0;
+    *unpacked = to ? unpackInto(bytes, length, &to, &room, most, &isWhole) : 0;
+    if (!isWhole) { free(to); to = NULL; }
+    return to;
+}
+
+int knowsBrotliWords(void) { return words() != NULL; }
 
 // MARK: - Writing an ordinary font
 

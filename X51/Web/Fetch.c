@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include "X51Http.h"
 #include "X51Secure.h"
+#include "Archive.h"
+#include "Fonts.h"
 #include "Fetch.h"
 
 #define MOVE_LIMIT 8
@@ -221,6 +223,11 @@ static void writeAll(const void *memory, size_t count) {
     writeBytes(memory, count);
 }
 
+// What the server has packed for the way is unpacked when all of it is here (RFC 9110, "Content-Encoding"), and is as if it had come so.
+enum { PackedNot, PackedByBrotli, PackedByGzip, PackedStrangely };
+#define LARGEST_UNPACKED ((size_t)512 << 20)
+static struct { int kind; Buffer bytes; } packed;
+
 static void answerWith(int status) {
     if (fetching.isAnswered) return;
     fetching.isAnswered = 1;
@@ -284,6 +291,10 @@ static void noteForShelf(const char *name, const char *value) {
 }
 
 static void takeHeader(void *context, const char *name, const char *value) {
+    if (isSameWord(name, "content-encoding")) {
+        packed.kind = isSameWord(value, "br") ? PackedByBrotli : isSameWord(value, "gzip") || isSameWord(value, "x-gzip") ? PackedByGzip : isSameWord(value, "identity") || !*value ? PackedNot : PackedStrangely;
+        return;     // nobody behind this sees anything of it
+    }
     noteForShelf(name, value);
     if (isSameWord(name, "location")) strlcpy(fetching.movedTo, value, sizeof fetching.movedTo);
     if (isSameWord(name, "set-cookie") && fetching.takesCookies && fetching.cookies.length < 65536 && !strpbrk(value, "\t\n")) {
@@ -319,7 +330,17 @@ static void keepBody(const char *bytes, size_t count) {
     answer->length += (uint32_t)count;
 }
 
+static void leaveHeaderOut(Buffer *headers, const char *name) { // each is a line
+    size_t length = strlen(name);
+    for (char *line = headers->bytes, *end; line && headers->length && (end = strstr(line, "\r\n"));) {
+        if (strncasecmp(line, name, length) != 0 || line[length] != ':') { line = end + 2; continue; }
+        memmove(line, end + 2, (size_t)(headers->bytes + headers->length - (end + 2)) + 1);
+        headers->length -= (size_t)(end + 2 - line);
+    }
+}
+
 static int takeBody(void *context, const char *bytes, size_t count) {
+    if (packed.kind) { addToBuffer(&packed.bytes, bytes, count); return packed.bytes.length > LARGEST_UNPACKED; }
     keepBody(bytes, count);
     if (isMove(fetching.answer.status)) return 0;       // what is written there is of no use, but behind it the connection goes on
     if (fetching.isPicture) { addToBuffer(&fetching.picture, bytes, count); return fetching.picture.length > LARGEST_FILE; }
@@ -328,6 +349,59 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     answerWith(fetching.answer.status);
     writeAll(bytes, count);
     return 0;
+}
+
+typedef struct { const uint8_t *at, *end; uint32_t sum; size_t length; } Unpacking;
+static long givePacked(void *context, uint8_t *bytes, size_t capacity) {
+    Unpacking *unpacking = context;
+    size_t count = (size_t)(unpacking->end - unpacking->at);
+    if (count > capacity) count = capacity;
+    memcpy(bytes, unpacking->at, count);
+    unpacking->at += count;
+    return (long)count;
+}
+static int takeUnpacked(void *context, const uint8_t *bytes, size_t count) {
+    Unpacking *unpacking = context;
+    unpacking->sum = archiveChecksum(unpacking->sum, bytes, count);
+    unpacking->length += count;
+    return unpacking->length > LARGEST_UNPACKED || takeBody(NULL, (const char *)bytes, count) ? ArchiveWasStopped : ArchiveIsFine;
+}
+
+static int unpackGzip(const uint8_t *bytes, size_t length) { // RFC 1952
+    const uint8_t *at = bytes + 10, *end = bytes + length;
+    if (length < 18 || bytes[0] != 31 || bytes[1] != 139 || bytes[2] != 8 || bytes[3] & 0xE0) return 0;
+    if (bytes[3] & 4) { if (end - at < 2) return 0; size_t more = 2 + ((size_t)at[0] | (size_t)at[1] << 8); if ((size_t)(end - at) < more) return 0; at += more; }
+    for (int text = 8; text <= 16; text *= 2) if (bytes[3] & text) { at = memchr(at, 0, (size_t)(end - at)); if (!at) return 0; at++; }        // a name, and a remark
+    if (bytes[3] & 2) at += 2;
+    if (end - at < 8) return 0;
+    Unpacking unpacking = { at, end - 8, 0, 0 };
+    int problem = inflateBytes(givePacked, &unpacking, takeUnpacked, &unpacking);
+    const uint8_t *last = end - 8;
+    #define NUMBER(place) ((uint32_t)(place)[0] | (uint32_t)(place)[1] << 8 | (uint32_t)(place)[2] << 16 | (uint32_t)(place)[3] << 24)
+    return problem == ArchiveWasStopped || (problem == ArchiveIsFine && NUMBER(last) == unpacking.sum && NUMBER(last + 4) == (uint32_t)unpacking.length);
+    #undef NUMBER
+}
+
+// After all has come. 0: it is damaged, or packed in a way nobody has asked for.
+static int unpackBody(void) {
+    int kind = packed.kind, isGood = 1;
+    packed.kind = PackedNot;
+    if (packed.bytes.length) { // an answer that has none may say so, too
+        const uint8_t *bytes = (const uint8_t *)packed.bytes.bytes;
+        leaveHeaderOut(&keeping.headers, "content-length");     // which was that of what came
+        leaveHeaderOut(&fetching.headers, "content-length");
+        keeping.length = -1;
+        if (kind == PackedByGzip) isGood = unpackGzip(bytes, packed.bytes.length);
+        else if (kind == PackedByBrotli) {
+            size_t length;
+            uint8_t *unpacked = unpackAllBrotli(bytes, packed.bytes.length, LARGEST_UNPACKED, &length);
+            isGood = unpacked != NULL;
+            for (size_t done = 0, part; isGood && done < length; done += part) { part = length - done < 65536 ? length - done : 65536; if (takeBody(NULL, (const char *)unpacked + done, part)) break; }
+            free(unpacked);
+        } else isGood = 0;
+    }
+    freeBuffer(&packed.bytes);
+    return isGood;
 }
 
 // Passes on what a picture looks like: its pixels, and after them what it is.
@@ -386,6 +460,16 @@ static void composeHeaders(Buffer *headers, const char *here, const Order *wish,
     char line[ADDRESS_LIMIT + 32];
     headers->length = 0;
     addToBuffer(headers, wish->isPicture ? pictures : others, wish->isPicture ? sizeof pictures - 1 : sizeof others - 1);
+    // A part of something would be one of what is packed, and what goes on and on would never be all there.
+    int isPlain = 0;
+    if (request) for (const char *line = request->headers, *end; (end = strstr(line, "\r\n")); line = end + 2) {
+        if (strncasecmp(line, "range:", 6) == 0) isPlain = 1;
+        for (const char *word = line; strncasecmp(line, "accept:", 7) == 0 && word < end; word++) if (strncasecmp(word, "text/event-stream", 17) == 0) isPlain = 1;
+    }
+    if (!isPlain && !wish->isPicture) { // pictures are packed already
+        const char *said = strncmp(here, "https:", 6) == 0 && knowsBrotliWords() ? "Accept-Encoding: br, gzip\r\n" : "Accept-Encoding: gzip\r\n";
+        addToBuffer(headers, said, strlen(said));
+    }
     fetching.takesCookies = !isPart || isSame;
     if (request) fetching.takesCookies = !fetching.isForeign || request->sendsCookies;
     if (fetching.takesCookies) { // things in a page that are of another site get none
@@ -593,7 +677,9 @@ static void fetchAll(const Order *wish) {
         fetching.movedTo[0] = fetching.answer.kind[0] = 0;
         fetching.answer.isPost = form != NULL;
         strcpy(fetching.answer.address, here);
+        packed.kind = PackedNot;
         status = x51RequestHttp(&asked);
+        if (packed.kind && !(status >= 0 && status != 304 ? unpackBody() : (packed.kind = PackedNot, freeBuffer(&packed.bytes), 1))) { status = -X51ErrorDamaged; keeping.isRight = 0; }
         endKeeping(status);
         if (status == 304 && keeping.name && keeping.isChecked) {
             keeping.answer = known;
