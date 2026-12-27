@@ -33,6 +33,42 @@ final class GameChangerTests: DesktopTestCase {
         XCTAssertFalse(try windows(computer).contains { $0.title == "Game Changer" })
     }
 
+    func testUltrawideHiDPIAndLiveResize() throws {
+        let computer = try startedComputer {
+            XCTAssertTrue($0.display.addSize(width: 2560, height: 1080, scale: 1))
+        }
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "/Apps/Settings & true", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        for (width, height, scale) in [(2560, 1080, 1), (2560, 1440, 2)] {
+            let settings = try window("Settings", computer)
+            try showPage(.screen, of: settings, computer)
+            let index = try XCTUnwrap(computer.display.sizes.firstIndex { $0.width == width && $0.height == height && $0.scale == scale })
+            try click(gridPlace(index, of: settings), computer)
+            XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
+            _ = try output(of: "/Apps/GameChanger --letterbox & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 2)
+            let shown = try window("Game Changer", computer)
+            XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, width / scale, height / scale])
+            let pixels = picture(computer)
+            func pixel(_ x: Int, _ y: Int) -> [UInt8] { Array(pixels[(y * width + x) * 4..<(y * width + x + 1) * 4]) }
+            if width * 9 > height * 16 {
+                XCTAssertEqual(pixel(10, height / 2), [255, 0, 0, 0])
+                XCTAssertEqual(pixel(width - 10, height / 2), [255, 0, 0, 0])
+            }
+            XCTAssertNotEqual(pixel(width / 2, height / 2), [255, 0, 0, 0])
+            // Settings' unanswered trial restores the display while the launcher is running.
+            try computer.run(Mach5Computer.coreFrequency * 16)
+            XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [1280, 800, 1])
+            let resized = try window("Game Changer", computer)
+            XCTAssertEqual([resized.x, resized.y, resized.width, resized.height], [0, 0, 1280, 800])
+            let restored = picture(computer)
+            XCTAssertEqual(Array(restored[(10 * 1280 + 100) * 4..<(10 * 1280 + 101) * 4]), [255, 0, 0, 0])
+            try press(0x14, computer)
+        }
+        XCTAssertFalse(computer.console.transcriptText.contains("panic"))
+    }
+
     func testBrowserLaunchAndReturn() throws {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
