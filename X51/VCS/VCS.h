@@ -22,6 +22,14 @@ typedef struct {
     int position[5];
     uint8_t delayedPlayers[2], delayedBall;
     uint8_t picture[VCSWidth * VCSHeight]; // TIA color codes, not host byte order
+    unsigned audioClock, sampleClock, soundCount;
+    struct {
+        unsigned divider, divideThree, divide31;
+        uint16_t polynomial4, polynomial5, polynomial9;
+        uint8_t output;
+    } audio[2];
+    int sampleTotal, sampleCycles, soundFilter;
+    int16_t sound[1024]; // 22050 Hz mono, native byte order; consumer clears soundCount
 } VCS;
 
 // Flat 2 KB / 4 KB and 8 KB F8 cartridges. Failure leaves the previous machine untouched.
