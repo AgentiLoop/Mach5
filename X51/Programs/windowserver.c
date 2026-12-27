@@ -31,6 +31,7 @@
 typedef struct {
     int channel;                    // -1: free
     char name[WINDOW_LONGEST_TITLE + 1];
+    int hidesPointer;
     char *argument;                 // from WindowRemember, for the window it opens next
 } Client;
 
@@ -83,6 +84,7 @@ static Glow glows[GLOW_LIMIT];
 static int glowCount;
 static DeskWindow *focused, *underPointer, *captured;
 static int pointerX, pointerY;
+static int pointerIsHidden;
 #define POINTER_SIZE 32                     // points of its picture,
 #define POINTER_HOT 2                       // and where in that it points
 static int mainMenuX, mainMenuY;            // where every program's main menu goes
@@ -1547,6 +1549,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     }
     if (message->kind == WindowRemember) return takeArgument(client, window, message);
     if (message->kind == WindowSetDisplay) { requestDisplay(message->width, message->height, (int)message->detail, message->value); return 0; }
+    if (message->kind == WindowPointerVisibility) { client->hidesPointer = !strcmp(message->text, "hidden"); return 0; }
     if (message->kind == WindowHide) { hidePrograms(client->name, 0); return 0; }
     if (message->kind == WindowHideOthers) { hidePrograms(client->name, 1); return 0; }
     if (message->kind == WindowActivate) { activateProgram(message->text); return 0; }
@@ -1615,7 +1618,7 @@ static void readClient(Client *client) {
 static void acceptClient(int port) {
     int channel = x51AcceptPort(port, X51_OPEN_NONBLOCKING);
     if (channel < 0) return;
-    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; clients[index].name[0] = 0; return; }
+    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; clients[index].name[0] = 0; clients[index].hidesPointer = 0; return; }
     close(channel);
 }
 
@@ -1948,6 +1951,7 @@ static void setPointerImage(void) {
     image.size = (uint32_t)size;
     image.hotSpotX = image.hotSpotY = POINTER_HOT * (uint32_t)scale;
     for (int row = 0; row < size; row++) for (int column = 0; column < size; column++) {
+        if (pointerIsHidden) { image.pixels[row * size + column] = 0; continue; }
         int inside = dartCoverage(column, row), edge = inside;
         for (int near = 0; near < 9; near++) { int coverage = dartCoverage(column + (near % 3 - 1) * scale, row + (near / 3 - 1) * scale); if (coverage > edge) edge = coverage; }
         int light = edge * (255 - inside) / 255, alpha = light + inside;
@@ -2185,6 +2189,8 @@ int main(void) {
         if (readyCount > 0) for (int index = 0; index < CLIENT_LIMIT; index++) if (entries[2 + index].ready && clients[index].channel >= 0) readClient(&clients[index]);
         if (readyCount > 0 && entries[1].ready) acceptClient(port);
         if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
+        int hidePointer = focused && isPresent(focused) && focused->client && focused->client->hidesPointer;
+        if (hidePointer != pointerIsHidden) { pointerIsHidden = hidePointer; setPointerImage(); }
         int hasNewPicture = !isEmpty(stale);
         showStale();
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
