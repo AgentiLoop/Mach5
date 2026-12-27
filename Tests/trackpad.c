@@ -17,7 +17,10 @@ uint32_t uptimeMilliseconds(void) { return now; }
 uint32_t heldModifiers(void) { return 0; }
 void *kernelAllocate(size_t size) { return calloc(1, size); }
 void kernelRelease(void *memory, size_t size) { free(memory); }
-void kernelPrint(const char *format, ...) { }
+static char said[400];
+static void printCharacter(char character) { size_t length = strlen(said); if (length + 1 < sizeof said) said[length] = character; }
+#include <stdarg.h>
+#include "print.h"
 uint32_t readDisplaySizes(struct X51DisplaySizes *sizes) { sizes->count = 1; sizes->sizes[0].width = 1920; sizes->sizes[0].height = 1080; sizes->sizes[0].scale = 1; return 0; }
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value) {
     if (kind == X51InputScrolled) { points += (int16_t)code; lines += (int32_t)value; scrolls++; }
@@ -60,6 +63,10 @@ static void touch2(int button, int x, int y, int otherX, int otherY) { touch(but
 int main(void) {
     reader = (UsbReader){ .interfaceNumber = 1, .packetSize = 64 };
     CHECK(openMouse(&reader, 1, 2, sizeof description) == 0 && wasAsked);
+    CHECK(strcmp(said, "USB: pointer 05ac:0324, tells its fingers\n") == 0);
+    memset(said, 0, sizeof said);
+    kernelPrint("%x %04x %2u %d %s%%", 0x5AC, 0x12345, 7, -3, "end");
+    CHECK(strcmp(said, "000005ac 12345 07 -3 end%") == 0);
     takeMovement(&reader, (uint8_t[8]){ 2, 0, 10, 5 }, 8);      // still as a mouse
     CHECK(placeX == 970 && placeY == 545);
 

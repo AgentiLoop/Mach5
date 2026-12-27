@@ -99,19 +99,23 @@ static void printNumber(uintptr_t number, uint32_t base, int minimumDigits) {
     while (count) printCharacter(digits[--count]);
 }
 
+#define MOST_DIGITS 20
 static void printWithArguments(const char *format, va_list arguments) {
     for (; *format; format++) {
         if (*format != '%') { printCharacter(*format); continue; }
-        switch (*++format) {
+        int digits = 0;         // at least so many, as in %04x
+        while (*++format >= '0' && *format <= '9') digits = digits * 10 + *format - '0';
+        if (digits > MOST_DIGITS) digits = MOST_DIGITS;
+        switch (*format) {
         case 's': { const char *text = va_arg(arguments, const char *); while (*text) printCharacter(*text++); break; }
         case 'd': {
             int number = va_arg(arguments, int);
             if (number < 0) printCharacter('-');
-            printNumber(number < 0 ? 0u - (uint32_t)number : (uint32_t)number, 10, 1);
+            printNumber(number < 0 ? 0u - (uint32_t)number : (uint32_t)number, 10, digits ? digits : 1);
             break;
         }
-        case 'u': printNumber(va_arg(arguments, uint32_t), 10, 1); break;
-        case 'x': printNumber(va_arg(arguments, uint32_t), 16, 8); break;
+        case 'u': printNumber(va_arg(arguments, uint32_t), 10, digits ? digits : 1); break;
+        case 'x': printNumber(va_arg(arguments, uint32_t), 16, digits ? digits : 8); break;
         case 'p': printNumber((uintptr_t)va_arg(arguments, void *), 16, 8); break;
         default: printCharacter(*format);
         }

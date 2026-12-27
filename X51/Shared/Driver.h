@@ -26,7 +26,7 @@ int stopDriver(void);
 
 extern const DriverKernel *const driverKernel;      // cc makes it, the kernel fills it in
 
-// MARK: Text. Formats have %s, %d, %u, %x (always eight digits), %p and %%.
+// MARK: Text. Formats have %s, %d, %u, %x (eight digits, or as many as %04x says), %p and %%.
 
 #define print(...) driverKernel->print(__VA_ARGS__)     // on the serial console
 // The length, without the zero at the end; what does not fit is left out.
