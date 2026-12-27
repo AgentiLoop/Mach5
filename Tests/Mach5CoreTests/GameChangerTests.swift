@@ -80,6 +80,13 @@ final class GameChangerTests: DesktopTestCase {
         let grid = picture(computer)
         XCTAssertEqual(part(grid, x: 10, y: 350, width: 10, height: 10), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 100).flatMap { $0 })
         XCTAssertNotEqual(part(grid, x: 100, y: 300, width: 1000, height: 200), home)
+        // Safari's 21-point system-font label centers its 172-point stack in a 192-point cell.
+        XCTAssertEqual(part(grid, x: 268, y: 242, width: 1, height: 1), [255, 0, 0, 0])
+        XCTAssertEqual(part(grid, x: 268, y: 250, width: 1, height: 1), [255, 26, 26, 26])
+        let label = part(grid, x: 188, y: 401, width: 160, height: 21)
+        XCTAssertTrue(stride(from: 1, to: label.count, by: 4).contains { label[$0] > 200 }, "the separate system-font grid label must be visible")
+        let belowLabel = part(grid, x: 188, y: 422, width: 160, height: 10)
+        XCTAssertTrue(stride(from: 1, to: belowLabel.count, by: 4).allSatisfy { belowLabel[$0] == 0 }, "the text must fit inside the centered stack")
         func cellBackground() -> [UInt8] { part(picture(computer), x: 200, y: 100, width: 2, height: 2) }
         let inactive = cellBackground()
         computer.input.movePointer(x: 268, y: 100)
