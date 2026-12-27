@@ -24,6 +24,7 @@ typedef struct JitFrame {
     void *out;                  // how the machine code is left
     uint64_t isCalled;          // by other machine code, not by the interpreter
     uint64_t isFilled;          // called ones fill in most of this, and their JSStackFrame, only before somebody else may look
+    struct JitFrame *caller;    // whose machine code called it, which may not be filled in either; NULL: C did
     uint64_t isConstructed;     // new: for one that was called, its new.target
     uint64_t unset[2];          // variables that are not in memory yet, as nothing was put into them: undefined; and before their `let`
 } JitFrame;
@@ -69,6 +70,9 @@ static void jitForget(JSRuntime *rt, JSFunctionBytecode *b) {}
 static void jitObjectChanges(JSRuntime *rt, JSObject *p) {}
 static void jitForgetShape(JSRuntime *rt, JSShape *sh) {}
 static void jitDropKept(JSRuntime *rt) {}
+static int64_t jitEvery(JSContext *ctx, JSValueConst list, JSValueConst function, JSValueConst this_arg, int64_t at, int64_t length, int special, JSValueConst made, int64_t *madeCount) { return at; }
+static int64_t jitReduce(JSContext *ctx, JSValueConst list, JSValueConst function, int64_t at, int64_t length, JSValue *sum) { return at; }
+static JSValue jitCharacter(JSContext *ctx, int character) { return js_new_string_char(ctx, (uint16_t)character); }
 static no_inline bool jitCallNow(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode *b, JSValueConst this_obj, JSValueConst new_target, int argc, JSValueConst *argv, int flags, JSValue *result) { return false; }
 #else
 
@@ -77,7 +81,7 @@ _Static_assert(JS_PROP_TMASK == 3 << 4 && JS_PROP_C_W_E == 7 && JS_TAG_INT == 0 
 
 // MARK: - What is kept of a translated function
 
-enum { WayIntegers = 0, WayNumbers = 1, WayQuickJS = 255 };    // of an instruction; for arrays: the class of the typed array
+enum { WayIntegers = 0, WayNumbers = 1, WayText = 254, WayQuickJS = 255 };    // of an instruction; for arrays: the class of the typed array
 // Of a property: by the object's shape; by its place in any shape; by the shape, but what comes may be new; and by a shape that
 // is another one again and again, so nothing is made for it.
 enum { WaySlot = 0, WayGuess = 1, WayHeld = 2, WayLoose = 3 };
@@ -85,10 +89,10 @@ enum { WaySlot = 0, WayGuess = 1, WayHeld = 2, WayLoose = 3 };
 // number (KIND_OF_VIEW). Far: Uint32 that has been 2^31 or more.
 #define WAY_REAL 0x10
 enum { WayFloor = 2, WayCeil, WayTrunc, WayAbs, WayMin, WayMax, WaySqrt = 8 | WAY_REAL };
-enum { WayCall = 0, WayImul = 1, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
+enum { WayCall = 0, WayImul = 1, WayPush = 0x20, WayCharCode = 0x21, WayGetView = 0x40, WayGetFar = 0x60, WaySetView = 0x80 };
 #define KIND_OF_VIEW(class) ((class) - JS_CLASS_UINT8C_ARRAY)
 #define MOST_TRANSLATIONS 200           // of a function: later ones wait longer (jitLearn, jitLookAgain)
-enum { StoppedHere = 0, StoppedByException = 1, StoppedByGuess = 2, StoppedByLoop = 3 };     // ByLoop: + 256 times the variable that is not what the loop was made for
+enum { StoppedHere = 0, StoppedByException = 1, StoppedByGuess = 2, StoppedByLoop = 3 };     // ByLoop: above that the type that was expected, 4 bits, the variable, 12, and the loop
 #define ASK_AFTER 1000          // so many times a loop goes on before it asks whether it is to stop
 
 // Where a property is in objects of a shape: at (their properties & mask) + add. So it can also be one of an object they inherit
@@ -124,10 +128,11 @@ typedef struct JitCode {
     uint8_t *ways, *misses;     // of each instruction
     uint8_t *arrayClasses;      // of each variable: the class of the typed array it was the last time
     uint8_t *loopFacts;         // of each loop, for each variable: what type and what class it has whenever the loop begins again
-    uint8_t *banned;            // of each variable: a bit for each type that it did not have when a loop was entered
+    uint8_t *banned;            // of each loop, for each variable: a bit for each type that it did not have when that was entered
     uint32_t loopCount;
     uint8_t *madeWays;          // the ways its machine code goes; `ways` may have learned more since
     int translations, stops;
+    uint8_t waits, tries;       // waits: for a function it calls to become machine code, so that that can be inside
     uint32_t entered, looks;
     uint8_t isStale, usesArguments;
     uint64_t watched[4];        // a bit for each shape in slots and shapes, and perhaps for others: most code has nothing of one that goes
@@ -387,7 +392,7 @@ static int jitRemember(JSContext *ctx, JSObject *object, JSAtom atom, int isPut,
 #endif
 #define SPARE_SIZES 9
 // Plain objects that are no more, with room for so many properties: the next ones begin in their place. And strings of one character.
-typedef struct JitSpare { JSObject *objects[SPARE_SIZES]; uint8_t counts[SPARE_SIZES]; JSString *characters[256]; } JitSpare;
+typedef struct JitSpare { JSObject *objects[SPARE_SIZES], *arrays[SPARE_SIZES]; uint8_t counts[SPARE_SIZES], arrayCounts[SPARE_SIZES]; } JitSpare;      // arrays: with room for so many elements, one after the other by first_weak_ref
 static JitSpare *jitSpare(JSRuntime *rt) { if (!rt->jit_spare) rt->jit_spare = js_mallocz_rt(rt, sizeof *rt->jit_spare); return rt->jit_spare; }
 static void jitDropKept(JSRuntime *rt)
 {
@@ -400,8 +405,14 @@ static void jitDropKept(JSRuntime *rt)
     rt->jit_spare = NULL;
     if (spare) {
         for (int size = 0; size < SPARE_SIZES; size++) while (spare->objects[size]) { JSObject *one = spare->objects[size]; spare->objects[size] = one->u.opaque; js_free_rt(rt, one->prop); js_free_rt(rt, one); }
-        for (int index = 0; index < 256; index++) if (spare->characters[index]) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, spare->characters[index]));
+        for (int size = 0; size < SPARE_SIZES; size++) while (spare->arrays[size]) { JSObject *one = spare->arrays[size]; spare->arrays[size] = (JSObject *)one->first_weak_ref; js_free_rt(rt, one->u.array.u.values); js_free_rt(rt, one->prop); js_free_rt(rt, one); }
         js_free_rt(rt, spare);
+    }
+    JSString **characters = rt->jit_goes_on ? NULL : rt->jit_characters;        // they hold nothing, so they go only when somebody counts
+    if (characters) {
+        rt->jit_characters = NULL;
+        for (int index = 0; index < 256; index++) if (characters[index]) js_free_string(rt, characters[index]);
+        js_free_rt(rt, characters);
     }
     if (p) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p));
     if (held) for (int index = 0; index < MOST_HELD; index++) if (held[index]) js_free_shape(rt, held[index]);
@@ -433,16 +444,23 @@ static JSValue jitNewPlain(JSContext *ctx, JSShape *shape)
     add_gc_object(rt, &p->header, JS_GC_OBJ_TYPE_JS_OBJECT);
     return JS_MKPTR(JS_TAG_OBJECT, p);
 }
+static JSString **jitCharacters(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    if (likely(rt->jit_characters)) return rt->jit_characters;
+    JSString **all = js_mallocz_rt(rt, 256 * sizeof *all);
+    for (int index = 0; all && index < 256; index++) {
+        all[index] = js_alloc_string_rt(rt, 1, 0);
+        if (!all[index]) { while (index) js_free_string(rt, all[--index]); js_free_rt(rt, all); return NULL; }
+        str8(all[index])[0] = (uint8_t)index;
+        str8(all[index])[1] = 0;
+    }
+    return rt->jit_characters = all;
+}
 static JSValue jitCharacter(JSContext *ctx, int character)
 {
-    JitSpare *spare = character < 256 ? jitSpare(ctx->rt) : NULL;
-    if (!spare) return js_new_string_char(ctx, (uint16_t)character);
-    if (!spare->characters[character]) {
-        JSValue made = js_new_string_char(ctx, (uint16_t)character);
-        if (JS_VALUE_GET_TAG(made) != JS_TAG_STRING) return made;
-        spare->characters[character] = JS_VALUE_GET_STRING(made);
-    }
-    return js_dup(JS_MKPTR(JS_TAG_STRING, spare->characters[character]));
+    JSString **all = character < 256 ? jitCharacters(ctx) : NULL;
+    return all ? js_dup(JS_MKPTR(JS_TAG_STRING, all[character])) : js_new_string_char(ctx, (uint16_t)character);
 }
 
 static int jitMayLearn(JSRuntime *rt, JitCode *jit)
@@ -703,14 +721,21 @@ static void jitLearn(JitCode *jit, JitFrame *frame)
     case OP_inc: case OP_dec: case OP_post_inc: case OP_post_dec: case OP_neg: case OP_not:
         first = JS_VALUE_GET_TAG(sp[-1]);
     numbers:
+        if (*way != WayText && first == JS_TAG_STRING && second == JS_TAG_STRING && (*pc == OP_strict_eq || *pc == OP_strict_neq || *pc == OP_eq || *pc == OP_neq)) next = WayText;
         if (*way == WayIntegers && (first == JS_TAG_INT || first == JS_TAG_FLOAT64) && (second == JS_TAG_INT || second == JS_TAG_FLOAT64)) next = WayNumbers;
         break;
     case OP_call_method: case OP_tail_call_method:
+        if ((*way == WayPush || *way == WayCharCode) && ++jit->misses[place] < 60) return;       // there was no room, or no such character
         if (*way < WayFloor || *way > WayMax) break;
         if (*way <= WayTrunc && ++jit->misses[place] < 60) return;         // -0, or none: that happens
         next = *way | WAY_REAL;
         break;
     default: break;
+    }
+    if (*pc == OP_get_length && *way == WayIntegers && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_STRING) next = WayText;
+    if (object == -2 && JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_STRING && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT && *pc == OP_get_array_el) {
+        if (*way != WayText) next = WayText; else if (++jit->misses[place] < 60) return;       // beyond its end, or no character of the usual ones
+        object = 0;
     }
     if (object) {
         if (JS_VALUE_GET_TAG(sp[object]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[object + 1]) == JS_TAG_INT) {
@@ -734,7 +759,8 @@ static void jitLearnLoop(JSFunctionBytecode *b, int64_t reason)
 {
     JitCode *jit = b->jit;
     if (!jit || jit->isStale) return;
-    jit->banned[reason >> 16] |= (uint8_t)(1 << (reason >> 8 & 255));
+    uint32_t variable = (uint32_t)(reason >> 12 & 4095), loop = (uint32_t)(reason >> 24);
+    if (jit->banned && loop < jit->loopCount) jit->banned[loop * (uint32_t)(b->arg_count + b->var_count) + variable] |= (uint8_t)(1 << (reason >> 8 & 15));
     jitIsStale(b, jit);
 }
 
@@ -751,7 +777,13 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
         JSContext *ctx = frame->ctx;
         JitSlot *adding = (JitSlot *)place + 1;
         JSProperty *found;
-        if (jitAddKnown(ctx->rt, p, sp[-1], adding)) { JS_FreeValue(ctx, sp[-2]); return 0; }
+        if (jitAddKnown(ctx->rt, p, sp[-1], adding)) {
+            JitCode *own = frame->b->jit;
+            uint8_t *often = &own->misses[pc - frame->b->byte_code_buf];
+            JS_FreeValue(ctx, sp[-2]);
+            if (*often < 100 && ++*often == 20 && own->translations <= MOST_TRANSLATIONS) jitIsStale(frame->b, own);       // its machine code can do that itself now
+            return 0;
+        }
         if (!p->is_exotic && p->shape->is_hashed && !find_own_property(&found, p, get_u32(pc + 1)) && jitMayLearn(ctx->rt, owner)) {
             JSShape *before = js_dup_shape(p->shape);
             js_dup(sp[-2]);
@@ -776,9 +808,22 @@ static int jitProperty(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, vo
             if (isKept && before && before != slot->shape && (*way == WaySlot || *way == WayHeld)) {
                 // Another kind of object comes here now: it is made for that one, unless they take turns.
                 jit->hasDeadShape = 1;
-                if (++*misses >= 4) { *misses = 0; *way = WayLoose; }
+                if (++*misses >= 12) { *misses = 0; *way = WayLoose; }
             }
         } else if (find_own_property(&property, JS_VALUE_GET_OBJ(object), get_u32(pc + 1))) *(uint32_t *)place = (uint32_t)(property - JS_VALUE_GET_OBJ(object)->prop);
+    }
+    else if (JS_VALUE_GET_TAG(object) == JS_TAG_STRING && opcode == OP_get_field2 && !isGuess) { // a method of a text
+        JSObject *usual = JS_VALUE_GET_OBJ(frame->ctx->class_proto[JS_CLASS_STRING]);
+        JitSlot *slot = place;
+        const JSShapeProperty *found = find_own_property(&property, usual, get_u32(pc + 1));
+        if (found && !(found->flags & JS_PROP_TMASK)) {
+            usual->shape->jit_watched = 1;
+            usual->jit_in_chain |= HasGlobals;
+            *slot = (JitSlot){ usual->shape, GLOBAL_SLOT, (uintptr_t)property };
+            jitWatch(frame->ctx->rt, owner, usual->shape);
+            if (*way != WayText && *misses < 100 && ++*misses == 10) { *misses = 0; *way = WayText; jitIsStale(frame->b, jit); }
+            return jitCases[opcode](frame, sp, pc, opcode);
+        }
     }
     // Objects of many shapes, or something that cannot be remembered.
     if (!jitIsOutdated(frame->b, jit) && *misses < 100 && ++*misses == 100 && jit->translations <= MOST_TRANSLATIONS && *way < WayQuickJS) {
@@ -856,10 +901,252 @@ static int jitGlobal(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, JitS
     return status ? status : JS_VALUE_GET_TAG(sp[0]) < 0 ? JIT_NEW : 0;
 }
 
+// A small array is kept for the next one of that size.
+static int jitFreeArray(JSRuntime *rt, JSObject *p)
+{
+    uint32_t size = p->u.array.u1.size, count = p->u.array.count;
+    JitSpare *spare = !MOST_SPARE || size >= SPARE_SIZES || !p->fast_array || rt->gc_phase != JS_GC_PHASE_NONE || p->first_weak_ref || p->shape->prop_count != 1 || JS_VALUE_HAS_REF_COUNT(p->prop[0].u.value) || p->is_prototype || !p->extensible || p->tmp_mark ? NULL : jitSpare(rt);
+    if (!spare || spare->arrayCounts[size] >= MOST_SPARE) return 0;
+    JSValue held[SPARE_SIZES];
+    if (count) memcpy(held, p->u.array.u.values, count * sizeof *held);
+    js_free_shape(rt, p->shape);
+    remove_gc_object(&p->header);
+    p->shape = NULL;
+    p->free_mark = 1;
+    p->class_id = 0;
+    p->u.array.count = 0;
+    p->first_weak_ref = (JSWeakRefRecord *)spare->arrays[size];
+    spare->arrays[size] = p;
+    spare->arrayCounts[size]++;
+    while (count) JS_FreeValueRT(rt, held[--count]);
+    return 1;
+}
+
+static JSObject *jitTakeArray(JSContext *ctx, uint32_t count)
+{
+    JitSpare *spare = ctx->rt->jit_spare;
+    if (!spare || count >= SPARE_SIZES || !spare->arrays[count]) return NULL;
+    JSObject *p = spare->arrays[count];
+    spare->arrays[count] = (JSObject *)p->first_weak_ref;
+    spare->arrayCounts[count]--;
+    p->first_weak_ref = NULL;
+    p->class_id = JS_CLASS_ARRAY;
+    p->free_mark = 0;
+    p->jit_in_chain = 0;
+    p->shape = js_dup_shape(ctx->array_shape);
+    p->u.array.count = count;
+    p->prop[0].u.value = js_int32((int32_t)count);
+    JS_REF_COUNT(p) = 1;
+    add_gc_object(ctx->rt, &p->header, JS_GC_OBJ_TYPE_JS_OBJECT);
+    return p;
+}
+// [a, b]
+static int jitArrayFrom(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    uint32_t count = get_u16(pc + 1);
+    JSObject *p = jitTakeArray(frame->ctx, count);
+    if (!p) return jitCases[opcode](frame, sp, pc, opcode);
+    for (uint32_t index = 0; index < count; index++) p->u.array.u.values[index] = sp[(int)index - (int)count];
+    sp[-(int)count] = JS_MKPTR(JS_TAG_OBJECT, p);
+    return 0;
+}
+// (...rest)
+static int jitRest(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    int first = get_u16(pc + 1), count = frame->argc > first ? frame->argc - first : 0;
+    JSObject *p = jitTakeArray(frame->ctx, (uint32_t)count);
+    if (!p) return jitCases[opcode](frame, sp, pc, opcode);
+    for (int index = 0; index < count; index++) p->u.array.u.values[index] = js_dup(frame->argv[first + index]);
+    sp[0] = JS_MKPTR(JS_TAG_OBJECT, p);
+    return 0;
+}
+
+// An array gets one more, as js_array_push does it where nothing is in the way. Whether it has.
+static inline int jitPush(JSContext *ctx, JSValueConst list, JSValue value)
+{
+    JSObject *p = JS_VALUE_GET_TAG(list) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(list) : NULL;
+    if (!p || p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) || !ctx->std_array_prototype) return 0;
+    uint32_t count = p->u.array.count;
+    if (JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) != count || !(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE) || count >= p->u.array.u1.size) return 0;
+    p->u.array.u.values[count] = value;
+    p->u.array.count = count + 1;
+    p->prop[0].u.value = js_uint32(count + 1);
+    return 1;
+}
+
+// MARK: - Text
+
+// How many characters a string has room for that is nobody else's. In hash_next, which only atoms use, if it was made here.
+static uint32_t jitRoom(JSRuntime *rt, const JSString *p)
+{
+    if (p->hash_next) return p->hash_next;
+    const JSMallocBlockHeader *block = container_of(p, JSMallocBlockHeader, user_data);
+    if (block->u.block_idx == JS_ARENA_FREE_NIL) return p->len;
+    return (uint32_t)(arena_block_sizes[block->block_size_idx] - sizeof *block - sizeof *p - 1) >> p->is_wide_char;
+}
+static inline void jitCopyText(JSString *to, uint32_t at, const void *text, uint32_t length, int isWide)
+{
+    if (!to->is_wide_char) {
+        uint8_t *place = str8(to) + at;
+        if (length < 8) for (uint32_t index = 0; index < length; index++) place[index] = ((const uint8_t *)text)[index]; else memcpy(place, text, length);
+    } else if (isWide) memcpy(str16(to) + at, text, (size_t)length * 2);
+    else for (uint32_t index = 0; index < length; index++) str16(to)[at + index] = ((const uint8_t *)text)[index];
+}
+// first + text. isOwn: nobody else has `first`, so that may become it. isGrowing: more will come. NULL: another way is needed.
+static JSString *jitJoin(JSContext *ctx, JSString *first, const void *text, uint32_t length, int isWide, int isOwn, int isGrowing)
+{
+    uint32_t before = first->len, all = before + length;
+    if (all > (isGrowing ? 1u << 26 : JS_STRING_ROPE_SHORT2_LEN)) return NULL;
+    if (isOwn && !first->atom_type && first->kind == JS_STRING_KIND_NORMAL && first->is_wide_char >= isWide && jitRoom(ctx->rt, first) >= all) {
+        jitCopyText(first, before, text, length, isWide);
+        first->len = all;
+        first->hash = 0;
+        if (!first->is_wide_char) str8(first)[all] = 0;
+        return first;
+    }
+    uint32_t room = isGrowing ? all + all / 2 + 16 : all;
+    JSString *made = js_alloc_string_rt(ctx->rt, (int)room, first->is_wide_char | isWide);
+    if (!made) return NULL;
+    made->len = all;
+    if (isGrowing) made->hash_next = room;
+    jitCopyText(made, 0, first->is_wide_char ? (const void *)str16(first) : (const void *)str8(first), before, first->is_wide_char);
+    jitCopyText(made, before, text, length, isWide);
+    if (!made->is_wide_char) str8(made)[all] = 0;
+    return made;
+}
+typedef struct { const void *text; uint32_t length; int isWide; char digits[16]; } JitText;
+static inline int jitTextOf(JSValueConst value, JitText *it)
+{
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING) {
+        JSString *p = JS_VALUE_GET_STRING(value);
+        it->length = p->len;
+        it->isWide = p->is_wide_char;
+        it->text = p->is_wide_char ? (const void *)str16(p) : (const void *)str8(p);
+        return 1;
+    }
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_INT) return 0;
+    it->length = (uint32_t)i32toa(it->digits, JS_VALUE_GET_INT(value));
+    it->isWide = 0;
+    it->text = it->digits;
+    return 1;
+}
+
+// text += more, for a variable: the text grows where it is, if only the variable has it.
+static no_inline int jitAddToVariable(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSContext *ctx = frame->ctx;
+    JSValue *variable = &frame->sf->var_buf[pc[1]];
+    JitText more;
+    if (JS_VALUE_GET_TAG(*variable) != JS_TAG_STRING || !jitTextOf(sp[-1], &more)) return jitCases[opcode](frame, sp, pc, opcode);
+    JSString *before = JS_VALUE_GET_STRING(*variable), *after = jitJoin(ctx, before, more.text, more.length, more.isWide, JS_REF_COUNT(before) == 1, 1);
+    if (!after) return jitCases[opcode](frame, sp, pc, opcode);
+    if (after != before) { *variable = JS_MKPTR(JS_TAG_STRING, after); js_free_string(ctx->rt, before); }
+    JS_FreeValue(ctx, sp[-1]);
+    return 0;
+}
+// text = text + more: who else has the text the addition at pc begins with, if the instruction after it puts the sum there at once. So
+// that one may grow, too, as nobody sees it in between.
+static const JSValue *jitNextHolder(const JitFrame *frame, const JSValue *sp, const uint8_t *pc)
+{
+    const JSStackFrame *sf = frame->sf;
+    JSVarRef **shared = frame->function->u.func.var_refs;
+    if (pc[1] == OP_dup) pc++;
+    int opcode = pc[1];
+    switch (opcode) {
+    case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3: return &sf->var_buf[opcode - OP_put_loc0];
+    case OP_put_loc8: return &sf->var_buf[pc[2]];
+    case OP_put_loc: case OP_put_loc_check: return &sf->var_buf[get_u16(pc + 2)];
+    case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3: return shared[opcode - OP_put_var_ref0]->pvalue;
+    case OP_put_var_ref: case OP_put_var_ref_check: return shared[get_u16(pc + 2)]->pvalue;
+    case OP_put_field: {
+        JSProperty *property;
+        if (pc[0] == OP_dup || sp - 3 < frame->stack || JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_OBJECT) return NULL;
+        const JSShapeProperty *found = find_own_property(&property, JS_VALUE_GET_OBJ(sp[-3]), get_u32(pc + 2));
+        return found && (found->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE)) == JS_PROP_WRITABLE ? &property->u.value : NULL;
+    }
+    default: return NULL;
+    }
+}
+static no_inline int jitAdd(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSContext *ctx = frame->ctx;
+    JitText more, first;
+    if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_STRING && jitTextOf(sp[-1], &more)) {
+        JSString *before = JS_VALUE_GET_STRING(sp[-2]), *after;
+        const JSValue *holder = JS_REF_COUNT(before) <= 2 ? jitNextHolder(frame, sp, pc) : NULL;
+        int isIts = holder && JS_VALUE_GET_TAG(*holder) == JS_TAG_STRING && JS_VALUE_GET_STRING(*holder) == before;
+        after = jitJoin(ctx, before, more.text, more.length, more.isWide, JS_REF_COUNT(before) == 1 + isIts, isIts);
+        if (!after) return jitCases[opcode](frame, sp, pc, opcode);
+        if (after != before) js_free_string(ctx->rt, before);
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-2] = JS_MKPTR(JS_TAG_STRING, after);
+        return 0;
+    }
+    if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_STRING && jitTextOf(sp[-2], &first) && jitTextOf(sp[-1], &more) && more.length <= JS_STRING_ROPE_SHORT_LEN) {
+        JSString *made = js_alloc_string_rt(ctx->rt, (int)(first.length + more.length), more.isWide);
+        if (!made) return jitCases[opcode](frame, sp, pc, opcode);
+        jitCopyText(made, 0, first.text, first.length, 0);
+        jitCopyText(made, first.length, more.text, more.length, more.isWide);
+        if (!more.isWide) str8(made)[made->len] = 0;
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-2] = JS_MKPTR(JS_TAG_STRING, made);
+        return 0;
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+static int jitTextsAreSame(JSString *a, JSString *b) { return js_string_eq(a, b); }
+// ===, ==, !== and != of two texts
+static no_inline int jitSameText(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    if (JS_VALUE_GET_TAG(sp[-2]) != JS_TAG_STRING || JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_STRING) return jitCases[opcode](frame, sp, pc, opcode);
+    JSString *a = JS_VALUE_GET_STRING(sp[-2]), *b = JS_VALUE_GET_STRING(sp[-1]);
+    int isSame = a == b || (!(a->atom_type == JS_ATOM_TYPE_STRING && b->atom_type == JS_ATOM_TYPE_STRING) && js_string_eq(a, b));
+    js_free_string(frame->rt, a);
+    js_free_string(frame->rt, b);
+    sp[-2] = js_bool(isSame == (opcode == OP_strict_eq || opcode == OP_eq));
+    return 0;
+}
+
+// object[name], where the name is one that is known: what it has or inherits, if that is a plain value.
+static JSProperty *jitNamed(JSObject *p, JSString *name, JSRuntime *rt, int isPut, JSShapeProperty **found)
+{
+    if (name->atom_type != JS_ATOM_TYPE_STRING) return NULL;
+    JSAtom atom = js_get_atom_index(rt, name);
+    JSProperty *property;
+    for (JSObject *one = p; one; one = one->shape->proto) {
+        if (one->is_exotic && one->class_id != JS_CLASS_ARRAY) return NULL;
+        *found = find_own_property(&property, one, atom);
+        if (*found) return (*found)->flags & JS_PROP_TMASK ? NULL : property;
+        if (isPut) return NULL;
+    }
+    return NULL;
+}
+static no_inline int jitPutElement(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    if (JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_STRING) {
+        JSShapeProperty *found;
+        JSProperty *property = jitNamed(JS_VALUE_GET_OBJ(sp[-3]), JS_VALUE_GET_STRING(sp[-2]), frame->rt, 1, &found);
+        if (property && (found->flags & (JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
+            JSValue before = property->u.value;
+            property->u.value = sp[-1];
+            JS_FreeValue(frame->ctx, before);
+            JS_FreeValue(frame->ctx, sp[-2]);
+            JS_FreeValue(frame->ctx, sp[-3]);
+            return 0;
+        }
+    }
+    if (JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT) {
+        JSObject *p = JS_VALUE_GET_OBJ(sp[-3]);
+        if (p->class_id == JS_CLASS_ARRAY && (uint32_t)JS_VALUE_GET_INT(sp[-2]) == p->u.array.count && jitPush(frame->ctx, sp[-3], sp[-1])) { JS_FreeValue(frame->ctx, sp[-3]); return 0; }
+    }
+    return jitCases[opcode](frame, sp, pc, opcode);
+}
+
 // The last reference is gone, mostly to a plain object: as js_free_value_rt and free_object do it.
 static void jitFree(JSRuntime *rt, JSValue value)
 {
     JSObject *p = JS_VALUE_GET_OBJ(value);
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && jitFreeArray(rt, p)) return;
     if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || rt->gc_phase != JS_GC_PHASE_NONE || p->first_weak_ref || rt->class_array[JS_CLASS_OBJECT].finalizer) { js_free_value_rt(rt, value); return; }
     JSShape *shape = p->shape;
     const JSShapeProperty *properties = get_shape_prop(shape);
@@ -929,8 +1216,11 @@ static int jitThisVariable(const JSFunctionBytecode *b, uint32_t *place)
 }
 
 // Whether it is short, without loops, and only does what has a way in machine code, which it has learned already.
+#define IS_PLAIN 0x100          // with the count: a function that is called as one, not as a method
 static int jitCanInline(const JSFunctionBytecode *b, int count, int depth, const JSContext *realm)
 {
+    int isPlain = count & IS_PLAIN;
+    count &= 0xFF;
     const JitCode *jit = b->jit;
     const uint8_t *code = b->byte_code_buf;
     uint32_t methods[8], methodCount = 0;
@@ -939,14 +1229,24 @@ static int jitCanInline(const JSFunctionBytecode *b, int count, int depth, const
         int opcode = code[at];
         next = at + short_opcode_info(opcode).size;
         switch (opcode) {
-        case OP_push_i32: case OP_push_i16: case OP_push_i8: case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
-        case OP_undefined: case OP_null: case OP_push_false: case OP_push_true: case OP_push_this: case OP_return: case OP_return_undef: case OP_drop: case OP_dup:
+        case OP_push_i32: case OP_push_i16: case OP_push_i8: case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7: break;
+        case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: case OP_get_var_ref_check:
+        case OP_put_var_ref: case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3: case OP_put_var_ref_check:
+            if (!isPlain) return 0;
+            break;
+        case OP_push_this:
+            if (isPlain) return 0;
+            break;
+        case OP_inc: case OP_dec: case OP_post_inc: case OP_post_dec:
+            if (jit->ways[at] == WayQuickJS) return 0;
+            break;
+        case OP_undefined: case OP_null: case OP_push_false: case OP_push_true: case OP_return: case OP_return_undef: case OP_drop: case OP_dup:
         case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: case OP_get_loc0_loc1: case OP_put_loc: case OP_put_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
         case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: case OP_get_loc_check: case OP_set_loc_uninitialized:
             break;
         case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_and: case OP_or: case OP_xor: case OP_shl: case OP_sar: case OP_shr: case OP_not: case OP_neg: case OP_lnot: case OP_plus: case OP_get_array_el: case OP_put_array_el:
         case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
-            if (jit->ways[at] == WayQuickJS) return 0;
+            if (jit->ways[at] >= WayText) return 0;
             break;
         case OP_get_field: case OP_put_field: case OP_get_field2:
             if ((jit->ways[at] != WaySlot && jit->ways[at] != WayHeld) || jit->guesses[at + 1] == UINT32_MAX || !jit->slots[jit->guesses[at + 1]].shape) return 0;
@@ -988,13 +1288,17 @@ static void jitLookAgain(JSFunctionBytecode *b)
 {
     uint32_t slots = 0, guards = 0;
     JitCode *jit = b->jit;
-    if (!jit || (++jit->looks > 32 && jit->looks % 32)) return;
+    if (!jit) return;
+    if (jit->waits && jit->tries < 4 && !jit->isStale) { jitIsStale(b, jit); return; }
+    if (++jit->looks > 32 && jit->looks % 32) return;
     if (!jit->isStale && jit->looks > (uint32_t)jit->translations * 2 && jit->translations < MOST_TRANSLATIONS && jitReady(b, jit, &slots, &guards) > jit->readyCount) jitIsStale(b, jit);
 }
 
 // Machine code calls a function, but there is no time or no stack left, or too few arguments: as the interpreter does it.
-static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *argv, int argc, JSContext *caller_ctx)
+static void jitFillFrame(JitFrame *frame, JSRuntime *rt);
+static JSValue jitCallPlain(JSObject *function, JSValueConst this_obj, JSValue *argv, int argc, JSContext *caller_ctx, JitFrame *caller)
 {
+    if (caller) jitFillFrame(caller, caller_ctx->rt);
     if (caller_ctx->interrupt_counter <= 0) {
         const JSValue caller = caller_ctx->rt->current_stack_frame->cur_func;
         jitLookAgain(function->u.func.function_bytecode);
@@ -1017,7 +1321,7 @@ static JSValue jitFinish(JitFrame *frame, int64_t reason)
     if (reason == StoppedByGuess && b->jit) jitLearn(b->jit, frame);
     if ((reason & 255) == StoppedByLoop) jitLearnLoop(b, reason);
     if (reason == StoppedByException || (*frame->pc != OP_return && *frame->pc != OP_return_undef)) {
-        for (int index = 0; index < b->arg_count; index++) { arguments[index] = old[index]; old[index] = JS_UNDEFINED; }
+        for (int index = 0; index < b->arg_count; index++) { arguments[index] = old[index]; if (frame->caller) old[index] = JS_UNDEFINED; else js_dup(old[index]); }      // C may still have them
         for (int index = 0; index < b->var_ref_count; index++) {
             JSVarRef *one = sf->var_refs[index];
             if (one && one->pvalue >= old && one->pvalue < old + b->arg_count) one->pvalue += arguments - old;
@@ -1049,11 +1353,79 @@ static int wayOfCall(const JSObject *p, int argc, const JSValue *arguments)
     if (p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_math_min_max && argc == 2)
         return (p->u.cfunc.magic ? WayMax : WayMin) | (JS_VALUE_GET_TAG(arguments[0]) == JS_TAG_INT && JS_VALUE_GET_TAG(arguments[1]) == JS_TAG_INT ? 0 : WAY_REAL);
     if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_math_imul && argc == 2) return WayImul;
+    if (p->u.cfunc.cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_string_charCodeAt && argc == 1) return WayCharCode;
+    if (p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_array_push && !p->u.cfunc.magic && argc == 1) return WayPush;
     if (p->u.cfunc.cproto != JS_CFUNC_generic_magic) return WayQuickJS;
     int isGet = p->u.cfunc.c_function.generic_magic == js_dataview_getValue, kind = KIND_OF_VIEW(p->u.cfunc.magic);
     if (!isGet && p->u.cfunc.c_function.generic_magic != js_dataview_setValue) return WayQuickJS;
     if (p->u.cfunc.magic == JS_CLASS_BIG_INT64_ARRAY || p->u.cfunc.magic == JS_CLASS_BIG_UINT64_ARRAY || p->u.cfunc.magic == JS_CLASS_FLOAT16_ARRAY) return WayQuickJS;
     return argc < (isGet ? 1 : 2) || argc > (isGet ? 2 : 3) ? WayQuickJS : (isGet ? WayGetView : WaySetView) + kind;
+}
+#endif
+
+#if JIT_KNOWS_CALLS
+// Whether machine code can be called from here: with time and a stack left.
+static inline int jitMayInvoke(JSContext *ctx, const JSFunctionBytecode *b, int argc)
+{
+    return b->jit_call && argc >= b->arg_count && ctx->interrupt_counter >= 2 && ctx->rt->current_stack_frame && b->arg_count <= 8
+        && !js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (size_t)(b->var_count + b->stack_size + b->arg_count + 1) + sizeof(JSVarRef *) * b->var_ref_count + sizeof(JitCalled) + 4096);
+}
+static inline JSValue jitInvoke(JSContext *ctx, JSObject *p, JSValueConst this_obj, JSObject *newTarget, JSValue *arguments, int argc);
+
+// object.name and object.name = value, where that is found by a function, or nowhere in particular.
+static JSObject *jitAccessor(JSContext *ctx, JSObject *function, int argc)
+{
+    return function && function->class_id == JS_CLASS_BYTECODE_FUNCTION && jitMayInvoke(ctx, function->u.func.function_bytecode, argc) ? function : NULL;
+}
+static JSProperty *jitFindNamed(JSObject *p, JSAtom atom, JSShapeProperty **found)
+{
+    JSProperty *property;
+    for (JSObject *one = p; one; one = one->shape->proto) {
+        if (one->is_exotic && one->class_id != JS_CLASS_ARRAY) return NULL;
+        *found = find_own_property(&property, one, atom);
+        if (*found) return property;
+    }
+    return NULL;
+}
+static no_inline int jitGetField(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSContext *ctx = frame->ctx;
+    JSAtom atom = get_u32(pc + 1);
+    JSShapeProperty *found;
+    JSProperty *property = JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_OBJECT && !__JS_AtomIsTaggedInt(atom) ? jitFindNamed(JS_VALUE_GET_OBJ(sp[-1]), atom, &found) : NULL;
+    JSValue value;
+    if (!property) return jitCases[opcode](frame, sp, pc, opcode);
+    if (!(found->flags & JS_PROP_TMASK)) value = js_dup(property->u.value);
+    else {
+        JSObject *getter = (found->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? jitAccessor(ctx, property->u.getset.getter, 0) : NULL;
+        if (!getter) return jitCases[opcode](frame, sp, pc, opcode);
+        js_dup(JS_MKPTR(JS_TAG_OBJECT, getter));
+        frame->sf->cur_pc = pc + 5;
+        value = jitInvoke(ctx, getter, sp[-1], NULL, sp, 0);
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, getter));
+        if (JS_IsException(value)) { frame->sp = sp; frame->pc = pc + 5; return -1; }
+    }
+    if (opcode == OP_get_field2) sp[0] = value;
+    else { JS_FreeValue(ctx, sp[-1]); sp[-1] = value; }
+    return 0;
+}
+static no_inline int jitPutField(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
+{
+    JSContext *ctx = frame->ctx;
+    JSAtom atom = get_u32(pc + 1);
+    JSShapeProperty *found;
+    JSProperty *property = JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT && !__JS_AtomIsTaggedInt(atom) ? jitFindNamed(JS_VALUE_GET_OBJ(sp[-2]), atom, &found) : NULL;
+    JSObject *setter = property && (found->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? jitAccessor(ctx, property->u.getset.setter, 1) : NULL;
+    if (!setter || !setter->u.func.function_bytecode->jit_keeps_arguments) return jitCases[opcode](frame, sp, pc, opcode);
+    js_dup(JS_MKPTR(JS_TAG_OBJECT, setter));
+    frame->sf->cur_pc = pc + 5;
+    JSValue result = jitInvoke(ctx, setter, sp[-2], NULL, sp - 1, 1);
+    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, setter));
+    JS_FreeValue(ctx, sp[-1]);
+    if (JS_IsException(result)) { sp[-1] = JS_UNDEFINED; frame->sp = sp; frame->pc = pc + 5; return -1; }
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, sp[-2]);
+    return 0;
 }
 #endif
 
@@ -1087,6 +1459,7 @@ static inline JSValue jitInvoke(JSContext *ctx, JSObject *p, JSValueConst this_o
     register uint64_t x1 __asm__("x1") = (uint64_t)(uintptr_t)JS_VALUE_GET_PTR(this_obj), x2 __asm__("x2") = (uint64_t)this_obj.tag, x4 __asm__("x4") = (uint64_t)argc;
     register JSValue *x3 __asm__("x3") = arguments;
     register JSObject *x9 __asm__("x9") = newTarget;
+    register JitFrame *x19 __asm__("x19") = NULL;
     register JSContext *x20 __asm__("x20") = ctx;
     register JSRuntime *x27 __asm__("x27") = ctx->rt;
     register uint64_t x28 __asm__("x28") = JS_TAG_FLOAT64;
@@ -1096,23 +1469,11 @@ static inline JSValue jitInvoke(JSContext *ctx, JSObject *p, JSValueConst this_o
 #else
 #define X18 "x18",
 #endif
-    __asm__ volatile("blr x16" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x9), "+r"(x16) : "r"(x20), "r"(x27), "r"(x28) : "x5", "x6", "x7", "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x17", X18 "x30",
+    __asm__ volatile("blr x16" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x9), "+r"(x16) : "r"(x19), "r"(x20), "r"(x27), "r"(x28) : "x5", "x6", "x7", "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x17", X18 "x30",
         "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory");
     return (JSValue){ .u.ptr = x0, .tag = (int64_t)x1 };
 }
 
-// An array gets one more, as js_array_push does it where nothing is in the way. Whether it has.
-static inline int jitPush(JSContext *ctx, JSValueConst list, JSValue value)
-{
-    JSObject *p = JS_VALUE_GET_TAG(list) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(list) : NULL;
-    if (!p || p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) || !ctx->std_array_prototype) return 0;
-    uint32_t count = p->u.array.count;
-    if (JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) != count || !(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE) || count >= p->u.array.u1.size) return 0;
-    p->u.array.u.values[count] = value;
-    p->u.array.count = count + 1;
-    p->prop[0].u.value = js_uint32(count + 1);
-    return 1;
-}
 
 // A function of QuickJS's own, as js_call_c_function calls the most frequent kinds. Whether this has.
 static inline int jitCallC(JSContext *caller_ctx, JSObject *p, JSValue function, JSValueConst this_obj, int argc, JSValue *arguments, JSValue *result)
@@ -1141,9 +1502,20 @@ static inline int jitCallC(JSContext *caller_ctx, JSObject *p, JSValue function,
     return 1;
 }
 
-// text[index]
+// text[index], object[name]
 static no_inline int jitElement(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode)
 {
+    if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_STRING) {
+        JSShapeProperty *found;
+        const JSProperty *property = jitNamed(JS_VALUE_GET_OBJ(sp[-2]), JS_VALUE_GET_STRING(sp[-1]), frame->rt, 0, &found);
+        if (property) {
+            JSValue value = js_dup(property->u.value);
+            JS_FreeValue(frame->ctx, sp[-1]);
+            JS_FreeValue(frame->ctx, sp[-2]);
+            sp[-2] = value;
+            return 0;
+        }
+    }
     if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_STRING && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT) {
         JSString *text = JS_VALUE_GET_STRING(sp[-2]);
         int index = JS_VALUE_GET_INT(sp[-1]);
@@ -1180,6 +1552,10 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
         }
         if (p->class_id == JS_CLASS_C_FUNCTION) {
             JitCode *jit = frame->b->jit;
+            if (isMethod && jit->ways[place] == WayCall && jit->misses[place] < 20 && ++jit->misses[place] == 20) {
+                jit->ways[place] = (uint8_t)wayOfCall(p, argc, arguments);
+                if (jit->ways[place] != WayQuickJS && ++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit);
+            }
             if (isMethod && argc == 1 && p->u.cfunc.cproto == JS_CFUNC_generic_magic && p->u.cfunc.c_function.generic_magic == js_array_push && !p->u.cfunc.magic && p->u.cfunc.realm == ctx && jitPush(ctx, this_obj, arguments[0])) {
                 sp[-1] = JS_UNDEFINED;      // it is in the array now
                 result = js_uint32(JS_VALUE_GET_OBJ(this_obj)->u.array.count);
@@ -1192,10 +1568,6 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
                     if (p->u.cfunc.c_function.generic == js_string_charCodeAt) { result = js_int32(string_get(text, index)); goto called; }
                     if (p->u.cfunc.c_function.generic == js_string_charAt && !JS_IsException(result = jitCharacter(ctx, string_get(text, index)))) goto called;
                 }
-            }
-            if (isMethod && jit->ways[place] == WayCall && jit->misses[place] < 20 && ++jit->misses[place] == 20) {
-                jit->ways[place] = (uint8_t)wayOfCall(p, argc, arguments);
-                if (jit->ways[place] != WayQuickJS && ++jit->stops > jit->translations * jit->translations / 2) jitIsStale(frame->b, jit);
             }
             if (p->u.cfunc.cproto == JS_CFUNC_f_f && argc == 1) { // Math.sqrt and its like
                 JSValue number = arguments[0];
@@ -1219,7 +1591,7 @@ static int jitCall(JitFrame *frame, JSValue *sp, uint8_t *pc, int argc, int isMe
 static no_inline bool jitCallNow(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode *b, JSValueConst this_obj, JSValueConst new_target, int argc, JSValueConst *argv, int flags, JSValue *result)
 {
 #if JIT_KNOWS_CALLS
-    int count = b->arg_count, isCopied = flags & JS_CALL_FLAG_COPY_ARGV;
+    int count = b->arg_count, isCopied = flags & JS_CALL_FLAG_COPY_ARGV && !b->jit_keeps_arguments;
     JSObject *newTarget = NULL;
     // With no function below it (a page's clock), its code might be given back while it is in it: jitEnter takes that for a sign that nobody is.
     if (!caller_ctx->rt->current_stack_frame) return false;
@@ -1232,12 +1604,62 @@ static no_inline bool jitCallNow(JSContext *caller_ctx, JSObject *p, JSFunctionB
     if (js_check_stack_overflow(caller_ctx->rt, sizeof(JSValue) * (size_t)(b->var_count + b->stack_size + count + 1) + sizeof(JSVarRef *) * b->var_ref_count + sizeof(JitCalled) + 4096)) return false;
     JSValue copies[8], *arguments = (JSValue *)argv;
     if (isCopied) { arguments = copies; for (int index = 0; index < count; index++) copies[index] = js_dup(argv[index]); }
+    if (isCopied && b->jit_has_rest) { for (int index = 0; index < count; index++) JS_FreeValue(caller_ctx, copies[index]); return false; }
     *result = jitInvoke(caller_ctx, p, this_obj, newTarget, arguments, argc);
     if (isCopied) for (int index = 0; index < count; index++) JS_FreeValue(caller_ctx, copies[index]);
     return true;
 #else
     return false;
 #endif
+}
+
+static int64_t jitEvery(JSContext *ctx, JSValueConst list, JSValueConst function, JSValueConst this_arg, int64_t at, int64_t length, int special, JSValueConst made, int64_t *madeCount)
+{
+#if JIT_KNOWS_CALLS
+    JSObject *p = JS_VALUE_GET_OBJ(list), *f = JS_VALUE_GET_OBJ(function), *into = JS_VALUE_GET_TAG(made) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(made) : NULL;
+    if (special & special_TA || p->class_id != JS_CLASS_ARRAY || f->class_id != JS_CLASS_BYTECODE_FUNCTION) return at;
+    JSFunctionBytecode *b = f->u.func.function_bytecode;
+    int isMap = special == special_map, isFilter = special == special_filter;
+    if ((isMap || isFilter) && (!into || into->class_id != JS_CLASS_ARRAY || into == p)) return at;
+    if (isMap && into->fast_array && into->u.array.count == at && into->u.array.u1.size < length && length < 1 << 24 && expand_fast_array(ctx, into, (uint32_t)length)) return -1;
+    for (; at < length; at++) { // it may change anything
+        if (!p->fast_array || at >= p->u.array.count || b->arg_count > 3 || !b->jit_keeps_arguments || !jitMayInvoke(ctx, b, 3)) break;
+        JSValue values[3] = { js_dup(p->u.array.u.values[at]), js_int32((int32_t)at), unsafe_unconst(list) };
+        JSValue result = jitInvoke(ctx, f, this_arg, NULL, values, 3);
+        if (JS_IsException(result)) { JS_FreeValue(ctx, values[0]); return -1; }
+        if (isMap) {
+            if (jitIsNext(made, at, JS_PROP_C_W_E | JS_PROP_THROW) && at < into->u.array.u1.size && (uint32_t)at < (uint32_t)JS_VALUE_GET_INT(into->prop[0].u.value) && JS_VALUE_GET_TAG(into->prop[0].u.value) == JS_TAG_INT) into->u.array.u.values[into->u.array.count++] = result;
+            else if (JS_DefinePropertyValueInt64(ctx, made, at, result, JS_PROP_C_W_E | JS_PROP_THROW) < 0) { JS_FreeValue(ctx, values[0]); return -1; }
+        } else {
+            int isYes = JS_VALUE_GET_TAG(result) <= JS_TAG_UNDEFINED && JS_VALUE_GET_TAG(result) >= 0 ? JS_VALUE_GET_INT(result) != 0 : JS_ToBoolFree(ctx, result);
+            if (isFilter && isYes) {
+                if (jitPush(ctx, made, values[0])) { ++*madeCount; continue; }
+                if (JS_DefinePropertyValueInt64Const(ctx, made, (*madeCount)++, values[0], JS_PROP_C_W_E | JS_PROP_THROW) < 0) { JS_FreeValue(ctx, values[0]); return -1; }
+            } else if ((special == special_every && !isYes) || (special == special_some && isYes)) { JS_FreeValue(ctx, values[0]); return JIT_DECIDED; }
+        }
+        JS_FreeValue(ctx, values[0]);
+    }
+#endif
+    return at;
+}
+
+static int64_t jitReduce(JSContext *ctx, JSValueConst list, JSValueConst function, int64_t at, int64_t length, JSValue *sum)
+{
+#if JIT_KNOWS_CALLS
+    JSObject *p = JS_VALUE_GET_OBJ(list), *f = JS_VALUE_GET_OBJ(function);
+    if (p->class_id != JS_CLASS_ARRAY || f->class_id != JS_CLASS_BYTECODE_FUNCTION) return at;
+    JSFunctionBytecode *b = f->u.func.function_bytecode;
+    for (; at < length; at++) {
+        if (!p->fast_array || at >= p->u.array.count || b->arg_count > 4 || !b->jit_keeps_arguments || !jitMayInvoke(ctx, b, 4)) break;
+        JSValue values[4] = { *sum, js_dup(p->u.array.u.values[at]), js_int32((int32_t)at), unsafe_unconst(list) };
+        JSValue result = jitInvoke(ctx, f, JS_UNDEFINED, NULL, values, 4);
+        JS_FreeValue(ctx, values[1]);
+        if (JS_IsException(result)) return -1;
+        JS_FreeValue(ctx, *sum);
+        *sum = result;
+    }
+#endif
+    return at;
 }
 
 // new: as JS_CallConstructorInternal does it, but it remembers with which shape the objects of a constructor begin.
@@ -1275,7 +1697,10 @@ static int jitConstruct(JitFrame *frame, JSValue *sp, uint8_t *pc, int opcode, J
     }
     frame->sf->cur_pc = pc + 3;
     JSFunctionBytecode *b = p->u.func.function_bytecode;
-    if (!b->jit_call || argc < b->arg_count || !jitCallNow(ctx, p, b, made, function, argc, vc(arguments), JS_CALL_FLAG_CONSTRUCTOR, &result))
+#if JIT_KNOWS_CALLS
+    if (likely(jitMayInvoke(ctx, b, argc))) result = jitInvoke(ctx, p, made, p, arguments, argc);
+    else
+#endif
         result = JS_CallInternal(ctx, function, made, function, argc, vc(arguments), JS_CALL_FLAG_CONSTRUCTOR);
     if (JS_VALUE_GET_TAG(result) == JS_TAG_OBJECT || JS_IsException(result)) JS_FreeValue(ctx, made);
     else { JS_FreeValue(ctx, result); result = made; }
@@ -1308,6 +1733,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     if (rt->jit_dead && !sf->prev_frame) jitEndDead(rt);
     if (b->byte_code_len > 200 && b->byte_code_len < 400 && (place ? coreEnter(caller_ctx, sf, p, place, this_obj) : coreIsCall(rt, b))) return (JitPlace){ sp, pc };
     if (jit && !(++jit->entered & 255)) jitLookAgain(b);
+    if (jit && jit->waits && place && jit->tries < 4 && !jit->isStale) jitIsStale(b, jit);         // in a loop its variables are there, and what it calls may be machine code by now
     if (!jit || jit->isStale) {
         jit = jitTranslate(rt, b, jit);
         if (!jit) { b->jit_heat = INT32_MIN; return (JitPlace){ sp, pc }; }
@@ -1318,6 +1744,7 @@ static no_inline JitPlace jitEnter(JSStackFrame *sf, JSValue *sp, uint8_t *pc, J
     frame.sf = sf; frame.ctx = b->realm; frame.caller_ctx = caller_ctx; frame.rt = rt; frame.b = b; frame.function = p;
     frame.this_obj = this_obj; frame.new_target = new_target; frame.argc = argc; frame.flags = flags; frame.argv = argv;
     frame.isCalled = 0;
+    frame.caller = NULL;
     frame.isConstructed = JS_VALUE_GET_TAG(new_target) != JS_TAG_UNDEFINED;
     frame.isFilled = 1;
     frame.unset[0] = frame.unset[1] = 0;

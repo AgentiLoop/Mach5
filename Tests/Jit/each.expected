@@ -1075,4 +1075,11 @@ callbacks 431016991 69915
 sorted numbers 721351365 22327
 characters 524799816 14684
 shared 468285150 4201 1522 3368 "TypeError:object is not extensible" "TypeError:'length' is read-only" 
+text that grows 435646647 271282
+names and small arrays 45914701 29088
+who called 687906684 600
+functions inside others 907923792 451
+text and expressions 387666482 312924
+texts and others 670629870 48259
+many kinds 387733626 1022
 async 263904 81 

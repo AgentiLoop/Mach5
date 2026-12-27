@@ -17,6 +17,12 @@ static no_inline bool jitCallNow(JSContext *caller_ctx, JSObject *p, JSFunctionB
         if (b->jit_call && argc >= b->arg_count && jitCallNow(caller_ctx, p, b, this_obj, new_target, argc, argv, flags, &result)) return result; \
     } while (0)
 
+// map, filter, forEach, some and every of an Array with a function that is machine code: goes as far as nothing is in the way, and says
+// how far. Less than 0: an exception; with JIT_DECIDED: some or every know their answer.
+#define JIT_DECIDED ((int64_t)1 << 60)
+static int64_t jitEvery(JSContext *ctx, JSValueConst list, JSValueConst function, JSValueConst this_arg, int64_t at, int64_t length, int special, JSValueConst made, int64_t *madeCount);
+static int64_t jitReduce(JSContext *ctx, JSValueConst list, JSValueConst function, int64_t at, int64_t length, JSValue *sum);
+
 #define JIT_CALL_HERE() do { \
         if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT) && JS_VALUE_GET_OBJ(func_obj)->class_id == JS_CLASS_BYTECODE_FUNCTION) { \
             JSObject *p = JS_VALUE_GET_OBJ(func_obj); \

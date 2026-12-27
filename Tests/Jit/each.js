@@ -456,3 +456,88 @@ Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r
     run(() => { const a = [1]; Object.defineProperty(a, "length", { writable: false }); for (let i = 0; i < 5; i++) a.push(i); });
     done("shared");
 }
+{
+    const out = [];
+    class W { constructor() { this.t = ""; } put(x) { this.t += x; return this; } }
+    for (let r = 0; r < 60; r++) {
+      let s = "", u = s, old = []; for (let i = 0; i < 90; i++) { s += i; if (i % 17 == 0) old.push(s); if (i == 40) s += "\u4e2d"; if (i == 60) u = s; s = s + (i & 1 ? "\u00e4" : 1.5); if (i == 70) s += s; }
+      out.push(s, u, old.join("|"));
+      const w = new W, v = new W; let kept; for (let i = 0; i < 90; i++) { w.put("ab").put(i); if (i == 30) kept = w.t; v.t = w.t; if (i % 9 == 0) v.t += "x"; } out.push(w.t, v.t, kept);
+      let c = "q"; const f = x => { c += x; return c; }; let h; for (let i = 0; i < 50; i++) { const k = f(i); if (i == 20) h = k; } out.push(c, h);
+      const o = { k: "z", get g() { return this.k; }, set g(x) { this.k = x; } }; for (let i = 0; i < 50; i++) { o.g += i; o.k += "."; const m = { [o.k]: 1 }; if (i == 9) out.push(Object.keys(m)[0]); } out.push(o.k);
+      const fz = Object.freeze({ k: "z" }); for (let i = 0; i < 30; i++) fz.k += i; out.push(fz.k);
+      let key = "a", dict = {}; for (let i = 0; i < 40; i++) { dict[key] = i; key += "b"; } out.push(JSON.stringify(dict), key);
+      let a = "x"; for (let i = 0; i < 40; i++) { const b = a; a = a + i; if (b.length >= a.length) out.push("WRONG"); if (i == 5) a = a + a; } out.push(a);
+    }
+    let big = ""; for (let i = 0; i < 200000; i++) big += "abc"; out.push(big.length, big.slice(-5), big.indexOf("cab", 300000));
+    for (const one of out) note(one); done("text that grows");
+    // Names and small arrays: what an object has, inherits, or answers itself; texts that are the same.
+    const names = ["a", "b", "zz", "length", "0", "1", "constructor", "x" + "y", "", "-0", "1.5"], owners = [() => ({ a: 1, b: { c: 2 }, xy: 3 }), () => [4, 5], () => Object.create({ a: 6, get b() { return this.a; } }), () => new Proxy({ a: 7 }, {}), () => new Uint8Array(3), () => Object.freeze({ a: 8, b: 9 }), () => "text", () => class { static a = 1; }, () => (function () { return arguments; })(1, 2), () => ({ set a(v) { this.b = v; }, "": 5 })];
+    for (const make of owners) for (const name of names) {
+        attempt(["o", "k"], loop("r = [o[k], r]; r = r[0];"), [[{ a: 1 }, "a"]], [make(), name]);
+        attempt(["o", "k", "s"], (name.length & 1 ? "'use strict'; " : "") + loop("o[k] = i; r = [o[k], s[k]];"), [[{ a: 1 }, "a", {}]], [make(), name, make()]);
+        attempt(["o", "k"], loop("r = [k === 'a', k == 'xy', k !== '', k != o, k === k + ''];"), [["", "a"]], [make(), name]);
+    }
+    attempt(["n"], "let all = [], last; for (let i = 0; i < n; i++) { last = [i, [i, last && last[0]], []]; if (i % 7 == 0) { last.push(i, i, i); all.push(last); } if (i % 11 == 0) last.length = 1; if (i % 13 == 0) last.name = i; } return all;", [[5], [100]], [300]);
+    done("names and small arrays");
+    // Who called whom, if somebody asks deep down.
+    { const where = () => new Error("here").stack.split("\n").map(l => l.trim().split(" (")[0]).join(";"), five = n => n ? five(n - 1) + "" : where(), six = n => { if (n > 90) throw new Error("deep"); return six(n + 1) + 1; }; class K { constructor(n) { this.s = n ? new K(n - 1).s : where(); } }
+      for (let i = 0; i < 40; i++) { const s = [five(3), new K(2).s, [1].map(() => five(1))[0]].join("|"); if (i % 13 == 0) note(s); try { six(80); } catch (e) { if (i % 13 == 0) note(e.stack.split("\n").length); } } done("who called"); }
+}
+// Plain functions that are inside others: which one it is, what they share with those around them, and what they change.
+{
+    const run = work => { try { note(work()); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); } };
+    const N = 2500;
+    run(() => { const list = [() => 5, () => "x", () => null, () => 1.5, () => [1], x => x, (x, y) => y, function () { return this === undefined ? 1 : 2; }]; const out = []; for (let k = 0; k < 8 * N; k++) { const f = list[k / N | 0]; const v = f(k); if (k % 499 == 0) out.push(v); } return out; });
+    run(() => { const list = [x => x + 1, x => x * 2, x => x + "s"]; let o = 0; for (let k = 0; k < N; k++) { const f = list[k % 3]; o += String(f(k)).length; } return o; });
+    run(() => { let n = 0; const up = () => { n++; }, add = x => { n = n + x; return n; }; let o = 0; for (let k = 0; k < N; k++) { up(); o = (o + n + add(k) - n + n * add(1)) % 1000003; if (k == 2000) n = "t"; } return [typeof n, o]; });
+    run(() => { let l = [0]; const set = x => { l = x; return l; }, get = () => l; let o = 0; for (let k = 0; k < N; k++) { const a = l, b = set([k]); o += a[0] + b[0] + get()[0] + l[0]; } return o; });
+    run(() => { const at = (o, k) => o.v.w + k, deep = s => s.a.b.get(); class G { constructor(x) { this.x = x; } get() { return this.x; } } let o = 0; for (let k = 0; k < N; k++) { const s = { a: { b: new G(k) } }; if (k > 2000) s.a.b.get = () => 1; if (k == 2200) G.prototype.get = () => 7; o += at({ v: { w: k } }, 1) + deep(s); } return o; });
+    run(() => { const bad = x => x.y.z; let o = 0; for (let k = 0; k < N; k++) { try { o += bad(k % 700 == 699 ? {} : { y: { z: 1 } }); } catch (e) { note(e.message + e.stack.split("\n").length); } } return o; });
+    run(() => { const least = (a, b) => a < b ? a : b, clamp = (x, a, b) => { if (x < a) return a; if (x > b) return b; return x; }; let o = 0; for (let k = 0; k < N; k++) o += least(k, 100) + clamp(k * .5, 7, 300.25) + clamp(k, 0, 9); return o; });
+    run(() => { let f = x => x; let o = 0; for (let k = 0; k < N; k++) { if (k == 1500) f = x => -x; if (k == 2400) f = 5; o += f(k); } return o; });
+    globalThis.outside = x => x + 2; run(new Function("let o = 0; for (let k = 0; k < 2500; k++) { o += outside(k); if (k == 2000) outside = x => 1; } return o;")); delete globalThis.outside;
+    run(() => [1, 2, 3, 4].reduce((a, b) => { if (b == 3) throw "three"; return a + b; })); run(() => Array.from({ length: 400 }, (_, i) => i).reduce((a, b, i, l) => { if (i == 200) l.length = 210; return [a && a[0] + b, l.length]; }));
+    done("functions inside others");
+}
+
+// What scripts do with text: every kind of replacement with every kind of expression, split and join, the keys of a Map.
+{
+    const out = []; const run = f => { try { out.push(JSON.stringify(f())); } catch (e) { out.push(e.name + e.message); } };
+    const texts = ["", "x1x2x3", "aaa", "The quick brown fox", "\u4e2dx1\ud83d\ude00x2", "a,b,,c", "x".repeat(40) + "1", "line1\nline2\r\n", "$1$&"], res = [/x(\d)/g, /x(\d)/, /a*/g, /a*?/g, /(\w)(\w)?/g, /(?:)/g, /(?:)/gu, /./gu, /./gs, /^/gm, /$/gm, /(a)|(b)|(c)/g, /(?<n>x)(\d)/g, /q/y, /x/gy, /\b/g, /(x)(\d)()()()()()()()()()/g, /X/gi, /(?=x)/g, /[\u4e2d]/g];
+    const withs = ["$1y", "$$", "[$&]", "$`|", "$'|", "$0$2$3", "$10$11$01$00", "$", "$9", "", "\u4e2d$1", "$<n>", "plain", m => m + m, (...a) => a.length + ":" + a.slice(1).join(), () => undefined, () => ({ toString() { return "O"; } }), () => 5];
+    for (const t of texts) for (const r of res) for (const w of withs) { run(() => t.replace(r, w)); run(() => r.lastIndex); if (r.global) run(() => t.replaceAll(r, w)); r.lastIndex = 0; }
+    run(() => { const r = /x/g; return ["axbxc".replace(r, () => { r.lastIndex = 7; return "-"; }), r.lastIndex]; });
+    run(() => { const r = /x/g; return ["axbxc".replace(r, () => { r.compile("b"); return "-"; }), String(r)]; });
+    run(() => "axbxc".replace(/x/g, () => { throw new Error("no"); })); run(() => { const r = /x/g; r.exec = () => null; return "axb".replace(r, "y"); }); run(() => { const r = /x/; r.lastIndex = { valueOf() { out.push("asked"); return 1; } }; return "axb".replace(r, "y"); });
+    run(() => { const e = RegExp.prototype.exec; RegExp.prototype.exec = function (s) { const m = e.call(this, s); if (m) m[0] = "zz"; return m; }; try { return "axbxc".replace(/x/, "[$&]"); } finally { RegExp.prototype.exec = e; } }); run(() => "axb".replace(Object.freeze(/x/g), "y")); class R extends RegExp { exec(s) { out.push("own"); return super.exec(s); } } run(() => "axb".replace(new R("x", "g"), "y"));
+    for (const t of texts) for (const s of ["", ",", "x", "aa", /x/, /(x)(\d)?/, undefined, "\ud83d"]) for (const l of [undefined, 0, 2]) { run(() => t.split(s, l)); run(() => t.split(s, l).join("-")); }
+    for (const l of [[1, "a", null, undefined, , "b"], ["\u4e2d", "a"], [["x", "y"], "z"], [{ toString() { l0.length = 1; return "t"; } }, "a", "b"], []]) { globalThis.l0 = l; for (const s of [undefined, "", "-", "\u4e2d", "ab"]) run(() => l.join(s)); run(() => l.toString()); }
+    const m = new Map, o1 = {}, keys = [1, 1.0, -0, 0, "1", NaN, o1, {}, 1.5, 2 ** 31, 2147483647, true, null, undefined, "a", "a" + "", Symbol.iterator, 5n, 5, -1, 4294967295, "x".repeat(600) + "y"]; keys.forEach((k, i) => m.set(k, i)); for (let i = 0; i < 300; i++) m.set(i * .5, i); for (const k of [...keys, 7, 7.5, 149.5, 150, {}, "nope", "x".repeat(600) + "y", "x".repeat(600) + "z"]) { run(() => [m.get(k), m.has(k)]); } m.delete(1); run(() => [m.get(1), m.size]);
+    const w = new WeakMap([[o1, 5]]); run(() => [w.get(o1), w.get({}), w.has(5)]);
+    for (const one of out) note(one); done("text and expressions");
+}
+
+// The methods and characters of texts, where other things come, too, and where what texts inherit changes.
+{
+    const run = work => { try { note(work()); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); } };
+    const other = { charCodeAt: x => x + .5, slice() { return "own"; }, length: 7, 0: "zero", toString() { return "q"; } }, kinds = ["text", other, "\u4e2dx", 5, "", String.prototype, new String("boxed"), "a" + "b".repeat(9000), Object.create(other), [1, 2], true];
+    for (const mix of [k => 0, k => k & 1, k => k % 3, k => k > 300 ? k % kinds.length : 0]) for (const body of ["t.charCodeAt(k % 5)", "t.slice(1)", "t.length", "t[k % 5]", "t[0] === 't'", "t.nothing", "t.constructor === String", "typeof t.at", "t === 'text'", "t != ''", "t.length === 'text'.length"]) run(() => { const work = new Function("kinds", "mix", "n", `const out = []; for (let k = 0; k < n; k++) { const t = kinds[mix(k)]; let r; try { r = ${body}; } catch (e) { r = e.name; } if (k % 37 == 0 || k > n - 12) out.push(r); } return out;`); return [work(kinds, mix, 400), work(kinds, mix, 400)]; });
+    const changes = [() => { String.prototype.charCodeAt = () => "new"; }, () => { delete String.prototype.charCodeAt; }, () => { Object.defineProperty(String.prototype, "charCodeAt", { get() { return () => "got"; }, configurable: true }); }, () => { for (let i = 0; i < 30; i++) String.prototype["m" + i] = i; }, () => { String.prototype.charCodeAt = 5; }], usual = Object.getOwnPropertyDescriptor(String.prototype, "charCodeAt");
+    for (const change of changes) { run(() => { const work = new Function("t", "n", "f", "const out = []; for (let k = 0; k < n; k++) { if (k == 700) f(); const r = t.charCodeAt(k % 3); if (k % 99 == 0) out.push(r); } return out;"); return [work("abc", 900, change)]; }); Object.defineProperty(String.prototype, "charCodeAt", usual); }
+    for (let i = 0; i < 30; i++) delete String.prototype["m" + i];
+    run(() => { let n = 0; const f = () => { n++; }, g = () => n++, h = x => { x; }; let s = 0; for (let k = 0; k < 2500; k++) { f(); s += g(); h(k); } return [n, s]; });
+    done("texts and others");
+}
+
+// Many kinds of objects take turns at a call whose method is inside, and then the method is another.
+{
+    const run = work => { try { note(work()); } catch (error) { note(error && error.name ? error.name + ":" + error.message : error); } };
+    for (const kindCount of [1, 2, 3, 7, 14]) for (const turns of [1, 5, 50]) run(() => {
+        const kinds = Array.from({ length: kindCount }, (_, i) => { const K = class { constructor(v) { for (let k = 0; k < i % 5; k++) this["f" + i + k] = k; this.v = v; } one(x) { return this.v + i; } two(x, y) { return x === y ? 1 : this.one(y); } }; return K; }), objects = kinds.map((K, i) => new K(i));
+        const work = new Function("objects", "n", "turns", "let s = 0; for (let k = 0; k < n; k++) { const o = objects[(k / turns | 0) % objects.length]; s += o.two(k, k & 1) + o.one(1); } return s;"), out = [];
+        for (let round = 0; round < 6; round++) { out.push(work(objects, 700, turns)); const o = objects[round % kindCount]; if (round & 1) o.one = () => 1000; else kinds[round % kindCount].prototype.one = function () { return this.v * 3; }; out.push(work(objects, 30, turns)); }
+        return out;
+    });
+    done("many kinds");
+}
