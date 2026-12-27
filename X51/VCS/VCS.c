@@ -50,8 +50,59 @@ static uint8_t pixel(VCS *machine, int column) {
     return (field || ball ? fieldColor : tia[9]) & 0xFE;
 }
 
+// Original divider/polynomial audio model; no external emulator code.
+static uint16_t polynomial(uint16_t value, unsigned width, unsigned tap) {
+    return (uint16_t)((value >> 1) | (((value ^ (value >> tap)) & 1) << (width - 1)));
+}
+
+static void audioCycle(VCS *machine) {
+    if (++machine->audioClock == 38) {
+        machine->audioClock = 0;
+        for (int channel = 0; channel < 2; channel++) {
+            unsigned mode = machine->tia[0x15 + channel] & 15;
+            if (machine->audio[channel].divider) { machine->audio[channel].divider--; continue; }
+            machine->audio[channel].divider = machine->tia[0x17 + channel] & 31;
+            if (mode >= 12 && ++machine->audio[channel].divideThree < 3) continue;
+            if (mode >= 12) machine->audio[channel].divideThree = 0;
+            machine->audio[channel].polynomial5 = polynomial(machine->audio[channel].polynomial5, 5, 2);
+            machine->audio[channel].divide31 = (machine->audio[channel].divide31 + 1) % 31;
+            if (mode == 0 || mode == 11) { machine->audio[channel].output = 1; continue; }
+            if ((mode & 3) == 2 && machine->audio[channel].divide31 != 0 && machine->audio[channel].divide31 != 13) continue;
+            if ((mode & 3) == 3 && !(machine->audio[channel].polynomial5 & 1)) continue;
+            if (mode == 8) {
+                machine->audio[channel].polynomial9 = polynomial(machine->audio[channel].polynomial9, 9, 4);
+                machine->audio[channel].output = machine->audio[channel].polynomial9 & 1;
+            } else if (mode == 9) machine->audio[channel].output = machine->audio[channel].polynomial5 & 1;
+            else if (mode < 4) {
+                machine->audio[channel].polynomial4 = polynomial(machine->audio[channel].polynomial4, 4, 1);
+                machine->audio[channel].output = machine->audio[channel].polynomial4 & 1;
+            } else machine->audio[channel].output ^= 1;
+        }
+    }
+    int level = 0;
+    for (int channel = 0; channel < 2; channel++) {
+        unsigned mode = machine->tia[0x15 + channel] & 15;
+        if (mode == 0 || mode == 11 || machine->audio[channel].output)
+            level += (machine->tia[0x19 + channel] & 15) * 900;
+    }
+    machine->sampleTotal += level;
+    machine->sampleCycles++;
+    machine->sampleClock += 22050;
+    if (machine->sampleClock >= 1193182) {
+        machine->sampleClock -= 1193182;
+        int sample = machine->sampleTotal / machine->sampleCycles;
+        // Remove DC from the unipolar output and average cycles before resampling.
+        machine->soundFilter += (sample * 256 - machine->soundFilter) / 256;
+        sample -= machine->soundFilter / 256;
+        if (machine->soundCount < sizeof machine->sound / sizeof machine->sound[0])
+            machine->sound[machine->soundCount++] = (int16_t)sample;
+        machine->sampleTotal = machine->sampleCycles = 0;
+    }
+}
+
 static void cycle(VCS *machine) {
     machine->cycles++;
+    audioCycle(machine);
     if (machine->timerRemaining && --machine->timerRemaining == 0) {
         if (machine->timer == 0) { machine->timerFlag = 128; machine->timerInterval = 1; }
         machine->timer--;
@@ -344,6 +395,14 @@ void vcsReset(VCS *machine) {
     memset(machine->latchedTriggers, 128, sizeof machine->latchedTriggers);
     memset(machine->ram, 0, sizeof machine->ram);
     memset(machine->tia, 0, sizeof machine->tia);
+    memset(machine->audio, 0, sizeof machine->audio);
+    for (int channel = 0; channel < 2; channel++) {
+        machine->audio[channel].polynomial4 = 15;
+        machine->audio[channel].polynomial5 = 31;
+        machine->audio[channel].polynomial9 = 511;
+    }
+    machine->audioClock = machine->sampleClock = machine->soundCount = 0;
+    machine->sampleTotal = machine->sampleCycles = machine->soundFilter = 0;
     memset(machine->collisions, 0, sizeof machine->collisions);
     memset(machine->position, 0, sizeof machine->position);
     memset(machine->delayedPlayers, 0, sizeof machine->delayedPlayers);
