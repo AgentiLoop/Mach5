@@ -1,6 +1,6 @@
 // Arcade: plays the games of arcade boards from their chips. The boards are in X51/Arcade, the games
-// they know in /System/Arcade/Games. Chips are looked for in /System/Arcade/Roms and in
-// /Home/Arcade, in any folders and .zip archives there, whatever their names are; the list shows the games under those.
+// they know in /System/Arcade/Games. Chips are looked for in /Home/Arcade,
+// in any folders and .zip archives there, whatever their names are; the list shows the games under those.
 //   Arcade [GAME]                 the window, with the game if one is named
 //   Arcade -l                     says which games are complete, and which files belong to none
 //   Arcade -t                     the folders and archives with their games
@@ -18,7 +18,6 @@
 #include "Toolkit.h"
 
 #define SYSTEM_FOLDER "/System/Arcade"
-#define ROMS_FOLDER SYSTEM_FOLDER "/Roms"
 #define OWN_FOLDER "/Home/Arcade"
 #define ROW_HEIGHT 24
 #define LIST_WIDTH 330
@@ -75,7 +74,6 @@ static int compareGames(const void *left, const void *right) {
 static void findGames(void) {
     readGames(&collection, SYSTEM_FOLDER "/Games");
     readGames(&collection, OWN_FOLDER "/Games");
-    findFiles(&collection, ROMS_FOLDER);
     findFiles(&collection, OWN_FOLDER);
     matchFiles(&collection);
     shownGames = calloc((size_t)collection.gameCount + 1, sizeof *shownGames);
