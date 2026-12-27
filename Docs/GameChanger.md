@@ -13,7 +13,7 @@ From the X51 terminal:
 
 **L** changes and saves the mode. Command-line overrides affect that launch; pressing L saves a new preference. Display changes resize the running launcher. Artwork stays square; background images are cropped to fill rather than distorted.
 
-Implementation: `X51/Apps/GameChanger.c:101–139,171–190,375–379,443–468` (`makeLayout`, `changedSize`, `toggleLetterbox`, `checkLayouts`, and launch options).
+Implementation: `X51/Apps/GameChanger.c:101–145,176–195,390–394,463–491` (`makeLayout`, `changedSize`, `toggleLetterbox`, `checkLayouts`, and launch options).
 
 ## Controls
 
@@ -36,6 +36,10 @@ Implementation: `X51/Apps/GameChanger.c:101–139,171–190,375–379,443–468`
 | Mouse wheel | Change carousel selection, or scroll the grid vertically |
 
 Navigation mode starts with the cursor hidden. Visibility is focus-scoped: launching another application restores its cursor, returning to the launcher hides it again, and quitting restores the desktop cursor. Escape switches between the two input modes. Vertical-only pointer events preserve horizontal progress in either direction; the selection threshold is 175 points.
+
+**VCS** and **Arcade** buttons are visible at the bottom right in both carousel and grid modes, inside the widescreen or letterbox viewport. Press **Escape** to show the pointer, then click either button; **Command-V** and **Command-A** also work with the pointer hidden. The shortcuts are printed on the buttons. These controls are an intentional X51 addition to the supplied presentation.
+
+The carousel halo follows the selected item even while the pointer is visible. Arrow keys and moving the pointer away from cards no longer clear it (`X51/Apps/GameChanger.c:211–221`).
 
 In grid mode, switch to pointer mode to click entries. The first 20 catalog items are displayed; entries without an explicit action do not navigate to sections from the grid.
 
@@ -63,7 +67,7 @@ Startup has a 0.5-second linear fade from black and independently staggered card
 
 Grid labels use 18-point system text, at most two centered lines, imported at 2x resolution. Cells center the icon/label stack using its rendered text height and a scaled seven-point gap. Cells retain the original 160×192 size, 26-point column gap, 16-point row gap and 32-point outer padding when the viewport is at least 968 points wide. Narrower viewports scale down to keep all five columns accessible; short viewports scroll vertically. Selection stays on the last clicked cell rather than following hover.
 
-Reference startup behavior: `../GameChanger/Sources/GameChanger/App/AppDelegate.swift:70–94` and `../GameChanger/Sources/GameChanger/Views/Components/AppIconView.swift:93–110`. Native implementation: `X51/Apps/GameChanger.c:191–218,321–326,481–486`. Grid rendering: `X51/Tools/importgamechanger.swift:70–91` and `X51/Apps/GameChanger.c:220–246`.
+Reference startup behavior: `../GameChanger/Sources/GameChanger/App/AppDelegate.swift:70–94` and `../GameChanger/Sources/GameChanger/Views/Components/AppIconView.swift:93–110`. Native implementation: `X51/Apps/GameChanger.c:196–224,336–341,504–509`. Grid rendering: `X51/Tools/importgamechanger.swift:70–91` and `X51/Apps/GameChanger.c:225–252`.
 
 ## Importing the supplied assets
 
@@ -95,7 +99,7 @@ Tests/arm64.sh ArcadeTests/testLauncherPlaysNativeGamesAndReturns
 
 The Arm64 script requires a slash between class and method; a dot selects no tests.
 
-Eight launcher regression tests cover:
+Ten launcher regression tests cover:
 
 - 38 layout checks; launch, artwork, carousel section navigation, letterbox toggling and quit.
 - Browser launch and return, including cursor visibility.
@@ -105,8 +109,10 @@ Eight launcher regression tests cover:
 - Highlight blending, including antialiased corners, without darkening the backdrop.
 - Left/right movement with interleaved vertical-only events, preserving progress until 175 points.
 - Startup animation without input and stable card pixels after settling, in both layouts.
+- Persistent carousel highlight after arrow keys in pointer mode and movement away from cards.
+- Visible VCS/Arcade button labels and shortcut hints, click-launch-return and retained layout in carousel/grid and widescreen/letterbox modes.
 
-The additional gameplay test opens Arcade and VCS from each launcher layout, plays the local fixtures with held directional input, toggles fullscreen and verifies return to the unchanged launcher. All eight launcher tests and this gameplay test passed on both PowerPC and Arm64 on December 27, 2026.
+All ten launcher tests passed on both PowerPC and Arm64 on December 27, 2026 after adding the persistent highlight and visible game controls. The additional gameplay test opens Arcade and VCS from each launcher layout, plays the local fixtures with held directional input, toggles fullscreen and verifies return to the unchanged launcher. That gameplay test passed on both processors earlier on the same date; it was not rerun for the visible-controls change.
 
 Tests use temporary copies of built disk images (`Tests/Mach5CoreTests/DesktopTestCase.swift:29–39`; `Tests/Mach5CoreTests/ArcadeTests.swift:248–309`), not the user's live desktop image.
 
