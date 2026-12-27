@@ -1014,7 +1014,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: memory.contents(), count: Int(bytes)), commandBytes: Int(commands), ram: memory, ramPlace: 0, aim: work..<memory.length)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, canDraw: nil)
+        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let runs = Self.facetRuns, failures = Self.facetFailures
         let made = try withUnsafePointer(to: &host) { cardHost = $0; defer { cardHost = nil }; return try pictures(into: window) }
         XCTAssertGreaterThan(Self.facetRuns, runs + 5, "Facet had nothing to do")
@@ -1034,7 +1034,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: WebEngineTests.facetMemory, count: Int(bytes)), commandBytes: Int(commands), ram: nil, ramPlace: 0)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, canDraw: nil)
+        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let width = 1600, height = 1200
         /// Every picture of a page that moves, and what of it is new.
         func pictures(_ body: String, times: [Double]) throws -> [[UInt32]] {
