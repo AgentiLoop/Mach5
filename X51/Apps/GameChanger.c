@@ -224,11 +224,15 @@ static Rectangle gridCell(int index) {
 static void drawGrid(const Surface *target) {
     for (int index = 0; index < 20; index++) {
         Rectangle cell = gridCell(index);
-        int size = cell.width * 144 / 160, icon = cell.width * 112 / 160;
-        fill(target, cell.x + (cell.width - size) / 2, cell.y, size, size, gridSelected == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = cell.width * 12 / 160;
-        stretch(picture(launcherItems[index].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, cell.y + (size - icon) / 2, icon, icon}, 255, 0);
-        char label[24]; snprintf(label, sizeof label, "label%d", index);
-        image(target, label, cell.x + cell.width / 2, cell.y + size + 7, cell.width / 160.0 / 3, 255);
+        double scale = gridScale();
+        int size = rounded(144 * scale), icon = rounded(112 * scale), gap = rounded(7 * scale);
+        char key[24]; snprintf(key, sizeof key, "gridLabel%d", index);
+        Surface *label = picture(key);
+        int labelHeight = label ? rounded(label->height * scale / 2) : 0;
+        int top = cell.y + rounded((cell.height - size - gap - labelHeight) / 2.0);
+        fill(target, cell.x + (cell.width - size) / 2, top, size, size, gridSelected == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = rounded(12 * scale);
+        stretch(picture(launcherItems[index].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, top + (size - icon) / 2, icon, icon}, 255, 0);
+        image(target, key, cell.x + cell.width / 2, top + size + gap, scale / 2, 255);
     }
 }
 static double slideProgress(double elapsed) {
