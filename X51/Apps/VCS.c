@@ -1,12 +1,30 @@
 // VCS: original Atari 2600 prototype for X51. VCS [ROM], or VCS -c ROM FRAMES.
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "Toolkit.h"
 #include "../VCS/VCS.h"
 
+#define LIST_WIDTH 330
+#define MARGIN 14
+#define ROW_HEIGHT 24
+#define PLAY_TOP 148
+#define SCREEN_TOP 198
+#define HINTS_HEIGHT 72
+
+typedef struct {
+    char path[X51_LONGEST_PATH], title[116];
+    int parent, depth, isFolder, isOpen;
+    long size;
+} Cartridge;
+static Cartridge *cartridges;
+static int cartridgeCount, cartridgeCapacity, chosenRow, topRow;
 static VCS machine;
-static Window *window;
+static Window *home, *window;
+static Button *playButton, *homeButton;
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem;
 static int isLoaded, isPaused;
 static char cartridgePath[X51_LONGEST_PATH];
 static uint32_t palette[256];
@@ -29,6 +47,139 @@ static void makePalette(void) {
     }
 }
 
+static int addCartridge(const char *path, const char *title, int parent, int depth, int folder, long size) {
+    if (cartridgeCount == cartridgeCapacity) {
+        Cartridge *grown = realloc(cartridges, (size_t)(cartridgeCapacity + 32) * sizeof *cartridges);
+        if (!grown) return -1;
+        cartridges = grown; cartridgeCapacity += 32;
+    }
+    int number = cartridgeCount++;
+    Cartridge *one = &cartridges[number];
+    *one = (Cartridge){ .parent = parent, .depth = depth, .isFolder = folder, .isOpen = 1, .size = size };
+    strlcpy(one->path, path, sizeof one->path);
+    strlcpy(one->title, title, sizeof one->title);
+    if (!folder) {
+        char *extension = strrchr(one->title, '.');
+        if (extension) *extension = 0;
+        if (strcmp(one->title, "LaneCatch") == 0) strlcpy(one->title, "Lane Catch", sizeof one->title);
+        if (strcmp(one->title, "LaneDodge") == 0) strlcpy(one->title, "Lane Dodge", sizeof one->title);
+    }
+    return number;
+}
+
+static int compareNames(const void *left, const void *right) { return strcasecmp(*(char *const *)left, *(char *const *)right); }
+
+static void readFolder(const char *path, const char *title, int parent, int depth) {
+    if (depth > 16) return;
+    DIR *directory = opendir(path);
+    if (!directory) return;
+    int folder = addCartridge(path, title, parent, depth, 1, 0), count = 0;
+    char **names = NULL;
+    struct dirent *entry;
+    if (folder < 0) { closedir(directory); return; }
+    while ((entry = readdir(directory))) {
+        if (entry->d_name[0] == '.') continue;
+        char **grown = realloc(names, (size_t)(count + 1) * sizeof *names);
+        if (!grown) break;
+        names = grown;
+        names[count] = strdup(entry->d_name);
+        if (!names[count]) break;
+        count++;
+    }
+    closedir(directory);
+    if (count) qsort(names, (size_t)count, sizeof *names, compareNames);
+    for (int number = 0; number < count; number++) {
+        char filePath[X51_LONGEST_PATH];
+        int length = snprintf(filePath, sizeof filePath, "%s/%s", path, names[number]);
+        if (length > 0 && length < (int)sizeof filePath) {
+            const char *extension = strrchr(names[number], '.');
+            if (extension && (strcasecmp(extension, ".bin") == 0 || strcasecmp(extension, ".a26") == 0)) {
+                FILE *file = fopen(filePath, "rb");
+                long size = -1;
+                if (file) { if (fseek(file, 0, SEEK_END) == 0) size = ftell(file); fclose(file); }
+                addCartridge(filePath, names[number], folder, depth + 1, 0, size);
+            } else readFolder(filePath, names[number], folder, depth + 1);
+        }
+        free(names[number]);
+    }
+    free(names);
+}
+
+static int isVisible(int row) {
+    for (int parent = cartridges[row].parent; parent >= 0; parent = cartridges[parent].parent) if (!cartridges[parent].isOpen) return 0;
+    return 1;
+}
+static int visibleCount(void) { int count = 0; for (int row = 0; row < cartridgeCount; row++) count += isVisible(row); return count; }
+static int rowAt(int position) {
+    for (int row = 0; row < cartridgeCount; row++) if (isVisible(row) && position-- == 0) return row;
+    return -1;
+}
+static int positionOf(int row) { int position = 0; for (int before = 0; before < row; before++) position += isVisible(before); return position; }
+static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
+static int canPlay(void) { return chosenRow >= 0 && chosenRow < cartridgeCount && !cartridges[chosenRow].isFolder && (cartridges[chosenRow].size == 2048 || cartridges[chosenRow].size == 4096); }
+static int panelRight(void) { return (window->width < LIST_WIDTH + 468 ? window->width : LIST_WIDTH + 468) - MARGIN; }
+
+static void showItems(void) {
+    if (!pauseItem) return;
+    pauseItem->isDisabled = resetItem->isDisabled = listItem->isDisabled = !isLoaded;
+    pauseItem->isChecked = isPaused;
+    screenItem->isChecked = window != home;
+    playButton->page = isLoaded || !canPlay();
+    redrawMenu(pauseItem->menu); redrawMenu(listItem->menu);
+    redrawWindow(window);
+}
+static void chooseRow(int row) {
+    if (row < 0 || row >= cartridgeCount) return;
+    chosenRow = row;
+    int position = positionOf(row), last = visibleCount() - visibleRows();
+    if (position < topRow) topRow = position;
+    if (position >= topRow + visibleRows()) topRow = position - visibleRows() + 1;
+    if (topRow > last) topRow = last;
+    if (topRow < 0) topRow = 0;
+    showItems();
+}
+static void lookAgain(MenuItem *item) {
+    if (isLoaded) return;
+    char selected[X51_LONGEST_PATH] = "";
+    if (chosenRow >= 0 && chosenRow < cartridgeCount) strlcpy(selected, cartridges[chosenRow].path, sizeof selected);
+    cartridgeCount = 0; topRow = 0;
+    readFolder("/System/VCS", "Bundled games", -1, 0);
+    readFolder("/System/Arcade/Roms/VCS", "Local cartridges", -1, 0);
+    readFolder("/Home/VCS", "My cartridges", -1, 0);
+    chosenRow = cartridgeCount ? 0 : -1;
+    for (int row = 0; row < cartridgeCount; row++) if (strcmp(cartridges[row].path, selected) == 0) { chosenRow = row; break; }
+    if (!selected[0]) for (int row = 0; row < cartridgeCount; row++) if (!cartridges[row].isFolder) { chosenRow = row; break; }
+    showItems();
+}
+
+static Button *prepareWindow(Window *made);
+static void changeSize(Window *shown);
+static void enterScreen(void) {
+    if (window != home) return;
+    struct X51DisplayInformation display = readDisplay();
+    window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
+    window->isAuxiliary = 1;
+    playButton = prepareWindow(window);
+    changeSize(window); showItems();
+}
+static void leaveScreen(void) {
+    stopRepeating(leaveScreen);
+    if (window == home) return;
+    Window *screen = window;
+    window = home; playButton = homeButton;
+    closeWindow(screen);
+    machine.joystick = machine.switches = 255; machine.triggers[0] = 128;
+    changeSize(window); showItems();
+}
+static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
+static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); else leaveScreen(); }
+static void fillScreen(Window *shown) { enterScreen(); }
+static void switchStart(MenuItem *item) {
+    startItem->isChecked = !startItem->isChecked;
+    saveSetting("VCS", "Full Screen", startItem->isChecked ? "yes" : "no");
+    showItems();
+}
+
 static int loadCartridge(const char *path) {
     uint8_t bytes[4097];
     FILE *file = fopen(path, "rb");
@@ -39,32 +190,39 @@ static int loadCartridge(const char *path) {
     if (!good || !vcsLoad(&machine, bytes, size)) return 0;
     isLoaded = 1; isPaused = 0; dueTime = now();
     strlcpy(cartridgePath, path, sizeof cartridgePath);
-    if (window) { window->page = 2; retitleWindow(window, "VCS"); rememberWindow(window, cartridgePath); redrawWindow(window); }
+    if (window) {
+        const char *title = strrchr(path, '/'); title = title ? title + 1 : path;
+        for (int row = 0; row < cartridgeCount; row++) if (strcmp(cartridges[row].path, path) == 0) { chosenRow = row; title = cartridges[row].title; break; }
+        retitleWindow(home, title); rememberWindow(home, cartridgePath);
+        if (window != home) retitleWindow(window, title); else if (startItem->isChecked) enterScreen();
+        showItems();
+    }
     return 1;
 }
-
 static void chooseCartridge(const char *path) {
-    if (path && *path && !loadCartridge(path)) showNotice("VCS", "Cannot read this cartridge. This prototype accepts only flat 2048-byte or 4096-byte ROM files.");
+    if (path && *path && !loadCartridge(path)) {
+        if (window != home) repeatEvery(1, leaveScreen);
+        showNotice("VCS", "Cannot read this cartridge. This prototype accepts only flat 2048-byte or 4096-byte ROM files.");
+    }
 }
 static void openCartridge(MenuItem *item) {
-    askForText("Open cartridge", "Path of a 2 KB or 4 KB ROM in X51 (or drop a file on VCS).", cartridgePath[0] ? cartridgePath : "/System/VCS/", "Open", chooseCartridge);
+    if (window != home) leaveScreen();
+    askForText("Open cartridge", "Path of a 2 KB or 4 KB ROM in X51 (or drop a file on VCS).", cartridgePath[0] ? cartridgePath : "/Home/VCS/", "Open", chooseCartridge);
 }
-static void playBundled(Window *shown, Button *button) {
-    chooseCartridge(button->tag ? "/System/VCS/LaneDodge.bin" : "/System/VCS/LaneCatch.bin");
-}
+static void play(Window *shown, Button *button) { if (canPlay()) chooseCartridge(cartridges[chosenRow].path); }
 static void showGames(MenuItem *item) {
-    isLoaded = 0; isPaused = 0; window->page = 1;
-    machine.stopped = 0; cartridgePath[0] = 0;
-    rememberWindow(window, ""); redrawWindow(window);
+    isLoaded = 0; isPaused = 0; machine.stopped = 0; cartridgePath[0] = 0;
+    retitleWindow(home, "VCS"); rememberWindow(home, "");
+    if (window != home) retitleWindow(window, "VCS");
+    showItems();
 }
-static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaused = 0; dueTime = now(); redrawWindow(window); } }
-static void pauseGame(MenuItem *item) { isPaused = !isPaused; dueTime = now(); redrawWindow(window); }
+static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaused = 0; dueTime = now(); showItems(); } }
+static void pauseGame(MenuItem *item) { if (isLoaded) { isPaused = !isPaused; dueTime = now(); showItems(); } }
 static void dropped(Window *shown, int x, int y, const char *payload) {
     char path[X51_LONGEST_PATH]; int left, top;
     if (nextCarried(payload, &left, &top, path)) chooseCartridge(path);
 }
 static void releaseControls(Window *shown) {
-    if (shown->isFocused) return;
     machine.joystick = machine.switches = 255; machine.triggers[0] = 128;
 }
 static void key(uint32_t usage, int pressed) {
@@ -74,8 +232,58 @@ static void key(uint32_t usage, int pressed) {
     unsigned console = usage == 0x1E ? 1 : usage == 0x1F ? 2 : 0;
     if (pressed) machine.switches &= ~console; else machine.switches |= console;
 }
-static void keyPressed(Window *shown, uint32_t usage, uint32_t modifiers) { key(usage, 1); }
-static void keyReleased(Window *shown, uint32_t usage) { key(usage, 0); }
+static void toggleFolder(int row) { cartridges[row].isOpen = !cartridges[row].isOpen; chooseRow(row); }
+static void keyPressed(Window *shown, uint32_t usage, uint32_t modifiers) {
+    if (shown != window || modifiers & X51_MODIFIER_COMMAND) return;
+    if (usage == 0x29) { if (window != home) leaveScreen(); else showGames(NULL); return; }
+    if (isLoaded) { if (usage == 0x13) pauseGame(NULL); else key(usage, 1); return; }
+    if (chosenRow < 0) return;
+    Cartridge *one = &cartridges[chosenRow];
+    if (usage == 0x52 || usage == 0x51) chooseRow(rowAt(positionOf(chosenRow) + (usage == 0x52 ? -1 : 1)));
+    else if (usage == 0x28) { if (one->isFolder) toggleFolder(chosenRow); else play(shown, playButton); }
+    else if (usage == 0x4F) { if (one->isFolder && !one->isOpen) toggleFolder(chosenRow); else if (one->isFolder) chooseRow(rowAt(positionOf(chosenRow) + 1)); }
+    else if (usage == 0x50) { if (one->isFolder && one->isOpen) toggleFolder(chosenRow); else chooseRow(one->parent); }
+    else if (usage >= 0x04 && usage <= 0x1D) {
+        for (int step = 1; step <= cartridgeCount; step++) {
+            int row = (chosenRow + step) % cartridgeCount;
+            if (isVisible(row) && (cartridges[row].title[0] | 32) == (int)('a' + usage - 0x04)) { chooseRow(row); break; }
+        }
+    }
+}
+static void keyReleased(Window *shown, uint32_t usage) { if (isLoaded && shown == window) key(usage, 0); }
+static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    static int lastRow = -1;
+    static uint32_t lastClick;
+    if (shown != window || kind != WindowButtonDown || button || isLoaded) return;
+    if (x < LIST_WIDTH && y >= MARGIN) {
+        int position = topRow + (y - MARGIN) / ROW_HEIGHT, row = rowAt(position);
+        if (row < 0 || position >= topRow + visibleRows()) return;
+        uint32_t time = x51Milliseconds();
+        int isSecond = row == lastRow && time - lastClick < 400;
+        lastRow = row; lastClick = time;
+        int arrow = MARGIN + cartridges[row].depth * 16;
+        if (cartridges[row].isFolder && (isSecond || (x >= arrow - 4 && x < arrow + 14))) { lastRow = -1; toggleFolder(row); return; }
+        chooseRow(row);
+        if (isSecond) play(shown, playButton);
+    } else if (chosenRow >= 0 && !cartridges[chosenRow].isFolder && x >= LIST_WIDTH + MARGIN && x < panelRight() && y >= SCREEN_TOP && y < SCREEN_TOP + 26) {
+        int wasFull = window != home;
+        if (startItem->isChecked || !wasFull) switchStart(NULL);
+        if (wasFull) repeatEvery(1, leaveScreen);
+    }
+}
+static void scroll(Window *shown, int lines) {
+    if (shown != window || isLoaded) return;
+    int last = visibleCount() - visibleRows();
+    topRow += lines;
+    if (topRow > last) topRow = last;
+    if (topRow < 0) topRow = 0;
+    redrawWindow(window);
+}
+static void changeSize(Window *shown) {
+    if (shown != window) return;
+    playButton->frame.width = panelRight() - playButton->frame.x;
+    if (!isLoaded) chooseRow(chosenRow);
+}
 
 static void advance(void) {
     if (!isLoaded || isPaused || machine.stopped) return;
@@ -90,35 +298,131 @@ static void advance(void) {
     redrawWindow(window);
 }
 
+static int paragraph(const Font *font, const Surface *surface, int left, int top, int right, const char *text, uint32_t color) {
+    char line[256] = "";
+    while (*text) {
+        size_t length = strcspn(text, " "), before = strlen(line);
+        if (before + length + 2 > sizeof line) break;
+        snprintf(line + before, sizeof line - before, "%s%.*s", before ? " " : "", (int)length, text);
+        if (before && textWidth(font, line) > right - left) {
+            line[before] = 0; drawText(font, surface, left, top, line, color);
+            top += font->cellHeight + 2;
+            snprintf(line, sizeof line, "%.*s", (int)length, text);
+        }
+        text += length; text += *text == ' ';
+    }
+    drawText(font, surface, left, top, fittedText(font, line, right - left), color);
+    return top + font->cellHeight + 2;
+}
+static void drawHints(const Surface *surface, int left, int right) {
+    const struct { const char *key, *meaning; } hints[] = { { "Arrows", "Move" }, { "Space", "Fire" }, { "1", "Reset" }, { "2", "Select" }, { "P", "Pause" }, { "Esc", window == home ? "Back to the list" : "Leave full screen" } };
+    int x = left, top = window->height - HINTS_HEIGHT + 14;
+    fill(surface, left, top - 9, right - left, 1, 0xFF2C394E);
+    for (size_t number = 0; number < sizeof hints / sizeof hints[0]; number++) {
+        int keyWidth = textWidth(&smallFont, hints[number].key) + 12, width = keyWidth + 6 + textWidth(&smallFont, hints[number].meaning);
+        if (keyWidth < 20) { width += 20 - keyWidth; keyWidth = 20; }
+        if (x > left && x + width > right) { x = left; top += 25; }
+        fill(surface, x, top, keyWidth, 20, COLOR_EDGE)->cornerRadius = 5;
+        drawGradient(surface, x + 1, top + 1, keyWidth - 2, 17, 0xFF3D4D67, 0xFF2A374C)->cornerRadius = 4;
+        drawText(&smallFont, surface, x + (keyWidth - textWidth(&smallFont, hints[number].key)) / 2, top + (19 - smallFont.cellHeight) / 2, hints[number].key, COLOR_INK);
+        drawText(&smallFont, surface, x + keyWidth + 6, top + (20 - smallFont.cellHeight) / 2, hints[number].meaning, COLOR_INK_QUIET);
+        x += width + 12;
+    }
+}
+static void drawPlayButton(const Surface *surface, const Button *button, double centerX, double centerY) {
+    Rectangle frame = button->frame;
+    int isSunk = button->isPressed && button->isUnderPointer, width = textWidth(&boldFont, button->label) + 20;
+    double left = centerX - width / 2.0;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, isSunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF6BB0F5 : COLOR_ACCENT, isSunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF3A7FCB : 0xFF2F6DB3)->cornerRadius = 6;
+    for (int step = 0; step <= 8; step++) drawLine(surface, left + step, centerY - 5 + step * 5 / 8.0, left + step, centerY + 5 - step * 5 / 8.0, 1.6, 0xFFFFFFFF);
+    drawText(&boldFont, surface, (int)left + 20, (int)centerY - boldFont.cellHeight / 2, button->label, 0xFFFFFFFF);
+}
+static void drawList(Window *shown) {
+    const Surface *surface = &shown->surface;
+    int left = LIST_WIDTH + MARGIN, right = panelRight();
+    fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
+    fill(surface, 0, 0, LIST_WIDTH, shown->height, 0xFF131B27);
+    fill(surface, LIST_WIDTH, 0, 1, shown->height, COLOR_EDGE);
+    for (int position = topRow; position < topRow + visibleRows(); position++) {
+        int row = rowAt(position);
+        if (row < 0) break;
+        Cartridge *one = &cartridges[row];
+        int top = MARGIN + (position - topRow) * ROW_HEIGHT, x = MARGIN + one->depth * 16;
+        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : COLOR_INK;
+        if (row == chosenRow) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
+        if (one->isFolder) {
+            double middle = top + ROW_HEIGHT / 2.0;
+            if (one->isOpen) { drawLine(surface, x, middle - 2, x + 4, middle + 2, 1.6, ink); drawLine(surface, x + 4, middle + 2, x + 8, middle - 2, 1.6, ink); }
+            else { drawLine(surface, x + 2, middle - 4, x + 6, middle, 1.6, ink); drawLine(surface, x + 6, middle, x + 2, middle + 4, 1.6, ink); }
+            fill(surface, x + 14, top + 6, 7, 5, 0xFFF2B95A)->cornerRadius = 1;
+            fill(surface, x + 14, top + 8, 15, 10, 0xFF7CC3E6)->cornerRadius = 2;
+            x += 34;
+        }
+        drawText(&smallFont, surface, x, top + (ROW_HEIGHT - smallFont.cellHeight) / 2, fittedText(&smallFont, one->title, LIST_WIDTH - MARGIN - x), ink);
+    }
+    if (chosenRow < 0) { paragraph(&boldFont, surface, left, MARGIN, right, "There are no cartridges yet", COLOR_INK); return; }
+    Cartridge *one = &cartridges[chosenRow];
+    int top = paragraph(&boldFont, surface, left, MARGIN, right, one->title, COLOR_INK) + 8;
+    if (one->isFolder) {
+        top = paragraph(&smallFont, surface, left, top, right, "Folder", COLOR_INK_QUIET) + 8;
+        top = paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET) + 8;
+        paragraph(&smallFont, surface, left, top, right, "Return opens or closes this folder. Add .bin or .a26 cartridges to /Home/VCS and choose Look Again.", COLOR_INK);
+        return;
+    }
+    char line[80];
+    snprintf(line, sizeof line, "Cartridge: %ld bytes", one->size);
+    top = paragraph(&smallFont, surface, left, top, right, "Atari 2600 / NTSC", COLOR_INK_QUIET);
+    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK);
+    paragraph(&smallFont, surface, left, top, right, "6507 CPU, TIA video, RIOT", COLOR_INK_QUIET);
+    if (!canPlay()) paragraph(&smallFont, surface, left, PLAY_TOP, right, "Unsupported cartridge size. Only flat 2 KB / 4 KB ROMs can play.", COLOR_ACCENT_WARM);
+    fill(surface, left, SCREEN_TOP - 1, right - left, 28, COLOR_EDGE)->cornerRadius = 8;
+    fill(surface, left + 1, SCREEN_TOP, right - left - 2, 26, 0xFF212C3E)->cornerRadius = 7;
+    drawText(&smallFont, surface, left + 12, SCREEN_TOP + (26 - smallFont.cellHeight) / 2, "Full screen", COLOR_INK);
+    int switchLeft = right - 48, switchTop = SCREEN_TOP + 3, isOn = startItem->isChecked || window != home;
+    fill(surface, switchLeft, switchTop, 38, 20, COLOR_EDGE)->cornerRadius = 10;
+    drawGradient(surface, switchLeft + 1, switchTop + 1, 36, 18, isOn ? 0xFFC07F2A : 0xFF1F2A3B, isOn ? 0xFFF2B95A : 0xFF3A4A62)->cornerRadius = 9;
+    drawGradient(surface, switchLeft + (isOn ? 20 : 2), switchTop + 2, 16, 16, 0xFFFFFFFF, 0xFFC3CEDC)->cornerRadius = 8;
+    top = 250;
+    if (strcmp(one->path, "/System/VCS/LaneCatch.bin") == 0 || strcmp(one->path, "/System/VCS/LaneDodge.bin") == 0) {
+        top = paragraph(&smallFont, surface, left, top, right, "Original silent CC0 test game. Tap Left / Right to change lanes. Space restarts. Green: success; red: miss.", COLOR_INK) + 12;
+    }
+    top = paragraph(&smallFont, surface, left, top, right, "Early NTSC video; sound is not implemented yet.", COLOR_INK_QUIET) + 12;
+    setClip((Rectangle){ left, top, right - left, shown->height - HINTS_HEIGHT - top });
+    paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET);
+    clearClip(); drawHints(surface, left, right);
+}
 static void draw(Window *shown) {
     const Surface *surface = &shown->surface;
+    if (shown != window) { fill(surface, 0, 0, shown->width, shown->height, 0xFF000000); return; }
+    if (!isLoaded) { drawList(shown); return; }
     fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
-    if (!isLoaded) {
-        drawText(&boldFont, surface, 20, 24, "VCS - Atari 2600 prototype", COLOR_INK);
-        drawText(&smallFont, surface, 20, 64, "Choose a bundled game:", COLOR_INK);
-        drawText(&smallFont, surface, 20, 150, "Catch falling blocks, or dodge them. Tap Left / Right.", COLOR_INK);
-        drawText(&smallFont, surface, 20, 180, "Space restarts. Green: success. Red: miss.", COLOR_INK_QUIET);
-        drawText(&smallFont, surface, 20, 230, "Two original, silent CC0 test games.", COLOR_INK_QUIET);
-        drawText(&smallFont, surface, 20, 260, "Command-O or drop: open another flat 2 KB / 4 KB ROM.", COLOR_INK_QUIET);
-        drawText(&smallFont, surface, 20, 290, "Early NTSC video; sound is not implemented yet.", COLOR_INK_QUIET);
-    } else {
-        finishDrawing();
-        int scale = surface->scale, width = shown->width * scale, available = (shown->height - 48) * scale;
-        int factor = width / (VCSWidth * 2);
-        if (factor > available / VCSHeight) factor = available / VCSHeight;
-        if (factor > 0) {
-            int left = (width - VCSWidth * 2 * factor) / 2, top = (available - VCSHeight * factor) / 2;
-            for (int y = 0; y < VCSHeight * factor; y++) {
-                uint32_t *row = (uint32_t *)((uint8_t *)surface->memory + (size_t)(top + y) * surface->bytesPerRow) + left;
-                for (int x = 0; x < VCSWidth * 2 * factor; x++) row[x] = palette[machine.picture[(y / factor) * VCSWidth + x / (2 * factor)]];
-            }
+    finishDrawing();
+    int scale = surface->scale, width = shown->width * scale, available = shown->height * scale;
+    int factor = width / (VCSWidth * 2);
+    if (factor > available / VCSHeight) factor = available / VCSHeight;
+    if (factor > 0) {
+        int left = (width - VCSWidth * 2 * factor) / 2, top = (available - VCSHeight * factor) / 2;
+        for (int y = 0; y < VCSHeight * factor; y++) {
+            uint32_t *row = (uint32_t *)((uint8_t *)surface->memory + (size_t)(top + y) * surface->bytesPerRow) + left;
+            for (int x = 0; x < VCSWidth * 2 * factor; x++) row[x] = palette[machine.picture[(y / factor) * VCSWidth + x / (2 * factor)]];
         }
     }
-    char status[128];
-    if (machine.stopped) snprintf(status, sizeof status, "Unsupported opcode $%02X at $%04X - cartridge stopped", machine.stoppedOpcode, machine.stoppedAt);
-    else strlcpy(status, isPaused ? "Paused - Command-P resumes" : "Arrows: joystick   Space: fire   1: reset switch   2: select", sizeof status);
-    drawText(&smallFont, surface, 12, shown->height - 42, status, COLOR_INK);
-    drawText(&smallFont, surface, 12, shown->height - 22, "Cmd-G: games   Cmd-O: open   Cmd-P: pause   Cmd-R: restart", COLOR_INK_QUIET);
+    if (machine.stopped || isPaused) {
+        char status[128];
+        if (machine.stopped) snprintf(status, sizeof status, "Unsupported opcode $%02X at $%04X", machine.stoppedOpcode, machine.stoppedAt);
+        else strlcpy(status, "Paused", sizeof status);
+        int textLeft = (shown->width - textWidth(&boldFont, status)) / 2;
+        fill(surface, textLeft - 16, shown->height / 2 - 20, textWidth(&boldFont, status) + 32, 40, COLOR_PAPER_RAISED)->cornerRadius = 10;
+        drawText(&boldFont, surface, textLeft, shown->height / 2 - boldFont.cellHeight / 2, status, COLOR_INK);
+    }
+}
+static Button *prepareWindow(Window *made) {
+    made->draw = draw; made->keyPressed = keyPressed; made->keyReleased = keyReleased;
+    made->focusChanged = releaseControls; made->dropped = dropped;
+    made->pointerEvent = usePointer; made->scrolled = scroll; made->resized = changeSize;
+    Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
+    button->drawSign = drawPlayButton;
+    return button;
 }
 
 int main(int count, char **arguments) {
@@ -137,21 +441,22 @@ int main(int count, char **arguments) {
     }
     if (count > 2) { fprintf(stderr, "usage: VCS [ROM] | VCS -c ROM FRAMES\n"); return 2; }
     startApplication("VCS"); makePalette();
-    window = createWindow("VCS", 640, 432, 0);
-    window->smallestWidth = 640; window->smallestHeight = 432;
-    window->draw = draw; window->keyPressed = keyPressed; window->keyReleased = keyReleased;
-    window->focusChanged = releaseControls; window->dropped = dropped;
-    window->page = 1;
-    addButton(window, 20, 100, 200, 36, "Play Lane Catch", playBundled)->page = 1;
-    Button *dodge = addButton(window, 240, 100, 200, 36, "Play Lane Dodge", playBundled);
-    dodge->page = 1; dodge->tag = 1;
-    rememberWindow(window, "");
-    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB ROMs; no sound yet.");
-    addMenuItem(menu, "Games", 'g', showGames);
+    mkdir("/Home/VCS", 0755); lookAgain(NULL);
+    home = window = createWindow("VCS", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
+    home->smallestWidth = 660; home->smallestHeight = 540; home->fillWanted = fillScreen;
+    homeButton = playButton = prepareWindow(home);
+    rememberWindow(home, ""); watchDisplay(takeDisplay);
+    Menu *menu = createMainMenu("VCS", "An original Atari 2600 prototype. No GPL emulator code. NTSC, 2 KB / 4 KB ROMs; no sound yet."), *game = addSubmenu(menu, "Game");
+    pauseItem = addMenuItem(game, "Pause", 'p', pauseGame);
+    resetItem = addMenuItem(game, "Reset", 'r', restart);
+    screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
+    startItem = addMenuItem(game, "Start in Full Screen", 0, switchStart);
+    char setting[8];
+    startItem->isChecked = loadSetting("VCS", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
+    listItem = addMenuItem(menu, "All Games", 'g', showGames);
+    addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open cartridge...", 'o', openCartridge);
-    addMenuItem(menu, "Pause / Resume", 'p', pauseGame);
-    addMenuItem(menu, "Power cycle", 'r', restart);
-    addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
+    addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu); showItems();
     if (count == 2) chooseCartridge(arguments[1]);
     repeatEvery(8, advance); runApplication(); return 0;
 }
