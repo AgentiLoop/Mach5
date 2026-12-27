@@ -88,7 +88,7 @@ int main(void) {
     touch(0, 0, NULL);
     begin();                                                    // slowly, too: less than a point a report adds up
     for (int step = 0; step <= 100; step++) touch2(0, -100, step, 900, step);
-    CHECK(points == 100 * SLOWEST / 256);
+    CHECK(points == 100 / SCROLL_UNITS_PER_POINT);
     touch1(0, 300, 300); touch1(0, 340, 340);                   // one leaves later
     CHECK(placeX == x && placeY == y);
     now += 200;
@@ -117,6 +117,55 @@ int main(void) {
     touch(0, 2, (const int[][4]){ { 3, 0, 0, 2 }, { 7, 900, 0, 1 } });      // one that only comes near is none
     touch(0, 2, (const int[][4]){ { 3, 40, 0, 2 }, { 7, 900, 60, 1 } });
     CHECK(placeX > x && !scrolls);
+
+    // The same travel, in either direction, split into small, large or uneven reports.
+    const int steps[] = { 1, 2, 3, 7, 32, 64, 511 };
+    for (int direction = -1; direction <= 1; direction += 2) {
+        for (unsigned part = 0; part < sizeof steps / sizeof *steps; part++) {
+            touch(0, 0, NULL);
+            begin();
+            x = placeX; y = placeY;
+            touch2(0, 0, 0, 900, 0);
+            for (int distance = 0; distance < 1024;) {
+                distance += steps[part];
+                if (distance > 1024) distance = 1024;
+                now += (uint32_t)(distance % 23);                // delivery timing does not change the gain
+                touch2(0, 0, direction * distance, 900, direction * distance);
+            }
+            CHECK(points == direction * 128 && lines == direction * 8);
+            CHECK(placeX == x && placeY == y);
+        }
+    }
+    for (int direction = -1; direction <= 1; direction += 2) {
+        touch(0, 0, NULL);
+        begin();
+        touch2(0, 0, 0, 900, 0);
+        // Alternating fingers: each report has a half-unit average, which must accumulate.
+        for (int step = 1; step <= 128; step++) {
+            touch2(0, 0, direction * ((step + 1) / 2), 900, direction * (step / 2));
+            CHECK(points == direction * (step / 16));
+        }
+        CHECK(points == direction * 8 && lines == 0);
+        for (int step = 127; step >= 0; step--) touch2(0, 0, direction * ((step + 1) / 2), 900, direction * (step / 2));
+        CHECK(points == 0 && lines == 0);
+    }
+    touch(0, 0, NULL);
+    begin();
+    touch2(0, 0, 0, 900, 0);
+    for (int step = 0; step < 100; step++) {             // opposing finger motion is not scrolling
+        touch2(0, 0, 1, 900, -1);
+        touch2(0, 0, 0, 900, 0);
+    }
+    CHECK(!scrolls);
+    touch2(0, 0, 7, 900, 7);
+    CHECK(!scrolls);
+    touch(0, 0, NULL);                                 // a new gesture must not inherit fractions
+    touch2(0, 0, 0, 900, 0);
+    touch2(0, 0, 1, 900, 1);
+    CHECK(!scrolls);
+    touch2(0, 0, 8, 900, 8);
+    CHECK(points == 1 && lines == 0);
+    touch(0, 0, NULL);
 
     refuses = 1;                                                // it stays a mouse
     CHECK(openMouse(&reader, 1, 2, sizeof description) == 0 && !((Mouse *)reader.state)->hasFingers);
