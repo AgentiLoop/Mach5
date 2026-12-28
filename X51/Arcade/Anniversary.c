@@ -4,7 +4,8 @@
 // What is known about it is from MAME's driver by Nicola Salmoria (BSD-3-Clause).
 //
 // Of 2006 is another with the same parts elsewhere. Its program is in a flash chip, where it also keeps its
-// settings, and it does not bring the sprites' colors: they are in that board. That it asks for this flash
+// settings, and it brings neither the sprites' colors nor the voices' waves: they are in that board, which
+// also counts the sprites' places from 16 points further on. That it asks for this flash
 // chip, has the other game's bank, and its ports for the stars and the volume, was found out here with the program.
 #include <string.h>
 #include "Arcade.h"
@@ -42,6 +43,7 @@ typedef struct {
     uint8_t memory[0x10000];        // everything that can be written, at 0x40000 or 0
     uint32_t base;                  // that
     const uint8_t *spriteShapes, *sprites;
+    int spritesBegin;               // the place that is 0 for the sprites
     uint8_t flash;
     int picturesUnwatched;
     uint8_t inner[InnerPortCount];
@@ -274,14 +276,16 @@ static void reset(Board *board) {
 static void playLevel(Board *board) {
     Anniversary *game = board->state;
     const uint8_t *registers = game->memory + SoundRegisters;
-    int level = 0;
+    int isFlash = board->kind->variant == BoardOfFlash, level = 0;
+    const uint8_t *waves = isFlash ? board->regions[RegionSound] + game->isOtherGame * 0x100 : game->memory + Waves;
     for (int voice = 0; voice < 3; voice++) {
         const uint8_t *step = registers + 0x11 + voice * 5;
-        const uint8_t *wave = game->memory + Waves + (registers[5 + voice * 5] & 7) * 32;
+        const uint8_t *wave = waves + (registers[5 + voice * 5] & 7) * 32;
         level += ((wave[game->voicePlaces[voice] >> 15 & 31] & 15) - 8) * (step[4] & 15);
         game->voicePlaces[voice] += (uint32_t)((step[0] & 15) << 4 | (step[1] & 15) << 8 | (step[2] & 15) << 12 | (step[3] & 15) << 16) + (voice ? 0 : registers[0x10] & 15);
     }
-    addSoundLevel(board, level * 60 * game->volume / 16 + (game->loudness - 0x80) * 180, VOICE_RATE);
+    // With flash the program has the volume in its recorded sounds already, which halves them at the usual one.
+    addSoundLevel(board, level * 60 * game->volume / 16 + (game->loudness - 0x80) * (isFlash ? 360 : 180), VOICE_RATE);
 }
 
 // MARK: Picture
@@ -323,7 +327,7 @@ static void drawSprites(Board *board) {
     for (int number = 63; number >= 0; number--) {      // the first is in front
         const uint8_t *shape = game->sprites + number * 2, *place = shape + 0x80, *more = shape + 0x100;
         int flips = more[0] & 3, isWide = more[0] >> 2 & 1, isHigh = more[0] >> 3 & 1;
-        int left = place[1] - 41 + (more[1] & 3) * 256, top = ((257 - place[0] - 16 * isHigh) & 255) - 32;
+        int left = place[1] - 41 + (more[1] & 3) * 256, top = ((257 + game->spritesBegin - place[0] - 16 * isHigh) & 255) - 32;
         if (game->isOtherGame && game->isTurnedOver) flips ^= 3;
         for (int y = 0; y <= isHigh; y++) for (int x = 0; x <= isWide; x++)
             drawSprite(game, colors + (shape[1] & 31) * 4, shape[0] + (y ^ (isHigh & flips >> 1)) * 2 + (x ^ (isWide & flips)), flips, left + x * 16, top + y * 16);
@@ -385,6 +389,7 @@ static void start(Board *board) {
     game->base = isFlash ? 0 : 0x40000;
     game->spriteShapes = game->memory + (isFlash ? 0xA000 : 0xC000);
     game->sprites = game->memory + (isFlash ? 0x7000 : 0xE000);
+    game->spritesBegin = isFlash ? 16 : 0;
     if (isFlash) return;
     // With nothing in its store the program puts its usual settings there, says so and waits to be switched off and on.
     reset(board);
@@ -394,7 +399,7 @@ static void start(Board *board) {
 }
 
 #define ANNIVERSARY_BOARD(NAME, TITLE, VARIANT) { .name = NAME, .title = TITLE, .parts = "Z180 at 18.432 MHz, 3 voices of 32 steps and recorded sound, 64 sprites, stars", \
-    .width = WIDTH, .height = HEIGHT, .picturesPerThousandSeconds = 60606, .regionSizes = { [RegionProgram] = 0x40000, [RegionSprites] = 0x100, [RegionColors] = 0x8000 }, \
+    .width = WIDTH, .height = HEIGHT, .picturesPerThousandSeconds = 60606, .regionSizes = { [RegionProgram] = 0x40000, [RegionSprites] = 0x100, [RegionColors] = 0x8000, [RegionSound] = 0x200 }, \
     .stateSize = sizeof(Anniversary), .variant = VARIANT, .start = start, .reset = reset, .runPicture = runPicture }
 
 const BoardKind anniversaryKind = ANNIVERSARY_BOARD("anniversary", "Cosmodog's anniversary board", BoardOfChips);

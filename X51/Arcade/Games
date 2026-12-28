@@ -3610,7 +3610,10 @@ by Namco / Cosmodog
 chip program 0000 40000 55b0076e pacman25ver3.u1
 chip colors 0000 8000 c19d9ad0 pacman_25th.u14
 chip sprites 0000 0080 55b0076e pacman25ver3.u1 13e00
+chip sprites 0070 0004 99a52784 pacman_25th_rev2.0.u13 17e24
 chip sprites 0080 0080 99a52784 pacman_25th_rev2.0.u13 17e00
+chip sound 0000 0100 55b0076e pacman25ver3.u1 13d00
+chip sound 0100 0100 99a52784 pacman_25th_rev2.0.u13 17d00
 
 controls 25pacmano
 idle 0 ff
