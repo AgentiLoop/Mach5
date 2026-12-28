@@ -40,7 +40,7 @@ static uint32_t milliseconds(void) { return x51Milliseconds(); }
 static int page(void) { return selected / 4; }
 typedef struct { LauncherItem item; int label; char *game; } GameEntry;
 typedef struct { GameEntry *items; int count, parent; const char *name; } GameSection;
-static GameSection gameSections[6];
+static GameSection gameSections[7];
 
 static void addEntry(int section, LauncherItem item, int label, const char *game) {
     GameSection *list = &gameSections[section];
@@ -69,8 +69,10 @@ static void readGames(int section, const char *program, const char *icon) {
             if (!title) continue;
             *title++ = 0;
             if (!line[0] || !title[0] || strpbrk(title, "\t\r\n")) continue;
-            if (section == 2 && !strcmp(line, "puckman")) continue; // The supplied Pac Man card already names it.
-            addEntry(section, (LauncherItem){strdup(title), icon, "game", program, section}, -1, line);
+            if (section == 2 && !strcmp(line, "puckman")) continue; // Already the first game in the Pac-Man section.
+            int destination = section;
+            if (section == 2 && (!strncmp(title, "Pac-Man", 7) || !strncmp(title, "Pac Man", 7) || !strncmp(title, "Puck Man", 8))) destination = 6;
+            addEntry(destination, (LauncherItem){strdup(title), destination == 6 ? "pacman" : icon, "game", program, destination}, -1, line);
         }
         free(line); fclose(file);
     } else close(descriptors[0]);
@@ -83,9 +85,11 @@ static void readCatalog(void) {
         gameSections[section].name = source->name;
         for (int index = 0; index < source->count; index++) {
             int number = source->first + index;
-            addEntry(section, launcherItems[number], number, number == 15 ? "puckman" : NULL);
+            addEntry(section, launcherItems[number], number, NULL);
         }
     }
+    gameSections[6].name = "Pac-Man"; gameSections[6].parent = 2;
+    addEntry(6, (LauncherItem){"Pac Man", "pacman", "game", "/Apps/Arcade", 6}, 15, "puckman");
     gameSections[5].name = "Atari 2600"; gameSections[5].parent = 3;
     addEntry(3, (LauncherItem){"Atari 2600", "atari-arcade", "section-vcs", "", 3}, -1, NULL);
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
@@ -473,6 +477,7 @@ static void activateEntry(const GameEntry *entry) {
     if (fading || slideDirection) return;
     const LauncherItem *item = &entry->item;
     int number = entry->label;
+    if (number == 15 && !entry->game) { grid = 0; changeSection(6); return; }
     if (!grid) for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
     if (grid && !item->action[0]) return;
     if (entry->game) { launchGame(entry, 0); return; }
