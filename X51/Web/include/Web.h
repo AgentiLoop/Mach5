@@ -257,6 +257,7 @@ void removeNode(Document *document, Node *node);
 void changeText(Document *document, Node *node, const char *text, size_t length);
 void changeAttribute(Document *document, Node *node, const char *name, const char *value);
 void noteStyles(Document *document, Node *node);
+Node *readXml(Document *document, const char *text, size_t length);     // the same for XML, where names keep their capitals; NULL: it is not well formed
 Node *readPart(Document *document, const char *html, size_t length, int isSvg);     // isSvg: for inside a drawing; an element "#document-fragment" with what is in it
 Node *copyNode(Document *document, const Node *node, int isDeep);
 void writeHtml(const Node *node, int isInside, Buffer *text);

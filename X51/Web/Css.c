@@ -418,7 +418,7 @@ static int passes(const Node *node, const Test *test) {
 }
 
 static int matchesAlone(const Node *node, const Selector *selector) {
-    if ((selector->name && node->name != selector->name) || (selector->identity && node->identity != selector->identity)) return 0;
+    if ((selector->name && node->name != selector->name && !(node->isSvg && isSameWord(node->name, selector->name))) || (selector->identity && node->identity != selector->identity)) return 0;
     for (int index = 0; index < selector->classCount; index++) {
         int found = 0;
         while (found < node->classCount && node->classes[found] != selector->classes[index]) found++;

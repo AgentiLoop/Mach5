@@ -99,6 +99,12 @@ if (location.protocol === "http:") fetch("/held");      // answered when this pa
     const sound = new AudioContext(), read = await sound.decodeAudioData(wav.buffer); same("a sound", [read.numberOfChannels, read.length, read.sampleRate, ...read.getChannelData(0), ...read.getChannelData(1)], "[2,2,22050,0.5,0.25,-0.5,0]");
     same("before somebody does something", sound.state, "suspended"); same("a kind nobody knows", await sound.decodeAudioData(new ArrayBuffer(100)).catch(problem => problem.name), "EncodingError");
 
+    // XML keeps capitals, and elements that HTML knows as empty have contents there. Models are read with it (ColladaLoader).
+    const xml = new DOMParser().parseFromString(`<?xml version="1.0"?><!DOCTYPE A [<!ENTITY x "y">]><COLLADA version="1.4"><!-- c --><source id="One"><up_axis>Z_UP</up_axis><float_array count='2'>1 &lt; 2</float_array></source><Link>a<![CDATA[<b>]]></Link><empty/></COLLADA>`, "application/xml"), top = xml.childNodes[0];
+    same("XML", [xml.childNodes.length, top.nodeName, top.getAttribute("version"), top.childNodes[0].nodeType, top.childNodes.length, xml.getElementsByTagName("up_axis")[0].textContent, xml.querySelector('[id="One"]').childNodes[1].textContent, xml.querySelector("Link").textContent, top.getElementsByTagName("link").length, xml.getElementsByTagName("Link").length, xml.getElementsByTagName("parsererror").length].join("|"), "1|COLLADA|1.4|8|4|Z_UP|1 < 2|a<b>|0|1|0");
+    same("XML as text", new XMLSerializer().serializeToString(top.lastChild.previousSibling), "<Link>a&lt;b&gt;</Link>"); same("what is no XML", ["<a><b></a>", "<a b=c/>", "<a/><b/>", "", "<a", "text"].map(one => new DOMParser().parseFromString(one, "text/xml").getElementsByTagName("parsererror").length).join(""), "111111");
+    same("HTML still", new DOMParser().parseFromString("<P>x", "text/html").body.innerHTML, "<p>x</p>");
+
     // Sounds made by the page's own scripts (AudioWorklet): they have a world of their own.
     const making = URL.createObjectURL(new Blob([`registerProcessor("maker", class extends AudioWorkletProcessor {
         static get parameterDescriptors() { return [{ name: "level", defaultValue: 0.25 }]; }

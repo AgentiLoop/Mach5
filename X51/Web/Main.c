@@ -25,13 +25,14 @@
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
 #define TRY_LIMIT 2                 // for each, if a server breaks off
-#define PICTURE_LIMIT 400           // of one page
+#define PICTURE_LIMIT 4000          // of one page; a game has many hundreds of small ones
 #define PICTURE_BYTES (144u << 20)  // all of them together
 #define LAYOUT_PAUSE 200            // milliseconds in which pictures gather before the page makes room for them
 #define HISTORY_LIMIT 64
 #define LINE_POINTS 16              // that one line of the wheel scrolls
 #define REQUEST_LIMIT 24            // of scripts, waiting for their turn
 #define STORE_LIMIT (5u << 20)      // that one site may keep here
+#define LOAD_TURN 8                 // milliseconds in which what is fetched is taken, before the page goes on
 #define SCRIPT_PATIENCE 3000        // milliseconds the pictures of a page wait for its scripts
 #define LOAD_PATIENCE 5000          // milliseconds a page waits for its pictures before scripts hear that it is complete
 #define SELF_MOVE_LIMIT 5           // pages that lead on by themselves, one after another
@@ -1996,7 +1997,14 @@ static void run(uint32_t limit) {
             hear(&message);
             continue;       // that may have ended what was being fetched
         }
-        for (int index = 0; index < TOGETHER; index++) if (entries[index + 1].ready && loads[index].pipe && continueLoad(&loads[index])) { finishLoad(&loads[index]); break; }
+        // A pipe holds little, and a large picture is many megabytes: as long as more comes at once it is taken before the page has its next turn.
+        for (uint32_t since = x51Milliseconds(); ready > 0;) {
+            int isOver = 0, hasRead = 0;
+            for (int index = 0; index < TOGETHER && !isOver; index++) if (entries[index + 1].ready && loads[index].pipe) { hasRead = 1; if (continueLoad(&loads[index])) { finishLoad(&loads[index]); isOver = 1; } }
+            if (isOver || !hasRead || x51Milliseconds() - since >= LOAD_TURN) break;
+            ready = x51Poll(entries, 1 + TOGETHER, 1);
+            if (ready > 0 && entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) break;
+        }
     }
 }
 

@@ -410,7 +410,7 @@ void paintTextsIn(const Node *node, double scroll, const Picture *picture, uint3
         const Item *item = &paintedPage->items[index];
         const Node *around = item->node;
         if (item->kind != ItemText || item->style->isHidden) continue;
-        while (around && around != node) around = around->parent;
+        while (around && around != node) around = around->laidParent ? around->laidParent : around->parent;      // where it was laid out: a script may have taken it away since
         if (around) paintLetters(picture, &item->style->font, item->style->letterSpacing, item->text, item->length, item->x, pixelAt(item->y - scroll, picture->scale), color);
     }
 }
