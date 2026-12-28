@@ -169,5 +169,37 @@ const hiding = (tools, seed, { gives = 0, samples = 0, wide = size, high = size,
 };
 for (let seed = 1; seed <= 90; seed++) scene("layers " + seed, tools => hiding(tools, seed * 7919, { usual: seed % 3 > 0 }), 1, { antialias: seed % 2 > 0 });
 for (let seed = 1; seed <= 90; seed++) scene("layers aside " + seed, tools => hiding(tools, seed * 104729, { usual: seed % 3 > 0, gives: ["DEPTH24_STENCIL8", "DEPTH_COMPONENT24", "DEPTH_COMPONENT16"][seed % 5 % 3], samples: seed % 4 ? 0 : 4, wide: [32, 33, 100, 131][seed % 7 % 4], high: [32, 35, 90][seed % 5 % 3] }), 2);
+// One draw right after another, which only differ in their corners, and sometimes something that is said between them.
+const oneAfterAnother = (tools, seed, { count = 60, longs = true } = {}) => {
+    const { gl, program, buffer, elements } = tools, some = most => (seed = seed * 16807 % 2147483647) % most, places = [], tints = [], order = [];
+    const made = program("in vec3 place; in vec4 color; uniform vec2 move; out vec4 c; void main() { c = color; gl_Position = vec4(place.xy + move + float(gl_InstanceID) * 0.1, place.z, 1.0); }", "in vec4 c; uniform float light; out vec4 o; void main() { o = c * light; }", ["place", "color"]);
+    const move = gl.getUniformLocation(made, "move"), light = gl.getUniformLocation(made, "light");
+    for (let index = 0; index < 90; index++) { places.push(some(200) / 100 - 1, some(200) / 100 - 1, some(200) / 100 - 1); tints.push(some(8) / 7, some(8) / 7, some(8) / 7, some(4) / 3); }
+    for (let index = 0; index < 300; index++) order.push(some(90));
+    buffer(new Float32Array(places), 0); buffer(new Float32Array(tints), 1, 4); elements(new (longs ? Uint32Array : Uint16Array)(order));
+    gl.uniform1f(light, 1); if (some(2)) gl.enable(gl.DEPTH_TEST);
+    const type = longs ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bytes = longs ? 4 : 2;
+    let mode = gl.TRIANGLES;
+    for (let index = 0; index < count; index++) {
+        switch (some(count > 1000 ? 400 : 24)) {
+        case 0: gl.uniform2f(move, some(100) / 100 - 0.5, some(100) / 100 - 0.5); break;
+        case 1: gl.uniform1f(light, some(100) / 100); break;
+        case 2: gl[some(2) ? "enable" : "disable"](gl.CULL_FACE); gl.cullFace([gl.FRONT, gl.BACK, gl.FRONT_AND_BACK][some(3)]); break;
+        case 3: gl[some(2) ? "enable" : "disable"](gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, some(2) ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA); break;
+        case 4: gl[some(3) ? "disable" : "enable"](gl.SCISSOR_TEST); gl.scissor(some(20), some(20), some(3) * 15, some(3) * 15); break;
+        case 5: mode = [gl.TRIANGLES, gl.TRIANGLE_STRIP, gl.TRIANGLE_FAN][some(3)]; break;
+        case 6: gl.clear(some(2) ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT); break;
+        case 7: gl.drawElementsInstanced(mode, 6, type, some(20) * bytes, 2); break;
+        case 8: gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); break;
+        case 9: gl.drawElements(mode, 3000, type, 0); gl.getError(); break;     // more than there are
+        case 10: gl.bufferSubData(gl.ARRAY_BUFFER, some(80) * 16, new Float32Array([1, 0, some(2), 1])); break;
+        case 11: gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); break;
+        }
+        if (some(5)) gl.drawElements(mode, some(4) * 3, type, some(290) * bytes); else gl.drawArrays(mode, some(80), some(3) * 3);
+    }
+    for (const what of [gl.DEPTH_TEST, gl.CULL_FACE, gl.BLEND, gl.SCISSOR_TEST]) gl.disable(what);
+};
+for (let seed = 1; seed <= 60; seed++) scene("one after another " + seed, tools => oneAfterAnother(tools, seed * 15485863 % 2147483647, { longs: seed % 3 > 0 }), 60, { antialias: seed % 2 > 0 });
+scene("one after another, very often", tools => oneAfterAnother(tools, 99, { count: 90000 }), 90);
 console.log("space done");
 </script>
