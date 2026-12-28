@@ -177,6 +177,7 @@ static void enterScreen(void) {
     struct X51DisplayInformation display = readDisplay();
     window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
     window->isAuxiliary = 1;
+    tellServer(WindowPointerVisibility, "hidden");
     playButton = prepareWindow(window);
     changeSize(window); showItems();
 }
@@ -186,6 +187,7 @@ static void leaveScreen(void) {
     Window *screen = window;
     window = home; playButton = homeButton;
     closeWindow(screen);
+    tellServer(WindowPointerVisibility, "visible");
     machine.joystick = machine.switches = 255; machine.triggers[0] = 128;
     changeSize(window); showItems();
 }
