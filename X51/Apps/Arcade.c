@@ -400,8 +400,13 @@ static void drawGame(Window *shown) {
     int width, height, scale = surface->scale, pixelWidth = shown->width * scale, pixelHeight = shown->height * scale;
     sizeOnMonitor(game, &width, &height);
     int factor = pixelWidth / width < pixelHeight / height ? pixelWidth / width : pixelHeight / height;
-    if (factor < 1 || width > (int)(sizeof row / sizeof row[0])) return;
-    int left = (pixelWidth - width * factor) / 2 / scale * scale, top = (pixelHeight - height * factor) / 2 / scale * scale;
+    int drawnWidth = width * factor, drawnHeight = height * factor;
+    if (shown != home) {
+        if (pixelWidth * height <= pixelHeight * width) { drawnWidth = pixelWidth; drawnHeight = pixelWidth * height / width; }
+        else { drawnHeight = pixelHeight; drawnWidth = pixelHeight * width / height; }
+    }
+    if (drawnWidth < 1 || drawnHeight < 1 || width > (int)(sizeof row / sizeof row[0])) return;
+    int left = (pixelWidth - drawnWidth) / 2 / scale * scale, top = (pixelHeight - drawnHeight) / 2 / scale * scale;
     int isWhole = shown->needsEverything || isNewScene || isPaused, first = height, last = 0;       // of the rows that are new
     if (isWhole) fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
     isNewScene = 0;
@@ -411,10 +416,10 @@ static void drawGame(Window *shown) {
     if (isPictureNew) { swapPictures(1, 2); isPictureNew = 0; }
     pthread_mutex_unlock(&pictureLock);
     const Board seen = { .kind = board->kind, .picture = pictures[2] };
-    if (wideCount < width * factor) {
+    if (wideCount < drawnWidth) {
         free(wide);
-        wide = malloc((size_t)(width * factor) * 4);
-        wideCount = wide ? width * factor : 0;
+        wide = malloc((size_t)drawnWidth * 4);
+        wideCount = wide ? drawnWidth : 0;
         if (!wide) return;
     }
     if (drawnCount < width * height) {
@@ -430,13 +435,14 @@ static void drawGame(Window *shown) {
         memcpy(drawn + y * width, row, (size_t)width * 4);
         if (y < first) first = y;
         last = y;
-        uint32_t *next = wide;
-        for (int x = 0; x < width; x++) { uint32_t pixel = bigEndian(row[x]); for (int copy = 0; copy < factor; copy++) *next++ = pixel; }
-        for (int copy = 0; copy < factor; copy++) memcpy((char *)surface->memory + (size_t)(top + y * factor + copy) * surface->bytesPerRow + left * 4, wide, (size_t)(width * factor) * 4);
+        for (int x = 0; x < drawnWidth; x++) wide[x] = bigEndian(row[x * width / drawnWidth]);
+        int start = (y * drawnHeight + height - 1) / height, end = ((y + 1) * drawnHeight + height - 1) / height;
+        for (int copy = start; copy < end; copy++) memcpy((char *)surface->memory + (size_t)(top + copy) * surface->bytesPerRow + left * 4, wide, (size_t)drawnWidth * 4);
     }
     if (!isWhole) { // one row at least, or the window server would not say when the next picture is wanted
-        int start = (top + (first < last ? first : last) * factor) / scale;
-        shown->changed = (Rectangle){ left / scale, start, (width * factor + scale - 1) / scale, (top + (last + 1) * factor + scale - 1) / scale - start };
+        int start = (top + ((first < last ? first : last) * drawnHeight + height - 1) / height) / scale;
+        int end = top + ((last + 1) * drawnHeight + height - 1) / height;
+        shown->changed = (Rectangle){ left / scale, start, (drawnWidth + scale - 1) / scale, (end + scale - 1) / scale - start };
     }
     if (!isPaused) return;
     int textLeft = (shown->width - textWidth(&boldFont, "Paused")) / 2;
