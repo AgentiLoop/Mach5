@@ -116,6 +116,14 @@ typedef struct Node {
     struct Turned *turned;          // how it is turned, or NULL
     double shifted[2];              // how far it was moved from where it would be
     int layer;                      // what it is drawn with
+    // What it was at the last layout, to see whether it, or anything in it, is another now; and what of that is still right.
+    const struct Style *laidStyle;  // NULL: something about it was changed
+    const char *laidText;
+    struct Node *laidParent, *laidFirst, *laidNext;
+    unsigned laidRound;             // of the document then
+    int isRestyled, isOther;        // isOther: also if only something in it is
+    int keepsWidths;                // `least` and `most` are still right
+    struct LaidLines *lines;        // that it was broken into, or NULL
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
     double density;                 // pixels of that to one of the page
@@ -188,6 +196,10 @@ typedef struct Document {
     const char *base;               // href of <base>, or NULL
     SheetSource *sheets;            // in their order
     Pool layoutPool;                // what is only good for the last layout
+    Pool linesPool;                 // the lines that are kept for the next, all from the same round
+    unsigned laidRound, linesRound; // another round begins when nothing kept can be right any more
+    int linePieces;                 // how much memory they took after a layout of everything
+    struct { const char *address; unsigned fonts; int hasScripts; } laidWith;
     const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
@@ -600,6 +612,7 @@ void goOnWithMotions(Document *document);
 void loseMotionStyles(Document *document);
 void freeMotions(Document *document);
 void forgetLooks(Document *document);
+void doubtMoving(Document *document);           // their styles are made anew in the same place, so nothing is kept of them for the next layout
 void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
 // For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
 extern unsigned stylesMade;         // how often all styles were made anew
@@ -640,6 +653,7 @@ int isWordRightToLeft(const char *text, int length);
 int familyNumber(const char *names);            // of a list as in font-family
 const char *familyNamed(int number);
 void useFonts(Document *document);              // whose own fonts count from now on; NULL: nobody's
+unsigned fontsInUse(void);                      // another number when letters can be others than before
 int beginFonts(Document *document);             // those that are wanted get a source to be fetched; how many
 int takeFonts(Document *document);              // reads those whose source is here; whether there are others now
 void freeFonts(Document *document);

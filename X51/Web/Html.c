@@ -227,6 +227,7 @@ static void addAttribute(Document *document, Node *node, const char *name, const
 
 void setAttribute(Document *document, Node *node, const char *name, const char *value) {
     Attribute **place = &node->attributes;
+    node->laidStyle = NULL;
     while (*place && strcmp((*place)->name, name) != 0) place = &(*place)->next;
     if (!value) { if (*place) *place = (*place)->next; return; }
     const char *copy = copyToPool(&document->pool, value, strlen(value));
@@ -885,6 +886,7 @@ void freeDocument(Document *document) {
     freeMotions(document);
     freeControls(document);
     emptyPool(&document->layoutPool);
+    emptyPool(&document->linesPool);
     emptyPool(&document->stylePool);
     Pool pool = document->pool;     // the document itself is in it
     emptyPool(&pool);

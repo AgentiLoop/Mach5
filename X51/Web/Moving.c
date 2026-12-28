@@ -210,6 +210,8 @@ void beginTransitions(Document *document, Node *node, const Style *old, const St
 
 int hasTransitions(const Document *document) { for (const Moving *moving = document->moving; moving; moving = moving->next) if (moving->passageCount) return 1; return 0; }
 
+void doubtMoving(Document *document) { for (Moving *moving = document->moving; moving; moving = moving->next) moving->node->laidStyle = NULL; }
+
 void holdMotions(Document *document) { for (Moving *moving = document->moving; moving; moving = moving->next) if (moving->aim && moving->node->style == moving->shown) setStyle(moving->node, moving->aim); }
 
 void loseMotionStyles(Document *document) { // all styles are made anew

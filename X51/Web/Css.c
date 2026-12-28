@@ -2705,6 +2705,7 @@ static void styleAll(Document *document) {
     loseMotionStyles(document);
     document->looksCount = 0;
     emptyPool(&document->stylePool);
+    document->laidRound++;          // another style can be in the same place
     memset(sheet.shared, 0, sizeof sheet.shared);
     sheet.pool = &document->stylePool;
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
