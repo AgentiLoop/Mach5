@@ -1,6 +1,7 @@
 // TLS 1.3 (RFC 8446), the side that asks. One way of doing everything: keys are agreed on with
 // X25519, and records are sealed with ChaCha20-Poly1305 and SHA-256. Servers prove themselves with
-// RSA, P-256 or P-384. No session is taken up again.
+// RSA, P-256 or P-384. One that has done so gives tickets, and with such a ticket the next connection
+// to it shows by the secret both have that it is still the same; nothing is sent before that is known.
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,15 +16,33 @@
 #define LONGEST_RECORD (LONGEST_CONTENT + 256)
 #define LONGEST_HANDSHAKE (128u * 1024)
 #define CERTIFICATE_LIMIT 16
+#define LONGEST_TICKET 2048
+#define SESSION_LIMIT 16
+#define LONGEST_SESSION (7u * 24 * 60 * 60)     // seconds, and after as many a server has to show its certificate again
 
 enum RecordKind { RecordChange = 20, RecordAlert = 21, RecordHandshake = 22, RecordData = 23 };
 enum HandshakeKind { ClientHello = 1, ServerHello = 2, NewTicket = 4, EncryptedExtensions = 8, CertificateList = 11, CertificateRequest = 13, CertificateProof = 15, Finished = 20, KeyUpdate = 24 };
 
 typedef struct { int isOn; uint8_t secret[KEY_LENGTH], key[KEY_LENGTH], start[12]; uint64_t number; } Direction;
 
+// What is needed to go on with a server another time. Times are in milliseconds since the machine started.
+typedef struct {
+    char host[256];
+    int port;
+    uint32_t added;                 // to the ticket's age, so that nobody on the way can tell that
+    uint64_t received, ends, verified;      // the last: when its certificate was checked
+    uint8_t secret[KEY_LENGTH], ticket[LONGEST_TICKET];
+    size_t ticketLength;            // 0: there is none
+} Session;
+
 struct X51Secure {
     int connection, patience, isOpen, hasEnded, failure;
     int wantsCertificate;           // from this side, which has none
+    char host[256];
+    int port;
+    uint64_t verified;              // when the server's certificate was, be it for an earlier connection
+    uint8_t resumption[KEY_LENGTH]; // what the secrets of its tickets are made of
+    Session offered;
     Direction reading, writing;
     Hash transcript;                // of every message so far
     uint8_t record[5 + LONGEST_RECORD], outgoing[5 + LONGEST_RECORD];
@@ -41,7 +60,7 @@ static int complain(const char *words) { problem = words; return -X51ErrorNotSec
 // MARK: - Keys
 
 static void expandLabel(const uint8_t *secret, const char *label, const uint8_t *context, size_t contextLength, uint8_t *result, size_t resultLength) {
-    uint8_t information[4 + 6 + 16 + KEY_LENGTH];
+    uint8_t information[4 + 6 + 16 + 255];      // a ticket's nonce may be so long
     size_t labelLength = strlen(label);
     information[0] = (uint8_t)(resultLength >> 8);
     information[1] = (uint8_t)resultLength;
@@ -83,6 +102,37 @@ static void makeNonce(Direction *direction, uint8_t nonce[12]) {
     memcpy(nonce, direction->start, 12);
     for (int index = 0; index < 8; index++) nonce[11 - index] ^= (uint8_t)(direction->number >> 8 * index);
     direction->number++;
+}
+
+// MARK: - Sessions
+
+static Session sessions[SESSION_LIMIT];     // one for each server, the newest
+
+static uint64_t timeNow(void) {
+    struct X51Clock clock;
+    x51ReadUptime(&clock);
+    return (uint64_t)clock.uptimeSeconds * 1000 + clock.uptimeMicroseconds / 1000;
+}
+
+static int isWith(const Session *session, const char *host, int port) { return session->ticketLength && session->port == port && strcmp(session->host, host) == 0; }
+
+// It is not there any more then: whoever sees a ticket twice knows that it is the same computer.
+static void takeSession(const char *host, int port, Session *taken) {
+    memset(taken, 0, sizeof *taken);
+    for (int index = 0; index < SESSION_LIMIT; index++) {
+        if (!isWith(&sessions[index], host, port)) continue;
+        if (timeNow() < sessions[index].ends) *taken = sessions[index];
+        memset(&sessions[index], 0, sizeof sessions[index]);
+    }
+}
+
+static Session *placeForSession(const char *host, int port) { // the same server's, or else the oldest
+    Session *place = sessions;
+    for (int index = 0; index < SESSION_LIMIT; index++) {
+        if (isWith(&sessions[index], host, port)) return &sessions[index];
+        if (sessions[index].received < place->received) place = &sessions[index];
+    }
+    return place;
 }
 
 // MARK: - Records
@@ -229,15 +279,17 @@ static Reader readPart(Reader *reader, int size) { // with its length, a number 
     return part;
 }
 
-typedef struct { uint8_t bytes[1024]; size_t length; } Writer;
+typedef struct { uint8_t bytes[1024 + LONGEST_TICKET]; size_t length; } Writer;
 static void put(Writer *writer, uint32_t value, int size) { while (size--) writer->bytes[writer->length++] = (uint8_t)(value >> 8 * size); }
 static void putBytes(Writer *writer, const void *bytes, size_t count) { memcpy(writer->bytes + writer->length, bytes, count); writer->length += count; }
 
-static int sendHello(X51Secure *secure, const char *host, const uint8_t secret[32], uint8_t session[32]) {
+// `early` is made of the offered session's secret.
+static int sendHello(X51Secure *secure, const char *host, const uint8_t secret[32], const uint8_t early[KEY_LENGTH], uint8_t session[32]) {
     static const uint16_t signatures[] = { 0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601 };
     Writer hello = { .length = 0 };
     uint8_t random[32], share[32];
-    uint32_t address;
+    const Session *offered = &secure->offered;
+    uint32_t address, ticketLength = (uint32_t)offered->ticketLength;
     size_t hostLength = strlen(host);
     if (hostLength && host[hostLength - 1] == '.') hostLength--;
     if (hostLength > 253) return -X51ErrorNameTooLong;
@@ -263,13 +315,28 @@ static int sendHello(X51Secure *secure, const char *host, const uint8_t secret[3
     put(&hello, 16, 2); put(&hello, 11, 2); put(&hello, 9, 2); put(&hello, 8, 1); putBytes(&hello, "http/1.1", 8);
     put(&hello, 43, 2); put(&hello, 3, 2); put(&hello, 2, 1); put(&hello, 0x0304, 2);                       // TLS 1.3
     put(&hello, 51, 2); put(&hello, 38, 2); put(&hello, 36, 2); put(&hello, 0x001D, 2); put(&hello, 32, 2); putBytes(&hello, share, 32);
+    put(&hello, 45, 2); put(&hello, 2, 2); put(&hello, 1, 1); put(&hello, 1, 1);                            // tickets only together with new keys
+    if (ticketLength) { // the last of them, with the proof at its end
+        put(&hello, 41, 2); put(&hello, ticketLength + 43, 2);
+        put(&hello, ticketLength + 6, 2); put(&hello, ticketLength, 2); putBytes(&hello, offered->ticket, ticketLength); put(&hello, (uint32_t)(timeNow() - offered->received) + offered->added, 4);
+        put(&hello, 33, 2); put(&hello, 32, 1); hello.length += 32;
+    }
     size_t end = hello.length;
     hello.length = extensions; put(&hello, (uint32_t)(end - extensions - 2), 2);
     hello.length = 1; put(&hello, (uint32_t)(end - 4), 3);
-    return sendMessage(secure, hello.bytes, end);
+    if (!ticketLength) return sendMessage(secure, hello.bytes, end);
+    // That this side has the secret too it proves over all that is before the proofs.
+    Direction binding;
+    uint8_t none[KEY_LENGTH];
+    hashBytes(Hash256, NULL, 0, none);
+    expandLabel(early, "res binder", none, sizeof none, binding.secret, sizeof binding.secret);
+    addToHash(&secure->transcript, hello.bytes, end - 35);
+    proveTranscript(secure, &binding, hello.bytes + end - 32);
+    addToHash(&secure->transcript, hello.bytes + end - 35, 35);
+    return sendRecord(secure, RecordHandshake, hello.bytes, end);
 }
 
-static int readHello(const uint8_t *message, size_t length, const uint8_t session[32], uint8_t share[32]) {
+static int readHello(const uint8_t *message, size_t length, const uint8_t session[32], int isOffered, int *isResumed, uint8_t share[32]) {
     static const uint8_t askAgain[32] = { // SHA-256 of "HelloRetryRequest"
         0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C
     };
@@ -288,6 +355,10 @@ static int readHello(const uint8_t *message, size_t length, const uint8_t sessio
         Reader value = readPart(&extensions, 2);
         if (kind == 43) version = (int)readNumber(&value, 2);
         if (kind == 51 && !asksAgain && readNumber(&value, 2) == 0x001D && readNumber(&value, 2) == 32 && value.length == 32) { memcpy(share, value.bytes, 32); hasShare = 1; }
+        if (kind == 41) { // the first ticket, as there was only one
+            if (!isOffered || value.length != 2 || readNumber(&value, 2) != 0) return complain("the server sent something out of place");
+            *isResumed = 1;
+        }
     }
     if (reader.isDamaged || extensions.isDamaged) return complain("what the server says is not TLS");
     if (version != 0x0304) return complain("the server only knows older ways of doing it");
@@ -383,11 +454,13 @@ static int shakeHands(X51Secure *secure, const char *host) {
     uint8_t secret[32], session[32], share[32], shared[32], none[KEY_LENGTH], hash[KEY_LENGTH], early[KEY_LENGTH], derived[KEY_LENGTH], agreed[KEY_LENGTH], main[KEY_LENGTH], traffic[KEY_LENGTH], proof[KEY_LENGTH];
     const uint8_t *message;
     size_t length;
-    int status = x51Random(secret, sizeof secret);
+    int isResumed = 0, status = x51Random(secret, sizeof secret);
     if (status < 0) return status;
-    status = sendHello(secure, host, secret, session);
+    takeSession(host, secure->port, &secure->offered);
+    authenticate(Hash256, zeros, sizeof zeros, secure->offered.secret, KEY_LENGTH, early);      // without a session that is zeros, as it has to be
+    status = sendHello(secure, host, secret, early, session);
     if (status == 0) status = expectMessage(secure, ServerHello, &message, &length);
-    if (status == 0) status = readHello(message, length, session, share);
+    if (status == 0) status = readHello(message, length, session, secure->offered.ticketLength != 0, &isResumed, share);
     if (status < 0) return status;
     addToHash(&secure->transcript, message, length);
     if (!isAtRecordEnd(secure)) return complain("the server sent something out of place");
@@ -396,7 +469,8 @@ static int shakeHands(X51Secure *secure, const char *host) {
     if (isSame(shared, zeros, sizeof shared)) return complain("the server sent something out of place");     // everyone would know it
 
     hashBytes(Hash256, NULL, 0, none);
-    authenticate(Hash256, zeros, sizeof zeros, zeros, sizeof zeros, early);
+    if (isResumed) secure->verified = secure->offered.verified; else authenticate(Hash256, zeros, sizeof zeros, zeros, sizeof zeros, early);
+    memset(&secure->offered, 0, sizeof secure->offered);
     expandLabel(early, "derived", none, sizeof none, derived, sizeof derived);
     authenticate(Hash256, derived, sizeof derived, shared, sizeof shared, agreed);
     expandLabel(agreed, "derived", none, sizeof none, derived, sizeof derived);
@@ -409,8 +483,11 @@ static int shakeHands(X51Secure *secure, const char *host) {
     status = expectMessage(secure, EncryptedExtensions, &message, &length);
     if (status < 0) return status;
     addToHash(&secure->transcript, message, length);
-    status = checkServer(secure, host);
-    if (status < 0) return status;
+    if (!isResumed) { // or else only who has the session's secret can say what comes next
+        status = checkServer(secure, host);
+        if (status < 0) return status;
+        secure->verified = timeNow();
+    }
     proveTranscript(secure, &secure->reading, proof);
     status = expectMessage(secure, Finished, &message, &length);
     if (status < 0) return status;
@@ -436,17 +513,21 @@ static int shakeHands(X51Secure *secure, const char *host) {
     takeSecret(&secure->reading, traffic);
     expandLabel(main, "c ap traffic", hash, sizeof hash, traffic, sizeof traffic);
     takeSecret(&secure->writing, traffic);
+    hashSoFar(secure, hash);
+    expandLabel(main, "res master", hash, sizeof hash, secure->resumption, KEY_LENGTH);
     secure->isOpen = 1;
     return 0;
 }
 
 // MARK: - For everyone
 
-X51Secure *x51OpenSecure(int connection, const char *host, int patience, int *status) {
+X51Secure *x51OpenSecure(int connection, const char *host, int port, int patience, int *status) {
     X51Secure *secure = calloc(1, sizeof *secure);
     problem = "";
     if (!secure) { *status = -X51ErrorOutOfMemory; return NULL; }
     secure->connection = connection;
+    secure->port = port;
+    strlcpy(secure->host, host, sizeof secure->host);
     secure->patience = patience;
     beginHash(&secure->transcript, Hash256);
     *status = shakeHands(secure, host);
@@ -455,14 +536,40 @@ X51Secure *x51OpenSecure(int connection, const char *host, int patience, int *st
     return NULL;
 }
 
-// After it is open the server may still send tickets, which are of no use here, and change its keys.
+static int takeTicket(X51Secure *secure, const uint8_t *message, size_t length) {
+    Reader reader = { message + 4, length - 4, 0 };
+    uint32_t lifetime = readNumber(&reader, 4), added = readNumber(&reader, 4);
+    Reader nonce = readPart(&reader, 1), ticket = readPart(&reader, 2), extensions = readPart(&reader, 2);
+    while (extensions.length && !extensions.isDamaged) { readNumber(&extensions, 2); readPart(&extensions, 2); }      // none that matters here
+    if (reader.isDamaged || reader.length || extensions.isDamaged || !ticket.length) return complain("the server sent a ticket that is damaged");
+    if (!lifetime || ticket.length > LONGEST_TICKET) return 0;      // allowed, but not kept
+    Session *session = placeForSession(secure->host, secure->port);
+    memset(session, 0, sizeof *session);
+    strcpy(session->host, secure->host);
+    session->port = secure->port;
+    session->added = added;
+    session->received = timeNow();
+    session->verified = secure->verified;
+    session->ends = session->received + (uint64_t)(lifetime < LONGEST_SESSION ? lifetime : LONGEST_SESSION) * 1000;
+    if (session->ends > session->verified + LONGEST_SESSION * 1000ull) session->ends = session->verified + LONGEST_SESSION * 1000ull;
+    expandLabel(secure->resumption, "resumption", nonce.bytes, nonce.length, session->secret, KEY_LENGTH);
+    memcpy(session->ticket, ticket.bytes, ticket.length);
+    session->ticketLength = ticket.length;
+    return 0;
+}
+
+// After it is open the server may still send tickets, and change its keys.
 static int takeLateMessages(X51Secure *secure) {
     do {
         const uint8_t *message;
         size_t length;
         int kind = receiveMessage(secure, &message, &length);
         if (kind < 0) return kind;
-        if (kind == NewTicket) continue;
+        if (kind == NewTicket) {
+            int status = takeTicket(secure, message, length);
+            if (status < 0) return status;
+            continue;
+        }
         if (kind != KeyUpdate || length != 5 || message[4] > 1 || !isAtRecordEnd(secure)) return complain("the server sent something out of place");
         int wantsAnswer = message[4];
         renewSecret(&secure->reading);
@@ -486,6 +593,7 @@ int x51ReadSecure(X51Secure *secure, void *memory, size_t capacity) {
             kind = secure->contentLength ? takeLateMessages(secure) : complain("the server sent something out of place");
             if (kind == 0) continue;
         }
+        if (kind == -X51ErrorNotSecure) takeSession(secure->host, secure->port, &secure->offered);       // nothing more to do with that
         if (kind < 0) return secure->failure = kind;     // half a record may be lost: it cannot go on
     }
     size_t count = secure->contentLength < capacity ? secure->contentLength : capacity;
