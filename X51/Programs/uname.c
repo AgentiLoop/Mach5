@@ -9,10 +9,8 @@ int main(int count, char **arguments) {
     if (count > 1 && strcmp(arguments[1], "-a") == 0) {
         char speed[24] = "";
         if (system.processorMegahertz) snprintf(speed, sizeof speed, " at %u MHz", system.processorMegahertz);
-        char video[48] = "";
-        if (system.videoBytes) snprintf(video, sizeof video, ", %u of %u MB of video memory free", system.freeVideoBytes >> 20, system.videoBytes >> 20);
-        printf("%s %s %s, %s%s, %u of %u MB of memory free%s, %u processes\n", system.systemName, system.hostName, system.release, system.machine,
-               speed, (unsigned)(system.freeMemoryBytes >> 20), (unsigned)(system.memoryBytes >> 20), video, system.processCount);
+        printf("%s %s %s, %s%s, %u of %u MB of memory free, %u of %u MB of video memory free, %u processes\n", system.systemName, system.hostName, system.release, system.machine,
+               speed, (unsigned)(system.freeMemoryBytes >> 20), (unsigned)(system.memoryBytes >> 20), system.freeVideoBytes >> 20, system.videoBytes >> 20, system.processCount);
     } else {
         puts(system.systemName);
     }

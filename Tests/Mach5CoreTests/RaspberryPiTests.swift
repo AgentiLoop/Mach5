@@ -706,7 +706,7 @@ final class RaspberryPiTests: DesktopTestCase {
                                                          + "./threads && ./threads; ./drawing; ./together; ./desktop; ./ontime; ./memory; verify; shutdown\n", seconds: 280)
             XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 6, output)
             XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 8, output)
-            XCTAssertTrue(output.contains(board == "RaspberryPi4" ? "\n1982 MB of memory for all\n" : " MB of memory for all\n"), output)     // QEMU's Pi 4 has 2 GB
+            XCTAssertTrue(output.contains(board == "RaspberryPi4" ? "\n1022 MB of memory, 960 MB of video memory\n" : "\n510 MB of memory, "), output)     // QEMU's Pi 4 has 2 GB
             // What one processor makes of it, too (testThreadsWorkOnOneProcessor), and of the lists Prism does.
             for line in Self.drawnByLists { XCTAssertTrue(output.contains(line), output) }
             XCTAssertTrue(output.contains(Self.drawnTogether) && output.contains(Self.calculatedTogether), output)

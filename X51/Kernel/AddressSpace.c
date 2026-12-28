@@ -133,7 +133,7 @@ void releaseShare(Share *share) {
     Share **link = &allShares;
     while (*link != share) link = &(*link)->next;
     *link = share->next;
-    if (share->kind == X51ShareMain || PICTURES_SHARE_MEMORY) releasePageRow(kernelAddress(share->physicalStart), share->byteCount / PAGE_SIZE);
+    if (share->kind == X51ShareMain) releasePageRow(kernelAddress(share->physicalStart), share->byteCount / PAGE_SIZE);
     kernelRelease(share, sizeof *share);
 }
 
@@ -225,7 +225,7 @@ int unmapMemory(AddressSpace *space, UserAddress address) {
     return 0;
 }
 
-// Where pictures have a memory of their own. Only shares are in it, so what they leave between them is what is free.
+// Only shares are in video memory, so what they leave between them is what is free.
 
 uint32_t usedVideoBytes(void) {
     uint32_t used = 0;
@@ -268,7 +268,7 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
     share->kind = kind;
     uint32_t pages = share->byteCount / PAGE_SIZE;
     if (kind == X51ShareVideo) {
-        share->physicalStart = PICTURES_SHARE_MEMORY ? allocatePictureMemory(pages) : findVideoMemory(share->byteCount);
+        share->physicalStart = findVideoMemory(share->byteCount);
     } else {
         void *memory = allocateProgramPageRow(pages);
         if (memory) share->physicalStart = physicalAddress(memory);

@@ -115,7 +115,7 @@ struct X51ProcessInformation {
     uint32_t user, state, processorMilliseconds;
     uint32_t memoryPages;       // its own
     uint32_t sharePages;        // in shares it made, which others may use too
-    uint32_t videoPages;        // likewise, for pictures
+    uint32_t videoPages;        // likewise, in video memory
     char name[32];
 };
 
@@ -128,7 +128,7 @@ struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
     uint64_t memoryBytes, freeMemoryBytes;      // may be more than 4 GB
     uint32_t processorMegahertz, processCount;  // 0 MHz: not known
-    uint32_t videoBytes, freeVideoBytes;        // 0: pictures are in the same memory as all else
+    uint32_t videoBytes, freeVideoBytes;
     uint32_t startHoldMilliseconds;     // how long what was said while starting should stay to be read; 0: nobody looks
     uint32_t serialNumber[2];           // of this one computer; zeros: it has none
 };

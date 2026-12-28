@@ -11,10 +11,8 @@
 // The most memory the kernel's mapping covers: Start.S on the Raspberry Pi, Map.S on the Mach5.
 #ifdef RASPBERRY_PI
 #define KERNEL_REACHES (512u << 20)
-#define PICTURES_SHARE_MEMORY 1         // programs and pictures have the same memory (Memory.c); otherwise pictures have their own
 #else
 #define KERNEL_REACHES (1536u << 20)
-#define PICTURES_SHARE_MEMORY 0
 #endif
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
 #include "Mach5Board.h"

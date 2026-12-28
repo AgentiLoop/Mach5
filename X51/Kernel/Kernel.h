@@ -52,10 +52,6 @@ void *allocateProgramPage(void);        // for what programs have: a computer ma
 void *allocatePageRow(uint32_t count);
 void *allocateProgramPageRow(uint32_t count);
 void releasePageRow(void *pages, uint32_t count);
-// Where PICTURES_SHARE_MEMORY. The board says what else there is once it has a display: between its first memory and
-// what follows it, the lowest first. Pictures are given back as rows, too, and have to be cleared.
-void addPictureMemory(PhysicalAddress start, PhysicalAddress end);
-PhysicalAddress allocatePictureMemory(uint32_t count);      // 0: there is none
 void holdPage(void *page);
 // Gives up one hold; the pages are free when none is left.
 void releasePages(void *pages, uint32_t order);
@@ -116,7 +112,7 @@ int mapMemory(AddressSpace *space, uintptr_t byteCount, UserAddress *address);  
 int unmapMemory(AddressSpace *space, UserAddress address);
 int createShare(uint32_t byteCount, uint32_t kind, Share **share);
 uint32_t usedVideoBytes(void);
-uint32_t videoMemorySize(void);         // 0: no display. Not where pictures share the memory of programs
+uint32_t videoMemorySize(void);         // 0: no display
 Share *findShare(uint32_t identifier);
 void holdShare(Share *share);
 void releaseShare(Share *share);        // the memory goes with the last hold

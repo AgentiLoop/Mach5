@@ -443,7 +443,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
             .clipX = list->clipX, .clipY = list->clipY, .clipWidth = list->clipWidth, .clipHeight = list->clipHeight
         };
         size_t firstByte, byteCount;
-        if (!prismExecute(memory, endOfPictures(), &command, &firstByte, &byteCount) || byteCount == 0) continue;
+        if (!prismExecute(memory, endOfMoreVideo(), &command, &firstByte, &byteCount) || byteCount == 0) continue;
         if (!picture || firstByte >= start + length || firstByte + byteCount <= start) continue;
         Area drawn = wholePicture();
         if (command.destinationAddress == start && command.destinationBytesPerRow == pictureBytesPerRow) {
@@ -527,8 +527,6 @@ void startDisplay(void) {
     }
 #endif
     mapLargePages(FIRST_VIDEO_ADDRESS, videoEnd, BLOCK_MEMORY);
-    PhysicalAddress start, end;
-    for (uint32_t index = 0; videoMemoryPart(index, &start, &end); index++) addPictureMemory(start, end);
     listSizes((uint32_t)glass.width, (uint32_t)glass.height);
     placePicture(glass.width, glass.height);
     startMessages();

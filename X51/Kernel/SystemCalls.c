@@ -10,10 +10,8 @@ static int systemInformation(UserAddress address) {
     copyText(information.hostName, boardHostName, sizeof information.hostName);
     information.memoryBytes = memorySize;
     information.freeMemoryBytes = (uint64_t)freePageCount() * PAGE_SIZE;
-    if (!PICTURES_SHARE_MEMORY) {
-        information.videoBytes = videoMemorySize();
-        information.freeVideoBytes = information.videoBytes - usedVideoBytes();
-    }
+    information.videoBytes = videoMemorySize();
+    information.freeVideoBytes = information.videoBytes - usedVideoBytes();
     information.processorMegahertz = processorMegahertz();
     information.startHoldMilliseconds = startHoldMilliseconds();
     readSerialNumber(information.serialNumber);

@@ -28,19 +28,17 @@ static void take(int number, int isVideo, int report, int go) {
     _exit(0);
 }
 
-// Megabytes. rest: only one program takes some, and while it has that others take all there is of the other kind.
-static uint32_t takeAll(int isVideo, uint32_t *rest) {
+static uint32_t takeAll(int isVideo) { // megabytes
     int report[2], go[2], programs = 0;
     uint32_t all = 0, count = MOST;
     pipe(report); pipe(go);
-    while (count == MOST && programs < (rest ? 1 : 200)) {
+    while (count == MOST && programs < 200) {
         fflush(stdout);
         if (fork() == 0) { close(go[1]); take(programs, isVideo, report[1], go[0]); }
         programs++;
         if (read(report[0], &count, sizeof count) != sizeof count) break;
         all += count;
     }
-    if (rest) *rest = takeAll(!isVideo, NULL);
     close(go[1]);
     for (int index = 0; index < programs; index++) { int status = -1; wait(&status); check(status == 0, isVideo ? "video memory" : "memory"); }
     close(go[0]); close(report[0]); close(report[1]);
@@ -51,22 +49,12 @@ int main(void) {
     struct X51SystemInformation before, after;
     x51Sleep(4000);             // the desktop may still be starting
     x51SystemInformation(&before);
-    int isShared = !before.videoBytes;      // pictures and programs have the same
-    if (isShared) printf("%u MB of memory for all\n", (unsigned)(before.memoryBytes >> 20));
-    else printf("%u MB of memory, %u MB of video memory\n", (unsigned)(before.memoryBytes >> 20), (unsigned)(before.videoBytes >> 20));
+    printf("%u MB of memory, %u MB of video memory\n", (unsigned)(before.memoryBytes >> 20), (unsigned)(before.videoBytes >> 20));
     for (int turn = 0; turn < 2; turn++) {
-        uint32_t video = takeAll(1, NULL), memory = takeAll(0, NULL);
+        uint32_t video = takeAll(1), memory = takeAll(0);
         printf("taken: %u MB of memory, %u MB of video memory\n", memory, video);
-        if (isShared) { // pictures not where the kernel's own is; programs leave room for one
-            check(video + 512 + 100 > before.freeMemoryBytes >> 20, "memory was left by pictures");
-            check(memory + 96 + 100 > before.freeMemoryBytes >> 20, "memory was left");
-            uint32_t rest = 0, first = takeAll(turn, &rest);
-            printf("%s first: %u MB, then %u MB\n", turn ? "pictures" : "programs", first, rest);
-            check(first + rest + (turn ? 96 : 512) + 100 > before.freeMemoryBytes >> 20, "memory was left by both");
-        } else {
-            check(video + 100 > before.freeVideoBytes >> 20, "video memory was left");
-            check(memory + 100 > before.freeMemoryBytes >> 20, "memory was left");
-        }
+        check(video + 100 > before.freeVideoBytes >> 20, "video memory was left");
+        check(memory + 100 > before.freeMemoryBytes >> 20, "memory was left");
     }
     x51Sleep(200);
     x51SystemInformation(&after);

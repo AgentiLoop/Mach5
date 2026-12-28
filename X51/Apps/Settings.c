@@ -392,8 +392,7 @@ static void drawAbout(void) {
     drawFact(3, "Cores", text);
     snprintf(text, sizeof text, "%u of %u MB free", (unsigned)(machine.freeMemoryBytes >> 20), (unsigned)(machine.memoryBytes >> 20));
     drawFact(4, "Memory", text);
-    if (machine.videoBytes) snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
-    else strcpy(text, "Shares the memory");
+    snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
     drawFact(5, "Video", text);
     drawFact(6, "Volume", volume.volumeName);
     snprintf(text, sizeof text, "%u of %u MB free", volume.freeBlockCount / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte);

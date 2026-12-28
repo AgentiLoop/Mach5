@@ -1,6 +1,5 @@
 // Physical memory: a buddy allocator over pages, and small pieces cut from pages. A computer may have more memory far
-// behind the first: those pages are for programs, and are in lists of their own. Where pictures have no memory apart, what
-// is between the two is where they are first, and programs last; each goes on into the other's when its own is full.
+// behind the first: those pages are for programs, and are in lists of their own.
 #include "Kernel.h"
 
 #define LARGEST_ORDER 12u
@@ -8,27 +7,18 @@
 
 typedef struct FreeRun { struct FreeRun *next, *previous; } FreeRun;
 typedef struct { uint16_t holdCount; uint8_t freeOrder; } PageRecord;
-enum { KernelPages, ProgramPages, PicturePages, PAGE_KINDS = 2 + PICTURES_SHARE_MEMORY };
 
 extern uint8_t kernelImageEnd[];
 uint64_t memorySize;
 static PageRecord *pageRecords;
 static uint32_t pageCount, freePages, firstMorePage;        // pages from firstMorePage on are of the second kind
-static FreeRun freeRuns[PAGE_KINDS][LARGEST_ORDER + 1];
-#if PICTURES_SHARE_MEMORY
-#define PICTURE_RESERVE ((96u << 20) / PAGE_SIZE)       // programs leave that much, one picture of the largest: the desktop can still be used
-#define PICTURE_LIMIT ((uint32_t)((4ull << 30) / PAGE_SIZE))    // draw commands have addresses of 32 bits
-static uint32_t firstPicturePage, freePicturePages;
-static uint32_t kindOf(uint32_t number) { return number >= firstMorePage ? ProgramPages : number >= firstPicturePage ? PicturePages : KernelPages; }
-#else
-static uint32_t kindOf(uint32_t number) { return number >= firstMorePage; }
-#endif
+static FreeRun freeRuns[2][LARGEST_ORDER + 1];
 
 static uint32_t pageNumber(const void *page) { return (uint32_t)(physicalAddress(page) / PAGE_SIZE); }
 static void *pageAt(uint32_t number) { return kernelAddress((PhysicalAddress)number * PAGE_SIZE); }
 
 static void addFreeRun(uint32_t number, uint32_t order) {
-    FreeRun *run = pageAt(number), *list = &freeRuns[kindOf(number)][order];
+    FreeRun *run = pageAt(number), *list = &freeRuns[number >= firstMorePage][order];
     run->next = list->next; run->previous = list;
     list->next->previous = run; list->next = run;
     pageRecords[number].freeOrder = (uint8_t)order;
@@ -42,9 +32,6 @@ static void removeFreeRun(uint32_t number) {
 
 static void freeRun(uint32_t number, uint32_t order) {
     freePages += 1u << order;
-#if PICTURES_SHARE_MEMORY
-    if (kindOf(number) == PicturePages) freePicturePages += 1u << order;
-#endif
     while (order < LARGEST_ORDER) {
         uint32_t buddy = number ^ (1u << order);
         if (buddy >= pageCount || pageRecords[buddy].freeOrder != order) break;
@@ -74,14 +61,10 @@ void initializeMemory(void) {
     uint32_t firstCount = (uint32_t)(memorySize / PAGE_SIZE);
     firstMorePage = moreBytes ? (uint32_t)(more / PAGE_SIZE) : firstCount;
     pageCount = moreBytes ? firstMorePage + (uint32_t)(moreBytes / PAGE_SIZE) : firstCount;
-#if PICTURES_SHARE_MEMORY
-    firstMorePage = firstPicturePage = (uint32_t)(more / PAGE_SIZE);        // also when nothing follows: what is before it comes later
-    pageCount = firstMorePage + (uint32_t)(moreBytes / PAGE_SIZE);
-#endif
     pageRecords = (PageRecord *)kernelImageEnd;
     size_t recordBytes = ROUND_UP_TO_PAGE(pageCount * sizeof(PageRecord));
     for (uint32_t number = 0; number < pageCount; number++) { pageRecords[number].holdCount = 1; pageRecords[number].freeOrder = NOT_FREE; }
-    for (uint32_t order = 0; order <= LARGEST_ORDER; order++) for (int kind = 0; kind < PAGE_KINDS; kind++) freeRuns[kind][order].next = freeRuns[kind][order].previous = &freeRuns[kind][order];
+    for (uint32_t order = 0; order <= LARGEST_ORDER; order++) for (int kind = 0; kind < 2; kind++) freeRuns[kind][order].next = freeRuns[kind][order].previous = &freeRuns[kind][order];
     // In large runs: a free page that is not the first of one is never written to.
     uint32_t firstFree = pageNumber(kernelImageEnd + recordBytes);
     for (uint32_t number = firstFree; number < firstCount; number++) pageRecords[number].holdCount = 0;
@@ -93,36 +76,6 @@ void initializeMemory(void) {
 
 uint32_t freePageCount(void) { return freePages; }
 
-#if PICTURES_SHARE_MEMORY
-void addPictureMemory(PhysicalAddress start, PhysicalAddress end) {
-    uint32_t first = (uint32_t)(start / PAGE_SIZE), count = (uint32_t)((end - start) / PAGE_SIZE);
-    if (first < firstPicturePage) firstPicturePage = first;
-    for (uint32_t number = first; number < first + count; number++) pageRecords[number].holdCount = 0;
-    freePagesInRow(first, count);
-    memorySize += end - start;
-}
-
-// The lowest free pages in a row that are enough, taken out of the runs they are in. 0: there are none.
-PhysicalAddress allocatePictureMemory(uint32_t count) {
-    uint32_t start = firstPicturePage, number = start, end = pageCount < PICTURE_LIMIT ? pageCount : PICTURE_LIMIT;
-    while (number < end && number - start < count) {
-        if (pageRecords[number].freeOrder == NOT_FREE) start = ++number;
-        else number += 1u << pageRecords[number].freeOrder;
-    }
-    if (number - start < count) return 0;
-    for (uint32_t run = start; run < number;) {
-        uint32_t pages = 1u << pageRecords[run].freeOrder;
-        removeFreeRun(run);
-        freePages -= pages;
-        if (kindOf(run) == PicturePages) freePicturePages -= pages;
-        run += pages;
-    }
-    freePagesInRow(start + count, number - start - count);
-    pageRecords[start].holdCount = 1;
-    return (PhysicalAddress)start * PAGE_SIZE;
-}
-#endif
-
 // 2^order pages in a row with whatever is in them.
 static void *takePagesOf(uint32_t order, int kind) {
     FreeRun *runs = freeRuns[kind];
@@ -130,14 +83,6 @@ static void *takePagesOf(uint32_t order, int kind) {
     while (available <= LARGEST_ORDER && runs[available].next == &runs[available]) available++;
     if (available > LARGEST_ORDER) return NULL;
     uint32_t number = pageNumber(runs[available].next);
-#if PICTURES_SHARE_MEMORY
-    if (kind == PicturePages) {
-        if (freePicturePages < PICTURE_RESERVE + (1u << order)) return NULL;
-        // Far from the pictures, which are in long rows from the lowest page on.
-        if (available == LARGEST_ORDER) for (FreeRun *run = runs[available].next; run != &runs[available]; run = run->next) if (pageNumber(run) > number) number = pageNumber(run);
-        freePicturePages -= 1u << order;
-    }
-#endif
     removeFreeRun(number);
     while (available > order) { available--; addFreeRun(number + (1u << available), available); }
     freePages -= 1u << order;
@@ -145,14 +90,11 @@ static void *takePagesOf(uint32_t order, int kind) {
     return pageAt(number);
 }
 
-static void *takePages(uint32_t order) { return takePagesOf(order, KernelPages); }
+static void *takePages(uint32_t order) { return takePagesOf(order, 0); }
 // For programs: from what only they have, as long as there is some.
 static void *takeProgramPages(uint32_t order) {
-    void *pages = takePagesOf(order, ProgramPages);
-#if PICTURES_SHARE_MEMORY
-    if (!pages) pages = takePagesOf(order, PicturePages);
-#endif
-    return pages ? pages : takePagesOf(order, KernelPages);
+    void *pages = takePagesOf(order, 1);
+    return pages ? pages : takePagesOf(order, 0);
 }
 
 static void *clearPages(void *pages, uint32_t count) {
