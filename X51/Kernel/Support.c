@@ -143,9 +143,60 @@ int formatText(char *text, uint32_t capacity, const char *format, ...) {
     return (int)(end - text);
 }
 
+// MARK: - What was said before a panic, for the next start, which writes it to a file (Files.c)
+
+#define PANIC_MARK 0x50414E43u
+
+typedef struct {
+    uint32_t mark, check;           // of all that follows
+    uint32_t seconds;               // the clock on the wall
+    uint32_t byteCount, panicStart; // of the text; where in it the panic begins
+    char text[KEPT_MESSAGES + 1];
+} KeptPanic;
+
+static uint32_t panicStart;         // counted as messageBytes is
+static int isPanicking;
+
+static uint32_t checkOf(const KeptPanic *kept) {
+    uint32_t check = 2166136261u;
+    for (const uint8_t *byte = (const uint8_t *)&kept->seconds, *end = (const uint8_t *)kept->text + kept->byteCount; byte < end; byte++) check = (check ^ *byte) * 16777619u;
+    return check;
+}
+
+static void keepPanic(void) {
+    KeptPanic *kept = memoryOverRestart(sizeof *kept);
+    if (!kept) return;
+    uint32_t position = 0;
+    kept->mark = 0;
+    kept->seconds = wallClockSeconds();
+    kept->byteCount = (uint32_t)readMessages((uint8_t *)kept->text, KEPT_MESSAGES, &position);
+    uint32_t start = messageBytes - kept->byteCount;
+    kept->panicStart = panicStart > start ? panicStart - start : 0;
+    kept->check = checkOf(kept);
+    kept->mark = PANIC_MARK;
+    settleMemoryOverRestart(sizeof *kept);
+}
+
+const char *readKeptPanic(uint32_t *byteCount, uint32_t *start, uint32_t *seconds) {
+    KeptPanic *kept = memoryOverRestart(sizeof *kept);
+    if (!kept || kept->mark != PANIC_MARK || kept->byteCount > KEPT_MESSAGES || kept->panicStart > kept->byteCount || kept->check != checkOf(kept)) return NULL;
+    kept->text[kept->byteCount] = 0;
+    *byteCount = kept->byteCount;
+    *start = kept->panicStart;
+    *seconds = kept->seconds;
+    return kept->text;
+}
+
+void forgetKeptPanic(void) {
+    KeptPanic *kept = memoryOverRestart(sizeof *kept);
+    kept->mark = 0;
+    settleMemoryOverRestart(sizeof *kept);
+}
+
 void panic(const char *format, ...) {
     va_list arguments;
     textPlace = NULL;
+    if (!isPanicking) { isPanicking = 1; panicStart = messageBytes; }   // another may follow while this one is told
     prepareToPanic();
     kernelPrint("\nX51 kernel panic: ");
     va_start(arguments, format);
@@ -153,10 +204,12 @@ void panic(const char *format, ...) {
     va_end(arguments);
     if (currentProcess) kernelPrint("\nwhile running %s (%d)", currentProcess->name, (int)currentProcess->identifier);
     kernelPrint("\n");
+    keepPanic();        // in case the rest goes wrong
     uintptr_t *frame = __builtin_frame_address(0);
     for (int depth = 0; depth < 12 && (uintptr_t)frame > KERNEL_BASE && ((uintptr_t)frame & 3) == 0; depth++) {
         kernelPrint("  %p\n", (void *)frame[1]);
         frame = (uintptr_t *)frame[0];
     }
+    keepPanic();
     endPanic();
 }

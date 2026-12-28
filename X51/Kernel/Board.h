@@ -29,6 +29,9 @@ void printByte(uint8_t byte);       // on the serial console; works from the sta
 uint32_t startHoldMilliseconds(void);
 void prepareToPanic(void);          // what is printed next is the last there is: it should be seen
 void endPanic(void) __attribute__((noreturn));  // it has all been printed
+// Memory that nothing else uses and that still has what was in it after a restart, though not without power. NULL: there is none.
+void *memoryOverRestart(uint32_t byteCount);
+void settleMemoryOverRestart(uint32_t byteCount);   // what was written there is in the memory itself, not only in the cache
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);

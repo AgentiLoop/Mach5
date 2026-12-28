@@ -38,6 +38,9 @@ void kernelPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
 int formatText(char *text, uint32_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));     // the length
 int readMessages(uint8_t *bytes, uint32_t capacity, uint32_t *position);    // the last the kernel has said; how many
 void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
+// What the kernel had said when the last start ended with a panic, where in that the panic begins, and when it was. NULL: it did not.
+const char *readKeptPanic(uint32_t *byteCount, uint32_t *start, uint32_t *seconds);
+void forgetKeptPanic(void);
 
 // MARK: Memory.c
 
