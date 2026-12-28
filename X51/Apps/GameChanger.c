@@ -55,7 +55,7 @@ static void readGames(int section, const char *program, const char *icon) {
     int process = fork();
     if (!process) {
         dup2(descriptors[1], 1); close(descriptors[0]); close(descriptors[1]);
-        execve(program, (char *[]){(char *)program, "--list-games", NULL}, environ);
+        execve(program, (char *[]){(char *)program, section == 2 ? "--list-launcher-games" : "--list-games", NULL}, environ);
         _exit(127);
     }
     close(descriptors[1]);
@@ -68,10 +68,13 @@ static void readGames(int section, const char *program, const char *icon) {
             char *title = strchr(line, '\t');
             if (!title) continue;
             *title++ = 0;
-            if (!line[0] || !title[0] || strpbrk(title, "\t\r\n")) continue;
+            char *board = section == 2 ? strchr(title, '\t') : NULL;
+            if (board) *board++ = 0;
+            if (!line[0] || !title[0] || strpbrk(title, "\t\r\n") || (board && strpbrk(board, "\t\r\n"))) continue;
             if (section == 2 && !strcmp(line, "puckman")) continue; // Already the first game in the Pac-Man section.
             int destination = section;
-            if (section == 2 && (!strncmp(title, "Pac-Man", 7) || !strncmp(title, "Pac Man", 7) || !strncmp(title, "Puck Man", 8))) destination = 6;
+            if (section == 2 && ((board && (!strcmp(board, "pacman") || !strcmp(board, "pacman32k") || !strcmp(board, "piranha")))
+                || !strncmp(title, "Pac-Man", 7) || !strncmp(title, "Pac Man", 7) || !strncmp(title, "Puck Man", 8))) destination = 6;
             addEntry(destination, (LauncherItem){strdup(title), destination == 6 ? "pacman" : icon, "game", program, destination}, -1, line);
         }
         free(line); fclose(file);
