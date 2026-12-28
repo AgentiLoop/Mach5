@@ -163,34 +163,82 @@ final class GameChangerTests: DesktopTestCase {
     }
 
     func testAtariSectionCardAndParentNavigation() throws {
-        let computer = try startedComputer()
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("atari-section-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
+        let temporary = fixture.appendingPathComponent("Temporary")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        let games = ["/Home/VCS/LaneCatch.bin", "/Home/VCS/LaneDodge.bin"]
+        try Data("\(games[0])\tLane Catch\n\(games[1])\tLane Dodge\n".utf8).write(to: temporary.appendingPathComponent("vcs-games"))
+        let emulator = """
+        #!/System/Programs/sh
+        if [ "$1" = "--list-games" ]; then
+            cat /Temporary/vcs-games
+        else
+            echo "$1" > /Temporary/vcs-action
+            cat "$2" >> /Temporary/vcs-action
+        fi
+        """
+        try Data((emulator + "\n").utf8).write(to: temporary.appendingPathComponent("VCS"))
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: fixture.appendingPathComponent("X51.img")))
+        try volume.importFolder(temporary, into: volume.node(at: "Temporary"))
+        try volume.commit()
+        let computer = try startedComputer(build: fixture)
         computer.display.pointerIsSeparate = true
+        _ = try output(of: "cp /Temporary/VCS /Apps/VCS; chmod 755 /Apps/VCS", computer)
+        XCTAssertTrue(try output(of: "/Apps/VCS --list-games", computer).contains("Lane Dodge"))
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
             func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
+            func step(_ key: UInt32) throws {
+                try press(key, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+            }
             let home = cards()
-            try press(0x0A, computer) // The shortcut must leave the grid for the game section.
+            try step(0x28) // Arcade.
+            let arcade = cards()
+            try step(0x28) // The existing Atari card.
+            let atari = cards()
+            XCTAssertTrue(atari != arcade && atari != home)
+            XCTAssertEqual(try title(inFront: computer), "Game Changer")
+            for identifier in games {
+                try step(0x4F) // Skip the emulator card, then visit each game.
+                let selected = cards()
+                for configure in [false, true] {
+                    _ = try output(of: "rm -f /Temporary/vcs-action", computer)
+                    try press(configure ? 0x06 : 0x28, command: configure, computer)
+                    try computer.run(Mach5Computer.coreFrequency)
+                    let action = try contents("/Temporary/vcs-action", computer)
+                    XCTAssertTrue(action.contains(configure ? "--configure\n" : "--config\n"), action)
+                    XCTAssertTrue(action.contains("game=\(identifier)\n"), action)
+                    XCTAssertEqual(try title(inFront: computer), "Game Changer")
+                    XCTAssertTrue(cards() == selected, "return must preserve the selected VCS game, \(mode)")
+                }
+            }
+            try step(0x4F)
+            XCTAssertTrue(cards() == atari, "each VCS game must appear exactly once inside Atari")
+            try step(0x52)
+            XCTAssertTrue(cards() == arcade, "Atari's parent must be Arcade")
+            try press(0x29, computer)
+            try click((170, 380), computer) // Atari, first card of Arcade.
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertTrue(cards() == atari)
+            try step(0x52)
+            try press(0x0A, computer)
+            try click((454, 290), computer) // Atari, second cell of the grid's second row.
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertTrue(cards() == atari, "the grid card must open the same Atari area")
+            try step(0x52)
+            XCTAssertTrue(cards() == arcade)
+            try press(0x0A, computer)
             try press(0x19, command: true, computer)
             try computer.run(Mach5Computer.coreFrequency)
-            let atari = cards()
-            XCTAssertTrue(atari != home)
-            XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            try press(0x52, computer) // Atari's parent is Console, not Home.
-            try computer.run(Mach5Computer.coreFrequency)
-            let console = cards()
-            XCTAssertTrue(console != home && console != atari)
-            try press(0x50, computer) // Wrap to the added Atari 2600 card.
-            try computer.run(Mach5Computer.coreFrequency)
-            try press(0x29, computer)
-            try click((483, 380), computer) // Second card of Console's last page.
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertTrue(cards() == atari, "the visible Atari card must open the same section as Command-V")
-            try press(0x52, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertTrue(cards() == console)
-            try press(0x52, computer)
-            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertTrue(cards() == atari, "Command-V must leave the grid for Atari")
+            try step(0x52)
+            XCTAssertTrue(cards() == arcade)
+            try step(0x52)
             XCTAssertTrue(cards() == home)
             try press(0x14, computer)
         }
