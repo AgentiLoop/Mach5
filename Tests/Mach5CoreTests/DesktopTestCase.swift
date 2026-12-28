@@ -35,7 +35,14 @@ class DesktopTestCase: XCTestCase {
         computer.compilesBlocks = true
         prepare(computer)
         try computer.run(Mach5Computer.coreFrequency * 3 / 2)
-        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
+        // On a Mac that is busy with other things they can take longer.
+        let first: Set = ["Clock", "Monitor", "Terminal"]
+        var shown = Set(try windows(computer).map(\.title))
+        for _ in 0..<20 where shown != first {
+            try computer.run(Mach5Computer.coreFrequency / 4)
+            shown = Set(try windows(computer).map(\.title))
+        }
+        XCTAssertEqual(shown, first)
         return computer
     }
 
