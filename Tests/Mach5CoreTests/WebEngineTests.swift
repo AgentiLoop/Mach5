@@ -1815,6 +1815,34 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(count > 60 && count < 129, "\(count) are left")
     }
 
+    /// What is used stays on a full shelf, however long ago it was fetched; what nobody wanted since goes first.
+    func testWhatIsUsedStaysOnAFullShelf() throws {
+        var asked: [String] = [], later: UInt32 = 0
+        let lock = NSLock(), day: UInt32 = 86400
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { asked.append(path) }
+            func load(_ name: String) -> Data { page("<p id=x>x<script>(async () => { document.getElementById('x').textContent = 'GOT ' + await (await fetch('\(name)')).text(); })()</script>") }
+            if path == "/" { send(load("game")); return }
+            if path == "/other" { send(load("new")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=2592000\r\nContent-Length: 4\r\nConnection: close\r\n\r\nthis".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        computer.keystone.wallClockSeconds = { Keystone.localSeconds() + later }
+        func open(_ path: String) throws { XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)\(path)", computer, seconds: 60).contains("GOT this")) }
+        try open("/")
+        later = 2 * day
+        let filled = try outputInTime(of: "seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; ls -a \(shelf) | grep -c 0000000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        later = 4 * day
+        try open("/")
+        try open("/other")
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer).components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left > 60 && left < 129, "\(left) are left")
+        try open("/")
+        XCTAssertEqual(lock.withLock { asked }, ["/", "/game", "/", "/other", "/new", "/"])
+    }
+
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;
     /// and a part of something is asked for as it is.
     func testPackedAnswersAreUnpacked() throws {
