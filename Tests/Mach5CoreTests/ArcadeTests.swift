@@ -278,14 +278,14 @@ final class ArcadeTests: DesktopTestCase {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
             for (shortcut, steps, title, config, identifier) in [
-                (UInt32(0x04), 1 + lampIndex, "Lamp", arcadeConfig, "lamp"),
+                (UInt32(0x04), (arcadeGames.contains { $0[0] == "puckman" } ? 1 : 0) + lampIndex, "Lamp", arcadeConfig, "lamp"),
                 (UInt32(0x19), 1 + laneIndex, "Lane Catch", vcsConfig, lanePath)
             ] {
                 try press(shortcut, command: true, computer)
                 try computer.run(Mach5Computer.coreFrequency)
                 XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
                 if title == "Lamp" { // the card Pac Man opens the section
-                    for key in Array(repeating: UInt32(0x4F), count: 9) + [0x28] { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) }
+                    for key in [UInt32(0x4F), 0x4F, 0x28] { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) }
                 }
                 for _ in 0..<steps {
                     try press(0x4F, computer)

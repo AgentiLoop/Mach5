@@ -1758,6 +1758,29 @@ final class WebEngineTests: DesktopTestCase {
         try wait(until: { lock.withLock { asked.contains("/three.png") } }, computer)
     }
 
+    /// A page whose own script makes each sample (AudioWorklet) is heard once somebody has clicked: 441 waves a second for one
+    /// second, then its processor is over. mk64js.gokart.games stayed at its title without it.
+    func testSoundsAPageMakesItselfAreHeard() throws {
+        let server = try WebServer { [self] path, _, send in
+            if path == "/maker.js" { send(page("registerProcessor('maker', class extends AudioWorkletProcessor { constructor() { super(); this.at = 0; } process(inputs, [[left, right]], { level }) { for (let index = 0; index < left.length; index++, this.at++) left[index] = right[index] = this.at % 100 < 50 ? level[0] : -level[0]; return this.at < sampleRate; } static get parameterDescriptors() { return [{ name: 'level', defaultValue: 1 }]; } });", "text/javascript")); return }
+            send(page("<title>Quiet</title><body style='height:900px'><script>const sound = new AudioContext(); onclick = async () => { await sound.audioWorklet.addModule('maker.js'); const maker = new AudioWorkletNode(sound, 'maker', { numberOfInputs: 0, outputChannelCount: [2], parameterData: { level: 0.5 } }); maker.connect(sound.destination); document.title = 'Loud'; }</script>"))
+        }
+        var heard: [Int16] = []
+        let lock = NSLock()
+        let computer = try startedComputer { $0.causeway.cable = Gateway(); $0.chime.onGoOn = { more in lock.withLock { heard += more } } }
+        _ = try output(of: "network wait", computer)
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Quiet", computer)
+        for _ in 0..<20 { try step(computer) }
+        XCTAssertTrue(lock.withLock { heard }.allSatisfy { $0 == 0 })
+        try click((window.x + 300, window.y + 32 + 44 + 100), computer)
+        _ = try waitForWindow("Loud", computer)
+        for _ in 0..<(computer.processorKind == .arm64 ? 150 : 600) { try step(computer) }     // a PowerPC makes them more slowly than they are heard
+        let all = lock.withLock { heard }, loud = all.filter { abs(Int($0)) > 12000 && abs(Int($0)) < 17000 }.count
+        XCTAssertEqual(Double(loud), 22050, accuracy: 700, "of \(all.count) samples")
+        XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
+    }
+
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
     func testAnswersAreKeptAsLongAsServersAllow() throws {
         var asked: [String] = []
