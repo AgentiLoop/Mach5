@@ -42,6 +42,6 @@ typedef struct {
 // It begins when the monitor will not show the old picture and the new one in one.
 #define GPU_GLASS_PARTS 24
 typedef struct { uint32_t fromX, fromY, x, y, width, height; } GpuGlassPart;       // in pixels; width 0: there is none
-typedef struct { uint32_t source, sourceBytesPerRow, shown, shownBytesPerRow; GpuGlassPart parts[GPU_GLASS_PARTS]; } GpuGlassOrder;     // source, shown: the program's own memory
+typedef struct { uint32_t source, sourceBytesPerRow, shown, shownBytesPerRow, isUnseen; GpuGlassPart parts[GPU_GLASS_PARTS]; } GpuGlassOrder;     // source, shown: the program's own memory. isUnseen: that is not on the monitor yet, but flipped to later, so nothing goes to the glass and nothing has to wait
 
 #endif

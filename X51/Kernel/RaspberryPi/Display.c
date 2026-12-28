@@ -49,6 +49,8 @@ static struct X51DisplaySizes displaySizes;
 static uint32_t shownSize;         // which of them
 static const struct X51PointerImage *pointer;
 static int pointerX, pointerY;
+static int isFlipping;              // the monitor is sent the picture itself: nothing goes to the glass
+static const uint8_t *pictureBefore;        // the other one of the two that take turns then, or NULL
 typedef struct { uint32_t read[LARGEST_WIDTH], stretched[2][LARGEST_WIDTH], made[LARGEST_WIDTH]; } __attribute__((aligned(8))) RowBuffers;
 static RowBuffers rowBuffers[PROCESSOR_LIMIT];     // each processor's own
 
@@ -294,7 +296,48 @@ static Area placeOnGlass(Area area) {
     return commonPart(place, frame.area);
 }
 
+static void settleRows(const uint8_t *memory, uint32_t bytesPerRow, Area area) { // the display chip does not look into the processor's caches
+    for (int y = area.top; y < area.bottom; y++) {
+        uintptr_t row = (uintptr_t)memory + (size_t)y * bytesPerRow, end = row + (size_t)area.right * 4;
+        for (uintptr_t line = (row + (size_t)area.left * 4) & ~(uintptr_t)63; line < end; line += 64) __asm__ volatile("dc cvac, %0" :: "r"(line) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+#if RASPBERRY_PI == 5
+static void sendLayers(void) {
+    Area whole = pointerArea(), seen = commonPart(whole, wholePicture());
+    HdmiLayer ground = { 0, 0, (uint32_t)pictureWidth, (uint32_t)pictureHeight, (uint32_t)physicalAddress(picture), pictureBytesPerRow }, above = { 0 };
+    if (!isNothing(seen)) above = (HdmiLayer){ (uint32_t)seen.left, (uint32_t)seen.top, (uint32_t)(seen.right - seen.left), (uint32_t)(seen.bottom - seen.top),
+        (uint32_t)physicalAddress(pointer->pixels + (seen.top - whole.top) * (int)pointer->size + (seen.left - whole.left)), pointer->size * 4 };
+    showLayers(&ground, &above);
+}
+static void stopFlipping(void) {
+    if (isFlipping) leaveLayers();
+    isFlipping = 0;
+    pictureBefore = NULL;
+}
+int pictureCanFlip(void) { return picture && !frame.isStretched && glass.bytesPerPixel == 4 && monitorModeCount && findRoomForLayers(); }
+void flipPicture(uintptr_t address, uint32_t bytesPerRow) {
+    const uint8_t *next = kernelAddress(address);
+    if (next != pictureBefore) settleRows(next, bytesPerRow, wholePicture());       // nobody knew that it would be shown
+    pictureBefore = picture;
+    picture = next;
+    pictureBytesPerRow = bytesPerRow;
+    isFlipping = 1;
+    sendLayers();
+}
+int pictureIsLeaving(void) { return isFlipping && !layerIsShown((uint32_t)physicalAddress(picture)); }
+#else
+static void sendLayers(void) {}
+static void stopFlipping(void) {}
+int pictureCanFlip(void) { return 0; }
+void flipPicture(uintptr_t address, uint32_t bytesPerRow) { (void)address; (void)bytesPerRow; }
+int pictureIsLeaving(void) { return 0; }
+#endif
+
 static void bringToGlass(Area area) {
+    if (isFlipping) return;
     area = placeOnGlass(area);
     if (glass.memory && !isNothing(area)) bringRowsToGlass(area);
 }
@@ -340,6 +383,7 @@ static void placePicture(int width, int height) {
 
 void readGlassSize(uint32_t *width, uint32_t *height) { *width = (uint32_t)glass.width; *height = (uint32_t)glass.height; }
 void clearGlass(void) {
+    stopFlipping();
     picture = NULL;
     pointer = NULL;
     blacken(wholeGlass());
@@ -363,6 +407,7 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     int width = (int)displaySizes.sizes[sizeNumber].width, height = (int)displaySizes.sizes[sizeNumber].height;
     stopMessages();
     shownSize = sizeNumber;
+    stopFlipping();
     picture = NULL;
     if (GLASS_CAN_CHANGE && (width != glass.width || height != glass.height)) changeGlass((uint32_t)width, (uint32_t)height);
 #if RASPBERRY_PI == 5
@@ -379,6 +424,7 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     bringToGlass(wholePicture());
 }
 void hidePicture(void) {
+    stopFlipping();
     picture = NULL;
     blacken(wholeGlass());
 }
@@ -388,18 +434,22 @@ int pictureIsStretched(void) { return frame.isStretched; }
 void showPointer(const struct X51PointerImage *image) {
     Area before = pointerArea();
     pointer = image;
+    settleRows((const uint8_t *)image->pixels, image->size * 4, (Area){ 0, 0, (int)image->size, (int)image->size });
+    if (isFlipping) sendLayers();
     bringToGlass(before);
     bringToGlass(pointerArea());
 }
 void hidePointer(void) {
     Area before = pointerArea();
     pointer = NULL;
+    if (isFlipping) sendLayers();
     bringToGlass(before);
 }
 void movePointer(uint32_t x, uint32_t y) {
     Area before = pointerArea();
     pointerX = (int)x;
     pointerY = (int)y;
+    if (isFlipping) sendLayers();
     bringToGlass(before);
     bringToGlass(pointerArea());
 }
@@ -429,7 +479,8 @@ void prismDoBands(PrismBandWork *work, void *context, int count) { doBands(work,
 // Without the kernel: whoever calls it has seen to it that nobody else uses the surfaces, or changes what is shown if that is one of them.
 void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
     uint8_t *memory = kernelAddress(0);
-    size_t start = picture ? (size_t)(picture - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)pictureHeight;
+    const uint8_t *aim = isFlipping ? pictureBefore : picture;     // what is drawn in it is to be seen
+    size_t start = aim ? (size_t)(aim - memory) : 0, length = (size_t)pictureBytesPerRow * (size_t)pictureHeight;
     Area changed = { LARGEST_WIDTH, LARGEST_WIDTH, 0, 0 };
     borrowFloatingPoint();
     leaveKernel();
@@ -444,7 +495,7 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
         };
         size_t firstByte, byteCount;
         if (!prismExecute(memory, endOfPictures(), &command, &firstByte, &byteCount) || byteCount == 0) continue;
-        if (!picture || firstByte >= start + length || firstByte + byteCount <= start) continue;
+        if (!aim || firstByte >= start + length || firstByte + byteCount <= start) continue;
         Area drawn = wholePicture();
         if (command.destinationAddress == start && command.destinationBytesPerRow == pictureBytesPerRow) {
             drawn = commonPart((Area){ command.destinationX, command.destinationY, command.destinationX + command.destinationWidth, command.destinationY + command.destinationHeight },
@@ -455,7 +506,8 @@ void runDrawList(const struct X51DrawCommand *list, uint32_t commandCount) {
         if (drawn.right > changed.right) changed.right = drawn.right;
         if (drawn.bottom > changed.bottom) changed.bottom = drawn.bottom;
     }
-    if (picture) bringToGlassTogether(changed);
+    if (isFlipping) { if (aim) settleRows(aim, pictureBytesPerRow, changed); }
+    else if (picture) bringToGlassTogether(changed);
     finishBands();
     enterKernel();
     giveBackFloatingPoint();

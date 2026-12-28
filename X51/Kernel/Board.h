@@ -60,6 +60,9 @@ uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now;
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
 void hidePicture(void);
 int pictureIsStretched(void);       // to a glass of another size
+int pictureCanFlip(void);           // whether the monitor can be sent another picture of that size in place of it, without a copy
+void flipPicture(uintptr_t address, uint32_t bytesPerRow);      // from the next frame on
+int pictureIsLeaving(void);         // the one before is still on the monitor
 void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
 void movePointer(uint32_t x, uint32_t y);
