@@ -323,6 +323,7 @@ static void paintLayer(const Style *style, const Backdrop *layer, Room outer, ui
     if (!layer->gradient) {
         const Drawing *drawing = image->drawing;
         sizeOfImage(image, 1, &own[0], &own[1]);
+        own[0] *= style->zoom; own[1] *= style->zoom;
         if (own[0] <= 0 || own[1] <= 0) return;
         if (drawing && drawing->width < 0 && drawing->height < 0 && layer->fit == FitOwnSize && layer->size[0].isAuto && layer->size[1].isAuto) { // without a size of its own it takes all the room
             double by = drawing->ratio > 0 ? fmin(room.width / own[0], room.height / own[1]) : 0;

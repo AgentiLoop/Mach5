@@ -524,6 +524,7 @@ typedef struct Style {
     int collapsesBorders;           // of a table's cells
     double spacing[2];              // between them, across and down
     const Ink *ink;                 // NULL: black, without lines
+    double zoom;                    // of all around it and its own together; lengths have it in them already
     // These are its own.
     enum Display display;
     int hasOwnLines;                // under its text

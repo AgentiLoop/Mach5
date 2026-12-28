@@ -40,7 +40,7 @@
     X(BorderBottomStyle, "border-bottom-style", borders[SideBottom], 0) X(BorderLeftStyle, "border-left-style", borders[SideLeft], 0) \
     X(BorderRadius, "border-radius", radius, 0) X(Width, "width", width, 0) X(Height, "height", height, 0) X(MinWidth, "min-width", leastWidth, 0) \
     X(MaxWidth, "max-width", mostWidth, 0) X(MinHeight, "min-height", leastHeight, 0) X(MaxHeight, "max-height", mostHeight, 0) \
-    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(OverflowX, "overflow-x", cutsAcross, 0) X(Opacity, "opacity", opacity, 0) X(Appearance, "appearance", hasOwnLook, 0) \
+    X(BoxSizing, "box-sizing", isBorderBox, 0) X(Overflow, "overflow", overflow, 0) X(OverflowY, "overflow-y", overflow, 0) X(OverflowX, "overflow-x", cutsAcross, 0) X(Opacity, "opacity", opacity, 0) X(Zoom, "zoom", zoom, 0) X(Appearance, "appearance", hasOwnLook, 0) \
     X(Fill, "fill", ink, 1) X(FillOpacity, "fill-opacity", ink, 1) X(FillRule, "fill-rule", ink, 1) X(ClipRule, "clip-rule", ink, 1) X(Stroke, "stroke", ink, 1) X(StrokeOpacity, "stroke-opacity", ink, 1) \
     X(StrokeWidth, "stroke-width", ink, 1) X(StrokeLinecap, "stroke-linecap", ink, 1) X(StrokeLinejoin, "stroke-linejoin", ink, 1) X(StrokeMiterlimit, "stroke-miterlimit", ink, 1) \
     X(StrokeDasharray, "stroke-dasharray", ink, 1) X(StrokeDashoffset, "stroke-dashoffset", ink, 1) X(TextAnchor, "text-anchor", ink, 1) \
@@ -451,22 +451,23 @@ static int choose(const char *word, const char *const *choices, int count, int u
 typedef struct { const char *place; double fontSize; int isBroken; } Sum;
 
 static const Node *containerOf(const Node *node, int isGenerated, const char *name);
+static double zoomNow = 1;          // of the element whose style is being made
 static double unitPixels(const char *unit, double fontSize) {
     static const struct { const char *name; double pixels; } absolute[] = { { "px", 1 }, { "pt", 4.0 / 3 }, { "pc", 16 }, { "in", 96 }, { "cm", 96 / 2.54 }, { "mm", 96 / 25.4 } };
-    for (int index = 0; index < 6; index++) if (strcmp(unit, absolute[index].name) == 0) return absolute[index].pixels;
+    for (int index = 0; index < 6; index++) if (strcmp(unit, absolute[index].name) == 0) return absolute[index].pixels * zoomNow;
     if (strcmp(unit, "em") == 0) return fontSize;
-    if (strcmp(unit, "rem") == 0) return sheet.rootSize;
+    if (strcmp(unit, "rem") == 0) return sheet.rootSize * zoomNow;
     if (isAmong(unit, "ex ch")) return fontSize / 2;
-    if (isAmong(unit, "vw svw lvw dvw vi")) return sheet.width / 100;
+    if (isAmong(unit, "vw svw lvw dvw vi")) return sheet.width / 100 * zoomNow;
     if (isAmong(unit, "cqw cqi cqh cqb cqmin cqmax")) {
         const Node *container = containerOf(sheet.subject, sheet.isGenerated, NULL);
         double across = container && container->roomWidth > 0 ? container->roomWidth : sheet.width, down = container && container->roomHeight > 0 ? container->roomHeight : sheet.height;
         sheet.document->hasContainers = 1;
         return (unit[2] == 'w' || unit[2] == 'i' ? across : unit[2] == 'h' || unit[2] == 'b' ? down : (unit[3] == 'i') == (across < down) ? across : down) / 100;
     }
-    if (isAmong(unit, "vh svh lvh dvh vb")) return sheet.height / 100;
-    if (strcmp(unit, "vmin") == 0) return (sheet.width < sheet.height ? sheet.width : sheet.height) / 100;
-    if (strcmp(unit, "vmax") == 0) return (sheet.width > sheet.height ? sheet.width : sheet.height) / 100;
+    if (isAmong(unit, "vh svh lvh dvh vb")) return sheet.height / 100 * zoomNow;
+    if (strcmp(unit, "vmin") == 0) return (sheet.width < sheet.height ? sheet.width : sheet.height) / 100 * zoomNow;
+    if (strcmp(unit, "vmax") == 0) return (sheet.width > sheet.height ? sheet.width : sheet.height) / 100 * zoomNow;
     return 0;
 }
 
@@ -678,7 +679,7 @@ static void setTwoSides(Length *sides, int first, int second, const char *value,
 
 static int readEdgeWidth(const char *word, double fontSize, double *width) {
     Length length;
-    if (isAmong(word, "thin medium thick")) { *width = *word == 'm' ? 3 : word[3] == 'n' ? 1 : 5; return 1; }
+    if (isAmong(word, "thin medium thick")) { *width = (*word == 'm' ? 3 : word[3] == 'n' ? 1 : 5) * zoomNow; return 1; }
     if (strcmp(word, "auto") == 0 || strcmp(word, "none") == 0 || !readLength(word, fontSize, &length)) return 0;
     *width = length.pixels;
     return 1;
@@ -695,7 +696,7 @@ static void setEdgeWord(Edge *edge, const char *word, double fontSize) {
 static void setEdges(Edge *edges, int count, const char *value, double fontSize) {
     char *words[WORD_LIMIT];
     int wordCount = splitWords(value, words, 0);
-    Edge edge = { 3, 0, 0, 0, LineSolid };
+    Edge edge = { 3 * zoomNow, 0, 0, 0, LineSolid };
     for (int word = 0; word < wordCount; word++) setEdgeWord(&edge, words[word], fontSize);
     for (int index = 0; index < count; index++) edges[index] = edge;
 }
@@ -712,7 +713,7 @@ static int readFontSize(const char *text, double around, double *size) {
     static const double sizes[] = { 9, 10, 13, 16, 18, 24, 32, 48 };
     Length length;
     int name = choose(text, names, 8, -1);
-    if (name >= 0) *size = sizes[name];
+    if (name >= 0) *size = sizes[name] * zoomNow;
     else if (isAmong(text, "smaller larger")) *size = *text == 's' ? around / 1.2 : around * 1.2;
     else if (readLength(text, around, &length) && !length.isAuto) *size = pixelsOf(length, around);
     else return 0;
@@ -1492,7 +1493,7 @@ static const Style plainStyle = {
     .leastHeight = { 0, 0, 1 }, .mostHeight = { 0, 0, 1 }, .offsets = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } },
     .borders = { { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid }, { 3, 0, 0, 0, LineSolid } }, .outline = { 3, 0, 0, 0, LineSolid }, .opacity = 1,
     .origin = { { 0, 50, 0 }, { 0, 50, 0 } }, .eye = { { 0, 50, 0 }, { 0, 50, 0 } }, .objectPlace = { { 0, 50, 0 }, { 0, 50, 0 } }, .shrink = 1, .basis = { 0, 0, 1 },
-    .stopColor = 0xFF000000, .stopOpacity = 1
+    .stopColor = 0xFF000000, .stopOpacity = 1, .zoom = 1
 };
 
 // MARK: Paint of drawings
@@ -1580,11 +1581,13 @@ static void apply(Style *style, const Style *around, enum Property property, con
     double size = style->font.size;
     Amount amount;
     uint32_t color;
-    if (property >= PropertyFill && property <= PropertyTextAnchor) { setInk(style, around, property, value); return; }
+    if (property >= PropertyFill && property <= PropertyTextAnchor) { double zoom = zoomNow; zoomNow = 1; setInk(style, around, property, value); zoomNow = zoom; return; }     // a drawing is zoomed as a whole
     if (isWord) {
         if (*value == 'r') return;
         if (*value == 'i' && value[2] == 'h' && !properties[property].isInherited) style->takesOwn = 1;
-        takeInherited(style, strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited) ? around : &plainStyle, property);
+        int isAround = strcmp(value, "inherit") == 0 || (*value == 'u' && properties[property].isInherited);
+        takeInherited(style, isAround ? around : &plainStyle, property);
+        if (!isAround && (property == PropertyFont || property == PropertyFontSize)) style->font.size *= zoomNow;
         return;
     }
     switch (property) {
@@ -2145,7 +2148,7 @@ static int conditionHolds(const Condition *asked, const Node *node, int isGenera
         Condition *condition = (Condition *)asked;
         const Node *container = containerOf(node, isGenerated, condition->name);
         if (!container) return 0;
-        double width = container->roomWidth > 0 ? container->roomWidth : sheet.width, height = container->roomHeight > 0 ? container->roomHeight : sheet.height;
+        double width = container->roomWidth > 0 ? container->roomWidth / container->style->zoom : sheet.width, height = container->roomHeight > 0 ? container->roomHeight / container->style->zoom : sheet.height;
         if (condition->node != container || condition->width != width || condition->height != height) {
             double windowWidth = sheet.width, windowHeight = sheet.height;
             sheet.width = width; sheet.height = height;
@@ -2308,8 +2311,37 @@ static void applyFound(Style *style, const Style *around, const Declaration *dec
     freeBuffer(&filled);
 }
 
+// What is in an element with a zoom gets larger lengths from around it.
+static void zoomInherited(Style *style, double by) {
+    style->zoom *= by;
+    style->font.size = fmin(style->font.size * by, 400);
+    style->lineHeight.pixels *= by; style->textIndent.pixels *= by;
+    style->letterSpacing *= by; style->wordSpacing *= by;
+    style->spacing[0] *= by; style->spacing[1] *= by;
+    style->ruling.thickness *= by; style->ruling.offset *= by;
+}
+
+static double ownZoom(const Customs *customs) { // by the rules that were found
+    double zoom = 1;
+    for (int index = 0; index < foundCount; index++) {
+        const Declaration *declaration = found[index].declaration;
+        Buffer filled = { 0 };
+        if (declaration->property != PropertyZoom) continue;
+        if (!declaration->hasVariables || fillVariables(declaration->value, customs, &filled, 0)) {
+            char *end;
+            const char *value = declaration->hasVariables ? filled.length ? filled.bytes : "" : declaration->value;
+            double number = strtod(value, &end);
+            if (end == value) number = 1; else if (*end == '%') number /= 100;
+            zoom = number > 0 ? fmin(number, 1000) : 1;
+        }
+        freeBuffer(&filled);
+    }
+    return zoom;
+}
+
 // The style that follows from the rules that were found.
 static Style *makeStyle(const Style *around) {
+    Style zoomed;
     Style *style = take(sizeof *style);
     memcpy(style, around, offsetof(Style, display));    // what it gets from around it is first in a style
     memcpy((char *)style + offsetof(Style, display), (const char *)&plainStyle + offsetof(Style, display), sizeof *style - offsetof(Style, display));
@@ -2334,11 +2366,22 @@ static Style *makeStyle(const Style *around) {
         }
         style->customs = customs;
     }
+    double zoom = ownZoom(style->customs);
+    if (zoom != 1) {
+        zoomed = *around;
+        zoomInherited(&zoomed, zoom);
+        zoomInherited(style, zoom);
+        around = &zoomed;
+    }
+    zoomNow = style->zoom;
+    for (int side = 0; side < 4; side++) style->borders[side].width *= zoomNow;
+    style->outline.width *= zoomNow;
     for (int isRest = 0; isRest < 2; isRest++) for (int index = 0; index < foundCount; index++) {
         const Declaration *declaration = found[index].declaration;
         int isFont = declaration->property >= PropertyFont && declaration->property <= PropertyFontFamily;
-        if (declaration->property != PropertyCustom && isFont != isRest) applyFound(style, around, declaration);
+        if (declaration->property != PropertyCustom && declaration->property != PropertyZoom && isFont != isRest) applyFound(style, around, declaration);
     }
+    zoomNow = 1;
     if (style->display == DisplayInlineBlock || style->floating || style->position == PositionAbsolute || style->position == PositionFixed) { if (!style->hasOwnLines) style->decoration = 0; }
     if (style->hasOwnLines && style->decoration && !style->ruling.hasColor) { style->ruling.hasColor = 1; style->ruling.color = style->color; }
     if (style->ownMoves[0] || style->ownMoves[1] || style->ownMoves[2] || style->ownMoves[3]) joinMoves(style);
@@ -2412,7 +2455,18 @@ static void generate(Node *node, int which) {
     made->first->text = text;
 }
 
+// What is in a drawing has the drawing's own lengths, which is zoomed as a whole when it is drawn.
+static const Style *aroundInDrawing(const Node *node, const Style *around, Style *plain) {
+    if (!node->isSvg || !node->parent || !node->parent->isSvg || around->zoom == 1) return around;
+    *plain = *around;
+    zoomInherited(plain, 1 / around->zoom);
+    return plain;
+}
+
 static void styleElement(Node *node, const Style *around) {
+    Style plain;
+    const Style *shared = around;
+    around = aroundInDrawing(node, around, &plain);
     const char *own = attributeOf(node, "style");
     foundGenerated = 0;
     sheet.subject = node;
@@ -2423,13 +2477,13 @@ static void styleElement(Node *node, const Style *around) {
     if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
     if (sheet.document->isOld && strcmp(node->name, "table") == 0) { // its text starts anew
         Style anew = *around;
-        anew.font = (FontChoice){ 16, 400, 0, around->font.family, 0 };
+        anew.font = (FontChoice){ 16 * around->zoom, 400, 0, around->font.family, 0 };
         anew.lineHeight = (Length){ 0, 0, 1 };
         anew.textAlign = AlignStart;
         anew.whiteSpace = SpaceNormal;
         node->style = makeStyle(&anew);
-    } else node->style = foundCount == count ? sharedStyle(around) : makeStyle(around);
-    if (!node->parent) sheet.rootSize = node->style->font.size;
+    } else node->style = foundCount == count && around == shared ? sharedStyle(around) : makeStyle(around);
+    if (!node->parent) sheet.rootSize = node->style->font.size / node->style->zoom;
     for (int which = 0; which < 2; which++) {
         if (node->generated[which]) node->generated[which]->style = NULL;
         if (foundGenerated & 1 << which && node->style->display != DisplayNone) generate(node, which);
@@ -2446,6 +2500,7 @@ int readFrames(Document *document, Node *node, const char *name, const Style *st
     int count = 0;
     sheet.pool = pool;
     sheet.subject = node;
+    zoomNow = style->zoom;
     for (const Frame *frame = all ? all->first : NULL; frame && count < limit; frame = frame->next) {
         MotionFrame *one = &frames[count++];
         Style *own = take(sizeof *own);
@@ -2461,6 +2516,7 @@ int readFrames(Document *document, Node *node, const char *name, const Style *st
         }
         if (one->groups & GroupTurn) joinMoves(own);
     }
+    zoomNow = 1;
     sheet.pool = before;
     return count;
 }
@@ -2761,7 +2817,7 @@ Style *styleUnder(Node *node, const Style *around, Pool *pool) {
     findAllRules(node, 0);
     addHints(node);
     if (own) addFound(readDeclarations(own, own + strlen(own)), 0x8000000, 0);
-    Style *style = makeStyle(around);
+    Style plain, *style = makeStyle(aroundInDrawing(node, around, &plain));
     sheet.pool = before;
     return style;
 }
@@ -2832,9 +2888,10 @@ int answersQuery(const Node *node, const Query *query, const Node *scope) {
 void freeQuery(Query *query) { if (query) emptyPool(&query->pool); free(query); }
 
 // What scripts can ask about a style. The width and height are for the layout to say.
+static double describedZoom = 1;
 static void addLength(Buffer *text, Length length) {
     char written[64] = "auto";
-    if (!length.isAuto) snprintf(written, sizeof written, length.percent != 0 ? "%g%%" : "%gpx", length.percent != 0 ? length.percent : length.pixels);
+    if (!length.isAuto) snprintf(written, sizeof written, length.percent != 0 ? "%g%%" : "%gpx", length.percent != 0 ? length.percent : length.pixels / describedZoom);
     addToBuffer(text, written, strlen(written));
 }
 static void addColor(Buffer *text, uint32_t color) {
@@ -2852,6 +2909,7 @@ int describeStyle(const Node *node, const char *property, Buffer *text) {
     const Style *style = node->style;
     const char *word = NULL;
     char written[64];
+    describedZoom = style->zoom;
     if (property[0] == '-' && property[1] == '-') {
         Buffer filled = { 0 };
         const char *known = customValue(style->customs, nameIn(sheet.document, property, strlen(property)));

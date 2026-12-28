@@ -1756,6 +1756,23 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
     }
 
+    /// `zoom` makes an element larger with all that is in it, and scripts still hear its own sizes. The numbers are WebKit's.
+    /// The menus of mk64js.gokart.games were as large as a stamp without it.
+    func testZoomMakesAllInAnElementLarger() throws {
+        let text = """
+            <!doctype html><title>Zoom</title><style>body{margin:0}#s{position:absolute;left:0;top:0;width:320px;height:240px;zoom:2}#s img{position:absolute;left:20px;top:10px;width:64px;height:32px;display:block}#a{zoom:1.5;font-size:20px;line-height:30px;width:10em;border:solid red;padding:1rem}#b{zoom:200%;font-size:.5em;width:50%}</style>
+            <div id=a><div id=b>x</div><canvas id=c width=40 height=20></canvas><svg id=v width=30 height=20><rect width=15 height=20 /></svg></div><div id=s><img id=i></div><script>
+            const say = name => { const one = document.getElementById(name), box = one.getBoundingClientRect(), style = getComputedStyle(one); console.log([name, box.x, box.y, box.width, box.height, one.offsetWidth, style.fontSize, style.width, style.borderTopWidth, style.paddingTop, "end"].join(" ")); };
+            for (const name of "abcvsi") say(name); document.getElementById("s").style.zoom = 2.5; say("i");
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 40)
+        for line in ["a 0 0 357 192 238 20px 200px 3px 16px end", "b 28.5 28.5 150 90 50 10px 50px 0px 0px end", "c 28.5 121 60 30 40 20px 40px 0px 0px end", "v 88.5 121 45 30  20px 30px 0px 0px end", "s 0 0 640 480 320 16px 320px 0px 0px end", "i 40 20 128 64 64 16px 64px 0px 0px end", "i 50 25 160 80 64 16px 64px 0px 0px end"] {
+            XCTAssertTrue(shown.contains(line), "no \(line) in \(shown)")
+        }
+    }
+
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
     func testAnswersAreKeptAsLongAsServersAllow() throws {
         var asked: [String] = []

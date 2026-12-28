@@ -825,11 +825,12 @@ ASK(byIdentity) {
 ASK(currentScript) { return objectFor(scriptsOf(context), scriptsOf(context)->running); }
 
 // Where an element is, with its borders: x, y, width, height; the width and height inside the
-// borders; how far it can be scrolled; whether it is seen; the width and height of its contents.
+// borders; how far it can be scrolled; whether it is seen; the width and height of its contents; x, y, width
+// and height as it is seen; its zoom, which only the places and what is seen have in them.
 ASK(boxOf) {
     Scripts *scripts = scriptsOf(context);
     Node *node = neededNode(context, values[0]);
-    double numbers[14] = { 0 }, width, height, scroll;
+    double numbers[15] = { [14] = 1 }, width, height, scroll;
     int scale;
     if (!node) return JS_EXCEPTION;
     if (node != scripts->top && isInDocument(scripts->document, node)) {
@@ -855,11 +856,13 @@ ASK(boxOf) {
             numbers[7] = 1;
             numbers[8] = place->width - edges[SideLeft] - edges[SideRight] - pads[SideLeft] - pads[SideRight];
             numbers[9] = place->height - edges[SideTop] - edges[SideBottom] - pads[SideTop] - pads[SideBottom];
+            for (int index = 2; index < 10; index++) if (index != 7) numbers[index] /= style->zoom;
+            numbers[14] = style->zoom;
         }
     }
-    JSValue list[14];
-    for (int index = 0; index < 14; index++) list[index] = JS_NewNumber(context, numbers[index]);
-    return JS_NewArrayFrom(context, 14, list);
+    JSValue list[15];
+    for (int index = 0; index < 15; index++) list[index] = JS_NewNumber(context, numbers[index]);
+    return JS_NewArrayFrom(context, 15, list);
 }
 ASK(pageHeight) { const Page *page = laidOutPage(scriptsOf(context)); return JS_NewFloat64(context, page ? ceil(page->height) : 0); }
 ASK(view) {
@@ -874,10 +877,11 @@ ASK(scrolled) {
     Node *node = neededNode(context, values[0]);
     double place;
     if (!node) return JS_EXCEPTION;
-    if (count < 2) return JS_NewFloat64(context, node->scrolled);
+    double zoom = node->style ? node->style->zoom : 1;
+    if (count < 2) return JS_NewFloat64(context, node->scrolled / zoom);
     if (JS_ToFloat64(context, &place, values[1]) < 0) return JS_EXCEPTION;
     laidOutPage(scriptsOf(context));
-    if (!(place > 0)) place = 0;
+    place = place > 0 ? place * zoom : 0;
     if (place > node->scrollRange) place = node->scrollRange;
     if (place != node->scrolled) { node->scrolled = place; scriptsOf(context)->document->wantsLayout = 1; }
     return JS_UNDEFINED;
