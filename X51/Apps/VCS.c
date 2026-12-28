@@ -39,6 +39,16 @@ static MenuItem *videoItems[3];
 static uint8_t previousPicture[4][VCSWidth * VCSHeight];
 static unsigned pictureSlot, pictureCount;
 static uint32_t presentedPicture[VCSWidth * VCSHeight];
+static const char *launcherPath;
+
+static void saveLauncher(void) {
+    FILE *file = fopen(launcherPath, "a");
+    if (!file) { showNotice("VCS", "Cannot save the game's launcher configuration."); return; }
+    fprintf(file, "\nfullscreen=%s\nvideo=%s\n", startItem->isChecked ? "yes" : "no",
+        videoMode == OriginalFrames ? "original" : videoMode == BlendedFrames ? "blend" : "persist");
+    int failed = ferror(file);
+    if (fclose(file) || failed) showNotice("VCS", "Cannot save the game's launcher configuration.");
+}
 
 static uint64_t now(void) {
     struct X51Clock clock; x51ReadUptime(&clock);
@@ -184,7 +194,7 @@ static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); el
 static void fillScreen(Window *shown) { enterScreen(); }
 static void switchStart(MenuItem *item) {
     startItem->isChecked = !startItem->isChecked;
-    saveSetting("VCS", "Full Screen", startItem->isChecked ? "yes" : "no");
+    if (launcherPath) saveLauncher(); else saveSetting("VCS", "Full Screen", startItem->isChecked ? "yes" : "no");
     showItems();
 }
 
@@ -221,7 +231,7 @@ static void presentPicture(void) {
 static void switchVideo(MenuItem *item) {
     for (int mode = 0; mode < 3; mode++) if (item == videoItems[mode]) videoMode = mode;
     for (int mode = 0; mode < 3; mode++) videoItems[mode]->isChecked = mode == videoMode;
-    saveSetting("VCS", "Video Mode", videoMode == OriginalFrames ? "original" : videoMode == BlendedFrames ? "blend" : "persist");
+    if (launcherPath) saveLauncher(); else saveSetting("VCS", "Video Mode", videoMode == OriginalFrames ? "original" : videoMode == BlendedFrames ? "blend" : "persist");
     clearPresentation();
     if (isLoaded) presentPicture();
     redrawMenu(item->menu); redrawWindow(window);
@@ -537,6 +547,7 @@ int main(int count, char **arguments) {
         configureOnly = !strcmp(arguments[1], "--configure");
         if (!launcherOptions(arguments[2], configuredROM, sizeof configuredROM, &configuredScreen, &configuredVideo)) return 2;
         wanted = configuredROM;
+        launcherPath = arguments[2];
     }
 
     if (count > 1 && strcmp(arguments[1], "-c") == 0) {
