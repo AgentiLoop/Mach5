@@ -927,10 +927,15 @@ invalid:
 
 int main(int count, char **arguments) {
     findGames();
-    if (count == 2 && !strcmp(arguments[1], "--list-games")) {
+    if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
+        int withBoard = !strcmp(arguments[1], "--list-launcher-games");
         for (int number = 0; number < shownCount; number++) {
             Game *one = shownGames[number];
-            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->name, one->title);
+            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) {
+                printf("%s\t%s", one->name, one->title);
+                if (withBoard) printf("\t%s", one->kind->name);
+                putchar('\n');
+            }
         }
         return 0;
     }
