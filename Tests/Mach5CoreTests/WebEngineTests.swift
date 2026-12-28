@@ -637,6 +637,69 @@ final class WebEngineTests: DesktopTestCase {
     }
 
     /// Whatever a page consists of, it is laid out and drawn, and soon.
+    /// Lines and widths that are kept from one layout to the next: after any change everything is where a layout of all of it anew has it, to the last bit.
+    func testWhatIsKeptOfALayoutIsRight() throws {
+        struct Dice: RandomNumberGenerator { var state: UInt64; mutating func next() -> UInt64 { state = state &* 6364136223846793005 &+ 1442695040888963407; return (state >> 32) | (state << 32) } }
+        let looks = ["", "padding:3px", "margin:0 auto;width:133px", "float:left;width:70px", "float:right", "clear:both", "display:flex", "display:flex;flex-direction:column", "display:grid;grid-template-columns:1fr 2fr", "display:inline-block", "display:none", "display:contents", "position:relative;left:10%", "position:absolute;right:3px", "position:fixed;top:0", "position:sticky;top:0", "overflow:hidden;height:30px", "overflow:auto;height:44px", "height:50%", "width:40%", "text-align:center", "text-indent:10%", "direction:rtl", "white-space:pre-wrap", "text-transform:uppercase", "text-wrap:balance", "overflow-wrap:anywhere", "font-size:1.37em", "line-height:0", "vertical-align:super", "border:1px solid", "transform:rotate(8deg)", "container-type:inline-size", "opacity:.5", "z-index:-1;position:relative"]
+        let words = ["river", "the", "of", "a", "long-winded", "settlement", "AVATAR", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{8BE5}\u{57DF}\u{540D}", "\u{1F600}", "3.5", "Donaudampfschifffahrtsgesellschaft"]
+        // Every state of a page while it is changed, and how many blocks had the lines of the state before.
+        func states(_ seed: UInt64, isAnew: Bool) -> (states: [[Double]], kept: Int) {
+            var dice = Dice(state: seed &* 977), kept = 0
+            func text(_ count: Int) -> String { (0..<count).map { _ in words.randomElement(using: &dice)! }.joined(separator: " ") }
+            func block(_ depth: Int) -> String {
+                let tag = ["div", "p", "span", "b", "li", "section", "button", "blockquote"].randomElement(using: &dice)!, look = Int.random(in: 0..<3, using: &dice) == 0 ? looks.randomElement(using: &dice)! : ""
+                let inside = (0..<3).map { _ in depth > 0 && Bool.random(using: &dice) ? block(depth - 1) : text(9) }.joined(separator: " ")
+                return Int.random(in: 0..<8, using: &dice) == 0 ? "<table><tr><td>\(inside)<td>\(text(3))</table>" : "<\(tag) style='\(look)'>\(inside)</\(tag)>"
+            }
+            let sheet = "body{font-family:Helvetica}.a{padding:0 1.3em}.b b{letter-spacing:1px}.c+*{margin:10%}.d>*{float:left}li:first-child{color:red}@container (min-width:300px){.a{font-size:21px}}"
+            let page = LaidOut("<!DOCTYPE html><style>\(sheet)</style>" + (0..<6).map { _ in "<p>\(text(30)) <b>\(text(2))</b> \(text(9))</p>\(block(2))" }.joined()), document = page.document
+            var states: [[Double]] = [], width = 600.0, loose: [UnsafeMutablePointer<Node>] = []
+            for _ in 0..<12 {
+                var nodes: [UnsafeMutablePointer<Node>] = [], node: UnsafeMutablePointer<Node>? = document.pointee.body
+                while let one = node { nodes.append(one); node = nodeAfter(one, document.pointee.body) }
+                let elements = nodes.filter { $0.pointee.kind == NodeElement }, element = elements.randomElement(using: &dice)!
+                switch Int.random(in: 0..<8, using: &dice) {
+                case 0, 1, 2: if let one = nodes.filter({ $0.pointee.kind == NodeText }).randomElement(using: &dice) { let new = text(Int.random(in: 0..<12, using: &dice)); changeText(document, one, new, new.utf8.count) }
+                case 3: changeAttribute(document, element, "style", looks.randomElement(using: &dice)!)
+                case 4: changeAttribute(document, element, "class", ["a", "b", "c", "d"].randomElement(using: &dice)!)
+                case 5: if element != document.pointee.body { removeNode(document, element); loose.append(element) }
+                case 6: insertNode(document, element, loose.popLast() ?? makeText(document, text(4)), element.pointee.first)
+                default: width = Double.random(in: 300...600, using: &dice).rounded()
+                }
+                var lines: [UnsafeMutablePointer<Node>: OpaquePointer] = [:]
+                for one in nodes { lines[one] = one.pointee.lines }
+                let round = document.pointee.linesRound
+                if isAnew { document.pointee.laidRound += 1 }
+                _ = updateStyles(document, width, 600)
+                layOutDocument(document, width, 600, &page.page)
+                if document.pointee.linesRound == round { kept += lines.filter { $0.key.pointee.lines == $0.value }.count }     // in another round others can be in the same place
+                var numbers: [UnsafeMutablePointer<Node>: Double] = [:], state = [Double(page.page.count), page.page.width, page.page.height, Double(page.page.veilCount)]
+                node = document.pointee.root
+                while let one = node { numbers[one] = Double(numbers.count); state += [one.pointee.top, one.pointee.scrollRange, Double(one.pointee.layer)]; node = nodeAfter(one, document.pointee.root) }
+                for item in page.items {
+                    state += [Double(item.kind.rawValue), item.x, item.y, item.width, item.height, item.lead, numbers[item.node] ?? -1, item.style.pointee.font.size]
+                    state += [item.length, item.span, item.isCutLeft, item.isCutRight, item.isFixed, item.isMarker, item.number, item.laid].map(Double.init)
+                    if item.text != nil { state.append(Double(page.text(item).utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFFFFFF })) }
+                    if let clip = item.clip?.pointee { state += [clip.left, clip.top, clip.right, clip.bottom] }
+                    if let stick = item.stick?.pointee { state += [stick.top, stick.y, stick.room] }
+                    if let turned = item.turned?.pointee { state += [turned.forth.v.0, turned.forth.v.2, turned.forth.v.5] }
+                }
+                states.append(state)
+            }
+            return (states, kept)
+        }
+        withFonts {
+            var kept = 0
+            for seed in 1...150 as ClosedRange<UInt64> {
+                let part = states(seed, isAnew: false), all = states(seed, isAnew: true)
+                for (index, state) in part.states.enumerated() where state != all.states[index] { XCTFail("seed \(seed), change \(index): number \(zip(state, all.states[index]).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? -1) of \(state.count) is another"); return }
+                kept += part.kept
+                XCTAssertEqual(all.kept, 0)
+            }
+            XCTAssertGreaterThan(kept, 1000)
+        }
+    }
+
     func testDamagedPages() {
         var random = SystemRandomNumberGenerator()
         let pieces = ["<p>", "</p>", "<div style='", "'>", "<b>", "</b>", "<table><tr><td>", "</table>", "<td rowspan=3 colspan=2>", "float:left;", "float:right;", "clear:both;", "display:flex;", "display:grid;", "flex-direction:column;", "position:absolute;", "position:relative;", "overflow:hidden;height:20px;", "height:100%;", "bottom:0;", "grid-template-columns:repeat(auto-fit,minmax(50px,1fr));", "z-index:-1;", "<li>", "<ul>", "</ul>", "<style>", "</style>", "{", "}", "(", "calc(1px + ", "var(--a)", "--a:var(--a);", "display:inline-block;", "width:1e9px;",
@@ -1712,6 +1775,21 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertTrue(shown.contains("GOT \(4 * part.count)"), shown)
         }
         XCTAssertEqual(lock.withLock { asked }, ["/", "/a", "/b", "/c", "/d", "/"])
+    }
+
+    /// When there is too much on the shelf the oldest go, and only as many as have to.
+    func testTheOldestLeaveAFullShelf() throws {
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            if head.hasPrefix("GET / ") { send(page("<p id=x>x<script>(async () => { await (await fetch('new')).text(); document.getElementById('x').textContent = 'GOT IT'; })()</script>")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        let filled = try outputInTime(of: "mkdir -p \(shelf); seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; sleep 2; touch \(shelf)/.0000000000000229; ls -a \(shelf) | grep -c 0000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 60).contains("GOT IT"))
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer), count = left.components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left.contains(".0000000000000229"), left)
+        XCTAssertTrue(count > 60 && count < 129, "\(count) are left")
     }
 
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;

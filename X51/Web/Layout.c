@@ -150,6 +150,11 @@ static double belowFloat(const Flow *flow, double y) {
     return next;
 }
 
+static int isBesideFloats(const Flow *flow) { // or above some
+    for (int index = 0; index < flow->floats.count; index++) if (flow->floats.list[index].bottom > placeOf(flow)) return 1;
+    return 0;
+}
+
 static double belowFloats(const Flow *flow, unsigned sides) {
     double bottom = -ENDLESS;
     for (int index = 0; index < flow->floats.count; index++) {
@@ -292,6 +297,19 @@ static void turnLine(const Line *line, int isTurned) {
     free(units);
 }
 
+static void keepLine(const Line *line, double above, double below) {
+    if (above + below < 0) layout.doubts++;     // the next one is higher, where a float can be
+    for (int index = line->start; index < layout.count; index++) {
+        const Item *item = &layout.items[index];
+        layout.words = growList(layout.words, layout.wordCount, sizeof *layout.words);
+        layout.words[layout.wordCount++] = (LaidWord){ item->node, item->text, item->x, item->width, item->lead, item->length, (uint8_t)item->kind, (uint8_t)item->isCutLeft, (uint8_t)item->isCutRight };
+    }
+    layout.lines = growList(layout.lines, layout.lineCount, sizeof *layout.lines);
+    layout.lines[layout.lineCount++] = (LaidLine){ layout.count - line->start, line->used, above, below };
+}
+
+static void placeLine(Container *container, double above, double below);
+
 // Gives the line its height, even an empty one, and everything in it its place.
 static void finishLine(Container *container) {
     Line *line = &container->line;
@@ -323,10 +341,15 @@ static void finishLine(Container *container) {
     }
     if (fromTop > above + below) below = fromTop - above;
     if (fromBottom > above + below) above = fromBottom - below;
+    if (!layout.isMeasuring) { turnLine(line, container->style->isRightToLeft); keepLine(line, above, below); }
+    placeLine(container, above, below);
+}
+
+static void placeLine(Container *container, double above, double below) {
+    const Line *line = &container->line;
     double room = line->room - line->used, left = container->x + line->left, baseline = container->flow->y + above;
     int isTurned = container->style->isRightToLeft;
     enum TextAlign align = container->style->textAlign == AlignStart ? isTurned ? AlignRight : AlignLeft : container->style->textAlign;
-    if (!layout.isMeasuring) turnLine(line, isTurned);
     if (room > 0 && container->width < ENDLESS / 2) left += align == AlignCenter ? room / 2 : align == AlignRight ? room : 0;
     double needed = line->used + (container->width >= ENDLESS / 2 ? container->width - line->room : 0);
     if (needed > container->needed) container->needed = needed;
@@ -476,6 +499,7 @@ static void addWord(Container *container, Node *node, const char *text, int leng
 
 static const char *inCase(const char *text, enum TextCase textCase) {
     size_t length = strlen(text);
+    if (!layout.isMeasuring) layout.doubts++;       // the text is gone after this layout
     char *changed = copyToPool(&layout.document->layoutPool, text, length);
     for (size_t index = 0; index < length; index++) {
         unsigned char character = (unsigned char)text[index];
@@ -583,11 +607,13 @@ static const Given nothingGiven = { -1, -1, 0 };
 int isPictured(Node *node) {
     if (node->kind != NodeElement) return 0;
     const Image *image = imageOf(layout.document, node);
+    if (image || strcmp(node->name, "img") == 0) layout.doubts++;       // it can come, or be another
     return image && image->state != ImageFailed;
 }
 
 // A height with borders; negative: not known.
 static double heightFrom(Length length, double around, double inside) {
+    if (length.percent != 0) layout.doubts++;
     return length.isAuto || (length.percent != 0 && around < 0) ? -1 : pixelsOf(length, around) + inside;
 }
 
@@ -652,7 +678,12 @@ static void addInline(Container *container, Node *node) {
 
 // Everything in it is broken wherever it can be, and then nowhere.
 static void measure(Node *node) {
-    if (node->measured == IsMeasured) return;
+    if (node->measured == IsMeasured || node->keepsWidths) {
+        if (!node->keepsWidths) layout.doubts++;
+        node->measured = IsMeasured;
+        return;
+    }
+    unsigned doubts = layout.doubts;
     int count = layout.count;
     double widths[2];
     const char *marker = layout.marker.text;
@@ -680,6 +711,7 @@ static void measure(Node *node) {
     layout.isMost = wasMost;
     layout.marker.text = marker;
     node->measured = IsMeasured;
+    node->keepsWidths = layout.doubts == doubts;
     node->least = widths[0];
     node->most = widths[1] > widths[0] ? widths[1] : widths[0];
     if (node->style->isContainer) node->least = node->most = marginsOf(node->style, SideLeft, SideRight, 0) + edgesOf(node->style, SideLeft, SideRight, 0);    // what is in it goes by it, not the other way round
@@ -742,6 +774,7 @@ double layOutAlone(Node *node, double x, double y, double available, Given given
 
 static void addAtom(Container *container, Node *node) {
     double outer = fittingWidth(node, container->width), margins = marginsOf(node->style, SideLeft, SideRight, container->width), height = 0;
+    if (!layout.isMeasuring) layout.doubts++;
     takeSpace(container, node->parent->style, 1);
     // It is laid out by itself and then moved to its place in the line.
     int atom = layout.count;
@@ -764,6 +797,7 @@ static void addFloat(Container *container, Node *node) {
     Line *line = &container->line;
     double outer = fittingWidth(node, container->width), margins = marginsOf(node->style, SideLeft, SideRight, container->width), height = 20, left, right;
     int aside = layout.count, isRight = node->style->floating == FloatRight;
+    if (!layout.isMeasuring) layout.doubts++;
     addItem(ItemAside, node);
     if (!layout.isMeasuring) height = layOutAlone(node, 0, 0, container->width, (Given){ outer - margins, -1, 1 });
     layout.items[aside].span = layout.count - aside - 1;
@@ -797,6 +831,7 @@ void addPlaceholder(Node *node, double x, double y) {
     item->y = y;
     item->isPending = 1;
     layout.pendingCount++;
+    layout.doubts++;
 }
 
 static void layOutChildren(Container *container, Node *parent) {
@@ -915,10 +950,49 @@ static void placePending(int first, double x, double y, double width, double hei
     }
 }
 
+// Puts the lines a block had the last time where they belong now.
+static void placeLines(Container *container, const LaidLines *laid) {
+    const LaidWord *word = laid->words;
+    for (int number = 0; number < laid->count; number++) {
+        const LaidLine *one = &laid->lines[number];
+        settle(container->flow);
+        container->line.start = layout.count;
+        container->line.used = one->used;
+        for (int index = 0; index < one->count; index++, word++) {
+            Item *item = addItem((enum ItemKind)word->kind, word->node);
+            item->text = word->text;
+            item->length = word->length;
+            item->x = word->x;
+            item->width = word->width;
+            item->lead = word->lead;
+            item->isCutLeft = word->isCutLeft;
+            item->isCutRight = word->isCutRight;
+        }
+        placeLine(container, one->above, one->below);
+    }
+    container->line.hasContent = 0;
+}
+
 static void fillLines(Container *container, Node *node) {
+    const double indent = container->indent;
+    const int firstLine = layout.lineCount, firstWord = layout.wordCount;
+    const unsigned doubts = layout.doubts;
     startLine(container);
+    const double room = container->line.room;
+    int canKeep = !layout.isMeasuring && !isBesideFloats(container->flow) && !container->style->isBalanced && node->laidStyle == node->style;
+    if (canKeep && node->lines && node->lines->width == container->width && node->lines->room == room && node->lines->indent == indent) { placeLines(container, node->lines); return; }
     layOutChildren(container, node);
     if (container->line.hasContent) finishLine(container); else dropLine(container);
+    if (canKeep && layout.doubts == doubts && layout.lineCount > firstLine) {
+        Pool *pool = &layout.document->linesPool;
+        LaidLines *laid = node->lines = takeFromPool(pool, sizeof *laid);
+        size_t lineBytes = (size_t)(layout.lineCount - firstLine) * sizeof *laid->lines, wordBytes = (size_t)(layout.wordCount - firstWord) * sizeof *laid->words;
+        *laid = (LaidLines){ container->width, room, indent, layout.lineCount - firstLine, takeFromPool(pool, lineBytes), takeFromPool(pool, wordBytes) };
+        memcpy(laid->lines, layout.lines + firstLine, lineBytes);
+        if (wordBytes) memcpy(laid->words, layout.words + firstWord, wordBytes);
+    }
+    layout.lineCount = firstLine;
+    layout.wordCount = firstWord;
 }
 
 static int linesFrom(int first) {
@@ -937,6 +1011,8 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
     const Given given = layout.given;
     layout.given = nothingGiven;
     int isPicture = isPictured(node);
+    // A block in lines ends them; and what is in a field, or how far something is scrolled, is not to be seen from its nodes.
+    if (!layout.isMeasuring || node->control || style->overflow == OVERFLOW_SCROLLED) layout.doubts++;
     double pictureWidth = 0, pictureHeight = 0;
     if (isPicture && layout.isMeasuring) { double least, most; widthsOf(node, -1, &least, &most); return available >= ENDLESS / 2 ? most : least; }
     double room = layout.isMeasuring ? 0 : available;       // for what is in percent
@@ -1385,7 +1461,20 @@ static void findSticks(void) {
     }
 }
 
+// Nothing is kept of a block when anything in it is another, or the style of what it is in.
+static void noteOther(Node *node) { for (; node && !node->isOther; node = node->parent) { node->isOther = 1; node->keepsWidths = 0; node->lines = NULL; } }
+
+static void compareLaid(const Document *document, Node *node) { // after what it is in
+    node->isOther = 0;
+    node->isRestyled = node->laidStyle != node->style || node->laidRound != document->laidRound;
+    if (node->isRestyled || node->laidText != node->text || node->laidParent != node->parent || node->laidFirst != node->first || (node->parent && node->parent->isRestyled)) noteOther(node);
+    if (node->laidNext != node->next) noteOther(node->parent);
+    node->laidStyle = node->style; node->laidText = node->text; node->laidParent = node->parent; node->laidFirst = node->first; node->laidNext = node->next;
+    node->laidRound = document->laidRound;
+}
+
 static void forget(Node *node) {
+    compareLaid(layout.document, node);
     node->stick = NULL;
     node->turned = NULL;
     node->shifted[0] = node->shifted[1] = 0;
@@ -1410,6 +1499,12 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     layout.width = width;
     layout.height = height;
     layout.given = nothingGiven;
+    if (document->laidWith.address != document->address || document->laidWith.fonts != fontsInUse() || document->laidWith.hasScripts != pagesHaveScripts || document->linesPool.pieceCount > document->linePieces * 2 + 16) document->laidRound++;
+    document->laidWith.address = document->address; document->laidWith.fonts = fontsInUse(); document->laidWith.hasScripts = pagesHaveScripts;
+    const int isAll = document->linesRound != document->laidRound;
+    if (isAll) emptyPool(&document->linesPool);
+    document->linesRound = document->laidRound;
+    doubtMoving(document);
     for (Node *node = document->root; node; node = nodeAfter(node, document->root)) {
         forget(node);
         for (int which = 0; which < 2; which++) if (node->generated[which]) { forget(node->generated[which]); forget(node->generated[which]->first); }
@@ -1428,6 +1523,9 @@ void layOutDocument(Document *document, double width, double height, Page *resul
     for (int index = 0; index < backdrop.count; index++) backdrop.list[index].image = backdrop.list[index].picture ? imageAt(document, backdrop.list[index].base, backdrop.list[index].picture) : NULL;
     settle(&flow);
     free(flow.floats.list);
+    free(layout.lines);
+    free(layout.words);
+    if (isAll) document->linePieces = document->linesPool.pieceCount;
     findTops();
     if (pagesHaveScripts) findPlaces();
     findTurns();
