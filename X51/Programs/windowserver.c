@@ -2222,6 +2222,7 @@ int main(void) {
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
         for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
         // No more often than the glass is refreshed; but if that has happened while this was drawn, the next picture is due already.
-        if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
+        if (hasNewPicture && otherGlass.memory) x51ControlDisplay(X51DisplayAwaitFlip, 0);      // the monitor itself says when
+        else if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
     }
 }
