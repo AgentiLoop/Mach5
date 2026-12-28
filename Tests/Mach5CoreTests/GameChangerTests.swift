@@ -195,6 +195,101 @@ final class GameChangerTests: DesktopTestCase {
             try press(0x14, computer)
         }
     }
+    func testPacManGamesStayInsideTheirSection() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("pacman-section-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let games = [
+            ("puckman", "Puck Man"),
+            ("pacmanmr", "Pac-Man (Model Racing bootleg)"),
+            ("pacmanso", "Pac-Man (SegaSA / Sonic)"),
+            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)"),
+            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)"),
+            ("pacmanfm", "Pac Man (FAMARE S.A. bootleg of Puck Man)"),
+            ("puckmana", "Puck Man (Japan set 2)")
+        ]
+        // Replace the emulator only on this test's disposable disk: no protected game material is needed.
+        let catalog = (games + [("theglobme", "The Glob (Pac-Man hardware, Magic Electronics)"), ("lamp", "Lamp")])
+            .map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
+        let emulator = """
+        #!/System/Programs/sh
+        if [ "$1" = "--list-games" ]; then
+            cat /Temporary/pacman-games
+        else
+            echo "$1" > /Temporary/pacman-action
+            cat "$2" >> /Temporary/pacman-action
+        fi
+        """
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
+        let apps = fixture.appendingPathComponent("Apps"), temporary = fixture.appendingPathComponent("Temporary")
+        for directory in [apps, temporary] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        try Data((catalog + "\n").utf8).write(to: temporary.appendingPathComponent("pacman-games"))
+        try Data((emulator + "\n").utf8).write(to: apps.appendingPathComponent("Arcade"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: apps.appendingPathComponent("Arcade").path)
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: fixture.appendingPathComponent("X51.img")))
+        try volume.importFolder(apps, into: volume.node(at: "Temporary"))
+        try volume.importFolder(temporary, into: volume.node(at: "Temporary"))
+        try volume.commit()
+        let computer = try startedComputer(build: fixture)
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "cp /Temporary/Arcade /Apps/Arcade; chmod 755 /Apps/Arcade", computer)
+        let listed = try output(of: "/Apps/Arcade --list-games", computer)
+        XCTAssertTrue(listed.contains("Pac-Man (SegaSA / Sonic)"), listed)
+        for mode in ["--widescreen", "--letterbox"] {
+            _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 5)
+            func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
+            func step(_ key: UInt32) throws {
+                try press(key, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+            }
+            try press(0x04, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            let arcade = cards()
+            for _ in 0..<9 { try step(0x4F) }
+            try step(0x28) // The existing Pac Man card opens a section, not a game.
+            let pacman = cards()
+            XCTAssertTrue(pacman != arcade)
+            XCTAssertEqual(try title(inFront: computer), "Game Changer")
+            for (identifier, _) in games {
+                let selected = cards()
+                for configure in [false, true] {
+                    _ = try output(of: "rm -f /Temporary/pacman-action", computer)
+                    try press(configure ? 0x06 : 0x28, command: configure, computer)
+                    try computer.run(Mach5Computer.coreFrequency)
+                    let action = try contents("/Temporary/pacman-action", computer)
+                    XCTAssertTrue(action.contains(configure ? "--configure\n" : "--config\n"), action)
+                    XCTAssertTrue(action.contains("game=\(identifier)\n"), action)
+                    XCTAssertEqual(try title(inFront: computer), "Game Changer")
+                    XCTAssertTrue(cards() == selected, "return must preserve the selected Pac-Man game, \(mode)")
+                }
+                try step(0x4F)
+            }
+            XCTAssertTrue(cards() == pacman, "the subsection must contain each Pac-Man variant exactly once")
+            try step(0x52)
+            XCTAssertTrue(cards() == arcade, "Back must return to Arcade")
+            for _ in 0..<12 { try step(0x4F) }
+            for identifier in ["theglobme", "lamp"] {
+                try press(0x06, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertTrue(try contents("/Temporary/pacman-action", computer).contains("game=\(identifier)\n"))
+                try step(0x4F)
+            }
+            XCTAssertTrue(cards() == arcade, "Pac-Man games must not remain loose in Arcade")
+            try press(0x29, computer)
+            try press(0x0A, computer)
+            computer.input.scroll(lines: 100)
+            try computer.run(Mach5Computer.coreFrequency / 2)
+            try click((268, 650), computer) // Pac Man, first cell of the grid's last row.
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertTrue(cards() == pacman, "the grid card must open the same subsection")
+            try step(0x52)
+            XCTAssertTrue(cards() == arcade)
+            try press(0x14, computer)
+        }
+    }
+
+
 
     func testHighlightNeverDarkensTheBackdrop() throws {
         let computer = try startedComputer()
