@@ -260,50 +260,96 @@ final class ArcadeTests: DesktopTestCase {
         try volume.commit()
         let computer = try startedComputer(build: folder)
         computer.display.pointerIsSeparate = true
+        let arcadeGames = try output(of: "/Apps/Arcade --list-games", computer).split(separator: "\n").filter { $0.contains("\t") && !$0.hasPrefix("/") }
+        let lampIndex = try XCTUnwrap(arcadeGames.filter { !$0.hasPrefix("puckman\t") }.firstIndex { $0.hasPrefix("lamp\t") })
+        let vcsGames = try output(of: "/Apps/VCS --list-games", computer).split(separator: "\n").filter { $0.hasPrefix("/Home/VCS/") && $0.contains("\t") }
+        let laneIndex = try XCTUnwrap(vcsGames.firstIndex { $0.hasSuffix("\tLane Catch") })
+        let lanePath = String(vcsGames[laneIndex].split(separator: "\t")[0])
+        func configPath(_ emulator: String, _ game: String) -> String {
+            let hash = game.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+            return "/Home/GameChanger/Games/\(emulator)-\(String(format: "%08x", hash))-0.conf"
+        }
+        let arcadeConfig = configPath("Arcade", "lamp"), vcsConfig = configPath("VCS", lanePath)
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
-            let launcher = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
-            try press(0x04, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Arcade")
-            try press(0x16, computer) // some.zip
-            try press(0x4F, computer)
-            try press(0x0F, computer) // Lamp
-            try press(0x28, computer)
-            XCTAssertEqual(try title(inFront: computer), "Lamp")
-            try press(0x09, command: true, computer)
-            func middle() -> [UInt8] { part(picture(computer), x: 640, y: 400, width: 1, height: 1) }
-            XCTAssertEqual(middle(), [255, 0, 0, 255])
-            computer.input.key(usage: 0x4F, down: true, modifiers: 0)
-            try computer.run(Mach5Computer.coreFrequency / 2)
-            XCTAssertEqual(middle(), [255, 0, 255, 0])
-            computer.input.key(usage: 0x4F, down: false, modifiers: 0)
-            try press(0x14, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
-            try press(0x19, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "VCS")
-            try press(0x0F, computer) // LaneCatch, beside any existing cartridges
-            try press(0x28, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Lane Catch")
-            try press(0x09, command: true, computer)
-            let shown = try XCTUnwrap(windows(computer).first { $0.title == "Lane Catch" && $0.isFocused })
-            XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, 1280, 800])
-            // The player stays in a fixed row; moving lanes must change those pixels.
-            let before = part(picture(computer), x: 0, y: 656, width: 1280, height: 32)
-            computer.input.key(usage: 0x4F, down: true, modifiers: 0)
-            try computer.run(Mach5Computer.coreFrequency / 2)
-            computer.input.key(usage: 0x4F, down: false, modifiers: 0)
-            XCTAssertFalse(part(picture(computer), x: 0, y: 656, width: 1280, height: 32) == before)
-            try press(0x14, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
-            XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+            for (shortcut, steps, title, config, identifier) in [
+                (UInt32(0x04), 12 + lampIndex, "Lamp", arcadeConfig, "lamp"),
+                (UInt32(0x19), 1 + laneIndex, "Lane Catch", vcsConfig, lanePath)
+            ] {
+                try press(shortcut, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                for _ in 0..<steps {
+                    try press(0x4F, computer)
+                    try computer.run(Mach5Computer.coreFrequency)
+                }
+                let launcher = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
+                try press(0x28, computer) // The individual card, with no emulator-browser navigation.
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), title)
+                var shown = try XCTUnwrap(windows(computer).first { $0.title == title && $0.isFocused })
+                if mode == "--widescreen" {
+                    XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, 1280, 800])
+                } else {
+                    XCTAssertLessThan(shown.width, 1280, "the saved per-game windowed preference must survive a launcher restart")
+                    try press(0x09, command: true, computer)
+                }
+                let text = try contents(config, computer)
+                XCTAssertTrue(text.contains("game=\(identifier)\n"), text)
+                if title == "Lane Catch" {
+                    try press(0x2C, computer) // Reset to the middle lane before checking input.
+                    try computer.run(Mach5Computer.coreFrequency)
+                }
+                let before = part(picture(computer), x: 0, y: 656, width: 1280, height: 32)
+                if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 0, 255]) }
+                computer.input.key(usage: 0x4F, down: true, modifiers: 0)
+                try computer.run(Mach5Computer.coreFrequency / 2)
+                if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 255, 0]) }
+                else { XCTAssertFalse(part(picture(computer), x: 0, y: 656, width: 1280, height: 32) == before) }
+                computer.input.key(usage: 0x4F, down: false, modifiers: 0)
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+                try press(0x06, command: true, computer) // Configure this game without playing it.
+                try computer.run(Mach5Computer.coreFrequency)
+                let emulator = title == "Lamp" ? "Arcade" : "VCS"
+                XCTAssertEqual(try self.title(inFront: computer), emulator)
+                XCTAssertFalse(try windows(computer).contains { $0.title == title })
+                shown = try window(emulator, computer)
+                if mode == "--widescreen" {
+                    try click((shown.x + shown.width - 40, shown.y + 32 + 198 + 13), computer)
+                    XCTAssertTrue(try contents(config, computer).contains("fullscreen=no\n"))
+                    _ = try output(of: "echo '# retained launcher metadata' >> \(config)", computer)
+                } else {
+                    XCTAssertTrue(try contents(config, computer).contains("# retained launcher metadata"))
+                }
+                if title == "Lamp" {
+                    try press(0x16, command: true, computer)
+                    XCTAssertTrue(try contents(config, computer).contains(mode == "--widescreen" ? "sound=no\n" : "sound=yes\n"))
+                } else {
+                    try click(item(2, of: try menu("VCS", computer)), computer)
+                    let video = try menu("Video", computer)
+                    try computer.dragPointer(from: (video.x + 30, video.y + 13), to: (430, 113))
+                    try computer.run(Mach5Computer.coreFrequency / 2)
+                    try click(item(mode == "--widescreen" ? 2 : 0, of: try menu("Video", computer)), computer)
+                    let saved = try contents(config, computer)
+                    XCTAssertTrue(saved.contains(mode == "--widescreen" ? "video=persist" : "video=original"), saved)
+                }
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+                XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+                try press(0x28, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), title)
+                shown = try XCTUnwrap(windows(computer).first { $0.title == title && $0.isFocused })
+                XCTAssertLessThan(shown.width, 1280, "the game must use its saved configuration")
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+            }
             try press(0x14, computer)
         }
     }

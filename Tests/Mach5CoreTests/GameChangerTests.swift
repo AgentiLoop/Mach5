@@ -256,21 +256,30 @@ final class GameChangerTests: DesktopTestCase {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("pacman-section-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let games = [
-            ("puckman", "Puck Man"),
-            ("pacmanmr", "Pac-Man (Model Racing bootleg)"),
-            ("pacmanso", "Pac-Man (SegaSA / Sonic)"),
-            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)"),
-            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)"),
-            ("pacmanfm", "Pac Man (FAMARE S.A. bootleg of Puck Man)"),
-            ("puckmana", "Puck Man (Japan set 2)")
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let definitions = try String(contentsOf: source.appendingPathComponent("X51/Arcade/Games"), encoding: .utf8)
+        var games: [(String, String, String)] = definitions.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ", maxSplits: 7)
+            guard fields.count == 8, fields[0] == "game", ["pacman", "pacman32k", "piranha"].contains(fields[3]) else { return nil }
+            return (String(fields[1]), String(fields[7]), String(fields[3]))
+        }
+        games += [
+            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)", "galaxian"),
+            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)", "galaxian"),
+            ("legacy", "Pac Man (legacy listing)", "")
         ]
+        XCTAssertEqual(games.first?.0, "puckman")
+        for identifier in ["abscam", "baracuda", "bucaner", "bucanera", "mspacmab", "piranha", "theglobme"] {
+            XCTAssertTrue(games.contains { $0.0 == identifier }, identifier)
+        }
         // Replace the emulator only on this test's disposable disk: no protected game material is needed.
-        let catalog = (games + [("theglobme", "The Glob (Pac-Man hardware, Magic Electronics)"), ("lamp", "Lamp")])
-            .map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
+        let catalog = (games + [("galaxian", "Galaxian (Namco set 1)", "galaxian"), ("lamp", "Lamp", "worldcup")])
+            .map { "\($0.0)\t\($0.1)" + ($0.2.isEmpty ? "" : "\t\($0.2)") }.joined(separator: "\n")
         let emulator = """
         #!/System/Programs/sh
         if [ "$1" = "--list-games" ]; then
+            cat /Temporary/pacman-games
+        elif [ "$1" = "--list-launcher-games" ]; then
             cat /Temporary/pacman-games
         else
             echo "$1" > /Temporary/pacman-action
@@ -289,8 +298,12 @@ final class GameChangerTests: DesktopTestCase {
         try volume.commit()
         let computer = try startedComputer(build: fixture)
         computer.display.pointerIsSeparate = true
+        let plain = try output(of: "/Apps/Arcade --list-games", computer).split(separator: "\n").filter { $0.contains("\t") }
+        let detailed = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").filter { $0.contains("\t") }
+        XCTAssertEqual(detailed.map { $0.split(separator: "\t").count }, Array(repeating: 3, count: plain.count))
+        XCTAssertEqual(detailed.map { $0.split(separator: "\t").prefix(2).joined(separator: "\t") }, plain.map(String.init))
         _ = try output(of: "cp /Temporary/Arcade /Apps/Arcade; chmod 755 /Apps/Arcade", computer)
-        let listed = try output(of: "/Apps/Arcade --list-games", computer)
+        let listed = try output(of: "/Apps/Arcade --list-launcher-games", computer)
         XCTAssertTrue(listed.contains("Pac-Man (SegaSA / Sonic)"), listed)
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
@@ -308,7 +321,7 @@ final class GameChangerTests: DesktopTestCase {
             let pacman = cards()
             XCTAssertTrue(pacman != arcade)
             XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            for (identifier, _) in games {
+            for (identifier, _, _) in games {
                 let selected = cards()
                 for configure in [false, true] {
                     _ = try output(of: "rm -f /Temporary/pacman-action", computer)
@@ -326,7 +339,7 @@ final class GameChangerTests: DesktopTestCase {
             try step(0x52)
             XCTAssertTrue(cards() == arcade, "Back must return to Arcade")
             for _ in 0..<12 { try step(0x4F) }
-            for identifier in ["theglobme", "lamp"] {
+            for identifier in ["galaxian", "lamp"] {
                 try press(0x06, command: true, computer)
                 try computer.run(Mach5Computer.coreFrequency)
                 XCTAssertTrue(try contents("/Temporary/pacman-action", computer).contains("game=\(identifier)\n"))
