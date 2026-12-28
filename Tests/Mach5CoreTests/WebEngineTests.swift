@@ -1696,6 +1696,24 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(all, ["/", "/kept", "/checked", "/never", "/person", "/new", "/", "/checked again", "/never", "/person", "/new"])
     }
 
+    /// A game's city is larger than an eighth of the volume: all of it is kept, or each start would fetch all of it again.
+    func testLargeThingsAreKeptTogether() throws {
+        var asked: [String] = []
+        let lock = NSLock(), part = Data(count: 14 << 20)
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { asked.append(path) }
+            if path == "/" { send(page("<p id=x>x<script>(async () => { let all = 0; for (const one of ['a', 'b', 'c', 'd']) all += (await (await fetch(one)).arrayBuffer()).byteLength; document.getElementById('x').textContent = 'GOT ' + all; })()</script>")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: max-age=600\r\nContent-Length: \(part.count)\r\nConnection: close\r\n\r\n".utf8) + part)
+        }
+        let computer = try browsingComputer()
+        for _ in 0..<2 {
+            let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 120)
+            XCTAssertTrue(shown.contains("GOT \(4 * part.count)"), shown)
+        }
+        XCTAssertEqual(lock.withLock { asked }, ["/", "/a", "/b", "/c", "/d", "/"])
+    }
+
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;
     /// and a part of something is asked for as it is.
     func testPackedAnswersAreUnpacked() throws {

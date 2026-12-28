@@ -77,7 +77,7 @@ void takeCookies(char *lines) {
 
 // MARK: - The shelf
 
-#define SHELF_MOST (512u << 20)     // bytes, on a large volume; on a small one an eighth of it
+#define SHELF_MOST (128u << 20)     // bytes; on a small volume at most half of what nothing else on it needs
 #define SHELF_LOOKS (16u << 20)     // after so much more it is looked at whether that is too much
 
 // Names begin with a dot, as the volume keeps no older versions of such files.
@@ -94,8 +94,7 @@ static void tidyShelf(size_t added) {
     since += added;
     if (since < SHELF_LOOKS || x51VolumeInformation(&volume) < 0) return;
     since = 0;
-    uint64_t most = (uint64_t)volume.blockCount * volume.blockSize / 8, free = (uint64_t)volume.freeBlockCount * volume.blockSize;
-    if (most > SHELF_MOST) most = SHELF_MOST;
+    uint64_t free = (uint64_t)volume.freeBlockCount * volume.blockSize;
     shelfPath(folder, sizeof folder, 0);
     for (int turn = 0; turn < 1000; turn++) {
         struct X51FileInformation information;
@@ -111,7 +110,7 @@ static void tidyShelf(size_t added) {
             if (!size || information.modifiedTime < time) { time = information.modifiedTime; size = information.size | 1; strcpy(oldest, path); }
         }
         closedir(directory);
-        if (!size || (all <= most && free >= most) || unlink(oldest) < 0) return;
+        if (!size || (all <= SHELF_MOST && all <= free) || unlink(oldest) < 0) return;
         free += size;
     }
 }
