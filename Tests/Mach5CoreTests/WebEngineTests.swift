@@ -1733,6 +1733,71 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
     }
 
+    /// A page's pictures leave a slow line to its scripts and to what those import, but do not wait for one that never comes.
+    func testScriptsComeBeforePictures() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            lock.withLock { asked.append(path) }
+            switch path {
+            case "/": send(page("<title>Scripts</title><img src=one.png><img src=two.png><script type=module src=main.js></script>"))
+            case "/main.js": send(page("import { word } from './part.js'; document.title = word;", "text/javascript"))
+            case "/part.js": Thread.sleep(forTimeInterval: 0.3); send(page("export const word = 'Imported';", "text/javascript"))
+            case "/stuck": send(page("<title>Stuck</title><img src=three.png><script src=never.js></script>"))
+            case "/never.js": Thread.sleep(forTimeInterval: 60)
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Imported", computer)
+        try wait(until: { lock.withLock { asked.count } == 5 }, computer)
+        XCTAssertEqual(lock.withLock { Array(asked[..<3]) }, ["/", "/main.js", "/part.js"])
+        XCTAssertEqual(lock.withLock { Set(asked[3...]) }, ["/one.png", "/two.png"])
+        computer.console.type("/Apps/StrataSphere http://10.0.51.1:\(server.port)/stuck &\n")
+        try wait(until: { lock.withLock { asked.contains("/three.png") } }, computer)
+    }
+
+    /// A page whose own script makes each sample (AudioWorklet) is heard once somebody has clicked: 441 waves a second for one
+    /// second, then its processor is over. mk64js.gokart.games stayed at its title without it.
+    func testSoundsAPageMakesItselfAreHeard() throws {
+        let server = try WebServer { [self] path, _, send in
+            if path == "/maker.js" { send(page("registerProcessor('maker', class extends AudioWorkletProcessor { constructor() { super(); this.at = 0; } process(inputs, [[left, right]], { level }) { for (let index = 0; index < left.length; index++, this.at++) left[index] = right[index] = this.at % 100 < 50 ? level[0] : -level[0]; return this.at < sampleRate; } static get parameterDescriptors() { return [{ name: 'level', defaultValue: 1 }]; } });", "text/javascript")); return }
+            send(page("<title>Quiet</title><body style='height:900px'><script>const sound = new AudioContext(); onclick = async () => { await sound.audioWorklet.addModule('maker.js'); const maker = new AudioWorkletNode(sound, 'maker', { numberOfInputs: 0, outputChannelCount: [2], parameterData: { level: 0.5 } }); maker.connect(sound.destination); document.title = 'Loud'; }</script>"))
+        }
+        var heard: [Int16] = []
+        let lock = NSLock()
+        let computer = try startedComputer { $0.causeway.cable = Gateway(); $0.chime.onGoOn = { more in lock.withLock { heard += more } } }
+        _ = try output(of: "network wait", computer)
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Quiet", computer)
+        for _ in 0..<20 { try step(computer) }
+        XCTAssertTrue(lock.withLock { heard }.allSatisfy { $0 == 0 })
+        try click((window.x + 300, window.y + 32 + 44 + 100), computer)
+        _ = try waitForWindow("Loud", computer)
+        for _ in 0..<(computer.processorKind == .arm64 ? 150 : 600) { try step(computer) }     // a PowerPC makes them more slowly than they are heard
+        let all = lock.withLock { heard }, loud = all.filter { abs(Int($0)) > 12000 && abs(Int($0)) < 17000 }.count
+        XCTAssertEqual(Double(loud), 22050, accuracy: 700, "of \(all.count) samples")
+        XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
+    }
+
+    /// `zoom` makes an element larger with all that is in it, and scripts still hear its own sizes. The numbers are WebKit's.
+    /// The menus of mk64js.gokart.games were as large as a stamp without it.
+    func testZoomMakesAllInAnElementLarger() throws {
+        let text = """
+            <!doctype html><title>Zoom</title><style>body{margin:0}#s{position:absolute;left:0;top:0;width:320px;height:240px;zoom:2}#s img{position:absolute;left:20px;top:10px;width:64px;height:32px;display:block}#a{zoom:1.5;font-size:20px;line-height:30px;width:10em;border:solid red;padding:1rem}#b{zoom:200%;font-size:.5em;width:50%}</style>
+            <div id=a><div id=b>x</div><canvas id=c width=40 height=20></canvas><svg id=v width=30 height=20><rect width=15 height=20 /></svg></div><div id=s><img id=i></div><script>
+            const say = name => { const one = document.getElementById(name), box = one.getBoundingClientRect(), style = getComputedStyle(one); console.log([name, box.x, box.y, box.width, box.height, one.offsetWidth, style.fontSize, style.width, style.borderTopWidth, style.paddingTop, "end"].join(" ")); };
+            for (const name of "abcvsi") say(name); document.getElementById("s").style.zoom = 2.5; say("i");
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 40)
+        for line in ["a 0 0 357 192 238 20px 200px 3px 16px end", "b 28.5 28.5 150 90 50 10px 50px 0px 0px end", "c 28.5 121 60 30 40 20px 40px 0px 0px end", "v 88.5 121 45 30  20px 30px 0px 0px end", "s 0 0 640 480 320 16px 320px 0px 0px end", "i 40 20 128 64 64 16px 64px 0px 0px end", "i 50 25 160 80 64 16px 64px 0px 0px end"] {
+            XCTAssertTrue(shown.contains(line), "no \(line) in \(shown)")
+        }
+    }
+
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
     func testAnswersAreKeptAsLongAsServersAllow() throws {
         var asked: [String] = []
@@ -1790,6 +1855,34 @@ final class WebEngineTests: DesktopTestCase {
         let left = try output(of: "ls -a \(shelf) | grep 0000000", computer), count = left.components(separatedBy: ".0000000000000").count - 1
         XCTAssertTrue(left.contains(".0000000000000229"), left)
         XCTAssertTrue(count > 60 && count < 129, "\(count) are left")
+    }
+
+    /// What is used stays on a full shelf, however long ago it was fetched; what nobody wanted since goes first.
+    func testWhatIsUsedStaysOnAFullShelf() throws {
+        var asked: [String] = [], later: UInt32 = 0
+        let lock = NSLock(), day: UInt32 = 86400
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { asked.append(path) }
+            func load(_ name: String) -> Data { page("<p id=x>x<script>(async () => { document.getElementById('x').textContent = 'GOT ' + await (await fetch('\(name)')).text(); })()</script>") }
+            if path == "/" { send(load("game")); return }
+            if path == "/other" { send(load("new")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=2592000\r\nContent-Length: 4\r\nConnection: close\r\n\r\nthis".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        computer.keystone.wallClockSeconds = { Keystone.localSeconds() + later }
+        func open(_ path: String) throws { XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)\(path)", computer, seconds: 60).contains("GOT this")) }
+        try open("/")
+        later = 2 * day
+        let filled = try outputInTime(of: "seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; ls -a \(shelf) | grep -c 0000000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        later = 4 * day
+        try open("/")
+        try open("/other")
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer).components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left > 60 && left < 129, "\(left) are left")
+        try open("/")
+        XCTAssertEqual(lock.withLock { asked }, ["/", "/game", "/", "/other", "/new", "/"])
     }
 
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;

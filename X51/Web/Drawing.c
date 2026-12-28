@@ -1500,6 +1500,7 @@ static uint32_t *drawnAnew(const Drawing *drawing, int width, int height, double
     if (width < 1 || height < 1 || !root->style) return NULL;
     canvas.pixels = calloc((size_t)width * (size_t)height, sizeof *canvas.pixels);
     if (!canvas.pixels) return NULL;
+    across /= root->style->zoom; down /= root->style->zoom;
     Scene scene = { .canvas = &canvas, .document = drawing->document, .host = drawing->host, .matrix = scaled(unmoved, width / across, height / down), .pool = &pool };
     dotCount = elementCount = 0;
     if (!isNested) work = 0;

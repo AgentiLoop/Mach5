@@ -441,14 +441,14 @@ void sizeOfField(const Node *node, double *width, double *height) {
     double letter = style->font.size * (isFixedFont(&style->font) ? 0.6 : 0.55), line = fieldLineHeight(style);
     *height = line;
     *width = 0;
-    if (control->kind == ControlCheck || control->kind == ControlRadio) { *width = *height = 11; return; }
+    if (control->kind == ControlCheck || control->kind == ControlRadio) { *width = *height = 11 * style->zoom; return; }
     if (control->kind == ControlFile) { *width = widthOfText(&style->font, style->letterSpacing, FILE_NOTE, (int)strlen(FILE_NOTE)) + 2; return; }
     if (control->kind == ControlChoice) {
         for (Control *option = NULL; (option = optionAfter(control, option));) {
             double own = widthOfText(&style->font, style->letterSpacing, option->label, (int)strlen(option->label)) + 2;
             if (own > *width) *width = own;
         }
-        if (!control->rows) *width += style->hasOwnLook ? 0 : ARROW_ROOM; else *height = line * control->rows;
+        if (!control->rows) *width += style->hasOwnLook ? 0 : ARROW_ROOM * style->zoom; else *height = line * control->rows;
         return;
     }
     int count = columns && atoi(columns) > 0 ? atoi(columns) : 20;

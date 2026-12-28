@@ -524,6 +524,7 @@ typedef struct Style {
     int collapsesBorders;           // of a table's cells
     double spacing[2];              // between them, across and down
     const Ink *ink;                 // NULL: black, without lines
+    double zoom;                    // of all around it and its own together; lengths have it in them already
     // These are its own.
     enum Display display;
     int hasOwnLines;                // under its text
@@ -876,6 +877,7 @@ ScriptFile *scriptFiles(Scripts *scripts);
 void tellPicture(Scripts *scripts, const Image *image);  // it is here now, or never will be
 void answerScripts(Scripts *scripts, int number, int status, const char *address, const char *headers, const char *body, size_t length);     // status below 0: it did not come
 int areScriptsDone(const Scripts *scripts);             // those the page came with
+int areOwnScriptsDone(const Scripts *scripts);          // those written in the page, but not the ones it does not wait for
 void moveScripts(Scripts *scripts, const char *address, const char *kind);     // to another place on the page or in its history: hashchange or popstate
 void lookAgain(Scripts *scripts);                       // the page was laid out or scrolled, for those that watch where things are
 void runLink(Scripts *scripts, const char *text);       // what comes after javascript:
