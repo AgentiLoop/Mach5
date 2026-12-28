@@ -212,6 +212,47 @@ final class ArcadeTests: DesktopTestCase {
         }
     }
 
+    /// The anniversary board with a program of our own: its Z180 moves its memory to where the board's is, multiplies for a
+    /// color, and one of the clocks within it interrupts 921.6 times a second to turn the loudness over.
+    func testTheAnniversaryBoardsZ180() throws {
+        var program = [UInt8](repeating: 0, count: 0x40000)
+        func put(_ place: Int, _ bytes: [UInt8]) { program.replaceSubrange(place..<place + bytes.count, with: bytes) }
+        put(0x00, [0xC3, 0x80, 0x00])
+        put(0x24, [0x60, 0x00])                                                 // where the first clock's interrupt goes
+        put(0x60, [0xF5, 0xED, 0x38, 0x10, 0xED, 0x38, 0x0C,                    // it is over once both were read
+                   0x3A, 0x00, 0x50, 0xEE, 0xC0, 0x32, 0x00, 0x50, 0xD3, 0x89, 0xF1, 0xFB, 0xC9])
+        put(0x80, [0x3E, 0x44, 0xED, 0x39, 0x3A, 0x3E, 0x40, 0xED, 0x39, 0x38, 0x31, 0x00, 0x58,    // 0x4000 is 0x44000 from now on
+                   0x21, 0x00, 0x60, 0x06, 0x10, 0x36, 0xFF, 0x23, 0x10, 0xFB,  // tile 0 is full
+                   0x01, 0x07, 0x03, 0xED, 0x4C, 0x21, 0x00, 0x44, 0x71, 0x11, 0x01, 0x44, 0x01, 0xFF, 0x03, 0xED, 0xB0,   // of color group 3 * 7
+                   0x3E, 0x60, 0x32, 0x00, 0x50, 0x3E, 0x20, 0xED, 0x39, 0x33,
+                   0x3E, 0xE7, 0xED, 0x39, 0x0E, 0x3E, 0x03, 0xED, 0x39, 0x0F, 0x3E, 0x11, 0xED, 0x39, 0x10,               // 1000 ticks
+                   0xFB, 0x76, 0xD3, 0x80, 0x18, 0xFB])
+        var colors = [UInt8](repeating: 0, count: 0x8000)
+        colors[(21 * 4 + 3) * 16] = 0x07
+        var text = "controls none\ngame own 2026 anniversary 90 none none Own\n"
+        for (name, bytes) in [("program", program), ("colors", colors)] {
+            try Data(bytes).write(to: folder.appendingPathComponent(name))
+            text += "chip \(name) 0 \(String(bytes.count, radix: 16)) \(String(archiveChecksum(0, bytes, bytes.count), radix: 16)) \(name)\n"
+        }
+        try Data(text.utf8).write(to: folder.appendingPathComponent("Games"))
+        let collection = readCollection(games: folder.appendingPathComponent("Games"), files: folder)
+        XCTAssertEqual(complaint(collection), "")
+        let board = try XCTUnwrap(openBoard(collection, findGame(collection, "own")))
+        defer { closeBoard(board) }
+        var turns = 0, last: Int16 = 0
+        for picture in 0..<200 {                                                // longer than it lets a program be silent
+            board.pointee.soundCount = 0
+            board.pointee.kind.pointee.runPicture(board)
+            guard picture >= 140 else { continue }
+            withUnsafeBytes(of: &board.pointee.sound) { for sample in $0.bindMemory(to: Int16.self).prefix(Int(board.pointee.soundCount)) where abs(Int(sample)) > 2000 {
+                if (sample < 0) != (last < 0) { turns += 1 }
+                last = sample
+            } }
+        }
+        XCTAssertEqual(turns, 912, accuracy: 3)                                 // in 60 pictures of 304128 cycles
+        XCTAssertEqual(Set(UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)), [0xFFFF0000])
+    }
+
     /// The file of games is right, and each game there are chips for on this Mac shows something and is heard.
     func testEveryGameThereAreChipsForPlays() throws {
         let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
