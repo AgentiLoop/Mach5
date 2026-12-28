@@ -90,8 +90,7 @@ static void readCatalog(void) {
     }
     gameSections[6].name = "Pac-Man"; gameSections[6].parent = 2;
     addEntry(6, (LauncherItem){"Pac Man", "pacman", "game", "/Apps/Arcade", 6}, 15, "puckman");
-    gameSections[5].name = "Atari 2600"; gameSections[5].parent = 3;
-    addEntry(3, (LauncherItem){"Atari 2600", "atari-arcade", "section-vcs", "", 3}, -1, NULL);
+    gameSections[5].name = "Atari"; gameSections[5].parent = 2;
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
     readGames(2, "/Apps/Arcade", "arcade");
     readGames(5, "/Apps/VCS", "atari-arcade");
@@ -477,6 +476,7 @@ static void activateEntry(const GameEntry *entry) {
     if (fading || slideDirection) return;
     const LauncherItem *item = &entry->item;
     int number = entry->label;
+    if (number == 6) { grid = 0; changeSection(5); return; }
     if (number == 15 && !entry->game) { grid = 0; changeSection(6); return; }
     if (!grid) for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
     if (grid && !item->action[0]) return;
