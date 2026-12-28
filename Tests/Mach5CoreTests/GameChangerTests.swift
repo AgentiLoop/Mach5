@@ -48,7 +48,7 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height, scale])
             _ = try output(of: "/Apps/GameChanger --letterbox & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
-            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+            XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
             let shown = try window("Game Changer", computer)
             XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, width / scale, height / scale])
             let pixels = picture(computer)
@@ -61,7 +61,7 @@ final class GameChangerTests: DesktopTestCase {
             // Settings' unanswered trial restores the display while the launcher is running.
             try computer.run(Mach5Computer.coreFrequency * 16)
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [1280, 800, 1])
-            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "resize must preserve cursor visibility")
+            XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "resize must preserve cursor visibility")
             let resized = try window("Game Changer", computer)
             XCTAssertEqual([resized.x, resized.y, resized.width, resized.height], [0, 0, 1280, 800])
             let restored = picture(computer)
@@ -76,7 +76,7 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 5)
-        try press(0x29, computer) // Pointer mode
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "mouse navigation must be enabled by default")
         let home = part(picture(computer), x: 100, y: 300, width: 1000, height: 200)
         try press(0x0A, computer) // Grid
         let grid = picture(computer)
@@ -152,10 +152,20 @@ final class GameChangerTests: DesktopTestCase {
                 try computer.run(Mach5Computer.coreFrequency * 2)
                 XCTAssertEqual(try self.title(inFront: computer), title, "the emulator card must open setup without playing")
                 XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
+                try press(0x09, command: true, computer) // Full Screen in either emulator.
+                try computer.run(Mach5Computer.coreFrequency)
+                let fullscreen = try XCTUnwrap(windows(computer).first { $0.title == title && $0.isFocused })
+                XCTAssertEqual([fullscreen.x, fullscreen.y, fullscreen.width, fullscreen.height], [0, 0, 1280, 800])
+                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "fullscreen \(title) must hide the pointer")
+                try press(0x29, computer)
+                XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "leaving fullscreen must restore the pointer")
+                try press(0x09, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
                 try press(0x14, command: true, computer)
                 try computer.run(Mach5Computer.coreFrequency)
                 XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
-                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+                XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
                 XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == before, "return must preserve section, selection and layout")
             }
             try press(0x14, computer)
@@ -221,7 +231,6 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertTrue(cards() == atari, "each VCS game must appear exactly once inside Atari")
             try step(0x52)
             XCTAssertTrue(cards() == arcade, "Atari's parent must be Arcade")
-            try press(0x29, computer)
             try click((170, 380), computer) // Atari, first card of Arcade.
             try computer.run(Mach5Computer.coreFrequency)
             XCTAssertTrue(cards() == atari)
@@ -324,7 +333,7 @@ final class GameChangerTests: DesktopTestCase {
                 try step(0x4F)
             }
             XCTAssertTrue(cards() == arcade, "Pac-Man games must not remain loose in Arcade")
-            try press(0x29, computer)
+
             try press(0x0A, computer)
             computer.input.scroll(lines: 100)
             try computer.run(Mach5Computer.coreFrequency / 2)
@@ -368,6 +377,8 @@ final class GameChangerTests: DesktopTestCase {
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
+            try press(0x29, computer) // Opt into rotary navigation.
+            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
             func cards() -> [UInt8] { part(picture(computer), x: 100, y: 280, width: 1000, height: 200) }
             func progress() -> [UInt8] { part(picture(computer), x: 590, y: 510, width: 100, height: 110) }
             let first = cards()
@@ -408,6 +419,9 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertTrue(first != second)
             try press(0x50, computer)
             try press(0x29, computer)
+            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+            try press(0x29, computer)
+            XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
             try press(0x4F, computer)
             XCTAssertTrue(cards() == second, "Right must highlight the selected card with the pointer visible, \(mode)")
             computer.input.movePointer(x: 640, y: 100)
@@ -438,7 +452,7 @@ final class GameChangerTests: DesktopTestCase {
             let settled = cards()
             try computer.run(Mach5Computer.coreFrequency)
             XCTAssertTrue(cards() == settled, "the spring must stop redrawing at rest")
-            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+            XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
             try press(0x14, computer)
         }
     }
@@ -447,11 +461,12 @@ final class GameChangerTests: DesktopTestCase {
         let computer = try startedComputer()
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 5)
-        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "navigation mode must hide the cursor")
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "mouse navigation must show the cursor by default")
         try press(0x29, computer)
-        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "Escape must show the cursor")
+        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "Escape must enable rotary navigation and hide the cursor")
         try press(0x29, computer)
-        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+        XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
+        try press(0x29, computer) // Return from the browser must preserve rotary mode.
         for _ in 0..<3 { try press(0x4F, computer) }
         try press(0x28, computer) // Internet
         try computer.run(Mach5Computer.coreFrequency)
@@ -462,7 +477,7 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x14, command: true, computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(try title(inFront: computer), "Game Changer")
-        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "return must hide the pointer again")
+        XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 }, "return must preserve rotary mode and hide the pointer")
         try press(0x14, computer)
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "quit must restore the pointer")
     }
