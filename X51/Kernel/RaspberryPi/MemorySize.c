@@ -1,8 +1,9 @@
-// How much memory this Raspberry Pi has, 1 to 32 GB, and what of it is for programs and what for pictures.
+// How much memory this Raspberry Pi has, 1 to 32 GB, and where in it programs are first and where pictures.
 //
-// The first gigabyte is on every model: the kernel and programs have what is below SHARED_MEMORY_ADDRESS, pictures the
-// second half, up to the firmware's own (Display.c). A quarter of the rest is for pictures too, but at most 3 GB, since
-// draw commands have addresses of 32 bits. All that follows is for programs.
+// The first gigabyte is on every model: the kernel has what is below SHARED_MEMORY_ADDRESS, pictures are first in the
+// second half, up to the firmware's own (Display.c), and in a quarter of the rest. Programs begin with all that follows.
+// Whoever has filled that goes on in the other's (Memory.c), but pictures only below 4 GB, since draw commands have
+// addresses of 32 bits.
 #include "Peripherals.h"
 #include "Translation.h"
 
@@ -103,7 +104,7 @@ static uint32_t askForBoard(void) {
     return askFirmware(message) == 0 ? gigabytesOfBoard(message[place]) : 0;
 }
 
-// Where pictures' memory beyond the first gigabyte ends, and programs' begins.
+// Where the memory for pictures first ends, beyond the first gigabyte, and that for programs first begins.
 static uint64_t endOfVideo(uint32_t gigabytes) {
     uint64_t end = (uint64_t)GIGABYTE + (gigabytes > 1 ? gigabytes * (uint64_t)(GIGABYTE / 4) : 0), most = 4ull * GIGABYTE;
     return end < most ? end : most;
@@ -123,5 +124,6 @@ uint64_t moreMemorySize(PhysicalAddress *start) {
 uint32_t addressForBoard(PhysicalAddress address) { return (uint32_t)address; }
 
 PhysicalAddress endOfMoreVideo(void) { return endOfVideo(gigabyteCount); }
+PhysicalAddress endOfPictures(void) { return (uint64_t)(gigabyteCount < 4 ? gigabyteCount : 4) * GIGABYTE; }
 
 void tellMemorySize(void) { kernelPrint("Memory: %u GB, as %s\n", (unsigned)gigabyteCount, toldBy); }

@@ -99,7 +99,8 @@ uint32_t addTag(uint32_t *message, uint32_t tag, uint32_t valueCount, uint32_t f
 int askFirmware(uint32_t *message); // 0 or an error
 
 // MemorySize.c
-PhysicalAddress endOfMoreVideo(void);   // pictures have what is between the first gigabyte and there
+PhysicalAddress endOfMoreVideo(void);   // what is between the first gigabyte and there is for pictures first
+PhysicalAddress endOfPictures(void);    // none is behind that
 void tellMemorySize(void);
 void beginTrial(void);              // the device tree says that this start is one
 void tendTrial(void);               // with every turn of the first processor

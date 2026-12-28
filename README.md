@@ -138,14 +138,16 @@ X51 starts there as in the Mach5's window: what it says stays for three seconds,
 
 X51 uses all the memory a Pi 5 has, from 1 to 32 GB. The firmware writes the size into the device tree, which `./card.sh` fetches and puts on the card; `X51/Kernel/RaspberryPi/MemorySize.c` reads it when X51 starts and says it in `/dev/messages`. `Tests/memory-size.sh` tries every size.
 
-| Pi 5 with | Memory for programs | Video memory, about |
+Programs and pictures have the same memory: a window's picture takes from it what it needs, and a program may have what no picture has. Only the kernel's own stays below 510 MB, programs always leave 96 MB for a picture, so that the desktop can still be used, and pictures are below 4 GB, because the commands that draw them have addresses of 32 bits. On the Mach5 pictures have a memory of their own.
+
+| Pi 5 with | Memory for all, about | Of which pictures may have |
 |---|---|---|
-| 1 GB | 510 MB | 500 MB |
-| 2 GB | 1 GB | 1 GB |
-| 4 GB | 2.5 GB | 1.5 GB |
-| 8 GB | 5.5 GB | 2.5 GB |
-| 16 GB | 12.5 GB | 3.5 GB |
-| 32 GB | 28.5 GB | 3.5 GB |
+| 1 GB | 1 GB | 0.5 GB |
+| 2 GB | 2 GB | 1.5 GB |
+| 4 GB | 4 GB | 3.5 GB |
+| 8 GB | 8 GB | 3.5 GB |
+| 16 GB | 16 GB | 3.5 GB |
+| 32 GB | 32 GB | 3.5 GB |
 
 There are drivers for the display, USB keyboards, mice and hubs, Ethernet, Wi-Fi, the serial console, the interrupt controller, the timer, the card and the power switch (`X51/Kernel/RaspberryPi`; `Peripherals.h` says where the devices are). The kernel draws the desktop's windows with the processor, by the same code Prism uses (`Sources/Mach5Raster`); what is in space the graphics chip draws, as told below. The picture begins with the size the firmware has given the monitor, which on a Pi 5 is often 1920 x 1080; Settings has fifteen, from 1024 x 640 to 3840 x 2160, whatever that is. On a Pi 5 the monitor on the first HDMI socket is asked which sizes it has, and is really sent the one that is chosen, up to 3840 x 2160 at 60 Hz (`Hdmi.c`). For any other size the kernel stretches the picture, or shrinks one that is larger, with black at the sides if the shape is another. QEMU's Pi 4 has every size up to 3840 x 2160, and its window changes with it. From 1920 x 1080 on each is there twice: 3840 x 2160 has the most room, and 3840 x 2160 HiDPI, which a 4K monitor begins with, draws everything twice as large with twice the detail. Sound and USB disks are still to come. The Pi 5's kind of USB controller is in none of QEMU's Pis, whose own kind has a driver only for use there (`UsbDwc2.c`); the Pi 5's is tested on another computer QEMU has (`./card.sh UsbBench run`), and so is its kind of Ethernet, which has not been tried with a real cable yet. What the kernel wants from any computer is in `X51/Kernel/Board.h`; the Mach5's side of it is `X51/Kernel/Mach5`.
 
@@ -166,7 +168,7 @@ The chip also brings what a large window shows to the monitor, and runs compute 
 | Part | What it is |
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base; or one, two or four Arm64 processors of the Mac's own |
-| Memory | with Arm64 4 GB, as much as a Raspberry Pi 5 with 4 GB and shared out the same: 1536 MB at address 0, 1536 MB of video memory after it, for pictures alone, and 1024 MB more for programs at `0x100000000`; with a PowerPC 1024 MB and 2048 MB; 1 MB boot ROM at `0xFFF00000` |
+| Memory | with Arm64 4 GB, as much as a Raspberry Pi 5 with 4 GB: 1536 MB at address 0, 1536 MB of video memory after it, for pictures alone, and 1024 MB more for programs at `0x100000000`; with a PowerPC 1024 MB and 2048 MB; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, random numbers, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |
