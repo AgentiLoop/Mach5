@@ -25,7 +25,7 @@ static int artworkCount;
 static Window *window;
 static Surface backdrop;
 static Layout layout;
-static int section, selected, pointerMode, hovered = -1, letterbox, grid;
+static int section, selected, pointerMode = 1, hovered = -1, letterbox, grid;
 static int gridSelected = -1, gridScroll;
 static int oldSection, oldPage, slideDirection, fading, pendingSection;
 static uint32_t transitionTime, lastMovement, lastClick, startupTime;
@@ -608,7 +608,7 @@ int main(int count, char **arguments) {
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
-    tellServer(WindowPointerVisibility, "hidden");
+    tellServer(WindowPointerVisibility, "visible");
     startupTime = milliseconds();
     srand(startupTime);
     for (int index = 0; index < 4; index++) {
