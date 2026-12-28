@@ -109,7 +109,7 @@ enum { InChain = 1, HasGlobals = 2 };       // of an object: what is remembered 
 // A shape that offsets in machine code are made for. When that shape changes or is no more, it is NULL and stays so: then the
 // function has to be translated again. isChain: something was found in what the objects inherit from.
 typedef struct { JSShape *shape; uint64_t isChain; } JitShape;
-#define MOST_FIXED 200           // translations: later ones remember shapes only in slots, which can be filled again
+#define MOST_FIXED 24            // translations: later ones remember shapes only in slots, which can be filled again without another
 
 // A function that is inside another: `place` is the call it was; its slots are copies, from slotBase on.
 typedef struct { JSFunctionBytecode *function; uint32_t place, slotBase; } JitInside;      // function NULL: it is no more
@@ -460,7 +460,7 @@ static int jitLearnAccessor(JitFrame *frame, JSObject *object, const uint8_t *pc
 //
 // Shapes on the way to a finished object are only needed for a moment, and QuickJS makes and ends them for each object. So
 // those that are gone through are kept for a while, up to the next garbage collection.
-#define MOST_HELD 256
+#define MOST_HELD 4096           // a game has thousands, and code for one that has gone is made again
 #ifndef MOST_SPARE
 #if __has_feature(address_sanitizer)
 #define MOST_SPARE 0            // it is to see who uses what is no more
@@ -506,7 +506,14 @@ static void jitDropKept(JSRuntime *rt)
     JSObject *p = rt->jit_iterator;
     JSShape **held = rt->jit_held;
     rt->jit_iterator = NULL;
-    rt->jit_held = NULL;
+    // When memory has only grown, the shapes of plain objects stay: with them all code that knows them would go, and be made again. What
+    // they hold is there as long as the page is.
+    if (held && rt->jit_goes_on && !list_empty(&rt->context_list)) {
+        const JSContext *ctx = list_entry(rt->context_list.next, JSContext, link);
+        const JSObject *plain = JS_VALUE_GET_TAG(ctx->class_proto[JS_CLASS_OBJECT]) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]) : NULL;
+        for (int index = 0; index < MOST_HELD; index++) if (held[index] && (!plain || held[index]->proto != plain)) { JSShape *one = held[index]; held[index] = NULL; js_free_shape(rt, one); }
+        held = NULL;
+    } else rt->jit_held = NULL;
     rt->jit_drops++;
     jitDropSpares(rt);
     js_free_rt(rt, rt->jit_spare);
@@ -526,7 +533,7 @@ static void jitHoldShape(JSRuntime *rt, JSShape *shape)
 {
     if (!rt->jit_held && !(rt->jit_held = js_mallocz_rt(rt, MOST_HELD * sizeof *rt->jit_held))) return;
     // Eight places it may have: were it one, two shapes of the same objects could drive each other out for every object.
-    uint32_t first = jitWatchBit(shape);
+    uint32_t first = (uint32_t)((uint64_t)(uintptr_t)shape * 0x9E3779B97F4A7C15u >> 52);
     JSShape **place = NULL, *before;
     for (uint32_t index = 0; index < 8; index++) {
         JSShape **one = &rt->jit_held[(first + index) % MOST_HELD];
