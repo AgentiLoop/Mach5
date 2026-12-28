@@ -58,6 +58,8 @@ In grid mode, switch to pointer mode to click entries. Of the first 20 catalog i
 
 Cards with nothing behind them are hidden, in the carousel and in the grid: makers and consoles without games, BigPEmu (it needs Wine), Pac Man when none of its games are installed, and any section left empty by that, such as Console and Computer (`leadsSomewhere` and `hideEmpty` in `X51/Apps/GameChanger.c`). The games are looked up at every start of the launcher.
 
+A program that is running already is not started again: its card leads to it. An emulator's card leads to the emulator whatever it is playing. A game's card leads to the game if it is being played, and otherwise the running emulator plays it in place of the one before (`launch` in `X51/Apps/GameChanger.c`, `hearLauncher` in `Arcade.c` and `VCS.c`, over the ports "Arcade" and "VCS").
+
 Launching an application hides the launcher; its exit callback restores the launcher and its selection. These mappings do not install ROMs, Wine, or additional emulators. Native game launch, fullscreen input and return are tested using the original Lamp arcade diagnostic and Lane Catch VCS fixture, not downloaded commercial games. Command-F toggles fullscreen in those native applications; Command-Q closes them and returns to Game Changer.
 
 ## Presentation

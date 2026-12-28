@@ -826,7 +826,11 @@ static void switchStart(MenuItem *item) {
     if (!board) redrawWindow(window);
 }
 // Begins anew as a program, which forgets everything there was.
-static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); }
+static int launcherPort = -1;
+static void lookAgain(MenuItem *item) {
+    if (launcherPort >= 0) close(launcherPort);     // the new one's from now on
+    launchProgram("/Apps/Arcade"); exit(0);
+}
 
 static void finishArchiveWork(int result, const char *said) {
     if (result) {
@@ -925,6 +929,58 @@ invalid:
     fclose(file); fprintf(stderr, "Arcade: invalid launcher configuration\n"); return 0;
 }
 
+static int takeSwitches(Game *one, const char *switches) {
+    for (int number = 0; switches[number]; number++) {
+        if (number >= one->controls->switchCount || switches[number] - '0' >= one->controls->switches[number].settingCount) return 0;
+        one->chosen[number] = switches[number] - '0';
+    }
+    return 1;
+}
+
+static void openWanted(Game *wanted, int configureOnly) {
+    for (int number = 0; number < collection.listedCount; number++) {
+        if (collection.listed[number].game != wanted) continue;
+        for (int place = collection.listed[number].place; place >= 0; place = collection.places[place].parent) openPlaces[place] = 1;
+        break;
+    }
+    makeRows(0);
+    for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
+    if (!configureOnly) playGame(wanted);
+}
+
+// Game Changer wants this program, and maybe a game, while it is running: its letter and the path of the game's configuration.
+// The channel stays open, so that it hears when this program ends.
+static void hearLauncher(int port) {
+    static int channel = -1;
+    static char request[1 + X51_LONGEST_PATH], path[X51_LONGEST_PATH];
+    int came = x51AcceptPort(port, 0);
+    if (came < 0) return;
+    if (channel >= 0) close(channel);
+    channel = came;
+    struct X51PollEntry entry = { channel, X51_POLL_READ, 0 };
+    if (x51Poll(&entry, 1, 500) <= 0 || read(channel, request, sizeof request) != sizeof request || request[X51_LONGEST_PATH] || !request[0]) return;
+    char name[X51_LONGEST_PATH] = "", switches[64] = "";
+    int screen = -1, sound = -1, configureOnly = request[0] == 'c';
+    if (!launcherOptions(request + 1, name, sizeof name, &screen, &sound, switches)) { showNotice("Arcade", "Cannot read the game's launcher configuration."); return; }
+    Game *wanted = findGame(&collection, name);
+    if (!wanted || wanted->missingCount || !wanted->chipCount) { leaveScreen(); showNotice("Arcade", "This game was not there yet when Arcade was started. Look Again in the menu finds it."); return; }
+    int isPlayed = board && game == wanted;
+    if (isPlayed && !configureOnly) return;
+    strlcpy(path, request + 1, sizeof path);
+    launcherPath = path;
+    launcherGame = wanted;
+    if (screen >= 0) startItem->isChecked = screen;
+    if (sound >= 0) soundItem->isChecked = sound;
+    if (configureOnly || !startItem->isChecked) leaveScreen();
+    if (!isPlayed) {
+        if (!takeSwitches(wanted, switches)) { showNotice("Arcade", "The game's launcher configuration has an invalid cabinet setting."); return; }
+        if (configureOnly) leaveGame();
+        openWanted(wanted, configureOnly);
+    }
+    showItems();
+    raiseWindow(window);
+}
+
 int main(int count, char **arguments) {
     findGames();
     if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
@@ -986,23 +1042,11 @@ int main(int count, char **arguments) {
     showMainMenu(menu);
     if (configuredScreen >= 0) startItem->isChecked = configuredScreen;
     if (configuredSound >= 0) soundItem->isChecked = configuredSound;
-    for (int number = 0; wanted && switches[number]; number++) {
-        if (number >= wanted->controls->switchCount || switches[number] - '0' >= wanted->controls->switches[number].settingCount) {
-            fprintf(stderr, "Arcade: invalid cabinet setting\n"); return 2;
-        }
-        wanted->chosen[number] = switches[number] - '0';
-    }
+    if (wanted && !takeSwitches(wanted, switches)) { fprintf(stderr, "Arcade: invalid cabinet setting\n"); return 2; }
     showItems();
-    if (wanted && !wanted->missingCount) {
-        for (int number = 0; number < collection.listedCount; number++) {
-            if (collection.listed[number].game != wanted) continue;
-            for (int place = collection.listed[number].place; place >= 0; place = collection.places[place].parent) openPlaces[place] = 1;
-            break;
-        }
-        makeRows(0);
-        for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
-        if (!configureOnly) playGame(wanted);
-    }
+    if (wanted) openWanted(wanted, configureOnly);
+    launcherPort = x51PublishPort("Arcade");
+    if (launcherPort >= 0) watchDescriptor(launcherPort, hearLauncher);
     runApplication();
     return 0;
 }

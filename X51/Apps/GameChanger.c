@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -480,10 +481,72 @@ static void finished(int status, const char *said) {
     if (status) say(said[0] ? said : "The application did not start.");
     else redrawWindow(window);
 }
+
+// The programs behind the cards, each at most once. `process` is 0 for one somebody else started: then `descriptor`
+// is a channel to its port, which ends with it, and otherwise what the program prints.
+static struct { const char *path; int process, descriptor, length; char said[256]; } programs[] = {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade"}, {.path = "/Apps/VCS"}};
+
+static void hearProgram(int descriptor) {
+    int number = 0, status = 0;
+    while (programs[number].descriptor != descriptor) number++;
+    char part[sizeof programs[number].said - 1];
+    ssize_t count = read(descriptor, part, sizeof part);
+    if (count > 0) { // of much only the end is kept
+        int over = programs[number].length + (int)count - (int)sizeof part;
+        if (over > 0) { memmove(programs[number].said, programs[number].said + over, (size_t)(programs[number].length - over)); programs[number].length -= over; }
+        memcpy(programs[number].said + programs[number].length, part, (size_t)count);
+        programs[number].length += (int)count;
+        return;
+    }
+    watchDescriptor(descriptor, NULL); close(descriptor);
+    if (programs[number].process) waitpid(programs[number].process, &status, 0);
+    programs[number].process = programs[number].descriptor = 0;
+    while (programs[number].length && programs[number].said[programs[number].length - 1] == '\n') programs[number].length--;
+    programs[number].said[programs[number].length] = 0;
+    programs[number].length = 0;
+    finished(WIFEXITED(status) ? WEXITSTATUS(status) : -1, programs[number].said);
+}
+// 0, or a negated X51Error.
+static int startProgram(int number, const char *argument, const char *configuration) {
+    int output[2];
+    if (pipe(output) < 0) return -errno;
+    int process = fork();
+    if (!process) {
+        dup2(output[1], 1); dup2(output[1], 2); close(output[0]); close(output[1]);
+        setpgid(0, 0); signal(SIGPIPE, SIG_DFL);
+        execve(programs[number].path, (char *[]){(char *)programs[number].path, (char *)argument, (char *)configuration, NULL}, environ);
+        perror(programs[number].path); _exit(127);
+    }
+    int failure = errno;
+    close(output[1]);
+    if (process < 0) { close(output[0]); return -failure; }
+    programs[number].process = process; programs[number].descriptor = output[0];
+    watchDescriptor(output[0], hearProgram);
+    return 0;
+}
+// Goes to the program if it is running, and starts it if not. An emulator that is running is told which game is wanted.
 static void launch(const char *path, const char *argument, const char *configuration) {
-    char *arguments[] = {(char *)path, (char *)argument, (char *)configuration, NULL};
-    int result = runProgram(path, arguments, finished);
-    if (result < 0) { say(strerror(-result)); return; }
+    int number = 0;
+    while (strcmp(programs[number].path, path)) number++;
+    const char *name = strrchr(path, '/') + 1;
+    int channel = strcmp(name, "Browser") ? x51ConnectPort(name) : -1;
+    if (channel >= 0) {
+        char request[1 + X51_LONGEST_PATH] = "";       // p: play, c: configure, nothing: only be there
+        if (argument) { request[0] = strcmp(argument, "--configure") ? 'p' : 'c'; strlcpy(request + 1, configuration, X51_LONGEST_PATH); }
+        write(channel, request, sizeof request);
+        if (programs[number].process) close(channel);   // its end is heard of already
+        else {
+            if (programs[number].descriptor) { watchDescriptor(programs[number].descriptor, NULL); close(programs[number].descriptor); }
+            programs[number].descriptor = channel;
+            watchDescriptor(channel, hearProgram);
+        }
+    }
+    if (channel >= 0 || programs[number].process) tellServer(WindowActivate, name);
+    else {
+        int result = startProgram(number, argument, configuration);
+        if (result < 0) { say(strerror(-result)); return; }
+    }
+    notice[0] = 0;
     tellServer(WindowHide, "");
 }
 static void launchVCS(MenuItem *item) { grid = 0; changeSection(5); }

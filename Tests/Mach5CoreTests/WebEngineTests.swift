@@ -1427,6 +1427,27 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(isShown(20, 20, [0x20, 0x26, 0x2F]))
     }
 
+    /// Only the first picture of a GIF that moves is shown, and it is shown when it is here, not when the megabytes behind it are.
+    func testAMovingGifIsShownWhenItsFirstPictureIsHere() throws {
+        let context = CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 60, height: 30))
+        let first = try Self.written(context.makeImage()!, as: .gif).dropLast()     // without the mark of its end
+        let isOver = DispatchSemaphore(value: 0)
+        defer { isOver.signal() }
+        let server = try WebServer { path, _, send in
+            guard path == "/moving.gif" else { send(WebServer.head("200 OK", "Content-Type: text/html") + Data("<title>Moving</title><body style='margin:0'><img src=moving.gif width=200 height=100>".utf8)); return }
+            send(WebServer.head("200 OK", "Content-Type: image/gif", "Content-Length: \(first.count + 8_000_000)") + first)
+            isOver.wait()       // the rest never comes
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Moving", computer)
+        func isShown() -> Bool { zip(color(window, x: 100, y: 50, computer), [0, 255, 0]).allSatisfy { abs(Int($0) - $1) < 12 } }
+        for _ in 0..<600 where !isShown() { try step(computer) }
+        XCTAssertTrue(isShown(), "\(color(window, x: 100, y: 50, computer))")
+    }
+
     func testDrawingsOfAPage() throws {
         let html = """
             <title>Drawings</title><style>body{margin:0;line-height:0}*{display:block}head,title,style,script{display:none}#back{height:50px;background:url(half.svg) 0 0/100px 50px no-repeat}#mask{height:50px;background:#00ff00;mask:url(half.svg) 0 0/100px 50px no-repeat}</style>
