@@ -1,5 +1,10 @@
 // Game Changer's supplied catalog and presentation, on X51's native desktop.
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +15,7 @@
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
 typedef struct { char name[64]; Surface surface; } Artwork;
 typedef struct {
-    Rectangle viewport, cards[4], icons[4], dots[16], games[2];
+    Rectangle viewport, cards[4], icons[4], dots[16];
     const LauncherSizing *sizing;
     double scale;
     int titleY, labelY, dotCount;
@@ -33,7 +38,94 @@ static MenuItem *letterboxItem;
 static int rounded(double value) { return (int)floor(value + 0.5); }
 static uint32_t milliseconds(void) { return x51Milliseconds(); }
 static int page(void) { return selected / 4; }
-static int pages(void) { return (launcherSections[section].count + 3) / 4; }
+typedef struct { LauncherItem item; int label; char *game; } GameEntry;
+typedef struct { GameEntry *items; int count, parent; const char *name; } GameSection;
+static GameSection gameSections[6];
+
+static void addEntry(int section, LauncherItem item, int label, const char *game) {
+    GameSection *list = &gameSections[section];
+    GameEntry *grown = realloc(list->items, (size_t)(list->count + 1) * sizeof *grown);
+    if (!grown) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+    list->items = grown;
+    list->items[list->count++] = (GameEntry){item, label, game ? strdup(game) : NULL};
+}
+static void readGames(int section, const char *program, const char *icon) {
+    int descriptors[2];
+    if (pipe(descriptors) < 0) { perror(program); return; }
+    int process = fork();
+    if (!process) {
+        dup2(descriptors[1], 1); close(descriptors[0]); close(descriptors[1]);
+        execve(program, (char *[]){(char *)program, "--list-games", NULL}, environ);
+        _exit(127);
+    }
+    close(descriptors[1]);
+    if (process < 0) { close(descriptors[0]); perror(program); return; }
+    FILE *file = fdopen(descriptors[0], "r");
+    if (file) {
+        char *line = NULL; size_t capacity = 0;
+        while (getline(&line, &capacity, file) >= 0) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *title = strchr(line, '\t');
+            if (!title) continue;
+            *title++ = 0;
+            if (!line[0] || !title[0] || strpbrk(title, "\t\r\n")) continue;
+            if (section == 2 && !strcmp(line, "puckman")) continue; // The supplied Pac Man card already names it.
+            addEntry(section, (LauncherItem){strdup(title), icon, "game", program, section}, -1, line);
+        }
+        free(line); fclose(file);
+    } else close(descriptors[0]);
+    int status = 0;
+    if (waitpid(process, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) fprintf(stderr, "GameChanger: cannot list %s games\n", program);
+}
+static void readCatalog(void) {
+    for (int section = 0; section < COUNT(launcherSections); section++) {
+        const LauncherSection *source = &launcherSections[section];
+        gameSections[section].name = source->name;
+        for (int index = 0; index < source->count; index++) {
+            int number = source->first + index;
+            addEntry(section, launcherItems[number], number, number == 15 ? "puckman" : NULL);
+        }
+    }
+    gameSections[5].name = "Atari 2600"; gameSections[5].parent = 3;
+    addEntry(3, (LauncherItem){"Atari 2600", "atari-arcade", "section-vcs", "", 3}, -1, NULL);
+    addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
+    readGames(2, "/Apps/Arcade", "arcade");
+    readGames(5, "/Apps/VCS", "atari-arcade");
+}
+static int pages(void) { return (gameSections[section].count + 3) / 4; }
+
+// The identifier is checked on collisions; an existing game's file is never overwritten.
+static int configuration(const char *program, const char *game, char path[X51_LONGEST_PATH]) {
+    mkdir("/Home/GameChanger", 0755); mkdir("/Home/GameChanger/Games", 0755);
+    uint32_t hash = 2166136261u;
+    for (const unsigned char *byte = (const unsigned char *)game; *byte; byte++) hash = (hash ^ *byte) * 16777619u;
+    const char *emulator = !strcmp(program, "/Apps/VCS") ? "VCS" : "Arcade";
+    for (unsigned collision = 0; collision < 1000; collision++) {
+        snprintf(path, X51_LONGEST_PATH, "/Home/GameChanger/Games/%s-%08x-%u.conf", emulator, (unsigned)hash, collision);
+        FILE *file = fopen(path, "r");
+        if (file) {
+            char line[X51_LONGEST_PATH + 128], identifier[X51_LONGEST_PATH] = "";
+            while (fgets(line, sizeof line, file)) {
+                line[strcspn(line, "\r\n")] = 0;
+                if (!strncmp(line, "game=", 5)) strlcpy(identifier, line + 5, sizeof identifier);
+            }
+            int failed = ferror(file); fclose(file);
+            if (!failed && !strcmp(identifier, game)) return 1;
+            continue;
+        }
+        if (errno != ENOENT) return 0;
+        int descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (descriptor < 0) { if (errno == EEXIST) continue; return 0; }
+        file = fdopen(descriptor, "w");
+        if (!file) { close(descriptor); unlink(path); return 0; }
+        fprintf(file, "# Game Changer per-game configuration\ngame=%s\nfullscreen=yes\n%s\n", game,
+            !strcmp(emulator, "VCS") ? "video=blend" : "sound=yes");
+        int failed = ferror(file);
+        if (fclose(file) || failed) { unlink(path); return 0; }
+        return 1;
+    }
+    return 0;
+}
 static Surface *picture(const char *name) {
     for (int index = 0; index < artworkCount; index++) if (!strcmp(artwork[index].name, name)) return &artwork[index].surface;
     return NULL;
@@ -136,11 +228,6 @@ static Layout makeLayout(int width, int height, int boxed, int numberOfPages) {
         made.dots[index] = (Rectangle){made.viewport.x + (made.viewport.width - total) / 2 + index % 12 * stride,
             made.viewport.y + made.viewport.height - rounded((54 + row * 28) * scale), diameter, diameter};
     }
-    double buttonScale = scale * s->icon / 84;
-    for (int index = 0; index < 2; index++) made.games[index] = (Rectangle){
-        made.viewport.x + made.viewport.width - rounded((322 - index * 152) * buttonScale),
-        made.viewport.y + made.viewport.height - rounded(74 * buttonScale),
-        rounded(140 * buttonScale), rounded(44 * buttonScale)};
     return made;
 }
 static int contains(Rectangle r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height; }
@@ -194,9 +281,10 @@ static void changedSize(Window *shown) {
     finishDrawing();
 }
 static void drawItems(const Surface *target, int whichSection, int whichPage, int offset, int opacity, int highlight) {
-    const LauncherSection *items = &launcherSections[whichSection];
+    const GameSection *items = &gameSections[whichSection];
     for (int index = 0; index < 4 && whichPage * 4 + index < items->count; index++) {
-        int number = items->first + whichPage * 4 + index;
+        const GameEntry *entry = &items->items[whichPage * 4 + index];
+        int number = entry->label;
         Rectangle card = layout.cards[index], icon = layout.icons[index];
         card.x += offset; icon.x += offset;
         double elapsed = (milliseconds() - startupTime) / 1000.0 - startupDelay[index];
@@ -211,7 +299,14 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         int chosen = highlight && selected % 4 == index;
         uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
         if (chosen) drawGradient(target, card.x, card.y, card.width, card.width, highlightColor, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
-        stretch(picture(launcherItems[number].icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
+        stretch(picture(entry->item.icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
+        if (number < 0) {
+            double size = layout.sizing->label * layout.scale;
+            double width = stringWidth(entry->item.name, size), available = card.width + layout.sizing->gap * layout.scale;
+            if (width > available) { size *= available / width; width = available; }
+            string(target, entry->item.name, card.x + (card.width - width) / 2, layout.labelY + bounce, size, rounded(opacity * (chosen ? 0.85 : 0.8)));
+            continue;
+        }
         char key[24]; snprintf(key, sizeof key, "label%d", number);
         Surface *label = chosen ? picture(key) : &blueLabels[number];
         if (label) {
@@ -280,7 +375,8 @@ static void draw(Window *shown) {
     if (grid) drawGrid(target);
     else {
         char title[24]; snprintf(title, sizeof title, "title%d", section);
-        image(target, title, v.x + v.width / 2, layout.titleY, s->title / 72 * scale, opacity);
+        if (section < COUNT(launcherSections)) image(target, title, v.x + v.width / 2, layout.titleY, s->title / 72 * scale, opacity);
+        else string(target, gameSections[section].name, v.x + (v.width - stringWidth(gameSections[section].name, s->title * scale)) / 2, layout.titleY, s->title * scale, opacity);
         if (slideDirection && elapsed < 0.6) {
             double eased = slideProgress(elapsed / 0.6);
             int offset = rounded(slideDirection * v.width * (1 - eased));
@@ -317,16 +413,6 @@ static void draw(Window *shown) {
         drawLine(target, x - direction * 5 * scale, y - 8 * scale, x + direction * 5 * scale, y, 3 * scale, 0xcc00cc00);
         drawLine(target, x + direction * 5 * scale, y, x - direction * 5 * scale, y + 8 * scale, 3 * scale, 0xcc00cc00);
     }
-    for (int index = 0; index < 2; index++) {
-        Rectangle button = layout.games[index];
-        double buttonScale = scale * s->icon / 84;
-        const char *title = index ? "Arcade" : "VCS", *shortcut = index ? "Cmd-A" : "Cmd-V";
-        fill(target, button.x, button.y, button.width, button.height, 0xff1b2433)->cornerRadius = rounded(8 * buttonScale);
-        string(target, title, button.x + (button.width - stringWidth(title, 18 * buttonScale)) / 2,
-            button.y + rounded(2 * buttonScale), 18 * buttonScale, 255);
-        string(target, shortcut, button.x + (button.width - stringWidth(shortcut, 11 * buttonScale)) / 2,
-            button.y + rounded(26 * buttonScale), 11 * buttonScale, 179);
-    }
     if (notice[0]) {
         int width = v.width - 40, y = v.y + v.height - 112;
         fill(target, v.x + 20, y, width, 52, 0xf01b2433)->cornerRadius = 8;
@@ -349,7 +435,7 @@ static void changeSection(int next) {
 static void moveSelection(int direction) {
     if (fading || grid) return;
     oldSection = section; oldPage = page();
-    int count = launcherSections[section].count;
+    int count = gameSections[section].count;
     selected = (selected + direction + count) % count;
     if (page() != oldPage) { slideDirection = direction; transitionTime = milliseconds(); }
     hovered = -1; notice[0] = 0; confirmsPower = 0; redrawWindow(window);
@@ -359,23 +445,41 @@ static void finished(int status, const char *said) {
     if (status) say(said[0] ? said : "The application did not start.");
     else redrawWindow(window);
 }
-static void launch(const char *path, const char *argument) {
-    char *arguments[] = {(char *)path, (char *)argument, NULL};
+static void launch(const char *path, const char *argument, const char *configuration) {
+    char *arguments[] = {(char *)path, (char *)argument, (char *)configuration, NULL};
     int result = runProgram(path, arguments, finished);
     if (result < 0) { say(strerror(-result)); return; }
     tellServer(WindowHide, "");
 }
-static void launchVCS(MenuItem *item) { launch("/Apps/VCS", NULL); }
-static void launchArcade(MenuItem *item) { launch("/Apps/Arcade", NULL); }
-static void activateItem(int number) {
-    if (fading || slideDirection || number < 0 || number >= COUNT(launcherItems)) return;
-    const LauncherItem *item = &launcherItems[number];
-    if (!grid) for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, launcherSections[index].name)) { changeSection(index); return; }
+static void launchVCS(MenuItem *item) { grid = 0; changeSection(5); }
+static void launchArcade(MenuItem *item) { grid = 0; changeSection(2); }
+static void launchGame(const GameEntry *entry, int configureOnly) {
+    char path[X51_LONGEST_PATH];
+    const char *program = entry->label == 15 ? "/Apps/Arcade" : entry->item.path;
+    if (!configuration(program, entry->game, path)) { say("Cannot create the game's launcher configuration."); return; }
+    launch(program, configureOnly ? "--configure" : "--config", path);
+}
+static void configureGame(MenuItem *item) {
+    if (fading || slideDirection) return;
+    const GameEntry *entry = &gameSections[section].items[selected];
+    if (grid) {
+        if (gridSelected < 0) return;
+        int which = launcherItems[gridSelected].section;
+        entry = &gameSections[which].items[gridSelected - launcherSections[which].first];
+    }
+    if (entry->game) launchGame(entry, 1); else say("Select an individual game to configure it.");
+}
+static void activateEntry(const GameEntry *entry) {
+    if (fading || slideDirection) return;
+    const LauncherItem *item = &entry->item;
+    int number = entry->label;
+    if (!grid) for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
     if (grid && !item->action[0]) return;
+    if (entry->game) { launchGame(entry, 0); return; }
     if (!strcmp(item->action, "quit")) { exit(0); }
-    if (!strcmp(item->name, "Pac Man")) { launch("/Apps/Arcade", "puckman"); return; }
-    if (!strcmp(item->name, "Arcade64")) { launch("/Apps/Arcade", NULL); return; }
-    if (!strcmp(item->name, "Safari")) { launch("/Apps/Browser", NULL); return; }
+    if (!strcmp(item->action, "emulator")) { launch(item->path, NULL, NULL); return; }
+    if (!strcmp(item->name, "Arcade64")) { launch("/Apps/Arcade", NULL, NULL); return; }
+    if (!strcmp(item->name, "Safari")) { launch("/Apps/Browser", NULL, NULL); return; }
     if (!strcmp(item->action, "restart") || !strcmp(item->action, "logout")) {
         if (confirmsPower != number + 1) { confirmsPower = number + 1; say("Select again to confirm; Up cancels."); return; }
         int result = x51SwitchPower(!strcmp(item->action, "restart") ? X51PowerRestart : X51PowerOff);
@@ -385,8 +489,13 @@ static void activateItem(int number) {
     if (!strcmp(item->action, "wine")) { say("BigPEmu needs Wine, which is not available on X51."); return; }
     say("This category has no games configured in the supplied Game Changer catalog.");
 }
-static void selectItem(void) { activateItem(launcherSections[section].first + selected); }
-static void back(void) { confirmsPower = 0; notice[0] = 0; if (grid) { grid = 0; hovered = -1; } else changeSection(0); redrawWindow(window); }
+static void activateItem(int number) {
+    if (number < 0 || number >= COUNT(launcherItems)) return;
+    int which = launcherItems[number].section;
+    activateEntry(&gameSections[which].items[number - launcherSections[which].first]);
+}
+static void selectItem(void) { activateEntry(&gameSections[section].items[selected]); }
+static void back(void) { confirmsPower = 0; notice[0] = 0; if (grid) { grid = 0; hovered = -1; } else changeSection(gameSections[section].parent); redrawWindow(window); }
 static void toggleLetterbox(MenuItem *item) {
     letterbox = !letterbox; letterboxItem->isChecked = letterbox;
     saveSetting("GameChanger", "Letterbox", letterbox ? "yes" : "no");
@@ -411,7 +520,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (kind == WindowPointerMoved) {
         if (pointerMode) {
             hovered = -1;
-            int count = grid ? 20 : launcherSections[section].count - page() * 4;
+            int count = grid ? 20 : gameSections[section].count - page() * 4;
             if (!grid && count > 4) count = 4;
             for (int index = 0; index < count; index++) if (contains(grid ? gridCell(index) : layout.cards[index], x, y)) hovered = index;
             if (!grid && hovered >= 0) selected = page() * 4 + hovered;
@@ -435,14 +544,10 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (!contains(layout.viewport, x, y)) return;
     if (!pointerMode) { selectItem(); return; }
     if (abs(x - dragX) > rounded(50 * layout.scale)) { moveSelection(x < dragX ? 1 : -1); return; }
-    for (int index = 0; index < 2; index++) if (contains(layout.games[index], x, y)) {
-        if (index) launchArcade(NULL); else launchVCS(NULL);
-        return;
-    }
     if (grid) {
         for (int index = 0; index < 20; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateItem(index); return; }
     } else {
-        int count = launcherSections[section].count - page() * 4;
+        int count = gameSections[section].count - page() * 4;
         for (int index = 0; index < count && index < 4; index++) if (contains(layout.cards[index], x, y)) { selected = page() * 4 + index; selectItem(); return; }
         if (pages() > 1) for (int index = 0; index < layout.dotCount; index++) if (contains(layout.dots[index], x, y)) { selected = index * 4; redrawWindow(shown); return; }
     }
@@ -471,10 +576,6 @@ static int checkLayouts(void) {
             if (card && one.cards[card - 1].x + one.cards[card - 1].width > r.x) return 2;
         }
         for (int dot = 0; dot < one.dotCount; dot++) if (!contains(v, one.dots[dot].x, one.dots[dot].y)) return 3;
-        for (int index = 0; index < 2; index++) {
-            Rectangle button = one.games[index];
-            if (!contains(v, button.x, button.y) || !contains(v, button.x + button.width - 1, button.y + button.height - 1)) return 5;
-        }
         if (boxed && abs(v.width * 9 - v.height * 16) > 16) return 4;
         printf("%dx%d %s: %d,%d %dx%d, square icons %d\n", sizes[index][0], sizes[index][1], boxed ? "letterbox" : "widescreen", v.x, v.y, v.width, v.height, one.icons[0].width);
     }
@@ -483,6 +584,7 @@ static int checkLayouts(void) {
 }
 int main(int count, char **arguments) {
     if (count > 1 && !strcmp(arguments[1], "--check-layout")) return checkLayouts();
+    readCatalog();
     startApplication("GameChanger");
     if (!readArtwork()) { fprintf(stderr, "GameChanger: cannot read /System/GameChanger/Artwork\n"); return 1; }
     char setting[8];
@@ -495,8 +597,9 @@ int main(int count, char **arguments) {
     window->draw = draw; window->resized = changedSize; window->pointerEvent = pointer;
     window->keyPressed = pressKey; window->scrolled = scroll;
     Menu *menu = createMainMenu("GameChanger", "Game Changer, with its original artwork and catalog, for X51.");
-    addMenuItem(menu, "VCS", 'v', launchVCS);
-    addMenuItem(menu, "Arcade", 'a', launchArcade);
+    addMenuItem(menu, "Atari 2600 Games", 'v', launchVCS);
+    addMenuItem(menu, "Arcade Games", 'a', launchArcade);
+    addMenuItem(menu, "Configure Selected Game", 'c', configureGame);
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu);
