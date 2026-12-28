@@ -11,11 +11,12 @@
 // The most memory the kernel's mapping covers: Start.S on the Raspberry Pi, Map.S on the Mach5.
 #ifdef RASPBERRY_PI
 #define KERNEL_REACHES (512u << 20)
-#define ONE_MEMORY 1        // programs and pictures share it (Memory.c)
+#define PICTURES_END (4ull << 30)       // draw commands have addresses of 32 bits
 #else
 #define KERNEL_REACHES (1536u << 20)
-#define ONE_MEMORY 0        // pictures have a memory of their own
+#define PICTURES_END (8ull << 30)       // all there is: addressForBoard leaves out the gap
 #endif
+#define ONE_MEMORY 1        // programs and pictures share it (Memory.c)
 #define BOARD_ADDRESS_OFFSET KERNEL_BASE
 #include "Mach5Board.h"
 #include "Board.h"

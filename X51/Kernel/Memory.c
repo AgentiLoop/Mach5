@@ -9,7 +9,7 @@
 #define NOT_FREE 0xFF
 #define BLOCK_PAGES (1u << LARGEST_ORDER)
 #define BLOCKS_LEFT 6u          // of 16 MB, that programs leave for pictures: one of the largest, so that the desktop can still be used
-#define PICTURE_LIMIT (1u << 20)        // pages: draw commands have addresses of 32 bits
+#define PICTURE_LIMIT ((uint32_t)(PICTURES_END / PAGE_SIZE))
 
 typedef struct FreeRun { struct FreeRun *next, *previous; } FreeRun;
 typedef struct { uint16_t holdCount; uint8_t freeOrder; } PageRecord;
@@ -19,6 +19,7 @@ extern uint8_t kernelImageEnd[];
 uint64_t memorySize;
 static PageRecord *pageRecords;
 static uint32_t pageCount, freePages[PAGE_KINDS], firstPicturePage, firstMorePage;     // where the second and the third kind begin
+static uint32_t endPicturePage;     // where the second ends: there may be a gap before the third
 static FreeRun freeRuns[PAGE_KINDS][LARGEST_ORDER + 1];
 
 static uint32_t pageNumber(const void *page) { return (uint32_t)(physicalAddress(page) / PAGE_SIZE); }
@@ -89,6 +90,7 @@ void addPictureMemory(PhysicalAddress start, PhysicalAddress end) {
     uint32_t first = (uint32_t)(start / PAGE_SIZE), count = (uint32_t)((end - start) / PAGE_SIZE);
     for (uint32_t number = first; number < first + count; number++) pageRecords[number].holdCount = 0;
     freePagesInRow(first, count);
+    endPicturePage = first + count;
     memorySize += end - start;
 }
 
@@ -120,7 +122,7 @@ static int lendBlock(void) {
     for (const FreeRun *run = list->next; run != list; run = run->next, count++) if (pageNumber(run) > highest) highest = pageNumber(run);
     if (count <= BLOCKS_LEFT) return 0;
     removeFreeRun(highest);
-    if (highest + BLOCK_PAGES == firstMorePage) firstMorePage = highest;
+    if (highest + BLOCK_PAGES == endPicturePage) firstMorePage = endPicturePage = highest;
     addFreeRun(highest, LARGEST_ORDER);
     return 1;
 }

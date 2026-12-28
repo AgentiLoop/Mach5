@@ -10,7 +10,8 @@
 #define PROCESSOR_LIMIT 1u
 #define KERNEL_BASE 0xB0000000u
 #define KERNEL_REACHES (1024u << 20)    // the most memory the kernel's mapping covers: all four BATs
-#define ONE_MEMORY 0
+#define ONE_MEMORY 0        // pictures have a memory of their own
+#define PICTURES_END (4ull << 30)
 
 // MARK: What was interrupted
 

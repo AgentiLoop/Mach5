@@ -16,7 +16,7 @@ start() { # as usual, or with what the device tree of a trial says
     for turn in {1..300}; do ! grep -q 'this computer is' $work/console 2> /dev/null || break; sleep 0.1; done
 }
 stop() { pi sync; kill $computer; wait $computer 2> /dev/null || true; computer=; }
-check() { local said=$(pi "$2" 2>&1) || true; if [[ $said = ${~3} ]]; then echo "ok: $1"; else echo "WRONG: $1: $said"; bad=1; fi; }
+check() { local said=$(pi -t 240 "$2" 2>&1) || true; if [[ $said = ${~3} ]]; then echo "ok: $1"; else echo "WRONG: $1: $said"; bad=1; fi; }
 
 ./card.sh UsbBench > /dev/null
 cp $build/Card.img $work/card

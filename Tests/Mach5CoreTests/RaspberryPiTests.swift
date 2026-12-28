@@ -645,9 +645,10 @@ final class RaspberryPiTests: DesktopTestCase {
                 while Date() < limit { if lock.withLock({ text }).contains(wanted) { return }; usleep(20_000) }
                 throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
             }
+            // Any faster, and QEMU may give a key before the one ahead of it.
             func press(_ keys: String) {
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
-                for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(80_000) }
+                for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(160_000) }
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
             }
             try waitFor("The desktop starts in a moment; any key keeps the console alone ......")

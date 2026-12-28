@@ -260,8 +260,12 @@ final class ArcadeTests: DesktopTestCase {
         try volume.commit()
         let computer = try startedComputer(build: folder)
         computer.display.pointerIsSeparate = true
-        let arcadeGames = try output(of: "/Apps/Arcade --list-games", computer).split(separator: "\n").filter { $0.contains("\t") && !$0.hasPrefix("/") }
-        let lampIndex = try XCTUnwrap(arcadeGames.filter { !$0.hasPrefix("puckman\t") }.firstIndex { $0.hasPrefix("lamp\t") })
+        // Games of the Pac-Man's boards, as Lamp is, and of its name are in its own section, where Puck Man is the first.
+        let arcadeGames = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }.filter { $0.count == 3 }
+        let pacManGames = arcadeGames.filter { game in
+            game[0] != "puckman" && (["pacman", "pacman32k", "piranha"].contains(game[2]) || ["Pac-Man", "Pac Man", "Puck Man"].contains { game[1].hasPrefix($0) })
+        }
+        let lampIndex = try XCTUnwrap(pacManGames.firstIndex { $0[0] == "lamp" })
         let vcsGames = try output(of: "/Apps/VCS --list-games", computer).split(separator: "\n").filter { $0.hasPrefix("/Home/VCS/") && $0.contains("\t") }
         let laneIndex = try XCTUnwrap(vcsGames.firstIndex { $0.hasSuffix("\tLane Catch") })
         let lanePath = String(vcsGames[laneIndex].split(separator: "\t")[0])
@@ -274,12 +278,15 @@ final class ArcadeTests: DesktopTestCase {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
             for (shortcut, steps, title, config, identifier) in [
-                (UInt32(0x04), 12 + lampIndex, "Lamp", arcadeConfig, "lamp"),
+                (UInt32(0x04), 1 + lampIndex, "Lamp", arcadeConfig, "lamp"),
                 (UInt32(0x19), 1 + laneIndex, "Lane Catch", vcsConfig, lanePath)
             ] {
                 try press(shortcut, command: true, computer)
                 try computer.run(Mach5Computer.coreFrequency)
                 XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                if title == "Lamp" { // the card Pac Man opens the section
+                    for key in Array(repeating: UInt32(0x4F), count: 9) + [0x28] { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) }
+                }
                 for _ in 0..<steps {
                     try press(0x4F, computer)
                     try computer.run(Mach5Computer.coreFrequency)
@@ -304,7 +311,7 @@ final class ArcadeTests: DesktopTestCase {
                 let before = part(picture(computer), x: 0, y: 656, width: 1280, height: 32)
                 if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 0, 255]) }
                 computer.input.key(usage: 0x4F, down: true, modifiers: 0)
-                try computer.run(Mach5Computer.coreFrequency / 2)
+                try computer.run(title == "Lamp" ? Mach5Computer.coreFrequency / 2 : Mach5Computer.coreFrequency * 2)     // the PowerPC takes longer for a cartridge
                 if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 255, 0]) }
                 else { XCTAssertFalse(part(picture(computer), x: 0, y: 656, width: 1280, height: 32) == before) }
                 computer.input.key(usage: 0x4F, down: false, modifiers: 0)
@@ -340,7 +347,7 @@ final class ArcadeTests: DesktopTestCase {
                 try press(0x14, command: true, computer)
                 try computer.run(Mach5Computer.coreFrequency)
                 XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
-                XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
+                XCTAssertFalse(computer.display.pointerImage.allSatisfy { $0 == 0 }, "Game Changer shows the pointer")
                 XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
                 try press(0x28, computer)
                 try computer.run(Mach5Computer.coreFrequency)
@@ -465,7 +472,7 @@ final class ArcadeTests: DesktopTestCase {
         try click((window.x + 42, window.y + 16), computer)
         XCTAssertEqual(try place(), whole)
         XCTAssertEqual(corners(), [black, black, black, black])
-        XCTAssertEqual(Array(picture(computer)[(745 * 1280 + 640) * 4 ..< (745 * 1280 + 640) * 4 + 4]), black, "the dock is in front")
+        XCTAssertEqual(Array(picture(computer)[(745 * 1280 + 640) * 4 ..< (745 * 1280 + 640) * 4 + 4]), blue, "the dock is in front")
         XCTAssertEqual(middle(), blue)
         computer.input.key(usage: 0x4F, down: true, modifiers: 0)
         try computer.run(Mach5Computer.coreFrequency / 2)

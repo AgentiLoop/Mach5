@@ -151,7 +151,7 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
     shownSize = sizeNumber;
     writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
-    writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)address);
+    writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, addressForBoard(address));
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 1);
 }
 void hidePicture(void) { writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0); }
@@ -433,6 +433,8 @@ void switchPower(uint32_t action) {
 }
 
 void initializeBoard(void) {
+    PhysicalAddress start, end;
+    if (ONE_MEMORY && videoMemoryPart(0, &start, &end)) addPictureMemory(start, end);
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
     frameBuffers = allocatePage();

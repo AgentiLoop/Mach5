@@ -6,7 +6,7 @@ final class FilesTests: DesktopTestCase {
     func testIconsStayWhereTheyArePut() throws {
         let computer = try clearedComputer()
         let start = try place(of: "Welcome.txt", computer)
-        XCTAssertEqual([start.x, start.y], [20, 184])
+        XCTAssertEqual([start.x, start.y], [20, 400])     // after the folders Arcade and VCS
         try drag(icon(start), (596, 332), computer)
         let moved = try place(of: "Welcome.txt", computer)
         XCTAssertEqual([moved.x, moved.y], [500, 300])
@@ -15,7 +15,7 @@ final class FilesTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency / 5)
         let empty = part(picture(computer), x: 740, y: 300, width: 192, height: 60)
         XCTAssertGreaterThan(Set(part(picture(computer), x: 500, y: 300, width: 192, height: 60)).count, Set(empty).count + 30)
-        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 204, width: 192, height: 60)).count, Set(empty).count + 10)
+        XCTAssertLessThan(Set(part(picture(computer), x: 20, y: 420, width: 192, height: 60)).count, Set(empty).count + 10)
 
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
@@ -209,7 +209,7 @@ final class FilesTests: DesktopTestCase {
         let line = try output(of: "ps | grep Files", computer).split(separator: "\n").first { $0.contains("asleep") }
         _ = try output(of: "kill -9 \(try XCTUnwrap(line?.split(separator: " ").first))", computer)
         try computer.run(Mach5Computer.coreFrequency * 2)
-        try doubleClick(icon((20, 184)), computer)
+        try doubleClick(icon((20, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }
 
@@ -284,7 +284,7 @@ final class FilesTests: DesktopTestCase {
         /// Which of the first four lines under an icon have text, in letters of the small size.
         func lines(_ place: (x: Int, y: Int), width: Int) -> [Bool] { (0..<4).map { ink(computer, x: place.x, y: place.y + 60 + $0 * 14, width: width, height: 14) > 15 } }
         let first = try place(of: Self.longNames[0], computer), last = try place(of: longest, computer)
-        XCTAssertEqual([first.x, first.y], [20, 292])
+        XCTAssertEqual([first.x, first.y], [20, 508])
         XCTAssertEqual(lines(first, width: 192), [true, true, false, false])
         XCTAssertEqual(lines(last, width: 192), [true, true, true, false])
         // The one with three lines is higher by one, and joined to what is below it by that height.

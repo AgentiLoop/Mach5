@@ -52,6 +52,7 @@ int main(void) {
     x51Sleep(4000);             // the desktop may still be starting
     x51SystemInformation(&before);
     int isShared = !before.videoBytes;      // pictures and programs have the same
+    uint32_t kernels = strncmp(before.machine, "Mach5", 5) ? 512 : 1536;    // megabytes where the kernel's own is: no pictures
     uint32_t room = (uint32_t)(before.freeMemoryBytes >> 20);
     if (isShared) printf("%u MB of memory for all\n", (unsigned)(before.memoryBytes >> 20));
     else printf("%u MB of memory, %u MB of video memory\n", (unsigned)(before.memoryBytes >> 20), (unsigned)(before.videoBytes >> 20));
@@ -59,11 +60,11 @@ int main(void) {
         uint32_t video = takeAll(1, NULL), memory = takeAll(0, NULL);
         printf("taken: %u MB of memory, %u MB of video memory\n", memory, video);
         if (isShared) { // pictures are not where the kernel's own is; programs leave room for one
-            check(video + 512 + 100 > room, "memory was left by pictures");
+            check(video + kernels + 100 > room, "memory was left by pictures");
             check(memory + 96 + 100 > room, "memory was left");
             uint32_t rest = 0, first = takeAll(turn, &rest);
             printf("%s first: %u MB, then %u MB\n", turn ? "pictures" : "programs", first, rest);
-            check(first + rest + (turn ? 96 : 512) + 100 > room, "memory was left by both");
+            check(first + rest + (turn ? 96 : kernels) + 100 > room, "memory was left by both");
         } else {
             check(video + 100 > before.freeVideoBytes >> 20, "video memory was left");
             check(memory + 100 > room, "memory was left");

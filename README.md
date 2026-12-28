@@ -138,7 +138,7 @@ X51 starts there as in the Mach5's window: what it says stays for three seconds,
 
 X51 uses all the memory a Pi 5 has, from 1 to 32 GB. The firmware writes the size into the device tree, which `./card.sh` fetches and puts on the card; `X51/Kernel/RaspberryPi/MemorySize.c` reads it when X51 starts and says it in `/dev/messages`. `Tests/memory-size.sh` tries every size.
 
-Programs and pictures have the same memory there, and Monitor and Settings show it as one. Pictures begin at the bottom and programs further up, and whichever has filled its side goes on in the other's. Only the kernel's own stays below 510 MB, programs always leave 96 MB for a picture, so that the desktop can still be used, and pictures are below 4 GB, because the commands that draw them have addresses of 32 bits. On the Mach5 pictures have a memory of their own.
+Programs and pictures have the same memory there, and Monitor and Settings show it as one. Pictures begin at the bottom and programs further up, and whichever has filled its side goes on in the other's. Only the kernel's own stays below 510 MB, programs always leave 96 MB for a picture, so that the desktop can still be used, and pictures are below 4 GB, because the commands that draw them have addresses of 32 bits. The Arm64 Mach5 has it the same way; with a PowerPC pictures have a memory of their own.
 
 | Pi 5 with | Memory, about | Of which pictures may have |
 |---|---|---|
@@ -168,7 +168,7 @@ The chip also brings what a large window shows to the monitor, and runs compute 
 | Part | What it is |
 | --- | --- |
 | Processor | PowerPC 750, 200 MHz, 25 MHz time base; or one, two or four Arm64 processors of the Mac's own |
-| Memory | with Arm64 4 GB, as much as a Raspberry Pi 5 with 4 GB: 1536 MB at address 0, 1536 MB of video memory after it, for pictures alone, and 1024 MB more for programs at `0x100000000`; with a PowerPC 1024 MB and 2048 MB; 1 MB boot ROM at `0xFFF00000` |
+| Memory | with Arm64 4 GB, as much as a Raspberry Pi 5 with 4 GB: 1536 MB at address 0, 1536 MB of video memory after it, and 1024 MB more at `0x100000000`, all of it for programs and pictures; with a PowerPC 1024 MB, and 2048 MB for pictures alone; 1 MB boot ROM at `0xFFF00000` |
 | Keystone | identity, wall clock, random numbers, power switch |
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |

@@ -232,7 +232,7 @@ void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
     struct X51DrawCommand *drawList = drawLists[processorNumber()].commands;
     memset(drawList, 0, sizeof *drawList);
     drawList->operation = X51DrawFill;
-    drawList->destinationShare = (uint32_t)physical;
+    drawList->destinationShare = addressForBoard(physical);
     drawList->destinationBytesPerRow = PAGE_SIZE;
     drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
     drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576
