@@ -532,6 +532,51 @@ invalid:
     fclose(file); fprintf(stderr, "VCS: invalid launcher configuration\n"); return 0;
 }
 
+static void openWanted(const char *wanted, int configureOnly) {
+    int row;
+    for (row = 0; row < cartridgeCount; row++) if (!strcmp(cartridges[row].path, wanted)) break;
+    if (row == cartridgeCount) {
+        FILE *file = fopen(wanted, "rb");
+        long size = file && fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        if (file) fclose(file);
+        const char *title = strrchr(wanted, '/');
+        row = addCartridge(wanted, title ? title + 1 : wanted, -1, 0, 0, size);
+    }
+    chooseRow(row);
+    if (!configureOnly) chooseCartridge(wanted);
+}
+
+// Game Changer wants this program, and maybe a game, while it is running: its letter and the path of the game's configuration.
+// The channel stays open, so that it hears when this program ends.
+static void hearLauncher(int port) {
+    static int channel = -1;
+    static char request[1 + X51_LONGEST_PATH], path[X51_LONGEST_PATH];
+    int came = x51AcceptPort(port, 0);
+    if (came < 0) return;
+    if (channel >= 0) close(channel);
+    channel = came;
+    struct X51PollEntry entry = { channel, X51_POLL_READ, 0 };
+    if (x51Poll(&entry, 1, 500) <= 0 || read(channel, request, sizeof request) != sizeof request || request[X51_LONGEST_PATH] || !request[0]) return;
+    char rom[X51_LONGEST_PATH] = "";
+    int screen = -1, video = -1, configureOnly = request[0] == 'c';
+    if (!launcherOptions(request + 1, rom, sizeof rom, &screen, &video)) { showNotice("VCS", "Cannot read the game's launcher configuration."); return; }
+    int isPlayed = isLoaded && !strcmp(cartridgePath, rom);
+    if (isPlayed && !configureOnly) return;
+    strlcpy(path, request + 1, sizeof path);
+    launcherPath = path;
+    if (screen >= 0) startItem->isChecked = screen;
+    if (video >= 0) videoMode = video;
+    for (int mode = 0; mode < 3; mode++) videoItems[mode]->isChecked = mode == videoMode;
+    redrawMenu(videoItems[0]->menu);
+    if (configureOnly || !startItem->isChecked) leaveScreen();
+    if (!isPlayed) {
+        if (configureOnly) showGames(NULL);
+        openWanted(rom, configureOnly);
+    }
+    showItems();
+    raiseWindow(window);
+}
+
 int main(int count, char **arguments) {
     if (count == 2 && !strcmp(arguments[1], "--list-games")) {
         readFolder("/Home/VCS", "My cartridges", -1, 0);
@@ -598,18 +643,12 @@ int main(int count, char **arguments) {
     addMenuItem(menu, "Open cartridge...", 'o', openCartridge);
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu); showItems();
     if (wanted) {
-        int row;
-        for (row = 0; row < cartridgeCount; row++) if (!strcmp(cartridges[row].path, wanted)) break;
-        if (row == cartridgeCount) {
-            FILE *file = fopen(wanted, "rb");
-            if (!file) { perror(wanted); return 1; }
-            long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-            fclose(file);
-            const char *title = strrchr(wanted, '/');
-            row = addCartridge(wanted, title ? title + 1 : wanted, -1, 0, 0, size);
-        }
-        chooseRow(row);
-        if (!configureOnly) chooseCartridge(wanted);
+        int file = open(wanted, O_RDONLY);
+        if (file < 0) { perror(wanted); return 1; }
+        close(file);
+        openWanted(wanted, configureOnly);
     }
+    int port = x51PublishPort("VCS");
+    if (port >= 0) watchDescriptor(port, hearLauncher);
     repeatEvery(8, advance); runApplication(); return 0;
 }
