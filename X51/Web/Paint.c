@@ -143,6 +143,7 @@ static int placeImage(const Item *item, double scroll, int scale, Area *all, Sha
     if (!image || image->state != ImageHere || item->width <= 0 || item->height <= 0) return 0;
     double width = item->width, height = item->height, own[2];
     sizeOfImage(image, item->node->density, &own[0], &own[1]);
+    own[0] *= style->zoom; own[1] *= style->zoom;
     if (style->objectFit != FitFill) {
         double across = width / own[0], down = height / own[1], size = style->objectFit == FitAround ? (across > down ? across : down) : style->objectFit == FitAsIs ? 1 : across < down ? across : down;
         if (style->objectFit == FitSmaller && size > 1) size = 1;

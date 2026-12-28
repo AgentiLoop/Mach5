@@ -61,7 +61,7 @@ give(MouseEvent.prototype, { getModifierState(key) { return !!({ Shift: this.shi
 for (const [name, axis] of [["pageX", "clientX"], ["pageY", "clientY"], ["x", "clientX"], ["y", "clientY"], ["offsetX", "clientX"], ["offsetY", "clientY"], ["layerX", "clientX"], ["layerY", "clientY"]])
     define(MouseEvent.prototype, name, { configurable: true, get() {
         if (name === "pageY") return this.clientY + window.scrollY;
-        if (name.startsWith("offset")) { const box = this.target?.getBoundingClientRect?.(); return this[axis] - (box ? name === "offsetX" ? box.left : box.top : 0); }
+        if (name.startsWith("offset")) { const box = this.target?.getBoundingClientRect?.(); return (this[axis] - (box ? name === "offsetX" ? box.left : box.top : 0)) / (box && this.target instanceof Element ? native.box(this.target)[14] : 1); }
         return this[axis];
     } });
 const PointerEvent = named("PointerEvent", eventKind(MouseEvent, { pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: 0 }));
@@ -370,7 +370,7 @@ class Element extends Node {
         return node;
     }
     webkitMatchesSelector(text) { return this.matches(text); }
-    getBoundingClientRect() { const [x, y, width, height] = native.box(this).slice(10); return box(x, y - window.scrollY, width, height); }
+    getBoundingClientRect() { const [x, y, width, height] = native.box(this).slice(10, 14); return box(x, y - window.scrollY, width, height); }
     getClientRects() { const own = this.getBoundingClientRect(), list = own.width || own.height ? [own] : []; list.item = index => list[index] ?? null; return list; }
     get clientWidth() { return this === document.documentElement ? window.innerWidth : Math.round(native.box(this)[4] ?? 0); }
     get clientHeight() { return this === document.documentElement || (this === document.body && document.compatMode === "BackCompat") ? window.innerHeight : Math.round(native.box(this)[5] ?? 0); }
@@ -384,7 +384,7 @@ class Element extends Node {
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) { this.scrollTop += (typeof x === "object" ? x.top : y) || 0; }
     scrollIntoView(how) {
-        const [, y, , height] = native.box(this), view = window.innerHeight, block = how === false ? "end" : typeof how === "object" && how ? how.block ?? "start" : "start";
+        const own = native.box(this), y = own[1], height = own[3] * own[14], view = window.innerHeight, block = how === false ? "end" : typeof how === "object" && how ? how.block ?? "start" : "start";
         if (block === "nearest" && y >= window.scrollY && y + height <= window.scrollY + view) return;
         window.scrollTo(0, block === "center" ? y - (view - height) / 2 : block === "end" ? y + height - view : y);
     }
@@ -444,8 +444,8 @@ class HTMLElement extends Element {
         for (let node = this.parentElement; node; node = node.parentElement) if (node === document.body || native.style(node, "position") !== "static" || /^T(D|H|ABLE)$/.test(node.tagName)) return node;
         return null;
     }
-    get offsetTop() { const around = this.offsetParent; return Math.round(native.box(this)[1] - (around && around !== document.body ? native.box(around)[1] : 0)); }
-    get offsetLeft() { const around = this.offsetParent; return Math.round(native.box(this)[0] - (around && around !== document.body ? native.box(around)[0] : 0)); }
+    get offsetTop() { const around = this.offsetParent, own = native.box(this); return Math.round((own[1] - (around && around !== document.body ? native.box(around)[1] : 0)) / own[14]); }
+    get offsetLeft() { const around = this.offsetParent, own = native.box(this); return Math.round((own[0] - (around && around !== document.body ? native.box(around)[0] : 0)) / own[14]); }
     get spellcheck() { return this.getAttribute("spellcheck") !== "false"; } set spellcheck(value) { this.setAttribute("spellcheck", !!value); } get translate() { return this.getAttribute("translate") !== "no"; } set translate(value) { this.setAttribute("translate", value ? "yes" : "no"); }
     get isContentEditable() { return false; }
     get tabIndex() { const said = this.getAttribute("tabindex"); return said !== null ? +said || 0 : /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(this.tagName) ? 0 : -1; }

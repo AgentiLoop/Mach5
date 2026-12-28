@@ -1754,6 +1754,31 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
     }
 
+    /// A page's pictures leave a slow line to its scripts and to what those import, but do not wait for one that never comes.
+    func testScriptsComeBeforePictures() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            lock.withLock { asked.append(path) }
+            switch path {
+            case "/": send(page("<title>Scripts</title><img src=one.png><img src=two.png><script type=module src=main.js></script>"))
+            case "/main.js": send(page("import { word } from './part.js'; document.title = word;", "text/javascript"))
+            case "/part.js": Thread.sleep(forTimeInterval: 0.3); send(page("export const word = 'Imported';", "text/javascript"))
+            case "/stuck": send(page("<title>Stuck</title><img src=three.png><script src=never.js></script>"))
+            case "/never.js": Thread.sleep(forTimeInterval: 60)
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Imported", computer)
+        try wait(until: { lock.withLock { asked.count } == 5 }, computer)
+        XCTAssertEqual(lock.withLock { Array(asked[..<3]) }, ["/", "/main.js", "/part.js"])
+        XCTAssertEqual(lock.withLock { Set(asked[3...]) }, ["/one.png", "/two.png"])
+        computer.console.type("/Apps/StrataSphere http://10.0.51.1:\(server.port)/stuck &\n")
+        try wait(until: { lock.withLock { asked.contains("/three.png") } }, computer)
+    }
+
     /// A page whose own script makes each sample (AudioWorklet) is heard once somebody has clicked: 441 waves a second for one
     /// second, then its processor is over. mk64js.gokart.games stayed at its title without it.
     func testSoundsAPageMakesItselfAreHeard() throws {
@@ -1775,6 +1800,23 @@ final class WebEngineTests: DesktopTestCase {
         let all = lock.withLock { heard }, loud = all.filter { abs(Int($0)) > 12000 && abs(Int($0)) < 17000 }.count
         XCTAssertEqual(Double(loud), 22050, accuracy: 700, "of \(all.count) samples")
         XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
+    }
+
+    /// `zoom` makes an element larger with all that is in it, and scripts still hear its own sizes. The numbers are WebKit's.
+    /// The menus of mk64js.gokart.games were as large as a stamp without it.
+    func testZoomMakesAllInAnElementLarger() throws {
+        let text = """
+            <!doctype html><title>Zoom</title><style>body{margin:0}#s{position:absolute;left:0;top:0;width:320px;height:240px;zoom:2}#s img{position:absolute;left:20px;top:10px;width:64px;height:32px;display:block}#a{zoom:1.5;font-size:20px;line-height:30px;width:10em;border:solid red;padding:1rem}#b{zoom:200%;font-size:.5em;width:50%}</style>
+            <div id=a><div id=b>x</div><canvas id=c width=40 height=20></canvas><svg id=v width=30 height=20><rect width=15 height=20 /></svg></div><div id=s><img id=i></div><script>
+            const say = name => { const one = document.getElementById(name), box = one.getBoundingClientRect(), style = getComputedStyle(one); console.log([name, box.x, box.y, box.width, box.height, one.offsetWidth, style.fontSize, style.width, style.borderTopWidth, style.paddingTop, "end"].join(" ")); };
+            for (const name of "abcvsi") say(name); document.getElementById("s").style.zoom = 2.5; say("i");
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 40)
+        for line in ["a 0 0 357 192 238 20px 200px 3px 16px end", "b 28.5 28.5 150 90 50 10px 50px 0px 0px end", "c 28.5 121 60 30 40 20px 40px 0px 0px end", "v 88.5 121 45 30  20px 30px 0px 0px end", "s 0 0 640 480 320 16px 320px 0px 0px end", "i 40 20 128 64 64 16px 64px 0px 0px end", "i 50 25 160 80 64 16px 64px 0px 0px end"] {
+            XCTAssertTrue(shown.contains(line), "no \(line) in \(shown)")
+        }
     }
 
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.

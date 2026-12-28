@@ -32,6 +32,7 @@
 #define LINE_POINTS 16              // that one line of the wheel scrolls
 #define REQUEST_LIMIT 24            // of scripts, waiting for their turn
 #define STORE_LIMIT (5u << 20)      // that one site may keep here
+#define SCRIPT_PATIENCE 3000        // milliseconds the pictures of a page wait for its scripts
 #define LOAD_PATIENCE 5000          // milliseconds a page waits for its pictures before scripts hear that it is complete
 #define SELF_MOVE_LIMIT 5           // pages that lead on by themselves, one after another
 
@@ -551,14 +552,18 @@ static void showArriving(void) {
     beginScripts();
 }
 
-// Fetches what the page in sight wants to show, unless another one is on its way.
-static void fetchPictures(void) {
+// Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
+// pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
+static int fetchPictures(void) {
     int count = 0;
-    if (!document || arriving || isStopped) return;
-    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request) return;
+    if (!document || arriving || isStopped) return -1;
+    int left = (int)(SCRIPT_PATIENCE - (x51Milliseconds() - shownTime));
+    if (left > 0 && !areOwnScriptsDone(scripts)) return left;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request && (left > 0 || !loads[index].file)) return left > 0 ? left : -1;
     for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return;
+        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return -1;
     }
+    return -1;
 }
 
 static void finishPicture(Load *load) {
@@ -1952,8 +1957,8 @@ static void run(uint32_t limit) {
             }
         }
         if (browser >= 0 || (document && document->asksForFonts)) fetchFonts();
-        if (browser >= 0) fetchPictures();
         fetchForScripts();
+        int later = browser >= 0 ? fetchPictures() : -1;
         noteStates();
         uint32_t begin = x51Milliseconds();
         if (begin - forgotten > 3000) { x51ForgetFreeMemory(); forgotten = begin; }      // a page needs much more while it comes than afterwards
@@ -1979,6 +1984,7 @@ static void run(uint32_t limit) {
             if (left <= 0) { moveTime = 0; selfMoves++; follow(document->nextAddress, document->nextDelay < 5 ? GoingOver : GoingOn); continue; }
             if (pause < 0 || left < pause) pause = left;
         }
+        if (later >= 0 && (pause < 0 || later < pause)) pause = later;
         int ahead = pauseAhead();
         if (ahead >= 0 && (pause < 0 || ahead < pause)) pause = ahead;
         int ready = x51Poll(entries, 1 + TOGETHER, pause);

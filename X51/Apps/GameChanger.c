@@ -41,6 +41,7 @@ static int page(void) { return selected / 4; }
 typedef struct { LauncherItem item; int label; char *game; } GameEntry;
 typedef struct { GameEntry *items; int count, parent; const char *name; } GameSection;
 static GameSection gameSections[7];
+static int hasPuckman, gridItems[20], gridCount;
 
 static void addEntry(int section, LauncherItem item, int label, const char *game) {
     GameSection *list = &gameSections[section];
@@ -71,7 +72,7 @@ static void readGames(int section, const char *program, const char *icon) {
             char *board = section == 2 ? strchr(title, '\t') : NULL;
             if (board) *board++ = 0;
             if (!line[0] || !title[0] || strpbrk(title, "\t\r\n") || (board && strpbrk(board, "\t\r\n"))) continue;
-            if (section == 2 && !strcmp(line, "puckman")) continue; // Already the first game in the Pac-Man section.
+            if (section == 2 && !strcmp(line, "puckman")) { hasPuckman = 1; continue; } // Already the first game in the Pac-Man section.
             int destination = section;
             if (section == 2 && ((board && (!strcmp(board, "pacman") || !strcmp(board, "pacman32k") || !strcmp(board, "piranha")))
                 || !strncmp(title, "Pac-Man", 7) || !strncmp(title, "Pac Man", 7) || !strncmp(title, "Puck Man", 8))) destination = 6;
@@ -81,6 +82,32 @@ static void readGames(int section, const char *program, const char *icon) {
     } else close(descriptors[0]);
     int status = 0;
     if (waitpid(process, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) fprintf(stderr, "GameChanger: cannot list %s games\n", program);
+}
+// Whether there is anything behind a card: a game, a program, or a section that is not empty itself.
+static int leadsSomewhere(const GameEntry *entry) {
+    const LauncherItem *item = &entry->item;
+    if (entry->game) return strcmp(entry->game, "puckman") || hasPuckman;
+    if (entry->label == 6) return gameSections[5].count > 0;
+    if (entry->label == 15) return gameSections[6].count > 0;
+    if (!strcmp(item->action, "wine")) return 0;      // X51 has no Wine
+    if (item->action[0] || !strcmp(item->name, "Arcade64")) return 1;
+    for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) return gameSections[index].count > 0;
+    return 0;
+}
+static GameEntry *entryOfItem(int number) {
+    GameSection *list = &gameSections[launcherItems[number].section];
+    for (int index = 0; index < list->count; index++) if (list->items[index].label == number) return &list->items[index];
+    return NULL;
+}
+static void hideEmpty(void) {
+    // Backwards, as a section's card is always in one before it.
+    for (int section = COUNT(gameSections) - 1; section >= 0; section--) {
+        GameSection *list = &gameSections[section];
+        int kept = 0;
+        for (int index = 0; index < list->count; index++) if (leadsSomewhere(&list->items[index])) list->items[kept++] = list->items[index];
+        list->count = kept;
+    }
+    for (int number = 0; number < COUNT(gridItems); number++) if (entryOfItem(number)) gridItems[gridCount++] = number;
 }
 static void readCatalog(void) {
     for (int section = 0; section < COUNT(launcherSections); section++) {
@@ -97,6 +124,7 @@ static void readCatalog(void) {
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
     readGames(2, "/Apps/Arcade", "arcade");
     readGames(5, "/Apps/VCS", "atari-arcade");
+    hideEmpty();
 }
 static int pages(void) { return (gameSections[section].count + 3) / 4; }
 
@@ -324,30 +352,31 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
     }
 }
 static double gridScale(void) { return fmin(1, layout.viewport.width / 968.0); }
+static int gridHeight(void) { return rounded(((gridCount + 4) / 5 * 208 + 48) * gridScale()); }
 static int gridScrollLimit(void) {
-    int limit = rounded(880 * gridScale()) - layout.viewport.height;
+    int limit = gridHeight() - layout.viewport.height;
     return limit > 0 ? limit : 0;
 }
 static Rectangle gridCell(int index) {
     double scale = gridScale();
     int left = layout.viewport.x + (layout.viewport.width - rounded(904 * scale)) / 2;
-    int height = rounded(880 * scale);
+    int height = gridHeight();
     int top = layout.viewport.y + (layout.viewport.height > height ? (layout.viewport.height - height) / 2 : 0) + rounded(32 * scale);
     if (gridScroll > gridScrollLimit()) gridScroll = gridScrollLimit();
     top -= gridScroll;
     return (Rectangle){left + rounded((index % 5) * 186 * scale), top + rounded((index / 5) * 208 * scale), rounded(160 * scale), rounded(192 * scale)};
 }
 static void drawGrid(const Surface *target) {
-    for (int index = 0; index < 20; index++) {
+    for (int index = 0; index < gridCount; index++) {
         Rectangle cell = gridCell(index);
         double scale = gridScale();
         int size = rounded(144 * scale), icon = rounded(112 * scale), gap = rounded(7 * scale);
-        char key[24]; snprintf(key, sizeof key, "gridLabel%d", index);
+        char key[24]; snprintf(key, sizeof key, "gridLabel%d", gridItems[index]);
         Surface *label = picture(key);
         int labelHeight = label ? rounded(label->height * scale / 2) : 0;
         int top = cell.y + rounded((cell.height - size - gap - labelHeight) / 2.0);
         fill(target, cell.x + (cell.width - size) / 2, top, size, size, gridSelected == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = rounded(12 * scale);
-        stretch(picture(launcherItems[index].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, top + (size - icon) / 2, icon, icon}, 255, 0);
+        stretch(picture(launcherItems[gridItems[index]].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, top + (size - icon) / 2, icon, icon}, 255, 0);
         image(target, key, cell.x + cell.width / 2, top + size + gap, scale / 2, 255);
     }
 }
@@ -470,8 +499,7 @@ static void configureGame(MenuItem *item) {
     const GameEntry *entry = &gameSections[section].items[selected];
     if (grid) {
         if (gridSelected < 0) return;
-        int which = launcherItems[gridSelected].section;
-        entry = &gameSections[which].items[gridSelected - launcherSections[which].first];
+        entry = entryOfItem(gridItems[gridSelected]);
     }
     if (entry->game) launchGame(entry, 1); else say("Select an individual game to configure it.");
 }
@@ -493,14 +521,7 @@ static void activateEntry(const GameEntry *entry) {
         int result = x51SwitchPower(!strcmp(item->action, "restart") ? X51PowerRestart : X51PowerOff);
         say(strerror(-result)); return;
     }
-    if (!strcmp(item->action, "sleep")) { say("Sleep is not available on X51. Q returns to the desktop."); return; }
-    if (!strcmp(item->action, "wine")) { say("BigPEmu needs Wine, which is not available on X51."); return; }
-    say("This category has no games configured in the supplied Game Changer catalog.");
-}
-static void activateItem(int number) {
-    if (number < 0 || number >= COUNT(launcherItems)) return;
-    int which = launcherItems[number].section;
-    activateEntry(&gameSections[which].items[number - launcherSections[which].first]);
+    if (!strcmp(item->action, "sleep")) { say("Sleep is not available on X51. Q returns to the desktop."); }
 }
 static void selectItem(void) { activateEntry(&gameSections[section].items[selected]); }
 static void back(void) { confirmsPower = 0; notice[0] = 0; if (grid) { grid = 0; hovered = -1; } else changeSection(gameSections[section].parent); redrawWindow(window); }
@@ -518,7 +539,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     else if (usage == 0x4f) moveSelection(1);
     else if (usage == 0x52 || usage == 0x2a) back();
     else if (usage == 0x51 || usage == 0x28 || usage == 0x2c) {
-        if (grid) { if (hovered >= 0) { gridSelected = hovered; activateItem(hovered); } }
+        if (grid) { if (hovered >= 0) { gridSelected = hovered; activateEntry(entryOfItem(gridItems[hovered])); } }
         else selectItem();
     }
     redrawWindow(shown);
@@ -528,7 +549,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (kind == WindowPointerMoved) {
         if (pointerMode) {
             hovered = -1;
-            int count = grid ? 20 : gameSections[section].count - page() * 4;
+            int count = grid ? gridCount : gameSections[section].count - page() * 4;
             if (!grid && count > 4) count = 4;
             for (int index = 0; index < count; index++) if (contains(grid ? gridCell(index) : layout.cards[index], x, y)) hovered = index;
             if (!grid && hovered >= 0) selected = page() * 4 + hovered;
@@ -553,7 +574,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (!pointerMode) { selectItem(); return; }
     if (abs(x - dragX) > rounded(50 * layout.scale)) { moveSelection(x < dragX ? 1 : -1); return; }
     if (grid) {
-        for (int index = 0; index < 20; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateItem(index); return; }
+        for (int index = 0; index < gridCount; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateEntry(entryOfItem(gridItems[index])); return; }
     } else {
         int count = gameSections[section].count - page() * 4;
         for (int index = 0; index < count && index < 4; index++) if (contains(layout.cards[index], x, y)) { selected = page() * 4 + index; selectItem(); return; }

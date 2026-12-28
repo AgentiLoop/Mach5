@@ -633,6 +633,7 @@ static void sizeOfPicture(Node *node, double room, Given given, double *width, d
         const char *across = attributeOf(node, "width"), *down = attributeOf(node, "height");
         if (across && down && !strchr(across, '%') && !strchr(down, '%')) { own[0] = atoi(across); own[1] = atoi(down); }
     }
+    own[0] *= style->zoom; own[1] *= style->zoom;
     double ratio = drawing ? drawing->ratio : own[0] > 0 && own[1] > 0 ? own[0] / own[1] : style->ratio;
     double wide = given.width >= 0 ? given.width : style->width.isAuto || (style->width.percent != 0 && room < 0) ? -1 : pixelsOf(style->width, known) + insideAcross;
     double high = given.height >= 0 ? given.height : heightFrom(style->height, around, insideDown);
