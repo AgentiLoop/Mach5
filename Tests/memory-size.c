@@ -50,7 +50,7 @@ static int mix(uint64_t gigabytes, uint64_t firmwareStart) {
             uint64_t start = isPicture ? allocatePictureMemory(count) : row ? physicalAddress(row) : 0, end = start + (uint64_t)count * PAGE_SIZE;
             if (!start) continue;
             CHECK(end <= gigabytes * GIGABYTE && (end <= firmwareStart || start >= GIGABYTE));
-            CHECK(isPicture ? start >= KERNEL_REACHES && end <= 4ull * GIGABYTE : end <= SHARED_MEMORY_ADDRESS || start >= KERNEL_REACHES);
+            CHECK(isPicture ? start >= KERNEL_REACHES && end <= 4ull * GIGABYTE : end <= KEPT_MEMORY_ADDRESS || start >= KERNEL_REACHES);
             held[index].start = start / PAGE_SIZE; held[index].count = count;
             for (uint32_t page = 0; page < count; page++) CHECK(!owned[held[index].start + page]++);
             used += count; pictures += isPicture;
@@ -87,7 +87,7 @@ int main(int count, char **arguments) {
     testMore = more; testStart = videoEnd;
     uint64_t firmwareStart = GIGABYTE - (40u << 20);        // the glass and the firmware's own
     startAgain(firmwareStart, videoEnd);
-    CHECK(memorySize == gigabytes * GIGABYTE - (42u << 20));
+    CHECK(memorySize == gigabytes * GIGABYTE - (42u << 20) - KEPT_MEMORY_SIZE);
     uint32_t all = freePageCount(), taken = 0;
     CHECK((uint64_t)all * PAGE_SIZE > memorySize - (64u << 20));
     // Each side begins where it always did, and stays there as long as it has room.
@@ -102,7 +102,7 @@ int main(int count, char **arguments) {
     for (void *page; (page = allocateProgramPage());) {
         uint64_t address = physicalAddress(page);
         CHECK(address < gigabytes * GIGABYTE && !(address & 4095) && !seen[address >> 12]);
-        CHECK((address >= 0x400000 && address < SHARED_MEMORY_ADDRESS) || (address >= KERNEL_REACHES && address < firmwareStart) || address >= GIGABYTE);
+        CHECK((address >= 0x400000 && address < KEPT_MEMORY_ADDRESS) || (address >= KERNEL_REACHES && address < firmwareStart) || address >= GIGABYTE);
         seen[address >> 12] = 1;
         pages[taken++] = page;
     }

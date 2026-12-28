@@ -40,6 +40,8 @@ void printByte(uint8_t byte) {
 }
 void prepareToPanic(void) { startMessages(); }
 void endPanic(void) { for (;;) {} }
+void *memoryOverRestart(uint32_t byteCount) { (void)byteCount; return NULL; }       // it does not start again by itself
+void settleMemoryOverRestart(uint32_t byteCount) { (void)byteCount; }
 uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
 void prepareProcessorInterrupts(void) {}        // the signal router gives each processor its own lines without being asked
 #if PROCESSOR_LIMIT > 1
