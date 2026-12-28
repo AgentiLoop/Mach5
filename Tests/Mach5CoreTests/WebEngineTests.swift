@@ -1750,7 +1750,7 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(lock.withLock { heard }.allSatisfy { $0 == 0 })
         try click((window.x + 300, window.y + 32 + 44 + 100), computer)
         _ = try waitForWindow("Loud", computer)
-        for _ in 0..<150 { try step(computer) }
+        for _ in 0..<(computer.processorKind == .arm64 ? 150 : 600) { try step(computer) }     // a PowerPC makes them more slowly than they are heard
         let all = lock.withLock { heard }, loud = all.filter { abs(Int($0)) > 12000 && abs(Int($0)) < 17000 }.count
         XCTAssertEqual(Double(loud), 22050, accuracy: 700, "of \(all.count) samples")
         XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
