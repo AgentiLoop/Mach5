@@ -41,7 +41,7 @@ Navigation mode starts with the cursor hidden. Visibility is focus-scoped: launc
 
 The carousel halo follows the selected item even while the pointer is visible. Arrow keys and moving the pointer away from cards no longer clear it (`X51/Apps/GameChanger.c:211–221`).
 
-In grid mode, switch to pointer mode to click entries. The first 20 catalog items are displayed; entries without an explicit action do not navigate to sections from the grid.
+In grid mode, switch to pointer mode to click entries. Of the first 20 catalog items, those with something behind them are displayed; entries without an explicit action do not navigate to sections from the grid.
 
 ## X51 launch mappings
 
@@ -54,8 +54,9 @@ In grid mode, switch to pointer mode to click entries. The first 20 catalog item
 | Command-V | Launch `/Apps/VCS` |
 | Quit | Close the launcher |
 | Restart / Power | Require a second activation, then request restart / power-off |
-| Sleep / BigPEmu | Explain that sleep / Wine is unavailable |
-| Other unconfigured entries | Show a notice in the carousel; no action in the grid |
+| Sleep | Explain that sleep is unavailable |
+
+Cards with nothing behind them are hidden, in the carousel and in the grid: makers and consoles without games, BigPEmu (it needs Wine), Pac Man when none of its games are installed, and any section left empty by that, such as Console and Computer (`leadsSomewhere` and `hideEmpty` in `X51/Apps/GameChanger.c`). The games are looked up at every start of the launcher.
 
 Launching an application hides the launcher; its exit callback restores the launcher and its selection. These mappings do not install ROMs, Wine, or additional emulators. Native game launch, fullscreen input and return are tested using the original Lamp arcade diagnostic and Lane Catch VCS fixture, not downloaded commercial games. Command-F toggles fullscreen in those native applications; Command-Q closes them and returns to Game Changer.
 
