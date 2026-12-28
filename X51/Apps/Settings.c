@@ -392,13 +392,16 @@ static void drawAbout(void) {
     drawFact(3, "Cores", text);
     snprintf(text, sizeof text, "%u of %u MB free", (unsigned)(machine.freeMemoryBytes >> 20), (unsigned)(machine.memoryBytes >> 20));
     drawFact(4, "Memory", text);
-    snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
-    drawFact(5, "Video", text);
-    drawFact(6, "Volume", volume.volumeName);
+    int row = 5;
+    if (machine.videoBytes) {      // pictures have a memory of their own
+        snprintf(text, sizeof text, "%u of %u MB free", machine.freeVideoBytes >> 20, machine.videoBytes >> 20);
+        drawFact(row++, "Video", text);
+    }
+    drawFact(row++, "Volume", volume.volumeName);
     snprintf(text, sizeof text, "%u of %u MB free", volume.freeBlockCount / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte);
-    drawFact(7, "Space", text);
+    drawFact(row++, "Space", text);
     snprintf(text, sizeof text, "%u of 10 kept", volume.layerCount);
-    drawFact(8, "Layers", text);
+    drawFact(row, "Layers", text);
 }
 
 static void drawAddress(int row, const char *label, uint32_t address) {

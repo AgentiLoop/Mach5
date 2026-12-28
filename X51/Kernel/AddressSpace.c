@@ -133,7 +133,7 @@ void releaseShare(Share *share) {
     Share **link = &allShares;
     while (*link != share) link = &(*link)->next;
     *link = share->next;
-    if (share->kind == X51ShareMain) releasePageRow(kernelAddress(share->physicalStart), share->byteCount / PAGE_SIZE);
+    if (share->kind == X51ShareMain || ONE_MEMORY) releasePageRow(kernelAddress(share->physicalStart), share->byteCount / PAGE_SIZE);
     kernelRelease(share, sizeof *share);
 }
 
@@ -175,7 +175,7 @@ int growHeap(AddressSpace *space, intptr_t difference, UserAddress *oldEnd) {
     UserAddress newEnd = space->heapEnd + (uintptr_t)difference;
     if (difference == 0) return 0;
     if (difference > 0 ? newEnd < space->heapEnd || newEnd > USER_SHARE_START : newEnd > space->heapEnd || newEnd < space->heapStart) return -X51ErrorOutOfMemory;
-    if (difference > 0 && (uintptr_t)difference / PAGE_SIZE > freePageCount()) return -X51ErrorOutOfMemory;
+    if (difference > 0 && (uintptr_t)difference / PAGE_SIZE > freeProgramPageCount()) return -X51ErrorOutOfMemory;
     Region *heap = NULL;
     for (uint32_t index = 0; index < REGION_LIMIT; index++) {
         if (space->regions[index].kind == RegionPrivate && space->regions[index].start == space->heapStart) heap = &space->regions[index];
@@ -207,7 +207,7 @@ static UserAddress findRoom(AddressSpace *space, uintptr_t byteCount) {
 int mapMemory(AddressSpace *space, uintptr_t byteCount, UserAddress *result) {
     if (byteCount == 0 || byteCount > USER_SHARE_END - USER_SHARE_START) return -X51ErrorInvalid;
     byteCount = ROUND_UP_TO_PAGE(byteCount);
-    UserAddress start = byteCount / PAGE_SIZE > freePageCount() ? 0 : findRoom(space, byteCount);
+    UserAddress start = byteCount / PAGE_SIZE > freeProgramPageCount() ? 0 : findRoom(space, byteCount);
     if (!start) return -X51ErrorOutOfMemory;
     int status = addRegion(space, RegionPrivate, start, start + byteCount, NULL);
     if (status < 0) return status;
@@ -225,7 +225,7 @@ int unmapMemory(AddressSpace *space, UserAddress address) {
     return 0;
 }
 
-// Only shares are in video memory, so what they leave between them is what is free.
+// Where pictures have a memory of their own. Only shares are in it, so what they leave between them is what is free.
 
 uint32_t usedVideoBytes(void) {
     uint32_t used = 0;
@@ -268,7 +268,7 @@ int createShare(uint32_t byteCount, uint32_t kind, Share **result) {
     share->kind = kind;
     uint32_t pages = share->byteCount / PAGE_SIZE;
     if (kind == X51ShareVideo) {
-        share->physicalStart = findVideoMemory(share->byteCount);
+        share->physicalStart = ONE_MEMORY ? allocatePictureMemory(pages) : findVideoMemory(share->byteCount);
     } else {
         void *memory = allocateProgramPageRow(pages);
         if (memory) share->physicalStart = physicalAddress(memory);
