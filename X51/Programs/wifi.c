@@ -37,7 +37,10 @@ static int showState(void) {
     case X51RadioStarting: puts("The Wi-Fi is starting."); break;
     case X51RadioIdle: puts("In no network."); break;
     case X51RadioJoining: printf("Joining %s.%s%s\n", radio.name, radio.error ? " The last time: " : "", radio.error ? strerror((int)radio.error) : ""); break;
-    case X51RadioJoined: printf("In the network %s.\n", radio.name); break;
+    case X51RadioJoined:
+        printf("In the network %s.\n", radio.name);
+        if (radio.channel) printf("%s GHz, channel %u, %u MHz wide, %u Mbit/s, %d dBm\n", radio.gigahertz == 2 ? "2.4" : "5", (unsigned)radio.channel, (unsigned)radio.width, (unsigned)radio.megabits, (int)radio.signal);
+        break;
     default: printf("The Wi-Fi does not work: %s\n", strerror((int)radio.error)); return 1;
     }
     return 0;

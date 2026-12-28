@@ -50,7 +50,7 @@
 typedef struct __attribute__((packed)) { uint16_t length, notLength; uint8_t number, channel, next, dataPlace, flow, limit, version, unused; } Head;
 typedef struct __attribute__((packed)) { uint32_t command, length; uint16_t flags, identifier; uint32_t status; } CommandHead;
 enum { ChannelCommands = 0, ChannelEvents = 1, ChannelFrames = 2 };
-enum { CommandUp = 2, CommandInfrastructure = 20, CommandAuthentication = 22, CommandJoin = 26, CommandPassiveScan = 49, CommandLeave = 52, CommandSaving = 86, CommandGet = 262, CommandSet = 263, CommandPassword = 268 };
+enum { CommandUp = 2, CommandRate = 12, CommandInfrastructure = 20, CommandAuthentication = 22, CommandJoin = 26, CommandPassiveScan = 49, CommandLeave = 52, CommandSaving = 86, CommandSignal = 127, CommandGet = 262, CommandSet = 263, CommandPassword = 268 };
 enum { EventJoined = 0, EventLeft = 5, EventLeftByOther = 6, EventDropped = 11, EventDroppedByOther = 12, EventLink = 16, EventKeys = 46, EventFound = 69 };
 #define FRAME_PLACE 16u             // of a frame in what is sent: the head, and four bytes about the frame
 #define PACKET_BYTES 2048u
@@ -61,7 +61,7 @@ static FrameQueue *toSend, *received;
 
 static struct X51Radio radio;
 static struct X51RadioNetwork wanted, chosen;       // the one to be in; no name: none. And the next, if wantsChange
-static int isStarted, wantsScan, wantsChange, isScanning;     // the wants fall when they have been seen to
+static int isStarted, wantsScan, wantsChange, wantsLink, isScanning;     // the wants fall when they have been seen to
 static int hasLink, hasKeys, isListening;
 static uint64_t scanEnd, joinEnd, nextJoin;
 static const char radioChannel;             // the process sleeps on this
@@ -481,6 +481,22 @@ static int setUp(void) {
     return status;
 }
 
+// How it is joined. The chip's word for a channel: the band in the two highest bits, then three for the width and three for
+// which 20 MHz of it are the channel's own, and the number of its middle.
+static void readLink(void) {
+    uint32_t channel = 0, rate = 0;
+    int32_t signal[3] = { 0 };
+    radio.channel = 0;
+    if (radio.state != X51RadioJoined || runCommand(CommandGet, 0, "chanspec", NULL, 0, &channel, 4) < 0) return;
+    uint32_t width = channel >> 11 & 7, middle = channel & 0xFF;
+    if (width < 2 || width > 4) return;
+    radio.gigahertz = channel >> 14 & 3 ? 5 : 2;
+    radio.width = 20u << (width - 2);
+    radio.megabits = runCommand(CommandRate, 0, NULL, NULL, 0, &rate, 4) == 0 ? rate / 2 : 0;
+    radio.signal = runCommand(CommandSignal, 0, NULL, signal, sizeof signal, signal, sizeof signal) == 0 ? signal[0] : 0;
+    radio.channel = middle + 2 - radio.width / 10 + 4 * (channel >> 8 & 7);
+}
+
 static void startScan(void) {
     struct __attribute__((packed)) {
         uint32_t version; uint16_t action, identifier; uint32_t nameLength; uint8_t name[32], station[6], kind, way;
@@ -568,6 +584,7 @@ static void runRadio(void) {
         if (toSend->count) { sendFrames(); quiet = 0; }
         if (count) quiet = 0; else quiet++;
         if (wantsChange) changeNetwork();
+        if (wantsLink) { readLink(); wantsLink = 0; notifyStream(&radio); }
         if (wantsScan) { startScan(); wantsScan = 0; if (!isScanning) notifyStream(&radio); }
         if (isScanning && now > scanEnd) { isScanning = 0; notifyStream(&radio); }
         if (joinEnd && now > joinEnd) failToJoin(-X51ErrorTimedOut);
@@ -631,7 +648,11 @@ static int waitForRadio(const int *isWanted, const int *isUnderWay) {
 int controlRadio(uint32_t operation, uintptr_t address) {
     static const int nothing;
     struct X51RadioNetwork next;
-    if (operation == X51NetworkGetRadio) return copyToUser(address, &radio, sizeof radio);
+    if (operation == X51NetworkGetRadio) {
+        if (radio.state == X51RadioJoined) { wantsLink = 1; waitForRadio(&wantsLink, &nothing); }
+        else radio.channel = 0;
+        return copyToUser(address, &radio, sizeof radio);
+    }
     if (operation == X51NetworkLeaveRadio && !isStarted) return 0;
     memset(&next, 0, sizeof next);
     if (operation == X51NetworkJoinRadio) {

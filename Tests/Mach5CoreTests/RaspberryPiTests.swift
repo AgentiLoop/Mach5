@@ -481,7 +481,7 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertNil(whole.range(of: Data("Bench\ncorrect horse".utf8)))
         XCTAssertNil(whole.range(of: Data("Bench".utf8) + Data(count: 31) + Data("correct horse".utf8)))
         let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; wifi leave; sleep 1; wifi; shutdown\n")
-        XCTAssertTrue(second.contains("\nIn the network Bench.\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
+        XCTAssertTrue(second.contains("\nIn the network Bench.\n5 GHz, channel 40, 80 MHz wide, 433 Mbit/s, -48 dBm\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
         XCTAssertFalse((first + second).contains("panic"), first + second)
     }
 

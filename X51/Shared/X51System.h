@@ -188,6 +188,9 @@ struct X51Radio {
     uint32_t foundCount;
     uint32_t isRemembered;          // the computer underneath keeps networks and passwords, and goes back to them itself
     struct X51RadioFound found[X51_RADIO_FOUND_LIMIT];
+    // How it is joined. channel 0: not known. gigahertz: the band, 2 (2.4) or 5; width: of the channel, in MHz
+    uint32_t channel, gigahertz, width, megabits;
+    int32_t signal;
 };
 
 // Terminals.
