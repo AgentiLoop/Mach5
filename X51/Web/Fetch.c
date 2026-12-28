@@ -13,10 +13,12 @@
 #include "Archive.h"
 #include "Fonts.h"
 #include "Fetch.h"
+#include "Bitmap.h"
 
 #define MOVE_LIMIT 8
 #define PATIENCE 15000
 #define SHORT_PATIENCE 5000         // when there is something else to try
+#define MUCH_MORE 65536             // bytes for which it is worth hanging up
 #define IDLE_TIME 30000             // after so long without an order the connections are closed
 
 // MARK: - Cookies
@@ -368,7 +370,12 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     if (packed.kind) { addToBuffer(&packed.bytes, bytes, count); return packed.bytes.length > LARGEST_UNPACKED; }
     keepBody(bytes, count);
     if (isMove(fetching.answer.status)) return 0;       // what is written there is of no use, but behind it the connection goes on
-    if (fetching.isPicture) { addToBuffer(&fetching.picture, bytes, count); return fetching.picture.length > LARGEST_FILE; }
+    if (fetching.isPicture) {
+        addToBuffer(&fetching.picture, bytes, count);
+        // Of a GIF that moves only the first picture is shown, and it may be a hundredth of the file: nobody waits for the others.
+        if (keeping.length - (long)fetching.picture.length > MUCH_MORE && hasFirstOfGif((const uint8_t *)fetching.picture.bytes, fetching.picture.length)) { keeping.isRight = 0; return 1; }
+        return fetching.picture.length > LARGEST_FILE;
+    }
     if (fetching.request && !fetching.isAnswered) sortHeaders();
     if (!isForScript()) return 1;
     answerWith(fetching.answer.status);
