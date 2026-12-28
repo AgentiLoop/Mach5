@@ -492,8 +492,53 @@ static Button *prepareWindow(Window *made) {
     button->drawSign = drawPlayButton;
     return button;
 }
+static int launcherOptions(const char *path, char *rom, size_t capacity, int *fullScreen, int *video) {
+    FILE *file = fopen(path, "r");
+    if (!file) { perror(path); return 0; }
+    char line[X51_LONGEST_PATH + 128];
+    while (fgets(line, sizeof line, file)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *value = strchr(line, '=');
+        if (!value || line[0] == '#') continue;
+        *value++ = 0;
+        if (!strcmp(line, "game")) { if (strlcpy(rom, value, capacity) >= capacity) goto invalid; }
+        else if (!strcmp(line, "fullscreen")) {
+            if (strcmp(value, "yes") && strcmp(value, "no")) goto invalid;
+            *fullScreen = !strcmp(value, "yes");
+        } else if (!strcmp(line, "video")) {
+            if (!strcmp(value, "original")) *video = OriginalFrames;
+            else if (!strcmp(value, "blend")) *video = BlendedFrames;
+            else if (!strcmp(value, "persist")) *video = PersistentFrames;
+            else goto invalid;
+        }
+    }
+    int good = !ferror(file) && rom[0];
+    fclose(file);
+    if (!good) fprintf(stderr, "VCS: configuration needs game=ROM\n");
+    return good;
+invalid:
+    fclose(file); fprintf(stderr, "VCS: invalid launcher configuration\n"); return 0;
+}
 
 int main(int count, char **arguments) {
+    if (count == 2 && !strcmp(arguments[1], "--list-games")) {
+        readFolder("/Home/VCS", "My cartridges", -1, 0);
+        for (int row = 0; row < cartridgeCount; row++) {
+            Cartridge *one = &cartridges[row];
+            if (!one->isFolder && (one->size == 2048 || one->size == 4096 || one->size == 8192)
+                && !strpbrk(one->path, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->path, one->title);
+        }
+        return 0;
+    }
+    char configuredROM[X51_LONGEST_PATH] = "";
+    int configuredScreen = -1, configuredVideo = -1, configureOnly = 0;
+    const char *wanted = count == 2 ? arguments[1] : NULL;
+    if (count == 3 && (!strcmp(arguments[1], "--config") || !strcmp(arguments[1], "--configure"))) {
+        configureOnly = !strcmp(arguments[1], "--configure");
+        if (!launcherOptions(arguments[2], configuredROM, sizeof configuredROM, &configuredScreen, &configuredVideo)) return 2;
+        wanted = configuredROM;
+    }
+
     if (count > 1 && strcmp(arguments[1], "-c") == 0) {
         if (count != 4) { fprintf(stderr, "usage: VCS -c ROM FRAMES\n"); return 2; }
         char *end; long frames = strtol(arguments[3], &end, 10);
@@ -507,7 +552,9 @@ int main(int count, char **arguments) {
         printf("VCS: %ld frame steps, %u VSYNC, picture %08x\n", frames, machine.frames, (unsigned)checksum);
         return 0;
     }
-    if (count > 2) { fprintf(stderr, "usage: VCS [ROM] | VCS -c ROM FRAMES\n"); return 2; }
+    if ((!configuredROM[0] && count > 2) || (count == 2 && arguments[1][0] == '-')) {
+        fprintf(stderr, "usage: VCS [ROM] | --list-games | --config FILE | --configure FILE | -c ROM FRAMES\n"); return 2;
+    }
     startApplication("VCS"); makePalette();
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     mkdir("/Home/VCS", 0755); lookAgain(NULL);
@@ -522,6 +569,7 @@ int main(int count, char **arguments) {
     startItem = addMenuItem(game, "Start in Full Screen", 0, switchStart);
     char setting[16];
     startItem->isChecked = loadSetting("VCS", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
+    if (configuredScreen >= 0) startItem->isChecked = configuredScreen;
     Menu *video = addSubmenu(menu, "Video");
     videoItems[OriginalFrames] = addMenuItem(video, "Original frames", 0, switchVideo);
     videoItems[BlendedFrames] = addMenuItem(video, "Blend two frames", 0, switchVideo);
@@ -530,11 +578,25 @@ int main(int count, char **arguments) {
         if (strcmp(setting, "original") == 0) videoMode = OriginalFrames;
         else if (strcmp(setting, "persist") == 0) videoMode = PersistentFrames;
     }
+    if (configuredVideo >= 0) videoMode = configuredVideo;
     videoItems[videoMode]->isChecked = 1;
     listItem = addMenuItem(menu, "All Games", 'g', showGames);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open cartridge...", 'o', openCartridge);
     addMenuItem(menu, "Quit", 'q', quitProgram); showMainMenu(menu); showItems();
-    if (count == 2) chooseCartridge(arguments[1]);
+    if (wanted) {
+        int row;
+        for (row = 0; row < cartridgeCount; row++) if (!strcmp(cartridges[row].path, wanted)) break;
+        if (row == cartridgeCount) {
+            FILE *file = fopen(wanted, "rb");
+            if (!file) { perror(wanted); return 1; }
+            long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+            fclose(file);
+            const char *title = strrchr(wanted, '/');
+            row = addCartridge(wanted, title ? title + 1 : wanted, -1, 0, 0, size);
+        }
+        chooseRow(row);
+        if (!configureOnly) chooseCartridge(wanted);
+    }
     repeatEvery(8, advance); runApplication(); return 0;
 }
