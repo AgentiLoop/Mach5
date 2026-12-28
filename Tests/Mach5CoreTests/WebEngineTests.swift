@@ -1714,6 +1714,21 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(lock.withLock { asked }, ["/", "/a", "/b", "/c", "/d", "/"])
     }
 
+    /// When there is too much on the shelf the oldest go, and only as many as have to.
+    func testTheOldestLeaveAFullShelf() throws {
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            if head.hasPrefix("GET / ") { send(page("<p id=x>x<script>(async () => { await (await fetch('new')).text(); document.getElementById('x').textContent = 'GOT IT'; })()</script>")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        let filled = try outputInTime(of: "mkdir -p \(shelf); seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; sleep 2; touch \(shelf)/.0000000000000229; ls -a \(shelf) | grep -c 0000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 60).contains("GOT IT"))
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer), count = left.components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left.contains(".0000000000000229"), left)
+        XCTAssertTrue(count > 60 && count < 129, "\(count) are left")
+    }
+
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;
     /// and a part of something is asked for as it is.
     func testPackedAnswersAreUnpacked() throws {

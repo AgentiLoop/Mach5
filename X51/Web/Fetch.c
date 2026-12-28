@@ -87,32 +87,48 @@ static void shelfPath(char *path, size_t capacity, uint64_t name) {
     if (name) snprintf(path + length, capacity - (size_t)length, "/.%08x%08x", (unsigned)(name >> 32), (unsigned)name);
 }
 
+typedef struct { uint64_t size; uint32_t time; char name[48]; } Shelved;
+static int isOlder(const void *left, const void *right) {
+    const Shelved *one = left, *other = right;
+    return (one->time > other->time) - (one->time < other->time);
+}
+
+// The oldest go, until what is left is little enough. The folder is read once: there may be thousands of files in it.
 static void tidyShelf(size_t added) {
     static size_t since = SHELF_LOOKS;
-    char folder[X51_LONGEST_PATH], path[X51_LONGEST_PATH + 128], oldest[X51_LONGEST_PATH + 128];
+    char folder[X51_LONGEST_PATH], path[X51_LONGEST_PATH + 128];
     struct X51VolumeInformation volume;
     since += added;
     if (since < SHELF_LOOKS || x51VolumeInformation(&volume) < 0) return;
     since = 0;
-    uint64_t free = (uint64_t)volume.freeBlockCount * volume.blockSize;
     shelfPath(folder, sizeof folder, 0);
-    for (int turn = 0; turn < 1000; turn++) {
+    DIR *directory = opendir(folder);
+    if (!directory) return;
+    Buffer list = { 0 };
+    uint64_t all = 0, free = (uint64_t)volume.freeBlockCount * volume.blockSize;
+    for (struct dirent *entry; (entry = readdir(directory));) {
         struct X51FileInformation information;
-        uint64_t all = 0, size = 0;
-        uint32_t time = 0;
-        DIR *directory = opendir(folder);
-        if (!directory) return;
-        for (struct dirent *entry; (entry = readdir(directory));) {
-            if (strlen(entry->d_name) < 17) continue;       // . and ..
-            snprintf(path, sizeof path, "%s/%s", folder, entry->d_name);
-            if (x51FileInformation(path, &information, 0) < 0) continue;
-            all += information.size;
-            if (!size || information.modifiedTime < time) { time = information.modifiedTime; size = information.size | 1; strcpy(oldest, path); }
-        }
-        closedir(directory);
-        if (!size || (all <= SHELF_MOST && all <= free) || unlink(oldest) < 0) return;
-        free += size;
+        Shelved one = { 0 };
+        if (strlen(entry->d_name) < 17 || strlcpy(one.name, entry->d_name, sizeof one.name) >= sizeof one.name) continue;       // . and ..
+        snprintf(path, sizeof path, "%s/%s", folder, one.name);
+        if (x51FileInformation(path, &information, 0) < 0) continue;
+        one.size = information.size;
+        one.time = information.modifiedTime;
+        all += one.size;
+        addToBuffer(&list, &one, sizeof one);
     }
+    closedir(directory);
+    Shelved *files = (Shelved *)list.bytes;
+    size_t count = list.length / sizeof *files;
+    if (all > SHELF_MOST || all > free) {
+        qsort(files, count, sizeof *files, isOlder);
+        for (size_t index = 0; index < count && (all > SHELF_MOST || all > free); index++) {
+            snprintf(path, sizeof path, "%s/%s", folder, files[index].name);
+            if (unlink(path) == 0) free += files[index].size;
+            all -= files[index].size;
+        }
+    }
+    freeBuffer(&list);
 }
 
 static int openForShelf(char *fresh, size_t capacity, uint64_t name) {
