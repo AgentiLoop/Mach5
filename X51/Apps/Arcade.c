@@ -190,7 +190,19 @@ static void loadSwitches(Game *one) {
         if (setting >= 0 && setting < one->controls->switches[number].settingCount) one->chosen[number] = setting;
     }
 }
+static const char *launcherPath;
+static Game *launcherGame;
+static void saveLauncher(void) {
+    FILE *file = fopen(launcherPath, "a");
+    if (!file) { showNotice("Arcade", "Cannot save the game's launcher configuration."); return; }
+    fprintf(file, "\nfullscreen=%s\nsound=%s\nswitches=", startItem->isChecked ? "yes" : "no", soundItem->isChecked ? "yes" : "no");
+    for (int number = 0; number < launcherGame->controls->switchCount && number < 63; number++) fputc('0' + launcherGame->chosen[number], file);
+    fputc('\n', file);
+    int failed = ferror(file);
+    if (fclose(file) || failed) showNotice("Arcade", "Cannot save the game's launcher configuration.");
+}
 static void saveSwitches(const Game *one) {
+    if (launcherPath && one == launcherGame) { saveLauncher(); return; }
     char text[64];
     int count = one->controls->switchCount < 63 ? one->controls->switchCount : 63;
     for (int number = 0; number < count; number++) text[number] = (char)('0' + one->chosen[number]);
@@ -795,14 +807,14 @@ static void switchSound(MenuItem *item) {
     item->isChecked = !item->isChecked;
     soundVolume = item->isChecked ? systemSettings.volume * systemSettings.volume : 0;
     redrawMenu(item->menu);
-    saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
+    if (launcherPath) saveLauncher(); else saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
 }
 static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); else leaveScreen(); }
 static void fillScreen(Window *shown) { enterScreen(); }
 static void switchStart(MenuItem *item) {
     item->isChecked = !item->isChecked;
     redrawMenu(item->menu);
-    saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
+    if (launcherPath) saveLauncher(); else saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
     if (!board) redrawWindow(window);
 }
 // Begins anew as a program, which forgets everything there was.
@@ -880,11 +892,56 @@ static Button *prepareWindow(Window *made) {
     return button;
 }
 
+static int launcherOptions(const char *path, char *name, size_t capacity, int *fullScreen, int *sound, char switches[64]) {
+    FILE *file = fopen(path, "r");
+    if (!file) { perror(path); return 0; }
+    char line[X51_LONGEST_PATH + 128];
+    while (fgets(line, sizeof line, file)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *value = strchr(line, '=');
+        if (!value || line[0] == '#') continue;
+        *value++ = 0;
+        if (!strcmp(line, "game")) { if (strlcpy(name, value, capacity) >= capacity) goto invalid; }
+        else if (!strcmp(line, "fullscreen") || !strcmp(line, "sound")) {
+            if (strcmp(value, "yes") && strcmp(value, "no")) goto invalid;
+            if (!strcmp(line, "fullscreen")) *fullScreen = !strcmp(value, "yes"); else *sound = !strcmp(value, "yes");
+        } else if (!strcmp(line, "switches")) {
+            if (strlcpy(switches, value, 64) >= 64 || strspn(value, "0123456789") != strlen(value)) goto invalid;
+        }
+    }
+    int good = !ferror(file) && name[0];
+    fclose(file);
+    if (!good) fprintf(stderr, "Arcade: configuration needs game=NAME\n");
+    return good;
+invalid:
+    fclose(file); fprintf(stderr, "Arcade: invalid launcher configuration\n"); return 0;
+}
+
 int main(int count, char **arguments) {
     findGames();
+    if (count == 2 && !strcmp(arguments[1], "--list-games")) {
+        for (int number = 0; number < shownCount; number++) {
+            Game *one = shownGames[number];
+            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->name, one->title);
+        }
+        return 0;
+    }
     if (count == 2 && strcmp(arguments[1], "-l") == 0) return listGames();
     if (count == 2 && strcmp(arguments[1], "-t") == 0) return listTree();
     if (count == 4 && strcmp(arguments[1], "-c") == 0) return checkGame(arguments[2], atoi(arguments[3]));
+    char configuredGame[X51_LONGEST_PATH] = "", switches[64] = "";
+    int configuredScreen = -1, configuredSound = -1, configureOnly = 0;
+    const char *name = count == 2 ? arguments[1] : NULL;
+    if (count == 3 && (!strcmp(arguments[1], "--config") || !strcmp(arguments[1], "--configure"))) {
+        configureOnly = !strcmp(arguments[1], "--configure");
+        if (!launcherOptions(arguments[2], configuredGame, sizeof configuredGame, &configuredScreen, &configuredSound, switches)) return 2;
+        name = configuredGame;
+    } else if (count > 2 || (name && name[0] == '-')) {
+        fprintf(stderr, "usage: Arcade [GAME] | --list-games | --config FILE | --configure FILE | -l | -t | -c GAME PICTURES\n"); return 2;
+    }
+    Game *wanted = name ? findGame(&collection, name) : NULL;
+    if (name && (!wanted || wanted->missingCount || !wanted->chipCount)) { fprintf(stderr, "Arcade: %s cannot be played\n", name); return 1; }
+    if (configuredGame[0]) { launcherPath = arguments[2]; launcherGame = wanted; }
     startApplication("Arcade");
     loadSystemSettings();
     mkdir(OWN_FOLDER, 0755);
@@ -914,7 +971,14 @@ int main(int count, char **arguments) {
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
-    Game *wanted = count == 2 ? findGame(&collection, arguments[1]) : NULL;
+    if (configuredScreen >= 0) startItem->isChecked = configuredScreen;
+    if (configuredSound >= 0) soundItem->isChecked = configuredSound;
+    for (int number = 0; wanted && switches[number]; number++) {
+        if (number >= wanted->controls->switchCount || switches[number] - '0' >= wanted->controls->switches[number].settingCount) {
+            fprintf(stderr, "Arcade: invalid cabinet setting\n"); return 2;
+        }
+        wanted->chosen[number] = switches[number] - '0';
+    }
     showItems();
     if (wanted && !wanted->missingCount) {
         for (int number = 0; number < collection.listedCount; number++) {
@@ -924,7 +988,7 @@ int main(int count, char **arguments) {
         }
         makeRows(0);
         for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
-        playGame(wanted);
+        if (!configureOnly) playGame(wanted);
     }
     runApplication();
     return 0;
