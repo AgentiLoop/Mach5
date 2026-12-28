@@ -77,7 +77,7 @@ void takeCookies(char *lines) {
 
 // MARK: - The shelf
 
-#define SHELF_MOST (128u << 20)     // bytes; on a small volume at most half of what nothing else on it needs
+#define SHELF_MOST (512u << 20)     // bytes; on a small volume at most half of what nothing else on it needs
 #define SHELF_LOOKS (16u << 20)     // after so much more it is looked at whether that is too much
 
 // Names begin with a dot, as the volume keeps no older versions of such files.
