@@ -78,6 +78,7 @@ void takeCookies(char *lines) {
 // MARK: - The shelf
 
 #define SHELF_MOST (512u << 20)     // bytes; on a small volume at most half of what nothing else on it needs
+#define SHELF_NOTES 86400u          // seconds: a file's time says when it was used last, but is not written again for each use
 #define SHELF_LOOKS (16u << 20)     // after so much more it is looked at whether that is too much
 
 // Names begin with a dot, as the volume keeps no older versions of such files.
@@ -93,7 +94,7 @@ static int isOlder(const void *left, const void *right) {
     return (one->time > other->time) - (one->time < other->time);
 }
 
-// The oldest go, until what is left is little enough. The folder is read once: there may be thousands of files in it.
+// Those that were not used for the longest time go, until what is left is little enough. The folder is read once: there may be thousands of files in it.
 static void tidyShelf(size_t added) {
     static size_t since = SHELF_LOOKS;
     char folder[X51_LONGEST_PATH], path[X51_LONGEST_PATH + 128];
@@ -131,6 +132,14 @@ static void tidyShelf(size_t added) {
     freeBuffer(&list);
 }
 
+static void noteUse(int file, const char *path) {
+    struct X51FileInformation information;
+    struct X51Clock clock;
+    x51ReadClock(&clock);
+    uint32_t now = clock.wallSeconds;       // as the volume's times are, not universal
+    if (x51DescriptorInformation(file, &information) == 0 && now > information.modifiedTime && now - information.modifiedTime >= SHELF_NOTES) x51SetModifiedTime(path, now);
+}
+
 static int openForShelf(char *fresh, size_t capacity, uint64_t name) {
     shelfPath(fresh, capacity, 0);
     mkdir(fresh, 0700);
@@ -161,6 +170,7 @@ char *takeFromShelf(uint64_t name, size_t *length) {
     if (x51DescriptorInformation(file, &information) == 0 && information.size && information.size <= LARGEST_FILE && (bytes = malloc(information.size))) {
         *length = information.size;
         if (read(file, bytes, *length) != (ssize_t)*length) { free(bytes); bytes = NULL; }
+        else noteUse(file, path);
     }
     close(file);
     return bytes;
@@ -583,6 +593,7 @@ static int answerFromShelf(void) {
     if (isRight) {
         headers[answer->headerBytes] = 0;
         keeping.name = 0;       // it is there already
+        noteUse(file, path);
         freeBuffer(&fetching.headers);
         fetching.answer.kind[0] = 0;
         strcpy(fetching.answer.address, answer->address);
