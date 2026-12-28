@@ -591,16 +591,16 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         // The divider is 7 points before the power switch's place: 36 before its middle.
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y)
-        try drag(divider, (divider.x, divider.y - 28), computer)
-        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("84"))
-        // Half as large again, about the middle of the screen.
-        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 3 / 2, 730) }
+        try drag(divider, (divider.x, divider.y - 14), computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("70"))
+        // A quarter larger, about the middle of the screen.
+        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 5 / 4, 738) }
         try click(slot(1), computer)
         XCTAssertEqual(try title(inFront: computer), "Clock")
         try click(slot(6), computer)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
         // Down again, further than it goes.
-        let larger = (x: 640 + (divider.x - 640) * 3 / 2, y: 730)
+        let larger = (x: 640 + (divider.x - 640) * 5 / 4, y: 738)
         try drag(larger, (larger.x, 799), computer)
         let size = try output(of: "attr /Home/.desktop/System dockIconSize", computer)
         XCTAssertTrue(size.contains("24"), size)
@@ -613,7 +613,7 @@ final class ScreenTests: DesktopTestCase {
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y), item = (x: divider.x, y: 686)
         // The first icons; the pointer, which is in the picture, stays away from them.
         func dock() -> [UInt8] { part(picture(computer), x: 345, y: 716, width: 280, height: 60) }
-        func menu() -> [UInt8] { part(picture(computer), x: 810, y: 674, width: 90, height: 24) }
+        func menu() -> [UInt8] { part(picture(computer), x: 882, y: 674, width: 90, height: 24) }
         func point(_ x: Int, _ y: Int) throws {
             computer.input.movePointer(x: x, y: y)
             try computer.run(Mach5Computer.coreFrequency * 3 / 2)
