@@ -234,6 +234,7 @@ static void enterScreen(void) {
     home->isAnimating = 0;
     window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
     window->isAuxiliary = 1;
+    tellServer(WindowPointerVisibility, "hidden");
     playButton = prepareWindow(window);
     changeSize(window);
     showItems();
@@ -247,6 +248,7 @@ static void leaveScreen(void) {
     window = home;
     playButton = homeButton;
     closeWindow(screen);
+    tellServer(WindowPointerVisibility, "visible");
     heldActions = 0;
     changeSize(window);
     showItems();
