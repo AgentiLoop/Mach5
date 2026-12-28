@@ -1733,6 +1733,31 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
     }
 
+    /// A page's pictures leave a slow line to its scripts and to what those import, but do not wait for one that never comes.
+    func testScriptsComeBeforePictures() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            lock.withLock { asked.append(path) }
+            switch path {
+            case "/": send(page("<title>Scripts</title><img src=one.png><img src=two.png><script type=module src=main.js></script>"))
+            case "/main.js": send(page("import { word } from './part.js'; document.title = word;", "text/javascript"))
+            case "/part.js": Thread.sleep(forTimeInterval: 0.3); send(page("export const word = 'Imported';", "text/javascript"))
+            case "/stuck": send(page("<title>Stuck</title><img src=three.png><script src=never.js></script>"))
+            case "/never.js": Thread.sleep(forTimeInterval: 60)
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Imported", computer)
+        try wait(until: { lock.withLock { asked.count } == 5 }, computer)
+        XCTAssertEqual(lock.withLock { Array(asked[..<3]) }, ["/", "/main.js", "/part.js"])
+        XCTAssertEqual(lock.withLock { Set(asked[3...]) }, ["/one.png", "/two.png"])
+        computer.console.type("/Apps/StrataSphere http://10.0.51.1:\(server.port)/stuck &\n")
+        try wait(until: { lock.withLock { asked.contains("/three.png") } }, computer)
+    }
+
     /// A page whose own script makes each sample (AudioWorklet) is heard once somebody has clicked: 441 waves a second for one
     /// second, then its processor is over. mk64js.gokart.games stayed at its title without it.
     func testSoundsAPageMakesItselfAreHeard() throws {

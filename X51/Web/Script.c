@@ -1516,6 +1516,8 @@ int areScriptsDone(const Scripts *scripts) {
     return 1;
 }
 
+int areOwnScriptsDone(const Scripts *scripts) { return !scripts || scripts->isStopped || scripts->stage != StageScripts; }
+
 ScriptFile *scriptFiles(Scripts *scripts) { return scripts && !scripts->isStopped ? scripts->files : NULL; }
 
 void tellPicture(Scripts *scripts, const Image *image) {
