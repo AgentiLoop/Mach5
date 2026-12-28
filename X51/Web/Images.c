@@ -36,7 +36,11 @@ static Image *askedImageAt(Document *document, const char *base, const char *ref
     return image;
 }
 
-Image *imageAt(Document *document, const char *base, const char *reference) { return askedImageAt(document, base, reference, 0); }
+Image *imageAt(Document *document, const char *base, const char *reference) {
+    Image *image = askedImageAt(document, base, reference, 0);
+    if (image) image->isNeeded = 1;
+    return image;
+}
 
 void freeImages(Document *document) {
     for (int isDrawing = 0; isDrawing < 2; isDrawing++) for (Image *image = isDrawing ? document->drawings : document->images; image; image = image->next) {
@@ -170,6 +174,10 @@ Image *imageOf(Document *document, Node *node) {
     if (!isImage && strcmp(node->name, "input") == 0) { const char *type = attributeOf(node, "type"); isImage = type && isSameWord(type, "image"); }
     node->hasChosenImage = 1;
     if (isImage && document->address) node->image = chooseImage(document, node);
-    if (node->image) node->image->isContent = 1;
+    if (node->image) {
+        const char *loading = attributeOf(node, "loading");
+        node->image->isContent = 1;
+        if (!loading || !isSameWord(loading, "lazy")) node->image->isNeeded = 1;
+    }
     return node->image;
 }

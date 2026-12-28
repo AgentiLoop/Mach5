@@ -66,6 +66,7 @@ typedef struct Image {
     int tries;                      // to fetch it
     int asks;                       // crossorigin: its server has to say that scripts may look at it. 1: without cookies, 2: with them
     int isContent;                  // of an <img>, which shows something else if there is no picture
+    int isNeeded;                   // not only by <img loading=lazy> that nobody has come near to
     int movesPage;                  // the layout will be another one when it is here
     uint32_t *shown;                // in the size it was drawn in last
     int shownWidth, shownHeight;

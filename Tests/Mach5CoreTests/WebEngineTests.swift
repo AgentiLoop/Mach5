@@ -1448,6 +1448,32 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(isShown(), "\(color(window, x: 100, y: 50, computer))")
     }
 
+    /// Pictures far below what is in sight are not fetched before somebody comes near them, if the page says so, and the page is complete without them.
+    func testLazyPicturesWaitUntilTheyAreNear() throws {
+        let context = CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 60, height: 30))
+        let picture = try Self.written(context.makeImage()!, as: .png), lock = NSLock()
+        var asked: Set<String> = []
+        func isAsked(_ path: String) -> Bool { lock.withLock { asked.contains(path) } }
+        let html = """
+            <title>Lazy</title><body style="margin:0"><img src=near.png loading=lazy width=200 height=100 style="display:block"><div style="height:6000px"></div>
+            <img src=plain.png width=200 height=100 style="display:block"><img src=far.png loading=lazy width=200 height=100 style="display:block"><img src=both.png loading=lazy><img src=both.png>
+            <script>addEventListener("load", () => { document.title = "Complete"; setTimeout(() => { document.title = "Below"; scrollTo(0, 6000) }, 2000) })</script>
+            """
+        let server = try WebServer { path, _, send in
+            lock.withLock { _ = asked.insert(path) }
+            send(path == "/" ? WebServer.head("200 OK", "Content-Type: text/html") + Data(html.utf8) : WebServer.head("200 OK", "Content-Type: image/png", "Content-Length: \(picture.count)") + picture)
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Complete", computer)
+        XCTAssertEqual(["/near.png", "/plain.png", "/both.png", "/far.png"].map(isAsked), [true, true, true, false])
+        _ = try waitForWindow("Below", computer)
+        for _ in 0..<600 where !isAsked("/far.png") { try step(computer) }
+        XCTAssertTrue(isAsked("/far.png"))
+    }
+
     func testDrawingsOfAPage() throws {
         let html = """
             <title>Drawings</title><style>body{margin:0;line-height:0}*{display:block}head,title,style,script{display:none}#back{height:50px;background:url(half.svg) 0 0/100px 50px no-repeat}#mask{height:50px;background:#00ff00;mask:url(half.svg) 0 0/100px 50px no-repeat}</style>
