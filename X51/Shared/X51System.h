@@ -216,7 +216,9 @@ enum X51DisplayOperation {
     X51DisplaySetPointerImage = 5,  // X51PointerImage
     X51DisplayMovePointer = 6,      // x << 16 | y
     X51DisplayGetSizes = 7,         // X51DisplaySizes: those the display can have
-    X51DisplayIsStretched = 8       // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
+    X51DisplayIsStretched = 8,      // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
+    X51DisplayFlip = 9,             // X51DisplaySurface: of the same size as the one shown, in place of it from the next frame on; nothing is copied
+    X51DisplayAwaitFlip = 10        // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };

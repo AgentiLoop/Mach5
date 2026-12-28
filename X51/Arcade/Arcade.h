@@ -1,6 +1,6 @@
 // Arcade: arcade boards of around 1980 in portable C. X51/Apps/Arcade.c is the window around them.
 //
-// A board (PacMan.c, Galaxian.c, WorldCup.c) is made of a Z80 or several (Z80.c), of what is in the
+// A board (PacMan.c, Galaxian.c, WorldCup.c, Anniversary.c) is made of a Z80 or several (Z80.c), of what is in the
 // game's chips, and of what the board does with addresses that are not memory. Which chips a game
 // has and which board they belong in is not in here but in a text file, X51/Arcade/Games, which
 // Games.c reads: a game for a board that is here already needs no more than its lines there.
@@ -26,6 +26,8 @@ typedef struct Processor {
     uint8_t endsInterruptWhenTaken;             // or until the processor has seen it
     uint8_t hasUrgentInterrupt;                 // the one that cannot be refused, once
     uint8_t interruptByte;                      // what the board answers when an interrupt is taken
+    uint8_t isZ180;                             // the later one, with more instructions and other times
+    uint8_t hasInnerInterrupt, innerInterruptByte;  // the Z180's own, always by the table; stays until taken back
     int cycles;                                 // still to be spent
     const uint8_t *readPages[256];              // the memory of each 256 bytes, or NULL: the board is asked
     uint8_t *writePages[256];
@@ -86,7 +88,7 @@ void addSoundLevel(Board *board, int level, int rate);
 // What three or two resistors of 1000, 470 and 220 ohm make of a chip's byte: 0xFFRRGGBB.
 uint32_t colorOfResistors(uint8_t bits, const int weights[3], const int blueWeights[2]);
 
-extern const BoardKind pacManKind, pacManLargeKind, piranhaKind, galaxianKind, crazyMazeyKind, worldCupKind;
+extern const BoardKind pacManKind, pacManLargeKind, piranhaKind, galaxianKind, crazyMazeyKind, worldCupKind, anniversaryKind, anniversaryFlashKind;
 
 // MARK: Games (Games.c)
 

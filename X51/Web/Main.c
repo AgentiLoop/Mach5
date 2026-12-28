@@ -500,7 +500,7 @@ static void addVisit(const char *address, int isSamePage) {
 // A page is there with its text, and complete with its pictures.
 static void tellProgress(void) {
     int all = 0, done = 0;
-    for (const Image *image = document->images; image && all < PICTURE_LIMIT; image = image->next, all++) done += image->state == ImageHere || image->state == ImageFailed;
+    for (const Image *image = document->images; image && all < PICTURE_LIMIT; image = image->next, all++) done += image->state == ImageHere || image->state == ImageFailed || !image->isNeeded;
     say(X51WebProgress, all == done || isStopped ? 100 : (uint32_t)(60 + 39 * done / all), "");
 }
 
@@ -553,6 +553,20 @@ static void showArriving(void) {
     beginScripts();
 }
 
+// Pictures that are only wanted when somebody comes near them: those in sight are, and the ones of the next screen when nothing else is on its way.
+static void needPictures(void) {
+    int isWaiting = 0;
+    double reach = height;
+    for (const Image *image = document->images; image && !isWaiting; image = image->next) isWaiting = image->state == ImageWanted && !image->isNeeded;
+    if (!isWaiting) return;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) reach = 0;
+    for (int index = 0; index < page.count; index++) {
+        const Item *item = &page.items[index];
+        Image *image = item->kind == ItemImage ? item->node->image : NULL;
+        if (image && !image->isNeeded && (item->isFixed || item->stick || (item->y < scroll + height + reach && item->y + item->height > scroll - reach))) image->isNeeded = 1;
+    }
+}
+
 // Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
 // pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
 static int fetchPictures(void) {
@@ -561,8 +575,9 @@ static int fetchPictures(void) {
     int left = (int)(SCRIPT_PATIENCE - (x51Milliseconds() - shownTime));
     if (left > 0 && !areOwnScriptsDone(scripts)) return left;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request && (left > 0 || !loads[index].file)) return left > 0 ? left : -1;
+    needPictures();
     for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return -1;
+        if (image->state == ImageWanted && image->isNeeded && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return -1;
     }
     return -1;
 }
@@ -1850,7 +1865,7 @@ static void fetchForScripts(void) {
 
 static int arePicturesDone(void) {
     int count = 0;
-    for (const Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->state != ImageHere && image->state != ImageFailed) return 0;
+    for (const Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->isNeeded && image->state != ImageHere && image->state != ImageFailed) return 0;
     return 1;
 }
 

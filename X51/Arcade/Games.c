@@ -12,7 +12,7 @@
 #define DEEPEST_FOLDER 8
 #define DEEPEST_ARCHIVE 3       // archives in archives
 
-const BoardKind *const boardKinds[] = { &pacManKind, &pacManLargeKind, &piranhaKind, &galaxianKind, &crazyMazeyKind, &worldCupKind };
+const BoardKind *const boardKinds[] = { &pacManKind, &pacManLargeKind, &piranhaKind, &galaxianKind, &crazyMazeyKind, &worldCupKind, &anniversaryKind, &anniversaryFlashKind };
 const int boardKindCount = sizeof boardKinds / sizeof boardKinds[0];
 
 const BoardKind *findBoardKind(const char *name) {

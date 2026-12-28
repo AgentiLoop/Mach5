@@ -73,7 +73,9 @@ typedef struct { DeskWindow *first, *second; } Link;
 typedef struct { Rectangle seam; uint32_t start; } Glow;
 
 static Surface glass, backdrop;
+static Surface otherGlass;                  // what the monitor shows while the next picture is put together in `glass`; no memory: the display cannot flip
 static Rectangle stale;                     // what of the glass is out of date
+static Rectangle staleBefore;               // what was when the last picture was put together, which the one before that does not have
 static Client clients[CLIENT_LIMIT];
 static DeskWindow *windows[WINDOW_LIMIT];   // back to front
 static int windowCount;
@@ -1801,7 +1803,7 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
     if (source->scale != glass.scale) return 0;
     Rectangle parts[GPU_GLASS_PARTS] = { whole }, drawn[WINDOW_LIMIT + 1];
     int count = 1, drawnCount = 0;
-    for (int index = covering + 1; index <= windowCount; index++) { // the last is the pointer
+    for (int index = covering + 1; index < windowCount + !otherGlass.memory; index++) { // the last is the pointer, if it is not a layer of its own
         Rectangle above = { pointerX - POINTER_HOT, pointerY - POINTER_HOT, POINTER_SIZE, POINTER_SIZE };
         if (index < windowCount) {
             DeskWindow *other = windows[index];
@@ -1822,7 +1824,7 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
     }
     for (int index = 1; index < count; index++) for (int other = index; other > 0 && parts[other].y < parts[other - 1].y; other--) { Rectangle swapped = parts[other]; parts[other] = parts[other - 1]; parts[other - 1] = swapped; }     // as the monitor's beam goes
     int scale = glass.scale, fromX = window->x + window->lagX, fromY = window->y + window->lagY + (isOwed ? titleHeight(window) : 0);
-    GpuGlassOrder order = { .source = (uint32_t)(uintptr_t)source->memory, .sourceBytesPerRow = source->bytesPerRow, .shown = (uint32_t)(uintptr_t)glass.memory, .shownBytesPerRow = glass.bytesPerRow };
+    GpuGlassOrder order = { .source = (uint32_t)(uintptr_t)source->memory, .sourceBytesPerRow = source->bytesPerRow, .shown = (uint32_t)(uintptr_t)glass.memory, .shownBytesPerRow = glass.bytesPerRow, .isUnseen = otherGlass.memory != NULL };
     for (int index = 0; index < count; index++) {
         const Rectangle *one = &parts[index];
         order.parts[index] = (GpuGlassPart){ (uint32_t)((one->x - fromX) * scale), (uint32_t)((one->y - fromY) * scale), (uint32_t)(one->x * scale), (uint32_t)(one->y * scale), (uint32_t)(one->width * scale), (uint32_t)(one->height * scale) };
@@ -1843,11 +1845,30 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
     return 1;
 }
 
+static struct X51DisplaySurface displaySurface(void) {
+    int scale = glass.scale;
+    return (struct X51DisplaySurface){ glass.share, 0, glass.bytesPerRow, (uint32_t)(glass.width * scale), (uint32_t)(glass.height * scale), (uint32_t)scale };
+}
+static void flip(Rectangle drawn) {
+    struct X51DisplaySurface surface = displaySurface();
+    int status = x51ControlDisplay(X51DisplayFlip, (uintptr_t)&surface);
+    if (status < 0) stopWith("display", status);
+    Surface shown = glass;
+    glass = otherGlass;
+    otherGlass = shown;
+    staleBefore = drawn;
+}
+
 // Puts the stale part of the picture together on the glass itself. That is one list, so it
 // goes from the old picture to the new in one step.
 static void showStale(void) {
     if (isEmpty(stale)) return;
     if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
+    Rectangle new = stale;
+    if (otherGlass.memory) {
+        x51ControlDisplay(X51DisplayAwaitFlip, 0);
+        stale = unionOf(stale, staleBefore);
+    }
     int covering;
     Rectangle all = stale, inner = findCovered(&covering);
     Rectangle straight = inner;             // the part of it that comes from the contents, or else all of it
@@ -1890,6 +1911,7 @@ static void showStale(void) {
     clearClip();
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
+    if (otherGlass.memory) flip(new);
     stale = (Rectangle){ 0, 0, 0, 0 };
 }
 
@@ -2041,6 +2063,7 @@ static int changeDisplay(int width, int height, int scale) {
     int widthBefore = glass.width, heightBefore = glass.height, scaleBefore = glass.scale;
     finishDrawing();
     releaseSurface(&glass);
+    releaseSurface(&otherGlass);
     releaseSurface(&backdrop);
     glass = newGlass;
     backdrop = newBackdrop;
@@ -2048,10 +2071,13 @@ static int changeDisplay(int width, int height, int scale) {
     if (widthBefore) arrangeWindows(widthBefore, heightBefore);
     prepareBackdrop();
     showStale();
-    struct X51DisplaySurface surface = { glass.share, 0, glass.bytesPerRow, (uint32_t)(width * scale), (uint32_t)(height * scale), (uint32_t)scale };
+    struct X51DisplaySurface surface = displaySurface();
     int status = x51ControlDisplay(X51DisplayShow, (uintptr_t)&surface);
     if (status < 0) stopWith("display", status);
     glassIsStretched = x51ControlDisplay(X51DisplayIsStretched, 0) > 0;
+    // Two that take turns, if the display can flip and there is memory for another.
+    if (x51ControlDisplay(X51DisplayAwaitFlip, 0) > 0) otherGlass = createSurfaceAt(width, height, 4, scale);
+    if (otherGlass.memory) flip((Rectangle){ 0, 0, width, height });
     displayScale = scale;
     if (scale != scaleBefore) setPointerImage();
     if (scale != scaleBefore || pointerX >= width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));
@@ -2196,6 +2222,7 @@ int main(void) {
         for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
         for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
         // No more often than the glass is refreshed; but if that has happened while this was drawn, the next picture is due already.
-        if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
+        if (hasNewPicture && otherGlass.memory) x51ControlDisplay(X51DisplayAwaitFlip, 0);      // the monitor itself says when
+        else if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
     }
 }

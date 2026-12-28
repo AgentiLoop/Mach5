@@ -1343,7 +1343,7 @@ static void addPart(const GpuGlassOrder *order, const GpuGlassPart *part, uint32
     moveRows(30, from, order->sourceBytesPerRow, 0);
     beginCommand(26, 1);
     moveRows(29, shown, order->shownBytesPerRow, 0);
-    moveRows(29, onGlass, glass.bytesPerRow, 1);
+    if (!order->isUnseen) moveRows(29, onGlass, glass.bytesPerRow, 1);
     beginCommand(27, 1);
     beginCommand(18, 1);
     uint32_t tileEnd = base + listLength;
@@ -1468,7 +1468,7 @@ static int writeGlass(void *place, DeviceRequest *request) {
     while (chase.next < chase.bottom && status >= 0) {
         uint32_t wait = 0;
         if (chase.next == reach.top) beginChase(&chase);
-        if (!chaseEnd(&chase, &wait)) { // others may use the GPU until then
+        if (!order.isUnseen && !chaseEnd(&chase, &wait)) { // others may use the GPU until then
             if ((status = sleepOn(&isGlassWanted, (wait + 999) / 1000)) < 0) break;
             continue;
         }
@@ -1479,7 +1479,7 @@ static int writeGlass(void *place, DeviceRequest *request) {
         isGlassWanted = 0;
         if (status < 0) { wake(&isTesting); break; }
         if (chase.next == reach.top) beginChase(&chase);
-        uint32_t end = chaseEnd(&chase, &wait);
+        uint32_t end = order.isUnseen ? chase.bottom : chaseEnd(&chase, &wait);
         if (!end) { wake(&isTesting); continue; }       // it was not free in time: the next one's turn
         isTesting = 1;
         status = bringRows(&order, &reach, chase.next, end);

@@ -362,6 +362,58 @@ int sendHdmiMode(const HdmiMode *mode, uint32_t address, uint32_t bytesPerRow) {
     return isActive;
 }
 
+// MARK: - Layers
+
+// The chip can also show pictures as programs have them, one above the other, and begins with another list only between two
+// frames. So there are three lists: the one shown, the one wanted next, and one to write in.
+#define SCANOUT_SHOWN   (SCANOUT + 0x48)
+#define LIST_WORD(at)   (SCANOUT + 0x4000 + (at) * 4)
+#define LIST_FREE       0xB0B0B0B0u
+#define LIST_END        0x80000000u
+#define LIST_NEXT       (63u << 24)     // how many words further the next layer is
+#define LIST_ORDER      (3u << 13)      // of a pixel's bytes
+#define PROGRAMS_ORDER  (1u << 13)      // alpha, red, green, blue
+#define LAYER_WORDS     8u
+#define LAYERS_WORDS    (2 * LAYER_WORDS + 1)
+
+static uint32_t layerLists;             // where the first of them is, or 0
+static uint32_t layerPictures[3];       // what each shows
+
+static void writeLayer(uint32_t at, uint32_t mix, uint32_t lines, const HdmiLayer *layer) {
+    const uint32_t words[LAYER_WORDS] = { (readDevice(LIST_WORD(scanoutList)) & ~(LIST_ORDER | LIST_NEXT)) | LAYER_WORDS << 24 | PROGRAMS_ORDER, layer->y << 16 | layer->x, mix, (layer->height - 1) << 16 | (layer->width - 1), 0xC0C0C0C0, lines, layer->address, layer->bytesPerRow };
+    for (uint32_t word = 0; word < LAYER_WORDS; word++) writeDevice(LIST_WORD(at + word), words[word]);
+}
+
+int findRoomForLayers(void) {
+    if (!valveSetting) return 0;
+    for (uint32_t at = 4095, run = 0; at > 0 && !layerLists; at--) {
+        run = readDevice(LIST_WORD(at)) == LIST_FREE ? run + 1 : 0;
+        if (run == 3 * LAYERS_WORDS) layerLists = at;
+    }
+    return layerLists != 0;
+}
+
+void showLayers(const HdmiLayer *picture, const HdmiLayer *above) { // above: may have no width
+    uint32_t wanted = readDevice(SCANOUT_LIST) & 0xFFF, shown = readDevice(SCANOUT_SHOWN) & 0xFFF, which = 0;
+    while (layerLists + which * LAYERS_WORDS == wanted || layerLists + which * LAYERS_WORDS == shown) which++;
+    uint32_t at = layerLists + which * LAYERS_WORDS, end = at + LAYER_WORDS;
+    writeLayer(at, readDevice(LIST_WORD(scanoutList + 2)), 0, picture);
+    if (above->width) { // its colors are multiplied already, and it has a part of the chip's memory for rows of its own
+        writeLayer(end, 1u << 29 | 0xFFF0, 256u << 16 | 1u << 10, above);
+        end += LAYER_WORDS;
+    }
+    writeDevice(LIST_WORD(end), LIST_END);
+    layerPictures[which] = picture->address;
+    __asm__ volatile("dsb sy" ::: "memory");
+    writeDevice(SCANOUT_LIST, at);
+}
+int layerIsShown(uint32_t address) {
+    uint32_t shown = readDevice(SCANOUT_SHOWN) & 0xFFF;
+    for (uint32_t which = 0; which < 3; which++) if (shown == layerLists + which * LAYERS_WORDS) return layerPictures[which] == address;
+    return 0;
+}
+void leaveLayers(void) { writeDevice(SCANOUT_LIST, scanoutList); }
+
 void leaveHdmiMode(void) { if (isScrambled) scramble(0); }
 #endif
 #endif

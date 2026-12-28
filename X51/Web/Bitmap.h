@@ -36,6 +36,7 @@ static inline uint32_t bigWord(const uint8_t *bytes) { return (uint32_t)bytes[0]
 // Each: 1 if there is something to be seen of the picture, even if the rest is damaged or missing.
 int readPng(const uint8_t *bytes, size_t length, Bitmap *bitmap);
 int readGif(const uint8_t *bytes, size_t length, Bitmap *bitmap);
+int hasFirstOfGif(const uint8_t *bytes, size_t length);      // whether all is here that readGif looks at
 int readJpeg(const uint8_t *bytes, size_t length, Bitmap *bitmap);
 int readWebp(const uint8_t *bytes, size_t length, Bitmap *bitmap);
 
