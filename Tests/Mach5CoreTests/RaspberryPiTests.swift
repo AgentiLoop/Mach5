@@ -480,8 +480,11 @@ final class RaspberryPiTests: DesktopTestCase {
         let whole = try Data(contentsOf: card, options: .alwaysMapped)
         XCTAssertNil(whole.range(of: Data("Bench\ncorrect horse".utf8)))
         XCTAssertNil(whole.range(of: Data("Bench".utf8) + Data(count: 31) + Data("correct horse".utf8)))
-        let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; wifi leave; sleep 1; wifi; wifi join Mute < /dev/null; sleep 45; wifi; ping -c 1 10.0.2.2; shutdown\n")
+        let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; sleep 30; cat /dev/messages; echo it was quiet; wifi leave; sleep 1; wifi; wifi join Mute < /dev/null; sleep 45; wifi; ping -c 1 10.0.2.2; shutdown\n", seconds: 150)
         XCTAssertTrue(second.contains("\nIn the network Bench.\n5 GHz, channel 40, 80 MHz wide, 433 Mbit/s, -48 dBm\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
+        // One that only has nothing to say is left alone.
+        let quiet = second.components(separatedBy: "\nit was quiet\n")
+        XCTAssertTrue(quiet.count == 2 && !quiet[0].contains("started again") && !quiet[0].contains("Wi-Fi: lost"), second)
         // The chip falls silent there without a word, and is started again.
         let after = second.components(separatedBy: "Wi-Fi: the chip is started again: it does not answer").dropFirst().joined()
         XCTAssertTrue(after.contains("Wi-Fi: joined Mute") && after.contains("\nIn the network Mute.\n") && after.contains("1 of 1 answered"), second)
