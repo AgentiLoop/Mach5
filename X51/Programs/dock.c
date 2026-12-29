@@ -587,8 +587,8 @@ static void askAboutPower(void) {
 static int roomStart(void) { return SHELF_MARGIN + (edge == DockAtLeft ? MENU_CORNER_HEIGHT : edge == DockAtTop ? MENU_CORNER_WIDTH : 0); }
 static int roomEnd(void) { return (isUpright() ? screenHeight : screenWidth) - SHELF_MARGIN - (edge == DockAtRight ? BASKET_CORNER : 0); }
 
-static void takePlace(void) { // in the middle of the edge, if there is room
-    shelfLeft = ((isUpright() ? screenHeight : screenWidth) - shelfWidth) / 2;
+static void takePlace(void) { // side docks start at the top; horizontal docks stay centered
+    shelfLeft = isUpright() ? roomStart() : (screenWidth - shelfWidth) / 2;
     if (shelfLeft + shelfWidth > roomEnd()) shelfLeft = roomEnd() - shelfWidth;
     if (shelfLeft < roomStart()) shelfLeft = roomStart();
     for (int index = 0; index <= powerPlace(); index++) { items[index].x = slotLeft(index); items[index].moveStart = 0; }
