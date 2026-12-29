@@ -67,9 +67,15 @@ void forgetProgramOnCard(GlProgram *program) {
     program->isRefused = program->capturing = 0;
 }
 
+// Pages ask again and again, and each time it is another count: so that names do not grow for ever, one that was forgotten is given again.
+#define SPARE_NAMES 1024
+static uint32_t spareNames[SPARE_NAMES];
+static int spareCount;
+
 void forgetCountOnCard(GlQuery *query) {
     FacetForgetCommand command = { .name = query->card };
     if (query->card && hasCard() && makeRoom(sizeof command, 0)) ADD(command, FacetForgetCount);
+    if (query->card && spareCount < SPARE_NAMES) spareNames[spareCount++] = query->card;
     query->card = 0;
 }
 
@@ -532,7 +538,7 @@ static int describeAttributes(const Gl *gl, const GlProgram *program, FacetAttri
             if (!array->isOn) continue;
             int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
             int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
-            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect)) || !array->buffer || (cardHost->isDirect && isWhole != !!array->isWhole) || array->offset > 1u << 30) return 0;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && !isPacked) || !array->buffer || (cardHost->isDirect && isWhole != !!array->isWhole) || array->offset > 1u << 30) return 0;
             to->buffer = placeBuffer(array->buffer);
             if (!to->buffer) return 0;
             to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
@@ -556,7 +562,7 @@ int captureOnCard(Gl *gl, int first, int count, int copies, const int *outputs, 
     GlTransform *transform = gl->transform;
     static FacetCaptureCommand command;
     _Static_assert(CAPTURES == FACET_CAPTURES && CAPTURED_WORDS == FACET_CAPTURED_WORDS, "as many as there");
-    if (!hasCard() || cardHost->isDirect || program->capturing < 0 || !placeProgram(program)) return 0;
+    if (!hasCard() || program->capturing < 0 || !placeProgram(program)) return 0;
     memset(&command, 0, sizeof command);
     if (!describeTextures(gl, program, 0, bounds, command.textures) || !describeAttributes(gl, program, command.attributes)) return 0;
     size_t corners = (size_t)count * (size_t)copies;
@@ -573,13 +579,15 @@ int captureOnCard(Gl *gl, int first, int count, int copies, const int *outputs, 
     for (int word = 0; word < words; word++) command.outputs[word] = outputs[word];
     command.program = program->card;
     command.first = (uint32_t)first; command.count = (uint32_t)count; command.copies = (uint32_t)copies;
-    if (!program->capturing) flushCard();       // so that what comes is only about this
+    int isAsked = !program->capturing || cardHost->isDirect;        // the first time it is seen whether it can be done, and there each time
+    if (isAsked) flushCard();       // so that what comes is only about this
     if (!makeRoom(sizeof command, (size_t)(program->shaders[0]->uniformWords + program->shaders[0]->sameCount + 2) * 4 + 1024)) return 0;
     putNumbers(program, 0, &command.uniforms, &command.same);
     ADD(command, FacetCapture);
-    if (!program->capturing) { // the first time it is seen whether it can be done
-        program->capturing = flushCard() ? 1 : -1;
-        if (program->capturing < 0) return 0;
+    if (isAsked) {
+        int isDone = flushCard();
+        if (!cardHost->isDirect) program->capturing = isDone ? 1 : -1;
+        if (!isDone) return 0;
     }
     for (int part = 0; part < parts; part++) { transform->parts[part].buffer->isOnCard = 1; transform->parts[part].buffer->largest = 0; }
     return 1;
@@ -621,7 +629,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     memset(&command, 0, sizeof command);
     for (int which = 0; which < COLORS; which++) {
         FacetTarget target;
-        if (!targetFor(gl, which, &target, &planes[which], 1) || (planes[which] && cardHost->isDirect && which >= 4)) return 0;
+        if (!targetFor(gl, which, &target, &planes[which], 1)) return 0;
         if (!planes[which]) continue;
         command.colors[which] = target;
         if (which * 4 < program->shaders[1]->outputWords) command.colorMask |= (uint32_t)(gl->colorMask & ((1 << planes[which]->channels) - 1)) << which * 4;
@@ -637,7 +645,6 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
         command.elements = placeBuffer(gl->arrays->elements);
         if (!command.elements) return 0;
         command.breaks = !usesLargest(gl, elementType, count, offset);
-        if (cardHost->isDirect && !command.breaks) return 0;
     }
     command.program = program->card;
     command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
@@ -658,7 +665,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     if (!makeRoom(sizeof command + sizeof(FacetForgetCommand), bytes)) return 0;
     for (int side = 0; side < 2; side++) putNumbers(program, side, &command.uniforms[side], &command.same[side]);
     if (gl->query && !gl->query->passed) {
-        if (!gl->query->card) gl->query->card = ++card.names;
+        if (!gl->query->card) gl->query->card = spareCount ? spareNames[--spareCount] : ++card.names;
         FacetForgetCommand counted = { .name = gl->query->card };
         ADD(counted, FacetCountNext);
     }

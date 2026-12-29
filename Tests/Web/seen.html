@@ -58,6 +58,11 @@ if (!gl) console.log("there is no WebGL here, seen done"); else {
     // More of them than there is room for in one piece.
     gl.useProgram(plain); const box = gl.getUniformLocation(plain, "box"); black(); draw(0, 0, 0, 1);
     for (let index = 0; index < 9000; index++) { const query = gl.createQuery(), isIn = index % 3 === 0; gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); gl.uniform4f(box, 0, 0, isIn ? -(index + 1) / 9001 : 0.5, 0.1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.endQuery(gl.ANY_SAMPLES_PASSED); if (index % 500 < 3 || index > 8995) asked.push(["number " + index, query, +isIn]); else gl.deleteQuery(query); }
+    // On a large canvas, which some GPUs draw in tiles: what is seen in one of those is not counted for things in the next.
+    canvas.width = 300; canvas.height = 200; gl.viewport(0, 0, 300, 200); gl.disable(gl.SCISSOR_TEST); black();
+    draw(0, 0, 0, 0.6); for (let index = 0; index < 100; index++) { const x = index % 10, y = Math.floor(index / 10); ask("on tiles " + index, +(x < 2 || x > 7 || y < 2 || y > 7), () => draw(x / 5 - 0.9, y / 5 - 0.9, 0.5, 0.08)); }
+    // One that is deleted, and another that comes in its place, which is not the same.
+    for (let index = 0; index < 20; index++) { const query = gl.createQuery(); gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); draw(0, 0, index % 2 ? 0.5 : -0.01 * index - 0.1, 0.1); gl.endQuery(gl.ANY_SAMPLES_PASSED); if (index < 18) gl.deleteQuery(query); else asked.push(["in its place " + index, query, 1 - index % 2]); }
     isSo("errors", gl.getError(), 0);
 
     const answer = () => {

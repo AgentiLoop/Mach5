@@ -13,7 +13,7 @@
 typedef struct { uint32_t share, byteCount, commandBytes, failed, aim, isLater, over; } FacetWork;    // the commands are at its start; places in them count from there. aim: a share of video memory that FacetShowCanvas may draw in, or 0. isLater: the write does not wait for what comes there; one with commandBytes 0 does. over: another share of video memory, which a FacetCanvasCommand may only read, or 0
 
 #define FACET_LONGEST_WORK (8u << 20)
-#define FACET_COLORS 8              // the Pi only knows the first four
+#define FACET_COLORS 8
 #define FACET_TEXTURES 16           // for each of the two shaders
 #define FACET_ATTRIBUTES 16
 
@@ -76,14 +76,14 @@ typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area
 typedef struct { uint32_t command, wordCount; FacetTarget target; } FacetUnwantedCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
-typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing; the Pi does not know them. isWhole: 0 it becomes floats, 1 whole numbers stay as they are, 2 floats become whole numbers after all (not on the Pi, nor any place that is not a multiple of its type)
+typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing. isWhole: 0 it becomes floats, 1 whole numbers stay as they are, 2 floats become whole numbers after all (not on the Pi, nor any place that is not a multiple of its type)
 typedef struct { uint32_t name, minimum, magnified, wrap[3], compares, compareFunction, base, last; float leastLevel, mostLevel; } FacetTexture;    // WebGL's numbers
 typedef struct { uint32_t function, reference, reads, writes, fails, depthFails, passes; } FacetStencil;
 
 typedef struct {
     uint32_t command, wordCount, program;
     uint32_t mode, count, first, elements, elementType, elementOffset, copies;      // elements 0: the corners in their order
-    uint32_t breaks;                        // whether the largest index there can be ends a strip; if not, it is a corner like others, which the Pi does not know
+    uint32_t breaks;                        // whether the largest index there can be ends a strip; if not, it is a corner like others
     uint32_t uniforms[2], same[2];          // places of their words
     FacetTarget colors[FACET_COLORS], depth, stencil;
     int32_t viewport[4], area[4];           // area: left, bottom, right, top; nothing is drawn outside of it
@@ -102,7 +102,7 @@ typedef struct { uint32_t name, level, isLayered, layer; } FacetImage;      // o
 typedef struct { uint32_t buffer, offset, byteCount; } FacetStorage;     // buffer 0: there is none, so nothing can be read or written
 typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]; FacetStorage storages[FACET_STORAGES]; FacetTexture textures[FACET_TEXTURES]; FacetImage images[FACET_IMAGES]; } FacetComputeCommand;
 
-// What the corners of a program that draws make goes into buffers (transform feedback); the Pi does not know it. outputs: the registers
+// What the corners of a program that draws make goes into buffers (transform feedback). outputs: the registers
 // of the words of a corner, or -1 for 0: first those for the first part, partWords[0] of them, and so on. Each part gets its words of
 // all corners of the first copy, then those of the next. byteCount: exactly that much. No part is a buffer that is read here.
 #define FACET_CAPTURES 4

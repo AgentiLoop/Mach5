@@ -1281,7 +1281,7 @@ static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t 
     return code;
 }
 
-static GpuCode cornersWith(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, int putsAside) {
+static GpuCode cornersWith(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, const int32_t *captured, int capturedCount, int putsAside) {
     GpuCode code = { 0 };
     if (!begin(shader, 0, putsAside)) { code.problem = "there is no memory for it"; return code; }
     int at = 0;
@@ -1308,6 +1308,7 @@ static GpuCode cornersWith(const Shader *shader, const int *inputs, int inputCou
         if (!isSorting) {
             for (int index = 0; index < linkCount; index++) WRITE(links[index] >= 0 ? from(links[index]) : SMALL(0));
         }
+        for (int index = 0; index < capturedCount; index++) WRITE(captured[index] >= 0 ? from(captured[index]) : SMALL(0));
         code.outputWords = out;
     }
     finish(&code, 0);
@@ -1318,9 +1319,9 @@ GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *i
     GpuCode code = pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, fades, 0);
     return code.problem == tooMany ? pixelsWith(shader, links, isFlat, linkCount, targets, targetCount, fades, 1) : code;
 }
-GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting) {
-    GpuCode code = cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 0);
-    return code.problem == tooMany ? cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, 1) : code;
+GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, const int32_t *captured, int capturedCount) {
+    GpuCode code = cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, captured, capturedCount, 0);
+    return code.problem == tooMany ? cornersWith(shader, inputs, inputCount, links, linkCount, hasPointSize, isSorting, captured, capturedCount, 1) : code;
 }
 
 int gpuGroupBits(const Shader *shader) { int bits = 6; while (1 << bits < shader->groupSize[0] * shader->groupSize[1] * shader->groupSize[2]) bits++; return bits; }

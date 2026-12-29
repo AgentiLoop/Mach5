@@ -25,7 +25,7 @@ enum GpuNumberKind {
     GpuGroups,                      // how many groups there are each way
     GpuImage, GpuImageSize          // as GpuTexture and GpuTextureSize, of an image; one that is not there has no size
 };
-#define GPU_COLORS 4
+#define GPU_COLORS 8
 #define GPU_ASIDE_SLOTS 128             // 64 bytes each, that a program may put aside
 #define GPU_ASIDE_BYTES (64u * 64 * GPU_ASIDE_SLOTS)        // for each of the 64 that can run at the same time
 typedef struct { enum GpuNumberKind kind; uint32_t value; } GpuNumber;
@@ -52,8 +52,10 @@ enum GpuTarget { GpuNoTarget, GpuHalfTarget, GpuFloatTarget, GpuWholeTarget };  
 // triangle have that of its last corner.
 GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades);     // fades: its alpha says how many of four samples are drawn
 // `inputs`: for each number of the attributes, in their order, its register or -1. `links`: for each number that goes to
-// the pixels its register here or -1. isSorting: only for where the corners are.
-GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting);
+// the pixels its register here or -1. isSorting: only for where the corners are,
+// and then `captured`: the registers, or -1, of what goes into buffers; it comes after GPU_PLACE_WORDS others.
+#define GPU_PLACE_WORDS 6
+GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, const int32_t *captured, int capturedCount);
 // One that calculates, for groups of at most GPU_GROUP.
 #define GPU_GROUP 256
 GpuCode translateKernel(const Shader *shader);

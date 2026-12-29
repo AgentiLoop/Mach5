@@ -122,7 +122,7 @@ final class FacetContext {
         case FacetDraw: defer { nextCount = 0 }; return command(FacetDrawCommand.self).map(draw) ?? false
         case FacetCountNext: return command(FacetForgetCommand.self).map { nextCount = $0.name; if $0.name != 0 && counts[$0.name] == nil { counts[$0.name] = Count() }; return $0.name != 0 } ?? false
         case FacetTakeCount: return command(FacetTakeCountCommand.self).map(takeCount) ?? false
-        case FacetForgetCount: return command(FacetForgetCommand.self).map { counts[$0.name] = nil; return true } ?? false
+        case FacetForgetCount: return command(FacetForgetCommand.self).map { counts[$0.name] = nil; if counting == $0.name { counting = .max }; return true } ?? false      // the next one with this name is another
         case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
         case FacetShowCanvas: return command(FacetCanvasCommand.self).map(showCanvas) ?? false
         case FacetShowLayers: return command(FacetLayersCommand.self).map(showLayers) ?? false
