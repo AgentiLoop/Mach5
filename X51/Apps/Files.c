@@ -303,10 +303,9 @@ static void measureTile(Entry *entry) {
 }
 
 static int tileContentOffset(const Entry *entry) {
-    if (systemSettings.iconNameWidth != 3) return 0;
     char shown[NAME_SIZE];
     int starts[LINE_LIMIT + 1], count = wrapUnderIcon(labelOf(entry), shown, starts);
-    return (tileWidth - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
+    return (tileHeight(labelOf(entry)) - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
 }
 
 // MARK: - The desktop's places
