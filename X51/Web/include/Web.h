@@ -841,6 +841,18 @@ typedef struct {
     int isOpen, isSimple, sendsCookies; // isOpen: its answer is not for the script to see; isSimple: another site's server need not be asked first; sendsCookies: to another site too
 } ScriptRequest;
 
+// Video jobs belong to one document and are addressed by its node. Every call is nonblocking:
+// Open copies the supplied bytes before returning; workers own decoding and GPU waits. Poll
+// publishes frames on the browser thread before returning ready >= 2. Close cancels a job and
+// detaches it from the node; worker cleanup must not retain the node or document afterwards.
+// A missing callback means unsupported. No codec capability is implied by this interface.
+enum ScriptVideoOperation { ScriptVideoOpen = 1, ScriptVideoPoll, ScriptVideoPlay, ScriptVideoPause, ScriptVideoClose };
+typedef struct {
+    double position, duration;
+    uint32_t width, height;
+    int ready, paused, ended, error; // ready: 0..4, error: media error code 1..4 or zero
+} ScriptVideoState;
+
 // What scripts can have done outside of their document.
 typedef struct {
     const struct JSRuntimeOptions *machine;             // NULL: as it is on this computer
@@ -876,6 +888,7 @@ typedef struct {
     char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is. `keep` is also called from another thread
     const uint8_t *keptKey;                             // KEPT_KEY_BYTES that only this user has, for compiled scripts (Compiled.c); NULL: none are kept
     ScriptFile *files;                                  // that were asked for while the page was coming, in the document's memory
+    int (*video)(Document *document, Node *node, enum ScriptVideoOperation operation, const uint8_t *bytes, size_t length, ScriptVideoState *state); // 0: failed/unsupported
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
