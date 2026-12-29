@@ -25,7 +25,8 @@ enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
-    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted
+    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
+    FacetCountNext, FacetTakeCount, FacetForgetCount
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -36,6 +37,11 @@ typedef struct { uint32_t command, wordCount, name, slice, level, firstRow, rowC
 typedef struct { uint32_t command, wordCount, name, size, offset, byteCount, place; } FacetBufferCommand;     // another size: a new buffer
 
 typedef struct { uint32_t command, wordCount, name, offset, byteCount, place; } FacetTakeBufferCommand;
+
+// Whether anything of some draws is seen; only where cardHost says so. FacetCountNext, a FacetForgetCommand like FacetForgetCount, is
+// for the next FacetDraw alone; the first with a name makes it. What is taken is one word: 0 if nothing was seen, 1 if something
+// was, 2 if the GPU has not come to it yet; with isAwaited it is waited for.
+typedef struct { uint32_t command, wordCount, name, isAwaited, place; } FacetTakeCountCommand;
 
 // One of the two shaders: its Steps are at `steps`, and at `tables` first the pairs of numbers for
 // `spread` (which one of `same`, and its register), then for each number from corner to pixel its

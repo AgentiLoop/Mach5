@@ -1,0 +1,70 @@
+<!doctype html><title>Seen</title>
+<script>
+// Whether anything of what is drawn is seen (occlusion queries). Everything that is not as it should be is said with DIFF;
+// a browser has to say nothing as well.
+const canvas = document.createElement("canvas"); canvas.width = canvas.height = 16;
+const gl = canvas.getContext("webgl2", { antialias: true, stencil: true });
+const isSo = (name, got, wanted) => { const one = JSON.stringify(got), other = JSON.stringify(wanted); if (one !== other) console.log("DIFF", name, "is", one, "not", other); };
+if (!gl) console.log("there is no WebGL here"); else {
+    const program = (corner, dot) => {
+        const made = gl.createProgram();
+        for (const [kind, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER, dot]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, "#version 300 es\n" + text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
+        gl.linkProgram(made); if (!gl.getProgramParameter(made, gl.LINK_STATUS)) console.log("DIFF", gl.getProgramInfoLog(made)); return made;
+    };
+    // A square of a size around a place, that deep.
+    const corner = "uniform vec4 box; void main() { gl_Position = vec4(box.xy + box.w * (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0), box.z, 1.0); }";
+    const plain = program(corner, "precision highp float; uniform vec4 color; out vec4 o; void main() { o = color; }"), holes = program(corner, "precision highp float; uniform vec4 color; out vec4 o; void main() { if (gl_FragCoord.x > color.x) discard; o = color; }");
+    const draw = (x, y, z, size, color = [1, 0, 0, 1], own = plain) => { gl.useProgram(own); gl.uniform4f(gl.getUniformLocation(own, "box"), x, y, z, size); gl.uniform4f(gl.getUniformLocation(own, "color"), ...color); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+    const asked = [], ask = (name, wanted, work, query = gl.createQuery(), target = gl.ANY_SAMPLES_PASSED) => { gl.beginQuery(target, query); work(); gl.endQuery(target); asked.push([name, query, wanted]); return query; };
+    const pixel = (x, y) => { const four = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, four); return [...four]; };
+    const black = () => { gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT); };
+    gl.viewport(0, 0, 16, 16); black(); gl.enable(gl.DEPTH_TEST);
+
+    ask("nothing", 0, () => {});
+    ask("all of it", 1, () => draw(0, 0, 0, 0.5));
+    ask("behind it", 0, () => draw(0, 0, 0.5, 0.4));
+    ask("in front of it", 1, () => draw(0, 0, -0.5, 0.125, [0, 1, 0, 1]));
+    ask("behind it, but larger", 1, () => draw(0, 0, 0.5, 0.75, [0, 0, 1, 1]));
+    ask("one of three", 1, () => { draw(0, 0, 0.6, 0.4); draw(0, 0, -0.6, 0.125, [0, 1, 0, 1]); draw(0, 0, 0.7, 0.4); });
+    ask("none of three", 0, () => { draw(0, 0, 0.6, 0.4); draw(0, 0, 0.7, 0.4); draw(0, 0, 0.8, 0.4); });
+    ask("outside of the picture", 0, () => draw(3, 0, 0, 0.5));
+    ask("the careful kind", 1, () => draw(0, 0, -0.7, 0.125, [0, 1, 0, 1]), gl.createQuery(), gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+    draw(0, 0, -0.8, 0.125, [0, 1, 0, 1]);           // for nobody, between two of them
+    ask("after one for nobody", 0, () => draw(0, 0, 0.9, 0.4));
+    isSo("the middle", pixel(8, 8), [0, 255, 0, 255]); isSo("around it", pixel(5, 8), [255, 0, 0, 255]); isSo("further out", pixel(2, 8), [0, 0, 255, 255]); isSo("outside", pixel(0, 0), [0, 0, 0, 255]);
+
+    // Without a color, as things are asked for that may be hidden.
+    gl.colorMask(false, false, false, false); gl.depthMask(false);
+    ask("a box without colors", 1, () => draw(0, 0, -0.95, 0.9)); ask("a hidden one", 0, () => draw(0, 0, 0.95, 0.3));
+    gl.colorMask(true, true, true, true); gl.depthMask(true); isSo("nothing of them is there", pixel(0, 8), [0, 0, 0, 255]);
+
+    // What a program leaves out, what is cut off, and what a stencil forbids.
+    ask("left out by its program", 0, () => draw(0, 0, -0.9, 0.5, [-1, 1, 1, 1], holes)); ask("half of it", 1, () => draw(0, 0, -0.9, 0.5, [8, 1, 1, 1], holes));
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 2, 2); ask("cut off", 0, () => draw(0, 0, -0.95, 0.5)); gl.scissor(0, 0, 16, 16); gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.EQUAL, 1, 255); ask("forbidden", 0, () => draw(0, 0, -0.95, 0.5)); gl.stencilFunc(gl.EQUAL, 0, 255); ask("allowed", 1, () => draw(0, 0, -0.95, 0.5)); gl.disable(gl.STENCIL_TEST);
+    gl.disable(gl.DEPTH_TEST); ask("without a test", 1, () => draw(0, 0, 0.95, 0.5)); gl.enable(gl.DEPTH_TEST);
+
+    // One that goes on over several pictures, and a clear between.
+    const picture = gl.createTexture(), frame = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, picture); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 8, 8); gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, picture, 0);
+    const into = to => { gl.bindFramebuffer(gl.FRAMEBUFFER, to); gl.viewport(0, 0, to ? 8 : 16, to ? 8 : 16); };
+    into(null); black(); draw(0, 0, -0.5, 1);
+    ask("only in the second picture", 1, () => { draw(0, 0, 0, 1); into(frame); draw(0, 0, 0, 1); into(null); draw(0, 0, 0, 1); });
+    ask("in neither", 0, () => { draw(0, 0, 0, 1); into(frame); draw(3, 0, 0, 1); into(null); draw(0, 0, 0, 1); });
+    ask("after a clear", 1, () => { draw(0, 0, 0, 1); gl.clear(gl.DEPTH_BUFFER_BIT); draw(0, 0, 0, 1, [1, 1, 0, 1]); }); isSo("the last one", pixel(8, 8), [255, 255, 0, 255]);
+
+    // The same one again only knows the last time.
+    const again = gl.createQuery(); gl.beginQuery(gl.ANY_SAMPLES_PASSED, again); draw(0, 0, -0.5, 1); gl.endQuery(gl.ANY_SAMPLES_PASSED); ask("the second time", 0, () => draw(0, 0, 0, 1), again);
+    const gone = gl.createQuery(); gl.beginQuery(gl.ANY_SAMPLES_PASSED, gone); draw(0, 0, -0.6, 1); gl.endQuery(gl.ANY_SAMPLES_PASSED); gl.deleteQuery(gone);
+    // More of them than there is room for in one piece.
+    gl.useProgram(plain); const box = gl.getUniformLocation(plain, "box"); black(); draw(0, 0, 0, 1);
+    for (let index = 0; index < 9000; index++) { const query = gl.createQuery(), isIn = index % 3 === 0; gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); gl.uniform4f(box, 0, 0, isIn ? -(index + 1) / 9001 : 0.5, 0.1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.endQuery(gl.ANY_SAMPLES_PASSED); if (index % 500 < 3 || index > 8995) asked.push(["number " + index, query, +isIn]); else gl.deleteQuery(query); }
+    isSo("errors", gl.getError(), 0);
+
+    const answer = () => {
+        if (!asked.every(one => gl.getQueryParameter(one[1], gl.QUERY_RESULT_AVAILABLE))) { setTimeout(answer, 10); return; }
+        for (const [name, query, wanted] of asked) { isSo(name, gl.getQueryParameter(query, gl.QUERY_RESULT), wanted); isSo(name + ", asked twice", gl.getQueryParameter(query, gl.QUERY_RESULT), wanted); }
+        isSo("errors at the end", gl.getError(), 0); console.log("seen done");
+    };
+    setTimeout(answer, 10);
+}
+</script>

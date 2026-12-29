@@ -19,6 +19,7 @@ typedef struct {
     size_t aimBytes;
     int isDirect;                   // this program has the GPU itself (GpuCard.c): it only draws for canvases, and keeps halves of floats
     int canCopy;                                // it knows FacetCopy
+    int canCount;                               // it knows FacetCountNext
     int showsLater;                             // a canvas may still be on its way into the aim when it is said to be done,
     int (*awaitCanvas)(void);                    // until this has been called; it says whether there was one
     uint8_t *(*makeOver)(size_t byteCount);     // so much memory it can read while it shows a canvas, `over`, instead of what it was; NULL: there is none

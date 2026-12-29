@@ -38,6 +38,6 @@ static int runFacet(uint32_t byteCount, uint32_t commandBytes) {
 static int awaitFacet(void) { return runFacet(1, 0); }
 
 void useFacet(void) {
-    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere, .awaitCanvas = awaitFacet, .makeOver = makeOver };
+    facet = (CardHost){ .size = FACET_LONGEST_WORK, .open = openFacet, .run = runFacet, .forget = forgetHere, .canCount = 1, .awaitCanvas = awaitFacet, .makeOver = makeOver };
     if (!getenv("X51_NO_FACET")) cardHost = &facet;
 }

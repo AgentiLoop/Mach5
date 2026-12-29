@@ -8,6 +8,8 @@ final class FacetContext {
     private struct Target: Hashable { var name: UInt32, slice: UInt32, level: UInt32 }
     /// What a pass draws into; another one needs another pass.
     private struct Targets: Equatable { var colors: [Target?], depth: Target? }
+    /// Draws of which is asked whether anything was seen: each place has a word that is not 0 if so, once `last` is done.
+    private struct Count { var places: [(buffer: MTLBuffer, offset: Int)] = []; var last: GPUWork? }
     private struct Clear { var color: MTLClearColor?, depth: Double?, stencil: UInt32? }
 
     private let renderer: FacetRenderer
@@ -16,6 +18,9 @@ final class FacetContext {
     private var gpu: GPUWork?, pass: MTL4RenderCommandEncoder?, passTargets: Targets?
     private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
     private var hasResults = false
+    private var counts: [UInt32: Count] = [:], nextCount: UInt32 = 0        // nextCount: of the next draw, 0: none
+    private var countBuffer: MTLBuffer?, countPlace = 0, passCounts = false, counting: UInt32 = 0       // whether the pass can count, and for whom it does
+    private var asked: [(count: Count, place: Int, isAwaited: Bool)] = []
     private var late: GPUWork?          // it may still draw in the guest's memory, and nobody has waited for it
     private var takes: [(from: MTLBuffer, place: Int, count: Int)] = []     // results that are not in the guest's memory yet
     private var ram: MTLBuffer?, ramPlace = 0, aim = 0..<0, over = 0..<0      // all of the guest's memory, and where the work is in it
@@ -44,7 +49,7 @@ final class FacetContext {
             place += size
         }
         endPass()
-        let hasWritten = hasResults
+        let hasWritten = hasResults, hasAnswered = !asked.isEmpty
         hasResults = false
         if let gpu {
             renderer.room.wait()
@@ -55,9 +60,17 @@ final class FacetContext {
                 for take in takes { memcpy(memory.baseAddress! + take.place, take.from.contents(), take.count) }
             }
         }
+        for one in asked {
+            if let last = one.count.last {
+                guard one.isAwaited || last.isOver else { memory.storeBytes(of: 2, toByteOffset: one.place, as: UInt32.self); continue }
+                if !last.wait() { failed += 1 }
+            }
+            let isSeen = one.count.places.contains { $0.buffer.contents().load(fromByteOffset: $0.offset, as: UInt64.self) != 0 }
+            memory.storeBytes(of: isSeen ? 1 : 0, toByteOffset: one.place, as: UInt32.self)
+        }
         gpu = nil
-        takes = []
-        return (failed, draws, hasWritten)
+        takes = []; asked = []
+        return (failed, draws, hasWritten || hasAnswered)
     }
 
     /// Until all that was to come later is there. Whether it went well.
@@ -83,7 +96,7 @@ final class FacetContext {
         while place + 8 <= commandBytes {
             let kind = memory.load(fromByteOffset: place, as: UInt32.self), size = Int(memory.load(fromByteOffset: place + 4, as: UInt32.self)) * 4
             guard size >= 8, place + size <= commandBytes else { break }
-            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetTakeBuffer.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
+            if kind == FacetTakeTexels.rawValue || kind == FacetTakePicture.rawValue || kind == FacetTakeBuffer.rawValue || kind == FacetTakeCount.rawValue { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             if (kind == FacetShowCanvas.rawValue && size == MemoryLayout<FacetCanvasCommand>.size) || (kind == FacetShowLayers.rawValue && size == MemoryLayout<FacetLayersCommand>.size), memory.load(fromByteOffset: place + size - 8, as: UInt32.self) == 0 { end = min(end, Int(memory.load(fromByteOffset: place + size - 4, as: UInt32.self))) }
             place += size
         }
@@ -105,7 +118,10 @@ final class FacetContext {
         case FacetMakeKernel: return command(FacetKernelCommand.self).map { kernels[$0.name] = FacetKernel($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length), renderer); return kernels[$0.name] != nil } ?? false
         case FacetCompute: return command(FacetComputeCommand.self).map(compute) ?? false
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
-        case FacetDraw: return command(FacetDrawCommand.self).map(draw) ?? false
+        case FacetDraw: defer { nextCount = 0 }; return command(FacetDrawCommand.self).map(draw) ?? false
+        case FacetCountNext: return command(FacetForgetCommand.self).map { nextCount = $0.name; if $0.name != 0 && counts[$0.name] == nil { counts[$0.name] = Count() }; return $0.name != 0 } ?? false
+        case FacetTakeCount: return command(FacetTakeCountCommand.self).map(takeCount) ?? false
+        case FacetForgetCount: return command(FacetForgetCommand.self).map { counts[$0.name] = nil; return true } ?? false
         case FacetTakePicture: return command(FacetPictureCommand.self).map(takePicture) ?? false
         case FacetShowCanvas: return command(FacetCanvasCommand.self).map(showCanvas) ?? false
         case FacetShowLayers: return command(FacetLayersCommand.self).map(showLayers) ?? false
@@ -157,6 +173,38 @@ final class FacetContext {
         encoder.copy(sourceBuffer: buffer, sourceOffset: Int(command.offset), destinationBuffer: to.buffer, destinationOffset: to.offset, size: count)
         encoder.endEncoding()
         return true
+    }
+
+    // MARK: Whether something is seen
+
+    private func takeCount(_ command: FacetTakeCountCommand) -> Bool {
+        guard let count = counts[command.name], command.place & 3 == 0, isInside(command.place, 4, isTaken: true) else { return false }
+        asked.append((count, Int(command.place), command.isAwaited != 0))       // answered when all of the run is on its way
+        return true
+    }
+
+    private static let countBytes = 1 << 16
+    /// So that there is a place for one more. The GPU only adds to what is there, so each place is used once.
+    private func makeCountPlace() -> Bool {
+        if countBuffer != nil && countPlace + 8 <= Self.countBytes { return true }
+        if passCounts { endPass() }
+        guard let made = renderer.device.makeBuffer(length: Self.countBytes, options: .storageModeShared) else { return false }
+        memset(made.contents(), 0, Self.countBytes)
+        countBuffer = made; countPlace = 0
+        return true
+    }
+
+    /// What is drawn from now on in the pass is for this one; 0: for nobody.
+    private func count(_ pass: MTL4RenderCommandEncoder, for name: UInt32) {
+        if name != counting {
+            if name != 0, let countBuffer {
+                pass.setVisibilityResultMode(.boolean, offset: countPlace)
+                counts[name]?.places.append((countBuffer, countPlace))
+                countPlace += 8
+            } else { pass.setVisibilityResultMode(.disabled, offset: 0) }
+            counting = name
+        }
+        if name != 0 { counts[name]?.last = gpu }
     }
 
     // MARK: Calculating
@@ -272,6 +320,7 @@ final class FacetContext {
             guard let pipeline = renderer.pipeline(name, format: texture.texture.pixelFormat, samples: texture.samples) else { return false }
             var part = Part(width: UInt32(rows.width), first: command.firstRow, samples: UInt32(texture.samples), stencils: UInt32(rows.stencilPlace)), depth: Float = 0
             let replace = FacetStencil(function: 0x207, reference: 0, reads: 255, writes: 255, fails: 0x1E01, depthFails: 0x1E01, passes: 0x1E01)
+            count(pass, for: 0)
             pass.setRenderPipelineState(pipeline)
             setWhole(pass, texture, level: 0)
             pass.setScissorRect(MTLScissorRect(x: 0, y: rows.first, width: rows.width, height: rows.count))
@@ -417,7 +466,7 @@ final class FacetContext {
                 if texture.format == FacetDepthStencil.rawValue { pass.setStencilStoreAction(isLast ? .dontCare : .store) }
             }
         }
-        pass?.endEncoding(); pass = nil; passTargets = nil
+        pass?.endEncoding(); pass = nil; passTargets = nil; passCounts = false; counting = 0
     }
 
     /// A canvas with one color for each pixel: the GPU puts its samples together at the end of a pass.
@@ -452,8 +501,8 @@ final class FacetContext {
         return (max(1, texture.texture.width >> Int(target.level)), max(1, texture.texture.height >> Int(target.level)))
     }
 
-    private func beginPass(_ targets: Targets) -> MTL4RenderCommandEncoder? {
-        if let pass, passTargets == targets { return pass }
+    private func beginPass(_ targets: Targets, counts: Bool = false) -> MTL4RenderCommandEncoder? {
+        if let pass, passTargets == targets, passCounts || !counts { return pass }
         endPass()
         let all = targets.colors.compactMap { $0 } + (targets.depth.map { [$0] } ?? [])
         guard let first = all.first, let size = size(first), let samples = textures[first.name]?.samples else { return nil }
@@ -493,8 +542,14 @@ final class FacetContext {
                 if let stencil = clear?.stencil { description.stencilAttachment.loadAction = .clear; description.stencilAttachment.clearStencil = stencil }
             }
         }
+        if counts, let countBuffer {
+            gpu.use(countBuffer)
+            description.visibilityResultBuffer = countBuffer
+            description.visibilityResultType = .accumulate
+        }
         pass = gpu.render(description)
         passTargets = pass == nil ? nil : targets
+        passCounts = pass != nil && counts
         return pass
     }
 
@@ -752,7 +807,7 @@ final class FacetContext {
         guard let ordered = order(command, isFlat: isFlat), let pipeline = pipeline(command, program, attributes, targets, samples: samples) else { return false }
         if let ordered, ordered.count == 0 { return true }
         let hasStencil = command.hasStencil != 0 && command.stencil.name != 0
-        guard let depthState = renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), let pass = beginPass(targets), let gpu else { return false }
+        guard let depthState = renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), nextCount == 0 || makeCountPlace(), let pass = beginPass(targets, counts: nextCount != 0), let gpu else { return false }
         gpu.keep(pipeline); gpu.keep(depthState)
 
         pass.setRenderPipelineState(pipeline)
@@ -779,6 +834,7 @@ final class FacetContext {
             gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture); gpu.keep(one.sampler)
             table.setTexture(one.texture.gpuResourceID, index: one.index); table.setSamplerState(one.sampler.gpuResourceID, index: one.index)
         }
+        count(pass, for: nextCount)
         let kind: MTLPrimitiveType = [.point, .line, .lineStrip, .lineStrip, .triangle, .triangleStrip, .triangle][isFlat ? command.mode < 4 ? 1 : 4 : Int(command.mode)]
         if let ordered {
             gpu.use(ordered.buffer)

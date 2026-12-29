@@ -928,6 +928,7 @@ GL(beginQuery) {
     if (!query || *place || (query->target && query->target != N(0))) FAIL(GL_INVALID_OPERATION);
     query->target = N(0);
     query->passed = 0;
+    forgetCountOnCard(query);
     *place = query;
     return JS_UNDEFINED;
 }
@@ -940,11 +941,11 @@ GL(getQuery) {
 }
 GL(getQueryParameter) {
     SELF;
-    const GlQuery *query = THING(0, ThingQuery);
+    GlQuery *query = THING(0, ThingQuery);
     if (!query || !query->target || query == gl->query || query == gl->countsWritten) { glFail(gl, GL_INVALID_OPERATION); return JS_NULL; }
     if (N(1) == 0x8867) return JS_TRUE;
     if (N(1) != 0x8866) { glFail(gl, GL_INVALID_ENUM); return JS_NULL; }
-    return JS_NewUint32(context, query->target == 0x8C88 ? query->passed : query->passed != 0);
+    return JS_NewUint32(context, query->target == 0x8C88 ? query->passed : (uint32_t)isPassed(gl, query));
 }
 
 // MARK: - What it can do

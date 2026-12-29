@@ -67,6 +67,39 @@ void forgetProgramOnCard(GlProgram *program) {
     program->isRefused = 0;
 }
 
+void forgetCountOnCard(GlQuery *query) {
+    FacetForgetCommand command = { .name = query->card };
+    if (query->card && hasCard() && makeRoom(sizeof command, 0)) ADD(command, FacetForgetCount);
+    query->card = 0;
+}
+
+#define COUNTS_TOGETHER 1024
+
+// Pages ask for one after the other, and each would be a run of its own: so what is known of others by then is taken with it.
+int isPassed(Gl *gl, GlQuery *query) {
+    if (query->passed || !query->card) return query->passed != 0;
+    GlQuery *asked[COUNTS_TOGETHER] = { query };
+    int count = 1;
+    for (Thing *thing = gl->things; thing && count < COUNTS_TOGETHER; thing = thing->next) {
+        GlQuery *other = (GlQuery *)thing;
+        if (thing->kind == ThingQuery && other != gl->query && other != query && other->card) asked[count++] = other;
+    }
+    size_t bytes = (size_t)count * sizeof(uint32_t);
+    int isDone = makeRoom((size_t)count * sizeof(FacetTakeCountCommand), bytes + 16);
+    uint32_t place = isDone ? take(bytes, 16) : 0;
+    for (int index = 0; isDone && index < count; index++) { FacetTakeCountCommand command = { .name = asked[index]->card, .isAwaited = index == 0, .place = place + (uint32_t)index * 4 }; ADD(command, FacetTakeCount); }
+    isDone = isDone && flushCard();
+    for (int index = 0; index < count; index++) {
+        uint32_t seen = 1;              // if it is not known, better too much is drawn than too little
+        if (isDone) memcpy(&seen, cardHost->memory + place + (size_t)index * 4, sizeof seen);
+        else if (index) break;
+        if (index && seen == 2) continue;
+        asked[index]->passed |= seen;
+        forgetCountOnCard(asked[index]);
+    }
+    return query->passed != 0;
+}
+
 // MARK: - Pictures
 
 static size_t texelBytes(const Plane *plane) { return plane->store == StoreFloats || plane->store == StoreWholes ? 16 : 4; }
@@ -493,7 +526,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     GlProgram *program = gl->program;
     static FacetDrawCommand command;
     Plane *planes[COLORS] = { NULL }, *depth, *stencil;
-    if (!hasCard() || gl->query || !placeProgram(program)) return 0;
+    if (!hasCard() || (gl->query && !cardHost->canCount) || !placeProgram(program)) return 0;
     memset(&command, 0, sizeof command);
     for (int which = 0; which < COLORS; which++) {
         FacetTarget target;
@@ -537,13 +570,18 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     if (cardHost->canDraw && (!flushCard() || !cardHost->canDraw(&command))) return 0;
     size_t bytes = 1024;
     for (int side = 0; side < 2; side++) bytes += (size_t)(program->shaders[side]->uniformWords + program->shaders[side]->sameCount + 2) * 4 + 512;
-    if (!makeRoom(sizeof command, bytes)) return 0;
+    if (!makeRoom(sizeof command + sizeof(FacetForgetCommand), bytes)) return 0;
     for (int side = 0; side < 2; side++) {
         size_t uniforms = (size_t)(program->shaders[side]->uniformWords + 1) * 4, same = (size_t)(program->shaders[side]->sameCount + 1) * 4;
         command.uniforms[side] = take(uniforms, 256);
         memcpy(cardHost->memory + command.uniforms[side], program->uniforms[side], uniforms);
         command.same[side] = take(same, 256);
         memcpy(cardHost->memory + command.same[side], program->same[side], same);
+    }
+    if (gl->query && !gl->query->passed) {
+        if (!gl->query->card) gl->query->card = ++card.names;
+        FacetForgetCommand counted = { .name = gl->query->card };
+        ADD(counted, FacetCountNext);
     }
     ADD(command, FacetDraw);
     for (int which = 0; which < COLORS; which++) if (planes[which]) { planes[which]->isOnCard = 1; countUse(planes[which]); }
