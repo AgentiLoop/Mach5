@@ -285,6 +285,18 @@ int performMenuKey(uint32_t usage, uint32_t modifiers) {
 static const char *programDescription;
 static Window *aboutWindow;
 static Surface programIcon;         // from when it is first shown
+static struct { const char *text, *address; } aboutLinks[4];
+static int aboutLinkCount;
+
+#define ABOUT_LEFT 104
+#define ABOUT_HEIGHT 108
+#define ABOUT_LINK_HEIGHT 44        // the text, and the address under it
+
+void addAboutLink(const char *text, const char *address) {
+    if (aboutLinkCount == sizeof aboutLinks / sizeof aboutLinks[0]) return;
+    aboutLinks[aboutLinkCount].text = text;
+    aboutLinks[aboutLinkCount++].address = address;
+}
 
 static void drawAbout(Window *window) {
     const Surface *surface = &window->surface;
@@ -293,6 +305,20 @@ static void drawAbout(Window *window) {
     drawText(&textFont, surface, 104, 20, programName, COLOR_INK);
     drawText(&smallFont, surface, 104, 46, programDescription, COLOR_INK);
     drawText(&smallFont, surface, 104, 68, "X51 1.0", COLOR_INK_QUIET);
+    for (int index = 0; index < aboutLinkCount; index++) {
+        int y = ABOUT_HEIGHT - 8 + index * ABOUT_LINK_HEIGHT;
+        drawText(&smallFont, surface, ABOUT_LEFT, y, aboutLinks[index].text, COLOR_INK);
+        drawText(&smallFont, surface, ABOUT_LEFT, y + 18, aboutLinks[index].address, COLOR_ACCENT);
+        fill(surface, ABOUT_LEFT, y + 18 + smallFont.cellHeight - 2, textWidth(&smallFont, aboutLinks[index].address), 1, COLOR_ACCENT);
+    }
+}
+
+static void clickAbout(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
+    if (kind != WindowButtonUp || button != 0) return;
+    for (int index = 0; index < aboutLinkCount; index++) {
+        int top = ABOUT_HEIGHT - 8 + index * ABOUT_LINK_HEIGHT + 18;
+        if (y >= top && y < top + smallFont.cellHeight && x >= ABOUT_LEFT && x < ABOUT_LEFT + textWidth(&smallFont, aboutLinks[index].address)) launchProgramWith("/Apps/StrataSphere", aboutLinks[index].address);
+    }
 }
 
 static void closeAbout(Window *window) { aboutWindow = NULL; closeWindow(window); }
@@ -302,9 +328,16 @@ static void showAbout(MenuItem *item) {
     if (aboutWindow) closeAbout(aboutWindow);
     if (!programIcon.memory) programIcon = loadIcon(programName);
     snprintf(title, sizeof title, "About %s", programName);
-    aboutWindow = createWindow(title, 124 + textWidth(&smallFont, programDescription), 108, 0);
+    int widest = textWidth(&smallFont, programDescription);
+    for (int index = 0; index < aboutLinkCount; index++) {
+        int text = textWidth(&smallFont, aboutLinks[index].text), address = textWidth(&smallFont, aboutLinks[index].address);
+        if (text > widest) widest = text;
+        if (address > widest) widest = address;
+    }
+    aboutWindow = createWindow(title, ABOUT_LEFT + 20 + widest, ABOUT_HEIGHT + aboutLinkCount * ABOUT_LINK_HEIGHT, 0);
     aboutWindow->isAuxiliary = 1;
     aboutWindow->draw = drawAbout;
+    aboutWindow->pointerEvent = clickAbout;
     aboutWindow->closeWanted = closeAbout;
 }
 

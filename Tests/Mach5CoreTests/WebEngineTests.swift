@@ -1243,6 +1243,33 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertFalse(try output(of: "ps", computer).split(separator: "\n").contains { $0.contains("webpage") && !$0.contains("grep") })
     }
 
+    /// The game and who is to be thanked for its processor; a click on an address opens it.
+    func testTheAboutWindowHasLinks() throws {
+        let server = try WebServer { _, _, send in
+            let text = "<title>Here</title>"
+            send(WebServer.head("200 OK", "Content-Type: text/html", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Here", computer)
+        try click(item(0, of: try menu("StrataSphere", computer)), computer)
+        try click(item(0, of: try menu("Info", computer)), computer)
+        let about = try waitForWindow("About StrataSphere", computer)
+        for _ in 0..<20 { try step(computer) }
+        if let path = ProcessInfo.processInfo.environment["MACH5_SCREENSHOT"] { try Data(picture(computer)).write(to: URL(fileURLWithPath: path)) }
+        func browsers() throws -> Int { try output(of: "ps", computer).split(separator: "\n").filter { $0.contains("StrataSphere") }.count }
+        XCTAssertEqual(try browsers(), 1)
+        try click((about.x + 150, about.y + 32 + 106), computer)      // the text over it is no link
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(try browsers(), 1)
+        for (count, y) in [(2, 126), (3, 170)] {
+            try click((about.x + 110, about.y + 32 + y), computer)
+            for _ in 0..<40 { try step(computer) }
+            XCTAssertEqual(try browsers(), count)
+            try click((about.x + 60, about.y + 16), computer)         // in front again
+        }
+    }
+
     func testWhatIsUnderThePointerChanges() throws {
         let server = try WebServer { path, _, send in
             let text = "<title>Hover</title><style>body{margin:0;background:#fff}div{width:300px;height:200px;background:#f00;transition:background-color .5s linear}div:hover{background:#00f}div:active{background:#0f0;transition:none}</style><div></div>"

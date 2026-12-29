@@ -140,6 +140,7 @@ struct Menu {
 
 // The main menu, with an Info menu in it that tells about the program and hides the others.
 Menu *createMainMenu(const char *programName, const char *description);
+void addAboutLink(const char *text, const char *address);    // a line in the About window; a click on its address opens that
 Menu *addSubmenu(Menu *menu, const char *title);
 MenuItem *addMenuItem(Menu *menu, const char *title, char key, void (*action)(MenuItem *item));
 void redrawMenu(Menu *menu);            // after changing an item

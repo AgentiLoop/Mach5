@@ -332,6 +332,16 @@ The processor tests came with it from BeigeBox. Strata is run on the host agains
 
 [crazy-taxi-decomp](https://github.com/consolesplayingconsoles/crazy-taxi-decomp) by Francesc Montserrat ([@fmontserrat](https://github.com/fmontserrat), [consolesplayingconsoles](https://consolesplayingconsoles.com)), the complete decompilation of the Dreamcast's *Crazy Taxi*, made with his [dc-decomp-kickoff](https://github.com/consolesplayingconsoles/dc-decomp-kickoff). The SH-4 processor in X51's browser (`X51/Web/Jit/Sh4.h`) was checked against its simulator, and so was the one in [CrazyTaxi](https://github.com/AgentiLoop/CrazyTaxi) that it was written after. He gave us his permission to use his work. None of its code is in this repository so far. Thank you, Francesc.
 
+His terms, as he states them. For the toolset:
+
+> Credit, never profit. If you use this decomp, please say where it came from and link to this repository and to [dc-decomp-kickoff](https://github.com/consolesplayingconsoles/dc-decomp-kickoff), whose tools it was made with, and don't make money from it or from anything built on it.
+
+"This repository" is [crazy-taxi-decomp](https://github.com/consolesplayingconsoles/crazy-taxi-decomp). For the game itself:
+
+> All credit for the game goes to the team that made it. Crazy Taxi and its publisher's trademarks belong to their owners, and this project is not affiliated with or endorsed by them.
+
+StrataSphere's About window (Info > About) has a link to the game, [ct.gokart.games](https://ct.gokart.games/), and credits [@fmontserrat](https://github.com/fmontserrat) for the SH-4 engine.
+
 ## License
 
 [MIT](LICENSE). QuickJS in `X51/Web/QuickJS` has its own, also MIT.

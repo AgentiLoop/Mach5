@@ -541,6 +541,10 @@ static void prepareMenu(void) {
         { "Undo", 'z', X51WebUndo }, { "Cut", 'x', X51WebCut }, { "Copy", 'c', X51WebCopy }, { "Select All", 'a', X51WebSelectAll }
     };
     Menu *menu = createMainMenu(APP_NAME, IS_OWN_ENGINE ? "Pages of the web, drawn by X51." : "Pages of the web."), *pages = addSubmenu(menu, "Page"), *editing = addSubmenu(menu, "Edit");
+    if (IS_OWN_ENGINE) {
+        addAboutLink("Play Crazy Taxi, the video game", "https://ct.gokart.games/");
+        addAboutLink("SH-4 engine: credit to Francesc Montserrat", "https://github.com/fmontserrat");
+    }
     addMenuItem(pages, "New Window", 'n', openAnother);
     addMenuItem(pages, "Address", 'l', chooseAddress);
     back = addMenuItem(pages, "Back", '[', goBack);
