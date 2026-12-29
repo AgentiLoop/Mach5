@@ -216,7 +216,7 @@ typedef struct {
     int isJoined, hasLost, drawnIn;     // drawnIn: the number of the last pass that draws in it
     int isBlended;                      // what is behind the canvas is in `joined` already
     int isApart;                        // the last time it was shown something was above it, so it went to the window by a pass of its own
-    int isPlain;                        // the program has put the same color everywhere, those four bytes:
+    int plainRows;                      // in so many, from the first on, the program has put the same color everywhere, those four bytes:
     uint8_t plain[4];
     int isUnread, idle, isHeld;         // nobody has looked at it since it was drawn; how often it was cleared like that, one time after the other; it is in one of `holds`
 } Texture;
@@ -641,7 +641,7 @@ static int beginPass(const Targets *targets) {
         pass.clears[which] = takeClear(target);
         texture->drawnIn = number;
         if (texture->hasLost && !pass.clears[which].what) pass.clears[which] = (Clear){ .target = target, .what = which < FACET_COLORS ? 1 : 6, .depth = 1 };
-        texture->isJoined = texture->hasLost = texture->isBlended = texture->isPlain = 0;       // from now on it is another picture
+        texture->isJoined = texture->hasLost = texture->isBlended = texture->plainRows = 0;       // from now on it is another picture
     }
     chooseTiles();
     uint32_t tiles = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth * ((pass.height + pass.tileHeight - 1) / pass.tileHeight));
@@ -729,6 +729,8 @@ static void moveRows(const Texture *texture, const GpuLayout *layout, uint32_t l
     }
 }
 
+static int isPlain(const Texture *texture) { return texture->plainRows == texture->height; }
+
 static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_t room, int isTaken) {
     Texture *texture = textureOf(command->name);
     if (!texture || command->level >= (uint32_t)texture->levels) return 0;
@@ -738,12 +740,13 @@ static int moveTexels(const FacetTexelsCommand *command, uint8_t *bytes, uint32_
     if (command->slice >= (uint32_t)slices || count < 1 || first < 0 || first + count > height || own + stencils > room) return 0;
     Target target = { command->name, command->slice, command->level };
     int isWhole = !isTaken && first == 0 && count == height;
-    if (!isTaken && texture->format == FacetBytes && (isWhole || texture->isPlain)) {
+    if (!isTaken && texture->format == FacetBytes && texture->levels == 1 && texture->slices == 1 && first <= texture->plainRows) { // a large picture comes in parts
         const uint32_t *pixels = (const uint32_t *)(const void *)bytes;
-        size_t all = (size_t)smaller(texture->width, command->level) * (size_t)count, index = 0;
+        size_t all = (size_t)width * (size_t)count, index = 0;
         while (index < all && pixels[index] == pixels[0]) index++;
-        texture->isPlain = index == all && texture->levels == 1 && texture->slices == 1 && (isWhole || memcmp(texture->plain, pixels, 4) == 0);
-        memcpy(texture->plain, pixels, 4);
+        if (first == 0 && memcmp(texture->plain, pixels, 4) != 0) { texture->plainRows = 0; memcpy(texture->plain, pixels, 4); }
+        if (index < all || memcmp(texture->plain, pixels, 4) != 0) texture->plainRows = first;
+        else if (first + count > texture->plainRows) texture->plainRows = first + count;
     }
     if (isWhole) { takeClear(target); texture->hasLost = 0; } else applyClear(target);
     int isInput = isUsedByPass(command->name) || pass.inputCount > PASS_INPUTS;
@@ -1475,8 +1478,9 @@ static int clear(const FacetClearCommand *command) {
 // MARK: - A canvas on what is behind it, straight into the memory of a window
 
 
-static Program *showingProgram(int isStretched) {      // of a canvas that has fewer pixels than are shown of it
-    static Program *programs[2];
+enum { ShowsStretched = 1, ShowsSimple = 2 };     // Stretched: it has fewer pixels than are shown of it; Simple: it is all there is, but for one color behind it and what is above it
+static Program *showingProgram(int kind) {
+    static Program *programs[4];
     static const char corners[] = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
     static const char pixels[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D canvas; uniform highp sampler2D ground; uniform highp sampler2D over; uniform ivec4 places, clip, how, above; out vec4 o;\n"
         "void main() { ivec2 at = ivec2(gl_FragCoord.xy), p = at + places.xy; vec3 color = vec3(0.0); if (how.w == 0) color = texelFetch(ground, at + places.zw, 0).gba;\n"
@@ -1484,17 +1488,21 @@ static Program *showingProgram(int isStretched) {      // of a canvas that has f
         "own = STRETCHED ? texture(canvas, (vec2(p) + 0.5) / vec2(how.xy)) : texelFetch(canvas, p, 0);\n"
         "if ((how.z & 1) == 0) own.a = 1.0; if ((how.z & 2) == 0) own.rgb *= own.a; own.rgb = min(own.rgb, vec3(own.a)); color = own.rgb + color * (1.0 - own.a); }\n"
         "if (above.x != 0) { vec4 more = texelFetch(over, at + above.yz, 0); color = more.bgr + color * (1.0 - more.a); } o = vec4(color, 1.0); }";     // it would be brighter than it can be
-    if (programs[isStretched]) return programs[isStretched];
+    // The same for what is mostly shown, with two looks for each pixel, not three.
+    static const char simple[] = "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D canvas; uniform highp sampler2D over; uniform ivec4 places, how, above; uniform vec4 plain, size; out vec4 o;\n"
+        "void main() { ivec2 at = ivec2(gl_FragCoord.xy), p = ivec2(at.x + places.x, how.y - 1 - at.y - places.y); vec4 own = STRETCHED ? texture(canvas, (vec2(p) + 0.5) * size.xy) : texelFetch(canvas, p, 0), more = texelFetch(over, at + above.yz, 0); own.a = max(own.a, plain.w);\n"
+        "o = vec4(more.bgr + (min(own.rgb, vec3(own.a)) + plain.rgb * (1.0 - own.a)) * (1.0 - more.a), 1.0); }";
+    if (programs[kind]) return programs[kind];
     static char text[sizeof pixels + 16];
-    const char *place = strstr(pixels, "STRETCHED");
-    snprintf(text, sizeof text, "%.*s%s%s", (int)(place - pixels), pixels, isStretched ? "true" : "false", place + 9);
+    const char *from = kind & ShowsSimple ? simple : pixels, *place = strstr(from, "STRETCHED");
+    snprintf(text, sizeof text, "%.*s%s%s", (int)(place - from), from, kind & ShowsStretched ? "true" : "false", place + 9);
     Program *program = calloc(1, sizeof *program);
     Shader *read[2] = { readShader(corners, 0, 1), readShader(text, 1, 1) };
     if (!program || read[0]->problem || read[1]->problem) { free(program); return NULL; }
     for (int side = 0; side < 2; side++) program->shaders[side] = *read[side];
     for (const ShaderField *field = read[1]->uniforms; field; field = field->next) for (int index = 0; index < read[1]->textureCount; index++) if (read[1]->textures[index].slot == field->slot) program->units[1][index] = strcmp(field->name, "ground") == 0 ? 1 : strcmp(field->name, "over") == 0 ? 2 : 0;
     program->flat = calloc(MOST_LINKS, 1);
-    return programs[isStretched] = program;
+    return programs[kind] = program;
 }
 
 // The next picture goes to the program's own memory from there on.
@@ -1575,7 +1583,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     Target target = { command->name, 0, 0 };
     int isDrawn = pass.isOpen && !joined.texture && isSame(pass.targets.colors[0], target);
     int isWhole = !isStretched && command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= canvas->width && command->clip[3] >= canvas->height && !command->canvasPlace[0] && !command->canvasPlace[1] && (int)command->width == canvas->width && (int)command->height == canvas->height;
-    int isBlended = command->hasAlpha && command->isWeakened && command->isLast && ground && ground->isPlain;
+    int isBlended = command->hasAlpha && command->isWeakened && command->isLast && ground && isPlain(ground);
     const Texture *over = command->overRow ? ownTextures[OverTexture] : NULL;
     if (command->overRow && (!over || (command->overPlace & 0xFFFF) + command->width > (uint32_t)over->width || (command->overPlace >> 16) + command->height > (uint32_t)over->height)) return 0;
     // What is over it does not get into the canvas itself, which may be shown again with something else there.
@@ -1614,6 +1622,11 @@ static int showCanvas(const FacetCanvasCommand *command) {
         ownTextures[SamplesTexture] = &joinedPicture;
     }
 
+    int coversAll = command->clip[0] <= 0 && command->clip[1] <= 0 && command->clip[2] >= (int32_t)command->width && command->clip[3] >= (int32_t)command->height
+        && command->canvasPlace[0] >= 0 && command->canvasPlace[1] >= 0 && command->canvasPlace[0] + (int32_t)command->width <= width && command->canvasPlace[1] + (int32_t)command->height <= height;
+    Program *simple = over && coversAll && (hidesGround || (ground && isPlain(ground))) && (!command->hasAlpha || command->isWeakened) ? showingProgram(ShowsSimple | isStretched) : NULL;
+    if (simple) program = simple;
+    const float behind[4] = { hidesGround ? 0 : ground->plain[1] / 255.0f, hidesGround ? 0 : ground->plain[2] / 255.0f, hidesGround ? 0 : ground->plain[3] / 255.0f, hidesGround }, size[4] = { 1.0f / width, 1.0f / height };
     const Shader *shader = &program->shaders[1];
     uint32_t uniformWords[64] = { 0 }, nothing[1] = { 0 };
     const int32_t values[4][4] = { { command->canvasPlace[0], command->canvasPlace[1], command->groundPlace[0], command->groundPlace[1] }, { command->clip[0], command->clip[1], command->clip[2], command->clip[3] },
@@ -1621,6 +1634,10 @@ static int showCanvas(const FacetCanvasCommand *command) {
     static const char *const names[4] = { "places", "clip", "how", "above" };
     if (shader->uniformWords > 64) return 0;
     for (const ShaderField *field = shader->uniforms; field; field = field->next) for (int which = 0; which < 4; which++) if (strcmp(field->name, names[which]) == 0) memcpy(uniformWords + field->slot, values[which], 16);
+    for (const ShaderField *field = shader->uniforms; field; field = field->next) {
+        if (strcmp(field->name, "plain") == 0) memcpy(uniformWords + field->slot, behind, 16);
+        if (strcmp(field->name, "size") == 0) memcpy(uniformWords + field->slot, size, 16);
+    }
     const uint32_t *uniforms[2] = { nothing, uniformWords }, *same[2];
     Word *numbers[2] = { NULL, NULL };
     for (int side = 0; side < 2; side++) {
@@ -1636,7 +1653,7 @@ static int showCanvas(const FacetCanvasCommand *command) {
     made.mode = GL_TRIANGLES; made.count = 3; made.copies = 1; made.front = 0x901; made.depthRange[1] = 1; made.colorMask = 15;
     made.viewport[2] = made.area[2] = (int32_t)command->width; made.viewport[3] = made.area[3] = (int32_t)command->height;
     made.colors[0].name = OWN_NAMES + ShownTexture;
-    for (int unit = 0; unit < 3; unit++) made.textures[1][unit] = (FacetTexture){ .name = unit == 2 ? over ? over->name : 0 : unit ? command->ground : canvasName, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F } };
+    for (int unit = 0; unit < 3; unit++) made.textures[1][unit] = (FacetTexture){ .name = unit == 2 ? over ? over->name : 0 : unit ? simple ? 0 : command->ground : canvasName, .minimum = GL_NEAREST, .magnified = GL_NEAREST, .wrap = { 0x812F, 0x812F, 0x812F } };
     if (isStretched) made.textures[1][0].minimum = made.textures[1][0].magnified = GL_LINEAR;
     int isDone = numbers[0] && numbers[1];
     if (isDone) {
