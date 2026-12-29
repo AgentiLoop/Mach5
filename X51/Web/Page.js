@@ -526,7 +526,106 @@ window.Image.prototype = window.HTMLImageElement.prototype;
 const pictureAddress = Object.getOwnPropertyDescriptor(protos.img, "src");
 define(protos.img, "src", { ...pictureAddress, set(value) { const blob = /^blob:/.test(value) ? blobs.get(String(value)) : null; pictureAddress.set.call(this, blob ? "data:" + (blob.type || "image/png") + ";base64," + encodeBytes(blob[hidden]) : value); } });
 const media = { play() { return Promise.reject(new DOMException("There is no sound or film here", "NotSupportedError")); }, pause() {}, load() {}, canPlayType(kind) { return /^audio\/(ogg.*opus|wav)/i.test(kind) ? "probably" : ""; }, get paused() { return true; }, get duration() { return NaN; }, currentTime: 0, volume: 1, playbackRate: 1, get textTracks() { return listLike([...this.querySelectorAll("track")].map(one => one.track)); }, addTextTrack() { return { addCue() {}, removeCue() {}, cues: listLike([]), mode: "hidden" }; }, get currentSrc() { return this.src; }, get seeking() { return false; }, get videoWidth() { return 0; }, get videoHeight() { return 0; }, get readyState() { return 0; }, get networkState() { return 3; }, get ended() { return false; }, get error() { return null; }, get buffered() { return { length: 0 }; } };
-element("HTMLVideoElement", "video", "preload width height", "autoplay controls loop muted playsInline", "", "src poster", media); element("HTMLAudioElement", "audio", "preload", "autoplay controls loop muted", "", "src", media);
+const films = new WeakMap();
+const filmOf = node => {
+    if (!films.has(node)) films.set(node, { generation: 0, source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0, pending: [], opened: false, timer: 0, loading: false, playing: false });
+    return films.get(node);
+};
+const filmEvent = (node, film, kind) => { const generation = film.generation; setTimeout(() => { if (film.generation === generation) simple(node, kind); }, 0); };
+const rejectFilm = (film, name) => { for (const one of film.pending.splice(0)) one.no(new DOMException("Playback could not continue", name)); };
+const stopFilm = (node, film) => {
+    film.generation++; clearTimeout(film.timer); film.timer = 0;
+    film.abort?.abort(); film.abort = null;
+    if (film.opened) native.video(node, 5);
+    film.opened = film.loading = film.playing = false;
+    rejectFilm(film, "AbortError");
+};
+const failFilm = (node, film, code) => {
+    clearTimeout(film.timer); film.timer = 0;
+    if (film.opened) native.video(node, 5);
+    film.opened = film.loading = film.playing = false; film.paused = true;
+    film.error = { code, message: "The video could not be played" }; film.network = 3;
+    rejectFilm(film, "NotSupportedError"); filmEvent(node, film, "error");
+};
+const updateFilm = (node, film, state) => {
+    if (!state || state[7]) { failFilm(node, film, state?.[7] || 3); return false; }
+    const [position, duration, width, height, ready, paused, ended] = state;
+    if (!Object.is(duration, film.duration)) { film.duration = duration; filmEvent(node, film, "durationchange"); }
+    if (width !== film.width || height !== film.height) { film.width = width; film.height = height; filmEvent(node, film, "resize"); }
+    if (film.ready < 1 && ready >= 1) filmEvent(node, film, "loadedmetadata");
+    if (film.ready < 2 && ready >= 2) filmEvent(node, film, "loadeddata");
+    if (film.ready < 3 && ready >= 3) filmEvent(node, film, "canplay");
+    film.ready = ready;
+    if (position !== film.position) { film.position = position; filmEvent(node, film, "timeupdate"); }
+    if (!film.paused && !paused && ready >= 2 && !ended) {
+        if (!film.playing) { film.playing = true; filmEvent(node, film, "playing"); }
+        for (const one of film.pending.splice(0)) one.yes();
+    }
+    if (ended && !film.ended) { film.ended = true; film.paused = true; film.playing = false; rejectFilm(film, "AbortError"); filmEvent(node, film, "ended"); }
+    return true;
+};
+const pollFilm = (node, film) => {
+    clearTimeout(film.timer); film.timer = 0;
+    if (!film.opened || !updateFilm(node, film, native.video(node, 2))) return;
+    if (!film.ended && (!film.paused || film.ready < 2)) film.timer = setTimeout(() => pollFilm(node, film), 16);
+};
+const loadFilm = (node, film) => {
+    const wasLoaded = film.network !== 0;
+    stopFilm(node, film);
+    Object.assign(film, { source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0 });
+    if (wasLoaded) filmEvent(node, film, "emptied");
+    const reference = node.getAttribute("src") ?? node.querySelector("source[src]")?.getAttribute("src");
+    if (!reference) return;
+    film.source = native.resolve(reference) || reference; film.network = 2; film.loading = true;
+    filmEvent(node, film, "loadstart");
+    const generation = film.generation;
+    if (!native.video(node, 0)) { film.loading = false; setTimeout(() => { if (film.generation === generation) failFilm(node, film, 4); }, 0); return; }
+    film.abort = new AbortController();
+    fetch(film.source, { signal: film.abort.signal }).then(response => {
+        if (!response.ok) throw new Error("Video request failed");
+        return response.arrayBuffer();
+    }).then(bytes => {
+        if (film.generation !== generation) return;
+        film.loading = false; film.abort = null; film.network = 1;
+        const state = native.video(node, 1, new Uint8Array(bytes));
+        if (!state) { failFilm(node, film, 4); return; }
+        film.opened = true;
+        if (!updateFilm(node, film, state)) return;
+        if (!film.paused && !updateFilm(node, film, native.video(node, 3))) return;
+        pollFilm(node, film);
+    }).catch(() => { if (film.generation === generation) failFilm(node, film, 2); });
+};
+const videoMedia = {};
+copy(videoMedia, media);
+copy(videoMedia, {
+    canPlayType() { return ""; },
+    load() { loadFilm(this, filmOf(this)); },
+    play() {
+        const film = filmOf(this);
+        if (!film.source || film.ended) loadFilm(this, film);
+        if (film.error || !film.source) return Promise.reject(new DOMException("There is no playable video", "NotSupportedError"));
+        const promise = new Promise((yes, no) => film.pending.push({ yes, no }));
+        if (film.paused) { film.paused = false; filmEvent(this, film, "play"); }
+        if (film.opened) { if (updateFilm(this, film, native.video(this, 3))) pollFilm(this, film); }
+        return promise;
+    },
+    pause() {
+        const film = filmOf(this);
+        if (film.paused) return;
+        film.paused = true; film.playing = false; rejectFilm(film, "AbortError");
+        if (film.opened) updateFilm(this, film, native.video(this, 4));
+        clearTimeout(film.timer); film.timer = 0;
+        filmEvent(this, film, "pause");
+    },
+    get paused() { return filmOf(this).paused; }, get duration() { return filmOf(this).duration; },
+    get currentTime() { return filmOf(this).position; }, set currentTime(value) { if (+value !== filmOf(this).position) fail("NotSupportedError", "Seeking is not available"); },
+    get currentSrc() { return filmOf(this).source; }, get videoWidth() { return filmOf(this).width; }, get videoHeight() { return filmOf(this).height; },
+    get readyState() { return filmOf(this).ready; }, get networkState() { return filmOf(this).network; }, get ended() { return filmOf(this).ended; }, get error() { return filmOf(this).error; },
+    setAttribute(name, value) { superSetAttribute.call(this, name, value); if (small(name) === "src") this.load(); },
+    removeAttribute(name) { superRemoveAttribute.call(this, name); if (small(name) === "src") this.load(); }
+});
+const superSetAttribute = Element.prototype.setAttribute, superRemoveAttribute = Element.prototype.removeAttribute;
+element("HTMLVideoElement", "video", "preload width height", "autoplay controls loop muted playsInline", "", "src poster", videoMedia); element("HTMLAudioElement", "audio", "preload", "autoplay controls loop muted", "", "src", media);
 expose({ HTMLMediaElement: window.HTMLVideoElement, Audio: function (address) { const made = document.createElement("audio"); if (address) made.src = address; return made; } });
 element("HTMLTemplateElement", "template", "", "", "", "", { get content() { return native.contents(this); }, get innerHTML() { return native.writeHtml(this, true); }, set innerHTML(html) { this.content.replaceChildren(native.readHtml(String(html))); } });
 element("HTMLDetailsElement", "details", "name", "open"); element("HTMLDialogElement", "dialog", "returnValue", "open", "", "", { show() { this.open = true; }, showModal() { this.open = true; }, close(value) { if (!this.open) return; if (value !== undefined) this.returnValue = value; this.open = false; setTimeout(() => simple(this, "close"), 0); } });
