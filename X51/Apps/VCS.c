@@ -83,8 +83,6 @@ static int addCartridge(const char *path, const char *title, int parent, int dep
     if (!folder) {
         char *extension = strrchr(one->title, '.');
         if (extension) *extension = 0;
-        if (strcmp(one->title, "LaneCatch") == 0) strlcpy(one->title, "Lane Catch", sizeof one->title);
-        if (strcmp(one->title, "LaneDodge") == 0) strlcpy(one->title, "Lane Dodge", sizeof one->title);
     }
     return number;
 }
@@ -523,9 +521,6 @@ static void drawList(Window *shown) {
         drawSwitch(surface, left, right, LAUNCHER_TOP, "Show in Game Changer", shownCount == count);
     }
     top = 276;
-    if (strcmp(one->path, "/System/VCS/LaneCatch.bin") == 0 || strcmp(one->path, "/System/VCS/LaneDodge.bin") == 0) {
-        top = paragraph(&smallFont, surface, left, top, right, "Original silent CC0 test game. Tap Left / Right to change lanes. Space restarts. Green: success; red: miss.", COLOR_INK) + 12;
-    }
     top = paragraph(&smallFont, surface, left, top, right, "NTSC video with frame blending and two-channel TIA sound.", COLOR_INK_QUIET) + 12;
     setClip((Rectangle){ left, top, right - left, shown->height - HINTS_HEIGHT - top });
     paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET);
