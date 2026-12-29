@@ -219,11 +219,18 @@ enum X51DisplayOperation {
     X51DisplayGetSizes = 7,         // X51DisplaySizes: those the display can have
     X51DisplayIsStretched = 8,      // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
     X51DisplayFlip = 9,             // X51DisplaySurface: of the same size as the one shown, in place of it from the next frame on; nothing is copied
-    X51DisplayAwaitFlip = 10        // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
+    X51DisplayAwaitFlip = 10,       // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
+    X51DisplayFlipLayers = 11       // X51DisplayLayers: like X51DisplayFlip, or with the one that is shown again, and parts of another share above it
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };
 struct X51DisplaySurface { uint32_t share, byteOffset, bytesPerRow, width, height, scale; };   // the display takes that size
+#define X51_DISPLAY_PARTS 6
+struct X51DisplayLayers {           // the parts are pixels of one picture, solid, and shown where x and y say; nobody may draw there while they are
+    struct X51DisplaySurface ground;
+    uint32_t share, bytesPerRow, count;
+    struct { uint32_t byteOffset, x, y, width, height; } parts[X51_DISPLAY_PARTS];
+};
 #define X51_DISPLAY_SIZE_LIMIT 24   // the same width and height may be there with each scale
 #define X51_DISPLAY_SINCE 0x80000000u
 struct X51DisplaySizes { uint32_t count; struct { uint32_t width, height, scale; } sizes[X51_DISPLAY_SIZE_LIMIT]; };
@@ -317,7 +324,7 @@ enum X51WebMessageKind {
     X51WebProgress,         // value: percent
     X51WebHistory,          // value: 1 can go back, 2 can go forward
     X51WebPictureReady,     // there is something to take
-    X51WebPictureTaken,     // x, y, width, height: what was copied, maybe nothing
+    X51WebPictureTaken,     // x, y, width, height: what was copied, maybe nothing; share: as in X51WebTakePicture; value: 1 if a GPU has drawn all of it
     X51WebDownload,         // text: a file's name; its contents follow
     X51WebDownloadData,     // value: how many bytes are still to come after these
     X51WebCopiedText,       // likewise

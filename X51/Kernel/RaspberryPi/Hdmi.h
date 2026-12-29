@@ -15,11 +15,13 @@ uint32_t findHdmiModes(HdmiMode *modes);
 uint32_t readHdmiModes(const uint8_t *bytes, uint32_t length, HdmiMode *modes);
 // Sends that from now on, with the picture at `address`: rows of pixels that are the numbers 0xRRGGBB. It sleeps. 0: it did not begin.
 int sendHdmiMode(const HdmiMode *mode, uint32_t address, uint32_t bytesPerRow);
-// Pictures as programs have them (alpha, red, green, blue), shown from memory: one, and another smaller one above it. In pixels.
-typedef struct { uint32_t x, y, width, height, address, bytesPerRow; } HdmiLayer;
+// Pictures as programs have them (alpha, red, green, blue), shown from memory one above the other. In pixels.
+typedef struct { uint32_t x, y, width, height, address, bytesPerRow; int isSolid; } HdmiLayer;    // isSolid: its alpha does not count
+#define HDMI_LAYER_LIMIT 8
 int findRoomForLayers(void);    // 0: the display chip has none, or is another
-void showLayers(const HdmiLayer *picture, const HdmiLayer *above);      // from the next frame on
-int layerIsShown(uint32_t address);     // whether the monitor is sent the picture there now
+int layersFit(const HdmiLayer *layers, uint32_t count);
+void showLayers(const HdmiLayer *layers, uint32_t count, uint32_t number);  // from the next frame on, the first one lowest
+int layersAreShown(uint32_t number);    // whether the monitor is sent those with that number now
 void leaveLayers(void);         // for the picture of sendHdmiMode, or the firmware's
 void leaveHdmiMode(void);       // before the computer starts again: the firmware sends a size of its own, unscrambled
 #endif

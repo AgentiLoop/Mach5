@@ -374,15 +374,13 @@ int sendHdmiMode(const HdmiMode *mode, uint32_t address, uint32_t bytesPerRow) {
 #define LIST_ORDER      (3u << 13)      // of a pixel's bytes
 #define PROGRAMS_ORDER  (1u << 13)      // alpha, red, green, blue
 #define LAYER_WORDS     8u
-#define LAYERS_WORDS    (2 * LAYER_WORDS + 1)
+#define LAYERS_WORDS    (HDMI_LAYER_LIMIT * LAYER_WORDS + 1)
+#define LINE_MEMORY     1024u           // the chip's own, for two rows of each layer, in pieces of 256 bytes
 
 static uint32_t layerLists;             // where the first of them is, or 0
-static uint32_t layerPictures[3];       // what each shows
+static uint32_t layerNumbers[3];        // whose they are
 
-static void writeLayer(uint32_t at, uint32_t mix, uint32_t lines, const HdmiLayer *layer) {
-    const uint32_t words[LAYER_WORDS] = { (readDevice(LIST_WORD(scanoutList)) & ~(LIST_ORDER | LIST_NEXT)) | LAYER_WORDS << 24 | PROGRAMS_ORDER, layer->y << 16 | layer->x, mix, (layer->height - 1) << 16 | (layer->width - 1), 0xC0C0C0C0, lines, layer->address, layer->bytesPerRow };
-    for (uint32_t word = 0; word < LAYER_WORDS; word++) writeDevice(LIST_WORD(at + word), words[word]);
-}
+static uint32_t linesFor(const HdmiLayer *layer) { return (layer->width * 4 * 2 + 255) / 256; }
 
 int findRoomForLayers(void) {
     if (!valveSetting) return 0;
@@ -393,23 +391,30 @@ int findRoomForLayers(void) {
     return layerLists != 0;
 }
 
-void showLayers(const HdmiLayer *picture, const HdmiLayer *above) { // above: may have no width
-    uint32_t wanted = readDevice(SCANOUT_LIST) & 0xFFF, shown = readDevice(SCANOUT_SHOWN) & 0xFFF, which = 0;
-    while (layerLists + which * LAYERS_WORDS == wanted || layerLists + which * LAYERS_WORDS == shown) which++;
-    uint32_t at = layerLists + which * LAYERS_WORDS, end = at + LAYER_WORDS;
-    writeLayer(at, readDevice(LIST_WORD(scanoutList + 2)), 0, picture);
-    if (above->width) { // its colors are multiplied already, and it has a part of the chip's memory for rows of its own
-        writeLayer(end, 1u << 29 | 0xFFF0, 256u << 16 | 1u << 10, above);
-        end += LAYER_WORDS;
-    }
-    writeDevice(LIST_WORD(end), LIST_END);
-    layerPictures[which] = picture->address;
-    __asm__ volatile("dsb sy" ::: "memory");
-    writeDevice(SCANOUT_LIST, at);
+int layersFit(const HdmiLayer *layers, uint32_t count) {
+    uint32_t lines = 0;
+    for (uint32_t index = 0; index < count; index++) lines += linesFor(&layers[index]);
+    return count <= HDMI_LAYER_LIMIT && lines <= LINE_MEMORY;
 }
-int layerIsShown(uint32_t address) {
+
+void showLayers(const HdmiLayer *layers, uint32_t count, uint32_t number) {
+    uint32_t wanted = readDevice(SCANOUT_LIST) & 0xFFF, shown = readDevice(SCANOUT_SHOWN) & 0xFFF, which = 0, lines = 0;
+    while (layerLists + which * LAYERS_WORDS == wanted || layerLists + which * LAYERS_WORDS == shown) which++;
+    uint32_t first = layerLists + which * LAYERS_WORDS, at = first, head = (readDevice(LIST_WORD(scanoutList)) & ~(LIST_ORDER | LIST_NEXT)) | LAYER_WORDS << 24 | PROGRAMS_ORDER, solid = readDevice(LIST_WORD(scanoutList + 2));
+    for (uint32_t index = 0; index < count; index++) { // what is not solid has its colors multiplied already
+        const HdmiLayer *layer = &layers[index];
+        const uint32_t words[LAYER_WORDS] = { head, layer->y << 16 | layer->x, layer->isSolid ? solid : 1u << 29 | 0xFFF0, (layer->height - 1) << 16 | (layer->width - 1), 0xC0C0C0C0, lines << 16 | index << 10, layer->address, layer->bytesPerRow };
+        for (uint32_t word = 0; word < LAYER_WORDS; word++) writeDevice(LIST_WORD(at++), words[word]);
+        lines += linesFor(layer);
+    }
+    writeDevice(LIST_WORD(at), LIST_END);
+    layerNumbers[which] = number;
+    __asm__ volatile("dsb sy" ::: "memory");
+    writeDevice(SCANOUT_LIST, first);
+}
+int layersAreShown(uint32_t number) {
     uint32_t shown = readDevice(SCANOUT_SHOWN) & 0xFFF;
-    for (uint32_t which = 0; which < 3; which++) if (shown == layerLists + which * LAYERS_WORDS) return layerPictures[which] == address;
+    for (uint32_t which = 0; which < 3; which++) if (shown == layerLists + which * LAYERS_WORDS) return layerNumbers[which] == number;
     return 0;
 }
 void leaveLayers(void) { writeDevice(SCANOUT_LIST, scanoutList); }

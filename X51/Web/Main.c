@@ -1105,15 +1105,29 @@ static void takePicture(const struct X51WebMessage *message) {
     static char *memory;
     int isWhole = isStale || message->value, isWanted = isWhole || hasMoved || patches.count;
     isAnnounced = 0;
-    if (!memory || share != message->share) { // a window has one until its size changes
-        if (memory) x51UnmapShare(memory);
+    static struct { uint32_t share; char *memory; } known[3];       // a window has one until its size changes, or three that take turns
+    static int oldest;
+    if (!memory || share != message->share) {
+        int which = 0;
+        while (which < 3 && (!known[which].memory || known[which].share != message->share)) which++;
+        if (which == 3) {
+            which = oldest;
+            oldest = (oldest + 1) % 3;
+            if (known[which].memory) x51UnmapShare(known[which].memory);
+            known[which].share = message->share;
+            known[which].memory = x51MapShare(message->share);
+        }
         share = message->share;
-        memory = x51MapShare(share);
+        memory = known[which].memory;
         facet.aim = (uint8_t *)memory;
         facetAim = share;
         isWhole = 1;
     }
     say(X51WebPictureTaken, 0, "");
+    Said *answer = firstSaid;
+    while (answer->next) answer = answer->next;
+    answer->message.share = message->share;
+    canvasFills = 0;
     if (!isWanted || !memory || message->width != width * scale || message->height != height * scale) return;
     Picture picture = { memory + message->byteOffset, message->bytesPerRow, message->width, message->height, scale };
     facet.aimBytes = message->byteOffset + (size_t)message->bytesPerRow * (size_t)message->height;
@@ -1146,11 +1160,10 @@ static void takePicture(const struct X51WebMessage *message) {
         drawn = (Patch){ 0, 0, message->width, message->height };
     }
     if (drawn.left < drawn.right && drawn.top < drawn.bottom) {
-        Said *said = firstSaid;
-        while (said->next) said = said->next;
-        said->message.x = (int32_t)drawn.left; said->message.y = (int32_t)drawn.top;
-        said->message.width = (int32_t)(drawn.right - drawn.left);
-        said->message.height = (int32_t)(drawn.bottom - drawn.top);
+        answer->message.x = (int32_t)drawn.left; answer->message.y = (int32_t)drawn.top;
+        answer->message.width = (int32_t)(drawn.right - drawn.left);
+        answer->message.height = (int32_t)(drawn.bottom - drawn.top);
+        answer->message.value = canvasFills && !choices.rows;
     }
     if (isCanvasLate()) {
         latePicture = &picture;

@@ -305,12 +305,14 @@ static void settleRows(const uint8_t *memory, uint32_t bytesPerRow, Area area) {
 }
 
 #if RASPBERRY_PI == 5
+static HdmiLayer flipped[1 + X51_DISPLAY_PARTS + 1];    // the picture, the parts above it, and room for the pointer
+static uint32_t flippedCount, flipNumber;
 static void sendLayers(void) {
     Area whole = pointerArea(), seen = commonPart(whole, wholePicture());
-    HdmiLayer ground = { 0, 0, (uint32_t)pictureWidth, (uint32_t)pictureHeight, (uint32_t)physicalAddress(picture), pictureBytesPerRow }, above = { 0 };
-    if (!isNothing(seen)) above = (HdmiLayer){ (uint32_t)seen.left, (uint32_t)seen.top, (uint32_t)(seen.right - seen.left), (uint32_t)(seen.bottom - seen.top),
-        (uint32_t)physicalAddress(pointer->pixels + (seen.top - whole.top) * (int)pointer->size + (seen.left - whole.left)), pointer->size * 4 };
-    showLayers(&ground, &above);
+    uint32_t count = flippedCount;
+    if (!isNothing(seen)) flipped[count++] = (HdmiLayer){ (uint32_t)seen.left, (uint32_t)seen.top, (uint32_t)(seen.right - seen.left), (uint32_t)(seen.bottom - seen.top),
+        (uint32_t)physicalAddress(pointer->pixels + (seen.top - whole.top) * (int)pointer->size + (seen.left - whole.left)), pointer->size * 4, 0 };
+    showLayers(flipped, count, flipNumber);
 }
 static void stopFlipping(void) {
     if (isFlipping) leaveLayers();
@@ -318,21 +320,31 @@ static void stopFlipping(void) {
     pictureBefore = NULL;
 }
 int pictureCanFlip(void) { return picture && !frame.isStretched && glass.bytesPerPixel == 4 && monitorModeCount && findRoomForLayers(); }
-void flipPicture(uintptr_t address, uint32_t bytesPerRow) {
+int flipPicture(uintptr_t address, uint32_t bytesPerRow, const DisplayPart *parts, uint32_t partCount) {
     const uint8_t *next = kernelAddress(address);
-    if (next != pictureBefore) settleRows(next, bytesPerRow, wholePicture());       // nobody knew that it would be shown
-    pictureBefore = picture;
+    HdmiLayer wanted[2 + X51_DISPLAY_PARTS] = { { 0, 0, (uint32_t)pictureWidth, (uint32_t)pictureHeight, (uint32_t)address, bytesPerRow, 1 } };
+    for (uint32_t index = 0; index < partCount; index++) wanted[1 + index] = (HdmiLayer){ parts[index].x, parts[index].y, parts[index].width, parts[index].height, parts[index].address, parts[index].bytesPerRow, 1 };
+    wanted[1 + partCount] = (HdmiLayer){ .width = 64 };         // the pointer has to have room too
+    if (!layersFit(wanted, partCount + 2)) return 0;
+    memcpy(flipped, wanted, sizeof wanted);
+    flippedCount = partCount + 1;
+    flipNumber++;
+    if (next != picture) {
+        if (next != pictureBefore) settleRows(next, bytesPerRow, wholePicture());       // nobody knew that it would be shown
+        pictureBefore = picture;
+    }
     picture = next;
     pictureBytesPerRow = bytesPerRow;
     isFlipping = 1;
     sendLayers();
+    return 1;
 }
-int pictureIsLeaving(void) { return isFlipping && !layerIsShown((uint32_t)physicalAddress(picture)); }
+int pictureIsLeaving(void) { return isFlipping && !layersAreShown(flipNumber); }
 #else
 static void sendLayers(void) {}
 static void stopFlipping(void) {}
 int pictureCanFlip(void) { return 0; }
-void flipPicture(uintptr_t address, uint32_t bytesPerRow) { (void)address; (void)bytesPerRow; }
+int flipPicture(uintptr_t address, uint32_t bytesPerRow, const DisplayPart *parts, uint32_t partCount) { (void)address; (void)bytesPerRow; (void)parts; (void)partCount; return 0; }
 int pictureIsLeaving(void) { return 0; }
 #endif
 

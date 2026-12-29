@@ -263,7 +263,7 @@ static void showWindow(Window *window) {
         drawWindow(window);
         if (window->argument) sendArgument(window);
         message.kind = WindowOpen;
-        message.value = window->surface.share;
+        message.value = window->sentShare = window->surface.share;
         message.detail = window->style | window->hangsFrom << 16;
         message.x = window->x; message.y = window->y; message.width = window->width; message.height = heightWithScale(window->height, window->surface.scale);
         strlcpy(message.text, window->title, sizeof message.text);
@@ -272,6 +272,8 @@ static void showWindow(Window *window) {
         drawWindow(window);
         if (isEmpty(window->changed)) return;
         message.kind = WindowChanged;
+        if (window->sentShare != window->surface.share) message.value = window->sentShare = window->surface.share;
+        message.detail = (uint32_t)window->isDirect;
         message.x = window->changed.x; message.y = window->changed.y; message.width = window->changed.width; message.height = window->changed.height;
         window->awaitsShown = 1;
     }
@@ -279,7 +281,8 @@ static void showWindow(Window *window) {
     if (message.kind == WindowOpen && window->sightChanged) sendMessage(&(struct WindowMessage){ .kind = WindowWatchSight, .window = window->number });
 }
 
-static void sendContents(const Window *window) {
+static void sendContents(Window *window) {
+    window->sentShare = window->surface.share;
     sendMessage(&(struct WindowMessage){ .kind = WindowContents, .window = window->number, .value = window->surface.share, .width = window->width,
                                          .height = heightWithScale(window->height, window->surface.scale) });
 }
@@ -410,7 +413,11 @@ static void handleMessage(const struct WindowMessage *message) {
     case WindowFillWanted: if (window->fillWanted) window->fillWanted(window); break;
     case WindowCloseWanted: if (window->closeWanted) window->closeWanted(window); else closeWindow(window); break;
     case WindowSizeWanted: takeSize(window, message->width, message->height); break;
-    case WindowShown: window->awaitsShown = 0; break;
+    case WindowShown:
+        window->awaitsShown = 0;
+        window->canBeDirect = (int)message->value;
+        if (window->shown) window->shown(window);
+        break;
     case WindowCarriedOver: passCarried(window, message, window->carriedOver); break;
     case WindowCarriedAway: if (window->carriedAway) window->carriedAway(window); break;
     case WindowDropped: passCarried(window, message, window->dropped); break;

@@ -71,12 +71,15 @@ struct Window {
     void (*dropped)(Window *window, int x, int y, const char *payload);
     void (*carryEnded)(Window *window);
     void (*reopenWanted)(Window *window);
+    void (*shown)(Window *window);      // what was drawn last is on the screen, or will be next
     void (*sightChanged)(Window *window, const struct WindowMessage *sight);    // a WindowSight
 
     int page, pageCount;                // the page in sight, from 1; 0: a window without tabs
     Button *buttons, *trackedButton;
     int isAnimating;                    // draw is called again for the next frame
     int isOpen, isStale, awaitsShown;
+    uint32_t sentShare;                 // the server has the window's picture from
+    int isDirect, canBeDirect;          // of WindowChanged and WindowShown: for a program that gives `surface` another share each time
     char *argument;                     // as rememberWindow was given it
     Window *next;
 };

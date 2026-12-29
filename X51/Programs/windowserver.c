@@ -46,6 +46,8 @@ typedef struct DeskWindow {
     int isShaded;                   // rolled up into its title
     Surface contents, frame;        // the program's picture; the title and the contents as last shown.
                                     // A bare window has no frame: its contents are shown as they are
+    Surface spares[2];              // what the contents were before, for a program that lets its pictures take turns
+    int isDirect;                   // the display shows the contents themselves, wherever nothing is above them
     Rectangle owed;                 // the part of the frame that is out of date: it went from the contents straight to the glass
     Phase phase;
     uint32_t phaseStart;
@@ -454,6 +456,11 @@ static void drawTitle(DeskWindow *window) {
 }
 
 // Brings the frame up to date, for whatever shows more than that part.
+static void releaseContents(DeskWindow *window) {
+    releaseSurface(&window->contents);
+    for (int index = 0; index < 2; index++) releaseSurface(&window->spares[index]);
+}
+
 static void payOwed(DeskWindow *window) {
     if (isEmpty(window->owed)) return;
     if (window->contents.memory && window->frame.memory) {
@@ -466,6 +473,14 @@ static void payOwed(DeskWindow *window) {
 
 #define OWED_LEAST 60000            // points; less is copied twice in no time
 #define MARKS_REACH 20              // from the bottom: the marks in the corners
+
+static void drawMarks(DeskWindow *window) { // in the lower corners
+    if (!(window->style & WindowStyleResizable)) return;
+    for (int mark = 4; mark <= 12; mark += 4) for (int dot = 0; dot * 4 + 4 <= mark; dot++) {
+        fill(&window->frame, window->width - 3 - mark + dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
+        fill(&window->frame, 1 + mark - dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
+    }
+}
 
 // Takes over what the program has drawn. Fails if its share is smaller than it said.
 static int takeContents(DeskWindow *window, Rectangle changed) {
@@ -499,12 +514,7 @@ static int takeContents(DeskWindow *window, Rectangle changed) {
     }
     setClip(intersection(changed, (Rectangle){ 0, top, window->width, window->frame.height - top }));
     placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, top);
-    if (window->style & WindowStyleResizable) {
-        for (int mark = 4; mark <= 12; mark += 4) for (int dot = 0; dot * 4 + 4 <= mark; dot++) {
-            fill(&window->frame, window->width - 3 - mark + dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
-            fill(&window->frame, 1 + mark - dot * 4, window->frame.height - 5 - dot * 4, 2, 2, 0xFF8291A8);
-        }
-    }
+    drawMarks(window);
     clearClip();
     int status = finishDrawing();
     changed.x += window->x + window->lagX;
@@ -522,7 +532,8 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
     Surface contents = mapSurface(share, width, height, scale), frame = { 0 };
     if (!contents.memory) return -X51ErrorNotFound;
     finishDrawing();
-    releaseSurface(&window->contents);      // first, to have room for the new ones
+    releaseContents(window);        // first, to have room for the new ones
+    window->isDirect = 0;
     releaseSurface(&window->frame);
     if (!isBare(window)) frame = createSurfaceAt(width, height + titleHeight(window), 4, scale);
     if (!isBare(window) && !frame.memory) {
@@ -539,6 +550,43 @@ static int adoptContents(DeskWindow *window, uint32_t share, int width, int heig
     window->height = window->isShaded ? titleHeight(window) : fullHeight(window);
     drawTitle(window);
     return takeContents(window, (Rectangle){ 0, 0, width, height });
+}
+
+static int hasNewPage;              // one that the display shows itself
+
+static void endDirect(DeskWindow *window) {
+    window->isDirect = 0;
+    takeContents(window, (Rectangle){ 0, 0, window->width, window->contents.height });
+}
+
+// The program has drawn, maybe in another share than before.
+static int takeChange(DeskWindow *window, const struct WindowMessage *message) {
+    Rectangle changed = { limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST), limited(message->width, 0, WINDOW_LARGEST), limited(message->height, 0, WINDOW_LARGEST) };
+    int isOther = message->value && message->value != window->contents.share && window->contents.memory;
+    if (isOther) {
+        Surface next = window->spares[0], before = window->contents;
+        finishDrawing();
+        if (next.share != message->value) {
+            next = window->spares[1];
+            if (next.share == message->value) window->spares[1] = window->spares[0];
+            else {
+                next = mapSurface(message->value, before.width, before.height, before.scale);
+                if (!next.memory) return -X51ErrorNotFound;
+                releaseSurface(&window->spares[0]);
+                window->spares[0] = window->spares[1];
+                window->spares[1] = (Surface){ 0 };
+            }
+        } else { window->spares[0] = window->spares[1]; window->spares[1] = (Surface){ 0 }; }
+        if (!window->spares[0].memory) window->spares[0] = before; else window->spares[1] = before;
+        window->contents = next;
+    }
+    if (message->detail && otherGlass.memory && !isBare(window)) {
+        window->isDirect = hasNewPage = 1;
+        window->owed = (Rectangle){ 0, titleHeight(window), window->width, window->contents.height - MARKS_REACH };
+        return 0;
+    }
+    if (window->isDirect || isOther) { endDirect(window); return 0; }
+    return takeContents(window, changed);
 }
 
 // MARK: - The order of windows and the focus
@@ -746,7 +794,7 @@ static void beginClosing(DeskWindow *window) {
     finishDrawing();
     payOwed(window);
     finishDrawing();
-    releaseSurface(&window->contents);
+    releaseContents(window);
     if (actedOn == window) { action = ActionNone; actedOn = NULL; }
     if (captured == window) {
         // The button may be held on through a program's other menus.
@@ -1469,7 +1517,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     beginOpening(window);
     int status = adoptContents(window, message->value, message->width, message->height);
     if (status < 0) {
-        releaseSurface(&window->contents);
+        releaseContents(window);
         releaseSurface(&window->frame);
         free(window->argument);
         free(window);
@@ -1594,8 +1642,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         if (!window->awaitsSize && !(action == ActionResize && actedOn == window)) window->keepsRight = 0;
         break;
     case WindowChanged:
-        status = takeContents(window, (Rectangle){ limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST),
-                                                   limited(message->width, 0, WINDOW_LARGEST), limited(message->height, 0, WINDOW_LARGEST) });
+        status = takeChange(window, message);
         window->owesShown = 1;
         break;
     default: status = -X51ErrorInvalid;
@@ -1784,6 +1831,19 @@ static int glassIsStretched;    // the picture has another size than the monitor
 
 static void touchSurface(const Surface *surface) { for (size_t byte = 0; byte < (size_t)surface->bytesPerRow * (size_t)(surface->height * surface->scale); byte += GPU_PAGE) (void)*((const volatile uint8_t *)surface->memory + byte); }
 
+// Takes a rectangle out of the parts, which become more by that. 0: more than there may be.
+static int cutOut(Rectangle *parts, int *count, int most, Rectangle above) {
+    for (int part = *count - 1; part >= 0; part--) {
+        Rectangle one = parts[part], cut = intersection(one, above);
+        if (isEmpty(cut)) continue;
+        int right = one.x + one.width, bottom = one.y + one.height, cutRight = cut.x + cut.width, cutBottom = cut.y + cut.height;
+        const Rectangle around[4] = { { one.x, one.y, one.width, cut.y - one.y }, { one.x, cut.y, cut.x - one.x, cut.height }, { cutRight, cut.y, right - cutRight, cut.height }, { one.x, cutBottom, one.width, bottom - cutBottom } };
+        parts[part] = parts[--*count];
+        for (int side = 0; side < 4; side++) if (!isEmpty(around[side])) { if (*count == most) return 0; parts[(*count)++] = around[side]; }
+    }
+    return 1;
+}
+
 // A large part that is all one window's can go to the glass by the GPU, where the computer has one for that (Shared/Gpu.h):
 // the processor has nothing to do with the pixels then. 0: it has to be drawn. Only what other windows and the pointer are above is drawn, around that.
 #define COVERED_LEAST 120000        // points; less is drawn in no time
@@ -1813,14 +1873,7 @@ static int bringCovered(Rectangle whole, int covering, int isOwed) {
         above = intersection(above, whole);
         if (isEmpty(above)) continue;
         drawn[drawnCount++] = above;
-        for (int part = count - 1; part >= 0; part--) {
-            Rectangle one = parts[part], cut = intersection(one, above);
-            if (isEmpty(cut)) continue;
-            int right = one.x + one.width, bottom = one.y + one.height, cutRight = cut.x + cut.width, cutBottom = cut.y + cut.height;
-            const Rectangle around[4] = { { one.x, one.y, one.width, cut.y - one.y }, { one.x, cut.y, cut.x - one.x, cut.height }, { cutRight, cut.y, right - cutRight, cut.height }, { one.x, cutBottom, one.width, bottom - cutBottom } };
-            parts[part] = parts[--count];
-            for (int side = 0; side < 4; side++) if (!isEmpty(around[side])) { if (count == GPU_GLASS_PARTS) return 0; parts[count++] = around[side]; }
-        }
+        if (!cutOut(parts, &count, GPU_GLASS_PARTS, above)) return 0;
     }
     for (int index = 1; index < count; index++) for (int other = index; other > 0 && parts[other].y < parts[other - 1].y; other--) { Rectangle swapped = parts[other]; parts[other] = parts[other - 1]; parts[other - 1] = swapped; }     // as the monitor's beam goes
     int scale = glass.scale, fromX = window->x + window->lagX, fromY = window->y + window->lagY + (isOwed ? titleHeight(window) : 0);
@@ -1849,9 +1902,74 @@ static struct X51DisplaySurface displaySurface(void) {
     int scale = glass.scale;
     return (struct X51DisplaySurface){ glass.share, 0, glass.bytesPerRow, (uint32_t)(glass.width * scale), (uint32_t)(glass.height * scale), (uint32_t)scale };
 }
-static void flip(Rectangle drawn) {
-    struct X51DisplaySurface surface = displaySurface();
-    int status = x51ControlDisplay(X51DisplayFlip, (uintptr_t)&surface);
+// What the display shows of a window's contents itself, and what is above those: that has to be drawn for each of its pictures.
+typedef struct { int index, count, coverCount; Rectangle parts[X51_DISPLAY_PARTS], covers[WINDOW_LIMIT + 2]; } Direct;
+static int hasNoLayers;             // it could not show them once, at this size
+
+static int findParts(int index, Direct *direct) { // 0: it cannot
+    const DeskWindow *window = windows[index];
+    if (!otherGlass.memory || glassIsStretched || hasNoLayers || carry.isActive || glowCount || window->phase != PhaseSteady || window->isHidden || window->isShaded || window->lagX || window->lagY || window->lagHeight
+        || !window->contents.memory || window->contents.scale != glass.scale) return 0;
+    Rectangle whole = intersection((Rectangle){ window->x, window->y + titleHeight(window), window->width, window->contents.height }, (Rectangle){ 0, 0, glass.width, glass.height });
+    if (isEmpty(whole)) return 0;
+    int bottom = window->y + shownHeight(window) - MARKS_REACH;
+    direct->index = index;
+    direct->count = 1;
+    direct->parts[0] = whole;
+    direct->covers[0] = (Rectangle){ window->x, bottom, MARKS_REACH, MARKS_REACH };     // the round corners, with their marks
+    direct->covers[1] = (Rectangle){ window->x + window->width - MARKS_REACH, bottom, MARKS_REACH, MARKS_REACH };
+    direct->coverCount = 2;
+    for (int other = index + 1; other < windowCount; other++) {
+        DeskWindow *above = windows[other];
+        if (above->isHidden || (isBare(above) && !above->contents.memory)) continue;
+        direct->covers[direct->coverCount++] = isBare(above) ? seenPart(above) : withShadow((Rectangle){ above->x + above->lagX, above->y + above->lagY, above->width, shownHeight(above) });
+    }
+    int count = 0;
+    for (int cover = 0; cover < direct->coverCount; cover++) {
+        Rectangle seen = intersection(direct->covers[cover], whole);
+        if (isEmpty(seen)) continue;
+        direct->covers[count++] = seen;
+        if (!cutOut(direct->parts, &direct->count, X51_DISPLAY_PARTS, seen)) return 0;
+    }
+    direct->coverCount = count;
+    return direct->count;
+}
+
+static void drawCovers(const Direct *direct) {
+    DeskWindow *window = windows[direct->index];
+    for (int cover = 0; cover < direct->coverCount; cover++) {
+        Rectangle one = direct->covers[cover];
+        setClip((Rectangle){ one.x - window->x, one.y - window->y, one.width, one.height });
+        placeSurface(X51DrawCopy, &window->contents, &window->frame, 0, titleHeight(window));
+        drawMarks(window);
+        drawPart(one, -1, 0);
+    }
+    clearClip();
+}
+
+static void flip(Rectangle drawn, const Direct *direct) {
+    struct X51DisplayLayers layers = { .ground = displaySurface() };
+    if (direct->count) {
+        const DeskWindow *window = windows[direct->index];
+        const Surface *contents = &window->contents;
+        uint32_t scale = (uint32_t)glass.scale;
+        layers.share = contents->share;
+        layers.bytesPerRow = contents->bytesPerRow;
+        layers.count = (uint32_t)direct->count;
+        for (int index = 0; index < direct->count; index++) {
+            const Rectangle *one = &direct->parts[index];
+            uint32_t left = (uint32_t)(one->x - window->x), top = (uint32_t)(one->y - window->y - titleHeight(window));
+            layers.parts[index].byteOffset = top * scale * contents->bytesPerRow + left * scale * 4;
+            layers.parts[index].x = (uint32_t)one->x * scale; layers.parts[index].y = (uint32_t)one->y * scale;
+            layers.parts[index].width = (uint32_t)one->width * scale; layers.parts[index].height = (uint32_t)one->height * scale;
+        }
+    }
+    int status = x51ControlDisplay(X51DisplayFlipLayers, (uintptr_t)&layers);
+    if (status < 0 && layers.count) { // then it is put together after all, the next time
+        hasNoLayers = 1;
+        layers.count = 0;
+        status = x51ControlDisplay(X51DisplayFlipLayers, (uintptr_t)&layers);
+    }
     if (status < 0) stopWith("display", status);
     Surface shown = glass;
     glass = otherGlass;
@@ -1859,16 +1977,7 @@ static void flip(Rectangle drawn) {
     staleBefore = drawn;
 }
 
-// Puts the stale part of the picture together on the glass itself. That is one list, so it
-// goes from the old picture to the new in one step.
-static void showStale(void) {
-    if (isEmpty(stale)) return;
-    if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
-    Rectangle new = stale;
-    if (otherGlass.memory) {
-        x51ControlDisplay(X51DisplayAwaitFlip, 0);
-        stale = unionOf(stale, staleBefore);
-    }
+static void putTogether(void) { // what is stale of the glass
     int covering;
     Rectangle all = stale, inner = findCovered(&covering);
     Rectangle straight = inner;             // the part of it that comes from the contents, or else all of it
@@ -1909,9 +2018,30 @@ static void showStale(void) {
     }
     if (carry.isActive) placeSurface(X51DrawBlend, &carry.picture, &glass, pointerX - carry.hotX, pointerY - carry.hotY)->opacity = 225;
     clearClip();
+}
+
+// Puts the stale part of the picture together on the glass itself. That is one list, so it
+// goes from the old picture to the new in one step.
+static void showStale(void) {
+    static Direct direct, tried;
+    direct.count = 0;
+    for (int index = windowCount - 1; index >= 0; index--) {
+        if (!windows[index]->isDirect) continue;
+        if (!direct.count && findParts(index, &tried)) direct = tried; else endDirect(windows[index]);
+    }
+    if (isEmpty(stale) && (!hasNewPage || !direct.count)) return;
+    hasNewPage = 0;
+    if (finishDrawing() < 0) stopWith("drawing", -X51ErrorInvalid);
+    Rectangle new = stale;
+    if (otherGlass.memory) {
+        x51ControlDisplay(X51DisplayAwaitFlip, 0);
+        stale = unionOf(stale, staleBefore);
+    }
+    if (!isEmpty(stale)) putTogether();
+    if (direct.count) drawCovers(&direct);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);
-    if (otherGlass.memory) flip(new);
+    if (otherGlass.memory) flip(new, &direct);
     stale = (Rectangle){ 0, 0, 0, 0 };
 }
 
@@ -2077,7 +2207,8 @@ static int changeDisplay(int width, int height, int scale) {
     glassIsStretched = x51ControlDisplay(X51DisplayIsStretched, 0) > 0;
     // Two that take turns, if the display can flip and there is memory for another.
     if (x51ControlDisplay(X51DisplayAwaitFlip, 0) > 0) otherGlass = createSurfaceAt(width, height, 4, scale);
-    if (otherGlass.memory) flip((Rectangle){ 0, 0, width, height });
+    hasNoLayers = 0;
+    if (otherGlass.memory) flip((Rectangle){ 0, 0, width, height }, &(Direct){ .count = 0 });
     displayScale = scale;
     if (scale != scaleBefore) setPointerImage();
     if (scale != scaleBefore || pointerX >= width || pointerY >= height) movePointer((uint32_t)(limited(pointerX, 0, width - 1) * scale) << 16 | (uint32_t)(limited(pointerY, 0, height - 1) * scale));
@@ -2217,9 +2348,9 @@ int main(void) {
         if (trial.isActive && (int)(x51Milliseconds() - trial.deadline) >= 0) { endTrial(); tellDisplay(); }
         int hidePointer = focused && isPresent(focused) && focused->client && focused->client->hidesPointer;
         if (hidePointer != pointerIsHidden) { pointerIsHidden = hidePointer; setPointerImage(); }
-        int hasNewPicture = !isEmpty(stale);
+        int hasNewPicture = !isEmpty(stale) || hasNewPage;
         showStale();
-        for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown })) windows[index]->owesShown = 0;
+        for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown, .value = otherGlass.memory != NULL })) windows[index]->owesShown = 0;
         for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
         // No more often than the glass is refreshed; but if that has happened while this was drawn, the next picture is due already.
         if (hasNewPicture && otherGlass.memory) x51ControlDisplay(X51DisplayAwaitFlip, 0);      // the monitor itself says when

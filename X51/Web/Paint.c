@@ -1136,6 +1136,7 @@ static void paintPart(const Page *page, double scroll, const Picture *picture, A
 // which something else is over it are put together aside. 0: it is to be done like everything else.
 static struct { Area aside; int isOver, isLate, isThere; } late;       // what is over a canvas that a GPU may still be at
 
+int canvasFills;
 int isCanvasLate(void) { return late.isLate; }
 void awaitLateCanvas(void) {
     if (late.isLate && !late.isThere && cardHost->awaitCanvas) cardHost->awaitCanvas();
@@ -1359,6 +1360,7 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
         late.isThere = 0;
         host->showsLater = 0;
         if (!isShown) return 0;
+        canvasFills = !isOver && area.left == 0 && area.top == 0 && area.right == picture->width && area.bottom == picture->height;
         late.aside = aside;
         late.isOver = isOver;
         if (late.isLate || !late.isOver) return 1;

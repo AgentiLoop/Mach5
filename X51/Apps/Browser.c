@@ -51,7 +51,7 @@ static int progress = 100;
 static double shownProgress = 100;      // where the bar is: it glides to `progress`, and is gone at 100
 
 static int isPictureOnly;               // nothing but `arrived` is to be drawn
-static void redrawBar(Window *shown) { isPictureOnly = 0; redrawWindow(shown); }
+static void redrawBar(Window *shown);
 
 static Rectangle fieldFrame(const Window *shown) { return (Rectangle){ FIELD_LEFT, 8, shown->width - FIELD_LEFT - 10, 28 }; }
 static void leaveField(void) { fieldIsActive = replacesAll = 0; setField(&field, address); redrawBar(window); }
@@ -78,11 +78,57 @@ static void typeInField(uint32_t usage, uint32_t modifiers) {
 static Rectangle arrived;               // the part of the page that is new in the window
 static int hasPicture;                  // the page has been seen; until then it is black
 
-static void takePicture(int isWhole) {
-    int scale = window->surface.scale;
-    tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)isWhole, .width = window->width * scale, .height = (window->height - TOOLBAR_HEIGHT) * scale,
-                                     .share = window->surface.share, .byteOffset = (uint32_t)(TOOLBAR_HEIGHT * scale) * window->surface.bytesPerRow, .bytesPerRow = window->surface.bytesPerRow });
+// A page that a GPU draws all of, as a game, gets the window's picture in turns with two others, and the display shows them itself:
+// nothing is copied then. The older one is the first, which is not on the screen any more.
+static Surface spares[2];
+static int swapPause;                   // pictures until it is tried again
+static int isPictureReady;              // but the one before has to be shown first
+static unsigned barNumber = 1;          // of what is in the toolbar now,
+static struct { uint32_t share; unsigned number; } bars[3];     // and which one a surface has
+
+static int canUse(const Surface *spare) { return spare->memory && spare->width == window->width && spare->height == window->height && spare->scale == window->surface.scale; }
+static void stopSwapping(int pause) {
+    for (int index = 0; index < 2; index++) releaseSurface(&spares[index]);
+    window->isDirect = 0;
+    swapPause = pause;
 }
+static void startSwapping(void) {
+    for (int index = 0; index < 2; index++) spares[index] = createSurfaceAt(window->width, window->height, 4, window->surface.scale);
+    if (!spares[0].memory || !spares[1].memory) stopSwapping(600);
+}
+static unsigned *barOf(uint32_t share) {
+    static int oldest;
+    for (int index = 0; index < 3; index++) if (bars[index].share == share) return &bars[index].number;
+    oldest = (oldest + 1) % 3;
+    bars[oldest].share = share;
+    bars[oldest].number = 0;
+    return &bars[oldest].number;
+}
+
+static void takePicture(int isWhole) {
+    if (spares[0].memory && (!canUse(&spares[0]) || !canUse(&spares[1]))) stopSwapping(0);
+    const Surface *surface = spares[0].memory && !isWhole ? &spares[0] : &window->surface;
+    int scale = surface->scale;
+    tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)(isWhole || surface != &window->surface), .width = window->width * scale, .height = (window->height - TOOLBAR_HEIGHT) * scale,
+                                     .share = surface->share, .byteOffset = (uint32_t)(TOOLBAR_HEIGHT * scale) * surface->bytesPerRow, .bytesPerRow = surface->bytesPerRow });
+}
+
+// The page has drawn in that one. 0: the window has another size by now.
+static int adoptPicture(const struct X51WebMessage *message) {
+    int isOther = message->share && message->share != window->surface.share, isFull = message->value != 0;
+    if (isOther) {
+        if (!spares[0].memory || message->share != spares[0].share || !canUse(&spares[0])) return 0;
+        Surface before = window->surface;
+        window->surface = spares[0];
+        spares[0] = spares[1];
+        spares[1] = before;
+    }
+    window->isDirect = isOther && isFull;
+    if (spares[0].memory && !isFull) stopSwapping(60);
+    else if (!spares[0].memory && isFull && window->canBeDirect && --swapPause <= 0) startSwapping();
+    return 1;
+}
+static void takeNext(Window *shown) { if (isPictureReady) { isPictureReady = 0; takePicture(0); } }
 
 static void hearPage(const struct X51WebMessage *message);
 
@@ -115,17 +161,21 @@ static void drawBrowser(Window *shown) {
         shown->changed = arrived;
         arrived = (Rectangle){ 0, 0, 0, 0 };
         isPictureOnly = 0;
-        return;
+        if (*barOf(shown->surface.share) == barNumber) return;
+        shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, shown->changed);
     } else {
         shown->changed = unionOf((Rectangle){ 0, 0, shown->width, TOOLBAR_HEIGHT }, arrived);
     }
     arrived = (Rectangle){ 0, 0, 0, 0 };
     isPictureOnly = 0;
+    *barOf(shown->surface.share) = barNumber;
     drawGradient(&shown->surface, 0, 0, shown->width, TOOLBAR_HEIGHT, COLOR_PAPER_RAISED, COLOR_PAPER);
     fill(&shown->surface, 0, TOOLBAR_HEIGHT - 1, shown->width, 1, COLOR_EDGE);
     drawField(&shown->surface, frame, &field, fieldIsActive && shown->isFocused, replacesAll);
     if (shownProgress < 100) fill(&shown->surface, 0, TOOLBAR_HEIGHT - 3, (int)(shown->width * shownProgress / 100), 2, COLOR_PROGRESS);
 }
+
+static void redrawBar(Window *shown) { isPictureOnly = 0; barNumber++; redrawWindow(shown); }
 
 static struct WindowMessage sight;      // the last WindowSight
 
@@ -305,9 +355,11 @@ static void hearPage(const struct X51WebMessage *message) {
         forward->isDisabled = !(message->value & 2);
         redrawMenu(back->menu);
         break;
-    case X51WebPictureReady: if (window->isOpen) takePicture(0); break;
+    case X51WebPictureReady:
+        if (spares[0].memory && (window->awaitsShown || window->isStale)) isPictureReady = 1; else if (window->isOpen) takePicture(0);
+        break;
     case X51WebPictureTaken:
-        if (message->width) {
+        if (message->width && adoptPicture(message)) {
             hasPicture = 1;
             int scale = window->surface.scale, left = message->x / scale, top = message->y / scale;
             int right = (message->x + message->width + scale - 1) / scale, bottom = (message->y + message->height + scale - 1) / scale;
@@ -526,6 +578,7 @@ int main(int count, char **arguments) {
     if (IS_OWN_ENGINE) window->scrolledFinely = scrollFinely; else window->scrolled = scrollPage;
     window->focusChanged = changeFocus;
     window->sightChanged = takeSight;
+    window->shown = takeNext;
     addButton(window, 10, 8, 32, 28, "Back", pressBack)->drawSign = drawBackSign;
     addButton(window, 46, 8, 32, 28, "Forward", pressForward)->drawSign = drawForwardSign;
     addButton(window, 82, 8, 32, 28, "Reload", pressReload)->drawSign = drawReloadSign;

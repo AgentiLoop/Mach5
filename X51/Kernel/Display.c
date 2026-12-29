@@ -3,6 +3,7 @@
 #include "Kernel.h"
 
 static Process *displayOwner;
+static Share *partsShare, *leavingParts;    // what is shown above it, likewise
 static Share *shownShare, *leavingShare;     // leaving: shown until the monitor has begun with the other
 typedef struct { Share *destination, *source; } UsedShares;
 // Of each processor, which draws one at a time. commands: where the board reads them; shares: those of each command, or NULL.
@@ -23,13 +24,17 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
     if (leavingShare) releaseShare(leavingShare);
     shownShare = share;
     leavingShare = NULL;
+    if (partsShare) releaseShare(partsShare);
+    if (leavingParts) releaseShare(leavingParts);
+    partsShare = leavingParts = NULL;
 }
 
 #define FLIP_PATIENCE 40u       // milliseconds: a monitor that is just sent another size takes none
 static void awaitFlip(void) {
-    for (uint32_t tries = 0; leavingShare && pictureIsLeaving() && tries < FLIP_PATIENCE; tries++) sleepOn(&displayOwner, 1, readTimeBase() + ticksFromMilliseconds(1));
+    for (uint32_t tries = 0; (leavingShare || leavingParts) && pictureIsLeaving() && tries < FLIP_PATIENCE; tries++) sleepOn(&displayOwner, 1, readTimeBase() + ticksFromMilliseconds(1));
     if (leavingShare) releaseShare(leavingShare);
-    leavingShare = NULL;
+    if (leavingParts) releaseShare(leavingParts);
+    leavingShare = leavingParts = NULL;
 }
 
 // What is on the glass is not changed while a list is drawn in it, which brings that there too.
@@ -72,24 +77,42 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     case X51DisplayAwaitFlip:
         awaitFlip();
         return pictureCanFlip();
+    case X51DisplayFlipLayers:
     case X51DisplayFlip:
     case X51DisplayShow: {
-        struct X51DisplaySurface surface;
-        status = copyFromUser(&surface, argument, sizeof surface);
+        struct X51DisplayLayers layers = { .count = 0 };
+        status = copyFromUser(&layers, argument, operation == X51DisplayFlipLayers ? sizeof layers : sizeof layers.ground);
         if (status < 0) return status;
+        const struct X51DisplaySurface surface = layers.ground;
         Share *share = findShare(surface.share);
         uint32_t number = 0;
         while (number < sizes.count && (sizes.sizes[number].width != surface.width || sizes.sizes[number].height != surface.height || sizes.sizes[number].scale != surface.scale)) number++;
         if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
             || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
         if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }
-        if (operation == X51DisplayFlip) {
+        DisplayPart parts[X51_DISPLAY_PARTS];
+        Share *above = layers.count ? findShare(layers.share) : NULL;
+        if (layers.count > X51_DISPLAY_PARTS || (layers.count && (!above || above->kind != X51ShareVideo || layers.bytesPerRow > 65536))) return -X51ErrorInvalid;
+        for (uint32_t index = 0; index < layers.count; index++) {
+            uint32_t offset = layers.parts[index].byteOffset, wide = layers.parts[index].width, high = layers.parts[index].height, x = layers.parts[index].x, y = layers.parts[index].y;
+            if (!wide || !high || x >= surface.width || wide > surface.width - x || y >= surface.height || high > surface.height - y || offset & 3 || wide * 4 > layers.bytesPerRow || offset > above->byteCount
+                || (uint64_t)layers.bytesPerRow * (high - 1) + wide * 4 > above->byteCount - offset) return -X51ErrorInvalid;
+            parts[index] = (DisplayPart){ x, y, wide, high, (uint32_t)above->physicalStart + offset, layers.bytesPerRow };
+        }
+        if (operation != X51DisplayShow) {
             if (number != shown || !shownShare || !pictureCanFlip()) return -X51ErrorNotSupported;
             holdShare(share);
+            if (above) holdShare(above);
             awaitFlip();
-            flipPicture(share->physicalStart + surface.byteOffset, surface.bytesPerRow);
+            if (!flipPicture(share->physicalStart + surface.byteOffset, surface.bytesPerRow, parts, layers.count)) {
+                releaseShare(share);
+                if (above) releaseShare(above);
+                return -X51ErrorNotSupported;
+            }
             leavingShare = shownShare;
             shownShare = share;
+            leavingParts = partsShare;
+            partsShare = above;
             return 0;
         }
         showShare(share, surface.byteOffset, surface.bytesPerRow, number);

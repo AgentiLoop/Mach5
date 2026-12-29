@@ -65,7 +65,8 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber); 
 void hidePicture(void);
 int pictureIsStretched(void);       // to a glass of another size
 int pictureCanFlip(void);           // whether the monitor can be sent another picture of that size in place of it, without a copy
-void flipPicture(uintptr_t address, uint32_t bytesPerRow);      // from the next frame on
+typedef struct { uint32_t x, y, width, height, address, bytesPerRow; } DisplayPart;     // in pixels
+int flipPicture(uintptr_t address, uint32_t bytesPerRow, const DisplayPart *parts, uint32_t partCount);     // from the next frame on, with these above it. 0: they are too many for it
 int pictureIsLeaving(void);         // the one before is still on the monitor
 void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
