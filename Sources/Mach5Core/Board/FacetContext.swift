@@ -77,12 +77,23 @@ final class FacetContext {
             memory.storeBytes(of: isSeen ? 1 : 0, toByteOffset: one.place, as: UInt32.self)
         }
         gpu = nil
+        if hasWritten && (!isLater || !takes.isEmpty) && !finishVideo() { failed += 1 }
         takes = []; asked = []
         return (failed, draws, hasWritten || hasAnswered)
     }
 
-    /// Until all that was to come later is there. Whether it went well.
-    @discardableResult func finish() -> Bool { defer { late = nil }; return late?.wait() ?? true }
+    /// Until all deferred results and video conversions are done. Whether they went well.
+    @discardableResult func finish() -> Bool {
+        let good = late?.wait() ?? true
+        late = nil
+        return finishVideo() && good
+    }
+
+    private func finishVideo() -> Bool {
+        for conversion in videoWork { if !conversion.wait() { videoFailed = true } }
+        videoWork.removeAll()
+        return !videoFailed
+    }
 
     /// Where the GPU puts a result: straight into the guest's memory, which is the GPU's as well.
     private func result(_ place: UInt32, _ count: Int) -> (buffer: MTLBuffer, offset: Int)? {
@@ -312,6 +323,8 @@ final class FacetContext {
 
     enum VideoMatrix { case bt601, bt709 }
     private var videoPipeline: MTLComputePipelineState?
+    private var videoWork: [GPUWork] = []
+    private var videoFailed = false
     private static let videoSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -333,11 +346,17 @@ final class FacetContext {
 
     /// Between command batches, on Facet's queue. SDR video-range NV12 only; the caller resolves the matrix.
     /// Conversion stays on the GPU; normal Facet commands can then scale and composite the named texture.
+    /// True means submitted, not completed. Finish drains conversions; a GPU failure requires a new context.
     func importVideo(_ frame: VideoFrameTextures, name: UInt32, matrix: VideoMatrix) -> Bool {
         let width = frame.luma.width, height = frame.luma.height
         guard name != 0, gpu == nil, pass == nil, (1...8192).contains(width), (1...8192).contains(height),
               frame.luma.device.registryID == renderer.device.registryID,
               frame.chroma.device.registryID == renderer.device.registryID else { return false }
+        while let first = videoWork.first, first.isOver || videoWork.count >= 8 {
+            if !first.wait() { videoFailed = true }
+            videoWork.removeFirst()
+        }
+        guard !videoFailed else { return false }
         if videoPipeline == nil, let function = renderer.function(Self.videoSource) { videoPipeline = renderer.board.pipelines.compute(function) }
         guard let pipeline = videoPipeline else { return false }
         let description = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
@@ -358,6 +377,7 @@ final class FacetContext {
         renderer.room.wait()
         let room = renderer.room
         conversion.commit { _ in room.signal() }
+        videoWork.append(conversion)
         clears = clears.filter { $0.key.name != name }
         textures[name] = Texture(texture: texture, format: FacetBytes.rawValue, shape: 0, slices: 1, samples: 1)
         return true
