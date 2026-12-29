@@ -74,7 +74,6 @@ static void tile(uint32_t top, uint32_t bottom) {
     box(2, 3, 60, 60, 16, paint(0x000000, 0.45), paint(0x000000, 0.6));
     box(2, 1, 60, 60, 16, paint(0xFFFFFF, 0.55), paint(0x000000, 0.5));
     box(3, 2, 58, 58, 15, paint(top, 1), paint(bottom, 1));
-    box(6, 4, 52, 24, 12, paint(0xFFFFFF, 0.22), paint(0xFFFFFF, 0.0));
 }
 
 static void drawTerminal(void) {
