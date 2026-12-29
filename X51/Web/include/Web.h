@@ -237,6 +237,15 @@ typedef struct Document {
 const char *nameIn(Document *document, const char *text, size_t length);
 // `charset` is what the server said, or NULL. The bytes are not needed afterwards.
 Document *readDocument(const char *bytes, size_t length, const char *charset);
+// The same as it comes: the document is there from the start and grows, always to the end of a tag, so in the end it is as if it had come
+// at once. If it has styles by then, what is new is noted for updateStyles.
+typedef struct PageReader PageReader;
+PageReader *startReading(const char *charset);      // NULL: there is no memory
+int readOn(PageReader *reader, const char *bytes, size_t length, int isEnd);     // whether there is anything new
+Document *pageOf(const PageReader *reader);
+int hasBegun(const PageReader *reader);             // there is something in it to be seen
+Node *nextFound(PageReader *reader);                // <script> and <link>, each once; NULL: no more yet
+void endReading(PageReader *reader);                // the document stays
 Document *readDrawingFile(const char *bytes, size_t length);    // SVG; it has no styles yet
 Document *readPlainText(const char *bytes, size_t length, const char *title);   // as it is
 void freeDocument(Document *document);
@@ -334,6 +343,7 @@ typedef struct Control {
 
 void addControl(Document *document, Node *node, Node *form);    // if the element is one
 void finishControls(Document *document);
+Control *finishNewControls(Document *document, const Node *current);   // while a page comes. The option that `current` is in, whose text may go on: without its label it is done again
 void renewControls(Document *document);                         // their list, after elements came and went
 Control *controlOf(Document *document, Node *node);             // also of an element that is not in the page; NULL: it is none
 void setControlValue(Control *control, const char *text);
@@ -863,6 +873,7 @@ typedef struct {
     void (*playSound)(const void *samples, size_t byteCount);      // goes on where the last ones end; as /dev/sound wants them. NULL: there is none
     void (*keep)(uint64_t name, const void *bytes, size_t length);  // on this computer, for the next time,
     char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is
+    ScriptFile *files;                                  // that were asked for while the page was coming, in the document's memory
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
@@ -870,6 +881,7 @@ typedef struct { double x, y; int button, clicks, modifiers; const char *key, *c
 
 typedef struct Scripts Scripts;
 int hasScripts(Document *document);                     // whether there is anything to run
+int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity);      // whether this <script> or <link> will want a file, and which
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host);     // NULL: there is no memory for them
 void endScripts(Scripts *scripts);
 int runScripts(Scripts *scripts);                       // a part of what there is to do; milliseconds until there is more, or -1

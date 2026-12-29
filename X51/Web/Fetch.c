@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,7 +212,7 @@ int sendWish(int pipe, const Wish *wish, int isAgain) {
 typedef struct { const char *address, *from; int isAgain, isGuess, isPart, isPicture; const Request *request; const Submission *form; } Order;
 
 static struct {
-    int isAnswered, isFile, isPicture, takesCookies;
+    int isAnswered, isFile, isPicture, isPage, takesCookies;
     Buffer picture, cookies, headers;
     Answer answer;
     char movedTo[ADDRESS_LIMIT];
@@ -366,8 +367,7 @@ static void leaveHeaderOut(Buffer *headers, const char *name) { // each is a lin
     }
 }
 
-static int takeBody(void *context, const char *bytes, size_t count) {
-    if (packed.kind) { addToBuffer(&packed.bytes, bytes, count); return packed.bytes.length > LARGEST_UNPACKED; }
+static int takePlain(const char *bytes, size_t count) {
     keepBody(bytes, count);
     if (isMove(fetching.answer.status)) return 0;       // what is written there is of no use, but behind it the connection goes on
     if (fetching.isPicture) {
@@ -383,6 +383,14 @@ static int takeBody(void *context, const char *bytes, size_t count) {
     return 0;
 }
 
+static int unpackOnTheWay(const char *bytes, size_t count);
+static int takeBody(void *context, const char *bytes, size_t count) {
+    if (!packed.kind) return takePlain(bytes, count);
+    if (fetching.isPage && fetching.answer.status == 200 && unpackOnTheWay(bytes, count)) return 0;
+    addToBuffer(&packed.bytes, bytes, count);
+    return packed.bytes.length > LARGEST_UNPACKED;
+}
+
 typedef struct { const uint8_t *at, *end; uint32_t sum; size_t length; } Unpacking;
 static long givePacked(void *context, uint8_t *bytes, size_t capacity) {
     Unpacking *unpacking = context;
@@ -396,9 +404,10 @@ static int takeUnpacked(void *context, const uint8_t *bytes, size_t count) {
     Unpacking *unpacking = context;
     unpacking->sum = archiveChecksum(unpacking->sum, bytes, count);
     unpacking->length += count;
-    return unpacking->length > LARGEST_UNPACKED || takeBody(NULL, (const char *)bytes, count) ? ArchiveWasStopped : ArchiveIsFine;
+    return unpacking->length > LARGEST_UNPACKED || takePlain((const char *)bytes, count) ? ArchiveWasStopped : ArchiveIsFine;
 }
 
+static uint32_t numberAt(const uint8_t *place) { return (uint32_t)place[0] | (uint32_t)place[1] << 8 | (uint32_t)place[2] << 16 | (uint32_t)place[3] << 24; }
 static int unpackGzip(const uint8_t *bytes, size_t length) { // RFC 1952
     const uint8_t *at = bytes + 10, *end = bytes + length;
     if (length < 18 || bytes[0] != 31 || bytes[1] != 139 || bytes[2] != 8 || bytes[3] & 0xE0) return 0;
@@ -409,9 +418,92 @@ static int unpackGzip(const uint8_t *bytes, size_t length) { // RFC 1952
     Unpacking unpacking = { at, end - 8, 0, 0 };
     int problem = inflateBytes(givePacked, &unpacking, takeUnpacked, &unpacking);
     const uint8_t *last = end - 8;
-    #define NUMBER(place) ((uint32_t)(place)[0] | (uint32_t)(place)[1] << 8 | (uint32_t)(place)[2] << 16 | (uint32_t)(place)[3] << 24)
-    return problem == ArchiveWasStopped || (problem == ArchiveIsFine && NUMBER(last) == unpacking.sum && NUMBER(last + 4) == (uint32_t)unpacking.length);
-    #undef NUMBER
+    return problem == ArchiveWasStopped || (problem == ArchiveIsFine && numberAt(last) == unpacking.sum && numberAt(last + 4) == (uint32_t)unpacking.length);
+}
+
+static void forgetPackedLength(void) { // which was that of what came
+    leaveHeaderOut(&keeping.headers, "content-length");
+    leaveHeaderOut(&fetching.headers, "content-length");
+    keeping.length = -1;
+}
+
+// A page is shown while it comes, so it is unpacked then, too: by a thread that waits for what the connection brings.
+static struct {
+    pthread_t thread;
+    pthread_mutex_t mutex;
+    pthread_cond_t hasMore;
+    Buffer bytes;                       // that have come, up to `taken` already gone
+    size_t taken;
+    int isRunning, hasEnded, isGood;
+    uint8_t last[8];                    // a gzip ends in them
+    size_t count;                       // of all that were taken
+} way = { .mutex = PTHREAD_MUTEX_INITIALIZER, .hasMore = PTHREAD_COND_INITIALIZER };
+
+static long takeFromWay(void *context, uint8_t *bytes, size_t capacity) {
+    pthread_mutex_lock(&way.mutex);
+    while (way.taken == way.bytes.length && !way.hasEnded) pthread_cond_wait(&way.hasMore, &way.mutex);
+    size_t count = way.bytes.length - way.taken;
+    if (count > capacity) count = capacity;
+    if (count) memcpy(bytes, way.bytes.bytes + way.taken, count);
+    way.taken += count;
+    if (way.taken == way.bytes.length) way.taken = way.bytes.length = 0;
+    pthread_mutex_unlock(&way.mutex);
+    if (count >= 8) memcpy(way.last, bytes + count - 8, 8);
+    else { memmove(way.last, way.last + count, 8 - count); memcpy(way.last + 8 - count, bytes, count); }
+    way.count += count;
+    return (long)count;
+}
+static int byteFromWay(void) { uint8_t byte; return takeFromWay(NULL, &byte, 1) == 1 ? byte : -1; }
+
+static int passGzipOn(void) { // RFC 1952
+    int head[10];
+    for (int index = 0; index < 10; index++) if ((head[index] = byteFromWay()) < 0) return 0;
+    if (head[0] != 31 || head[1] != 139 || head[2] != 8 || head[3] & 0xE0) return 0;
+    if (head[3] & 4) { int low = byteFromWay(), high = byteFromWay(); if (high < 0) return 0; for (int more = low | high << 8; more; more--) if (byteFromWay() < 0) return 0; }
+    for (int text = 8; text <= 16; text *= 2) if (head[3] & text) for (int byte = 1; byte;) if ((byte = byteFromWay()) < 0) return 0;     // a name, and a remark
+    if (head[3] & 2) { byteFromWay(); byteFromWay(); }
+    size_t before = way.count;
+    Unpacking unpacking = { NULL, NULL, 0, 0 };
+    uint8_t rest[256];
+    int problem = inflateAsItComes(takeFromWay, NULL, takeUnpacked, &unpacking);
+    if (problem == ArchiveWasStopped) return 1;
+    while (takeFromWay(NULL, rest, sizeof rest) > 0) {}
+    const uint8_t *last = way.last;
+    return problem == ArchiveIsFine && way.count - before >= 8 && numberAt(last) == unpacking.sum && numberAt(last + 4) == (uint32_t)unpacking.length;
+}
+
+static int givePlain(void *context, const uint8_t *bytes, size_t count) { return takePlain((const char *)bytes, count); }
+static void *unpackWay(void *nothing) {
+    way.isGood = packed.kind == PackedByGzip ? passGzipOn() : passBrotliOn(takeFromWay, givePlain, NULL, LARGEST_UNPACKED);
+    return NULL;
+}
+
+static int unpackOnTheWay(const char *bytes, size_t count) { // 0: that is not possible
+    if (!way.isRunning) {
+        if (packed.bytes.length || (packed.kind != PackedByGzip && packed.kind != PackedByBrotli)) return 0;
+        freeBuffer(&way.bytes);
+        way.taken = way.count = 0;
+        way.hasEnded = way.isGood = 0;
+        forgetPackedLength();
+        if (pthread_create(&way.thread, NULL, unpackWay, NULL) != 0) return 0;
+        way.isRunning = 1;
+    }
+    pthread_mutex_lock(&way.mutex);
+    addToBuffer(&way.bytes, bytes, count);
+    pthread_cond_signal(&way.hasMore);
+    pthread_mutex_unlock(&way.mutex);
+    return 1;
+}
+
+static int endWay(void) { // 0: it was damaged
+    pthread_mutex_lock(&way.mutex);
+    way.hasEnded = 1;
+    pthread_cond_signal(&way.hasMore);
+    pthread_mutex_unlock(&way.mutex);
+    pthread_join(way.thread, NULL);
+    way.isRunning = 0;
+    packed.kind = PackedNot;
+    return way.isGood;
 }
 
 // After all has come. 0: it is damaged, or packed in a way nobody has asked for.
@@ -420,15 +512,13 @@ static int unpackBody(void) {
     packed.kind = PackedNot;
     if (packed.bytes.length) { // an answer that has none may say so, too
         const uint8_t *bytes = (const uint8_t *)packed.bytes.bytes;
-        leaveHeaderOut(&keeping.headers, "content-length");     // which was that of what came
-        leaveHeaderOut(&fetching.headers, "content-length");
-        keeping.length = -1;
+        forgetPackedLength();
         if (kind == PackedByGzip) isGood = unpackGzip(bytes, packed.bytes.length);
         else if (kind == PackedByBrotli) {
             size_t length;
             uint8_t *unpacked = unpackAllBrotli(bytes, packed.bytes.length, LARGEST_UNPACKED, &length);
             isGood = unpacked != NULL;
-            for (size_t done = 0, part; isGood && done < length; done += part) { part = length - done < 65536 ? length - done : 65536; if (takeBody(NULL, (const char *)unpacked + done, part)) break; }
+            for (size_t done = 0, part; isGood && done < length; done += part) { part = length - done < 65536 ? length - done : 65536; if (takePlain((const char *)unpacked + done, part)) break; }
             free(unpacked);
         } else isGood = 0;
     }
@@ -712,7 +802,8 @@ static void fetchAll(const Order *wish) {
         strcpy(fetching.answer.address, here);
         packed.kind = PackedNot;
         status = x51RequestHttp(&asked);
-        if (packed.kind && !(status >= 0 && status != 304 ? unpackBody() : (packed.kind = PackedNot, freeBuffer(&packed.bytes), 1))) { status = -X51ErrorDamaged; keeping.isRight = 0; }
+        if (way.isRunning) { if (!endWay() && status >= 0) { status = -X51ErrorDamaged; keeping.isRight = 0; } }
+        else if (packed.kind && !(status >= 0 && status != 304 ? unpackBody() : (packed.kind = PackedNot, freeBuffer(&packed.bytes), 1))) { status = -X51ErrorDamaged; keeping.isRight = 0; }
         endKeeping(status);
         if (status == 304 && keeping.name && keeping.isChecked) {
             keeping.answer = known;
@@ -779,6 +870,7 @@ static void serveWish(void) {
     memset(&request, 0, sizeof request);
     memset(&form, 0, sizeof form);
     fetching.isPicture = head.isPicture;
+    fetching.isPage = !head.isPart && !head.isPicture && !head.isScript;
     if (head.isScript) request = (Request){ .method = texts[TextMethod], .address = texts[TextAddress], .headers = texts[TextHeaders], .body = body, .hasBody = head.hasBody, .isOpen = head.isOpen, .isSimple = head.isSimple, .sendsCookies = head.sendsCookies };
     if (head.isPosted) { strlcpy(form.kind, texts[TextKind], sizeof form.kind); form.body = body; }
     readCookies();

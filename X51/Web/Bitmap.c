@@ -77,9 +77,10 @@ void endBitmap(Bitmap *bitmap) {
 
 // MARK: - Bits and codes
 
+int (*moreBits)(BitReader *reader);
 static void fillBits(BitReader *reader) {
     while (reader->count <= 24) {
-        if (reader->at < reader->end) reader->bits |= (uint32_t)*reader->at++ << reader->count; else reader->missing++;
+        if (reader->at < reader->end || (moreBits && !reader->missing && moreBits(reader))) reader->bits |= (uint32_t)*reader->at++ << reader->count; else reader->missing++;
         reader->count += 8;
     }
 }

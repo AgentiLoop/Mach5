@@ -1870,6 +1870,86 @@ final class WebEngineTests: DesktopTestCase {
         }
     }
 
+    /// A page is read while it comes, however it is packed: what is in its head is asked for at once, its first words are shown, and its
+    /// scripts run when all of it is there. A broken end leaves what there was.
+    func testAPageIsReadWhileItComes() throws {
+        let start = "<!doctype html><title>Begun</title><link rel=stylesheet href=/a.css><script src=/b.js></script><body><h1>First</h1><a href=#end>x</a><select id=s><option>one"
+        let rest = "<option selected>two</select><p id=end>Last</p><title>No title</title><script>document.title = 'All ' + document.querySelectorAll('p').length + document.getElementById('s').value + window.early;</script>"
+        // The same in two pieces, each flushed: gzip and Brotli by zlib and brotli.
+        let gzip = [try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAAEySMQQ4CIQxFr4JxP4370oUL78FAFbTChNZkuL0k7P57yft4SS3aONhl+wqhFROmO79+FWEBSqkf11m82hDWzGwud356CFtUJdTYy2FOe/Swb+9pYCnCvaVBmG/0KF0NYS4Mq75yTXQihHnAwtFcSX627bDSKrXKfwAAAP//")), try XCTUnwrap(Data(base64Encoded: "gzIVINKpKXYl5flAo8E8O5sCkHqQGT6JIJMLYI73y1cAM+Duh7oF6NHS3NS8Ej2wsIKtgrpjTo6CuoK2AlymsDS1qDIYbH5+EVBWQ71AXVMvJzUvvSQDWV16aolrTiqI6VTpmaKhXgxUVZaYU5oKVFSemZeSX66XmliUU2kNDwgAUrPYjmgBAAA="))]
+        let brotli = [try XCTUnwrap(Data(base64Encoded: "C04AABwHdsPXL+22vbAJ6cly8afOfEZ40y9zIy5T6A1PJ0caEP+VQBhga97SyII6WUiSaf+3CbAlVu407xDzTmQ0HjgakDyfnOw+6tcDV6USMHPbiMSuQ+Ayubm8bpNsI5U0mWUA")), try XCTUnwrap(Data(base64Encoded: "oQwAQNRtqa7t8lBFsIvFkOyHHRXUzYWcdYwFQdAq3fZQf/r11ER8DodAWO3YMZJA3va+xuiaOV6nx66eOcBMwZCyH2HPZ9jNHgHC4cXOxJLSiTjGZLkBXw558UbieI0JATbg/bsC"))]
+        let lock = NSLock(), goOn = DispatchSemaphore(value: 0)
+        var asked: [String] = []
+        let server = try WebServer { path, _, send in
+            lock.withLock { asked.append(path) }
+            func pieces(_ packing: String, _ all: [Data]) {
+                send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\(packing)Connection: close\r\n\r\n".utf8) + all[0])
+                _ = goOn.wait(timeout: .now() + 20)
+                if all.count > 1 { send(all[1]) }
+            }
+            func file(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
+            switch path {
+            case "/plain": pieces("", [Data(start.utf8), Data(rest.utf8)])
+            case "/gzip": pieces("Content-Encoding: gzip\r\n", gzip)
+            case "/brotli": pieces("Content-Encoding: br\r\n", brotli)
+            case "/cut": pieces("Content-Encoding: gzip\r\n", [gzip[0]])
+            case "/a.css": file("text/css", "body{background:#204060}")
+            case "/b.js": file("text/javascript", "window.early = document.querySelectorAll('p').length;")
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        for path in ["/plain", "/gzip", "/brotli", "/cut"] {
+            let computer = try browsingComputer()
+            lock.withLock { asked = [] }
+            try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)\(path) &\n")
+            let window = try waitForWindow("Begun", computer)
+            for _ in 0..<40 { try step(computer) }
+            XCTAssertEqual(color(window, x: 300, y: 200, computer), [0x20, 0x40, 0x60], "\(path): nothing is shown before all is here")
+            XCTAssertEqual(lock.withLock { Set(asked) }, [path, "/a.css", "/b.js"])
+            goOn.signal()
+            if path == "/cut" {
+                for _ in 0..<60 { try step(computer) }
+                XCTAssertEqual(color(window, x: 300, y: 200, computer), [0x20, 0x40, 0x60])
+            } else { _ = try waitForWindow("All 1two1", computer) }
+            computer.discardProcessor()
+        }
+        XCTAssertEqual(lock.withLock { asked.filter { $0 == "/b.js" }.count }, 1, "it was asked for once more")
+    }
+
+    /// A page can be left while it is only half there: by a link in it, back, and by its scripts once it is stopped.
+    func testAPageThatIsHalfThereIsLeft() throws {
+        let isOver = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<8 { isOver.signal() } }
+        let server = try WebServer { [self] path, _, send in
+            switch path {
+            case "/half", "/half?2":
+                send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 90000\r\nConnection: close\r\n\r\n<!doctype html><meta charset=utf-8><title>Half</title><script>document.title = 'Stopped ' + document.links.length;</script><script src=/late.js></script><body style='margin:0;background:#204060'><a href=/next style='display:block;height:200px;background:#ff8000'>x</a><p>".utf8))
+                _ = isOver.wait(timeout: .now() + 60)
+            case "/late.js": _ = isOver.wait(timeout: .now() + 60)
+            default: send(page("<title>Next</title><body style='margin:0;background:#fff'><script>document.title = 'Next ran'</script>"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/half &\n")
+        let window = try waitForWindow("Half", computer)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 300, y: 100, computer), [0xFF, 0x80, 0])
+        try click((window.x + 300, window.y + 32 + 44 + 100), computer)
+        _ = try waitForWindow("Next ran", computer)
+        try press(0x2F, command: true, computer)        // back: it comes anew, and is half there again
+        _ = try waitForWindow("Half", computer)
+        for _ in 0..<40 { try step(computer) }
+        try press(0x30, command: true, computer)
+        _ = try waitForWindow("Next ran", computer)
+        // Stopped, it stays as it is, and what is there of its scripts runs.
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/half?2\n")
+        _ = try waitForWindow("Half", computer)
+        try press(0x37, command: true, computer)
+        _ = try waitForWindow("Stopped 1", computer)
+        XCTAssertEqual(color(window, x: 200, y: 100, computer), [0xFF, 0x80, 0])
+    }
+
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
     func testAnswersAreKeptAsLongAsServersAllow() throws {
         var asked: [String] = []

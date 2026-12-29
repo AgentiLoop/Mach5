@@ -27,6 +27,7 @@ typedef int (*ByteSink)(void *context, const uint8_t *bytes, size_t byteCount);
 // `effort`: 0 only wraps the bytes up, 1 is quick, 9 is thorough.
 int deflateBytes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext, int effort);
 int inflateBytes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext);
+int inflateAsItComes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext);     // the sink gets what is ready whenever the source is asked for more
 uint32_t archiveChecksum(uint32_t before, const uint8_t *bytes, size_t byteCount);   // CRC-32; `before`: 0 to begin
 
 // MARK: Archives (Zip.c)
