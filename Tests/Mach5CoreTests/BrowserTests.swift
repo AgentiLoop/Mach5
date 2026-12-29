@@ -663,6 +663,12 @@ final class BrowserTests: DesktopTestCase {
         wheel.location = CGPoint(x: middle.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - middle.y)
         pane.scroll(try XCTUnwrap(NSEvent(cgEvent: wheel)))
         try wait("nothing scrolled", computer) { try self.windows(computer).contains { $0.title.hasPrefix("Scrolled") && $0.title != "Scrolled 0" } }
+        let scrolled = try XCTUnwrap(Int(try browser(computer).title.split(separator: " ").last ?? ""))
+        try use((shown.x + 60, shown.y + toolbar + 285 - scrolled), computer)
+        try waitFor("Other page")
+        try press(0x2F, command: true, computer)
+        try wait("the link has no way back", computer) { try self.browser(computer).title != "Other page" }
+
 
         // While the window is moved X51 shows the page; then it is where the window went.
         computer.input.movePointer(x: shown.handle.x, y: shown.handle.y)
