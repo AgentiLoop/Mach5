@@ -1,0 +1,52 @@
+// The Dreamcast around its processor: memory, Holly's interrupts, timers, DMA, controllers, and what the graphics chip is told.
+// Not here yet: sound (its memory and registers only keep what is written), the disc, and the start from Sega's own ROM.
+#ifndef DREAMCAST_H
+#define DREAMCAST_H
+
+#include <stddef.h>
+#include "Sh4.h"
+
+#define DC_RAM (16u << 20)
+#define DC_VIDEO (8u << 20)
+#define DC_SOUND (2u << 20)
+#define DC_LIST (4u << 20)              // bytes that the tile accelerator is told for one picture, at most
+#define DC_CLOCK 200000000u             // steps a second
+
+enum { DcC = 1, DcB = 2, DcA = 4, DcStart = 8, DcUp = 16, DcDown = 32, DcLeft = 64, DcRight = 128, DcZ = 256, DcY = 512, DcX = 1024, DcD = 2048 };
+typedef struct { int isThere; uint32_t buttons; uint8_t left, right, x, y; } DcPad;     // left, right: triggers, 0 to 255; x, y: 128 is the middle
+
+enum { DcRenderVideo, DcRenderIsp, DcRenderDone, DcBlankIn, DcBlankOut, DcLineBlank, DcYuvDone, DcOpaque, DcOpaqueVolume, DcTranslucent, DcTranslucentVolume, DcVideoDma, DcPadDma,
+       DcPadsLate, DcDiscDma, DcSoundDma, DcChannelTwo = 19, DcSortDma, DcPunchThrough, DC_EVENTS };       // Holly's, by their bits
+
+typedef struct Dreamcast {
+    Sh4 cpu;
+    uint8_t *ram, *video, *sound;       // video: as the bus of 64 bits has it
+    uint32_t system[0x1000 / 4 * 2];    // 0x005F6000 to 0x005F7FFF
+    uint32_t graphics[0x2000 / 4];      // 0x005F8000 to 0x005F9FFF
+    uint32_t soundRegisters[0x10000 / 4];
+    uint32_t happened, happenedOutside, failed;     // ISTNRM, ISTEXT, ISTERR
+    uint64_t due[DC_EVENTS];            // when it will have happened, or 0
+    struct { uint32_t constant, count, control; uint64_t rest; } timers[3];
+    uint32_t timersOn;
+    uint64_t timersAt;                  // the step they have been brought to
+    uint16_t priorities[4];             // ICR, IPRA, IPRB, IPRC
+    struct { uint32_t from, to, count, control; } channels[4];
+    uint32_t channelControl;
+    uint64_t lineAt;                    // when the line began that is shown
+    uint32_t line, fields;
+    DcPad pads[4];
+    uint8_t *list;                      // what the tile accelerator was told, 32 bytes each
+    uint32_t listBytes, listKind, corner;       // listKind: + 1, 0 none; corner: how many bytes the next corner has
+    int isHalf;                         // the second half of 64 bytes comes next
+    void (*draw)(struct Dreamcast *machine, void *context);     // a picture is to be made of `list`
+    void *context;
+    uint32_t unknownCount, unknownAddress;      // registers that nobody here knows
+} Dreamcast;
+
+Dreamcast *dcOpen(void);                // NULL: there is no memory
+void dcClose(Dreamcast *machine);
+int dcStart(Dreamcast *machine, const void *program, size_t byteCount);     // as Sega's ROM leaves it to a program at 0x8C010000. 0: it is too large
+void dcRunField(Dreamcast *machine);    // until the next picture of the monitor begins
+uint32_t dcVideoPlace(uint32_t address);        // where a byte of the bus of 32 bits is in `video`
+
+#endif
