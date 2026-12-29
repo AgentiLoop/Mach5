@@ -149,7 +149,7 @@ static int gamesWithin(int row, const char **paths, int *shown) {
         if (around < 0 || !isPlayable(number)) continue;
         if (paths) paths[count] = cartridges[number].path;
         count++;
-        *shown += isInGameChanger("VCS", cartridges[number].path);
+        *shown += isInGameChanger("VCS", cartridges[number].path, 1);
     }
     return count;
 }
@@ -463,7 +463,7 @@ static void drawList(Window *shown) {
         if (row < 0) break;
         Cartridge *one = &cartridges[row];
         int top = MARGIN + (position - topRow) * ROW_HEIGHT, x = MARGIN + one->depth * 16;
-        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : isPlayable(row) && !isInGameChanger("VCS", one->path) ? COLOR_INK_QUIET : COLOR_INK;
+        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : isPlayable(row) && !isInGameChanger("VCS", one->path, 1) ? COLOR_INK_QUIET : COLOR_INK;
         if (row == chosenRow) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
         if (one->isFolder) {
             double middle = top + ROW_HEIGHT / 2.0;
@@ -625,7 +625,7 @@ int main(int count, char **arguments) {
             Cartridge *one = &cartridges[row];
             if (!isPlayable(row) || strpbrk(one->path, "\t\r\n") || strpbrk(one->title, "\t\r\n")) continue;
             if (!isForLauncher) printf("%s\t%s\n", one->path, one->title);
-            else if (isInGameChanger("VCS", one->path)) printf("%s\t%s\tAtari\n", one->path, one->title);
+            else if (isInGameChanger("VCS", one->path, 1)) printf("%s\t%s\tAtari\n", one->path, one->title);
         }
         return 0;
     }

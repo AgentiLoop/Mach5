@@ -294,8 +294,10 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         let plain = try output(of: "/Apps/Arcade --list-games", computer).split(separator: "\n").filter { $0.contains("\t") }
         let detailed = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").filter { $0.contains("\t") }
-        XCTAssertEqual(detailed.map { $0.split(separator: "\t").count }, Array(repeating: 3, count: plain.count))
-        XCTAssertEqual(detailed.map { $0.split(separator: "\t").prefix(2).joined(separator: "\t") }, plain.map(String.init))
+        XCTAssertEqual(detailed.map { $0.split(separator: "\t").count }, Array(repeating: 3, count: detailed.count))
+        let shown = Set(detailed.map { $0.split(separator: "\t").prefix(2).joined(separator: "\t") })
+        XCTAssertEqual(shown.count, detailed.count)
+        XCTAssertTrue(shown.isSubset(of: plain.map(String.init)), "copies are only in the plain list")
         _ = try output(of: "cp /Temporary/Arcade /Apps/Arcade; chmod 755 /Apps/Arcade", computer)
         let listed = try output(of: "/Apps/Arcade --list-launcher-games", computer)
         XCTAssertTrue(listed.contains("Pac-Man (SegaSA / Sonic)"), listed)
@@ -417,6 +419,37 @@ final class GameChangerTests: DesktopTestCase {
         XCTAssertTrue(try playAndLeave("ten").contains("game=/Home/VCS/10.bin\n"), "another game was chosen")
         XCTAssertTrue(try playAndLeave("ten").contains("game=/Home/VCS/10.bin\n"))
         try press(0x14, computer)
+    }
+
+    /// What is in brackets is left out where the name is the only one without it, and what is still too long ends after a
+    /// whole word: the cards look as if the short names had been given.
+    func testLongNamesAreShortened() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("long-names-\(UUID().uuidString)"), temporary = fixture.appendingPathComponent("Temporary")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
+        for (file, names) in [("long", ["Komemokos (hack of 'Pac-Man (Cirsa, Spanish bootleg)')", "Pac-Man (Midway, speedup hack)", "Pac-Man (Hearts)"]),
+                              ("short", ["Komemokos", "Pac-Man (Midway...", "Pac-Man (Hearts)"]), ("other", ["Komemokos", "Pac-Man (Midway)", "Pac-Man (Hearts)"])] {
+            try Data(names.enumerated().map { "/\($0.offset)\t\($0.element)\tAtari\n" }.joined().utf8).write(to: temporary.appendingPathComponent(file))
+        }
+        try Data("#!/System/Programs/sh\ncat /Temporary/games\n".utf8).write(to: temporary.appendingPathComponent("VCS"))
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: fixture.appendingPathComponent("X51.img")))
+        try volume.importFolder(temporary, into: volume.node(at: "Temporary"))
+        try volume.commit()
+        let computer = try startedComputer(build: fixture)
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "cp /Temporary/VCS /Apps/VCS; chmod 755 /Apps/VCS", computer)
+        func cards(_ file: String) throws -> [UInt8] {
+            _ = try output(of: "cp /Temporary/\(file) /Temporary/games; /Apps/GameChanger --widescreen & true", computer)
+            try computer.run(Mach5Computer.coreFrequency * 5)
+            try press(0x19, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            defer { try? press(0x14, computer) }
+            return part(picture(computer), x: 0, y: 250, width: 1280, height: 300)
+        }
+        let long = try cards("long")
+        XCTAssertTrue(long == (try cards("short")))
+        XCTAssertFalse(long == (try cards("other")))
     }
 
     func testHighlightNeverDarkensTheBackdrop() throws {

@@ -149,6 +149,22 @@ static void hideEmpty(void) {
     }
     for (int number = 0; number < COUNT(gridItems); number++) if (entryOfItem(number)) gridItems[gridCount++] = number;
 }
+// How long a name is without what it says in brackets.
+static size_t plainLength(const char *name) { const char *bracket = strstr(name, " ("); return bracket ? (size_t)(bracket - name) : strlen(name); }
+// Which set or whose copy a game is only matters where others in the section have the same name.
+static void shortenNames(void) {
+    for (int section = 0; section < COUNT(gameSections); section++) for (int index = 0; index < gameSections[section].count; index++) {
+        const GameEntry *entry = &gameSections[section].items[index];
+        if (entry->label >= 0 || !entry->game) continue;
+        size_t length = plainLength(entry->item.name);
+        int isAlone = 1;
+        for (int other = 0; other < gameSections[section].count; other++) {
+            const char *name = gameSections[section].items[other].item.name;
+            if (other != index && plainLength(name) == length && !strncasecmp(name, entry->item.name, length)) isAlone = 0;
+        }
+        if (isAlone) ((char *)entry->item.name)[length] = 0;
+    }
+}
 static void makeCatalog(void) {
     hasPuckman = gridCount = 0;
     for (int section = 0; section < COUNT(gameSections); section++) {
@@ -172,6 +188,7 @@ static void makeCatalog(void) {
     gameSections[5].name = "Atari"; gameSections[5].parent = 2;
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
     for (int number = 0; number < COUNT(programs); number++) addGames(number);
+    shortenNames();
     hideEmpty();
 }
 static int pages(void) { return (gameSections[section].count + 3) / 4; }
@@ -335,6 +352,21 @@ static double stringWidth(const char *text, double size) {
     for (; *text; text++) { char key[24]; snprintf(key, sizeof key, "glyph%d", (unsigned char)*text); Surface *glyph = picture(key); if (glyph) width += (glyph->width - 2) * size / 56; }
     return width;
 }
+// As many whole words as there is room for, with three dots if that is not all; one long word is cut.
+static void fitName(const char *name, double size, double available, char shown[128]) {
+    strlcpy(shown, name, 128);
+    if (stringWidth(shown, size) <= available) return;
+    size_t length = 0;
+    double width = stringWidth("...", size);
+    for (; shown[length] && length < 124; length++) {
+        char letter[2] = { shown[length], 0 };
+        width += stringWidth(letter, size);
+        if (width > available) break;
+    }
+    if (shown[length] != ' ') for (size_t end = length; end; end--) if (shown[end] == ' ') { length = end; break; }
+    while (length && strchr(" (,-'/", shown[length - 1])) length--;
+    strlcpy(shown + length, "...", 128 - length);
+}
 static void string(const Surface *target, const char *text, double x, int y, double size, int opacity) {
     for (; *text; text++) {
         char key[24]; snprintf(key, sizeof key, "glyph%d", (unsigned char)*text);
@@ -386,9 +418,10 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         stretch(picture(entry->item.icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
         if (number < 0) {
             double size = layout.sizing->label * layout.scale;
-            double width = stringWidth(entry->item.name, size), available = card.width + layout.sizing->gap * layout.scale;
-            if (width > available) { size *= available / width; width = available; }
-            string(target, entry->item.name, card.x + (card.width - width) / 2, layout.labelY + bounce, size, rounded(opacity * (chosen ? 0.85 : 0.8)));
+            char name[128];
+            fitName(entry->item.name, size, (layout.viewport.width - 5 * layout.sizing->gap * layout.scale) / 4, name);
+            double width = stringWidth(name, size);
+            string(target, name, card.x + (card.width - width) / 2, layout.labelY + bounce, size, rounded(opacity * (chosen ? 0.85 : 0.8)));
             continue;
         }
         char key[24]; snprintf(key, sizeof key, "label%d", number);
