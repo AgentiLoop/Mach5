@@ -68,6 +68,47 @@ final class VideoDecoderTests: XCTestCase {
             XCTAssertNil(released)
         }
     }
+    func testFacetVideoDrainWithoutReadback() throws {
+        final class WeakFrame {
+            weak var value: VideoFrameTextures?
+            init(_ value: VideoFrameTextures) { self.value = value }
+        }
+        let input = try samples(count: 1)
+        let sample = try XCTUnwrap(input.first)
+        let decoder = try VideoDecoder(format: XCTUnwrap(CMSampleBufferGetFormatDescription(sample)), allowSoftwareFallback: false)
+        defer { decoder.close() }
+        XCTAssertTrue(try decoder.submit(sample))
+        try decoder.finish()
+        let frame = try XCTUnwrap(decoder.takeFrame())
+        let renderer = try XCTUnwrap(FacetRenderer())
+        let context = FacetContext(renderer)
+        var madeCache: CVMetalTextureCache?
+        XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
+        let cache = try XCTUnwrap(madeCache)
+        XCTAssertTrue(context.finish())
+        for useEmptyBatch in [false, true] {
+            var released: [WeakFrame] = []
+            // More than the tracking bound, without intervening readback or explicit drains.
+            for _ in 0..<24 {
+                try autoreleasepool {
+                    let views = try VideoFrameTextures(frame: frame, cache: cache)
+                    released.append(WeakFrame(views))
+                    XCTAssertTrue(context.importVideo(views, name: 1, matrix: .bt709))
+                }
+            }
+            if useEmptyBatch {
+                let result = context.run(UnsafeMutableRawBufferPointer(start: nil, count: 0),
+                    commandBytes: 0, ram: nil, ramPlace: 0)
+                XCTAssertEqual(result.failed, 0)
+            } else { XCTAssertTrue(context.finish()) }
+            XCTAssertTrue(released.allSatisfy { $0.value == nil })
+            XCTAssertTrue(context.finish())
+            let bytes = try readVideo(context)
+            XCTAssertEqual(Int(bytes[0]), 19, accuracy: 5)
+            XCTAssertEqual(bytes[3], 255)
+        }
+    }
+
     private final class Encoded {
         let lock = NSLock()
         var samples: [CMSampleBuffer] = []
