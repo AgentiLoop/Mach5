@@ -188,6 +188,15 @@ $(BUILD)/Apps/Arcade.o: PROGRAM_FLAGS += -IArcade
 $(BUILD)/Apps/Arcade.o: $(wildcard Arcade/*.h)
 $(BUILD)/Apps/Arcade: $(BUILD)/Apps/Arcade.o $(ARCADE_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
+# So has Dcast the Dreamcast, whose graphics are drawn by Facet3D.
+DREAMCAST_OBJECTS := $(patsubst Dreamcast/%.c,$(BUILD)/Dreamcast/%.o,$(wildcard Dreamcast/*.c))
+$(BUILD)/Dreamcast/%.o: Dreamcast/%.c $(wildcard Dreamcast/*.h) Facet3D/include/Facet3D.h $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+$(BUILD)/Apps/Dcast.o: PROGRAM_FLAGS += -IDreamcast
+$(BUILD)/Apps/Dcast.o: $(wildcard Dreamcast/*.h)
+$(BUILD)/Apps/Dcast: $(BUILD)/Apps/Dcast.o $(DREAMCAST_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld
+	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/webpage: $(WEB_OBJECTS) $(SCRIPT_OBJECTS) $(OPUS_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Programs/js: $(BUILD)/Programs/js.o $(BUILD)/Web/Machine.o $(SCRIPT_OBJECTS) $(LIBRARY_OBJECTS) Library/Program.ld

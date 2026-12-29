@@ -67,7 +67,7 @@ static void nextLine(Dreamcast *machine) {
 // MARK: - Controllers
 
 static uint32_t ramWord(const Dreamcast *machine, uint32_t address) { uint32_t word; memcpy(&word, machine->ram + (address & 0xFFFFFC), 4); return word; }
-static void setRamWord(Dreamcast *machine, uint32_t address, uint32_t word) { memcpy(machine->ram + (address & 0xFFFFFC), &word, 4); }
+static void setRamWord(Dreamcast *machine, uint32_t address, uint32_t word) { memcpy(machine->ram + (address & 0xFFFFFC), &word, 4); sh4Touch(&machine->cpu, address & ~3u, 4); }
 
 static uint32_t answerPad(const DcPad *pad, uint32_t question, uint32_t *answer) { // how many words
     uint32_t command = question & 255, to = question >> 8 & 255, from = question >> 16 & 255, words, code;
@@ -309,19 +309,21 @@ static void burstBoard(void *board, uint32_t address, const uint32_t words[8]) {
 Dreamcast *dcOpen(void) {
     Dreamcast *machine = calloc(1, sizeof *machine);
     if (!machine) return NULL;
-    machine->ram = calloc(1, DC_RAM); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST);
+    machine->ram = calloc(1, DC_RAM + 8); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST);
     if (!machine->ram || !machine->video || !machine->sound || !machine->list) { dcClose(machine); return NULL; }
+    machine->code = sh4MakeCode();
     return machine;
 }
 void dcClose(Dreamcast *machine) {
     if (!machine) return;
+    sh4FreeCode(machine->code);
     free(machine->ram); free(machine->video); free(machine->sound); free(machine->list); free(machine);
 }
 
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     static const Sh4Bus bus = { readBoard, writeBoard, burstBoard };
     if (byteCount > DC_RAM - 0x10000) return 0;
-    Dreamcast empty = { .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context };
+    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context };
     memcpy(empty.pads, machine->pads, sizeof empty.pads);
     *machine = empty;
     memset(machine->ram, 0, DC_RAM); memset(machine->video, 0, DC_VIDEO); memset(machine->sound, 0, DC_SOUND);
@@ -330,6 +332,7 @@ int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     GRAPHICS(0x5F80CC) = 0x00150104; GRAPHICS(0x5F80D0) = 0x100; GRAPHICS(0x5F80D8) = 0x01060359; GRAPHICS(0x5F80DC) = 0x00120102;      // NTSC
     for (int index = 0; index < 3; index++) machine->timers[index].constant = machine->timers[index].count = 0xFFFFFFFF;
     sh4Reset(&machine->cpu, machine->ram, machine, &bus);
+    sh4UseCode(&machine->cpu, machine->code);
     sh4SetStatus(&machine->cpu, Sh4Supervisor | Sh4Mask);
     machine->cpu.pc = 0x8C010000; machine->cpu.vbr = 0x8C00F400; machine->cpu.r[15] = 0x8C00F400;
     return 1;

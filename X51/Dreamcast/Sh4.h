@@ -1,5 +1,5 @@
 // The SH-4, the Dreamcast's processor, written from Hitachi's description of it. This one does one instruction after the other;
-// it is what everything faster has to agree with.
+// it is what everything faster has to agree with. Sh4Code.c makes Arm64 machine code of the same programs.
 //
 // Not here: the translation of addresses (MMU), which only a few programs want, and how long an instruction takes: each counts as one.
 // What is no number is Arm's (0x7FC00000), not the SH-4's (0x7FBFFFFF).
@@ -19,7 +19,8 @@ typedef struct {
     void (*burst)(void *board, uint32_t address, const uint32_t words[8]);
 } Sh4Bus;
 
-typedef struct {
+typedef struct Sh4Code Sh4Code;
+typedef struct Sh4 {
     uint32_t r[16], otherR[8];              // otherR: r0 to r7 of the bank that is not in use
     union { uint32_t bits[32]; float values[32]; } f;       // the bank in use, and the one behind
     uint32_t pc, pr, gbr, vbr, ssr, spc, sgr, dbr, mach, macl, fpul, fpscr;
@@ -34,18 +35,36 @@ typedef struct {
     uint64_t steps;                         // instructions done
     const char *stopped;                    // why it cannot go on, or NULL
     uint32_t stoppedAt;
-    uint8_t *ram;                           // 16 MB
+    uint8_t *ram;                           // 16 MB, and 8 bytes that nobody uses
+    // For Sh4Code.c.
+    Sh4Code *code;                          // NULL: one instruction after the other
+    uint8_t *map;                           // for each 16 bytes of the memory whether there is code made of them
+    uint64_t until, site, places;           // when to stop; why it has; and where code begins
+    int32_t budget;
+    int isTouched;                          // what code was made of has changed
+    int (*help)(struct Sh4 *cpu, uint32_t n, uint32_t at, uint32_t left);
     void *board;
     Sh4Bus bus;
 } Sh4;
 
 void sh4Reset(Sh4 *cpu, uint8_t *ram, void *board, const Sh4Bus *bus);
-void sh4Run(Sh4 *cpu, uint64_t steps);      // so many instructions; asleep, the time passes without any
+void sh4Run(Sh4 *cpu, uint64_t steps);      // so many instructions, or up to 64 more with code; asleep, the time passes without any
+Sh4Code *sh4MakeCode(void);                 // NULL: there is no memory, or no code for this computer
+void sh4FreeCode(Sh4Code *code);
+void sh4UseCode(Sh4 *cpu, Sh4Code *code);   // after sh4Reset; what it had before is forgotten
+void sh4Touch(Sh4 *cpu, uint32_t address, uint32_t byteCount);      // main memory was changed by somebody else than the program
 void sh4Ask(Sh4 *cpu, uint32_t line, uint32_t code);    // an interrupt, until it is asked for no more (line 0)
 uint32_t sh4Status(const Sh4 *cpu);
 void sh4SetStatus(Sh4 *cpu, uint32_t value);
 void sh4SetFloatStatus(Sh4 *cpu, uint32_t value);
 uint32_t sh4Read(Sh4 *cpu, uint32_t address, int size);
 void sh4Write(Sh4 *cpu, uint32_t address, uint32_t value, int size);
+
+// Between Sh4.c and Sh4Code.c.
+extern float (*sh4Angles)[2];               // sines and cosines of all angles there are
+void sh4RunCode(Sh4 *cpu, uint64_t until);
+void sh4ForgetCode(Sh4 *cpu, uint32_t place, uint32_t byteCount);
+void sh4Next(Sh4 *cpu);                     // one instruction; with a jump also the one behind it
+int sh4Interrupt(Sh4 *cpu);                 // takes what is asked for. 1: it is asleep
 
 #endif

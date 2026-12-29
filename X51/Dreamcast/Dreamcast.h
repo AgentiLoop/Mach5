@@ -20,6 +20,7 @@ enum { DcRenderVideo, DcRenderIsp, DcRenderDone, DcBlankIn, DcBlankOut, DcLineBl
 
 typedef struct Dreamcast {
     Sh4 cpu;
+    Sh4Code *code;                      // NULL: the processor does one instruction after the other
     uint8_t *ram, *video, *sound;       // video: as the bus of 64 bits has it
     uint32_t system[0x1000 / 4 * 2];    // 0x005F6000 to 0x005F7FFF
     uint32_t graphics[0x2000 / 4];      // 0x005F8000 to 0x005F9FFF

@@ -1,5 +1,6 @@
 // The SH-4, one instruction after the other. See Sh4.h.
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "Sh4.h"
 
@@ -42,9 +43,19 @@ static void changeFloatStatus(Sh4 *cpu, uint32_t value) {
 }
 void sh4SetFloatStatus(Sh4 *cpu, uint32_t value) { changeFloatStatus(cpu, value); }
 
+float (*sh4Angles)[2];
+static void makeAngles(void) {
+    if (sh4Angles) return;
+    sh4Angles = malloc(65536 * sizeof *sh4Angles);
+    for (int angle = 0; sh4Angles && angle < 65536; angle++) { double turned = 2 * 3.141592653589793 * angle / 65536; sh4Angles[angle][0] = (float)sin(turned); sh4Angles[angle][1] = (float)cos(turned); }
+}
+
+static int help(Sh4 *cpu, uint32_t n, uint32_t at, uint32_t left);
 void sh4Reset(Sh4 *cpu, uint8_t *ram, void *board, const Sh4Bus *bus) {
+    makeAngles();
     memset(cpu, 0, sizeof *cpu);
-    cpu->ram = ram; cpu->board = board; cpu->bus = *bus;
+    cpu->ram = ram; cpu->board = board; cpu->bus = *bus; cpu->help = help;
+    if (!sh4Angles) stop(cpu, "there is no memory", 0);
     cpu->pc = 0xA0000000u;
     cpu->sr = Sh4Supervisor | Sh4Bank | Sh4Blocked | Sh4Mask;
     cpu->fpscr = Sh4Flushes | Sh4RoundsDown;
@@ -65,9 +76,15 @@ uint32_t sh4Read(Sh4 *cpu, uint32_t address, int size) {
     if (address >> 26 == 0xE0000000u >> 26) { memcpy(&value, (const uint8_t *)cpu->queues[address >> 5 & 1] + (address & 31), (size_t)size); return value; }
     return cpu->bus.read(cpu->board, address, size);
 }
+void sh4Touch(Sh4 *cpu, uint32_t address, uint32_t byteCount) {
+    if (!cpu->map || !byteCount) return;
+    uint32_t place = address & 0xFFFFFF, last = place + byteCount - 1;
+    for (uint32_t part = place >> 4; part <= last >> 4 && part < 1 << 20; part++) if (cpu->map[part]) { sh4ForgetCode(cpu, place, byteCount); return; }
+}
 void sh4Write(Sh4 *cpu, uint32_t address, uint32_t value, int size) {
     if (address & (uint32_t)(size - 1)) { stop(cpu, "it writes at an odd place", address); return; }
     uint8_t *to = inRam(cpu, address);
+    if (to) { memcpy(to, &value, (size_t)size); sh4Touch(cpu, address, (uint32_t)size); return; }
     if (!to) to = inCache(cpu, address);
     if (!to && address >> 26 == 0xE0000000u >> 26) to = (uint8_t *)cpu->queues[address >> 5 & 1] + (address & 31);
     if (to) memcpy(to, &value, (size_t)size); else cpu->bus.write(cpu->board, address, value, size);
@@ -76,7 +93,7 @@ static void sendQueue(Sh4 *cpu, uint32_t address) {
     int which = address >> 5 & 1;
     uint32_t to = (address & 0x03FFFFE0u) | (cpu->queueAreas[which] >> 2 & 7) << 26;
     uint8_t *memory = inRam(cpu, to);
-    if (memory) memcpy(memory, cpu->queues[which], 32); else cpu->bus.burst(cpu->board, to, cpu->queues[which]);
+    if (memory) { memcpy(memory, cpu->queues[which], 32); sh4Touch(cpu, to, 32); } else cpu->bus.burst(cpu->board, to, cpu->queues[which]);
 }
 
 // MARK: - Exceptions
@@ -102,8 +119,8 @@ static void setWide(Sh4 *cpu, uint32_t number, double value) { uint64_t bits; me
 static uint32_t whole(double value) { return value != value || value <= -2147483648.0 ? 0x80000000u : value >= 2147483647.0 ? 0x7FFFFFFFu : (uint32_t)(int32_t)value; }
 
 // x * y + z, rounded once.
-#if defined __clang__
-static float addProduct(float x, float y, float z) { return __builtin_fmaf(x, y, z); }
+#if defined __clang__ && defined __aarch64__
+static float addProduct(float x, float y, float z) { float sum; __asm__("fmadd %s0, %s1, %s2, %s3" : "=w"(sum) : "w"(x), "w"(y), "w"(z)); return sum; }
 #else
 static float addProduct(float x, float y, float z) { // the product is exact, and what the sum loses goes into its last bit
     double product = (double)x * y, sum = product + z, part = sum - product, lost = (product - (sum - part)) + (z - part);
@@ -185,7 +202,7 @@ static int doFloat(Sh4 *cpu, uint32_t n) {
     }
     case 15:
         if (isWide) return Unknown;
-        if (!(to & 1)) { double angle = 2 * 3.141592653589793 * (cpu->fpul & 65535) / 65536; f[to] = (float)sin(angle); f[to + 1] = (float)cos(angle); return Done; }
+        if (!(to & 1)) { const float *two = sh4Angles[cpu->fpul & 65535]; f[to] = two[0]; f[to + 1] = two[1]; return Done; }
         if ((to & 3) == 1) { // the bank behind is a matrix
             const float *m = f + 16;
             float *row = f + (to & 12);
@@ -463,7 +480,7 @@ static int step(Sh4 *cpu, uint32_t n, uint32_t at, uint32_t jump, int isBehind) 
     return isKnown;
 }
 
-static void next(Sh4 *cpu) {
+void sh4Next(Sh4 *cpu) {
     uint32_t at = cpu->pc, n = sh4Read(cpu, at, 2), to = n >> 8 & 15, o = n & 255, target;
     int isTaken = 1, isLinked = 0;
     if (cpu->stopped) return;
@@ -498,13 +515,27 @@ static void next(Sh4 *cpu) {
     cpu->pc = isTaken ? target : at + 4;
 }
 
+// For code: one instruction in the middle of it, with `left` more behind it. 1: the code cannot go on as it was made.
+static int help(Sh4 *cpu, uint32_t n, uint32_t at, uint32_t left) {
+    uint32_t floats = cpu->fpscr, status = cpu->sr;
+    cpu->steps = (uint64_t)((int64_t)cpu->until - 1 - cpu->budget - (int64_t)left);
+    cpu->pc = at; cpu->isTouched = 0;
+    if (step(cpu, n, at, at, 0)) cpu->pc = at + 2;
+    return cpu->pc != at + 2 || cpu->stopped || cpu->isAsked || cpu->isAsleep || cpu->isTouched || (floats ^ cpu->fpscr) & (Sh4Double | Sh4Pairs) || (status ^ cpu->sr) & (Sh4NoFloats | Sh4Supervisor);
+}
+
+int sh4Interrupt(Sh4 *cpu) {
+    if (cpu->isAsked) { cpu->interruptCode = cpu->lineCode; enter(cpu, cpu->pc, 0x600); }
+    return cpu->isAsleep;
+}
+
 void sh4Run(Sh4 *cpu, uint64_t steps) {
     uint64_t until = cpu->steps + steps, own = floatControl();
     applyFloatStatus(cpu);
-    while (cpu->steps < until && !cpu->stopped) {
-        if (cpu->isAsked) { cpu->interruptCode = cpu->lineCode; enter(cpu, cpu->pc, 0x600); }
-        if (cpu->isAsleep) { cpu->steps = until; break; }
-        next(cpu);
+    if (cpu->code) sh4RunCode(cpu, until);
+    else while (cpu->steps < until && !cpu->stopped) {
+        if (sh4Interrupt(cpu)) { cpu->steps = until; break; }
+        sh4Next(cpu);
     }
     setFloatControl(own);
 }
