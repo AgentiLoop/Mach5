@@ -1,0 +1,35 @@
+<!doctype html><title>Corners</title>
+<script>
+// Corners whose four numbers are in one word, of 10, 10, 10 and 2 bits. Everything that is not as it should be is said with DIFF;
+// a browser has to say nothing as well.
+const canvas = document.createElement("canvas"); canvas.width = canvas.height = 16;
+const gl = canvas.getContext("webgl2", { antialias: false });
+if (!gl) console.log("there is no WebGL here"); else {
+    const made = gl.createProgram();
+    for (const [kind, text] of [[gl.VERTEX_SHADER, "in vec2 place; in vec4 value; uniform float part; out vec4 v; void main() { v = value * part + 0.5; gl_Position = vec4(place, 0.0, 1.0); }"], [gl.FRAGMENT_SHADER, "precision highp float; in vec4 v; out vec4 o; void main() { o = v; }"]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, "#version 300 es\n" + text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
+    gl.bindAttribLocation(made, 0, "place"); gl.bindAttribLocation(made, 1, "value"); gl.linkProgram(made); gl.useProgram(made); const part = gl.getUniformLocation(made, "part");
+    const filled = values => { const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW); return buffer; };
+    filled(new Float32Array([-1, -1, 3, -1, -1, 3])); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.enableVertexAttribArray(1);
+    const wordOf = four => (four[0] & 1023 | (four[1] & 1023) << 10 | (four[2] & 1023) << 20 | (four[3] & 3) << 30) >>> 0;
+    // For each kind what is in the word, and what a program is to see; a second word follows that nobody should take for it.
+    const signs = [[511, -511, 0, 1], [-512, 256, -1, -1], [100, -100, 300, -2], [-256, 511, -300, 0]], none = [[1023, 0, 512, 3], [1, 700, 1022, 0], [300, 200, 100, 1], [0, 1023, 5, 2]];
+    const draw = (name, type, isNormal, four, stride, offset) => {
+        const words = new Uint32Array(8).fill(wordOf([1, 2, 3, 1])), isSigned = type === gl.INT_2_10_10_10_REV; words[offset / 4] = wordOf(four); filled(words);
+        gl.vertexAttribPointer(1, 4, type, isNormal, stride, offset); gl.vertexAttribDivisor(1, 1);         // the first one for all corners
+        const most = isSigned ? [511, 511, 511, 1] : [1023, 1023, 1023, 3], seen = four.map((value, index) => isNormal ? Math.max(value / most[index], -1) : value), share = isNormal ? 0.5 : 0.5 / 1024;
+        gl.uniform1f(part, share); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3); const got = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, got);
+        const wanted = seen.map(value => Math.round(Math.min(Math.max(value * share + 0.5, 0), 1) * 255)); if (!wanted.every((value, index) => Math.abs(value - got[index]) <= 1)) console.log("DIFF", name, four.join(), "is", [...got].join(), "not", wanted.join());
+    };
+    for (const isNormal of [true, false]) signs.forEach((four, index) => { draw("signed", gl.INT_2_10_10_10_REV, isNormal, four, index & 1 ? 8 : 0, index * 4); draw("unsigned", gl.UNSIGNED_INT_2_10_10_10_REV, isNormal, none[index], index & 1 ? 0 : 12, index * 4); });
+    // One of each corner, without a stride, and at a stride.
+    const places = [[-511, -511, 0, 1], [511, -511, 0, 1], [-511, 511, 0, 1]].map(wordOf);
+    for (const stride of [0, 8]) {
+        filled(new Uint32Array(stride ? places.flatMap(one => [one, 0]) : places)); gl.vertexAttribDivisor(1, 0); gl.vertexAttribPointer(1, 4, gl.INT_2_10_10_10_REV, true, stride, 0); gl.uniform1f(part, 0.5); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const got = new Uint8Array(4); gl.readPixels(4, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, got); const wanted = [4.5 / 32, 8.5 / 32, 0.5, 1].map(value => value * 255); if (!wanted.every((value, index) => Math.abs(value - got[index]) <= 2)) console.log("DIFF between corners at", stride, "is", [...got].join(), "not", wanted.map(Math.round).join());
+    }
+    // Behind the end of a buffer there is nothing, and it is no mistake to point there without drawing.
+    gl.vertexAttribPointer(1, 4, gl.INT_2_10_10_10_REV, true, 0, 0); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    if (gl.getError()) console.log("DIFF there was an error");
+}
+console.log("corners done");
+</script>

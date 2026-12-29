@@ -1634,6 +1634,8 @@ final class WebEngineTests: DesktopTestCase {
     func testCornersGoIntoBuffers() throws { try drawsAsABrowser("feedback") }
     func testUniformsComeInBlocks() throws { try drawsAsABrowser("blocks") }
     func testTexturesComePacked() throws { try drawsAsABrowser("packed") }
+    /// Corners whose four numbers are in one word; the GPU reads them itself.
+    func testCornersComePacked() throws { try drawsAsABrowser("corners", least: 19) }
     /// Occlusion queries: the GPU does what is drawn while one is asked, too, all 9000 of them.
     func testWhetherSomethingIsSeen() throws { try drawsAsABrowser("seen", least: 9000) }
 

@@ -76,7 +76,7 @@ typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area
 typedef struct { uint32_t command, wordCount; FacetTarget target; } FacetUnwantedCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
-typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere
+typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing; the Pi does not know them
 typedef struct { uint32_t name, minimum, magnified, wrap[3], compares, compareFunction, base, last; float leastLevel, mostLevel; } FacetTexture;    // WebGL's numbers
 typedef struct { uint32_t function, reference, reads, writes, fails, depthFails, passes; } FacetStencil;
 

@@ -546,10 +546,11 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
             memcpy(to->fixed, gl->fixed[input->location + column], sizeof to->fixed);
             if (!array->isOn) continue;
             int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
-            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
+            int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect || (array->offset | (size_t)array->stride) & 3)) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
             to->buffer = placeBuffer(array->buffer);
             if (!to->buffer) return 0;
-            to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : array->size * size); to->divisor = (uint32_t)array->divisor;
+            to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
             to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = (uint32_t)array->isWhole;
         }
     }

@@ -472,7 +472,9 @@ final class FacetProgram {
 
     /// How an attribute is kept, as far as the program depends on it.
     static func layout(_ attribute: FacetAttribute) -> String { attribute.buffer == 0 ? "-" : "\(attribute.type).\(attribute.size).\(attribute.isNormal != 0 ? 1 : 0)\(attribute.isWhole != 0 ? 1 : 0)" }
-    static func byteCount(_ type: UInt32) -> Int? { [0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140B: 2][type] }
+    static func byteCount(_ type: UInt32) -> Int? { [0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140B: 2, 0x8368: 4, 0x8D9F: 4][type] }
+    /// All four numbers are in one word, of 10, 10, 10 and 2 bits.
+    private static func isPacked(_ type: UInt32) -> Bool { type == 0x8368 || type == 0x8D9F }
 
     /// Something in it is the same all over a shape: what its last corner says.
     var hasFlat: Bool { isFlat.contains(true) }
@@ -488,7 +490,16 @@ final class FacetProgram {
         for index in used {
             let attribute = attributes[index]
             text += "{ uint4 value = attributes[\(index)].fixed;\n"
-            if attribute.buffer != 0 {
+            if attribute.buffer != 0, Self.isPacked(attribute.type) {
+                let isSigned = attribute.type == 0x8D9F
+                text += "constant Attribute &a = attributes[\(index)]; value = uint4(0);\nulong at = ulong(a.offset) + ulong(a.stride) * (a.divisor ? copy / a.divisor : number);\n"
+                text += "if (at + 4 <= a.length) { uint all = *(device const uint *)(b\(index) + at);\n"
+                for (part, bits) in [10, 10, 10, 2].enumerated() {
+                    let number = isSigned ? "float(extract_bits(int(all), \(part * 10), \(bits)))" : "float(extract_bits(all, \(part * 10), \(bits)))", most = 1 << (isSigned ? bits - 1 : bits) - 1
+                    text += "value[\(part)] = U(\(attribute.isNormal != 0 ? "max(\(number) / \(most).0f, -1.0f)" : number));\n"
+                }
+                text += "}\n"
+            } else if attribute.buffer != 0 {
                 guard let bytes = Self.byteCount(attribute.type), (1...4).contains(attribute.size) else { return nil }
                 let kind = [0x1400: "char", 0x1401: "uchar", 0x1402: "short", 0x1403: "ushort", 0x1404: "int", 0x1405: "uint", 0x1406: "float", 0x140B: "half"][attribute.type]!
                 let most = [0x1400: "127.0f", 0x1401: "255.0f", 0x1402: "32767.0f", 0x1403: "65535.0f", 0x1404: "2147483647.0f", 0x1405: "4294967295.0f"][attribute.type]

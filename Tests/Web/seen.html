@@ -5,7 +5,7 @@
 const canvas = document.createElement("canvas"); canvas.width = canvas.height = 16;
 const gl = canvas.getContext("webgl2", { antialias: true, stencil: true });
 const isSo = (name, got, wanted) => { const one = JSON.stringify(got), other = JSON.stringify(wanted); if (one !== other) console.log("DIFF", name, "is", one, "not", other); };
-if (!gl) console.log("there is no WebGL here"); else {
+if (!gl) console.log("there is no WebGL here, seen done"); else {
     const program = (corner, dot) => {
         const made = gl.createProgram();
         for (const [kind, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER, dot]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, "#version 300 es\n" + text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
