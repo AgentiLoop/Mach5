@@ -1,0 +1,51 @@
+// The SH-4, the Dreamcast's processor, written from Hitachi's description of it. This one does one instruction after the other;
+// it is what everything faster has to agree with.
+//
+// Not here: the translation of addresses (MMU), which only a few programs want, and how long an instruction takes: each counts as one.
+// What is no number is Arm's (0x7FC00000), not the SH-4's (0x7FBFFFFF).
+#ifndef SH4_H
+#define SH4_H
+
+#include <stdint.h>
+
+enum { Sh4T = 1, Sh4S = 2, Sh4Mask = 0xF0, Sh4Q = 0x100, Sh4M = 0x200, Sh4NoFloats = 0x8000, Sh4Blocked = 1 << 28, Sh4Bank = 1 << 29, Sh4Supervisor = 1 << 30 };
+enum { Sh4RoundsDown = 1, Sh4Flushes = 1 << 18, Sh4Double = 1 << 19, Sh4Pairs = 1 << 20, Sh4FloatBank = 1 << 21 };
+
+// All that is not main memory. Addresses are as the program has them; size: 1, 2 or 4 bytes. burst: 32 bytes from a store queue, to an
+// address of 29 bits.
+typedef struct {
+    uint32_t (*read)(void *board, uint32_t address, int size);
+    void (*write)(void *board, uint32_t address, uint32_t value, int size);
+    void (*burst)(void *board, uint32_t address, const uint32_t words[8]);
+} Sh4Bus;
+
+typedef struct {
+    uint32_t r[16], otherR[8];              // otherR: r0 to r7 of the bank that is not in use
+    union { uint32_t bits[32]; float values[32]; } f;       // the bank in use, and the one behind
+    uint32_t pc, pr, gbr, vbr, ssr, spc, sgr, dbr, mach, macl, fpul, fpscr;
+    uint32_t sr;                            // without T, which is in t
+    uint32_t t;
+    uint32_t trapNumber, exceptionCode, interruptCode;      // TRA, EXPEVT, INTEVT
+    uint32_t queues[2][8], queueAreas[2];   // the store queues, and QACR0 and 1
+    uint32_t cacheControl;                  // CCR
+    uint8_t cacheMemory[8192];              // half of the operand cache, if CCR makes it memory
+    uint32_t line, lineCode;                // the most urgent interrupt that is asked for: 0 none, to 15; and its INTEVT
+    int isAsked, isAsleep;                  // isAsked: it is to be taken now
+    uint64_t steps;                         // instructions done
+    const char *stopped;                    // why it cannot go on, or NULL
+    uint32_t stoppedAt;
+    uint8_t *ram;                           // 16 MB
+    void *board;
+    Sh4Bus bus;
+} Sh4;
+
+void sh4Reset(Sh4 *cpu, uint8_t *ram, void *board, const Sh4Bus *bus);
+void sh4Run(Sh4 *cpu, uint64_t steps);      // so many instructions; asleep, the time passes without any
+void sh4Ask(Sh4 *cpu, uint32_t line, uint32_t code);    // an interrupt, until it is asked for no more (line 0)
+uint32_t sh4Status(const Sh4 *cpu);
+void sh4SetStatus(Sh4 *cpu, uint32_t value);
+void sh4SetFloatStatus(Sh4 *cpu, uint32_t value);
+uint32_t sh4Read(Sh4 *cpu, uint32_t address, int size);
+void sh4Write(Sh4 *cpu, uint32_t address, uint32_t value, int size);
+
+#endif
