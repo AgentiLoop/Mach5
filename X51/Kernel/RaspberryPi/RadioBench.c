@@ -1,6 +1,7 @@
 // A Wi-Fi chip that is only made up, for the test bench: QEMU has none like the Pi's. It has the parts
 // Radio.c looks for, checks the program it is given, and knows two networks: "Bench", with the
 // password "correct horse", and "Open". Behind both is the bench's own Ethernet.
+// Joining "Mute", which is open, makes the chip fall silent the first time, until it is started again.
 #include "Radio.h"
 
 #if defined HAS_RADIO && !defined RADIO_ADDRESS
@@ -27,10 +28,15 @@ static uint32_t takenCount;
 static char password[65];
 static uint8_t givenAddress[6];
 static uint32_t wsec, supplicant, wpa;
+static int isMute, wasMute;
 
 int startRadioBus(void) {
-    memory = allocatePageRow(MEMORY_BYTES / PAGE_SIZE);
-    answers = allocatePageRow((ANSWER_LIMIT * sizeof *answers + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (!memory) memory = allocatePageRow(MEMORY_BYTES / PAGE_SIZE);
+    if (!answers) answers = allocatePageRow((ANSWER_LIMIT * sizeof *answers + PAGE_SIZE - 1) / PAGE_SIZE);
+    isMute = isRunning = isJoined = isPending = 0;
+    firstAnswer = answerCount = answerPlace = takenCount = 0;
+    number = sentNumber = clock = functions = 0;
+    memset(givenAddress, 0, sizeof givenAddress);
     processorReset = airReset = 1;
     return memory && answers ? 0 : -X51ErrorOutOfMemory;
 }
@@ -38,7 +44,7 @@ int startRadioBus(void) {
 static uint32_t windowStart(void) { return (uint32_t)windowBytes[0] << 8 | (uint32_t)windowBytes[1] << 16 | (uint32_t)windowBytes[2] << 24; }
 
 static void put(uint32_t channel, const void *head, uint32_t headLength, const void *bytes, uint32_t length) {
-    if (answerCount == ANSWER_LIMIT) return;
+    if (answerCount == ANSWER_LIMIT || isMute) return;
     uint32_t place = (firstAnswer + answerCount++) % ANSWER_LIMIT, whole = 12 + headLength + length;
     uint8_t *to = answers[place].bytes;
     memset(to, 0, sizeof answers[place].bytes);
@@ -73,12 +79,12 @@ static void tellFound(const char *name, int signal, int isSecret, uint32_t chann
 }
 
 static void join(const char *name) {
-    int isBench = strcmp(name, "Bench") == 0, isOpen = strcmp(name, "Open") == 0;
+    int isBench = strcmp(name, "Bench") == 0, isOpen = strcmp(name, "Open") == 0 || strcmp(name, "Mute") == 0;
     if (!isBench && !isOpen) { tell(0, 0, 3, 0, NULL, 0); return; }
     if (isBench != (wsec == 4 && supplicant == 1 && wpa == 0x80)) { tell(0, 0, 1, 0, NULL, 0); return; }
     tell(0, 0, 0, 0, NULL, 0);
     tell(16, 1, 0, 0, NULL, 0);
-    if (isOpen) { isJoined = 1; return; }
+    if (isOpen) { isJoined = 1; if (strcmp(name, "Mute") == 0 && !wasMute) isMute = wasMute = 1; return; }
     isJoined = strcmp(password, "correct horse") == 0;
     if (isJoined) tell(46, 0, 6, 0, NULL, 0);
     else { tell(46, 0, 8, 15, NULL, 0); tell(16, 0, 0, 0, NULL, 0); }
@@ -98,7 +104,7 @@ static void obey(uint8_t *message) {
         else if (strcmp(name, "ver") == 0) copyText((char *)message + 16, "a chip that is only made up\n", 64);
         else if (strcmp(name, "cur_etheraddr") == 0) memcpy(message + 16, givenAddress, 6);
         else if (strcmp(name, "chanspec") == 0) { word = 0xE12A; memcpy(message + 16, &word, 4); }     // 5 GHz, 80 MHz around 42, of which the second 20
-        else if (strcmp(name, "escan") == 0) { put(0, message, 16, message + 16, length); tellFound("Bench", -61, 1, 11); tellFound("Open", -70, 0, 6); tellFound("Bench", -48, 1, 1); tell(69, 0, 0, 0, NULL, 0); return; }
+        else if (strcmp(name, "escan") == 0) { put(0, message, 16, message + 16, length); tellFound("Bench", -61, 1, 11); tellFound("Open", -70, 0, 6); tellFound("Mute", -80, 0, 6); tellFound("Bench", -48, 1, 1); tell(69, 0, 0, 0, NULL, 0); return; }
         else if (strcmp(name, "clmload") && strcmp(name, "bus:txglom") && strcmp(name, "roam_off") && strcmp(name, "join_pref") && strcmp(name, "join") && strcmp(name, "event_msgs")) head[3] = (uint32_t)-23;
     }
     if (command == 12) *(uint32_t *)(message + 16) = 866;      // halves of a megabit
