@@ -14,12 +14,13 @@ uint32_t mainMemorySize(void);      // from address 0
 // firmware may have to find, comes from the first.
 uint64_t moreMemorySize(PhysicalAddress *start);
 uint32_t addressForBoard(PhysicalAddress address);      // of memory, as draw lists have it, and what else is told to devices in 32 bits
-// What pictures have: parts, from the lowest on, all below 4 GB. 0: there are no more; none at all: no display.
+// What pictures have, with ONE_MEMORY only first: parts, from the lowest on, all below 4 GB. 0: there are no more; none at all: no display.
 int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end);
 uint32_t processorMegahertz(void);  // 0: not known
 void readSerialNumber(uint32_t serial[2]);  // of this one computer; zeros: it has none
 uint32_t wallClockSeconds(void);    // since 1970
 int32_t clockOffset(void);          // how far that is ahead of universal time
+int setUniversalClock(uint32_t seconds, uint32_t milliseconds, int32_t offset);     // 0 seconds: only the offset is another. An error if the computer has a clock of its own
 int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board has no source of them, or none ready yet
 // It is at least that late: a computer without a clock that goes on when it is off takes it from there.
 void noteTime(uint32_t seconds);
@@ -29,6 +30,9 @@ void printByte(uint8_t byte);       // on the serial console; works from the sta
 uint32_t startHoldMilliseconds(void);
 void prepareToPanic(void);          // what is printed next is the last there is: it should be seen
 void endPanic(void) __attribute__((noreturn));  // it has all been printed
+// Memory that nothing else uses and that still has what was in it after a restart, though not without power. NULL: there is none.
+void *memoryOverRestart(uint32_t byteCount);
+void settleMemoryOverRestart(uint32_t byteCount);   // what was written there is in the memory itself, not only in the cache
 void initializeBoard(void);         // before there are processes
 int prepareStorage(void);           // in the first process, which may sleep: finds the volume. 0 or an error
 void handleDeviceInterrupt(void);
@@ -60,6 +64,9 @@ uint32_t readDisplaySizes(struct X51DisplaySizes *sizes);   // which it has now;
 void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber);    // until hidden, with what is drawn in it later
 void hidePicture(void);
 int pictureIsStretched(void);       // to a glass of another size
+int pictureCanFlip(void);           // whether the monitor can be sent another picture of that size in place of it, without a copy
+void flipPicture(uintptr_t address, uint32_t bytesPerRow);      // from the next frame on
+int pictureIsLeaving(void);         // the one before is still on the monitor
 void showPointer(const struct X51PointerImage *image);      // stays where it is
 void hidePointer(void);
 void movePointer(uint32_t x, uint32_t y);

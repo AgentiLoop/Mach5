@@ -3,10 +3,12 @@
 //
 //   webpage PORT
 //   webpage -t ADDRESS [WIDTH]     prints the text of a page
+//   webpage -p FILE TO             makes a picture for Game Changer out of one of any kind
 //
 // It never waits for StrataSphere or for a server. What comes from the web is fetched by programs
 // of its own (Fetch.h), which are simply ended when nobody wants it any more.
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -24,14 +26,20 @@
 
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
+#define SCRIPT_LOADS 2              // of them, that pictures leave to scripts
 #define TRY_LIMIT 2                 // for each, if a server breaks off
-#define PICTURE_LIMIT 400           // of one page
+#define PICTURE_LIMIT 4000          // of one page; a game has many hundreds of small ones
 #define PICTURE_BYTES (144u << 20)  // all of them together
 #define LAYOUT_PAUSE 200            // milliseconds in which pictures gather before the page makes room for them
 #define HISTORY_LIMIT 64
 #define LINE_POINTS 16              // that one line of the wheel scrolls
 #define REQUEST_LIMIT 24            // of scripts, waiting for their turn
 #define STORE_LIMIT (5u << 20)      // that one site may keep here
+#define EARLY_PAUSE 40              // milliseconds after its first words in which all of a page may come, before what there is of it is shown
+#define GROWTH_PAUSE 100            // likewise at least between that and more of it
+#define HIDDEN_PAUSE 1000           // and where nobody sees that it has grown
+#define LOAD_TURN 8                 // milliseconds in which what is fetched is taken, before the page goes on
+#define SCRIPT_PATIENCE 3000        // milliseconds the pictures of a page wait for its scripts
 #define LOAD_PATIENCE 5000          // milliseconds a page waits for its pictures before scripts hear that it is complete
 #define SELF_MOVE_LIMIT 5           // pages that lead on by themselves, one after another
 
@@ -82,7 +90,7 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone, isNewest; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -192,6 +200,8 @@ static void endLoad(Load *load) {
 
 static size_t pictureBytes;         // that the page in sight has
 
+static int isPageLoad(const Load *load) { return load->pipe && !load->sheet && !load->image && !load->file && !load->request; }
+
 // Whether there is memory for so much more, and some left after that.
 static int isRoomFor(size_t size) {
     struct X51SystemInformation system;
@@ -260,6 +270,14 @@ typedef struct { char address[ADDRESS_LIMIT]; double scroll; Submission form; un
 
 static Document *document, *arriving;   // the one in sight; the one whose style sheets are still on their way
 static Page page;
+// A page is read while it comes (readAsItComes), and shown before all of it is here.
+static PageReader *reader;              // of `arriving`, or of `document` if that is shown already; NULL: all is here
+static int isUnseen;                    // nobody has taken a picture of `document` since it was shown or completed
+static int isPartial;                   // `document` is not all there yet, or not its sheets, so its scripts have not begun
+static uint32_t readTime;               // when the first of it came
+static size_t readBytes;
+static const char *takenBase;           // the <base> its address goes by
+static ScriptFile *early;               // that its scripts will want
 static double scroll;
 static int width = 640, height = 480, scale = 1;
 static int isStale = 1, isAnnounced;    // the picture; whether StrataSphere knows
@@ -498,7 +516,8 @@ static void addVisit(const char *address, int isSamePage) {
 // A page is there with its text, and complete with its pictures.
 static void tellProgress(void) {
     int all = 0, done = 0;
-    for (const Image *image = document->images; image && all < PICTURE_LIMIT; image = image->next, all++) done += image->state == ImageHere || image->state == ImageFailed;
+    for (const Image *image = document->images; image && all < PICTURE_LIMIT; image = image->next, all++) done += image->state == ImageHere || image->state == ImageFailed || !image->isNeeded;
+    if (isPartial && !isStopped) { say(X51WebProgress, 55, ""); return; }
     say(X51WebProgress, all == done || isStopped ? 100 : (uint32_t)(60 + 39 * done / all), "");
 }
 
@@ -510,8 +529,25 @@ static void endRequests(void);
 static void forgetPointer(void);
 static Node *pressed;                   // what the button went down on, that does something
 static enum { HoldNothing, HoldScroller, HoldField, HoldText } hold;
-static void showArriving(void) {
+static void tellTitle(void) {
     char title[200];
+    writePlainText(document->title, title, sizeof title);
+    if (!title[0]) writePlainText(history[visit].address, title, sizeof title);
+    say(X51WebTitle, 0, title);
+}
+
+// All of the page in sight is here now.
+static void completePage(void) {
+    isPartial = 0;
+    isUnseen = 1;
+    for (Control *control = document->controls; control && !page.focus; control = control->next) if (attributeOf(control->node, "autofocus") && !isDisabled(control->node) && itemOf(control->node)) page.focus = control->node;
+    if (document->nextAddress && selfMoves < SELF_MOVE_LIMIT) moveTime = (x51Milliseconds() + (uint32_t)((document->nextDelay > 3600 ? 3600 : document->nextDelay) * 1000)) | 1;
+    tellTitle();
+    tellProgress();
+    beginScripts();
+}
+
+static void showArriving(void) {
     closeChoices(&choices);
     tellWindow(scripts, "pagehide");
     writeStore();
@@ -540,25 +576,60 @@ static void showArriving(void) {
     scroll = 0;
     if (going == GoingOn) goToMark(arrivingAddress); else scrollTo(history[visit].scroll);
     isSettling = 1;
-    for (Control *control = document->controls; control; control = control->next) if (attributeOf(control->node, "autofocus") && !isDisabled(control->node) && itemOf(control->node)) { page.focus = control->node; break; }
-    if (document->nextAddress && selfMoves < SELF_MOVE_LIMIT) moveTime = (x51Milliseconds() + (uint32_t)((document->nextDelay > 3600 ? 3600 : document->nextDelay) * 1000)) | 1;
-    writePlainText(document->title, title, sizeof title);
-    if (!title[0]) writePlainText(arrivingAddress, title, sizeof title);
-    say(X51WebTitle, 0, title);
     tellVisit();
-    tellProgress();
     showAgain();
-    beginScripts();
+    if (!reader) { completePage(); return; }
+    isPartial = 1;
+    tellTitle();
+    tellProgress();
 }
 
-// Fetches what the page in sight wants to show, unless another one is on its way.
-static void fetchPictures(void) {
-    int count = 0;
-    if (!document || arriving || isStopped) return;
-    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request) return;
-    for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return;
+// Pictures that are only wanted when somebody comes near them: those in sight are, and the ones of the next screen when nothing else is on its way.
+static void needPictures(void) {
+    int isWaiting = 0;
+    double reach = height;
+    for (const Image *image = document->images; image && !isWaiting; image = image->next) isWaiting = image->state == ImageWanted && !image->isNeeded;
+    if (!isWaiting) return;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) reach = 0;
+    for (int index = 0; index < page.count; index++) {
+        const Item *item = &page.items[index];
+        Image *image = item->kind == ItemImage ? item->node->image : NULL;
+        if (image && !image->isNeeded && (item->isFixed || item->stick || (item->y < scroll + height + reach && item->y + item->height > scroll - reach))) image->isNeeded = 1;
     }
+}
+
+static Load *startPicture(Image *image) {
+    return startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL });
+}
+
+// Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
+// pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
+static int fetchPictures(void) {
+    int count = 0;
+    if (!document || arriving || isStopped) return -1;
+    int left = (int)(SCRIPT_PATIENCE - (x51Milliseconds() - shownTime));
+    if (left > 0 && !areOwnScriptsDone(scripts)) return left;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request && (left > 0 || !loads[index].file) && !(reader && isPageLoad(&loads[index]))) return left > 0 ? left : -1;
+    needPictures();
+    // On a slow line large pictures would keep all else waiting. So some fetchers are left to what scripts ask for, and one
+    // takes the picture that was wanted last, which is what the page is about now.
+    int most = (scripts || reader) && together > SCRIPT_LOADS + 1 ? together - SCRIPT_LOADS : together, hasNewest = most == together;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && loads[index].image) { most--; hasNewest |= loads[index].isNewest; }
+    Image *newest = NULL;
+    for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->state == ImageWanted && image->isNeeded) newest = image;
+    if (newest && !hasNewest && most > 0) {
+        Load *load = startPicture(newest);
+        if (!load) return -1;
+        load->isNewest = 1;
+        most--;
+    }
+    count = 0;
+    for (Image *image = document->images; image && count < PICTURE_LIMIT && most > 0; image = image->next, count++) {
+        if (image->state != ImageWanted || !image->isNeeded) continue;
+        if (!startPicture(image)) return -1;
+        most--;
+    }
+    return -1;
 }
 
 static void finishPicture(Load *load) {
@@ -607,20 +678,136 @@ static int fetchSheets(Document *wanting, const char *pageAddress) {
     return 1;
 }
 
-static void fetchForArriving(void) { if (fetchSheets(arriving, arrivingAddress)) showArriving(); }
+static void fetchForArriving(void) { if (fetchSheets(arriving, arrivingAddress) && !reader) showArriving(); }
+
+// MARK: A page while it comes
+
+static void setBase(Document *taken) {
+    char base[ADDRESS_LIMIT];
+    if (!taken->base || !resolveAddress(arrivingAddress, taken->base, base, sizeof base)) strcpy(base, arrivingAddress);
+    taken->address = copyToPool(&taken->pool, base, strlen(base));
+}
+
+static void dropEarly(void) { // scripts will not want them after all
+    for (ScriptFile *file = early; file; file = file->next) {
+        for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && loads[index].file == file) endLoad(&loads[index]);
+        free(file->text);
+    }
+    early = NULL;
+}
+
+static void noteEarly(const Document *taken, const Node *node) {
+    char address[ADDRESS_LIMIT];
+    ScriptFile **place = &early;
+    if (!runsScripts || !earlyScript(taken, arrivingAddress, node, address, sizeof address)) return;
+    for (; *place; place = &(*place)->next) if (strcmp((*place)->address, address) == 0) return;
+    *place = takeFromPool(&pageOf(reader)->pool, sizeof **place);
+    (*place)->address = copyToPool(&pageOf(reader)->pool, address, strlen(address));
+}
+
+// More of the page has been read.
+static void noteArrived(void) {
+    Document *taken = pageOf(reader);
+    if (taken->base != takenBase) { takenBase = taken->base; setBase(taken); }
+    for (SheetSource *sheet = taken->sheets; sheet; sheet = sheet->next) if (sheet->text && !sheet->hasImports) findImports(taken, sheet);
+    for (const Node *node; (node = nextFound(reader));) noteEarly(taken, node);
+    uint32_t pause = lastLayout * 4 > GROWTH_PAUSE ? lastLayout * 4 : GROWTH_PAUSE;
+    if (taken == document && page.height > scroll + height * 2 && pause < HIDDEN_PAUSE) pause = HIDDEN_PAUSE;
+    if (taken == document && taken->wantsLayout && !layoutTime) layoutTime = (x51Milliseconds() + pause) | 1;
+}
+
+// What a page's server says it is, in small letters; what characters it is in, or NULL.
+static char *kindOfPage(const Load *load, char kind[128]) {
+    for (size_t index = 0; index < 128; index++) kind[index] = (char)tolower((unsigned char)load->answer.kind[index]);
+    char *charset = strstr(kind, "charset=");
+    if (charset) { charset += 8 + (charset[8] == '"'); charset[strcspn(charset, "\"; ")] = 0; }
+    kind[strcspn(kind, "; ")] = 0;
+    return charset;
+}
+
+static void takeHeadOf(Load *load) {
+    if (load->cookies.length) takeCookies(load->cookies.bytes);
+    freeBuffer(&load->cookies);
+    load->answer.cookieBytes = 0;       // or the page's next bytes would be taken for them
+    if (load->answer.address[0]) strcpy(arrivingAddress, load->answer.address);
+    if (!load->answer.isPost) { freeBuffer(&arrivingForm.body); memset(&arrivingForm, 0, sizeof arrivingForm); }
+}
+
+// Some of a page has come. Whether it is too much.
+static int readAsItComes(Load *load) {
+    char kind[128];
+    if (!reader) {
+        if (load->answerCount < sizeof load->answer || !load->bytes.length || load->cookies.length < load->answer.cookieBytes || load->headers.length < load->answer.headerBytes || load->answer.status < 0) return 0;
+        const char *charset = kindOfPage(load, kind);
+        if (!isAmong(kind, "text/html application/xhtml+xml") || !(reader = startReading(charset))) return 0;
+        takeHeadOf(load);
+        readTime = x51Milliseconds();
+        readBytes = 0;
+        takenBase = NULL;
+        arriving = pageOf(reader);
+        arriving->hasMovement = hasMovement;
+        setBase(arriving);
+    }
+    readBytes += load->bytes.length;
+    if (readOn(reader, load->bytes.bytes, load->bytes.length, 0)) noteArrived();
+    load->bytes.length = 0;
+    return readBytes > LARGEST_FILE;
+}
+
+static void endPage(const char *bytes, size_t length) { // the last of it
+    readOn(reader, bytes, length, 1);
+    noteArrived();
+    endReading(reader);
+    reader = NULL;
+}
+
+static void completeWhenHere(void) {
+    if (!isPartial || reader || arriving || !fetchSheets(document, history[visit].address)) return;
+    makeRoom();
+    shownTime = x51Milliseconds();
+    completePage();
+}
+
+// Fetches what a page that is on its way wants, and shows what there is of it. Milliseconds until it is looked at again, or -1.
+static int goOnArriving(void) {
+    int left = -1, count = 0, most = together > SCRIPT_LOADS + 1 ? together - SCRIPT_LOADS : 1;
+    if (arriving) {
+        if (fetchSheets(arriving, arrivingAddress)) {
+            if (!reader) { showArriving(); return 0; }
+            if (browser >= 0 && hasBegun(reader)) {
+                left = (int)(readTime + EARLY_PAUSE - x51Milliseconds());
+                if (left <= 0) { showArriving(); return 0; }
+            }
+        }
+    } else if (isPartial) {
+        if (reader) fetchSheets(document, history[visit].address); else completeWhenHere();
+    }
+    for (int index = 0; index < TOGETHER; index++) count += loads[index].pipe && loads[index].file;
+    for (ScriptFile *file = early; file && count < most; file = file->next) if (file->state == FileWanted) {
+        if (!startLoad(&(Wish){ .address = file->address, .from = arrivingAddress, .file = file })) break;
+        count++;
+    }
+    return left;
+}
 
 static void stopAll(void) {
     for (int index = 0; index < TOGETHER; index++) if (!loads[index].request) endLoad(&loads[index]);     // what scripts asked for goes on until another page is here
+    if (isPartial && !arriving) { // it stays as far as it has come
+        if (reader) endPage("", 0);
+        makeRoom();
+        completePage();
+    }
+    endReading(reader);
+    reader = NULL;
+    dropEarly();
     freeDocument(arriving);
     arriving = NULL;
 }
 
 static void takeDocument(Document *taken) {
-    char base[ADDRESS_LIMIT];
     arriving = taken;
     arriving->hasMovement = hasMovement;
-    if (!arriving->base || !resolveAddress(arrivingAddress, arriving->base, base, sizeof base)) strcpy(base, arrivingAddress);
-    arriving->address = copyToPool(&arriving->pool, base, strlen(base));
+    setBase(arriving);
     for (SheetSource *sheet = arriving->sheets; sheet; sheet = sheet->next) if (sheet->text) findImports(arriving, sheet);
     fetchForArriving();
 }
@@ -793,7 +980,13 @@ static void finishLoad(Load *load) {
     char kind[128], *charset;
     Document *taken = NULL;
     int status = load->answer.status;
-    if (load->cookies.length) takeCookies(load->cookies.bytes);
+    if (reader && isPageLoad(load)) {
+        endPage(load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length);
+        endLoad(load);
+        if (arriving) { say(X51WebProgress, 50, ""); fetchForArriving(); } else completeWhenHere();
+        return;
+    }
+    if (isPageLoad(load)) takeHeadOf(load); else if (load->cookies.length) takeCookies(load->cookies.bytes);
     if (load->image) { finishPicture(load); return; }
     if (load->file) { finishFile(load); return; }
     if (load->request) { finishRequest(load); return; }
@@ -809,16 +1002,12 @@ static void finishLoad(Load *load) {
         }
         endLoad(load);
         if (arriving) { fetchForArriving(); return; }
-        if (sheet->text) { document->hasOtherSheets = 1; document->wantsLayout = 1; }  // one that a script has put in
+        if (sheet->text) { document->hasOtherSheets = 1; document->wantsLayout = 1; }  // one that a script has put in, or that came late in the page
+        if (isPartial) { if (!layoutTime) layoutTime = x51Milliseconds() | 1; return; }
         if (sheet->link) tell((Node *)sheet->link, sheet->text ? "load" : "error");
         return;
     }
-    if (load->answer.address[0]) strcpy(arrivingAddress, load->answer.address);
-    if (!load->answer.isPost) { freeBuffer(&arrivingForm.body); memset(&arrivingForm, 0, sizeof arrivingForm); }
-    for (size_t index = 0; index < sizeof kind; index++) kind[index] = (char)tolower((unsigned char)load->answer.kind[index]);
-    charset = strstr(kind, "charset=");
-    if (charset) { charset += 8 + (charset[8] == '"'); charset[strcspn(charset, "\"; ")] = 0; }
-    kind[strcspn(kind, "; ")] = 0;
+    charset = kindOfPage(load, kind);
     if (status >= 0 && load->bytes.length) {
         const char *bytes = load->bytes.bytes;
         size_t length = load->bytes.length;
@@ -1728,6 +1917,32 @@ static void sendFor(Node *form, Node *button) {
     wanted.what = WantSend;
 }
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
+// A secret of this user, made at first use, by which compiled scripts are known to be this program's own. It is not on the shelf:
+// what is kept there comes from pages, too. NULL: this computer has none.
+static const uint8_t *keyForScripts(void) {
+    static uint8_t key[KEPT_KEY_BYTES];
+    static int isKnown;
+    char path[X51_LONGEST_PATH];
+    const char *home = getenv("HOME");
+    snprintf(path, sizeof path, "%.900s/.desktop/ScriptKey", home ? home : "/Home");
+    for (int turn = 0; turn < 3 && !isKnown; turn++) {
+        int file = open(path, O_RDONLY | O_CLOEXEC);
+        if (file >= 0) {
+            isKnown = read(file, key, sizeof key) == sizeof key;
+            close(file);
+            if (!isKnown && turn) unlink(path);     // not one that another window is just writing
+            continue;
+        }
+        if (x51Random(key, sizeof key) < 0) break;
+        file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (file < 0) continue;
+        isKnown = write(file, key, sizeof key) == sizeof key;
+        close(file);
+        if (!isKnown) { unlink(path); break; }
+    }
+    return isKnown ? key : NULL;
+}
+
 static int randomFor(void *bytes, size_t count) { return x51Random(bytes, count) < 0 ? -1 : 0; }
 
 // What is to be heard next. /dev/sound takes only a little ahead, and scripts may be busy for longer than that lasts: so
@@ -1803,16 +2018,18 @@ static void playSound(const void *samples, size_t byteCount) {
 
 static void beginScripts(void) {
     memset(heldKeys, 0, sizeof heldKeys);
-    if (!runsScripts || !hasScripts(document)) return;
+    if (!runsScripts || !hasScripts(document)) { dropEarly(); return; }
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .isSlow = together < TOGETHER
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
     if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
     scripts = startScripts(document, history[visit].address, &host);
+    if (!scripts) dropEarly();
+    early = NULL;       // they have them now
 }
 
 static void doWanted(void) {
@@ -1844,14 +2061,21 @@ static void fetchForScripts(void) {
 
 static int arePicturesDone(void) {
     int count = 0;
-    for (const Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->state != ImageHere && image->state != ImageFailed) return 0;
+    for (const Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->isNeeded && image->state != ImageHere && image->state != ImageFailed) return 0;
     return 1;
 }
 
 // Lets scripts do one thing. Milliseconds until there is more for them, or -1.
 #define FRAME_PATIENCE 100              // milliseconds
+#define FIRST_PATIENCE 150
+#define KEEP_PATIENCE 3000
 static int serveScripts(void) {
     if (!scripts) return -1;
+    if (isUnseen && browser >= 0) { // they may be here already, and take long: first the page is seen as it came
+        int left = (int)(shownTime + FIRST_PATIENCE - x51Milliseconds());
+        if (isAnnounced && left > 0) return left;
+        isUnseen = 0;
+    }
     if (hasScrolled) { hasScrolled = 0; lookAgain(scripts); tellWindow(scripts, "scroll"); }
     // Scripts draw the next picture when the last one has been taken: what comes before that nobody would see. A window
     // out of sight takes none, and there they go on slowly.
@@ -1870,6 +2094,7 @@ static int serveScripts(void) {
             pause = 0;
         } else if (pause < 0 || (uint32_t)pause > left) pause = (int)left;
     }
+    if (isComplete || now - shownTime > KEEP_PATIENCE) keepCompiled(0);     // before that the page needs the time; some are never complete
     // What they changed is drawn soon, but a page that takes long to lay out is not drawn all the time.
     if (!changeTime && (document->wantsLayout || document->wantsStyles || document->hasMovedSheets || document->hasMovedControls)) changeTime = (now + (lastLayout * 2 > 1000 ? 1000 : lastLayout * 2)) | 1;
     if (changeTime) {
@@ -1952,8 +2177,9 @@ static void run(uint32_t limit) {
             }
         }
         if (browser >= 0 || (document && document->asksForFonts)) fetchFonts();
-        if (browser >= 0) fetchPictures();
         fetchForScripts();
+        int arrives = goOnArriving();
+        int later = browser >= 0 ? fetchPictures() : -1;
         noteStates();
         uint32_t begin = x51Milliseconds();
         if (begin - forgotten > 3000) { x51ForgetFreeMemory(); forgotten = begin; }      // a page needs much more while it comes than afterwards
@@ -1979,6 +2205,8 @@ static void run(uint32_t limit) {
             if (left <= 0) { moveTime = 0; selfMoves++; follow(document->nextAddress, document->nextDelay < 5 ? GoingOver : GoingOn); continue; }
             if (pause < 0 || left < pause) pause = left;
         }
+        if (later >= 0 && (pause < 0 || later < pause)) pause = later;
+        if (arrives >= 0 && (pause < 0 || arrives < pause)) pause = arrives;
         int ahead = pauseAhead();
         if (ahead >= 0 && (pause < 0 || ahead < pause)) pause = ahead;
         int ready = x51Poll(entries, 1 + TOGETHER, pause);
@@ -1990,7 +2218,14 @@ static void run(uint32_t limit) {
             hear(&message);
             continue;       // that may have ended what was being fetched
         }
-        for (int index = 0; index < TOGETHER; index++) if (entries[index + 1].ready && loads[index].pipe && continueLoad(&loads[index])) { finishLoad(&loads[index]); break; }
+        // A pipe holds little, and a large picture is many megabytes: as long as more comes at once it is taken before the page has its next turn.
+        for (uint32_t since = x51Milliseconds(); ready > 0;) {
+            int isOver = 0, hasRead = 0;
+            for (int index = 0; index < TOGETHER && !isOver; index++) if (entries[index + 1].ready && loads[index].pipe) { hasRead = 1; if (continueLoad(&loads[index]) || (isPageLoad(&loads[index]) && readAsItComes(&loads[index]))) { finishLoad(&loads[index]); isOver = 1; } }
+            if (isOver || !hasRead || x51Milliseconds() - since >= LOAD_TURN) break;
+            ready = x51Poll(entries, 1 + TOGETHER, 1);
+            if (ready > 0 && entries[0].ready & (X51_POLL_READ | X51_POLL_HANGUP)) break;
+        }
     }
 }
 
@@ -2014,6 +2249,7 @@ static int printPage(const char *address, int columns) {
         fwrite(item->text, 1, (size_t)item->length, stdout);
     }
     putchar('\n');
+    keepCompiled(1);
     writeStore();
     return 0;
 }
@@ -2030,12 +2266,48 @@ static void readSetting(void) {
     hasMovement = !(x51GetAttribute(path, "hasMovement", value, sizeof value - 1) > 0 && value[0] == '0');
 }
 
+// A square with the whole picture in its middle: two words that say so, its width and height, and its pixels.
+#define SQUARE 512
+#define SQUARE_FILE_LIMIT (32 << 20)
+static int makeSquare(const char *path, const char *to) {
+    static uint32_t square[4 + SQUARE * SQUARE];
+    char new[ADDRESS_LIMIT];
+    Buffer bytes = { 0 };
+    Image image = { .address = "" };
+    char part[16384];
+    FILE *file = fopen(path, "rb");
+    if (!file) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return 1; }
+    for (size_t length; bytes.length <= SQUARE_FILE_LIMIT && (length = fread(part, 1, sizeof part, file));) addToBuffer(&bytes, part, length);
+    int isRead = !ferror(file) && bytes.length && bytes.length <= SQUARE_FILE_LIMIT;
+    fclose(file);
+    double width = 0, height = 0;
+    if (isRead && !readBitmap((const uint8_t *)bytes.bytes, bytes.length, &image.bitmap)) {
+        Document *host = looksLikeDrawing(bytes.bytes, bytes.length) ? readDocument("", 0, NULL) : NULL;
+        isRead = host && openDrawing(host, &image, bytes.bytes, bytes.length);
+    }
+    if (isRead) sizeOfImage(&image, 1, &width, &height);
+    if (width <= 0 || height <= 0) { fprintf(stderr, "%s is no SVG, PNG or WebP picture that can be read.\n", path); return 1; }
+    double scale = SQUARE / (width > height ? width : height);
+    int columns = (int)fmax(1, width * scale + 0.5), rows = (int)fmax(1, height * scale + 0.5), left = (SQUARE - columns) / 2, top = (SQUARE - rows) / 2;
+    uint32_t *pixels = image.drawing ? drawnPixels(image.drawing, columns, rows, columns, rows) : resizedPixels(&image.bitmap, columns, rows);
+    if (!pixels) { fprintf(stderr, "There is no memory for this picture.\n"); return 1; }
+    square[0] = bigEndian(0x47435351); square[1] = bigEndian(1); square[2] = square[3] = bigEndian(SQUARE);
+    for (int y = 0; y < rows; y++) for (int x = 0; x < columns; x++) square[4 + (top + y) * SQUARE + left + x] = bigEndian(pixels[y * columns + x]);
+    snprintf(new, sizeof new, "%s.new", to);
+    file = fopen(new, "wb");
+    int isWritten = file && fwrite(square, sizeof square, 1, file) == 1;
+    if (file && fclose(file)) isWritten = 0;
+    if (!isWritten || rename(new, to) < 0) { fprintf(stderr, "%s: %s\n", to, strerror(errno)); unlink(new); return 1; }
+    return 0;
+}
+
 int main(int count, char **arguments) {
     useFacet();
     if (count == 2 && strcmp(arguments[1], "-f") == 0) serveWishes();
     signal(SIGPIPE, SIG_IGN);       // of a program that has ended writing says so
     findPace();
     readSetting();
+    if (count == 4 && strcmp(arguments[1], "-p") == 0) return makeSquare(arguments[2], arguments[3]);
     if (count >= 3 && strcmp(arguments[1], "-t") == 0) {
         char address[ADDRESS_LIMIT];
         snprintf(address, sizeof address, "%s%s", arguments[2][0] == '/' ? "file://" : strstr(arguments[2], "://") ? "" : "http://", arguments[2]);

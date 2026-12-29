@@ -175,6 +175,8 @@ static void fillBranch(Translator *t, uint32_t at, uint32_t instruction, uint32_
 {
     int32_t distance = (int32_t)(target - at);
     if (t->hasFailed) return;
+    int32_t reach = (instruction & 0x7C000000u) == 0x14000000u ? 1 << 25 : (instruction & 0x7E000000u) == 0x36000000u ? 1 << 13 : 1 << 18;
+    if (distance < -reach || distance >= reach) { t->hasFailed = 1; return; }
     if ((instruction & 0x7C000000u) == 0x14000000u) t->out[at] = instruction | ((uint32_t)distance & 0x3FFFFFF);
     else if ((instruction & 0x7E000000u) == 0x36000000u) t->out[at] = instruction | ((uint32_t)distance & 0x3FFF) << 5;
     else t->out[at] = instruction | ((uint32_t)distance & 0x7FFFF) << 5;
@@ -1825,7 +1827,8 @@ static int translateElement(Translator *t, int opcode, int way)
         emitLoadWord(t, 1, low, 4);
         emitCompareWords(t, at, 0);                             // a wide one is far too long, taken like this: its first bit is set
         stopIf(t, BRANCH_IF(CarrySet));
-        stopIf(t, 0x37000000u | 31u << 19 | 0);                 // tbnz w0, #31
+        emitCompareWord(t, 0, 0);                               // tbnz would not reach the end of a long function
+        stopIf(t, BRANCH_IF(Less));
         emit(t, 0x531C7400u | R3(1, 1, 0));
         stopIf(t, BRANCH_NOT_ZERO(1));
         emitLoad(t, 3, Runtime, offsetof(JSRuntime, jit_characters));

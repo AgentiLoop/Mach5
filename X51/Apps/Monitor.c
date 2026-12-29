@@ -37,6 +37,7 @@ static void takeSample(void) {
     lastSampleTime = now;
     busiestCount = 0;
     uint32_t programKilobytes = 0;
+    x51SystemInformation(&machine);
     for (int index = 0; index < count; index++) {
         uint32_t earlier = processes[index].processorMilliseconds;
         for (int old = 0; old < beforeCount; old++) if (before[old].process == processes[index].process) earlier = before[old].milliseconds;
@@ -45,7 +46,7 @@ static void takeSample(void) {
         if (processes[index].state == X51ProcessFinished) continue;
         strlcpy(busiest[busiestCount].name, processes[index].name, sizeof busiest[0].name);
         busiest[busiestCount].percent = (int)((uint32_t)used * 100 / elapsed);
-        busiest[busiestCount].kilobytes = (processes[index].memoryPages + processes[index].sharePages) * 4;
+        busiest[busiestCount].kilobytes = (processes[index].memoryPages + processes[index].sharePages + (machine.videoBytes ? 0 : processes[index].videoPages)) * 4;
         programKilobytes += busiest[busiestCount++].kilobytes;
     }
     beforeCount = count > 0 ? count : 0;
@@ -62,7 +63,6 @@ static void takeSample(void) {
         memmove(history[processor], history[processor] + 1, sizeof history[0] - sizeof history[0][0]);
         history[processor][HISTORY_LENGTH - 1] = percent > 100 ? 100 : percent;
     }
-    x51SystemInformation(&machine);
     uint32_t usedKilobytes = (uint32_t)((machine.memoryBytes - machine.freeMemoryBytes) >> 10);
     systemKilobytes = usedKilobytes > programKilobytes ? usedKilobytes - programKilobytes : 0;
     x51VolumeInformation(&volume);
@@ -111,10 +111,14 @@ static void drawMonitor(Window *shown) {
         }
     }
     drawBar(surface, 112, "Memory", (uint32_t)((machine.memoryBytes - machine.freeMemoryBytes) >> 20), (uint32_t)(machine.memoryBytes >> 20), "MB", COLOR_ACCENT);
-    drawBar(surface, 152, "Video memory", (machine.videoBytes - machine.freeVideoBytes) >> 20, machine.videoBytes >> 20, "MB", COLOR_ACCENT);
+    int y = 152;
+    if (machine.videoBytes) {      // pictures have a memory of their own
+        drawBar(surface, y, "Video memory", (machine.videoBytes - machine.freeVideoBytes) >> 20, machine.videoBytes >> 20, "MB", COLOR_ACCENT);
+        y += 40;
+    }
     uint32_t blocksPerMegabyte = volume.blockSize ? 1048576 / volume.blockSize : 1;
-    drawBar(surface, 192, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
-    int y = 234;
+    drawBar(surface, y, "Volume", (volume.blockCount - volume.freeBlockCount) / blocksPerMegabyte, volume.blockCount / blocksPerMegabyte, "MB", COLOR_ACCENT_WARM);
+    y += 42;
     fill(surface, MARGIN, y, graphWidth, 1, COLOR_EDGE);
     drawRow(surface, y + 6, "X51, disk cache", systemKilobytes, -1);
     for (int index = 0; index < busiestCount && y + 46 < shown->height; index++) {

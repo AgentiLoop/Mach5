@@ -86,7 +86,7 @@ typedef struct {
     void *sourceContext, *sinkContext;
     uint64_t bits;
     int bitCount, missingBits;                  // missingBits: how many of them are only there because the input has ended
-    int problem;
+    int problem, isEarly;                       // isEarly: what is ready is handed on before the source is asked, which may have to wait
     size_t inputPlace, inputCount;
     uint32_t windowPlace, handedOn;             // in the window
     int isWindowFull;                           // once around: everything within reach is there
@@ -94,10 +94,12 @@ typedef struct {
     Decoder letters, distances;
 } Unpacker;
 
+static void handOn(Unpacker *unpacker);
 static void needBits(Unpacker *unpacker, int count) {
     while (unpacker->bitCount < count) {
         uint64_t byte = 0;
         if (unpacker->inputPlace == unpacker->inputCount && !unpacker->missingBits) {
+            if (unpacker->isEarly) handOn(unpacker);
             long got = unpacker->source(unpacker->sourceContext, unpacker->input, INPUT_BYTES);
             if (got < 0 && !unpacker->problem) unpacker->problem = ArchiveFailedToRead;
             unpacker->inputPlace = 0;
@@ -222,11 +224,12 @@ static void unpackCodedBlock(Unpacker *unpacker) {
     if (!unpacker->problem) unpacker->problem = ArchiveIsDamaged;
 }
 
-int inflateBytes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext) {
+static int inflate(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext, int isEarly) {
     Unpacker *unpacker = calloc(1, sizeof *unpacker);
     if (!unpacker) return ArchiveHasNoMemory;
     unpacker->source = source; unpacker->sourceContext = sourceContext;
     unpacker->sink = sink; unpacker->sinkContext = sinkContext;
+    unpacker->isEarly = isEarly;
     for (int isLast = 0; !isLast && !unpacker->problem;) {
         isLast = (int)takeBits(unpacker, 1);
         uint32_t kind = takeBits(unpacker, 2);
@@ -245,6 +248,9 @@ int inflateBytes(ByteSource source, void *sourceContext, ByteSink sink, void *si
     free(unpacker);
     return problem;
 }
+
+int inflateBytes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext) { return inflate(source, sourceContext, sink, sinkContext, 0); }
+int inflateAsItComes(ByteSource source, void *sourceContext, ByteSink sink, void *sinkContext) { return inflate(source, sourceContext, sink, sinkContext, 1); }
 
 // MARK: - Packing
 

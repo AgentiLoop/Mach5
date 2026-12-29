@@ -94,6 +94,7 @@ void retitleWindow(Window *window, const char *title);
 // Has the window come back with the desktop the next time, by starting the program with this
 // argument (empty: none). First before it opens; again when what it shows is another thing.
 void rememberWindow(Window *window, const char *argument);
+int buttonWidth(const char *label);      // that a push button needs for its label, with room at both sides
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
 // Puts tabs along the top of the window, one for each page, and shows the first. The chosen one
@@ -152,6 +153,24 @@ int loadSetting(const char *owner, const char *name, char *value, int capacity);
 void saveSetting(const char *owner, const char *name, const char *value);
 void forgetSetting(const char *owner, const char *name);
 
+// MARK: What an emulator shows in Game Changer (Launcher.c)
+
+// What somebody chose, or else `isUsual`. `emulator` is the program's name, and always the same in one program.
+int isInGameChanger(const char *emulator, const char *game, int isUsual);
+// Takes games out or puts them back, and keeps that. 0: it could not be written down.
+int showInGameChanger(const char *emulator, const char *const *games, int count, int isShown);
+
+// A folder or archive with games is a section there, whose card and games have a picture: the one chosen for it, or
+// `usual`, a name in Game Changer's artwork. `name` is what readLauncherPicture knows it by; 1: it was chosen.
+int folderPicture(const char *emulator, const char *folder, const char *usual, char name[X51_LONGEST_PATH]);
+Surface readLauncherPicture(const char *name);      // memory is NULL if there is none
+// Any file with a picture; `changed` is called when it has been read, or could not be.
+void takeFolderPicture(const char *emulator, const char *folder, const char *file, void (*changed)(void));
+#define FOLDER_PICTURE_HEIGHT 112
+// The picture with what changes it. The second does what is under the pointer when the button is let go there.
+void drawFolderPicture(const Surface *surface, Rectangle place, const char *emulator, const char *folder, const char *usual);
+void pressFolderPicture(Rectangle place, enum WindowMessageKind kind, int x, int y, const char *emulator, const char *folder, void (*changed)(void));
+
 // The bytes a key sends to a program on a terminal; how many, up to 7.
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
 // Tells the window server something that is about no window.
@@ -161,6 +180,8 @@ void beep(void);
 void tryBeep(void);
 // Brings back a minimized window, by the number WindowMinimized gave.
 void restoreWindow(uint32_t serial);
+// Puts an open panel at that edge of the screen. In `kept`, which may be empty, the pointer is its own however clear it is.
+void settlePanel(const Window *window, int edge, int depth, Rectangle kept);      // depth: how far it reaches from there
 // Calls `heard` with each WindowProgram, WindowProgramUsed, WindowMinimized and WindowMinimizedTitle, once WindowWatchPrograms has been told.
 void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
@@ -222,6 +243,8 @@ typedef struct {
     int dockOrder;              // DockByUse, DockByName or DockByYou
     int dockIconSize;           // DOCK_SMALLEST_ICON to DOCK_LARGEST_ICON
     int dockHides;              // under the screen's edge, until the pointer goes there
+    int dockEdge;               // of the screen, where it stands: DockAtBottom, ...
+    int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
     int remembersDesktop;       // whether the windows of the last time come back
     int volume;                 // of every sound, 0 to 100
     int beep;                   // a number below BEEP_COUNT
@@ -230,6 +253,7 @@ typedef struct {
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
 } SystemSettings;
 enum { DockByUse, DockByName, DockByYou };     // by you: as the icons were dragged
+enum { DockAtBottom, DockAtLeft, DockAtRight, DockAtTop };
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
 #define DOCK_LARGEST_ICON 96

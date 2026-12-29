@@ -26,16 +26,23 @@ class DesktopTestCase: XCTestCase {
 
     override func tearDown() { if let disk { try? FileManager.default.removeItem(at: disk) } }
 
-    func startedComputer(videoMemorySize: Int? = nil, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
+    func startedComputer(ramSize: Int? = nil, videoMemorySize: Int? = nil, build: URL = buildFolder, _ prepare: (Mach5Computer) -> Void = { _ in }) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: build.appendingPathComponent("X51.img"), to: copy)
         disk = copy
-        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), videoMemorySize: videoMemorySize, processorCount: Self.processorCount)
+        let computer = try Mach5Computer(rom: [UInt8](try Data(contentsOf: build.appendingPathComponent("BootROM.bin"))), ramSize: ramSize, videoMemorySize: videoMemorySize, processorCount: Self.processorCount)
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
         prepare(computer)
         try computer.run(Mach5Computer.coreFrequency * 3 / 2)
-        XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
+        // On a Mac that is busy with other things they can take longer.
+        let first: Set = ["Clock", "Monitor", "Terminal"]
+        var shown = Set(try windows(computer).map(\.title))
+        for _ in 0..<20 where shown != first {
+            try computer.run(Mach5Computer.coreFrequency / 4)
+            shown = Set(try windows(computer).map(\.title))
+        }
+        XCTAssertEqual(shown, first)
         return computer
     }
 
@@ -99,9 +106,9 @@ class DesktopTestCase: XCTestCase {
     }
 
     // The dock: Browser, Clock, Editor, Files, which stands at the left of them all, Monitor, Settings and,
-    // after StrataSphere, Terminal, then the power switch; and Arcade, beside Files. The order changes with use.
+    // after StrataSphere, Terminal, then the power switch; and Arcade, beside Files. Game Changer is after Editor, VCS after Terminal. The order changes with use.
 
-    static let dockSlots = [453, 525, 597, 309, 669, 741, 885, 971, 381].map { (x: $0, y: 745) }
+    static let dockSlots = [381, 453, 525, 237, 669, 741, 885, 1043, 309].map { (x: $0, y: 745) }
 
     // The tabs of Settings, and places on their pages, from the window's corner.
     enum SettingsPage: Int { case look, windows, sound, screen, network, startup, about }
@@ -151,6 +158,14 @@ class DesktopTestCase: XCTestCase {
     func icon(_ index: Int, in window: ListedWindow) -> (x: Int, y: Int) {
         let columns = (window.width - 28) / 192
         return (window.x + 10 + index % columns * 192 + 96, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
+    }
+
+    /// How much is free at the left and the right of a button's label, from one edge of the button to the other.
+    func roomBesideLabel(from left: Int, to right: Int, middle: Int, _ computer: Mach5Computer) -> (left: Int, right: Int) {
+        let shown = picture(computer)
+        let written = (left + 3..<right - 3).filter { x in (middle - 8..<middle + 8).contains { shown[($0 * 1280 + x) * 4 + 1] > 140 } }
+        guard let first = written.first, let last = written.last else { return (0, 0) }
+        return (first - left, right - 1 - last)
     }
 
     func drag(_ start: (x: Int, y: Int), _ end: (x: Int, y: Int), _ computer: Mach5Computer) throws {

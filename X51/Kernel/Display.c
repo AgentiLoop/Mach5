@@ -3,7 +3,7 @@
 #include "Kernel.h"
 
 static Process *displayOwner;
-static Share *shownShare;
+static Share *shownShare, *leavingShare;     // leaving: shown until the monitor has begun with the other
 typedef struct { Share *destination, *source; } UsedShares;
 // Of each processor, which draws one at a time. commands: where the board reads them; shares: those of each command, or NULL.
 static struct { struct X51DrawCommand *commands; UsedShares *shares; } drawLists[PROCESSOR_LIMIT];
@@ -20,7 +20,16 @@ static void showShare(Share *share, uint32_t byteOffset, uint32_t bytesPerRow, u
         hidePicture();
     }
     if (shownShare) releaseShare(shownShare);
+    if (leavingShare) releaseShare(leavingShare);
     shownShare = share;
+    leavingShare = NULL;
+}
+
+#define FLIP_PATIENCE 40u       // milliseconds: a monitor that is just sent another size takes none
+static void awaitFlip(void) {
+    for (uint32_t tries = 0; leavingShare && pictureIsLeaving() && tries < FLIP_PATIENCE; tries++) sleepOn(&displayOwner, 1, readTimeBase() + ticksFromMilliseconds(1));
+    if (leavingShare) releaseShare(leavingShare);
+    leavingShare = NULL;
 }
 
 // What is on the glass is not changed while a list is drawn in it, which brings that there too.
@@ -60,6 +69,10 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
     waitForGlass();
     if (displayOwner != currentProcess) return -X51ErrorNotPermitted;
     switch (operation) {
+    case X51DisplayAwaitFlip:
+        awaitFlip();
+        return pictureCanFlip();
+    case X51DisplayFlip:
     case X51DisplayShow: {
         struct X51DisplaySurface surface;
         status = copyFromUser(&surface, argument, sizeof surface);
@@ -70,6 +83,15 @@ int controlDisplay(uint32_t operation, UserAddress argument) {
         if (number == sizes.count || !share || share->kind != X51ShareVideo || surface.bytesPerRow < surface.width * 4 || surface.bytesPerRow > 65536 || surface.byteOffset > share->byteCount
             || surface.bytesPerRow * surface.height > share->byteCount - surface.byteOffset) return -X51ErrorInvalid;
         if (share->isDrawnIn) { sleepOn(&drawing, 0, 0); return controlDisplay(operation, argument); }
+        if (operation == X51DisplayFlip) {
+            if (number != shown || !shownShare || !pictureCanFlip()) return -X51ErrorNotSupported;
+            holdShare(share);
+            awaitFlip();
+            flipPicture(share->physicalStart + surface.byteOffset, surface.bytesPerRow);
+            leavingShare = shownShare;
+            shownShare = share;
+            return 0;
+        }
         showShare(share, surface.byteOffset, surface.bytesPerRow, number);
         return 0;
     }
@@ -232,7 +254,7 @@ void clearVideoMemory(PhysicalAddress physical, uint32_t pages) {
     struct X51DrawCommand *drawList = drawLists[processorNumber()].commands;
     memset(drawList, 0, sizeof *drawList);
     drawList->operation = X51DrawFill;
-    drawList->destinationShare = (uint32_t)physical;
+    drawList->destinationShare = addressForBoard(physical);
     drawList->destinationBytesPerRow = PAGE_SIZE;
     drawList->destinationWidth = drawList->clipWidth = PAGE_SIZE / 4;
     drawList->destinationHeight = drawList->clipHeight = (int16_t)pages;    // at most 96 MB: 24576

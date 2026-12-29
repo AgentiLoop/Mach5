@@ -6,10 +6,11 @@ public final class Mach5Computer {
     /// Guest seconds are counted in these: eight processor cycles to one time-base tick.
     public static let coreFrequency = 200_000_000
     public static let timeBaseFrequency = 25_000_000
-    /// What programs have. An Arm64 Mach5 has the memory of a Raspberry Pi 5 with 4 GB, shared out as there; a PowerPC's kernel
-    /// reaches no more than one gigabyte.
+    /// Main memory. An Arm64 Mach5 has with its video memory as much as a Raspberry Pi 5 with 4 GB; a PowerPC's kernel reaches
+    /// no more than one gigabyte.
     public static func defaultMemorySize(_ kind: ProcessorKind) -> Int { kind == .arm64 ? 2560 << 20 : 1024 << 20 }
-    /// Pictures have a memory of their own, at the addresses after main memory's.
+    /// At the addresses after main memory's. On a PowerPC only pictures are there; on Arm64 they are there first, and X51 gives
+    /// programs and pictures what they need of both.
     public static func defaultVideoMemorySize(_ kind: ProcessorKind) -> Int { kind == .arm64 ? 1536 << 20 : 2048 << 20 }
     /// The board is behind the first three gigabytes, and an Arm64 kernel reaches so much of them in front of video memory.
     /// What does not fit there is behind the first four (MemoryBus.moreMemoryBase).

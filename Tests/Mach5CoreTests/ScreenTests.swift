@@ -447,6 +447,18 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try menu("Info", computer).height, torn.height)
     }
 
+    /// The dock shows a program without one as any other.
+    func testEveryProgramHasAnIconOfItsOwn() throws {
+        let root = Self.buildFolder.appendingPathComponent("Root"), usual = try Data(contentsOf: root.appendingPathComponent("System/Icons/Program"))
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Apps").path) {
+            for size in ["", "2x"] {
+                let icon = try? Data(contentsOf: root.appendingPathComponent("System/Icons/\(name)\(size)"))
+                XCTAssertNotNil(icon, "\(name)\(size) has no icon")
+                XCTAssertNotEqual(icon, usual, name)
+            }
+        }
+    }
+
     func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
         XCTAssertEqual(try dockOrder([1, 3, 4, 6], computer), ["Clock", "Home", "Monitor", "Terminal"])
@@ -541,6 +553,179 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
+    /// Round at the top, square at the bottom, with nothing of the desktop under it.
+    func testTheDockStandsOnTheEdgeOfTheScreen() throws {
+        let computer = try startedComputer(), shown = picture(computer)
+        func color(_ x: Int, _ y: Int) -> [Int] { part(shown, x: x, y: y, width: 1, height: 1).map(Int.init) }
+        func difference(_ one: [Int], _ other: [Int]) -> Int { zip(one, other).map { abs($0 - $1) }.max()! }
+        let left = Self.dockSlots[3].x - 36 - 12, right = Self.dockSlots[7].x + 36 + 12 - 1
+        for (corner, inside) in [(left + 2, left + 40), (right - 2, right - 40)] {
+            XCTAssertLessThan(difference(color(corner, 799), color(inside, 799)), 12, "the lower corner at \(corner) is not square")
+            XCTAssertGreaterThan(difference(color(corner, 718), color(inside, 718)), 20, "the upper corner at \(corner) is not round")
+        }
+    }
+
+    /// Where the dock is at each edge: along it, clear of the main menu's and the basket's corners, and as large as there is room for.
+    private struct DockPlace {
+        let edge: Int, size: Int, start: Int, length: Int
+        func scaled(_ length: Int) -> Int { (length * size + 28) / 56 }
+        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 11 programs and the power switch
+            let whole = edge == 1 || edge == 2 ? 800 : 1280, first = 8 + (edge == 1 ? 184 : edge == 3 ? 136 : 0), last = whole - 8 - (edge == 2 ? 124 : 0)
+            var size = 57, length = 0
+            repeat {
+                size -= 1
+                length = 2 * ((12 * size + 28) / 56) + 12 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
+            } while length > last - first
+            self.edge = edge; self.size = size; self.length = length
+            start = max(first, min((whole - length) / 2, last - length))
+        }
+        func point(_ along: Int, _ depth: Int) -> (x: Int, y: Int) { edge == 0 ? (along, 799 - depth) : edge == 1 ? (depth, along) : edge == 2 ? (1279 - depth, along) : (along, depth) }
+        /// The middle of a program's icon, by its place from the first.
+        func icon(_ place: Int) -> (x: Int, y: Int) { point(start + scaled(12) + place * scaled(72) + scaled(72) / 2, scaled(84) - scaled(9) - size / 2) }
+        /// On the shelf before the first icon, where there is nothing else.
+        var bare: (x: Int, y: Int) { point(start + scaled(6), scaled(42)) }
+    }
+
+    func testTheDockStandsAtAnyEdge() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        func color(_ place: (x: Int, y: Int)) -> [Int] { part(picture(computer), x: place.x, y: place.y, width: 1, height: 1).map(Int.init) }
+        try showPage(.windows, of: settings, computer)
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: the places stay the same
+        func edgeSetting() throws -> String { try output(of: "attr /Home/.desktop/System dockEdge", computer) }
+        // Away from everything else, so that the backdrop is what is compared with.
+        for title in ["Monitor", "Clock", "Terminal"] { let one = try window(title, computer); try click((one.x + 18, one.y + 16), computer) }
+        for edge in [1, 2, 3, 0] {
+            let before = DockPlace(edge: edge), empty = color(before.bare)
+            try click(settings.handle, computer)
+            try showPage(.windows, of: settings, computer)
+            try click((settings.x + 190 + edge * 98 + 46, settings.y + 32 + 302), computer)
+            try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+            XCTAssertTrue(try edgeSetting().contains("\(edge)"))
+            XCTAssertNotEqual(color(before.bare), empty, "no shelf at edge \(edge)")
+            // Clock is the fourth: after Files, Arcade and Browser. It opens, and is closed again.
+            try click(before.icon(3), computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            XCTAssertEqual(try title(inFront: computer), "Clock", "edge \(edge)")
+            let clock = try window("Clock", computer)
+            if edge == 3 {      // no title is ever under it: opened, dragged up, and as large as the screen
+                let depth = before.scaled(84)
+                XCTAssertGreaterThanOrEqual(clock.y, depth)
+                try drag(clock.handle, (clock.handle.x, 10), computer)
+                XCTAssertEqual(try window("Clock", computer).y, depth)
+            }
+            let now = try window("Clock", computer)
+            try click((now.x + 18, now.y + 16), computer)
+            XCTAssertFalse(try windows(computer).contains { $0.title == "Clock" }, "edge \(edge)")
+        }
+        // It is where it was at first.
+        try click(Self.dockSlots[7], computer)
+        XCTAssertEqual(try title(inFront: computer), "Power")
+    }
+
+    /// A window that fills the screen begins under a dock at the top, and is as large as the screen again when that has gone.
+    func testAFilledWindowMakesRoomForTheDock() throws {
+        let computer = try startedComputer()
+        computer.display.pointerIsSeparate = true
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.windows, of: settings, computer)
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: Settings is the eighth
+        try click(window("Terminal", computer).handle, computer)
+        let terminal = try window("Terminal", computer), depth = DockPlace(edge: 3).scaled(84)
+        computer.input.movePointer(x: terminal.x + 42, y: terminal.y + 16)              // with Option; without, it is above the dock
+        for isDown in [true, false] { computer.input.button(0, down: isDown, modifiers: 4); try computer.run(Mach5Computer.coreFrequency / 50) }
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try window("Terminal", computer).y, 0)
+        var shownAt = 0
+        func choose(_ edge: Int) throws {
+            try click(DockPlace(edge: shownAt).icon(7), computer)
+            XCTAssertEqual(try title(inFront: computer), "Settings")
+            let now = try window("Settings", computer)
+            try click((now.x + 190 + edge * 98 + 46, now.y + 32 + 302), computer)
+            try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+            shownAt = edge
+        }
+        try choose(3)
+        let under = try window("Terminal", computer)
+        XCTAssertEqual(under.y, depth)
+        XCTAssertLessThanOrEqual(under.bottom, 800); XCTAssertGreaterThan(under.bottom, 740)
+        try choose(0)
+        let whole = try window("Terminal", computer)
+        XCTAssertEqual(whole.y, 0); XCTAssertGreaterThan(whole.bottom, 740)
+    }
+
+    /// At a side it hides under that side, and the edge brings it back; after a restart it is still there.
+    func testTheDockHidesAtASideAndIsThereAfterARestart() throws {
+        let computer = try startedComputer(), place = DockPlace(edge: 1)
+        computer.display.pointerIsSeparate = true
+        func set(_ name: String, _ value: Int) throws { _ = try output(of: "attr /Home/.desktop/System \(name) \(value)", computer) }
+        func shelf() -> [UInt8] { part(picture(computer), x: 0, y: place.start + 30, width: 40, height: 300) }
+        func point(_ x: Int, _ y: Int) throws { computer.input.movePointer(x: x, y: y); try computer.run(Mach5Computer.coreFrequency * 3 / 2) }
+        func restart() throws {
+            let count = computer.restartCount
+            computer.console.type("sync; shutdown -r\n")
+            for _ in 0..<300 where computer.restartCount == count { try computer.run(Mach5Computer.coreFrequency / 100) }
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        _ = try output(of: "touch /Home/.desktop/System; chmod 666 /Home/.desktop/System", computer)
+        try set("dockEdge", 1)
+        try restart()
+        try point(700, 700)
+        let shown = shelf()
+        XCTAssertGreaterThan(Set(stride(from: 0, to: shown.count, by: 4).map { Array(shown[$0..<$0 + 4]) }).count, 100, "there are no icons at the left")
+        try set("dockHides", 1)
+        try restart()
+        try point(700, 700)
+        let hidden = shelf()
+        XCTAssertFalse(hidden == shown)
+        try point(0, place.start + 200)
+        XCTAssertFalse(shelf() == hidden, "the edge does not bring it back")
+        try point(700, 700)
+        XCTAssertTrue(shelf() == hidden)
+    }
+
+    /// The shelf becomes clearer while the slider is held, the icons do not, and the pointer is the dock's all the same.
+    func testTheDocksOpacity() throws {
+        let computer = try startedComputer(), place = DockPlace(edge: 0)
+        computer.display.pointerIsSeparate = true
+        try click(Self.dockSlots[5], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let settings = try window("Settings", computer)
+        try showPage(.windows, of: settings, computer)
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: the places stay the same
+        try computer.run(Mach5Computer.coreFrequency)
+        func color(_ x: Int, _ y: Int) -> [Int] { part(picture(computer), x: x, y: y, width: 1, height: 1)[1...].map(Int.init) }
+        func distance(_ one: [Int], _ other: [Int]) -> Int { zip(one, other).map { abs($0 - $1) }.reduce(0, +) }
+        let bare = place.bare, icon = place.icon(3), y = settings.y + 32 + 342
+        func slide(_ percent: Int) throws { try drag((settings.x + 190 + 120, y), (settings.x + 190 + percent * 240 / 100, y), computer); try computer.run(Mach5Computer.coreFrequency / 2) }
+        let solid = color(bare.x, bare.y), clock = color(icon.x, icon.y), beside = color(place.start - 60, bare.y)
+        try slide(0)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockOpacity", computer).contains("0"))
+        XCTAssertLessThan(distance(color(bare.x, bare.y), beside), 24, "at 0 there is only the backdrop")
+        XCTAssertEqual(color(icon.x, icon.y), clock)
+        // A window behind the clear shelf does not get the click, but the dock's icon does.
+        let terminal = try window("Terminal", computer)
+        try drag(terminal.handle, (terminal.handle.x, 700), computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        try click(settings.handle, computer)
+        try click(bare, computer)
+        XCTAssertEqual(try title(inFront: computer), "Settings", "the click went through the shelf")
+        try click(icon, computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+        try click(settings.handle, computer)
+        try slide(50)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockOpacity", computer).contains("50"))
+        let half = color(bare.x, bare.y)
+        XCTAssertGreaterThan(distance(half, solid), 8)
+        try slide(100)
+        XCTAssertLessThan(distance(color(bare.x, bare.y), solid), 8, "all of it is as it was, with another window behind it")
+    }
+
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {
         let computer = try startedComputer()
         // The Monitor goes behind the dock's window but beside its shelf.
@@ -591,16 +776,16 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         // The divider is 7 points before the power switch's place: 36 before its middle.
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y)
-        try drag(divider, (divider.x, divider.y - 28), computer)
-        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("84"))
-        // Half as large again, about the middle of the screen.
-        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 3 / 2, 730) }
+        try drag(divider, (divider.x, divider.y - 14), computer)
+        XCTAssertTrue(try output(of: "attr /Home/.desktop/System dockIconSize", computer).contains("70"))
+        // A quarter larger, about the middle of the screen.
+        func slot(_ place: Int) -> (x: Int, y: Int) { (640 + (Self.dockSlots[place].x - 640) * 5 / 4, 738) }
         try click(slot(1), computer)
         XCTAssertEqual(try title(inFront: computer), "Clock")
         try click(slot(6), computer)
         XCTAssertEqual(try title(inFront: computer), "Terminal")
         // Down again, further than it goes.
-        let larger = (x: 640 + (divider.x - 640) * 3 / 2, y: 730)
+        let larger = (x: 640 + (divider.x - 640) * 5 / 4, y: 738)
         try drag(larger, (larger.x, 799), computer)
         let size = try output(of: "attr /Home/.desktop/System dockIconSize", computer)
         XCTAssertTrue(size.contains("24"), size)
@@ -613,7 +798,7 @@ final class ScreenTests: DesktopTestCase {
         let divider = (x: Self.dockSlots[7].x - 43, y: Self.dockSlots[7].y), item = (x: divider.x, y: 686)
         // The first icons; the pointer, which is in the picture, stays away from them.
         func dock() -> [UInt8] { part(picture(computer), x: 345, y: 716, width: 280, height: 60) }
-        func menu() -> [UInt8] { part(picture(computer), x: 810, y: 674, width: 90, height: 24) }
+        func menu() -> [UInt8] { part(picture(computer), x: 882, y: 674, width: 90, height: 24) }
         func point(_ x: Int, _ y: Int) throws {
             computer.input.movePointer(x: x, y: y)
             try computer.run(Mach5Computer.coreFrequency * 3 / 2)
@@ -660,10 +845,19 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         try click(Self.dockSlots[7], computer)
         let question = try window("Power", computer)
+        // Three as wide as each other, 9 apart, and each label whole.
+        computer.input.movePointer(x: 100, y: 600)
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        let each = (question.width - 54) / 3
+        for index in 0..<3 {
+            let left = question.x + 18 + index * (each + 9), room = roomBesideLabel(from: left, to: left + each, middle: question.y + 32 + 111, computer)
+            XCTAssertGreaterThanOrEqual(min(room.left, room.right), 10, "button \(index): \(room)")
+            XCTAssertLessThanOrEqual(abs(room.left - room.right), 3, "button \(index): \(room)")
+        }
         try click((question.x + 64, question.y + 32 + 111), computer)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
         try click(Self.dockSlots[7], computer)
-        try click((question.x + 266, question.y + 32 + 111), computer)
+        try click((question.right - 64, question.y + 32 + 111), computer)
         XCTAssertTrue(computer.isPoweredOff)
     }
 

@@ -171,7 +171,10 @@ Node *linkAround(Node *node) {
     return node;
 }
 
-typedef struct { Document *document; Node *current, *form; int depth, isPart; } Builder;     // form: the open one, wherever its tags are; isPart: a script has it read for somewhere in a page
+struct PageReader;
+static void noteFound(PageReader *reader, Node *node);
+static void noteSeen(PageReader *reader, const Node *around);
+typedef struct { Document *document; Node *current, *form; int depth, isPart; PageReader *reader; } Builder;     // form: the open one, wherever its tags are; isPart: a script has it read for somewhere in a page; reader: that has it read as it comes, or NULL
 
 static void climbTo(Builder *builder, Node *node) { while (builder->current != node) { builder->current = builder->current->parent; builder->depth--; } }
 
@@ -227,6 +230,7 @@ static void addAttribute(Document *document, Node *node, const char *name, const
 
 void setAttribute(Document *document, Node *node, const char *name, const char *value) {
     Attribute **place = &node->attributes;
+    node->laidStyle = NULL;
     while (*place && strcmp((*place)->name, name) != 0) place = &(*place)->next;
     if (!value) { if (*place) *place = (*place)->next; return; }
     const char *copy = copyToPool(&document->pool, value, strlen(value));
@@ -375,6 +379,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
     if (isAmong(tag, "html head body")) {
         if (builder->isPart) return readAttributes(document, NULL, from, end, &endsItself);
         if (strcmp(tag, "body") == 0 && builder->current == document->head) builder->current = document->body;
+        if (document->root->style) document->wantsStyles = ChangedAll;      // it is in sight already
         return readAttributes(document, strcmp(tag, "html") == 0 ? document->root : strcmp(tag, "head") == 0 ? document->head : document->body, from, end, &endsItself);
     }
     if (builder->current == document->head && !isAmong(tag, "title style link meta base script noscript template")) builder->current = document->body;
@@ -394,6 +399,7 @@ static const char *openTag(Builder *builder, const char *from, const char *end) 
     if (isForm) builder->form = node;
     if (!builder->isPart) addControl(document, node, builder->form);
     node->isSpent = builder->isPart;
+    if (builder->reader) { if (isAmong(tag, "script link")) noteFound(builder->reader, node); else if (isAmong(tag, "img svg canvas input button hr")) noteSeen(builder->reader, node); }
     if (isSvg && endsItself) return from;
     if (isAmong(tag, "script style textarea title xmp iframe noembed noframes") || (pagesHaveScripts && strcmp(tag, "noscript") == 0)) {
         const char *close = findEndTag(from, end, tag);
@@ -437,16 +443,68 @@ static void takeText(Builder *builder, const char *from, const char *to) {
         if (from == to) return;
         builder->current = builder->document->body;
     }
-    addText(builder->document, builder->current, readText(builder->document, from, to, 0));
+    const char *text = readText(builder->document, from, to, 0);
+    addText(builder->document, builder->current, text);
+    if (builder->reader && text[strspn(text, " \n\t\r\f")]) noteSeen(builder->reader, builder->current);
 }
 
-static void readTags(Builder *builder, const char *from, const char *end) {
+// Where a tag ends, whose name begins at `from`, as readAttributes finds it; NULL: that has not come yet.
+static const char *endOfTag(const char *from, const char *end) {
+    while (from < end && !isBlank(*from) && *from != '>' && *from != '/') from++;
+    for (;;) {
+        while (from < end && (isBlank(*from) || *from == '/')) from++;
+        if (from == end) return NULL;
+        if (*from == '>') return from + 1;
+        from++;
+        while (from < end && !isBlank(*from) && *from != '=' && *from != '>' && *from != '/') from++;
+        while (from < end && isBlank(*from)) from++;
+        if (from == end || *from != '=') continue;
+        from++;
+        while (from < end && isBlank(*from)) from++;
+        if (from < end && (*from == '"' || *from == '\'')) {
+            from = memchr(from + 1, *from, (size_t)(end - from - 1));
+            if (!from) return NULL;
+            from++;
+        } else while (from < end && !isBlank(*from) && *from != '>') from++;
+    }
+}
+
+// Whether all is here of the text that begins at `from` and of what follows it, so that readTags makes the same of it whatever comes.
+static int isAllHere(const Builder *builder, const char *from, const char *end) {
+    const char *tag = from, *after;
+    for (;; tag++) {
+        tag = memchr(tag, '<', (size_t)(end - tag));
+        if (!tag || tag + 1 == end) return 0;
+        if (isalpha((unsigned char)tag[1]) || strchr("/!?", tag[1])) break;
+    }
+    tag++;
+    if (*tag == '!' || *tag == '?') {
+        if (end - tag < 9) return 0;
+        if (memcmp(tag, "!--", 3) == 0) { for (after = tag + 3; after < end; after++) if (*after == '>' && after[-1] == '-' && after[-2] == '-') return 1; return 0; }
+        if (builder->current->isSvg && memcmp(tag, "![CDATA[", 8) == 0) { for (after = tag + 8; end - after >= 3; after++) if (memcmp(after, "]]>", 3) == 0) return 1; return 0; }
+        return memchr(tag, '>', (size_t)(end - tag)) != NULL;
+    }
+    after = endOfTag(*tag == '/' ? tag + 1 : tag, end);
+    if (!after || after == end) return 0;       // a line's end right behind a tag can belong to it
+    if (*tag == '/') return 1;
+    size_t length = 0;
+    char name[16];
+    while (length + 1 < sizeof name && !isBlank(tag[length]) && tag[length] != '>' && tag[length] != '/') { name[length] = (char)tolower((unsigned char)tag[length]); length++; }
+    name[length] = 0;
+    if (!isAmong(name, "script style textarea title xmp iframe noembed noframes noscript") || (strcmp(name, "noscript") == 0 && !pagesHaveScripts)) return 1;
+    const char *close = findEndTag(after, end, name);
+    return close < end && memchr(close, '>', (size_t)(end - close));
+}
+
+// isPartial: more is to come. How far it came: to the end, or to the first thing of which not all is there.
+static const char *readTags(Builder *builder, const char *from, const char *end, int isPartial) {
     while (from < end) {
+        if (isPartial && !isAllHere(builder, from, end)) return from;
         const char *tag = from;
         while ((tag = memchr(tag, '<', (size_t)(end - tag))) && !(tag + 1 < end && (isalpha((unsigned char)tag[1]) || strchr("/!?", tag[1])))) if (++tag == end) { tag = NULL; break; }
         if (!tag) tag = end;
         if (tag > from) takeText(builder, from, tag);
-        if (tag == end) return;
+        if (tag == end) return end;
         from = tag + 1;
         if (*from == '/') from = closeTag(builder, from + 1, end);
         else if (isalpha((unsigned char)*from)) from = openTag(builder, from, end);
@@ -473,6 +531,7 @@ static void readTags(Builder *builder, const char *from, const char *end) {
             if (from < end) from++;
         }
     }
+    return end;
 }
 
 // MARK: - Character sets
@@ -654,7 +713,7 @@ void changeAttribute(Document *document, Node *node, const char *name, const cha
         noteChange(document, node, ChangeOwn, NULL);
         document->wantsLayout = 1;
     }
-    if (isAmong(name, "src srcset sizes data-src media crossorigin") || node->isSvg) node->hasChosenImage = 0;
+    if (isAmong(name, "src srcset sizes data-src media crossorigin loading") || node->isSvg) node->hasChosenImage = 0;
     if (node->image && node->image->canvas && isAmong(name, "width height")) sizeCanvas(document, node);
     if (!isInDocument(document, node)) return;
     const char *known = nameIn(document, name, strlen(name));
@@ -678,10 +737,87 @@ static void setTemplatesAside(Document *document, Node *root);
 Node *readPart(Document *document, const char *html, size_t length, int isSvg) {
     Node *part = makeElement(document, "#document-fragment");
     part->isSvg = isSvg;
-    Builder builder = { document, part, NULL, 0, 1 };
-    readTags(&builder, html, html + length);
+    Builder builder = { document, part, NULL, 0, 1, NULL };
+    readTags(&builder, html, html + length, 0);
     setTemplatesAside(document, part);
     return part;
+}
+
+// MARK: XML
+
+#define XML_DEEPEST 512
+static const char *passBlanks(const char *from, const char *end) { while (from < end && isBlank(*from)) from++; return from; }
+static const char *endOfXmlName(const char *from, const char *end) { while (from < end && !isBlank(*from) && !strchr("/>=<\"'&", *from)) from++; return from; }
+static const char *placeAfter(const char *from, const char *end, const char *mark) { // NULL: it is not there
+    size_t length = strlen(mark);
+    for (; (from = memchr(from, *mark, (size_t)(end - from))) && (size_t)(end - from) >= length; from++) if (memcmp(from, mark, length) == 0) return from + length;
+    return NULL;
+}
+
+// The nodes are as those of drawings: their names are as they were written.
+Node *readXml(Document *document, const char *text, size_t length) {
+    const char *from = text, *end = text + length, *next;
+    Node *part = makeElement(document, "#document-fragment"), *current = part;
+    int depth = 0, hasRoot = 0;
+    part->isSvg = 1;
+    if (length >= 3 && memcmp(from, "\xEF\xBB\xBF", 3) == 0) from += 3;
+    while (from < end) {
+        if (*from != '<') {
+            next = memchr(from, '<', (size_t)(end - from));
+            if (!next) next = end;
+            if (current != part) addText(document, current, readText(document, from, next, 0));
+            else if (passBlanks(from, next) != next) return NULL;
+            from = next;
+            continue;
+        }
+        size_t left = (size_t)(end - from);
+        if (left >= 4 && memcmp(from, "<!--", 4) == 0) {
+            if (!(next = placeAfter(from + 4, end, "-->"))) return NULL;
+            addNode(document, current, NodeText)->comment = copyToPool(&document->pool, from + 4, (size_t)(next - 3 - from - 4));
+        } else if (left >= 9 && memcmp(from, "<![CDATA[", 9) == 0) {
+            if (current == part || !(next = placeAfter(from + 9, end, "]]>"))) return NULL;
+            addText(document, current, copyToPool(&document->pool, from + 9, (size_t)(next - 3 - from - 9)));
+        } else if (left >= 2 && from[1] == '?') {
+            if (!(next = placeAfter(from + 2, end, "?>"))) return NULL;
+        } else if (left >= 2 && from[1] == '!') { // what kind of document it is, which may explain names in brackets
+            int inside = 0;
+            for (next = from; next < end && (*next != '>' || inside); next++) inside += *next == '[' ? 1 : *next == ']' ? -1 : 0;
+            if (next++ == end || hasRoot) return NULL;
+        } else if (left >= 2 && from[1] == '/') {
+            next = endOfXmlName(from + 2, end);
+            size_t own = (size_t)(next - from - 2);
+            if (current == part || strlen(current->name) != own || memcmp(current->name, from + 2, own) != 0) return NULL;
+            next = passBlanks(next, end);
+            if (next == end || *next++ != '>') return NULL;
+            current = current->parent;
+            depth--;
+        } else {
+            next = endOfXmlName(from + 1, end);
+            if (next == from + 1 || (current == part && hasRoot) || depth == XML_DEEPEST) return NULL;
+            Node *node = addNode(document, current, NodeElement);
+            node->name = nameIn(document, from + 1, (size_t)(next - from - 1));
+            node->isSvg = hasRoot = 1;
+            for (;;) {
+                const char *name = passBlanks(next, end), *nameEnd = endOfXmlName(name, end), *value = passBlanks(nameEnd, end);
+                next = name;
+                if (name == end) return NULL;
+                if (*name == '>' || *name == '/') break;
+                if (nameEnd == name || name == from + 1 || !isBlank(name[-1]) || value == end || *value != '=') return NULL;
+                value = passBlanks(value + 1, end);
+                if (value == end || (*value != '"' && *value != '\'')) return NULL;
+                next = memchr(value + 1, *value, (size_t)(end - value - 1));
+                const char *known = nameIn(document, name, (size_t)(nameEnd - name));
+                if (!next || attributeOf(node, known)) return NULL;
+                addAttribute(document, node, known, readText(document, value + 1, next++, 1));
+            }
+            int isEmpty = *next == '/';
+            next += isEmpty;
+            if (next == end || *next++ != '>') return NULL;
+            if (!isEmpty) { current = node; depth++; }
+        }
+        from = next;
+    }
+    return hasRoot && current == part ? part : NULL;
 }
 
 Node *copyNode(Document *document, const Node *node, int isDeep) {
@@ -771,7 +907,7 @@ void writeHtml(const Node *node, int isInside, Buffer *text) {
         writeAttributes(node->attributes, text);
         addToBuffer(text, ">", 1);
     }
-    if (isAmong(node->name, "area base br col embed hr img input link meta param source track wbr")) return;
+    if (!node->isSvg && isAmong(node->name, "area base br col embed hr img input link meta param source track wbr")) return;
     for (const Node *child = node->contents ? node->contents->first : node->first; child; child = child->next) writeHtml(child, 0, text);
     if (isTag) { addToBuffer(text, "</", 2); addToBuffer(text, node->name, strlen(node->name)); addToBuffer(text, ">", 1); }
 }
@@ -805,12 +941,17 @@ static void setTemplatesAside(Document *document, Node *root) {
     }
 }
 
+#define KIND_WITHIN 2000            // bytes in which a page says that it is HTML
+static int saysItIsHtml(const char *bytes, size_t length) {
+    for (size_t at = 0; at + 9 < length && at < KIND_WITHIN; at++) if (bytes[at] == '<' && bytes[at + 1] == '!' && (bytes[at + 2] | 32) == 'd' && (bytes[at + 5] | 32) == 't') return 1;
+    return 0;
+}
+
 static Document *readInto(Document *document, const char *bytes, size_t length, const char *charset) {
-    document->isOld = !document->isDrawing;
-    for (size_t at = 0; at + 9 < length && at < 2000; at++) if (bytes[at] == '<' && bytes[at + 1] == '!' && (bytes[at + 2] | 32) == 'd' && (bytes[at + 5] | 32) == 't') { document->isOld = 0; break; }
-    Builder builder = { document, document->head, NULL, 0, 0 };
+    document->isOld = !document->isDrawing && !saysItIsHtml(bytes, length);
+    Builder builder = { document, document->head, NULL, 0, 0, NULL };
     Buffer text = inUtf8(bytes, length, charset);
-    readTags(&builder, text.bytes, text.bytes + text.length);
+    readTags(&builder, text.bytes, text.bytes + text.length, 0);
     freeBuffer(&text);
     setTemplatesAside(document, document->root);
     finishControls(document);
@@ -818,6 +959,115 @@ static Document *readInto(Document *document, const char *bytes, size_t length, 
 }
 
 Document *readDocument(const char *bytes, size_t length, const char *charset) { return readInto(startDocument(), bytes, length, charset); }
+
+// MARK: As it comes
+
+struct PageReader {
+    Document *document;
+    Builder builder;
+    Buffer raw, text;               // before it is known in which characters it is, and what is not in the document yet, from `place` on
+    size_t place;
+    char charset[64];               // that the server said, or ""
+    enum { CharactersUnknown, CharactersUtf8, CharactersLatin } characters;
+    int hasBegun;
+    Node **found;
+    int foundCount, foundPlace;
+    Control *open;
+};
+
+static void noteFound(PageReader *reader, Node *node) { reader->found = growList(reader->found, reader->foundCount, sizeof *reader->found); reader->found[reader->foundCount++] = node; }
+static void noteSeen(PageReader *reader, const Node *around) {
+    for (; around && !reader->hasBegun; around = around->parent) { if (isAmong(around->name, "template noscript head script style")) return; if (around == reader->document->body) reader->hasBegun = 1; }
+}
+
+PageReader *startReading(const char *charset) {
+    PageReader *reader = calloc(1, sizeof *reader);
+    if (!reader) return NULL;
+    if (charset) strncpy(reader->charset, charset, sizeof reader->charset - 1);
+    reader->document = startDocument();
+    reader->builder = (Builder){ reader->document, reader->document->head, NULL, 0, 0, reader };
+    return reader;
+}
+
+static void addAsUtf8(PageReader *reader, const char *bytes, size_t length) {
+    Buffer *text = &reader->text;
+    if (reader->characters == CharactersUtf8) {
+        size_t start = text->length;
+        addToBuffer(text, bytes, length);
+        for (char *at = text->bytes + start, *end = at + length; at < end; at++) if (!*at) *at = ' ';
+    } else for (size_t index = 0; index < length; index++) {
+        unsigned character = (unsigned char)bytes[index];
+        addCharacter(text, character >= 0x80 && character < 0xA0 ? windowsCharacters[character - 0x80] : character ? character : ' ');
+    }
+}
+
+// Whether it is known now in which characters it is. If neither the server nor the page says so, it is only when all of it is here.
+static int findCharacters(PageReader *reader, int isEnd) {
+    static const char latin[] = "iso-8859-1 iso-8859-15 windows-1252 latin1 us-ascii";
+    Buffer *raw = &reader->raw;
+    int isHtml = saysItIsHtml(raw->bytes, raw->length), hasMark = raw->length >= 3 && memcmp(raw->bytes, "\xEF\xBB\xBF", 3) == 0;
+    if (!isEnd && (raw->length < 3 || (!isHtml && raw->length < KIND_WITHIN + 10))) return 0;
+    if (hasMark) reader->characters = CharactersUtf8;
+    else if (reader->charset[0]) reader->characters = isAmong(reader->charset, latin) ? CharactersLatin : CharactersUtf8;
+    else {
+        char start[1025];
+        size_t length = raw->length < sizeof start - 1 ? raw->length : sizeof start - 1;
+        for (size_t index = 0; index < length; index++) start[index] = raw->bytes[index] ? (char)tolower((unsigned char)raw->bytes[index]) : ' ';
+        start[length] = 0;
+        const char *said = strstr(start, "charset=");
+        if (!isEnd && (!said || strlen(said) < 32)) return 0;
+        if (saysLatin(raw->bytes, raw->length)) reader->characters = CharactersLatin;
+        else if (!isEnd) reader->characters = CharactersUtf8;
+        else { // all of it says what it is
+            reader->text = inUtf8(raw->bytes, raw->length, NULL);
+            raw->length = 0;
+            reader->characters = CharactersUtf8;
+        }
+    }
+    reader->document->isOld = !isHtml;
+    size_t from = hasMark && raw->length ? 3 : 0;
+    addAsUtf8(reader, raw->bytes + from, raw->length - from);
+    freeBuffer(raw);
+    return 1;
+}
+
+int readOn(PageReader *reader, const char *bytes, size_t length, int isEnd) {
+    Document *document = reader->document;
+    Buffer *text = &reader->text;
+    struct { Node *node, *last; } open[DEEPEST + 8];
+    int openCount = 0, isKnown = reader->characters != CharactersUnknown;
+    addToBuffer(text, "", 0);
+    if (isKnown) addAsUtf8(reader, bytes, length);
+    else { addToBuffer(&reader->raw, bytes, length); if (!findCharacters(reader, isEnd)) return 0; }
+    // Something new is in what is open now, or in what comes with it.
+    open[openCount].node = document->body; open[openCount].last = document->body->last; openCount++;
+    for (Node *node = reader->builder.current; node && openCount < DEEPEST + 8; node = node->parent) if (node != document->body) { open[openCount].node = node; open[openCount].last = node->last; openCount++; }
+    SheetSource *lastSheet = document->sheets;
+    while (lastSheet && lastSheet->next) lastSheet = lastSheet->next;
+    if (reader->open) reader->open->label = NULL;
+    const char *start = text->bytes + reader->place, *end = readTags(&reader->builder, start, text->bytes + text->length, !isEnd);
+    reader->place += (size_t)(end - start);
+    if (reader->place > 65536 || reader->place == text->length) { memmove(text->bytes, text->bytes + reader->place, text->length - reader->place + 1); text->length -= reader->place; reader->place = 0; }
+    reader->open = finishNewControls(document, reader->builder.current);
+    if (isEnd) setTemplatesAside(document, document->root);
+    if (document->root->style) {
+        for (int index = 0; index < openCount; index++) if (open[index].node->last != open[index].last) { noteContents(document, open[index].node); document->wantsLayout = 1; }
+        if (lastSheet ? lastSheet->next != NULL : document->sheets != NULL) document->hasOtherSheets = 1;
+    }
+    return end > start;
+}
+
+Document *pageOf(const PageReader *reader) { return reader->document; }
+int hasBegun(const PageReader *reader) { return reader->hasBegun; }
+Node *nextFound(PageReader *reader) { return reader->foundPlace < reader->foundCount ? reader->found[reader->foundPlace++] : NULL; }
+
+void endReading(PageReader *reader) {
+    if (!reader) return;
+    freeBuffer(&reader->raw);
+    freeBuffer(&reader->text);
+    free(reader->found);
+    free(reader);
+}
 
 // A drawing can begin with names for pieces of text that come again and again: <!ENTITY name "text">.
 #define NAMED_LIMIT 64
@@ -885,6 +1135,7 @@ void freeDocument(Document *document) {
     freeMotions(document);
     freeControls(document);
     emptyPool(&document->layoutPool);
+    emptyPool(&document->linesPool);
     emptyPool(&document->stylePool);
     Pool pool = document->pool;     // the document itself is in it
     emptyPool(&pool);

@@ -300,6 +300,8 @@ static WebFont *pageFonts;
 static unsigned fontChange = 1;
 void useFonts(Document *document) { WebFont *fonts = document ? document->fonts : NULL; unsigned change = document ? document->fontChange : 0; static unsigned known; if (fonts != pageFonts || change != known) { pageFonts = fonts; known = change; fontChange++; } }
 
+unsigned fontsInUse(void) { return fontChange; }
+
 static struct { FontFile *font; int weight, look; } *faces;
 static int faceCount;
 static void forgetFaces(const FontFile *font) { for (int index = 0; index < faceCount; index++) if (faces[index].font == font) faces[index].look = -1; }   // another may come to the same place

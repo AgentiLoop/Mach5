@@ -61,7 +61,7 @@ give(MouseEvent.prototype, { getModifierState(key) { return !!({ Shift: this.shi
 for (const [name, axis] of [["pageX", "clientX"], ["pageY", "clientY"], ["x", "clientX"], ["y", "clientY"], ["offsetX", "clientX"], ["offsetY", "clientY"], ["layerX", "clientX"], ["layerY", "clientY"]])
     define(MouseEvent.prototype, name, { configurable: true, get() {
         if (name === "pageY") return this.clientY + window.scrollY;
-        if (name.startsWith("offset")) { const box = this.target?.getBoundingClientRect?.(); return this[axis] - (box ? name === "offsetX" ? box.left : box.top : 0); }
+        if (name.startsWith("offset")) { const box = this.target?.getBoundingClientRect?.(); return (this[axis] - (box ? name === "offsetX" ? box.left : box.top : 0)) / (box && this.target instanceof Element ? native.box(this.target)[14] : 1); }
         return this[axis];
     } });
 const PointerEvent = named("PointerEvent", eventKind(MouseEvent, { pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: 0 }));
@@ -370,7 +370,7 @@ class Element extends Node {
         return node;
     }
     webkitMatchesSelector(text) { return this.matches(text); }
-    getBoundingClientRect() { const [x, y, width, height] = native.box(this).slice(10); return box(x, y - window.scrollY, width, height); }
+    getBoundingClientRect() { const [x, y, width, height] = native.box(this).slice(10, 14); return box(x, y - window.scrollY, width, height); }
     getClientRects() { const own = this.getBoundingClientRect(), list = own.width || own.height ? [own] : []; list.item = index => list[index] ?? null; return list; }
     get clientWidth() { return this === document.documentElement ? window.innerWidth : Math.round(native.box(this)[4] ?? 0); }
     get clientHeight() { return this === document.documentElement || (this === document.body && document.compatMode === "BackCompat") ? window.innerHeight : Math.round(native.box(this)[5] ?? 0); }
@@ -384,7 +384,7 @@ class Element extends Node {
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) { this.scrollTop += (typeof x === "object" ? x.top : y) || 0; }
     scrollIntoView(how) {
-        const [, y, , height] = native.box(this), view = window.innerHeight, block = how === false ? "end" : typeof how === "object" && how ? how.block ?? "start" : "start";
+        const own = native.box(this), y = own[1], height = own[3] * own[14], view = window.innerHeight, block = how === false ? "end" : typeof how === "object" && how ? how.block ?? "start" : "start";
         if (block === "nearest" && y >= window.scrollY && y + height <= window.scrollY + view) return;
         window.scrollTo(0, block === "center" ? y - (view - height) / 2 : block === "end" ? y + height - view : y);
     }
@@ -444,8 +444,8 @@ class HTMLElement extends Element {
         for (let node = this.parentElement; node; node = node.parentElement) if (node === document.body || native.style(node, "position") !== "static" || /^T(D|H|ABLE)$/.test(node.tagName)) return node;
         return null;
     }
-    get offsetTop() { const around = this.offsetParent; return Math.round(native.box(this)[1] - (around && around !== document.body ? native.box(around)[1] : 0)); }
-    get offsetLeft() { const around = this.offsetParent; return Math.round(native.box(this)[0] - (around && around !== document.body ? native.box(around)[0] : 0)); }
+    get offsetTop() { const around = this.offsetParent, own = native.box(this); return Math.round((own[1] - (around && around !== document.body ? native.box(around)[1] : 0)) / own[14]); }
+    get offsetLeft() { const around = this.offsetParent, own = native.box(this); return Math.round((own[0] - (around && around !== document.body ? native.box(around)[0] : 0)) / own[14]); }
     get spellcheck() { return this.getAttribute("spellcheck") !== "false"; } set spellcheck(value) { this.setAttribute("spellcheck", !!value); } get translate() { return this.getAttribute("translate") !== "no"; } set translate(value) { this.setAttribute("translate", value ? "yes" : "no"); }
     get isContentEditable() { return false; }
     get tabIndex() { const said = this.getAttribute("tabindex"); return said !== null ? +said || 0 : /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(this.tagName) ? 0 : -1; }
@@ -651,7 +651,14 @@ const partDocument = html => {
         querySelector: text => root.matches(text) ? root : root.querySelector(text), querySelectorAll: text => root.querySelectorAll(text), getElementById: name => root.querySelector("#" + CSS.escape(name)), getElementsByTagName: name => small(name) === "html" ? [root] : root.getElementsByTagName(name), getElementsByClassName: name => root.getElementsByClassName(name),
         createElement: name => document.createElement(name), createTextNode: text => document.createTextNode(text), createDocumentFragment: () => document.createDocumentFragment(), createComment: text => document.createComment(text), importNode: (node, isDeep) => node.cloneNode(isDeep), adoptNode: node => node };
 };
-class DOMParser { parseFromString(text, kind) { return partDocument(String(text)); } }
+const xmlDocument = (text, kind) => {
+    const part = native.readXml(text) ?? native.readXml("<parsererror><div>This is not well-formed XML</div></parsererror>"), root = part.firstElementChild, all = name => part.querySelectorAll(name);
+    return { documentElement: root, nodeType: 9, nodeName: "#document", contentType: kind, defaultView: null, location: null, readyState: "complete", implementation: document.implementation, parentNode: null, firstElementChild: root, lastElementChild: root, childElementCount: 1,
+        get childNodes() { return part.childNodes; }, get children() { return part.children; }, get firstChild() { return part.firstChild; }, get lastChild() { return part.lastChild; }, get textContent() { return null; }, get outerHTML() { return part.innerHTML ?? root.outerHTML; },
+        querySelector: name => part.querySelector(name), querySelectorAll: all, getElementById: name => part.querySelector("#" + CSS.escape(name)), getElementsByTagName: name => native.element.getElementsByTagName.call(part, name), getElementsByTagNameNS: (space, name) => native.element.getElementsByTagName.call(part, name), getElementsByClassName: name => native.element.getElementsByClassName.call(part, name),
+        createElement: name => native.readXml("<" + name + "/>").firstElementChild, createElementNS: (space, name) => document.createElementNS(space, name), createTextNode: text => document.createTextNode(text), createDocumentFragment: () => document.createDocumentFragment(), createComment: text => document.createComment(text), importNode: (node, isDeep) => node.cloneNode(isDeep), adoptNode: node => node };
+};
+class DOMParser { parseFromString(text, kind) { return /^(text\/xml|application\/xml|image\/svg\+xml)$/.test(kind) ? xmlDocument(String(text), kind) : partDocument(String(text)); } }
 class XMLSerializer { serializeToString(node) { return node.outerHTML ?? node.documentElement?.outerHTML ?? node.data ?? ""; } }
 const NodeFilter = { SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
 class TreeWalker {
@@ -1566,6 +1573,66 @@ class WaveShaperNode extends AudioNode { constructor(context) { super(context); 
 class AnalyserNode extends AudioNode { constructor(context) { super(context); this.fftSize = 2048; this.minDecibels = -100; this.maxDecibels = -30; this.smoothingTimeConstant = 0.8; } get frequencyBinCount() { return this.fftSize / 2; } getByteFrequencyData(to) { to.fill(0); } getFloatFrequencyData(to) { to.fill(-Infinity); } getByteTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 128 : 128 + 127 * sound[index % SOUND_BLOCK]; } getFloatTimeDomainData(to) { const { sound, isSilent } = this[hidden]; for (let index = 0; index < to.length; index++) to[index] = isSilent ? 0 : sound[index % SOUND_BLOCK]; } }
 class AudioDestinationNode extends AudioNode { constructor(context) { super(context); this.numberOfOutputs = 0; this.maxChannelCount = 2; } }
 class ThroughNode extends AudioNode {}
+// Sounds that a page's own scripts make. They have a world of their own, as a worker's, and are asked for 128 samples at a time,
+// 44100 a second, as the page is told: two of them are one here.
+const WORKLET_RATE = 44100, WORKLET_BLOCK = 128;
+const failedInWorklet = problem => native.note("error: in an AudioWorklet: " + (problem?.message ?? problem) + traceOf(problem));
+class AudioWorklet {
+    constructor() { define(this, hidden, { value: { number: -1, home: null, kinds: new Map(), modules: new Map(), frame: 0, port: null } }); }
+    addModule(address) {
+        const own = this[hidden], { kinds, modules } = own, url = new URL(address, document.baseURI).href;
+        if (!modules.has(url)) modules.set(url, fetch(url).then(answer => { if (!answer.ok) fail("AbortError", "The module " + url + " did not come"); return answer.text(); }).then(text => {
+            if (!own.home) {
+                [own.number, own.home] = native.makeRealm();
+                const lent = {
+                    console, WebAssembly: window.WebAssembly, sampleRate: WORKLET_RATE, AudioWorkletGlobalScope: class AudioWorkletGlobalScope {}, AudioWorkletProcessor: class AudioWorkletProcessor { constructor() { this.port = own.port; } },
+                    registerProcessor: (name, kind) => { if (kinds.has(name)) fail("NotSupportedError", "There is a processor " + name + " already"); if (typeof kind !== "function") throw new TypeError("That is not a processor"); kinds.set(name, kind); }
+                };
+                for (const name in lent) define(own.home, name, { value: lent[name], writable: true, configurable: true, enumerable: false });
+                define(own.home, "currentFrame", { get: () => own.frame, configurable: true }); define(own.home, "currentTime", { get: () => own.frame / WORKLET_RATE, configurable: true });
+            }
+            return native.runIn(own.number, text, url, true);
+        }));
+        return modules.get(url).then(() => {});
+    }
+}
+class AudioWorkletNode extends AudioNode {
+    constructor(context, name, options = {}) {
+        super(context);
+        const own = this[hidden], world = context.audioWorklet[hidden], Kind = world.kinds.get(name), { home } = world;
+        if (!Kind) fail("InvalidStateError", "There is no processor " + name);
+        const { numberOfInputs = 1, numberOfOutputs = 1, outputChannelCount, parameterData = {} } = options, block = () => new home.Float32Array(WORKLET_BLOCK);
+        this.numberOfInputs = numberOfInputs; this.numberOfOutputs = numberOfOutputs;
+        this.parameters = new Map([...Kind.parameterDescriptors ?? []].map(one => [one.name, new AudioParam(parameterData[one.name] ?? one.defaultValue ?? 0, context)]));
+        const ports = [0, 1].map(() => Object.assign(new EventTarget(), { start() {}, close() {} })), link = (from, to, where, told) => { from.postMessage = (data, moved) => { const copied = cloned(data, new Map(), where, movedOf(moved)); setTimeout(() => { elsewhere = told; try { fire(to, new MessageEvent("message", { data: copied })); } finally { elsewhere = null; } }, 0); }; };
+        for (const one of ports) addHandlers(one, ["message", "messageerror"]);
+        link(ports[0], ports[1], home, failedInWorklet); link(ports[1], ports[0], window, null); this.port = ports[0];
+        Object.assign(own, { world, isOver: false, inputs: Array.from({ length: numberOfInputs }, () => [block()]), outputs: Array.from({ length: numberOfOutputs }, (_, index) => Array.from({ length: outputChannelCount?.[index] ?? 1 }, block)), values: {} });
+        for (const one of this.parameters.keys()) own.values[one] = new home.Float32Array(1);
+        world.port = ports[1];
+        try { own.processor = new Kind(cloned({ numberOfInputs, numberOfOutputs, outputChannelCount, parameterData, processorOptions: options.processorOptions }, new Map(), home)); } catch (problem) { this.failed(problem); return; } finally { world.port = null; }
+        context[hidden].sources.add(this); pump();
+    }
+    end() { const own = this[hidden]; own.isOver = true; own.context[hidden].sources.delete(this); }
+    failed(problem) { this.end(); failedInWorklet(problem); setTimeout(() => fire(this, new ErrorEvent("processorerror", { message: String(problem) })), 0); }
+    change(own, time) {
+        const { sound, world, inputs, outputs, values, processor } = own, given = own.isSilent ? inputs.map(() => []) : inputs, half = WORKLET_BLOCK / 2, first = Math.round(time * WORKLET_RATE / WORKLET_BLOCK) * WORKLET_BLOCK;
+        const hasInput = !own.isSilent;
+        own.isSilent = true;
+        if (own.isOver) return;
+        for (let start = 0; start < SOUND_BLOCK; start += half) {
+            world.frame = first + start * 2;
+            if (hasInput && inputs.length) { const to = inputs[0][0]; for (let index = 0; index < WORKLET_BLOCK; index++) to[index] = sound[start + (index >> 1)]; }
+            for (const channels of outputs) for (const one of channels) one.fill(0);
+            for (const [name, param] of this.parameters) values[name][0] = param.at(time + start / SOUND_RATE);
+            let goesOn; try { goesOn = processor.process(given, outputs, values); } catch (problem) { this.failed(problem); own.isSilent = true; return; }
+            sound.fill(0, start, start + half);
+            if (outputs.length) { const channels = outputs[0], share = 0.5 / channels.length; for (const from of channels) for (let index = 0; index < half; index++) sound[start + index] += (from[index * 2] + from[index * 2 + 1]) * share; own.isSilent = false; }
+            if (!goesOn && !own.from.size) { this.end(); sound.fill(0, start + half); return; }
+        }
+    }
+}
+addHandlers(AudioWorkletNode.prototype, ["processorerror"]);
 // Sounds as files have them: WAV, of whole numbers or floats, read here, and Opus, which Sound.c reads.
 const readSound = bytes => {
     const view = new DataView(bytes), word = at => String.fromCharCode(...new Uint8Array(bytes, at, 4)); let place = 12, form = null;
@@ -1584,7 +1651,7 @@ const readSound = bytes => {
     return null;
 };
 class BaseAudioContext extends EventTarget {
-    constructor() { super(); define(this, hidden, { value: { state: "suspended", past: 0, since: 0, written: 0, block: 0, sources: new Set(), wantsStart: true } }); this.sampleRate = 44100; this.destination = new AudioDestinationNode(this); this.listener = { setPosition() {}, setOrientation() {} }; for (const name of ["positionX", "positionY", "positionZ", "forwardX", "forwardY", "forwardZ", "upX", "upY", "upZ"]) this.listener[name] = new AudioParam(0, this); }
+    constructor() { super(); define(this, hidden, { value: { state: "suspended", past: 0, since: 0, written: 0, block: 0, sources: new Set(), wantsStart: true } }); this.sampleRate = WORKLET_RATE; this.audioWorklet = new AudioWorklet(); this.destination = new AudioDestinationNode(this); this.listener = { setPosition() {}, setOrientation() {} }; for (const name of ["positionX", "positionY", "positionZ", "forwardX", "forwardY", "forwardZ", "upX", "upY", "upZ"]) this.listener[name] = new AudioParam(0, this); }
     get state() { return this[hidden].state; } get currentTime() { const own = this[hidden]; return own.state === "running" ? own.past + (performance.now() - own.since) / 1000 : own.past; }
     createGain() { return new GainNode(this); } createBufferSource() { return new AudioBufferSourceNode(this); } createOscillator() { return new OscillatorNode(this); } createConstantSource() { return new ConstantSourceNode(this); } createBiquadFilter() { return new BiquadFilterNode(this); } createDelay(maxDelayTime = 1) { return new DelayNode(this, { maxDelayTime }); } createStereoPanner() { return new StereoPannerNode(this); } createPanner() { return new PannerNode(this); } createDynamicsCompressor() { return new DynamicsCompressorNode(this); } createConvolver() { return new ConvolverNode(this); } createWaveShaper() { return new WaveShaperNode(this); } createAnalyser() { return new AnalyserNode(this); } createChannelSplitter() { return new ThroughNode(this); } createChannelMerger() { return new ThroughNode(this); } createPeriodicWave() { return {}; }
     createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
@@ -1594,7 +1661,7 @@ class BaseAudioContext extends EventTarget {
 class AudioContext extends BaseAudioContext {
     constructor() { super(); contexts.add(this); this.baseLatency = SOUND_BLOCK / SOUND_RATE; this.outputLatency = SOUND_AHEAD; if (hasTouched) setTimeout(() => { if (this[hidden].wantsStart) this.resume(); }, 0); }
     become(state) { const own = this[hidden]; if (own.state === state) return; own.past = this.currentTime; own.since = performance.now(); own.state = state; own.written = own.past; setTimeout(() => simple(this, "statechange"), 0); pump(); }
-    resume() { const own = this[hidden]; if (own.state === "closed") return Promise.reject(new DOMException("It is closed", "InvalidStateError")); own.wantsStart = true; if (hasTouched) this.become("running"); return Promise.resolve(); } suspend() { this[hidden].wantsStart = false; if (this.state !== "closed") this.become("suspended"); return Promise.resolve(); } close() { this[hidden].wantsStart = false; this.become("closed"); contexts.delete(this); return Promise.resolve(); }
+    resume() { const own = this[hidden]; if (own.state === "closed") return Promise.reject(new DOMException("It is closed", "InvalidStateError")); own.wantsStart = true; if (hasTouched) this.become("running"); return Promise.resolve(); } suspend() { this[hidden].wantsStart = false; if (this.state !== "closed") this.become("suspended"); return Promise.resolve(); } close() { this[hidden].wantsStart = false; this.become("closed"); contexts.delete(this); const { number } = this.audioWorklet[hidden]; if (number >= 0) native.endRealm(number); return Promise.resolve(); }
 }
 addHandlers(BaseAudioContext.prototype, ["statechange"]);
 let pumping = 0;
@@ -1615,7 +1682,7 @@ const playAhead = () => {
     lastPumped = isPlaying ? moment : 0;
     if (isPlaying && !pumping) pumping = startTimer(playAhead, 25, false, []);
 };
-expose({ AudioContext, webkitAudioContext: AudioContext, BaseAudioContext, AudioParam, AudioNode, GainNode, AudioBuffer, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode, ConstantSourceNode, BiquadFilterNode, DelayNode, StereoPannerNode, PannerNode, DynamicsCompressorNode, ConvolverNode, WaveShaperNode, AnalyserNode, AudioDestinationNode });
+expose({ AudioContext, webkitAudioContext: AudioContext, BaseAudioContext, AudioParam, AudioNode, GainNode, AudioBuffer, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode, ConstantSourceNode, BiquadFilterNode, DelayNode, StereoPannerNode, PannerNode, DynamicsCompressorNode, ConvolverNode, WaveShaperNode, AnalyserNode, AudioDestinationNode, AudioWorklet, AudioWorkletNode });
 
 // MARK: The window
 

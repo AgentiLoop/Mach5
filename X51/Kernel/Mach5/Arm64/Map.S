@@ -8,7 +8,7 @@
 kernelLevel1:                   // a gigabyte each, from KERNEL_BASE, which is physical 0
     .quad   kernelLevel2Memory - KERNEL_BASE + DESCRIPTOR_TABLE
     .quad   0x40000000 + BLOCK_MEMORY       // main memory to KERNEL_REACHES, then video memory
-    .quad   0
+    .quad   0x80000000 + BLOCK_MEMORY
     .quad   kernelLevel2Board - KERNEL_BASE + DESCRIPTOR_TABLE
     .set    address, 0x100000000            // KEYSTONE_MORE_MEMORY
     .rept   4

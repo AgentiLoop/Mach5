@@ -103,7 +103,7 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     computer.compilesBlocks = !interprets
     computer.startHoldMilliseconds = UInt32(max(0, min(hold, 3600)) * 1000)
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
-    _ = NSApplication.shared
+    NSApplication.shared.setActivationPolicy(.accessory)       // no window, so no icon that bounces in the Dock
     WebPages.attach(to: computer.porthole, remembersVisits: false)
     let gateway = Gateway()
     computer.causeway.cable = gateway

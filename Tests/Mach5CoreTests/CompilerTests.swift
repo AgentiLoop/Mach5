@@ -127,6 +127,13 @@ final class CompilerTests: XCTestCase {
         }
     }
 
+    /// Programs and pictures get all of it, whichever comes first.
+    func testAllMemoryIsForProgramsAndPictures() throws {
+        let output = try runX51("cd /Home; ./memory; verify; shutdown", files: [try made("memory")], seconds: 120, processorCount: 4)
+        XCTAssertTrue(output.contains("\n4096 MB of memory for all\n") && output.contains("\nall right\n"), output)
+        XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
+    }
+
     /// Threads take turns there; on several processors they are in RaspberryPiTests and above.
     func testThreadsWorkOnOneProcessor() throws {
         let output = try runX51("cd /Home; ./threads; ./drawing; export X51_NO_FACET=1; ./together; shutdown", files: [try made("threads"), try made("drawing"), try made("together")], seconds: 60)

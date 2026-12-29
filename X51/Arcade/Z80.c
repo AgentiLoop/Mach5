@@ -2,6 +2,8 @@
 //
 // An instruction's byte is read as three numbers: `group` (its top two bits), `middle` and `low`
 // (three bits each). Most of the Z80 is regular in those.
+//
+// It can also be a Z180, which has some more after ED and takes less time for most: programs depend on it.
 #include <string.h>
 #include "Arcade.h"
 
@@ -23,6 +25,20 @@ static const uint8_t plainCycles[256] = {
     5, 10, 10, 10, 10, 11, 7, 11, 5, 10, 10, 0, 10, 17, 7, 11,  5, 10, 10, 11, 10, 11, 7, 11, 5, 4, 10, 11, 10, 0, 7, 11,
     5, 10, 10, 19, 10, 11, 7, 11, 5, 4, 10, 4, 10, 0, 7, 11,    5, 10, 10, 4, 10, 11, 7, 11, 5, 6, 10, 4, 10, 0, 7, 11
 };
+
+// The Z180's, as its maker lists them.
+static const uint8_t plainLaterCycles[256] = {
+    3, 9, 7, 4, 4, 4, 6, 3, 4, 7, 6, 4, 4, 4, 6, 3,         7, 9, 7, 4, 4, 4, 6, 3, 8, 7, 6, 4, 4, 4, 6, 3,
+    6, 9, 16, 4, 4, 4, 6, 4, 6, 7, 15, 4, 4, 4, 6, 3,       6, 9, 13, 4, 10, 10, 9, 3, 6, 7, 12, 4, 4, 4, 6, 3,
+    4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,         4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,
+    4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,         7, 7, 7, 7, 7, 7, 3, 7, 4, 4, 4, 4, 4, 4, 6, 4,
+    4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,         4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,
+    4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,         4, 4, 4, 4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 6, 4,
+    5, 9, 6, 9, 6, 11, 6, 11, 5, 9, 6, 0, 6, 16, 6, 11,     5, 9, 6, 10, 6, 11, 6, 11, 5, 3, 6, 9, 6, 0, 6, 11,
+    5, 9, 6, 16, 6, 11, 6, 11, 5, 3, 6, 3, 6, 0, 6, 11,     5, 9, 6, 3, 6, 11, 6, 11, 5, 4, 6, 3, 6, 0, 6, 11
+};
+
+static inline void spend(Processor *z, int cycles, int laterCycles) { z->cycles -= z->isZ180 ? laterCycles : cycles; }
 
 // MARK: Memory
 
@@ -76,11 +92,11 @@ static void writeNarrow(Processor *z, int number, uint16_t *index, uint8_t value
     else z->registers[number] = value;
 }
 
-// Where (HL) is, or (IX + distance), which takes the Z80 eight cycles more.
+// Where (HL) is, or (IX + distance), which takes the Z80 eight cycles more and the Z180 five.
 static uint16_t placeOfMemory(Processor *z, const uint16_t *index) {
     if (!index) return pair(z, RegisterH);
     z->hiddenAddress = (uint16_t)(*index + (int8_t)nextByte(z));
-    z->cycles -= 8;
+    spend(z, 8, 5);
     return z->hiddenAddress;
 }
 
@@ -190,7 +206,9 @@ static void runBits(Processor *z, uint16_t *index) {
     int group = code >> 6, middle = code >> 3 & 7, low = code & 7, isMemory = index || low == 6;
     if (!index) { refresh(z); place = pair(z, RegisterH); }
     uint8_t value = isMemory ? readByte(z, place) : z->registers[low];
-    z->cycles -= index ? (group == 1 ? 16 : 19) : !isMemory ? 8 : group == 1 ? 12 : 15;
+    if (index) spend(z, group == 1 ? 16 : 19, group == 1 ? 12 : 16);
+    else if (isMemory) spend(z, group == 1 ? 12 : 15, group == 1 ? 9 : 13);
+    else spend(z, 8, group == 1 ? 6 : 7);
     if (group == 1) {
         uint8_t bit = (uint8_t)(value & 1 << middle);
         z->F = (uint8_t)((z->F & FlagCarry) | FlagHalf | (bit & FlagSign) | (bit ? 0 : FlagZero | FlagOverflow) | ((isMemory ? z->hiddenAddress >> 8 : value) & HIDDEN_FLAGS));
@@ -212,7 +230,7 @@ static void moveBlock(Processor *z, int step, int repeats) {
     setPair(z, RegisterB, left);
     uint8_t shown = (uint8_t)(value + z->A);
     z->F = (uint8_t)((z->F & (FlagSign | FlagZero | FlagCarry)) | (left ? FlagOverflow : 0) | (shown & FlagThree) | (shown << 4 & FlagFive));
-    if (repeats && left) { z->programCounter = (uint16_t)(z->programCounter - 2); z->hiddenAddress = (uint16_t)(z->programCounter + 1); z->cycles -= 5; }
+    if (repeats && left) { z->programCounter = (uint16_t)(z->programCounter - 2); z->hiddenAddress = (uint16_t)(z->programCounter + 1); spend(z, 5, 2); }
 }
 
 static void searchBlock(Processor *z, int step, int repeats) {
@@ -222,7 +240,7 @@ static void searchBlock(Processor *z, int step, int repeats) {
     setPair(z, RegisterB, left);
     z->hiddenAddress = (uint16_t)(z->hiddenAddress + step);
     z->F = (uint8_t)((z->F & FlagCarry) | FlagSubtract | (result & FlagSign) | (result ? 0 : FlagZero) | half | (left ? FlagOverflow : 0) | (shown & FlagThree) | (shown << 4 & FlagFive));
-    if (repeats && left && result) { z->programCounter = (uint16_t)(z->programCounter - 2); z->hiddenAddress = (uint16_t)(z->programCounter + 1); z->cycles -= 5; }
+    if (repeats && left && result) { z->programCounter = (uint16_t)(z->programCounter - 2); z->hiddenAddress = (uint16_t)(z->programCounter + 1); spend(z, 5, 2); }
 }
 
 static void movePortBlock(Processor *z, int step, int repeats, int isOutput) {
@@ -244,7 +262,7 @@ static void movePortBlock(Processor *z, int step, int repeats, int isOutput) {
         sum = value + ((z->C + step) & 255);
     }
     z->F = (uint8_t)(signFlags(z->B) | (value >> 6 & FlagSubtract) | (sum > 255 ? FlagHalf | FlagCarry : 0) | hasEvenBits((uint8_t)((sum & 7) ^ z->B)));
-    if (repeats && z->B) { z->programCounter = (uint16_t)(z->programCounter - 2); z->cycles -= 5; }
+    if (repeats && z->B) { z->programCounter = (uint16_t)(z->programCounter - 2); spend(z, 5, 2); }
 }
 
 static void turnDigits(Processor *z, int goesLeft) {
@@ -256,42 +274,79 @@ static void turnDigits(Processor *z, int goesLeft) {
     z->hiddenAddress = (uint16_t)(place + 1);
 }
 
+// What only the Z180 has; 0 if this is not of it.
+static int runLater(Processor *z, uint8_t code) {
+    int group = code >> 6, middle = code >> 3 & 7, low = code & 7;
+    if (group == 0 && low <= 1) {               // ports 0 to 255, whatever B is
+        uint8_t port = nextByte(z);
+        if (low == 1) z->writePort(z->board, port, middle == 6 ? 0 : z->registers[middle]);
+        else {
+            uint8_t value = z->readPort(z->board, port);
+            if (middle != 6) z->registers[middle] = value;
+            z->F = (uint8_t)((z->F & FlagCarry) | signFlags(value) | hasEvenBits(value));
+        }
+        z->cycles -= 12 + low;
+    } else if ((group == 0 && low == 4) || code == 0x64 || code == 0x74) {      // what A and it, or a port and it, have in common
+        uint8_t value = group ? nextByte(z) : middle == 6 ? readByte(z, pair(z, RegisterH)) : z->registers[middle];
+        value &= code == 0x74 ? z->readPort(z->board, z->C) : z->A;
+        z->F = (uint8_t)(signFlags(value) | hasEvenBits(value) | FlagHalf);
+        z->cycles -= code == 0x74 ? 12 : group ? 9 : middle == 6 ? 10 : 7;
+    } else if (group == 1 && low == 4 && middle & 1) {      // the halves of a pair times each other
+        uint16_t value = readWide(z, middle >> 1, NULL);
+        writeWide(z, middle >> 1, NULL, (uint16_t)((value >> 8) * (value & 255)));
+        z->cycles -= 17;
+    } else if (code == 0x76) { z->isHalted = 1; z->cycles -= 8; }
+    else if (group == 2 && low == 3 && middle < 4) {        // bytes to ports one after another
+        int step = middle & 1 ? -1 : 1;
+        uint8_t value = readByte(z, pair(z, RegisterH));
+        z->writePort(z->board, z->C, value);
+        setPair(z, RegisterH, (uint16_t)(pair(z, RegisterH) + step));
+        z->C = (uint8_t)(z->C + step);
+        z->B = decrease(z, z->B);
+        z->F = (uint8_t)((z->F & ~FlagSubtract) | (value >> 6 & FlagSubtract));
+        z->cycles -= 14;
+        if (middle >= 2 && z->B) { z->programCounter = (uint16_t)(z->programCounter - 2); z->cycles -= 2; }
+    } else return 0;
+    return 1;
+}
+
 static void runExtended(Processor *z) {
     uint8_t code = nextByte(z);
     int group = code >> 6, middle = code >> 3 & 7, low = code & 7;
     refresh(z);
+    if (z->isZ180 && runLater(z, code)) return;
     if (group == 2 && middle >= 4 && low <= 3) {
         int step = middle & 1 ? -1 : 1, repeats = middle >= 6;
-        z->cycles -= 16;
+        spend(z, 16, 12);
         if (low == 0) moveBlock(z, step, repeats); else if (low == 1) searchBlock(z, step, repeats); else movePortBlock(z, step, repeats, low == 3);
         return;
     }
-    if (group != 1) { z->cycles -= 8; return; }
+    if (group != 1) { spend(z, 8, 6); return; }
     switch (low) {
     case 0: {
         uint8_t value = z->readPort(z->board, pair(z, RegisterB));
         z->hiddenAddress = (uint16_t)(pair(z, RegisterB) + 1);
         if (middle != 6) z->registers[middle] = value;
         z->F = (uint8_t)((z->F & FlagCarry) | signFlags(value) | hasEvenBits(value));
-        z->cycles -= 12;
+        spend(z, 12, 9);
         break;
     }
     case 1:
         z->writePort(z->board, pair(z, RegisterB), middle == 6 ? 0 : z->registers[middle]);
         z->hiddenAddress = (uint16_t)(pair(z, RegisterB) + 1);
-        z->cycles -= 12;
+        spend(z, 12, 10);
         break;
-    case 2: addWideWithCarry(z, readWide(z, middle >> 1, NULL), !(middle & 1)); z->cycles -= 15; break;
+    case 2: addWideWithCarry(z, readWide(z, middle >> 1, NULL), !(middle & 1)); spend(z, 15, 10); break;
     case 3: {
         uint16_t place = nextPair(z);
         if (middle & 1) writeWide(z, middle >> 1, NULL, readPair(z, place)); else writePair(z, place, readWide(z, middle >> 1, NULL));
         z->hiddenAddress = (uint16_t)(place + 1);
-        z->cycles -= 20;
+        spend(z, 20, middle & 1 ? 18 : 19);
         break;
     }
-    case 4: { uint8_t value = z->A; z->A = 0; z->A = subtractFromA(z, value, 0); z->cycles -= 8; break; }
-    case 5: z->takesInterrupts = z->keepsInterrupts; z->programCounter = z->hiddenAddress = pull(z); z->cycles -= 14; break;
-    case 6: { static const uint8_t modes[4] = { 0, 0, 1, 2 }; z->interruptMode = modes[middle & 3]; z->cycles -= 8; break; }
+    case 4: { uint8_t value = z->A; z->A = 0; z->A = subtractFromA(z, value, 0); spend(z, 8, 6); break; }
+    case 5: z->takesInterrupts = z->keepsInterrupts; z->programCounter = z->hiddenAddress = pull(z); spend(z, 14, 12); break;
+    case 6: { static const uint8_t modes[4] = { 0, 0, 1, 2 }; z->interruptMode = modes[middle & 3]; spend(z, 8, 6); break; }
     default:
         if (middle == 0) z->interruptPage = z->A;
         else if (middle == 1) z->refreshCount = z->A;
@@ -299,7 +354,7 @@ static void runExtended(Processor *z) {
             z->A = middle == 2 ? z->interruptPage : z->refreshCount;
             z->F = (uint8_t)((z->F & FlagCarry) | signFlags(z->A) | (z->keepsInterrupts ? FlagOverflow : 0));
         } else if (middle <= 5) turnDigits(z, middle == 5);
-        z->cycles -= middle <= 3 ? 9 : middle <= 5 ? 18 : 8;
+        spend(z, middle <= 3 ? 9 : middle <= 5 ? 18 : 8, middle == 4 || middle == 5 ? 16 : 6);
         break;
     }
 }
@@ -310,7 +365,7 @@ static void exchange(uint8_t *left, uint8_t *right, int count) { while (count--)
 
 static void runInstruction(Processor *z, uint8_t code, uint16_t *index) {
     int group = code >> 6, middle = code >> 3 & 7, low = code & 7;
-    z->cycles -= plainCycles[code];
+    spend(z, plainCycles[code], plainLaterCycles[code]);
     if (group == 1) {
         if (code == 0x76) z->isHalted = 1;
         // Beside memory H and L are themselves, whatever the prefix.
@@ -326,7 +381,7 @@ static void runInstruction(Processor *z, uint8_t code, uint16_t *index) {
         if (middle == 1) { exchange(z->registers + RegisterF, z->otherRegisters + RegisterF, 2); break; }
         {
             int8_t distance = (int8_t)nextByte(z);
-            if (middle == 2 ? --z->B != 0 : middle == 3 || isTrue(z, middle - 4)) { jumpBy(z, distance); if (middle != 3) z->cycles -= 5; }
+            if (middle == 2 ? --z->B != 0 : middle == 3 || isTrue(z, middle - 4)) { jumpBy(z, distance); if (middle != 3) spend(z, 5, 2); }
         }
         break;
     case 1:
@@ -347,7 +402,7 @@ static void runInstruction(Processor *z, uint8_t code, uint16_t *index) {
         else { uint8_t value = readNarrow(z, middle, index); writeNarrow(z, middle, index, low == 4 ? increase(z, value) : decrease(z, value)); }
         break;
     case 6:
-        if (middle == 6) { uint16_t place = placeOfMemory(z, index); if (index) z->cycles += 3; uint8_t value = nextByte(z); writeByte(z, place, value); }
+        if (middle == 6) { uint16_t place = placeOfMemory(z, index); if (index) spend(z, -3, -2); uint8_t value = nextByte(z); writeByte(z, place, value); }
         else writeNarrow(z, middle, index, nextByte(z));
         break;
     default:
@@ -361,7 +416,7 @@ static void runInstruction(Processor *z, uint8_t code, uint16_t *index) {
         break;
     }
     else switch (low) {
-    case 0: if (isTrue(z, middle)) { z->programCounter = z->hiddenAddress = pull(z); z->cycles -= 6; } break;
+    case 0: if (isTrue(z, middle)) { z->programCounter = z->hiddenAddress = pull(z); spend(z, 6, 5); } break;
     case 1:
         if (!(middle & 1)) {
             uint16_t value = pull(z);
@@ -383,7 +438,7 @@ static void runInstruction(Processor *z, uint8_t code, uint16_t *index) {
         default: z->takesInterrupts = z->keepsInterrupts = z->hasJustAllowedInterrupts = 1; break;
         }
         break;
-    case 4: { uint16_t place = nextPair(z); z->hiddenAddress = place; if (isTrue(z, middle)) { call(z, place); z->cycles -= 7; } break; }
+    case 4: { uint16_t place = nextPair(z); z->hiddenAddress = place; if (isTrue(z, middle)) { call(z, place); spend(z, 7, 10); } break; }
     case 5:
         if (middle & 1) call(z, nextPair(z));   // the other three are prefixes
         else push(z, middle == 6 ? (uint16_t)(z->A << 8 | z->F) : readWide(z, middle >> 1, index));
@@ -402,8 +457,10 @@ static void takeInterrupt(Processor *z) {
         z->cycles -= 11;
         return;
     }
+    int isInner = !z->interruptLine;
     if (z->endsInterruptWhenTaken) z->interruptLine = 0;
     z->takesInterrupts = z->keepsInterrupts = 0;
+    if (isInner) { call(z, readPair(z, (uint16_t)(z->interruptPage << 8 | z->innerInterruptByte))); z->cycles -= 18; return; }
     if (z->interruptMode == 2) { call(z, readPair(z, (uint16_t)(z->interruptPage << 8 | z->interruptByte))); z->cycles -= 19; }
     else if (z->interruptMode == 1) { call(z, 0x38); z->cycles -= 13; }
     else { z->cycles -= 2; runInstruction(z, z->interruptByte, NULL); }     // the board says an instruction
@@ -412,17 +469,17 @@ static void takeInterrupt(Processor *z) {
 void runProcessor(Processor *z, int cycles) {
     z->cycles += cycles;
     while (z->cycles > 0) {
-        if (z->hasUrgentInterrupt || (z->interruptLine && z->takesInterrupts && !z->hasJustAllowedInterrupts)) { takeInterrupt(z); continue; }
+        if (z->hasUrgentInterrupt || ((z->interruptLine || z->hasInnerInterrupt) && z->takesInterrupts && !z->hasJustAllowedInterrupts)) { takeInterrupt(z); continue; }
         z->hasJustAllowedInterrupts = 0;
         if (z->isHalted) {
             // Nothing happens before the board does something, which it cannot do in the middle of this.
-            if (!(z->interruptLine && z->takesInterrupts)) z->cycles = 0;
+            if (!((z->interruptLine || z->hasInnerInterrupt) && z->takesInterrupts)) z->cycles = 0;
             continue;
         }
         uint16_t *index = NULL;
         uint8_t code = nextByte(z);
         refresh(z);
-        while (code == 0xDD || code == 0xFD) { index = code == 0xDD ? &z->indexX : &z->indexY; z->cycles -= 4; code = nextByte(z); }
+        while (code == 0xDD || code == 0xFD) { index = code == 0xDD ? &z->indexX : &z->indexY; spend(z, 4, 3); code = nextByte(z); }
         if (code == 0xCB) runBits(z, index); else if (code == 0xED) runExtended(z); else runInstruction(z, code, index);
     }
 }
@@ -434,6 +491,6 @@ void resetProcessor(Processor *z) {
     z->programCounter = z->hiddenAddress = 0;
     z->interruptPage = z->refreshCount = z->interruptMode = 0;
     z->takesInterrupts = z->keepsInterrupts = z->hasJustAllowedInterrupts = z->isHalted = 0;
-    z->interruptLine = z->hasUrgentInterrupt = 0;
+    z->interruptLine = z->hasInnerInterrupt = z->hasUrgentInterrupt = 0;
     z->cycles = 0;
 }

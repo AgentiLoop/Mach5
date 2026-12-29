@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define OVER_CELL 64
+#define OVER_CELLS 128                // of them in a row, and rows
+
 typedef struct {
     uint8_t *memory;                // for commands and what belongs to them; there once it is open
     size_t size;
@@ -20,6 +23,7 @@ typedef struct {
     int (*awaitCanvas)(void);                    // until this has been called; it says whether there was one
     uint8_t *(*makeOver)(size_t byteCount);     // so much memory it can read while it shows a canvas, `over`, instead of what it was; NULL: there is none
     uint8_t *over;
+    const uint8_t (*overCells)[OVER_CELLS]; // for each OVER_CELL pixels both ways, rows first: 0 where nothing is above the canvas; NULL: not known
     int (*putOver)(int width, int height, const int part[4]);   // from left and top to right and bottom of it something is another now; all of it the first time. NULL: that need not be said. 0: it cannot be shown
     // A canvas on the GPU is as it will be shown: its pass can begin while the page still paints what is above it. NULL: that is not done.
     void (*beginCanvas)(uint32_t name);

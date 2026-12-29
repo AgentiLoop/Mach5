@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 import Arcade
 import Archive
@@ -212,6 +213,79 @@ final class ArcadeTests: DesktopTestCase {
         }
     }
 
+    /// The anniversary board with a program of our own: its Z180 moves its memory to where the board's is, multiplies for a
+    /// color, and one of the clocks within it interrupts 921.6 times a second to turn the loudness over.
+    func testTheAnniversaryBoardsZ180() throws {
+        var program = [UInt8](repeating: 0, count: 0x40000)
+        func put(_ place: Int, _ bytes: [UInt8]) { program.replaceSubrange(place..<place + bytes.count, with: bytes) }
+        put(0x00, [0xC3, 0x80, 0x00])
+        put(0x24, [0x60, 0x00])                                                 // where the first clock's interrupt goes
+        put(0x60, [0xF5, 0xED, 0x38, 0x10, 0xED, 0x38, 0x0C,                    // it is over once both were read
+                   0x3A, 0x00, 0x50, 0xEE, 0xC0, 0x32, 0x00, 0x50, 0xD3, 0x89, 0xF1, 0xFB, 0xC9])
+        put(0x80, [0x3E, 0x44, 0xED, 0x39, 0x3A, 0x3E, 0x40, 0xED, 0x39, 0x38, 0x31, 0x00, 0x58,    // 0x4000 is 0x44000 from now on
+                   0x21, 0x00, 0x60, 0x06, 0x10, 0x36, 0xFF, 0x23, 0x10, 0xFB,  // tile 0 is full
+                   0x01, 0x07, 0x03, 0xED, 0x4C, 0x21, 0x00, 0x44, 0x71, 0x11, 0x01, 0x44, 0x01, 0xFF, 0x03, 0xED, 0xB0,   // of color group 3 * 7
+                   0x3E, 0x60, 0x32, 0x00, 0x50, 0x3E, 0x20, 0xED, 0x39, 0x33,
+                   0x3E, 0xE7, 0xED, 0x39, 0x0E, 0x3E, 0x03, 0xED, 0x39, 0x0F, 0x3E, 0x11, 0xED, 0x39, 0x10,               // 1000 ticks
+                   0xFB, 0x76, 0xD3, 0x80, 0x18, 0xFB])
+        var colors = [UInt8](repeating: 0, count: 0x8000)
+        colors[(21 * 4 + 3) * 16] = 0x07
+        var text = "controls none\ngame own 2026 anniversary 90 none none Own\n"
+        for (name, bytes) in [("program", program), ("colors", colors)] {
+            try Data(bytes).write(to: folder.appendingPathComponent(name))
+            text += "chip \(name) 0 \(String(bytes.count, radix: 16)) \(String(archiveChecksum(0, bytes, bytes.count), radix: 16)) \(name)\n"
+        }
+        try Data(text.utf8).write(to: folder.appendingPathComponent("Games"))
+        let collection = readCollection(games: folder.appendingPathComponent("Games"), files: folder)
+        XCTAssertEqual(complaint(collection), "")
+        let board = try XCTUnwrap(openBoard(collection, findGame(collection, "own")))
+        defer { closeBoard(board) }
+        var turns = 0, last: Int16 = 0
+        for picture in 0..<200 {                                                // longer than it lets a program be silent
+            board.pointee.soundCount = 0
+            board.pointee.kind.pointee.runPicture(board)
+            guard picture >= 140 else { continue }
+            withUnsafeBytes(of: &board.pointee.sound) { for sample in $0.bindMemory(to: Int16.self).prefix(Int(board.pointee.soundCount)) where abs(Int(sample)) > 2000 {
+                if (sample < 0) != (last < 0) { turns += 1 }
+                last = sample
+            } }
+        }
+        XCTAssertEqual(turns, 912, accuracy: 3)                                 // in 60 pictures of 304128 cycles
+        XCTAssertEqual(Set(UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)), [0xFFFF0000])
+    }
+
+    /// Both revisions of the anniversary Pac-Man are the same game on boards that differ. With the same hands they show the
+    /// same maze with everybody in the same places, and are as loud, second by second. Needs their chips.
+    func testBothRevisionsOfTheAnniversaryPacManPlayTheSame() throws {
+        let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
+        func play(_ name: String) throws -> (pictures: [[UInt32]], loudness: [Double], ship: Int) {
+            let game = try XCTUnwrap(findGame(collection, name))
+            guard game.pointee.missingCount == 0 else { throw XCTSkip("no chips of \(name)") }
+            let board = try XCTUnwrap(openBoard(collection, game))
+            defer { closeBoard(board) }
+            var pictures: [[UInt32]] = [], samples: [Double] = [], ship = 0
+            for picture in 0..<2300 {
+                let coin = (1000..<1006).contains(picture) || (1040..<1046).contains(picture), start = (1100..<1106).contains(picture)
+                setPorts(board, game, coin ? 1 << ActionCoin1.rawValue : start ? 1 << ActionStart1.rawValue : 0)
+                board.pointee.soundCount = 0
+                board.pointee.kind.pointee.runPicture(board)
+                if picture >= 1100 { withUnsafeBytes(of: &board.pointee.sound) { samples += $0.bindMemory(to: Int16.self).prefix(Int(board.pointee.soundCount)).map(Double.init) } }
+                let shown = UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)
+                if [1200, 1350, 2100, 2250].contains(picture) { pictures.append(Array(shown)) }
+                // The menu's ship, at the left of the word Galaga.
+                if picture == 1090 { for row in 145..<203 { for column in 212..<228 where shown[row * 288 + column] == 0xFFFF0000 { ship += 1 } } }
+            }
+            let loudness = stride(from: 0, to: samples.count - 22050, by: 22050).map { second in (samples[second..<second + 22050].reduce(0) { $0 + $1 * $1 } / 22050).squareRoot() }
+            return (pictures, loudness, ship)
+        }
+        let second = try play("25pacmano"), third = try play("25pacman")
+        for (number, (left, right)) in zip(second.pictures, third.pictures).enumerated() { XCTAssertEqual(zip(left, right).filter { $0 != $1 }.count, 0, "picture \(number)") }
+        for (number, (left, right)) in zip(second.loudness, third.loudness).enumerated() { XCTAssertEqual(right, left, accuracy: left * 0.1 + 50, "second \(number)") }
+        XCTAssertGreaterThan(second.loudness.max() ?? 0, 3000)
+        XCTAssertGreaterThan(second.ship, 10)
+        XCTAssertEqual(third.ship, second.ship)
+    }
+
     /// The file of games is right, and each game there are chips for on this Mac shows something and is heard.
     func testEveryGameThereAreChipsForPlays() throws {
         let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
@@ -245,6 +319,117 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertTrue(said.contains("\n\(count) games of "), "\(count) on this Mac, but \(said)")
     }
 
+    /// How many cards after the first in Arcade that of Lamp's archive is, and how many after the first in there Lamp's own.
+    private func stepsToLamp(_ computer: Mach5Computer) throws -> (card: Int, within: Int) {
+        let games = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }.filter { $0.count == 4 }
+        let folder = try XCTUnwrap(games.first { $0[0] == "lamp" }?[2])
+        let folders = Set(games.map { $0[2] }).sorted { $0.lowercased() < $1.lowercased() }
+        let card = try XCTUnwrap(folders.firstIndex(of: folder)), within = try XCTUnwrap(games.filter { $0[2] == folder }.firstIndex { $0[0] == "lamp" })
+        return (card + 2, within)
+    }
+
+    /// A folder or archive gets a picture of its own from an SVG, a PNG or a WebP; what is none changes nothing.
+    func testAFolderGetsItsOwnPicture() throws {
+        let home = folder.appendingPathComponent("Home"), shelf = home.appendingPathComponent("VCS/Shelf")
+        try FileManager.default.createDirectory(at: shelf.appendingPathComponent("Inner"), withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        try Data(count: 4096).write(to: shelf.appendingPathComponent("One.bin"))
+        try Data(count: 4096).write(to: shelf.appendingPathComponent("Inner/Two.bin"))
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100" fill="red"/></svg>"#.utf8).write(to: home.appendingPathComponent("red.svg"))
+        let context = CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+        let png = try XCTUnwrap(CGImageDestinationCreateWithURL(home.appendingPathComponent("green.png") as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(png, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(png))
+        // One of those in WebEngineTests.testWebP: gray in the middle.
+        try XCTUnwrap(Data(base64Encoded: "UklGRsgAAABXRUJQVlA4ILwAAAAwBACdASoYABAAPm0skkWkIqGYBABABsSzgF+c7gW+QoX91dmyAkuYMlgA/s4HH7amSZVqRYDMBB8tC0prJylPRS+9YAv+Hxz7LFXRzih/MuS9j0++/HOcWQXhAi2qmkp7QJRiu9mRvwVmYQ81HUUho+Jzi65qx4ODY7TeSQiMwlIk9dSJBJpxVptQqWQ73rZ17y2a/+3M5Irr2yZ3f/gswZBFN+Mn+i0ITWQsaELNjGOVRASyCOkgMEkAAA==")).write(to: home.appendingPathComponent("gray.webp"))
+        try Data("this is no picture".utf8).write(to: home.appendingPathComponent("bad.png"))
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        computer.display.pointerIsSeparate = true
+        func pictureOf(_ emulator: String, _ game: String) throws -> [String] {
+            try output(of: "/Apps/\(emulator) --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }.first { $0[0] == game }.map { Array($0[2...]) } ?? []
+        }
+        func color(_ x: Int, _ y: Int) -> [UInt8] { Array(part(picture(computer), x: x, y: y, width: 1, height: 1)[1...]) }
+        // What is typed goes on after /Home/, where the field begins.
+        /// The middle of the picture beside the emulator's list.
+        func preview(_ emulator: String) throws -> [UInt8] { let shown = try window(emulator, computer); return color(shown.x + 344 + 8 + 48, shown.y + 32 + 276 + 56) }
+        func pill(_ emulator: String, _ number: Int) throws { let shown = try window(emulator, computer); try click((shown.x + 344 + 114 + 42 + number * 92, shown.y + 32 + 276 + 84), computer) }
+        func choose(_ emulator: String, _ file: String) throws {
+            try pill(emulator, 0)
+            try computer.run(Mach5Computer.coreFrequency)
+            try computer.typeOnKeyboard("\(file)\n")
+            try computer.run(Mach5Computer.coreFrequency * 3)
+        }
+        let red: [UInt8] = [255, 0, 0], green: [UInt8] = [0, 255, 0]
+        XCTAssertEqual(try pictureOf("Arcade", "lamp"), ["/Home/Arcade/some.zip", "pacman"])
+        XCTAssertEqual(try pictureOf("VCS", "/Home/VCS/Shelf/Inner/Two.bin"), ["/Home/VCS/Shelf", "atari-arcade"], "a folder in a folder is part of it")
+        let steps = try stepsToLamp(computer)
+        _ = try output(of: "/Apps/Arcade & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try press(0x16, computer)                                           // S: some.zip
+        let usual = try preview("Arcade")
+        try choose("Arcade", "red.svg")
+        XCTAssertEqual(try preview("Arcade"), red)
+        let first = try pictureOf("Arcade", "lamp")
+        XCTAssertTrue(first[1].hasPrefix("/Home/GameChanger/Pictures/Arcade-"), "\(first)")
+        try choose("Arcade", "bad.png")
+        XCTAssertEqual(try windows(computer).filter { $0.title == "Arcade" }.count, 2, "nobody says that it is no picture")
+        try press(0x28, computer)
+        XCTAssertEqual(try preview("Arcade"), red)
+        XCTAssertEqual(try pictureOf("Arcade", "lamp"), first)
+        try press(0x14, command: true, computer)
+        // In Game Changer the archive's card has it, and in there the game's; then another one while it is open.
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        func step(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) } }
+        func card(_ number: Int) -> [UInt8] { color(170 + number % 4 * 313, 380) }
+        try press(0x04, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        try step(Array(repeating: 0x4F, count: steps.card))
+        XCTAssertEqual(card(steps.card), red)
+        try step([0x28])
+        XCTAssertEqual(card(0), red)
+        for (file, wanted) in [("green.png", green), ("gray.webp", [94, 97, 89])] {
+            try press(0x04, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            try step([0x4F, 0x28])                                          // Arcade64
+            XCTAssertEqual(try title(inFront: computer), "Arcade")
+            try press(0x16, computer)
+            try choose("Arcade", file)
+            try press(0x14, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency * 3)
+            XCTAssertEqual(try title(inFront: computer), "Game Changer")
+            try step(Array(repeating: 0x4F, count: steps.card - 1))
+            for (found, part) in zip(card(steps.card), wanted) { XCTAssertEqual(Double(found), Double(part), accuracy: 30, file) }
+            try step([0x28])
+        }
+        try press(0x14, computer)
+        // Back to the usual one; and the same in VCS, whose window takes a picture from the desktop too.
+        _ = try output(of: "/Apps/Arcade & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try press(0x16, computer)
+        try pill("Arcade", 1)
+        XCTAssertEqual(try preview("Arcade"), usual)
+        XCTAssertEqual(try pictureOf("Arcade", "lamp"), ["/Home/Arcade/some.zip", "pacman"])
+        try press(0x14, command: true, computer)
+        _ = try output(of: "/Apps/VCS & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try press(0x16, computer)                                           // S: Shelf
+        try choose("VCS", "green.png")
+        XCTAssertEqual(try preview("VCS"), green)
+        XCTAssertTrue(try pictureOf("VCS", "/Home/VCS/Shelf/One.bin")[1].hasPrefix("/Home/GameChanger/Pictures/VCS-"))
+        let shown = try window("VCS", computer)
+        try drag(icon(try place(of: "gray.webp", computer)), (shown.x + 500, shown.y + 200), computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        for (found, part) in zip(try preview("VCS"), [94, 97, 89]) { XCTAssertEqual(Double(found), Double(part), accuracy: 30, "what is dropped on the window") }
+        try press(0x14, command: true, computer)
+    }
+
     func testLauncherPlaysNativeGamesAndReturns() throws {
         let home = folder.appendingPathComponent("Home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -260,52 +445,310 @@ final class ArcadeTests: DesktopTestCase {
         try volume.commit()
         let computer = try startedComputer(build: folder)
         computer.display.pointerIsSeparate = true
+        let lampSteps = try stepsToLamp(computer)
+        let vcsGames = try output(of: "/Apps/VCS --list-games", computer).split(separator: "\n").filter { $0.hasPrefix("/Home/VCS/") && $0.contains("\t") }
+        let laneIndex = try XCTUnwrap(vcsGames.firstIndex { $0.hasSuffix("\tLane Catch") })
+        let lanePath = String(vcsGames[laneIndex].split(separator: "\t")[0])
+        func configPath(_ emulator: String, _ game: String) -> String {
+            let hash = game.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+            return "/Home/GameChanger/Games/\(emulator)-\(String(format: "%08x", hash))-0.conf"
+        }
+        let arcadeConfig = configPath("Arcade", "lamp"), vcsConfig = configPath("VCS", lanePath)
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
-            let launcher = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
-            try press(0x04, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Arcade")
-            try press(0x16, computer) // some.zip
-            try press(0x4F, computer)
-            try press(0x0F, computer) // Lamp
-            try press(0x28, computer)
-            XCTAssertEqual(try title(inFront: computer), "Lamp")
-            try press(0x09, command: true, computer)
-            func middle() -> [UInt8] { part(picture(computer), x: 640, y: 400, width: 1, height: 1) }
-            XCTAssertEqual(middle(), [255, 0, 0, 255])
-            computer.input.key(usage: 0x4F, down: true, modifiers: 0)
-            try computer.run(Mach5Computer.coreFrequency / 2)
-            XCTAssertEqual(middle(), [255, 0, 255, 0])
-            computer.input.key(usage: 0x4F, down: false, modifiers: 0)
-            try press(0x14, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
-            try press(0x19, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "VCS")
-            try press(0x0F, computer) // LaneCatch, beside any existing cartridges
-            try press(0x28, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Lane Catch")
-            try press(0x09, command: true, computer)
-            let shown = try XCTUnwrap(windows(computer).first { $0.title == "Lane Catch" && $0.isFocused })
-            XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, 1280, 800])
-            // The player stays in a fixed row; moving lanes must change those pixels.
-            let before = part(picture(computer), x: 0, y: 656, width: 1280, height: 32)
-            computer.input.key(usage: 0x4F, down: true, modifiers: 0)
-            try computer.run(Mach5Computer.coreFrequency / 2)
-            computer.input.key(usage: 0x4F, down: false, modifiers: 0)
-            XCTAssertFalse(part(picture(computer), x: 0, y: 656, width: 1280, height: 32) == before)
-            try press(0x14, command: true, computer)
-            try computer.run(Mach5Computer.coreFrequency)
-            XCTAssertEqual(try title(inFront: computer), "Game Changer")
-            XCTAssertTrue(computer.display.pointerImage.allSatisfy { $0 == 0 })
-            XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+            for (shortcut, steps, title, config, identifier) in [
+                (UInt32(0x04), lampSteps.within, "Lamp", arcadeConfig, "lamp"),
+                (UInt32(0x19), 1 + laneIndex, "Lane Catch", vcsConfig, lanePath)
+            ] {
+                try press(shortcut, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                if title == "Lamp" { // the card of its archive opens the section
+                    for key in Array(repeating: UInt32(0x4F), count: lampSteps.card) + [0x28] { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) }
+                }
+                for _ in 0..<steps {
+                    try press(0x4F, computer)
+                    try computer.run(Mach5Computer.coreFrequency)
+                }
+                let launcher = part(picture(computer), x: 100, y: 250, width: 1000, height: 300)
+                try press(0x28, computer) // The individual card, with no emulator-browser navigation.
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), title)
+                var shown = try XCTUnwrap(windows(computer).first { $0.title == title && $0.isFocused })
+                if mode == "--widescreen" {
+                    XCTAssertEqual([shown.x, shown.y, shown.width, shown.height], [0, 0, 1280, 800])
+                } else {
+                    XCTAssertLessThan(shown.width, 1280, "the saved per-game windowed preference must survive a launcher restart")
+                    try press(0x09, command: true, computer)
+                }
+                let text = try contents(config, computer)
+                XCTAssertTrue(text.contains("game=\(identifier)\n"), text)
+                if title == "Lane Catch" {
+                    try press(0x2C, computer) // Reset to the middle lane before checking input.
+                    try computer.run(Mach5Computer.coreFrequency)
+                }
+                let before = part(picture(computer), x: 0, y: 656, width: 1280, height: 32)
+                if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 0, 255]) }
+                computer.input.key(usage: 0x4F, down: true, modifiers: 0)
+                try computer.run(title == "Lamp" ? Mach5Computer.coreFrequency / 2 : Mach5Computer.coreFrequency * 2)     // the PowerPC takes longer for a cartridge
+                if title == "Lamp" { XCTAssertEqual(part(picture(computer), x: 640, y: 400, width: 1, height: 1), [255, 0, 255, 0]) }
+                else { XCTAssertFalse(part(picture(computer), x: 0, y: 656, width: 1280, height: 32) == before) }
+                computer.input.key(usage: 0x4F, down: false, modifiers: 0)
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+                try press(0x06, command: true, computer) // Configure this game without playing it.
+                try computer.run(Mach5Computer.coreFrequency)
+                let emulator = title == "Lamp" ? "Arcade" : "VCS"
+                XCTAssertEqual(try self.title(inFront: computer), emulator)
+                XCTAssertFalse(try windows(computer).contains { $0.title == title })
+                shown = try window(emulator, computer)
+                if mode == "--widescreen" {
+                    try click((shown.x + shown.width - 40, shown.y + 32 + 198 + 13), computer)
+                    XCTAssertTrue(try contents(config, computer).contains("fullscreen=no\n"))
+                    _ = try output(of: "echo '# retained launcher metadata' >> \(config)", computer)
+                } else {
+                    XCTAssertTrue(try contents(config, computer).contains("# retained launcher metadata"))
+                }
+                if title == "Lamp" {
+                    try press(0x16, command: true, computer)
+                    XCTAssertTrue(try contents(config, computer).contains(mode == "--widescreen" ? "sound=no\n" : "sound=yes\n"))
+                } else {
+                    try click(item(2, of: try menu("VCS", computer)), computer)
+                    let video = try menu("Video", computer)
+                    try computer.dragPointer(from: (video.x + 30, video.y + 13), to: (430, 113))
+                    try computer.run(Mach5Computer.coreFrequency / 2)
+                    try click(item(mode == "--widescreen" ? 2 : 0, of: try menu("Video", computer)), computer)
+                    let saved = try contents(config, computer)
+                    XCTAssertTrue(saved.contains(mode == "--widescreen" ? "video=persist" : "video=original"), saved)
+                }
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), "Game Changer")
+                XCTAssertFalse(computer.display.pointerImage.allSatisfy { $0 == 0 }, "Game Changer shows the pointer")
+                XCTAssertTrue(part(picture(computer), x: 100, y: 250, width: 1000, height: 300) == launcher)
+                try press(0x28, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+                XCTAssertEqual(try self.title(inFront: computer), title)
+                shown = try XCTUnwrap(windows(computer).first { $0.title == title && $0.isFocused })
+                XCTAssertLessThan(shown.width, 1280, "the game must use its saved configuration")
+                try press(0x14, command: true, computer)
+                try computer.run(Mach5Computer.coreFrequency)
+            }
             try press(0x14, computer)
         }
+    }
+
+    /// A card leads to the emulator or the game that is running already, and an emulator that is running plays the game that is wanted.
+    func testLauncherGoesToWhatIsRunning() throws {
+        let home = folder.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, home.appendingPathComponent("VCS").path]
+        try generator.run(); generator.waitUntilExit()
+        XCTAssertEqual(generator.terminationStatus, 0)
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        let vcsGames = try output(of: "/Apps/VCS --list-games", computer).split(separator: "\n").filter { $0.hasPrefix("/Home/VCS/") && $0.contains("\t") }
+        let catchPlace = 1 + (try XCTUnwrap(vcsGames.firstIndex { $0.hasSuffix("\tLane Catch") })), dodgePlace = 1 + (try XCTUnwrap(vcsGames.firstIndex { $0.hasSuffix("\tLane Dodge") }))
+        func steps(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) } }
+        func open(_ shortcut: UInt32, _ keys: [UInt32]) throws -> String? {
+            XCTAssertEqual(try title(inFront: computer), "Game Changer")
+            try press(shortcut, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            // The section may have been open: then its first card is chosen by leaving and entering it.
+            try steps([0x52])
+            try press(shortcut, command: true, computer)
+            try computer.run(Mach5Computer.coreFrequency)
+            try steps(keys + [0x28])
+            try computer.run(Mach5Computer.coreFrequency)
+            return try title(inFront: computer)
+        }
+        func right(_ count: Int) -> [UInt32] { Array(repeating: 0x4F, count: count) }
+        func backToLauncher() throws {
+            try click((597, 745), computer)         // its icon in the dock, after the Editor's
+            try computer.run(Mach5Computer.coreFrequency)
+        }
+        let vcs: UInt32 = 0x19, arcade: UInt32 = 0x04
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        XCTAssertEqual(try open(vcs, []), "VCS")
+        try backToLauncher()
+        XCTAssertEqual(try open(vcs, []), "VCS", "the emulator that is running")
+        try backToLauncher()
+        XCTAssertEqual(try open(vcs, right(catchPlace)), "Lane Catch", "the emulator is running, the game is not")
+        XCTAssertEqual(try windows(computer).first { $0.isFocused }?.width, 1280, "the game's own configuration says full screen")
+        try steps([0x29, 0x13])                     // out of the full screen, and paused: the same game is still so later
+        let shown = try window("Lane Catch", computer), y = shown.y + 32 + shown.height / 2
+        func middle() -> [UInt8] { part(picture(computer), x: shown.x + shown.width / 2 - 60, y: y - 20, width: 120, height: 40) }
+        let paused = middle()
+        try backToLauncher()
+        XCTAssertEqual(try open(vcs, right(catchPlace)), "Lane Catch")
+        XCTAssertTrue(middle() == paused, "the game that is running goes on where it was")
+        try backToLauncher()
+        XCTAssertEqual(try open(vcs, []), "Lane Catch", "the emulator's card leads to it whatever it plays")
+        try backToLauncher()
+        XCTAssertEqual(try open(vcs, right(dodgePlace)), "Lane Dodge")
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Lane Catch" || $0.title == "VCS" }, "there is one VCS")
+        try steps([0x29])
+        try backToLauncher()
+        // The other emulator starts while this one is running.
+        XCTAssertEqual(try open(arcade, right(1)), "Arcade")
+        try backToLauncher()
+        let lampSteps = try stepsToLamp(computer)
+        XCTAssertEqual(try open(arcade, right(lampSteps.card) + [0x28] + right(lampSteps.within)), "Lamp")
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Arcade" }, "there is one Arcade")
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        // Another Game Changer, which has not started the VCS that is running, hears of its end as well.
+        try steps([0x14])
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Game Changer" })
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        XCTAssertEqual(try open(vcs, []), "Lane Dodge")
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        XCTAssertEqual(try title(inFront: computer), "Game Changer")
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Lane Dodge" })
+        XCTAssertEqual(try open(vcs, right(catchPlace)), "Lane Catch", "nothing is running: it is started")
+    }
+
+    /// A game is in Game Changer until its emulator is told otherwise, by the game or by all in a folder, and that is kept.
+    /// A copy of one is not, until somebody wants it there.
+    func testTheEmulatorsSayWhatGameChangerShows() throws {
+        let home = folder.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, home.appendingPathComponent("VCS").path]
+        try generator.run(); generator.waitUntilExit()
+        XCTAssertEqual(generator.terminationStatus, 0)
+        let definitions = home.appendingPathComponent("Arcade/Games")       // the same chips, by somebody else
+        var text = try String(contentsOf: definitions, encoding: .utf8)
+        text += "game torch 2026 pacman 90 none lamp Torch\nby bootleg (Nobody)\n" + text.split(separator: "\n").filter { $0.hasPrefix("chip") }.joined(separator: "\n") + "\n"
+        try Data(text.utf8).write(to: definitions)
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        func games(_ emulator: String, _ option: String = "--list-launcher-games") throws -> [String] {
+            try output(of: "/Apps/\(emulator) \(option)", computer).split(separator: "\n").compactMap { let parts = $0.split(separator: "\t"); return parts.count > 1 ? String(parts[1]) : nil }
+        }
+        computer.display.pointerIsSeparate = true
+        /// The switch in the window, which says "Show in Game Changer" for a game and "Show all" for a folder.
+        func turnSwitch(_ emulator: String) throws {
+            let shown = try window(emulator, computer)
+            try click((shown.x + min(shown.width, 330 + 14 + 440 + 14) - 14 - 29, shown.y + 32 + 224 + 13), computer)
+            computer.input.movePointer(x: 640, y: 650)      // over no card, or it would choose that one
+        }
+        func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
+        func step(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) } }
+        let arcade = try games("Arcade"), vcs = try games("VCS")
+        XCTAssertTrue(arcade.contains("Lamp") && vcs.contains("Lane Catch") && vcs.contains("Lane Dodge"))
+        XCTAssertEqual(vcs, try games("VCS", "--list-games"))
+        let every = try games("Arcade", "--list-games")
+        XCTAssertTrue(every.contains("Torch"))
+        for copy in ["Torch", "Crazy Mazey", "Ghost Muncher", "Hangly-Man (set 1)"] { XCTAssertFalse(arcade.contains(copy), copy) }
+        for original in ["Puck Man (Japan, set 1)", "Pac-Man (Midway)", "Abscam"] where every.contains(original) { XCTAssertTrue(arcade.contains(original), original) }
+        // Every game is in the folder or archive right in /Home/Arcade that its chips are from.
+        let others = ["crazym", "ghostmun", "komemokos", "pacmanbl", "pac90"]
+        _ = try output(of: "mkdir -p /Home/GameChanger/Hidden; chmod 777 /Home/GameChanger /Home/GameChanger/Hidden", computer)
+        for name in others { _ = try output(of: "echo +\(name) >> /Home/GameChanger/Hidden/Arcade", computer) }
+        let wanted = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t") }.filter { $0.count == 4 }
+        XCTAssertEqual(wanted.contains { $0[0] == "crazym" }, every.contains("Crazy Mazey"))
+        for parts in wanted {
+            XCTAssertEqual(parts[2], parts[0] == "lamp" ? "/Home/Arcade/some.zip" : parts[0].hasPrefix("25pacman") ? "/Home/Arcade/25pacman.zip" : "/Home/Arcade/puckman.zip", String(parts[1]))
+            XCTAssertEqual(parts[3], "pacman", "all of them are for Pac-Man's boards or of its name")
+        }
+        _ = try output(of: "rm /Home/GameChanger/Hidden/Arcade", computer)
+        // Game Changer, in Atari, on the emulator's card: VCS is opened from there.
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        try press(0x19, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let all = cards()
+        try step([0x28])
+        XCTAssertEqual(try title(inFront: computer), "VCS")
+        for _ in 0..<20 { try press(0x52, computer) }                       // the folder around all
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), [])
+        XCTAssertEqual(try games("VCS", "--list-games"), vcs, "they are still in the emulator")
+        try press(0x51, computer)                                           // the first in it, back alone
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), [vcs[0]])
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(try title(inFront: computer), "Game Changer")
+        XCTAssertFalse(cards() == all, "Game Changer still shows what was taken out")
+        // Kept: the emulator says so too when it is started again, and the folder's switch brings all back.
+        try step([0x28])
+        for _ in 0..<20 { try press(0x52, computer) }
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), vcs)
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertTrue(cards() == all)
+        try press(0x14, computer)
+        // Arcade: L goes to Lamp, once some.zip is open.
+        _ = try output(of: "/Apps/Arcade & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        for key in [UInt32(0x16), 0x4F, 0x0F] { try press(key, computer) }
+        try turnSwitch("Arcade")
+        XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
+        XCTAssertEqual(try games("Arcade", "--list-games"), every)
+        XCTAssertEqual(try contents("/Home/GameChanger/Hidden/Arcade", computer), "[lamp]")
+        try press(0x50, computer)                                           // some.zip: none of two is there, so all are wanted
+        try turnSwitch("Arcade")
+        XCTAssertEqual(Set(try games("Arcade")), Set(arcade + ["Torch"]))
+        try turnSwitch("Arcade")
+        XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
+        try press(0x14, command: true, computer)
+    }
+
+    /// A volume from before has the test games, and as folders what comes as archives now. Only what is the same goes.
+    func testWhatXOnceBroughtIsTidiedAway() throws {
+        let home = folder.appendingPathComponent("Home"), system = folder.appendingPathComponent("System/Arcade/Roms"), manager = FileManager.default
+        for place in [system, home.appendingPathComponent("VCS"), folder.appendingPathComponent("made")] { try manager.createDirectory(at: place, withIntermediateDirectories: true) }
+        for name in ["Same", "Changed", "More"] {
+            for (file, text) in [("one", "first"), ("in/two", "second")] {
+                let place = folder.appendingPathComponent("\(name)/\(file)")
+                try manager.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: place)
+            }
+            try pack([name], into: system.appendingPathComponent("\(name).zip"))
+            try manager.createDirectory(at: home.appendingPathComponent("Arcade"), withIntermediateDirectories: true)
+            try manager.moveItem(at: folder.appendingPathComponent(name), to: home.appendingPathComponent("Arcade/\(name)"))
+        }
+        try Data("fIrst".utf8).write(to: home.appendingPathComponent("Arcade/Changed/one"))
+        try Data("mine".utf8).write(to: home.appendingPathComponent("Arcade/More/in/three"))
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, folder.appendingPathComponent("made").path]
+        try generator.run(); generator.waitUntilExit()
+        try manager.copyItem(at: folder.appendingPathComponent("made/Lane Catch.bin"), to: home.appendingPathComponent("VCS/LaneCatch.bin"))
+        try Data("a game of somebody's".utf8).write(to: home.appendingPathComponent("VCS/LaneDodge.bin"))
+        for file in ["BootROM.bin", "X51.img"] { try manager.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.importFolder(folder.appendingPathComponent("System"), into: volume.node(at: "System"))
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        let arcade = try output(of: "ls /Home/Arcade", computer), games = try output(of: "ls /Home/VCS", computer)
+        for name in ["Same.zip", "Changed/", "Changed.zip", "More/", "More.zip"] { XCTAssertTrue(arcade.contains(name), "\(name): \(arcade)") }
+        XCTAssertFalse(arcade.contains("Same/"), arcade)
+        XCTAssertEqual(try contents("/Home/Arcade/More/in/three", computer), "[mine]")
+        XCTAssertEqual(try contents("/Home/Arcade/Changed/one", computer), "[fIrst]")
+        XCTAssertFalse(games.contains("LaneCatch.bin"), games)
+        XCTAssertTrue(games.contains("LaneDodge.bin"), games)
     }
 
     func testAGameIsPlayedInItsWindow() throws {
@@ -419,7 +862,7 @@ final class ArcadeTests: DesktopTestCase {
         try click((window.x + 42, window.y + 16), computer)
         XCTAssertEqual(try place(), whole)
         XCTAssertEqual(corners(), [black, black, black, black])
-        XCTAssertEqual(Array(picture(computer)[(745 * 1280 + 640) * 4 ..< (745 * 1280 + 640) * 4 + 4]), black, "the dock is in front")
+        XCTAssertEqual(Array(picture(computer)[(745 * 1280 + 640) * 4 ..< (745 * 1280 + 640) * 4 + 4]), blue, "the dock is in front")
         XCTAssertEqual(middle(), blue)
         computer.input.key(usage: 0x4F, down: true, modifiers: 0)
         try computer.run(Mach5Computer.coreFrequency / 2)

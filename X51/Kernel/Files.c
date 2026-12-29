@@ -84,6 +84,59 @@ int keepNewSystem(void) {
     return status;
 }
 
+// MARK: - Panics of earlier starts. The file is not in /System, which every update replaces.
+
+#define PANICS_NAME "System.panics"
+
+static int addToPanics(const char *text, uint32_t byteCount) {
+    uint32_t node;
+    StrataNodeInformation information;
+    int status = strataLookup(volume, 0, STRATA_ROOT_NODE, PANICS_NAME, sizeof PANICS_NAME - 1, &node);
+    if (status == -X51ErrorNotFound) status = strataCreate(volume, STRATA_ROOT_NODE, PANICS_NAME, sizeof PANICS_NAME - 1, STRATA_KIND_FILE | 0644, 0, 0, 0, &node);
+    if (status == 0) status = strataNodeInformation(volume, 0, node, &information);
+    if (status == 0 && (information.mode & STRATA_KIND_MASK) != STRATA_KIND_FILE) status = -X51ErrorInvalid;
+    if (status == 0) status = strataWrite(volume, node, information.size, text, byteCount);
+    return status < 0 ? status : (uint32_t)status == byteCount ? 0 : -X51ErrorNoSpace;
+}
+
+static void describeTime(char text[24], uint32_t seconds) {
+    static const uint8_t lengths[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    uint32_t day = seconds / 86400, year = 1970, month = 0, second = seconds % 86400;
+    for (;; year++) {
+        uint32_t days = year % 4 ? 365 : 366;       // until 2100, before which the seconds end
+        if (day < days) break;
+        day -= days;
+    }
+    for (;; month++) {
+        uint32_t days = lengths[month] + (month == 1 && year % 4 == 0);
+        if (day < days) break;
+        day -= days;
+    }
+    formatText(text, 24, "%u-%02u-%02u %02u:%02u:%02u", (unsigned)year, (unsigned)month + 1, (unsigned)day + 1, (unsigned)(second / 3600), (unsigned)(second / 60 % 60), (unsigned)(second % 60));
+}
+
+static void writeKeptPanic(void) {
+    uint32_t byteCount, start, seconds;
+    const char *text = readKeptPanic(&byteCount, &start, &seconds);
+    if (!text) return;
+    char time[24], head[64], line[160];
+    describeTime(time, seconds);
+    while (text[start] == '\n') start++;
+    copyText(line, text + start, sizeof line);
+    for (char *end = line; *end; end++) if (*end == '\n') { *end = 0; break; }
+    int headLength = formatText(head, sizeof head, "==== %s\n", time);
+    lockVolume();
+    int status = addToPanics(head, (uint32_t)headLength);
+    if (status == 0) status = addToPanics(text, byteCount);
+    if (status == 0) status = addToPanics("\n", 1);
+    if (status == 0) status = strataCommit(volume);
+    unlockVolume();
+    kernelPrint("The last start ended at %s: %s\n", time, line);
+    if (status < 0) { kernelPrint("That could not be written to /" PANICS_NAME ": error %d\n", -status); return; }
+    kernelPrint("All of it is in /" PANICS_NAME ".\n");
+    forgetKeptPanic();
+}
+
 // Runs in the first process, since mounting sleeps.
 void initializeFiles(void) {
     uint32_t started = uptimeMilliseconds();
@@ -97,6 +150,7 @@ void initializeFiles(void) {
     kernelPrint("Volume \"%s\", generation %u, %u of %u blocks free, mounted in %u ms\n", information.volumeName, (unsigned)information.generation,
                 (unsigned)information.freeBlockCount, (unsigned)information.blockCount, (unsigned)(uptimeMilliseconds() - started));
     chooseSystem();
+    writeKeptPanic();
     currentProcess->workingDirectory = volumeRoot;
     holdNode(volumeRoot);
     startKernelProcess("volume saver", commitRegularly);

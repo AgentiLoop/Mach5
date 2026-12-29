@@ -309,6 +309,20 @@ static const uint8_t *readPalette(const uint8_t *at, const uint8_t *end, int fla
     return at;
 }
 
+int hasFirstOfGif(const uint8_t *bytes, size_t length) {
+    size_t at = 13;
+    if (length < 14 || memcmp(bytes, "GIF8", 4) != 0) return 0;
+    if (bytes[10] & 0x80) at += (size_t)3 * (2u << (bytes[10] & 7));
+    for (int isPicture = 0; !isPicture; at++) {
+        if (at + 10 >= length || (bytes[at] != 0x21 && bytes[at] != 0x2C)) return 0;
+        isPicture = bytes[at] == 0x2C;
+        if (isPicture) at += 11 + (bytes[at + 9] & 0x80 ? (size_t)3 * (2u << (bytes[at + 9] & 7)) : 0); else at += 2;
+        while (at < length && bytes[at]) at += bytes[at] + 1u;
+        if (at >= length) return 0;
+    }
+    return 1;
+}
+
 int readGif(const uint8_t *bytes, size_t length, Bitmap *bitmap) {
     const uint8_t *at = bytes + 13, *end = bytes + length;
     uint32_t palette[256] = { 0 };

@@ -10,6 +10,12 @@
 // The size of a block, with borders, that whoever lays it out has decided; negative: not decided.
 typedef struct { double width, height; int isAlone; } Given;    // isAlone: no margins or floats of others reach it
 
+// The lines of a block with nothing but text in it, before they get their place. They are the same again
+// as long as nothing in the block is another and it has the same room.
+typedef struct { Node *node; const char *text; double x, width, lead; int length; uint8_t kind, isCutLeft, isCutRight; } LaidWord;
+typedef struct { int count; double used, above, below; } LaidLine;
+typedef struct LaidLines { double width, room, indent; int count; LaidLine *lines; LaidWord *words; } LaidLines;
+
 typedef struct {
     Document *document;
     double width, height;       // of the window
@@ -20,6 +26,10 @@ typedef struct {
     Given given;                // for the next block
     // The number or dot of a list's item, until its first line is there.
     struct { const char *text; const Style *style; double right; Node *node; } marker;
+    LaidLine *lines;            // that are being made, of all the blocks around
+    LaidWord *words;
+    int lineCount, wordCount;
+    unsigned doubts;            // counts what a block's lines or widths can depend on besides what is in it
 } Layout;
 extern Layout layout;
 

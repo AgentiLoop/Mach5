@@ -9,7 +9,7 @@
 #   switch PORT BITS USUAL TITLE      a switch inside, and its settings:
 #   is BITS NAME
 #   game NAME YEAR BOARD TURN CIPHER CONTROLS TITLE
-#       BOARD: pacman, pacman32k, piranha, galaxian, crazymazey or worldcup
+#       BOARD: pacman, pacman32k, piranha, galaxian, crazymazey, worldcup, anniversary or anniversaryflash
 #       TURN of the monitor: 0, 90 or 270; CIPHER: none, eyes or crazy
 #   by MAKER
 #   chip REGION TO COUNT CHECKSUM NAME [FROM [STEP]]
@@ -3583,3 +3583,60 @@ chip tiles 0000 10000 70941a50 char.ic85
 chip sprites 0000 10000 190852ea sprite1.ic50 0 2
 chip sprites 0001 10000 33effbea sprite2.ic60 0 2
 chip sound 0000 10000 abc61f3d voice.ic82
+
+controls 25pacman
+idle 0 ff
+idle 1 ff
+idle 2 ff
+idle 3 00
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 10 button1-2
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 button1
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+hold 2 80 service
+
+game 25pacman 2006 anniversaryflash 90 none 25pacman Pac-Man - 25th Anniversary Edition (Rev 3.00)
+by Namco / Cosmodog
+chip program 0000 40000 55b0076e pacman25ver3.u1
+chip colors 0000 8000 c19d9ad0 pacman_25th.u14
+chip sprites 0000 0080 55b0076e pacman25ver3.u1 13e00
+chip sprites 0070 0004 99a52784 pacman_25th_rev2.0.u13 17e24
+chip sprites 0080 0080 99a52784 pacman_25th_rev2.0.u13 17e00
+chip sound 0000 0100 55b0076e pacman25ver3.u1 13d00
+chip sound 0100 0100 99a52784 pacman_25th_rev2.0.u13 17d00
+
+controls 25pacmano
+idle 0 ff
+idle 1 ff
+idle 2 81
+idle 3 01
+hold 0 01 up
+hold 0 02 left
+hold 0 04 right
+hold 0 08 down
+hold 0 10 button1-2
+hold 0 20 coin1
+hold 0 40 coin2
+hold 0 80 button1
+hold 1 01 up2
+hold 1 02 left2
+hold 1 04 right2
+hold 1 08 down2
+hold 1 20 start1
+hold 1 40 start2
+hold 2 80 service
+
+game 25pacmano 2005 anniversary 90 none 25pacmano Pac-Man - 25th Anniversary Edition (Rev 2.00)
+by Namco / Cosmodog
+chip program 0000 40000 99a52784 pacman_25th_rev2.0.u13
+chip colors 0000 8000 c19d9ad0 pacman_25th.u14

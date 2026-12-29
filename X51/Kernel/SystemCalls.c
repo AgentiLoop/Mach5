@@ -10,8 +10,10 @@ static int systemInformation(UserAddress address) {
     copyText(information.hostName, boardHostName, sizeof information.hostName);
     information.memoryBytes = memorySize;
     information.freeMemoryBytes = (uint64_t)freePageCount() * PAGE_SIZE;
-    information.videoBytes = videoMemorySize();
-    information.freeVideoBytes = information.videoBytes - usedVideoBytes();
+    if (!ONE_MEMORY) {
+        information.videoBytes = videoMemorySize();
+        information.freeVideoBytes = information.videoBytes - usedVideoBytes();
+    }
     information.processorMegahertz = processorMegahertz();
     information.startHoldMilliseconds = startHoldMilliseconds();
     readSerialNumber(information.serialNumber);
@@ -25,6 +27,8 @@ static int readClock(UserAddress address, int isUptimeOnly) {
     struct X51Clock clock = { isUptimeOnly ? 0 : wallClockSeconds(), (uint32_t)(microseconds / 1000000), (uint32_t)(microseconds % 1000000) };
     return copyToUser(address, &clock, sizeof clock);
 }
+
+#define LARGEST_CLOCK_OFFSET (15 * 3600)
 
 static int sleepFor(uint32_t milliseconds) {
     static const char sleepers;
@@ -214,6 +218,7 @@ void handleSystemCall(TrapFrame *frame) {
     case X51CallWakeWaiters: result = wakeWaiters(a, (uint32_t)b); break;
     case X51CallListProcessors: result = listProcessors(a, (uint32_t)b); break;
     case X51CallKeepTime: currentThread->keepsTime = a != 0; result = 0; break;
+    case X51CallSetClock: result = (uint32_t)b >= 1000 || (int32_t)c < -LARGEST_CLOCK_OFFSET || (int32_t)c > LARGEST_CLOCK_OFFSET ? -X51ErrorInvalid : setUniversalClock((uint32_t)a, (uint32_t)b, (int32_t)c); break;
     case X51CallControlUpdate: result = updateCall((uint32_t)a, (uint32_t)b, (uint32_t)c, d); break;
     default: result = -X51ErrorNotSupported;
     }

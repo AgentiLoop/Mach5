@@ -27,7 +27,9 @@
 #define WIDEST_PANEL 440        // beside the list, however wide the window is
 #define PLAY_TOP 148            // from here on what is beside the list stays where it is, whatever game is chosen
 #define SCREEN_TOP 198          // the option for the full screen
-#define SWITCHES_TOP 258        // the switches inside the cabinet
+#define LAUNCHER_TOP 224        // whether Game Changer shows it, or all in a folder
+#define PICTURE_TOP 276         // of a folder: its picture in Game Changer
+#define SWITCHES_TOP 276        // the switches inside the cabinet
 #define OPTION_HEIGHT 26
 #define HINTS_HEIGHT 72         // the keys, along the bottom
 #define SHORTEST_HOLD 4         // pictures: how long a game sees a key that was only touched
@@ -43,7 +45,7 @@ typedef enum { RowPlace, RowGame, RowUnknown } RowKind;     // RowUnknown: the f
 typedef struct { RowKind kind; int depth, place; Game *game; } Row;     // place: of a game, the one it is listed under
 static Row *rows;               // what is to be seen of the tree
 static int rowCount, rowCapacity, chosenRow, topRow;
-enum { NoOption = -2, ScreenOption = -1 };  // the others are the numbers of switches
+enum { NoOption = -3, ScreenOption = -2, LauncherOption = -1 };  // the others are the numbers of switches
 static int optionUnderPointer = NoOption;
 static uint8_t *openPlaces;     // for each place whether what is in it is shown
 static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
@@ -179,6 +181,34 @@ static void showPlaceItems(void) {
     redrawMenu(expandItem->menu);
 }
 
+// Others' copies of a game, which their maker says, are not in Game Changer unless somebody wants them there.
+static int isShownInLauncher(const Game *one) { return isInGameChanger("Arcade", one->name, strncmp(one->maker, "bootleg", 7) && strncmp(one->maker, "hack", 4)); }
+
+// The games in a folder or an archive, and how many of them Game Changer shows. `names` may be NULL.
+static int gamesWithin(int place, const char **names, int *shown) {
+    int count = 0;
+    *shown = 0;
+    for (int number = 0; number < collection.listedCount; number++) {
+        if (!isWithin(collection.listed[number].place, place)) continue;
+        if (names) names[count] = collection.listed[number].game->name;
+        count++;
+        *shown += isShownInLauncher(collection.listed[number].game);
+    }
+    return count;
+}
+
+// The folder or archive right in one of those that are looked through, which is a section in Game Changer; -1: none is around.
+static int sectionOf(int place) {
+    while (place >= 0 && collection.places[place].parent >= 0 && collection.places[collection.places[place].parent].parent >= 0) place = collection.places[place].parent;
+    return place >= 0 && collection.places[place].parent >= 0 ? place : -1;
+}
+static int isPacMan(const Game *one);
+static const char *usualPicture(int section) {
+    for (int number = 0; number < collection.listedCount; number++) if (isWithin(collection.listed[number].place, section) && !isPacMan(collection.listed[number].game)) return "arcade";
+    return "pacman";
+}
+static void showPicture(void) { redrawWindow(window); }
+
 static Game *chosenGame(void) { return chosenRow < rowCount && rows[chosenRow].kind == RowGame ? rows[chosenRow].game : NULL; }
 
 // A game's switches are kept as a digit for each.
@@ -190,7 +220,19 @@ static void loadSwitches(Game *one) {
         if (setting >= 0 && setting < one->controls->switches[number].settingCount) one->chosen[number] = setting;
     }
 }
+static const char *launcherPath;
+static Game *launcherGame;
+static void saveLauncher(void) {
+    FILE *file = fopen(launcherPath, "a");
+    if (!file) { showNotice("Arcade", "Cannot save the game's launcher configuration."); return; }
+    fprintf(file, "\nfullscreen=%s\nsound=%s\nswitches=", startItem->isChecked ? "yes" : "no", soundItem->isChecked ? "yes" : "no");
+    for (int number = 0; number < launcherGame->controls->switchCount && number < 63; number++) fputc('0' + launcherGame->chosen[number], file);
+    fputc('\n', file);
+    int failed = ferror(file);
+    if (fclose(file) || failed) showNotice("Arcade", "Cannot save the game's launcher configuration.");
+}
 static void saveSwitches(const Game *one) {
+    if (launcherPath && one == launcherGame) { saveLauncher(); return; }
     char text[64];
     int count = one->controls->switchCount < 63 ? one->controls->switchCount : 63;
     for (int number = 0; number < count; number++) text[number] = (char)('0' + one->chosen[number]);
@@ -222,6 +264,7 @@ static void enterScreen(void) {
     home->isAnimating = 0;
     window = createWindow(home->title, (int)display.width, (int)display.height, WindowStyleWhole | WindowStyleStays);
     window->isAuxiliary = 1;
+    tellServer(WindowPointerVisibility, "hidden");
     playButton = prepareWindow(window);
     changeSize(window);
     showItems();
@@ -235,6 +278,7 @@ static void leaveScreen(void) {
     window = home;
     playButton = homeButton;
     closeWindow(screen);
+    tellServer(WindowPointerVisibility, "visible");
     heldActions = 0;
     changeSize(window);
     showItems();
@@ -388,8 +432,13 @@ static void drawGame(Window *shown) {
     int width, height, scale = surface->scale, pixelWidth = shown->width * scale, pixelHeight = shown->height * scale;
     sizeOnMonitor(game, &width, &height);
     int factor = pixelWidth / width < pixelHeight / height ? pixelWidth / width : pixelHeight / height;
-    if (factor < 1 || width > (int)(sizeof row / sizeof row[0])) return;
-    int left = (pixelWidth - width * factor) / 2 / scale * scale, top = (pixelHeight - height * factor) / 2 / scale * scale;
+    int drawnWidth = width * factor, drawnHeight = height * factor;
+    if (shown != home) {
+        if (pixelWidth * height <= pixelHeight * width) { drawnWidth = pixelWidth; drawnHeight = pixelWidth * height / width; }
+        else { drawnHeight = pixelHeight; drawnWidth = pixelHeight * width / height; }
+    }
+    if (drawnWidth < 1 || drawnHeight < 1 || width > (int)(sizeof row / sizeof row[0])) return;
+    int left = (pixelWidth - drawnWidth) / 2 / scale * scale, top = (pixelHeight - drawnHeight) / 2 / scale * scale;
     int isWhole = shown->needsEverything || isNewScene || isPaused, first = height, last = 0;       // of the rows that are new
     if (isWhole) fill(surface, 0, 0, shown->width, shown->height, 0xFF000000);
     isNewScene = 0;
@@ -399,10 +448,10 @@ static void drawGame(Window *shown) {
     if (isPictureNew) { swapPictures(1, 2); isPictureNew = 0; }
     pthread_mutex_unlock(&pictureLock);
     const Board seen = { .kind = board->kind, .picture = pictures[2] };
-    if (wideCount < width * factor) {
+    if (wideCount < drawnWidth) {
         free(wide);
-        wide = malloc((size_t)(width * factor) * 4);
-        wideCount = wide ? width * factor : 0;
+        wide = malloc((size_t)drawnWidth * 4);
+        wideCount = wide ? drawnWidth : 0;
         if (!wide) return;
     }
     if (drawnCount < width * height) {
@@ -418,13 +467,14 @@ static void drawGame(Window *shown) {
         memcpy(drawn + y * width, row, (size_t)width * 4);
         if (y < first) first = y;
         last = y;
-        uint32_t *next = wide;
-        for (int x = 0; x < width; x++) { uint32_t pixel = bigEndian(row[x]); for (int copy = 0; copy < factor; copy++) *next++ = pixel; }
-        for (int copy = 0; copy < factor; copy++) memcpy((char *)surface->memory + (size_t)(top + y * factor + copy) * surface->bytesPerRow + left * 4, wide, (size_t)(width * factor) * 4);
+        for (int x = 0; x < drawnWidth; x++) wide[x] = bigEndian(row[x * width / drawnWidth]);
+        int start = (y * drawnHeight + height - 1) / height, end = ((y + 1) * drawnHeight + height - 1) / height;
+        for (int copy = start; copy < end; copy++) memcpy((char *)surface->memory + (size_t)(top + copy) * surface->bytesPerRow + left * 4, wide, (size_t)drawnWidth * 4);
     }
     if (!isWhole) { // one row at least, or the window server would not say when the next picture is wanted
-        int start = (top + (first < last ? first : last) * factor) / scale;
-        shown->changed = (Rectangle){ left / scale, start, (width * factor + scale - 1) / scale, (top + (last + 1) * factor + scale - 1) / scale - start };
+        int start = (top + ((first < last ? first : last) * drawnHeight + height - 1) / height) / scale;
+        int end = top + ((last + 1) * drawnHeight + height - 1) / height;
+        shown->changed = (Rectangle){ left / scale, start, (drawnWidth + scale - 1) / scale, (end + scale - 1) / scale - start };
     }
     if (!isPaused) return;
     int textLeft = (shown->width - textWidth(&boldFont, "Paused")) / 2;
@@ -497,7 +547,8 @@ static void drawPlaceSign(const Surface *surface, int left, int top, int isArchi
 static void drawRow(const Surface *surface, int row, int top) {
     const Row *one = &rows[row];
     int isChosen = row == chosenRow, left = MARGIN + one->depth * INDENT, right = LIST_WIDTH - MARGIN, textTop = top + (ROW_HEIGHT - smallFont.cellHeight) / 2;
-    uint32_t ink = isChosen ? 0xFFFFFFFF : one->kind == RowUnknown ? COLOR_INK_QUIET : COLOR_INK;
+    int isQuiet = one->kind == RowUnknown || (one->kind == RowGame && !isShownInLauncher(one->game));
+    uint32_t ink = isChosen ? 0xFFFFFFFF : isQuiet ? COLOR_INK_QUIET : COLOR_INK;
     char line[32];
     if (isChosen) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
     if (one->kind == RowPlace) {
@@ -519,36 +570,8 @@ static void drawRow(const Surface *surface, int row, int top) {
     drawText(&smallFont, surface, left, textTop, fittedText(&smallFont, one->kind == RowGame ? one->game->title : line, right - left), ink);
 }
 
-// What is in a folder or an archive, and if that is no whole game, what comes closest to one.
-static void drawPlace(const Surface *surface, int left, int number) {
-    const Place *place = &collection.places[number];
-    int right = window->width - MARGIN;
-    char line[256];
-    setClip((Rectangle){ left, 0, right - left, 52 });
-    paragraph(&boldFont, surface, left, MARGIN, right, place->name, COLOR_INK);
-    clearClip();
-    int top = detail(surface, left, 58, place->isArchive ? "Zip archive" : "Folder", COLOR_INK_QUIET);
-    snprintf(line, sizeof line, place->gameCount == 1 ? "1 game" : "%d games", place->gameCount);
-    top = detail(surface, left, top, line, COLOR_INK) + 8;
-    if (place->isDamaged) top = paragraph(&smallFont, surface, left, top, right, "Not all of it can be read: it is damaged, needs a password, is larger than 32 MB or is packed in a way Arcade does not know.", COLOR_ACCENT_WARM) + 8;
-    if (place->gameCount) { detail(surface, left, top, openPlaces[number] ? "Return closes it" : "Return shows them", COLOR_INK_QUIET); return; }
-    const Game *closest = NULL;
-    int most = 0;
-    for (int other = 0; other < collection.gameCount; other++) {
-        int count = collection.games[other].missingCount ? countChips(&collection, &collection.games[other], number) : 0;
-        if (count > most) { most = count; closest = &collection.games[other]; }
-    }
-    if (!closest) return;
-    snprintf(line, sizeof line, "Closest to a game: %s. Still missing:", closest->title);
-    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK) + 4;
-    for (int index = 0; index < closest->chipCount && top < window->height - 20; index++) {
-        if (closest->chips[index].source >= 0) continue;
-        snprintf(line, sizeof line, "%08x  %s", (unsigned)closest->chips[index].checksum, closest->chips[index].name);
-        top = detail(surface, left, top, line, COLOR_INK_QUIET);
-    }
-}
-
 static int panelRight(void) { return (window->width < LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN ? window->width : LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN) - MARGIN; }
+static Rectangle picturePlace(void) { return (Rectangle){ LIST_WIDTH + MARGIN, PICTURE_TOP, panelRight() - LIST_WIDTH - MARGIN, FOLDER_PICTURE_HEIGHT }; }
 static int stepperLeft(void) { return LIST_WIDTH + MARGIN + (panelRight() - LIST_WIDTH - MARGIN) * 45 / 100; }
 static int opensWholeScreen(void) { return startItem->isChecked || window != home; }
 
@@ -560,7 +583,9 @@ static int switchesInSight(const Game *one) {
 
 static int optionAt(int x, int y) {
     const Game *one = chosenGame();
-    if (board || !one || x < LIST_WIDTH + MARGIN || x >= panelRight()) return NoOption;
+    if (board || x < LIST_WIDTH + MARGIN || x >= panelRight()) return NoOption;
+    if (y >= LAUNCHER_TOP && y < LAUNCHER_TOP + OPTION_HEIGHT && (one || (chosenPlace() >= 0 && collection.places[chosenPlace()].gameCount))) return LauncherOption;
+    if (!one) return NoOption;
     if (y >= SCREEN_TOP && y < SCREEN_TOP + OPTION_HEIGHT) return ScreenOption;
     int number = (y - SWITCHES_TOP) / OPTION_HEIGHT;
     return y >= SWITCHES_TOP && number < switchesInSight(one) && one->controls->switches[number].settingCount ? number : NoOption;
@@ -603,11 +628,52 @@ static void drawStepper(const Surface *surface, int left, int right, int top, co
     drawText(&smallFont, surface, (left + right - 4 - textWidth(&smallFont, name)) / 2, top + (OPTION_HEIGHT - smallFont.cellHeight) / 2, name, COLOR_ACCENT);
 }
 
+// What is in a folder or an archive, and if that is no whole game, what comes closest to one.
+static void drawPlace(const Surface *surface, int left, int number) {
+    const Place *place = &collection.places[number];
+    int right = window->width - MARGIN;
+    char line[256];
+    setClip((Rectangle){ left, 0, right - left, 52 });
+    paragraph(&boldFont, surface, left, MARGIN, right, place->name, COLOR_INK);
+    clearClip();
+    int top = detail(surface, left, 58, place->isArchive ? "Zip archive" : "Folder", COLOR_INK_QUIET);
+    snprintf(line, sizeof line, place->gameCount == 1 ? "1 game" : "%d games", place->gameCount);
+    top = detail(surface, left, top, line, COLOR_INK) + 8;
+    if (place->isDamaged) top = paragraph(&smallFont, surface, left, top, right, "Not all of it can be read: it is damaged, needs a password, is larger than 32 MB or is packed in a way Arcade does not know.", COLOR_ACCENT_WARM) + 8;
+    if (place->gameCount) {
+        int shown, count = gamesWithin(number, NULL, &shown);
+        detail(surface, left, top, openPlaces[number] ? "Return closes it" : "Return shows them", COLOR_INK_QUIET);
+        snprintf(line, sizeof line, "%d of %d shown in Game Changer", shown, count);
+        drawText(&smallFont, surface, left, LAUNCHER_TOP - 6 - smallFont.cellHeight, line, COLOR_INK_QUIET);
+        drawCard(surface, left, LAUNCHER_TOP, panelRight(), 1);
+        drawOptionTitle(surface, left, LAUNCHER_TOP, panelRight() - left - 70, "Show all in Game Changer", LauncherOption);
+        drawOnOrOff(surface, panelRight(), LAUNCHER_TOP, shown == count);
+        if (sectionOf(number) == number) drawFolderPicture(surface, picturePlace(), "Arcade", place->path, usualPicture(number));
+        return;
+    }
+    const Game *closest = NULL;
+    int most = 0;
+    for (int other = 0; other < collection.gameCount; other++) {
+        int count = collection.games[other].missingCount ? countChips(&collection, &collection.games[other], number) : 0;
+        if (count > most) { most = count; closest = &collection.games[other]; }
+    }
+    if (!closest) return;
+    snprintf(line, sizeof line, "Closest to a game: %s. Still missing:", closest->title);
+    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK) + 4;
+    for (int index = 0; index < closest->chipCount && top < window->height - 20; index++) {
+        if (closest->chips[index].source >= 0) continue;
+        snprintf(line, sizeof line, "%08x  %s", (unsigned)closest->chips[index].checksum, closest->chips[index].name);
+        top = detail(surface, left, top, line, COLOR_INK_QUIET);
+    }
+}
+
 static void drawOptions(const Surface *surface, const Game *one, int left, int right) {
     int count = switchesInSight(one), middle = stepperLeft();
-    drawCard(surface, left, SCREEN_TOP, right, 1);
+    drawCard(surface, left, SCREEN_TOP, right, 2);
     drawOptionTitle(surface, left, SCREEN_TOP, right - left - 70, "Full screen", ScreenOption);
     drawOnOrOff(surface, right, SCREEN_TOP, opensWholeScreen());
+    drawOptionTitle(surface, left, LAUNCHER_TOP, right - left - 70, "Show in Game Changer", LauncherOption);
+    drawOnOrOff(surface, right, LAUNCHER_TOP, isShownInLauncher(one));
     if (!count) return;
     drawText(&smallFont, surface, left, SWITCHES_TOP - 6 - smallFont.cellHeight, "Cabinet settings", COLOR_INK_QUIET);
     drawCard(surface, left, SWITCHES_TOP, right, count);
@@ -739,11 +805,26 @@ static void switchWholeScreen(void) {
     if (isInUse) repeatEvery(1, leaveScreen);      // not now, as this is about something in that window
 }
 
+// The chosen game, or all in the chosen folder: they are taken out only if every one is there.
+static void switchLauncher(void) {
+    const Game *one = chosenGame();
+    const char **names = calloc((size_t)collection.listedCount + 1, sizeof *names);
+    int shown = 0, count = 1;
+    if (!names) return;
+    if (one) { names[0] = one->name; shown = isShownInLauncher(one); }
+    else count = gamesWithin(chosenPlace(), names, &shown);
+    if (!showInGameChanger("Arcade", names, count, shown < count)) showNotice("Arcade", "What Game Changer shows could not be kept.");
+    free(names);
+    redrawWindow(window);
+}
+
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static uint32_t lastClick;
     static int lastRow = -1;
     int option = kind == WindowPointerLeft ? NoOption : optionAt(x, y);
     if (option != optionUnderPointer) { optionUnderPointer = option; if (!board) redrawWindow(shown); }
+    if (!button && !board && chosenPlace() >= 0 && rows[chosenRow].kind == RowPlace && sectionOf(chosenPlace()) == chosenPlace() && collection.places[chosenPlace()].gameCount)
+        pressFolderPicture(picturePlace(), kind, x, y, "Arcade", collection.places[chosenPlace()].path, showPicture);
     if (kind != WindowButtonDown || button || board) return;
     int row = topRow + (y - MARGIN) / ROW_HEIGHT;
     if (x < LIST_WIDTH) {
@@ -758,6 +839,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         return;
     }
     if (option == ScreenOption) switchWholeScreen();
+    if (option == LauncherOption) switchLauncher();
     if (option < 0) return;
     Game *one = chosenGame();
     const Switch *turned = &one->controls->switches[option];
@@ -765,6 +847,17 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     one->chosen[option] = (one->chosen[option] + (goesBack ? turned->settingCount - 1 : 1)) % turned->settingCount;
     saveSwitches(one);
     redrawWindow(shown);
+}
+
+// A picture for the section of what is chosen, or of the row it was dropped on.
+static void dropped(Window *shown, int x, int y, const char *payload) {
+    char path[X51_LONGEST_PATH];
+    int left, top, row = topRow + (y - MARGIN) / ROW_HEIGHT;
+    if (board || !nextCarried(payload, &left, &top, path)) return;
+    if (x < LIST_WIDTH && y >= MARGIN && row < rowCount && row < topRow + visibleRows()) chooseRow(row);
+    int section = sectionOf(chosenPlace());
+    if (section < 0 || !collection.places[section].gameCount) { showNotice("Arcade", "Choose the folder or archive with games that this picture is for, and drop it again."); return; }
+    takeFolderPicture("Arcade", collection.places[section].path, path, showPicture);
 }
 
 static void scroll(Window *shown, int lines) {
@@ -795,18 +888,22 @@ static void switchSound(MenuItem *item) {
     item->isChecked = !item->isChecked;
     soundVolume = item->isChecked ? systemSettings.volume * systemSettings.volume : 0;
     redrawMenu(item->menu);
-    saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
+    if (launcherPath) saveLauncher(); else saveSetting("Arcade", "Sound", item->isChecked ? "yes" : "no");
 }
 static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); else leaveScreen(); }
 static void fillScreen(Window *shown) { enterScreen(); }
 static void switchStart(MenuItem *item) {
     item->isChecked = !item->isChecked;
     redrawMenu(item->menu);
-    saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
+    if (launcherPath) saveLauncher(); else saveSetting("Arcade", "Full Screen", item->isChecked ? "yes" : "no");
     if (!board) redrawWindow(window);
 }
 // Begins anew as a program, which forgets everything there was.
-static void lookAgain(MenuItem *item) { launchProgram("/Apps/Arcade"); exit(0); }
+static int launcherPort = -1;
+static void lookAgain(MenuItem *item) {
+    if (launcherPort >= 0) close(launcherPort);     // the new one's from now on
+    launchProgram("/Apps/Arcade"); exit(0);
+}
 
 static void finishArchiveWork(int result, const char *said) {
     if (result) {
@@ -874,17 +971,143 @@ static Button *prepareWindow(Window *made) {
     made->focusChanged = changeFocus;
     made->pointerEvent = usePointer;
     made->scrolled = scroll;
+    made->dropped = dropped;
     made->resized = changeSize;
     Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
     button->drawSign = drawPlayButton;
     return button;
 }
 
+static int launcherOptions(const char *path, char *name, size_t capacity, int *fullScreen, int *sound, char switches[64]) {
+    FILE *file = fopen(path, "r");
+    if (!file) { perror(path); return 0; }
+    char line[X51_LONGEST_PATH + 128];
+    while (fgets(line, sizeof line, file)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *value = strchr(line, '=');
+        if (!value || line[0] == '#') continue;
+        *value++ = 0;
+        if (!strcmp(line, "game")) { if (strlcpy(name, value, capacity) >= capacity) goto invalid; }
+        else if (!strcmp(line, "fullscreen") || !strcmp(line, "sound")) {
+            if (strcmp(value, "yes") && strcmp(value, "no")) goto invalid;
+            if (!strcmp(line, "fullscreen")) *fullScreen = !strcmp(value, "yes"); else *sound = !strcmp(value, "yes");
+        } else if (!strcmp(line, "switches")) {
+            if (strlcpy(switches, value, 64) >= 64 || strspn(value, "0123456789") != strlen(value)) goto invalid;
+        }
+    }
+    int good = !ferror(file) && name[0];
+    fclose(file);
+    if (!good) fprintf(stderr, "Arcade: configuration needs game=NAME\n");
+    return good;
+invalid:
+    fclose(file); fprintf(stderr, "Arcade: invalid launcher configuration\n"); return 0;
+}
+
+static int takeSwitches(Game *one, const char *switches) {
+    for (int number = 0; switches[number]; number++) {
+        if (number >= one->controls->switchCount || switches[number] - '0' >= one->controls->switches[number].settingCount) return 0;
+        one->chosen[number] = switches[number] - '0';
+    }
+    return 1;
+}
+
+static void openWanted(Game *wanted, int configureOnly) {
+    for (int number = 0; number < collection.listedCount; number++) {
+        if (collection.listed[number].game != wanted) continue;
+        for (int place = collection.listed[number].place; place >= 0; place = collection.places[place].parent) openPlaces[place] = 1;
+        break;
+    }
+    makeRows(0);
+    for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
+    if (!configureOnly) playGame(wanted);
+}
+
+// Game Changer wants this program, and maybe a game, while it is running: its letter and the path of the game's configuration.
+// The channel stays open, so that it hears when this program ends.
+static void hearLauncher(int port) {
+    static int channel = -1;
+    static char request[1 + X51_LONGEST_PATH], path[X51_LONGEST_PATH];
+    int came = x51AcceptPort(port, 0);
+    if (came < 0) return;
+    if (channel >= 0) close(channel);
+    channel = came;
+    struct X51PollEntry entry = { channel, X51_POLL_READ, 0 };
+    if (x51Poll(&entry, 1, 500) <= 0 || read(channel, request, sizeof request) != sizeof request || request[X51_LONGEST_PATH] || !request[0]) return;
+    char name[X51_LONGEST_PATH] = "", switches[64] = "";
+    int screen = -1, sound = -1, configureOnly = request[0] == 'c';
+    if (!launcherOptions(request + 1, name, sizeof name, &screen, &sound, switches)) { showNotice("Arcade", "Cannot read the game's launcher configuration."); return; }
+    Game *wanted = findGame(&collection, name);
+    if (!wanted || wanted->missingCount || !wanted->chipCount) { leaveScreen(); showNotice("Arcade", "This game was not there yet when Arcade was started. Look Again in the menu finds it."); return; }
+    int isPlayed = board && game == wanted;
+    if (isPlayed && !configureOnly) return;
+    strlcpy(path, request + 1, sizeof path);
+    launcherPath = path;
+    launcherGame = wanted;
+    if (screen >= 0) startItem->isChecked = screen;
+    if (sound >= 0) soundItem->isChecked = sound;
+    if (configureOnly || !startItem->isChecked) leaveScreen();
+    if (!isPlayed) {
+        if (!takeSwitches(wanted, switches)) { showNotice("Arcade", "The game's launcher configuration has an invalid cabinet setting."); return; }
+        if (configureOnly) leaveGame();
+        openWanted(wanted, configureOnly);
+    }
+    showItems();
+    raiseWindow(window);
+}
+
+// By its board, or by its name where it was made for another's. Crazy Mazey and Ghost Muncher are such ones with names of their own.
+static int isPacMan(const Game *one) {
+    return one->kind == &pacManKind || one->kind == &pacManLargeKind || one->kind == &piranhaKind || one->kind == &crazyMazeyKind
+        || strstr(one->title, "Pac-Man") || strstr(one->title, "Pac Man") || strstr(one->title, "Puck Man") || !strcmp(one->name, "ghostmun");
+}
+
+// What Game Changer is to show: each game with the folder or archive it is in and that one's picture, in each it is in.
+static void listForLauncher(void) {
+    char *isDone = calloc((size_t)collection.placeCount + 1, 1), picture[X51_LONGEST_PATH];
+    for (int number = 0; isDone && number < shownCount; number++) {
+        const Game *one = shownGames[number];
+        if (!isShownInLauncher(one) || strpbrk(one->name, "\t\r\n") || strpbrk(one->title, "\t\r\n")) continue;
+        memset(isDone, 0, (size_t)collection.placeCount + 1);
+        for (int index = 0; index < collection.listedCount; index++) {
+            if (collection.listed[index].game != one) continue;
+            int section = sectionOf(collection.listed[index].place);
+            if (section >= 0 && strpbrk(collection.places[section].path, "\t\r\n")) section = -1;
+            if (isDone[section + 1]) continue;
+            isDone[section + 1] = 1;
+            if (section < 0) { printf("%s\t%s\n", one->name, one->title); continue; }
+            folderPicture("Arcade", collection.places[section].path, usualPicture(section), picture);
+            printf("%s\t%s\t%s\t%s\n", one->name, one->title, collection.places[section].path, picture);
+        }
+    }
+    free(isDone);
+}
+
 int main(int count, char **arguments) {
     findGames();
+    if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
+        if (!strcmp(arguments[1], "--list-launcher-games")) { listForLauncher(); return 0; }
+        for (int number = 0; number < shownCount; number++) {
+            Game *one = shownGames[number];
+            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->name, one->title);
+        }
+        return 0;
+    }
     if (count == 2 && strcmp(arguments[1], "-l") == 0) return listGames();
     if (count == 2 && strcmp(arguments[1], "-t") == 0) return listTree();
     if (count == 4 && strcmp(arguments[1], "-c") == 0) return checkGame(arguments[2], atoi(arguments[3]));
+    char configuredGame[X51_LONGEST_PATH] = "", switches[64] = "";
+    int configuredScreen = -1, configuredSound = -1, configureOnly = 0;
+    const char *name = count == 2 ? arguments[1] : NULL;
+    if (count == 3 && (!strcmp(arguments[1], "--config") || !strcmp(arguments[1], "--configure"))) {
+        configureOnly = !strcmp(arguments[1], "--configure");
+        if (!launcherOptions(arguments[2], configuredGame, sizeof configuredGame, &configuredScreen, &configuredSound, switches)) return 2;
+        name = configuredGame;
+    } else if (count > 2 || (name && name[0] == '-')) {
+        fprintf(stderr, "usage: Arcade [GAME] | --list-games | --config FILE | --configure FILE | -l | -t | -c GAME PICTURES\n"); return 2;
+    }
+    Game *wanted = name ? findGame(&collection, name) : NULL;
+    if (name && (!wanted || wanted->missingCount || !wanted->chipCount)) { fprintf(stderr, "Arcade: %s cannot be played\n", name); return 1; }
+    if (configuredGame[0]) { launcherPath = arguments[2]; launcherGame = wanted; }
     startApplication("Arcade");
     loadSystemSettings();
     mkdir(OWN_FOLDER, 0755);
@@ -893,7 +1116,7 @@ int main(int count, char **arguments) {
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     home = window = createWindow("Arcade", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
     home->smallestWidth = 660;
-    home->smallestHeight = 540;
+    home->smallestHeight = 560;
     home->fillWanted = fillScreen;
     rememberWindow(home, "");
     homeButton = playButton = prepareWindow(home);
@@ -914,18 +1137,13 @@ int main(int count, char **arguments) {
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
-    Game *wanted = count == 2 ? findGame(&collection, arguments[1]) : NULL;
+    if (configuredScreen >= 0) startItem->isChecked = configuredScreen;
+    if (configuredSound >= 0) soundItem->isChecked = configuredSound;
+    if (wanted && !takeSwitches(wanted, switches)) { fprintf(stderr, "Arcade: invalid cabinet setting\n"); return 2; }
     showItems();
-    if (wanted && !wanted->missingCount) {
-        for (int number = 0; number < collection.listedCount; number++) {
-            if (collection.listed[number].game != wanted) continue;
-            for (int place = collection.listed[number].place; place >= 0; place = collection.places[place].parent) openPlaces[place] = 1;
-            break;
-        }
-        makeRows(0);
-        for (int row = 0; row < rowCount; row++) if (rows[row].game == wanted) { chooseRow(row); break; }
-        playGame(wanted);
-    }
+    if (wanted) openWanted(wanted, configureOnly);
+    launcherPort = x51PublishPort("Arcade");
+    if (launcherPort >= 0) watchDescriptor(launcherPort, hearLauncher);
     runApplication();
     return 0;
 }

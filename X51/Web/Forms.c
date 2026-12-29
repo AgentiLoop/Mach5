@@ -66,6 +66,7 @@ void addControl(Document *document, Node *node, Node *form) {
     static Document *last;
     static Control **end;
     if (last == document && document->controls) place = end;
+    while (*place) place = &(*place)->next;     // another document was read in between, or they have another order now
     last = document;
     *place = control;
     end = &control->next;
@@ -105,6 +106,14 @@ static void finishControl(Document *document, Control *control) {
 void finishControls(Document *document) {
     for (Control *control = document->controls; control; control = control->next) finishControl(document, control);
     for (Control *control = document->controls; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
+}
+
+Control *finishNewControls(Document *document, const Node *current) {
+    Control *open = NULL;
+    for (Control *control = document->controls; control; control = control->next) if (!control->label) finishControl(document, control);
+    for (Control *control = document->controls; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
+    for (; current && !open; current = current->parent) if (current->control && current->control->kind == ControlOption) open = current->control;
+    return open;
 }
 
 void freeControls(Document *document) {
@@ -441,14 +450,14 @@ void sizeOfField(const Node *node, double *width, double *height) {
     double letter = style->font.size * (isFixedFont(&style->font) ? 0.6 : 0.55), line = fieldLineHeight(style);
     *height = line;
     *width = 0;
-    if (control->kind == ControlCheck || control->kind == ControlRadio) { *width = *height = 11; return; }
+    if (control->kind == ControlCheck || control->kind == ControlRadio) { *width = *height = 11 * style->zoom; return; }
     if (control->kind == ControlFile) { *width = widthOfText(&style->font, style->letterSpacing, FILE_NOTE, (int)strlen(FILE_NOTE)) + 2; return; }
     if (control->kind == ControlChoice) {
         for (Control *option = NULL; (option = optionAfter(control, option));) {
             double own = widthOfText(&style->font, style->letterSpacing, option->label, (int)strlen(option->label)) + 2;
             if (own > *width) *width = own;
         }
-        if (!control->rows) *width += style->hasOwnLook ? 0 : ARROW_ROOM; else *height = line * control->rows;
+        if (!control->rows) *width += style->hasOwnLook ? 0 : ARROW_ROOM * style->zoom; else *height = line * control->rows;
         return;
     }
     int count = columns && atoi(columns) > 0 ? atoi(columns) : 20;

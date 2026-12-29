@@ -76,6 +76,7 @@ static void measure(void) {
     setConsoleSize((pictureWidth - 2 * MARGIN) / letterWidth, (pictureHeight - 2 * MARGIN) / letterHeight);
     char name[96];
     uint32_t megahertz = processorMegahertz(), megabytes = (mainMemorySize() >> 20) + (readBoardRegister(KEYSTONE_BASE, KEYSTONE_MORE_MEMORY_SIZE) >> 20);
+    if (ONE_MEMORY) megabytes += readBoardRegister(PRISM_BASE, PRISM_MEMORY_SIZE) >> 20;
     if (megahertz) formatText(name, sizeof name, "%s, %u MHz, %u MB\n", boardName, (unsigned)megahertz, (unsigned)megabytes);
     else formatText(name, sizeof name, "%s, %u MB\n", boardName, (unsigned)megabytes);
     for (const char *letter = name; *letter; letter++) addToConsole((uint8_t)*letter);

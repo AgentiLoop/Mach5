@@ -38,12 +38,16 @@ void kernelPrint(const char *format, ...) __attribute__((format(printf, 1, 2)));
 int formatText(char *text, uint32_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));     // the length
 int readMessages(uint8_t *bytes, uint32_t capacity, uint32_t *position);    // the last the kernel has said; how many
 void panic(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
+// What the kernel had said when the last start ended with a panic, where in that the panic begins, and when it was. NULL: it did not.
+const char *readKeptPanic(uint32_t *byteCount, uint32_t *start, uint32_t *seconds);
+void forgetKeptPanic(void);
 
 // MARK: Memory.c
 
 extern uint64_t memorySize;
 void initializeMemory(void);
 uint32_t freePageCount(void);
+uint32_t freeProgramPageCount(void);    // without what programs leave for pictures
 // 2^order pages in a row, cleared, held once; NULL when there are none.
 void *allocatePages(uint32_t order);
 void *allocatePage(void);
@@ -52,6 +56,10 @@ void *allocateProgramPage(void);        // for what programs have: a computer ma
 void *allocatePageRow(uint32_t count);
 void *allocateProgramPageRow(uint32_t count);
 void releasePageRow(void *pages, uint32_t count);
+// Only with ONE_MEMORY. What the board has for pictures first, said once it has a display; then a row of pages, not cleared,
+// to be given back as one. 0: there is none.
+void addPictureMemory(PhysicalAddress start, PhysicalAddress end);
+PhysicalAddress allocatePictureMemory(uint32_t count);
 void holdPage(void *page);
 // Gives up one hold; the pages are free when none is left.
 void releasePages(void *pages, uint32_t order);

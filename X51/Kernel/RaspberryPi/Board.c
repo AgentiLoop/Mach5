@@ -199,13 +199,21 @@ int flushBlocks(void) { return 0; }     // a write is over when the card has it
 
 // MARK: - Time. Nothing here goes on without power: it is as late as the volume's last change.
 
-static uint32_t secondsAtStart;
+// The program timekeeper asks a time server, and says how far the time zone is ahead.
 
-uint32_t wallClockSeconds(void) { return secondsAtStart + uptimeMilliseconds() / 1000; }
-int32_t clockOffset(void) { return 0; }
-void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
+static int64_t millisecondsAtStart;     // of universal time
+static int32_t secondsAhead;
 
-void setWallClock(uint32_t seconds) { secondsAtStart = seconds - uptimeMilliseconds() / 1000; }
+static int64_t millisecondsSinceStart(void) { return (int64_t)(readTimeBase() / (timeBaseFrequency() / 1000)); }
+uint32_t wallClockSeconds(void) { return (uint32_t)((millisecondsAtStart + millisecondsSinceStart()) / 1000 + secondsAhead); }
+int32_t clockOffset(void) { return secondsAhead; }
+int setUniversalClock(uint32_t seconds, uint32_t milliseconds, int32_t offset) {
+    if (seconds) millisecondsAtStart = (int64_t)seconds * 1000 + milliseconds - millisecondsSinceStart();
+    secondsAhead = offset;
+    return 0;
+}
+void setWallClock(uint32_t seconds) { millisecondsAtStart = ((int64_t)seconds - secondsAhead) * 1000 - millisecondsSinceStart(); }
+void noteTime(uint32_t seconds) { if (seconds > wallClockSeconds()) setWallClock(seconds); }
 
 void readSerialNumber(uint32_t serial[2]) {
     static uint32_t known[2];
@@ -341,6 +349,14 @@ void endPanic(void) {
     uint64_t limit = readTimeBase() + (uint64_t)PANIC_SECONDS * timeBaseFrequency();
     while (readTimeBase() < limit) {}
     switchPower(X51PowerRestart);
+}
+
+void *memoryOverRestart(uint32_t byteCount) { return byteCount <= KEPT_MEMORY_SIZE ? kernelAddress(KEPT_MEMORY_ADDRESS) : NULL; }
+void settleMemoryOverRestart(uint32_t byteCount) {
+    uintptr_t cacheType, address = (uintptr_t)kernelAddress(KEPT_MEMORY_ADDRESS), end = address + byteCount;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(cacheType));
+    for (uintptr_t line = 4u << (cacheType >> 16 & 15); address < end; address += line) __asm__ volatile("dc civac, %0" :: "r"(address) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 // MARK: - What is not there yet

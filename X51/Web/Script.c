@@ -9,6 +9,7 @@
 #include "QuickJS/quickjs.h"
 #include "Script.h"
 #include "Sound.h"
+#include "Compiled.h"
 #include "PageScript.h"
 #ifdef HAS_PAGE_CODE
 #include "PageCode.h"
@@ -191,14 +192,24 @@ static void nameModule(JSContext *context, JSValueConst module, const char *addr
     JS_FreeValue(context, meta);
 }
 
+static uint64_t bytecodeMaker(void);
+static int readsModules(void);
+
+// As JS_Eval with JS_EVAL_FLAG_COMPILE_ONLY; a file's script may be there from the last visit.
+static JSValue compiled(Scripts *scripts, JSContext *context, const char *text, size_t length, const char *name, int isModule, int isFile) {
+    ScriptHost host = scripts->host;
+    if (!isFile || (isModule && !readsModules())) host.keptKey = NULL;
+    return compiledScript(context, &host, host.keptKey ? bytecodeMaker() : 0, text, length, name, isModule);
+}
+
 static void runText(Scripts *scripts, Entry *entry, const char *text, size_t length) {
     Node *before = scripts->running;
     JSContext *context = scripts->context;
     if (scripts->isStopped) return;
     enter(scripts);
     scripts->running = entry->isModule ? NULL : entry->node;
-    JSValue result = JS_Eval(context, text, length, entry->name, entry->isModule ? JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY : JS_EVAL_TYPE_GLOBAL);
-    if (entry->isModule && !JS_IsException(result)) { nameModule(context, result, entry->name); result = JS_EvalFunction(context, result); }
+    JSValue result = compiled(scripts, context, text, length, entry->name, entry->isModule, entry->file != NULL);
+    if (!JS_IsException(result)) { if (entry->isModule) nameModule(context, result, entry->name); result = JS_EvalFunction(context, result); }
     if (JS_IsException(result)) complain(scripts);
     JS_FreeValue(context, result);
     scripts->running = before;
@@ -252,11 +263,12 @@ static void fillFromAddress(ScriptFile *file) {
     file->state = text.bytes ? FileHere : FileFailed;
 }
 
-static int isWebAddress(const Scripts *scripts, const char *address) {
+static int mayRunFrom(const char *pageAddress, const char *address) {
     if (strncmp(address, "https://", 8) == 0) return 1;
-    if (strncmp(address, "http://", 7) == 0) return strncmp(scripts->address, "https:", 6) != 0;    // what came safely runs nothing that did not
-    return strncmp(address, "file:", 5) == 0 && strncmp(scripts->address, "file:", 5) == 0;
+    if (strncmp(address, "http://", 7) == 0) return strncmp(pageAddress, "https:", 6) != 0;    // what came safely runs nothing that did not
+    return strncmp(address, "file:", 5) == 0 && strncmp(pageAddress, "file:", 5) == 0;
 }
+static int isWebAddress(const Scripts *scripts, const char *address) { return mayRunFrom(scripts->address, address); }
 
 // Whether an element is a script this can run: 1, or a module: 2, or a map for modules: 3.
 static int kindOfScript(const Node *node) {
@@ -269,6 +281,17 @@ static int kindOfScript(const Node *node) {
     if (strcmp(small, "module") == 0) return 2;
     if (strcmp(small, "importmap") == 0) return 3;
     return isAmong(small, "text/javascript application/javascript application/x-javascript text/ecmascript application/ecmascript text/jscript text/x-javascript text/livescript") && !attributeOf(node, "nomodule");
+}
+
+int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity) {
+    const char *source = attributeOf(node, "src");
+    if (strcmp(node->name, "link") == 0) {
+        const char *relation = attributeOf(node, "rel"), *what = attributeOf(node, "as");
+        if (!relation || !(isSameWord(relation, "modulepreload") || (isSameWord(relation, "preload") && what && isSameWord(what, "script")))) return 0;
+        source = attributeOf(node, "href");
+    } else if (kindOfScript(node) != 1 && kindOfScript(node) != 2) return 0;
+    for (const Node *around = node->parent; around; around = around->parent) if (isAmong(around->name, "template noscript")) return 0;
+    return source && strncmp(source, "data:", 5) != 0 && resolveAddress(document->address ? document->address : pageAddress, source, address, capacity) && mayRunFrom(pageAddress, address);
 }
 
 static char *textInside(const Node *node) {
@@ -716,7 +739,7 @@ static JSValue elementsNamed(JSContext *context, JSValueConst this, int count, J
     const char *text = root ? textOf(context, values[0]) : NULL;
     char small[128];
     if (!text) return JS_EXCEPTION;
-    if (kind == ListTags) smallText(small, sizeof small, text);
+    if (kind == ListTags && root->isSvg) { strncpy(small, text, sizeof small - 1); small[sizeof small - 1] = 0; } else if (kind == ListTags) smallText(small, sizeof small, text);
     JSValue list = makeList(scriptsOf(context), (enum ListKind)kind, root, kind == ListTags ? small : text, NULL);
     JS_FreeCString(context, text);
     return list;
@@ -780,6 +803,15 @@ ASK(readHtml) { // for somewhere in the page; the second value: scripts in it ar
     JS_FreeCString(context, text);
     return objectFor(scripts, part);
 }
+ASK(readXmlText) { // null: it is not well formed
+    Scripts *scripts = scriptsOf(context);
+    size_t length;
+    const char *text = JS_ToCStringLen(context, &length, values[0]);
+    if (!text) return JS_EXCEPTION;
+    Node *part = readXml(scripts->document, text, length);
+    JS_FreeCString(context, text);
+    return objectFor(scripts, part);
+}
 ASK(writeNode) {
     Node *node = neededNode(context, values[0]);
     Buffer text = { 0 };
@@ -825,11 +857,12 @@ ASK(byIdentity) {
 ASK(currentScript) { return objectFor(scriptsOf(context), scriptsOf(context)->running); }
 
 // Where an element is, with its borders: x, y, width, height; the width and height inside the
-// borders; how far it can be scrolled; whether it is seen; the width and height of its contents.
+// borders; how far it can be scrolled; whether it is seen; the width and height of its contents; x, y, width
+// and height as it is seen; its zoom, which only the places and what is seen have in them.
 ASK(boxOf) {
     Scripts *scripts = scriptsOf(context);
     Node *node = neededNode(context, values[0]);
-    double numbers[14] = { 0 }, width, height, scroll;
+    double numbers[15] = { [14] = 1 }, width, height, scroll;
     int scale;
     if (!node) return JS_EXCEPTION;
     if (node != scripts->top && isInDocument(scripts->document, node)) {
@@ -855,11 +888,13 @@ ASK(boxOf) {
             numbers[7] = 1;
             numbers[8] = place->width - edges[SideLeft] - edges[SideRight] - pads[SideLeft] - pads[SideRight];
             numbers[9] = place->height - edges[SideTop] - edges[SideBottom] - pads[SideTop] - pads[SideBottom];
+            for (int index = 2; index < 10; index++) if (index != 7) numbers[index] /= style->zoom;
+            numbers[14] = style->zoom;
         }
     }
-    JSValue list[14];
-    for (int index = 0; index < 14; index++) list[index] = JS_NewNumber(context, numbers[index]);
-    return JS_NewArrayFrom(context, 14, list);
+    JSValue list[15];
+    for (int index = 0; index < 15; index++) list[index] = JS_NewNumber(context, numbers[index]);
+    return JS_NewArrayFrom(context, 15, list);
 }
 ASK(pageHeight) { const Page *page = laidOutPage(scriptsOf(context)); return JS_NewFloat64(context, page ? ceil(page->height) : 0); }
 ASK(view) {
@@ -874,10 +909,11 @@ ASK(scrolled) {
     Node *node = neededNode(context, values[0]);
     double place;
     if (!node) return JS_EXCEPTION;
-    if (count < 2) return JS_NewFloat64(context, node->scrolled);
+    double zoom = node->style ? node->style->zoom : 1;
+    if (count < 2) return JS_NewFloat64(context, node->scrolled / zoom);
     if (JS_ToFloat64(context, &place, values[1]) < 0) return JS_EXCEPTION;
     laidOutPage(scriptsOf(context));
-    if (!(place > 0)) place = 0;
+    place = place > 0 ? place * zoom : 0;
     if (place > node->scrollRange) place = node->scrollRange;
     if (place != node->scrolled) { node->scrolled = place; scriptsOf(context)->document->wantsLayout = 1; }
     return JS_UNDEFINED;
@@ -1226,7 +1262,8 @@ static JSValue runIn(JSContext *context, JSValueConst this, int count, JSValueCo
     size_t length;
     const char *text = count > 1 ? JS_ToCStringLen(context, &length, values[1]) : NULL, *name = count > 2 ? JS_ToCString(context, values[2]) : NULL;
     int isModule = count > 3 && JS_ToBool(context, values[3]) > 0;
-    JSValue result = text && name ? JS_Eval(own, text, length, name, isModule ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    JSValue result = text && name ? compiled(scriptsOf(context), own, text, length, name, isModule, 1) : JS_EXCEPTION;
+    if (!JS_IsException(result)) result = JS_EvalFunction(own, result);
     JS_FreeCString(context, text);
     JS_FreeCString(context, name);
     return result;
@@ -1242,7 +1279,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 static const JSCFunctionListEntry natives[] = {
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
-    JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
+    JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("readXml", 1, readXmlText), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
     JS_CFUNC_DEF("head", 0, headOf), JS_CFUNC_DEF("body", 0, bodyOf), JS_CFUNC_DEF("byIdentity", 1, byIdentity), JS_CFUNC_DEF("currentScript", 0, currentScript), JS_CFUNC_DEF("box", 1, boxOf), JS_CFUNC_DEF("pageHeight", 0, pageHeight), JS_CFUNC_DEF("view", 0, view),
     JS_CFUNC_DEF("scrollTo", 1, scrollTo), JS_CFUNC_DEF("scrolled", 1, scrolled), JS_CFUNC_DEF("at", 2, elementAt), JS_CFUNC_DEF("style", 2, styleOf), JS_CFUNC_DEF("knowsProperty", 1, knowsStyle), JS_CFUNC_DEF("media", 1, mediaHolds), JS_CFUNC_DEF("shownText", 1, shownText),
     JS_CFUNC_DEF("selectedText", 0, selectedPart), JS_CFUNC_DEF("picture", 1, pictureOf), JS_CFUNC_DEF("value", 1, controlValue), JS_CFUNC_DEF("checked", 1, controlChecked), JS_CFUNC_DEF("selection", 1, selectionOf), JS_CFUNC_DEF("formOf", 1, formOf),
@@ -1297,7 +1334,7 @@ static JSModuleDef *loadModule(JSContext *context, const char *name, void *opaqu
         if (file->state != FileHere) { file->state = text ? FileHere : FileFailed; file->text = text; file->length = length; } else free(text);
     }
     if (!file || file->state != FileHere) { JS_ThrowTypeError(context, "The module '%s' did not come", name); return NULL; }
-    JSValue module = JS_Eval(context, file->text, file->length, file->address, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue module = compiled(scripts, context, file->text, file->length, file->address, 1, 1);
     if (JS_IsException(module)) return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(module);
     nameModule(context, module, file->address);
@@ -1331,6 +1368,26 @@ int hasScripts(Document *document) {
     }
     return 0;
 }
+
+// Another number for each QuickJS that makes other bytecode: its version, and what it makes of Page.js, which is much of the language.
+static uint64_t bytecodeMaker(void) {
+    static uint64_t maker;
+    if (maker) return maker;
+    maker = 0xCBF29CE484222325u ^ sizeof(void *);
+    for (const char *at = JS_GetVersion(); *at; at++) maker = (maker ^ (uint8_t)*at) * 0x100000001B3u;
+#ifdef HAS_PAGE_CODE
+    for (size_t index = 0; index < sizeof pageCode; index++) maker = (maker ^ pageCode[index]) * 0x100000001B3u;
+#endif
+    return maker |= 1;
+}
+
+// QuickJS itself, when a module it reads cannot get another, frees it while others may still point to it. Tools/addjit.py mends that in its copy, and says so.
+#ifdef HAS_PAGE_CODE
+extern const int quickjsReadsModules __attribute__((weak));
+static int readsModules(void) { return &quickjsReadsModules != NULL; }
+#else
+static int readsModules(void) { return 0; }
+#endif
 
 // What Page.js is for QuickJS. Reading its text takes ten times as long as reading what QuickJS has
 // made of it: that is in this program (Tools/buildpagecode.c), or is kept for the next page. It
@@ -1375,6 +1432,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     if (!context) { JS_FreeRuntime(scripts->runtime); free(scripts); return NULL; }
     scripts->document = document;
     scripts->host = *host;
+    scripts->files = host->files;
     snprintf(scripts->address, sizeof scripts->address, "%s", address);
     scripts->protos = JS_NewObject(context);
     scripts->empty = JS_NewString(context, "");
@@ -1511,6 +1569,8 @@ int areScriptsDone(const Scripts *scripts) {
     for (const Entry *entry = scripts->entries; entry; entry = entry->next) if (!entry->isDone) return 0;
     return 1;
 }
+
+int areOwnScriptsDone(const Scripts *scripts) { return !scripts || scripts->isStopped || scripts->stage != StageScripts; }
 
 ScriptFile *scriptFiles(Scripts *scripts) { return scripts && !scripts->isStopped ? scripts->files : NULL; }
 

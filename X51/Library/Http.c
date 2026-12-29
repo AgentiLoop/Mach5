@@ -233,7 +233,7 @@ static Exchange *openExchange(const X51HttpAddress *address, int patience, int *
         close(exchange->connection);
     }
     if (*status < 0) { free(exchange); return NULL; }
-    if (address->isSecure) exchange->secure = x51OpenSecure(exchange->connection, address->host, patience, status);
+    if (address->isSecure) exchange->secure = x51OpenSecure(exchange->connection, address->host, address->port, patience, status);
     if (*status == 0) return exchange;
     endExchange(exchange);
     return NULL;

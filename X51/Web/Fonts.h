@@ -53,6 +53,10 @@ const char *fontFolder(void);
 size_t unpackBrotli(const uint8_t *bytes, size_t length, uint8_t *to, size_t room);   // how much there is of it
 // The same where nobody has said how much that will be. To be freed; NULL: it is damaged, not all there, or more than `most`.
 uint8_t *unpackAllBrotli(const uint8_t *bytes, size_t length, size_t most, size_t *unpacked);
+// The same while it comes: the source waits for more, and gives 0 at the end; the sink gets what can be read by then, and 1 from it ends all. 1: it was whole.
+typedef long PieceSource(void *context, uint8_t *bytes, size_t capacity);
+typedef int PieceSink(void *context, const uint8_t *bytes, size_t count);
+int passBrotliOn(PieceSource *source, PieceSink *sink, void *context, size_t most);
 int knowsBrotliWords(void);     // which it needs for text; they are in a file
 
 #endif

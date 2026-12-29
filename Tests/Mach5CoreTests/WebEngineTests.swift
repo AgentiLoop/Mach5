@@ -637,6 +637,69 @@ final class WebEngineTests: DesktopTestCase {
     }
 
     /// Whatever a page consists of, it is laid out and drawn, and soon.
+    /// Lines and widths that are kept from one layout to the next: after any change everything is where a layout of all of it anew has it, to the last bit.
+    func testWhatIsKeptOfALayoutIsRight() throws {
+        struct Dice: RandomNumberGenerator { var state: UInt64; mutating func next() -> UInt64 { state = state &* 6364136223846793005 &+ 1442695040888963407; return (state >> 32) | (state << 32) } }
+        let looks = ["", "padding:3px", "margin:0 auto;width:133px", "float:left;width:70px", "float:right", "clear:both", "display:flex", "display:flex;flex-direction:column", "display:grid;grid-template-columns:1fr 2fr", "display:inline-block", "display:none", "display:contents", "position:relative;left:10%", "position:absolute;right:3px", "position:fixed;top:0", "position:sticky;top:0", "overflow:hidden;height:30px", "overflow:auto;height:44px", "height:50%", "width:40%", "text-align:center", "text-indent:10%", "direction:rtl", "white-space:pre-wrap", "text-transform:uppercase", "text-wrap:balance", "overflow-wrap:anywhere", "font-size:1.37em", "line-height:0", "vertical-align:super", "border:1px solid", "transform:rotate(8deg)", "container-type:inline-size", "opacity:.5", "z-index:-1;position:relative"]
+        let words = ["river", "the", "of", "a", "long-winded", "settlement", "AVATAR", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{8BE5}\u{57DF}\u{540D}", "\u{1F600}", "3.5", "Donaudampfschifffahrtsgesellschaft"]
+        // Every state of a page while it is changed, and how many blocks had the lines of the state before.
+        func states(_ seed: UInt64, isAnew: Bool) -> (states: [[Double]], kept: Int) {
+            var dice = Dice(state: seed &* 977), kept = 0
+            func text(_ count: Int) -> String { (0..<count).map { _ in words.randomElement(using: &dice)! }.joined(separator: " ") }
+            func block(_ depth: Int) -> String {
+                let tag = ["div", "p", "span", "b", "li", "section", "button", "blockquote"].randomElement(using: &dice)!, look = Int.random(in: 0..<3, using: &dice) == 0 ? looks.randomElement(using: &dice)! : ""
+                let inside = (0..<3).map { _ in depth > 0 && Bool.random(using: &dice) ? block(depth - 1) : text(9) }.joined(separator: " ")
+                return Int.random(in: 0..<8, using: &dice) == 0 ? "<table><tr><td>\(inside)<td>\(text(3))</table>" : "<\(tag) style='\(look)'>\(inside)</\(tag)>"
+            }
+            let sheet = "body{font-family:Helvetica}.a{padding:0 1.3em}.b b{letter-spacing:1px}.c+*{margin:10%}.d>*{float:left}li:first-child{color:red}@container (min-width:300px){.a{font-size:21px}}"
+            let page = LaidOut("<!DOCTYPE html><style>\(sheet)</style>" + (0..<6).map { _ in "<p>\(text(30)) <b>\(text(2))</b> \(text(9))</p>\(block(2))" }.joined()), document = page.document
+            var states: [[Double]] = [], width = 600.0, loose: [UnsafeMutablePointer<Node>] = []
+            for _ in 0..<12 {
+                var nodes: [UnsafeMutablePointer<Node>] = [], node: UnsafeMutablePointer<Node>? = document.pointee.body
+                while let one = node { nodes.append(one); node = nodeAfter(one, document.pointee.body) }
+                let elements = nodes.filter { $0.pointee.kind == NodeElement }, element = elements.randomElement(using: &dice)!
+                switch Int.random(in: 0..<8, using: &dice) {
+                case 0, 1, 2: if let one = nodes.filter({ $0.pointee.kind == NodeText }).randomElement(using: &dice) { let new = text(Int.random(in: 0..<12, using: &dice)); changeText(document, one, new, new.utf8.count) }
+                case 3: changeAttribute(document, element, "style", looks.randomElement(using: &dice)!)
+                case 4: changeAttribute(document, element, "class", ["a", "b", "c", "d"].randomElement(using: &dice)!)
+                case 5: if element != document.pointee.body { removeNode(document, element); loose.append(element) }
+                case 6: insertNode(document, element, loose.popLast() ?? makeText(document, text(4)), element.pointee.first)
+                default: width = Double.random(in: 300...600, using: &dice).rounded()
+                }
+                var lines: [UnsafeMutablePointer<Node>: OpaquePointer] = [:]
+                for one in nodes { lines[one] = one.pointee.lines }
+                let round = document.pointee.linesRound
+                if isAnew { document.pointee.laidRound += 1 }
+                _ = updateStyles(document, width, 600)
+                layOutDocument(document, width, 600, &page.page)
+                if document.pointee.linesRound == round { kept += lines.filter { $0.key.pointee.lines == $0.value }.count }     // in another round others can be in the same place
+                var numbers: [UnsafeMutablePointer<Node>: Double] = [:], state = [Double(page.page.count), page.page.width, page.page.height, Double(page.page.veilCount)]
+                node = document.pointee.root
+                while let one = node { numbers[one] = Double(numbers.count); state += [one.pointee.top, one.pointee.scrollRange, Double(one.pointee.layer)]; node = nodeAfter(one, document.pointee.root) }
+                for item in page.items {
+                    state += [Double(item.kind.rawValue), item.x, item.y, item.width, item.height, item.lead, numbers[item.node] ?? -1, item.style.pointee.font.size]
+                    state += [item.length, item.span, item.isCutLeft, item.isCutRight, item.isFixed, item.isMarker, item.number, item.laid].map(Double.init)
+                    if item.text != nil { state.append(Double(page.text(item).utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFFFFFF })) }
+                    if let clip = item.clip?.pointee { state += [clip.left, clip.top, clip.right, clip.bottom] }
+                    if let stick = item.stick?.pointee { state += [stick.top, stick.y, stick.room] }
+                    if let turned = item.turned?.pointee { state += [turned.forth.v.0, turned.forth.v.2, turned.forth.v.5] }
+                }
+                states.append(state)
+            }
+            return (states, kept)
+        }
+        withFonts {
+            var kept = 0
+            for seed in 1...150 as ClosedRange<UInt64> {
+                let part = states(seed, isAnew: false), all = states(seed, isAnew: true)
+                for (index, state) in part.states.enumerated() where state != all.states[index] { XCTFail("seed \(seed), change \(index): number \(zip(state, all.states[index]).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? -1) of \(state.count) is another"); return }
+                kept += part.kept
+                XCTAssertEqual(all.kept, 0)
+            }
+            XCTAssertGreaterThan(kept, 1000)
+        }
+    }
+
     func testDamagedPages() {
         var random = SystemRandomNumberGenerator()
         let pieces = ["<p>", "</p>", "<div style='", "'>", "<b>", "</b>", "<table><tr><td>", "</table>", "<td rowspan=3 colspan=2>", "float:left;", "float:right;", "clear:both;", "display:flex;", "display:grid;", "flex-direction:column;", "position:absolute;", "position:relative;", "overflow:hidden;height:20px;", "height:100%;", "bottom:0;", "grid-template-columns:repeat(auto-fit,minmax(50px,1fr));", "z-index:-1;", "<li>", "<ul>", "</ul>", "<style>", "</style>", "{", "}", "(", "calc(1px + ", "var(--a)", "--a:var(--a);", "display:inline-block;", "width:1e9px;",
@@ -1014,7 +1077,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: memory.contents(), count: Int(bytes)), commandBytes: Int(commands), ram: memory, ramPlace: 0, aim: work..<memory.length)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
+        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let runs = Self.facetRuns, failures = Self.facetFailures
         let made = try withUnsafePointer(to: &host) { cardHost = $0; defer { cardHost = nil }; return try pictures(into: window) }
         XCTAssertGreaterThan(Self.facetRuns, runs + 5, "Facet had nothing to do")
@@ -1034,7 +1097,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: WebEngineTests.facetMemory, count: Int(bytes)), commandBytes: Int(commands), ram: nil, ramPlace: 0)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
+        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let width = 1600, height = 1200
         /// Every picture of a page that moves, and what of it is new.
         func pictures(_ body: String, times: [Double]) throws -> [[UInt32]] {
@@ -1073,6 +1136,31 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertNotEqual(made[3] == made[6], true, "it did not move")
         }
         XCTAssertEqual(Self.facetFailures, 0)
+    }
+
+    /// Letters filled by what is behind them (background-clip: text) are there until the next layout, though a script has put others
+    /// in their place already. The place in the race of mk64js.gokart.games flickered.
+    func testLettersThatAreReplacedStayUntilTheNextLayout() throws {
+        let page = LaidOut("<body style='margin:0;background:#fff'><div id=t style='font-size:60px;height:80px;background:linear-gradient(#f00,#f00);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>HH</div>")
+        let before = page.picture(height: 80)
+        XCTAssertGreaterThan(before.filter { $0 & 0xFFFFFF == 0xFF0000 }.count, 100)
+        removeNode(page.document, try page.box("t").node.pointee.first)
+        XCTAssertTrue(page.picture(height: 80) == before, "the letters are gone")
+    }
+
+    /// A strip of frames is shifted through a box that cuts off the rest, however far. The drivers of mk64js.gokart.games
+    /// covered each other, and the one whose strip was shifted most was not there.
+    func testAFrameOfAStripIsSeenInItsBox() throws {
+        func page(_ holder: String, _ top: Int) -> LaidOut {
+            LaidOut("<body style='margin:0;background:#fff'><div style='position:absolute;left:0;top:50px;width:60px;height:60px;overflow:hidden;\(holder)'><div style='position:absolute;left:0;top:\(top)px;width:60px;height:1020px;background:linear-gradient(#f00 960px,#00f 960px)'></div></div>")
+        }
+        func colors(_ page: LaidOut) -> [UInt32] { let all = page.picture(height: 300); return [40, 80, 105, 130].map { all[$0 * page.width + 30] & 0xFFFFFF } }
+        XCTAssertEqual(colors(page("", 0)), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFFFFFF])
+        XCTAssertEqual(colors(page("", -960)), [0xFFFFFF, 0x0000FF, 0x0000FF, 0xFFFFFF])
+        // A box that is not what it is placed in cuts nothing off.
+        XCTAssertEqual(colors(page("position:static", 70)), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFF0000])
+        // What is put aside for those who listen to a page is still not laid out.
+        XCTAssertEqual(LaidOut("<p>seen</p><p style='position:absolute;left:-9999px'>aside</p>").lines, ["seen"])
     }
 
     // MARK: In X51
@@ -1362,6 +1450,53 @@ final class WebEngineTests: DesktopTestCase {
         for _ in 0..<200 where !isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]) { try step(computer) }
         XCTAssertTrue(isShown(window.width / 2, (window.height - 76) / 2, [255, 0, 0]))
         XCTAssertTrue(isShown(20, 20, [0x20, 0x26, 0x2F]))
+    }
+
+    /// Only the first picture of a GIF that moves is shown, and it is shown when it is here, not when the megabytes behind it are.
+    func testAMovingGifIsShownWhenItsFirstPictureIsHere() throws {
+        let context = CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 60, height: 30))
+        let first = try Self.written(context.makeImage()!, as: .gif).dropLast()     // without the mark of its end
+        let isOver = DispatchSemaphore(value: 0)
+        defer { isOver.signal() }
+        let server = try WebServer { path, _, send in
+            guard path == "/moving.gif" else { send(WebServer.head("200 OK", "Content-Type: text/html") + Data("<title>Moving</title><body style='margin:0'><img src=moving.gif width=200 height=100>".utf8)); return }
+            send(WebServer.head("200 OK", "Content-Type: image/gif", "Content-Length: \(first.count + 8_000_000)") + first)
+            isOver.wait()       // the rest never comes
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Moving", computer)
+        func isShown() -> Bool { zip(color(window, x: 100, y: 50, computer), [0, 255, 0]).allSatisfy { abs(Int($0) - $1) < 12 } }
+        for _ in 0..<600 where !isShown() { try step(computer) }
+        XCTAssertTrue(isShown(), "\(color(window, x: 100, y: 50, computer))")
+    }
+
+    /// Pictures far below what is in sight are not fetched before somebody comes near them, if the page says so, and the page is complete without them.
+    func testLazyPicturesWaitUntilTheyAreNear() throws {
+        let context = CGContext(data: nil, width: 60, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 60, height: 30))
+        let picture = try Self.written(context.makeImage()!, as: .png), lock = NSLock()
+        var asked: Set<String> = []
+        func isAsked(_ path: String) -> Bool { lock.withLock { asked.contains(path) } }
+        let html = """
+            <title>Lazy</title><body style="margin:0"><img src=near.png loading=lazy width=200 height=100 style="display:block"><div style="height:6000px"></div>
+            <img src=plain.png width=200 height=100 style="display:block"><img src=far.png loading=lazy width=200 height=100 style="display:block"><img src=both.png loading=lazy><img src=both.png>
+            <script>addEventListener("load", () => { document.title = "Complete"; setTimeout(() => { document.title = "Below"; scrollTo(0, 6000) }, 2000) })</script>
+            """
+        let server = try WebServer { path, _, send in
+            lock.withLock { _ = asked.insert(path) }
+            send(path == "/" ? WebServer.head("200 OK", "Content-Type: text/html") + Data(html.utf8) : WebServer.head("200 OK", "Content-Type: image/png", "Content-Length: \(picture.count)") + picture)
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Complete", computer)
+        XCTAssertEqual(["/near.png", "/plain.png", "/both.png", "/far.png"].map(isAsked), [true, true, true, false])
+        _ = try waitForWindow("Below", computer)
+        for _ in 0..<600 where !isAsked("/far.png") { try step(computer) }
+        XCTAssertTrue(isAsked("/far.png"))
     }
 
     func testDrawingsOfAPage() throws {
@@ -1670,6 +1805,192 @@ final class WebEngineTests: DesktopTestCase {
         if computer.processorKind == .arm64 { XCTAssertTrue(shown.contains("module done"), shown) }
     }
 
+    /// A page's pictures leave a slow line to its scripts and to what those import, but do not wait for one that never comes.
+    func testScriptsComeBeforePictures() throws {
+        var asked: [String] = []
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            lock.withLock { asked.append(path) }
+            switch path {
+            case "/": send(page("<title>Scripts</title><img src=one.png><img src=two.png><script type=module src=main.js></script>"))
+            case "/main.js": send(page("import { word } from './part.js'; document.title = word;", "text/javascript"))
+            case "/part.js": Thread.sleep(forTimeInterval: 0.3); send(page("export const word = 'Imported';", "text/javascript"))
+            case "/stuck": send(page("<title>Stuck</title><img src=three.png><script src=never.js></script>"))
+            case "/never.js": Thread.sleep(forTimeInterval: 60)
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        _ = try waitForWindow("Imported", computer)
+        try wait(until: { lock.withLock { asked.count } == 5 }, computer)
+        XCTAssertEqual(lock.withLock { Array(asked[..<3]) }, ["/", "/main.js", "/part.js"])
+        XCTAssertEqual(lock.withLock { Set(asked[3...]) }, ["/one.png", "/two.png"])
+        computer.console.type("/Apps/StrataSphere http://10.0.51.1:\(server.port)/stuck &\n")
+        try wait(until: { lock.withLock { asked.contains("/three.png") } }, computer)
+    }
+
+    /// A page whose own script makes each sample (AudioWorklet) is heard once somebody has clicked: 441 waves a second for one
+    /// second, then its processor is over. mk64js.gokart.games stayed at its title without it.
+    func testSoundsAPageMakesItselfAreHeard() throws {
+        let server = try WebServer { [self] path, _, send in
+            if path == "/maker.js" { send(page("registerProcessor('maker', class extends AudioWorkletProcessor { constructor() { super(); this.at = 0; } process(inputs, [[left, right]], { level }) { for (let index = 0; index < left.length; index++, this.at++) left[index] = right[index] = this.at % 100 < 50 ? level[0] : -level[0]; return this.at < sampleRate; } static get parameterDescriptors() { return [{ name: 'level', defaultValue: 1 }]; } });", "text/javascript")); return }
+            send(page("<title>Quiet</title><body style='height:900px'><script>const sound = new AudioContext(); onclick = async () => { await sound.audioWorklet.addModule('maker.js'); const maker = new AudioWorkletNode(sound, 'maker', { numberOfInputs: 0, outputChannelCount: [2], parameterData: { level: 0.5 } }); maker.connect(sound.destination); document.title = 'Loud'; }</script>"))
+        }
+        var heard: [Int16] = []
+        let lock = NSLock()
+        let computer = try startedComputer { $0.causeway.cable = Gateway(); $0.chime.onGoOn = { more in lock.withLock { heard += more } } }
+        _ = try output(of: "network wait", computer)
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Quiet", computer)
+        for _ in 0..<20 { try step(computer) }
+        XCTAssertTrue(lock.withLock { heard }.allSatisfy { $0 == 0 })
+        try click((window.x + 300, window.y + 32 + 44 + 100), computer)
+        _ = try waitForWindow("Loud", computer)
+        for _ in 0..<(computer.processorKind == .arm64 ? 150 : 600) { try step(computer) }     // a PowerPC makes them more slowly than they are heard
+        let all = lock.withLock { heard }, loud = all.filter { abs(Int($0)) > 12000 && abs(Int($0)) < 17000 }.count
+        XCTAssertEqual(Double(loud), 22050, accuracy: 700, "of \(all.count) samples")
+        XCTAssertEqual(Double(zip(all, all.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count), 441, accuracy: 15)
+    }
+
+    /// `zoom` makes an element larger with all that is in it, and scripts still hear its own sizes. The numbers are WebKit's.
+    /// The menus of mk64js.gokart.games were as large as a stamp without it.
+    func testZoomMakesAllInAnElementLarger() throws {
+        let text = """
+            <!doctype html><title>Zoom</title><style>body{margin:0}#s{position:absolute;left:0;top:0;width:320px;height:240px;zoom:2}#s img{position:absolute;left:20px;top:10px;width:64px;height:32px;display:block}#a{zoom:1.5;font-size:20px;line-height:30px;width:10em;border:solid red;padding:1rem}#b{zoom:200%;font-size:.5em;width:50%}</style>
+            <div id=a><div id=b>x</div><canvas id=c width=40 height=20></canvas><svg id=v width=30 height=20><rect width=15 height=20 /></svg></div><div id=s><img id=i></div><script>
+            const say = name => { const one = document.getElementById(name), box = one.getBoundingClientRect(), style = getComputedStyle(one); console.log([name, box.x, box.y, box.width, box.height, one.offsetWidth, style.fontSize, style.width, style.borderTopWidth, style.paddingTop, "end"].join(" ")); };
+            for (const name of "abcvsi") say(name); document.getElementById("s").style.zoom = 2.5; say("i");
+            </script>
+            """
+        let server = try WebServer { [self] _, _, send in send(page(text)) }
+        let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", browsingComputer(), seconds: 40)
+        for line in ["a 0 0 357 192 238 20px 200px 3px 16px end", "b 28.5 28.5 150 90 50 10px 50px 0px 0px end", "c 28.5 121 60 30 40 20px 40px 0px 0px end", "v 88.5 121 45 30  20px 30px 0px 0px end", "s 0 0 640 480 320 16px 320px 0px 0px end", "i 40 20 128 64 64 16px 64px 0px 0px end", "i 50 25 160 80 64 16px 64px 0px 0px end"] {
+            XCTAssertTrue(shown.contains(line), "no \(line) in \(shown)")
+        }
+    }
+
+    /// A page is read while it comes, however it is packed: what is in its head is asked for at once, its first words are shown, and its
+    /// scripts run when all of it is there. A broken end leaves what there was.
+    func testAPageIsReadWhileItComes() throws {
+        let start = "<!doctype html><title>Begun</title><link rel=stylesheet href=/a.css><script src=/b.js></script><body><h1>First</h1><a href=#end>x</a><select id=s><option>one"
+        let rest = "<option selected>two</select><p id=end>Last</p><title>No title</title><script>document.title = 'All ' + document.querySelectorAll('p').length + document.getElementById('s').value + window.early;</script>"
+        // The same in two pieces, each flushed: gzip and Brotli by zlib and brotli.
+        let gzip = [try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAAAEySMQQ4CIQxFr4JxP4370oUL78FAFbTChNZkuL0k7P57yft4SS3aONhl+wqhFROmO79+FWEBSqkf11m82hDWzGwud356CFtUJdTYy2FOe/Swb+9pYCnCvaVBmG/0KF0NYS4Mq75yTXQihHnAwtFcSX627bDSKrXKfwAAAP//")), try XCTUnwrap(Data(base64Encoded: "gzIVINKpKXYl5flAo8E8O5sCkHqQGT6JIJMLYI73y1cAM+Duh7oF6NHS3NS8Ej2wsIKtgrpjTo6CuoK2AlymsDS1qDIYbH5+EVBWQ71AXVMvJzUvvSQDWV16aolrTiqI6VTpmaKhXgxUVZaYU5oKVFSemZeSX66XmliUU2kNDwgAUrPYjmgBAAA="))]
+        let brotli = [try XCTUnwrap(Data(base64Encoded: "C04AABwHdsPXL+22vbAJ6cly8afOfEZ40y9zIy5T6A1PJ0caEP+VQBhga97SyII6WUiSaf+3CbAlVu407xDzTmQ0HjgakDyfnOw+6tcDV6USMHPbiMSuQ+Ayubm8bpNsI5U0mWUA")), try XCTUnwrap(Data(base64Encoded: "oQwAQNRtqa7t8lBFsIvFkOyHHRXUzYWcdYwFQdAq3fZQf/r11ER8DodAWO3YMZJA3va+xuiaOV6nx66eOcBMwZCyH2HPZ9jNHgHC4cXOxJLSiTjGZLkBXw558UbieI0JATbg/bsC"))]
+        let lock = NSLock(), goOn = DispatchSemaphore(value: 0)
+        var asked: [String] = []
+        let server = try WebServer { path, _, send in
+            lock.withLock { asked.append(path) }
+            func pieces(_ packing: String, _ all: [Data]) {
+                send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\(packing)Connection: close\r\n\r\n".utf8) + all[0])
+                _ = goOn.wait(timeout: .now() + 20)
+                if all.count > 1 { send(all[1]) }
+            }
+            func file(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
+            switch path {
+            case "/plain": pieces("", [Data(start.utf8), Data(rest.utf8)])
+            case "/cookie": pieces("Set-Cookie: seen=1; Path=/\r\n", [Data(start.utf8), Data(rest.utf8)])     // whose length is not missing from the page
+            case "/gzip": pieces("Content-Encoding: gzip\r\n", gzip)
+            case "/brotli": pieces("Content-Encoding: br\r\n", brotli)
+            case "/cut": pieces("Content-Encoding: gzip\r\n", [gzip[0]])
+            case "/a.css": file("text/css", "body{background:#204060}")
+            case "/b.js": file("text/javascript", "window.early = document.querySelectorAll('p').length;")
+            default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
+            }
+        }
+        for path in ["/plain", "/cookie", "/gzip", "/brotli", "/cut"] {
+            let computer = try browsingComputer()
+            lock.withLock { asked = [] }
+            try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)\(path) &\n")
+            let window = try waitForWindow("Begun", computer)
+            for _ in 0..<40 { try step(computer) }
+            XCTAssertEqual(color(window, x: 300, y: 200, computer), [0x20, 0x40, 0x60], "\(path): nothing is shown before all is here")
+            XCTAssertEqual(lock.withLock { Set(asked) }, [path, "/a.css", "/b.js"])
+            goOn.signal()
+            if path == "/cut" {
+                for _ in 0..<60 { try step(computer) }
+                XCTAssertEqual(color(window, x: 300, y: 200, computer), [0x20, 0x40, 0x60])
+            } else { _ = try waitForWindow("All 1two1", computer) }
+            computer.discardProcessor()
+        }
+        XCTAssertEqual(lock.withLock { asked.filter { $0 == "/b.js" }.count }, 1, "it was asked for once more")
+    }
+
+    /// A page can be left while it is only half there: by a link in it, back, and by its scripts once it is stopped.
+    func testAPageThatIsHalfThereIsLeft() throws {
+        let isOver = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<8 { isOver.signal() } }
+        let server = try WebServer { [self] path, _, send in
+            switch path {
+            case "/half", "/half?2":
+                send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 90000\r\nConnection: close\r\n\r\n<!doctype html><meta charset=utf-8><title>Half</title><script>document.title = 'Stopped ' + document.links.length;</script><script src=/late.js></script><body style='margin:0;background:#204060'><a href=/next style='display:block;height:200px;background:#ff8000'>x</a><p>".utf8))
+                _ = isOver.wait(timeout: .now() + 60)
+            case "/late.js": _ = isOver.wait(timeout: .now() + 60)
+            default: send(page("<title>Next</title><body style='margin:0;background:#fff'><script>document.title = 'Next ran'</script>"))
+            }
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/half &\n")
+        let window = try waitForWindow("Half", computer)
+        for _ in 0..<40 { try step(computer) }
+        XCTAssertEqual(color(window, x: 300, y: 100, computer), [0xFF, 0x80, 0])
+        try click((window.x + 300, window.y + 32 + 44 + 100), computer)
+        _ = try waitForWindow("Next ran", computer)
+        try press(0x2F, command: true, computer)        // back: it comes anew, and is half there again
+        _ = try waitForWindow("Half", computer)
+        for _ in 0..<40 { try step(computer) }
+        try press(0x30, command: true, computer)
+        _ = try waitForWindow("Next ran", computer)
+        // Stopped, it stays as it is, and what is there of its scripts runs.
+        try press(0x0F, command: true, computer)
+        try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/half?2\n")
+        _ = try waitForWindow("Half", computer)
+        try press(0x37, command: true, computer)
+        _ = try waitForWindow("Stopped 1", computer)
+        XCTAssertEqual(color(window, x: 200, y: 100, computer), [0xFF, 0x80, 0])
+    }
+
+    /// What was made of large scripts is there at the next visit, and does the same: functions still say their text, errors their
+    /// line. A damaged file, or another user's, is not believed, and modules in a circle fail as they did when one is gone.
+    func testCompiledScriptsAreKept() throws {
+        let much = (0..<200).map { "function part\($0)(a) { return a + \($0); }\n" }.joined()
+        var isGone = false, extra = ""
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            let (gone, more) = lock.withLock { (isGone, extra) }
+            switch path {
+            case "/plain.js": send(page(much + "class Box { #inside = 3; get inside() { return this.#inside; } }\nfunction told(a, b) { /* kept */ return `${a}-${b}`; }\nlet line = 0; try { null.x; } catch (error) { line = error.stack.match(/plain.js:(\\d+)/)[1]; }\nwindow.plain = [told.toString().length, told(1, 2), new Box().inside, line, part199(1), /k(.)pt/.exec(told)[1]\(more)].join(' ');", "text/javascript"))
+            case "/main.js": send(page(much + "import { two } from './two.js'; export const one = 'one'; window.main = two();", "text/javascript"))
+            case "/two.js": if gone { send(WebServer.head("404 Not Found", "Content-Length: 0")) } else { send(page(much + "import { one } from './main.js'; import { three } from './three.js'; export const two = () => typeof one + three;", "text/javascript")) }
+            case "/three.js": send(page(much + "import * as all from './main.js'; export const three = 'three' + typeof all;", "text/javascript"))
+            default: send(page("<p id=x>x<script src=plain.js></script><script type=module src=main.js></script><script>onload = () => { document.getElementById('x').textContent = 'GOT ' + window.plain + ' ' + window.main; }</script>"))
+            }
+        }
+        let computer = try browsingComputer(), visit = "webpage -t http://10.0.51.1:\(server.port)/"
+        _ = try output(of: "mkdir -p /Home/.desktop", computer)
+        func kept() throws -> [String] { try output(of: "cd /Home/.desktop/Shelf; for f in .[0-9a-f]*; do grep X51c $f > /dev/null && echo kept $f; done; cd /", computer).split(separator: "\n").map(String.init).filter { $0.hasPrefix("kept ") } }
+        let right = "GOT 54 1-2 3 203 200 e stringthreeobject"
+        let first = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(first.contains(right), first)
+        let files = try kept(), modules = computer.processorKind == .arm64 ? 3 : 0
+        XCTAssertEqual(files.count, 1 + modules)
+        let second = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(second.contains(right), second)
+        XCTAssertEqual(try kept(), files)
+        // Another script at the same address is another.
+        lock.withLock { extra = ", 'other'" }
+        XCTAssertTrue(try outputInTime(of: visit, computer, seconds: 40).contains("200 e other stringthreeobject"))
+        XCTAssertEqual(try kept().count, files.count + 1)
+        // Damaged ones are made anew.
+        _ = try output(of: "cd /Home/.desktop/Shelf; for f in .[0-9a-f]*; do grep X51c $f > /dev/null && echo x >> $f; done; cd /", computer)
+        XCTAssertTrue(try outputInTime(of: visit, computer, seconds: 40).contains("200 e other stringthreeobject"))
+        // One of the modules is gone, while the others that want each other are kept.
+        lock.withLock { isGone = true }
+        let last = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(last.contains("200 e other undefined") && last.contains("two.js' did not come"), last)
+    }
+
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.
     func testAnswersAreKeptAsLongAsServersAllow() throws {
         var asked: [String] = []
@@ -1694,6 +2015,67 @@ final class WebEngineTests: DesktopTestCase {
         }
         let all = lock.withLock { asked }
         XCTAssertEqual(all, ["/", "/kept", "/checked", "/never", "/person", "/new", "/", "/checked again", "/never", "/person", "/new"])
+    }
+
+    /// A game's city is larger than an eighth of the volume: all of it is kept, or each start would fetch all of it again.
+    func testLargeThingsAreKeptTogether() throws {
+        var asked: [String] = []
+        let lock = NSLock(), part = Data(count: 14 << 20)
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { asked.append(path) }
+            if path == "/" { send(page("<p id=x>x<script>(async () => { let all = 0; for (const one of ['a', 'b', 'c', 'd']) all += (await (await fetch(one)).arrayBuffer()).byteLength; document.getElementById('x').textContent = 'GOT ' + all; })()</script>")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: max-age=600\r\nContent-Length: \(part.count)\r\nConnection: close\r\n\r\n".utf8) + part)
+        }
+        let computer = try browsingComputer()
+        for _ in 0..<2 {
+            let shown = try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 120)
+            XCTAssertTrue(shown.contains("GOT \(4 * part.count)"), shown)
+        }
+        XCTAssertEqual(lock.withLock { asked }, ["/", "/a", "/b", "/c", "/d", "/"])
+    }
+
+    /// When there is too much on the shelf the oldest go, and only as many as have to.
+    func testTheOldestLeaveAFullShelf() throws {
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            if head.hasPrefix("GET / ") { send(page("<p id=x>x<script>(async () => { await (await fetch('new')).text(); document.getElementById('x').textContent = 'GOT IT'; })()</script>")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        let filled = try outputInTime(of: "mkdir -p \(shelf); seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; sleep 2; touch \(shelf)/.0000000000000229; ls -a \(shelf) | grep -c 0000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)/", computer, seconds: 60).contains("GOT IT"))
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer), count = left.components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left.contains(".0000000000000229"), left)
+        XCTAssertTrue(count > 60 && count < 129, "\(count) are left")
+    }
+
+    /// What is used stays on a full shelf, however long ago it was fetched; what nobody wanted since goes first.
+    func testWhatIsUsedStaysOnAFullShelf() throws {
+        var asked: [String] = [], later: UInt32 = 0
+        let lock = NSLock(), day: UInt32 = 86400
+        let server = try WebServer(givesHeads: true) { [self] head, _, send in
+            let path = String(head.split(separator: " ")[1])
+            lock.withLock { asked.append(path) }
+            func load(_ name: String) -> Data { page("<p id=x>x<script>(async () => { document.getElementById('x').textContent = 'GOT ' + await (await fetch('\(name)')).text(); })()</script>") }
+            if path == "/" { send(load("game")); return }
+            if path == "/other" { send(load("new")); return }
+            send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=2592000\r\nContent-Length: 4\r\nConnection: close\r\n\r\nthis".utf8))
+        }
+        let computer = try browsingComputer(), shelf = "/Home/.desktop/Shelf"
+        computer.keystone.wallClockSeconds = { Keystone.localSeconds() + later }
+        func open(_ path: String) throws { XCTAssertTrue(try outputInTime(of: "webpage -t http://10.0.51.1:\(server.port)\(path)", computer, seconds: 60).contains("GOT this")) }
+        try open("/")
+        later = 2 * day
+        let filled = try outputInTime(of: "seq 1 150000 > /Home/part; i=100; while [ $i -lt 230 ]; do cp /Home/part \(shelf)/.0000000000000$i; i=$((i+1)); done; ls -a \(shelf) | grep -c 0000000", computer, seconds: 120)
+        XCTAssertTrue(filled.contains("130"), filled)
+        later = 4 * day
+        try open("/")
+        try open("/other")
+        let left = try output(of: "ls -a \(shelf) | grep 0000000", computer).components(separatedBy: ".0000000000000").count - 1
+        XCTAssertTrue(left > 60 && left < 129, "\(left) are left")
+        try open("/")
+        XCTAssertEqual(lock.withLock { asked }, ["/", "/game", "/", "/other", "/new", "/"])
     }
 
     /// What a server packs for the way reaches the page unpacked, now and when it was kept; what is cut off is an error, not half an answer;

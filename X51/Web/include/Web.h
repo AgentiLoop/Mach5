@@ -66,6 +66,7 @@ typedef struct Image {
     int tries;                      // to fetch it
     int asks;                       // crossorigin: its server has to say that scripts may look at it. 1: without cookies, 2: with them
     int isContent;                  // of an <img>, which shows something else if there is no picture
+    int isNeeded;                   // not only by <img loading=lazy> that nobody has come near to
     int movesPage;                  // the layout will be another one when it is here
     uint32_t *shown;                // in the size it was drawn in last
     int shownWidth, shownHeight;
@@ -116,6 +117,14 @@ typedef struct Node {
     struct Turned *turned;          // how it is turned, or NULL
     double shifted[2];              // how far it was moved from where it would be
     int layer;                      // what it is drawn with
+    // What it was at the last layout, to see whether it, or anything in it, is another now; and what of that is still right.
+    const struct Style *laidStyle;  // NULL: something about it was changed
+    const char *laidText;
+    struct Node *laidParent, *laidFirst, *laidNext;
+    unsigned laidRound;             // of the document then
+    int isRestyled, isOther;        // isOther: also if only something in it is
+    int keepsWidths;                // `least` and `most` are still right
+    struct LaidLines *lines;        // that it was broken into, or NULL
     Image *image;                   // that it shows, and is there instead of its contents; NULL: none
     int hasChosenImage;
     double density;                 // pixels of that to one of the page
@@ -188,6 +197,10 @@ typedef struct Document {
     const char *base;               // href of <base>, or NULL
     SheetSource *sheets;            // in their order
     Pool layoutPool;                // what is only good for the last layout
+    Pool linesPool;                 // the lines that are kept for the next, all from the same round
+    unsigned laidRound, linesRound; // another round begins when nothing kept can be right any more
+    int linePieces;                 // how much memory they took after a layout of everything
+    struct { const char *address; unsigned fonts; int hasScripts; } laidWith;
     const char *address;            // that addresses in it begin from; NULL: pictures are not shown, only what is written for them
     int scale;                      // pixels to a point where it will be drawn; 0 is 1
     Image *images;                  // in the order they were found
@@ -224,6 +237,15 @@ typedef struct Document {
 const char *nameIn(Document *document, const char *text, size_t length);
 // `charset` is what the server said, or NULL. The bytes are not needed afterwards.
 Document *readDocument(const char *bytes, size_t length, const char *charset);
+// The same as it comes: the document is there from the start and grows, always to the end of a tag, so in the end it is as if it had come
+// at once. If it has styles by then, what is new is noted for updateStyles.
+typedef struct PageReader PageReader;
+PageReader *startReading(const char *charset);      // NULL: there is no memory
+int readOn(PageReader *reader, const char *bytes, size_t length, int isEnd);     // whether there is anything new
+Document *pageOf(const PageReader *reader);
+int hasBegun(const PageReader *reader);             // there is something in it to be seen
+Node *nextFound(PageReader *reader);                // <script> and <link>, each once; NULL: no more yet
+void endReading(PageReader *reader);                // the document stays
 Document *readDrawingFile(const char *bytes, size_t length);    // SVG; it has no styles yet
 Document *readPlainText(const char *bytes, size_t length, const char *title);   // as it is
 void freeDocument(Document *document);
@@ -245,6 +267,7 @@ void removeNode(Document *document, Node *node);
 void changeText(Document *document, Node *node, const char *text, size_t length);
 void changeAttribute(Document *document, Node *node, const char *name, const char *value);
 void noteStyles(Document *document, Node *node);
+Node *readXml(Document *document, const char *text, size_t length);     // the same for XML, where names keep their capitals; NULL: it is not well formed
 Node *readPart(Document *document, const char *html, size_t length, int isSvg);     // isSvg: for inside a drawing; an element "#document-fragment" with what is in it
 Node *copyNode(Document *document, const Node *node, int isDeep);
 void writeHtml(const Node *node, int isInside, Buffer *text);
@@ -320,6 +343,7 @@ typedef struct Control {
 
 void addControl(Document *document, Node *node, Node *form);    // if the element is one
 void finishControls(Document *document);
+Control *finishNewControls(Document *document, const Node *current);   // while a page comes. The option that `current` is in, whose text may go on: without its label it is done again
 void renewControls(Document *document);                         // their list, after elements came and went
 Control *controlOf(Document *document, Node *node);             // also of an element that is not in the page; NULL: it is none
 void setControlValue(Control *control, const char *text);
@@ -512,6 +536,7 @@ typedef struct Style {
     int collapsesBorders;           // of a table's cells
     double spacing[2];              // between them, across and down
     const Ink *ink;                 // NULL: black, without lines
+    double zoom;                    // of all around it and its own together; lengths have it in them already
     // These are its own.
     enum Display display;
     int hasOwnLines;                // under its text
@@ -600,6 +625,7 @@ void goOnWithMotions(Document *document);
 void loseMotionStyles(Document *document);
 void freeMotions(Document *document);
 void forgetLooks(Document *document);
+void doubtMoving(Document *document);           // their styles are made anew in the same place, so nothing is kept of them for the next layout
 void styleDrawing(Document *document);          // a document of its own, while another one's sheets stay as they are
 // For elements that are seen in another place than their own (<use>): the style one has with `around` for the element around it.
 extern unsigned stylesMade;         // how often all styles were made anew
@@ -640,6 +666,7 @@ int isWordRightToLeft(const char *text, int length);
 int familyNumber(const char *names);            // of a list as in font-family
 const char *familyNamed(int number);
 void useFonts(Document *document);              // whose own fonts count from now on; NULL: nobody's
+unsigned fontsInUse(void);                      // another number when letters can be others than before
 int beginFonts(Document *document);             // those that are wanted get a source to be fetched; how many
 int takeFonts(Document *document);              // reads those whose source is here; whether there are others now
 void freeFonts(Document *document);
@@ -845,14 +872,19 @@ typedef struct {
     const char *referrer;                               // the page that led here, or NULL
     void (*playSound)(const void *samples, size_t byteCount);      // goes on where the last ones end; as /dev/sound wants them. NULL: there is none
     void (*keep)(uint64_t name, const void *bytes, size_t length);  // on this computer, for the next time,
-    char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is
+    char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is. `keep` is also called from another thread
+    const uint8_t *keptKey;                             // KEPT_KEY_BYTES that only this user has, for compiled scripts (Compiled.c); NULL: none are kept
+    ScriptFile *files;                                  // that were asked for while the page was coming, in the document's memory
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
 
+#define KEPT_KEY_BYTES 16
+void keepCompiled(int isWaitedFor);                     // writes, on a thread, what was compiled since the last time
 typedef struct Scripts Scripts;
 int hasScripts(Document *document);                     // whether there is anything to run
+int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity);      // whether this <script> or <link> will want a file, and which
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host);     // NULL: there is no memory for them
 void endScripts(Scripts *scripts);
 int runScripts(Scripts *scripts);                       // a part of what there is to do; milliseconds until there is more, or -1
@@ -862,6 +894,7 @@ ScriptFile *scriptFiles(Scripts *scripts);
 void tellPicture(Scripts *scripts, const Image *image);  // it is here now, or never will be
 void answerScripts(Scripts *scripts, int number, int status, const char *address, const char *headers, const char *body, size_t length);     // status below 0: it did not come
 int areScriptsDone(const Scripts *scripts);             // those the page came with
+int areOwnScriptsDone(const Scripts *scripts);          // those written in the page, but not the ones it does not wait for
 void moveScripts(Scripts *scripts, const char *address, const char *kind);     // to another place on the page or in its history: hashchange or popstate
 void lookAgain(Scripts *scripts);                       // the page was laid out or scrolled, for those that watch where things are
 void runLink(Scripts *scripts, const char *text);       // what comes after javascript:

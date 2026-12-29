@@ -189,6 +189,17 @@ static size_t addWord(uint8_t *to, size_t room, uint32_t number, unsigned length
     return count;
 }
 
+// What comes piece by piece, and is given on as soon as there is any: only one at a time.
+static struct { PieceSource *source; PieceSink *sink; void *context; uint8_t *const *memory; size_t done, given; int isStopped; uint8_t piece[16384]; } passing;
+static int takePiece(BitReader *reader) {
+    if (passing.done > passing.given && !passing.isStopped) { passing.isStopped = passing.sink(passing.context, *passing.memory + passing.given, passing.done - passing.given); passing.given = passing.done; }
+    long count = passing.isStopped ? 0 : passing.source(passing.context, passing.piece, sizeof passing.piece);
+    if (count <= 0) return 0;
+    reader->at = passing.piece;
+    reader->end = passing.piece + count;
+    return 1;
+}
+
 // Into *memory, which has *room; with `most` it is made larger where that is not enough, up to so much. isWhole: whether its end was there.
 static size_t unpackInto(const uint8_t *bytes, size_t length, uint8_t **memory, size_t *memoryRoom, size_t most, int *isWhole) {
     uint8_t *to = *memory;
@@ -200,6 +211,7 @@ static size_t unpackInto(const uint8_t *bytes, size_t length, uint8_t **memory, 
     if (takeBits(in, 1)) { int bits = (int)takeBits(in, 3); if (bits) windowBits = 17 + bits; else { bits = (int)takeBits(in, 3); if (bits == 1) return 0; windowBits = bits ? 8 + bits : 17; } }
     size_t window = ((size_t)1 << windowBits) - 16;
     while (!isLast && isGood && in->missing <= 4) {
+        passing.done = done;
         isLast = (int)takeBits(in, 1);
         if (isLast && takeBits(in, 1)) break;
         int nibbles = (int)takeBits(in, 2);
@@ -242,6 +254,7 @@ static size_t unpackInto(const uint8_t *bytes, size_t length, uint8_t **memory, 
                 static const uint8_t insertRows[11] = { 0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16 }, copyRows[11] = { 0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16 };
                 static const uint16_t insertStarts[24] = { 0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594 }, copyStarts[24] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118 };
                 static const uint8_t insertBits[24] = { 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24 }, copyBits[24] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24 };
+                passing.done = done;
                 if (!blocks[1].left) nextBlock(in, &blocks[1]);
                 blocks[1].left--;
                 int command = takeSymbol(in, &treeAt(&commands, (unsigned)blocks[1].kind)->code);
@@ -312,6 +325,22 @@ uint8_t *unpackAllBrotli(const uint8_t *bytes, size_t length, size_t most, size_
     *unpacked = to ? unpackInto(bytes, length, &to, &room, most, &isWhole) : 0;
     if (!isWhole) { free(to); to = NULL; }
     return to;
+}
+
+int passBrotliOn(PieceSource *source, PieceSink *sink, void *context, size_t most) {
+    size_t room = 65536;
+    uint8_t *to = malloc(room);
+    int isWhole = 0;
+    if (!to) return 0;
+    passing.source = source; passing.sink = sink; passing.context = context; passing.memory = &to;
+    passing.done = passing.given = 0;
+    passing.isStopped = 0;
+    moreBits = takePiece;
+    size_t length = unpackInto(passing.piece, 0, &to, &room, most, &isWhole);
+    moreBits = NULL;
+    if (length > passing.given && !passing.isStopped) sink(context, to + passing.given, length - passing.given);
+    free(to);
+    return isWhole;
 }
 
 int knowsBrotliWords(void) { return words() != NULL; }

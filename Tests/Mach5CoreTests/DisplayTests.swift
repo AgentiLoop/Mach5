@@ -137,12 +137,12 @@ final class DisplayTests: DesktopTestCase {
         try click((settings.x + 18, settings.y + 16), computer)
         let there = try place(of: "far", computer)
         XCTAssertEqual([there.x, there.y], [1080, 400], "its place was forgotten")
-        // It is at the right edge now, and opens from there; the basket is in its corner.
+        // It is at the right edge now, and opens from there; the basket is in its corner, and what the dock leaves of it can be used.
         try doubleClick(icon((832, 400)), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
         let far = try window("far", computer)
         try click((far.x + 18, far.y + 16), computer)
-        try doubleClick(icon((1024 - 208, 640 - 116)), computer)
+        try doubleClick((1024 - 208 + 96, 640 - 116 + 16), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Basket"])
 
         try openSettings(computer)
@@ -153,20 +153,23 @@ final class DisplayTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["far"])
     }
 
-    /// Of main memory, and of video memory.
+    /// Of main memory, and of video memory; with Arm64 programs and pictures have the same, and this is twice that.
     private func freeMemory(_ computer: Mach5Computer) throws -> (main: Int, video: Int) {
         let words = try output(of: "uname -a", computer).split(separator: " ").map(String.init)
         let free = words.indices.filter { words[$0] == "of" }.compactMap { Int(words[$0 - 1]) }
+        if computer.processorKind == .arm64, free.count == 1 { return (free[0], free[0]) }
         guard free.count == 2 else { throw EmulationError.configuration("uname says \(words)") }
         return (free[0], free[1])
     }
     private func freeMegabytes(_ computer: Mach5Computer) throws -> Int { try freeMemory(computer).video }
 
-    /// The largest size with two full windows takes nothing from the programs' memory.
-    func testPicturesHaveAMemoryOfTheirOwn() throws {
+    /// The largest size with two full windows takes nothing from the programs' memory, where that is another.
+    func testPicturesHaveTheirMemory() throws {
         let computer = try startedComputer { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
-        XCTAssertTrue(try output(of: "uname -a", computer).contains("of \(Mach5Computer.defaultMemorySize(computer.processorKind) >> 20) MB of memory free"))
-        XCTAssertTrue(try output(of: "uname -a", computer).contains("of \(Mach5Computer.defaultVideoMemorySize(computer.processorKind) >> 20) MB of video memory free"))
+        let isShared = computer.processorKind == .arm64, said = try output(of: "uname -a", computer)
+        let main = Mach5Computer.defaultMemorySize(computer.processorKind) >> 20, video = Mach5Computer.defaultVideoMemorySize(computer.processorKind) >> 20
+        XCTAssertTrue(said.contains("of \(isShared ? main + video : main) MB of memory free"), said)
+        XCTAssertEqual(said.contains("of \(video) MB of video memory free"), !isShared, said)
         try openSettings(computer)
         let before = try freeMemory(computer)
         try choose(6, computer)
@@ -180,9 +183,27 @@ final class DisplayTests: DesktopTestCase {
             XCTAssertGreaterThan(try self.window(title, computer).width, 2800, title)
         }
         let after = try freeMemory(computer)
-        XCTAssertLessThan(abs(after.main - before.main), 3)
+        if !isShared { XCTAssertLessThan(abs(after.main - before.main), 3) }
         XCTAssertGreaterThan(before.video - after.video, 350)
         assertPictureReachesTheEdges(computer)
+    }
+
+    /// Where the pictures' part is too small for any window, they are in the programs', which is behind 4 GB: the same is seen.
+    func testPicturesGoOnInTheProgramsMemory() throws {
+        guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("a PowerPC's pictures have only their own") }
+        var shown: [[UInt8]] = []
+        for size in [nil, 256 << 10] as [Int?] {
+            let computer = try startedComputer(videoMemorySize: size) { $0.display.addSize(width: 5760, height: 3240, scale: 2) }
+            for title in ["Monitor", "Clock"] { let window = try window(title, computer); try click((window.x + 18, window.y + 16), computer) }
+            try openSettings(computer)
+            try choose(6, computer)
+            try answer(1, computer)
+            assertPictureReachesTheEdges(computer)
+            shown.append(picture(computer))
+            if let disk { try FileManager.default.removeItem(at: disk) }
+            computer.discardProcessor()
+        }
+        XCTAssertTrue(shown[0] == shown[1], "another picture")
     }
 
     /// A copy that takes only what has changed is the same as one of everything.
@@ -338,7 +359,7 @@ final class DisplayTests: DesktopTestCase {
 
     /// More large windows than there is memory for: a program may end, the desktop does not.
     func testTheDesktopOutlivesAFullMemory() throws {
-        let computer = try startedComputer(videoMemorySize: 384 << 20)
+        let computer = try startedComputer(ramSize: Self.buildFolder.lastPathComponent == "Arm64" ? 1536 << 20 : nil, videoMemorySize: 384 << 20)     // nothing behind that
         try openSettings(computer)
         try choose(5, computer)
         try answer(1, computer)

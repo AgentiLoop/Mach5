@@ -28,6 +28,7 @@ int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end
 uint32_t processorMegahertz(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_MEGAHERTZ); }
 uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
 int32_t clockOffset(void) { return (int32_t)readBoardRegister(KEYSTONE_BASE, KEYSTONE_CLOCK_OFFSET); }
+int setUniversalClock(uint32_t seconds, uint32_t milliseconds, int32_t offset) { (void)seconds; (void)milliseconds; (void)offset; return -X51ErrorNotSupported; }
 int readRandomWord(uint32_t *word) { *word = readBoardRegister(KEYSTONE_BASE, KEYSTONE_RANDOM); return 1; }
 void noteTime(uint32_t seconds) { (void)seconds; }
 void readSerialNumber(uint32_t serial[2]) { serial[0] = serial[1] = 0; }
@@ -40,6 +41,8 @@ void printByte(uint8_t byte) {
 }
 void prepareToPanic(void) { startMessages(); }
 void endPanic(void) { for (;;) {} }
+void *memoryOverRestart(uint32_t byteCount) { (void)byteCount; return NULL; }       // it does not start again by itself
+void settleMemoryOverRestart(uint32_t byteCount) { (void)byteCount; }
 uint32_t startHoldMilliseconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_START_HOLD); }
 void prepareProcessorInterrupts(void) {}        // the signal router gives each processor its own lines without being asked
 #if PROCESSOR_LIMIT > 1
@@ -151,11 +154,14 @@ void showPicture(uintptr_t address, uint32_t bytesPerRow, uint32_t sizeNumber) {
     writeBoardRegister(PRISM_BASE, PRISM_SIZE_NUMBER, sizeNumber);
     shownSize = sizeNumber;
     writeBoardRegister(PRISM_BASE, PRISM_BYTES_PER_ROW, bytesPerRow);
-    writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, (uint32_t)address);
+    writeBoardRegister(PRISM_BASE, PRISM_FRAME_ADDRESS, addressForBoard(address));
     writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 1);
 }
 void hidePicture(void) { writeBoardRegister(PRISM_BASE, PRISM_ENABLE, 0); }
 int pictureIsStretched(void) { return 0; }
+int pictureCanFlip(void) { return 0; }
+void flipPicture(uintptr_t address, uint32_t bytesPerRow) { (void)address; (void)bytesPerRow; }
+int pictureIsLeaving(void) { return 0; }
 
 void showPointer(const struct X51PointerImage *image) {
     writeBoardRegister(PRISM_BASE, PRISM_POINTER_HOT_SPOT, image->hotSpotX << 16 | image->hotSpotY);
@@ -433,6 +439,8 @@ void switchPower(uint32_t action) {
 }
 
 void initializeBoard(void) {
+    PhysicalAddress start, end;
+    if (ONE_MEMORY && videoMemoryPart(0, &start, &end)) addPictureMemory(start, end);
     webMessage = allocatePage();
     soundSamples = allocatePages(orderForBytes(X51_LONGEST_SOUND));
     frameBuffers = allocatePage();

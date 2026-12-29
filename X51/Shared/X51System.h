@@ -44,6 +44,7 @@ enum X51Call {
     X51CallMapMemory,               // empty memory besides the heap, for one large thing; its address
     X51CallUnmapMemory,             // all of it
     X51CallControlUpdate,           // an X51UpdateOperation, a sector, how many, and the program's memory
+    X51CallSetClock,                // to universal time in seconds since 1970 (0: it stays) and thousandths, and how far the wall clock is ahead of it
     X51CallCount
 };
 
@@ -115,7 +116,7 @@ struct X51ProcessInformation {
     uint32_t user, state, processorMilliseconds;
     uint32_t memoryPages;       // its own
     uint32_t sharePages;        // in shares it made, which others may use too
-    uint32_t videoPages;        // likewise, in video memory
+    uint32_t videoPages;        // likewise, for pictures
     char name[32];
 };
 
@@ -128,7 +129,7 @@ struct X51SystemInformation {
     char systemName[16], release[16], machine[32], hostName[32];
     uint64_t memoryBytes, freeMemoryBytes;      // may be more than 4 GB
     uint32_t processorMegahertz, processCount;  // 0 MHz: not known
-    uint32_t videoBytes, freeVideoBytes;
+    uint32_t videoBytes, freeVideoBytes;        // 0: pictures are in the same memory as all else
     uint32_t startHoldMilliseconds;     // how long what was said while starting should stay to be read; 0: nobody looks
     uint32_t serialNumber[2];           // of this one computer; zeros: it has none
 };
@@ -188,6 +189,9 @@ struct X51Radio {
     uint32_t foundCount;
     uint32_t isRemembered;          // the computer underneath keeps networks and passwords, and goes back to them itself
     struct X51RadioFound found[X51_RADIO_FOUND_LIMIT];
+    // How it is joined. channel 0: not known. gigahertz: the band, 2 (2.4) or 5; width: of the channel, in MHz
+    uint32_t channel, gigahertz, width, megabits;
+    int32_t signal;
 };
 
 // Terminals.
@@ -213,7 +217,9 @@ enum X51DisplayOperation {
     X51DisplaySetPointerImage = 5,  // X51PointerImage
     X51DisplayMovePointer = 6,      // x << 16 | y
     X51DisplayGetSizes = 7,         // X51DisplaySizes: those the display can have
-    X51DisplayIsStretched = 8       // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
+    X51DisplayIsStretched = 8,      // 1: the glass has other rows and columns than the picture shown, and nothing but the kernel can write there
+    X51DisplayFlip = 9,             // X51DisplaySurface: of the same size as the one shown, in place of it from the next frame on; nothing is copied
+    X51DisplayAwaitFlip = 10        // until the monitor no longer shows the one before, which can be drawn in then. 1: the display can flip, 0: it cannot
 };
 // Sizes are in pixels; `scale` is how many of them, 1 or 2, a point should have each way.
 struct X51DisplayInformation { uint32_t width, height, framesPerSecond, scale; };

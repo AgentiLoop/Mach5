@@ -481,7 +481,7 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertNil(whole.range(of: Data("Bench\ncorrect horse".utf8)))
         XCTAssertNil(whole.range(of: Data("Bench".utf8) + Data(count: 31) + Data("correct horse".utf8)))
         let second = try start(Self.qemu, arguments, typing: "sleep 2; wifi; ping -c 1 10.0.2.2; wifi leave; sleep 1; wifi; shutdown\n")
-        XCTAssertTrue(second.contains("\nIn the network Bench.\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
+        XCTAssertTrue(second.contains("\nIn the network Bench.\n5 GHz, channel 40, 80 MHz wide, 433 Mbit/s, -48 dBm\n") && second.contains("1 of 1 answered") && second.contains("\nIn no network.\n"), second)
         XCTAssertFalse((first + second).contains("panic"), first + second)
     }
 
@@ -567,6 +567,114 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(lock.withLock { text }.contains("panic"))
     }
 
+    /// A time server that always says the same time.
+    private final class TimeServer {
+        let port: UInt16
+        private let socket = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+        init(seconds: UInt32) throws {
+            var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = UInt32(0x7F000001).bigEndian
+            let socket = socket
+            let status = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(socket, $0, length) == 0 ? getsockname(socket, $0, &length) : -1 } }
+            guard status == 0 else { throw EmulationError.configuration("no port for a time server") }
+            port = UInt16(bigEndian: address.sin_port)
+            Thread.detachNewThread {
+                var question = [UInt8](repeating: 0, count: 100), sender = sockaddr_storage(), senderLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                while true {
+                    senderLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                    let count = withUnsafeMutablePointer(to: &sender) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(socket, &question, 100, 0, $0, &senderLength) } }
+                    if count < 0 { return }
+                    if count != 48 { continue }
+                    let time = withUnsafeBytes(of: (seconds &+ 2_208_988_800).bigEndian, Array.init) + [0, 0, 0, 0]
+                    let answer = [0x24, 2, 0, 0xEC] + [UInt8](repeating: 0, count: 20) + question[40..<48] + time + time
+                    _ = withUnsafePointer(to: &sender) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(socket, answer, 48, 0, $0, senderLength) } }
+                }
+            }
+        }
+        deinit { close(socket) }
+    }
+
+    /// The clock is set by a time server, shows the zone that is chosen, by command and in Settings, and goes along when summer begins.
+    func testATimeServerSetsTheClock() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        let winter = try TimeServer(seconds: 1_800_000_000), spring = try TimeServer(seconds: 1_805_007_590)      // January 15, 08:00:00, and March 14, 06:59:50, ten seconds before New York's summer
+        try start(Self.project.appendingPathComponent("card.sh").path, ["UsbBench"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64/UsbBench"), control = folder.appendingPathComponent("control").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Card.img"), to: card)
+        for end in [".in", ".out"] { XCTAssertEqual(mkfifo(control + end, 0o600), 0) }
+        let process = Process(), input = Pipe(), output = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "xlnx-zcu102", "-m", "1G", "-display", "none", "-serial", "mon:stdio", "-qmp", "pipe:\(control)", "-kernel", build.appendingPathComponent("Kernel.img").path,
+                             "-drive", "file=\(card.path),if=sd,format=raw", "-nic", "user", "-device", "usb-tablet,bus=usb-bus.0", "-device", "usb-kbd,bus=usb-bus.1"]
+        process.standardInput = input; process.standardOutput = output; process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+        func waitFor(_ wanted: String, from start: Int) throws -> String {
+            let limit = Date(timeIntervalSinceNow: 60)
+            while Date() < limit {
+                let part = String(lock.withLock { text }.dropFirst(start))
+                if part.contains(wanted) { return part }
+                usleep(20_000)
+            }
+            throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
+        }
+        func ask(_ command: String) throws -> String {
+            let start = lock.withLock { text.count }
+            input.fileHandleForWriting.write(Data((command + "; echo fin''ished\n").utf8))
+            return try waitFor("finished\n", from: start)
+        }
+        _ = try waitFor("# ", from: 0)
+        // By itself it asks servers in the Internet, if this Mac is in it; not again before an hour is over.
+        _ = try ask("network wait; sleep 12")
+
+        let first = try ask("timekeeper zone Europe/Berlin; timekeeper sync 10.0.2.2:\(winter.port); date")
+        XCTAssertTrue(first.contains("Zone    Europe/Berlin, UTC+01:00\nServer  10.0.2.2:\(winter.port), asked at 2027-01-15 09:00:00\nFriday, January 15, 2027 09:00:0"), first)
+        let half = try ask("timekeeper zone Asia/Kolkata; date; timekeeper zone Asia/Atlantis; cat /Home/.desktop/TimeZone")
+        XCTAssertTrue(half.contains("Friday, January 15, 2027 13:30:0") && half.contains("there is no zone Asia/Atlantis") && half.contains("\nAsia/Kolkata\n"), half)
+        let before = try ask("timekeeper zone America/New_York; timekeeper sync 10.0.2.2:\(spring.port); date")
+        XCTAssertTrue(before.contains("Sunday, March 14, 2027 01:59:5"), before)
+        let after = try ask("sleep 45; date; timekeeper")
+        XCTAssertTrue(after.contains("Sunday, March 14, 2027 03:00:") && after.contains("UTC-04:00\nServer  10.0.2.2:\(spring.port), asked at 2027-03-14 01:59:50"), after)
+
+        // In Settings: the tab, what is looked for, and the first that is found.
+        let events = try XCTUnwrap(FileHandle(forUpdatingAtPath: control + ".in"))
+        func send(_ line: String) { events.write(Data((line + "\n").utf8)); usleep(100_000) }
+        func sendInput(_ list: String) { send(#"{"execute":"input-send-event","arguments":{"events":[\#(list)]}}"#) }
+        func click(_ x: Int, _ y: Int) {
+            sendInput(#"{"type":"abs","data":{"axis":"x","value":\#((x * 32767 + 640) / 1279)}},{"type":"abs","data":{"axis":"y","value":\#((y * 32767 + 400) / 799)}}"#)
+            for isDown in [true, false] { sendInput(#"{"type":"btn","data":{"down":\#(isDown),"button":"left"}}"#) }
+            usleep(500_000)
+        }
+        func press(_ keys: String) { for key in keys.split(separator: " ") { send(#"{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"\#(key)"}],"hold-time":30}}"#) } }
+        func look(_ name: String) {
+            guard let folder = ProcessInfo.processInfo.environment["MACH5_PICTURES"] else { return }
+            input.fileHandleForWriting.write(Data("\u{1}cpmemsave 0x30000000 4096000 \"\(folder)/\(name).bgrx\"\n".utf8)); usleep(500_000)
+            input.fileHandleForWriting.write(Data("\u{1}c".utf8)); usleep(200_000)
+        }
+        send(#"{"execute":"qmp_capabilities"}"#)
+        click(Self.dockSlots[5].x, Self.dockSlots[5].y)
+        sleep(2)
+        click(280 + 487, 90 + 56)
+        look("time")
+        press("n e w spc y")
+        look("search")
+        press("ret")
+        for _ in 0..<5 { press("backspace") }
+        press("t o k")
+        click(280 + 200, 90 + 159)
+        sleep(1)
+        look("tokyo")
+        let chosen = try ask("cat /Home/.desktop/TimeZone; ls -l /Home/.desktop/TimeZone; timekeeper; date")
+        XCTAssertTrue(chosen.contains("\nAsia/Tokyo\n") && chosen.contains("UTC+09:00") && chosen.contains("  100  100 ") && chosen.contains("Sunday, March 14, 2027 16:0"), chosen)
+        XCTAssertFalse(lock.withLock { text }.contains("panic"))
+    }
+
     /// From another computer: ./remote.sh with the key on the card runs commands, one with another key does not.
     func testItIsUsedFromAnotherComputer() throws {
         guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
@@ -645,9 +753,10 @@ final class RaspberryPiTests: DesktopTestCase {
                 while Date() < limit { if lock.withLock({ text }).contains(wanted) { return }; usleep(20_000) }
                 throw EmulationError.configuration("never saw \(wanted):\n\(lock.withLock { text }.suffix(3000))")
             }
+            // Any faster, and QEMU may give a key before the one ahead of it.
             func press(_ keys: String) {
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
-                for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(80_000) }
+                for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(160_000) }
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
             }
             try waitFor("The desktop starts in a moment; any key keeps the console alone ......")
@@ -689,6 +798,64 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
     }
 
+    /// A panic is in /System.panics after the restart that follows it, with what was said before it, once; and a second one after the first.
+    func testAPanicIsKeptOverTheRestart() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
+        let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/panic.c"), to: root.appendingPathComponent("Home/panic.c"))
+        try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
+        try start(mach5, ["create-card", "--boot", build.appendingPathComponent("RaspberryPi4/Boot").path, "--volume", volume.path, "--image", card.path])
+
+        let process = Process(), output = Pipe(), input = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "raspi4b", "-display", "none", "-serial", "stdio", "-monitor", "none", "-kernel", build.appendingPathComponent("RaspberryPi4/Kernel.img").path, "-drive", "file=\(card.path),if=sd,format=raw"]
+        process.standardOutput = output; process.standardError = output; process.standardInput = input
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+        /// What is said from the last time this was asked on, until `wanted` is in it.
+        var seen = 0
+        func waitFor(_ wanted: String, seconds: Double = 60) throws -> String {
+            let limit = Date(timeIntervalSinceNow: seconds)
+            while Date() < limit {
+                let new = lock.withLock { String(text.dropFirst(seen)) }
+                if let range = new.range(of: wanted) { seen += new.distance(from: new.startIndex, to: range.upperBound); return String(new[..<range.upperBound]) }
+                usleep(50_000)
+            }
+            XCTFail("no \"\(wanted)\" in:\n\(lock.withLock { String(text.dropFirst(seen)) })")
+            throw CancellationError()
+        }
+        func type(_ line: String) { input.fileHandleForWriting.write(Data((line + "\n").utf8)) }
+
+        XCTAssertFalse(try waitFor("~ # ").contains("The last start ended"))
+        for count in 1...2 {
+            type("cd /Home; cc -driver panic.c && driver load panic.driver; cat /dev/panic")
+            _ = try waitFor("X51 kernel panic: bad address ")
+            let started = try waitFor("~ # ", seconds: 150)
+            XCTAssertTrue(started.contains(": X51 kernel panic: bad address ") && started.contains("All of it is in /System.panics."), started)
+            type("grep -c 'kernel panic: bad' /System.panics; echo counted")
+            let counted = try waitFor("\ncounted")
+            // The second text has what the start before it said of the first panic, too.
+            XCTAssertTrue(counted.contains(count == 1 ? "\n1\n" : "\n3\n"), counted)
+        }
+        type("cat /System.panics; echo; echo shown")
+        let shown = try waitFor("\nshown")
+        XCTAssertEqual(shown.components(separatedBy: "\n==== 20").count, 3, shown)
+        XCTAssertTrue(shown.contains("The driver panic did this") && shown.contains("while running cat") && shown.contains("Volume \""), shown)
+        type("sync; shutdown -r")
+        _ = try waitFor("\nX51 1.0\n", seconds: 90)
+        XCTAssertFalse(try waitFor("~ # ", seconds: 90).contains("The last start ended"))
+        type("verify")
+        _ = try waitFor("0 damaged blocks, 0 wrong name counts, 0 bad directory entries")
+    }
+
     /// All four processors run programs, on both computers, which start them in different ways.
     func testFourProcessorsWorkAtOnce() throws {
         guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
@@ -706,7 +873,7 @@ final class RaspberryPiTests: DesktopTestCase {
                                                          + "./threads && ./threads; ./drawing; ./together; ./desktop; ./ontime; ./memory; verify; shutdown\n", seconds: 280)
             XCTAssertEqual(output.components(separatedBy: "\n4 processors\n").count, 6, output)
             XCTAssertEqual(output.components(separatedBy: "\nall right\n").count, 8, output)
-            XCTAssertTrue(output.contains(board == "RaspberryPi4" ? "\n1022 MB of memory, 960 MB of video memory\n" : "\n510 MB of memory, "), output)     // QEMU's Pi 4 has 2 GB
+            XCTAssertTrue(output.contains(board == "RaspberryPi4" ? "\n1981 MB of memory for all\n" : " MB of memory for all\n"), output)     // QEMU's Pi 4 has 2 GB
             // What one processor makes of it, too (testThreadsWorkOnOneProcessor), and of the lists Prism does.
             for line in Self.drawnByLists { XCTAssertTrue(output.contains(line), output) }
             XCTAssertTrue(output.contains(Self.drawnTogether) && output.contains(Self.calculatedTogether), output)

@@ -74,7 +74,6 @@ static void tile(uint32_t top, uint32_t bottom) {
     box(2, 3, 60, 60, 16, paint(0x000000, 0.45), paint(0x000000, 0.6));
     box(2, 1, 60, 60, 16, paint(0xFFFFFF, 0.55), paint(0x000000, 0.5));
     box(3, 2, 58, 58, 15, paint(top, 1), paint(bottom, 1));
-    box(6, 4, 52, 24, 12, paint(0xFFFFFF, 0.22), paint(0xFFFFFF, 0.0));
 }
 
 static void drawTerminal(void) {
@@ -118,10 +117,38 @@ static void drawArcade(void) { // a cabinet's lever and buttons under its monito
     ring(45, 47, 1.7, 3.4, 0, paint(0x7CC0FF, 1));
 }
 
+static void drawGameChanger(void) { // a gamepad
+    tile(0xE561A9, 0x561A66);
+    for (int side = -1; side <= 1; side += 2) line(32 + side * 14, 32, 32 + side * 18, 44, 15, paint(0x1E0826, 0.5));
+    box(9, 20, 46, 24, 12, paint(0x1E0826, 0.5), paint(0x1E0826, 0.5));
+    for (int side = -1; side <= 1; side += 2) line(32 + side * 14, 30, 32 + side * 18, 42, 14, paint(0xDCE3EE, 1));
+    box(9, 18, 46, 24, 12, paint(0xFFFFFF, 1), paint(0xCBD3E2, 1));
+    box(18.2, 22, 5.6, 16, 1.8, paint(0x2B2140, 1), paint(0x2B2140, 1));
+    box(13, 27.2, 16, 5.6, 1.8, paint(0x2B2140, 1), paint(0x2B2140, 1));
+    ring(43, 24.6, 1.4, 2.8, 0, paint(0xF2A03A, 1));
+    ring(43, 35.4, 1.4, 2.8, 0, paint(0x35B98F, 1));
+    ring(37.6, 30, 1.4, 2.8, 0, paint(0x4F9BE8, 1));
+    ring(48.4, 30, 1.4, 2.8, 0, paint(0xE8483F, 1));
+}
+
+static void drawVCS(void) { // a joystick with one button, before the stripes of its time
+    static const uint32_t stripes[] = { 0xE8483F, 0xF08A32, 0xF6CF45, 0x58B368, 0x3F86D8 };
+    tile(0xC08A5C, 0x855330);
+    for (int stripe = 0; stripe < 5; stripe++) box(3, 13 + stripe * 5, 58, 5, 0, paint(stripes[stripe], 1), paint(stripes[stripe], 1));
+    polygon(paint(0x000000, 0.4), paint(0x000000, 0.4), 4, 15, 38, 49, 38, 56, 56, 8, 56);
+    polygon(paint(0x3A414D, 1), paint(0x14181F, 1), 4, 15, 36, 49, 36, 55, 54, 9, 54);
+    line(16, 37, 48, 37, 1.6, paint(0x7C8798, 1));
+    ring(34, 44, 4, 8, 0, paint(0x0A0D12, 1));
+    line(34, 43, 34, 17, 7, paint(0x0F1319, 1));
+    line(34, 15, 34, 21, 10, paint(0x0F1319, 1));
+    line(32, 15, 32, 38, 1.6, paint(0x8793A6, 0.8));
+    ring(19.5, 43, 1.8, 3.6, 0, paint(0xF0463C, 1));
+}
+
 static void drawPower(void) {
-    tile(0x8B5560, 0x3A1C26);
-    ring(32, 32, 14, 4.6, 0.62, paint(0xFFE9E4, 1));
-    line(32, 14.5, 32, 29, 4.6, paint(0xFFE9E4, 1));
+    tile(0xE5383B, 0x8E0F1C);
+    ring(32, 32, 14, 4.6, 0.62, paint(0xFFFFFF, 1));
+    line(32, 14.5, 32, 29, 4.6, paint(0xFFFFFF, 1));
 }
 
 static void drawProgram(void) {
@@ -241,7 +268,7 @@ static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
-    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "Power", drawPower }, { "Program", drawProgram }
+    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "GameChanger", drawGameChanger }, { "VCS", drawVCS }, { "Power", drawPower }, { "Program", drawProgram }
 };
 
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
