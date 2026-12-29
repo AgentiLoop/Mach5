@@ -99,13 +99,14 @@ static void obey(uint8_t *message) {
         else if (strcmp(name, "cur_etheraddr") == 0) memcpy(message + 16, givenAddress, 6);
         else if (strcmp(name, "chanspec") == 0) { word = 0xE12A; memcpy(message + 16, &word, 4); }     // 5 GHz, 80 MHz around 42, of which the second 20
         else if (strcmp(name, "escan") == 0) { put(0, message, 16, message + 16, length); tellFound("Bench", -61, 1, 11); tellFound("Open", -70, 0, 6); tellFound("Bench", -48, 1, 1); tell(69, 0, 0, 0, NULL, 0); return; }
-        else if (strcmp(name, "clmload") && strcmp(name, "bus:txglom") && strcmp(name, "roam_off") && strcmp(name, "join_pref") && strcmp(name, "event_msgs")) head[3] = (uint32_t)-23;
+        else if (strcmp(name, "clmload") && strcmp(name, "bus:txglom") && strcmp(name, "roam_off") && strcmp(name, "join_pref") && strcmp(name, "join") && strcmp(name, "event_msgs")) head[3] = (uint32_t)-23;
     }
     if (command == 12) *(uint32_t *)(message + 16) = 866;      // halves of a megabit
     if (command == 127) *(int32_t *)(message + 16) = -48;
     if (command == 268) { memset(password, 0, sizeof password); memcpy(password, message + 20, message[16] < 64 ? message[16] : 64); }
     put(0, message, 16, message + 16, length);
     if (command == 26) join((const char *)message + 20);
+    if (command == 263 && strcmp(name, "join") == 0) join(name + 5 + 4);
     if (command == 52) { isJoined = 0; tell(16, 0, 0, 0, NULL, 0); }
 }
 

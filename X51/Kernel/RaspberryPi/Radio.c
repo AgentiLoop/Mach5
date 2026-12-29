@@ -514,7 +514,12 @@ static void startScan(void) {
 }
 
 static void join(void) {
-    struct { uint32_t length; char name[32]; } name = { (uint32_t)strlen(wanted.name), { 0 } };
+    // The chip looks for its stations first, for 80 milliseconds on each channel: in less it did not always hear the one on 5 GHz.
+    struct {
+        uint32_t length; char name[32];
+        uint8_t kind, unused[3]; int32_t probes, activeTime, passiveTime, homeTime;
+        uint8_t station[6]; uint16_t alsoUnused; uint32_t channelCount; uint16_t channels[2];
+    } name = { (uint32_t)strlen(wanted.name), { 0 }, 0, { 0 }, 4, 80, 120, -1, { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 0, 0, { 0 } };
     struct { uint16_t length, isPassword; char bytes[128]; } password = { (uint16_t)strlen(wanted.password), 1, { 0 } };
     int isSecret = password.length != 0, status;
     memcpy(name.name, wanted.name, name.length);
@@ -527,7 +532,8 @@ static void join(void) {
     if (status == 0 && isSecret) status = runCommand(CommandPassword, 1, NULL, &password, sizeof password, NULL, 0);
     if (status == 0) status = setNumber(CommandAuthentication, 0);
     if (status == 0) status = setNamed("wpa_auth", isSecret ? 0x80 : 0);    // WPA2, by password
-    if (status == 0) status = runCommand(CommandJoin, 1, NULL, &name, sizeof name, NULL, 0);
+    if (status == 0) status = runCommand(CommandSet, 1, "join", &name, sizeof name, NULL, 0);
+    if (status < 0 && status != -X51ErrorTimedOut) status = runCommand(CommandJoin, 1, NULL, &name, 4 + sizeof name.name, NULL, 0);     // a program that does not know that
     memset(&password, 0, sizeof password);
     if (status < 0) failToJoin(status);
 }
