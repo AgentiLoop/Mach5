@@ -98,14 +98,6 @@ final class CompilerTests: XCTestCase {
     /// The same of compute shaders.
     func testProgramsCalculateInSpace() throws { try saysTheSameWithoutFacet("compute") }
 
-    /// The Dreamcast's processor, made by X51's own compiler.
-    func testTheSH4IsTheSameInX51() throws {
-        let folder = Self.project.appendingPathComponent("X51/SH4")
-        let output = try runX51("cd /Home; cc cases.c SH4.c && ./cases; shutdown", files: [Self.project.appendingPathComponent("Tests/SH4/cases.c")] + ["SH4.c", "SH4.h", "Floats.h"].map { folder.appendingPathComponent($0) })
-        XCTAssertFalse(output.contains("DIFF"), output)
-        XCTAssertTrue(output.contains("\nsh4 done\n"), output)
-    }
-
     /// Facet3D, which has no OpenGL in it and needs a GPU; without one it says so.
     func testProgramsDrawWithFacet3D() throws {
         let output = try runX51("cd /Home; cc facet3d.c && ./facet3d; echo with $?; export X51_NO_FACET=1; ./facet3d; echo without $?; shutdown", files: [Self.project.appendingPathComponent("Tests/Compiler/facet3d.c")])
