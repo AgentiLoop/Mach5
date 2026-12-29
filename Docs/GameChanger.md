@@ -62,7 +62,9 @@ Cards with nothing behind them are hidden, in the carousel and in the grid: make
 
 The launcher has no list of games. It asks each emulator, `--list-launcher-games`, at its start and again whenever one comes back to it, without waiting for the answer; if something has changed the cards are made again and the chosen one stays chosen. Each line has a game's identifier, title and section with tabs between. Another emulator needs a line in `programs` in `X51/Apps/GameChanger.c`, with its icon and the section for games that name none, and has to understand `--list-launcher-games`, `--config FILE` and `--configure FILE`.
 
-Every game is shown unless its emulator is told otherwise: **Show in Game Changer** beside a game in Arcade or VCS, and **Show all in Game Changer** beside a folder or archive, which takes all out if all are there and otherwise puts all in. Games that are left out are grey in the emulator's list and still play there. They are kept, a line each, in `/Home/GameChanger/Hidden/Arcade` and `/Home/GameChanger/Hidden/VCS` (`X51/Toolkit/Launcher.c`); `--list-games` still names all.
+At first every game is shown but for others' copies, which are those whose maker in `X51/Arcade/Games` is `bootleg` or `hack`. The emulator can be told otherwise: **Show in Game Changer** beside a game in Arcade or VCS, and **Show all in Game Changer** beside a folder or archive, which takes all out if all are there and otherwise puts all in. Games that are left out are grey in the emulator's list and still play there. What somebody chose is kept, a line for a game and with a + before it if it is shown, in `/Home/GameChanger/Hidden/Arcade` and `/Home/GameChanger/Hidden/VCS` (`X51/Toolkit/Launcher.c`); `--list-games` still names all.
+
+A game's name is shown without what is in brackets if no other in its section has the same name; what is still too long for its card ends after a whole word with three dots (`shortenNames` and `fitName`).
 
 A section of up to ten pages has a dot for each. One with more has the page's number between two arrows, which can be clicked.
 

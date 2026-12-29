@@ -517,6 +517,7 @@ final class ArcadeTests: DesktopTestCase {
     }
 
     /// A game is in Game Changer until its emulator is told otherwise, by the game or by all in a folder, and that is kept.
+    /// A copy of one is not, until somebody wants it there.
     func testTheEmulatorsSayWhatGameChangerShows() throws {
         let home = folder.appendingPathComponent("Home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -526,6 +527,10 @@ final class ArcadeTests: DesktopTestCase {
         generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, home.appendingPathComponent("VCS").path]
         try generator.run(); generator.waitUntilExit()
         XCTAssertEqual(generator.terminationStatus, 0)
+        let definitions = home.appendingPathComponent("Arcade/Games")       // the same chips, by somebody else
+        var text = try String(contentsOf: definitions, encoding: .utf8)
+        text += "game torch 2026 pacman 90 none lamp Torch\nby bootleg (Nobody)\n" + text.split(separator: "\n").filter { $0.hasPrefix("chip") }.joined(separator: "\n") + "\n"
+        try Data(text.utf8).write(to: definitions)
         for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
         let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
         try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
@@ -546,6 +551,18 @@ final class ArcadeTests: DesktopTestCase {
         let arcade = try games("Arcade"), vcs = try games("VCS")
         XCTAssertTrue(arcade.contains("Lamp") && vcs.contains("Lane Catch") && vcs.contains("Lane Dodge"))
         XCTAssertEqual(vcs, try games("VCS", "--list-games"))
+        let every = try games("Arcade", "--list-games")
+        XCTAssertTrue(every.contains("Torch"))
+        for copy in ["Torch", "Crazy Mazey", "Ghost Muncher", "Hangly-Man (set 1)"] { XCTAssertFalse(arcade.contains(copy), copy) }
+        for original in ["Puck Man (Japan, set 1)", "Pac-Man (Midway)", "Abscam"] where every.contains(original) { XCTAssertTrue(arcade.contains(original), original) }
+        // Made for other boards, and with names of their own, but Pac-Man's all the same. Only if there are chips for them.
+        let others = ["crazym", "ghostmun", "komemokos", "pacmanbl", "pac90"]
+        _ = try output(of: "mkdir -p /Home/GameChanger/Hidden; chmod 777 /Home/GameChanger /Home/GameChanger/Hidden", computer)
+        for name in others { _ = try output(of: "echo +\(name) >> /Home/GameChanger/Hidden/Arcade", computer) }
+        let wanted = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t") }.filter { $0.count == 3 }
+        XCTAssertEqual(wanted.contains { $0[0] == "crazym" }, every.contains("Crazy Mazey"))
+        for parts in wanted where others.contains(String(parts[0])) || parts[0].hasPrefix("25pacman") { XCTAssertEqual(parts[2], "Pac-Man", String(parts[1])) }
+        _ = try output(of: "rm /Home/GameChanger/Hidden/Arcade", computer)
         // Game Changer, in Atari, on the emulator's card: VCS is opened from there.
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 5)
@@ -580,13 +597,13 @@ final class ArcadeTests: DesktopTestCase {
         for key in [UInt32(0x16), 0x4F, 0x0F] { try press(key, computer) }
         try turnSwitch("Arcade")
         XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
-        XCTAssertEqual(try games("Arcade", "--list-games"), arcade)
+        XCTAssertEqual(try games("Arcade", "--list-games"), every)
         XCTAssertEqual(try contents("/Home/GameChanger/Hidden/Arcade", computer), "[lamp]")
-        try press(0x50, computer)                                           // some.zip: none of one is there, so all are wanted
+        try press(0x50, computer)                                           // some.zip: none of two is there, so all are wanted
         try turnSwitch("Arcade")
-        XCTAssertEqual(try games("Arcade"), arcade)
+        XCTAssertEqual(Set(try games("Arcade")), Set(arcade + ["Torch"]))
         try turnSwitch("Arcade")
-        XCTAssertFalse(try games("Arcade").contains("Lamp"))
+        XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
         try press(0x14, command: true, computer)
     }
 

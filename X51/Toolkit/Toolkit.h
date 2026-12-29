@@ -154,8 +154,8 @@ void forgetSetting(const char *owner, const char *name);
 
 // MARK: What an emulator shows in Game Changer (Launcher.c)
 
-// Every game is there unless it was taken out. `emulator` is the program's name, and always the same in one program.
-int isInGameChanger(const char *emulator, const char *game);
+// What somebody chose, or else `isUsual`. `emulator` is the program's name, and always the same in one program.
+int isInGameChanger(const char *emulator, const char *game, int isUsual);
 // Takes games out or puts them back, and keeps that. 0: it could not be written down.
 int showInGameChanger(const char *emulator, const char *const *games, int count, int isShown);
 
