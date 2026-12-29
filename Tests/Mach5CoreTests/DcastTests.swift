@@ -27,7 +27,7 @@ final class DcastTests: DesktopTestCase {
         try press(0x28, computer)
         guard computer.processorKind == .arm64 else {
             try seconds(1, computer)
-            XCTAssertTrue(try windows(computer).contains { $0.title == "Dcast cannot run this" }, "the PowerPC has no GPU")
+            XCTAssertEqual(try windows(computer).filter { $0.title == "Dcast" }.count, 2, "it does not say that the PowerPC has no GPU")
             return
         }
         try seconds(1, computer)
