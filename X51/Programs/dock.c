@@ -32,13 +32,14 @@
 #define KEPT_LIMIT 24           // with the programs, as many as fit on the smallest screen
 #define SLOT_WIDTH scaled(72)
 #define SHELF_HEIGHT scaled(84)
-#define SHELF_MARGIN 8          // under the shelf
+#define SHELF_MARGIN 8          // at least, at both sides of the shelf
+#define SHELF_CORNER scaled(24) // only at the top; it stands on the screen's edge
 #define SHELF_PADDING scaled(12)
 #define DIVIDER_WIDTH scaled(14)        // after the programs
 #define DIVIDER_REACH 7         // to each side of it, for the pointer
 #define ROOM_ABOVE 84           // over the shelf, for names, the menu and what rises
 #define WINDOW_HEIGHT 240       // enough for DOCK_LARGEST_ICON
-#define SHELF_TOP (WINDOW_HEIGHT - SHELF_MARGIN - SHELF_HEIGHT)
+#define SHELF_TOP (WINDOW_HEIGHT - SHELF_HEIGHT)
 #define ICON_TOP (SHELF_TOP + scaled(9))
 #define MENU_ROW_HEIGHT 28
 #define MENU_BOTTOM (SHELF_TOP - 8)
@@ -277,13 +278,13 @@ static void hearOfProgram(const struct WindowMessage *message) {
 static int dividerCenter(void) { return (int)slotLeft(appCount) - DIVIDER_WIDTH / 2; }
 
 static void drawShelf(const Surface *surface, int down) {
-    int left = shelfLeft, top = SHELF_TOP + down;
+    int left = shelfLeft, top = SHELF_TOP + down, height = SHELF_HEIGHT + SHELF_CORNER;     // the lower corners are under the edge
     struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, left - 22, top - 16, shelfWidth + 44, SHELF_HEIGHT + 44);
     shadow->firstColor = 0xFF000000;
     shadow->opacity = 100;      // under WINDOW_SOLID: the pointer goes through it
     shadow->cornerRadius = 40;
-    fill(surface, left, top, shelfWidth, SHELF_HEIGHT, 0xE0101722)->cornerRadius = (uint32_t)scaled(24);
-    drawGradient(surface, left + 1, top + 1, shelfWidth - 2, SHELF_HEIGHT - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)scaled(24) - 1;
+    fill(surface, left, top, shelfWidth, height, 0xE0101722)->cornerRadius = (uint32_t)SHELF_CORNER;
+    drawGradient(surface, left + 1, top + 1, shelfWidth - 2, height - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)SHELF_CORNER - 1;
     fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0xFF647796);
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
@@ -426,7 +427,7 @@ static void drawDock(Window *window) {
     const Surface *surface = &window->surface;
     uint32_t now = x51Milliseconds();
     double mostPoints = 0;
-    int isMoving = slide(now), down = (int)(away * (SHELF_HEIGHT + SHELF_MARGIN + 30));
+    int isMoving = slide(now), down = (int)(away * (SHELF_HEIGHT + 30));
     Rectangle drawn = { shelfLeft - 90, SHELF_TOP - ROOM_ABOVE, shelfWidth + 180, window->height - SHELF_TOP + ROOM_ABOVE };
     if (!window->needsEverything) window->changed = unionOf(drawn, lastDrawn);     // it may have been larger
     lastDrawn = drawn;
@@ -450,23 +451,29 @@ static void switchOff(Window *window, Button *button) { saveUse(); x51SwitchPowe
 static void closePower(Window *window) { powerWindow = NULL; closeWindow(window); }
 static void stayOn(Window *window, Button *button) { closePower(window); }
 
+#define POWER_DETAIL "Files and unsaved text are kept."
+
 static void drawPower(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
     placeSurface(X51DrawBlend, &items[powerPlace()].icon, &window->surface, 18, 16);
     drawText(&textFont, &window->surface, 98, 20, "Leave X51?", COLOR_INK);
-    drawText(&smallFont, &window->surface, 98, 48, "Files and unsaved text are kept.", COLOR_INK_QUIET);
+    drawText(&smallFont, &window->surface, 98, 48, POWER_DETAIL, COLOR_INK_QUIET);
 }
 
 static void askAboutPower(void) {
     if (powerWindow) return;
-    powerWindow = createWindow("Power", 330, 142, 0);
-    powerWindow->x = (shelf->width - 330) / 2;
+    static const char *const labels[] = { "Stay", "Restart", "Switch Off" };
+    static void (*const actions[])(Window *window, Button *button) = { stayOn, restartMachine, switchOff };
+    int width = 98 + textWidth(&smallFont, POWER_DETAIL) + 18, each = 0;
+    for (int index = 0; index < 3; index++) if (buttonWidth(labels[index]) > each) each = buttonWidth(labels[index]);
+    if (width < 3 * each + 54) width = 3 * each + 54;
+    each = (width - 54) / 3;
+    powerWindow = createWindow("Power", width, 142, 0);
+    powerWindow->x = (shelf->width - width) / 2;
     powerWindow->y = 260;
     powerWindow->draw = drawPower;
     powerWindow->closeWanted = closePower;
-    addButton(powerWindow, 18, 96, 92, 30, "Stay", stayOn);
-    addButton(powerWindow, 119, 96, 92, 30, "Restart", restartMachine);
-    addButton(powerWindow, 220, 96, 92, 30, "Switch Off", switchOff);
+    for (int index = 0; index < 3; index++) addButton(powerWindow, 18 + index * (each + 9), 96, each, 30, labels[index], actions[index]);
 }
 
 // MARK: - Size and hiding

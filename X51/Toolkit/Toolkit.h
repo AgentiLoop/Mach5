@@ -97,6 +97,7 @@ void retitleWindow(Window *window, const char *title);
 // Has the window come back with the desktop the next time, by starting the program with this
 // argument (empty: none). First before it opens; again when what it shows is another thing.
 void rememberWindow(Window *window, const char *argument);
+int buttonWidth(const char *label);      // that a push button needs for its label, with room at both sides
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button));
 
 // Puts tabs along the top of the window, one for each page, and shows the first. The chosen one

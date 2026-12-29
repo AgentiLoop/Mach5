@@ -474,6 +474,10 @@ static int setUp(void) {
     for (uint32_t index = 0; index < sizeof wantedEvents; index++) events[wantedEvents[index] / 8] |= (uint8_t)(1u << wantedEvents[index] % 8);
     setNamed("bus:txglom", 0);
     setNamed("roam_off", 1);        // X51 joins again itself
+    // Of the stations with the wanted name the strongest is joined, and those on 5 GHz count as so many dB stronger: they are
+    // several times as fast. First that, then what the strength is by itself; each a kind, the length of what follows, and that.
+    static const uint8_t preferences[] = { 4, 2, 20, 1, 1, 2, 0, 0 };
+    runCommand(CommandSet, 1, "join_pref", preferences, sizeof preferences, NULL, 0);
     status = runCommand(CommandSet, 1, "event_msgs", events, sizeof events, NULL, 0);
     if (status == 0) status = setNumber(CommandUp, 0);
     if (status == 0) status = setNumber(CommandInfrastructure, 1);

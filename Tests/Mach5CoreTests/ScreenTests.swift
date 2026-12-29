@@ -553,6 +553,18 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
+    /// Round at the top, square at the bottom, with nothing of the desktop under it.
+    func testTheDockStandsOnTheEdgeOfTheScreen() throws {
+        let computer = try startedComputer(), shown = picture(computer)
+        func color(_ x: Int, _ y: Int) -> [Int] { part(shown, x: x, y: y, width: 1, height: 1).map(Int.init) }
+        func difference(_ one: [Int], _ other: [Int]) -> Int { zip(one, other).map { abs($0 - $1) }.max()! }
+        let left = Self.dockSlots[3].x - 36 - 12, right = Self.dockSlots[7].x + 36 + 12 - 1
+        for (corner, inside) in [(left + 2, left + 40), (right - 2, right - 40)] {
+            XCTAssertLessThan(difference(color(corner, 799), color(inside, 799)), 12, "the lower corner at \(corner) is not square")
+            XCTAssertGreaterThan(difference(color(corner, 718), color(inside, 718)), 20, "the upper corner at \(corner) is not round")
+        }
+    }
+
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {
         let computer = try startedComputer()
         // The Monitor goes behind the dock's window but beside its shelf.
@@ -672,10 +684,19 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         try click(Self.dockSlots[7], computer)
         let question = try window("Power", computer)
+        // Three as wide as each other, 9 apart, and each label whole.
+        computer.input.movePointer(x: 100, y: 600)
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        let each = (question.width - 54) / 3
+        for index in 0..<3 {
+            let left = question.x + 18 + index * (each + 9), room = roomBesideLabel(from: left, to: left + each, middle: question.y + 32 + 111, computer)
+            XCTAssertGreaterThanOrEqual(min(room.left, room.right), 10, "button \(index): \(room)")
+            XCTAssertLessThanOrEqual(abs(room.left - room.right), 3, "button \(index): \(room)")
+        }
         try click((question.x + 64, question.y + 32 + 111), computer)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
         try click(Self.dockSlots[7], computer)
-        try click((question.x + 266, question.y + 32 + 111), computer)
+        try click((question.right - 64, question.y + 32 + 111), computer)
         XCTAssertTrue(computer.isPoweredOff)
     }
 
