@@ -40,27 +40,33 @@ static MenuItem *letterboxItem;
 static int rounded(double value) { return (int)floor(value + 0.5); }
 static uint32_t milliseconds(void) { return x51Milliseconds(); }
 static int page(void) { return selected / 4; }
-typedef struct { LauncherItem item; int label; char *game; } GameEntry;
-typedef struct { GameEntry *items; int count, parent; const char *name; } GameSection;
-static GameSection gameSections[7];
-static int hasPuckman, gridItems[20], gridCount;
+typedef struct { LauncherItem item; int label; char *game; int leadsTo; } GameEntry;    // leadsTo: a folder's section, or 0
+typedef struct { GameEntry *items; int count, parent; const char *name; char *folder, *icon; } GameSection;
+#define FIRST_FOLDER 6      // the sections before it are always there; those from it on are the folders and archives of the emulators
+static GameSection *gameSections;
+static int sectionCount;
+#define CATALOG_CELLS 20    // the first of the catalog are in the grid, and then the folders
+typedef struct { int section, index; } GridItem;
+static GridItem *gridItems;
+static int gridCount;
 
 static void addEntry(int section, LauncherItem item, int label, const char *game) {
     GameSection *list = &gameSections[section];
     GameEntry *grown = realloc(list->items, (size_t)(list->count + 1) * sizeof *grown);
     if (!grown) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
     list->items = grown;
-    list->items[list->count++] = (GameEntry){item, label, game ? strdup(game) : NULL};
+    list->items[list->count++] = (GameEntry){item, label, game ? strdup(game) : NULL, 0};
 }
-// The programs behind the cards, each at most once. An emulator has an icon for its games and the section they are in
-// unless it names another. `process` is 0 for one somebody else started: then `descriptor` is a channel to its port,
+// The programs behind the cards, each at most once. An emulator has the section for its folders
+// and the games that are in none, and an icon for those. `process` is 0 for one somebody else started: then `descriptor` is a channel to its port,
 // which ends with it, and otherwise what the program prints.
 static struct { const char *path, *icon; int section, process, descriptor, length; char said[256]; } programs[] =
     {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = 5}};
 
 // MARK: The emulators' games
 
-// What each says to --list-launcher-games: a line for a game, its identifier, title and section, with tabs between.
+// What each says to --list-launcher-games: a line for a game, its identifier, title, the folder it is in and that
+// one's picture, with tabs between. One without the last two is in none.
 static struct { char *text, *coming; size_t length; int process, descriptor; } lists[COUNT(programs)];
 static int hasNewLists, asksAgain;
 
@@ -111,49 +117,79 @@ static char *nextPart(char **rest, const char *separators) {
     *rest = end;
     return part;
 }
+// The name of a folder or an archive, without what says that it is one.
+static char *nameOfFolder(const char *path) {
+    const char *slash = strrchr(path, '/');
+    char *name = strdup(slash ? slash + 1 : path);
+    size_t length = name ? strlen(name) : 0;
+    if (length > 4 && !strcasecmp(name + length - 4, ".zip")) name[length - 4] = 0;
+    return name;
+}
+static int sectionOfFolder(const char *folder) {
+    for (int index = FIRST_FOLDER; index < sectionCount; index++) if (!strcmp(gameSections[index].folder, folder)) return index;
+    return -1;
+}
+static int compareCards(const void *left, const void *right) { return strcasecmp(((const GameEntry *)left)->item.name, ((const GameEntry *)right)->item.name); }
+// First a section for each folder the games are in, with its card where the emulator's games are, and then the games.
 static void addGames(int number) {
-    char *text = lists[number].text ? strdup(lists[number].text) : NULL, *rest = text;
-    for (char *line; (line = nextPart(&rest, "\r\n"));) {
-        char *identifier = nextPart(&line, "\t"), *title = nextPart(&line, "\t"), *place = nextPart(&line, "\t");
-        if (!identifier[0] || !title || !title[0] || line) continue;
-        if (!strcmp(identifier, "puckman")) { hasPuckman = 1; continue; } // Already the first game in the Pac-Man section.
-        int destination = programs[number].section;
-        for (int section = 0; place && section < COUNT(gameSections); section++) if (!strcmp(gameSections[section].name, place)) destination = section;
-        addEntry(destination, (LauncherItem){strdup(title), destination == 6 ? "pacman" : programs[number].icon, "game", programs[number].path, destination}, -1, identifier);
+    int parent = programs[number].section, first = gameSections[parent].count;
+    for (int isSecond = 0; isSecond < 2; isSecond++) {
+        char *text = lists[number].text ? strdup(lists[number].text) : NULL, *rest = text;
+        for (char *line; (line = nextPart(&rest, "\r\n"));) {
+            char *identifier = nextPart(&line, "\t"), *title = nextPart(&line, "\t"), *folder = nextPart(&line, "\t"), *icon = nextPart(&line, "\t");
+            if (!identifier[0] || !title || !title[0] || line) continue;
+            int section = folder && folder[0] ? sectionOfFolder(folder) : parent;
+            if (isSecond) {
+                addEntry(section, (LauncherItem){strdup(title), section == parent ? programs[number].icon : gameSections[section].icon, "game", programs[number].path, section}, -1, identifier);
+                continue;
+            }
+            if (section >= 0) continue;
+            GameSection *grown = realloc(gameSections, (size_t)(sectionCount + 1) * sizeof *grown);
+            if (!grown) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+            gameSections = grown;
+            gameSections[sectionCount] = (GameSection){.parent = parent, .name = nameOfFolder(folder), .folder = strdup(folder), .icon = strdup(icon && icon[0] ? icon : programs[number].icon)};
+            addEntry(parent, (LauncherItem){gameSections[sectionCount].name, gameSections[sectionCount].icon, "", "", parent}, -1, NULL);
+            gameSections[parent].items[gameSections[parent].count - 1].leadsTo = sectionCount++;
+        }
+        free(text);
+        if (!isSecond && gameSections[parent].count > first) qsort(gameSections[parent].items + first, (size_t)(gameSections[parent].count - first), sizeof(GameEntry), compareCards);
     }
-    free(text);
 }
 // Whether there is anything behind a card: a game, a program, or a section that is not empty itself.
 static int leadsSomewhere(const GameEntry *entry) {
     const LauncherItem *item = &entry->item;
-    if (entry->game) return strcmp(entry->game, "puckman") || hasPuckman;
+    if (entry->game || entry->leadsTo) return 1;
     if (entry->label == 6) return gameSections[5].count > 0;
-    if (entry->label == 15) return gameSections[6].count > 0;
-    if (!strcmp(item->action, "wine")) return 0;      // X51 has no Wine
+    if (!strcmp(item->action, "wine") || !strcmp(item->action, "game")) return 0;      // X51 has no Wine, and the emulators say which games there are
     if (item->action[0] || !strcmp(item->name, "Arcade64")) return 1;
-    for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) return gameSections[index].count > 0;
+    for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, gameSections[index].name)) return gameSections[index].count > 0;
     return 0;
 }
-static GameEntry *entryOfItem(int number) {
-    GameSection *list = &gameSections[launcherItems[number].section];
-    for (int index = 0; index < list->count; index++) if (list->items[index].label == number) return &list->items[index];
-    return NULL;
-}
+static GameEntry *entryOfGrid(int number) { return &gameSections[gridItems[number].section].items[gridItems[number].index]; }
 static void hideEmpty(void) {
     // Backwards, as a section's card is always in one before it.
-    for (int section = COUNT(gameSections) - 1; section >= 0; section--) {
+    for (int section = sectionCount - 1; section >= 0; section--) {
         GameSection *list = &gameSections[section];
         int kept = 0;
         for (int index = 0; index < list->count; index++) if (leadsSomewhere(&list->items[index])) list->items[kept++] = list->items[index];
         list->count = kept;
     }
-    for (int number = 0; number < COUNT(gridItems); number++) if (entryOfItem(number)) gridItems[gridCount++] = number;
+}
+static void makeGrid(void) {
+    int most = CATALOG_CELLS + sectionCount;
+    free(gridItems);
+    gridItems = calloc((size_t)most, sizeof *gridItems);
+    if (!gridItems) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+    for (int areFolders = 0; areFolders < 2; areFolders++) for (int section = 0; section < FIRST_FOLDER; section++) for (int index = 0; index < gameSections[section].count; index++) {
+        const GameEntry *entry = &gameSections[section].items[index];
+        if (areFolders ? entry->leadsTo > 0 : entry->label >= 0 && entry->label < CATALOG_CELLS) gridItems[gridCount++] = (GridItem){section, index};
+    }
 }
 // How long a name is without what it says in brackets.
 static size_t plainLength(const char *name) { const char *bracket = strstr(name, " ("); return bracket ? (size_t)(bracket - name) : strlen(name); }
 // Which set or whose copy a game is only matters where others in the section have the same name.
 static void shortenNames(void) {
-    for (int section = 0; section < COUNT(gameSections); section++) for (int index = 0; index < gameSections[section].count; index++) {
+    for (int section = 0; section < sectionCount; section++) for (int index = 0; index < gameSections[section].count; index++) {
         const GameEntry *entry = &gameSections[section].items[index];
         if (entry->label >= 0 || !entry->game) continue;
         size_t length = plainLength(entry->item.name);
@@ -166,15 +202,18 @@ static void shortenNames(void) {
     }
 }
 static void makeCatalog(void) {
-    hasPuckman = gridCount = 0;
-    for (int section = 0; section < COUNT(gameSections); section++) {
+    gridCount = 0;
+    if (!gameSections && !(gameSections = calloc(FIRST_FOLDER, sizeof *gameSections))) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+    for (int section = 0; section < sectionCount; section++) {
         GameSection *list = &gameSections[section];
         for (int index = 0; index < list->count; index++) {
             if (list->items[index].label < 0 && list->items[index].game) free((char *)list->items[index].item.name);
             free(list->items[index].game);
         }
         list->count = 0;
+        if (section >= FIRST_FOLDER) { free((char *)list->name); free(list->folder); free(list->icon); free(list->items); }
     }
+    sectionCount = FIRST_FOLDER;
     for (int section = 0; section < COUNT(launcherSections); section++) {
         const LauncherSection *source = &launcherSections[section];
         gameSections[section].name = source->name;
@@ -183,13 +222,12 @@ static void makeCatalog(void) {
             addEntry(section, launcherItems[number], number, NULL);
         }
     }
-    gameSections[6].name = "Pac-Man"; gameSections[6].parent = 2;
-    addEntry(6, (LauncherItem){"Pac Man", "pacman", "game", "/Apps/Arcade", 6}, 15, "puckman");
     gameSections[5].name = "Atari"; gameSections[5].parent = 2;
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
     for (int number = 0; number < COUNT(programs); number++) addGames(number);
     shortenNames();
     hideEmpty();
+    makeGrid();
 }
 static int pages(void) { return (gameSections[section].count + 3) / 4; }
 
@@ -229,8 +267,38 @@ static Surface *picture(const char *name) {
     for (int index = 0; index < artworkCount; index++) if (!strcmp(artwork[index].name, name)) return &artwork[index].surface;
     return NULL;
 }
+// The pictures that somebody chose for folders, as far as they were drawn. One that has changed has another name.
+static struct { char *name; Surface surface; } *folderPictures;
+static int folderPictureCount;
+static Surface *pictureOfEntry(const GameEntry *entry) {
+    const char *name = entry->item.icon;
+    if (name[0] != '/') return picture(name);
+    int number = 0;
+    while (number < folderPictureCount && strcmp(folderPictures[number].name, name)) number++;
+    if (number == folderPictureCount) {
+        void *grown = realloc(folderPictures, (size_t)(number + 1) * sizeof *folderPictures);
+        char *kept = strdup(name);
+        if (!grown || !kept) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+        folderPictures = grown;
+        folderPictures[folderPictureCount++].name = kept;
+        folderPictures[number].surface = readLauncherPicture(name);
+    }
+    return folderPictures[number].surface.memory ? &folderPictures[number].surface : picture("arcade");
+}
+static void forgetFolderPictures(void) {
+    finishDrawing();
+    for (int number = folderPictureCount - 1; number >= 0; number--) {
+        int isUsed = 0;
+        for (int index = FIRST_FOLDER; index < sectionCount; index++) isUsed |= !strcmp(gameSections[index].icon, folderPictures[number].name);
+        if (isUsed) continue;
+        releaseSurface(&folderPictures[number].surface);
+        free(folderPictures[number].name);
+        folderPictures[number] = folderPictures[--folderPictureCount];
+    }
+}
 static Surface blueLabels[COUNT(launcherItems)];
 static void *artworkMemory;
+static uint32_t artworkShare;
 static int readArtwork(void) {
     FILE *file = fopen("/System/GameChanger/Artwork", "rb");
     uint32_t header[2];
@@ -254,6 +322,7 @@ static int readArtwork(void) {
     uint32_t share, offset = 0;
     artworkMemory = x51CreateShare((uint32_t)bytes + labelBytes, X51ShareVideo, &share);
     if (!artworkMemory) { fclose(file); return 0; }
+    artworkShare = share;
     for (int index = 0; index < count; index++) {
         Artwork *one = &artwork[index];
         if (fread(one->name, sizeof one->name, 1, file) != 1 || !memchr(one->name, 0, sizeof one->name) || fread(header, sizeof header, 1, file) != 1) break;
@@ -338,7 +407,7 @@ static void stretch(const Surface *source, const Surface *target, Rectangle dest
     command->destinationWidth = (int16_t)destination.width;
     command->destinationHeight = (int16_t)destination.height;
     command->opacity = (uint32_t)opacity;
-    command->sourceByteOffset = (uint32_t)((char *)source->memory - (char *)artworkMemory);
+    if (source->share == artworkShare) command->sourceByteOffset = (uint32_t)((char *)source->memory - (char *)artworkMemory);
     command->cornerRadius = (uint32_t)radius;
 }
 static void image(const Surface *target, const char *name, int center, int top, double scale, int opacity) {
@@ -415,7 +484,7 @@ static void drawItems(const Surface *target, int whichSection, int whichPage, in
         int chosen = highlight && selected % 4 == index;
         uint32_t highlightColor = (uint32_t)(opacity / 5) * 0x01010101u;
         if (chosen) drawGradient(target, card.x, card.y, card.width, card.width, highlightColor, highlightColor)->cornerRadius = rounded(layout.sizing->corner * 1.334 * layout.scale);
-        stretch(picture(entry->item.icon), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
+        stretch(pictureOfEntry(entry), target, icon, opacity, rounded(layout.sizing->corner * layout.scale));
         if (number < 0) {
             double size = layout.sizing->label * layout.scale;
             char name[128];
@@ -454,13 +523,17 @@ static void drawGrid(const Surface *target) {
         Rectangle cell = gridCell(index);
         double scale = gridScale();
         int size = rounded(144 * scale), icon = rounded(112 * scale), gap = rounded(7 * scale);
-        char key[24]; snprintf(key, sizeof key, "gridLabel%d", gridItems[index]);
-        Surface *label = picture(key);
-        int labelHeight = label ? rounded(label->height * scale / 2) : 0;
+        const GameEntry *entry = entryOfGrid(index);
+        char key[24], name[128]; snprintf(key, sizeof key, "gridLabel%d", entry->label);
+        Surface *label = entry->label < 0 ? NULL : picture(key);
+        int labelHeight = label ? rounded(label->height * scale / 2) : rounded(21 * scale);
         int top = cell.y + rounded((cell.height - size - gap - labelHeight) / 2.0);
         fill(target, cell.x + (cell.width - size) / 2, top, size, size, gridSelected == index ? 0x4d4d4d4d : 0x1a1a1a1a)->cornerRadius = rounded(12 * scale);
-        stretch(picture(launcherItems[gridItems[index]].icon), target, (Rectangle){cell.x + (cell.width - icon) / 2, top + (size - icon) / 2, icon, icon}, 255, 0);
-        image(target, key, cell.x + cell.width / 2, top + size + gap, scale / 2, 255);
+        stretch(pictureOfEntry(entry), target, (Rectangle){cell.x + (cell.width - icon) / 2, top + (size - icon) / 2, icon, icon}, 255, entry->label < 0 ? rounded(16 * scale) : 0);
+        if (!label) {
+            fitName(entry->item.name, 16 * scale, cell.width, name);
+            string(target, name, cell.x + (cell.width - stringWidth(name, 16 * scale)) / 2, top + size + gap, 16 * scale, 255);
+        } else image(target, key, cell.x + cell.width / 2, top + size + gap, scale / 2, 255);
     }
 }
 static double slideProgress(double elapsed) {
@@ -507,7 +580,11 @@ static void draw(Window *shown) {
     else {
         char title[24]; snprintf(title, sizeof title, "title%d", section);
         if (section < COUNT(launcherSections)) image(target, title, v.x + v.width / 2, layout.titleY, s->title / 72 * scale, opacity);
-        else string(target, gameSections[section].name, v.x + (v.width - stringWidth(gameSections[section].name, s->title * scale)) / 2, layout.titleY, s->title * scale, opacity);
+        else {
+            char name[128];
+            fitName(gameSections[section].name, s->title * scale, v.width * 0.8, name);
+            string(target, name, v.x + (v.width - stringWidth(name, s->title * scale)) / 2, layout.titleY, s->title * scale, opacity);
+        }
         if (slideDirection && elapsed < 0.6) {
             double eased = slideProgress(elapsed / 0.6);
             int offset = rounded(slideDirection * v.width * (1 - eased));
@@ -580,25 +657,30 @@ static void turnPage(int direction) {
     hovered = -1; notice[0] = 0; confirmsPower = 0; redrawWindow(window);
 }
 
+static char *copyOf(const char *text) { return text ? strdup(text) : NULL; }
+static int isSame(const char *left, const char *right) { return left && right ? !strcmp(left, right) : left == right; }
+
 // Makes the cards again after the emulators' games have changed, and stays with the card that is chosen, or else near it.
 static void takeLists(void) {
     if (!hasNewLists || fading || slideDirection || dragging) return;
     hasNewLists = 0;
-    GameEntry before = gameSections[section].items[selected];
-    int item = gridSelected >= 0 ? gridItems[gridSelected] : -1;
-    char *game = before.game ? strdup(before.game) : NULL;
+    // Of folders the path stays the same, whatever number their section has.
+    const GameEntry *chosen = &gameSections[section].items[selected], *cell = gridSelected >= 0 ? entryOfGrid(gridSelected) : NULL;
+    int label = chosen->label, cellLabel = cell ? cell->label : 0, parent = gameSections[section].parent;
+    char *game = copyOf(chosen->game), *folder = copyOf(gameSections[section].folder), *inner = copyOf(gameSections[chosen->leadsTo].folder), *cellFolder = cell ? copyOf(gameSections[cell->leadsTo].folder) : NULL;
     makeCatalog();
-    if (!gameSections[section].count) selected = 0;
-    while (!gameSections[section].count) section = gameSections[section].parent;
+    forgetFolderPictures();
+    if (folder) section = sectionOfFolder(folder);
+    if (section < 0) { section = parent; selected = 0; }
     const GameSection *list = &gameSections[section];
     if (selected >= list->count) selected = list->count - 1;
     for (int index = 0; index < list->count; index++) {
         const GameEntry *entry = &list->items[index];
-        if (entry->label == before.label && (game ? entry->game && !strcmp(entry->game, game) : !entry->game)) selected = index;
+        if (entry->label == label && isSame(entry->game, game) && isSame(gameSections[entry->leadsTo].folder, inner)) selected = index;
     }
-    free(game);
     gridSelected = -1;
-    for (int index = 0; index < gridCount; index++) if (gridItems[index] == item) gridSelected = index;
+    for (int index = 0; cell && index < gridCount; index++) if (entryOfGrid(index)->label == cellLabel && isSame(gameSections[entryOfGrid(index)->leadsTo].folder, cellFolder)) gridSelected = index;
+    free(game); free(folder); free(inner); free(cellFolder);
     hovered = -1; confirmsPower = 0;
     layout = makeLayout(window->width, window->height, letterbox, pages());
     redrawWindow(window);
@@ -703,7 +785,7 @@ static void launchVCS(MenuItem *item) { grid = 0; changeSection(5); }
 static void launchArcade(MenuItem *item) { grid = 0; changeSection(2); }
 static void launchGame(const GameEntry *entry, int configureOnly) {
     char path[X51_LONGEST_PATH];
-    const char *program = entry->label == 15 ? "/Apps/Arcade" : entry->item.path;
+    const char *program = entry->item.path;
     if (!configuration(program, entry->game, path)) { say("Cannot create the game's launcher configuration."); return; }
     launch(program, configureOnly ? "--configure" : "--config", path);
 }
@@ -712,7 +794,7 @@ static void configureGame(MenuItem *item) {
     const GameEntry *entry = &gameSections[section].items[selected];
     if (grid) {
         if (gridSelected < 0) return;
-        entry = entryOfItem(gridItems[gridSelected]);
+        entry = entryOfGrid(gridSelected);
     }
     if (entry->game) launchGame(entry, 1); else say("Select an individual game to configure it.");
 }
@@ -721,8 +803,8 @@ static void activateEntry(const GameEntry *entry) {
     const LauncherItem *item = &entry->item;
     int number = entry->label;
     if (number == 6) { grid = 0; changeSection(5); return; }
-    if (number == 15 && !entry->game) { grid = 0; changeSection(6); return; }
-    if (!grid) for (int index = 0; index < COUNT(gameSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
+    if (entry->leadsTo) { grid = 0; changeSection(entry->leadsTo); return; }
+    if (!grid && number >= 0) for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
     if (grid && !item->action[0]) return;
     if (entry->game) { launchGame(entry, 0); return; }
     if (!strcmp(item->action, "quit")) { exit(0); }
@@ -752,7 +834,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     else if (usage == 0x4f) moveSelection(1);
     else if (usage == 0x52 || usage == 0x2a) back();
     else if (usage == 0x51 || usage == 0x28 || usage == 0x2c) {
-        if (grid) { if (hovered >= 0) { gridSelected = hovered; activateEntry(entryOfItem(gridItems[hovered])); } }
+        if (grid) { if (hovered >= 0) { gridSelected = hovered; activateEntry(entryOfGrid(hovered)); } }
         else selectItem();
     }
     redrawWindow(shown);
@@ -787,7 +869,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
     if (!pointerMode) { selectItem(); return; }
     if (abs(x - dragX) > rounded(50 * layout.scale)) { moveSelection(x < dragX ? 1 : -1); return; }
     if (grid) {
-        for (int index = 0; index < gridCount; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateEntry(entryOfItem(gridItems[index])); return; }
+        for (int index = 0; index < gridCount; index++) if (contains(gridCell(index), x, y)) { gridSelected = index; redrawWindow(shown); activateEntry(entryOfGrid(index)); return; }
     } else {
         int count = gameSections[section].count - page() * 4;
         for (int index = 0; index < count && index < 4; index++) if (contains(layout.cards[index], x, y)) { selected = page() * 4 + index; selectItem(); return; }

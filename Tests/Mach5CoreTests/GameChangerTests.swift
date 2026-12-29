@@ -106,7 +106,9 @@ final class GameChangerTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertTrue(gridMiddle() == unscrolled, "two rows fit, so there is nothing to scroll")
         let black: [UInt8] = [255, 0, 0, 0]
-        for x in [640, 826, 1012] { XCTAssertEqual(part(picture(computer), x: x, y: 418, width: 1, height: 1), black, "a card with nothing behind it is shown") }
+        // After Arcade64 in the second row are the folders with games, as many as this Mac has.
+        let folders = Set(try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").compactMap { line -> Substring? in let parts = line.split(separator: "\t"); return parts.count == 4 ? parts[2] : nil })
+        for (cell, x) in [268, 454, 640, 826, 1012].enumerated() where cell > folders.count { XCTAssertEqual(part(picture(computer), x: x, y: 418, width: 1, height: 1), black, "a card with nothing behind it is shown") }
         XCTAssertEqual(cellBackground(), selected)
         try press(0x0A, computer)
         try computer.run(Mach5Computer.coreFrequency)
@@ -175,7 +177,7 @@ final class GameChangerTests: DesktopTestCase {
         let temporary = fixture.appendingPathComponent("Temporary")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         let games = ["/Home/VCS/LaneCatch.bin", "/Home/VCS/LaneDodge.bin"]
-        try Data("\(games[0])\tLane Catch\tAtari\n\(games[1])\tLane Dodge\tAtari\n".utf8).write(to: temporary.appendingPathComponent("vcs-games"))
+        try Data("\(games[0])\tLane Catch\n\(games[1])\tLane Dodge\n".utf8).write(to: temporary.appendingPathComponent("vcs-games"))
         let emulator = """
         #!/System/Programs/sh
         if [ "$1" = "--list-launcher-games" ]; then
@@ -247,27 +249,29 @@ final class GameChangerTests: DesktopTestCase {
             try press(0x14, computer)
         }
     }
-    func testPacManGamesStayInsideTheirSection() throws {
+    /// Whatever folders the emulators name are sections, with what is in them; games in none are beside their cards.
+    func testFoldersOfGamesAreSections() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("pacman-section-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let definitions = try String(contentsOf: source.appendingPathComponent("X51/Arcade/Games"), encoding: .utf8)
+        let folder = "/Home/Arcade/Pac-Man.zip\tpacman"
         var games: [(String, String, String)] = definitions.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: " ", maxSplits: 7)
             guard fields.count == 8, fields[0] == "game", ["pacman", "pacman32k", "piranha"].contains(fields[3]) else { return nil }
-            return (String(fields[1]), String(fields[7]), "Pac-Man")
+            return (String(fields[1]), String(fields[7]), folder)
         }
         games += [
-            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)", "Pac-Man"),
-            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)", "Pac-Man")
+            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)", folder),
+            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)", folder)
         ]
         XCTAssertEqual(games.first?.0, "puckman")
         for identifier in ["abscam", "baracuda", "bucaner", "bucanera", "mspacmab", "piranha", "theglobme"] {
             XCTAssertTrue(games.contains { $0.0 == identifier }, identifier)
         }
         // Replace the emulator only on this test's disposable disk: no protected game material is needed.
-        let catalog = (games + [("galaxian", "Galaxian (Namco set 1)", "Arcade"), ("lamp", "Lamp", "")])      // one that names no section is in the emulator's
+        let catalog = (games + [("galaxian", "Galaxian (Namco set 1)", ""), ("lamp", "Lamp", "")])      // in no folder
             .map { "\($0.0)\t\($0.1)" + ($0.2.isEmpty ? "" : "\t\($0.2)") }.joined(separator: "\n")
         let emulator = """
         #!/System/Programs/sh
@@ -294,9 +298,8 @@ final class GameChangerTests: DesktopTestCase {
         computer.display.pointerIsSeparate = true
         let plain = try output(of: "/Apps/Arcade --list-games", computer).split(separator: "\n").filter { $0.contains("\t") }
         let detailed = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").filter { $0.contains("\t") }
-        XCTAssertEqual(detailed.map { $0.split(separator: "\t").count }, Array(repeating: 3, count: detailed.count))
+        XCTAssertTrue(detailed.allSatisfy { [2, 4].contains($0.split(separator: "\t").count) })
         let shown = Set(detailed.map { $0.split(separator: "\t").prefix(2).joined(separator: "\t") })
-        XCTAssertEqual(shown.count, detailed.count)
         XCTAssertTrue(shown.isSubset(of: plain.map(String.init)), "copies are only in the plain list")
         _ = try output(of: "cp /Temporary/Arcade /Apps/Arcade; chmod 755 /Apps/Arcade", computer)
         let listed = try output(of: "/Apps/Arcade --list-launcher-games", computer)
@@ -313,7 +316,7 @@ final class GameChangerTests: DesktopTestCase {
             try computer.run(Mach5Computer.coreFrequency)
             let arcade = cards()
             for _ in 0..<2 { try step(0x4F) }
-            try step(0x28) // The existing Pac Man card opens a section, not a game.
+            try step(0x28) // The folder's card opens a section, not a game.
             let pacman = cards()
             XCTAssertTrue(pacman != arcade)
             XCTAssertEqual(try title(inFront: computer), "Game Changer")
@@ -344,7 +347,7 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertTrue(cards() == arcade, "Pac-Man games must not remain loose in Arcade")
 
             try press(0x0A, computer)
-            try click((454, 476), computer) // Pac Man, second cell of the grid's last row.
+            try click((454, 476), computer) // Pac-Man, second cell of the grid's last row: the folders are after the catalog's.
             try computer.run(Mach5Computer.coreFrequency)
             XCTAssertTrue(cards() == pacman, "the grid card must open the same subsection")
             try step(0x52)
@@ -362,7 +365,7 @@ final class GameChangerTests: DesktopTestCase {
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
         for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
-        func list(_ numbers: ClosedRange<Int>) -> String { numbers.map { "/Home/VCS/\($0).bin\tGame \($0)\tAtari\n" }.joined() }
+        func list(_ numbers: ClosedRange<Int>) -> String { numbers.map { "/Home/VCS/\($0).bin\tGame \($0)\n" }.joined() }
         // With the emulator's own card: 40 cards are ten pages, 45 are twelve.
         for (name, text) in [("ten", list(1...39)), ("twelve", list(1...44)), ("less", list(8...12)),
                              ("VCS", "#!/System/Programs/sh\nif [ \"$1\" = \"--list-launcher-games\" ]; then\n    cat /Temporary/games\nelse\n    cat \"$2\" > /Temporary/action\n    cp /Temporary/next /Temporary/games\nfi\n")] {
@@ -430,7 +433,7 @@ final class GameChangerTests: DesktopTestCase {
         for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
         for (file, names) in [("long", ["Komemokos (hack of 'Pac-Man (Cirsa, Spanish bootleg)')", "Pac-Man (Midway, speedup hack)", "Pac-Man (Hearts)"]),
                               ("short", ["Komemokos", "Pac-Man (Midway...", "Pac-Man (Hearts)"]), ("other", ["Komemokos", "Pac-Man (Midway)", "Pac-Man (Hearts)"])] {
-            try Data(names.enumerated().map { "/\($0.offset)\t\($0.element)\tAtari\n" }.joined().utf8).write(to: temporary.appendingPathComponent(file))
+            try Data(names.enumerated().map { "/\($0.offset)\t\($0.element)\n" }.joined().utf8).write(to: temporary.appendingPathComponent(file))
         }
         try Data("#!/System/Programs/sh\ncat /Temporary/games\n".utf8).write(to: temporary.appendingPathComponent("VCS"))
         let volume = try VolumeImage(mounting: FileVolumeMedium(url: fixture.appendingPathComponent("X51.img")))
