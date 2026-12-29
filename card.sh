@@ -42,6 +42,8 @@ if [[ $board = RaspberryPi5 || $board = UsbBench || $board = *Radio ]]; then   #
     install -m 600 $keys/remote.key $root/System/Remote
     # The Wi-Fi a new card joins by itself, if this Mac has the file: the network's name and its password, a line each. The card has them as they are.
     [[ $board != RaspberryPi5 || ! -s $keys/wireless ]] || install -m 600 $keys/wireless $root/System/Wireless
+    # The time zone until another is chosen in Settings: this Mac's.
+    readlink /etc/localtime | sed 's,.*/zoneinfo/,,' > $root/System/TimeZone
     size=(--megabytes 256)
     [[ $board != RaspberryPi5 ]] || size=(--fit) exact=--exact      # X51 gives it the whole card when it starts
     .build/release/Mach5 create-volume --from $root --image $volume $size > /dev/null

@@ -44,6 +44,7 @@ enum X51Call {
     X51CallMapMemory,               // empty memory besides the heap, for one large thing; its address
     X51CallUnmapMemory,             // all of it
     X51CallControlUpdate,           // an X51UpdateOperation, a sector, how many, and the program's memory
+    X51CallSetClock,                // to universal time in seconds since 1970 (0: it stays) and thousandths, and how far the wall clock is ahead of it
     X51CallCount
 };
 

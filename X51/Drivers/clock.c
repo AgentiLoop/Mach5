@@ -60,7 +60,7 @@ static int writeClock(void *context, DeviceRequest *request) {
     if (count < 5) return -X51ErrorInvalid;
     for (int index = 0; index < 6; index++) if (numbers[index] < smallest[index] || numbers[index] > largest[index]) return -X51ErrorInvalid;
     uint32_t values[2] = { CLOCK_TIME, secondsFrom(numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5]) };
-    setClock(values[1]);
+    if (values[1] - clockSeconds() + 1 > 2) setClock(values[1]);    // X51's own is finer than a second, and that is not thrown away
     if (hasClock) {
         int status = askFirmware(TAG_SET_CLOCK, values, 2);
         if (status < 0) return status;

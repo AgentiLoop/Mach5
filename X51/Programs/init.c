@@ -122,6 +122,7 @@ int main(void) {
     start("/System/Programs/driver", "driver", "start", 0, 0);
     start("/System/Programs/wifi", "wifi", "start", 0, 0);
     start("/System/Programs/remote", "remote", "start", 0, 0);
+    start("/System/Programs/timekeeper", "timekeeper", "start", 0, 0);
     struct X51SystemInformation system;
     int isConsoleAlone = hasDisplay && x51SystemInformation(&system) == 0 && waitToBeRead(system.startHoldMilliseconds);
     int shell = startShell(), windows = hasDisplay && !isConsoleAlone ? startWindows() : -1;
