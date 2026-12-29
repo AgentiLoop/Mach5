@@ -561,3 +561,12 @@ Promise.resolve(0).then(async () => { let r = 0; for (let i = 0; i < 9; i++) { r
     done("numbers that call themselves");
 }
 
+// A long function: what stops at its beginning goes on behind more than 32 KB of machine code.
+{
+    let body = "let c = text[at], sum = 0;\n";
+    for (let index = 0; index < 1500; index++) body += `sum = (sum + at * ${index} ^ ${index * 7}) | 0; list[${index % 8}] = sum;\n`;
+    const work = new Function("text", "at", "list", body + "return c + sum;"), list = [0, 0, 0, 0, 0, 0, 0, 0];
+    for (let round = 0; round < 300; round++) work("abcdef", round % 6, list);
+    for (const text of ["abcdef", "\u4e2d\u6587\u5b57\u4f53ab", "", "x"]) for (const at of [0, 2, 5, 9, -1]) note(work(text, at, list));
+    done("a long function");
+}
