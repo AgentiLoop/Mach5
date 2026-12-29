@@ -1890,6 +1890,7 @@ final class WebEngineTests: DesktopTestCase {
             func file(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
             switch path {
             case "/plain": pieces("", [Data(start.utf8), Data(rest.utf8)])
+            case "/cookie": pieces("Set-Cookie: seen=1; Path=/\r\n", [Data(start.utf8), Data(rest.utf8)])     // whose length is not missing from the page
             case "/gzip": pieces("Content-Encoding: gzip\r\n", gzip)
             case "/brotli": pieces("Content-Encoding: br\r\n", brotli)
             case "/cut": pieces("Content-Encoding: gzip\r\n", [gzip[0]])
@@ -1898,7 +1899,7 @@ final class WebEngineTests: DesktopTestCase {
             default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
             }
         }
-        for path in ["/plain", "/gzip", "/brotli", "/cut"] {
+        for path in ["/plain", "/cookie", "/gzip", "/brotli", "/cut"] {
             let computer = try browsingComputer()
             lock.withLock { asked = [] }
             try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)\(path) &\n")
