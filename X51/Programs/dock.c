@@ -32,13 +32,14 @@
 #define KEPT_LIMIT 24           // with the programs, as many as fit on the smallest screen
 #define SLOT_WIDTH scaled(72)
 #define SHELF_HEIGHT scaled(84)
-#define SHELF_MARGIN 8          // under the shelf
+#define SHELF_MARGIN 8          // at least, at both sides of the shelf
+#define SHELF_CORNER scaled(24) // only at the top; it stands on the screen's edge
 #define SHELF_PADDING scaled(12)
 #define DIVIDER_WIDTH scaled(14)        // after the programs
 #define DIVIDER_REACH 7         // to each side of it, for the pointer
 #define ROOM_ABOVE 84           // over the shelf, for names, the menu and what rises
 #define WINDOW_HEIGHT 240       // enough for DOCK_LARGEST_ICON
-#define SHELF_TOP (WINDOW_HEIGHT - SHELF_MARGIN - SHELF_HEIGHT)
+#define SHELF_TOP (WINDOW_HEIGHT - SHELF_HEIGHT)
 #define ICON_TOP (SHELF_TOP + scaled(9))
 #define MENU_ROW_HEIGHT 28
 #define MENU_BOTTOM (SHELF_TOP - 8)
@@ -277,13 +278,13 @@ static void hearOfProgram(const struct WindowMessage *message) {
 static int dividerCenter(void) { return (int)slotLeft(appCount) - DIVIDER_WIDTH / 2; }
 
 static void drawShelf(const Surface *surface, int down) {
-    int left = shelfLeft, top = SHELF_TOP + down;
+    int left = shelfLeft, top = SHELF_TOP + down, height = SHELF_HEIGHT + SHELF_CORNER;     // the lower corners are under the edge
     struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, left - 22, top - 16, shelfWidth + 44, SHELF_HEIGHT + 44);
     shadow->firstColor = 0xFF000000;
     shadow->opacity = 100;      // under WINDOW_SOLID: the pointer goes through it
     shadow->cornerRadius = 40;
-    fill(surface, left, top, shelfWidth, SHELF_HEIGHT, 0xE0101722)->cornerRadius = (uint32_t)scaled(24);
-    drawGradient(surface, left + 1, top + 1, shelfWidth - 2, SHELF_HEIGHT - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)scaled(24) - 1;
+    fill(surface, left, top, shelfWidth, height, 0xE0101722)->cornerRadius = (uint32_t)SHELF_CORNER;
+    drawGradient(surface, left + 1, top + 1, shelfWidth - 2, height - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)SHELF_CORNER - 1;
     fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0xFF647796);
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
@@ -426,7 +427,7 @@ static void drawDock(Window *window) {
     const Surface *surface = &window->surface;
     uint32_t now = x51Milliseconds();
     double mostPoints = 0;
-    int isMoving = slide(now), down = (int)(away * (SHELF_HEIGHT + SHELF_MARGIN + 30));
+    int isMoving = slide(now), down = (int)(away * (SHELF_HEIGHT + 30));
     Rectangle drawn = { shelfLeft - 90, SHELF_TOP - ROOM_ABOVE, shelfWidth + 180, window->height - SHELF_TOP + ROOM_ABOVE };
     if (!window->needsEverything) window->changed = unionOf(drawn, lastDrawn);     // it may have been larger
     lastDrawn = drawn;
