@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Mach5Raster
 import Metal
@@ -19,6 +20,7 @@ public final class Facet: RegisterDevice {
     private static let sharedRenderer = FacetRenderer()
     private var renderer: FacetRenderer? { Self.sharedRenderer }
     private var contexts: [UInt32: FacetContext] = [:]
+    private var videoCache: CVMetalTextureCache?
     private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
     private var runAddress = 0          // where the guest has what it asks for, and reads how it went
 
@@ -41,7 +43,7 @@ public final class Facet: RegisterDevice {
     public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() {
-        Self.queue.sync { for context in contexts.values { context.finish() }; contexts = [:] }
+        Self.queue.sync { for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
         settle()
         address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
@@ -95,6 +97,20 @@ public final class Facet: RegisterDevice {
             let copy = autoreleasepool { FacetContext.taken(memory, commandBytes: commandBytes, renderer) }
             work(copy)
             if copy != nil { tell(0, 0, false) }
+        }
+    }
+
+    /// On the computer's thread between requests. True means submitted; an empty batch drains the work.
+    /// Only an existing context can receive video, so a closed context is never recreated by a late frame.
+    func importVideo(_ frame: VideoDecoder.Frame, context number: UInt32, name: UInt32, matrix: FacetContext.VideoMatrix) -> Bool {
+        guard !isBusy, isEnabled, bus.isLittleEndian, number < Self.contextCount, name != 0 else { return false }
+        return Self.queue.sync {
+            guard let renderer, let context = contexts[number] else { return false }
+            if videoCache == nil {
+                guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &videoCache) == kCVReturnSuccess else { return false }
+            }
+            guard let videoCache, let textures = try? VideoFrameTextures(frame: frame, cache: videoCache) else { return false }
+            return context.importVideo(textures, name: name, matrix: matrix)
         }
     }
 
