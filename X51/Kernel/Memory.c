@@ -175,6 +175,7 @@ void *allocatePageRow(uint32_t count) { return takePageRow(count, takePages); }
 void *allocateProgramPageRow(uint32_t count) {
     if (count <= BLOCK_PAGES) return takePageRow(count, takeProgramPages);
     uint32_t first = takeLowestRow(firstMorePage, pageCount, count);        // more than the largest block: several beside each other
+    if (!first && freePages[PicturePages] >= count + BLOCKS_LEFT * BLOCK_PAGES) first = takeLowestRow(firstPicturePage, endPicturePage, count);
     return first ? clearPages(pageAt(first), count) : NULL;
 }
 void *allocateProgramPage(void) { return clearPages(takeProgramPages(0), 1); }
