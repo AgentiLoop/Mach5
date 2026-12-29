@@ -1,11 +1,73 @@
 import CoreMedia
 import CoreVideo
+import Mach5Raster
 import Metal
 import VideoToolbox
 import XCTest
 @testable import Mach5Core
 
 final class VideoDecoderTests: XCTestCase {
+    private func readVideo(_ context: FacetContext, name: UInt32 = 1) throws -> [UInt8] {
+        let commandBytes = MemoryLayout<FacetTexelsCommand>.size
+        let memory = UnsafeMutableRawBufferPointer.allocate(byteCount: commandBytes + 64 * 64 * 4, alignment: 16)
+        defer { memory.deallocate() }
+        memory.initializeMemory(as: UInt8.self, repeating: 0)
+        var command = FacetTexelsCommand()
+        command.command = FacetTakeTexels.rawValue; command.wordCount = UInt32(commandBytes / 4)
+        command.name = name; command.rowCount = 64; command.place = UInt32(commandBytes)
+        memory.storeBytes(of: command, as: FacetTexelsCommand.self)
+        let result = context.run(memory, commandBytes: commandBytes, ram: nil, ramPlace: 0)
+        XCTAssertEqual(result.failed, 0)
+        XCTAssertTrue(result.hasWritten)
+        return Array(memory[commandBytes...])
+    }
+
+    func testFacetVideoMatricesReplacementAndLifetime() throws {
+        let renderer = try XCTUnwrap(FacetRenderer())
+        let context = FacetContext(renderer)
+        var madeCache: CVMetalTextureCache?
+        XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
+        let cache = try XCTUnwrap(madeCache)
+        let fixtures: [(UInt8, UInt8, UInt8, FacetContext.VideoMatrix, [Int])] = [
+            (16, 128, 128, .bt601, [0, 0, 0, 255]),
+            (235, 128, 128, .bt709, [255, 255, 255, 255]),
+            (100, 90, 180, .bt601, [181, 70, 21, 255]),
+            (100, 90, 180, .bt709, [191, 78, 18, 255])
+        ]
+        for (y, cb, cr, matrix, expected) in fixtures {
+            weak var released: VideoFrameTextures?
+            try autoreleasepool {
+                var made: CVPixelBuffer?
+                let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
+                    kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
+                XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64,
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &made), kCVReturnSuccess)
+                let pixels = try XCTUnwrap(made)
+                XCTAssertEqual(CVPixelBufferLockBaseAddress(pixels, []), kCVReturnSuccess)
+                let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 0))
+                memset(luma, Int32(y), CVPixelBufferGetBytesPerRowOfPlane(pixels, 0) * 64)
+                let chroma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 1)).assumingMemoryBound(to: UInt8.self)
+                for row in 0..<32 {
+                    for column in 0..<32 {
+                        let offset = row * CVPixelBufferGetBytesPerRowOfPlane(pixels, 1) + column * 2
+                        chroma[offset] = cb; chroma[offset + 1] = cr
+                    }
+                }
+                XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
+                let frame = VideoDecoder.Frame(pixels: pixels, time: .zero, duration: CMTime(value: 1, timescale: 30))
+                let views = try VideoFrameTextures(frame: frame, cache: cache)
+                released = views
+                XCTAssertFalse(context.importVideo(views, name: 0, matrix: matrix))
+                XCTAssertTrue(context.importVideo(views, name: 1, matrix: matrix))
+            }
+            // Only submitted GPU work owns the input now; readback also waits for that conversion.
+            let bytes = try readVideo(context)
+            for offset in stride(from: 0, to: bytes.count, by: 4) {
+                for channel in 0..<4 { XCTAssertEqual(Int(bytes[offset + channel]), expected[channel], accuracy: 1) }
+            }
+            XCTAssertNil(released)
+        }
+    }
     private final class Encoded {
         let lock = NSLock()
         var samples: [CMSampleBuffer] = []
@@ -105,6 +167,30 @@ final class VideoDecoderTests: XCTestCase {
         XCTAssertNil(command.error)
         XCTAssertEqual(Int(readback.contents().load(as: UInt8.self)), 32, accuracy: 4)
         withExtendedLifetime(views) {}
+        let renderer = try XCTUnwrap(FacetRenderer())
+        let context = FacetContext(renderer)
+        for frame in frames {
+            let converted = try VideoFrameTextures(frame: frame, cache: cache)
+            XCTAssertTrue(context.importVideo(converted, name: 1, matrix: .bt709))
+            let bytes = try readVideo(context)
+            XCTAssertEqual(CVPixelBufferLockBaseAddress(frame.pixels, .readOnly), kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(frame.pixels, .readOnly) }
+            let yPlane = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame.pixels, 0)).assumingMemoryBound(to: UInt8.self)
+            let uvPlane = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame.pixels, 1)).assumingMemoryBound(to: UInt8.self)
+            for row in 0..<64 {
+                for column in 0..<64 {
+                    let y = (Double(yPlane[row * CVPixelBufferGetBytesPerRowOfPlane(frame.pixels, 0) + column]) - 16) / 219
+                    let uv = row / 2 * CVPixelBufferGetBytesPerRowOfPlane(frame.pixels, 1) + column / 2 * 2
+                    let cb = (Double(uvPlane[uv]) - 128) / 224, cr = (Double(uvPlane[uv + 1]) - 128) / 224
+                    let expected = [y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb]
+                    let offset = (row * 64 + column) * 4
+                    for channel in 0..<3 {
+                        XCTAssertEqual(Int(bytes[offset + channel]), Int((min(1, max(0, expected[channel])) * 255).rounded()), accuracy: 1)
+                    }
+                    XCTAssertEqual(bytes[offset + 3], 255)
+                }
+            }
+        }
     }
 
     func testH264HardwareDecodeAndMetalPlanes() throws { try hardwareFrames(codec: kCMVideoCodecType_H264) }
