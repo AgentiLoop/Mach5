@@ -1049,13 +1049,13 @@ static void goTo(const char *typed) {
     int isGuess = 0, count = (int)length, hasSpace = memchr(typed, ' ', length) != NULL;
     const char *point = memchr(typed, '.', length);
     if (length + 64 > sizeof address) return;
-    if (!length) strcpy(address, "about:start");
+    if (!length) strcpy(address, "https://duckduckgo.com/");
     else if (typed[0] == '/') snprintf(address, sizeof address, "file://%.*s", count, typed);
     else if (strncmp(typed, "http://", 7) == 0 || strncmp(typed, "https://", 8) == 0 || strncmp(typed, "file:///", 8) == 0 || strncmp(typed, "about:", 6) == 0) snprintf(address, sizeof address, "%.*s", count, typed);
     else if (!hasSpace && (point || strncmp(typed, "localhost", 9) == 0)) { snprintf(address, sizeof address, "https://%.*s", count, typed); isGuess = 1; }
     else {
         Buffer search = { 0 };
-        addToBuffer(&search, "https://frogfind.com/?q=", 24);
+        addToBuffer(&search, "https://duckduckgo.com/?q=", sizeof "https://duckduckgo.com/?q=" - 1);
         for (size_t index = 0; index < length && search.length + 8 < sizeof address; index++) {
             char code[4];
             snprintf(code, sizeof code, "%%%02X", (unsigned char)typed[index]);
