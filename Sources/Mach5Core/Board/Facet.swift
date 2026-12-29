@@ -1,3 +1,4 @@
+import CoreMedia
 import CoreVideo
 import Foundation
 import Mach5Raster
@@ -5,7 +6,7 @@ import Metal
 
 /// Facet: draws in space for the guest with this Mac's GPU. The guest leaves a block of commands
 /// in memory (X51/Shared/Facet.h) and names a context, which has textures, buffers and programs
-/// of its own. FacetContext does them; here are only the registers.
+/// of its own. FacetContext does the drawing; this routes registers and context-owned video sessions.
 public final class Facet: RegisterDevice {
     static let contextCount = 32
 
@@ -21,6 +22,12 @@ public final class Facet: RegisterDevice {
     private var renderer: FacetRenderer? { Self.sharedRenderer }
     private var contexts: [UInt32: FacetContext] = [:]
     private var videoCache: CVMetalTextureCache?
+    private final class VideoSession {
+        let decoder: VideoPacketDecoder
+        var waiting: VideoDecoder.Frame?
+        init(_ decoder: VideoPacketDecoder) { self.decoder = decoder }
+    }
+    private var videos: [UInt32: [UInt32: VideoSession]] = [:]
     private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
     private var runAddress = 0          // where the guest has what it asks for, and reads how it went
 
@@ -43,7 +50,7 @@ public final class Facet: RegisterDevice {
     public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() {
-        Self.queue.sync { for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
+        Self.queue.sync { videos = [:]; for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
         settle()
         address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
@@ -53,7 +60,7 @@ public final class Facet: RegisterDevice {
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
         case 0x10: run(Int(value))
-        case 0x18: Self.queue.sync { contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
+        case 0x18: Self.queue.sync { videos[value] = nil; contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
         case 0x1C: raisesInterrupt = false
         default: break
         }
@@ -83,6 +90,13 @@ public final class Facet: RegisterDevice {
             lock.withLock { outcome = Outcome(failed: failed + laterFailed, draws: draws + laterDraws, hasWritten: hasWritten); laterFailed = 0; laterDraws = 0 }
             onDone()
         }
+        if commandBytes >= 4, memory.load(as: UInt32.self) == FacetVideo.rawValue {
+            Self.queue.async { [self] in
+                let result = autoreleasepool { runVideo(memory, commandBytes: commandBytes, number: number, isLater: isLater) }
+                tell(result ? 0 : 1, 0, result)
+            }
+            return
+        }
         func work(_ copy: MTLBuffer?) {
             Self.queue.async { [self] in
                 let context = contexts[number] ?? FacetContext(renderer)
@@ -104,14 +118,84 @@ public final class Facet: RegisterDevice {
     /// Only an existing context can receive video, so a closed context is never recreated by a late frame.
     func importVideo(_ frame: VideoDecoder.Frame, context number: UInt32, name: UInt32, matrix: FacetContext.VideoMatrix) -> Bool {
         guard !isBusy, isEnabled, bus.isLittleEndian, number < Self.contextCount, name != 0 else { return false }
-        return Self.queue.sync {
-            guard let renderer, let context = contexts[number] else { return false }
-            if videoCache == nil {
-                guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &videoCache) == kCVReturnSuccess else { return false }
-            }
-            guard let videoCache, let textures = try? VideoFrameTextures(frame: frame, cache: videoCache) else { return false }
-            return context.importVideo(textures, name: name, matrix: matrix)
+        return Self.queue.sync { putVideo(frame, context: number, name: name, matrix: matrix) }
+    }
+
+    private func putVideo(_ frame: VideoDecoder.Frame, context number: UInt32, name: UInt32, matrix: FacetContext.VideoMatrix) -> Bool {
+        guard let renderer, let context = contexts[number] else { return false }
+        if videoCache == nil {
+            guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &videoCache) == kCVReturnSuccess else { return false }
         }
+        guard let videoCache, let textures = try? VideoFrameTextures(frame: frame, cache: videoCache) else { return false }
+        return context.importVideo(textures, name: name, matrix: matrix)
+    }
+
+    /// On the Facet queue. Replies are written only after the entire envelope has been checked.
+    private func runVideo(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, number: UInt32, isLater: Bool) -> Bool {
+        guard !isLater, commandBytes == MemoryLayout<FacetVideoCommand>.size else { return false }
+        let command = memory.load(as: FacetVideoCommand.self)
+        let replyPlace = Int(command.replyPlace), replyBytes = Int(FACET_VIDEO_REPLY_BYTES)
+        let packetPlace = Int(command.packetPlace), packetBytes = Int(command.packetBytes)
+        let hasPacket = command.operation == FacetVideoOpen.rawValue || command.operation == FacetVideoSubmit.rawValue
+        guard command.wordCount == commandBytes / 4, command.reserved == 0,
+              replyPlace & 7 == 0, replyPlace >= commandBytes, replyPlace + replyBytes <= memory.count,
+              packetBytes <= Int(FACET_VIDEO_LONGEST_PACKET) else { return false }
+        if hasPacket {
+            guard packetBytes > 0, packetPlace >= commandBytes, packetPlace + packetBytes <= memory.count,
+                  packetPlace + packetBytes <= replyPlace || replyPlace + replyBytes <= packetPlace else { return false }
+        } else if packetPlace != 0 || packetBytes != 0 { return false }
+        var reply = FacetVideoReply()
+        reply.status = FacetVideoInvalid.rawValue
+        defer { memory.storeBytes(of: reply, toByteOffset: replyPlace, as: FacetVideoReply.self) }
+        guard command.session != 0 else { return true }
+        if command.operation == FacetVideoTake.rawValue {
+            guard command.texture != 0, command.matrix == 601 || command.matrix == 709 else { return true }
+        } else if command.texture != 0 || command.matrix != 0 { return true }
+        guard (FacetVideoOpen.rawValue...FacetVideoClose.rawValue).contains(command.operation) else { return true }
+        do {
+            if command.operation == FacetVideoOpen.rawValue {
+                guard videos[number]?[command.session] == nil else { return true }
+                guard (videos[number]?.count ?? 0) < Int(FACET_VIDEO_SESSIONS) else { reply.status = FacetVideoFull.rawValue; return true }
+                let packet = UnsafeRawBufferPointer(rebasing: memory[packetPlace..<packetPlace + packetBytes])
+                let decoder = try VideoPacketDecoder(configuration: packet)
+                videos[number, default: [:]][command.session] = VideoSession(decoder)
+                if contexts[number] == nil, let renderer { contexts[number] = FacetContext(renderer) }
+            }
+            guard let session = videos[number]?[command.session] else { reply.status = FacetVideoMissing.rawValue; return true }
+            reply.backend = session.decoder.backend == .hardware ? FacetVideoHardware.rawValue : FacetVideoSoftware.rawValue
+            reply.detail = session.decoder.hardwareFailure ?? 0
+            reply.status = FacetVideoOK.rawValue
+            switch FacetVideoOperation(command.operation) {
+            case FacetVideoSubmit:
+                // A failed import retains one output; do not let that bypass the decoder's bound.
+                if session.waiting != nil { reply.status = FacetVideoRetry.rawValue; break }
+                let packet = UnsafeRawBufferPointer(rebasing: memory[packetPlace..<packetPlace + packetBytes])
+                if try !session.decoder.submit(packet) { reply.status = FacetVideoRetry.rawValue }
+            case FacetVideoTake:
+                if session.waiting == nil { session.waiting = try session.decoder.takeFrame() }
+                guard let frame = session.waiting else { reply.status = FacetVideoEmpty.rawValue; return true }
+                guard putVideo(frame, context: number, name: command.texture, matrix: command.matrix == 709 ? .bt709 : .bt601) else {
+                    reply.status = FacetVideoFailed.rawValue; return true
+                }
+                reply.presentationTime = frame.time.value; reply.timescale = UInt32(frame.time.timescale)
+                if frame.duration.isNumeric, frame.duration.timescale > 0 {
+                    reply.flags = MediaVideoHasDuration.rawValue
+                    reply.duration = frame.duration.value; reply.durationScale = UInt32(frame.duration.timescale)
+                }
+                reply.width = UInt32(CVPixelBufferGetWidth(frame.pixels)); reply.height = UInt32(CVPixelBufferGetHeight(frame.pixels))
+                session.waiting = nil
+            case FacetVideoDrain:
+                try session.decoder.finish()
+                if contexts[number]?.finish() != true { reply.status = FacetVideoFailed.rawValue }
+            case FacetVideoClose:
+                session.decoder.close(); videos[number]?[command.session] = nil
+            default: break
+            }
+        } catch {
+            reply.status = FacetVideoFailed.rawValue
+            reply.detail = (error as? VideoDecoder.Failure)?.status ?? -1
+        }
+        return true
     }
 
     /// On the computer's thread, as often as the devices are looked at: takes note of work that is done.
