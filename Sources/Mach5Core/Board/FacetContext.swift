@@ -16,6 +16,14 @@ final class FacetContext {
     private var textures: [UInt32: Texture] = [:], buffers: [UInt32: MTLBuffer] = [:], programs: [UInt32: FacetProgram] = [:], kernels: [UInt32: FacetKernel] = [:]
     private var nothing: [String: MTLTexture] = [:]     // for textures that are not there
     private var gpu: GPUWork?, pass: MTL4RenderCommandEncoder?, passTargets: Targets?
+    /// What draws have in common, and what the GPU has been told of it already.
+    private final class State {
+        let draw: FacetDrawCommand
+        struct Way: Hashable { var formats: [UInt32], samples: Int }
+        var pipelines: [Way: MTLRenderPipelineState] = [:], depths: [Int: MTLDepthStencilState] = [:], samplers: [Int: MTLSamplerState] = [:]
+        init(_ draw: FacetDrawCommand) { self.draw = draw }
+    }
+    private var states: [UInt32: State] = [:], setTargets = FacetTargetsCommand()
     private var clears: [Target: Clear] = [:]           // of whole pictures; done when a pass begins
     private var hasResults = false
     private var counts: [UInt32: Count] = [:], nextCount: UInt32 = 0        // nextCount: of the next draw, 0: none
@@ -45,7 +53,7 @@ final class FacetContext {
             let kind = bytes.load(as: UInt32.self), size = Int(bytes.load(fromByteOffset: 4, as: UInt32.self)) * 4
             guard size >= 8, size <= bytes.count else { failed += 1; break }
             let own = UnsafeRawBufferPointer(rebasing: bytes[0..<size])
-            if !perform(kind, own) { failed += 1 } else if kind == FacetDraw.rawValue || kind == FacetCapture.rawValue { draws += 1 }
+            if !perform(kind, own) { failed += 1 } else if kind == FacetDraw.rawValue || kind == FacetCapture.rawValue || kind == FacetDrawState.rawValue { draws += 1 }
             place += size
         }
         endPass()
@@ -117,6 +125,10 @@ final class FacetContext {
         case FacetTakeBuffer: return command(FacetTakeBufferCommand.self).map(takeBuffer) ?? false
         case FacetMakeKernel: return command(FacetKernelCommand.self).map { kernels[$0.name] = FacetKernel($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length), renderer); return kernels[$0.name] != nil } ?? false
         case FacetCompute: return command(FacetComputeCommand.self).map(compute) ?? false
+        case FacetMakeState: return command(FacetStateCommand.self).map { states[$0.name] = State($0.draw); return true } ?? false
+        case FacetForgetState: return command(FacetForgetCommand.self).map { states[$0.name] = nil; return true } ?? false
+        case FacetSetTargets: return command(FacetTargetsCommand.self).map { setTargets = $0; return true } ?? false
+        case FacetDrawState: return command(FacetDrawStateCommand.self).map(drawState) ?? false
         case FacetCapture: return command(FacetCaptureCommand.self).map(capture) ?? false
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
         case FacetDraw: defer { nextCount = 0 }; return command(FacetDrawCommand.self).map(draw) ?? false
@@ -829,7 +841,40 @@ final class FacetContext {
         return .some((buffer, 0, numbers.count, true))
     }
 
-    private func draw(_ command: FacetDrawCommand) -> Bool {
+    private func drawState(_ own: FacetDrawStateCommand) -> Bool {
+        guard let state = states[own.state] else { return false }
+        var made = state.draw
+        made.count = own.count; made.first = own.first; made.copies = own.copies; made.elements = own.elements; made.elementOffset = own.elementOffset; made.elementType = own.elementType
+        made.uniforms = own.uniforms; made.same = own.same; made.area = own.area
+        made.colors = setTargets.colors; made.depth = setTargets.depth; made.stencil = setTargets.stencil; made.viewport = setTargets.viewport
+        if made.stencil.name == 0 { made.hasStencil = 0 }
+        let streams = [own.streams.0, own.streams.1, own.streams.2, own.streams.3], offsets = [own.offsets.0, own.offsets.1, own.offsets.2, own.offsets.3]
+        let isRight = withUnsafeMutableBytes(of: &made.attributes) { bytes in
+            for attribute in bytes.bindMemory(to: FacetAttribute.self).indices {
+                let all = bytes.bindMemory(to: FacetAttribute.self), stream = Int(all[attribute].buffer)
+                if stream == 0 { continue }
+                guard stream <= streams.count, streams[stream - 1] != 0 else { return false }
+                all[attribute].buffer = streams[stream - 1]
+                all[attribute].offset &+= offsets[stream - 1]
+            }
+            return true
+        }
+        guard isRight else { return false }
+        withUnsafeBytes(of: own.textures) { names in
+            withUnsafeMutableBytes(of: &made.textures) { bytes in
+                let names = names.bindMemory(to: UInt32.self), all = bytes.bindMemory(to: FacetTexture.self)
+                for unit in all.indices where all[unit].name != 0 {
+                    all[unit].name = all[unit].name <= FACET_SLOTS ? names[Int(all[unit].name) - 1] : 0
+                    if all[unit].last == FACET_ALL_LEVELS { all[unit].last = UInt32((textures[all[unit].name]?.texture.mipmapLevelCount ?? 1) - 1) }
+                }
+            }
+        }
+        return draw(made, state)
+    }
+
+    /// `state`: what it was made of, which keeps what was looked up for it.
+    private func draw(_ command: FacetDrawCommand) -> Bool { draw(command, nil) }
+    private func draw(_ command: FacetDrawCommand, _ state: State?) -> Bool {
         guard let program = programs[command.program], command.mode <= 6, command.count > 0, command.count <= 1 << 26, command.copies > 0, command.copies <= 1 << 24 else { return false }
         var targets = Targets(colors: withUnsafeBytes(of: command.colors) { $0.bindMemory(to: FacetTarget.self).map(target) }, depth: target(command.depth))
         while targets.colors.last == .some(nil) { targets.colors.removeLast() }
@@ -856,15 +901,20 @@ final class FacetContext {
             let list = withUnsafeBytes(of: all) { Array($0.bindMemory(to: FacetTexture.self)) }
             for (index, unit) in program.units[side] {
                 applyClears(of: list[index].name)
-                guard let texture = lookedAt(list[index], unit), let sampler = renderer.sampler(list[index], isCompared: unit.isCompared) else { return false }
+                guard let texture = lookedAt(list[index], unit), let sampler = state?.samplers[side * 64 + index] ?? renderer.sampler(list[index], isCompared: unit.isCompared) else { return false }
+                state?.samplers[side * 64 + index] = sampler
                 looked.append((side, index, texture, sampler))
             }
         }
         let isFlat = program.hasFlat && command.mode >= 1
-        guard let ordered = order(command, isFlat: isFlat), let pipeline = pipeline(command, program, attributes, targets, samples: samples) else { return false }
+        let way = state.map { _ in State.Way(formats: targets.colors.map { $0.flatMap { textures[$0.name]?.format } ?? 0 } + [targets.depth.flatMap { textures[$0.name]?.format } ?? 0], samples: samples) }
+        guard let ordered = order(command, isFlat: isFlat), let pipeline = way.flatMap({ state?.pipelines[$0] }) ?? pipeline(command, program, attributes, targets, samples: samples) else { return false }
+        if let way { state?.pipelines[way] = pipeline }
         if let ordered, ordered.count == 0 { return true }
         let hasStencil = command.hasStencil != 0 && command.stencil.name != 0
-        guard let depthState = renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), nextCount == 0 || makeCountPlace(), let pass = beginPass(targets, counts: nextCount != 0), let gpu else { return false }
+        let isTested = targets.depth != nil && command.depth.name != 0, depthKey = (isTested ? 1 : 0) | (hasStencil ? 2 : 0)
+        guard let depthState = state?.depths[depthKey] ?? renderer.depthState(function: targets.depth != nil && command.depth.name != 0 ? command.depthFunction : 0, writes: command.writesDepth != 0, stencils: hasStencil ? command.stencils : nil), nextCount == 0 || makeCountPlace(), let pass = beginPass(targets, counts: nextCount != 0), let gpu else { return false }
+        state?.depths[depthKey] = depthState
         gpu.keep(pipeline); gpu.keep(depthState)
 
         pass.setRenderPipelineState(pipeline)

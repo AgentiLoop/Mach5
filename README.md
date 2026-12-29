@@ -74,6 +74,10 @@ Programs draw in space with OpenGL ES 3.0: `<GLES3/gl3.h>` has its functions und
 
 `<GL/gl.h>` is desktop OpenGL, for a space made with `SpaceDesktop`: most of version 2.1, with `glBegin`, matrices, lights, fog and lists, and shaders in GLSL 1.10 to 3.30; `<GL/glu.h>` has a few of the functions beside it. What is missing is said at the top of `gl.h`.
 
+Facet3D is X51's own way to draw in space, straight to the GPU with no OpenGL in between, made for emulators and games written for X51 (`X51/Facet3D`; `Facet3D.h` tells how). What draws have in common is prepared once, draws that follow each other become one, and one thread says what is drawn while another draws it and a window shows the newest picture. A scene like a Dreamcast's, 3000 strips from 60 textures (`Tests/Compiler/scene.c`), takes 1.5 ms a picture on an M4 and 5.5 ms on a Raspberry Pi 5, where the same by OpenGL ES, drawn strip by strip, takes 13.7 and 12.3. It needs an Arm64 computer with a GPU; `Columns.c` is an example.
+
+Programs hear of game controllers with `x51ReadControllers`: pads, levers of arcade cabinets, trackballs and spinners, on the Mach5 those of the Mac, on a Raspberry Pi those on USB. `controllers` shows them. Arcade, VCS and Game Changer are used with them; in VCS a spinner turns a paddle (Game > Paddles). In a game Select is a coin, Start starts, the guide button pauses, and Select with Start leads back to the list.
+
 ## Archives
 
 `zip` and `unzip` make `.zip` archives and take them apart, and in Files Compress and Expand in the menu File do; opening an archive expands it too. The new file or folder is beside the old one under a name that is free, and nothing is written over. In Arcade the menu Game has both for the folders and archives of its list.
@@ -176,7 +180,7 @@ The chip also brings what a large window shows to the monitor, and runs compute 
 | Signal router | the devices' interrupt lines |
 | Vault | storage in 4 KB blocks, moved by the controller |
 | Prism | display of 1024 × 640 to 5120 × 2880, every pixel of the Mac's own screen among them (1280 × 800 at power-on); 5K and Retina screens are HiDPI, with two pixels to a point each way with a hardware pointer and a drawing engine: fills, gradients, blends, scaling, soft shadows, rounded corners |
-| Touch | keyboard and pointer events |
+| Touch | keyboard and pointer events, and game controllers; `/dev/controllers` in X51 |
 | Chime | short sounds, one at a time, and beside them one that goes on for as long as a program likes: 16-bit samples, 22050 a second; `/dev/sound` in X51 |
 | Causeway | Ethernet: whole frames in and out of memory |
 | Satchel | the Mac's clipboard, for text; `/dev/clipboard` in X51 |

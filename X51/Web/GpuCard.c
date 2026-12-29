@@ -243,8 +243,8 @@ typedef struct {
 #define COUNTS_OF_BLOCK (GPU_PIECE / 1024 * 16)
 typedef struct { Block block; int used, liveCount; uint32_t lookedAt; } CountBlock;     // liveCount: that somebody may still ask for; lookedAt: runCount when the processor last had them from the GPU
 
-enum { NoThing, TextureThing, BufferThing, ProgramThing, CountThing };
-typedef struct { int kind, madeIn; union { Texture *texture; Program *program; Block buffer; struct { CountBlock *counts; uint32_t place; }; }; } Named;      // madeIn: the number of the last pass that captured something into it, or counted in it
+enum { NoThing, TextureThing, BufferThing, ProgramThing, CountThing, StateThing };
+typedef struct { int kind, madeIn; union { Texture *texture; Program *program; Block buffer; struct { CountBlock *counts; uint32_t place; }; FacetDrawCommand *state; }; } Named;      // madeIn: the number of the last pass that captured something into it, or counted in it
 static Named *things;                   // by their names
 static uint32_t thingRoom;
 
@@ -2019,6 +2019,9 @@ static int restoreSamples(Texture *texture) {
 
 #define WORK_BYTES FACET_LONGEST_WORK
 
+static int makeState(const FacetStateCommand *command);
+static int drawState(const FacetDrawStateCommand *own);
+static FacetTargetsCommand setTargets;       // what the next prepared draws go into
 static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
     #define IS(type) (byteCount == sizeof(type))
     switch (kind) {
@@ -2082,9 +2085,55 @@ static int perform(uint32_t kind, const void *bytes, uint32_t byteCount) {
     case FacetCopy: return IS(FacetCopyCommand) && copyPicture(bytes);
     case FacetUnwanted: return IS(FacetUnwantedCommand) && leaveTarget(bytes);
     case FacetShowCanvas: return IS(FacetCanvasCommand) && showCanvas(bytes);
+    case FacetMakeState: return IS(FacetStateCommand) && makeState(bytes);
+    case FacetForgetState: {
+        Named *thing = IS(FacetForgetCommand) ? thingOf(((const FacetForgetCommand *)bytes)->name, StateThing) : NULL;
+        if (thing) { free(thing->state); *thing = (Named){ .kind = NoThing }; }
+        return 1;
+    }
+    case FacetSetTargets: if (!IS(FacetTargetsCommand)) return 0; setTargets = *(const FacetTargetsCommand *)bytes; return 1;
+    case FacetDrawState: return IS(FacetDrawStateCommand) && drawState(bytes);
     default: return 0;
     }
     #undef IS
+}
+
+// MARK: - Prepared draws
+
+static int makeState(const FacetStateCommand *command) {
+    Named *thing = placeFor(command->name);
+    if (!thing || (thing->kind != NoThing && thing->kind != StateThing)) return 0;
+    if (thing->kind == NoThing) *thing = (Named){ .kind = StateThing, .state = malloc(sizeof command->draw) };
+    if (!thing->state) { *thing = (Named){ .kind = NoThing }; return 0; }
+    *thing->state = command->draw;
+    return 1;
+}
+
+static int drawState(const FacetDrawStateCommand *own) {
+    static FacetDrawCommand made;
+    const Named *thing = thingOf(own->state, StateThing);
+    if (!thing) return 0;
+    made = *thing->state;
+    made.count = own->count; made.first = own->first; made.copies = own->copies; made.elements = own->elements; made.elementOffset = own->elementOffset; made.elementType = own->elementType;
+    memcpy(made.uniforms, own->uniforms, sizeof made.uniforms); memcpy(made.same, own->same, sizeof made.same);
+    memcpy(made.colors, setTargets.colors, sizeof made.colors); made.depth = setTargets.depth; made.stencil = setTargets.stencil;
+    memcpy(made.viewport, setTargets.viewport, sizeof made.viewport); memcpy(made.area, own->area, sizeof made.area);
+    if (!made.stencil.name) made.hasStencil = 0;
+    for (int index = 0; index < FACET_ATTRIBUTES; index++) {
+        FacetAttribute *attribute = &made.attributes[index];
+        if (!attribute->buffer) continue;
+        if (attribute->buffer > FACET_STREAMS || !own->streams[attribute->buffer - 1]) return 0;
+        attribute->offset += own->offsets[attribute->buffer - 1];
+        attribute->buffer = own->streams[attribute->buffer - 1];
+    }
+    for (int side = 0; side < 2; side++) for (int unit = 0; unit < FACET_TEXTURES; unit++) {
+        FacetTexture *looked = &made.textures[side][unit];
+        if (!looked->name) continue;
+        looked->name = looked->name <= FACET_SLOTS ? own->textures[looked->name - 1] : 0;
+        const Texture *texture = textureOf(looked->name);
+        if (looked->last == FACET_ALL_LEVELS) looked->last = texture ? (uint32_t)texture->levels - 1 : 0;
+    }
+    return perform(FacetDraw, &made, sizeof made);
 }
 
 static int runCommands(uint32_t byteCount, uint32_t commandBytes) {

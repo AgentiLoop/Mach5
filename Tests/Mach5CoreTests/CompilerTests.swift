@@ -98,6 +98,15 @@ final class CompilerTests: XCTestCase {
     /// The same of compute shaders.
     func testProgramsCalculateInSpace() throws { try saysTheSameWithoutFacet("compute") }
 
+    /// Facet3D, which has no OpenGL in it and needs a GPU; without one it says so.
+    func testProgramsDrawWithFacet3D() throws {
+        let output = try runX51("cd /Home; cc facet3d.c && ./facet3d; echo with $?; export X51_NO_FACET=1; ./facet3d; echo without $?; shutdown", files: [Self.project.appendingPathComponent("Tests/Compiler/facet3d.c")])
+        XCTAssertFalse(output.contains("DIFF") || output.contains("warning"), output)
+        XCTAssertTrue(output.contains("\nfacet3d done\nwith 0\n"), output)
+        XCTAssertTrue(output.contains("\nthere is no GPU here\nfacet3d done\nwithout 0\n"), output)
+        XCTAssertTrue(output.contains(" 0 commands not done"), output)
+    }
+
     /// Desktop OpenGL: what Apple's draws (Tests/opengl.sh).
     func testProgramsUseDesktopOpenGL() throws {
         let tests = Self.project.appendingPathComponent("Tests")

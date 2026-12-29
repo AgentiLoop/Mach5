@@ -26,7 +26,8 @@ enum FacetCommand {
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
     FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
-    FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture
+    FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture,
+    FacetMakeState, FacetForgetState, FacetSetTargets, FacetDrawState
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -108,6 +109,20 @@ typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]
 #define FACET_CAPTURES 4
 #define FACET_CAPTURED_WORDS 64
 typedef struct { uint32_t command, wordCount, program, uniforms, same, first, count, copies; int32_t outputs[FACET_CAPTURED_WORDS]; uint32_t partWords[FACET_CAPTURES]; FacetStorage parts[FACET_CAPTURES]; FacetAttribute attributes[FACET_ATTRIBUTES]; FacetTexture textures[FACET_TEXTURES]; } FacetCaptureCommand;
+
+// What draws have in common, said once (Facet3D). A state is a draw that lacks what each has of its own: where `buffer` of an attribute is
+// n, it is the draw's stream n - 1, and its offset is added to that one's; where `name` of a texture is n, the draw's texture n - 1, from
+// its first level to its last if `last` is FACET_ALL_LEVELS. What FacetSetTargets says holds for each FacetDrawState until it is said again.
+#define FACET_STREAMS 4
+#define FACET_SLOTS 8
+#define FACET_ALL_LEVELS 0xFFFFFFFFu
+typedef struct { uint32_t command, wordCount, name; FacetDrawCommand draw; } FacetStateCommand;
+typedef struct { uint32_t command, wordCount; FacetTarget colors[FACET_COLORS], depth, stencil; int32_t viewport[4]; } FacetTargetsCommand;
+typedef struct {
+    uint32_t command, wordCount, state, count, first, copies, elements, elementOffset, elementType;
+    uint32_t uniforms[2], same[2], streams[FACET_STREAMS], offsets[FACET_STREAMS], textures[FACET_SLOTS];
+    int32_t area[4];
+} FacetDrawStateCommand;
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.

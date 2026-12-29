@@ -34,7 +34,7 @@ endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
 COMMON := -std=c11 -O2 -ffreestanding -nostdlibinc -fno-pic -fno-common -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections $(WARNINGS) -IShared -IStrata/include -ILibrary/include -IArchive
 KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER) $(BOARD_FLAGS) $(KERNEL_CODE) -fno-builtin -fno-strict-aliasing -fno-omit-frame-pointer
-PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
+PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -IFacet3D/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
 HEADERS := $(wildcard Shared/*.h Controllers/include/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Archive/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
@@ -44,8 +44,11 @@ LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,
 TOOLKIT_OBJECTS := $(patsubst Toolkit/%.c,$(BUILD)/Toolkit/%.o,$(wildcard Toolkit/*.c))
 # Drawing in space for programs (Space/include): the parts of the web pages' WebGL in one object, of which only the functions
 # in those headers can be seen, so that no program's own names are in the way.
-SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o Together.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
+SPACE_OBJECTS := $(addprefix $(BUILD)/Web/,CardHost.o FacetShader.o Gl.o GlCard.o GlCompute.o GlDraw.o GlPacked.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o Together.o) $(patsubst Space/%.c,$(BUILD)/Space/%.o,$(wildcard Space/*.c))
 TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Space.o
+# The same for Facet3D, which has nothing of OpenGL.
+FACET3D_OBJECTS := $(BUILD)/Facet3D/Facet3D.o $(addprefix $(BUILD)/Web/,CardHost.o FacetShader.o GpuCard.o GpuCode.o GpuTexture.o Shader.o ShaderRun.o Text.o)
+TOOLKIT_OBJECTS += $(BUILD)/Toolkit/Facet3D.o
 FONTS := $(addprefix $(BUILD)/Fonts/,Meridian MeridianSmall MeridianBold Meridian2x MeridianSmall2x MeridianBold2x MeridianTiny MeridianTiny2x MeridianFine MeridianFine2x MeridianMiddle MeridianMiddle2x)
 APPS := $(patsubst Apps/%.c,$(BUILD)/Apps/%,$(wildcard Apps/*.c))
 PROGRAMS := $(patsubst Programs/%.c,$(BUILD)/Programs/%,$(wildcard Programs/*.c))
@@ -233,6 +236,14 @@ $(BUILD)/Apps/StrataSphere.o: Apps/Browser.c
 $(BUILD)/Space/%.o: Space/%.c $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -IWeb -IWeb/include -c $< -o $@
+$(BUILD)/Facet3D/%.o: Facet3D/%.c Facet3D/include/Facet3D.h $(wildcard Web/*.h Web/include/*.h) $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(PROGRAM_FLAGS) -IFacet3D/include -IWeb -IWeb/include -c $< -o $@
+$(BUILD)/Toolkit/Facet3D.o: $(FACET3D_OBJECTS)
+	@mkdir -p $(@D)
+	grep -oE '\bf3[A-Z][A-Za-z0-9]*\(' Facet3D/include/Facet3D.h | tr -d '(' | sort -u > $(BUILD)/Facet3D/Names
+	$(LLVM)/ld.lld -m $(LINK_FORMAT) -r -o $(BUILD)/Facet3D/All.o $(FACET3D_OBJECTS)
+	$(LLVM)/llvm-objcopy --keep-global-symbols=$(BUILD)/Facet3D/Names $(BUILD)/Facet3D/All.o $@
 $(BUILD)/Toolkit/Space.o: $(SPACE_OBJECTS)
 	@mkdir -p $(@D)
 	cat Space/include/Space.h Space/include/GLES3/*.h Space/include/GL/*.h | grep -v '^//' | grep -oE '(glu?[A-Z]|create|use|size|show|release)[A-Za-z0-9_]*\(' | tr -d '(' | sort -u > $(BUILD)/Space/Names
@@ -264,7 +275,7 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/X51Controllers.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/X51Controllers.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ Facet3D/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
 $(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)

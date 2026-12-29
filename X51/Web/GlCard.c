@@ -7,8 +7,8 @@
 #include "Paint.h"
 #include "Script.h"
 #include "Facet.h"
+#include "FacetShader.h"
 
-const CardHost *cardHost;           // NULL: there is none
 
 #define COMMAND_ROOM (1u << 20)   // at the start of the memory; the rest is for what belongs to them
 static struct { int isOpen, hasFailed; uint32_t names, commands, bytes; } card;
@@ -402,48 +402,6 @@ static int32_t put(const void *from, size_t byteCount) { // room for it was made
     return (int32_t)place;
 }
 
-// Which of the textures of a draw a look goes into: those of one uniform that are looked at the same way. Images are counted by themselves.
-static int unitOf(const Shader *shader, int index) {
-    int count = 0;
-    for (int one = 0; one <= index; one++) {
-        const TextureUse *use = &shader->textures[one];
-        int same = 0;
-        if (isImageLook(use->kind) != isImageLook(shader->textures[index].kind)) continue;
-        while (same < one && !(isImageLook(shader->textures[same].kind) == isImageLook(use->kind) && shader->textures[same].slot == use->slot && shader->textures[same].shape == use->shape && shader->textures[same].isShadow == use->isShadow && shader->textures[same].isWhole == use->isWhole)) same++;
-        if (same == one) { if (one == index) return count; count++; } else if (one == index) return unitOf(shader, same);
-    }
-    return count;
-}
-
-static int describeShader(const GlProgram *program, int side, FacetShader *to) {
-    const Shader *shader = program->shaders[side], *pixel = program->shaders[1];
-    int links = 0, tables = 0;
-    for (int index = 0; index < pixel->inputWords; index++) links += pixel->inputRegisters[index] >= 0;
-    size_t bytes = (size_t)(shader->spreadCount * 2 + links) * 4 + (size_t)shader->textureCount * sizeof(FacetLook);
-    int constantCount = shader->sameCount - shader->beforeCount;
-    int32_t *table = malloc(bytes + 4);
-    if (!table || links > 124) { free(table); return 0; }
-    for (int index = 0; index < shader->spreadCount; index++) { table[tables++] = shader->spread[index].same; table[tables++] = shader->spread[index].to; }
-    for (int index = 0; index < pixel->inputWords; index++) if (pixel->inputRegisters[index] >= 0) table[tables++] = side ? pixel->inputRegisters[index] : program->sources[index] >= 0 ? shader->outputRegisters[program->sources[index]] : -1;
-    for (int index = 0; index < shader->textureCount; index++) {
-        const TextureUse *use = &shader->textures[index];
-        FacetLook look = { .unit = unitOf(shader, index), .shape = (int32_t)use->shape, .kind = (int32_t)use->kind, .isShadow = use->isShadow, .hasBias = isImageLook(use->kind) ? use->format : use->hasBias, .isWhole = use->isWhole, .level = use->level };
-        if (look.unit >= (isImageLook(use->kind) ? FACET_IMAGES : FACET_TEXTURES)) { free(table); return 0; }
-        for (int one = 0; one < 4; one++) { look.place[one] = use->place[one]; look.to[one] = use->to[one]; }
-        for (int one = 0; one < 6; one++) look.slopes[one] = use->slopes[one];
-        for (int one = 0; one < 3; one++) look.offset[one] = use->offset[one];
-        memcpy((char *)(table + tables) + (size_t)index * sizeof look, &look, sizeof look);
-    }
-    *to = (FacetShader){ .steps = put(shader->steps, (size_t)shader->stepCount * sizeof(Step)), .stepCount = shader->stepCount, .registerCount = shader->registerCount, .uniformCount = shader->uniformWords, .sameCount = shader->sameCount,
-        .tables = put(table, bytes), .spreadCount = shader->spreadCount, .linkCount = links, .lookCount = shader->textureCount, .pointSize = shader->pointSize, .depth = side ? shader->depth : -1, .discarded = shader->discarded,
-        .isFront = shader->isFront, .pointPlace = { shader->pointPlace[0], shader->pointPlace[1] }, .number = shader->number, .instance = shader->instance,
-        .constants = put(shader->sameStart, (size_t)constantCount * 4), .constantCount = constantCount };
-    for (int axis = 0; axis < 4; axis++) { to->place[axis] = shader->place[axis]; to->fragPlace[axis] = shader->fragPlace[axis]; }
-    for (int index = 0; index < FACET_COLORS * 4; index++) to->outputs[index] = side && index < shader->outputWords ? shader->outputRegisters[index] : -1;
-    free(table);
-    return 1;
-}
-
 static int placeProgram(GlProgram *program) {
     FacetProgramCommand command = { .name = ++card.names };
     size_t bytes = 4096;
@@ -452,7 +410,7 @@ static int placeProgram(GlProgram *program) {
     program->isRefused = 1;
     for (int side = 0; side < 2; side++) { const Shader *shader = program->shaders[side]; bytes += (size_t)shader->stepCount * sizeof(Step) + (size_t)(shader->spreadCount * 2 + shader->sameCount + 128) * 4 + (size_t)shader->textureCount * sizeof(FacetLook); }
     flushCard();
-    if (!makeRoom(sizeof command, bytes) || !describeShader(program, 0, &command.shaders[0]) || !describeShader(program, 1, &command.shaders[1])) return 0;
+    if (!makeRoom(sizeof command, bytes) || !describeShader((const Shader *const *)program->shaders, program->sources, 0, cardHost->memory, &card.bytes, &command.shaders[0]) || !describeShader((const Shader *const *)program->shaders, program->sources, 1, cardHost->memory, &card.bytes, &command.shaders[1])) return 0;
     memset(command.inputs, -1, sizeof command.inputs);
     const Shader *corner = program->shaders[0], *pixel = program->shaders[1];
     for (int index = 0; index < program->inputCount; index++) {
@@ -774,7 +732,7 @@ static int placeKernel(GlProgram *program) {
     program->isRefused = 1;
     card.names++;
     flushCard();
-    if (!makeRoom(sizeof command, bytes) || !describeShader(program, 0, &command.shader)) return 0;
+    if (!makeRoom(sizeof command, bytes) || !describeShader((const Shader *const *)program->shaders, program->sources, 0, cardHost->memory, &card.bytes, &command.shader)) return 0;
     for (int axis = 0; axis < 3; axis++) { command.group[axis] = shader->group[axis]; command.inGroup[axis] = shader->inGroup[axis]; command.groupCounts[axis] = shader->groupCounts[axis]; command.groupSize[axis] = (uint32_t)shader->groupSize[axis]; }
     uint32_t name = command.name;
     ADD(command, FacetMakeKernel);

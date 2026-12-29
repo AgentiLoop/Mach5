@@ -1,6 +1,7 @@
 import ImageIO
 import UniformTypeIdentifiers
 import Metal
+import Pads
 import XCTest
 @testable import Mach5Core
 @testable import Mach5Network
@@ -1725,6 +1726,26 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertEqual(computer.facet.failureCount, 0)
             if hasFacet && computer.facet.isEnabled { XCTAssertGreaterThan(computer.facet.drawCount, 20) } else { XCTAssertEqual(computer.facet.drawCount, 0) }
         }
+    }
+
+    /// A flight between columns by Facet3D: one thread says what is to be seen, another draws it, and the window shows it. A pad steers.
+    func testAProgramFliesWithFacet3D() throws {
+        let computer = try browsingComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("Facet3D is for the Arm64") }
+        let pad = try XCTUnwrap(computer.input.addController(X51ControllerPad, name: "Pad"))
+        try computer.typeOnKeyboard("cd /Home; cc /System/Examples/Columns.c && ./Columns &\n")
+        let window = try waitForWindow("Columns", computer)
+        for _ in 0..<60 { try step(computer) }
+        func row() -> [UInt8] { part(picture(computer), x: window.x + 20, y: window.y + 32 + 200, width: 600, height: 1) }
+        XCTAssertGreaterThan(Set(stride(from: 0, to: 2400, by: 4).map { Array(row()[$0..<$0 + 4]) }).count, 10, "there are no columns")
+        let one = row()
+        for _ in 0..<10 { try step(computer) }
+        XCTAssertNotEqual(row(), one, "it stands still")
+        let draws = computer.facet.drawCount, runs = computer.facet.runCount
+        computer.input.changeController(pad) { $0.axes.0 = 32767 }
+        for _ in 0..<30 { try step(computer) }
+        XCTAssertLessThanOrEqual(computer.facet.drawCount - draws, computer.facet.runCount - runs, "600 columns are one draw")
+        XCTAssertEqual(computer.facet.failureCount, 0)
     }
 
     /// The sparks among the examples: a compute shader moves them to where the pointer was last.

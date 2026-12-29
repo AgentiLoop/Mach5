@@ -44,6 +44,11 @@ else
         [[ -s $work/wrong ]] && { bad=1; cut -c1-300 $work/wrong | head -20; }
         grep -q "$name done" $work/said && echo "$name: $(grep -c . $work/wrong || true) not right" || { echo "$name: did not come to its end"; bad=1; }
     done
+    # Facet3D, which only knows the GPU.
+    Build/Arm64/cc -o $work/facet3d $here/Tests/Compiler/facet3d.c
+    $here/remote.sh -i "cat > /Home/gputest && chmod 755 /Home/gputest" < $work/facet3d
+    $here/remote.sh -t 120 /Home/gputest > $work/said
+    if grep "DIFF\|no GPU" $work/said || ! grep -q "facet3d done" $work/said; then bad=1; echo "facet3d: not right"; else echo "facet3d: 0 not right"; fi
     for seed in {1..5}; do python3 $here/Tests/gpu-random.py $seed > $work/random; try "random $seed" $work/random; done
 fi
 exit $bad
