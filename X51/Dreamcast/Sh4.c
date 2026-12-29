@@ -24,8 +24,8 @@ void sh4SetStatus(Sh4 *cpu, uint32_t value) {
     lookForInterrupt(cpu);
 }
 
-// How this computer calculates: as the program wants it, while the SH-4 runs.
-#ifdef __aarch64__
+// How this computer calculates: as the program wants it, while the SH-4 runs. X51's cc has no assembly language: it always rounds to the nearest.
+#if defined __aarch64__ && defined __clang__
 static uint64_t floatControl(void) { uint64_t value; __asm__ volatile("mrs %0, fpcr" : "=r"(value)); return value; }
 static void setFloatControl(uint64_t value) { __asm__ volatile("msr fpcr, %0" : : "r"(value)); }
 static void applyFloatStatus(const Sh4 *cpu) { setFloatControl(1u << 25 | (cpu->fpscr & Sh4Flushes ? 1u << 24 : 0) | (cpu->fpscr & Sh4RoundsDown ? 3u << 22 : 0)); }
@@ -101,6 +101,19 @@ static double wide(const Sh4 *cpu, uint32_t number) { uint64_t bits = (uint64_t)
 static void setWide(Sh4 *cpu, uint32_t number, double value) { uint64_t bits; memcpy(&bits, &value, 8); cpu->f.bits[number] = (uint32_t)(bits >> 32); cpu->f.bits[number + 1] = (uint32_t)bits; }
 static uint32_t whole(double value) { return value != value || value <= -2147483648.0 ? 0x80000000u : value >= 2147483647.0 ? 0x7FFFFFFFu : (uint32_t)(int32_t)value; }
 
+// x * y + z, rounded once.
+#if defined __clang__
+static float addProduct(float x, float y, float z) { return __builtin_fmaf(x, y, z); }
+#else
+static float addProduct(float x, float y, float z) { // the product is exact, and what the sum loses goes into its last bit
+    double product = (double)x * y, sum = product + z, part = sum - product, lost = (product - (sum - part)) + (z - part);
+    uint64_t bits;
+    memcpy(&bits, &sum, 8);
+    if (lost == lost && lost != 0 && !(bits & 1) && sum - sum == 0) { bits += (lost > 0) == (sum > 0) ? 1 : (uint64_t)-1; memcpy(&sum, &bits, 8); }
+    return (float)sum;
+}
+#endif
+
 enum { Done, Unknown };
 static int doFloat(Sh4 *cpu, uint32_t n) {
     uint32_t to = n >> 8 & 15, from = n >> 4 & 15, *bits = cpu->f.bits, *r = cpu->r, a;
@@ -144,7 +157,7 @@ static int doFloat(Sh4 *cpu, uint32_t n) {
             case 5: cpu->t = f[to] > f[from]; break;
         }
         return Done;
-    case 14: if (isWide) return Unknown; f[to] = fmaf(f[0], f[from], f[to]); return Done;
+    case 14: if (isWide) return Unknown; f[to] = addProduct(f[0], f[from], f[to]); return Done;
     case 15: return Unknown;
     }
     if (n == 0xF3FD) { cpu->fpscr ^= Sh4Pairs; return Done; }
@@ -156,7 +169,7 @@ static int doFloat(Sh4 *cpu, uint32_t n) {
     case 3: if (isWide && to & 1) return Unknown; cpu->fpul = whole(isWide ? wide(cpu, to) : (double)f[to]); return Done;
     case 4: bits[to] ^= 0x80000000u; return Done;
     case 5: bits[to] &= 0x7FFFFFFFu; return Done;
-    case 6: if (isWide) { if (to & 1) return Unknown; setWide(cpu, to, sqrt(wide(cpu, to))); } else f[to] = sqrtf(f[to]); return Done;
+    case 6: if (isWide) { if (to & 1) return Unknown; setWide(cpu, to, sqrt(wide(cpu, to))); } else f[to] = (float)sqrt((double)f[to]); return Done;
     case 7: if (isWide) return Unknown; f[to] = (float)(1 / sqrt((double)f[to])); return Done;
     case 8: if (isWide) return Unknown; bits[to] = 0; return Done;
     case 9: if (isWide) return Unknown; bits[to] = 0x3F800000u; return Done;

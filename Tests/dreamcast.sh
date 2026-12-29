@@ -14,3 +14,7 @@ $work/sh4 ${1:-100000} ${2:-1}
 python3 Tests/Dreamcast/assemble.py Tests/Dreamcast/first.s first > $work/First.h
 clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/board Tests/Dreamcast/board.c X51/Dreamcast/Dreamcast.c $work/Sh4.o
 $work/board
+# The graphics chip by Facet3D, in X51 on an Arm64 Mach5.
+X51/Build/Arm64/cc -I X51/Dreamcast -o $work/powervr Tests/Dreamcast/powervr.c X51/Dreamcast/PowerVR.c X51/Dreamcast/Dreamcast.c X51/Dreamcast/Sh4.c
+Tests/Dreamcast/run.sh /Home/powervr $work/powervr > $work/said
+if grep -a "DIFF\|no GPU" $work/said || ! grep -aq "^powervr done" $work/said || ! grep -aq " 0 commands not done" $work/said; then echo "powervr: not right"; exit 1; else echo "powervr done, 0 not right"; fi
