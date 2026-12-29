@@ -273,7 +273,7 @@ $(BUILD)/CompilerObjects/%.o: Compiler/%.c Compiler/Compiler.h $(HEADERS)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
 $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COMPILER_SOURCES)) $(LIBRARY_OBJECTS) Library/Program.ld
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
-$(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
+$(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h Facet3D/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
 	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/X51Controllers.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ Facet3D/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.

@@ -61,7 +61,7 @@ void f3ForgetTexture(Facet3D *space, F3Texture texture);
 // What is in it after all that was said until now, a whole level. It waits for the GPU. 0: it could not be had. What f3Stream gave before is used up then.
 int f3TakeTexels(Facet3D *space, F3Texture texture, int level, int layer, void *texels);
 
-typedef struct { const char *corners, *pixels; const char *blocks[F3_BLOCKS], *textures[F3_TEXTURES]; } F3ProgramDescription;      // the names of blocks and samplers, in the order in which draws give them
+typedef struct { const char *corners, *pixels; const char *blocks[F3_BLOCKS], *textures[F3_TEXTURES]; int isSorted; } F3ProgramDescription;      // the names of blocks and samplers, in the order in which draws give them; isSorted: for f3Sort, too, with a texture less
 F3Program f3MakeProgram(Facet3D *space, const F3ProgramDescription *description, char *problem, size_t room);      // 0: `problem` says why
 void f3ForgetProgram(Facet3D *space, F3Program program);
 
@@ -122,7 +122,16 @@ typedef struct {
     const void *blocks[F3_BLOCKS];  // as large as the program says; they are copied
     int area[4];                    // left, bottom, right and top: nothing is drawn outside; all 0: everywhere
 } F3Draw;
-// Draws of the same with other corners that follow the ones before, triangles, lines or points, become one.
+// Draws of the same with other corners, or indices, that follow the ones before, triangles, lines or points, become one.
 void f3Draw(Facet3D *space, const F3Draw *draw);
+
+// What can be seen through: from here on draws are kept, and with f3Sort(space, 0), or another target, or the end of the picture, they are
+// drawn so that at every pixel they come from back to front, whatever their order was. Where some are equally deep, their order counts. layers:
+// how many behind each other are sorted, up to 32; if there are more at a pixel, the nearest ones come last, in the order of the draws.
+// Each layer costs that everything is drawn twice more. The programs need isSorted. What is nearer has a lesser depth: of a state's tests
+// only that is done, against the target's depths, which do not change; its stencil and its offset are not looked at. The target has a depth, not one with
+// four samples (F3Smooth), and textures are flat and drawn into at level 0. Buffers and textures that are changed meanwhile change
+// for all these draws. A draw that cannot be sorted is not done, and told as failed.
+void f3Sort(Facet3D *space, int layers);
 
 #endif

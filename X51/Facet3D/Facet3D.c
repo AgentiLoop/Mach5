@@ -12,14 +12,19 @@
 #define SURFACES 3                  // one that is shown, one that is finished, one that is drawn in
 #define COMMAND_ROOM (1u << 20)     // at the start of the memory Facet sees; the rest is for what belongs to them
 #define NONE 0xFFFFFFFFu
+#define OWN_BLOCK F3_BLOCKS         // of a sorting program, after those of the description
+#define ALL_BLOCKS (F3_BLOCKS + 1)
+#define FOUND_TEXTURE (F3_TEXTURES - 1)     // the last one is its own, too
+#define MOST_LAYERS 32
 
 typedef struct { uint8_t *bytes; size_t length, room; } Arena;
 typedef struct { uint32_t kind, size, commandBytes, payloadBytes; } Head;      // of an entry, which is a multiple of 8 bytes in all
 enum { SaysCommand, SaysDraw, SaysForget };      // SaysCommand: one of Facet's as it is; with a payload its place is the last word. SaysForget: the same, and then the name is free and the thing with it
 
 typedef struct { uint16_t to, from; uint8_t block; } WordMove;     // from: in words
-typedef struct {
+typedef struct Program {
     uint32_t name;
+    struct Program *sorting;                // the same, but only what is nearer than something; NULL: it was not asked for
     Shader *shaders[2];
     int *sources;
     uint8_t *isFlat;
@@ -28,11 +33,12 @@ typedef struct {
     Word *uniforms[2], *same[2];
     void *memory[2];
     uint8_t slots[2][FACET_TEXTURES];       // for each of a side's textures, 1 more than which of the draw's it is
-    uint32_t blockBytes[F3_BLOCKS];
+    uint32_t blockBytes[ALL_BLOCKS];
 } Program;
-typedef struct { uint32_t name; Program *program; uint32_t strides[F3_STREAMS]; enum F3Mode mode; int streams; } State;     // streams: which it uses, a bit for each
+enum { Finds, Mixes, Ends, SORTING_PARTS };
+typedef struct State { uint32_t name; Program *program; uint32_t strides[F3_STREAMS]; enum F3Mode mode; int streams; struct State *parts[SORTING_PARTS]; } State;     // streams: which it uses, a bit for each; parts: for f3Sort
 typedef struct { uint32_t name; F3TextureDescription description; } Texture;
-typedef struct { FacetDrawStateCommand command; State *state; uint32_t blocks[F3_BLOCKS]; } DrawEntry;      // blocks: where in the list's, or NONE
+typedef struct { FacetDrawStateCommand command; State *state; uint32_t blocks[ALL_BLOCKS]; } DrawEntry;      // blocks: where in the list's, or NONE
 
 typedef struct Work { struct Work *next; void (*run)(struct Work *work); int isDone; } Work;       // for the thread
 typedef struct {
@@ -54,6 +60,10 @@ struct Facet3D {
     List lists[LISTS], *own;        // own: the one that is said now
     F3Target target;
     int isFresh;                    // nothing was drawn into the picture yet
+    int layers;                     // of what is sorted now; 0: nothing is
+    Arena sorted, late;             // its draws; and what is to be forgotten after them
+    uint32_t found[2];              // the depths it finds: textures, as large as
+    int foundWidth, foundHeight;
     uint32_t handed, finished;
     F3Report report;
     Facet3D *next;
@@ -139,7 +149,7 @@ static void doNow(Work *work, void (*run)(Work *work)) { // after all that was h
 // MARK: - To Facet, by the thread
 
 static struct { uint32_t commands, bytes; } card = { 0, COMMAND_ROOM };
-static struct { const List *list; Program *program; uint32_t blocks[F3_BLOCKS], uniforms[2], same[2]; } prepared;      // whose numbers are in the memory now; program NULL: nobody's
+static struct { const List *list; Program *program; uint32_t blocks[ALL_BLOCKS], uniforms[2], same[2]; } prepared;      // whose numbers are in the memory now; program NULL: nobody's
 static int hasFailed;
 
 static int flushCard(void) { // 0: something of it was not done
@@ -276,14 +286,14 @@ static void *grow(Arena *arena, size_t byteCount) { // NULL: there is no memory
 }
 
 static void *say(Facet3D *space, uint32_t kind, const void *body, size_t bodyBytes, const void *payload, size_t payloadBytes) { // where the body is, or NULL
-    Arena *entries = &space->own->entries;
+    Arena *entries = kind == SaysForget && space->layers ? &space->late : &space->own->entries;
     size_t start = entries->length, own = (bodyBytes + 7) / 8 * 8, size = sizeof(Head) + own + (payloadBytes + 7) / 8 * 8;
     uint8_t *to = grow(entries, size);
     if (!to) return NULL;
     *(Head *)(void *)to = (Head){ kind, (uint32_t)size, (uint32_t)bodyBytes, (uint32_t)payloadBytes };
     memcpy(to + sizeof(Head), body, bodyBytes);
     if (payloadBytes) memcpy(to + sizeof(Head) + own, payload, payloadBytes);
-    space->own->last = kind == SaysDraw ? start : (size_t)-1;
+    if (entries != &space->late) space->own->last = kind == SaysDraw ? start : (size_t)-1;
     return to + sizeof(Head);
 }
 #define SAY(space, command) say(space, SaysCommand, &(command), sizeof (command), NULL, 0)
@@ -355,12 +365,14 @@ static void beginPicture(Facet3D *space) {
 }
 
 void f3Target(Facet3D *space, const F3Target *target) {
+    f3Sort(space, 0);
     space->target = *target;
     beginPicture(space);
     sayTarget(space, target->clears);
 }
 
 void f3HandOver(Facet3D *space) {
+    f3Sort(space, 0);
     beginPicture(space);
     giveList(space, 1);
     space->isFresh = 1;
@@ -452,6 +464,7 @@ Facet3D *f3Open(int width, int height, int scale, unsigned options) {
 int f3Resize(Facet3D *space, int width, int height, int scale) {
     if (width * scale == space->width && height * scale == space->height && scale == space->scale) return 1;
     finishDrawing();
+    f3Sort(space, 0);
     giveList(space, 0);
     waitForAll(space);
     return makePicture(space, width, height, scale);
@@ -459,6 +472,9 @@ int f3Resize(Facet3D *space, int width, int height, int scale) {
 
 static void forget(Facet3D *space, uint32_t name, uint32_t kind) {
     FacetForgetCommand command = { HEAD(FacetForgetCommand, kind), .name = name };
+    pthread_mutex_lock(&lock);
+    if (name) things[name].owner = NULL;        // nobody can use it or forget it once more
+    pthread_mutex_unlock(&lock);
     if (name) say(space, SaysForget, &command, sizeof command, NULL, 0);
 }
 
@@ -466,6 +482,7 @@ void f3Close(Facet3D *space) {
     if (!space) return;
     static const uint32_t kinds[] = { [BufferThing] = FacetForgetBuffer, [TextureThing] = FacetForgetTexture, [ProgramThing] = FacetForgetProgram, [StateThing] = FacetForgetState };
     finishDrawing();
+    f3Sort(space, 0);
     for (int kind = StateThing; kind > NoThing; kind--) for (uint32_t name = 1; name < thingCount; name++) { // states before their programs
         pthread_mutex_lock(&lock);
         int isOwn = things[name].owner == space && things[name].kind == kind;
@@ -474,11 +491,13 @@ void f3Close(Facet3D *space) {
     }
     forget(space, space->color, FacetForgetTexture);
     forget(space, space->depth, FacetForgetTexture);
+    for (int index = 0; index < 2; index++) forget(space, space->found[index], FacetForgetTexture);
     for (int index = 0; index < LISTS; index++) forget(space, space->lists[index].streamName, FacetForgetBuffer);
     giveList(space, 0);
     waitForAll(space);
     for (int index = 0; index < SURFACES; index++) if (space->surfaces[index].memory) x51UnmapShare(space->surfaces[index].memory);
     for (int index = 0; index < LISTS; index++) { free(space->lists[index].entries.bytes); free(space->lists[index].blocks.bytes); free(space->lists[index].stream.bytes); }
+    free(space->sorted.bytes); free(space->late.bytes);
     free(space);
 }
 
@@ -558,6 +577,7 @@ static void takeNow(Work *work) {
 int f3TakeTexels(Facet3D *space, F3Texture texture, int level, int layer, void *texels) {
     Taking taking = { .texture = thingOf(space, texture, TextureThing), .level = level, .layer = layer, .to = texels };
     if (!isLevel(taking.texture, level, layer)) return 0;
+    f3Sort(space, 0);
     giveList(space, 0);
     sayTarget(space, 0);
     doNow(&taking.work, takeNow);
@@ -607,7 +627,7 @@ static int linkProgram(Making *making) {
             if (field->block < 0) return refuse(making, "It is in no block: ", field->name);
             const ShaderBlock *block = shader->blocks;
             for (int number = 0; block && number < field->block; number++) block = block->next;
-            int which = block ? placeOfName(description->blocks, F3_BLOCKS, block->name) : -1;
+            int which = block ? strcmp(block->name, "f3Sorting") == 0 ? OWN_BLOCK : placeOfName(description->blocks, F3_BLOCKS, block->name) : -1;
             if (which < 0) return refuse(making, "The description does not name the block ", block ? block->name : "?");
             if ((uint32_t)block->size > made->blockBytes[which]) made->blockBytes[which] = (uint32_t)(block->size + 3) / 4 * 4;
             for (int one = 0, slot = field->slot; one < field->count; one++) for (int column = 0; column < field->columns; column++) for (int row = 0; row < field->rows; row++, slot++) {
@@ -618,7 +638,7 @@ static int linkProgram(Making *making) {
         for (int index = 0; index < shader->textureCount; index++) {
             const ShaderField *field = shader->uniforms;
             while (field && !(field->kind == KindSampler && shader->textures[index].slot >= field->slot && shader->textures[index].slot < field->slot + field->count)) field = field->next;
-            int which = field ? placeOfName(description->textures, F3_TEXTURES, field->name) : -1, unit = unitOf(shader, index);
+            int which = field ? strcmp(field->name, "f3Found") == 0 ? FOUND_TEXTURE : placeOfName(description->textures, F3_TEXTURES, field->name) : -1, unit = unitOf(shader, index);
             if (which < 0) return refuse(making, "The description does not name the texture ", field ? field->name : "?");
             if (unit >= FACET_TEXTURES) return refuse(making, "It looks into too many textures", "");
             made->slots[side][unit] = (uint8_t)(which + 1);
@@ -661,14 +681,45 @@ failed:
     making->made = NULL;
 }
 
-F3Program f3MakeProgram(Facet3D *space, const F3ProgramDescription *description, char *problem, size_t room) {
-    Making making = { .space = space, .description = description, .problem = problem, .room = room, .made = calloc(1, sizeof(Program)) };
-    if (problem && room) problem[0] = 0;
-    if (!making.made) { refuse(&making, "There is not enough memory", ""); return 0; }
-    doNow(&making.work, makeNow);
-    return making.made ? making.made->name : 0;
+// A pixel is only drawn if it is nearer than what was found there; as near, too, if f3AsNear is more than 0. The depth that a shader sees is
+// another one in the last bits than the GPU has, and not always the same: what is less than that apart counts as equal.
+static char *sortingPixels(const char *pixels) {
+    static const char before[] = "\n#define main f3Main\n#line 2\n", after[] = "\n#undef main\nuniform highp sampler2D f3Found; layout(std140) uniform f3Sorting { highp float f3AsNear; };\n"
+        "void main() { f3Main(); if (%s >= texelFetch(f3Found, ivec2(gl_FragCoord.xy), 0).r + (f3AsNear > 0.0 ? 0.00000024 : -0.00000024)) discard; }\n";
+    size_t first = strcspn(pixels, "\n"), room = strlen(pixels) + sizeof before + sizeof after + 32;     // its first line says the version
+    char *made = malloc(room);
+    if (!made) return NULL;
+    int length = snprintf(made, room, "%.*s%s%s", (int)first, pixels, before, pixels[first] ? pixels + first + 1 : "");
+    snprintf(made + length, room - (size_t)length, after, strstr(pixels, "gl_FragDepth") ? "gl_FragDepth" : "gl_FragCoord.z");
+    return made;
 }
-void f3ForgetProgram(Facet3D *space, F3Program program) { if (thingOf(space, program, ProgramThing)) forget(space, program, FacetForgetProgram); }
+
+static Program *makeProgram(Facet3D *space, const F3ProgramDescription *description, char *problem, size_t room) {
+    Making making = { .space = space, .description = description, .problem = problem, .room = room, .made = calloc(1, sizeof(Program)) };
+    if (!making.made) { refuse(&making, "There is not enough memory", ""); return NULL; }
+    doNow(&making.work, makeNow);
+    return making.made;
+}
+F3Program f3MakeProgram(Facet3D *space, const F3ProgramDescription *description, char *problem, size_t room) {
+    if (problem && room) problem[0] = 0;
+    Program *made = makeProgram(space, description, problem, room);
+    if (!made || !description->isSorted) return made ? made->name : 0;
+    F3ProgramDescription own = *description;
+    char *pixels = sortingPixels(description->pixels);
+    own.pixels = pixels;
+    if (description->textures[FOUND_TEXTURE] && problem && room) snprintf(problem, room, "One that is sorted has a texture less");
+    else if (pixels) made->sorting = makeProgram(space, &own, problem, room);
+    free(pixels);
+    if (made->sorting) return made->name;
+    f3ForgetProgram(space, made->name);
+    return 0;
+}
+void f3ForgetProgram(Facet3D *space, F3Program program) {
+    const Program *own = thingOf(space, program, ProgramThing);
+    if (!own) return;
+    if (own->sorting) forget(space, own->sorting->name, FacetForgetProgram);
+    forget(space, program, FacetForgetProgram);
+}
 
 // MARK: - States. Facet's numbers for these things are OpenGL's
 
@@ -679,10 +730,9 @@ static FacetStencil stencilOf(const F3StencilSide *side) {
     return (FacetStencil){ side->test ? testNumbers[side->test] : 0x207, side->reference, side->reads, side->writes, changes[side->fails], changes[side->depthFails], changes[side->passes] };
 }
 
-F3State f3MakeState(Facet3D *space, const F3StateDescription *description) {
+static State *makeState(Facet3D *space, const F3StateDescription *description, Program *program) {
     static const uint32_t modes[] = { 4, 5, 6, 1, 3, 0 }, kinds[] = { 0x1406, 0x140B, 0x1400, 0x1401, 0x1402, 0x1403, 0x1404, 0x1405, 0x8D9F, 0x8368 };
     static const uint32_t factors[] = { 0, 1, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x307, 0x308 }, equations[] = { 0x8006, 0x800A, 0x800B, 0x8007, 0x8008 }, wraps[] = { 0x2901, 0x812F, 0x8370 };
-    Program *program = thingOf(space, description->program, ProgramThing);
     FacetStateCommand *command = calloc(1, sizeof *command);
     State *made = calloc(1, sizeof *made);
     if (!program || !command || !made || description->attributeCount > F3_ATTRIBUTES) goto failed;
@@ -713,13 +763,33 @@ F3State f3MakeState(Facet3D *space, const F3StateDescription *description) {
     command->command = FacetMakeState; command->wordCount = sizeof *command / 4; command->name = made->name;
     say(space, SaysCommand, command, sizeof *command, NULL, 0);
     free(command);
-    return made->name;
+    return made;
 failed:
     free(command);
     free(made);
-    return 0;
+    return NULL;
 }
-void f3ForgetState(Facet3D *space, F3State state) { if (thingOf(space, state, StateThing)) forget(space, state, FacetForgetState); }
+F3State f3MakeState(Facet3D *space, const F3StateDescription *description) {
+    Program *program = thingOf(space, description->program, ProgramThing);
+    State *made = program ? makeState(space, description, program) : NULL;
+    if (!made) return 0;
+    if (program->sorting) for (int index = 0; index < SORTING_PARTS; index++) { // the same three times more, for f3Sort
+        F3StateDescription part = *description;
+        part.hasStencil = 0;
+        part.depthTest = index == Finds ? F3GreaterEqual : index == Mixes ? F3Equal : F3NoTest;
+        part.writesDepth = index == Finds;
+        if (index == Finds) { part.leavesColors = 15; part.blends = 0; }
+        made->parts[index] = makeState(space, &part, program->sorting);
+        if (!made->parts[index]) { f3ForgetState(space, made->name); return 0; }
+    }
+    return made->name;
+}
+void f3ForgetState(Facet3D *space, F3State state) {
+    const State *own = thingOf(space, state, StateThing);
+    if (!own) return;
+    for (int index = 0; index < SORTING_PARTS; index++) if (own->parts[index]) f3ForgetState(space, own->parts[index]->name);
+    forget(space, state, FacetForgetState);
+}
 
 // MARK: - Drawing
 
@@ -733,11 +803,78 @@ void *f3Stream(Facet3D *space, uint32_t count, uint32_t stride, uint32_t *first)
     return place + gap;
 }
 
+// All that is sorted, once more, with one of the states each has for it. found: the depths that it is to be nearer than.
+static void drawSorted(Facet3D *space, int part, uint32_t found, int isAsNear) {
+    List *list = space->own;
+    const float own[4] = { (float)isAsNear, 0, 0, 0 };
+    uint8_t *block = grow(&list->blocks, sizeof own);
+    if (!block) { list->refused++; return; }
+    memcpy(block, own, sizeof own);
+    for (size_t at = 0; at < space->sorted.length; at += sizeof(DrawEntry)) {
+        DrawEntry entry = *(const DrawEntry *)(const void *)(space->sorted.bytes + at);
+        entry.state = entry.state->parts[part];
+        entry.command.state = entry.state->name;
+        entry.blocks[OWN_BLOCK] = (uint32_t)(block - list->blocks.bytes);
+        entry.command.textures[FOUND_TEXTURE] = found;
+        say(space, SaysDraw, &entry, sizeof entry, NULL, 0);
+    }
+}
+
+// From the back to the front: the farthest that is there of each pixel and nearer than the one before is found, as a depth, and then what
+// is as deep as that is drawn over the picture. In the end what is nearer than all that were found.
+static void finishSorting(Facet3D *space) {
+    int layers = space->layers;
+    FacetTargetsCommand command = { HEAD(FacetTargetsCommand, FacetSetTargets) };
+    space->layers = 0;
+    const F3Target *target = &space->target;
+    const Texture *color = thingOf(space, target->color, TextureThing), *depth = thingOf(space, target->depthTexture, TextureThing);
+    int isOwn = !target->color && !target->depthTexture, isRight = isOwn ? !(space->options & F3Smooth) : color && depth && color->description.shape == F3Flat && depth->description.shape == F3Flat && target->level == 0 && target->layer == 0;
+    int width = isOwn ? space->width : color ? color->description.width : 0, height = isOwn ? space->height : color ? color->description.height : 0;
+    if (space->sorted.length && isRight) {
+        for (int index = 0; index < 2; index++) if (!space->found[index]) isRight = isRight && (space->found[index] = takeName(space, NoThing, NULL));
+    }
+    if (space->sorted.length && !isRight) space->own->refused++;
+    if (space->sorted.length && isRight) {
+        if (space->foundWidth != width || space->foundHeight != height) for (int index = 0; index < 2; index++) {
+            FacetForgetCommand old = { HEAD(FacetForgetCommand, FacetForgetTexture), .name = space->found[index] };
+            if (space->foundWidth) SAY(space, old);
+            FacetTextureCommand made = { HEAD(FacetTextureCommand, FacetMakeTexture), .name = space->found[index], .shape = FacetFlat, .format = FacetDepth, .width = (uint32_t)width, .height = (uint32_t)height, .depth = 1, .levels = 1, .samples = 1 };
+            SAY(space, made);
+        }
+        space->foundWidth = width; space->foundHeight = height;
+        const FacetTarget into = { isOwn ? space->color : color->name, 0, 0 };
+        const uint32_t there = isOwn ? space->depth : depth->name;
+        if (target->viewport[2] > 0 && target->viewport[3] > 0) memcpy(command.viewport, target->viewport, sizeof command.viewport); else { command.viewport[2] = width; command.viewport[3] = height; }
+        for (int layer = 0; layer < layers; layer++) {
+            uint32_t found = space->found[layer & 1], before = layer ? space->found[~layer & 1] : there;
+            FacetClearCommand clear = { HEAD(FacetClearCommand, FacetClear), .target = { found, 0, 0 }, .what = 2, .area = { 0, 0, (uint32_t)width, (uint32_t)height }, .mask = 15, .depth = 0 };
+            command.colors[0] = (FacetTarget){ 0 };
+            command.depth = clear.target;
+            SAY(space, command);
+            SAY(space, clear);
+            drawSorted(space, Finds, before, !layer);
+            command.colors[0] = into;
+            SAY(space, command);
+            drawSorted(space, Mixes, before, !layer);
+        }
+        command.depth = (FacetTarget){ 0 };
+        SAY(space, command);
+        drawSorted(space, Ends, space->found[(layers - 1) & 1], 0);
+        sayTarget(space, 0);
+    }
+    space->sorted.length = 0;
+    if (!space->late.length) return;
+    uint8_t *to = grow(&space->own->entries, space->late.length);       // what was to be forgotten meanwhile
+    if (to) memcpy(to, space->late.bytes, space->late.length);
+    space->own->last = (size_t)-1;
+    space->late.length = 0;
+}
+
 void f3Draw(Facet3D *space, const F3Draw *draw) {
     State *state = thingOf(space, draw->state, StateThing);
     List *list = space->own;
-    if (!state) list->refused++;
-    if (!state || !draw->count) return;
+    if (!state || (space->layers && !state->parts[Finds])) { list->refused++; return; }
+    if (!draw->count) return;
     beginPicture(space);
     DrawEntry entry = { .state = state, .command = { HEAD(FacetDrawStateCommand, FacetDrawState), .state = state->name, .count = draw->count, .first = draw->first, .copies = draw->copies ? draw->copies : 1, .elements = draw->indices, .elementOffset = draw->indexOffset, .elementType = !draw->indices ? 0 : draw->hasWideIndices ? 0x1405 : 0x1403 } };
     FacetDrawStateCommand *command = &entry.command;
@@ -762,16 +899,27 @@ void f3Draw(Facet3D *space, const F3Draw *draw) {
         }
         entry.blocks[index] = last;
     }
+    entry.blocks[OWN_BLOCK] = NONE;
     list->draws++;
-    if (list->last != (size_t)-1 && !command->elements && command->copies == 1 && (state->mode == F3Triangles || state->mode == F3Lines || state->mode == F3Points)) {
-        DrawEntry *before = (DrawEntry *)(void *)(list->entries.bytes + list->last + sizeof(Head));
+    DrawEntry *before = space->layers ? space->sorted.length ? (DrawEntry *)(void *)(space->sorted.bytes + space->sorted.length) - 1 : NULL
+        : list->last != (size_t)-1 ? (DrawEntry *)(void *)(list->entries.bytes + list->last + sizeof(Head)) : NULL;
+    if (before && before->state == state && command->copies == 1 && (state->mode == F3Triangles || state->mode == F3Lines || state->mode == F3Points)) {
         FacetDrawStateCommand *other = &before->command;
-        if (before->state == state && !other->elements && other->copies == 1 && other->first + other->count == command->first && !memcmp(before->blocks, entry.blocks, sizeof entry.blocks) && !memcmp(other->streams, command->streams, sizeof other->streams)
+        int follows = command->elements ? other->first == command->first && other->elementOffset + other->count * (draw->hasWideIndices ? 4 : 2) == command->elementOffset : other->first + other->count == command->first;
+        if (follows && other->copies == 1 && other->elements == command->elements && other->elementType == command->elementType && !memcmp(before->blocks, entry.blocks, sizeof entry.blocks) && !memcmp(other->streams, command->streams, sizeof other->streams)
             && !memcmp(other->offsets, command->offsets, sizeof other->offsets) && !memcmp(other->textures, command->textures, sizeof other->textures) && !memcmp(other->area, command->area, sizeof other->area)) {
             other->count += command->count;
             list->merged++;
             return;
         }
     }
+    if (space->layers) { DrawEntry *to = grow(&space->sorted, sizeof entry); if (to) *to = entry; else list->refused++; return; }
     say(space, SaysDraw, &entry, sizeof entry, NULL, 0);
+}
+
+// MARK: - Sorting
+
+void f3Sort(Facet3D *space, int layers) {
+    if (space->layers) finishSorting(space);
+    space->layers = layers < 0 ? 0 : layers > MOST_LAYERS ? MOST_LAYERS : layers;
 }

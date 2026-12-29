@@ -1,5 +1,5 @@
 // How long one picture like a Dreamcast's takes: 3000 strips of eight triangles from 60 textures in 200 kinds of state, 640 x 480 or another size,
-// by Facet3D or, with -gl, by OpenGL ES: scene [-gl] [WIDTH HEIGHT]. The last word is a checksum of the picture's colors, which both have to share nearly.
+// by Facet3D or, with -gl, by OpenGL ES: scene [-gl] [WIDTH HEIGHT [LAYERS]]. LAYERS: so many of the last 600 strips are sorted at each pixel (f3Sort). The last word is a checksum of the picture's colors, which both have to share nearly.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,11 +48,11 @@ static void tell(const char *name, uint64_t said, uint64_t all, const Surface *s
            (unsigned)(sums[0] * 100 / count), (unsigned)(sums[1] * 100 / count), (unsigned)(sums[2] * 100 / count));
 }
 
-static int byFacet3D(int width, int height) {
+static int byFacet3D(int width, int height, int layers) {
     char problem[300];
     Facet3D *space = f3Open(width, height, 1, 0);
     if (!space) { printf("no GPU\n"); return 1; }
-    F3Program program = f3MakeProgram(space, &(F3ProgramDescription){ .corners = corners, .pixels = pixels, .blocks = { "Frame" }, .textures = { "picture" } }, problem, sizeof problem);
+    F3Program program = f3MakeProgram(space, &(F3ProgramDescription){ .corners = corners, .pixels = pixels, .blocks = { "Frame" }, .textures = { "picture" }, .isSorted = layers > 0 }, problem, sizeof problem);
     if (!program) { printf("%s\n", problem); return 1; }
     F3State states[2][2];
     F3Texture textures[TEXTURES];
@@ -68,6 +68,7 @@ static int byFacet3D(int width, int height) {
         for (int index = 0; index < STRIPS; index++) {
             const Strip *strip = &strips[index];
             uint32_t first;
+            if (layers && strip->blends && !strips[index - 1].blends) f3Sort(space, layers);
             Corner *to = f3Stream(space, TRIANGLES * 3, sizeof *to, &first);
             if (!to) return 1;
             makeCorners(to, strip, turn + 20);
@@ -127,5 +128,5 @@ int main(int count, char **arguments) {
     int isGl = count > 1 && strcmp(arguments[1], "-gl") == 0, at = 1 + isGl;
     int width = count > at + 1 ? atoi(arguments[at]) : 640, height = count > at + 1 ? atoi(arguments[at + 1]) : 480;
     prepare();
-    return isGl ? byOpenGL(width, height) : byFacet3D(width, height);
+    return isGl ? byOpenGL(width, height) : byFacet3D(width, height, count > at + 2 ? atoi(arguments[at + 2]) : 0);
 }

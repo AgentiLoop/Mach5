@@ -47,6 +47,86 @@ static void drawSquare(F3State state, float left, float low, float right, float 
     f3Draw(space, &(F3Draw){ .state = state, .streams = { F3StreamBuffer }, .first = square(left, low, right, high, z, color), .count = 6, .textures = { texture }, .blocks = { frame } });
 }
 
+// What can be seen through, sorted at each pixel: planes that lie any way and go through each other, as the GPU mixes them and as it is
+// calculated here, one after the other from the back.
+typedef struct { float left, low, right, high, z, across, up; uint32_t color; int kind; } Plane;       // z: in its middle, and how much it changes from side to side; kind: 0 over, 1 added, 2 with holes, 3 solid
+#define PLANES 60
+static Plane planes[PLANES];
+static const char holes[] = "#version 300 es\nprecision highp float; layout(std140) uniform Frame { vec4 tint; vec4 move; }; in vec4 c; in vec2 uv; out vec4 o; void main() { if (c.a < 0.3 && fract(uv.x * 4.0) < 0.5) discard; o = c * tint; }";
+static uint32_t wild = 5;
+static float chance(void) { wild = wild * 1103515245 + 12345; return (float)(wild >> 16 & 0x7FFF) / 32768; }
+static uint32_t plane(const Plane *one) {
+    uint32_t first = square(one->left, one->low, one->right, one->high, one->z, one->color);
+    static const uint8_t order[6] = { 0, 1, 2, 2, 1, 3 };
+    Corner *more, *to; uint32_t next;
+    more = f3Stream(space, 6, sizeof *more, &next); to = more - 6;
+    for (int index = 0; index < 6; index++) to[index].z = one->z + (order[index] & 1 ? one->across : -one->across) + (order[index] >> 1 ? one->up : -one->up);
+    return first;
+}
+static float depthOf(const Plane *one, float x, float y) { // or 9, if it is not there
+    if (x < one->left || x > one->right || y < one->low || y > one->high) return 9;
+    float across = (x - one->left) / (one->right - one->left), up = (y - one->low) / (one->high - one->low);
+    if (one->kind == 2 && across * 4 - (float)(int)(across * 4) < 0.5f) return 9;
+    return one->z + (across * 2 - 1) * one->across + (up * 2 - 1) * one->up;
+}
+static void sorting(F3Program program, F3Texture into, F3Texture depths, int layers, int count, const char *name) {
+    F3StateDescription description = describe(program);
+    description.depthTest = F3LessEqual; description.writesDepth = 1;
+    F3State solid = f3MakeState(space, &description);
+    description.writesDepth = 0; description.blends = 1; description.color.source = F3SourceAlpha; description.color.aim = F3OtherSourceAlpha; description.alpha.source = F3Zero; description.alpha.aim = F3One;
+    F3State over = f3MakeState(space, &description);
+    description.color.aim = F3One;
+    F3State added = f3MakeState(space, &description);
+    for (int index = 0; index < count; index++) {
+        Plane *one = &planes[index];
+        one->left = chance() * 1.6f - 1; one->low = chance() * 1.6f - 1; one->right = one->left + 0.2f + chance(); one->high = one->low + 0.2f + chance();
+        one->across = (chance() - 0.5f) * 0.3f; one->up = (chance() - 0.5f) * 0.3f; one->z = (chance() - 0.5f) * 1.2f;
+        one->kind = index % 10 == 9 ? 3 : (int)(chance() * 3);
+        one->color = ((uint32_t)(chance() * 255) << 24 | (uint32_t)(chance() * 255) << 16 | (uint32_t)(chance() * 255) << 8) | (one->kind == 3 ? 255 : one->kind == 2 ? 70 : 80 + (uint32_t)(chance() * 100));
+        if (index % 7 == 3) { Plane before = planes[index - 1]; before.kind = one->kind; before.color = one->color; *one = before; }       // as deep as the one before
+    }
+    f3Target(space, &(F3Target){ .color = into, .depthTexture = depths, .clears = F3ClearColor | F3ClearDepth, .clearColor = { 0.2f, 0.3f, 0.4f, 1 }, .depth = 1 });
+    for (int index = 0; index < count; index++) if (planes[index].kind == 3) f3Draw(space, &(F3Draw){ .state = solid, .streams = { F3StreamBuffer }, .first = plane(&planes[index]), .count = 6, .blocks = { &usual } });
+    f3Sort(space, layers);
+    for (int index = 0; index < count; index++) if (planes[index].kind != 3) f3Draw(space, &(F3Draw){ .state = planes[index].kind == 1 ? added : over, .streams = { F3StreamBuffer }, .first = plane(&planes[index]), .count = 6, .blocks = { &usual } });
+    f3ForgetState(space, over); f3ForgetState(space, over); f3ForgetState(space, added); f3ForgetState(space, solid);      // they are still to be drawn with
+    static uint32_t taken[SIDE * SIDE];
+    if (into) { f3Sort(space, 0); if (!f3TakeTexels(space, into, 0, 0, taken)) printf("DIFF %s cannot be had\n", name); f3Target(space, &(F3Target){ .clears = 0 }); }
+    finish();
+    int wrong = 0, compared = 0, most = 0;
+    for (int row = 0; row < SIDE; row += 3) for (int column = 0; column < SIDE; column += 3) {
+        float x = ((float)column + 0.5f) / (SIDE / 2) - 1, y = ((float)row + 0.5f) / (SIDE / 2) - 1, color[3] = { 51, 76.5f, 102 }, solidDepth = 1, last = 8;
+        int isClose = 0, there = 0;
+        for (int index = 0; index < count; index++) { // too near to an edge or to another plane to say
+            const Plane *one = &planes[index];
+            float edges[4] = { x - one->left, x - one->right, y - one->low, y - one->high }, along = (x - one->left) / (one->right - one->left) * 8;
+            for (int edge = 0; edge < 4; edge++) if (edges[edge] < 0.002f && edges[edge] > -0.002f) isClose = 1;
+            if (one->kind == 2 && along > 0 && along < 8 && (along - (float)(int)along < 0.05f || along - (float)(int)along > 0.95f)) isClose = 1;
+            float own = depthOf(one, x, y);
+            if (one->kind == 3 && own < solidDepth) { solidDepth = own; for (int part = 0; part < 3; part++) color[part] = (float)(one->color >> (24 - part * 8) & 255); }
+            for (int other = 0; other < index; other++) { float gap = depthOf(&planes[other], x, y) - own; if (own < 9 && gap < 0.0001f && gap > -0.0001f && gap != 0) isClose = 1; }
+        }
+        if (isClose) continue;
+        for (;;) { // the farthest of those that are left, all that are as deep in their order
+            float farthest = -9;
+            for (int index = 0; index < count; index++) { float own = depthOf(&planes[index], x, y); if (planes[index].kind != 3 && own < last && own <= solidDepth && own > farthest) farthest = own; }
+            if (farthest == -9) break;
+            for (int index = 0; index < count; index++) if (planes[index].kind != 3 && (there < layers ? depthOf(&planes[index], x, y) == farthest : depthOf(&planes[index], x, y) <= farthest)) {
+                float alpha = (float)(planes[index].color & 255) / 255;
+                for (int part = 0; part < 3; part++) { color[part] = (float)(planes[index].color >> (24 - part * 8) & 255) * alpha + color[part] * (planes[index].kind == 1 ? 1 : 1 - alpha); if (color[part] > 255) color[part] = 255; }
+            }
+            if (there++ == layers) break;
+            last = farthest;
+        }
+        if (there > most) most = there;
+        const uint8_t *four = into ? (const uint8_t *)&taken[row * SIDE + column] - 1 : (const uint8_t *)shown->memory + (size_t)(SIDE - 1 - row) * shown->bytesPerRow + (size_t)column * 4;
+        compared++;
+        for (int part = 0; part < 3; part++) if (four[part + 1] - color[part] > 6 || color[part] - four[part + 1] > 6) { if (!wrong++) printf("DIFF %s at %d, %d: %d %d %d, not %g %g %g, of %d\n", name, column, row, four[1], four[2], four[3], color[0], color[1], color[2], there); break; }
+    }
+    if (wrong) printf("DIFF %s: %d of %d are wrong\n", name, wrong, compared);
+    if (compared < 1000 || most < (layers < 6 ? layers : 6)) printf("DIFF %s says nothing: %d compared, %d behind each other\n", name, compared, most);
+}
+
 int main(void) {
     space = f3Open(SIDE, SIDE, 1, F3Stencil);
     if (!space) { printf("there is no GPU here\nfacet3d done\n"); return 0; }
@@ -158,6 +238,39 @@ int main(void) {
     seen("before it was changed", 20, 20, 255, 0, 0); seen("after it", 60, 150, 255, 0, 0); seen("not there", 90, 20, 0, 0, 0);
 
     f3Draw(space, &(F3Draw){ .state = flat, .streams = { places }, .count = 3 }); f3HandOver(space); f3Show(space, 1); isSo("a draw without its block is told of", f3Report(space).failed, 1);
+
+    // What can be seen through.
+    F3Program sorted = f3MakeProgram(space, &(F3ProgramDescription){ .corners = corners, .pixels = holes, .blocks = { "Frame" }, .isSorted = 1 }, problem, sizeof problem);
+    if (!sorted) printf("DIFF a program that sorts: %s\n", problem);
+    isSo("one with too many textures", f3MakeProgram(space, &(F3ProgramDescription){ .corners = corners, .pixels = holes, .blocks = { "Frame" }, .textures = { [F3_TEXTURES - 1] = "x" }, .isSorted = 1 }, problem, sizeof problem), 0);
+    sorting(sorted, 0, 0, 24, PLANES, "planes that are sorted");
+    sorting(sorted, 0, 0, 24, 20, "others");
+    sorting(sorted, 0, 0, 3, PLANES, "with fewer layers than there are");
+    F3Texture side = f3MakeTexture(space, &(F3TextureDescription){ .width = SIDE, .height = SIDE, .format = F3Bytes }), deepSide = f3MakeTexture(space, &(F3TextureDescription){ .width = SIDE, .height = SIDE, .format = F3Depth });
+    sorting(sorted, side, deepSide, 24, 40, "in a texture");
+    description = describe(sorted); description.blends = 1; description.color.source = F3SourceAlpha; description.color.aim = F3OtherSourceAlpha; description.depthTest = F3LessEqual;
+    F3State thin = f3MakeState(space, &description);
+    f3Sort(space, 6);
+    drawSquare(thin, -1, -1, 0, 1, -1, 0xFF000080, &usual, 0);          // at the very front, alone and before another; and at the very back
+    drawSquare(thin, -0.5f, -1, 0.5f, 1, 0, 0x00FF0080, &usual, 0);
+    drawSquare(thin, 0.6f, -1, 1, 1, 1, 0x0000FF80, &usual, 0);
+    finish();
+    seen("the very front", 25, 100, 128, 0, 0); seen("before another", 75, 100, 128, 64, 0); seen("the other", 125, 100, 0, 128, 0); seen("the very back", 180, 100, 0, 0, 128);
+    before = f3Report(space);
+    f3Sort(space, 4); drawSquare(flat, -1, -1, 1, 1, 0, 0xFFFFFFFF, &usual, 0); f3HandOver(space); shown = f3Show(space, 1);
+    isSo("one that cannot be sorted", f3Report(space).failed - before.failed, 1); seen("is not drawn", 100, 100, 0, 0, 0);
+
+    // Indices from the stream; those that follow each other are one draw.
+    before = f3Report(space);
+    for (int turn = 0; turn < 3; turn++) {
+        uint32_t corner = square(-1 + (float)turn * 0.6f, -1, -0.6f + (float)turn * 0.6f, 1, 0, 0x00FFFFFF);
+        (void)corner;
+    }
+    static const uint16_t some[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 };
+    F3Buffer rest = f3MakeBuffer(space, some, sizeof some);
+    for (int turn = 0; turn < 3; turn++) f3Draw(space, &(F3Draw){ .state = flat, .streams = { F3StreamBuffer }, .indices = rest, .indexOffset = (uint32_t)turn * 12, .count = 6, .blocks = { &usual } });
+    finish();
+    isSo("draws with indices that are merged", f3Report(space).merged - before.merged, 2); seen("the first of them", 20, 100, 0, 255, 255); seen("between", 50, 100, 0, 0, 0); seen("the last", 140, 100, 0, 255, 255);
 
     // Many pictures, one after another, each its own; a new size; things given back; and two of them.
     for (int turn = 0; turn < 40; turn++) { f3Target(space, &(F3Target){ .clears = F3ClearColor, .clearColor = { (float)turn / 255, 0, 0, 1 } }); f3HandOver(space); }
