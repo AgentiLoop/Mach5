@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include "X51.h"
 #include "MediaVideo.h"
-#include "VideoPlayer.h"
+#include "VideoWorker.h"
 
 #define ROOM (1u << 20)
 #define CHECK(condition) do { if (!(condition)) { printf("video failed at %d\n", __LINE__); exit(1); } } while (0)
@@ -87,7 +87,70 @@ static void checkPlayback(const char *path, void **pictures) {
             CHECK(write(descriptor, &work, sizeof work) == sizeof work && work.failed);
         }
     }
+    VideoWorker *worker = openVideoWorker(bytes, (size_t)length);
+    CHECK(worker);
+    memset(bytes, 0, (size_t)length); // the worker must own its copy before Open returns
+    VideoWorkerState state = { 0 };
+    uint32_t until = x51Milliseconds() + 10000;
+    do { state = pollVideoWorker(worker); if (!state.ready && !state.error) x51Sleep(1); }
+    while (!state.ready && !state.error && (int32_t)(until - x51Milliseconds()) > 0);
+    CHECK(state.ready == 1 && state.paused && !state.error && state.width == 64 && state.height == 64);
+    pauseVideoWorker(worker, 0);
+    do { state = pollVideoWorker(worker); if (!state.texture && !state.error) x51Sleep(1); }
+    while (!state.texture && !state.error && (int32_t)(until - x51Milliseconds()) > 0);
+    CHECK(state.texture && state.ready == 3 && !state.error);
+    pauseVideoWorker(worker, 1);
+    x51Sleep(100);
+    VideoWorkerState held = pollVideoWorker(worker);
+    CHECK(held.paused && held.texture == state.texture && held.position == state.position);
+    // Composite directly from the leased GPU texture into a video share. Pixel inspection is
+    // only a test oracle: the worker and presentation command have no CPU frame readback.
+    uint32_t aim;
+    uint8_t *pixels = x51CreateShare(64 * 64 * 4, X51ShareVideo, &aim);
+    CHECK(pixels);
+    FacetCanvasCommand canvas = { .command = FacetShowCanvas, .wordCount = sizeof canvas / 4,
+        .name = state.texture, .isWeakened = 1, .shownWidth = 64, .shownHeight = 64,
+        .clip = { 0, 0, 64, 64 }, .width = 64, .height = 64, .rowPixels = 64,
+        .groundColor = 0xFF000000, .isAim = 1 };
+    memcpy(worker->memory, &canvas, sizeof canvas);
+    FacetWork work = { worker->share, sizeof canvas, sizeof canvas, 0, aim, 0, 0 };
+    CHECK(write(worker->descriptor, &work, sizeof work) == sizeof work && !work.failed);
+    FacetTexelsCommand texels = { FacetTakeTexels, sizeof texels / 4, state.texture, 0, 0, 0, 64, 128 };
+    memcpy(worker->memory, &texels, sizeof texels);
+    work = (FacetWork){ worker->share, 128 + 64 * 64 * 4, sizeof texels, 0, 0, 0, 0 };
+    CHECK(write(worker->descriptor, &work, sizeof work) == sizeof work && !work.failed);
+    for (unsigned pixel = 0; pixel < 64 * 64; pixel++) {
+        const uint8_t *reference = worker->memory + 128 + ((63 - pixel / 64) * 64 + pixel % 64) * 4;
+        CHECK(pixels[pixel * 4] == 255 && pixels[pixel * 4 + 1] == reference[0] &&
+            pixels[pixel * 4 + 2] == reference[1] && pixels[pixel * 4 + 3] == reference[2]);
+    }
+    x51UnmapShare(pixels);
+    releaseVideoFrame(worker);
+    x51Sleep(100);
+    held = pollVideoWorker(worker);
+    CHECK(held.paused && !held.texture && held.position == state.position);
+    pauseVideoWorker(worker, 0);
+    until = x51Milliseconds() + 10000;
+    do {
+        state = pollVideoWorker(worker);
+        CHECK(!state.error);
+        if (state.texture) releaseVideoFrame(worker);
+        if (!state.ended) x51Sleep(1);
+    } while (!state.ended && (int32_t)(until - x51Milliseconds()) > 0);
+    CHECK(state.ended && state.paused && state.position == state.duration);
+    closeVideoWorker(worker);
+    worker = openVideoWorker(bytes, (size_t)length); // malformed input fails asynchronously
+    CHECK(worker);
+    until = x51Milliseconds() + 10000;
+    do { state = pollVideoWorker(worker); if (!state.error) x51Sleep(1); }
+    while (!state.error && (int32_t)(until - x51Milliseconds()) > 0);
+    CHECK(state.error == 4 && !state.ready);
+    closeVideoWorker(worker);
+    worker = openVideoWorker(bytes, (size_t)length);
+    CHECK(worker);
+    closeVideoWorker(worker); // cancel before the worker has opened its context
     free(bytes);
+    puts("guest worker: owned bytes, leased GPU presentation, pause, resume, end, cancellation OK");
     puts("guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK");
 }
 int main(int count, char **arguments) {
