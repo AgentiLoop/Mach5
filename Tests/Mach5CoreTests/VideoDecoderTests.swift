@@ -414,11 +414,12 @@ final class VideoDecoderTests: XCTestCase {
         let disk = folder.appendingPathComponent("X51.img")
         _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
         let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
-            "--seconds", "60", "--type", "cd /Home; ./video h264; echo h264 $?; ./video hevc; echo hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; shutdown\\n", "--processors", "1"])
+            "--seconds", "60", "--type", "cd /Home; ./video h264 h264.mp4; echo h264 $?; ./video hevc hevc.mp4; echo hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; shutdown\\n", "--processors", "1"])
         XCTAssertFalse(output.contains("panic") || output.contains("video failed") || output.contains("mp4 failed"), output)
         for name in ["h264", "hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
         XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 5, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
+        XCTAssertEqual(output.components(separatedBy: "guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK").count, 3, output)
     }
     #endif
 
