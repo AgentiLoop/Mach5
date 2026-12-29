@@ -1,4 +1,5 @@
 import ImageIO
+import Pads
 import XCTest
 import Arcade
 import Archive
@@ -749,6 +750,74 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(try contents("/Home/Arcade/Changed/one", computer), "[fIrst]")
         XCTAssertFalse(games.contains("LaneCatch.bin"), games)
         XCTAssertTrue(games.contains("LaneDodge.bin"), games)
+    }
+
+    /// A pad chooses a game in the list and plays it; a spinner turns the paddle of a cartridge.
+    func testGamesArePlayedWithControllers() throws {
+        let home = folder.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("VCS"), withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        // Meter: the color of the whole picture is how many lines the paddle's capacitor took to fill, and black while its button is held.
+        let program: [UInt8] = [
+            0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0xA9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xA9, 0x00, 0x85, 0x00,       // three lines of VSYNC
+            0xA9, 0x82, 0x85, 0x01, 0xA2, 0x25, 0x85, 0x02, 0xCA, 0xD0, 0xFB,                 // it is emptied while nothing is shown
+            0xA5, 0x80, 0x2C, 0x80, 0x02, 0x30, 0x02, 0xA9, 0x00, 0x85, 0x09, 0xA9, 0x00, 0x85, 0x01, 0xA0, 0x00, 0xA2, 0xC0,
+            0x85, 0x02, 0xA5, 0x08, 0x30, 0x01, 0xC8, 0xCA, 0xD0, 0xF6, 0x84, 0x80, 0xA9, 0x02, 0x85, 0x01, 0xA2, 0x1E, 0x85, 0x02, 0xCA, 0xD0, 0xFB, 0x4C, 0x05, 0xF0
+        ]
+        try Data(program + [UInt8](repeating: 0xEA, count: 4092 - program.count) + [0x00, 0xF0, 0x00, 0xF0]).write(to: home.appendingPathComponent("VCS/Meter.bin"))
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        let computer = try startedComputer(build: folder), pad = try XCTUnwrap(computer.input.addController(X51ControllerPad, name: "Pad"))
+        func hold(_ buttons: X51ControllerButton..., leaning: Int32 = 0) throws {
+            computer.input.changeController(pad) { $0.buttons = buttons.reduce(0) { $0 | 1 << $1.rawValue }; $0.axes.0 = leaning }
+            try computer.run(Mach5Computer.coreFrequency / 2)
+        }
+        func color(_ title: String) throws -> [UInt8] {
+            let shown = try window(title, computer), start = ((shown.y + 32 + (shown.height - 32) / 2) * 1280 + shown.x + shown.width / 2) * 4
+            return Array(picture(computer)[start..<start + 4])
+        }
+        let green: [UInt8] = [255, 0, 255, 0], blue: [UInt8] = [255, 0, 0, 255], red: [UInt8] = [255, 255, 0, 0]
+        try click(Self.dockSlots[8], computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        for key in [0x16, 0x4F, 0x0F] as [UInt32] { try press(key, computer) }       // to Lamp in the list
+        try hold(X51ButtonSouth); try hold()
+        XCTAssertEqual(try title(inFront: computer), "Lamp", "the pad did not start it")
+        XCTAssertEqual(try color("Lamp"), blue)
+        try hold(X51ButtonRight)
+        XCTAssertEqual(try color("Lamp"), green, "the cross to the right")
+        try hold(leaning: 30000)
+        XCTAssertEqual(try color("Lamp"), green, "the stick to the right")
+        try hold(leaning: 6000)
+        XCTAssertEqual(try color("Lamp"), blue, "a stick nearly at rest")
+        try hold(X51ButtonDown)
+        XCTAssertEqual(try color("Lamp"), red)
+        try hold()
+        // Not while another window has the focus.
+        _ = try output(of: "/Apps/Clock & true", computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        if try title(inFront: computer) != "Lamp" { try hold(X51ButtonRight); XCTAssertEqual(try color("Lamp"), blue, "it played behind another window"); try hold(); try click(Self.dockSlots[8], computer); try computer.run(Mach5Computer.coreFrequency) }
+        XCTAssertEqual(try title(inFront: computer), "Lamp")
+        try hold(X51ButtonSelect, X51ButtonStart); try hold()
+        XCTAssertEqual(try title(inFront: computer), "Arcade", "Select and Start did not lead back to the list")
+
+        let spinner = try XCTUnwrap(computer.input.addController(X51ControllerPointer, name: "Spinner"))
+        _ = try output(of: "touch /Home/.desktop/VCS; chmod 666 /Home/.desktop/VCS; attr /Home/.desktop/VCS Paddles yes", computer)
+        _ = try output(of: "/Apps/VCS /Home/VCS/Meter.bin & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        XCTAssertEqual(try title(inFront: computer), "Meter")
+        let middle = try color("Meter")
+        XCTAssertNotEqual(middle, [255, 0, 0, 0], "there is no paddle")
+        func turn(_ way: Int32) throws { computer.input.changeController(spinner) { $0.turned.0 &+= way }; try computer.run(Mach5Computer.coreFrequency) }
+        try turn(120)
+        let turned = try color("Meter")
+        XCTAssertNotEqual(turned, middle, "the spinner turned nothing")
+        try turn(-120)
+        XCTAssertEqual(try color("Meter"), middle, "and back again")
+        computer.input.changeController(spinner) { $0.buttons = 1 }
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try color("Meter"), [255, 0, 0, 0], "its button")
     }
 
     func testAGameIsPlayedInItsWindow() throws {

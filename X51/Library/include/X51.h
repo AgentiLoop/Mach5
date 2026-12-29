@@ -24,6 +24,10 @@ int x51ListVersions(const char *path, struct X51FileVersion *versions, int capac
 int x51VolumeInformation(struct X51VolumeInformation *information);
 int x51VerifyVolume(struct X51VolumeVerification *verification);
 int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity);
+// Game controllers as they are now; how many places there are, of which those with a kind have one, or an error. It never waits.
+int x51ReadControllers(struct X51Controller *controllers, int capacity);
+// The four buttons from X51ButtonUp on, of one with a stick, too: where its first stick leans, that far from the middle.
+uint32_t x51ControllerDirections(const struct X51Controller *controller);
 int x51SystemInformation(struct X51SystemInformation *information);
 void x51ReadClock(struct X51Clock *clock);
 int x51ReadUptime(struct X51Clock *clock);       // much faster, but wallSeconds is 0

@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 #include "X51Errors.h"
+#include "X51Controllers.h"
 
 // A pixel in memory is the bytes alpha, red, green, blue on every processor, and numbers in the
 // system's own files are big-endian. This turns such a word into the processor's, and back.
@@ -276,7 +277,7 @@ struct X51InputEvent {
 #define X51_MODIFIER_CAPS_LOCK  16
 
 // Device numbers of the nodes in /dev.
-enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9, X51DeviceFacet = 10, X51DeviceMessages = 11 };
+enum X51Device { X51DeviceNull = 1, X51DeviceZero = 2, X51DeviceConsole = 3, X51DeviceTerminal = 4, X51DeviceInput = 5, X51DeviceRandom = 6, X51DeviceWeb = 7, X51DeviceSound = 8, X51DeviceClipboard = 9, X51DeviceFacet = 10, X51DeviceMessages = 11, X51DeviceControllers = 12 };
 #define X51_FIRST_DRIVER_DEVICE 1000    // from here on those of loaded drivers, other ones at every start
 
 // Drivers that are loaded into the kernel (Driver.h, the command driver).

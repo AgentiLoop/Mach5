@@ -109,6 +109,7 @@ static void lookAtHubPort(UsbDevice *hub, uint32_t port) {
 
 #define CLASS_KEYBOARDS_AND_MICE 3u
 #define CLASS_HUB 9u
+#define CLASS_MAKERS_OWN 0xFFu
 #define DESCRIPTION_INTERFACE 4u
 #define DESCRIPTION_ENDPOINT 5u
 #define DESCRIPTION_REPORTS 0x21u
@@ -125,10 +126,12 @@ static uint32_t intervalOf(const UsbDevice *device, uint32_t stated) {
 static uint32_t openInterfaces(UsbDevice *device, const uint8_t *text, uint32_t length) {
     uint32_t count = 0;
     UsbReader *waiting = NULL;      // for its endpoint
+    int writer = 0;                 // and another one, to be written to
     for (uint32_t position = 0; position + 2 <= length && text[position] >= 2 && position + text[position] <= length; position += text[position]) {
         const uint8_t *part = text + position;
         if (part[1] == DESCRIPTION_INTERFACE && part[0] >= 9) {
             waiting = NULL;
+            writer = 0;
             if (count == USB_READER_LIMIT || part[3] != 0) continue;        // other settings of the same interface
             UsbReader *reader = &device->readers[count];
             if (reader->state) kernelRelease(reader->state, reader->stateSize);     // of an interface without an endpoint
@@ -143,9 +146,12 @@ static uint32_t openInterfaces(UsbDevice *device, const uint8_t *text, uint32_t 
             if (part[5] == CLASS_HUB) status = openHub(device, reader);
             if (part[5] == CLASS_KEYBOARDS_AND_MICE) {
                 status = openKeyboard(reader, part[6], part[7]);
+                if (status < 0 && reportsLength) status = openPad(reader, part[5], part[6], part[7], reportsLength);
                 if (status < 0 && reportsLength) status = openMouse(reader, part[6], part[7], reportsLength);
             }
+            if (part[5] == CLASS_MAKERS_OWN) status = openPad(reader, part[5], part[6], part[7], 0);
             if (status == 0) waiting = reader;
+            writer = status == 0 && reader->isWriter && !device->writeEndpoint;
         } else if (part[1] == DESCRIPTION_ENDPOINT && part[0] >= 7 && waiting && part[2] & 0x80 && (part[3] & 3) == 3) {
             waiting->endpoint = (part[2] & 15u) * 2 + 1;
             waiting->packetSize = (part[4] | (uint32_t)part[5] << 8) & 0x7FF;
@@ -153,6 +159,12 @@ static uint32_t openInterfaces(UsbDevice *device, const uint8_t *text, uint32_t 
             waiting->interval = intervalOf(device, part[6]);
             waiting = NULL;
             count++;
+        } else if (part[1] == DESCRIPTION_ENDPOINT && part[0] >= 7 && writer && !(part[2] & 0x80) && (part[3] & 3) == 3) {
+            device->writeEndpoint = (part[2] & 15u) * 2;
+            device->writePacketSize = (part[4] | (uint32_t)part[5] << 8) & 0x7FF;
+            if (device->writePacketSize > USB_REPORT_LIMIT) device->writePacketSize = USB_REPORT_LIMIT;
+            device->writeInterval = intervalOf(device, part[6]);
+            writer = 0;
         }
     }
     return count;

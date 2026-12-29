@@ -839,6 +839,7 @@ static void pressKey(Window *shown, uint32_t usage, uint32_t modifiers) {
     }
     redrawWindow(shown);
 }
+static void useControllers(void) { takeControllerKeys(window, 0x2A); }
 static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     if (kind == WindowPointerLeft) { hovered = -1; pointerX = -1; redrawWindow(shown); return; }
     if (kind == WindowPointerMoved) {
@@ -948,7 +949,7 @@ int main(int count, char **arguments) {
         startupDelay[index] = 0.1 + (rand() % 101) / 1000.0;
         startupHeight[index] = 25 + rand() % 51;
     }
-    watchDisplay(displayChanged); repeatEvery(1000, tick);
+    watchDisplay(displayChanged); repeatEvery(1000, tick); repeatEvery(33, useControllers);
     runApplication();
     return 0;
 }

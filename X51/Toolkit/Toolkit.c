@@ -491,6 +491,29 @@ static int hasWindowsOfItsOwn(void) {
     return 0;
 }
 
+void takeControllerKeys(Window *window, uint32_t back) {
+    static struct { uint32_t number, held, again, seen; } before[X51_CONTROLLER_LIMIT];
+    const struct { uint32_t button, usage; } keys[] = { { X51ButtonUp, 0x52 }, { X51ButtonDown, 0x51 }, { X51ButtonLeft, 0x50 }, { X51ButtonRight, 0x4F }, { X51ButtonSouth, 0x28 }, { X51ButtonStart, 0x28 }, { X51ButtonEast, back } };
+    struct X51Controller controllers[X51_CONTROLLER_LIMIT];
+    int count = x51ReadControllers(controllers, X51_CONTROLLER_LIMIT);
+    uint32_t now = x51Milliseconds(), pressed = 0;
+    for (int place = 0; place < count; place++) {
+        const struct X51Controller *one = &controllers[place];
+        uint32_t held = one->buttons | x51ControllerDirections(one), arrows = held & 15u << X51ButtonUp;
+        if (!one->kind || one->kind == X51ControllerPointer) { before[place].number = 0; continue; }
+        // What was held when it came, or when nobody asked, is not pressed now.
+        int isKnown = before[place].number == one->number && now - before[place].seen < 500;
+        if (isKnown) pressed |= held & ~before[place].held;
+        if (!isKnown || held != before[place].held) before[place].again = now + 400;
+        else if (arrows && (int32_t)(now - before[place].again) >= 0) { pressed |= arrows; before[place].again = now + 90; }
+        before[place].number = one->number;
+        before[place].held = held;
+        before[place].seen = now;
+    }
+    if (!window->isFocused || !window->keyPressed) return;
+    for (size_t index = 0; index < sizeof keys / sizeof keys[0]; index++) if (pressed >> keys[index].button & 1) { window->keyPressed(window, keys[index].usage, 0); return; }      // one at a time: the window may be gone after it
+}
+
 void runApplication(void) {
     while (hasWindowsOfItsOwn()) {
         int timeout = runTimers();

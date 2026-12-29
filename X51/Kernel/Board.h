@@ -92,4 +92,7 @@ struct X51InputEvent;
 void addInputEvent(uint32_t kind, uint32_t code, uint32_t value);
 void inputWasAdded(void);
 
+struct X51Controller;
+void readBoardControllers(struct X51Controller *controllers);  // X51_CONTROLLER_LIMIT of them, as they are now; what is not there stays as it is given
+
 #endif

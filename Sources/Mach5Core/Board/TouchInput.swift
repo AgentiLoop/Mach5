@@ -1,6 +1,8 @@
 import Foundation
+import Pads
 
-/// Touch: the keyboard and pointer, as one queue of events the guest takes in order.
+/// Touch: the keyboard and pointer, as one queue of events the guest takes in order; and game controllers, which it looks at
+/// when it wants to know how they are.
 public final class TouchInput: RegisterDevice {
     enum EventKind: UInt32 { case keyDown = 1, keyUp = 2, pointerMoved = 3, buttonDown = 4, buttonUp = 5, scrolled = 6 }
     private struct Event { var kind: EventKind; var code: UInt32; var value: UInt32 }
@@ -10,6 +12,25 @@ public final class TouchInput: RegisterDevice {
     private var events: [Event] = []
     private var interruptEnabled = false
     private var pointerX: UInt32 = 0, pointerY: UInt32 = 0, buttons: UInt32 = 0
+
+    private var controllers = [X51Controller](repeating: X51Controller(), count: Int(X51_CONTROLLER_LIMIT)), chosen: [UInt32] = []
+    private var controllerNumber: UInt32 = 0
+
+    /// A place for a game controller that was plugged in; nil if there is none left.
+    public func addController(_ kind: X51ControllerKind, name: String, maker: UInt32 = 0, model: UInt32 = 0) -> Int? {
+        lock.withLock {
+            guard let place = controllers.firstIndex(where: { $0.kind == 0 }) else { return nil }
+            controllerNumber += 1
+            var made = X51Controller()
+            made.kind = kind.rawValue; made.number = controllerNumber; made.maker = maker; made.model = model
+            withUnsafeMutableBytes(of: &made.name) { $0.copyBytes(from: Array(name.utf8.prefix($0.count - 1))) }
+            controllers[place] = made
+            return place
+        }
+    }
+    public func removeController(_ place: Int) { lock.withLock { controllers[place] = X51Controller() } }
+    /// What it is doing: its buttons, axes and turns.
+    public func changeController(_ place: Int, _ change: (inout X51Controller) -> Void) { lock.withLock { if controllers[place].kind != 0 { change(&controllers[place]) } } }
 
     var raisesInterrupt: Bool { interruptEnabled && lock.withLock { !events.isEmpty } }
 
@@ -58,6 +79,8 @@ public final class TouchInput: RegisterDevice {
             case 0x14: return pointerX
             case 0x18: return pointerY
             case 0x1C: return buttons
+            case 0x100: return controllers.indices.reduce(0) { controllers[$1].kind != 0 ? $0 | 1 << UInt32($1) : $0 }
+            case 0x180..<0x200: let word = Int(offset - 0x180) / 4; return word < chosen.count ? chosen[word] : 0
             default: return 0
             }
         }
@@ -67,6 +90,7 @@ public final class TouchInput: RegisterDevice {
         switch offset {
         case 0x0C: lock.withLock { if !events.isEmpty { events.removeFirst() } }
         case 0x10: interruptEnabled = value & 1 != 0
+        case 0x104: lock.withLock { chosen = value < X51_CONTROLLER_LIMIT ? withUnsafeBytes(of: controllers[Int(value)]) { Array($0.bindMemory(to: UInt32.self)) } : [] }
         default: break
         }
     }

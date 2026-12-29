@@ -58,6 +58,7 @@ static int isNewScene;
 // The board runs in a thread of its own, which is on time whatever the window waits for. These are for both threads.
 static pthread_t boardThread;
 static _Atomic int isPaused, isLeaving, wantsReset, soundVolume;
+static _Atomic int hasKeys;         // whether the window in use has the focus: only then controllers are for it
 static _Atomic uint32_t pictureCount, heldActions, touchedAt[ActionCount];
 static pthread_mutex_t pictureLock;
 static pthread_cond_t pictureCame;
@@ -386,8 +387,30 @@ static void handOver(void) {
     pthread_mutex_unlock(&pictureLock);
 }
 
+// Two players' game controllers, the first that is plugged in for the first. A lever's buttons are in their own order, a pad's go by
+// where the thumb is. Trackballs and spinners do nothing: no board here has one.
+static uint32_t actionsOfControllers(void) {
+    static const struct { uint8_t pad, lever; int action; } buttons[] = { { X51ButtonSouth, X51ButtonWest, ActionButton1 }, { X51ButtonEast, X51ButtonSouth, ActionButton2 }, { X51ButtonWest, X51ButtonEast, ActionButton3 } };
+    struct X51Controller controllers[X51_CONTROLLER_LIMIT];
+    int count = x51ReadControllers(controllers, X51_CONTROLLER_LIMIT), player = 0;
+    uint32_t held = 0;
+    for (int place = 0; place < count && player < 2; place++) {
+        const struct X51Controller *one = &controllers[place];
+        if (!one->kind || one->kind == X51ControllerPointer) continue;
+        uint32_t ways = x51ControllerDirections(one) >> X51ButtonUp;
+        int second = player ? ActionSecondUp - ActionUp : 0;
+        held |= ways << (ActionUp + second);         // up, down, left and right in both
+        for (int index = 0; index < 3; index++) if (one->buttons >> (one->kind == X51ControllerStick ? buttons[index].lever : buttons[index].pad) & 1) held |= 1u << (buttons[index].action + second);
+        if (one->buttons >> X51ButtonSelect & 1) held |= 1u << (player ? ActionCoin2 : ActionCoin1);
+        if (one->buttons >> X51ButtonStart & 1) held |= 1u << (player ? ActionStart2 : ActionStart1);
+        player++;
+    }
+    return held;
+}
+
 static void *runBoard(void *nothing) {
     int64_t dueTime = now(), length = 1000000000 / board->kind->picturesPerThousandSeconds;     // of the next picture, in microseconds
+    uint32_t controlledBefore = 0;
     x51KeepTime(1);
     while (!isLeaving) {
         if (__c11_atomic_exchange(&wantsReset, 0, __ATOMIC_SEQ_CST)) { board->kind->reset(board); dueTime = now(); }
@@ -395,8 +418,11 @@ static void *runBoard(void *nothing) {
         int64_t time = now();
         if (time < dueTime) { x51Sleep((uint32_t)((dueTime - time) / 1000) + 1); time = now(); }
         if (time - dueTime > MOST_PICTURES_AT_ONCE * length) dueTime = time;
+        uint32_t controlled = hasKeys ? actionsOfControllers() : 0;
+        for (int action = 1; action < ActionCount; action++) if ((controlled & ~controlledBefore) >> action & 1) touchedAt[action] = pictureCount;
+        controlledBefore = controlled;
         for (; dueTime <= time && !isPaused && !isLeaving; dueTime += length) {
-            uint32_t held = heldActions;
+            uint32_t held = heldActions | controlled;
             for (int action = 1; action < ActionCount; action++) if (pictureCount - touchedAt[action] < SHORTEST_HOLD) held |= 1u << action;
             setPorts(board, game, leverAlone(leverAlone(held, ActionUp), ActionSecondUp));
             board->kind->runPicture(board);
@@ -798,6 +824,22 @@ static void changeFocus(Window *shown) { heldActions = 0; }     // who let go af
 
 static void switchStart(MenuItem *item);
 
+// In the list they are like keys. In a game the guide button pauses, and Select with Start goes back to the list.
+static void watchControllers(void) {
+    static uint32_t before;
+    struct X51Controller controllers[X51_CONTROLLER_LIMIT];
+    hasKeys = window->isFocused;
+    if (!board) { before = ~0u; takeControllerKeys(window, KeyEscape); return; }
+    int count = x51ReadControllers(controllers, X51_CONTROLLER_LIMIT);
+    uint32_t held = 0;
+    for (int place = 0; place < count; place++) if (controllers[place].kind && controllers[place].kind != X51ControllerPointer) held |= controllers[place].buttons;
+    uint32_t pressed = held & ~before, both = 1u << X51ButtonSelect | 1u << X51ButtonStart;
+    before = held;
+    if (!hasKeys) return;
+    if (pressed >> X51ButtonGuide & 1) pauseGame(pauseItem);
+    if ((held & both) == both && pressed & both) leaveGame();
+}
+
 // Turned off on the full screen, it leaves that too.
 static void switchWholeScreen(void) {
     int isInUse = window != home;
@@ -1144,6 +1186,7 @@ int main(int count, char **arguments) {
     if (wanted) openWanted(wanted, configureOnly);
     launcherPort = x51PublishPort("Arcade");
     if (launcherPort >= 0) watchDescriptor(launcherPort, hearLauncher);
+    repeatEvery(16, watchControllers);
     runApplication();
     return 0;
 }

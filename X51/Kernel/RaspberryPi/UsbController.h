@@ -28,6 +28,7 @@ struct UsbDevice {
     uint32_t hubPort;               // of that, or the controller's
     SharedDevice *shared;
     UsbReader readers[USB_READER_LIMIT];
+    uint32_t writeEndpoint, writePacketSize, writeInterval, nextWrite;      // writeEndpoint 0: it is not written to but by its control endpoint
     volatile uint32_t controlResult;    // 0: still under way
     int isGone;                     // it did not answer; it is given up
     // For a hub:
@@ -36,7 +37,7 @@ struct UsbDevice {
     uint8_t failures[HUB_PORT_LIMIT + 1];
     // UsbXhci.c's:
     uint32_t route, rootPort;
-    Ring control, readerRings[USB_READER_LIMIT];
+    Ring control, readerRings[USB_READER_LIMIT], writeRing;
 };
 
 // What only somebody who looks for a fault wants to know: on the Pi 5, which nothing here can be instead of.

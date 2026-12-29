@@ -19,6 +19,8 @@ let package = Package(
         // The X51 file system, compiled for this Mac: the image tool and the tests run the
         // same source the kernel does.
         .target(name: "Strata", path: "X51/Strata", cSettings: [.unsafeFlags(["-O2"])]),
+        // What game controllers say over USB, for the Raspberry Pi's kernel too.
+        .target(name: "Pads", path: "X51/Controllers", cSettings: [.unsafeFlags(["-O2"])]),
         // What runs the scripts of web pages in X51 (MIT).
         .target(name: "QuickJS", path: "X51/Web/QuickJS", exclude: ["LICENSE"], cSettings: [.define("NDEBUG"), .unsafeFlags(["-O2", "-w", "-fwrapv"])]),
         // What reads their sounds (BSD).
@@ -29,15 +31,15 @@ let package = Package(
         .target(name: "Archive", path: "X51/Archive", publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
         // X51's arcade boards, for the tests; X51/Apps/Arcade.c is the window around them.
         .target(name: "Arcade", dependencies: ["Archive"], path: "X51/Arcade", exclude: ["Games"], publicHeadersPath: ".", cSettings: [.unsafeFlags(["-O2"])]),
-        .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Strata"], swiftSettings: releaseSpeedFlags),
+        .target(name: "Mach5Core", dependencies: ["Mach5Raster", "Pads", "Strata"], swiftSettings: releaseSpeedFlags),
         // Web pages for the Porthole: WebKit views in the Mach5's window, or hidden ones.
         .target(name: "Mach5Web", dependencies: ["Mach5Core"], exclude: ["LICENSE-GuestBrowserHost"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // What is at the other end of the Ethernet cable: a gateway to the Mac's network.
         .target(name: "Mach5Network", dependencies: ["Mach5Core"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Measure", dependencies: ["Mach5Core", "Mach5Network", "Mach5Raster"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Network", "Mach5Web"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "Mach5", dependencies: ["Mach5Core", "Mach5Network", "Mach5Web", "Pads"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The web engine's shaders, for FacetTests.
         .target(name: "ShaderBridge", dependencies: ["WebEngine"], path: "Tests/ShaderBridge", cSettings: [.headerSearchPath("../../X51/Web")]),
-        .testTarget(name: "Mach5CoreTests", dependencies: ["Arcade", "Archive", "ShaderBridge", "Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
+        .testTarget(name: "Mach5CoreTests", dependencies: ["Arcade", "Archive", "ShaderBridge", "Mach5Core", "Mach5Network", "Mach5Raster", "Mach5Web", "Pads", "Strata", "WebEngine"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

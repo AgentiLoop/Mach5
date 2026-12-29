@@ -35,7 +35,8 @@ typedef struct { int number, x, y; } Finger;
 typedef struct {
     Field x, y, wheel, buttons;
     int hasReportNumbers;
-    uint32_t pressed;
+    uint32_t pressed, controllerPlace;
+    int isNamed;
     // Of a trackpad that tells its fingers:
     int hasFingers, isContinued;        // the next packet is the rest of a long report
     Finger fingers[FINGER_LIMIT];
@@ -234,14 +235,25 @@ static void takeMovement(UsbReader *reader, const uint8_t *report, uint32_t byte
             if (changed >> button & 1) addInputEvent(pressed >> button & 1 ? X51InputButtonDown : X51InputButtonUp, button | heldModifiers() << 8, place);
         }
     }
-    if (hasField(mouse, &mouse->wheel, report, byteCount)) {
-        int32_t notches = fieldValue(&mouse->wheel, report);        // away from the user is up
-        if (notches) addInputEvent(X51InputScrolled, 0, (uint32_t)(-notches * LINES_PER_NOTCH));
+    int32_t notches = hasField(mouse, &mouse->wheel, report, byteCount) ? fieldValue(&mouse->wheel, report) : 0;       // away from the user is up
+    if (mouse->x.isRelative && mouse->y.isRelative && !mouse->hasFingers) { // for a game it is a trackball, or a spinner that only knows one way
+        movePointerController(&mouse->controllerPlace, hasField(mouse, &mouse->x, report, byteCount) ? fieldValue(&mouse->x, report) : 0, hasField(mouse, &mouse->y, report, byteCount) ? fieldValue(&mouse->y, report) : 0, notches, mouse->pressed);
     }
+    if (notches) {
+        addInputEvent(X51InputScrolled, 0, (uint32_t)(-notches * LINES_PER_NOTCH));
+    }
+}
+
+static void tendMouse(UsbReader *reader) {
+    Mouse *mouse = reader->state;
+    if (!mouse->controllerPlace || mouse->isNamed) return;
+    mouse->isNamed = 1;
+    nameController(reader, mouse->controllerPlace);
 }
 
 static void leaveMouse(UsbReader *reader) {
     Mouse *mouse = reader->state;
+    leaveController(mouse->controllerPlace);
     for (uint32_t button = 0; button < BUTTON_LIMIT; button++) {
         if (mouse->pressed >> button & 1) addInputEvent(X51InputButtonUp, button | heldModifiers() << 8, (uint32_t)pointerX << 16 | (uint32_t)pointerY);
     }
@@ -280,6 +292,7 @@ int openMouse(UsbReader *reader, uint32_t subclass, uint32_t protocol, uint32_t 
         reader->state = mouse;
         reader->stateSize = sizeof *mouse;
         reader->take = takeMovement;
+        reader->tend = tendMouse;
         reader->leave = leaveMouse;
     }
 finished:

@@ -100,6 +100,8 @@ static void audioCycle(VCS *machine) {
     }
 }
 
+#define PADDLE_CYCLES 98        // for each of 255 steps: all of them take about 330 lines
+
 static void cycle(VCS *machine) {
     machine->cycles++;
     audioCycle(machine);
@@ -139,7 +141,10 @@ uint8_t vcsRead(VCS *machine, uint16_t address) {
     } else if (!(address & 0x80)) {
         unsigned reg = address & 15;
         if (reg < 8) value = (value & 63) | machine->collisions[reg];
-        else if (reg < 12) value &= 127; // no paddles connected
+        else if (reg < 12) { // a paddle lets a capacitor fill, the slower the further it is turned; a program counts the lines until it is full
+            value &= 127;
+            if (machine->hasPaddles && !(machine->tia[1] & 128) && machine->cycles - machine->chargedSince >= (uint64_t)machine->paddles[reg - 8] * PADDLE_CYCLES) value |= 128;
+        }
         else if (reg < 14) value = (value & 127) | (machine->latchedTriggers[reg - 12] & 128);
     } else if (!(address & 0x200)) value = machine->ram[address & 127];
     else if (!(address & 4)) {
@@ -166,6 +171,7 @@ void vcsWrite(VCS *machine, uint16_t address, uint8_t value) {
     if (!(address & 0x80)) {
         unsigned reg = address & 63;
         if (reg == 0 && (value & 2) && !(machine->tia[0] & 2)) { machine->frames++; machine->line = 0; }
+        if (reg == 1 && machine->tia[1] & 128 && !(value & 128)) machine->chargedSince = machine->cycles;
         if (reg == 2) machine->waitsForSync = machine->horizontal != 0;
         if (reg == 3) machine->horizontal = 0;
         if (reg >= 0x10 && reg <= 0x14) machine->position[reg - 0x10] = machine->horizontal < 68 ? 3 : wrapped((int)machine->horizontal - 68 + (reg < 0x12 ? 5 : 4));
@@ -391,6 +397,7 @@ void vcsReset(VCS *machine) {
     machine->timerInterval = machine->timerRemaining = 1024;
     machine->portA = machine->portB = machine->directionA = machine->directionB = machine->bus = 0;
     machine->joystick = machine->switches = 255;
+    machine->chargedSince = 0;
     memset(machine->triggers, 128, sizeof machine->triggers);
     memset(machine->latchedTriggers, 128, sizeof machine->latchedTriggers);
     memset(machine->ram, 0, sizeof machine->ram);

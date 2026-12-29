@@ -151,6 +151,7 @@ void initializeFiles(void) {
                 (unsigned)information.freeBlockCount, (unsigned)information.blockCount, (unsigned)(uptimeMilliseconds() - started));
     chooseSystem();
     writeKeptPanic();
+    addDeviceNode("controllers", X51DeviceControllers, 0444);       // a volume made before there were any lacks it
     currentProcess->workingDirectory = volumeRoot;
     holdNode(volumeRoot);
     startKernelProcess("volume saver", commitRegularly);
@@ -617,6 +618,7 @@ static int readDevice(OpenFile *file, UserAddress address, uint32_t byteCount) {
     case X51DeviceNull: return 0;
     case X51DeviceZero: memset((void *)address, 0, byteCount); return (int)byteCount;
     case X51DeviceInput: return readInputEvents(address, byteCount, file->flags & X51_OPEN_NONBLOCKING);
+    case X51DeviceControllers: return readControllers(address, byteCount);
     case X51DeviceMessages: return readMessages((uint8_t *)address, byteCount, &file->offset);
     case X51DeviceRandom: return readRandomBytes((uint8_t *)address, byteCount);
     case X51DeviceWeb: return readWebView(file->webView, address, byteCount, file->flags & X51_OPEN_NONBLOCKING);

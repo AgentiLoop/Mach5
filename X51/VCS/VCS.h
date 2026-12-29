@@ -19,6 +19,9 @@ typedef struct {
     uint8_t timer, timerFlag, portA, directionA, portB, directionB;
     unsigned timerInterval, timerRemaining;
     uint8_t joystick, switches, triggers[2], latchedTriggers[2];
+    int hasPaddles;
+    uint8_t paddles[4];                 // how far each is turned: 0 is all the way to the right
+    uint64_t chargedSince;
     int position[5];
     uint8_t delayedPlayers[2], delayedBall;
     uint8_t picture[VCSWidth * VCSHeight]; // TIA color codes, not host byte order

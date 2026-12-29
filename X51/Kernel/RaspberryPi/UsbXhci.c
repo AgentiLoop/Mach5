@@ -75,6 +75,8 @@ struct SharedDevice {
     Item controlItems[RING_LENGTH];
     uint8_t controlData[USB_CONTROL_BYTES];
     struct { Item items[READER_RING_LENGTH]; uint8_t reports[QUEUED_REPORTS][USB_REPORT_LIMIT]; } readers[USB_READER_LIMIT];
+    Item writeItems[READER_RING_LENGTH];
+    uint8_t writes[QUEUED_REPORTS][USB_REPORT_LIMIT];
 };
 _Static_assert(sizeof(SharedDevice) <= 2 * PAGE_SIZE, "two pages");
 
@@ -211,7 +213,7 @@ static void describeDevice(UsbDevice *device, uint32_t lastContext) {
     }
 }
 
-enum { EndpointControl = 4, EndpointReports = 7 };
+enum { EndpointWrites = 3, EndpointControl = 4, EndpointReports = 7 };
 
 static void describeEndpoint(Controller *controller, uint32_t endpoint, uint32_t kind, uint32_t packetSize, uint32_t interval, const Ring *ring) {
     uint32_t *context = inputContext(controller, endpoint);
@@ -301,6 +303,12 @@ int startUsbReaders(UsbDevice *device, uint32_t count) {
         added |= 1u << reader->endpoint;
         if (reader->endpoint > last) last = reader->endpoint;
     }
+    if (device->writeEndpoint) {
+        startRing(&device->writeRing, device->shared->writeItems, READER_RING_LENGTH);
+        describeEndpoint(controller, device->writeEndpoint, EndpointWrites, device->writePacketSize, device->writeInterval, &device->writeRing);
+        added |= 1u << device->writeEndpoint;
+        if (device->writeEndpoint > last) last = device->writeEndpoint;
+    }
     describeDevice(device, last);
     ((uint32_t *)controller->input)[1] = added;
     int status = runCommand(controller, controllerAddress(controller->input), ITEM_KIND(ItemConfigureEndpoints) | device->slot << 24);
@@ -309,6 +317,15 @@ int startUsbReaders(UsbDevice *device, uint32_t count) {
         ringDoorbell(controller, device->slot, device->readers[number].endpoint);
     }
     return status;
+}
+
+int tellUsbDevice(UsbDevice *device, const void *data, uint32_t byteCount) {
+    if (device->isGone || !device->writeEndpoint || byteCount > device->writePacketSize) return -X51ErrorDevice;
+    uint8_t *memory = device->shared->writes[device->nextWrite++ % QUEUED_REPORTS];      // few are sent, so the oldest is gone by then
+    memcpy(memory, data, byteCount);
+    addItem(&device->writeRing, controllerAddress(memory), byteCount, ITEM_KIND(ItemNormal));
+    ringDoorbell(device->controller, device->slot, device->writeEndpoint);
+    return 0;
 }
 
 void closeUsbDevice(UsbDevice *device) {

@@ -24,7 +24,7 @@ static uint32_t palette[256];
 static unsigned dueRemainder;
 static uint32_t bigEndian(uint32_t value) { return __builtin_bswap32(value); }
 '''
-declarations = source[source.index("enum { OriginalFrames"):source.index("\nstatic uint64_t now")]
+declarations = source[source.index("enum { OriginalFrames"):source.index("static const char *launcherPath")]
 declarations = "\n".join(line for line in declarations.splitlines() if "MenuItem" not in line)
 tests = r'''
 int main(int count, char **arguments) {

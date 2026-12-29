@@ -112,6 +112,9 @@ void watchDescriptor(int descriptor, void (*ready)(int descriptor));
 // Calls `action` every so many milliseconds.
 void repeatEvery(uint32_t milliseconds, void (*action)(void));
 void stopRepeating(void (*action)(void));
+// For lists and menus, often: what game controllers press comes to the window as keys. Up, down, left and right are the arrows, and
+// again when held; the lowest button and Start are Return, the one to the right of it is `back`, such as Escape. Not while a game is played.
+void takeControllerKeys(Window *window, uint32_t back);
 // Until the last window that is not auxiliary has closed.
 void runApplication(void);
 

@@ -27,8 +27,8 @@ BOARD_FOLDER := Mach5
 else
 KERNEL_BUILD := $(BUILD)/$(BOARD)/Kernel
 KERNEL_LINK := --defsym=IMAGE_START=0x200000
-BOARD_FLAGS := -DRASPBERRY_PI=$(if $(filter UsbBench,$(BOARD)),0,$(patsubst RaspberryPi%,%,$(BOARD:%Radio=%))) $(if $(filter %Radio,$(BOARD)),-DHAS_RADIO) -I$(RASTER)/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
-BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o
+BOARD_FLAGS := -DRASPBERRY_PI=$(if $(filter UsbBench,$(BOARD)),0,$(patsubst RaspberryPi%,%,$(BOARD:%Radio=%))) $(if $(filter %Radio,$(BOARD)),-DHAS_RADIO) -I$(RASTER)/include -IControllers/include -DMESSAGE_FONT='"$(BUILD)/Fonts/Meridian"'
+BOARD_OBJECTS := $(KERNEL_BUILD)/Mach5Raster.o $(KERNEL_BUILD)/Pads.o
 BOARD_FOLDER := RaspberryPi
 endif
 WARNINGS := -Wall -Wextra -Wno-unused-parameter
@@ -37,7 +37,7 @@ KERNEL_FLAGS := $(COMMON) -IKernel -IKernel/$(PROCESSOR) -IKernel/$(BOARD_FOLDER
 PROGRAM_FLAGS := $(COMMON) -IToolkit -ISpace/include -ILibrary/$(PROCESSOR) -fno-builtin -fno-strict-aliasing
 LINK := $(LLVM)/ld.lld -m $(LINK_FORMAT) --gc-sections -z max-page-size=4096 -z noseparate-code
 
-HEADERS := $(wildcard Shared/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Archive/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
+HEADERS := $(wildcard Shared/*.h Controllers/include/*.h Strata/include/*.h Kernel/*.h Kernel/$(PROCESSOR)/*.h Kernel/$(BOARD_FOLDER)/*.h Library/$(PROCESSOR)/*.h Library/*.h Library/include/*.h Library/include/sys/*.h Archive/*.h Toolkit/*.h Space/*.h Space/include/*.h Space/include/GLES3/*.h Space/include/GL/*.h)
 KERNEL_SOURCES := $(wildcard Kernel/*.c Kernel/$(PROCESSOR)/*.[cS] Kernel/$(BOARD_FOLDER)/*.[cS] Kernel/$(BOARD_FOLDER)/$(PROCESSOR)/*.[cS])
 KERNEL_OBJECTS := $(patsubst Kernel/%,$(KERNEL_BUILD)/%.o,$(basename $(KERNEL_SOURCES))) $(KERNEL_BUILD)/Strata.o $(KERNEL_BUILD)/Versions.o $(BOARD_OBJECTS)
 LIBRARY_OBJECTS := $(BUILD)/Library/$(PROCESSOR)/Start.o $(patsubst Library/%.c,$(BUILD)/Library/%.o,$(wildcard Library/*.c)) $(patsubst Archive/%.c,$(BUILD)/Archive/%.o,$(wildcard Archive/*.c))
@@ -146,6 +146,9 @@ $(KERNEL_BUILD)/%.o: Kernel/%.c $(HEADERS)
 	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 $(KERNEL_BUILD)/$(BOARD_FOLDER)/Font.o: $(BUILD)/Fonts/Meridian
 # Prism's drawing, for a kernel that has to do it itself. The only part with floating point.
+$(KERNEL_BUILD)/Pads.o: Controllers/Pads.c $(HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(KERNEL_FLAGS) -c $< -o $@
 $(KERNEL_BUILD)/Mach5Raster.o: $(RASTER)/Mach5Raster.c $(RASTER)/include/Mach5Raster.h
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) -O3 -fno-math-errno -fno-strict-aliasing -I$(RASTER)/include -c $< -o $@
@@ -261,7 +264,7 @@ $(BUILD)/Programs/cc: $(patsubst Compiler/%.c,$(BUILD)/CompilerObjects/%.o,$(COM
 	$(LINK) -T Library/Program.ld -o $@ $(filter %.o,$^)
 $(BUILD)/Compiler/Headers: $(wildcard Compiler/include/*.h) $(HEADERS)
 	@rm -rf $@ && mkdir -p $@
-	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ $@/
+	cp -R Compiler/include/ Library/include/ Shared/X51System.h Shared/X51Controllers.h Shared/Driver.h Shared/DriverKernel.h Shared/Gpu.h Strata/include/X51Errors.h Archive/*.h Toolkit/*.h Space/include/ $@/
 # Drivers that are loaded when X51 starts, made by its own compiler.
 $(BUILD)/Drivers/%.driver: Drivers/%.c $(BUILD)/cc $(BUILD)/Compiler/Headers
 	@mkdir -p $(@D)

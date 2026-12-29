@@ -124,6 +124,15 @@ int readInputEvents(UserAddress address, uint32_t byteCount, int isNonblocking) 
     return (int)(copied * sizeof(struct X51InputEvent));
 }
 
+int readControllers(UserAddress address, uint32_t byteCount) {
+    struct X51Controller controllers[X51_CONTROLLER_LIMIT];
+    memset(controllers, 0, sizeof controllers);
+    readBoardControllers(controllers);
+    if (byteCount > sizeof controllers) byteCount = sizeof controllers;
+    int status = copyToUser(address, controllers, byteCount);
+    return status < 0 ? status : (int)byteCount;
+}
+
 // MARK: - Start
 
 void startProcessorTimer(void) {

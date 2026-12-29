@@ -122,6 +122,24 @@ static void handleTouchInterrupt(void) {
     inputWasAdded();
 }
 
+void readBoardControllers(struct X51Controller *controllers) {
+    static struct { uint32_t number; char name[sizeof controllers->name]; } known[X51_CONTROLLER_LIMIT];       // names do not change
+    uint32_t present = readBoardRegister(TOUCH_BASE, TOUCH_CONTROLLERS);
+    for (uint32_t place = 0; place < X51_CONTROLLER_LIMIT; place++) {
+        struct X51Controller *one = &controllers[place];
+        uint32_t *words = (uint32_t *)one, plain = __builtin_offsetof(struct X51Controller, name) / 4;
+        if (!(present >> place & 1)) continue;
+        writeBoardRegister(TOUCH_BASE, TOUCH_CONTROLLER, place);
+        for (uint32_t word = 0; word < plain; word++) words[word] = readBoardRegister(TOUCH_BASE, TOUCH_CONTROLLER_WORDS + word * 4);
+        if (known[place].number != one->number) {
+            for (uint32_t letter = 0; letter < sizeof one->name; letter++) known[place].name[letter] = (char)(readBoardRegister(TOUCH_BASE, TOUCH_CONTROLLER_WORDS + plain * 4 + (letter & ~3u)) >> letter % 4 * 8);
+            known[place].name[sizeof one->name - 1] = 0;
+            known[place].number = one->number;
+        }
+        memcpy(one->name, known[place].name, sizeof one->name);
+    }
+}
+
 // MARK: - Display: Prism
 
 // The sizes a display has do not change while the computer runs, and which one it shows only here: the board is asked once.

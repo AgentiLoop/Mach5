@@ -174,6 +174,8 @@ int startUsbReaders(UsbDevice *device, uint32_t count) {
     return 0;
 }
 
+int tellUsbDevice(UsbDevice *device, const void *data, uint32_t byteCount) { (void)device; (void)data; (void)byteCount; return -X51ErrorNotSupported; }    // it is only QEMU's
+
 void closeUsbDevice(UsbDevice *device) {
     for (uint32_t channel = 1; channel < CHANNEL_COUNT; channel++) {
         if (!channels[channel].reader || channels[channel].reader->device != device) continue;

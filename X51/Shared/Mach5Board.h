@@ -106,6 +106,9 @@
 #define TOUCH_EVENT_VALUE           0x08
 #define TOUCH_NEXT_EVENT            0x0C    // writing drops the first event
 #define TOUCH_INTERRUPT_ENABLE      0x10
+#define TOUCH_CONTROLLERS           0x100   // which places have a game controller: a bit for each
+#define TOUCH_CONTROLLER            0x104   // writing chooses one of them, and keeps it as it is now for reading at the next
+#define TOUCH_CONTROLLER_WORDS      0x180   // struct X51Controller (X51Controllers.h), word by word; of its name the first letter is in the lowest bits
 
 #define PORTHOLE_BASE       0xF0006000u
 #define PORTHOLE_PRESENT            0x00

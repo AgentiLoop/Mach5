@@ -431,6 +431,7 @@ func showComputer(rom: URL, disk: URL, system: URL? = nil, processorCount: Int =
     computer.causeway.cable = Gateway()
     MacClipboard.attach(to: computer.satchel)
     computer.antenna.radio = MacRadio.find()
+    GameControllers.current = GameControllers(computer.input)
     computer.console.onTransmit = { byte in FileHandle.standardOutput.write(Data([byte])) }
 
     let menuBar = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()

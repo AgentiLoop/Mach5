@@ -17,6 +17,9 @@
 #define LAUNCHER_TOP 224
 #define PICTURE_TOP 276
 #define HINTS_HEIGHT 100
+#define PADDLE_STEP 0.35             // of 255, for what a spinner or a trackball says at once
+#define PADDLE_KEY_STEP 2.5          // for each look at a key that is held
+#define PADDLE_REST 2500             // of 32767: a stick let go leaves the paddle where it is
 
 typedef struct {
     char path[X51_LONGEST_PATH], title[116];
@@ -321,15 +324,86 @@ static void dropped(Window *shown, int x, int y, const char *payload) {
     if (!hasPicture(section)) { showNotice("VCS", "Choose the folder with cartridges that this picture is for, and drop it again."); return; }
     takeFolderPicture("VCS", cartridges[section].path, path, showPicture);
 }
-static void releaseControls(Window *shown) {
-    machine.joystick = machine.switches = 255; machine.triggers[0] = 128;
+// What the keyboard holds, which goes with what the game controllers do. Bits as in `joystick`, whose lower half is the second player's.
+static uint8_t heldKeys, keyFires, keySwitches;
+static MenuItem *paddleItem;
+static double paddlePlaces[2] = { 127, 127 };
+static uint32_t paddleOwners[2];     // the numbers of the controllers that turn them: whichever is used first gets the first
+
+static void releaseControls(Window *shown) { heldKeys = keyFires = keySwitches = 0; }
+
+// The first controller is the first player's. With paddles, whatever turns, rolls or leans to a side turns one, and any button of it fires.
+static int paddleOf(uint32_t number, int isUsed) {
+    for (int side = 0; side < 2; side++) if (paddleOwners[side] == number) return side;
+    for (int side = 0; side < 2 && isUsed; side++) if (!paddleOwners[side]) { paddleOwners[side] = number; return side; }
+    return -1;
+}
+static void useControllers(void) {
+    static struct { uint32_t number, held; int32_t turned; } before[X51_CONTROLLER_LIMIT];
+    struct X51Controller controllers[X51_CONTROLLER_LIMIT];
+    int count = x51ReadControllers(controllers, X51_CONTROLLER_LIMIT), player = 0, hasPaddles = paddleItem->isChecked;
+    uint8_t held = heldKeys, fires = keyFires, switches = keySwitches, paddleFires = keyFires;
+    int isMine = window->isFocused, isOwned[2] = { 0, 0 };
+    for (int place = 0; place < count; place++) {
+        const struct X51Controller *one = &controllers[place];
+        if (!one->kind) { before[place].number = 0; continue; }
+        int32_t way = one->turned[0] ? one->turned[0] : one->turned[2];
+        int isNew = before[place].number != one->number, isPointer = one->kind == X51ControllerPointer;
+        uint32_t pressed = isNew ? 0 : one->buttons & ~before[place].held;
+        int32_t turned = isNew ? 0 : (int32_t)((uint32_t)way - (uint32_t)before[place].turned);
+        before[place].number = one->number; before[place].held = one->buttons; before[place].turned = way;
+        for (int side = 0; side < 2; side++) isOwned[side] |= paddleOwners[side] == one->number;
+        if (!isMine) continue;
+        const uint32_t both = 1u << X51ButtonSelect | 1u << X51ButtonStart;
+        if (!isPointer && pressed >> X51ButtonGuide & 1) pauseGame(NULL);
+        if (!isPointer && (one->buttons & both) == both && pressed & both) { showGames(NULL); return; }
+        if (hasPaddles) {
+            int leans = one->axes[X51AxisLeftX] > PADDLE_REST || one->axes[X51AxisLeftX] < -PADDLE_REST;
+            uint32_t buttons = isPointer ? one->buttons : one->buttons & ((1u << X51ButtonSelect) - 1);
+            int side = paddleOf(one->number, turned || leans || buttons);
+            if (side < 0) continue;
+            isOwned[side] = 1;
+            if (turned) paddlePlaces[side] -= turned * PADDLE_STEP;
+            else if (leans) paddlePlaces[side] = 127.5 - one->axes[X51AxisLeftX] * 127.5 / 32767;
+            if (buttons) paddleFires |= (uint8_t)(1 << side);
+        } else if (!isPointer && player < 2) {
+            uint32_t ways = x51ControllerDirections(one) >> X51ButtonUp;        // up, down, left and right in both
+            held |= (uint8_t)(ways << (player ? 0 : 4));
+            if (one->buttons & ((1u << X51ButtonSelect) - 1)) fires |= (uint8_t)(1 << player);
+            player++;
+        }
+        if (!isPointer) switches |= (one->buttons >> X51ButtonStart & 1) | (one->buttons >> X51ButtonSelect & 1) << 1;
+    }
+    for (int side = 0; side < 2 && count >= 0; side++) if (!isOwned[side]) paddleOwners[side] = 0;     // it was unplugged
+    machine.hasPaddles = hasPaddles;
+    if (hasPaddles) {
+        if (heldKeys & 64) paddlePlaces[0] += PADDLE_KEY_STEP;
+        if (heldKeys & 128) paddlePlaces[0] -= PADDLE_KEY_STEP;
+        for (int side = 0; side < 2; side++) {
+            if (paddlePlaces[side] < 0) paddlePlaces[side] = 0;
+            if (paddlePlaces[side] > 255) paddlePlaces[side] = 255;
+            machine.paddles[side] = (uint8_t)paddlePlaces[side];
+        }
+        held = (uint8_t)((paddleFires & 1) << 7 | (paddleFires >> 1 & 1) << 6);       // their buttons are where a joystick has right and left
+        fires = 0;
+    }
+    machine.joystick = (uint8_t)~held;
+    machine.switches = (uint8_t)~switches;
+    for (int side = 0; side < 2; side++) machine.triggers[side] = fires >> side & 1 ? 0 : 128;
+}
+static void switchPaddles(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    paddlePlaces[0] = paddlePlaces[1] = 127;
+    paddleOwners[0] = paddleOwners[1] = 0;
+    saveSetting("VCS", "Paddles", item->isChecked ? "yes" : "no");
+    redrawMenu(item->menu);
 }
 static void key(uint32_t usage, int pressed) {
     unsigned direction = usage == 0x52 ? 16 : usage == 0x51 ? 32 : usage == 0x50 ? 64 : usage == 0x4F ? 128 : 0;
-    if (pressed) machine.joystick &= ~direction; else machine.joystick |= direction;
-    if (usage == 0x2C) machine.triggers[0] = pressed ? 0 : 128;
+    if (pressed) heldKeys |= (uint8_t)direction; else heldKeys &= (uint8_t)~direction;
+    if (usage == 0x2C) keyFires = pressed != 0;
     unsigned console = usage == 0x1E ? 1 : usage == 0x1F ? 2 : 0;
-    if (pressed) machine.switches &= ~console; else machine.switches |= console;
+    if (pressed) keySwitches |= (uint8_t)console; else keySwitches &= (uint8_t)~console;
 }
 static void toggleFolder(int row) { cartridges[row].isOpen = !cartridges[row].isOpen; chooseRow(row); }
 static void keyPressed(Window *shown, uint32_t usage, uint32_t modifiers) {
@@ -386,6 +460,8 @@ static void changeSize(Window *shown) {
 }
 
 static void advance(void) {
+    if (!isLoaded) { takeControllerKeys(window, 0x29); return; }
+    useControllers();
     if (!isLoaded || isPaused || machine.stopped) return;
     uint64_t time = now();
     if (time < dueTime) return;
@@ -691,6 +767,8 @@ int main(int count, char **arguments) {
     char setting[16];
     startItem->isChecked = loadSetting("VCS", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
     if (configuredScreen >= 0) startItem->isChecked = configuredScreen;
+    paddleItem = addMenuItem(game, "Paddles", 0, switchPaddles);
+    paddleItem->isChecked = loadSetting("VCS", "Paddles", setting, sizeof setting) > 0 && setting[0] == 'y';
     Menu *video = addSubmenu(menu, "Video");
     videoItems[OriginalFrames] = addMenuItem(video, "Original frames", 0, switchVideo);
     videoItems[BlendedFrames] = addMenuItem(video, "Blend two frames", 0, switchVideo);
