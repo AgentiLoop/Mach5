@@ -29,7 +29,7 @@ $build/plain Tests/Jit/each.js | grep -v "^left:" > Tests/Jit/each.expected     
 cmp <($build/plain Tests/Jit/each.js) <($build/jit Tests/Jit/each.js) && echo "every instruction with every kind of value: the same"
 cmp <($build/plain Tests/Jit/clock.js) <($build/jit Tests/Jit/clock.js) && echo "functions with none below them: the same"
 cmp <($build/plain Tests/Jit/accessors.js) <($build/jit Tests/Jit/accessors.js) && echo "getters, setters, conditions, arrays that grow, split and join: the same"
-for script in each accessors clock; do cmp <($build/plain Tests/Jit/$script.js | grep -v "^left:") <($build/reusing Tests/Jit/$script.js | grep -v "^left:"); done && echo "with objects used again: the same"
+for script in each accessors clock frames; do cmp <($build/plain Tests/Jit/$script.js | grep -v "^left:") <($build/reusing Tests/Jit/$script.js | grep -v "^left:"); done && echo "with objects used again: the same"
 cmp <(MEGABYTES=48 $build/plain Tests/Jit/limit.js) <(MEGABYTES=48 $build/reusing Tests/Jit/limit.js) && echo "with little memory: the same"
 number=${1:-2000} first=$((RANDOM * 100000)) failed=0 pids=()
 for worker in 0 1 2 3 4 5; do

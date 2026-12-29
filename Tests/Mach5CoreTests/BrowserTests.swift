@@ -452,8 +452,58 @@ final class BrowserTests: DesktopTestCase {
         var pictureSize = NSSize(width: 1280, height: 800)
         var keysBack = 0
         func show(_ pane: PagePane) { addSubview(pane) }
+        override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
         override var acceptsFirstResponder: Bool { true }
         override func keyDown(with event: NSEvent) { keysBack += 1 }
+    }
+
+    func testLinksThroughTheMacWindow() throws {
+        _ = NSApplication.shared
+        let (server, address) = try startServer()
+        defer { server.cancel() }
+        let computer = try startedComputer()
+        final class MouseGlass: NSView, PageGlass {
+            var pictureSize = NSSize(width: 1280, height: 800)
+            let input: TouchInput
+            init(_ input: TouchInput) { self.input = input; super.init(frame: NSRect(x: 0, y: 0, width: 960, height: 600)) }
+            required init?(coder: NSCoder) { fatalError() }
+            func show(_ pane: PagePane) { addSubview(pane) }
+            override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+            override var acceptsFirstResponder: Bool { !subviews.compactMap { $0 as? PagePane }.contains { $0.hasKeys } }
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+            private func position(_ event: NSEvent) {
+                let point = convert(event.locationInWindow, from: nil)
+                input.movePointer(x: Int(point.x / bounds.width * pictureSize.width), y: Int((1 - point.y / bounds.height) * pictureSize.height))
+            }
+            override func mouseDown(with event: NSEvent) { position(event); input.button(0, down: true) }
+            override func mouseUp(with event: NSEvent) { position(event); input.button(0, down: false) }
+            override func mouseDragged(with event: NSEvent) { position(event) }
+        }
+        let glass = MouseGlass(computer.input)
+        let window = NSWindow(contentRect: glass.frame.offsetBy(dx: -30_000, dy: -30_000), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = glass
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        WebPages.attach(to: computer.porthole, glass: glass, remembersVisits: false)
+        try startBrowser(address, computer)
+        try wait("no local page", computer) { try self.browser(computer).title == "Start" }
+        let pane = try XCTUnwrap(glass.subviews.first as? PagePane)
+        try wait("page not visible", computer) { pane.web.alphaValue == 1 && !pane.inSight.isEmpty }
+        for movement in [0, 1, 3] {
+            let shown = try browser(computer)
+            let point = NSPoint(x: Double(shown.x + 60) * 0.75, y: 600 - Double(shown.y + toolbar + 285) * 0.75)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                let location = NSPoint(x: point.x + (type == .leftMouseDown ? 0 : Double(movement)), y: point.y)
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+                window.sendEvent(event)
+            }
+            try wait("link ignored with \(movement) points of movement", computer) { try self.browser(computer).title == "Other page" }
+            try press(0x2F, command: true, computer)
+            try wait("no way back", computer) { try self.browser(computer).title == "Start" }
+        }
+        try press(0x1A, command: true, computer)
+        try wait("page still open", computer) { MainActor.assumeIsolated { WebPages.openCount } == 0 }
     }
 
     func testWhatIsLeftOfARectangle() {
@@ -662,6 +712,12 @@ final class BrowserTests: DesktopTestCase {
         wheel.location = CGPoint(x: middle.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - middle.y)
         pane.scroll(try XCTUnwrap(NSEvent(cgEvent: wheel)))
         try wait("nothing scrolled", computer) { try self.windows(computer).contains { $0.title.hasPrefix("Scrolled") && $0.title != "Scrolled 0" } }
+        let scrolled = try XCTUnwrap(Int(try browser(computer).title.split(separator: " ").last ?? ""))
+        try use((shown.x + 60, shown.y + toolbar + 285 - scrolled), computer)
+        try waitFor("Other page")
+        try press(0x2F, command: true, computer)
+        try wait("the link has no way back", computer) { try self.browser(computer).title != "Other page" }
+
 
         // While the window is moved X51 shows the page; then it is where the window went.
         computer.input.movePointer(x: shown.handle.x, y: shown.handle.y)

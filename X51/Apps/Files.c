@@ -284,6 +284,7 @@ static int wrapUnderIcon(const char *name, char shown[NAME_SIZE], int starts[LIN
 static int tileHeight(const char *name) {
     char shown[NAME_SIZE];
     int starts[LINE_LIMIT + 1], count = wrapUnderIcon(name, shown, starts);
+    if (systemSettings.iconNameWidth == 3) return tileWidth;
     return TILE_HEIGHT + (count > 2 ? (count - 2) * LINE_SPACING : 0);
 }
 
@@ -392,7 +393,10 @@ static void setLinked(Entry *a, Entry *b, int linked) {
     saveCuts(later);
 }
 
-static Place basketCorner(void) { return (Place){ areaWidth() - 16, areaHeight(TILE_HEIGHT) - 16, TILE_HEIGHT }; }
+static Place basketCorner(void) {
+    int height = systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT;
+    return (Place){ areaWidth() - 16, areaHeight(height) - 16, height };
+}
 
 static void savePlace(const Entry *entry) {
     char text[32], path[PATH_SIZE];
@@ -1507,7 +1511,7 @@ static Place carriedPlace(const View *view, const Entry *entry, int number, Plac
     int height = tileHeight(labelOf(entry));
     if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
     const int columns = 4 * 96 / tileWidth;
-    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * TILE_HEIGHT - ICON_TOP - ICON_SIZE / 2, height };
+    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - ICON_TOP - ICON_SIZE / 2, height };
 }
 
 // Selects everything that is linked to what is selected, over however many links; whether there was anything.
@@ -2516,7 +2520,7 @@ static void takeDisplay(int width, int height) { resizeWindow(desktop->window, w
 
 static void takeSettings(void) {
     const Font *const fonts[] = { &tinyFont, &fineFont, &middleFont, &smallFont };
-    static const int widths[] = { 96, 144, 192 };
+    const int widths[] = { 96, 144, 192, LABEL_TOP + TILE_LINES * (fonts[systemSettings.iconTextSize + 1]->cellHeight - 1) + 8 };
     const Font *font = fonts[systemSettings.iconTextSize + 1];
     int width = widths[systemSettings.iconNameWidth], isOther = font != nameFont || width != tileWidth;
     nameFont = font;

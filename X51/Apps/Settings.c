@@ -36,7 +36,7 @@ static int windowWidth = 600, columnWidth = 178, columnSpacing = 191;     // thr
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *nameButtons[4], *widthButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
+static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *nameButtons[4], *widthButtons[4], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
 static int shownVolume, isSettingVolume, isSettingOpacity;
 // Which sounds there are: the name of the setting, its label, and what it is now.
 static const struct { const char *name, *label; const int *isOn; } soundKinds[] = {
@@ -499,7 +499,7 @@ static void showSettings(void) {
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
     for (int index = 0; index < 4; index++) edgeButtons[index]->isOn = systemSettings.dockEdge == index;
     for (int index = 0; index < 4; index++) nameButtons[index]->isOn = systemSettings.iconTextSize == nameButtons[index]->tag;
-    for (int index = 0; index < 3; index++) widthButtons[index]->isOn = systemSettings.iconNameWidth == index;
+    for (int index = 0; index < 4; index++) widthButtons[index]->isOn = systemSettings.iconNameWidth == index;
     largeText->isOn = systemSettings.hasLargeText;
     movement->isOn = systemSettings.hasMovement;
     remembering->isOn = systemSettings.remembersDesktop;
@@ -792,7 +792,7 @@ static Button *addControl(int page, enum ButtonKind kind, int x, int y, int widt
 }
 
 int main(void) {
-    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "Use", "Name", "You" }, *const edgeLabels[] = { "Bottom", "Left", "Right", "Top" }, *const nameLabels[] = { "Tiny", "Small", "Medium", "Large" }, *const widthLabels[] = { "Narrow", "Wide", "Widest" };
+    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "Use", "Name", "You" }, *const edgeLabels[] = { "Bottom", "Left", "Right", "Top" }, *const nameLabels[] = { "Tiny", "Small", "Medium", "Large" }, *const widthLabels[] = { "Narrow", "Wide", "Widest", "Tile" };
     char names[APP_LIMIT][32];
     startApplication("Settings");
     DIR *directory = opendir("/Apps");
@@ -827,7 +827,7 @@ int main(void) {
     addTabs(window, tabs, tabOf(PageAbout));
     largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
     for (int index = 0; index < 4; index++) nameButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 338, 92, nameLabels[index], index - 1, chooseNameSize);
-    for (int index = 0; index < 3; index++) widthButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 372, 92, widthLabels[index], index, chooseNameWidth);
+    for (int index = 0; index < 4; index++) widthButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 372, 92, widthLabels[index], index, chooseNameWidth);
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
     for (int index = 0; index < 4; index++) edgeButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * 98, EDGE_TOP, 92, edgeLabels[index], index, chooseEdge);
