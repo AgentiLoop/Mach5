@@ -310,8 +310,60 @@ final class FacetContext {
 
     // MARK: Textures
 
-    private static func metalFormat(_ format: UInt32) -> MTLPixelFormat? {
-        switch FacetFormat(format) {
+    enum VideoMatrix { case bt601, bt709 }
+    private var videoPipeline: MTLComputePipelineState?
+    private static let videoSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void go(texture2d<float, access::read> y [[texture(0)]],
+                   texture2d<float, access::read> uv [[texture(1)]],
+                   texture2d<float, access::write> out [[texture(2)]],
+                   constant float2 &weights [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        if (at.x >= out.get_width() || at.y >= out.get_height()) return;
+        float luma = (y.read(at).r * 255.0 - 16.0) / 219.0;
+        float2 chroma = (uv.read(at / 2).rg * 255.0 - 128.0) / 224.0;
+        float kr = weights.x, kb = weights.y, kg = 1.0 - kr - kb;
+        float red = luma + 2.0 * (1.0 - kr) * chroma.y;
+        float blue = luma + 2.0 * (1.0 - kb) * chroma.x;
+        float green = luma - 2.0 * kb * (1.0 - kb) / kg * chroma.x
+                           - 2.0 * kr * (1.0 - kr) / kg * chroma.y;
+        out.write(float4(saturate(float3(red, green, blue)), 1.0), at);
+    }
+    """
+
+    /// Between command batches, on Facet's queue. SDR video-range NV12 only; the caller resolves the matrix.
+    /// Conversion stays on the GPU; normal Facet commands can then scale and composite the named texture.
+    func importVideo(_ frame: VideoFrameTextures, name: UInt32, matrix: VideoMatrix) -> Bool {
+        let width = frame.luma.width, height = frame.luma.height
+        guard name != 0, gpu == nil, pass == nil, (1...8192).contains(width), (1...8192).contains(height),
+              frame.luma.device.registryID == renderer.device.registryID,
+              frame.chroma.device.registryID == renderer.device.registryID else { return false }
+        if videoPipeline == nil, let function = renderer.function(Self.videoSource) { videoPipeline = renderer.board.pipelines.compute(function) }
+        guard let pipeline = videoPipeline else { return false }
+        let description = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        description.storageMode = .private
+        description.usage = [.shaderRead, .shaderWrite, .renderTarget, .pixelFormatView]
+        guard let texture = renderer.device.makeTexture(descriptor: description), let conversion = renderer.board.makeWork(),
+              let encoder = conversion.compute() else { return false }
+        conversion.keep(frame); conversion.keep(pipeline)
+        conversion.use(frame.luma); conversion.use(frame.chroma); conversion.use(texture)
+        encoder.setComputePipelineState(pipeline)
+        conversion.kernels.setTexture(frame.luma.gpuResourceID, index: 0)
+        conversion.kernels.setTexture(frame.chroma.gpuResourceID, index: 1)
+        conversion.kernels.setTexture(texture.gpuResourceID, index: 2)
+        var weights = matrix == .bt709 ? SIMD2<Float>(0.2126, 0.0722) : SIMD2<Float>(0.299, 0.114)
+        conversion.kernels.setAddress(conversion.bytes(&weights, MemoryLayout.size(ofValue: weights)), index: 0)
+        encoder.dispatchThreads(threadsPerGrid: MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        encoder.endEncoding()
+        renderer.room.wait()
+        let room = renderer.room
+        conversion.commit { _ in room.signal() }
+        clears = clears.filter { $0.key.name != name }
+        textures[name] = Texture(texture: texture, format: FacetBytes.rawValue, shape: 0, slices: 1, samples: 1)
+        return true
+    }
+
+    private static func metalFormat(_ format: UInt32) -> MTLPixelFormat? {        switch FacetFormat(format) {
         case FacetBytes: return .rgba8Unorm
         case FacetCurvedBytes: return .rgba8Unorm_srgb
         case FacetFloats: return .rgba32Float
