@@ -604,12 +604,12 @@ final class ScreenTests: DesktopTestCase {
     private struct DockPlace {
         let edge: Int, size: Int, start: Int, length: Int
         func scaled(_ length: Int) -> Int { (length * size + 28) / 56 }
-        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 11 programs and the power switch
+        init(edge: Int) {       // 0 to 3: bottom, left, right, top; 12 programs and the power switch
             let whole = edge == 1 || edge == 2 ? 800 : 1280, first = 8 + (edge == 1 ? 184 : edge == 3 ? 136 : 0), last = whole - 8 - (edge == 2 ? 124 : 0)
             var size = 57, length = 0
             repeat {
                 size -= 1
-                length = 2 * ((12 * size + 28) / 56) + 12 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
+                length = 2 * ((12 * size + 28) / 56) + 13 * ((72 * size + 28) / 56) + (14 * size + 28) / 56
             } while length > last - first
             self.edge = edge; self.size = size; self.length = length
             start = max(first, min((whole - length) / 2, last - length))
@@ -669,7 +669,7 @@ final class ScreenTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency)
         let settings = try window("Settings", computer)
         try showPage(.windows, of: settings, computer)
-        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: Settings is the eighth
+        try click((settings.x + 190 + 104 + 49, settings.y + 32 + 154), computer)       // by name: Settings is the ninth
         try click(window("Terminal", computer).handle, computer)
         let terminal = try window("Terminal", computer), depth = DockPlace(edge: 3).scaled(84)
         computer.input.movePointer(x: terminal.x + 42, y: terminal.y + 16)              // with Option; without, it is above the dock
@@ -678,7 +678,7 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try window("Terminal", computer).y, 0)
         var shownAt = 0
         func choose(_ edge: Int) throws {
-            try click(DockPlace(edge: shownAt).icon(7), computer)
+            try click(DockPlace(edge: shownAt).icon(8), computer)
             XCTAssertEqual(try title(inFront: computer), "Settings")
             let now = try window("Settings", computer)
             try click((now.x + 190 + edge * 98 + 46, now.y + 32 + 302), computer)

@@ -175,10 +175,10 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try contents("/Home/.Basket/kept", computer), "[old]")
         XCTAssertFalse(try output(of: "ls -a /Home", computer).contains("Wastebasket"))
 
-        /// Light pixels of the basket's name, in its corner, and how many rows have any.
+        /// Light pixels of the basket's name, in its corner beside the dock, and how many rows have any.
         func name() -> (pixels: Int, rows: Int) {
-            let corner = part(picture(computer), x: 1280 - 208, y: 800 - 116 + 60, width: 192, height: 40)
-            let rows = (0..<40).map { row in (0..<192).filter { corner[(row * 192 + $0) * 4 + 1] > 190 }.count }
+            let corner = part(picture(computer), x: 1280 - 208 + 62, y: 800 - 116 + 60, width: 68, height: 40)
+            let rows = (0..<40).map { row in (0..<68).filter { corner[(row * 68 + $0) * 4 + 1] > 190 }.count }
             return (rows.reduce(0, +), rows.filter { $0 > 0 }.count)
         }
         let small = name()
@@ -384,7 +384,7 @@ final class FilesTests: DesktopTestCase {
         try drag(row(1), (1000, 300), computer)
         XCTAssertEqual(try contents("/Home/big", computer), "[12345678]")
         let dropped = try place(of: "big", computer)
-        XCTAssertEqual([dropped.x, dropped.y], [904, 268])
+        XCTAssertEqual([dropped.x, dropped.y], [904, 258])
         // The next window is a list too. Command with 1 makes icons of it.
         try doubleClick(row(0), computer)
         XCTAssertEqual(try windows(computer).map(\.title), ["Box"])
