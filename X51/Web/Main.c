@@ -24,6 +24,7 @@
 
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
+#define SCRIPT_LOADS 2              // of them, that pictures leave to scripts
 #define TRY_LIMIT 2                 // for each, if a server breaks off
 #define PICTURE_LIMIT 4000          // of one page; a game has many hundreds of small ones
 #define PICTURE_BYTES (144u << 20)  // all of them together
@@ -84,7 +85,7 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; int isDone, isNewest; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -567,6 +568,10 @@ static void needPictures(void) {
     }
 }
 
+static Load *startPicture(Image *image) {
+    return startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL });
+}
+
 // Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
 // pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
 static int fetchPictures(void) {
@@ -576,8 +581,23 @@ static int fetchPictures(void) {
     if (left > 0 && !areOwnScriptsDone(scripts)) return left;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request && (left > 0 || !loads[index].file)) return left > 0 ? left : -1;
     needPictures();
-    for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) {
-        if (image->state == ImageWanted && image->isNeeded && !startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL })) return -1;
+    // On a slow line large pictures would keep all else waiting. So some fetchers are left to what scripts ask for, and one
+    // takes the picture that was wanted last, which is what the page is about now.
+    int most = scripts && together > SCRIPT_LOADS + 1 ? together - SCRIPT_LOADS : together, hasNewest = most == together;
+    for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && loads[index].image) { most--; hasNewest |= loads[index].isNewest; }
+    Image *newest = NULL;
+    for (Image *image = document->images; image && count < PICTURE_LIMIT; image = image->next, count++) if (image->state == ImageWanted && image->isNeeded) newest = image;
+    if (newest && !hasNewest && most > 0) {
+        Load *load = startPicture(newest);
+        if (!load) return -1;
+        load->isNewest = 1;
+        most--;
+    }
+    count = 0;
+    for (Image *image = document->images; image && count < PICTURE_LIMIT && most > 0; image = image->next, count++) {
+        if (image->state != ImageWanted || !image->isNeeded) continue;
+        if (!startPicture(image)) return -1;
+        most--;
     }
     return -1;
 }
