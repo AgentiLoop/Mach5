@@ -116,7 +116,7 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x0A, computer)
         try click((826, 268), computer) // Safari, fourth cell
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try title(inFront: computer), "Start")
+        XCTAssertEqual(try title(inFront: computer), "Not found")      // it begins with a page from the net, and there is none
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")
         try press(0x14, command: true, computer)
         try computer.run(Mach5Computer.coreFrequency)
@@ -602,7 +602,7 @@ final class GameChangerTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency)
         try press(0x28, computer) // Safari maps to X51 Browser
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try title(inFront: computer), "Start")
+        XCTAssertEqual(try title(inFront: computer), "Not found")      // it begins with a page from the net, and there is none
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")
         try press(0x14, command: true, computer)
         try computer.run(Mach5Computer.coreFrequency)

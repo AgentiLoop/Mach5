@@ -120,8 +120,9 @@ final class RaspberryPiTests: DesktopTestCase {
         let mach5 = try startedComputer()
         try mach5.run(Mach5Computer.coreFrequency * 2)
         let wanted = picture(mach5)
-        // The Terminal with the pointer in it, the menu, and the dock without the corner of the Monitor above it, which goes on drawing.
-        let places = [(x: 0, y: 0, width: 125, height: 122), (x: 140, y: 40, width: 740, height: 502), (x: 360, y: 700, width: 540, height: 100), (x: 900, y: 733, width: 20, height: 67)]
+        // The Terminal with the pointer in it, the menu, and the dock without the corner of the Monitor above it, which goes on drawing,
+        // and without the time on the Clock's icon, which QEMU's Pi does not know.
+        let places = [(x: 0, y: 0, width: 125, height: 122), (x: 140, y: 40, width: 740, height: 502), (x: 360, y: 700, width: 57, height: 100), (x: 417, y: 742, width: 72, height: 58), (x: 489, y: 700, width: 411, height: 100), (x: 900, y: 733, width: 20, height: 67)]
 
         let process = Process(), monitor = Pipe()
         process.executableURL = URL(fileURLWithPath: Self.qemu)
