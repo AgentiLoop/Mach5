@@ -46,7 +46,7 @@ typedef struct DeskWindow {
     int isShaded;                   // rolled up into its title
     Surface contents, frame;        // the program's picture; the title and the contents as last shown.
                                     // A bare window has no frame: its contents are shown as they are
-    Surface spares[2];              // what the contents were before, for a program that lets its pictures take turns
+    Surface spares[3];              // the last first: what the contents were before, for a program that lets its pictures take turns
     int isDirect;                   // the display shows the contents themselves, wherever nothing is above them
     Rectangle owed;                 // the part of the frame that is out of date: it went from the contents straight to the glass
     Phase phase;
@@ -458,7 +458,7 @@ static void drawTitle(DeskWindow *window) {
 // Brings the frame up to date, for whatever shows more than that part.
 static void releaseContents(DeskWindow *window) {
     releaseSurface(&window->contents);
-    for (int index = 0; index < 2; index++) releaseSurface(&window->spares[index]);
+    for (int index = 0; index < 3; index++) releaseSurface(&window->spares[index]);
 }
 
 static void payOwed(DeskWindow *window) {
@@ -564,20 +564,14 @@ static int takeChange(DeskWindow *window, const struct WindowMessage *message) {
     Rectangle changed = { limited(message->x, 0, WINDOW_LARGEST), limited(message->y, 0, WINDOW_LARGEST), limited(message->width, 0, WINDOW_LARGEST), limited(message->height, 0, WINDOW_LARGEST) };
     int isOther = message->value && message->value != window->contents.share && window->contents.memory;
     if (isOther) {
-        Surface next = window->spares[0], before = window->contents;
+        int which = 0;
+        while (which < 3 && window->spares[which].share != message->value) which++;
+        Surface next = which < 3 ? window->spares[which] : mapSurface(message->value, window->contents.width, window->contents.height, window->contents.scale);
+        if (!next.memory) return -X51ErrorNotFound;
         finishDrawing();
-        if (next.share != message->value) {
-            next = window->spares[1];
-            if (next.share == message->value) window->spares[1] = window->spares[0];
-            else {
-                next = mapSurface(message->value, before.width, before.height, before.scale);
-                if (!next.memory) return -X51ErrorNotFound;
-                releaseSurface(&window->spares[0]);
-                window->spares[0] = window->spares[1];
-                window->spares[1] = (Surface){ 0 };
-            }
-        } else { window->spares[0] = window->spares[1]; window->spares[1] = (Surface){ 0 }; }
-        if (!window->spares[0].memory) window->spares[0] = before; else window->spares[1] = before;
+        if (which == 3) releaseSurface(&window->spares[--which]);       // the oldest
+        memmove(window->spares + 1, window->spares, (size_t)which * sizeof next);
+        window->spares[0] = window->contents;
         window->contents = next;
     }
     if (message->detail && otherGlass.memory && !isBare(window)) {
@@ -1977,7 +1971,18 @@ static void flip(Rectangle drawn, const Direct *direct) {
     staleBefore = drawn;
 }
 
-static void putTogether(void) { // what is stale of the glass
+// Whether the display shows all of it itself, so that nobody sees what of the glass is under it. When that ends all of the window is drawn.
+static int isHiddenByParts(const Direct *direct, int covering, Rectangle one) {
+    for (int index = 0; index < direct->count && covering == direct->index; index++) {
+        Rectangle common = intersection(direct->parts[index], one);
+        if (common.width == one.width && common.height == one.height) return 1;
+    }
+    return isEmpty(one);
+}
+
+static void drawUnlessHidden(const Direct *direct, Rectangle one, int covering) { if (!isHiddenByParts(direct, covering, one)) drawPart(one, covering, 0); }
+
+static void putTogether(const Direct *direct) { // what is stale of the glass
     int covering;
     Rectangle all = stale, inner = findCovered(&covering);
     Rectangle straight = inner;             // the part of it that comes from the contents, or else all of it
@@ -1999,11 +2004,11 @@ static void putTogether(void) { // what is stale of the glass
         drawPart((Rectangle){ all.x, inner.y, inner.x - all.x, inner.height }, -1, 0);
         drawPart((Rectangle){ innerRight, inner.y, right - innerRight, inner.height }, -1, 0);
         int straightRight = straight.x + straight.width, straightBottom = straight.y + straight.height;
-        drawPart((Rectangle){ inner.x, inner.y, inner.width, straight.y - inner.y }, covering, 0);
-        drawPart((Rectangle){ inner.x, straightBottom, inner.width, innerBottom - straightBottom }, covering, 0);
-        drawPart((Rectangle){ inner.x, straight.y, straight.x - inner.x, straight.height }, covering, 0);
-        drawPart((Rectangle){ straightRight, straight.y, innerRight - straightRight, straight.height }, covering, 0);
-        if (glassIsStretched || !bringCovered(straight, covering, isOwed)) drawPart(straight, covering, isOwed);
+        drawUnlessHidden(direct, (Rectangle){ inner.x, inner.y, inner.width, straight.y - inner.y }, covering);
+        drawUnlessHidden(direct, (Rectangle){ inner.x, straightBottom, inner.width, innerBottom - straightBottom }, covering);
+        drawUnlessHidden(direct, (Rectangle){ inner.x, straight.y, straight.x - inner.x, straight.height }, covering);
+        drawUnlessHidden(direct, (Rectangle){ straightRight, straight.y, innerRight - straightRight, straight.height }, covering);
+        if (!isHiddenByParts(direct, covering, straight) && (glassIsStretched || !bringCovered(straight, covering, isOwed))) drawPart(straight, covering, isOwed);
     }
     stale = all;
     setClip(stale);
@@ -2037,7 +2042,7 @@ static void showStale(void) {
         x51ControlDisplay(X51DisplayAwaitFlip, 0);
         stale = unionOf(stale, staleBefore);
     }
-    if (!isEmpty(stale)) putTogether();
+    if (!isEmpty(stale)) putTogether(&direct);
     if (direct.count) drawCovers(&direct);
     int status = finishDrawing();
     if (status < 0) stopWith("drawing", status);

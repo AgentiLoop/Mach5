@@ -78,35 +78,38 @@ static void typeInField(uint32_t usage, uint32_t modifiers) {
 static Rectangle arrived;               // the part of the page that is new in the window
 static int hasPicture;                  // the page has been seen; until then it is black
 
-// A page that a GPU draws all of, as a game, gets the window's picture in turns with two others, and the display shows them itself:
-// nothing is copied then. The older one is the first, which is not on the screen any more.
-static Surface spares[2];
+// A page that a GPU draws all of, as a game, gets the window's picture in turns with three others, and the display shows them itself:
+// nothing is copied then. One is on the screen, one will be next, one is on its way there, and the oldest, the first here, is drawn.
+#define SPARES 3
+static Surface spares[SPARES];
 static int swapPause;                   // pictures until it is tried again
 static int isPictureReady;              // but the one before has to be shown first
 static unsigned barNumber = 1;          // of what is in the toolbar now,
-static struct { uint32_t share; unsigned number; } bars[3];     // and which one a surface has
+static struct { uint32_t share; unsigned number; } bars[SPARES + 1];     // and which one a surface has
 
 static int canUse(const Surface *spare) { return spare->memory && spare->width == window->width && spare->height == window->height && spare->scale == window->surface.scale; }
 static void stopSwapping(int pause) {
-    for (int index = 0; index < 2; index++) releaseSurface(&spares[index]);
+    for (int index = 0; index < SPARES; index++) releaseSurface(&spares[index]);
     window->isDirect = 0;
     swapPause = pause;
 }
 static void startSwapping(void) {
-    for (int index = 0; index < 2; index++) spares[index] = createSurfaceAt(window->width, window->height, 4, window->surface.scale);
-    if (!spares[0].memory || !spares[1].memory) stopSwapping(600);
+    for (int index = 0; index < SPARES; index++) {
+        spares[index] = createSurfaceAt(window->width, window->height, 4, window->surface.scale);
+        if (!spares[index].memory) { stopSwapping(600); return; }
+    }
 }
 static unsigned *barOf(uint32_t share) {
     static int oldest;
-    for (int index = 0; index < 3; index++) if (bars[index].share == share) return &bars[index].number;
-    oldest = (oldest + 1) % 3;
+    for (int index = 0; index <= SPARES; index++) if (bars[index].share == share) return &bars[index].number;
+    oldest = (oldest + 1) % (SPARES + 1);
     bars[oldest].share = share;
     bars[oldest].number = 0;
     return &bars[oldest].number;
 }
 
 static void takePicture(int isWhole) {
-    if (spares[0].memory && (!canUse(&spares[0]) || !canUse(&spares[1]))) stopSwapping(0);
+    if (spares[0].memory && !canUse(&spares[0])) stopSwapping(0);
     const Surface *surface = spares[0].memory && !isWhole ? &spares[0] : &window->surface;
     int scale = surface->scale;
     tellPage((struct X51WebMessage){ .kind = X51WebTakePicture, .value = (uint32_t)(isWhole || surface != &window->surface), .width = window->width * scale, .height = (window->height - TOOLBAR_HEIGHT) * scale,
@@ -120,8 +123,8 @@ static int adoptPicture(const struct X51WebMessage *message) {
         if (!spares[0].memory || message->share != spares[0].share || !canUse(&spares[0])) return 0;
         Surface before = window->surface;
         window->surface = spares[0];
-        spares[0] = spares[1];
-        spares[1] = before;
+        memmove(spares, spares + 1, (SPARES - 1) * sizeof spares[0]);
+        spares[SPARES - 1] = before;
     }
     window->isDirect = isOther && isFull;
     if (spares[0].memory && !isFull) stopSwapping(60);
@@ -356,7 +359,7 @@ static void hearPage(const struct X51WebMessage *message) {
         redrawMenu(back->menu);
         break;
     case X51WebPictureReady:
-        if (spares[0].memory && (window->awaitsShown || window->isStale)) isPictureReady = 1; else if (window->isOpen) takePicture(0);
+        if (spares[0].memory && window->awaitsShown && window->isStale) isPictureReady = 1; else if (window->isOpen) takePicture(0);
         break;
     case X51WebPictureTaken:
         if (message->width && adoptPicture(message)) {

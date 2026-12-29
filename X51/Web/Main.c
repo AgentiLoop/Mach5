@@ -1105,14 +1105,14 @@ static void takePicture(const struct X51WebMessage *message) {
     static char *memory;
     int isWhole = isStale || message->value, isWanted = isWhole || hasMoved || patches.count;
     isAnnounced = 0;
-    static struct { uint32_t share; char *memory; } known[3];       // a window has one until its size changes, or three that take turns
+    static struct { uint32_t share; char *memory; } known[4];       // a window has one until its size changes, or four that take turns
     static int oldest;
     if (!memory || share != message->share) {
         int which = 0;
-        while (which < 3 && (!known[which].memory || known[which].share != message->share)) which++;
-        if (which == 3) {
+        while (which < 4 && (!known[which].memory || known[which].share != message->share)) which++;
+        if (which == 4) {
             which = oldest;
-            oldest = (oldest + 1) % 3;
+            oldest = (oldest + 1) % 4;
             if (known[which].memory) x51UnmapShare(known[which].memory);
             known[which].share = message->share;
             known[which].memory = x51MapShare(message->share);
@@ -2053,6 +2053,7 @@ static int arePicturesDone(void) {
 
 // Lets scripts do one thing. Milliseconds until there is more for them, or -1.
 #define FRAME_PATIENCE 100              // milliseconds
+#define SHORT_LAYOUT 5                  // likewise
 #define FIRST_PATIENCE 150
 static int serveScripts(void) {
     if (!scripts) return -1;
@@ -2082,9 +2083,10 @@ static int serveScripts(void) {
     // What they changed is drawn soon, but a page that takes long to lay out is not drawn all the time.
     if (!changeTime && (document->wantsLayout || document->wantsStyles || document->hasMovedSheets || document->hasMovedControls)) changeTime = (now + (lastLayout * 2 > 1000 ? 1000 : lastLayout * 2)) | 1;
     if (changeTime) {
-        int left = (int)(changeTime - now);
-        if (left <= 0) { showChanges(0); return 0; }
-        if (pause < 0 || left < pause) pause = left;
+        // With a new picture of a canvas it is done at once, if that takes no time, so that both are seen in one.
+        int isWithPixels = document->hasNewPixels && lastLayout < SHORT_LAYOUT, left = isWithPixels ? 0 : (int)(changeTime - now);
+        if (left <= 0) { showChanges(0); if (!isWithPixels) return 0; left = -1; }
+        if (left >= 0 && (pause < 0 || left < pause)) pause = left;
     }
     if (document->hasNewPixels) {
         showGls(document);
