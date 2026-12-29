@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import CoreVideo
 import Mach5Raster
@@ -360,6 +361,11 @@ final class VideoDecoderTests: XCTestCase {
             "-I", project.appendingPathComponent("X51/Web").path, "-o", home.appendingPathComponent("video").path,
             project.appendingPathComponent("Tests/Compiler/video.c").path])
         XCTAssertEqual(compiled, "")
+        let includes = ["-I", project.appendingPathComponent("X51/Shared").path, "-I", project.appendingPathComponent("X51/Web").path]
+        let source = project.appendingPathComponent("Tests/Compiler/mp4.c").path
+        XCTAssertEqual(try start(build.appendingPathComponent("cc"), includes + ["-o", home.appendingPathComponent("mp4").path, source]), "")
+        let checked = folder.appendingPathComponent("mp4-checked")
+        _ = try start(URL(fileURLWithPath: "/usr/bin/clang"), ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"] + includes + [source, "-o", checked.path])
         for (name, codec) in [("h264", kCMVideoCodecType_H264), ("hevc", kCMVideoCodecType_HEVC)] {
             let input = try samples(codec: codec, count: 9)
             let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0]))
@@ -385,14 +391,34 @@ final class VideoDecoderTests: XCTestCase {
                 append(try readVideo(reference))
             }
             try fixture.write(to: home.appendingPathComponent(name))
+            let movie = home.appendingPathComponent(name + ".mp4")
+            let writer = try AVAssetWriter(outputURL: movie, fileType: .mp4)
+            let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+            writer.add(track)
+            XCTAssertTrue(writer.startWriting())
+            writer.startSession(atSourceTime: .zero)
+            for sample in input {
+                let deadline = Date().addingTimeInterval(10)
+                while !track.isReadyForMoreMediaData && writer.status == .writing && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertTrue(track.isReadyForMoreMediaData)
+                XCTAssertTrue(track.append(sample), String(describing: writer.error))
+            }
+            track.markAsFinished()
+            let finished = expectation(description: "silent MP4 written")
+            writer.finishWriting { finished.fulfill() }
+            XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
+            XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
+            let result = try start(checked, [movie.path, home.appendingPathComponent(name).path, folder.appendingPathComponent(name + ".packets").path])
+            XCTAssertTrue(result.contains("mp4: bounds, malformed input, configuration, samples, timestamps OK"), result)
         }
         let disk = folder.appendingPathComponent("X51.img")
         _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
         let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
-            "--seconds", "60", "--type", "cd /Home; ./video h264; echo h264 $?; ./video hevc; echo hevc $?; shutdown\\n", "--processors", "1"])
-        XCTAssertFalse(output.contains("panic") || output.contains("video failed"), output)
-        XCTAssertTrue(output.contains("\nh264 0\n") && output.contains("\nhevc 0\n"), output)
-        XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 3, output)
+            "--seconds", "60", "--type", "cd /Home; ./video h264; echo h264 $?; ./video hevc; echo hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; shutdown\\n", "--processors", "1"])
+        XCTAssertFalse(output.contains("panic") || output.contains("video failed") || output.contains("mp4 failed"), output)
+        for name in ["h264", "hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
+        XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 5, output)
+        XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
     }
     #endif
 
