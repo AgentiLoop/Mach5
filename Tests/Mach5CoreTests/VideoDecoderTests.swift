@@ -188,6 +188,143 @@ final class VideoDecoderTests: XCTestCase {
         XCTAssertEqual(facet.failureCount, 0)
     }
 
+    private func packetWord<T: FixedWidthInteger>(_ value: T, at offset: Int, in bytes: inout [UInt8]) {
+        var value = value.littleEndian
+        withUnsafeBytes(of: &value) { bytes.replaceSubrange(offset..<offset + $0.count, with: $0) }
+    }
+
+    private func configurationPacket(_ format: CMVideoFormatDescription) throws -> [UInt8] {
+        let h264 = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_H264
+        var bytes = [UInt8](repeating: 0, count: Int(MEDIA_VIDEO_CONFIG_BYTES))
+        var count = 0, length: Int32 = 0, index = 0
+        repeat {
+            var pointer: UnsafePointer<UInt8>?, size = 0
+            let status = h264
+                ? CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: &count, nalUnitHeaderLengthOut: &length)
+                : CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: &count, nalUnitHeaderLengthOut: &length)
+            XCTAssertEqual(status, noErr)
+            let start = bytes.count
+            bytes += [UInt8](repeating: 0, count: 4)
+            packetWord(UInt32(size), at: start, in: &bytes)
+            bytes += UnsafeBufferPointer(start: try XCTUnwrap(pointer), count: size)
+            index += 1
+        } while index < count
+        for (index, value) in [MEDIA_VIDEO_VERSION, UInt32(bytes.count), h264 ? MediaVideoH264.rawValue : MediaVideoHEVC.rawValue,
+            UInt32(length), UInt32(count), UInt32(0)].enumerated() { packetWord(value, at: index * 4, in: &bytes) }
+        return bytes
+    }
+
+    private func framePacket(_ sample: CMSampleBuffer) throws -> [UInt8] {
+        let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample)), header = Int(MEDIA_VIDEO_FRAME_BYTES)
+        let size = CMBlockBufferGetDataLength(block)
+        var bytes = [UInt8](repeating: 0, count: header + size)
+        let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: $0.baseAddress! + header) }
+        XCTAssertEqual(status, noErr)
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        let duration = CMTimeConvertScale(CMSampleBufferGetDuration(sample), timescale: time.timescale, method: .default)
+        packetWord(MEDIA_VIDEO_VERSION, at: 0, in: &bytes)
+        packetWord(UInt32(bytes.count), at: 4, in: &bytes)
+        packetWord(time.value, at: 8, in: &bytes)
+        packetWord(duration.value, at: 24, in: &bytes)
+        packetWord(UInt32(time.timescale), at: 32, in: &bytes)
+        packetWord(MediaVideoHasDuration.rawValue, at: 36, in: &bytes)
+        return bytes
+    }
+
+    func testVideoPacketsDecodeOwnedBytesAndBackpressure() throws {
+        XCTAssertEqual(MemoryLayout<MediaVideoConfig>.size, Int(MEDIA_VIDEO_CONFIG_BYTES))
+        XCTAssertEqual(MemoryLayout<MediaVideoFrame>.size, Int(MEDIA_VIDEO_FRAME_BYTES))
+        XCTAssertEqual(MemoryLayout<MediaVideoFrame>.offset(of: \.presentationTime), 8)
+        XCTAssertEqual(MemoryLayout<MediaVideoFrame>.offset(of: \.timescale), 32)
+        for codec in [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC] {
+            let input = try samples(codec: codec, count: VideoDecoder.capacity + 1)
+            var config = try configurationPacket(XCTUnwrap(CMSampleBufferGetFormatDescription(input[0])))
+            let decoder = try config.withUnsafeBytes { try VideoPacketDecoder(configuration: $0) }
+            defer { decoder.close() }
+            config = [UInt8](repeating: 0, count: config.count)
+            XCTAssertEqual(decoder.backend, .hardware)
+            XCTAssertNil(decoder.hardwareFailure)
+            for sample in input.prefix(VideoDecoder.capacity) {
+                var packet = try framePacket(sample)
+                XCTAssertTrue(try packet.withUnsafeBytes { try decoder.submit($0) })
+                // Neither the asynchronous decoder nor its format can borrow the caller's bytes.
+                packet.withUnsafeMutableBytes { _ = $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            }
+            let last = try framePacket(input.last!)
+            XCTAssertFalse(try last.withUnsafeBytes { try decoder.submit($0) })
+            try decoder.finish()
+            var frames: [VideoDecoder.Frame] = []
+            while let frame = try decoder.takeFrame() { frames.append(frame) }
+            XCTAssertEqual(frames.count, VideoDecoder.capacity)
+            XCTAssertTrue(try last.withUnsafeBytes { try decoder.submit($0) })
+            try decoder.finish()
+            frames.append(try XCTUnwrap(decoder.takeFrame()))
+            XCTAssertNil(try decoder.takeFrame())
+            frames.sort { $0.time < $1.time }
+            for (index, frame) in frames.enumerated() {
+                XCTAssertEqual(CMTimeCompare(frame.time, CMSampleBufferGetPresentationTimeStamp(input[index])), 0)
+                XCTAssertEqual(CMTimeCompare(frame.duration, CMSampleBufferGetDuration(input[index])), 0)
+                XCTAssertEqual(CVPixelBufferLockBaseAddress(frame.pixels, .readOnly), kCVReturnSuccess)
+                let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame.pixels, 0)).load(as: UInt8.self)
+                XCTAssertEqual(Int(luma), index % 2 == 0 ? 32 : 192, accuracy: 4)
+                XCTAssertEqual(CVPixelBufferUnlockBaseAddress(frame.pixels, .readOnly), kCVReturnSuccess)
+            }
+            decoder.close()
+            XCTAssertThrowsError(try last.withUnsafeBytes { try decoder.submit($0) })
+        }
+    }
+
+    func testVideoPacketsRejectMalformedInput() throws {
+        let sample = try XCTUnwrap(try samples(count: 1).first)
+        let config = try configurationPacket(XCTUnwrap(CMSampleBufferGetFormatDescription(sample)))
+        func rejectConfig(_ bytes: [UInt8]) {
+            XCTAssertThrowsError(try bytes.withUnsafeBytes { try VideoPacketDecoder(configuration: $0) })
+        }
+        for size in 0..<config.count { rejectConfig(Array(config.prefix(size))) }
+        for (offset, value): (Int, UInt32) in [(0, 2), (4, 0), (8, 99), (12, 3), (16, 0), (16, 17), (20, 2), (24, 0), (24, UInt32.max)] {
+            var bytes = config
+            packetWord(value, at: offset, in: &bytes)
+            rejectConfig(bytes)
+        }
+        var extra = config + [0]
+        packetWord(UInt32(extra.count), at: 4, in: &extra)
+        rejectConfig(extra)
+        rejectConfig([UInt8](repeating: 0, count: Int(MEDIA_VIDEO_LONGEST_CONFIG) + 1))
+        // Byte-aligned shared-memory views must work too.
+        let unaligned = [UInt8(0)] + config
+        let decoder = try unaligned.withUnsafeBytes { try VideoPacketDecoder(configuration: UnsafeRawBufferPointer(rebasing: $0[1...])) }
+        defer { decoder.close() }
+        let packet = try framePacket(sample)
+        func rejectFrame(_ bytes: [UInt8]) {
+            XCTAssertThrowsError(try bytes.withUnsafeBytes { try decoder.submit($0) })
+        }
+        for size in 0..<packet.count { rejectFrame(Array(packet.prefix(size))) }
+        for (offset, value): (Int, UInt32) in [(0, 2), (4, 0), (32, 0), (32, UInt32.max), (36, 4), (16, 1), (40, 0), (40, UInt32.max)] {
+            var bytes = packet
+            packetWord(value, at: offset, in: &bytes)
+            rejectFrame(bytes)
+        }
+        var negative = packet
+        packetWord(Int64(-1), at: 24, in: &negative)
+        rejectFrame(negative)
+        var absentDuration = packet
+        packetWord(UInt32(0), at: 36, in: &absentDuration)
+        rejectFrame(absentDuration)
+        extra = packet + [0]
+        packetWord(UInt32(extra.count), at: 4, in: &extra)
+        rejectFrame(extra)
+        rejectFrame([UInt8](repeating: 0, count: Int(MEDIA_VIDEO_LONGEST_FRAME) + 1))
+        var valid = [UInt8(0)] + packet
+        packetWord(Int64(-1), at: 9, in: &valid)
+        packetWord(Int64(-2), at: 17, in: &valid)
+        packetWord(MediaVideoHasDuration.rawValue | MediaVideoHasDecodeTime.rawValue, at: 37, in: &valid)
+        XCTAssertTrue(try valid.withUnsafeBytes { try decoder.submit(UnsafeRawBufferPointer(rebasing: $0[1...])) })
+        try decoder.finish()
+        XCTAssertEqual(try XCTUnwrap(decoder.takeFrame()).time.value, -1)
+    }
+
     private final class Encoded {
         let lock = NSLock()
         var samples: [CMSampleBuffer] = []
