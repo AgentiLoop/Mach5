@@ -576,7 +576,7 @@ final class ScreenTests: DesktopTestCase {
         let before = dock()
         for _ in 0..<8 { try computer.typeOnKeyboard("true\n"); try computer.run(Mach5Computer.coreFrequency * 2) }
         XCTAssertNotEqual(dock(), before)
-        XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 9, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
         computer.input.movePointer(x: 640, y: 300)
 
         // It is remembered from one start to the next.
@@ -585,7 +585,7 @@ final class ScreenTests: DesktopTestCase {
         computer.console.type("sync; shutdown -r\n")
         for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
         try computer.run(Mach5Computer.coreFrequency * 2)
-        XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
+        XCTAssertEqual(try dockOrder([8, 9, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
     /// Round at the top, square at the bottom, with nothing of the desktop under it.

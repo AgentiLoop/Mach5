@@ -1,4 +1,5 @@
 // The Dreamcast around its processor. See Dreamcast.h.
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "Dreamcast.h"
@@ -333,8 +334,33 @@ int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     for (int index = 0; index < 3; index++) machine->timers[index].constant = machine->timers[index].count = 0xFFFFFFFF;
     sh4Reset(&machine->cpu, machine->ram, machine, &bus);
     sh4UseCode(&machine->cpu, machine->code);
+    machine->cpu.skipsWaiting = 1;
     sh4SetStatus(&machine->cpu, Sh4Supervisor | Sh4Mask);
     machine->cpu.pc = 0x8C010000; machine->cpu.vbr = 0x8C00F400; machine->cpu.r[15] = 0x8C00F400;
+    return 1;
+}
+
+static uint32_t halfAt(const uint8_t *bytes) { return bytes[0] | (uint32_t)bytes[1] << 8; }
+static uint32_t wordAt(const uint8_t *bytes) { return halfAt(bytes) | halfAt(bytes + 2) << 16; }
+int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem, size_t room) {
+    const uint8_t *bytes = file;
+    if (!byteCount) { snprintf(problem, room, "It is empty."); return 0; }
+    if (byteCount < 4 || memcmp(bytes, "\177ELF", 4) != 0) { if (dcStart(machine, file, byteCount)) return 1; snprintf(problem, room, "It is larger than the Dreamcast's memory."); return 0; }
+    if (byteCount < 52 || bytes[4] != 1 || bytes[5] != 1 || halfAt(bytes + 18) != 42) { snprintf(problem, room, "It is a program for another processor."); return 0; }
+    uint32_t table = wordAt(bytes + 28), size = halfAt(bytes + 42), count = halfAt(bytes + 44), parts = 0;
+    dcStart(machine, "", 0);
+    for (uint32_t index = 0; index < count; index++) {
+        uint64_t at = (uint64_t)table + (uint64_t)index * size;
+        if (size < 32 || at + 32 > byteCount) { snprintf(problem, room, "It is not whole."); return 0; }
+        uint32_t from = wordAt(bytes + at + 4), to = wordAt(bytes + at + 8), length = wordAt(bytes + at + 16), all = wordAt(bytes + at + 20), place = to & (DC_RAM - 1);
+        if (wordAt(bytes + at) != 1 || !all) continue;
+        if ((to & 0x1C000000) != 0x0C000000 || length > all || all > DC_RAM - place) { snprintf(problem, room, "It wants to be where the Dreamcast has no memory."); return 0; }
+        if ((uint64_t)from + length > byteCount) { snprintf(problem, room, "It is not whole."); return 0; }
+        memcpy(machine->ram + place, bytes + from, length);
+        parts++;
+    }
+    if (!parts) { snprintf(problem, room, "There is no program in it."); return 0; }
+    machine->cpu.pc = wordAt(bytes + 24);
     return 1;
 }
 

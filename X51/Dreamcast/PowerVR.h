@@ -1,5 +1,5 @@
 // The Dreamcast's graphics chip, drawn by Facet3D: makes a picture of what the tile accelerator was told.
-// What is transparent is sorted by triangles, not by pixels as the chip does it. Not here yet: fog, modifier volumes, bumps.
+// What is transparent is sorted by pixels, as the chip does it. Not here yet: fog, modifier volumes, bumps.
 #ifndef POWERVR_H
 #define POWERVR_H
 
@@ -8,6 +8,7 @@
 
 typedef struct PowerVR PowerVR;
 PowerVR *pvrOpen(int scale, char *problem, size_t room);      // pictures of 640 x 480 points. NULL: `problem` says why
+void pvrResize(PowerVR *chip, int width, int height, int scale);        // from the next picture on; any thread may say it
 void pvrClose(PowerVR *chip);
 void pvrDraw(Dreamcast *machine, void *chip);       // for Dreamcast.draw
 Facet3D *pvrSpace(PowerVR *chip);                   // which has the pictures

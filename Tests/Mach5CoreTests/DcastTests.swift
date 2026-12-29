@@ -1,0 +1,95 @@
+import Pads
+import XCTest
+@testable import Mach5Core
+
+/// Dcast, X51's Dreamcast: its window, with the paper airplane that comes with it. What is in the Dreamcast has Tests/dreamcast.sh.
+final class DcastTests: DesktopTestCase {
+    private func seconds(_ count: Double, _ computer: Mach5Computer) throws { try computer.run(Int(Double(Mach5Computer.coreFrequency) * count)) }
+    private func hold(_ usage: UInt32, _ count: Double, _ computer: Mach5Computer) throws {
+        computer.input.key(usage: usage, down: true, modifiers: 0)
+        try seconds(count, computer)
+        computer.input.key(usage: usage, down: false, modifiers: 0)
+        try seconds(0.2, computer)
+    }
+
+    func testAnAirplaneFliesOnTheDreamcast() throws {
+        let computer = try startedComputer()
+        _ = try output(of: "/Apps/Dcast & true", computer)
+        try seconds(1, computer)
+        XCTAssertEqual(try title(inFront: computer), "Dcast")
+        let window = try window("Dcast", computer)
+        XCTAssertEqual([window.width, window.height], [640, 512])
+        /// The color at a place of the Dreamcast's picture, red, green and blue.
+        func color(_ x: Int, _ y: Int) -> [Int] { part(picture(computer), x: window.x + x, y: window.y + 32 + y, width: 1, height: 1)[1...].map(Int.init) }
+        /// Whether the airplane is there: its upper wing is nearly white, and nothing else is.
+        func isThere(_ x: Int, _ y: Int) -> Bool { color(x - 10, y - 10).allSatisfy { $0 > 215 } }
+        let list = color(400, 440)
+        try press(0x28, computer)
+        guard computer.processorKind == .arm64 else {
+            try seconds(1, computer)
+            XCTAssertTrue(try windows(computer).contains { $0.title == "Dcast cannot run this" }, "the PowerPC has no GPU")
+            return
+        }
+        try seconds(1, computer)
+        XCTAssertEqual(try title(inFront: computer), "Paper Airplane.bin")
+        XCTAssertTrue(isThere(200, 230), "\(color(190, 220))")
+        XCTAssertNotEqual(color(400, 440), list)
+        // Two panes go through each other in the middle: at the left the blue one is in front, at the right the red one.
+        XCTAssertGreaterThan(color(350, 200)[1], color(500, 200)[1] + 10); XCTAssertGreaterThan(color(500, 200)[0], color(350, 200)[0] + 10)
+
+        // The cross by keys, as far as it goes.
+        try hold(0x50, 1.5, computer); XCTAssertTrue(isThere(40, 230), "to the left")
+        try hold(0x51, 1.5, computer); XCTAssertTrue(isThere(40, 420), "down")
+        // The stick and a button of a controller.
+        let pad = try XCTUnwrap(computer.input.addController(X51ControllerPad, name: "Pad"))
+        computer.input.changeController(pad) { $0.axes.0 = 32767 }
+        try seconds(2.5, computer)
+        computer.input.changeController(pad) { $0.axes.0 = 0 }
+        XCTAssertTrue(isThere(600, 420), "to the right by the stick: \(color(590, 410))")
+        computer.input.changeController(pad) { $0.buttons = 1 << UInt32(X51ButtonSouth.rawValue) }
+        try seconds(0.3, computer)
+        let red = color(590, 410)
+        XCTAssertTrue(red[0] > 215 && red[2] < 130, "\(red)")
+        computer.input.changeController(pad) { $0.buttons = 0 }
+        try seconds(0.3, computer)
+
+        // Paused, it does not hear of keys.
+        try press(0x13, computer)
+        try hold(0x52, 0.5, computer); XCTAssertTrue(isThere(600, 420), "it is paused")
+        try press(0x13, computer)
+        try hold(0x52, 1.5, computer); XCTAssertTrue(isThere(600, 40), "it goes on")
+
+        // The whole screen: 1067 x 800 in the middle of 1280.
+        try press(0x09, command: true, computer)
+        try seconds(1, computer)
+        let large = part(picture(computer), x: 107 + 590 * 5 / 3, y: 30 * 5 / 3, width: 1, height: 1)[1...], beside = part(picture(computer), x: 20, y: 400, width: 1, height: 1)[1...]
+        XCTAssertTrue(large.allSatisfy { $0 > 215 }, "\(large)"); XCTAssertEqual(Array(beside), [0, 0, 0])
+        try press(0x29, computer)
+        try seconds(0.5, computer)
+        XCTAssertEqual(try self.window("Paper Airplane.bin", computer), try XCTUnwrap(windows(computer).first(where: \.isFocused)))
+        XCTAssertTrue(isThere(600, 40), "in its window again")
+
+        // Back to the list, and once more from the beginning.
+        try press(0x29, computer)
+        try seconds(0.5, computer)
+        XCTAssertEqual(try title(inFront: computer), "Dcast"); XCTAssertEqual(color(400, 440), list)
+        try press(0x28, computer)
+        try seconds(1, computer)
+        XCTAssertTrue(isThere(200, 230), "from the beginning")
+        XCTAssertGreaterThan(computer.facet.drawCount, 0); XCTAssertEqual(computer.facet.failureCount, 0)
+    }
+
+    func testFilesThatAreNoProgramsAreRefused() throws {
+        let computer = try startedComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the Dreamcast needs a GPU") }
+        let missing = try output(of: "/Apps/Dcast -c /Home/none.elf 5; echo result $?", computer), empty = try output(of: "touch /Home/empty.bin; /Apps/Dcast -c /Home/empty.bin 5; echo result $?", computer)
+        XCTAssertTrue(missing.contains("It cannot be read.") && missing.contains("result 1"), missing)
+        XCTAssertTrue(empty.contains("It is empty.") && empty.contains("result 1"), empty)
+        let other = try output(of: "/Apps/Dcast -c /Apps/Clock 5; echo result $?", computer)
+        XCTAssertTrue(other.contains("It is a program for another processor.") && other.contains("result 1"), other)
+        let text = try output(of: "/Apps/Dcast -c /System/Licenses/QuickJS 5; echo result $?", computer)
+        XCTAssertTrue(text.contains("it stopped at") && text.contains("result 1"), text)
+        let right = try output(of: "/Apps/Dcast -c '/System/Dcast/Paper Airplane.bin' 60; echo result $?", computer)
+        XCTAssertTrue(right.contains("60 pictures, 0 failed") && right.contains("result 0") && !right.contains("not there yet"), right)
+    }
+}

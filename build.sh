@@ -28,6 +28,8 @@ for processor in PowerPC Arm64; do
     for program in X51/Programs/*.c; do cp $build/Programs/${program:t:r} $root/System/Programs/; done
     cp $build/Programs/webpage $root/System/Programs/
     for app in X51/Apps/*.c; do cp $build/Apps/${app:t:r} $root/Apps/; done
+    mkdir -p $root/System/Dcast
+    cp $build/Dreamcast/Demo.bin "$root/System/Dcast/Paper Airplane.bin"
     # The games Arcade knows, and the chips there are on this Mac: they are somebody's, so not in this repository.
     mkdir -p $root/System/Arcade
     cp X51/Arcade/Games $root/System/Arcade/
@@ -37,7 +39,7 @@ for processor in PowerPC Arm64; do
         cp $build/Programs/cc $root/System/Programs/
         cp -R $build/Compiler $root/System/
         mkdir -p $root/System/Sources
-        cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,VCS,SH4,Compiler,Drivers,Web,Space,Facet3D} $root/System/Sources/
+        cp -R X51/{Programs,Apps,Toolkit,Archive,Arcade,VCS,Dreamcast,SH4,Compiler,Drivers,Web,Space,Facet3D} $root/System/Sources/
         find $root/System/Sources/Web/QuickJS -type f ! -name quickjs.h -delete   # cc does not know all that it uses
         rm -r $root/System/Sources/Web/Opus
         cp -R $build/Drivers $root/System/

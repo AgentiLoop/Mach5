@@ -41,6 +41,7 @@ typedef struct Sh4 {
     uint8_t *map;                           // for each 16 bytes of the memory whether there is code made of them
     uint64_t until, site, places;           // when to stop; why it has; and where code begins
     int32_t budget;
+    int skipsWaiting;                       // code that only waits for something is done once in each sh4Run, not over and over
     int isTouched;                          // what code was made of has changed
     int (*help)(struct Sh4 *cpu, uint32_t n, uint32_t at, uint32_t left);
     void *board;

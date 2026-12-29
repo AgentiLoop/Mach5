@@ -72,7 +72,7 @@ OPUS_OBJECTS := $(patsubst Web/%.c,$(BUILD)/Web/%.o,$(wildcard Web/Opus/*/*.c))
 OPUS_FLAGS := -w -fno-builtin -fno-strict-aliasing -DOPUS_BUILD -DVAR_ARRAYS -DDISABLE_DEBUG_FLOAT -IWeb/Opus/include -IWeb/Opus/celt -IWeb/Opus/silk -IWeb/Opus/src
 SCRIPT_FLAGS := $(COMMON) -w -fno-builtin -fno-strict-aliasing -fwrapv -funsigned-char -DNDEBUG -D__DJGPP -DQJS_DISABLE_OS_CLOCK -Dalloca=__builtin_alloca
 
-all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
+all: $(BUILD)/Programs/webpage $(COMPILER) $(DRIVERS) $(BUILD)/BootROM.bin $(BUILD)/Kernel.elf $(PROGRAMS) $(APPS) $(FONTS) $(BUILD)/Dreamcast/Demo.bin $(BUILD)/Icons/Program $(BUILD)/Sounds/BeepBell.snd $(BUILD)/Certificates/Roots
 
 # Drawn by a tool that runs on this Mac.
 $(BUILD)/buildfont: Tools/buildfont.c Web/Meridian.h
@@ -193,6 +193,10 @@ DREAMCAST_OBJECTS := $(patsubst Dreamcast/%.c,$(BUILD)/Dreamcast/%.o,$(wildcard 
 $(BUILD)/Dreamcast/%.o: Dreamcast/%.c $(wildcard Dreamcast/*.h) Facet3D/include/Facet3D.h $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(PROGRAM_FLAGS) -c $< -o $@
+# What it has to show without any files.
+$(BUILD)/Dreamcast/Demo.bin: Dreamcast/Demo.s Tools/assemblesh4.py
+	@mkdir -p $(@D)
+	python3 Tools/assemblesh4.py $< -o $@
 $(BUILD)/Apps/Dcast.o: PROGRAM_FLAGS += -IDreamcast
 $(BUILD)/Apps/Dcast.o: $(wildcard Dreamcast/*.h)
 $(BUILD)/Apps/Dcast: $(BUILD)/Apps/Dcast.o $(DREAMCAST_OBJECTS) $(LIBRARY_OBJECTS) $(TOOLKIT_OBJECTS) Library/Program.ld

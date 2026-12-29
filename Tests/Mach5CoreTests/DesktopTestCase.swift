@@ -106,9 +106,9 @@ class DesktopTestCase: XCTestCase {
     }
 
     // The dock: Browser, Clock, Editor, Files, which stands at the left of them all, Monitor, Settings and,
-    // after StrataSphere, Terminal, then the power switch; and Arcade, beside Files. Game Changer is after Editor, VCS after Terminal. The order changes with use.
+    // after StrataSphere, Terminal, then the power switch; and Arcade, beside Files, and Dcast. That is after Clock, Game Changer after Editor, VCS after Terminal. The order changes with use.
 
-    static let dockSlots = [381, 453, 525, 237, 669, 741, 885, 1043, 309].map { (x: $0, y: 745) }
+    static let dockSlots = [345, 417, 561, 201, 705, 777, 921, 1079, 273, 489].map { (x: $0, y: 745) }
 
     // The tabs of Settings, and places on their pages, from the window's corner.
     enum SettingsPage: Int { case look, windows, sound, screen, network, startup, about }

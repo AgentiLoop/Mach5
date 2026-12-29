@@ -75,7 +75,7 @@ static void flush(Sh4Code *code) {
 // MARK: - Instructions
 
 typedef struct { uint8_t kind, isInSlot, isLinked, address, from, size; uint32_t n, at, back, pc, done; } Aside;    // away from the straight way. done: how many instructions are behind it then
-enum { ToHelp, ToQueue, ToStep, IsTaken };
+enum { ToHelp, ToQueue, ToStep, IsTaken, IsWaiting };
 typedef struct {
     Sh4Code *code;
     uint32_t out[ROOM], count, n, pc, done;         // n, pc, done: of the instruction (in front of its jump, if it is behind one)
@@ -111,7 +111,7 @@ static void outPair(Maker *m, uint32_t word, uint32_t a, uint32_t b, uint32_t n,
 // The branch that comes next leads away. What is said there is known only when the block is done.
 static int addAside(Maker *m, int kind) {
     Aside *aside = &m->asides[m->asideCount];
-    *aside = (Aside){ .kind = (uint8_t)(m->isInSlot && kind != IsTaken ? ToStep : kind), .isInSlot = (uint8_t)m->isInSlot, .isLinked = (uint8_t)m->isLinked, .n = m->n, .at = m->count, .pc = m->pc, .done = m->done };
+    *aside = (Aside){ .kind = (uint8_t)(m->isInSlot && kind < IsTaken ? ToStep : kind), .isInSlot = (uint8_t)m->isInSlot, .isLinked = (uint8_t)m->isLinked, .n = m->n, .at = m->count, .pc = m->pc, .done = m->done };
     return m->asideCount++;
 }
 static void endAsides(Maker *m, int first) { for (int index = first; index < m->asideCount; index++) m->asides[index].back = m->count; }
@@ -470,6 +470,37 @@ static int jumps(uint32_t n) { // as in Sh4.c
     uint32_t kind = n >> 12, o = n & 255;
     return kind == 10 || kind == 11 || (kind == 8 && (n >> 8 & 9) == 9) || n == 0x000B || n == 0x002B || (kind == 0 && (o == 0x03 || o == 0x23)) || (kind == 4 && (o == 0x0B || o == 0x2B)) || n >> 8 == 0xC3;
 }
+// Whether instructions that lead back to their beginning only wait: they read and compare, write nothing, and what one round leaves in
+// registers does not matter to the next. Then each round is as the one before, until something else happens.
+static int onlyWaits(const uint8_t *ram, uint32_t start, uint32_t count) {
+    uint32_t written = 0, wanted = 0;       // registers; wanted: that a round has from the one before
+    if (count > 12) return 0;
+    for (uint32_t index = 0; index < count; index++) {
+        uint16_t n;
+        memcpy(&n, ram + (start & 0xFFFFFF) + index * 2, 2);
+        uint32_t kind = n >> 12, to = 1u << (n >> 8 & 15), from = 1u << (n >> 4 & 15), k = n & 15, o = n & 255, reads = 0, writes = 0;
+        if (jumps(n)) { if (index + 2 < count) return 0; continue; }      // the last one, or the one in front of it
+        if (n == 0x0009 || n == 0x0008 || n == 0x0018) continue;
+        if (kind == 0 && k >= 12 && k <= 14) { reads = from | 1; writes = to; }
+        else if (kind == 0 && o == 0x29) writes = to;
+        else if (kind == 2 && k == 8) reads = to | from;
+        else if (kind == 2 && k >= 9 && k <= 11) { reads = to | from; writes = to; }
+        else if (kind == 3 && (k == 0 || k == 2 || k == 3 || k == 6 || k == 7)) reads = to | from;
+        else if (kind == 4 && (o == 0x11 || o == 0x15)) reads = to;
+        else if (kind == 4 && (o == 0x00 || o == 0x01 || o == 0x20 || o == 0x21 || o == 0x08 || o == 0x09 || o == 0x18 || o == 0x19 || o == 0x28 || o == 0x29)) { reads = to; writes = to; }
+        else if (kind == 5 || (kind == 6 && (k < 4 || (k >= 7 && k != 10)))) { reads = from; writes = to; }
+        else if (kind == 8 && (n >> 8 & 15) >= 4 && (n >> 8 & 15) <= 5) { reads = from; writes = 1; }
+        else if (kind == 8 && (n >> 8 & 15) == 8) reads = 1;
+        else if (kind == 9 || kind == 13 || kind == 14) writes = to;
+        else if (kind == 12 && (n >> 8 & 15) >= 4 && (n >> 8 & 15) <= 7) writes = 1;
+        else if (kind == 12 && (n >> 8 & 15) == 8) reads = 1;
+        else if (kind == 12 && (n >> 8 & 15) >= 9 && (n >> 8 & 15) <= 11) { reads = 1; writes = 1; }
+        else return 0;
+        wanted |= reads & ~written; written |= writes;
+    }
+    return !(written & wanted);
+}
+
 typedef struct { uint32_t at, pc; } Link;
 static void outGo(Maker *m, uint32_t to) { out(m, 0x14000000u | ((to - (m->code->used + m->count)) & 0x3FFFFFF)); }
 static void outStop(Maker *m, uint32_t pc, int why) { outNumber(m, InPc, pc); outNumber(m, InSite, (uint32_t)why); outGo(m, m->code->leave); }
@@ -511,7 +542,7 @@ static uint32_t makeBlock(Sh4Code *code, const Sh4 *cpu, uint32_t start, uint32_
         }
         if (kind == 8 && (r == 9 || r == 11)) { // only this one
             m->pc = t + 4 + (uint32_t)(int8_t)o * 2; m->done = ++done;
-            addAside(m, IsTaken);
+            addAside(m, cpu->skipsWaiting && m->pc == start && onlyWaits(cpu->ram, start, done) ? IsWaiting : IsTaken);
             if (when != IsFlagless) out(m, 0x54000000u | (uint32_t)(when ^ (r == 11)));
             else out(m, (r == 9 ? 0x35000000u : 0x34000000u) | InT);
             t += 2;
@@ -531,8 +562,9 @@ static uint32_t makeBlock(Sh4Code *code, const Sh4 *cpu, uint32_t start, uint32_
         if (!makeInstruction(m, two[1], t + 2)) { m->count = before; m->asideCount = asides; m->isPairs = pairs; outStop(m, t, WantsStep); break; }
         m->isInSlot = m->isLinked = 0; m->flag = IsFlagless;
         done += 2; t += 4;
-        if (kind == 8) { m->pc = target; m->done = done; addAside(m, IsTaken); out(m, (r == 13 ? 0x35000000u : 0x34000000u) | InSite); continue; }
+        if (kind == 8) { m->pc = target; m->done = done; addAside(m, cpu->skipsWaiting && target == start && onlyWaits(cpu->ram, start, done) ? IsWaiting : IsTaken); out(m, (r == 13 ? 0x35000000u : 0x34000000u) | InSite); continue; }
         isOver = 1;
+        if (cpu->skipsWaiting && kind == 10 && target == start && onlyWaits(cpu->ram, start, done)) out(m, 0x12800000u | InBudget);      // nothing is left to do
         if (kind == 10 || kind == 11) { links[linkCount++] = (Link){ m->count, target }; out(m, 0); break; }
         out(m, 0x53014000u | InPc << 5 | 16);                                               // ubfx w16, pc, #1, #16
         out(m, 0x91400000u | ((uint32_t)m->isDouble | (uint32_t)m->isPairs << 1) * (PLACES * sizeof(Place) >> 12) << 10 | InPlaces << 5 | 17);
@@ -564,7 +596,8 @@ static uint32_t makeBlock(Sh4Code *code, const Sh4 *cpu, uint32_t start, uint32_
         if (aside->kind == ToQueue || aside->kind == ToHelp) { outCall(m, aside->n, aside->pc, left - 1); outBack(m, aside->back); continue; }
         if (aside->isLinked) outMove(m, InPr, InTemp);
         outAdd(m, InBudget, InBudget, (int32_t)left);
-        if (aside->kind == IsTaken) { links[linkCount++] = (Link){ m->count, aside->pc }; out(m, 0); } else outStop(m, aside->pc, WantsStep);
+        if (aside->kind == IsWaiting) out(m, 0x12800000u | InBudget);
+        if (aside->kind >= IsTaken) { links[linkCount++] = (Link){ m->count, aside->pc }; out(m, 0); } else outStop(m, aside->pc, WantsStep);
     }
     for (int index = 0; index < linkCount; index++) { // where it leads to may be another block some time; until then it stops
         m->out[links[index].at] = 0x14000000u | (m->count - links[index].at);

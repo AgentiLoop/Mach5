@@ -24,7 +24,8 @@ static uint32_t seed = 1;
 static uint32_t any(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed >> 3; }
 static void look(Computer *computer, uint32_t a) { if (a >> 26 == 0xEC000000u >> 26) computer->isBeyond = 1; }
 static void note(Computer *computer, uint32_t value) { computer->sum = (computer->sum ^ value ^ (uint32_t)computer->cpu.steps) * 16777619; }
-static uint32_t readBoard(void *board, uint32_t a, int size) { Computer *computer = board; look(computer, a); note(computer, a + (uint32_t)size); return computer->sum >> 7 & (size == 4 ? ~0u : (1u << size * 8) - 1); }
+static uint32_t asked;
+static uint32_t readBoard(void *board, uint32_t a, int size) { asked++; Computer *computer = board; look(computer, a); note(computer, a + (uint32_t)size); return computer->sum >> 7 & (size == 4 ? ~0u : (1u << size * 8) - 1); }
 static void writeBoard(void *board, uint32_t a, uint32_t value, int size) {
     Computer *computer = board;
     look(computer, a);
@@ -158,6 +159,40 @@ static void compared(uint32_t count, uint32_t first, Sh4Code *code) {
     printf("%u random programs, %u million steps, %u of them stopped\n", (unsigned)count, (unsigned)(steps / 1000000), (unsigned)stops);
 }
 
+// Loops that only wait are done once in each run, and those that do anything else as ever. What they leave is the same.
+static void waits(Sh4Code *code) {
+    static const struct { const char *name; uint16_t code[8]; int isWaiting; } loops[] = {
+        { "a register is read", { 0x6012, 0xC808, 0x89FC }, 1 }, { "by a branch with one behind it", { 0x6012, 0xC808, 0x8DFC, 0x0009 }, 1 }, { "for ever", { 0xAFFE, 0x0009 }, 1 },
+        { "it counts", { 0x6012, 0x7201, 0xC808, 0x89FB }, 0 }, { "it counts down", { 0x4210, 0x8BFD }, 0 }, { "it counts behind the branch", { 0x6012, 0xC808, 0x8DFC, 0x7201 }, 0 },
+        { "it writes", { 0x6012, 0x2122, 0xC808, 0x89FB }, 0 }, { "it goes through memory", { 0x6014, 0xC808, 0x89FC }, 0 }, { "through a copy", { 0x6323, 0x7301, 0x6012, 0xC808, 0x89FA }, 1 }, { "by its copy", { 0x7301, 0x6233, 0x6012, 0xC808, 0x89FA }, 0 },
+        { "floats", { 0xF010, 0x6012, 0xC808, 0x89FB }, 0 } };
+    for (size_t index = 0; index < sizeof loops / sizeof loops[0]; index++) for (int skips = 0; skips < 2; skips++) {
+        memset(ram, 0, USED); memcpy(ram + CODE, loops[index].code, 16);
+        sh4Reset(&one.cpu, ram, &one, &bus); sh4UseCode(&one.cpu, code); one.cpu.skipsWaiting = skips;
+        sh4SetStatus(&one.cpu, Sh4Supervisor); one.cpu.pc = 0x8C000000 | CODE; one.cpu.r[1] = 0x8C020000; one.cpu.r[2] = 0x40000000;
+        for (int turn = 0; turn < 10; turn++) sh4Run(&one.cpu, 5000);
+        // Done once in a run, code goes through sh4Next or a block a few times; a counter that ran all the time says otherwise.
+        int isLate = one.cpu.steps > 50000 + 64 * 10;
+        if (one.cpu.stopped || isLate || one.cpu.steps < 50000) { bad++; printf("DIFF of a loop, %s: %u steps%s\n", loops[index].name, (unsigned)one.cpu.steps, one.cpu.stopped ? ", stopped" : ""); }
+        if (!loops[index].isWaiting && one.cpu.r[2] == 0x40000000 && loops[index].code[1] == 0x7201) { bad++; printf("DIFF of a loop, %s: it did not\n", loops[index].name); }
+        if (loops[index].code[1] == 0x7201 && one.cpu.r[2] - 0x40000000 < 12000) { bad++; printf("DIFF of a loop, %s: only %u times\n", loops[index].name, one.cpu.r[2] - 0x40000000); }
+        if (loops[index].code[0] == 0x4210 && 0x40000000 - one.cpu.r[2] < 24000) { bad++; printf("DIFF of a loop, %s: only %u times\n", loops[index].name, 0x40000000 - one.cpu.r[2]); }
+        if (loops[index].code[3] == 0x7201 && one.cpu.r[2] - 0x40000000 < 12000) { bad++; printf("DIFF of a loop, %s: only %u times\n", loops[index].name, one.cpu.r[2] - 0x40000000); }
+        if (loops[index].code[0] == 0x7301 && one.cpu.r[3] < 9000) { bad++; printf("DIFF of a loop, %s: only %u times\n", loops[index].name, one.cpu.r[3]); }
+        if (loops[index].code[0] == 0x6014 && one.cpu.r[1] - 0x8C020000 < 12000) { bad++; printf("DIFF of a loop, %s: only %u times\n", loops[index].name, one.cpu.r[1] - 0x8C020000); }
+    }
+    // How often the board is asked: every time, or once in a run.
+    for (int skips = 0; skips < 2; skips++) {
+        static const uint16_t asks[] = { 0x6012, 0x2008, 0x8BFC, 0xAFFB, 0x0009 };
+        memset(ram, 0, USED); memcpy(ram + CODE, asks, sizeof asks);
+        one.sum = 1; one.isBeyond = 0; asked = 0;
+        sh4Reset(&one.cpu, ram, &one, &bus); sh4UseCode(&one.cpu, code); one.cpu.skipsWaiting = skips;
+        sh4SetStatus(&one.cpu, Sh4Supervisor); one.cpu.pc = 0x8C000000 | CODE; one.cpu.r[1] = 0xA05F6900;
+        for (int turn = 0; turn < 10; turn++) sh4Run(&one.cpu, 5000);
+        if (skips ? asked > 40 || asked < 10 : asked < 15000) { bad++; printf("DIFF the board was asked %u times%s\n", asked, skips ? ", though it only waits" : ""); }
+    }
+}
+
 static void fast(Sh4Code *code) { // a loop of memory, whole numbers, floats, and a call
     static const uint16_t loop[] = { 0x6216, 0x7301, 0xF128, 0xF212, 0xF120, 0x323C, 0x2422, 0xB005, 0x4210, 0x8BF5, 0xAFF4, 0x6153, 0x0009, 0x0009, 0x633C, 0x000B, 0x7501 - 0x7501 + 0x0009 };
     for (int hasCode = 0; hasCode < 2; hasCode++) {
@@ -178,7 +213,7 @@ int main(int count, char **arguments) {
     Sh4Code *code = sh4MakeCode();
     if (!code) printf("DIFF there is no machine code here\n");
     if (count > 1 && strcmp(arguments[1], "-s") == 0) fast(code);
-    else { compared(count > 1 ? (uint32_t)atoi(arguments[1]) : 2000, count > 2 ? (uint32_t)atoi(arguments[2]) : 1, code); printf("code done, %d not right\n", bad); }
+    else { compared(count > 1 ? (uint32_t)atoi(arguments[1]) : 2000, count > 2 ? (uint32_t)atoi(arguments[2]) : 1, code); waits(code); printf("code done, %d not right\n", bad); }
     sh4FreeCode(code);
     return bad != 0;
 }

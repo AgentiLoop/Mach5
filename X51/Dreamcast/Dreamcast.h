@@ -47,6 +47,7 @@ typedef struct Dreamcast {
 Dreamcast *dcOpen(void);                // NULL: there is no memory
 void dcClose(Dreamcast *machine);
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount);     // as Sega's ROM leaves it to a program at 0x8C010000. 0: it is too large
+int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem, size_t room);     // the same with a file: an ELF program, or one as it lies in memory. 0: `problem` says why
 void dcRunField(Dreamcast *machine);    // until the next picture of the monitor begins
 uint32_t dcVideoPlace(uint32_t address);        // where a byte of the bus of 32 bits is in `video`
 

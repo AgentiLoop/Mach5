@@ -47,6 +47,24 @@ int main(void) {
     polygon(OPAQUE, DEPTH, 0, 0); square(0, 0, 640, 480, 0.01f, 0xFF000000); endList();
     polygon(TRANSPARENT, DEPTH, MIXES, 0); square(100, 100, 300, 300, 0.9f, 0x80FFFFFF); square(100, 100, 300, 300, 0.5f, 0x80FF0000); square(400, 100, 500, 300, 0.001f, 0xFFFFFFFF); endList();
     finish(); seen("sorted", 200, 200, 191, 128, 128); seen("transparent, but behind", 450, 200, 0, 0, 0);
+    // Two that go through each other: at each side another one is in front.
+    polygon(OPAQUE, DEPTH, 0, 0); square(0, 0, 640, 480, 0.01f, 0xFF000000); endList();
+    polygon(TRANSPARENT, DEPTH, MIXES, 0);
+    corner(0, 100, 100, 0.9f, 0, 0, 0x80FFFFFF, 0); corner(0, 100, 300, 0.9f, 0, 0, 0x80FFFFFF, 0); corner(0, 300, 100, 0.1f, 0, 0, 0x80FFFFFF, 0); corner(1, 300, 300, 0.1f, 0, 0, 0x80FFFFFF, 0);
+    corner(0, 100, 100, 0.1f, 0, 0, 0x80FF0000, 0); corner(0, 100, 300, 0.1f, 0, 0, 0x80FF0000, 0); corner(0, 300, 100, 0.9f, 0, 0, 0x80FF0000, 0); corner(1, 300, 300, 0.9f, 0, 0, 0x80FF0000, 0); endList();
+    finish(); seen("white in front", 110, 200, 191, 128, 128); seen("red in front", 290, 200, 192, 64, 64);
+    // A score that is a million times nearer does not crowd the rest together; what leans is in it.
+    polygon(OPAQUE, DEPTH, 0, 0); square(400, 400, 500, 450, 1000000, 0xFF00FFFF); square(410, 410, 420, 420, 2000000, 0xFF0000FF); square(100, 100, 300, 300, 0.00101f, 0xFFFF0000); square(100, 100, 300, 300, 0.00100f, 0xFF00FF00);
+    corner(0, 100, 350, 0.002f, 0, 0, 0xFFFFFFFF, 0); corner(0, 100, 450, 0.002f, 0, 0, 0xFFFFFFFF, 0); corner(1, 300, 350, 0.001f, 0, 0, 0xFFFFFFFF, 0); endList();
+    finish(); seen("the score", 480, 440, 0, 255, 255); seen("in the score", 415, 415, 0, 0, 255); seen("a little nearer", 200, 200, 255, 0, 0);
+    // Another size, and a part of the picture by tiles of 32.
+    pvrResize(chip, 320, 240, 2);
+    { const uint32_t clip[8] = { 0x20000000u, 0, 0, 0, 2, 2, 4, 4 }; tell(clip, 8); }
+    polygon(OPAQUE | 2u << 16, DEPTH, 0, 0); square(0, 0, 640, 480, 0.5f, 0xFFFF0000); endList();
+    finish(); if (!shown || shown->width != 320 || shown->scale != 2) printf("DIFF of another size is %d, %d\n", shown ? shown->width : 0, shown ? shown->scale : 0);
+    seen("in the tiles", 70, 70, 255, 0, 0); seen("their other end", 156, 156, 255, 0, 0); seen("left of them", 60, 100, 64, 64, 64); seen("under them", 100, 164, 64, 64, 64);
+    pvrResize(chip, 640, 480, 1);
+
     set(0x5F8098, 1);                       // as the program sorted them
     polygon(TRANSPARENT, DEPTH, MIXES, 0); square(100, 100, 300, 300, 0.5f, 0x80FFFFFF); square(100, 100, 300, 300, 0.5f, 0x80FF0000); endList();
     finish(); seen("not sorted", 200, 200, 208, 80, 80);

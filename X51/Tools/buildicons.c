@@ -145,6 +145,15 @@ static void drawVCS(void) { // a joystick with one button, before the stripes of
     ring(19.5, 43, 1.8, 3.6, 0, paint(0xF0463C, 1));
 }
 
+static void drawDcast(void) { // a paper airplane over the sea
+    tile(0xF7B267, 0x1C5D7D);
+    box(3, 40, 58, 6, 0, paint(0xFFFFFF, 0.16), paint(0xFFFFFF, 0.16));
+    ring(47, 18, 3, 6, 0, paint(0xFFF3D6, 1));
+    polygon(paint(0xFFFFFF, 1), paint(0xE4ECF5, 1), 3, 56, 32, 8, 18, 20, 33);
+    polygon(paint(0xB4C3D6, 1), paint(0x93A6BE, 1), 3, 56, 32, 20, 33, 24, 47);
+    polygon(paint(0xDDE6F0, 1), paint(0xC6D3E2, 1), 3, 56, 32, 20, 33, 11, 43);
+}
+
 static void drawPower(void) {
     tile(0xE5383B, 0x8E0F1C);
     ring(32, 32, 14, 4.6, 0.62, paint(0xFFFFFF, 1));
@@ -268,7 +277,7 @@ static const struct { const char *name; void (*draw)(void); } icons[] = {
     { "Browser", drawBrowser }, { "StrataSphere", drawStrataSphere }, { "Editor", drawEditor }, { "Settings", drawSettings },
     { "Folder", drawFolder }, { "Layer", drawLayer }, { "Document", drawDocument },
     { "Basket", drawEmptyBasket }, { "FullBasket", drawFullBasket },
-    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "GameChanger", drawGameChanger }, { "VCS", drawVCS }, { "Power", drawPower }, { "Program", drawProgram }
+    { "Terminal", drawTerminal }, { "Clock", drawClock }, { "Monitor", drawMonitor }, { "Arcade", drawArcade }, { "GameChanger", drawGameChanger }, { "VCS", drawVCS }, { "Dcast", drawDcast }, { "Power", drawPower }, { "Program", drawProgram }
 };
 
 static void putWord(FILE *file, uint32_t word) { for (int shift = 24; shift >= 0; shift -= 8) fputc(word >> shift & 255, file); }
