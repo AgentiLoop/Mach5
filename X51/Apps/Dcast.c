@@ -24,7 +24,7 @@
 #define HINTS_TOP 160
 #define MOST_LATE 100000                // microseconds: when it is later than that, it goes on without what it missed
 
-enum { KeyA = 0x04, KeyP = 0x13, KeyQ = 0x14, KeyS = 0x16, KeyW = 0x1A, KeyX = 0x1B, KeyZ = 0x1D, KeyReturn = 0x28, KeyEscape, KeyRight = 0x4F, KeyLeft, KeyDown, KeyUp };
+enum { KeyA = 0x04, KeyB = 0x05, KeyP = 0x13, KeyQ = 0x14, KeyW = 0x1A, KeyX = 0x1B, KeyY = 0x1C, KeyZ = 0x1D, KeyReturn = 0x28, KeyEscape, KeyRight = 0x4F, KeyLeft, KeyDown, KeyUp };
 
 typedef struct { char path[X51_LONGEST_PATH], title[64]; } Program;
 static Program *programs;
@@ -261,7 +261,7 @@ static void dropped(Window *shown, int x, int y, const char *payload) { char pat
 
 static uint32_t buttonOf(uint32_t usage) {
     switch (usage) {
-    case KeyZ: return DcA; case KeyX: return DcB; case KeyA: return DcX; case KeyS: return DcY; case KeyReturn: return DcStart;
+    case KeyA: case KeyZ: return DcA; case KeyB: return DcB; case KeyX: return DcX; case KeyY: return DcY; case KeyReturn: return DcStart;
     case KeyUp: return DcUp; case KeyDown: return DcDown; case KeyLeft: return DcLeft; case KeyRight: return DcRight;
     }
     return 0;
@@ -316,7 +316,7 @@ static int paragraph(const Surface *surface, int left, int top, int right, const
     return top + smallFont.cellHeight + 3;
 }
 static void drawList(Window *shown) {
-    static const char *const hints[][2] = { { "Arrows", "the cross" }, { "Z  X  A  S", "A  B  X  Y" }, { "Return", "Start" }, { "Q  W", "triggers" }, { "P", "pause" }, { "Esc", "back to the list" } };
+    static const char *const hints[][2] = { { "Arrows", "the cross" }, { "A  B  X  Y", "the same buttons" }, { "Return", "Start" }, { "Q  W", "left and right trigger" }, { "P", "pause" }, { "Esc", "back to the list" } };
     const Surface *surface = &shown->surface;
     int left = LIST_WIDTH + MARGIN, right = shown->width - MARGIN, top = HINTS_TOP;
     fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
