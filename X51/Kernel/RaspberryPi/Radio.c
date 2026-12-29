@@ -64,6 +64,11 @@ static struct X51RadioNetwork wanted, chosen;       // the one to be in; no name
 static int isStarted, wantsScan, wantsChange, wantsLink, isScanning;     // the wants fall when they have been seen to
 static int hasLink, hasKeys, isListening;
 static uint64_t scanEnd, joinEnd, nextJoin;
+// Several stations may have the wanted name. Those that are heard are compared, and one is joined by its address.
+#define FAST_BAND_MORE 20       // dB: so much stronger one on 5 GHz counts, as it is several times as fast
+typedef struct { uint8_t address[6]; uint16_t channel; int strength; } Station;     // channel 0: there is none. The chip's word for it, of 20 MHz
+static Station best, tried;             // tried: the one that is joined now, or that refused
+static enum { StationIsChosen, StationIsWanted, StationsAreHeard } choice;
 static const char radioChannel;             // the process sleeps on this
 static uint8_t ownAddress[6];
 
@@ -291,7 +296,7 @@ static void showLink(void) {
     int isIn = hasLink && (hasKeys || !wanted.password[0]);
     if (isIn == (radio.state == X51RadioJoined)) return;
     radio.state = isIn ? X51RadioJoined : wanted.name[0] ? X51RadioJoining : X51RadioIdle;
-    if (isIn) { radio.error = 0; joinEnd = 0; }
+    if (isIn) { radio.error = 0; joinEnd = 0; tried.channel = 0; }
     else nextJoin = readTimeBase() + ticksFromMilliseconds(2000);
     kernelPrint(isIn ? "Wi-Fi: joined %s\n" : "Wi-Fi: lost %s\n", radio.name);
     linkHasChanged(LinkRadio, isIn);
@@ -302,7 +307,9 @@ static void failToJoin(int error) {
     if (radio.state != X51RadioJoining || !joinEnd) return;
     radio.error = (uint32_t)-error;
     joinEnd = 0;
-    nextJoin = readTimeBase() + (uint64_t)10 * timeBaseHertz;       // the network may come back
+    int hasOthers = tried.channel && error != -X51ErrorAccessDenied;
+    if (!hasOthers) tried.channel = 0;
+    nextJoin = readTimeBase() + (uint64_t)(hasOthers ? 1 : 10) * timeBaseHertz;     // the network may come back
     notifyStream(&radio);
 }
 
@@ -316,6 +323,12 @@ static void takeFound(const uint8_t *found, uint32_t length) {
     entry.signal = (int16_t)(found[78] | found[79] << 8);
     entry.channel = found[88] ? found[88] : found[72];
     entry.isSecret = found[16] >> 4 & 1;
+    int isFast = found[73] >> 6 != 0, strength = entry.signal + (isFast ? FAST_BAND_MORE : 0);
+    if (strcmp(entry.name, wanted.name) == 0 && (!best.channel || strength > best.strength) && !(tried.channel && memcmp(tried.address, found + 8, 6) == 0)) {
+        memcpy(best.address, found + 8, 6);
+        best.channel = (uint16_t)(entry.channel | 2u << 11 | (isFast ? 3u << 14 : 0));
+        best.strength = strength;
+    }
     uint32_t place = 0;
     while (place < radio.foundCount && strcmp(radio.found[place].name, entry.name) != 0) place++;
     if (place == X51_RADIO_FOUND_LIMIT || (place < radio.foundCount && radio.found[place].signal >= entry.signal)) return;
@@ -474,9 +487,8 @@ static int setUp(void) {
     for (uint32_t index = 0; index < sizeof wantedEvents; index++) events[wantedEvents[index] / 8] |= (uint8_t)(1u << wantedEvents[index] % 8);
     setNamed("bus:txglom", 0);
     setNamed("roam_off", 1);        // X51 joins again itself
-    // Of the stations with the wanted name the strongest is joined, and those on 5 GHz count as so many dB stronger: they are
-    // several times as fast. First that, then what the strength is by itself; each a kind, the length of what follows, and that.
-    static const uint8_t preferences[] = { 4, 2, 20, 1, 1, 2, 0, 0 };
+    // Where the chip chooses a station itself: first that, then what the strength is by itself; each a kind, the length of what follows, and that.
+    static const uint8_t preferences[] = { 4, 2, FAST_BAND_MORE, 1, 1, 2, 0, 0 };
     runCommand(CommandSet, 1, "join_pref", preferences, sizeof preferences, NULL, 0);
     status = runCommand(CommandSet, 1, "event_msgs", events, sizeof events, NULL, 0);
     if (status == 0) status = setNumber(CommandUp, 0);
@@ -514,7 +526,7 @@ static void startScan(void) {
 }
 
 static void join(void) {
-    // The chip looks for its stations first, for 80 milliseconds on each channel: in less it did not always hear the one on 5 GHz.
+    // Without a station of its own to join the chip looks for one, for 80 milliseconds on each channel: in less it did not hear all.
     struct {
         uint32_t length; char name[32];
         uint8_t kind, unused[3]; int32_t probes, activeTime, passiveTime, homeTime;
@@ -523,9 +535,11 @@ static void join(void) {
     struct { uint16_t length, isPassword; char bytes[128]; } password = { (uint16_t)strlen(wanted.password), 1, { 0 } };
     int isSecret = password.length != 0, status;
     memcpy(name.name, wanted.name, name.length);
+    tried = best;
+    if (best.channel) { memcpy(name.station, best.address, 6); name.channelCount = 1; name.channels[0] = best.channel; }
     memcpy(password.bytes, wanted.password, password.length);
     hasLink = hasKeys = 0;
-    joinEnd = readTimeBase() + (uint64_t)20 * timeBaseHertz;
+    joinEnd = readTimeBase() + (uint64_t)(best.channel ? 8 : 20) * timeBaseHertz;
     status = setNamed("wsec", isSecret ? 4 : 0);                // AES
     if (status == 0) status = setNamed("sup_wpa", (uint32_t)isSecret);  // the chip does WPA's part itself
     sleepMilliseconds(2);
@@ -572,7 +586,8 @@ static void changeNetwork(void) {
     radio.state = wanted.name[0] ? X51RadioJoining : X51RadioIdle;
     radio.error = 0;
     joinEnd = nextJoin = 0;
-    if (wanted.name[0]) join();
+    tried.channel = 0;
+    choice = wanted.name[0] ? StationIsWanted : StationIsChosen;
     wantsChange = 0;
     notifyStream(&radio);
 }
@@ -598,7 +613,9 @@ static void runRadio(void) {
         if (wantsScan) { startScan(); wantsScan = 0; if (!isScanning) notifyStream(&radio); }
         if (isScanning && now > scanEnd) { isScanning = 0; notifyStream(&radio); }
         if (joinEnd && now > joinEnd) failToJoin(-X51ErrorTimedOut);
-        if (radio.state == X51RadioJoining && !joinEnd && nextJoin && now > nextJoin && !isScanning) { nextJoin = 0; join(); }
+        if (radio.state == X51RadioJoining && !joinEnd && nextJoin && now > nextJoin) { nextJoin = 0; choice = StationIsWanted; }
+        if (choice == StationIsWanted && !isScanning) { best.channel = 0; choice = StationsAreHeard; startScan(); }
+        else if (choice == StationsAreHeard && !isScanning) { choice = StationIsChosen; join(); }
         if (!count) sleepOn(&radioChannel, 0, readTimeBase() + ticksFromMilliseconds(quiet < 100 ? 1 : 5));
         else yieldProcessor(RescheduleTurnIsOver);
     }
