@@ -15,6 +15,7 @@ void endBitmap(Bitmap *bitmap);
 // Bits that begin at the low end of each byte, as in PNG and lossless WebP. After the last come zeros.
 typedef struct { const uint8_t *at, *end; uint32_t bits; int count, missing; } BitReader;
 uint32_t takeBits(BitReader *reader, int count);        // up to 24
+extern int (*moreBits)(BitReader *reader);              // asked at the end: whether more has come, which it has put there; NULL: that was all
 
 // A prefix code, in which frequent symbols are short: up to 15 bits.
 #define FAST_BITS 9

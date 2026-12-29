@@ -252,11 +252,12 @@ static void fillFromAddress(ScriptFile *file) {
     file->state = text.bytes ? FileHere : FileFailed;
 }
 
-static int isWebAddress(const Scripts *scripts, const char *address) {
+static int mayRunFrom(const char *pageAddress, const char *address) {
     if (strncmp(address, "https://", 8) == 0) return 1;
-    if (strncmp(address, "http://", 7) == 0) return strncmp(scripts->address, "https:", 6) != 0;    // what came safely runs nothing that did not
-    return strncmp(address, "file:", 5) == 0 && strncmp(scripts->address, "file:", 5) == 0;
+    if (strncmp(address, "http://", 7) == 0) return strncmp(pageAddress, "https:", 6) != 0;    // what came safely runs nothing that did not
+    return strncmp(address, "file:", 5) == 0 && strncmp(pageAddress, "file:", 5) == 0;
 }
+static int isWebAddress(const Scripts *scripts, const char *address) { return mayRunFrom(scripts->address, address); }
 
 // Whether an element is a script this can run: 1, or a module: 2, or a map for modules: 3.
 static int kindOfScript(const Node *node) {
@@ -269,6 +270,17 @@ static int kindOfScript(const Node *node) {
     if (strcmp(small, "module") == 0) return 2;
     if (strcmp(small, "importmap") == 0) return 3;
     return isAmong(small, "text/javascript application/javascript application/x-javascript text/ecmascript application/ecmascript text/jscript text/x-javascript text/livescript") && !attributeOf(node, "nomodule");
+}
+
+int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity) {
+    const char *source = attributeOf(node, "src");
+    if (strcmp(node->name, "link") == 0) {
+        const char *relation = attributeOf(node, "rel"), *what = attributeOf(node, "as");
+        if (!relation || !(isSameWord(relation, "modulepreload") || (isSameWord(relation, "preload") && what && isSameWord(what, "script")))) return 0;
+        source = attributeOf(node, "href");
+    } else if (kindOfScript(node) != 1 && kindOfScript(node) != 2) return 0;
+    for (const Node *around = node->parent; around; around = around->parent) if (isAmong(around->name, "template noscript")) return 0;
+    return source && strncmp(source, "data:", 5) != 0 && resolveAddress(document->address ? document->address : pageAddress, source, address, capacity) && mayRunFrom(pageAddress, address);
 }
 
 static char *textInside(const Node *node) {
@@ -1388,6 +1400,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     if (!context) { JS_FreeRuntime(scripts->runtime); free(scripts); return NULL; }
     scripts->document = document;
     scripts->host = *host;
+    scripts->files = host->files;
     snprintf(scripts->address, sizeof scripts->address, "%s", address);
     scripts->protos = JS_NewObject(context);
     scripts->empty = JS_NewString(context, "");

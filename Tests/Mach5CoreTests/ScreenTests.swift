@@ -447,6 +447,18 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try menu("Info", computer).height, torn.height)
     }
 
+    /// The dock shows a program without one as any other.
+    func testEveryProgramHasAnIconOfItsOwn() throws {
+        let root = Self.buildFolder.appendingPathComponent("Root"), usual = try Data(contentsOf: root.appendingPathComponent("System/Icons/Program"))
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Apps").path) {
+            for size in ["", "2x"] {
+                let icon = try? Data(contentsOf: root.appendingPathComponent("System/Icons/\(name)\(size)"))
+                XCTAssertNotNil(icon, "\(name)\(size) has no icon")
+                XCTAssertNotEqual(icon, usual, name)
+            }
+        }
+    }
+
     func testTheDockBringsProgramsForwardAndStartsThem() throws {
         let computer = try startedComputer()
         XCTAssertEqual(try dockOrder([1, 3, 4, 6], computer), ["Clock", "Home", "Monitor", "Terminal"])

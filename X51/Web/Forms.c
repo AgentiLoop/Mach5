@@ -66,6 +66,7 @@ void addControl(Document *document, Node *node, Node *form) {
     static Document *last;
     static Control **end;
     if (last == document && document->controls) place = end;
+    while (*place) place = &(*place)->next;     // another document was read in between, or they have another order now
     last = document;
     *place = control;
     end = &control->next;
@@ -105,6 +106,14 @@ static void finishControl(Document *document, Control *control) {
 void finishControls(Document *document) {
     for (Control *control = document->controls; control; control = control->next) finishControl(document, control);
     for (Control *control = document->controls; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
+}
+
+Control *finishNewControls(Document *document, const Node *current) {
+    Control *open = NULL;
+    for (Control *control = document->controls; control; control = control->next) if (!control->label) finishControl(document, control);
+    for (Control *control = document->controls; control; control = control->next) if (control->kind == ControlChoice) settleChoice(control);
+    for (; current && !open; current = current->parent) if (current->control && current->control->kind == ControlOption) open = current->control;
+    return open;
 }
 
 void freeControls(Document *document) {
