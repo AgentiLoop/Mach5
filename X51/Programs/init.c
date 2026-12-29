@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "Archive.h"
 #include "X51.h"
 
 #define DESKTOP_USER 100        // SystemVolume.swift gives /Home to them
@@ -55,6 +56,17 @@ static int waitToBeRead(uint32_t milliseconds) {
     return wasPressed;
 }
 
+static int checksumOfFile(const char *path, uint32_t *checksum) {
+    static uint8_t buffer[16384];
+    int file = open(path, O_RDONLY);
+    if (file < 0) return 0;
+    ssize_t count;
+    *checksum = 0;
+    while ((count = read(file, buffer, sizeof buffer)) > 0) *checksum = archiveChecksum(*checksum, buffer, (size_t)count);
+    close(file);
+    return count == 0;
+}
+
 static void copyCartridges(const char *from, const char *to) {
     struct X51FileInformation source, target;
     if (x51FileInformation(from, &source, 0) < 0) return;
@@ -98,15 +110,86 @@ static void copyCartridges(const char *from, const char *to) {
     }
 }
 
+// Whether everything at `path` is in the archive too, under the name `inner`, with the same bytes.
+static int isAllInArchive(const Archive *archive, const char *path, const char *inner) {
+    struct X51FileInformation found;
+    if (x51FileInformation(path, &found, 0) < 0) return 0;
+    if (found.kind == X51KindDirectory) {
+        DIR *directory = opendir(path);
+        int isAll = directory != NULL;
+        for (struct dirent *entry; isAll && (entry = readdir(directory));) {
+            char below[X51_LONGEST_PATH], belowInner[X51_LONGEST_PATH];
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+            isAll = snprintf(below, sizeof below, "%s/%s", path, entry->d_name) < (int)sizeof below
+                && snprintf(belowInner, sizeof belowInner, "%s/%s", inner, entry->d_name) < (int)sizeof belowInner && isAllInArchive(archive, below, belowInner);
+        }
+        if (directory) closedir(directory);
+        return isAll;
+    }
+    if (found.kind != X51KindFile) return 0;
+    for (int index = 0; index < archive->entryCount; index++) {
+        const ArchiveEntry *entry = &archive->entries[index];
+        if (strcmp(entry->name, inner) != 0) continue;
+        uint32_t checksum;
+        return entry->size == found.size && checksumOfFile(path, &checksum) && checksum == entry->checksum;
+    }
+    return 0;
+}
+
+static void removeAll(const char *path) {
+    DIR *directory = opendir(path);
+    if (!directory) { unlink(path); return; }
+    for (struct dirent *entry; (entry = readdir(directory));) {
+        char below[X51_LONGEST_PATH];
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") && snprintf(below, sizeof below, "%s/%s", path, entry->d_name) < (int)sizeof below) removeAll(below);
+    }
+    closedir(directory);
+    rmdir(path);
+}
+
+// What was copied here before and now comes as an archive would be there twice. A folder in which anything is
+// different from the archive stays.
+static void removeUnpackedCopies(const char *from, const char *to) {
+    DIR *directory = opendir(from);
+    if (!directory) return;
+    for (struct dirent *entry; (entry = readdir(directory));) {
+        char packed[X51_LONGEST_PATH], folder[X51_LONGEST_PATH], name[X51_LONGEST_PATH];
+        size_t length = strlen(entry->d_name);
+        if (length <= 4 || strcmp(entry->d_name + length - 4, ".zip") != 0) continue;
+        snprintf(name, sizeof name, "%.*s", (int)length - 4, entry->d_name);
+        if (snprintf(packed, sizeof packed, "%s/%s", to, entry->d_name) >= (int)sizeof packed || snprintf(folder, sizeof folder, "%s/%s", to, name) >= (int)sizeof folder) continue;
+        struct X51FileInformation found;
+        if (x51FileInformation(folder, &found, 0) < 0 || found.kind != X51KindDirectory) continue;
+        int descriptor = open(packed, O_RDONLY);
+        if (descriptor < 0) continue;
+        Archive archive;
+        int isSame = openArchive(&archive, descriptor) == ArchiveIsFine && isAllInArchive(&archive, folder, name);
+        closeArchive(&archive);
+        close(descriptor);
+        if (isSame) removeAll(folder);
+    }
+    closedir(directory);
+}
+
+// The two test games that X51 once came with, and what was written about them.
+static void removeTestGames(void) {
+    static const struct { const char *path; uint32_t checksum; } files[] = { { "/Home/VCS/LaneCatch.bin", 0xDE2183CB }, { "/Home/VCS/LaneDodge.bin", 0xD218207B }, { "/Home/VCS/README.txt", 0x652A59C0 } };
+    for (size_t index = 0; index < sizeof files / sizeof files[0]; index++) {
+        uint32_t checksum;
+        if (checksumOfFile(files[index].path, &checksum) && checksum == files[index].checksum) unlink(files[index].path);
+    }
+}
+
 static void prepareCartridges(void) {
     int child = fork();
     if (child == 0) {
         if (setuid(DESKTOP_USER) < 0) _exit(1);
         mkdir("/Home/VCS", 0755);
         mkdir("/Home/Arcade", 0755);
-        copyCartridges("/System/VCS", "/Home/VCS");
+        removeTestGames();
         copyCartridges("/System/Arcade/Roms/VCS", "/Home/VCS");
         copyCartridges("/System/Arcade/Roms", "/Home/Arcade");
+        removeUnpackedCopies("/System/Arcade/Roms", "/Home/Arcade");
         _exit(0);
     }
     if (child > 0) while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}

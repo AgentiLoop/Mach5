@@ -666,7 +666,7 @@ final class ArcadeTests: DesktopTestCase {
         let wanted = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t") }.filter { $0.count == 4 }
         XCTAssertEqual(wanted.contains { $0[0] == "crazym" }, every.contains("Crazy Mazey"))
         for parts in wanted {
-            XCTAssertEqual(parts[2], parts[0] == "lamp" ? "/Home/Arcade/some.zip" : parts[0].hasPrefix("25pacman") ? "/Home/Arcade/25pacman.zip" : "/Home/Arcade/puckman", String(parts[1]))
+            XCTAssertEqual(parts[2], parts[0] == "lamp" ? "/Home/Arcade/some.zip" : parts[0].hasPrefix("25pacman") ? "/Home/Arcade/25pacman.zip" : "/Home/Arcade/puckman.zip", String(parts[1]))
             XCTAssertEqual(parts[3], "pacman", "all of them are for Pac-Man's boards or of its name")
         }
         _ = try output(of: "rm /Home/GameChanger/Hidden/Arcade", computer)
@@ -712,6 +712,43 @@ final class ArcadeTests: DesktopTestCase {
         try turnSwitch("Arcade")
         XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
         try press(0x14, command: true, computer)
+    }
+
+    /// A volume from before has the test games, and as folders what comes as archives now. Only what is the same goes.
+    func testWhatXOnceBroughtIsTidiedAway() throws {
+        let home = folder.appendingPathComponent("Home"), system = folder.appendingPathComponent("System/Arcade/Roms"), manager = FileManager.default
+        for place in [system, home.appendingPathComponent("VCS"), folder.appendingPathComponent("made")] { try manager.createDirectory(at: place, withIntermediateDirectories: true) }
+        for name in ["Same", "Changed", "More"] {
+            for (file, text) in [("one", "first"), ("in/two", "second")] {
+                let place = folder.appendingPathComponent("\(name)/\(file)")
+                try manager.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: place)
+            }
+            try pack([name], into: system.appendingPathComponent("\(name).zip"))
+            try manager.createDirectory(at: home.appendingPathComponent("Arcade"), withIntermediateDirectories: true)
+            try manager.moveItem(at: folder.appendingPathComponent(name), to: home.appendingPathComponent("Arcade/\(name)"))
+        }
+        try Data("fIrst".utf8).write(to: home.appendingPathComponent("Arcade/Changed/one"))
+        try Data("mine".utf8).write(to: home.appendingPathComponent("Arcade/More/in/three"))
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, folder.appendingPathComponent("made").path]
+        try generator.run(); generator.waitUntilExit()
+        try manager.copyItem(at: folder.appendingPathComponent("made/Lane Catch.bin"), to: home.appendingPathComponent("VCS/LaneCatch.bin"))
+        try Data("a game of somebody's".utf8).write(to: home.appendingPathComponent("VCS/LaneDodge.bin"))
+        for file in ["BootROM.bin", "X51.img"] { try manager.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.importFolder(folder.appendingPathComponent("System"), into: volume.node(at: "System"))
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        let arcade = try output(of: "ls /Home/Arcade", computer), games = try output(of: "ls /Home/VCS", computer)
+        for name in ["Same.zip", "Changed/", "Changed.zip", "More/", "More.zip"] { XCTAssertTrue(arcade.contains(name), "\(name): \(arcade)") }
+        XCTAssertFalse(arcade.contains("Same/"), arcade)
+        XCTAssertEqual(try contents("/Home/Arcade/More/in/three", computer), "[mine]")
+        XCTAssertEqual(try contents("/Home/Arcade/Changed/one", computer), "[fIrst]")
+        XCTAssertFalse(games.contains("LaneCatch.bin"), games)
+        XCTAssertTrue(games.contains("LaneDodge.bin"), games)
     }
 
     func testAGameIsPlayedInItsWindow() throws {

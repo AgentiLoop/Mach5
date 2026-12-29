@@ -146,9 +146,9 @@ static void drawVCS(void) { // a joystick with one button, before the stripes of
 }
 
 static void drawPower(void) {
-    tile(0x8B5560, 0x3A1C26);
-    ring(32, 32, 14, 4.6, 0.62, paint(0xFFE9E4, 1));
-    line(32, 14.5, 32, 29, 4.6, paint(0xFFE9E4, 1));
+    tile(0xE5383B, 0x8E0F1C);
+    ring(32, 32, 14, 4.6, 0.62, paint(0xFFFFFF, 1));
+    line(32, 14.5, 32, 29, 4.6, paint(0xFFFFFF, 1));
 }
 
 static void drawProgram(void) {

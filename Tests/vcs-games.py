@@ -184,7 +184,7 @@ def cartridge(dodge):
 if __name__ == '__main__':
     output = pathlib.Path(sys.argv[1])
     output.mkdir(parents=True, exist_ok=True)
-    for name, dodge in [('LaneCatch', False), ('LaneDodge', True)]:
+    for name, dodge in [('Lane Catch', False), ('Lane Dodge', True)]:
         path = output / (name + '.bin')
         path.write_bytes(cartridge(dodge))
         print(f'{path}: {path.stat().st_size} bytes')

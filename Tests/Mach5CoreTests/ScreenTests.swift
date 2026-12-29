@@ -553,6 +553,18 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try dockOrder([8, 2, 3, 5], computer), ["Terminal", "Clock", "Home", "Monitor"])
     }
 
+    /// Round at the top, square at the bottom, with nothing of the desktop under it.
+    func testTheDockStandsOnTheEdgeOfTheScreen() throws {
+        let computer = try startedComputer(), shown = picture(computer)
+        func color(_ x: Int, _ y: Int) -> [Int] { part(shown, x: x, y: y, width: 1, height: 1).map(Int.init) }
+        func difference(_ one: [Int], _ other: [Int]) -> Int { zip(one, other).map { abs($0 - $1) }.max()! }
+        let left = Self.dockSlots[3].x - 36 - 12, right = Self.dockSlots[7].x + 36 + 12 - 1
+        for (corner, inside) in [(left + 2, left + 40), (right - 2, right - 40)] {
+            XCTAssertLessThan(difference(color(corner, 799), color(inside, 799)), 12, "the lower corner at \(corner) is not square")
+            XCTAssertGreaterThan(difference(color(corner, 718), color(inside, 718)), 20, "the upper corner at \(corner) is not round")
+        }
+    }
+
     func testTheDockLetsThePointerThroughWhereItIsClear() throws {
         let computer = try startedComputer()
         // The Monitor goes behind the dock's window but beside its shelf.
