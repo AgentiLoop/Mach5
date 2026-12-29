@@ -1,6 +1,9 @@
 // Dcast: runs programs for the Dreamcast. The Dreamcast is in X51/Dreamcast; here is the window around it. It takes programs as files,
-// .elf or .bin, and discs, .gdi, .cue or .iso, from /Home/Dcast and the folders in it.
+// .elf or .bin, and discs, .gdi, .cue or .iso, from /Home/Dcast and the folders in it. A folder with one disc and its tracks is that
+// disc; any other folder right in /Home/Dcast is a section of Game Changer.
 //   Dcast [FILE]              the window, with that program if one is named
+//   Dcast --list-games        all there are; --list-launcher-games those for Game Changer, with their folders and pictures
+//   Dcast --config FILE       plays what Game Changer wrote into FILE; --configure FILE only shows it in the list
 //   Dcast -c FILE FIELDS      runs it without a window or anybody at it; the last picture's checksum, and how long it took
 #include <dirent.h>
 #include <fcntl.h>
@@ -14,30 +17,33 @@
 #include "PowerVR.h"
 
 #define OWN_FOLDER "/Home/Dcast"
-#define SYSTEM_FOLDER "/System/Dcast"
 #define CARD_FILE OWN_FOLDER "/Memory Card.vmu"
 #define CARD_REST 30                    // fields without a change, before what is on the memory card goes into its file
-#define LIST_WIDTH 250
+#define LIST_WIDTH 330
 #define MARGIN 14
 #define ROW_HEIGHT 24
-#define PLAY_TOP 104
-#define HINTS_TOP 160
+#define PLAY_TOP 148                    // these are where Arcade and VCS have them
+#define SCREEN_TOP 198
+#define LAUNCHER_TOP 224
+#define PICTURE_TOP 276
+#define HINTS_HEIGHT 100
 #define MOST_LATE 100000                // microseconds: when it is later than that, it goes on without what it missed
 
 enum { KeyA = 0x04, KeyB = 0x05, KeyP = 0x13, KeyQ = 0x14, KeyW = 0x1A, KeyX = 0x1B, KeyY = 0x1C, KeyZ = 0x1D, KeyReturn = 0x28, KeyEscape, KeyRight = 0x4F, KeyLeft, KeyDown, KeyUp };
 
-typedef struct { char path[X51_LONGEST_PATH], title[64]; } Program;
-static Program *programs;
-static int programCount, chosenRow, topRow;
+typedef struct { char path[X51_LONGEST_PATH], title[116]; int parent, depth, isFolder, isOpen; } Program;
+static Program *programs;               // and the folders they are in, each before what is in it
+static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem;
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem;
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
 static uint8_t *file;                   // the program that runs, for another start
 static size_t fileSize;
 static Disc *disc;                      // or the disc in it
 static char filePath[X51_LONGEST_PATH];
+static const char *launcherPath;        // the configuration that Game Changer keeps for what is played
 
 // The Dreamcast has a thread of its own, which is on time whatever the window waits for. These are for both.
 static pthread_t thread;
@@ -161,59 +167,147 @@ static void *runMachine(void *nothing) {
 
 // MARK: - What there is
 
-static int compareTitles(const void *left, const void *right) { return strcasecmp(((const Program *)left)->title, ((const Program *)right)->title); }
-static void readFolder(const char *path, int depth) {
-    DIR *folder = opendir(path);
-    struct dirent *entry;
-    int first = programCount;
-    while (folder && (entry = readdir(folder))) {
-        const char *ending = strrchr(entry->d_name, '.');
-        char inner[X51_LONGEST_PATH];
-        if (entry->d_name[0] == '.') continue;
-        if (!ending || (strcasecmp(ending, ".elf") && strcasecmp(ending, ".bin") && !isDisc(entry->d_name))) { // it may be a folder
-            if (depth < 2 && snprintf(inner, sizeof inner, "%s/%s", path, entry->d_name) < (int)sizeof inner) readFolder(inner, depth + 1);
-            continue;
-        }
-        Program *grown = realloc(programs, (size_t)(programCount + 1) * sizeof *programs);
-        if (!grown) break;
-        programs = grown;
-        Program *one = &programs[programCount];
-        if (snprintf(one->path, sizeof one->path, "%s/%s", path, entry->d_name) >= (int)sizeof one->path) continue;
-        snprintf(one->title, sizeof one->title, "%.*s", (int)(ending - entry->d_name), entry->d_name);
-        programCount++;
+static int addProgram(const char *path, const char *title, int parent, int depth, int isFolder) {
+    if (programCount == programCapacity) {
+        Program *grown = realloc(programs, (size_t)(programCapacity + 32) * sizeof *programs);
+        if (!grown) return -1;
+        programs = grown; programCapacity += 32;
     }
-    if (folder) closedir(folder);
-    // Beside a disc, the .bin files are its tracks.
-    size_t length = strlen(path);
-    int hasDisc = 0;
-    #define IS_HERE(one) (strncmp((one)->path, path, length) == 0 && (one)->path[length] == '/' && !strchr((one)->path + length + 1, '/'))
-    for (int row = first; row < programCount; row++) hasDisc |= isDisc(programs[row].path) && IS_HERE(&programs[row]);
-    for (int row = first; hasDisc && row < programCount;) { const char *ending = strrchr(programs[row].path, '.'); if (!strcasecmp(ending, ".bin") && IS_HERE(&programs[row])) programs[row] = programs[--programCount]; else row++; }
-    if (programCount > first) qsort(programs + first, (size_t)(programCount - first), sizeof *programs, compareTitles);
+    Program *one = &programs[programCount];
+    *one = (Program){ .parent = parent, .depth = depth, .isFolder = isFolder, .isOpen = 1 };
+    strlcpy(one->path, path, sizeof one->path);
+    strlcpy(one->title, title, sizeof one->title);
+    char *ending = isFolder ? NULL : strrchr(one->title, '.');
+    if (ending) *ending = 0;
+    return programCount++;
 }
+static int compareNames(const void *left, const void *right) { return strcasecmp(*(char *const *)left, *(char *const *)right); }
+static void readFolder(const char *path, const char *title, int parent, int depth) {
+    DIR *directory = depth > 16 ? NULL : opendir(path);
+    if (!directory) return;
+    int folder = addProgram(path, title, parent, depth, 1), count = 0, discs = 0, others = 0;
+    char **names = NULL;
+    for (struct dirent *entry; folder >= 0 && (entry = readdir(directory));) {
+        if (entry->d_name[0] == '.') continue;
+        char **grown = realloc(names, (size_t)(count + 1) * sizeof *names);
+        if (!grown) break;
+        names = grown;
+        if (!(names[count] = strdup(entry->d_name))) break;
+        discs += isDisc(names[count++]);
+    }
+    closedir(directory);
+    if (count) qsort(names, (size_t)count, sizeof *names, compareNames);
+    for (int number = 0; number < count; number++) {
+        const char *ending = strrchr(names[number], '.');
+        char inner[X51_LONGEST_PATH];
+        if (snprintf(inner, sizeof inner, "%s/%s", path, names[number]) < (int)sizeof inner) {
+            if (isDisc(names[number]) || (ending && !strcasecmp(ending, ".elf"))) addProgram(inner, names[number], folder, depth + 1, 0);
+            else if (ending && !strcasecmp(ending, ".bin")) { if (!discs) addProgram(inner, names[number], folder, depth + 1, 0); }     // beside a disc they are its tracks
+            else readFolder(inner, names[number], folder, depth + 1);
+        }
+        free(names[number]);
+    }
+    free(names);
+    if (parent < 0 || discs != 1) return;
+    // The disc that is alone in its folder has the folder's name and place.
+    int disc = folder;
+    for (int row = folder + 1; row < programCount; row++) if (isDisc(programs[row].path) && !programs[row].isFolder && programs[row].parent == folder && disc == folder) disc = row; else others += !programs[row].isFolder;
+    if (others || disc == folder) return;
+    strlcpy(programs[folder].path, programs[disc].path, sizeof programs[folder].path);
+    programs[folder].isFolder = 0;
+    programCount = folder + 1;
+}
+
+static int isVisible(int row) {
+    for (int parent = programs[row].parent; parent >= 0; parent = programs[parent].parent) if (!programs[parent].isOpen) return 0;
+    return 1;
+}
+static int visibleCount(void) { int count = 0; for (int row = 0; row < programCount; row++) count += isVisible(row); return count; }
+static int rowAt(int position) {
+    for (int row = 0; row < programCount; row++) if (isVisible(row) && position-- == 0) return row;
+    return -1;
+}
+static int positionOf(int row) { int position = 0; for (int before = 0; before < row; before++) position += isVisible(before); return position; }
 static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
+static int panelRight(void) { return (window->width < LIST_WIDTH + 468 ? window->width : LIST_WIDTH + 468) - MARGIN; }
+static int canPlay(void) { return chosenRow >= 0 && chosenRow < programCount && !programs[chosenRow].isFolder; }
+
+// MARK: - What Game Changer shows
+
+// The programs in a row, itself or what is in that folder, and how many of them are there. `paths` may be NULL.
+static int gamesWithin(int row, const char **paths, int *shown) {
+    int count = 0;
+    *shown = 0;
+    for (int number = 0; number < programCount; number++) {
+        int around = number;
+        while (around >= 0 && around != row) around = programs[around].parent;
+        if (around < 0 || programs[number].isFolder) continue;
+        if (paths) paths[count] = programs[number].path;
+        count++;
+        *shown += isInGameChanger("Dcast", programs[number].path, 1);
+    }
+    return count;
+}
+// They are taken out only if every one is there.
+static void switchLauncher(void) {
+    const char **paths = calloc((size_t)programCount + 1, sizeof *paths);
+    int shown, count = paths ? gamesWithin(chosenRow, paths, &shown) : 0;
+    if (count && !showInGameChanger("Dcast", paths, count, shown < count)) showNotice("Dcast", "What Game Changer shows could not be kept.");
+    free(paths);
+    redrawWindow(window);
+}
+// The folder right in the one with all, which is a section there; -1: none is around this row.
+static int sectionOf(int row) {
+    while (row >= 0 && programs[row].parent >= 0 && programs[programs[row].parent].parent >= 0) row = programs[row].parent;
+    return row >= 0 && programs[row].isFolder && programs[row].parent >= 0 ? row : -1;
+}
+static Rectangle picturePlace(void) { return (Rectangle){ LIST_WIDTH + MARGIN, PICTURE_TOP, panelRight() - LIST_WIDTH - MARGIN, FOLDER_PICTURE_HEIGHT }; }
+static void showPicture(void) { redrawWindow(window); }
+static int hasPicture(int row) { int shown; return row >= 0 && sectionOf(row) == row && gamesWithin(row, NULL, &shown); }
+static void listGames(int isForLauncher) {
+    readFolder(OWN_FOLDER, "My games", -1, 0);
+    for (int row = 0; row < programCount; row++) {
+        const Program *one = &programs[row];
+        if (one->isFolder || strpbrk(one->path, "\t\r\n") || strpbrk(one->title, "\t\r\n") || (isForLauncher && !isInGameChanger("Dcast", one->path, 1))) continue;
+        int section = isForLauncher ? sectionOf(row) : -1;
+        char picture[X51_LONGEST_PATH];
+        if (section < 0 || strpbrk(programs[section].path, "\t\r\n")) { printf("%s\t%s\n", one->path, one->title); continue; }
+        folderPicture("Dcast", programs[section].path, "dreamcast", picture);
+        printf("%s\t%s\t%s\t%s\n", one->path, one->title, programs[section].path, picture);
+    }
+}
+
+// MARK: - The list
+
 static void showItems(void) {
+    if (!pauseItem) return;
     pauseItem->isDisabled = resetItem->isDisabled = listItem->isDisabled = !machine;
     pauseItem->isChecked = isPaused; screenItem->isChecked = window != home;
-    playButton->page = machine || chosenRow < 0;        // there are no tabs: 1 is out of sight
+    playButton->page = machine || !canPlay();           // there are no tabs: 1 is out of sight
     redrawMenu(pauseItem->menu); redrawMenu(listItem->menu);
     redrawWindow(window);
 }
 static void chooseRow(int row) {
     if (row < 0 || row >= programCount) return;
     chosenRow = row;
-    if (row < topRow) topRow = row;
-    if (row >= topRow + visibleRows()) topRow = row - visibleRows() + 1;
+    int position = positionOf(row), last = visibleCount() - visibleRows();
+    if (position < topRow) topRow = position;
+    if (position >= topRow + visibleRows()) topRow = position - visibleRows() + 1;
+    if (topRow > last) topRow = last;
+    if (topRow < 0) topRow = 0;
     showItems();
 }
+static int rowOf(const char *path) { for (int row = 0; row < programCount; row++) if (!strcmp(programs[row].path, path)) return row; return -1; }
 static void lookAgain(MenuItem *item) {
     if (machine) return;
     char selected[X51_LONGEST_PATH] = "";
     if (chosenRow >= 0 && chosenRow < programCount) strlcpy(selected, programs[chosenRow].path, sizeof selected);
     programCount = topRow = 0;
-    readFolder(OWN_FOLDER, 0); readFolder(SYSTEM_FOLDER, 0);
+    readFolder(OWN_FOLDER, "My games", -1, 0);
     chosenRow = programCount ? 0 : -1;
-    for (int row = 0; row < programCount; row++) if (strcmp(programs[row].path, selected) == 0) chooseRow(row);
+    for (int row = programCount - 1; row >= 0 && !selected[0]; row--) if (!programs[row].isFolder) chosenRow = row;
+    if (selected[0] && rowOf(selected) >= 0) chosenRow = rowOf(selected);
+    chooseRow(chosenRow);
     showItems();
 }
 
@@ -241,22 +335,58 @@ static void showList(MenuItem *item) {
 static void run(const char *path) {
     char problem[300] = "";
     showList(NULL);
-    if (!openMachine(path, 1, problem, sizeof problem)) { showNotice("Dcast cannot run this", problem); showItems(); return; }
+    if (!openMachine(path, 1, problem, sizeof problem)) {
+        if (window != home) repeatEvery(1, leaveScreen);    // which the notice would be behind; not now, as a button of it may be what was pressed
+        showNotice("Dcast cannot run this", problem); showItems(); return;
+    }
     isLeaving = isPaused = wantsReset = 0;
     readCard();
     fitPicture();
     if (pthread_create(&thread, NULL, runMachine, NULL)) { closeMachine(); showNotice("Dcast cannot run this", "There is not enough memory."); showItems(); return; }
     strlcpy(filePath, path, sizeof filePath);
     const char *name = strrchr(path, '/');
-    retitleWindow(home, name ? name + 1 : path); rememberWindow(home, filePath);
+    if (rowOf(path) >= 0) chooseRow(rowOf(path));
+    retitleWindow(home, rowOf(path) >= 0 ? programs[rowOf(path)].title : name ? name + 1 : path); rememberWindow(home, filePath);
+    if (window != home) retitleWindow(window, home->title); else if (startItem->isChecked) enterScreen();
     showItems();
 }
-static void play(Window *shown, Button *button) { if (chosenRow >= 0) run(programs[chosenRow].path); }
+static void play(Window *shown, Button *button) { if (canPlay()) run(programs[chosenRow].path); }
 static void pauseProgram(MenuItem *item) { if (machine) { isPaused = !isPaused; showItems(); } }
 static void restart(MenuItem *item) { if (machine) { wantsReset = 1; isPaused = 0; showItems(); } }
 static void openWanted(const char *path) { if (path && *path) run(path); }
-static void openProgram(MenuItem *item) { askForText("Open a program", "Path of a program (.elf, .bin) or a disc (.gdi, .cue, .iso).", filePath[0] ? filePath : OWN_FOLDER "/", "Open", openWanted); }
-static void dropped(Window *shown, int x, int y, const char *payload) { char path[X51_LONGEST_PATH]; int left, top; if (nextCarried(payload, &left, &top, path)) run(path); }
+static void openProgram(MenuItem *item) {
+    if (window != home) leaveScreen();
+    askForText("Open a program", "Path of a program (.elf, .bin) or a disc (.gdi, .cue, .iso).", filePath[0] ? filePath : OWN_FOLDER "/", "Open", openWanted);
+}
+static void dropped(Window *shown, int x, int y, const char *payload) {
+    char path[X51_LONGEST_PATH]; int left, top;
+    if (!nextCarried(payload, &left, &top, path)) return;
+    const char *ending = strrchr(path, '.');
+    if (machine || !ending || (strcasecmp(ending, ".svg") && strcasecmp(ending, ".png") && strcasecmp(ending, ".webp"))) { run(path); return; }
+    // A picture for the section of what is chosen, or of the row it was dropped on.
+    int position = topRow + (y - MARGIN) / ROW_HEIGHT;
+    if (x < LIST_WIDTH && y >= MARGIN && position < topRow + visibleRows() && rowAt(position) >= 0) chooseRow(rowAt(position));
+    int section = sectionOf(chosenRow);
+    if (!hasPicture(section)) { showNotice("Dcast", "Choose the folder with games that this picture is for, and drop it again."); return; }
+    takeFolderPicture("Dcast", programs[section].path, path, showPicture);
+}
+
+static void saveLauncher(void) {
+    FILE *to = fopen(launcherPath, "a");
+    if (to) fprintf(to, "\nfullscreen=%s\nsound=%s\n", startItem->isChecked ? "yes" : "no", soundItem->isChecked ? "yes" : "no");
+    int failed = !to || ferror(to);
+    if ((to && fclose(to)) || failed) showNotice("Dcast", "Cannot save the game's launcher configuration.");
+}
+static void switchStart(MenuItem *item) {
+    startItem->isChecked = !startItem->isChecked;
+    if (launcherPath) saveLauncher(); else saveSetting("Dcast", "Full Screen", startItem->isChecked ? "yes" : "no");
+    showItems();
+}
+static void switchSound(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    if (launcherPath) saveLauncher(); else saveSetting("Dcast", "Sound", item->isChecked ? "yes" : "no");
+    redrawMenu(item->menu);
+}
 
 // MARK: - The window
 
@@ -267,6 +397,7 @@ static uint32_t buttonOf(uint32_t usage) {
     }
     return 0;
 }
+static void toggleFolder(int row) { programs[row].isOpen = !programs[row].isOpen; chooseRow(row); }
 static void keyPressed(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (shown != window || modifiers & X51_MODIFIER_COMMAND) return;
     if (usage == KeyEscape) { if (window != home) leaveScreen(); else showList(NULL); return; }
@@ -276,29 +407,54 @@ static void keyPressed(Window *shown, uint32_t usage, uint32_t modifiers) {
         heldTriggers |= usage == KeyQ ? 1 : usage == KeyW ? 2 : 0;
         return;
     }
-    if (usage == KeyUp || usage == KeyDown) chooseRow(chosenRow + (usage == KeyUp ? -1 : 1));
-    else if (usage == KeyReturn) play(shown, playButton);
+    if (chosenRow < 0) return;
+    const Program *one = &programs[chosenRow];
+    if (usage == KeyUp || usage == KeyDown) chooseRow(rowAt(positionOf(chosenRow) + (usage == KeyUp ? -1 : 1)));
+    else if (usage == KeyReturn) { if (one->isFolder) toggleFolder(chosenRow); else play(shown, playButton); }
+    else if (usage == KeyRight) { if (one->isFolder && !one->isOpen) toggleFolder(chosenRow); else if (one->isFolder) chooseRow(rowAt(positionOf(chosenRow) + 1)); }
+    else if (usage == KeyLeft) { if (one->isFolder && one->isOpen) toggleFolder(chosenRow); else chooseRow(one->parent); }
+    else if (usage >= KeyA && usage <= KeyZ) for (int step = 1; step <= programCount; step++) {
+        int row = (chosenRow + step) % programCount;
+        if (isVisible(row) && (programs[row].title[0] | 32) == (int)('a' + usage - KeyA)) { chooseRow(row); break; }
+    }
 }
 static void keyReleased(Window *shown, uint32_t usage) { heldKeys &= ~buttonOf(usage); heldTriggers &= ~(usage == KeyQ ? 1 : usage == KeyW ? 2 : 0); }
 static void changeFocus(Window *shown) { heldKeys = 0; heldTriggers = 0; }
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static int lastRow = -1;
     static uint32_t lastClick;
-    int row = topRow + (y - MARGIN) / ROW_HEIGHT;
-    if (shown != window || kind != WindowButtonDown || button || machine || x >= LIST_WIDTH || y < MARGIN || row >= programCount || row >= topRow + visibleRows()) return;
-    uint32_t time = x51Milliseconds();
-    int isSecond = row == lastRow && time - lastClick < 400;
-    lastRow = row; lastClick = time;
-    chooseRow(row);
-    if (isSecond) play(shown, playButton);
+    if (shown == window && !button && !machine && hasPicture(chosenRow)) pressFolderPicture(picturePlace(), kind, x, y, "Dcast", programs[chosenRow].path, showPicture);
+    if (shown != window || kind != WindowButtonDown || button || machine || chosenRow < 0) return;
+    if (x < LIST_WIDTH) {
+        int position = topRow + (y - MARGIN) / ROW_HEIGHT, row = rowAt(position);
+        if (y < MARGIN || row < 0 || position >= topRow + visibleRows()) return;
+        uint32_t time = x51Milliseconds();
+        int isSecond = row == lastRow && time - lastClick < 400, arrow = MARGIN + programs[row].depth * 16;
+        lastRow = row; lastClick = time;
+        if (programs[row].isFolder && (isSecond || (x >= arrow - 4 && x < arrow + 14))) { lastRow = -1; toggleFolder(row); return; }
+        chooseRow(row);
+        if (isSecond) play(shown, playButton);
+        return;
+    }
+    if (x < LIST_WIDTH + MARGIN || x >= panelRight()) return;
+    if (canPlay() && y >= SCREEN_TOP && y < SCREEN_TOP + 26) {
+        int wasWhole = window != home;
+        if (startItem->isChecked || !wasWhole) switchStart(NULL);
+        if (wasWhole) repeatEvery(1, leaveScreen);
+    } else if (y >= LAUNCHER_TOP && y < LAUNCHER_TOP + 26) switchLauncher();
 }
 static void scroll(Window *shown, int lines) {
-    int last = programCount - visibleRows();
+    int last = visibleCount() - visibleRows();
     if (shown != window || machine) return;
     topRow += lines;
     if (topRow > last) topRow = last;
     if (topRow < 0) topRow = 0;
     redrawWindow(window);
+}
+static void changeSize(Window *shown) {
+    if (shown != window) return;
+    playButton->frame.width = panelRight() - playButton->frame.x;
+    if (!machine) chooseRow(chosenRow);
 }
 static int paragraph(const Surface *surface, int left, int top, int right, const char *text, uint32_t color) {
     char line[256] = "";
@@ -316,26 +472,89 @@ static int paragraph(const Surface *surface, int left, int top, int right, const
     drawText(&smallFont, surface, left, top, fittedText(&smallFont, line, right - left), color);
     return top + smallFont.cellHeight + 3;
 }
+static void drawHints(const Surface *surface, int left, int right) {
+    const struct { const char *key, *meaning; } hints[] = { { "Arrows", "Cross" }, { "A B X Y", "Buttons" }, { "Return", "Start" }, { "Q W", "Triggers" }, { "P", "Pause" }, { "Esc", window == home ? "Back to the list" : "Leave full screen" } };
+    int x = left, top = window->height - HINTS_HEIGHT + 14;
+    fill(surface, left, top - 9, right - left, 1, 0xFF2C394E);
+    for (size_t number = 0; number < sizeof hints / sizeof hints[0]; number++) {
+        int keyWidth = textWidth(&smallFont, hints[number].key) + 12, width = keyWidth + 6 + textWidth(&smallFont, hints[number].meaning);
+        if (keyWidth < 20) { width += 20 - keyWidth; keyWidth = 20; }
+        if (x > left && x + width > right) { x = left; top += 25; }
+        fill(surface, x, top, keyWidth, 20, COLOR_EDGE)->cornerRadius = 5;
+        drawGradient(surface, x + 1, top + 1, keyWidth - 2, 17, 0xFF3D4D67, 0xFF2A374C)->cornerRadius = 4;
+        drawText(&smallFont, surface, x + (keyWidth - textWidth(&smallFont, hints[number].key)) / 2, top + (19 - smallFont.cellHeight) / 2, hints[number].key, COLOR_INK);
+        drawText(&smallFont, surface, x + keyWidth + 6, top + (20 - smallFont.cellHeight) / 2, hints[number].meaning, COLOR_INK_QUIET);
+        x += width + 12;
+    }
+}
+static void drawPlayButton(const Surface *surface, const Button *button, double centerX, double centerY) {
+    Rectangle frame = button->frame;
+    int isSunk = button->isPressed && button->isUnderPointer, width = textWidth(&boldFont, button->label) + 20;
+    double left = centerX - width / 2.0;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, isSunk ? 0xFF2A5E99 : button->isUnderPointer ? 0xFF6BB0F5 : COLOR_ACCENT, isSunk ? 0xFF3A78BC : button->isUnderPointer ? 0xFF3A7FCB : 0xFF2F6DB3)->cornerRadius = 6;
+    for (int step = 0; step <= 8; step++) drawLine(surface, left + step, centerY - 5 + step * 5 / 8.0, left + step, centerY + 5 - step * 5 / 8.0, 1.6, 0xFFFFFFFF);
+    drawText(&boldFont, surface, (int)left + 20, (int)centerY - boldFont.cellHeight / 2, button->label, 0xFFFFFFFF);
+}
+static void drawSwitch(const Surface *surface, int left, int right, int top, const char *title, int isOn) {
+    drawText(&smallFont, surface, left + 12, top + (26 - smallFont.cellHeight) / 2, title, COLOR_INK);
+    int switchLeft = right - 48, switchTop = top + 3;
+    fill(surface, switchLeft, switchTop, 38, 20, COLOR_EDGE)->cornerRadius = 10;
+    drawGradient(surface, switchLeft + 1, switchTop + 1, 36, 18, isOn ? 0xFFC07F2A : 0xFF1F2A3B, isOn ? 0xFFF2B95A : 0xFF3A4A62)->cornerRadius = 9;
+    drawGradient(surface, switchLeft + (isOn ? 20 : 2), switchTop + 2, 16, 16, 0xFFFFFFFF, 0xFFC3CEDC)->cornerRadius = 8;
+}
+static void drawCard(const Surface *surface, int left, int right, int top, int height) {
+    fill(surface, left, top - 1, right - left, height + 2, COLOR_EDGE)->cornerRadius = 8;
+    fill(surface, left + 1, top, right - left - 2, height, 0xFF212C3E)->cornerRadius = 7;
+}
+static void drawFolderSign(const Surface *surface, int x, int top, int isOpen, uint32_t ink) {
+    double middle = top + ROW_HEIGHT / 2.0;
+    if (isOpen) { drawLine(surface, x, middle - 2, x + 4, middle + 2, 1.6, ink); drawLine(surface, x + 4, middle + 2, x + 8, middle - 2, 1.6, ink); }
+    else { drawLine(surface, x + 2, middle - 4, x + 6, middle, 1.6, ink); drawLine(surface, x + 6, middle, x + 2, middle + 4, 1.6, ink); }
+    fill(surface, x + 14, top + 6, 7, 5, 0xFFF2B95A)->cornerRadius = 1;
+    fill(surface, x + 14, top + 8, 15, 10, 0xFF7CC3E6)->cornerRadius = 2;
+}
 static void drawList(Window *shown) {
-    static const char *const hints[][2] = { { "Arrows", "the cross" }, { "A  B  X  Y", "the same buttons" }, { "Return", "Start" }, { "Q  W", "left and right trigger" }, { "P", "pause" }, { "Esc", "back to the list" } };
     const Surface *surface = &shown->surface;
-    int left = LIST_WIDTH + MARGIN, right = shown->width - MARGIN, top = HINTS_TOP;
+    int left = LIST_WIDTH + MARGIN, right = panelRight(), top = MARGIN + boldFont.cellHeight + 8, shownCount;
     fill(surface, 0, 0, shown->width, shown->height, COLOR_PAPER);
     fill(surface, 0, 0, LIST_WIDTH, shown->height, 0xFF131B27);
     fill(surface, LIST_WIDTH, 0, 1, shown->height, COLOR_EDGE);
-    for (int row = topRow; row < programCount && row < topRow + visibleRows(); row++) {
-        int y = MARGIN + (row - topRow) * ROW_HEIGHT;
+    for (int position = topRow; position < topRow + visibleRows() && rowAt(position) >= 0; position++) {
+        int row = rowAt(position), y = MARGIN + (position - topRow) * ROW_HEIGHT, x = MARGIN + programs[row].depth * 16;
+        const Program *one = &programs[row];
+        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : !one->isFolder && !isInGameChanger("Dcast", one->path, 1) ? COLOR_INK_QUIET : COLOR_INK;
         if (row == chosenRow) fill(surface, 6, y, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
-        drawText(&smallFont, surface, MARGIN, y + (ROW_HEIGHT - smallFont.cellHeight) / 2, fittedText(&smallFont, programs[row].title, LIST_WIDTH - 2 * MARGIN), row == chosenRow ? 0xFFFFFFFF : COLOR_INK);
+        if (one->isFolder) { drawFolderSign(surface, x, y, one->isOpen, ink); x += 34; }
+        drawText(&smallFont, surface, x, y + (ROW_HEIGHT - smallFont.cellHeight) / 2, fittedText(&smallFont, one->title, LIST_WIDTH - MARGIN - x), ink);
     }
-    if (chosenRow < 0) { paragraph(surface, left, MARGIN, right, "There are no programs yet.", COLOR_INK); return; }
-    drawText(&boldFont, surface, left, MARGIN, fittedText(&boldFont, programs[chosenRow].title, right - left), COLOR_INK);
-    paragraph(surface, left, MARGIN + boldFont.cellHeight + 8, right, programs[chosenRow].path, COLOR_INK_QUIET);
-    for (size_t index = 0; index < sizeof hints / sizeof hints[0]; index++, top += smallFont.cellHeight + 5) {
-        drawText(&smallFont, surface, left, top, hints[index][0], COLOR_INK);
-        drawText(&smallFont, surface, left + 90, top, hints[index][1], COLOR_INK_QUIET);
+    if (chosenRow < 0) { paragraph(surface, left, MARGIN, right, "There is no folder " OWN_FOLDER ".", COLOR_INK); return; }
+    const Program *one = &programs[chosenRow];
+    int count = gamesWithin(chosenRow, NULL, &shownCount);
+    drawText(&boldFont, surface, left, MARGIN, fittedText(&boldFont, one->title, right - left), COLOR_INK);
+    if (one->isFolder) {
+        top = paragraph(surface, left, top, right, one->path, COLOR_INK_QUIET) + 8;
+        setClip((Rectangle){ left, top, right - left, LAUNCHER_TOP - 26 - top });
+        paragraph(surface, left, top, right, one->parent >= 0 ? "Return opens or closes this folder." : "Discs (.gdi, .cue, .iso) and programs (.elf, .bin) go in here. A folder is a section of Game Changer; one with a single disc is that game.", COLOR_INK);
+        clearClip();
+        if (!count) return;
+        char line[80];
+        snprintf(line, sizeof line, "%d of %d shown in Game Changer", shownCount, count);
+        drawText(&smallFont, surface, left, LAUNCHER_TOP - 6 - smallFont.cellHeight, line, COLOR_INK_QUIET);
+        drawCard(surface, left, right, LAUNCHER_TOP, 26);
+        drawSwitch(surface, left, right, LAUNCHER_TOP, "Show all in Game Changer", shownCount == count);
+        if (hasPicture(chosenRow)) drawFolderPicture(surface, picturePlace(), "Dcast", one->path, "dreamcast");
+        return;
     }
-    paragraph(surface, left, top + 10, right, "Programs for the Dreamcast (.elf, .bin) and discs (.gdi, .cue, .iso) go into /Home/Dcast.", COLOR_INK_QUIET);
+    top = paragraph(surface, left, top, right, isDisc(one->path) ? "Dreamcast disc" : "Dreamcast program", COLOR_INK_QUIET);
+    top = paragraph(surface, left, top, right, "SH-4 CPU, PowerVR video, AICA sound", COLOR_INK_QUIET);
+    drawCard(surface, left, right, SCREEN_TOP, 52);
+    drawSwitch(surface, left, right, SCREEN_TOP, "Full screen", startItem->isChecked || window != home);
+    fill(surface, left + 10, LAUNCHER_TOP, right - left - 20, 1, 0xFF2C394E);
+    drawSwitch(surface, left, right, LAUNCHER_TOP, "Show in Game Changer", shownCount == count);
+    setClip((Rectangle){ left, PICTURE_TOP, right - left, shown->height - HINTS_HEIGHT - PICTURE_TOP });
+    paragraph(surface, left, PICTURE_TOP, right, one->path, COLOR_INK_QUIET);
+    clearClip();
+    drawHints(surface, left, right);
 }
 static void draw(Window *shown) {
     const Surface *surface = &shown->surface;
@@ -358,8 +577,10 @@ static void draw(Window *shown) {
 }
 static Button *prepareWindow(Window *made) {
     made->draw = draw; made->keyPressed = keyPressed; made->keyReleased = keyReleased; made->focusChanged = changeFocus;
-    made->pointerEvent = usePointer; made->scrolled = scroll; made->dropped = dropped;
-    return addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, 160, 36, "Run", play);
+    made->pointerEvent = usePointer; made->scrolled = scroll; made->dropped = dropped; made->resized = changeSize;
+    Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
+    button->drawSign = drawPlayButton;
+    return button;
 }
 static void enterScreen(void) {
     if (window != home) return;
@@ -368,26 +589,78 @@ static void enterScreen(void) {
     window->isAuxiliary = 1;
     tellServer(WindowPointerVisibility, "hidden");
     playButton = prepareWindow(window);
-    showItems();
+    changeSize(window); showItems();
 }
 static void leaveScreen(void) {
+    stopRepeating(leaveScreen);
     if (window == home) return;
     Window *screen = window;
     window = home; playButton = homeButton;
     closeWindow(screen);
     tellServer(WindowPointerVisibility, "visible");
     heldKeys = 0; heldTriggers = 0;
-    showItems();
+    changeSize(window); showItems();
 }
 static void switchScreen(MenuItem *item) { if (window == home) enterScreen(); else leaveScreen(); }
 static void fillScreen(Window *shown) { enterScreen(); }
 static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
 static void tend(void) { // what the machine's thread has noticed
     hasFocus = window->isFocused;
-    soundVolume = systemSettings.volume * systemSettings.volume;
+    soundVolume = !soundItem->isChecked ? 0 : systemSettings.volume * systemSettings.volume;
     if (!machine) { takeControllerKeys(window, KeyEscape); return; }
     if (wantsPause) { wantsPause = 0; pauseProgram(NULL); }
     if (wantsList) showList(NULL);
+}
+
+// MARK: - Game Changer
+
+static int launcherOptions(const char *path, char *wanted, size_t capacity, int *fullScreen, int *sound) {
+    FILE *from = fopen(path, "r");
+    if (!from) { perror(path); return 0; }
+    char line[X51_LONGEST_PATH + 128];
+    int isGood = 1;
+    while (isGood && fgets(line, sizeof line, from)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *value = strchr(line, '=');
+        if (!value || line[0] == '#') continue;
+        *value++ = 0;
+        int *option = !strcmp(line, "fullscreen") ? fullScreen : !strcmp(line, "sound") ? sound : NULL;
+        if (!strcmp(line, "game")) isGood = strlcpy(wanted, value, capacity) < capacity;
+        else if (option) { *option = !strcmp(value, "yes"); isGood = *option || !strcmp(value, "no"); }
+    }
+    isGood = isGood && !ferror(from) && wanted[0];
+    fclose(from);
+    if (!isGood) fprintf(stderr, "Dcast: %s is no launcher configuration\n", path);
+    return isGood;
+}
+// Game Changer wants this program, and maybe a game, while it is running: its letter and the path of the game's configuration.
+// The channel stays open, so that it hears when this program ends.
+static void hearLauncher(int port) {
+    static int channel = -1;
+    static char request[1 + X51_LONGEST_PATH], path[X51_LONGEST_PATH];
+    int came = x51AcceptPort(port, 0);
+    if (came < 0) return;
+    if (channel >= 0) close(channel);
+    channel = came;
+    struct X51PollEntry entry = { channel, X51_POLL_READ, 0 };
+    if (x51Poll(&entry, 1, 500) <= 0 || read(channel, request, sizeof request) != sizeof request || request[X51_LONGEST_PATH] || !request[0]) return;
+    char wanted[X51_LONGEST_PATH] = "";
+    int screen = -1, sound = -1, configureOnly = request[0] == 'c';
+    if (!launcherOptions(request + 1, wanted, sizeof wanted, &screen, &sound)) { showNotice("Dcast", "Cannot read the game's launcher configuration."); return; }
+    int isPlayed = machine && !strcmp(filePath, wanted);
+    if (isPlayed && !configureOnly) return;
+    strlcpy(path, request + 1, sizeof path);
+    launcherPath = path;
+    if (screen >= 0) startItem->isChecked = screen;
+    if (sound >= 0) soundItem->isChecked = sound;
+    if (configureOnly || !startItem->isChecked) leaveScreen();
+    if (!isPlayed) {
+        showList(NULL); lookAgain(NULL);
+        chooseRow(rowOf(wanted));
+        if (!configureOnly) run(wanted);
+    }
+    showItems();
+    raiseWindow(window);
 }
 
 static int check(const char *path, long fields) {
@@ -410,26 +683,41 @@ static int check(const char *path, long fields) {
 
 int main(int count, char **arguments) {
     if (count == 4 && strcmp(arguments[1], "-c") == 0 && atoi(arguments[3]) > 0) return check(arguments[2], atoi(arguments[3]));
-    if (count > 2 || (count == 2 && arguments[1][0] == '-')) { fprintf(stderr, "usage: Dcast [FILE] | -c FILE FIELDS\n"); return 2; }
+    if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) { listGames(!strcmp(arguments[1], "--list-launcher-games")); return 0; }
+    char configured[X51_LONGEST_PATH] = "";
+    int screen = -1, sound = -1, configureOnly = 0;
+    const char *wanted = count == 2 ? arguments[1] : NULL;
+    if (count == 3 && (!strcmp(arguments[1], "--config") || !strcmp(arguments[1], "--configure"))) {
+        if (!launcherOptions(arguments[2], configured, sizeof configured, &screen, &sound)) return 2;
+        configureOnly = !strcmp(arguments[1], "--configure");
+        wanted = configured; launcherPath = arguments[2];
+    } else if (count > 2 || (wanted && wanted[0] == '-')) { fprintf(stderr, "usage: Dcast [FILE] | --list-games | --config FILE | --configure FILE | -c FILE FIELDS\n"); return 2; }
     startApplication("Dcast");
     mkdir(OWN_FOLDER, 0755);
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     chosenRow = -1;
-    home = window = createWindow("Dcast", 640, 480, WindowStyleResizable | WindowStyleFillsItself);
-    home->smallestWidth = 480; home->smallestHeight = 360; home->fillWanted = fillScreen;
+    home = window = createWindow("Dcast", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
+    home->smallestWidth = 660; home->smallestHeight = 540; home->fillWanted = fillScreen;
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
-    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files."), *run_ = addSubmenu(menu, "Program");
-    pauseItem = addMenuItem(run_, "Pause", 'p', pauseProgram);
-    resetItem = addMenuItem(run_, "Reset", 'r', restart);
-    screenItem = addMenuItem(run_, "Full Screen", 'f', switchScreen);
-    listItem = addMenuItem(menu, "All Programs", 'g', showList);
+    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files."), *game = addSubmenu(menu, "Game");
+    char setting[8];
+    pauseItem = addMenuItem(game, "Pause", 'p', pauseProgram);
+    resetItem = addMenuItem(game, "Reset", 'r', restart);
+    screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
+    startItem = addMenuItem(game, "Start in Full Screen", 0, switchStart);
+    startItem->isChecked = screen >= 0 ? screen : loadSetting("Dcast", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
+    soundItem = addMenuItem(game, "Sound", 's', switchSound);
+    soundItem->isChecked = sound >= 0 ? sound : loadSetting("Dcast", "Sound", setting, sizeof setting) <= 0 || setting[0] == 'y';
+    listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open...", 'o', openProgram);
     addMenuItem(menu, "Quit", 'q', quitProgram);
     showMainMenu(menu);
     lookAgain(NULL);
-    if (count == 2) run(arguments[1]);
+    if (wanted) { chooseRow(rowOf(wanted)); if (!configureOnly) run(wanted); }
+    int port = x51PublishPort("Dcast");
+    if (port >= 0) watchDescriptor(port, hearLauncher);
     repeatEvery(16, tend);
     runApplication();
     return 0;

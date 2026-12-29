@@ -82,7 +82,7 @@ final class GameChangerTests: DesktopTestCase {
         let grid = picture(computer)
         XCTAssertEqual(part(grid, x: 10, y: 350, width: 10, height: 10), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 100).flatMap { $0 })
         XCTAssertNotEqual(part(grid, x: 100, y: 300, width: 1000, height: 200), home)
-        // Internet's 21-point system-font label centers its 172-point stack in a 192-point cell.
+        // Console's 21-point system-font label centers its 172-point stack in a 192-point cell.
         XCTAssertEqual(part(grid, x: 454, y: 202, width: 1, height: 1), [255, 0, 0, 0])
         XCTAssertEqual(part(grid, x: 454, y: 210, width: 1, height: 1), [255, 26, 26, 26])
         let label = part(grid, x: 374, y: 361, width: 160, height: 21)
@@ -106,15 +106,15 @@ final class GameChangerTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertTrue(gridMiddle() == unscrolled, "two rows fit, so there is nothing to scroll")
         let black: [UInt8] = [255, 0, 0, 0]
-        // After Arcade64 in the second row are the folders with games, as many as this Mac has.
+        // After Atari and Arcade64 in the second row are the folders with games, as many as this Mac has, and Dreamcast.
         let folders = Set(try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").compactMap { line -> Substring? in let parts = line.split(separator: "\t"); return parts.count == 4 ? parts[2] : nil })
-        for (cell, x) in [268, 454, 640, 826, 1012].enumerated() where cell > folders.count { XCTAssertEqual(part(picture(computer), x: x, y: 418, width: 1, height: 1), black, "a card with nothing behind it is shown") }
+        for (cell, x) in [268, 454, 640, 826, 1012].enumerated() where cell > folders.count + 2 { XCTAssertEqual(part(picture(computer), x: x, y: 418, width: 1, height: 1), black, "a card with nothing behind it is shown") }
         XCTAssertEqual(cellBackground(), selected)
         try press(0x0A, computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(part(picture(computer), x: 100, y: 300, width: 1000, height: 200), home)
         try press(0x0A, computer)
-        try click((826, 268), computer) // Safari, fourth cell
+        try click((1012, 268), computer) // Safari, last cell of the first row
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try title(inFront: computer), "Not found")      // it begins with a page from the net, and there is none
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")
@@ -233,7 +233,7 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertTrue(cards() == atari)
             try step(0x52)
             try press(0x0A, computer)
-            try click((1012, 268), computer) // Atari, last cell of the grid's first row.
+            try click((268, 476), computer) // Atari, first cell of the grid's second row.
             try computer.run(Mach5Computer.coreFrequency)
             XCTAssertTrue(cards() == atari, "the grid card must open the same Atari area")
             try step(0x52)
@@ -347,7 +347,7 @@ final class GameChangerTests: DesktopTestCase {
             XCTAssertTrue(cards() == arcade, "Pac-Man games must not remain loose in Arcade")
 
             try press(0x0A, computer)
-            try click((454, 476), computer) // Pac-Man, second cell of the grid's last row: the folders are after the catalog's.
+            try click((640, 476), computer) // Pac-Man, third cell of the grid's last row: the folders are after the catalog's.
             try computer.run(Mach5Computer.coreFrequency)
             XCTAssertTrue(cards() == pacman, "the grid card must open the same subsection")
             try step(0x52)
@@ -522,10 +522,10 @@ final class GameChangerTests: DesktopTestCase {
         func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
         func steps(_ count: Int) throws { for _ in 0..<count { try press(0x4F, computer); try computer.run(Mach5Computer.coreFrequency) } }
         let home = cards()
-        try steps(2)
+        try steps(3)
         XCTAssertFalse(cards() == home)
         try steps(1)
-        XCTAssertTrue(cards() == home, "Arcade, Internet and System; no Console and no Computer")
+        XCTAssertTrue(cards() == home, "Arcade, Console, Internet and System; no Computer")
         try press(0x28, computer)
         try computer.run(Mach5Computer.coreFrequency)
         let arcade = cards()
@@ -597,7 +597,7 @@ final class GameChangerTests: DesktopTestCase {
         try press(0x29, computer)
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 })
         try press(0x29, computer) // Return from the browser must preserve rotary mode.
-        try press(0x4F, computer)
+        try press(0x4F, computer); try press(0x4F, computer)
         try press(0x28, computer) // Internet
         try computer.run(Mach5Computer.coreFrequency)
         try press(0x28, computer) // Safari maps to X51 Browser

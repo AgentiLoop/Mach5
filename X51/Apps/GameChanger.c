@@ -42,7 +42,9 @@ static uint32_t milliseconds(void) { return x51Milliseconds(); }
 static int page(void) { return selected / 4; }
 typedef struct { LauncherItem item; int label; char *game; int leadsTo; } GameEntry;    // leadsTo: a folder's section, or 0
 typedef struct { GameEntry *items; int count, parent; const char *name; char *folder, *icon; } GameSection;
-#define FIRST_FOLDER 6      // the sections before it are always there; those from it on are the folders and archives of the emulators
+#define ATARI 5             // the two consoles with an emulator, whose sections are not in the catalog
+#define DREAMCAST 6
+#define FIRST_FOLDER 7      // the sections before it are always there; those from it on are the folders and archives of the emulators
 static GameSection *gameSections;
 static int sectionCount;
 #define CATALOG_CELLS 20    // the first of the catalog are in the grid, and then the folders
@@ -61,7 +63,7 @@ static void addEntry(int section, LauncherItem item, int label, const char *game
 // and the games that are in none, and an icon for those. `process` is 0 for one somebody else started: then `descriptor` is a channel to its port,
 // which ends with it, and otherwise what the program prints.
 static struct { const char *path, *icon; int section, process, descriptor, length; char said[256]; } programs[] =
-    {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = 5}};
+    {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = ATARI}, {.path = "/Apps/Dcast", .icon = "dreamcast", .section = DREAMCAST}};
 
 // MARK: The emulators' games
 
@@ -159,7 +161,7 @@ static void addGames(int number) {
 static int leadsSomewhere(const GameEntry *entry) {
     const LauncherItem *item = &entry->item;
     if (entry->game || entry->leadsTo) return 1;
-    if (entry->label == 6) return gameSections[5].count > 0;
+    if (entry->label == 6) return gameSections[ATARI].count > 0;
     if (!strcmp(item->action, "wine") || !strcmp(item->action, "game")) return 0;      // X51 has no Wine, and the emulators say which games there are
     if (item->action[0] || !strcmp(item->name, "Arcade64")) return 1;
     for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, gameSections[index].name)) return gameSections[index].count > 0;
@@ -220,10 +222,13 @@ static void makeCatalog(void) {
         for (int index = 0; index < source->count; index++) {
             int number = source->first + index;
             addEntry(section, launcherItems[number], number, NULL);
+            if (!strcmp(launcherItems[number].name, "Dreamcast")) gameSections[section].items[index].leadsTo = DREAMCAST;
         }
     }
-    gameSections[5].name = "Atari"; gameSections[5].parent = 2;
-    addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
+    gameSections[ATARI].name = "Atari"; gameSections[ATARI].parent = 2;
+    addEntry(ATARI, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", ATARI}, -1, NULL);
+    gameSections[DREAMCAST].name = "Dreamcast"; gameSections[DREAMCAST].parent = 3;
+    addEntry(DREAMCAST, (LauncherItem){"Dcast Emulator", "dreamcast", "emulator", "/Apps/Dcast", DREAMCAST}, -1, NULL);
     for (int number = 0; number < COUNT(programs); number++) addGames(number);
     shortenNames();
     hideEmpty();
@@ -781,7 +786,8 @@ static void launch(const char *path, const char *argument, const char *configura
     notice[0] = 0;
     tellServer(WindowHide, "");
 }
-static void launchVCS(MenuItem *item) { grid = 0; changeSection(5); }
+static void launchVCS(MenuItem *item) { grid = 0; changeSection(ATARI); }
+static void launchDcast(MenuItem *item) { grid = 0; changeSection(DREAMCAST); }
 static void launchArcade(MenuItem *item) { grid = 0; changeSection(2); }
 static void launchGame(const GameEntry *entry, int configureOnly) {
     char path[X51_LONGEST_PATH];
@@ -802,7 +808,7 @@ static void activateEntry(const GameEntry *entry) {
     if (fading || slideDirection) return;
     const LauncherItem *item = &entry->item;
     int number = entry->label;
-    if (number == 6) { grid = 0; changeSection(5); return; }
+    if (number == 6) { grid = 0; changeSection(ATARI); return; }
     if (entry->leadsTo) { grid = 0; changeSection(entry->leadsTo); return; }
     if (!grid && number >= 0) for (int index = 0; index < COUNT(launcherSections); index++) if (!strcmp(item->name, gameSections[index].name)) { changeSection(index); return; }
     if (grid && !item->action[0]) return;
@@ -938,6 +944,7 @@ int main(int count, char **arguments) {
     Menu *menu = createMainMenu("GameChanger", "Game Changer, with its original artwork and catalog, for X51.");
     addMenuItem(menu, "Atari 2600 Games", 'v', launchVCS);
     addMenuItem(menu, "Arcade Games", 'a', launchArcade);
+    addMenuItem(menu, "Dreamcast Games", 'd', launchDcast);
     addMenuItem(menu, "Configure Selected Game", 'c', configureGame);
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;

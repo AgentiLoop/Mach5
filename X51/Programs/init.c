@@ -188,6 +188,7 @@ static void prepareCartridges(void) {
         mkdir("/Home/Arcade", 0755);
         removeTestGames();
         copyCartridges("/System/Arcade/Roms/VCS", "/Home/VCS");
+        copyCartridges("/System/Dcast", "/Home/Dcast");
         copyCartridges("/System/Arcade/Roms", "/Home/Arcade");
         removeUnpackedCopies("/System/Arcade/Roms", "/Home/Arcade");
         _exit(0);

@@ -145,13 +145,21 @@ static void drawVCS(void) { // a joystick with one button, before the stripes of
     ring(19.5, 43, 1.8, 3.6, 0, paint(0xF0463C, 1));
 }
 
-static void drawDcast(void) { // a paper airplane over the sea
-    tile(0xF7B267, 0x1C5D7D);
-    box(3, 40, 58, 6, 0, paint(0xFFFFFF, 0.16), paint(0xFFFFFF, 0.16));
-    ring(47, 18, 3, 6, 0, paint(0xFFF3D6, 1));
-    polygon(paint(0xFFFFFF, 1), paint(0xE4ECF5, 1), 3, 56, 32, 8, 18, 20, 33);
-    polygon(paint(0xB4C3D6, 1), paint(0x93A6BE, 1), 3, 56, 32, 20, 33, 24, 47);
-    polygon(paint(0xDDE6F0, 1), paint(0xC6D3E2, 1), 3, 56, 32, 20, 33, 11, 43);
+static void drawDcast(void) { // the white console from the front and above, with the lid of its disc and four places for controllers
+    tile(0xFFA24A, 0xC4460E);
+    box(8, 16, 48, 38, 8, paint(0x5A1A00, 0.45), paint(0x5A1A00, 0.45));
+    box(8, 13, 48, 38, 8, paint(0xFFFFFF, 1), paint(0xB9C3D0, 1));
+    box(9, 13.8, 46, 28, 7, paint(0xFFFFFF, 1), paint(0xE3E8EF, 1));
+    ring(32, 27, 5.5, 11, 0, paint(0x9AA7B8, 1));               // the lid
+    ring(32, 26.6, 5.2, 10.4, 0, paint(0xF4F6FA, 1));
+    ring(32, 26.6, 6.4, 2, 0, paint(0xC3CDD9, 1));
+    polygon(paint(0xF28A2E, 1), paint(0xF28A2E, 1), 3, 32, 23.6, 35, 28.6, 29, 28.6);    // the light that says it is on
+    ring(15, 20, 1.2, 2.4, 0, paint(0x9AA7B8, 1));              // its two buttons
+    ring(49, 20, 1.2, 2.4, 0, paint(0x9AA7B8, 1));
+    for (int port = 0; port < 4; port++) {
+        box(13 + port * 10, 43, 8, 5, 1.6, paint(0x39424F, 1), paint(0x39424F, 1));
+        box(14.6 + port * 10, 44.4, 4.8, 2, 0.8, paint(0x0E1319, 1), paint(0x0E1319, 1));
+    }
 }
 
 static void drawPower(void) {
