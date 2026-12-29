@@ -27,8 +27,41 @@ enum FacetCommand {
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
     FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
     FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture,
-    FacetMakeState, FacetForgetState, FacetSetTargets, FacetDrawState
+    FacetMakeState, FacetForgetState, FacetSetTargets, FacetDrawState,
+    FacetVideo
 };
+
+// Media service requests use the same owned context as drawing. One command per batch, isLater = 0.
+// Packet offsets and replyPlace are relative to the work share; neither may overlap this command
+// or each other. replyPlace is 8-byte aligned. No packet is supplied except to Open and Submit.
+// Open uses an unused nonzero session name (at most four live sessions per context). Closing the
+// context closes every session. Seek/format change: Close, then Open with a new configuration.
+// Take imports one decoded frame into a nonzero texture; matrix is 601 or 709. It reports the PTS,
+// not a presentation deadline: the caller owns the clock and must handle decode-order reordering.
+// Other operations require texture and matrix to be zero. Drain waits for decoder output and GPU
+// conversions; it does not consume frames. Retry consumes no input. Empty means no output yet.
+// Take success means GPU submission; a normal empty Facet batch waits for completion. Import
+// failure keeps the frame for retry. Close drops unpresented frames, leaving imported textures.
+#define FACET_VIDEO_SESSIONS 4u
+#define FACET_VIDEO_REPLY_BYTES 48u
+#define FACET_VIDEO_LONGEST_PACKET (FACET_LONGEST_WORK - 128u)
+enum FacetVideoOperation { FacetVideoOpen = 1, FacetVideoSubmit, FacetVideoTake, FacetVideoDrain, FacetVideoClose };
+enum FacetVideoStatus { FacetVideoOK, FacetVideoRetry, FacetVideoEmpty, FacetVideoInvalid, FacetVideoMissing, FacetVideoFull, FacetVideoFailed };
+enum FacetVideoBackend { FacetVideoNoBackend, FacetVideoHardware, FacetVideoSoftware };
+typedef struct {
+    uint32_t command, wordCount, operation, session, packetPlace, packetBytes, texture, matrix, reserved, replyPlace;
+} FacetVideoCommand;
+// Every field is little-endian. detail is a native error code for diagnostics only. flags uses
+// MediaVideoHasDuration; duration and durationScale are zero when absent. Unused fields are zero.
+// Malformed envelopes count as failed Facet commands. A valid envelope always writes a reply;
+// operation errors are reported in status, not FacetWork.failed. No support: FacetWork.failed != 0.
+typedef struct {
+    uint32_t status, backend;
+    int32_t detail;
+    uint32_t flags;
+    int64_t presentationTime, duration;
+    uint32_t timescale, durationScale, width, height;
+} FacetVideoReply;
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
 typedef struct { uint32_t command, wordCount, name; } FacetForgetCommand;
