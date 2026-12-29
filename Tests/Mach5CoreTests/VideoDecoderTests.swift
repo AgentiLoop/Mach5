@@ -109,6 +109,85 @@ final class VideoDecoderTests: XCTestCase {
         }
     }
 
+    func testFacetDeviceVideoReadbackAndLifecycle() throws {
+        let input = try samples(count: 1)
+        let sample = try XCTUnwrap(input.first)
+        let decoder = try VideoDecoder(format: XCTUnwrap(CMSampleBufferGetFormatDescription(sample)), allowSoftwareFallback: false)
+        defer { decoder.close() }
+        XCTAssertEqual(decoder.backend, .hardware)
+        XCTAssertTrue(try decoder.submit(sample))
+        try decoder.finish()
+        let frame = try XCTUnwrap(decoder.takeFrame())
+        let bus = try MemoryBus(ramSize: 1 << 20, rom: [UInt8](repeating: 0, count: MemoryBus.romSize))
+        bus.isLittleEndian = true
+        let facet = Facet(bus: bus)
+        defer { facet.reset() }
+        XCTAssertEqual(facet.readRegister(0), 1)
+        let request = UnsafeMutableRawPointer(bus.ramPointer + 256)
+        let work = UnsafeMutableRawPointer(bus.ramPointer + 16384)
+        let commandBytes = MemoryLayout<FacetTexelsCommand>.size
+        func batch(readback: Bool = false, context: UInt32 = 1) throws {
+            let words: [UInt32] = [16384, 32768, readback ? UInt32(commandBytes) : 0, 0, 0, context, 1, 0, 0, 0, 0]
+            for (index, word) in words.enumerated() { request.storeBytes(of: word.littleEndian, toByteOffset: index * 4, as: UInt32.self) }
+            if readback {
+                var command = FacetTexelsCommand()
+                command.command = FacetTakeTexels.rawValue; command.wordCount = UInt32(commandBytes / 4)
+                command.name = 7; command.rowCount = 64; command.place = UInt32(commandBytes)
+                work.storeBytes(of: command, as: FacetTexelsCommand.self)
+            }
+            let finished = expectation(description: "Facet device batch")
+            facet.onDone = { finished.fulfill() }
+            facet.writeRegister(0x10, 256)
+            XCTAssertTrue(facet.isBusy)
+            XCTAssertFalse(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+            guard XCTWaiter.wait(for: [finished], timeout: 10) == .completed else {
+                XCTFail("Facet device did not finish")
+                throw VideoDecoder.Failure(status: kVTParameterErr)
+            }
+            facet.settle()
+            facet.onDone = {}
+            XCTAssertFalse(facet.isBusy)
+            XCTAssertTrue(facet.raisesInterrupt)
+            XCTAssertEqual(request.load(fromByteOffset: 24, as: UInt32.self), 0)
+            XCTAssertEqual(request.load(fromByteOffset: 28, as: UInt32.self), 0)
+            facet.writeRegister(0x1C, 0)
+            XCTAssertFalse(facet.raisesInterrupt)
+        }
+        XCTAssertFalse(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+        try batch()
+        XCTAssertFalse(facet.importVideo(frame, context: UInt32(Facet.contextCount), name: 7, matrix: .bt709))
+        XCTAssertFalse(facet.importVideo(frame, context: 2, name: 7, matrix: .bt709))
+        XCTAssertFalse(facet.importVideo(frame, context: 1, name: 0, matrix: .bt709))
+        facet.isEnabled = false
+        XCTAssertFalse(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+        facet.isEnabled = true
+        bus.isLittleEndian = false
+        XCTAssertFalse(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+        bus.isLittleEndian = true
+        let renderer = try XCTUnwrap(FacetRenderer())
+        let reference = FacetContext(renderer)
+        var cache: CVMetalTextureCache?
+        XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &cache), kCVReturnSuccess)
+        let views = try VideoFrameTextures(frame: frame, cache: XCTUnwrap(cache))
+        XCTAssertTrue(reference.importVideo(views, name: 7, matrix: .bt709))
+        let expected = try readVideo(reference, name: 7)
+        for useReset in [false, true] {
+            XCTAssertTrue(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+            try batch()
+            try batch(readback: true)
+            XCTAssertEqual(Array(UnsafeRawBufferPointer(start: work + commandBytes, count: expected.count)), expected)
+            // Closing or resetting also drains a conversion that has not been read back.
+            XCTAssertTrue(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+            if useReset { facet.reset() } else { facet.writeRegister(0x18, 1) }
+            XCTAssertFalse(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+            try batch()
+        }
+        XCTAssertTrue(facet.importVideo(frame, context: 1, name: 7, matrix: .bt709))
+        try batch(readback: true)
+        XCTAssertEqual(Array(UnsafeRawBufferPointer(start: work + commandBytes, count: expected.count)), expected)
+        XCTAssertEqual(facet.failureCount, 0)
+    }
+
     private final class Encoded {
         let lock = NSLock()
         var samples: [CMSampleBuffer] = []
