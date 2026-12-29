@@ -187,6 +187,150 @@ final class VideoDecoderTests: XCTestCase {
         XCTAssertEqual(Array(UnsafeRawBufferPointer(start: work + commandBytes, count: expected.count)), expected)
         XCTAssertEqual(facet.failureCount, 0)
     }
+    func testFacetVideoServiceRoutingAndLifecycle() throws {
+        XCTAssertEqual(MemoryLayout<FacetVideoCommand>.size, 40)
+        XCTAssertEqual(MemoryLayout<FacetVideoReply>.size, Int(FACET_VIDEO_REPLY_BYTES))
+        XCTAssertEqual(MemoryLayout<FacetVideoReply>.offset(of: \.presentationTime), 16)
+        XCTAssertEqual(MemoryLayout<FacetVideoReply>.offset(of: \.width), 40)
+        let bus = try MemoryBus(ramSize: 1 << 20, rom: [UInt8](repeating: 0, count: MemoryBus.romSize))
+        bus.isLittleEndian = true
+        let facet = Facet(bus: bus)
+        defer { facet.reset() }
+        let request = UnsafeMutableRawPointer(bus.ramPointer + 256)
+        let work = UnsafeMutableRawBufferPointer(start: bus.ramPointer + 16384, count: 32768)
+        func run(_ commandBytes: UInt32, context: UInt32 = 1, later: UInt32 = 0, failed: UInt32 = 0) throws {
+            let words: [UInt32] = [16384, UInt32(work.count), commandBytes, 0, 0, context, 1, 0, later, 0, 0]
+            for (index, word) in words.enumerated() { request.storeBytes(of: word.littleEndian, toByteOffset: index * 4, as: UInt32.self) }
+            let done = expectation(description: "video service request")
+            facet.onDone = { done.fulfill() }
+            facet.writeRegister(0x10, 256)
+            XCTAssertTrue(facet.isBusy)
+            guard XCTWaiter.wait(for: [done], timeout: 10) == .completed else {
+                XCTFail("video service did not finish")
+                throw VideoDecoder.Failure(status: kVTInvalidSessionErr)
+            }
+            facet.settle(); facet.onDone = {}
+            XCTAssertFalse(facet.isBusy)
+            XCTAssertTrue(facet.raisesInterrupt)
+            XCTAssertEqual(request.load(fromByteOffset: 24, as: UInt32.self), 0)
+            XCTAssertEqual(request.load(fromByteOffset: 28, as: UInt32.self), failed)
+            facet.writeRegister(0x1C, 0)
+        }
+        @discardableResult func send(_ operation: FacetVideoOperation, packet: [UInt8] = [], session: UInt32 = 1,
+                                    context: UInt32 = 1, expected: FacetVideoStatus = FacetVideoOK,
+                                    change: ((inout FacetVideoCommand) -> Void)? = nil,
+                                    later: UInt32 = 0, failed: UInt32 = 0, commandBytes: UInt32 = 40) throws -> FacetVideoReply {
+            work.initializeMemory(as: UInt8.self, repeating: 0xA5)
+            var command = FacetVideoCommand()
+            command.command = FacetVideo.rawValue; command.wordCount = 10
+            command.operation = operation.rawValue; command.session = session; command.replyPlace = 64
+            if !packet.isEmpty {
+                command.packetPlace = 129; command.packetBytes = UInt32(packet.count)
+                packet.withUnsafeBytes { work.baseAddress!.advanced(by: 129).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            }
+            if operation == FacetVideoTake { command.texture = 7; command.matrix = 709 }
+            change?(&command)
+            work.storeBytes(of: command, as: FacetVideoCommand.self)
+            try run(commandBytes, context: context, later: later, failed: failed)
+            if failed != 0 {
+                XCTAssertTrue(work[64..<112].allSatisfy { $0 == 0xA5 }, "invalid envelope must not write its reply")
+                return FacetVideoReply()
+            }
+            let reply = work.load(fromByteOffset: 64, as: FacetVideoReply.self)
+            XCTAssertEqual(reply.status, expected.rawValue)
+            return reply
+        }
+        func readback(_ expected: [UInt8]) throws {
+            var command = FacetTexelsCommand()
+            command.command = FacetTakeTexels.rawValue; command.wordCount = 8
+            command.name = 7; command.rowCount = 64; command.place = 128
+            work.storeBytes(of: command, as: FacetTexelsCommand.self)
+            try run(32)
+            let pixels = work[128..<128 + 64 * 64 * 4]
+            XCTAssertTrue(pixels.elementsEqual(expected))
+        }
+        for codec in [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC] {
+            let input = try samples(codec: codec, count: VideoDecoder.capacity + 1)
+            let config = try configurationPacket(XCTUnwrap(CMSampleBufferGetFormatDescription(input[0])))
+            let packets = try input.map(framePacket)
+            // Compare with the existing direct decoder/import path, not ideal pre-compression pixels.
+            let referenceDecoder = try VideoDecoder(format: XCTUnwrap(CMSampleBufferGetFormatDescription(input[0])), allowSoftwareFallback: false)
+            defer { referenceDecoder.close() }
+            let renderer = try XCTUnwrap(FacetRenderer()), reference = FacetContext(renderer)
+            var cache: CVMetalTextureCache?
+            XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &cache), kCVReturnSuccess)
+            var expected: [[UInt8]] = []
+            for sample in input {
+                XCTAssertTrue(try referenceDecoder.submit(sample))
+                try referenceDecoder.finish()
+                let views = try VideoFrameTextures(frame: XCTUnwrap(referenceDecoder.takeFrame()), cache: XCTUnwrap(cache))
+                XCTAssertTrue(reference.importVideo(views, name: 1, matrix: .bt709))
+                expected.append(try readVideo(reference))
+            }
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+            let opened = try send(FacetVideoOpen, packet: config)
+            XCTAssertEqual(opened.backend, FacetVideoHardware.rawValue)
+            XCTAssertEqual(opened.detail, 0)
+            try send(FacetVideoOpen, packet: config, expected: FacetVideoInvalid)
+            try send(FacetVideoTake, expected: FacetVideoEmpty)
+            try send(FacetVideoTake, context: 2, expected: FacetVideoMissing)
+            try send(FacetVideoOpen, packet: config, context: 2)
+            try send(FacetVideoClose, context: 2)
+            for packet in packets.prefix(VideoDecoder.capacity) { try send(FacetVideoSubmit, packet: packet) }
+            try send(FacetVideoSubmit, packet: packets.last!, expected: FacetVideoRetry)
+            try send(FacetVideoDrain)
+            // Invalid targets must not consume an output frame.
+            try send(FacetVideoTake, expected: FacetVideoInvalid, change: { $0.matrix = 2020 })
+            try send(FacetVideoTake, expected: FacetVideoInvalid, change: { $0.texture = 0 })
+            for index in 0..<VideoDecoder.capacity {
+                let reply = try send(FacetVideoTake)
+                XCTAssertEqual(reply.backend, FacetVideoHardware.rawValue)
+                XCTAssertEqual(reply.width, 64); XCTAssertEqual(reply.height, 64)
+                XCTAssertEqual(CMTimeCompare(CMTime(value: reply.presentationTime, timescale: Int32(reply.timescale)), CMSampleBufferGetPresentationTimeStamp(input[index])), 0)
+                XCTAssertEqual(reply.flags, MediaVideoHasDuration.rawValue)
+                XCTAssertEqual(CMTimeCompare(CMTime(value: reply.duration, timescale: Int32(reply.durationScale)), CMSampleBufferGetDuration(input[index])), 0)
+                try readback(expected[index])
+            }
+            try send(FacetVideoTake, expected: FacetVideoEmpty)
+            try send(FacetVideoSubmit, packet: packets.last!)
+            try send(FacetVideoDrain)
+            let last = try send(FacetVideoTake)
+            XCTAssertEqual(CMTimeCompare(CMTime(value: last.presentationTime, timescale: Int32(last.timescale)), CMSampleBufferGetPresentationTimeStamp(input.last!)), 0)
+            try run(0)
+            try send(FacetVideoClose)
+            try readback(expected.last!)
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+            // Bounds and unsupported envelopes do not create sessions or write replies.
+            for change: (inout FacetVideoCommand) -> Void in [
+                { $0.wordCount = 9 }, { $0.reserved = 1 }, { $0.replyPlace = 65 }, { $0.replyPlace = 0 },
+                { $0.replyPlace = 32760 }, { $0.replyPlace = 128 }, { $0.packetPlace = 0 },
+                { $0.packetPlace = UInt32.max }, { $0.packetBytes = UInt32.max }
+            ] { try send(FacetVideoOpen, packet: config, change: change, failed: 1) }
+            try send(FacetVideoOpen, packet: config, later: 1, failed: 1)
+            try send(FacetVideoOpen, packet: config, failed: 1, commandBytes: 44)
+            try send(FacetVideoClose, change: { $0.packetPlace = 128 }, failed: 1)
+            try send(FacetVideoClose, session: 0, expected: FacetVideoInvalid)
+            try send(FacetVideoClose, expected: FacetVideoInvalid, change: { $0.operation = 99 })
+            try send(FacetVideoOpen, packet: [0], expected: FacetVideoFailed)
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+            for session in 1...FACET_VIDEO_SESSIONS { try send(FacetVideoOpen, packet: config, session: session) }
+            try send(FacetVideoOpen, packet: config, session: 5, expected: FacetVideoFull)
+            try send(FacetVideoSubmit, packet: [0], expected: FacetVideoFailed)
+            try send(FacetVideoSubmit, packet: packets[0])
+            facet.writeRegister(0x18, 1)
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+            try send(FacetVideoOpen, packet: config)
+            try send(FacetVideoSubmit, packet: packets[0])
+            facet.reset()
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+            try send(FacetVideoOpen, packet: config)
+            try send(FacetVideoSubmit, packet: packets[0])
+            try send(FacetVideoClose)
+            try send(FacetVideoTake, expected: FacetVideoMissing)
+        }
+    }
+
+
 
     private func packetWord<T: FixedWidthInteger>(_ value: T, at offset: Int, in bytes: inout [UInt8]) {
         var value = value.littleEndian
