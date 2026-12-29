@@ -685,6 +685,83 @@ Node *readPart(Document *document, const char *html, size_t length, int isSvg) {
     return part;
 }
 
+// MARK: XML
+
+#define XML_DEEPEST 512
+static const char *passBlanks(const char *from, const char *end) { while (from < end && isBlank(*from)) from++; return from; }
+static const char *endOfXmlName(const char *from, const char *end) { while (from < end && !isBlank(*from) && !strchr("/>=<\"'&", *from)) from++; return from; }
+static const char *placeAfter(const char *from, const char *end, const char *mark) { // NULL: it is not there
+    size_t length = strlen(mark);
+    for (; (from = memchr(from, *mark, (size_t)(end - from))) && (size_t)(end - from) >= length; from++) if (memcmp(from, mark, length) == 0) return from + length;
+    return NULL;
+}
+
+// The nodes are as those of drawings: their names are as they were written.
+Node *readXml(Document *document, const char *text, size_t length) {
+    const char *from = text, *end = text + length, *next;
+    Node *part = makeElement(document, "#document-fragment"), *current = part;
+    int depth = 0, hasRoot = 0;
+    part->isSvg = 1;
+    if (length >= 3 && memcmp(from, "\xEF\xBB\xBF", 3) == 0) from += 3;
+    while (from < end) {
+        if (*from != '<') {
+            next = memchr(from, '<', (size_t)(end - from));
+            if (!next) next = end;
+            if (current != part) addText(document, current, readText(document, from, next, 0));
+            else if (passBlanks(from, next) != next) return NULL;
+            from = next;
+            continue;
+        }
+        size_t left = (size_t)(end - from);
+        if (left >= 4 && memcmp(from, "<!--", 4) == 0) {
+            if (!(next = placeAfter(from + 4, end, "-->"))) return NULL;
+            addNode(document, current, NodeText)->comment = copyToPool(&document->pool, from + 4, (size_t)(next - 3 - from - 4));
+        } else if (left >= 9 && memcmp(from, "<![CDATA[", 9) == 0) {
+            if (current == part || !(next = placeAfter(from + 9, end, "]]>"))) return NULL;
+            addText(document, current, copyToPool(&document->pool, from + 9, (size_t)(next - 3 - from - 9)));
+        } else if (left >= 2 && from[1] == '?') {
+            if (!(next = placeAfter(from + 2, end, "?>"))) return NULL;
+        } else if (left >= 2 && from[1] == '!') { // what kind of document it is, which may explain names in brackets
+            int inside = 0;
+            for (next = from; next < end && (*next != '>' || inside); next++) inside += *next == '[' ? 1 : *next == ']' ? -1 : 0;
+            if (next++ == end || hasRoot) return NULL;
+        } else if (left >= 2 && from[1] == '/') {
+            next = endOfXmlName(from + 2, end);
+            size_t own = (size_t)(next - from - 2);
+            if (current == part || strlen(current->name) != own || memcmp(current->name, from + 2, own) != 0) return NULL;
+            next = passBlanks(next, end);
+            if (next == end || *next++ != '>') return NULL;
+            current = current->parent;
+            depth--;
+        } else {
+            next = endOfXmlName(from + 1, end);
+            if (next == from + 1 || (current == part && hasRoot) || depth == XML_DEEPEST) return NULL;
+            Node *node = addNode(document, current, NodeElement);
+            node->name = nameIn(document, from + 1, (size_t)(next - from - 1));
+            node->isSvg = hasRoot = 1;
+            for (;;) {
+                const char *name = passBlanks(next, end), *nameEnd = endOfXmlName(name, end), *value = passBlanks(nameEnd, end);
+                next = name;
+                if (name == end) return NULL;
+                if (*name == '>' || *name == '/') break;
+                if (nameEnd == name || name == from + 1 || !isBlank(name[-1]) || value == end || *value != '=') return NULL;
+                value = passBlanks(value + 1, end);
+                if (value == end || (*value != '"' && *value != '\'')) return NULL;
+                next = memchr(value + 1, *value, (size_t)(end - value - 1));
+                const char *known = nameIn(document, name, (size_t)(nameEnd - name));
+                if (!next || attributeOf(node, known)) return NULL;
+                addAttribute(document, node, known, readText(document, value + 1, next++, 1));
+            }
+            int isEmpty = *next == '/';
+            next += isEmpty;
+            if (next == end || *next++ != '>') return NULL;
+            if (!isEmpty) { current = node; depth++; }
+        }
+        from = next;
+    }
+    return hasRoot && current == part ? part : NULL;
+}
+
 Node *copyNode(Document *document, const Node *node, int isDeep) {
     Node *copy = addNode(document, NULL, node->kind);
     copy->name = node->name;
@@ -772,7 +849,7 @@ void writeHtml(const Node *node, int isInside, Buffer *text) {
         writeAttributes(node->attributes, text);
         addToBuffer(text, ">", 1);
     }
-    if (isAmong(node->name, "area base br col embed hr img input link meta param source track wbr")) return;
+    if (!node->isSvg && isAmong(node->name, "area base br col embed hr img input link meta param source track wbr")) return;
     for (const Node *child = node->contents ? node->contents->first : node->first; child; child = child->next) writeHtml(child, 0, text);
     if (isTag) { addToBuffer(text, "</", 2); addToBuffer(text, node->name, strlen(node->name)); addToBuffer(text, ">", 1); }
 }

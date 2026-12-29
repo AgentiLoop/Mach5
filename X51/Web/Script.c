@@ -716,7 +716,7 @@ static JSValue elementsNamed(JSContext *context, JSValueConst this, int count, J
     const char *text = root ? textOf(context, values[0]) : NULL;
     char small[128];
     if (!text) return JS_EXCEPTION;
-    if (kind == ListTags) smallText(small, sizeof small, text);
+    if (kind == ListTags && root->isSvg) { strncpy(small, text, sizeof small - 1); small[sizeof small - 1] = 0; } else if (kind == ListTags) smallText(small, sizeof small, text);
     JSValue list = makeList(scriptsOf(context), (enum ListKind)kind, root, kind == ListTags ? small : text, NULL);
     JS_FreeCString(context, text);
     return list;
@@ -777,6 +777,15 @@ ASK(readHtml) { // for somewhere in the page; the second value: scripts in it ar
     if (!text) return JS_EXCEPTION;
     Node *part = readPart(scripts->document, text, length, 0);
     if (count > 1 && JS_ToBool(context, values[1]) > 0) for (Node *node = part; node; node = nodeAfter(node, part)) node->isSpent = 0;
+    JS_FreeCString(context, text);
+    return objectFor(scripts, part);
+}
+ASK(readXmlText) { // null: it is not well formed
+    Scripts *scripts = scriptsOf(context);
+    size_t length;
+    const char *text = JS_ToCStringLen(context, &length, values[0]);
+    if (!text) return JS_EXCEPTION;
+    Node *part = readXml(scripts->document, text, length);
     JS_FreeCString(context, text);
     return objectFor(scripts, part);
 }
@@ -1246,7 +1255,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 static const JSCFunctionListEntry natives[] = {
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
-    JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
+    JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("readXml", 1, readXmlText), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
     JS_CFUNC_DEF("head", 0, headOf), JS_CFUNC_DEF("body", 0, bodyOf), JS_CFUNC_DEF("byIdentity", 1, byIdentity), JS_CFUNC_DEF("currentScript", 0, currentScript), JS_CFUNC_DEF("box", 1, boxOf), JS_CFUNC_DEF("pageHeight", 0, pageHeight), JS_CFUNC_DEF("view", 0, view),
     JS_CFUNC_DEF("scrollTo", 1, scrollTo), JS_CFUNC_DEF("scrolled", 1, scrolled), JS_CFUNC_DEF("at", 2, elementAt), JS_CFUNC_DEF("style", 2, styleOf), JS_CFUNC_DEF("knowsProperty", 1, knowsStyle), JS_CFUNC_DEF("media", 1, mediaHolds), JS_CFUNC_DEF("shownText", 1, shownText),
     JS_CFUNC_DEF("selectedText", 0, selectedPart), JS_CFUNC_DEF("picture", 1, pictureOf), JS_CFUNC_DEF("value", 1, controlValue), JS_CFUNC_DEF("checked", 1, controlChecked), JS_CFUNC_DEF("selection", 1, selectionOf), JS_CFUNC_DEF("formOf", 1, formOf),

@@ -1138,6 +1138,16 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(Self.facetFailures, 0)
     }
 
+    /// Letters filled by what is behind them (background-clip: text) are there until the next layout, though a script has put others
+    /// in their place already. The place in the race of mk64js.gokart.games flickered.
+    func testLettersThatAreReplacedStayUntilTheNextLayout() throws {
+        let page = LaidOut("<body style='margin:0;background:#fff'><div id=t style='font-size:60px;height:80px;background:linear-gradient(#f00,#f00);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>HH</div>")
+        let before = page.picture(height: 80)
+        XCTAssertGreaterThan(before.filter { $0 & 0xFFFFFF == 0xFF0000 }.count, 100)
+        removeNode(page.document, try page.box("t").node.pointee.first)
+        XCTAssertTrue(page.picture(height: 80) == before, "the letters are gone")
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.

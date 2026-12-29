@@ -651,7 +651,14 @@ const partDocument = html => {
         querySelector: text => root.matches(text) ? root : root.querySelector(text), querySelectorAll: text => root.querySelectorAll(text), getElementById: name => root.querySelector("#" + CSS.escape(name)), getElementsByTagName: name => small(name) === "html" ? [root] : root.getElementsByTagName(name), getElementsByClassName: name => root.getElementsByClassName(name),
         createElement: name => document.createElement(name), createTextNode: text => document.createTextNode(text), createDocumentFragment: () => document.createDocumentFragment(), createComment: text => document.createComment(text), importNode: (node, isDeep) => node.cloneNode(isDeep), adoptNode: node => node };
 };
-class DOMParser { parseFromString(text, kind) { return partDocument(String(text)); } }
+const xmlDocument = (text, kind) => {
+    const part = native.readXml(text) ?? native.readXml("<parsererror><div>This is not well-formed XML</div></parsererror>"), root = part.firstElementChild, all = name => part.querySelectorAll(name);
+    return { documentElement: root, nodeType: 9, nodeName: "#document", contentType: kind, defaultView: null, location: null, readyState: "complete", implementation: document.implementation, parentNode: null, firstElementChild: root, lastElementChild: root, childElementCount: 1,
+        get childNodes() { return part.childNodes; }, get children() { return part.children; }, get firstChild() { return part.firstChild; }, get lastChild() { return part.lastChild; }, get textContent() { return null; }, get outerHTML() { return part.innerHTML ?? root.outerHTML; },
+        querySelector: name => part.querySelector(name), querySelectorAll: all, getElementById: name => part.querySelector("#" + CSS.escape(name)), getElementsByTagName: name => native.element.getElementsByTagName.call(part, name), getElementsByTagNameNS: (space, name) => native.element.getElementsByTagName.call(part, name), getElementsByClassName: name => native.element.getElementsByClassName.call(part, name),
+        createElement: name => native.readXml("<" + name + "/>").firstElementChild, createElementNS: (space, name) => document.createElementNS(space, name), createTextNode: text => document.createTextNode(text), createDocumentFragment: () => document.createDocumentFragment(), createComment: text => document.createComment(text), importNode: (node, isDeep) => node.cloneNode(isDeep), adoptNode: node => node };
+};
+class DOMParser { parseFromString(text, kind) { return /^(text\/xml|application\/xml|image\/svg\+xml)$/.test(kind) ? xmlDocument(String(text), kind) : partDocument(String(text)); } }
 class XMLSerializer { serializeToString(node) { return node.outerHTML ?? node.documentElement?.outerHTML ?? node.data ?? ""; } }
 const NodeFilter = { SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
 class TreeWalker {
