@@ -253,6 +253,38 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(Set(UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)), [0xFFFF0000])
     }
 
+    /// Both revisions of the anniversary Pac-Man are the same game on boards that differ. With the same hands they show the
+    /// same maze with everybody in the same places, and are as loud, second by second. Needs their chips.
+    func testBothRevisionsOfTheAnniversaryPacManPlayTheSame() throws {
+        let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))
+        func play(_ name: String) throws -> (pictures: [[UInt32]], loudness: [Double], ship: Int) {
+            let game = try XCTUnwrap(findGame(collection, name))
+            guard game.pointee.missingCount == 0 else { throw XCTSkip("no chips of \(name)") }
+            let board = try XCTUnwrap(openBoard(collection, game))
+            defer { closeBoard(board) }
+            var pictures: [[UInt32]] = [], samples: [Double] = [], ship = 0
+            for picture in 0..<2300 {
+                let coin = (1000..<1006).contains(picture) || (1040..<1046).contains(picture), start = (1100..<1106).contains(picture)
+                setPorts(board, game, coin ? 1 << ActionCoin1.rawValue : start ? 1 << ActionStart1.rawValue : 0)
+                board.pointee.soundCount = 0
+                board.pointee.kind.pointee.runPicture(board)
+                if picture >= 1100 { withUnsafeBytes(of: &board.pointee.sound) { samples += $0.bindMemory(to: Int16.self).prefix(Int(board.pointee.soundCount)).map(Double.init) } }
+                let shown = UnsafeBufferPointer(start: board.pointee.picture, count: 288 * 224)
+                if [1200, 1350, 2100, 2250].contains(picture) { pictures.append(Array(shown)) }
+                // The menu's ship, at the left of the word Galaga.
+                if picture == 1090 { for row in 145..<203 { for column in 212..<228 where shown[row * 288 + column] == 0xFFFF0000 { ship += 1 } } }
+            }
+            let loudness = stride(from: 0, to: samples.count - 22050, by: 22050).map { second in (samples[second..<second + 22050].reduce(0) { $0 + $1 * $1 } / 22050).squareRoot() }
+            return (pictures, loudness, ship)
+        }
+        let second = try play("25pacmano"), third = try play("25pacman")
+        for (number, (left, right)) in zip(second.pictures, third.pictures).enumerated() { XCTAssertEqual(zip(left, right).filter { $0 != $1 }.count, 0, "picture \(number)") }
+        for (number, (left, right)) in zip(second.loudness, third.loudness).enumerated() { XCTAssertEqual(right, left, accuracy: left * 0.1 + 50, "second \(number)") }
+        XCTAssertGreaterThan(second.loudness.max() ?? 0, 3000)
+        XCTAssertGreaterThan(second.ship, 10)
+        XCTAssertEqual(third.ship, second.ship)
+    }
+
     /// The file of games is right, and each game there are chips for on this Mac shows something and is heard.
     func testEveryGameThereAreChipsForPlays() throws {
         let collection = readCollection(games: Self.project.appendingPathComponent("X51/Arcade/Games"), files: Self.project.appendingPathComponent("Roms"))

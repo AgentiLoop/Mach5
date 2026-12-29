@@ -690,6 +690,64 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertTrue(output.contains("0 damaged blocks, 0 wrong name counts, 0 bad directory entries"), output)
     }
 
+    /// A panic is in /System.panics after the restart that follows it, with what was said before it, once; and a second one after the first.
+    func testAPanicIsKeptOverTheRestart() throws {
+        guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
+        try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4"])
+        let build = Self.project.appendingPathComponent("X51/Build/Arm64"), root = folder.appendingPathComponent("Root"), volume = folder.appendingPathComponent("volume.img")
+        let mach5 = Self.project.appendingPathComponent(".build/release/Mach5").path
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        try FileManager.default.copyItem(at: Self.project.appendingPathComponent("Tests/Compiler/panic.c"), to: root.appendingPathComponent("Home/panic.c"))
+        try start(mach5, ["create-volume", "--from", root.path, "--image", volume.path])
+        try start(mach5, ["create-card", "--boot", build.appendingPathComponent("RaspberryPi4/Boot").path, "--volume", volume.path, "--image", card.path])
+
+        let process = Process(), output = Pipe(), input = Pipe(), lock = NSLock()
+        var text = ""
+        process.executableURL = URL(fileURLWithPath: Self.qemu)
+        process.arguments = ["-M", "raspi4b", "-display", "none", "-serial", "stdio", "-monitor", "none", "-kernel", build.appendingPathComponent("RaspberryPi4/Kernel.img").path, "-drive", "file=\(card.path),if=sd,format=raw"]
+        process.standardOutput = output; process.standardError = output; process.standardInput = input
+        output.fileHandleForReading.readabilityHandler = { file in
+            let part = String(decoding: file.availableData, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            lock.withLock { text += part }
+        }
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit(); output.fileHandleForReading.readabilityHandler = nil }
+        /// What is said from the last time this was asked on, until `wanted` is in it.
+        var seen = 0
+        func waitFor(_ wanted: String, seconds: Double = 60) throws -> String {
+            let limit = Date(timeIntervalSinceNow: seconds)
+            while Date() < limit {
+                let new = lock.withLock { String(text.dropFirst(seen)) }
+                if let range = new.range(of: wanted) { seen += new.distance(from: new.startIndex, to: range.upperBound); return String(new[..<range.upperBound]) }
+                usleep(50_000)
+            }
+            XCTFail("no \"\(wanted)\" in:\n\(lock.withLock { String(text.dropFirst(seen)) })")
+            throw CancellationError()
+        }
+        func type(_ line: String) { input.fileHandleForWriting.write(Data((line + "\n").utf8)) }
+
+        XCTAssertFalse(try waitFor("~ # ").contains("The last start ended"))
+        for count in 1...2 {
+            type("cd /Home; cc -driver panic.c && driver load panic.driver; cat /dev/panic")
+            _ = try waitFor("X51 kernel panic: bad address ")
+            let started = try waitFor("~ # ", seconds: 150)
+            XCTAssertTrue(started.contains(": X51 kernel panic: bad address ") && started.contains("All of it is in /System.panics."), started)
+            type("grep -c 'kernel panic: bad' /System.panics; echo counted")
+            let counted = try waitFor("\ncounted")
+            // The second text has what the start before it said of the first panic, too.
+            XCTAssertTrue(counted.contains(count == 1 ? "\n1\n" : "\n3\n"), counted)
+        }
+        type("cat /System.panics; echo; echo shown")
+        let shown = try waitFor("\nshown")
+        XCTAssertEqual(shown.components(separatedBy: "\n==== 20").count, 3, shown)
+        XCTAssertTrue(shown.contains("The driver panic did this") && shown.contains("while running cat") && shown.contains("Volume \""), shown)
+        type("sync; shutdown -r")
+        _ = try waitFor("\nX51 1.0\n", seconds: 90)
+        XCTAssertFalse(try waitFor("~ # ", seconds: 90).contains("The last start ended"))
+        type("verify")
+        _ = try waitFor("0 damaged blocks, 0 wrong name counts, 0 bad directory entries")
+    }
+
     /// All four processors run programs, on both computers, which start them in different ways.
     func testFourProcessorsWorkAtOnce() throws {
         guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }

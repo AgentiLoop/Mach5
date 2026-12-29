@@ -343,6 +343,14 @@ void endPanic(void) {
     switchPower(X51PowerRestart);
 }
 
+void *memoryOverRestart(uint32_t byteCount) { return byteCount <= KEPT_MEMORY_SIZE ? kernelAddress(KEPT_MEMORY_ADDRESS) : NULL; }
+void settleMemoryOverRestart(uint32_t byteCount) {
+    uintptr_t cacheType, address = (uintptr_t)kernelAddress(KEPT_MEMORY_ADDRESS), end = address + byteCount;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(cacheType));
+    for (uintptr_t line = 4u << (cacheType >> 16 & 15); address < end; address += line) __asm__ volatile("dc civac, %0" :: "r"(address) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 // MARK: - What is not there yet
 
 int openFacet(void) { return -X51ErrorDevice; }

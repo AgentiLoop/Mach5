@@ -11,8 +11,10 @@ BOARDS = {
     ("20pacgal.cpp", "_20pacgal"): "anniversary", ("20pacgal.cpp", "_25pacman"): "anniversaryflash",
 }
 PLAYED_HERE = ["25pacman"]      # though not in MAME
-# The board of 25pacman has the sprites' colors. Pac-Man's are in its program too, Galaga's in the one before it.
-MORE_CHIPS = {"25pacman": ["chip sprites 0000 0080 55b0076e pacman25ver3.u1 13e00", "chip sprites 0080 0080 99a52784 pacman_25th_rev2.0.u13 17e00"]}
+# The board of 25pacman has the sprites' colors and the voices' waves. Pac-Man's are in its program too, Galaga's in the one
+# before it, and so are the four colors of the ship in the menu, which Pac-Man's do not have.
+MORE_CHIPS = {"25pacman": ["chip sprites 0000 0080 55b0076e pacman25ver3.u1 13e00", "chip sprites 0070 0004 99a52784 pacman_25th_rev2.0.u13 17e24", "chip sprites 0080 0080 99a52784 pacman_25th_rev2.0.u13 17e00",
+                           "chip sound 0000 0100 55b0076e pacman25ver3.u1 13d00", "chip sound 0100 0100 99a52784 pacman_25th_rev2.0.u13 17d00"]}
 CIPHERS = {
     "pacman.cpp": {"empty_init": "none", "init_eyes": "eyes"}, "wc90.cpp": {"empty_init": "none"},
     "galaxian.cpp": {"init_galaxian": "none", "init_nolock": "none", "init_pacmanbl": "none", "init_ghostmun": "none", "init_crazym": "crazy"},
