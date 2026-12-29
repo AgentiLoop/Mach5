@@ -100,9 +100,9 @@ uint32_t freeProgramPageCount(void) {
     return freePageCount() - (freePages[PicturePages] < left ? freePages[PicturePages] : left);
 }
 
-// The lowest that are free in a row, whoever's side they are on.
-PhysicalAddress allocatePictureMemory(uint32_t count) {
-    uint32_t start = firstPicturePage, end = start, limit = pageCount < PICTURE_LIMIT ? pageCount : PICTURE_LIMIT;
+// The first of the lowest that are free in a row from `start` on, or 0.
+static uint32_t takeLowestRow(uint32_t start, uint32_t limit, uint32_t count) {
+    uint32_t end = start;
     while (end < limit && end - start < count) {
         if (pageRecords[end].freeOrder == NOT_FREE) start = ++end;
         else end += 1u << pageRecords[end].freeOrder;
@@ -111,7 +111,12 @@ PhysicalAddress allocatePictureMemory(uint32_t count) {
     for (uint32_t run = start, pages; run < end; run += pages) { pages = 1u << pageRecords[run].freeOrder; removeFreeRun(run); }
     freePagesInRow(start + count, end - start - count);
     pageRecords[start].holdCount = 1;
-    return (PhysicalAddress)start * PAGE_SIZE;
+    return start;
+}
+
+// Whoever's side they are on.
+PhysicalAddress allocatePictureMemory(uint32_t count) {
+    return (PhysicalAddress)takeLowestRow(firstPicturePage, pageCount < PICTURE_LIMIT ? pageCount : PICTURE_LIMIT, count) * PAGE_SIZE;
 }
 
 // Programs' own pages are used up: puts the highest block pictures have not used first in its list, on the programs' side
@@ -167,7 +172,11 @@ static void *takePageRow(uint32_t count, void *(*take)(uint32_t order)) {
 }
 
 void *allocatePageRow(uint32_t count) { return takePageRow(count, takePages); }
-void *allocateProgramPageRow(uint32_t count) { return takePageRow(count, takeProgramPages); }
+void *allocateProgramPageRow(uint32_t count) {
+    if (count <= BLOCK_PAGES) return takePageRow(count, takeProgramPages);
+    uint32_t first = takeLowestRow(firstMorePage, pageCount, count);        // more than the largest block: several beside each other
+    return first ? clearPages(pageAt(first), count) : NULL;
+}
 void *allocateProgramPage(void) { return clearPages(takeProgramPages(0), 1); }
 
 void releasePageRow(void *pages, uint32_t count) {

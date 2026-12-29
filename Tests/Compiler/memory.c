@@ -47,6 +47,16 @@ static uint32_t takeAll(int isVideo, uint32_t *rest) {
     return all * (isVideo ? PIECE >> 20 : 8);
 }
 
+// One piece, larger than the 16 MB of the kernel's largest block.
+static void takeLarge(void) {
+    uint32_t share, words = (40u << 20) / 4, *piece = x51CreateShare(words * 4, X51ShareMain, &share);
+    check(piece != NULL, "there is no large piece");
+    if (!piece) return;
+    for (uint32_t index = 0; index < words; index += 1024) { if (piece[index]) { check(0, "a large piece is not empty"); break; } piece[index] = index; }
+    for (uint32_t index = 0; index < words; index += 1024) if (piece[index] != index) { check(0, "a large piece keeps nothing"); break; }
+    x51UnmapShare(piece);
+}
+
 int main(void) {
     struct X51SystemInformation before, after;
     x51Sleep(4000);             // the desktop may still be starting
@@ -56,6 +66,7 @@ int main(void) {
     uint32_t room = (uint32_t)(before.freeMemoryBytes >> 20);
     if (isShared) printf("%u MB of memory for all\n", (unsigned)(before.memoryBytes >> 20));
     else printf("%u MB of memory, %u MB of video memory\n", (unsigned)(before.memoryBytes >> 20), (unsigned)(before.videoBytes >> 20));
+    if (isShared) for (int turn = 0; turn < 3; turn++) takeLarge();
     for (int turn = 0; turn < 2; turn++) {
         uint32_t video = takeAll(1, NULL), memory = takeAll(0, NULL);
         printf("taken: %u MB of memory, %u MB of video memory\n", memory, video);
