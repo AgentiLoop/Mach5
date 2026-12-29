@@ -1390,10 +1390,11 @@ final class WebEngineTests: DesktopTestCase {
 
         // Another window is known too.
         try press(0x11, command: true, computer)
-        for _ in 0..<600 { try step(computer) }      // it begins with a page from the net, which takes the PowerPC a while
+        for _ in 0..<60 { try step(computer) }
         try press(0x0F, command: true, computer)
         try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/other\n")
-        for _ in 0..<200 where !heads.contains(where: { $0.hasPrefix("GET /other") }) { try step(computer) }
+        // The window begins with a page from the net; until the PowerPC is done with that, the address waits.
+        try wait(until: { lock.withLock { heads.contains { $0.hasPrefix("GET /other") } } }, computer)
         XCTAssertEqual(heads.last { $0.hasPrefix("GET /other") }?.contains("Cookie: session=abc"), true)
 
         // Until the user has them cleared.
