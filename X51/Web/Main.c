@@ -3,10 +3,12 @@
 //
 //   webpage PORT
 //   webpage -t ADDRESS [WIDTH]     prints the text of a page
+//   webpage -p FILE TO             makes a picture for Game Changer out of one of any kind
 //
 // It never waits for StrataSphere or for a server. What comes from the web is fetched by programs
 // of its own (Fetch.h), which are simply ended when nobody wants it any more.
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -2079,12 +2081,48 @@ static void readSetting(void) {
     hasMovement = !(x51GetAttribute(path, "hasMovement", value, sizeof value - 1) > 0 && value[0] == '0');
 }
 
+// A square with the whole picture in its middle: two words that say so, its width and height, and its pixels.
+#define SQUARE 512
+#define SQUARE_FILE_LIMIT (32 << 20)
+static int makeSquare(const char *path, const char *to) {
+    static uint32_t square[4 + SQUARE * SQUARE];
+    char new[ADDRESS_LIMIT];
+    Buffer bytes = { 0 };
+    Image image = { .address = "" };
+    char part[16384];
+    FILE *file = fopen(path, "rb");
+    if (!file) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return 1; }
+    for (size_t length; bytes.length <= SQUARE_FILE_LIMIT && (length = fread(part, 1, sizeof part, file));) addToBuffer(&bytes, part, length);
+    int isRead = !ferror(file) && bytes.length && bytes.length <= SQUARE_FILE_LIMIT;
+    fclose(file);
+    double width = 0, height = 0;
+    if (isRead && !readBitmap((const uint8_t *)bytes.bytes, bytes.length, &image.bitmap)) {
+        Document *host = looksLikeDrawing(bytes.bytes, bytes.length) ? readDocument("", 0, NULL) : NULL;
+        isRead = host && openDrawing(host, &image, bytes.bytes, bytes.length);
+    }
+    if (isRead) sizeOfImage(&image, 1, &width, &height);
+    if (width <= 0 || height <= 0) { fprintf(stderr, "%s is no SVG, PNG or WebP picture that can be read.\n", path); return 1; }
+    double scale = SQUARE / (width > height ? width : height);
+    int columns = (int)fmax(1, width * scale + 0.5), rows = (int)fmax(1, height * scale + 0.5), left = (SQUARE - columns) / 2, top = (SQUARE - rows) / 2;
+    uint32_t *pixels = image.drawing ? drawnPixels(image.drawing, columns, rows, columns, rows) : resizedPixels(&image.bitmap, columns, rows);
+    if (!pixels) { fprintf(stderr, "There is no memory for this picture.\n"); return 1; }
+    square[0] = bigEndian(0x47435351); square[1] = bigEndian(1); square[2] = square[3] = bigEndian(SQUARE);
+    for (int y = 0; y < rows; y++) for (int x = 0; x < columns; x++) square[4 + (top + y) * SQUARE + left + x] = bigEndian(pixels[y * columns + x]);
+    snprintf(new, sizeof new, "%s.new", to);
+    file = fopen(new, "wb");
+    int isWritten = file && fwrite(square, sizeof square, 1, file) == 1;
+    if (file && fclose(file)) isWritten = 0;
+    if (!isWritten || rename(new, to) < 0) { fprintf(stderr, "%s: %s\n", to, strerror(errno)); unlink(new); return 1; }
+    return 0;
+}
+
 int main(int count, char **arguments) {
     useFacet();
     if (count == 2 && strcmp(arguments[1], "-f") == 0) serveWishes();
     signal(SIGPIPE, SIG_IGN);       // of a program that has ended writing says so
     findPace();
     readSetting();
+    if (count == 4 && strcmp(arguments[1], "-p") == 0) return makeSquare(arguments[2], arguments[3]);
     if (count >= 3 && strcmp(arguments[1], "-t") == 0) {
         char address[ADDRESS_LIMIT];
         snprintf(address, sizeof address, "%s%s", arguments[2][0] == '/' ? "file://" : strstr(arguments[2], "://") ? "" : "http://", arguments[2]);

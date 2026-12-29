@@ -28,6 +28,7 @@
 #define PLAY_TOP 148            // from here on what is beside the list stays where it is, whatever game is chosen
 #define SCREEN_TOP 198          // the option for the full screen
 #define LAUNCHER_TOP 224        // whether Game Changer shows it, or all in a folder
+#define PICTURE_TOP 276         // of a folder: its picture in Game Changer
 #define SWITCHES_TOP 276        // the switches inside the cabinet
 #define OPTION_HEIGHT 26
 #define HINTS_HEIGHT 72         // the keys, along the bottom
@@ -195,6 +196,18 @@ static int gamesWithin(int place, const char **names, int *shown) {
     }
     return count;
 }
+
+// The folder or archive right in one of those that are looked through, which is a section in Game Changer; -1: none is around.
+static int sectionOf(int place) {
+    while (place >= 0 && collection.places[place].parent >= 0 && collection.places[collection.places[place].parent].parent >= 0) place = collection.places[place].parent;
+    return place >= 0 && collection.places[place].parent >= 0 ? place : -1;
+}
+static int isPacMan(const Game *one);
+static const char *usualPicture(int section) {
+    for (int number = 0; number < collection.listedCount; number++) if (isWithin(collection.listed[number].place, section) && !isPacMan(collection.listed[number].game)) return "arcade";
+    return "pacman";
+}
+static void showPicture(void) { redrawWindow(window); }
 
 static Game *chosenGame(void) { return chosenRow < rowCount && rows[chosenRow].kind == RowGame ? rows[chosenRow].game : NULL; }
 
@@ -558,6 +571,7 @@ static void drawRow(const Surface *surface, int row, int top) {
 }
 
 static int panelRight(void) { return (window->width < LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN ? window->width : LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN) - MARGIN; }
+static Rectangle picturePlace(void) { return (Rectangle){ LIST_WIDTH + MARGIN, PICTURE_TOP, panelRight() - LIST_WIDTH - MARGIN, FOLDER_PICTURE_HEIGHT }; }
 static int stepperLeft(void) { return LIST_WIDTH + MARGIN + (panelRight() - LIST_WIDTH - MARGIN) * 45 / 100; }
 static int opensWholeScreen(void) { return startItem->isChecked || window != home; }
 
@@ -634,6 +648,7 @@ static void drawPlace(const Surface *surface, int left, int number) {
         drawCard(surface, left, LAUNCHER_TOP, panelRight(), 1);
         drawOptionTitle(surface, left, LAUNCHER_TOP, panelRight() - left - 70, "Show all in Game Changer", LauncherOption);
         drawOnOrOff(surface, panelRight(), LAUNCHER_TOP, shown == count);
+        if (sectionOf(number) == number) drawFolderPicture(surface, picturePlace(), "Arcade", place->path, usualPicture(number));
         return;
     }
     const Game *closest = NULL;
@@ -808,6 +823,8 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     static int lastRow = -1;
     int option = kind == WindowPointerLeft ? NoOption : optionAt(x, y);
     if (option != optionUnderPointer) { optionUnderPointer = option; if (!board) redrawWindow(shown); }
+    if (!button && !board && chosenPlace() >= 0 && rows[chosenRow].kind == RowPlace && sectionOf(chosenPlace()) == chosenPlace() && collection.places[chosenPlace()].gameCount)
+        pressFolderPicture(picturePlace(), kind, x, y, "Arcade", collection.places[chosenPlace()].path, showPicture);
     if (kind != WindowButtonDown || button || board) return;
     int row = topRow + (y - MARGIN) / ROW_HEIGHT;
     if (x < LIST_WIDTH) {
@@ -830,6 +847,17 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
     one->chosen[option] = (one->chosen[option] + (goesBack ? turned->settingCount - 1 : 1)) % turned->settingCount;
     saveSwitches(one);
     redrawWindow(shown);
+}
+
+// A picture for the section of what is chosen, or of the row it was dropped on.
+static void dropped(Window *shown, int x, int y, const char *payload) {
+    char path[X51_LONGEST_PATH];
+    int left, top, row = topRow + (y - MARGIN) / ROW_HEIGHT;
+    if (board || !nextCarried(payload, &left, &top, path)) return;
+    if (x < LIST_WIDTH && y >= MARGIN && row < rowCount && row < topRow + visibleRows()) chooseRow(row);
+    int section = sectionOf(chosenPlace());
+    if (section < 0 || !collection.places[section].gameCount) { showNotice("Arcade", "Choose the folder or archive with games that this picture is for, and drop it again."); return; }
+    takeFolderPicture("Arcade", collection.places[section].path, path, showPicture);
 }
 
 static void scroll(Window *shown, int lines) {
@@ -943,6 +971,7 @@ static Button *prepareWindow(Window *made) {
     made->focusChanged = changeFocus;
     made->pointerEvent = usePointer;
     made->scrolled = scroll;
+    made->dropped = dropped;
     made->resized = changeSize;
     Button *button = addButton(made, LIST_WIDTH + MARGIN, PLAY_TOP, made->width - LIST_WIDTH - 2 * MARGIN, 36, "Play", play);
     button->drawSign = drawPlayButton;
@@ -1032,18 +1061,34 @@ static int isPacMan(const Game *one) {
         || strstr(one->title, "Pac-Man") || strstr(one->title, "Pac Man") || strstr(one->title, "Puck Man") || !strcmp(one->name, "ghostmun");
 }
 
+// What Game Changer is to show: each game with the folder or archive it is in and that one's picture, in each it is in.
+static void listForLauncher(void) {
+    char *isDone = calloc((size_t)collection.placeCount + 1, 1), picture[X51_LONGEST_PATH];
+    for (int number = 0; isDone && number < shownCount; number++) {
+        const Game *one = shownGames[number];
+        if (!isShownInLauncher(one) || strpbrk(one->name, "\t\r\n") || strpbrk(one->title, "\t\r\n")) continue;
+        memset(isDone, 0, (size_t)collection.placeCount + 1);
+        for (int index = 0; index < collection.listedCount; index++) {
+            if (collection.listed[index].game != one) continue;
+            int section = sectionOf(collection.listed[index].place);
+            if (section >= 0 && strpbrk(collection.places[section].path, "\t\r\n")) section = -1;
+            if (isDone[section + 1]) continue;
+            isDone[section + 1] = 1;
+            if (section < 0) { printf("%s\t%s\n", one->name, one->title); continue; }
+            folderPicture("Arcade", collection.places[section].path, usualPicture(section), picture);
+            printf("%s\t%s\t%s\t%s\n", one->name, one->title, collection.places[section].path, picture);
+        }
+    }
+    free(isDone);
+}
+
 int main(int count, char **arguments) {
     findGames();
     if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
-        int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, and in which section
+        if (!strcmp(arguments[1], "--list-launcher-games")) { listForLauncher(); return 0; }
         for (int number = 0; number < shownCount; number++) {
             Game *one = shownGames[number];
-            if (isForLauncher && !isShownInLauncher(one)) continue;
-            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) {
-                printf("%s\t%s", one->name, one->title);
-                if (isForLauncher) printf("\t%s", isPacMan(one) ? "Pac-Man" : "Arcade");
-                putchar('\n');
-            }
+            if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->name, one->title);
         }
         return 0;
     }

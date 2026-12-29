@@ -159,6 +159,17 @@ int isInGameChanger(const char *emulator, const char *game, int isUsual);
 // Takes games out or puts them back, and keeps that. 0: it could not be written down.
 int showInGameChanger(const char *emulator, const char *const *games, int count, int isShown);
 
+// A folder or archive with games is a section there, whose card and games have a picture: the one chosen for it, or
+// `usual`, a name in Game Changer's artwork. `name` is what readLauncherPicture knows it by; 1: it was chosen.
+int folderPicture(const char *emulator, const char *folder, const char *usual, char name[X51_LONGEST_PATH]);
+Surface readLauncherPicture(const char *name);      // memory is NULL if there is none
+// Any file with a picture; `changed` is called when it has been read, or could not be.
+void takeFolderPicture(const char *emulator, const char *folder, const char *file, void (*changed)(void));
+#define FOLDER_PICTURE_HEIGHT 112
+// The picture with what changes it. The second does what is under the pointer when the button is let go there.
+void drawFolderPicture(const Surface *surface, Rectangle place, const char *emulator, const char *folder, const char *usual);
+void pressFolderPicture(Rectangle place, enum WindowMessageKind kind, int x, int y, const char *emulator, const char *folder, void (*changed)(void));
+
 // The bytes a key sends to a program on a terminal; how many, up to 7.
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
 // Tells the window server something that is about no window.

@@ -15,6 +15,7 @@
 #define PLAY_TOP 148
 #define SCREEN_TOP 198
 #define LAUNCHER_TOP 224
+#define PICTURE_TOP 276
 #define HINTS_HEIGHT 100
 
 typedef struct {
@@ -163,6 +164,15 @@ static void switchLauncher(void) {
 }
 static int panelRight(void) { return (window->width < LIST_WIDTH + 468 ? window->width : LIST_WIDTH + 468) - MARGIN; }
 
+// The folder right in the one with all, which is a section in Game Changer; -1: none is around this row.
+static int sectionOf(int row) {
+    while (row >= 0 && cartridges[row].parent >= 0 && cartridges[cartridges[row].parent].parent >= 0) row = cartridges[row].parent;
+    return row >= 0 && cartridges[row].isFolder && cartridges[row].parent >= 0 ? row : -1;
+}
+static Rectangle picturePlace(void) { return (Rectangle){ LIST_WIDTH + MARGIN, PICTURE_TOP, panelRight() - LIST_WIDTH - MARGIN, FOLDER_PICTURE_HEIGHT }; }
+static void showPicture(void) { redrawWindow(window); }
+static int hasPicture(int row) { int shown; return row >= 0 && sectionOf(row) == row && gamesWithin(row, NULL, &shown); }
+
 static void showItems(void) {
     if (!pauseItem) return;
     pauseItem->isDisabled = resetItem->isDisabled = listItem->isDisabled = !isLoaded;
@@ -303,7 +313,15 @@ static void restart(MenuItem *item) { if (isLoaded) { vcsReset(&machine); isPaus
 static void pauseGame(MenuItem *item) { if (isLoaded) { isPaused = !isPaused; dueTime = now(); showItems(); } }
 static void dropped(Window *shown, int x, int y, const char *payload) {
     char path[X51_LONGEST_PATH]; int left, top;
-    if (nextCarried(payload, &left, &top, path)) chooseCartridge(path);
+    if (!nextCarried(payload, &left, &top, path)) return;
+    const char *extension = strrchr(path, '.');
+    if (isLoaded || !extension || (strcasecmp(extension, ".svg") && strcasecmp(extension, ".png") && strcasecmp(extension, ".webp"))) { chooseCartridge(path); return; }
+    // A picture for the section of what is chosen, or of the row it was dropped on.
+    int position = topRow + (y - MARGIN) / ROW_HEIGHT;
+    if (x < LIST_WIDTH && y >= MARGIN && position < topRow + visibleRows() && rowAt(position) >= 0) chooseRow(rowAt(position));
+    int section = sectionOf(chosenRow);
+    if (!hasPicture(section)) { showNotice("VCS", "Choose the folder with cartridges that this picture is for, and drop it again."); return; }
+    takeFolderPicture("VCS", cartridges[section].path, path, showPicture);
 }
 static void releaseControls(Window *shown) {
     machine.joystick = machine.switches = 255; machine.triggers[0] = 128;
@@ -337,6 +355,7 @@ static void keyReleased(Window *shown, uint32_t usage) { if (isLoaded && shown =
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static int lastRow = -1;
     static uint32_t lastClick;
+    if (shown == window && !button && !isLoaded && hasPicture(chosenRow)) pressFolderPicture(picturePlace(), kind, x, y, "VCS", cartridges[chosenRow].path, showPicture);
     if (shown != window || kind != WindowButtonDown || button || isLoaded) return;
     if (x < LIST_WIDTH && y >= MARGIN) {
         int position = topRow + (y - MARGIN) / ROW_HEIGHT, row = rowAt(position);
@@ -485,6 +504,7 @@ static void drawList(Window *shown) {
             drawText(&smallFont, surface, left, LAUNCHER_TOP - 6 - smallFont.cellHeight, line, COLOR_INK_QUIET);
             drawCard(surface, left, right, LAUNCHER_TOP, 26);
             drawSwitch(surface, left, right, LAUNCHER_TOP, "Show all in Game Changer", shownCount == count);
+            if (hasPicture(chosenRow)) drawFolderPicture(surface, picturePlace(), "VCS", one->path, "atari-arcade");
         }
         top = paragraph(&smallFont, surface, left, top, right, "Folder", COLOR_INK_QUIET) + 8;
         top = paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET) + 8;
@@ -619,13 +639,19 @@ static void hearLauncher(int port) {
 
 int main(int count, char **arguments) {
     if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
-        int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, and in which section
+        int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, with the folder it is in and that one's picture
         readFolder("/Home/VCS", "My cartridges", -1, 0);
         for (int row = 0; row < cartridgeCount; row++) {
             Cartridge *one = &cartridges[row];
             if (!isPlayable(row) || strpbrk(one->path, "\t\r\n") || strpbrk(one->title, "\t\r\n")) continue;
             if (!isForLauncher) printf("%s\t%s\n", one->path, one->title);
-            else if (isInGameChanger("VCS", one->path, 1)) printf("%s\t%s\tAtari\n", one->path, one->title);
+            else if (isInGameChanger("VCS", one->path, 1)) {
+                int section = sectionOf(row);
+                char picture[X51_LONGEST_PATH];
+                if (section < 0 || strpbrk(cartridges[section].path, "\t\r\n")) { printf("%s\t%s\n", one->path, one->title); continue; }
+                folderPicture("VCS", cartridges[section].path, "atari-arcade", picture);
+                printf("%s\t%s\t%s\t%s\n", one->path, one->title, cartridges[section].path, picture);
+            }
         }
         return 0;
     }
