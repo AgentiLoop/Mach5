@@ -63,6 +63,13 @@ if (!gl) console.log("there is no WebGL here, capture done"); else {
 
     // Two parts of one buffer, each kind of number in its own, and one that is thrown away before anybody asks.
     program("out float n; flat out int w; void main() { n = float(gl_VertexID) * 0.5; w = -gl_VertexID; gl_Position = vec4(0.0); }", ["n", "w"], gl.SEPARATE_ATTRIBS); const shared = filled(64), last = filled(64); into([[shared, 8, 12], last], gl.LINES, () => { gl.drawArrays(gl.LINES, 1, 3); }); same("a part", contents(shared, 6), [0, 0, 0.5, 1, 0, 0]); same("whole numbers", contents(last, 3, Int32Array), [-1, -2, 0]);
+    // As much of one corner as there may be, together and in four parts, for more corners than are calculated at once.
+    const largest = gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS), limit = Math.min(64, largest); if (largest < 64) console.log("DIFF only", largest, "numbers can be captured");
+    for (const count of [32, 36, 48, limit]) {
+        const names = range(count / 4, index => "v" + index), many = 700; program("in float a; uniform float more;" + names.map(name => "out vec4 " + name + ";").join("") + "void main() { gl_Position = vec4(0.0);" + names.map((name, index) => name + " = vec4(a, float(gl_VertexID), " + index + ".0, a * 0.5 + " + index * 4 + ".0);").join("") + " }", names);
+        feed(0, filled(new Float32Array(range(many, index => index % 13))), 1); const wide = filled(many * count * 4); into([wide], gl.POINTS, () => gl.drawArrays(gl.POINTS, 0, many));
+        same(count + " numbers", contents(wide, many * count), range(many * count, index => { const corner = Math.floor(index / count), which = Math.floor(index % count / 4), value = corner % 13; return [value, corner, which, value * 0.5 + which * 4][index % 4]; })); quiet();
+    }
     const gone = filled(4000); counted(gone, 1, 1000); gl.deleteBuffer(gone); gl.flush(); failed("the end");
 }
 console.log("capture done");

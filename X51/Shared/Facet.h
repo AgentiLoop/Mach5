@@ -76,7 +76,7 @@ typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area
 typedef struct { uint32_t command, wordCount; FacetTarget target; } FacetUnwantedCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
-typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing. isWhole: 0 it becomes floats, 1 whole numbers stay as they are, 2 floats become whole numbers after all (not on the Pi, nor any place that is not a multiple of its type)
+typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing. isWhole: 0 it becomes floats, 1 whole numbers stay as they are, 2 floats become whole numbers after all
 typedef struct { uint32_t name, minimum, magnified, wrap[3], compares, compareFunction, base, last; float leastLevel, mostLevel; } FacetTexture;    // WebGL's numbers
 typedef struct { uint32_t function, reference, reads, writes, fails, depthFails, passes; } FacetStencil;
 
@@ -85,7 +85,7 @@ typedef struct {
     uint32_t mode, count, first, elements, elementType, elementOffset, copies;      // elements 0: the corners in their order
     uint32_t breaks;                        // whether the largest index there can be ends a strip; if not, it is a corner like others
     uint32_t uniforms[2], same[2];          // places of their words
-    FacetTarget colors[FACET_COLORS], depth, stencil;
+    FacetTarget colors[FACET_COLORS], depth, stencil;       // stencil: of another picture than depth only if that has no stencils of its own; the Pi takes any
     int32_t viewport[4], area[4];           // area: left, bottom, right, top; nothing is drawn outside of it
     float depthRange[2], offsetFactor, offsetUnits, blendColor[4];
     uint32_t fromZero;                      // what is seen is as deep as 0 to its w, not -w to w

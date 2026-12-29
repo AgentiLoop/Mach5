@@ -224,7 +224,7 @@ typedef struct {
     int isUnread, idle, isHeld;         // nobody has looked at it since it was drawn; how often it was cleared like that, one time after the other; it is in one of `holds`
 } Texture;
 
-typedef struct Variant { uint32_t kind; GpuCode codes[3]; uint32_t addresses[3]; Block block; const char *problem; struct Variant *next; } Variant;      // for pixels, corners, and corners when they are sorted
+typedef struct Variant { uint64_t kind; GpuCode codes[3]; uint32_t addresses[3]; Block block; const char *problem; struct Variant *next; } Variant;      // for pixels, corners, and corners when they are sorted
 typedef struct {
     Shader shaders[2];                  // of corners, and of pixels
     int *links[2], linkCount, units[2][64];
@@ -320,7 +320,7 @@ static uint32_t putData(const void *bytes, uint32_t byteCount, uint32_t step) { 
 
 #define PASS_INPUTS 96
 typedef struct { uint32_t name, slice, level; } Target;
-typedef struct { Target colors[FACET_COLORS], depth; } Targets;
+typedef struct { Target colors[FACET_COLORS], depth, stencil; } Targets;      // stencil: only if that is another picture than depth
 typedef struct { Target target; int what; uint32_t color[4]; float depth; uint32_t stencil; } Clear;    // of all of a picture; what: as in FacetClearCommand
 #define CLEARS 64
 static Clear clears[CLEARS];            // those that are done when a pass begins
@@ -457,7 +457,7 @@ static int canTestEarly(const Texture *depth, const Clear *clearsDepth) { return
 // The list for all tiles of the pass. without: the targets that are not stored, a bit for each; isAgain: only the others are.
 static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t *start, uint32_t *end) {
     uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
-    const Texture *depth = textureOf(pass.targets.depth.name);
+    const Texture *depth = textureOf(pass.targets.depth.name), *otherStencil = textureOf(pass.targets.stencil.name);
     const Clear *clearsDepth = &pass.clears[FACET_COLORS];
     int hasClears = 0, hasStores = 0;
     dataEnd = (dataEnd + 63) / 64 * 64;
@@ -472,9 +472,10 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
         else moveTile(LoadTile, (uint32_t)which, texture, &texture->layout, texture->block, pass.targets.colors[which], formats[texture->format].stored);
     }
     if (depth) {
-        if (depth->format == FacetDepthStencil) { if (clearsDepth->what & 4) hasClears = 1; else moveTile(LoadTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44); }
+        if (depth->format == FacetDepthStencil && !otherStencil) { if (clearsDepth->what & 4) hasClears = 1; else moveTile(LoadTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44); }
         if (clearsDepth->what & 2) hasClears = 1; else moveTile(LoadTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
     }
+    if (otherStencil) moveTile(LoadTile, StencilOfTile, otherStencil, &otherStencil->stencilLayout, otherStencil->stencils, pass.targets.stencil, 44);
     begin(26, 1);
     if (pass.drawCount) {
         begin(56, 2); bits(0, 6, 2);        // the sorted lists begin with triangles
@@ -493,9 +494,10 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
     }
     if (depth && !unwanted && !(without >> FACET_COLORS & 1)) {
         moveTile(StoreTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
-        if (depth->format == FacetDepthStencil) moveTile(StoreTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44);
+        if (depth->format == FacetDepthStencil && !otherStencil) moveTile(StoreTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44);
         hasStores = 1;
     }
+    if (otherStencil) { moveTile(StoreTile, StencilOfTile, otherStencil, &otherStencil->stencilLayout, otherStencil->stencils, pass.targets.stencil, 44); hasStores = 1; }
     if (isPictureWanted) {
         begin(StoreTile, 13);
         bits(10, 2, pass.samples > 1 ? 1 : 0);
@@ -558,7 +560,7 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
 // Which targets nobody will look at, as it seems: a bit for each. All of the pass has to begin cleared, so that it can be done again.
 static int unreadTargets(int isPictureWanted) {
     int found = 0;
-    if (isPictureWanted || unwanted || pass.hasCounts || pass.inputCount > PASS_INPUTS) return 0;
+    if (isPictureWanted || unwanted || pass.hasCounts || pass.targets.stencil.name || pass.inputCount > PASS_INPUTS) return 0;
     for (int which = 0; which <= FACET_COLORS; which++) {
         Target target = which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth;
         const Texture *texture = textureOf(target.name);
@@ -616,6 +618,7 @@ static Clear takeClear(Target target) {
     return (Clear){ .what = 0 };
 }
 
+static void applyClear(Target target);
 static int isRestoring;
 static int restoreSamples(Texture *texture);
 
@@ -623,6 +626,15 @@ static int restoreSamples(Texture *texture);
 static int beginPass(const Targets *targets) {
     if (pass.isOpen && !joined.texture && memcmp(&pass.targets, targets, sizeof *targets) == 0) { pass.drops = 0; return 1; }
     if (!endPass(0)) return 0;
+    if (targets->stencil.name) { // what waits to be cleared of each of the two may be more than what is drawn in here
+        Texture *texture = textureOf(targets->stencil.name);
+        applyClear(targets->stencil);
+        applyClear(targets->depth);
+        if (!beforeLook(targets->stencil.name) || !beforeChange(targets->stencil.name)) return 0;
+        texture->drawnIn = pass.number + 1;
+        texture->hasLost = 0;
+        texture->isUnread = 1;
+    }
     for (int which = 0; which < FACET_COLORS; which++) {
         Texture *texture = textureOf(targets->colors[which].name);
         int isCleared = isRestoring;
@@ -740,7 +752,7 @@ static int isUsedByPass(uint32_t name) {
     if (!pass.isOpen || !name) return 0;
     if (joined.texture && joined.texture->name == name) return 1;
     for (int which = 0; which < FACET_COLORS; which++) if (pass.targets.colors[which].name == name) return 1;
-    return pass.targets.depth.name == name;
+    return pass.targets.depth.name == name || pass.targets.stencil.name == name;
 }
 
 // MARK: - Textures
@@ -969,19 +981,21 @@ static int readShaderOf(Program *program, int side, const FacetShader *from, con
 #define FADES (2u << FACET_COLORS * 2)  // likewise: alpha says how many samples are drawn
 #define POINTS (1u << FACET_COLORS * 2) // likewise: it draws points; the bits below: two for each color's enum GpuTarget
 static const FacetCaptureCommand *capturing;    // what is drawn now is only for this; or NULL
-static Variant *variantFor(Program *program, uint32_t kind) {
+#define MADE_WHOLE 32                   // likewise: from this bit on, for each attribute whether its floats are to be whole numbers
+static Variant *variantFor(Program *program, uint64_t kind) {
     for (Variant *variant = program->variants; variant; variant = variant->next) if (variant->kind == kind) return variant->problem ? NULL : variant;
     Variant *made = calloc(1, sizeof *made);
     if (!made) return NULL;
     enum GpuTarget targets[FACET_COLORS];
     int inputs[FACET_ATTRIBUTES * 4], inputCount = 0;
+    uint8_t becomesWhole[FACET_ATTRIBUTES * 4];
     for (int which = 0; which < FACET_COLORS; which++) targets[which] = (enum GpuTarget)(kind >> which * 2 & 3);
-    for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) for (int one = 0; one < 4; one++) inputs[inputCount++] = program->inputs[attribute][one];
+    for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) for (int one = 0; one < 4; one++) { becomesWhole[inputCount] = kind >> (MADE_WHOLE + attribute) & 1; inputs[inputCount++] = program->inputs[attribute][one]; }
     made->kind = kind;
     static const Shader none = { .isFragment = 1, .isModern = 1, .pointSize = -1, .depth = -1, .discarded = -1, .fragPlace = { -1, -1, -1, -1 }, .isFront = -1, .pointPlace = { -1, -1 }, .number = -1, .instance = -1 };
     int captures = (kind & CAPTURING) != 0;
     made->codes[0] = translatePixels(captures ? &none : &program->shaders[1], program->links[1], program->flat, captures ? 0 : program->linkCount, targets, FACET_COLORS, (kind & FADES) != 0);
-    for (int isSorting = 0; isSorting < 2; isSorting++) made->codes[1 + isSorting] = translateCorners(&program->shaders[0], inputs, inputCount, program->links[0], isSorting || captures ? 0 : program->linkCount, (kind & POINTS) != 0, isSorting, program->captured, isSorting && captures ? program->capturedCount : 0);
+    for (int isSorting = 0; isSorting < 2; isSorting++) made->codes[1 + isSorting] = translateCorners(&program->shaders[0], inputs, becomesWhole, inputCount, program->links[0], isSorting || captures ? 0 : program->linkCount, (kind & POINTS) != 0, isSorting, program->captured, isSorting && captures ? program->capturedCount : 0);
     uint32_t place = 0, places[3];
     for (int which = 0; which < 3; which++) {
         if (made->codes[which].problem) made->problem = made->codes[which].problem;
@@ -1058,7 +1072,7 @@ typedef struct { Targets targets; Variant *variant; int width, height; } Plan;
 // Whether it can be drawn. If not, X51 does it by itself.
 static int makePlan(const FacetDrawCommand *command, Program *program, Plan *plan) {
     int samples = 0, isWide = 0;
-    uint32_t kind = command->mode == GL_POINTS ? POINTS : 0;
+    uint64_t kind = command->mode == GL_POINTS ? POINTS : 0;
     memset(plan, 0, sizeof *plan);
     for (int which = 0; which <= FACET_COLORS; which++) {
         Target target = targetOf(which < FACET_COLORS ? command->colors[which] : command->depth.name ? command->depth : command->stencil);
@@ -1070,6 +1084,13 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         samples = texture->samples; plan->width = width; plan->height = height;
         if (which < FACET_COLORS) { plan->targets.colors[which] = target; kind |= (uint32_t)formats[texture->format].target << which * 2; isWide |= formats[texture->format].wide == 2; }
         else plan->targets.depth = target;
+    }
+    if (command->depth.name && command->stencil.name) {
+        Target target = targetOf(command->stencil);
+        const Texture *texture = textureOf(target.name);
+        if (!isTarget(target, texture) || texture->format != FacetDepthStencil || texture->samples != samples || smaller(texture->width, target.level) != plan->width || smaller(texture->height, target.level) != plan->height) return 0;
+        if (!isSame(target, plan->targets.depth)) plan->targets.stencil = target;
+        if (plan->targets.stencil.name && plan->targets.stencil.name == plan->targets.depth.name) return 0;       // two parts of one: it is not kept that way
     }
     if (!samples || (command->blends && isWide)) return 0;
     if (command->fadesByAlpha && samples > 1) kind |= FADES;
@@ -1083,12 +1104,14 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         if (!looked->name) continue;
         if (!canLook(looked, use)) return 0;
         for (int which = 0; which <= FACET_COLORS; which++) if ((which < FACET_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
+        if (plan->targets.stencil.name == looked->name) return 0;
     }
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) {
         const FacetAttribute *own = &command->attributes[attribute];
         if (!program->isUsed[attribute] || !own->buffer) continue;
         const Named *buffer = thingOf(own->buffer, BufferThing);
         if (!buffer || !buffer->buffer.address || own->offset + attributeBytes(own) > buffer->buffer.byteCount - BEHIND || own->divisor > 0xFFFF) return 0;
+        if (own->isWhole == 2) kind |= (uint64_t)1 << (MADE_WHOLE + attribute);
     }
     if (command->elements) { const Named *buffer = thingOf(command->elements, BufferThing); if (!buffer || !buffer->buffer.address) return 0; }
     plan->variant = variantFor(program, kind);
@@ -1193,7 +1216,7 @@ static int putAttributes(const FacetDrawCommand *command, const Program *program
         uint32_t type = own->type == GL_FLOAT ? 2 : own->type == GL_HALF_FLOAT ? 1 : isPacked(own->type) ? 7 : typeBytes(own->type) == 1 ? 4 : typeBytes(own->type) == 2 ? 5 : 6, size = attributeBytes(own);
         int isSigned = own->type == GL_BYTE || own->type == GL_SHORT || own->type == GL_INT || own->type == GL_INT_2101010;
         record[0] = buffer->address + own->offset;
-        record[1] = (isPacked(own->type) ? 0 : own->size & 3) | type << 2 | (uint32_t)isSigned << 5 | (uint32_t)(own->isNormal != 0) << 6 | (uint32_t)(own->isWhole != 0) << 7 | 0x4400 | own->divisor << 16;
+        record[1] = (isPacked(own->type) ? 0 : own->size & 3) | type << 2 | (uint32_t)isSigned << 5 | (uint32_t)(own->isNormal != 0) << 6 | (uint32_t)(own->isWhole == 1 && type > 2) << 7 | 0x4400 | own->divisor << 16;
         record[2] = own->stride;
         record[3] = own->stride ? (buffer->byteCount - BEHIND - own->offset - size) / own->stride : 0xFFFFFF;
         *isInstanced |= own->divisor != 0;
@@ -1237,7 +1260,7 @@ static void putMiddle(float middle, uint32_t *fine, uint32_t *coarse) { // coars
     *coarse = (uint32_t)-blocks & 1023;
 }
 
-#define CAPTURED_MOST 32                // words of a corner; for more the hardware may have too little room between its parts
+#define CAPTURED_MOST FACET_CAPTURED_WORDS
 static void putCaptures(void) { // which words go to which buffer, at most 16 in one step
     int count = 0, first = GPU_PLACE_WORDS;
     uint16_t steps[FACET_CAPTURES + CAPTURED_MOST / 16];

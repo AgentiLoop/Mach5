@@ -51,11 +51,12 @@ enum GpuTarget { GpuNoTarget, GpuHalfTarget, GpuFloatTarget, GpuWholeTarget };  
 // `links`: for each number that goes from corners to pixels its register in the pixels' program. isFlat: all of a
 // triangle have that of its last corner.
 GpuCode translatePixels(const Shader *shader, const int *links, const uint8_t *isFlat, int linkCount, const enum GpuTarget *targets, int targetCount, int fades);     // fades: its alpha says how many of four samples are drawn
-// `inputs`: for each number of the attributes, in their order, its register or -1. `links`: for each number that goes to
+// `inputs`: for each number of the attributes, in their order, its register or -1; `becomesWhole`: whether it comes as a float and is
+// to be a whole number, or NULL. `links`: for each number that goes to
 // the pixels its register here or -1. isSorting: only for where the corners are,
 // and then `captured`: the registers, or -1, of what goes into buffers; it comes after GPU_PLACE_WORDS others.
 #define GPU_PLACE_WORDS 6
-GpuCode translateCorners(const Shader *shader, const int *inputs, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, const int32_t *captured, int capturedCount);
+GpuCode translateCorners(const Shader *shader, const int *inputs, const uint8_t *becomesWhole, int inputCount, const int *links, int linkCount, int hasPointSize, int isSorting, const int32_t *captured, int capturedCount);
 // One that calculates, for groups of at most GPU_GROUP.
 #define GPU_GROUP 256
 GpuCode translateKernel(const Shader *shader);

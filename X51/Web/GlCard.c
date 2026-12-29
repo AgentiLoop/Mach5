@@ -538,7 +538,7 @@ static int describeAttributes(const Gl *gl, const GlProgram *program, FacetAttri
             if (!array->isOn) continue;
             int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
             int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
-            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && !isPacked) || !array->buffer || (cardHost->isDirect && isWhole != !!array->isWhole) || array->offset > 1u << 30) return 0;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && !isPacked) || !array->buffer || array->offset > 1u << 30) return 0;
             to->buffer = placeBuffer(array->buffer);
             if (!to->buffer) return 0;
             to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
@@ -635,8 +635,8 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
         if (which * 4 < program->shaders[1]->outputWords) command.colorMask |= (uint32_t)(gl->colorMask & ((1 << planes[which]->channels) - 1)) << which * 4;
     }
     if (!targetFor(gl, -1, &command.depth, &depth, 1) || !targetFor(gl, -2, &command.stencil, &stencil, 1)) return 0;
-    if (stencil && depth && stencil != depth) { // it has both in one, so one of them has to be of no use
-        if (!gl->stencils) { stencil = NULL; command.stencil = (FacetTarget){ 0, 0, 0 }; } else if (!gl->tests) { depth = NULL; command.depth = (FacetTarget){ 0, 0, 0 }; } else return 0;
+    if (stencil && depth && stencil != depth) { // of two pictures; Metal does not take two that have both
+        if (!gl->stencils) { stencil = NULL; command.stencil = (FacetTarget){ 0, 0, 0 }; } else if (!gl->tests) { depth = NULL; command.depth = (FacetTarget){ 0, 0, 0 }; } else if (!cardHost->isDirect && depth->stencil) return 0;
     }
     for (int side = 0; side < 2; side++) if (!describeTextures(gl, program, side, bounds[side], command.textures[side])) return 0;
     if (!describeAttributes(gl, program, command.attributes)) return 0;

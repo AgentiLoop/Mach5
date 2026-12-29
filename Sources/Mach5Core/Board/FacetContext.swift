@@ -7,7 +7,7 @@ final class FacetContext {
     private struct Texture { let texture: MTLTexture, format: UInt32, shape: UInt32, slices: Int, samples: Int; var views: [String: MTLTexture] = [:]; var single: MTLTexture?, isSingleNew = false }     // single: its samples together, of a canvas that is shown; isSingleNew: as they are now
     private struct Target: Hashable { var name: UInt32, slice: UInt32, level: UInt32 }
     /// What a pass draws into; another one needs another pass.
-    private struct Targets: Equatable { var colors: [Target?], depth: Target? }
+    private struct Targets: Equatable { var colors: [Target?], depth: Target?, stencil: Target? = nil }        // stencil: only if that is another picture than depth
     /// Draws of which is asked whether anything was seen: each place has a word that is not 0 if so, once `last` is done.
     private struct Count { var places: [(buffer: MTLBuffer, offset: Int)] = []; var last: GPUWork? }
     private struct Clear { var color: MTLClearColor?, depth: Double?, stencil: UInt32? }
@@ -543,7 +543,7 @@ final class FacetContext {
     private func beginPass(_ targets: Targets, counts: Bool = false) -> MTL4RenderCommandEncoder? {
         if let pass, passTargets == targets, passCounts || !counts { return pass }
         endPass()
-        let all = targets.colors.compactMap { $0 } + (targets.depth.map { [$0] } ?? [])
+        let all = targets.colors.compactMap { $0 } + [targets.depth, targets.stencil].compactMap { $0 }
         guard let first = all.first, let size = size(first), let samples = textures[first.name]?.samples else { return nil }
         for target in all { guard let own = self.size(target), own == size, textures[target.name]?.samples == samples else { return nil } }
         guard let gpu = gpuWork() else { return nil }
@@ -586,6 +586,12 @@ final class FacetContext {
             description.visibilityResultBuffer = countBuffer
             description.visibilityResultType = .accumulate
         }
+        if let target = targets.stencil {
+            guard let stencils = view(target.name, "stencils", { $0.makeTextureView(pixelFormat: .x32_stencil8) }) else { return nil }
+            attach(target, description.stencilAttachment)
+            description.stencilAttachment.texture = stencils
+            gpu.keep(stencils)
+        }
         pass = gpu.render(description)
         passTargets = pass == nil ? nil : targets
         passCounts = pass != nil && counts
@@ -620,7 +626,7 @@ final class FacetContext {
         guard let rectangle = rectangle(area[0], area[1], area[2], area[3], in: size) else { return true }
         let isWhole = rectangle.width == size.width && rectangle.height == size.height, isWholeNumbers = texture.format == FacetWholes.rawValue
         let words = [command.color.0, command.color.1, command.color.2, command.color.3], isCleanStencil = command.what & 4 == 0 || command.stencilMask & 255 == 255
-        let isUsed = passTargets.map { $0.colors.contains(target) || $0.depth == target } ?? false
+        let isUsed = passTargets.map { $0.colors.contains(target) || $0.depth == target || $0.stencil == target } ?? false
         if isWhole && isCleanStencil && (isDepth || command.mask & 15 == 15) {
             if isUsed { endPass() }
             var clear = clears[target] ?? Clear()
@@ -827,9 +833,14 @@ final class FacetContext {
         guard let program = programs[command.program], command.mode <= 6, command.count > 0, command.count <= 1 << 26, command.copies > 0, command.copies <= 1 << 24 else { return false }
         var targets = Targets(colors: withUnsafeBytes(of: command.colors) { $0.bindMemory(to: FacetTarget.self).map(target) }, depth: target(command.depth))
         while targets.colors.last == .some(nil) { targets.colors.removeLast() }
-        if let stencil = target(command.stencil) { // Metal has both in one
+        if let stencil = target(command.stencil) { // Metal has both in one,
             if targets.depth == nil { targets.depth = stencil }
-            guard targets.depth == stencil, textures[stencil.name]?.format == FacetDepthStencil.rawValue else { return false }
+            guard textures[stencil.name]?.format == FacetDepthStencil.rawValue else { return false }
+            if targets.depth != stencil { // or a depth alone, and of the other only its stencils
+                guard let depth = targets.depth, textures[depth.name]?.format == FacetDepth.rawValue else { return false }
+                targets.stencil = stencil
+                applyClear(stencil)         // its depths too, which are not in the pass
+            }
         }
         guard let first = targets.colors.compactMap({ $0 }).first ?? targets.depth, let size = size(first), let samples = textures[first.name]?.samples else { return false }
         let area = command.area, viewport = command.viewport
