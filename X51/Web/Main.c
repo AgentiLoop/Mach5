@@ -728,6 +728,7 @@ static char *kindOfPage(const Load *load, char kind[128]) {
 static void takeHeadOf(Load *load) {
     if (load->cookies.length) takeCookies(load->cookies.bytes);
     freeBuffer(&load->cookies);
+    load->answer.cookieBytes = 0;       // or the page's next bytes would be taken for them
     if (load->answer.address[0]) strcpy(arrivingAddress, load->answer.address);
     if (!load->answer.isPost) { freeBuffer(&arrivingForm.body); memset(&arrivingForm, 0, sizeof arrivingForm); }
 }
