@@ -604,6 +604,42 @@ static JSValue insertBefore(JSContext *context, JSValueConst this, int count, JS
     return JS_DupValue(context, values[0]);
 }
 
+static void closeVideo(Scripts *scripts, Node *node) {
+    // Every wrapped video may be closed, including one whose Open failed. Close is idempotent.
+    if (scripts->host.video) {
+        ScriptVideoState state = { 0 };
+        scripts->host.video(scripts->document, node, ScriptVideoClose, NULL, 0, &state);
+    }
+}
+
+// Operation zero asks only whether a host exists, not which codecs it can read.
+static JSValue videoFor(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
+    Scripts *scripts = scriptsOf(context);
+    int operation = 0;
+    if (count < 2 || JS_ToInt32(context, &operation, values[1])) return JS_NULL;
+    Node *node = nodeIn(context, values[0]);
+    if (!node || node->kind != NodeElement || strcmp(node->name, "video") != 0) return JS_NULL;
+    if (!operation) return JS_NewBool(context, scripts->host.video != NULL);
+    if (!scripts->host.video || operation < ScriptVideoOpen || operation > ScriptVideoClose) return JS_NULL;
+    if (operation == ScriptVideoClose) { closeVideo(scripts, node); return JS_UNDEFINED; }
+    size_t length = 0;
+    const uint8_t *bytes = NULL;
+    if (operation == ScriptVideoOpen) {
+        closeVideo(scripts, node);
+        bytes = count > 2 ? bytesOfValue(context, values[2], &length) : NULL;
+        if (!bytes || !length || length > (256u << 20)) return JS_NULL;
+    }
+    ScriptVideoState state = { .duration = NAN, .paused = 1 };
+    if (!scripts->host.video(scripts->document, node, operation, bytes, length, &state)) {
+        closeVideo(scripts, node);
+        return JS_NULL;
+    }
+    JSValue list[] = { JS_NewNumber(context, state.position), JS_NewNumber(context, state.duration),
+        JS_NewUint32(context, state.width), JS_NewUint32(context, state.height), JS_NewInt32(context, state.ready),
+        JS_NewBool(context, state.paused), JS_NewBool(context, state.ended), JS_NewInt32(context, state.error) };
+    return JS_NewArrayFrom(context, sizeof list / sizeof *list, list);
+}
+
 static JSValue removeChild(JSContext *context, JSValueConst this, int count, JSValueConst *values) {
     Scripts *scripts = scriptsOf(context);
     Node *parent = neededNode(context, this), *node = parent && count ? nodeIn(context, values[0]) : NULL;
@@ -1277,6 +1313,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 }
 
 static const JSCFunctionListEntry natives[] = {
+    JS_CFUNC_DEF("video", 3, videoFor),
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
     JS_CFUNC_DEF("readHtml", 1, readHtml), JS_CFUNC_DEF("readXml", 1, readXmlText), JS_CFUNC_DEF("writeHtml", 2, writeNode), JS_CFUNC_DEF("contents", 1, contentsOf), JS_CFUNC_DEF("isNode", 1, isNode), JS_CFUNC_DEF("isSvg", 1, isSvg), JS_CFUNC_DEF("makeSvg", 1, makeSvg),
@@ -1488,6 +1525,7 @@ void endScripts(Scripts *scripts) {
     scripts->isEnding = scripts->isStopped = 1;
     for (int index = 0; index < scripts->wrappedCount; index++) {
         Node *node = scripts->wrapped[index];
+        if (node->kind == NodeElement && strcmp(node->name, "video") == 0) closeVideo(scripts, node);
         JSValue object = JS_MKPTR(JS_TAG_OBJECT, node->script);
         node->script = NULL;
         JS_SetOpaque(object, NULL);
