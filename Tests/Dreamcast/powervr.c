@@ -85,6 +85,14 @@ int main(void) {
     polygon(OPAQUE | 8, DEPTH, 1u << 6, 6u << 27 | 1u << 25 | 0x102000 >> 3); square(400, 100, 600, 300, 0.5f, 0xFFFFFFFF); endList();
     finish(); seen("rows, above", 200, 150, 255, 64, 0); seen("rows, below", 200, 250, 0, 64, 255); seen("a palette, left", 450, 200, 16, 32, 48); seen("a palette, right", 550, 200, 255, 255, 0);
 
+    // Larger than it was made for, and smooth: at its edges there is nothing of its other side, where the texture begins again; of a polygon and of a sprite.
+    pvrResize(chip, 640, 480, 2);
+    polygon(OPAQUE | 8, DEPTH, 1u << 13 | 1u << 6, 1u << 27 | 1u << 26 | 0x101000 >> 3); square(100, 100, 164, 164, 0.5f, 0xFFFFFFFF);
+    { const uint32_t head[8] = { 0xA0000009u, DEPTH, 1u << 13 | 1u << 6, 1u << 27 | 1u << 26 | 0x101000 >> 3, 0xFFFFFFFF, 0 }, w[16] = { 0xF0000000u, bitsOf(200), bitsOf(100), bitsOf(0.5f), bitsOf(264), bitsOf(100), bitsOf(0.5f), bitsOf(264), bitsOf(164), bitsOf(0.5f), bitsOf(200), bitsOf(164), 0, 0x00000000, 0x3F800000, 0x3F803F80 }; tell(head, 8); tell(w, 16); }
+    endList(); finish();
+    seen("its first row", 260, 200, 255, 0, 0); seen("its last row", 260, 327, 0, 0, 255); seen("a sprite's first row", 460, 200, 255, 0, 0); seen("a sprite's last row", 460, 327, 0, 0, 255); seen("smooth inside", 260, 264, 120, 0, 135);
+    pvrResize(chip, 640, 480, 1);
+
     // Packed: a book with one entry of four texels, all the same.
     for (uint32_t index = 0; index < 4; index++) machine->cpu.bus.write(machine, 0xA4110000 + 5 * 8 + index * 2, 0x07E0, 2);
     for (uint32_t index = 0; index < 16; index++) machine->cpu.bus.write(machine, 0xA4110800 + index, 5, 1);

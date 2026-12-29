@@ -13,7 +13,7 @@
 #define MOST_SORTING 1000                   // triangles times layers, up to which pixels are sorted: each layer draws them all twice
 #define MOST_LAYERS 8                       // of what is transparent, behind each other at one pixel
 
-typedef struct { float x, y, z, depth, u, v; uint8_t color[4], offset[4], how[4]; } Corner;     // z: 1 / distance, as the chip has it. how: see the shader. depth: 0 is the nearest
+typedef struct { float x, y, z, depth, u, v; uint8_t color[4], offset[4], how[4]; float reach[4]; } Corner;     // z: 1 / distance, as the chip has it. how: see the shader. depth: 0 is the nearest. reach: the least and the most of u and v that are looked at
 typedef struct { uint32_t state, texture; int area[4]; } Look;
 typedef struct { uint32_t first, look; float depth; } Triangle;
 typedef struct { uint32_t tcw, tsp, stride; uint64_t sum; F3Texture name; uint32_t seen, looked; } Kept;      // looked: when it was last as in the memory (Dreamcast.writes)
@@ -36,12 +36,12 @@ struct PowerVR {
 };
 
 static const char cornerShader[] = "#version 300 es\n"
-    "layout(location = 0) in vec4 place; layout(location = 1) in vec2 at; layout(location = 2) in vec4 color; layout(location = 3) in vec4 offset; layout(location = 4) in vec4 how;\n"
-    "out vec4 c; out vec4 more; out vec4 kind; out vec2 uv;\n"
-    "void main() { c = color; more = offset; kind = how; uv = at; float w = 1.0 / place.z; gl_Position = vec4((place.x / 320.0 - 1.0) * w, (1.0 - place.y / 240.0) * w, (place.w * 2.0 - 1.0) * w, w); }\n";
+    "layout(location = 0) in vec4 place; layout(location = 1) in vec2 at; layout(location = 2) in vec4 color; layout(location = 3) in vec4 offset; layout(location = 4) in vec4 how; layout(location = 5) in vec4 reach;\n"
+    "out vec4 c; out vec4 more; out vec4 kind; out vec2 uv; out vec4 ends;\n"
+    "void main() { c = color; more = offset; kind = how; uv = at; ends = reach; float w = 1.0 / place.z; gl_Position = vec4((place.x / 320.0 - 1.0) * w, (1.0 - place.y / 240.0) * w, (place.w * 2.0 - 1.0) * w, w); }\n";
 // kind: how texture and color are mixed, whether the texture's alpha counts, and from which alpha on it is seen (0: always)
-static const char pixelShader[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; in vec4 c; in vec4 more; in vec4 kind; in vec2 uv; out vec4 o;\n"
-    "void main() { vec4 t = texture(picture, uv); int mix_ = int(kind.x * 255.0 + 0.5); if (kind.y < 0.5) t.a = 1.0;\n"
+static const char pixelShader[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; in vec4 c; in vec4 more; in vec4 kind; in vec2 uv; in vec4 ends; out vec4 o;\n"
+    "void main() { vec4 t = texture(picture, clamp(uv, ends.xy, ends.zw)); int mix_ = int(kind.x * 255.0 + 0.5); if (kind.y < 0.5) t.a = 1.0;\n"
     "    if (mix_ == 0) o = t; else if (mix_ == 1) o = vec4(c.rgb * t.rgb, t.a); else if (mix_ == 2) o = vec4(mix(c.rgb, t.rgb, t.a), c.a); else o = c * t;\n"
     "    o.rgb = min(o.rgb + more.rgb, vec3(1.0));\n"
     "    if (kind.z > 0.0) { if (o.a < kind.z - 0.001) discard; o.a = 1.0; } }\n";
@@ -170,7 +170,7 @@ static uint32_t stateOf(PowerVR *chip, int kind, uint32_t isp, uint32_t tsp, int
     for (int index = 0; index < chip->stateCount; index++) if (chip->states[index].key == key) return chip->states[index].name;
     if (chip->stateCount == MOST_STATES) return chip->states[0].name;
     F3State made = f3MakeState(chip->space, &(F3StateDescription){ .program = chip->program,
-        .attributes = { { 0, 0, 4, 0, 0, F3Float, 0 }, { 0, 1, 2, 0, 0, F3Float, 16 }, { 0, 2, 4, 1, 0, F3UnsignedByte, 24 }, { 0, 3, 4, 1, 0, F3UnsignedByte, 28 }, { 0, 4, 4, 1, 0, F3UnsignedByte, 32 } }, .attributeCount = 5, .streams = { { sizeof(Corner), 0 } },
+        .attributes = { { 0, 0, 4, 0, 0, F3Float, 0 }, { 0, 1, 2, 0, 0, F3Float, 16 }, { 0, 2, 4, 1, 0, F3UnsignedByte, 24 }, { 0, 3, 4, 1, 0, F3UnsignedByte, 28 }, { 0, 4, 4, 1, 0, F3UnsignedByte, 32 }, { 0, 5, 4, 0, 0, F3Float, 36 } }, .attributeCount = 6, .streams = { { sizeof(Corner), 0 } },
         .looks = { { .isSmooth = (int)isSmooth, .across = wraps & 2 ? F3Clamp : wraps & 8 ? F3Mirror : F3Repeat, .down = wraps & 1 ? F3Clamp : wraps & 4 ? F3Mirror : F3Repeat } },
         .depthTest = tests[test], .writesDepth = (int)writes, .blends = (int)blends,
         .color = { factors[0][source], factors[1][aim], F3Add }, .alpha = { factors[0][source], factors[1][aim], F3Add } });
@@ -189,6 +189,23 @@ static uint32_t lit(const float face[4], float light) { light = light > 0 ? ligh
 
 typedef struct { uint32_t control, isp, tsp, tcw; int kind, isTextured, isSmooth, hasOffset; uint32_t look; uint8_t how[4]; } Material;
 
+// Pictures are often put together from pieces, each with a texture of its own. At the size they were made for, a pixel is a texel; larger, those at
+// the edge of a piece would be mixed with what is beyond it, which is the texture's other side: lines between the pieces. So what lies flat keeps
+// to the middle of its outermost texels. What leans may go on beyond.
+static void setReach(const Material *material, const Point *const three[3], float reach[4]) {
+    float z = three[0]->z, close = z * 0.00001f, half[2] = { 0.5f / (float)(8u << (material->tsp >> 3 & 7)), 0.5f / (float)(8u << (material->tsp & 7)) };
+    reach[0] = reach[1] = -1e9f; reach[2] = reach[3] = 1e9f;
+    if (!material->isTextured || fabs((double)(three[1]->z - z)) > (double)close || fabs((double)(three[2]->z - z)) > (double)close) return;
+    if (material->tcw >> 31 && !(material->tcw >> 26 & 1)) half[1] = half[0];       // with smaller pictures it is a square
+    for (int side = 0; side < 2; side++) {
+        float least = 1e9f, most = -1e9f;
+        for (int index = 0; index < 3; index++) { float at = side ? three[index]->v : three[index]->u; if (at < least) least = at; if (at > most) most = at; }
+        float middle = (least + most) / 2;
+        reach[side] = most - least > half[side] * 2 ? least + half[side] : middle;
+        reach[side + 2] = most - least > half[side] * 2 ? most - half[side] : middle;
+    }
+}
+
 static void addTriangle(PowerVR *chip, const Material *material, const Point *a, const Point *b, const Point *c, int isTurned) {
     const Point *three[3] = { a, b, c };
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
@@ -197,12 +214,14 @@ static void addTriangle(PowerVR *chip, const Material *material, const Point *a,
     if ((culls == 2 && area < 0) || (culls == 3 && area > 0) || !(area == area)) return;
     if (chip->cornerCount + 3 > MOST_CORNERS || !(a->z > 0) || !(b->z > 0) || !(c->z > 0) || isinf(a->z) || isinf(b->z) || isinf(c->z)) return;
     uint32_t number = chip->cornerCount / 3;
+    float reach[4];
+    setReach(material, three, reach);
     for (int index = 0; index < 3; index++) {
         uint32_t color = (material->isSmooth ? three[index] : c)->color, offset = material->hasOffset ? (material->isSmooth ? three[index] : c)->offset : 0;
         if (!(material->tsp >> 20 & 1)) color |= 0xFF000000u;
         Corner *to = &chip->corners[chip->cornerCount++];
-        *to = (Corner){ three[index]->x, three[index]->y, three[index]->z, 0, three[index]->u, three[index]->v, { (uint8_t)(color >> 16), (uint8_t)(color >> 8), (uint8_t)color, (uint8_t)(color >> 24) }, { (uint8_t)(offset >> 16), (uint8_t)(offset >> 8), (uint8_t)offset, 0 }, { 0 } };
-        memcpy(to->how, material->how, 4);
+        *to = (Corner){ three[index]->x, three[index]->y, three[index]->z, 0, three[index]->u, three[index]->v, { (uint8_t)(color >> 16), (uint8_t)(color >> 8), (uint8_t)color, (uint8_t)(color >> 24) }, { (uint8_t)(offset >> 16), (uint8_t)(offset >> 8), (uint8_t)offset, 0 }, { 0 }, { 0 } };
+        memcpy(to->how, material->how, 4); memcpy(to->reach, reach, sizeof reach);
     }
     chip->triangles[number] = (Triangle){ number * 3, material->look, a->z + b->z + c->z };
 }
