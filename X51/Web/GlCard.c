@@ -64,7 +64,7 @@ void forgetProgramOnCard(GlProgram *program) {
     FacetForgetCommand command = { .name = program->card };
     if (program->card && hasCard() && makeRoom(sizeof command, 0)) ADD(command, FacetForgetProgram);
     program->card = 0;
-    program->isRefused = 0;
+    program->isRefused = program->capturing = 0;
 }
 
 void forgetCountOnCard(GlQuery *query) {
@@ -520,6 +520,78 @@ static int describeTextures(Gl *gl, GlProgram *program, int side, const Bound *b
     return 1;
 }
 
+static int describeAttributes(const Gl *gl, const GlProgram *program, FacetAttribute *attributes) {
+    for (int index = 0; index < program->inputCount; index++) {
+        const GlInput *input = &program->inputs[index];
+        int isWhole = !(input->type == GL_FLOAT || (input->type >= 0x8B50 && input->type <= 0x8B52) || input->columns > 1);
+        for (int column = 0; column < input->columns; column++) {
+            const GlArray *array = &gl->arrays->arrays[input->location + column];
+            FacetAttribute *to = &attributes[input->location + column];
+            memcpy(to->fixed, gl->fixed[input->location + column], sizeof to->fixed);
+            if (!array->isOn) continue;
+            int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
+            int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect)) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
+            if (!cardHost->isDirect && (array->offset | (size_t)array->stride) & (size_t)(size - 1)) return 0;
+            to->buffer = placeBuffer(array->buffer);
+            if (!to->buffer) return 0;
+            to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
+            to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = (uint32_t)array->isWhole;
+        }
+    }
+    return 1;
+}
+
+static void putNumbers(const GlProgram *program, int side, uint32_t *uniforms, uint32_t *same) { // room for them was made
+    size_t uniformBytes = (size_t)(program->shaders[side]->uniformWords + 1) * 4, sameBytes = (size_t)(program->shaders[side]->sameCount + 1) * 4;
+    *uniforms = take(uniformBytes, 256);
+    memcpy(cardHost->memory + *uniforms, program->uniforms[side], uniformBytes);
+    *same = take(sameBytes, 256);
+    memcpy(cardHost->memory + *same, program->same[side], sameBytes);
+}
+
+// What captureCorners does once it knows that there is room for all. 0: it has to be done here.
+int captureOnCard(Gl *gl, int first, int count, int copies, const int *outputs, const int *wide, int parts, const Bound *bounds) {
+    GlProgram *program = gl->program;
+    GlTransform *transform = gl->transform;
+    static FacetCaptureCommand command;
+    _Static_assert(CAPTURES == FACET_CAPTURES && CAPTURED_WORDS == FACET_CAPTURED_WORDS, "as many as there");
+    if (!hasCard() || cardHost->isDirect || program->capturing < 0 || !placeProgram(program)) return 0;
+    memset(&command, 0, sizeof command);
+    if (!describeTextures(gl, program, 0, bounds, command.textures) || !describeAttributes(gl, program, command.attributes)) return 0;
+    size_t corners = (size_t)count * (size_t)copies;
+    int words = 0;
+    for (int part = 0; part < parts; part++) {
+        const GlPart *to = &transform->parts[part];
+        size_t bytes = (size_t)wide[part] * 4;
+        if (to->offset & 3) return 0;
+        command.parts[part] = (FacetStorage){ placeBuffer(to->buffer), (uint32_t)(to->offset + transform->cornerCount * bytes), (uint32_t)(corners * bytes) };
+        if (!command.parts[part].buffer) return 0;
+        command.partWords[part] = (uint32_t)wide[part];
+        words += wide[part];
+    }
+    for (int word = 0; word < words; word++) command.outputs[word] = outputs[word];
+    command.program = program->card;
+    command.first = (uint32_t)first; command.count = (uint32_t)count; command.copies = (uint32_t)copies;
+    if (!program->capturing) flushCard();       // so that what comes is only about this
+    if (!makeRoom(sizeof command, (size_t)(program->shaders[0]->uniformWords + program->shaders[0]->sameCount + 2) * 4 + 1024)) return 0;
+    putNumbers(program, 0, &command.uniforms, &command.same);
+    ADD(command, FacetCapture);
+    if (!program->capturing) { // the first time it is seen whether it can be done
+        program->capturing = flushCard() ? 1 : -1;
+        if (program->capturing < 0) return 0;
+    }
+    for (int part = 0; part < parts; part++) transform->parts[part].buffer->isOnCard = 1;
+    return 1;
+}
+
+// Facet itself has to look at the indices of these, which it does before the GPU has written any.
+static int readsIndices(const GlProgram *program, int mode, int elementType, size_t offset) {
+    int isFlat = 0;
+    for (int index = 0; index < program->shaders[1]->inputWords; index++) isFlat |= program->isFlat[index];
+    return isFlat || mode == GL_LINE_LOOP || mode == GL_TRIANGLE_FAN || elementType == GL_UNSIGNED_BYTE || offset & 3;
+}
+
 // What drawGl does once it knows that there is something to draw. The numbers of the uniforms are
 // prepared, and `bounds` has the textures of both shaders. 0: it has to be done here.
 int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]) {
@@ -537,23 +609,8 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     }
     if (!targetFor(gl, -1, &command.depth, &depth, 1) || !targetFor(gl, -2, &command.stencil, &stencil, 1) || (stencil && depth && stencil != depth)) return 0;
     for (int side = 0; side < 2; side++) if (!describeTextures(gl, program, side, bounds[side], command.textures[side])) return 0;
-    for (int index = 0; index < program->inputCount; index++) {
-        const GlInput *input = &program->inputs[index];
-        int isWhole = !(input->type == GL_FLOAT || (input->type >= 0x8B50 && input->type <= 0x8B52) || input->columns > 1);
-        for (int column = 0; column < input->columns; column++) {
-            const GlArray *array = &gl->arrays->arrays[input->location + column];
-            FacetAttribute *to = &command.attributes[input->location + column];
-            memcpy(to->fixed, gl->fixed[input->location + column], sizeof to->fixed);
-            if (!array->isOn) continue;
-            int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
-            int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
-            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect || (array->offset | (size_t)array->stride) & 3)) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
-            to->buffer = placeBuffer(array->buffer);
-            if (!to->buffer) return 0;
-            to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
-            to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = (uint32_t)array->isWhole;
-        }
-    }
+    if (!describeAttributes(gl, program, command.attributes)) return 0;
+    if (elementType && !cardHost->isDirect && readsIndices(program, mode, elementType, offset)) useBufferHere(gl->arrays->elements, 0);
     if (elementType) { command.elements = placeBuffer(gl->arrays->elements); if (!command.elements) return 0; }
     command.program = program->card;
     command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
@@ -572,13 +629,7 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     size_t bytes = 1024;
     for (int side = 0; side < 2; side++) bytes += (size_t)(program->shaders[side]->uniformWords + program->shaders[side]->sameCount + 2) * 4 + 512;
     if (!makeRoom(sizeof command + sizeof(FacetForgetCommand), bytes)) return 0;
-    for (int side = 0; side < 2; side++) {
-        size_t uniforms = (size_t)(program->shaders[side]->uniformWords + 1) * 4, same = (size_t)(program->shaders[side]->sameCount + 1) * 4;
-        command.uniforms[side] = take(uniforms, 256);
-        memcpy(cardHost->memory + command.uniforms[side], program->uniforms[side], uniforms);
-        command.same[side] = take(same, 256);
-        memcpy(cardHost->memory + command.same[side], program->same[side], same);
-    }
+    for (int side = 0; side < 2; side++) putNumbers(program, side, &command.uniforms[side], &command.same[side]);
     if (gl->query && !gl->query->passed) {
         if (!gl->query->card) gl->query->card = ++card.names;
         FacetForgetCommand counted = { .name = gl->query->card };

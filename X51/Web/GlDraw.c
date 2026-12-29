@@ -956,12 +956,18 @@ static int captureCorners(Gl *gl, int mode, int first, int count, int isByElemen
     raster->inputCount = words;
     loadBlocks(gl, program);
     Bound *bounds = boundsFor(gl, program, 0);
+    if (bounds) prepareShader(shader, program->uniforms[0], program->same[0], program->registers[0]);
+    if (bounds && captureOnCard(gl, first, count, copies, outputs, wide, parts, bounds)) {
+        transform->cornerCount += (size_t)count * (size_t)copies;
+        if (gl->countsWritten) gl->countsWritten->passed += (uint32_t)(count / size) * (uint32_t)copies;
+        free(bounds);
+        return 1;
+    }
     uint32_t *numbers = malloc(CAPTURED_TOGETHER * sizeof *numbers);
     char *corners = malloc(CAPTURED_TOGETHER * cornerSize(raster));
     int isDone = bounds && numbers && corners;
     if (isDone) {
         for (int index = 0; index < shader->textureCount; index++) if (bounds[index].isReady) useTextureHere((GlTexture *)bounds[index].texture, 0);
-        prepareShader(shader, program->uniforms[0], program->same[0], program->registers[0]);
         useAttributesHere(gl, program);
         for (int part = 0; part < parts; part++) useBufferHere(transform->parts[part].buffer, 1);
         for (int copy = 0; copy < copies; copy++) for (int from = 0; from < count; from += CAPTURED_TOGETHER) {

@@ -90,6 +90,7 @@ typedef struct {
     int *isFlat;
     uint32_t card;
     int isRefused;                  // Facet cannot do it
+    int capturing;                  // whether Facet can capture its corners: 1 yes, -1 no, 0 not known yet
     uint32_t stateSeen;             // which state of desktop OpenGL its gl_ uniforms are of (../Space/Desktop.c)
 } GlProgram;
 typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlace;
@@ -240,6 +241,7 @@ void leaveOnCard(Gl *gl, Plane *plane, int layer);      // what is there may be 
 int levelsOnCard(Gl *gl, GlTexture *texture, int base, int end);        // all sides and layers, from the level before
 int showOnCard(Gl *gl, uint32_t *pixels, int width, int height);
 int showStraight(Gl *gl);          // all of it into cardHost's aim, as the pixels of a surface, without the processor
+int captureOnCard(Gl *gl, int first, int count, int copies, const int *outputs, const int *wide, int parts, const Bound *bounds);      // outputs: the registers of all words of a corner, wide: how many go to each part; into gl->transform from its cornerCount on
 int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t offset, int copies, const int area[4], Bound *const bounds[2]);
 
 void emptyShown(Gl *gl);

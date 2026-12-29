@@ -322,6 +322,7 @@ final class FacetProgram {
     private let inputs: [[Int32]], isFlat: [Bool]
     private var vertexSources: [String: MTL4LibraryFunctionDescriptor] = [:], fragmentSources: [String: MTL4LibraryFunctionDescriptor] = [:]
     var pipelines: [String: MTLRenderPipelineState] = [:]
+    private var captures: [String: MTLComputePipelineState] = [:]
 
     init?(_ command: FacetProgramCommand, work: UnsafeRawBufferPointer) {
         let shaders = [command.shaders.0, command.shaders.1]
@@ -480,14 +481,10 @@ final class FacetProgram {
     var hasFlat: Bool { isFlat.contains(true) }
     func usesAttribute(_ index: Int) -> Bool { inputs[index].contains { $0 >= 0 } }
 
-    func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTL4LibraryFunctionDescriptor? {
-        let used = attributes.indices.filter(usesAttribute), key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + (isPoints ? " points" : "")
-        if let known = vertexSources[key] { return known }
-        var text = ShaderSteps.helpers + linkFields + (isPoints ? "float size [[point_size]];\n" : "") + "};\nstruct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
-        text += "vertex Link go(uint number [[vertex_id]], uint copy [[instance_id]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]], constant uint &fromZero [[buffer(3)]]"
-        for index in used where attributes[index].buffer != 0 { text += ", device const uchar *b\(index) [[buffer(\(index + 4))]]" }
-        text += Self.textures(units[0]) + ") {\n" + Self.registers(corner)
-        for index in used {
+    /// What the corner's program begins with: its attributes, and which corner of which copy it is (`number` and `copy`).
+    private func cornerStart(_ attributes: [FacetAttribute]) -> String? {
+        var text = ""
+        for index in attributes.indices.filter(usesAttribute) {
             let attribute = attributes[index]
             text += "{ uint4 value = attributes[\(index)].fixed;\n"
             if attribute.buffer != 0, Self.isPacked(attribute.type) {
@@ -518,7 +515,41 @@ final class FacetProgram {
         let shader = corner.shader
         if shader.number >= 0 { text += "r\(shader.number) = number;\n" }
         if shader.instance >= 0 { text += "r\(shader.instance) = copy;\n" }
-        text += corner.body + "Link link;\n"
+        return text
+    }
+
+    /// The buffers that corners are captured in come after those of attributes.
+    static let firstPart = 20
+
+    /// The corner's program as a kernel that puts these registers of each corner into buffers: the first partWords[0] of them into the first, and so on.
+    func capture(_ attributes: [FacetAttribute], outputs: [Int32], partWords: [Int], _ renderer: FacetRenderer) -> MTLComputePipelineState? {
+        let used = attributes.indices.filter(usesAttribute), all = partWords.reduce(0, +)
+        guard all > 0, all <= outputs.count, outputs.prefix(all).allSatisfy({ $0 >= -1 && $0 < corner.shader.registerCount }) else { return nil }
+        let key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + " \(partWords) \(outputs.prefix(all))"
+        if let known = captures[key] { return known }
+        var text = ShaderSteps.helpers + "struct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
+        text += "kernel void go(uint index [[thread_position_in_grid]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]], constant uint *told [[buffer(3)]]"
+        for index in used where attributes[index].buffer != 0 { text += ", device const uchar *b\(index) [[buffer(\(index + 4))]]" }
+        for (part, words) in partWords.enumerated() where words > 0 { text += ", device uint *part\(part) [[buffer(\(Self.firstPart + part))]]" }
+        guard let start = cornerStart(attributes) else { return nil }
+        text += Self.textures(units[0]) + ") {\nuint number = told[0] + index % told[1], copy = index / told[1];\n" + Self.registers(corner) + start + corner.body
+        var output = 0
+        for (part, words) in partWords.enumerated() { for word in 0..<words { text += "part\(part)[index * \(words)u + \(word)u] = \(outputs[output] < 0 ? "0u" : "r\(outputs[output])");\n"; output += 1 } }
+        guard let function = renderer.function(text + "}\n"), let made = renderer.board.pipelines.compute(function) else { return nil }
+        captures[key] = made
+        return made
+    }
+
+    func vertexFunction(_ attributes: [FacetAttribute], isPoints: Bool, _ renderer: FacetRenderer) -> MTL4LibraryFunctionDescriptor? {
+        let used = attributes.indices.filter(usesAttribute), key = used.map { "\($0):\(Self.layout(attributes[$0]))" }.joined(separator: " ") + (isPoints ? " points" : "")
+        if let known = vertexSources[key] { return known }
+        var text = ShaderSteps.helpers + linkFields + (isPoints ? "float size [[point_size]];\n" : "") + "};\nstruct Attribute { uint offset, stride, divisor, length; uint4 fixed; };\n"
+        text += "vertex Link go(uint number [[vertex_id]], uint copy [[instance_id]], constant uint *uniforms [[buffer(0)]], constant uint *same [[buffer(1)]], constant Attribute *attributes [[buffer(2)]], constant uint &fromZero [[buffer(3)]]"
+        for index in used where attributes[index].buffer != 0 { text += ", device const uchar *b\(index) [[buffer(\(index + 4))]]" }
+        text += Self.textures(units[0]) + ") {\n" + Self.registers(corner)
+        guard let start = cornerStart(attributes) else { return nil }
+        text += start + corner.body + "Link link;\n"
+        let shader = corner.shader
         func value(_ register: Int32, _ other: String = "0.0f") -> String { register >= 0 ? "F(r\(register))" : other }
         // Rows are kept from the bottom up, and Metal counts them from the top: so it is drawn upside down.
         text += "float4 place = float4(\(value(shader.place.0)), \(value(shader.place.1)), \(value(shader.place.2)), \(value(shader.place.3)));\nlink.place = float4(place.x, -place.y, fromZero ? place.z : (place.z + place.w) * 0.5f, place.w);\n"

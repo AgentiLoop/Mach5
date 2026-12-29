@@ -45,7 +45,7 @@ final class FacetContext {
             let kind = bytes.load(as: UInt32.self), size = Int(bytes.load(fromByteOffset: 4, as: UInt32.self)) * 4
             guard size >= 8, size <= bytes.count else { failed += 1; break }
             let own = UnsafeRawBufferPointer(rebasing: bytes[0..<size])
-            if !perform(kind, own) { failed += 1 } else if kind == FacetDraw.rawValue { draws += 1 }
+            if !perform(kind, own) { failed += 1 } else if kind == FacetDraw.rawValue || kind == FacetCapture.rawValue { draws += 1 }
             place += size
         }
         endPass()
@@ -117,6 +117,7 @@ final class FacetContext {
         case FacetTakeBuffer: return command(FacetTakeBufferCommand.self).map(takeBuffer) ?? false
         case FacetMakeKernel: return command(FacetKernelCommand.self).map { kernels[$0.name] = FacetKernel($0, work: UnsafeRawBufferPointer(start: work.contents(), count: work.length), renderer); return kernels[$0.name] != nil } ?? false
         case FacetCompute: return command(FacetComputeCommand.self).map(compute) ?? false
+        case FacetCapture: return command(FacetCaptureCommand.self).map(capture) ?? false
         case FacetClear: return command(FacetClearCommand.self).map(clear) ?? false
         case FacetDraw: defer { nextCount = 0 }; return command(FacetDrawCommand.self).map(draw) ?? false
         case FacetCountNext: return command(FacetForgetCommand.self).map { nextCount = $0.name; if $0.name != 0 && counts[$0.name] == nil { counts[$0.name] = Count() }; return $0.name != 0 } ?? false
@@ -253,6 +254,44 @@ final class FacetContext {
             if let sampler = one.sampler { gpu.keep(sampler); gpu.kernels.setSamplerState(sampler.gpuResourceID, index: one.index) }
         }
         encoder.dispatchThreadgroups(threadgroupsPerGrid: MTLSize(width: Int(counts[0]), height: Int(counts[1]), depth: Int(counts[2])), threadsPerThreadgroup: kernel.groupSize)
+        encoder.endEncoding()
+        return true
+    }
+
+    /// What corners make goes into buffers.
+    private func capture(_ command: FacetCaptureCommand) -> Bool {
+        let (count, copies) = (Int(command.count), Int(command.copies))
+        guard let program = programs[command.program], count > 0, copies > 0, count <= 1 << 28, copies <= 1 << 28, count * copies <= 1 << 28, command.uniforms % 4 == 0, command.same % 4 == 0,
+              isInside(command.uniforms, Int(program.corner.shader.uniformCount) * 4 + 4), isInside(command.same, Int(program.corner.shader.sameCount) * 4 + 4) else { return false }
+        let list = withUnsafeBytes(of: command.attributes) { Array($0.bindMemory(to: FacetAttribute.self)) }, textures = withUnsafeBytes(of: command.textures) { Array($0.bindMemory(to: FacetTexture.self)) }
+        let parts = withUnsafeBytes(of: command.parts) { Array($0.bindMemory(to: FacetStorage.self)) }, partWords = withUnsafeBytes(of: command.partWords) { $0.bindMemory(to: UInt32.self).map(Int.init) }
+        guard let (kept, attributeBuffers) = attributes(list, program), let pipeline = program.capture(list, outputs: withUnsafeBytes(of: command.outputs) { Array($0.bindMemory(to: Int32.self)) }, partWords: partWords, renderer) else { return false }
+        var aims: [(index: Int, buffer: MTLBuffer, offset: Int)] = []
+        for (index, words) in partWords.enumerated() where words > 0 {
+            guard let buffer = buffers[parts[index].buffer], parts[index].offset % 4 == 0, Int(parts[index].byteCount) == count * copies * words * 4, Int(parts[index].offset) + Int(parts[index].byteCount) <= buffer.length else { return false }
+            aims.append((index, buffer, Int(parts[index].offset)))
+        }
+        endPass()
+        var looked: [(index: Int, texture: MTLTexture, sampler: MTLSamplerState)] = []
+        for (index, unit) in program.units[0] {
+            applyClears(of: textures[index].name)
+            guard let texture = lookedAt(textures[index], unit), let sampler = renderer.sampler(textures[index], isCompared: unit.isCompared) else { return false }
+            looked.append((index, texture, sampler))
+        }
+        guard let gpu = gpuWork(), let encoder = gpu.compute() else { return false }
+        gpu.keep(pipeline)
+        encoder.setComputePipelineState(pipeline)
+        gpu.kernels.setAddress(work.gpuAddress + UInt64(command.uniforms), index: 0)
+        gpu.kernels.setAddress(work.gpuAddress + UInt64(command.same), index: 1)
+        gpu.kernels.setAddress(gpu.bytes(kept, kept.count * MemoryLayout<Attribute>.stride), index: 2)
+        gpu.kernels.setAddress(gpu.bytes([command.first, command.count], 8), index: 3)
+        for (index, buffer) in attributeBuffers { gpu.use(buffer); gpu.kernels.setAddress(buffer.gpuAddress, index: index) }
+        for aim in aims { gpu.use(aim.buffer); gpu.kernels.setAddress(aim.buffer.gpuAddress + UInt64(aim.offset), index: FacetProgram.firstPart + aim.index) }
+        for one in looked {
+            gpu.keep(one.texture); gpu.use(one.texture.parent ?? one.texture); gpu.keep(one.sampler)
+            gpu.kernels.setTexture(one.texture.gpuResourceID, index: one.index); gpu.kernels.setSamplerState(one.sampler.gpuResourceID, index: one.index)
+        }
+        encoder.dispatchThreads(threadsPerGrid: MTLSize(width: count * copies, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: min(64, pipeline.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
         encoder.endEncoding()
         return true
     }
@@ -618,6 +657,21 @@ final class FacetContext {
 
     private struct Attribute { var offset: UInt32, stride: UInt32, divisor: UInt32, length: UInt32, fixed: SIMD4<UInt32> }
 
+    /// What a program is told of its attributes, and the buffers they are in, with their number for it.
+    private func attributes(_ attributes: [FacetAttribute], _ program: FacetProgram) -> (kept: [Attribute], buffers: [(Int, MTLBuffer)])? {
+        var kept: [Attribute] = [], attributeBuffers: [(Int, MTLBuffer)] = []
+        for (index, attribute) in attributes.enumerated() {
+            var own = Attribute(offset: attribute.offset, stride: attribute.stride, divisor: attribute.divisor, length: 0, fixed: SIMD4(attribute.fixed.0.bitPattern, attribute.fixed.1.bitPattern, attribute.fixed.2.bitPattern, attribute.fixed.3.bitPattern))
+            if attribute.buffer != 0, program.usesAttribute(index) {
+                guard let buffer = buffers[attribute.buffer], let bytes = FacetProgram.byteCount(attribute.type), Int(attribute.offset) % bytes == 0, Int(attribute.stride) % bytes == 0 else { return nil }
+                own.length = UInt32(buffer.length)
+                attributeBuffers.append((index + 4, buffer))
+            }
+            kept.append(own)
+        }
+        return (kept, attributeBuffers)
+    }
+
     /// A texture as a program looks at it: from its first level to its last.
     private func lookedAt(_ texture: FacetTexture, _ unit: FacetProgram.Unit) -> MTLTexture? {
         if texture.name != 0, let own = textures[texture.name], own.shape == UInt32(unit.shape), own.samples == 1, (own.format == FacetWholes.rawValue) == unit.isWhole, !unit.isCompared || Self.isDepth(own.format),
@@ -783,16 +837,7 @@ final class FacetContext {
         for side in 0..<2 { guard uniforms[side] & 255 == 0, same[side] & 255 == 0, isInside(uniforms[side], Int(shaders[side].uniformCount) * 4 + 4), isInside(same[side], Int(shaders[side].sameCount) * 4 + 4) else { return false } }
 
         let attributes = withUnsafeBytes(of: command.attributes) { Array($0.bindMemory(to: FacetAttribute.self)) }
-        var kept: [Attribute] = [], attributeBuffers: [(Int, MTLBuffer)] = []
-        for (index, attribute) in attributes.enumerated() {
-            var own = Attribute(offset: attribute.offset, stride: attribute.stride, divisor: attribute.divisor, length: 0, fixed: SIMD4(attribute.fixed.0.bitPattern, attribute.fixed.1.bitPattern, attribute.fixed.2.bitPattern, attribute.fixed.3.bitPattern))
-            if attribute.buffer != 0, program.usesAttribute(index) {
-                guard let buffer = buffers[attribute.buffer], let bytes = FacetProgram.byteCount(attribute.type), Int(attribute.offset) % bytes == 0, Int(attribute.stride) % bytes == 0 else { return false }
-                own.length = UInt32(buffer.length)
-                attributeBuffers.append((index + 4, buffer))
-            }
-            kept.append(own)
-        }
+        guard let (kept, attributeBuffers) = self.attributes(attributes, program) else { return false }
         // What is looked at has to be finished before the pass begins.
         var looked: [(side: Int, index: Int, texture: MTLTexture, sampler: MTLSamplerState)] = []
         for (side, all) in [command.textures.0, command.textures.1].enumerated() {
@@ -825,7 +870,7 @@ final class FacetContext {
             table.setAddress(work.gpuAddress + UInt64(uniforms[side]), index: 0)
             table.setAddress(work.gpuAddress + UInt64(same[side]), index: 1)
         }
-        gpu.corners.setAddress(gpu.bytes(&kept, kept.count * MemoryLayout<Attribute>.stride), index: 2)
+        gpu.corners.setAddress(gpu.bytes(kept, kept.count * MemoryLayout<Attribute>.stride), index: 2)
         var fromZero = command.fromZero
         gpu.corners.setAddress(gpu.bytes(&fromZero, 4), index: 3)
         for (index, buffer) in attributeBuffers { gpu.use(buffer); gpu.corners.setAddress(buffer.gpuAddress, index: index) }
