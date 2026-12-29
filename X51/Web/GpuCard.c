@@ -309,8 +309,9 @@ static uint32_t putData(const void *bytes, uint32_t byteCount, uint32_t step) { 
 // MARK: - Passes
 
 #define PASS_INPUTS 96
+#define PASS_COLORS 4                   // of FACET_COLORS; GlCard.c asks for no more here
 typedef struct { uint32_t name, slice, level; } Target;
-typedef struct { Target colors[FACET_COLORS], depth; } Targets;
+typedef struct { Target colors[PASS_COLORS], depth; } Targets;
 typedef struct { Target target; int what; uint32_t color[4]; float depth; uint32_t stencil; } Clear;    // of all of a picture; what: as in FacetClearCommand
 #define CLEARS 64
 static Clear clears[CLEARS];            // those that are done when a pass begins
@@ -325,7 +326,7 @@ static struct {
     int early;                          // enum Early: which way depths go in it, so that what is behind them needs no program; Late: both ways
     int isOpen, number, drawCount, width, height, samples, tileWidth, tileHeight, colorCount;
     Targets targets;
-    Clear clears[FACET_COLORS + 1];     // what of them is cleared, instead of loaded
+    Clear clears[PASS_COLORS + 1];     // what of them is cleared, instead of loaded
 } pass;
 static int isDrawing(void) { return pass.isOpen; }
 static int lastPass(void) { return pass.number; }
@@ -335,7 +336,7 @@ static int lastPass(void) { return pass.number; }
 // are done again to have it.
 #define HOLDS 6
 #define PATIENCE 3                      // times
-typedef struct { GpuOrder order; Target targets[FACET_COLORS + 1]; int number, turn, count, inputCount; uint32_t inputs[PASS_INPUTS]; } Held;      // count: of targets that are missing; 0: it is free
+typedef struct { GpuOrder order; Target targets[PASS_COLORS + 1]; int number, turn, count, inputCount; uint32_t inputs[PASS_INPUTS]; } Held;      // count: of targets that are missing; 0: it is free
 static Held holds[HOLDS];
 static int heldCount(void) { int count = 0; for (int index = 0; index < HOLDS; index++) count += holds[index].count != 0; return count; }
 static int oldestHeld(void) { int oldest = INT32_MAX; for (int index = 0; index < HOLDS; index++) if (holds[index].count && holds[index].number < oldest) oldest = holds[index].number; return oldest; }
@@ -351,7 +352,7 @@ static void noteInput(uint32_t name) {
 static int drawHeld(Held *held) {
     if (!held->count) return 1;
     if (pass.isOpen && !endPass(0)) return 0;
-    for (int which = 0; which <= FACET_COLORS; which++) {
+    for (int which = 0; which <= PASS_COLORS; which++) {
         Texture *texture = textureOf(held->targets[which].name);
         if (texture) { texture->isHeld = 0; texture->idle = -30; }     // it is not tried again soon
     }
@@ -367,14 +368,14 @@ static void leaveHeld(uint32_t name) { // nobody will look at it
     Texture *texture = textureOf(name);
     if (!texture || !texture->isHeld) return;
     texture->isHeld = 0;
-    for (int index = 0; index < HOLDS; index++) if (holds[index].count) for (int which = 0; which <= FACET_COLORS; which++) if (holds[index].targets[which].name == name) { holds[index].targets[which].name = 0; holds[index].count--; }
+    for (int index = 0; index < HOLDS; index++) if (holds[index].count) for (int which = 0; which <= PASS_COLORS; which++) if (holds[index].targets[which].name == name) { holds[index].targets[which].name = 0; holds[index].count--; }
 }
 static int beforeLook(uint32_t name) {
     Texture *texture = textureOf(name);
     if (!texture) return 1;
     if (texture->isUnread || texture->isHeld) texture->idle = 0;
     texture->isUnread = 0;
-    if (texture->isHeld) for (int index = 0; index < HOLDS; index++) if (holds[index].count) for (int which = 0; which <= FACET_COLORS; which++) if (holds[index].targets[which].name == name) return drawHeld(&holds[index]);
+    if (texture->isHeld) for (int index = 0; index < HOLDS; index++) if (holds[index].count) for (int which = 0; which <= PASS_COLORS; which++) if (holds[index].targets[which].name == name) return drawHeld(&holds[index]);
     return 1;
 }
 
@@ -446,7 +447,7 @@ static int canTestEarly(const Texture *depth, const Clear *clearsDepth) { return
 static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t *start, uint32_t *end) {
     uint32_t tiles = tileBlock.address, across = (uint32_t)((pass.width + pass.tileWidth - 1) / pass.tileWidth), down = (uint32_t)((pass.height + pass.tileHeight - 1) / pass.tileHeight);
     const Texture *depth = textureOf(pass.targets.depth.name);
-    const Clear *clearsDepth = &pass.clears[FACET_COLORS];
+    const Clear *clearsDepth = &pass.clears[PASS_COLORS];
     int hasClears = 0, hasStores = 0;
     dataEnd = (dataEnd + 63) / 64 * 64;
     listEnd = &dataEnd;
@@ -479,7 +480,7 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
         moveTile(StoreTile, (uint32_t)joined.from, joined.texture, &joined.texture->layout, joined.texture->block, joined.target, formats[joined.texture->format].stored);
         bits(10, 2, 1);
     }
-    if (depth && !unwanted && !(without >> FACET_COLORS & 1)) {
+    if (depth && !unwanted && !(without >> PASS_COLORS & 1)) {
         moveTile(StoreTile, DepthOfTile, depth, &depth->layout, depth->block, pass.targets.depth, 40);
         if (depth->format == FacetDepthStencil) moveTile(StoreTile, StencilOfTile, depth, &depth->stencilLayout, depth->stencils, pass.targets.depth, 44);
         hasStores = 1;
@@ -547,11 +548,11 @@ static void makeDrawing(int isPictureWanted, int without, int isAgain, uint32_t 
 static int unreadTargets(int isPictureWanted) {
     int found = 0;
     if (isPictureWanted || unwanted || pass.inputCount > PASS_INPUTS) return 0;
-    for (int which = 0; which <= FACET_COLORS; which++) {
-        Target target = which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth;
+    for (int which = 0; which <= PASS_COLORS; which++) {
+        Target target = which < PASS_COLORS ? pass.targets.colors[which] : pass.targets.depth;
         const Texture *texture = textureOf(target.name);
         if (!texture) continue;
-        int all = which < FACET_COLORS ? 1 : texture->format == FacetDepthStencil ? 6 : 2;
+        int all = which < PASS_COLORS ? 1 : texture->format == FacetDepthStencil ? 6 : 2;
         if ((pass.clears[which].what & all) != all) return 0;
         if (texture->idle >= PATIENCE && target.name < OWN_NAMES && texture->levels == 1 && texture->slices == 1 && !(pass.drops >> which & 1)) found |= 1 << which;
     }
@@ -575,7 +576,7 @@ static int endPass(int isPictureWanted) {
         *held = (Held){ .order = order, .number = pass.number, .turn = draftTurn, .inputCount = pass.inputCount };
         memcpy(held->inputs, pass.inputs, sizeof held->inputs);
         makeDrawing(0, ~unread, 1, &held->order.listStart, &held->order.listEnd);
-        for (int which = 0; which <= FACET_COLORS; which++) if (unread >> which & 1) { held->targets[which] = which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth; held->count++; }
+        for (int which = 0; which <= PASS_COLORS; which++) if (unread >> which & 1) { held->targets[which] = which < PASS_COLORS ? pass.targets.colors[which] : pass.targets.depth; held->count++; }
     }
     int isDone = (!pass.drawCount || putMemory(addressOf(sortStart), draft + sortStart, sortEnd - sortStart, 0)) && putMemory(addressOf(dataStart), draft + dataStart, dataEnd - dataStart, 0);
     memcpy(order.settles, written, (size_t)writtenCount * sizeof written[0]);
@@ -588,9 +589,9 @@ static int endPass(int isPictureWanted) {
     }
     if (pass.targets.depth.name && textureOf(pass.targets.depth.name)) {
         Texture *texture = textureOf(pass.targets.depth.name);
-        texture->hasLost = unwanted != NULL || pass.drops >> FACET_COLORS & 1;
+        texture->hasLost = unwanted != NULL || pass.drops >> PASS_COLORS & 1;
         texture->isUnread = 1;
-        texture->isHeld = held && unread >> FACET_COLORS & 1;
+        texture->isHeld = held && unread >> PASS_COLORS & 1;
     }
     unwanted = NULL;
     pass.isOpen = 0;
@@ -611,17 +612,17 @@ static int restoreSamples(Texture *texture);
 static int beginPass(const Targets *targets) {
     if (pass.isOpen && !joined.texture && memcmp(&pass.targets, targets, sizeof *targets) == 0) { pass.drops = 0; return 1; }
     if (!endPass(0)) return 0;
-    for (int which = 0; which < FACET_COLORS; which++) {
+    for (int which = 0; which < PASS_COLORS; which++) {
         Texture *texture = textureOf(targets->colors[which].name);
         int isCleared = isRestoring;
         for (int index = 0; index < clearCount; index++) isCleared |= isSame(clears[index].target, targets->colors[which]);
         if (texture && texture->hasLost && texture->joined.address && !isCleared && !restoreSamples(texture)) return 0;
     }
-    for (int which = 0; which <= FACET_COLORS; which++) {
-        Target target = which < FACET_COLORS ? targets->colors[which] : targets->depth;
+    for (int which = 0; which <= PASS_COLORS; which++) {
+        Target target = which < PASS_COLORS ? targets->colors[which] : targets->depth;
         const Texture *texture = textureOf(target.name);
         if (!texture) continue;
-        int all = which < FACET_COLORS ? 1 : texture->format == FacetDepthStencil ? 6 : 2, what = 0;
+        int all = which < PASS_COLORS ? 1 : texture->format == FacetDepthStencil ? 6 : 2, what = 0;
         for (int index = 0; index < clearCount; index++) if (isSame(clears[index].target, target)) what = clears[index].what;
         if (((what & all) != all && !beforeLook(target.name)) || !beforeChange(target.name)) return 0;
     }
@@ -630,17 +631,17 @@ static int beginPass(const Targets *targets) {
     memset(&pass, 0, sizeof pass);
     pass.number = number;
     pass.targets = *targets;
-    for (int which = 0; which <= FACET_COLORS; which++) {
-        Target target = which < FACET_COLORS ? targets->colors[which] : targets->depth;
+    for (int which = 0; which <= PASS_COLORS; which++) {
+        Target target = which < PASS_COLORS ? targets->colors[which] : targets->depth;
         Texture *texture = textureOf(target.name);
         if (!texture) continue;
-        if (which < FACET_COLORS) pass.colorCount = which + 1;
+        if (which < PASS_COLORS) pass.colorCount = which + 1;
         pass.width = smaller(texture->width, target.level);
         pass.height = smaller(texture->height, target.level);
         pass.samples = texture->samples;
         pass.clears[which] = takeClear(target);
         texture->drawnIn = number;
-        if (texture->hasLost && !pass.clears[which].what) pass.clears[which] = (Clear){ .target = target, .what = which < FACET_COLORS ? 1 : 6, .depth = 1 };
+        if (texture->hasLost && !pass.clears[which].what) pass.clears[which] = (Clear){ .target = target, .what = which < PASS_COLORS ? 1 : 6, .depth = 1 };
         texture->isJoined = texture->hasLost = texture->isBlended = texture->plainRows = 0;       // from now on it is another picture
     }
     chooseTiles();
@@ -671,7 +672,7 @@ static void applyClears(uint32_t name) { for (int index = 0; index < clearCount;
 static int isUsedByPass(uint32_t name) {
     if (!pass.isOpen || !name) return 0;
     if (joined.texture && joined.texture->name == name) return 1;
-    for (int which = 0; which < FACET_COLORS; which++) if (pass.targets.colors[which].name == name) return 1;
+    for (int which = 0; which < PASS_COLORS; which++) if (pass.targets.colors[which].name == name) return 1;
     return pass.targets.depth.name == name;
 }
 
@@ -887,7 +888,7 @@ static int readShaderOf(Program *program, int side, const FacetShader *from, con
         memcpy(uses[index].offset, look.offset, sizeof look.offset); memcpy(uses[index].to, look.to, sizeof look.to);
         program->units[side][index] = look.unit;
     }
-    *shader = (Shader){ .isFragment = side, .isModern = 1, .uniformWords = from->uniformCount, .outputWords = FACET_COLORS * 4, .pointSize = from->pointSize, .depth = from->depth, .discarded = from->discarded, .isFront = from->isFront,
+    *shader = (Shader){ .isFragment = side, .isModern = 1, .uniformWords = from->uniformCount, .outputWords = PASS_COLORS * 4, .pointSize = from->pointSize, .depth = from->depth, .discarded = from->discarded, .isFront = from->isFront,
         .number = from->number, .instance = from->instance, .steps = memory[2], .stepCount = from->stepCount, .sameCount = from->sameCount, .beforeCount = from->sameCount - from->constantCount, .registerCount = from->registerCount,
         .sameStart = memory[3], .spread = memory[0], .spreadCount = from->spreadCount, .textures = uses, .textureCount = from->lookCount };
     for (int axis = 0; axis < 4; axis++) { shader->place[axis] = from->place[axis]; shader->fragPlace[axis] = from->fragPlace[axis]; }
@@ -903,12 +904,12 @@ static Variant *variantFor(Program *program, uint32_t kind) {
     for (Variant *variant = program->variants; variant; variant = variant->next) if (variant->kind == kind) return variant->problem ? NULL : variant;
     Variant *made = calloc(1, sizeof *made);
     if (!made) return NULL;
-    enum GpuTarget targets[FACET_COLORS];
+    enum GpuTarget targets[PASS_COLORS];
     int inputs[FACET_ATTRIBUTES * 4], inputCount = 0;
-    for (int which = 0; which < FACET_COLORS; which++) targets[which] = (enum GpuTarget)(kind >> which * 2 & 3);
+    for (int which = 0; which < PASS_COLORS; which++) targets[which] = (enum GpuTarget)(kind >> which * 2 & 3);
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) if (program->isUsed[attribute]) for (int one = 0; one < 4; one++) inputs[inputCount++] = program->inputs[attribute][one];
     made->kind = kind;
-    made->codes[0] = translatePixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, FACET_COLORS, (kind & FADES) != 0);
+    made->codes[0] = translatePixels(&program->shaders[1], program->links[1], program->flat, program->linkCount, targets, PASS_COLORS, (kind & FADES) != 0);
     for (int isSorting = 0; isSorting < 2; isSorting++) made->codes[1 + isSorting] = translateCorners(&program->shaders[0], inputs, inputCount, program->links[0], isSorting ? 0 : program->linkCount, (kind & POINTS) != 0, isSorting);
     uint32_t place = 0, places[3];
     for (int which = 0; which < 3; which++) {
@@ -984,15 +985,15 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
     int samples = 0, isWide = 0;
     uint32_t kind = command->mode == GL_POINTS ? POINTS : 0;
     memset(plan, 0, sizeof *plan);
-    for (int which = 0; which <= FACET_COLORS; which++) {
-        Target target = targetOf(which < FACET_COLORS ? command->colors[which] : command->depth.name ? command->depth : command->stencil);
+    for (int which = 0; which <= PASS_COLORS; which++) {
+        Target target = targetOf(which < PASS_COLORS ? command->colors[which] : command->depth.name ? command->depth : command->stencil);
         const Texture *texture = textureOf(target.name);
         if (!target.name) continue;
-        if (!isTarget(target, texture) || isDepth(texture) != (which == FACET_COLORS)) return 0;
+        if (!isTarget(target, texture) || isDepth(texture) != (which == PASS_COLORS)) return 0;
         int width = smaller(texture->width, target.level), height = smaller(texture->height, target.level);
         if (samples && (samples != texture->samples || plan->width != width || plan->height != height)) return 0;
         samples = texture->samples; plan->width = width; plan->height = height;
-        if (which < FACET_COLORS) { plan->targets.colors[which] = target; kind |= (uint32_t)formats[texture->format].target << which * 2; isWide |= formats[texture->format].wide == 2; }
+        if (which < PASS_COLORS) { plan->targets.colors[which] = target; kind |= (uint32_t)formats[texture->format].target << which * 2; isWide |= formats[texture->format].wide == 2; }
         else plan->targets.depth = target;
     }
     if (!samples || (command->blends && isWide)) return 0;
@@ -1005,7 +1006,7 @@ static int makePlan(const FacetDrawCommand *command, Program *program, Plan *pla
         const FacetTexture *looked = &command->textures[side][program->units[side][index]];
         if (!looked->name) continue;
         if (!canLook(looked, use)) return 0;
-        for (int which = 0; which <= FACET_COLORS; which++) if ((which < FACET_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
+        for (int which = 0; which <= PASS_COLORS; which++) if ((which < PASS_COLORS ? plan->targets.colors[which] : plan->targets.depth).name == looked->name) return 0;
     }
     for (int attribute = 0; attribute < FACET_ATTRIBUTES; attribute++) {
         const FacetAttribute *own = &command->attributes[attribute];
@@ -1738,8 +1739,8 @@ static int copyPicture(const FacetCopyCommand *command) {
         int which = 0;
         if (joined.texture && !endPass(0)) return 0;
         if (pass.isOpen && aim->lookedIn == pass.number && !endPass(0)) return 0;
-        while (pass.isOpen && which < FACET_COLORS && !isSame(pass.targets.colors[which], from)) which++;
-        if (!pass.isOpen || which == FACET_COLORS) { Targets targets = { .colors = { from } }; which = 0; if (!beginPass(&targets)) return 0; }
+        while (pass.isOpen && which < PASS_COLORS && !isSame(pass.targets.colors[which], from)) which++;
+        if (!pass.isOpen || which == PASS_COLORS) { Targets targets = { .colors = { from } }; which = 0; if (!beginPass(&targets)) return 0; }
         if (!beforeChange(to.name)) return 0;
         takeClear(to);
         aim->drawnIn = pass.number;
@@ -1759,7 +1760,7 @@ static int leaveTarget(const FacetUnwantedCommand *command) {
     Target target = targetOf(command->target);
     Texture *texture = textureOf(target.name);
     if (!isTarget(target, texture) || texture->levels != 1 || texture->slices != 1) return 1;
-    for (int which = 0; which <= FACET_COLORS && pass.isOpen; which++) if (isSame(which < FACET_COLORS ? pass.targets.colors[which] : pass.targets.depth, target)) { pass.drops |= 1 << which; return 1; }
+    for (int which = 0; which <= PASS_COLORS && pass.isOpen; which++) if (isSame(which < PASS_COLORS ? pass.targets.colors[which] : pass.targets.depth, target)) { pass.drops |= 1 << which; return 1; }
     if (isUsedByPass(target.name) && !endPass(0)) return 0;
     takeClear(target);
     leaveHeld(target.name);

@@ -663,7 +663,7 @@ final class FacetContext {
         for (index, attribute) in attributes.enumerated() {
             var own = Attribute(offset: attribute.offset, stride: attribute.stride, divisor: attribute.divisor, length: 0, fixed: SIMD4(attribute.fixed.0.bitPattern, attribute.fixed.1.bitPattern, attribute.fixed.2.bitPattern, attribute.fixed.3.bitPattern))
             if attribute.buffer != 0, program.usesAttribute(index) {
-                guard let buffer = buffers[attribute.buffer], let bytes = FacetProgram.byteCount(attribute.type), Int(attribute.offset) % bytes == 0, Int(attribute.stride) % bytes == 0 else { return nil }
+                guard let buffer = buffers[attribute.buffer], FacetProgram.byteCount(attribute.type) != nil else { return nil }
                 own.length = UInt32(buffer.length)
                 attributeBuffers.append((index + 4, buffer))
             }
@@ -779,13 +779,14 @@ final class FacetContext {
         if command.elements != 0 {
             guard let buffer = buffers[command.elements], let size = FacetProgram.byteCount(command.elementType), [0x1401, 0x1403, 0x1405].contains(command.elementType),
                   Int(command.elementOffset) % size == 0, Int(command.elementOffset) + count * size <= buffer.length else { return nil }
-            if size > 1 && !isFan && !isLoop && !isFlat && command.elementOffset & 3 == 0 { return .some((buffer, Int(command.elementOffset), count, size == 4)) }
+            if size > 1 && command.breaks != 0 && !isFan && !isLoop && !isFlat && command.elementOffset & 3 == 0 { return .some((buffer, Int(command.elementOffset), count, size == 4)) }
             let from = buffer.contents() + Int(command.elementOffset)
+            let end = command.breaks != 0 ? 0xFFFF_FFFF : UInt32.zero, last: UInt32 = size == 1 ? 0xFF : 0xFFFF      // what the largest index stands for: a break, or itself
             numbers.reserveCapacity(count)
             for index in 0..<count {
                 switch size {
-                case 1: let one = from.load(fromByteOffset: index, as: UInt8.self); numbers.append(one == 0xFF ? 0xFFFF_FFFF : UInt32(one))
-                case 2: let one = from.load(fromByteOffset: index * 2, as: UInt16.self); numbers.append(one == 0xFFFF ? 0xFFFF_FFFF : UInt32(one))
+                case 1: let one = from.load(fromByteOffset: index, as: UInt8.self); numbers.append(UInt32(one) == last ? end | last : UInt32(one))
+                case 2: let one = from.load(fromByteOffset: index * 2, as: UInt16.self); numbers.append(UInt32(one) == last ? end | last : UInt32(one))
                 default: numbers.append(from.load(fromByteOffset: index * 4, as: UInt32.self))
                 }
             }
@@ -824,7 +825,7 @@ final class FacetContext {
 
     private func draw(_ command: FacetDrawCommand) -> Bool {
         guard let program = programs[command.program], command.mode <= 6, command.count > 0, command.count <= 1 << 26, command.copies > 0, command.copies <= 1 << 24 else { return false }
-        var targets = Targets(colors: [command.colors.0, command.colors.1, command.colors.2, command.colors.3].map(target), depth: target(command.depth))
+        var targets = Targets(colors: withUnsafeBytes(of: command.colors) { $0.bindMemory(to: FacetTarget.self).map(target) }, depth: target(command.depth))
         while targets.colors.last == .some(nil) { targets.colors.removeLast() }
         if let stencil = target(command.stencil) { // Metal has both in one
             if targets.depth == nil { targets.depth = stencil }

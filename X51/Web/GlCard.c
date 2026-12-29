@@ -480,6 +480,7 @@ static uint32_t placeBuffer(GlBuffer *buffer) { // 0: it cannot be there
         offset += count;
     }
     buffer->isSent = 1;
+    buffer->largest = 0;
     return buffer->card;
 }
 
@@ -531,12 +532,11 @@ static int describeAttributes(const Gl *gl, const GlProgram *program, FacetAttri
             if (!array->isOn) continue;
             int size = array->type == GL_BYTE || array->type == GL_UNSIGNED_BYTE ? 1 : array->type == GL_SHORT || array->type == GL_UNSIGNED_SHORT || array->type == GL_HALF_FLOAT ? 2 : 4;
             int isPacked = array->type == GL_INT_2101010 || array->type == GL_UNSIGNED_INT_2101010;
-            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect)) || !array->buffer || isWhole != !!array->isWhole || array->offset > 1u << 30) return 0;
-            if (!cardHost->isDirect && (array->offset | (size_t)array->stride) & (size_t)(size - 1)) return 0;
+            if (array->type < GL_BYTE || (array->type > GL_FLOAT && array->type != GL_HALF_FLOAT && (!isPacked || cardHost->isDirect)) || !array->buffer || (cardHost->isDirect && isWhole != !!array->isWhole) || array->offset > 1u << 30) return 0;
             to->buffer = placeBuffer(array->buffer);
             if (!to->buffer) return 0;
             to->offset = (uint32_t)array->offset; to->stride = (uint32_t)(array->stride ? array->stride : isPacked ? 4 : array->size * size); to->divisor = (uint32_t)array->divisor;
-            to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = (uint32_t)array->isWhole;
+            to->type = (uint32_t)array->type; to->size = (uint32_t)array->size; to->isNormal = (uint32_t)array->isNormal; to->isWhole = array->isWhole ? 1 : isWhole ? 2 : 0;
         }
     }
     return 1;
@@ -581,8 +581,27 @@ int captureOnCard(Gl *gl, int first, int count, int copies, const int *outputs, 
         program->capturing = flushCard() ? 1 : -1;
         if (program->capturing < 0) return 0;
     }
-    for (int part = 0; part < parts; part++) transform->parts[part].buffer->isOnCard = 1;
+    for (int part = 0; part < parts; part++) { transform->parts[part].buffer->isOnCard = 1; transform->parts[part].buffer->largest = 0; }
     return 1;
+}
+
+static int hasLargest(const uint8_t *from, int elementType, size_t count) {
+    for (size_t index = 0; index < count; index++) if (elementType == GL_UNSIGNED_BYTE ? from[index] == 255 : from[index * 2] == 255 && from[index * 2 + 1] == 255) return 1;
+    return 0;
+}
+
+// Whether the largest index there can be is meant as a corner. A card would end the strip there. The buffer was placed.
+static int usesLargest(const Gl *gl, int elementType, int count, size_t offset) {
+    GlBuffer *elements = gl->arrays->elements;
+    int isShort = elementType == GL_UNSIGNED_SHORT, looked = isShort ? 4 : 1;
+    if (!elementType || elementType == GL_UNSIGNED_INT || gl->breaks) return 0;
+    if (!(elements->largest & looked)) { // most have none, and then nobody has to look again
+        useBufferHere(elements, 0);
+        elements->largest |= looked | (hasLargest(elements->bytes, elementType, elements->length >> isShort) ? looked << 1 : 0);
+    }
+    if (!(elements->largest & looked << 1)) return 0;
+    useBufferHere(elements, 0);
+    return hasLargest(elements->bytes + offset, elementType, (size_t)count);
 }
 
 // Facet itself has to look at the indices of these, which it does before the GPU has written any.
@@ -602,16 +621,24 @@ int drawOnCard(Gl *gl, int mode, int first, int count, int elementType, size_t o
     memset(&command, 0, sizeof command);
     for (int which = 0; which < COLORS; which++) {
         FacetTarget target;
-        if (!targetFor(gl, which, &target, &planes[which], 1) || (planes[which] && which >= FACET_COLORS)) return 0;
+        if (!targetFor(gl, which, &target, &planes[which], 1) || (planes[which] && cardHost->isDirect && which >= 4)) return 0;
         if (!planes[which]) continue;
         command.colors[which] = target;
         if (which * 4 < program->shaders[1]->outputWords) command.colorMask |= (uint32_t)(gl->colorMask & ((1 << planes[which]->channels) - 1)) << which * 4;
     }
-    if (!targetFor(gl, -1, &command.depth, &depth, 1) || !targetFor(gl, -2, &command.stencil, &stencil, 1) || (stencil && depth && stencil != depth)) return 0;
+    if (!targetFor(gl, -1, &command.depth, &depth, 1) || !targetFor(gl, -2, &command.stencil, &stencil, 1)) return 0;
+    if (stencil && depth && stencil != depth) { // it has both in one, so one of them has to be of no use
+        if (!gl->stencils) { stencil = NULL; command.stencil = (FacetTarget){ 0, 0, 0 }; } else if (!gl->tests) { depth = NULL; command.depth = (FacetTarget){ 0, 0, 0 }; } else return 0;
+    }
     for (int side = 0; side < 2; side++) if (!describeTextures(gl, program, side, bounds[side], command.textures[side])) return 0;
     if (!describeAttributes(gl, program, command.attributes)) return 0;
-    if (elementType && !cardHost->isDirect && readsIndices(program, mode, elementType, offset)) useBufferHere(gl->arrays->elements, 0);
-    if (elementType) { command.elements = placeBuffer(gl->arrays->elements); if (!command.elements) return 0; }
+    if (elementType) {
+        if (!cardHost->isDirect && readsIndices(program, mode, elementType, offset)) useBufferHere(gl->arrays->elements, 0);
+        command.elements = placeBuffer(gl->arrays->elements);
+        if (!command.elements) return 0;
+        command.breaks = !usesLargest(gl, elementType, count, offset);
+        if (cardHost->isDirect && !command.breaks) return 0;
+    }
     command.program = program->card;
     command.mode = (uint32_t)mode; command.count = (uint32_t)count; command.first = (uint32_t)first; command.copies = (uint32_t)copies;
     command.elementType = (uint32_t)elementType; command.elementOffset = (uint32_t)offset;
@@ -786,6 +813,6 @@ int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds) {
         GlTexture *texture = (GlTexture *)bounds[index].texture;
         for (int face = 0; face < (texture->target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) texture->levels[face][bounds[index].last].isOnCard = 1;
     }
-    for (int index = 0; index < shader->storageCount; index++) if (command.storages[index].buffer && shader->storages[index].isWritten) storageOf(gl, shader, index)->buffer->isOnCard = 1;
+    for (int index = 0; index < shader->storageCount; index++) if (command.storages[index].buffer && shader->storages[index].isWritten) { GlBuffer *buffer = storageOf(gl, shader, index)->buffer; buffer->isOnCard = 1; buffer->largest = 0; }
     return 1;
 }

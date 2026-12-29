@@ -1,0 +1,63 @@
+<!doctype html><title>Many</title>
+<script>
+// Up to eight colors at once, and corners with the largest number an index can have. Everything that is not as it should be is
+// said with DIFF; a browser has to say nothing as well.
+const same = (name, got, wanted, most = 1) => { if (got.length !== wanted.length || !wanted.every((value, index) => Math.abs(value - got[index]) <= most)) console.log("DIFF", name, "is", [...got].join(), "not", wanted.join()); };
+const program = (gl, corner, dot) => {
+    const made = gl.createProgram();
+    for (const [kind, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER, dot]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, text); gl.compileShader(shader); if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) console.log("DIFF", gl.getShaderInfoLog(shader)); gl.attachShader(made, shader); }
+    gl.bindAttribLocation(made, 0, "place"); gl.linkProgram(made); if (!gl.getProgramParameter(made, gl.LINK_STATUS)) console.log("DIFF", gl.getProgramInfoLog(made)); gl.useProgram(made); return made;
+};
+const canvas = document.createElement("canvas"); canvas.width = canvas.height = 16;
+const gl = canvas.getContext("webgl2", { antialias: false });
+if (!gl) console.log("there is no WebGL here, many done"); else {
+    gl.getExtension("EXT_color_buffer_float"); const most = Math.min(8, gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS)); if (most !== 8) console.log("DIFF there are only", most, "colors");
+    gl.viewport(0, 0, 16, 16); gl.clearColor(0, 0, 0, 1);
+    const all = [0, 1, 2, 3, 4, 5, 6, 7], cover = "#version 300 es\nuniform vec2 deep; void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, deep.x, 1.0); }", start = "#version 300 es\nprecision highp float; precision highp int; uniform vec4 base;\n";
+    const colors = (kinds, text) => program(gl, cover, start + kinds.map((kind, index) => "layout(location = " + index + ") out " + kind + " o" + index + ";\n").join("") + "void main() { " + text + " }");
+    const uniform = (made, name, ...values) => gl["uniform" + values.length + "f"](gl.getUniformLocation(made, name), ...values), cut = work => { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 8, 16); work(); gl.disable(gl.SCISSOR_TEST); };
+    const frame = (formats, samples = 0) => { const made = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, made); formats.forEach((format, index) => { const one = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, one); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, 16, 16); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + index, gl.RENDERBUFFER, one); }); gl.drawBuffers(formats.map((none, index) => gl.COLOR_ATTACHMENT0 + index)); if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) console.log("DIFF it is not complete"); return made; };
+    const read = (index, x = 4, type = gl.UNSIGNED_BYTE) => { const got = type === gl.UNSIGNED_BYTE ? new Uint8Array(4) : type === gl.FLOAT ? new Float32Array(4) : new Int32Array(4); gl.readBuffer(gl.COLOR_ATTACHMENT0 + index); gl.readPixels(x, 8, 1, 1, type === gl.INT ? gl.RGBA_INTEGER : gl.RGBA, type, got); return got; };
+
+    // Eight of bytes: each has its own, half of it is cut off, and then they are blended.
+    let made = colors(all.map(() => "vec4"), all.map(index => "o" + index + " = vec4(float(" + index + ") / 8.0, base.y, 1.0 - float(" + index + ") / 8.0, base.w);").join(" "));
+    frame(all.map(() => gl.RGBA8)); gl.clear(gl.COLOR_BUFFER_BIT); uniform(made, "base", 0, 0.2, 0, 1); cut(() => gl.drawArrays(gl.TRIANGLES, 0, 3));
+    all.forEach(index => { same("color " + index, read(index), [index * 31.875, 51, 255 - index * 31.875, 255]); same("beside color " + index, read(index, 12), [0, 0, 0, 255]); });
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); uniform(made, "base", 0, 1, 0, 0.5); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND);
+    all.forEach(index => same("blended " + index, read(index, 12), [index * 15.94, 127.5, 127.5 - index * 15.94, 191], 2));
+    // Some of them are left out, and only some channels are written.
+    gl.clearBufferfv(gl.COLOR, 5, [1, 1, 1, 1]); gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1, gl.NONE, gl.NONE, gl.NONE, gl.COLOR_ATTACHMENT5, gl.NONE, gl.COLOR_ATTACHMENT7]); gl.colorMask(true, false, false, true); uniform(made, "base", 0, 0, 0, 0.8); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.colorMask(true, true, true, true);
+    same("some channels", read(5), [159, 255, 255, 204]); same("the last of them", read(7).slice(0, 1), [223]); same("one that was left out", read(6, 12), [96, 128, 32, 191], 2);
+
+    // Of different kinds, with a depth behind them, and what they are is looked at by another program.
+    frame([gl.RGBA8, gl.RGBA32F, gl.RGBA32I, gl.R8, gl.RG16F, gl.RGBA8, gl.R32I, gl.RGBA16F]); const deep = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, deep); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 16, 16); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, deep);
+    made = colors(["vec4", "vec4", "ivec4", "float", "vec2", "vec4", "int", "vec4"], "o0 = vec4(1.0, 0.0, 0.0, 1.0); o1 = vec4(1000.5, -2.0, base.x, 1.0); o2 = ivec4(-7, 1 << 30, int(gl_FragCoord.x), 3); o3 = 0.4; o4 = vec2(-3.0, 9.5); o5 = vec4(0.0, 1.0, 0.0, 1.0); o6 = -123456; o7 = vec4(5.0, 6.0, 7.0, 8.0);");
+    gl.clearDepth(0.5); gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); uniform(made, "deep", -0.5, 0); uniform(made, "base", 4, 0, 0, 0); cut(() => gl.drawArrays(gl.TRIANGLES, 0, 3)); uniform(made, "base", 77, 0, 0, 0); uniform(made, "deep", 0.5, 0); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.DEPTH_TEST);
+    same("bytes", read(0), [255, 0, 0, 255], 0); same("floats", read(1, 4, gl.FLOAT), [1000.5, -2, 4, 1], 0); same("whole numbers", read(2, 4, gl.INT), [-7, 1 << 30, 4, 3], 0); same("one channel", read(3).slice(0, 1), [102]); same("two of them", read(4, 4, gl.FLOAT), [-3, 9.5, 0, 1], 0); same("the sixth", read(5), [0, 255, 0, 255], 0); same("the seventh", read(6, 4, gl.INT).slice(0, 1), [-123456], 0); same("the eighth", read(7, 4, gl.FLOAT), [5, 6, 7, 8], 0);
+
+    // Large ones with several samples: as much as there can be of one pixel.
+    for (const [name, format, count] of [["bytes", gl.RGBA8, 8], ["halves", gl.RGBA16F, 8], ["floats", gl.RGBA32F, 4]]) {
+        const samples = Math.min(4, ...[...gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES)].slice(0, 1)); if (!samples) continue;
+        const those = all.slice(0, count), many = frame(those.map(() => format), samples), text = those.map(index => "o" + index + " = vec4(" + index + ".0 / 8.0, base.y, 0.0, 1.0);").join(" "); made = colors(those.map(() => "vec4"), text); gl.clear(gl.COLOR_BUFFER_BIT); uniform(made, "base", 0, 1, 0, 0); cut(() => gl.drawArrays(gl.TRIANGLES, 0, 3));
+        const flat = frame(those.map(() => format)); those.forEach(index => { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, many); gl.readBuffer(gl.COLOR_ATTACHMENT0 + index); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, flat); gl.drawBuffers(those.map(other => other === index ? gl.COLOR_ATTACHMENT0 + index : gl.NONE)); gl.blitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, gl.COLOR_BUFFER_BIT, gl.NEAREST); });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, flat); const type = format === gl.RGBA8 ? gl.UNSIGNED_BYTE : gl.FLOAT, one = format === gl.RGBA8 ? 255 : 1; those.forEach(index => { same(name + " with samples " + index, read(index, 4, type), [index / 8 * one, one, 0, one], one / 200); same("beside " + name + " " + index, read(index, 12, type), [0, 0, 0, one], one / 200); });
+    }
+    if (gl.getError()) console.log("DIFF there was an error");
+}
+
+// In the older WebGL nothing breaks a strip.
+const old = document.createElement("canvas"), pen = (old.width = old.height = 16, old.getContext("webgl", { antialias: false }));
+if (pen) {
+    program(pen, "attribute vec2 place; void main() { gl_Position = vec4(place, 0.0, 1.0); }", "precision highp float; uniform vec4 color; void main() { gl_FragColor = color; }"); const color = pen.getUniformLocation(pen.getParameter(pen.CURRENT_PROGRAM), "color"), four = new Uint8Array(4), seen = (x, y) => { pen.readPixels(x, y, 1, 1, pen.RGBA, pen.UNSIGNED_BYTE, four); return four; };
+    pen.viewport(0, 0, 16, 16); pen.clearColor(0, 0, 0, 1); pen.uniform4f(color, 1, 1, 0, 1); pen.enableVertexAttribArray(0); pen.bindBuffer(pen.ELEMENT_ARRAY_BUFFER, pen.createBuffer());
+    for (const [Kind, type, last] of [[Uint8Array, pen.UNSIGNED_BYTE, 255], [Uint16Array, pen.UNSIGNED_SHORT, 65535]]) {
+        const places = new Float32Array((last + 1) * 2); places.set([-1, -1, 1, -1, -1, 1]); places.set([1, 1], last * 2); pen.bindBuffer(pen.ARRAY_BUFFER, pen.createBuffer()); pen.bufferData(pen.ARRAY_BUFFER, places, pen.STATIC_DRAW); pen.vertexAttribPointer(0, 2, pen.FLOAT, false, 0, 0);
+        const drawn = (name, mode, numbers, first, wanted) => { pen.clear(pen.COLOR_BUFFER_BIT); pen.bufferData(pen.ELEMENT_ARRAY_BUFFER, new Kind(numbers), pen.STATIC_DRAW); pen.drawElements(mode, numbers.length - first, type, first * Kind.BYTES_PER_ELEMENT); same(name + " " + last + ", below", seen(2, 2), [wanted & 1 ? 255 : 0, wanted & 1 ? 255 : 0, 0, 255]); same(name + " " + last + ", above", seen(13, 13), [wanted & 2 ? 255 : 0, wanted & 2 ? 255 : 0, 0, 255]); };
+        drawn("triangles", pen.TRIANGLES, [0, 1, 2, 2, 1, last], 0, 3); if (last === 255) drawn("a strip", pen.TRIANGLE_STRIP, [0, 1, 2, last], 0, 3);       // Chrome cannot do that with 65535 on a Mac: Tests/Compiler/space.c has it
+         drawn("a fan", pen.TRIANGLE_FAN, [0, 1, last, 2], 0, 3); drawn("only the second", pen.TRIANGLES, [0, 1, 2, 2, 1, last], 3, 2); drawn("none of it", pen.TRIANGLES, [last, 1, 2, 0, 1, 2], 3, 1);
+        pen.bufferSubData(pen.ELEMENT_ARRAY_BUFFER, 0, new Kind([0, 1, 2, 2, 1, last])); pen.clear(pen.COLOR_BUFFER_BIT); pen.drawElements(pen.TRIANGLES, 6, type, 0); same("changed afterwards " + last, seen(13, 13), [255, 255, 0, 255]);
+    }
+    if (pen.getError()) console.log("DIFF there was an error in the older one");
+}
+console.log("many done");
+</script>

@@ -472,7 +472,11 @@ final class FacetProgram {
     }
 
     /// How an attribute is kept, as far as the program depends on it.
-    static func layout(_ attribute: FacetAttribute) -> String { attribute.buffer == 0 ? "-" : "\(attribute.type).\(attribute.size).\(attribute.isNormal != 0 ? 1 : 0)\(attribute.isWhole != 0 ? 1 : 0)" }
+    static func layout(_ attribute: FacetAttribute) -> String { attribute.buffer == 0 ? "-" : "\(attribute.type).\(attribute.size).\(attribute.isNormal != 0 ? 1 : 0)\(attribute.isWhole)\(isUneven(attribute) ? "u" : "")" }
+    /// It is at places that are no multiple of its type, where the GPU cannot read it at once.
+    private static func isUneven(_ attribute: FacetAttribute) -> Bool { byteCount(attribute.type).map { Int(attribute.offset) % $0 != 0 || Int(attribute.stride) % $0 != 0 } ?? false }
+    /// The bits of a number of so many bytes, one byte after the other.
+    private static func bits(_ count: Int, at place: Int) -> String { (0..<count).map { "uint(bytes[\(place + $0)]) << \($0 * 8)" }.joined(separator: " | ") }
     static func byteCount(_ type: UInt32) -> Int? { [0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140B: 2, 0x8368: 4, 0x8D9F: 4][type] }
     /// All four numbers are in one word, of 10, 10, 10 and 2 bits.
     private static func isPacked(_ type: UInt32) -> Bool { type == 0x8368 || type == 0x8D9F }
@@ -490,7 +494,7 @@ final class FacetProgram {
             if attribute.buffer != 0, Self.isPacked(attribute.type) {
                 let isSigned = attribute.type == 0x8D9F
                 text += "constant Attribute &a = attributes[\(index)]; value = uint4(0);\nulong at = ulong(a.offset) + ulong(a.stride) * (a.divisor ? copy / a.divisor : number);\n"
-                text += "if (at + 4 <= a.length) { uint all = *(device const uint *)(b\(index) + at);\n"
+                text += "if (at + 4 <= a.length) { device const uchar *bytes = b\(index) + at; uint all = \(Self.isUneven(attribute) ? Self.bits(4, at: 0) : "*(device const uint *)bytes");\n"
                 for (part, bits) in [10, 10, 10, 2].enumerated() {
                     let number = isSigned ? "float(extract_bits(int(all), \(part * 10), \(bits)))" : "float(extract_bits(all, \(part * 10), \(bits)))", most = 1 << (isSigned ? bits - 1 : bits) - 1
                     text += "value[\(part)] = U(\(attribute.isNormal != 0 ? "max(\(number) / \(most).0f, -1.0f)" : number));\n"
@@ -500,15 +504,18 @@ final class FacetProgram {
                 guard let bytes = Self.byteCount(attribute.type), (1...4).contains(attribute.size) else { return nil }
                 let kind = [0x1400: "char", 0x1401: "uchar", 0x1402: "short", 0x1403: "ushort", 0x1404: "int", 0x1405: "uint", 0x1406: "float", 0x140B: "half"][attribute.type]!
                 let most = [0x1400: "127.0f", 0x1401: "255.0f", 0x1402: "32767.0f", 0x1403: "65535.0f", 0x1404: "2147483647.0f", 0x1405: "4294967295.0f"][attribute.type]
-                text += "constant Attribute &a = attributes[\(index)]; value = uint4(0, 0, 0, \(attribute.isWhole != 0 ? "1u" : "0x3F800000u"));\n"
-                text += "ulong at = ulong(a.offset) + ulong(a.stride) * (a.divisor ? copy / a.divisor : number);\nif (at + \(bytes * Int(attribute.size)) <= a.length) { device const \(kind) *from = (device const \(kind) *)(b\(index) + at);\n"
+                text += "constant Attribute &a = attributes[\(index)]; value = uint4(0, 0, 0, \(attribute.isWhole == 1 ? "1u" : "0x3F800000u"));\n"
+                text += "ulong at = ulong(a.offset) + ulong(a.stride) * (a.divisor ? copy / a.divisor : number);\nif (at + \(bytes * Int(attribute.size)) <= a.length) { device const uchar *bytes = b\(index) + at; "
+                if bytes > 1 && Self.isUneven(attribute) { text += "\(kind) from[\(attribute.size)] = { \((0..<Int(attribute.size)).map { "as_type<\(kind)>(\(bytes == 2 ? "ushort" : "uint")(\(Self.bits(bytes, at: $0 * bytes))))" }.joined(separator: ", ")) };\n" }
+                else { text += "device const \(kind) *from = (device const \(kind) *)bytes;\n" }
                 for part in 0..<Int(attribute.size) {
-                    if attribute.isWhole != 0, most != nil { text += "value[\(part)] = uint(int(from[\(part)]));\n" }
+                    if attribute.isWhole == 1, most != nil { text += "value[\(part)] = uint(int(from[\(part)]));\n" }
                     else if attribute.isNormal != 0, let most { text += "value[\(part)] = U(max(float(from[\(part)]) / \(most), -1.0f));\n" }
                     else { text += "value[\(part)] = U(float(from[\(part)]));\n" }
                 }
                 text += "}\n"
             }
+            if attribute.buffer != 0 && attribute.isWhole == 2 { text += "value = uint4(int4(as_type<float4>(value)));\n" }
             for (part, register) in inputs[index].enumerated() where register >= 0 { text += "r\(register) = value[\(part)];\n" }
             text += "}\n"
         }

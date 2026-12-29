@@ -32,7 +32,7 @@ enum {
 enum ThingKind { ThingBuffer = 1, ThingTexture, ThingRenderbuffer, ThingFramebuffer, ThingShader, ThingProgram, ThingArrays, ThingSampler, ThingQuery, ThingSync, ThingPlace, ThingTransform };
 typedef struct Thing { enum ThingKind kind; int isGone; void *script; struct Thing *next; } Thing;     // the start of each of these; script: the object scripts have for it, or NULL
 
-typedef struct { Thing thing; int target, usage; uint8_t *bytes; size_t length; uint32_t card; int isSent, isOnCard, isMapped; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there; isOnCard: it is newer there; isMapped: somebody writes to it
+typedef struct { Thing thing; int target, usage; uint8_t *bytes; size_t length; uint32_t card; int isSent, isOnCard, isMapped, largest; } GlBuffer;     // card: its name on Facet (GlCard.c), 0: none; isSent: it is the same there; isOnCard: it is newer there; isMapped: somebody writes to it; largest: whether the largest index there can be is anywhere in it, for bytes (1: it was looked for, 2: it is) and for shorts (4, 8), as long as it is the same there
 
 // Pixels are kept in one of a few ways, whichever format was asked for: r, g, b and a as four bytes,
 // four floats or four whole numbers; or a depth, with a byte for a stencil.

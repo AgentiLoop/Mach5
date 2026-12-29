@@ -97,6 +97,9 @@ static void breakStrips(void) { // the largest index is a corner, unless a progr
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]); glClearColor(0, 0, 0, 1);
 #ifndef USES_ANGLE     // which has it the way WebGL wants it
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof wide, wide, GL_STATIC_DRAW); glClear(GL_COLOR_BUFFER_BIT); glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, NULL); seen("a corner numbered 255", 14, 5, 255, 255, 0);
+    static float many[65536 * 2] = { -1, -1, 1, -1, -1, 1 }; static const unsigned short shorts[] = { 7, 0, 1, 2, 65535 }; many[131070] = many[131071] = 1; glBufferData(GL_ARRAY_BUFFER, sizeof many, many, GL_STREAM_DRAW); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof shorts, shorts, GL_STATIC_DRAW);
+    for (int turn = 0; turn < 2; turn++) { glClear(GL_COLOR_BUFFER_BIT); glDrawElements(GL_TRIANGLE_STRIP, turn ? 3 : 4, GL_UNSIGNED_SHORT, (void *)2); seen("a strip with a corner numbered 65535", 28, 28, turn ? 0 : 255, turn ? 0 : 255, 0); seen("its beginning", 3, 3, 255, 255, 0); }
+    glBufferData(GL_ARRAY_BUFFER, sizeof all, all, GL_STREAM_DRAW);
 #endif
     glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX); isSo("strips break", glIsEnabled(GL_PRIMITIVE_RESTART_FIXED_INDEX), 1);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof bytes, bytes, GL_STATIC_DRAW); glClear(GL_COLOR_BUFFER_BIT); glDrawElements(GL_TRIANGLE_STRIP, 7, GL_UNSIGNED_BYTE, NULL); seen("a strip", 2, 5, 255, 255, 0); seen("beyond the break", 14, 20, 0, 0, 0); seen("and far from it", 28, 28, 0, 0, 0);
@@ -151,6 +154,48 @@ static void useOwnMemory(void) { // corners and indices that are in no buffer
     GLuint array; glGenVertexArrays(1, &array); glBindVertexArray(array); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, all); failed("in an array that has a name", GL_INVALID_OPERATION); glBindVertexArray(0); glDeleteVertexArrays(1, &array); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, NULL); glDisableVertexAttribArray(0); glDisableVertexAttribArray(1); glDeleteProgram(program); failed("own memory", 0);
 }
 
+#ifndef USES_ANGLE     // which refuses some of it, and leaves open what comes of the rest
+static void useOddCorners(void) { // at places no number should be at, and of another kind than the program has them
+    static const char *const varyings[] = { "one", "two" };
+    static const struct { GLenum type; int size, bytes, isNormal; const char *name; } kinds[] = { { GL_FLOAT, 3, 4, 0, "floats" }, { GL_HALF_FLOAT, 2, 2, 0, "halves" }, { GL_SHORT, 4, 2, 1, "shorts" }, { GL_UNSIGNED_SHORT, 3, 2, 0, "shorts without a sign" }, { GL_INT, 2, 4, 0, "whole numbers" }, { GL_UNSIGNED_INT, 1, 4, 1, "those without a sign" }, { GL_INT_2_10_10_10_REV, 4, 4, 1, "packed ones" } };
+    unsigned char bytes[200]; for (int index = 0; index < 200; index++) bytes[index] = (unsigned char)(index * 7 % 61 + (index % 4 == 3 ? 5 : 0));
+    GLuint buffers[3], program = programOf("in vec4 place; layout(location = 1) in vec4 other; out vec4 one, two; void main() { one = place; two = other; gl_Position = vec4(0.0); }", "out vec4 o; void main() { o = vec4(1.0); }", 2, varyings); float even[40], uneven[40];
+    glGenBuffers(3, buffers); glEnable(GL_RASTERIZER_DISCARD); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    for (int kind = 0; kind < 7; kind++) {
+        int isPacked = kinds[kind].type == GL_INT_2_10_10_10_REV, own = isPacked ? 4 : kinds[kind].size * kinds[kind].bytes, stride = own + 3; unsigned char moved[200] = { 0 };
+        for (int corner = 0; corner < 5; corner++) memcpy(moved + 1 + corner * stride, bytes + corner * own, (size_t)own);     // the same numbers, further apart
+        for (int turn = 0; turn < 2; turn++) {
+            glBindBuffer(GL_ARRAY_BUFFER, buffers[turn]); glBufferData(GL_ARRAY_BUFFER, turn ? 1 + 5 * stride - 3 : 5 * own, turn ? moved : bytes, GL_STREAM_DRAW);
+            for (int index = 0; index < 2; index++) glVertexAttribPointer((GLuint)index, kinds[kind].size, kinds[kind].type, (GLboolean)kinds[kind].isNormal, turn ? stride : 0, (void *)(long)turn);
+            glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, buffers[2]); glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof even, NULL, GL_STREAM_READ);
+            glBeginTransformFeedback(GL_POINTS); glDrawArrays(GL_POINTS, 0, 5); glEndTransformFeedback(); const float *made = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof even, GL_MAP_READ_BIT); if (made) memcpy(turn ? uneven : even, made, sizeof even); glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER); failed(kinds[kind].name, 0);
+        }
+        int right = 0, some = 0; for (int index = 0; index < 40; index++) { right += even[index] == uneven[index]; some += even[index] != 0; } if (right != 40 || some < 10) printf("DIFF %s: %d of 40 are the same, %d are not 0\n", kinds[kind].name, right, some);
+    }
+    glDisable(GL_RASTERIZER_DISCARD); glDisableVertexAttribArray(1); glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0); glDeleteProgram(program);
+
+    // Floats for a program that wants whole numbers, and drawn with places at odd bytes.
+    static const float all[] = { -1.9f, -1, 1, -1, -1, 1, 1, 1 }; unsigned char odd[1 + sizeof all]; memcpy(odd + 1, all, sizeof all); const short whole[] = { 300, -2, 300, -2, 300, -2, 300, -2 };
+    program = programOf("in ivec2 place; layout(location = 1) in ivec2 more; flat out ivec2 m; void main() { m = more; gl_Position = vec4(vec2(place), 0.0, 1.0); }", "flat in ivec2 m; out vec4 o; void main() { o = vec4(m.x == 300 ? 1.0 : 0.0, m.y == -2 ? 1.0 : 0.0, 0.0, 1.0); }", 0, NULL); glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glBindBuffer(GL_ARRAY_BUFFER, buffers[0]); glBufferData(GL_ARRAY_BUFFER, sizeof odd, odd, GL_STATIC_DRAW); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *)1); glBindBuffer(GL_ARRAY_BUFFER, buffers[1]); glBufferData(GL_ARRAY_BUFFER, sizeof whole, whole, GL_STATIC_DRAW); glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_SHORT, GL_FALSE, 0, NULL);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("floats made whole", 2, 16, 255, 255, 0); seen("at the other side", 29, 29, 255, 255, 0); glDisableVertexAttribArray(1); glBindBuffer(GL_ARRAY_BUFFER, 0); glDeleteBuffers(3, buffers); glDeleteProgram(program); failed("odd corners", 0);
+}
+
+static void useDepthsApart(void) { // the depth in one picture, the stencil in another
+    GLuint frame, pictures[3], buffer = square(), program = programOf("in vec2 place; uniform float deep; void main() { gl_Position = vec4(place, deep, 1.0); }", "uniform vec4 color; out vec4 o; void main() { o = color; }", 0, NULL); GLint deep = glGetUniformLocation(program, "deep"), color = glGetUniformLocation(program, "color");
+    glGenFramebuffers(1, &frame); glBindFramebuffer(GL_FRAMEBUFFER, frame); glGenRenderbuffers(3, pictures); static const GLenum formats[] = { GL_RGBA8, GL_DEPTH_COMPONENT24, GL_DEPTH24_STENCIL8 }, places[] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+    for (int index = 0; index < 3; index++) { glBindRenderbuffer(GL_RENDERBUFFER, pictures[index]); glRenderbufferStorage(GL_RENDERBUFFER, formats[index], SIDE, SIDE); glFramebufferRenderbuffer(GL_FRAMEBUFFER, places[index], GL_RENDERBUFFER, pictures[index]); }
+    glClearColor(0, 0, 0, 1); glClearDepthf(0.5f); glClearStencil(0); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glUniform1f(deep, 0.5f); glUniform4f(color, 1, 0, 0, 1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("behind the depth of its own", 9, 9, 0, 0, 0); glUniform1f(deep, -0.5f); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("in front of it", 9, 9, 255, 0, 0); glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST); glStencilFunc(GL_ALWAYS, 1, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE); glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 16, SIDE); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glDisable(GL_SCISSOR_TEST); glStencilFunc(GL_EQUAL, 1, 255); glUniform4f(color, 0, 1, 0, 1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("where the stencil is", 9, 9, 0, 255, 0); seen("where it is not", 25, 9, 255, 0, 0);
+    glEnable(GL_DEPTH_TEST); glUniform1f(deep, 0); glUniform4f(color, 0, 0, 1, 1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("both, behind", 9, 9, 0, 255, 0); glUniform1f(deep, -0.75f); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("both, in front", 9, 9, 0, 0, 255); seen("and outside", 25, 9, 255, 0, 0); glDisable(GL_STENCIL_TEST); glUniform1f(deep, -0.6f); glUniform4f(color, 1, 1, 1, 1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); seen("the depth afterwards", 9, 9, 0, 0, 255); seen("and beside it", 25, 9, 255, 255, 255);
+    glDisable(GL_DEPTH_TEST); glClearDepthf(1); glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &frame); glDeleteRenderbuffers(3, pictures); glDeleteBuffers(1, &buffer); glDeleteProgram(program); failed("depths apart", 0);
+}
+#else
+static void useOddCorners(void) {}
+static void useDepthsApart(void) {}
+#endif
+
 static void useTheRest(void) {
     // What corners give to a buffer, with uniforms from another.
     static const char *const varyings[] = { "sum" };
@@ -185,7 +230,7 @@ static void makeAndForget(void) { // no name lasts longer than its thing, and me
     isSo("nothing is bound", stateOf(GL_TEXTURE_BINDING_2D) + stateOf(GL_ARRAY_BUFFER_BINDING), 0); failed("many things", 0);
 }
 
-static void useAll(void) { drawPlainly(); breakStrips(); useTextures(); useOwnMemory(); useTheRest(); makeAndForget(); }
+static void useAll(void) { drawPlainly(); breakStrips(); useTextures(); useOwnMemory(); useOddCorners(); useDepthsApart(); useTheRest(); makeAndForget(); }
 
 int main(void) {
 #ifdef USES_ANGLE
