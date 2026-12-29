@@ -625,7 +625,7 @@ static void lookAfterChip(uint64_t now) {
     if (!toSend->count || isReadyToSend()) noRoomSince = 0; else if (!noRoomSince) noRoomSince = now;
     if (noRoomSince && now - noRoomSince > (uint64_t)QUIET_SECONDS * timeBaseHertz) trouble = "it takes no frames";
     if (!trouble && now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz) {
-        for (int attempt = 0; attempt < 2 && now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz; attempt++) if (runCommand(CommandGet, 0, "chanspec", NULL, 0, &word, 4) == -X51ErrorTimedOut) now = readTimeBase();
+        for (int attempt = 0; attempt < 2 && now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz; attempt++) { runCommand(CommandGet, 0, "chanspec", NULL, 0, &word, 4); now = readTimeBase(); }      // its answer is later than what was the time before
         if (now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz) trouble = "it does not answer";
     }
     if (trouble || radio.state != X51RadioJoined || !firstUnanswered || now < firstUnanswered || now - firstUnanswered < (uint64_t)UNANSWERED_SECONDS * timeBaseHertz) return;

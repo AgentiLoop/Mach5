@@ -96,7 +96,7 @@ typedef struct { Thing thing; GlProgram *program; int uniform, element; } GlPlac
 
 typedef struct { int isOn, size, type, isNormal, isWhole, stride, divisor, isHere; size_t offset; GlBuffer *buffer; } GlArray;      // isHere: it is in no buffer, and offset is an address of the program's own (../Space)
 typedef struct { Thing thing; GlArray arrays[ATTRIBUTES]; GlBuffer *elements; } GlArrays;
-typedef struct { Thing thing; uint32_t passed; int target; } GlQuery;
+typedef struct { Thing thing; uint32_t passed; int target; uint32_t card; } GlQuery;       // card: what Facet counts of it, 0: nothing
 typedef struct { GlBuffer *buffer; size_t offset, size; } GlPart;        // size 0: all of it
 typedef struct { Thing thing; GlPart parts[CAPTURES]; int isActive, isPaused, mode; size_t cornerCount; GlProgram *program; } GlTransform;   // cornerCount: that have been written
 
@@ -232,6 +232,8 @@ void useBufferHere(GlBuffer *buffer, int isChanged);
 int computeOnCard(Gl *gl, const uint32_t counts[3], const Bound *bounds);
 void forgetOnCard(uint32_t name, int isBuffer);
 void forgetProgramOnCard(GlProgram *program);
+void forgetCountOnCard(GlQuery *query);
+int isPassed(Gl *gl, GlQuery *query);               // whether anything was seen, here or there
 int clearOnCard(Gl *gl, int which, const Word color[4], float depth, int stencil, int what);
 int copyOnCard(Gl *gl, Plane *to, int toLayer, Plane *from, int fromLayer, const int area[4], const double start[2], const double step[2], int isSmooth);     // the middle of a pixel in `area` comes from start + itself * step
 void leaveOnCard(Gl *gl, Plane *plane, int layer);      // what is there may be lost

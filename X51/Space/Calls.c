@@ -1271,16 +1271,17 @@ void glBeginQuery(GLenum target, GLuint name) {
     if (!query || *place || (query->target && query->target != (int)target)) FAIL(GL_INVALID_OPERATION);
     query->target = (int)target;
     query->passed = 0;
+    forgetCountOnCard(query);
     *place = query;
 }
 void glEndQuery(GLenum target) { SELF(); GlQuery **place = queryFor(gl, target); if (!place) FAIL(GL_INVALID_ENUM); if (!*place || (*place)->target != (int)target) FAIL(GL_INVALID_OPERATION); *place = NULL; }
 void glGetQueryiv(GLenum target, GLenum name, GLint *value) { SELF(); GlQuery **place = queryFor(gl, target); if (!place || name != GL_CURRENT_QUERY) FAIL(GL_INVALID_ENUM); *value = *place && (*place)->target == (int)target ? (GLint)nameOfThing(*place) : 0; }
 void glGetQueryObjectuiv(GLuint name, GLenum what, GLuint *value) {
     SELF();
-    const GlQuery *query = thingNamed(name, ThingQuery);
+    GlQuery *query = thingNamed(name, ThingQuery);
     if (!query || !query->target || query == gl->query || query == gl->countsWritten) FAIL(GL_INVALID_OPERATION);
     if (what != GL_QUERY_RESULT && what != GL_QUERY_RESULT_AVAILABLE) FAIL(GL_INVALID_ENUM);
-    *value = what == GL_QUERY_RESULT_AVAILABLE ? 1 : query->target == GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN ? query->passed : query->passed != 0;
+    *value = what == GL_QUERY_RESULT_AVAILABLE ? 1 : query->target == GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN ? query->passed : (GLuint)isPassed(gl, query);
 }
 
 void glBindTransformFeedback(GLenum target, GLuint name) {

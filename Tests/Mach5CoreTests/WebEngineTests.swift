@@ -1077,7 +1077,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: memory.contents(), count: Int(bytes)), commandBytes: Int(commands), ram: memory, ramPlace: 0, aim: work..<memory.length)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
+        }, forget: nil, aim: window.assumingMemoryBound(to: UInt8.self), aimBytes: width * height * 4, isDirect: 0, canCopy: 0, canCount: 1, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let runs = Self.facetRuns, failures = Self.facetFailures
         let made = try withUnsafePointer(to: &host) { cardHost = $0; defer { cardHost = nil }; return try pictures(into: window) }
         XCTAssertGreaterThan(Self.facetRuns, runs + 5, "Facet had nothing to do")
@@ -1097,7 +1097,7 @@ final class WebEngineTests: DesktopTestCase {
             let result = WebEngineTests.facetContext!.run(UnsafeMutableRawBufferPointer(start: WebEngineTests.facetMemory, count: Int(bytes)), commandBytes: Int(commands), ram: nil, ramPlace: 0)
             WebEngineTests.facetRuns += 1; WebEngineTests.facetFailures += result.failed
             return result.failed == 0 ? 1 : 0
-        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
+        }, forget: nil, aim: nil, aimBytes: 0, isDirect: 0, canCopy: 0, canCount: 1, showsLater: 0, awaitCanvas: nil, makeOver: nil, over: nil, overCells: nil, putOver: nil, beginCanvas: nil, canDraw: nil)
         let width = 1600, height = 1200
         /// Every picture of a page that moves, and what of it is new.
         func pictures(_ body: String, times: [Double]) throws -> [[UInt32]] {
@@ -1390,7 +1390,7 @@ final class WebEngineTests: DesktopTestCase {
 
         // Another window is known too.
         try press(0x11, command: true, computer)
-        for _ in 0..<60 { try step(computer) }
+        for _ in 0..<600 { try step(computer) }      // it begins with a page from the net, which takes the PowerPC a while
         try press(0x0F, command: true, computer)
         try computer.typeOnKeyboard("http://10.0.51.1:\(server.port)/other\n")
         for _ in 0..<200 where !heads.contains(where: { $0.hasPrefix("GET /other") }) { try step(computer) }
@@ -1634,9 +1634,13 @@ final class WebEngineTests: DesktopTestCase {
     func testCornersGoIntoBuffers() throws { try drawsAsABrowser("feedback") }
     func testUniformsComeInBlocks() throws { try drawsAsABrowser("blocks") }
     func testTexturesComePacked() throws { try drawsAsABrowser("packed") }
+    /// Corners whose four numbers are in one word; the GPU reads them itself.
+    func testCornersComePacked() throws { try drawsAsABrowser("corners", least: 19) }
+    /// Occlusion queries: the GPU does what is drawn while one is asked, too, all 9000 of them.
+    func testWhetherSomethingIsSeen() throws { try drawsAsABrowser("seen", least: 9000) }
 
     /// A page that says itself what is wrong, with Facet and without.
-    private func drawsAsABrowser(_ name: String) throws {
+    private func drawsAsABrowser(_ name: String, least: Int = 0) throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Web/\(name).html"), text = try String(contentsOf: file, encoding: .utf8)
         let server = try WebServer { [self] _, _, send in send(page(text)) }
         for hasFacet in [true, false] {
@@ -1646,6 +1650,7 @@ final class WebEngineTests: DesktopTestCase {
             XCTAssertFalse(shown.contains("DIFF") || shown.contains("Error"), shown)
             XCTAssertTrue(shown.contains("\(name) done"), shown)
             XCTAssertEqual(computer.facet.failureCount, 0)
+            if hasFacet && computer.processorKind == .arm64 { XCTAssertGreaterThanOrEqual(computer.facet.drawCount, least) }
         }
     }
 

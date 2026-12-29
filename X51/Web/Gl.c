@@ -506,6 +506,7 @@ void freeGl(Gl *gl) {
     for (Thing *thing = gl->things, *next; thing; thing = next) {
         next = thing->next;
         switch (thing->kind) {
+        case ThingQuery: forgetCountOnCard((GlQuery *)thing); break;
         case ThingBuffer: forgetOnCard(((GlBuffer *)thing)->card, 1); free(((GlBuffer *)thing)->bytes); break;
         case ThingTexture: forgetOnCard(((GlTexture *)thing)->card, 0); for (int face = 0; face < 6; face++) for (int level = 0; level < LEVELS; level++) freePlane(&((GlTexture *)thing)->levels[face][level]); break;
         case ThingRenderbuffer: freePlane(&((GlRenderbuffer *)thing)->plane); break;
@@ -798,6 +799,7 @@ void endGlThing(Gl *gl, Thing *thing) {
     case ThingProgram: forgetProgram((GlProgram *)thing); break;
     case ThingArrays: if ((Thing *)gl->arrays == thing) gl->arrays = gl->ownArrays; break;
     case ThingTransform: if ((Thing *)gl->transform == thing) gl->transform = gl->ownTransform; break;
+    case ThingQuery: forgetCountOnCard((GlQuery *)thing); break;
     case ThingSampler: for (int unit = 0; unit < UNITS; unit++) if ((Thing *)gl->units[unit].sampler == thing) gl->units[unit].sampler = NULL; break;
     default: break;
     }

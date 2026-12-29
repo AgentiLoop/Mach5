@@ -25,7 +25,8 @@ enum FacetCommand {
     FacetMakeTexture = 1, FacetForgetTexture, FacetPutTexels, FacetTakeTexels,
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
-    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted
+    FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
+    FacetCountNext, FacetTakeCount, FacetForgetCount
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -36,6 +37,11 @@ typedef struct { uint32_t command, wordCount, name, slice, level, firstRow, rowC
 typedef struct { uint32_t command, wordCount, name, size, offset, byteCount, place; } FacetBufferCommand;     // another size: a new buffer
 
 typedef struct { uint32_t command, wordCount, name, offset, byteCount, place; } FacetTakeBufferCommand;
+
+// Whether anything of some draws is seen; only where cardHost says so. FacetCountNext, a FacetForgetCommand like FacetForgetCount, is
+// for the next FacetDraw alone; the first with a name makes it. What is taken is one word: 0 if nothing was seen, 1 if something
+// was, 2 if the GPU has not come to it yet; with isAwaited it is waited for.
+typedef struct { uint32_t command, wordCount, name, isAwaited, place; } FacetTakeCountCommand;
 
 // One of the two shaders: its Steps are at `steps`, and at `tables` first the pairs of numbers for
 // `spread` (which one of `same`, and its register), then for each number from corner to pixel its
@@ -70,7 +76,7 @@ typedef struct { uint32_t command, wordCount; FacetTarget from, to; int32_t area
 typedef struct { uint32_t command, wordCount; FacetTarget target; } FacetUnwantedCommand;
 typedef struct { uint32_t command, wordCount; FacetTarget target; uint32_t what, area[4], mask; uint32_t color[4]; float depth; uint32_t stencil, stencilMask; } FacetClearCommand;     // what: 1 a color, 2 the depth, 4 the stencil
 
-typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere
+typedef struct { uint32_t buffer, offset, stride, divisor, type, size, isNormal, isWhole; float fixed[4]; } FacetAttribute;     // buffer 0: `fixed`, the same everywhere. Of the types with all four in one word (2_10_10_10) size says nothing; the Pi does not know them
 typedef struct { uint32_t name, minimum, magnified, wrap[3], compares, compareFunction, base, last; float leastLevel, mostLevel; } FacetTexture;    // WebGL's numbers
 typedef struct { uint32_t function, reference, reads, writes, fails, depthFails, passes; } FacetStencil;
 
