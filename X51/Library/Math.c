@@ -24,6 +24,8 @@ static inline double fused(double x, double y, double z) {
 #undef ceil
 #undef fmin
 #undef fmax
+#undef fma
+double fma(double x, double y, double z) { return fused(x, y, z); }
 double fabs(double x) { return __builtin_fabs(x); }
 double copysign(double x, double sign) {
     DoubleBits number = { x }, other = { sign };

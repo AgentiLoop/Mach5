@@ -28,6 +28,7 @@ long lrint(double x);
 double fmod(double x, double y);
 double fmin(double x, double y);
 double fmax(double x, double y);
+double fma(double x, double y, double z);         // x * y + z, rounded once
 double frexp(double x, int *exponent);
 double scalbn(double x, int exponent);      // x * 2^exponent
 double ldexp(double x, int exponent);
@@ -57,6 +58,7 @@ double log10(double x);
 double pow(double x, double y);
 #ifdef __clang__        // one instruction each
 #define fabs(x) __builtin_fabs(x)
+#define fma(x, y, z) __builtin_fma(x, y, z)
 #ifdef __aarch64__
 #define floor(x) __builtin_floor(x)
 #define ceil(x) __builtin_ceil(x)
