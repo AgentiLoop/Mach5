@@ -330,6 +330,73 @@ final class VideoDecoderTests: XCTestCase {
         }
     }
 
+    #if arch(arm64)
+    func testVideoFromAnArm64Guest() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let build = project.appendingPathComponent("X51/Build/Arm64")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("guest-video-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func start(_ program: URL, _ arguments: [String]) throws -> String {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = program; process.arguments = arguments
+            process.currentDirectoryURL = folder
+            process.standardOutput = pipe; process.standardError = pipe
+            try process.run()
+            let limit = DispatchWorkItem { process.terminate() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: limit)
+            let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit(); limit.cancel()
+            let output = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            XCTAssertEqual(process.terminationStatus, 0, output)
+            return output
+        }
+        let program = folder.appendingPathComponent("Mach5"), root = folder.appendingPathComponent("Root")
+        try FileManager.default.copyItem(at: Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Mach5"), to: program)
+        _ = try start(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", "--entitlements", project.appendingPathComponent("Mach5.entitlements").path, program.path])
+        try FileManager.default.copyItem(at: build.appendingPathComponent("Root"), to: root)
+        let home = root.appendingPathComponent("Home")
+        let compiled = try start(build.appendingPathComponent("cc"), ["-I", project.appendingPathComponent("X51/Shared").path,
+            "-I", project.appendingPathComponent("X51/Web").path, "-o", home.appendingPathComponent("video").path,
+            project.appendingPathComponent("Tests/Compiler/video.c").path])
+        XCTAssertEqual(compiled, "")
+        for (name, codec) in [("h264", kCMVideoCodecType_H264), ("hevc", kCMVideoCodecType_HEVC)] {
+            let input = try samples(codec: codec, count: 9)
+            let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0]))
+            let decoder = try VideoDecoder(format: format, allowSoftwareFallback: false)
+            defer { decoder.close() }
+            let renderer = try XCTUnwrap(FacetRenderer()), reference = FacetContext(renderer)
+            var madeCache: CVMetalTextureCache?
+            XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
+            let cache = try XCTUnwrap(madeCache)
+            var fixture = Data()
+            func append(_ bytes: [UInt8]) {
+                var size = UInt32(bytes.count).littleEndian
+                withUnsafeBytes(of: &size) { fixture.append(contentsOf: $0) }
+                fixture.append(contentsOf: bytes)
+            }
+            append(try configurationPacket(format))
+            for sample in input {
+                append(try framePacket(sample))
+                XCTAssertTrue(try decoder.submit(sample))
+                try decoder.finish()
+                let views = try VideoFrameTextures(frame: XCTUnwrap(decoder.takeFrame()), cache: cache)
+                XCTAssertTrue(reference.importVideo(views, name: 1, matrix: .bt709))
+                append(try readVideo(reference))
+            }
+            try fixture.write(to: home.appendingPathComponent(name))
+        }
+        let disk = folder.appendingPathComponent("X51.img")
+        _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
+        let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
+            "--seconds", "60", "--type", "cd /Home; ./video h264; echo h264 $?; ./video hevc; echo hevc $?; shutdown\\n", "--processors", "1"])
+        XCTAssertFalse(output.contains("panic") || output.contains("video failed"), output)
+        XCTAssertTrue(output.contains("\nh264 0\n") && output.contains("\nhevc 0\n"), output)
+        XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 3, output)
+    }
+    #endif
+
+
 
 
     private func packetWord<T: FixedWidthInteger>(_ value: T, at offset: Int, in bytes: inout [UInt8]) {
