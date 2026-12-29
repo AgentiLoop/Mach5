@@ -69,6 +69,8 @@ static void voices(void) {
     // Eight bits, once.
     begin(); for (int index = 0; index < 100; index++) ram[0x20000 + index] = (uint8_t)(int8_t)(100 * sin(index * 2 * M_PI / 100));
     voice(0, 0x20000, 1, 0, 100, 0, 15 << 8); hear(300); isSo("eight bits", most(0, 100, 0), 25000, 25700); isSo("only once", most(102, 300, 0), 0, 0);
+    voice(9, 0x40000, 1, 0, 100, 0, 15 << 8); hear(300); isSo("nor again when another voice begins", most(0, 300, 0), 0, 0);
+    voice(0, 0x20000, 1, 0, 100, 0, 15 << 8); hear(300); isSo("but when it is told to", most(0, 100, 0), 25000, 25700);
     // Four bits: packed here by the same rule, and heard as it was.
     static const int faster[8] = { 230, 230, 230, 230, 307, 409, 512, 614 };
     int signal = 0, step = 127; static int16_t was[8000];

@@ -97,13 +97,16 @@ static void keyAll(Aica *chip) { // one voice was told to: every one begins or e
     }
 }
 
-static void goOn(Aica *chip, const uint32_t *own, AicaVoice *voice) { // to the next sample
+static void goOn(Aica *chip, uint32_t *own, AicaVoice *voice) { // to the next sample
     uint32_t loop = own[2] & 0xFFFF, end = own[3] & 0xFFFF;
     voice->now = voice->next;
     voice->place++;
     if (voice->place >= end) {
         voice->hasLooped = 1;
-        if (!(own[0] >> 9 & 1)) { voice->isOn = 0; voice->level = MOST_LEVEL; return; }
+        if (!(own[0] >> 9 & 1)) { // it is over, and its bit is taken back: or it would begin again with the next voice that is told to
+            voice->isOn = 0; voice->level = MOST_LEVEL; own[0] &= ~0x4000u;
+            return;
+        }
         voice->place = loop < end ? loop + (voice->place - end) : 0;
     }
     if (voice->place >= loop && voice->stage == Attack && own[5] >> 14 & 1) voice->stage = FirstDecay;      // it is tied to the loop
@@ -149,7 +152,7 @@ static uint32_t shapeOf(const Aica *chip, uint32_t shape, uint32_t swing) {
 }
 
 static void hear(Aica *chip, int number, float *left, float *right) {
-    const uint32_t *own = registersOf(chip, number);
+    uint32_t *own = registersOf(chip, number);
     AicaVoice *voice = &chip->voices[number];
     uint32_t swing = swingOf(chip, own, voice), send = own[9] >> 8 & 15, side = own[9] & 31, down = own[10] >> 8 & 255;
     int octave = (int)((own[6] >> 11 & 15) ^ 8) - 8;
