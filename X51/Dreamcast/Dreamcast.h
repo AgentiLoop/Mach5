@@ -1,9 +1,10 @@
 // The Dreamcast around its processor: memory, Holly's interrupts, timers, DMA, controllers, and what the graphics chip is told.
-// Not here yet: sound (its memory and registers only keep what is written). What Sega's ROM does for programs is in Rom.c.
+// Its sound chip is in Aica.c. What Sega's ROM does for programs is in Rom.c.
 #ifndef DREAMCAST_H
 #define DREAMCAST_H
 
 #include <stddef.h>
+#include "Aica.h"
 #include "Disc.h"
 #include "Sh4.h"
 
@@ -23,9 +24,11 @@ typedef struct Dreamcast {
     Sh4 cpu;
     Sh4Code *code;                      // NULL: the processor does one instruction after the other
     uint8_t *ram, *video, *sound;       // video: as the bus of 64 bits has it
+    uint32_t writes, videoMarks[DC_VIDEO >> 12], paletteMark;      // writes: counted; when each 4 KB of the texture memory, and the palette, was changed last
     uint32_t system[0x1000 / 4 * 2];    // 0x005F6000 to 0x005F7FFF
     uint32_t graphics[0x2000 / 4];      // 0x005F8000 to 0x005F9FFF
-    uint32_t soundRegisters[0x10000 / 4];
+    Aica aica;
+    uint64_t soundAt;                   // steps that it has been brought to, times its rate
     uint32_t happened, happenedOutside, failed;     // ISTNRM, ISTEXT, ISTERR
     uint64_t due[DC_EVENTS];            // when it will have happened, or 0
     struct { uint32_t constant, count, control; uint64_t rest; } timers[3];

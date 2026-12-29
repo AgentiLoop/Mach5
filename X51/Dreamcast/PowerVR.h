@@ -1,5 +1,5 @@
 // The Dreamcast's graphics chip, drawn by Facet3D: makes a picture of what the tile accelerator was told.
-// What is transparent is sorted by pixels, as the chip does it. Not here yet: fog, modifier volumes, bumps.
+// What is transparent is sorted by pixels, as the chip does it; where that is so much that it would take too long, by triangles. Not here yet: fog, modifier volumes, bumps.
 #ifndef POWERVR_H
 #define POWERVR_H
 

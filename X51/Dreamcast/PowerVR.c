@@ -10,12 +10,13 @@
 #define MOST_STATES 512
 #define MOST_TEXTURES 2048
 
+#define MOST_SORTING 1000                   // triangles times layers, up to which pixels are sorted: each layer draws them all twice
 #define MOST_LAYERS 8                       // of what is transparent, behind each other at one pixel
 
 typedef struct { float x, y, z, depth, u, v; uint8_t color[4], offset[4], how[4]; } Corner;     // z: 1 / distance, as the chip has it. how: see the shader. depth: 0 is the nearest
 typedef struct { uint32_t state, texture; int area[4]; } Look;
 typedef struct { uint32_t first, look; float depth; } Triangle;
-typedef struct { uint32_t tcw, tsp, stride; uint64_t sum; F3Texture name; uint32_t seen; } Kept;
+typedef struct { uint32_t tcw, tsp, stride; uint64_t sum; F3Texture name; uint32_t seen, looked; } Kept;      // looked: when it was last as in the memory (Dreamcast.writes)
 struct PowerVR {
     Facet3D *space;
     F3Program program;
@@ -112,12 +113,19 @@ static F3Texture textureOf(PowerVR *chip, Dreamcast *machine, uint32_t tsp, uint
     uint32_t byteCount = isPacked ? 2048 + before + places : before + places * bits / 8;
     if (start + byteCount > DC_VIDEO) return chip->white;
     const uint8_t *from = machine->video + start;
+    // If nobody has written there since it was looked at, it is the same.
+    uint32_t changed = paletteCount ? machine->paletteMark : 0;
+    for (uint32_t page = start >> 12; page <= (start + byteCount - 1) >> 12; page++) if (machine->videoMarks[page] > changed) changed = machine->videoMarks[page];
+    for (int index = 0; index < chip->textureCount; index++) {
+        Kept *one = &chip->textures[index];
+        if (one->tcw == tcw && one->tsp == (tsp & 63) && one->stride == stride && one->looked >= changed) { one->seen = chip->picture; return one->name; }
+    }
     uint64_t sum = sumOf(from, byteCount);
     if (paletteCount) sum = sum * 31 + sumOf((const uint8_t *)(machine->graphics + 0x1000 / 4 + palette), paletteCount * 4) + paletteFormat;
     Kept *kept = NULL, *oldest = &chip->textures[0];
     for (int index = 0; index < chip->textureCount; index++) {
         Kept *one = &chip->textures[index];
-        if (one->tcw == tcw && one->tsp == (tsp & 63) && one->stride == stride && one->sum == sum) { one->seen = chip->picture; return one->name; }
+        if (one->tcw == tcw && one->tsp == (tsp & 63) && one->stride == stride && one->sum == sum) { one->seen = chip->picture; one->looked = machine->writes; return one->name; }
         if (one->seen < oldest->seen) oldest = one;
     }
     if (chip->textureCount < MOST_TEXTURES) kept = &chip->textures[chip->textureCount++];
@@ -145,7 +153,7 @@ static F3Texture textureOf(PowerVR *chip, Dreamcast *machine, uint32_t tsp, uint
         memcpy(&texel, place, 2);
         *to = colorOf(texel, format);
     }
-    *kept = (Kept){ tcw, tsp & 63, stride, sum, f3MakeTexture(chip->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .format = F3Bytes }), chip->picture };
+    *kept = (Kept){ tcw, tsp & 63, stride, sum, f3MakeTexture(chip->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .format = F3Bytes }), chip->picture, machine->writes };
     f3PutTexels(chip->space, kept->name, 0, 0, 0, (int)height, chip->texels);
     return kept->name;
 }
@@ -349,13 +357,15 @@ void pvrDraw(Dreamcast *machine, void *context) {
     // What is behind everything: a polygon of its own in texture memory, of which only the color is taken.
     uint32_t tag = GRAPHICS(0x5F808C), behind = (GRAPHICS(0x5F8020) & 0xF00000) + (tag >> 3 & 0x1FFFFF) * 4, isp = videoWord(machine, behind), color = videoWord(machine, behind + (6 + (isp >> 25 & 1 ? isp >> 22 & 1 ? 1 : 2 : 0)) * 4);
     int layers = isSorted ? countLayers(chip) : 0;
+    if (layers > MOST_LAYERS) layers = MOST_LAYERS;
+    if ((uint32_t)layers * chip->counts[Transparent] > MOST_SORTING) layers = 0;       // they are in order by their middles (sortTriangles)
     float across = (float)(chip->width * chip->scale) / 640, down = (float)(chip->height * chip->scale) / 480;
     setDepths(chip);
     f3Target(chip->space, &(F3Target){ .clears = F3ClearColor | F3ClearDepth, .clearColor = { (float)(color >> 16 & 255) / 255, (float)(color >> 8 & 255) / 255, (float)(color & 255) / 255, 1 }, .depth = 1 });
     uint32_t count = chip->cornerCount / 3;
     for (uint32_t index = 0; index < count;) {
         uint32_t last = index + 1, first, end = index < chip->starts[Transparent] ? chip->starts[Transparent] : count;
-        if (index == chip->starts[Transparent] && layers > 1) f3Sort(chip->space, layers < MOST_LAYERS ? layers : MOST_LAYERS);
+        if (index == chip->starts[Transparent] && layers > 1) f3Sort(chip->space, layers);
         const Look *look = &chip->looks[chip->triangles[index].look];
         while (last < end && last - index < 1000 && memcmp(&chip->looks[chip->triangles[last].look], look, sizeof *look) == 0) last++;
         Corner *to = f3Stream(chip->space, (last - index) * 3, sizeof *to, &first);

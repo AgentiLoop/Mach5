@@ -13,8 +13,17 @@ clang -std=gnu11 -O2 -g -w -fsanitize=address,undefined -IX51/Dreamcast -I$work 
 $work/sh4 ${1:-100000} ${2:-1}
 python3 X51/Tools/assemblesh4.py Tests/Dreamcast/first.s first > $work/First.h
 python3 X51/Tools/assemblesh4.py X51/Dreamcast/Demo.s demo > $work/Demo.h
-clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/board Tests/Dreamcast/board.c X51/Dreamcast/{Disc,Rom,Dreamcast,Sh4Code}.c $work/Sh4.o
+clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-implicit-fallthrough -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/board Tests/Dreamcast/board.c X51/Dreamcast/{Aica,Arm7,Disc,Rom,Dreamcast,Sh4Code}.c $work/Sh4.o
 $work/board
+# The sound chip, with programs for the ARM7 beside it that LLVM makes.
+llvm=/opt/homebrew/opt/llvm@18/bin
+for name in armcode:armCode.c armtimer:armTimer.s; do
+    $llvm/clang --target=armv4-none-eabi -march=armv4 -marm -O2 -fPIC -ffreestanding -fno-builtin -Wno-unused-command-line-argument -c -o $work/arm.o Tests/Dreamcast/${name%%:*}.${name##*.}
+    $llvm/llvm-objcopy -O binary -j .text $work/arm.o $work/arm.bin
+    python3 -c "import sys; print('static const unsigned char', sys.argv[2] + '[] = {', ', '.join(map(str, open(sys.argv[1], 'rb').read())), '};')" $work/arm.bin ${${name#*:}%.*} >> $work/ArmCode.h
+done
+clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-implicit-fallthrough -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/aica Tests/Dreamcast/aica.c X51/Dreamcast/{Aica,Arm7}.c
+$work/aica
 # Discs: one is made of a folder, as three kinds of files.
 python3 X51/Tools/assemblesh4.py Tests/Dreamcast/disc.s -o $work/program.bin
 python3 X51/Tools/assemblesh4.py Tests/Dreamcast/disc.s program > $work/Program.h
@@ -31,7 +40,7 @@ END
 python3 Tests/Dreamcast/makedisc.py $work/files $work/short.gdi
 python3 Tests/Dreamcast/makedisc.py $work/files $work/long.gdi 2352
 printf 'REM SINGLE-DENSITY AREA\nFILE "long-1.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\nFILE "long-2.raw" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\nREM HIGH-DENSITY AREA\nFILE "long-3.bin" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n' > $work/long.cue
-clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/disc Tests/Dreamcast/disc.c X51/Dreamcast/{Disc,Rom,Dreamcast,Sh4Code}.c $work/Sh4.o
+clang -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-implicit-fallthrough -Werror -fsanitize=address,undefined -IX51/Dreamcast -I$work -o $work/disc Tests/Dreamcast/disc.c X51/Dreamcast/{Aica,Arm7,Disc,Rom,Dreamcast,Sh4Code}.c $work/Sh4.o
 $work/disc $work
 clang -std=gnu11 -O2 -g -w -IX51/Dreamcast -o $work/code Tests/Dreamcast/code.c X51/Dreamcast/Sh4.c X51/Dreamcast/Sh4Code.c
 $work/code 5000 ${2:-1}
@@ -39,8 +48,8 @@ $work/code 5000 ${2:-1}
 python3 X51/Tools/assemblesh4.py X51/Dreamcast/Demo.s -o $work/files/1ST_READ.BIN
 python3 Tests/Dreamcast/makedisc.py $work/files $work/plane.gdi 2352
 make -s -C X51 PROCESSOR=Arm64 Build/Arm64/Apps/Dcast
-make -s -C X51 PROCESSOR=Arm64 Build/Arm64/Dreamcast/{Disc,Rom,Sh4,Sh4Code,Dreamcast,PowerVR}.o
-X51/Build/Arm64/cc -I X51/Dreamcast -o $work/powervr Tests/Dreamcast/powervr.c X51/Build/Arm64/Dreamcast/{Disc,Rom,Sh4,Sh4Code,Dreamcast,PowerVR}.o
+make -s -C X51 PROCESSOR=Arm64 Build/Arm64/Dreamcast/{Aica,Arm7,Disc,Rom,Sh4,Sh4Code,Dreamcast,PowerVR}.o
+X51/Build/Arm64/cc -I X51/Dreamcast -o $work/powervr Tests/Dreamcast/powervr.c X51/Build/Arm64/Dreamcast/{Aica,Arm7,Disc,Rom,Sh4,Sh4Code,Dreamcast,PowerVR}.o
 X51/Build/Arm64/cc -I X51/Dreamcast -o $work/code Tests/Dreamcast/code.c X51/Build/Arm64/Dreamcast/{Sh4,Sh4Code}.o
 Tests/Dreamcast/run.sh "/Home/powervr; /Home/code 1000 7; /Home/code -s; /Home/Dcast -c /Home/plane.gdi 60" $work/powervr $work/code X51/Build/Arm64/Apps/Dcast $work/plane.gdi $work/plane-{1,3}.bin $work/plane-2.raw > $work/said
 grep -a "million steps a second" $work/said

@@ -13,7 +13,9 @@ final class DcastTests: DesktopTestCase {
     }
 
     func testAnAirplaneFliesOnTheDreamcast() throws {
+        var loudest = 0
         let computer = try startedComputer()
+        computer.chime.onGoOn = { samples in loudest = max(loudest, samples.map { abs(Int($0)) }.max() ?? 0) }
         _ = try output(of: "/Apps/Dcast & true", computer)
         try seconds(1, computer)
         XCTAssertEqual(try title(inFront: computer), "Dcast")
@@ -46,10 +48,14 @@ final class DcastTests: DesktopTestCase {
         try seconds(2.5, computer)
         computer.input.changeController(pad) { $0.axes.0 = 0 }
         XCTAssertTrue(isThere(600, 420), "to the right by the stick: \(color(590, 410))")
+        loudest = 0
+        try seconds(0.3, computer)
+        XCTAssertEqual(loudest, 0, "it hums by itself")
         computer.input.changeController(pad) { $0.buttons = 1 << UInt32(X51ButtonSouth.rawValue) }
         try seconds(0.3, computer)
         let red = color(590, 410)
         XCTAssertTrue(red[0] > 215 && red[2] < 130, "\(red)")
+        XCTAssertGreaterThan(loudest, 1000, "it does not hum")
         computer.input.changeController(pad) { $0.buttons = 0 }
         try seconds(0.3, computer)
 

@@ -8,6 +8,8 @@
 #define SYSTEM(address) machine->system[((address) - 0x5F6000) / 4]
 #define GRAPHICS(address) machine->graphics[((address) - 0x5F8000) / 4]
 
+static void markVideo(Dreamcast *machine, uint32_t place) { machine->videoMarks[(place & (DC_VIDEO - 1)) >> 12] = ++machine->writes; }
+
 // MARK: - Interrupts
 
 // The most urgent of all that ask. Holly has three lines of its own, the processor's parts have their priorities in IPRA to IPRC.
@@ -29,6 +31,11 @@ static void lookForInterrupts(Dreamcast *machine) {
 }
 static void happens(Dreamcast *machine, int event) { machine->happened |= 1u << event; machine->due[event] = 0; lookForInterrupts(machine); }
 void dcTakeBack(Dreamcast *machine, int event) { machine->happened &= ~(1u << event); lookForInterrupts(machine); }
+static void lookForSound(Dreamcast *machine) { // its interrupt comes by another way than Holly's own
+    uint32_t before = machine->happenedOutside;
+    machine->happenedOutside = (before & ~2u) | (aicaAsks(&machine->aica) ? 2 : 0);
+    if (machine->happenedOutside != before) lookForInterrupts(machine);
+}
 static void willHappen(Dreamcast *machine, int event, uint64_t steps) { machine->due[event] = machine->cpu.steps + steps; }
 
 // MARK: - Timers
@@ -204,6 +211,7 @@ static void tellFilm(Dreamcast *machine, const uint32_t words[8]) {
         uint8_t four[4] = { u[y / 2 * 8 + x / 2], own[0], v[y / 2 * 8 + x / 2], own[1] };
         memcpy(machine->video + ((machine->film.base + ((top + y) * across * 16 + left + x) * 2) & (DC_VIDEO - 4)), four, 4);
     }
+    for (uint32_t y = 0; y < 16; y++) markVideo(machine, machine->film.base + (top + y) * across * 32);
     if (number + 1 == across * down) { machine->film.count = 0; willHappen(machine, DcYuvDone, 1000); }
 }
 
@@ -244,6 +252,7 @@ static uint32_t readGraphics(Dreamcast *machine, uint32_t address) {
 }
 static void writeGraphics(Dreamcast *machine, uint32_t address, uint32_t value) {
     if (address <= 0x5F8004 || address == 0x5F810C) return;
+    if (address >= 0x5F9000 || address == 0x5F8108) if (GRAPHICS(address) != value) machine->paletteMark = ++machine->writes;
     GRAPHICS(address) = value;
     if (address == 0x5F8144 && value >> 31) { machine->listBytes = machine->listKind = 0; machine->isHalf = 0; GRAPHICS(address) = 0; }
     if (address == 0x5F8148) { machine->film.base = value & 0x7FFFF8; machine->film.count = 0; }
@@ -346,7 +355,7 @@ static uint32_t readBoard(void *board, uint32_t address, int size) {
     if (place >= 0x5F8000 && place < 0x5FA000) return readGraphics(machine, place & ~3u) >> (place & 3) * 8 & mask;
     if (place >= 0x200000 && place < 0x200000 + ROM_FLASH) { memcpy(&value, machine->flash + (place - 0x200000), (size_t)size); return value; }
     if (place == 0x710000 || place == 0x710004) { uint32_t seconds = machine->clock + (uint32_t)(machine->cpu.steps / DC_CLOCK); return place & 4 ? seconds & 0xFFFF : seconds >> 16; }
-    if (place >= 0x700000 && place < 0x710000) return machine->soundRegisters[(place & 0xFFFF) / 4] >> (place & 3) * 8 & mask;
+    if (place >= 0x700000 && place < 0x710000) return aicaRead(&machine->aica, place & 0xFFFF, size);
     machine->unknownCount++; machine->unknownAddress = address;
     return 0;
 }
@@ -355,18 +364,18 @@ static void writeBoard(void *board, uint32_t address, uint32_t value, int size) 
     uint32_t place = address & 0x1FFFFFFF;
     if (address >= 0xE0000000u) { if (address >= 0xFF000000u) writeParts(machine, address, value); return; }      // under that: the cache's own tables
     uint8_t *to = memoryAt(machine, place);
-    if (to) { memcpy(to, &value, (size_t)size); return; }
+    if (to) { memcpy(to, &value, (size_t)size); if (place >> 26 == 1) markVideo(machine, (uint32_t)(to - machine->video)); return; }
     if (place >= 0x5F6000 && place < 0x5F8000) { writeSystem(machine, place & ~3u, value); return; }
     if (place >= 0x5F8000 && place < 0x5FA000) { writeGraphics(machine, place & ~3u, value); return; }
     if (place >= ROM_CALLS && place < ROM_CALLS + 32) { romCall(machine, (place - ROM_CALLS) / 4); return; }
     if (place >= 0x710000 && place < 0x71000C) return;      // the clock is not set from here
-    if (place >= 0x700000 && place < 0x710000) { machine->soundRegisters[(place & 0xFFFF) / 4] = value; return; }
+    if (place >= 0x700000 && place < 0x710000) { aicaWrite(&machine->aica, place & 0xFFFF, value, size); lookForSound(machine); return; }
     machine->unknownCount++; machine->unknownAddress = address;
 }
 static void writeOut(Dreamcast *machine, uint32_t address, const uint32_t words[8]) { // to what is no main memory
     uint32_t place = address & 0x1FFFFFE0;
     if (place >> 26 == 4) { // the accelerator: lists, pictures of films, or straight into texture memory
-        if (place & 0x01000000) memcpy(machine->video + (place & (DC_VIDEO - 1)), words, 32);
+        if (place & 0x01000000) { memcpy(machine->video + (place & (DC_VIDEO - 1)), words, 32); markVideo(machine, place); }
         else if (place & 0x00800000) tellFilm(machine, words);
         else tellAccelerator(machine, words);
         return;
@@ -396,9 +405,13 @@ int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     static const Sh4Bus bus = { readBoard, writeBoard, burstBoard };
     if (byteCount > DC_RAM - 0x10000) return 0;
     Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .disc = machine->disc, .clock = machine->clock };
+    empty.writes = machine->writes + 1;
     memcpy(empty.pads, machine->pads, sizeof empty.pads);
     *machine = empty;
     memset(machine->ram, 0, DC_RAM); memset(machine->video, 0, DC_VIDEO); memset(machine->sound, 0, DC_SOUND);
+    for (uint32_t page = 0; page < DC_VIDEO >> 12; page++) machine->videoMarks[page] = machine->writes;
+    machine->paletteMark = machine->writes;
+    aicaReset(&machine->aica, machine->sound);
     romPutCalls(machine);
     memcpy(machine->ram + 0x10000, program, byteCount);
     GRAPHICS(0x5F8000) = 0x17FD11DB; GRAPHICS(0x5F8004) = 0x11;
@@ -465,6 +478,8 @@ void dcRunField(Dreamcast *machine) {
         if (until > now + 500) until = now + 500;        // so that timers are not late by more
         if (until > now) sh4Run(&machine->cpu, until - now);
         bringTimers(machine);
+        uint32_t samples = (uint32_t)((machine->cpu.steps * AICA_RATE - machine->soundAt) / DC_CLOCK);
+        if (samples) { machine->soundAt += (uint64_t)samples * DC_CLOCK; aicaRun(&machine->aica, samples); lookForSound(machine); }
         while (machine->cpu.steps >= machine->lineAt + lineSteps(machine)) nextLine(machine);
     }
 }

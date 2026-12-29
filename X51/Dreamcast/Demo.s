@@ -1,5 +1,5 @@
 ; A small program for the Dreamcast that comes with Dcast: an airplane of paper over the sea, behind panes of glass that go through each
-; other. The cross or the stick flies it, A paints it red.
+; other. The cross or the stick flies it, A paints it red, and it hums.
         mov.l Lqacr,r1              ; the store queues lead to the tile accelerator
         mov #0x10,r0
         mov.l r0,@r1
@@ -18,6 +18,33 @@
         fmov.s @r1+,fr9
         fmov.s @r1+,fr10
         fmov.s @r1+,fr11
+        mov.l Lwave,r1              ; what hums: 16 samples up, 16 down, over and over
+        mov.l Lup,r0
+        mov #8,r4
+wave:   mov.l r0,@r1
+        dt r4
+        bf/s wave
+        add #4,r1
+        mov.l Lwave,r1
+        mov.l Ldown,r0
+        add #32,r1
+        mov #8,r4
+other:  mov.l r0,@r1
+        dt r4
+        bf/s other
+        add #4,r1
+        mov.l Lvoice,r1
+        mov.l Lsettings,r2
+        mov #10,r4
+        add #4,r1
+voice:  mov.l @r2+,r0
+        mov.l r0,@r1
+        dt r4
+        bf/s voice
+        add #4,r1
+        mov.l Lloud,r1
+        mov #15,r0
+        mov.l r0,@r1
 frame:  mov.l Lhappened,r8          ; until the monitor begins again
         mov #8,r0
         mov.l r0,@r8
@@ -73,7 +100,14 @@ stick:  mov.l @(12,r2),r0
         float fpul,fr0
         fmul fr15,fr0
         fadd fr0,fr13
-nobody: fcmp/gt fr12,fr8            ; it stays in the picture
+nobody: mov.l Loff,r0               ; the voice is told whenever, and only listens to what is new
+        mov #-1,r1
+        cmp/eq r5,r1
+        bt silent
+        mov.l Lon,r0
+silent: mov.l Lvoice,r1
+        mov.l r0,@r1
+        fcmp/gt fr12,fr8            ; it stays in the picture
         bf/s far
         nop
         fmov fr8,fr12
@@ -148,6 +182,15 @@ Lqueue: .long 0xE0000000
 Llist:  .long list
 Lcount: .long 28                  ; of 32 bytes each
 Lrender: .long 0xA05F8014
+Lwave:  .long 0xA0810000
+Lup:    .long 0x18001800
+Ldown:  .long 0xE800E800
+Lvoice: .long 0xA0700000
+Lsettings: .long settings
+Lloud:  .long 0xA0702800
+Lon:    .long 0xC201
+Loff:   .long 0x8201
+settings: .long 0 0 32 31 0x3C14 0x7000 0x8000 0 0xF00 0x20
 numbers: .float 200 230 5 0.05 40 600 40 420
 ; Two wings and the fold between: three corners each of two strips; how dark.
 shape:  .float 60 0

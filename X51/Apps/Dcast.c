@@ -1,8 +1,9 @@
 // Dcast: runs programs for the Dreamcast. The Dreamcast is in X51/Dreamcast; here is the window around it. It takes programs as files,
-// .elf or .bin, and discs, .gdi, .cue or .iso, from /Home/Dcast and the folders in it; sound is not there yet.
+// .elf or .bin, and discs, .gdi, .cue or .iso, from /Home/Dcast and the folders in it.
 //   Dcast [FILE]              the window, with that program if one is named
 //   Dcast -c FILE FIELDS      runs it without a window or anybody at it; the last picture's checksum, and how long it took
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,8 @@ static char filePath[X51_LONGEST_PATH];
 
 // The Dreamcast has a thread of its own, which is on time whatever the window waits for. These are for both.
 static pthread_t thread;
+static int soundDevice = -1;
+static volatile int soundVolume;       // 0 to 10000
 static volatile int isPaused, isLeaving, wantsReset, wantsList, wantsPause, hasFocus;
 static volatile uint32_t heldKeys;      // as buttons of the Dreamcast's controller
 static volatile int heldTriggers;       // 1 left, 2 right
@@ -99,6 +102,18 @@ static void usePads(void) {
     if (heldTriggers & 2) pads[0].right = 255;
     memcpy(machine->pads, pads, sizeof pads);
 }
+static void playSound(void) { // /dev/sound has one channel and half as many samples
+    static int16_t heard[4096][2];
+    static uint8_t bytes[4096];
+    uint32_t count = aicaTake(&machine->aica, heard, 4096) / 2 * 2;
+    int volume = soundVolume;
+    if (soundDevice < 0 || !volume) return;
+    for (uint32_t index = 0; index < count; index += 2) {
+        int sample = (heard[index][0] + heard[index][1] + heard[index + 1][0] + heard[index + 1][1]) / 4 * volume / 10000;
+        bytes[index] = (uint8_t)(sample >> 8); bytes[index + 1] = (uint8_t)sample;
+    }
+    write(soundDevice, bytes, count);           // fails where there is no sound
+}
 static void *runMachine(void *nothing) {
     uint64_t due = now();
     while (!isLeaving) {
@@ -107,6 +122,7 @@ static void *runMachine(void *nothing) {
         if (isPaused || machine->cpu.stopped) { x51Sleep(10); due = now(); continue; }
         uint64_t before = machine->cpu.steps;
         dcRunField(machine);
+        playSound();
         due += (machine->cpu.steps - before) / (DC_CLOCK / 1000000);
         uint64_t time = now();
         if (time < due) x51Sleep((uint32_t)((due - time) / 1000)); else if (time > due + MOST_LATE) due = time;
@@ -288,7 +304,7 @@ static void drawList(Window *shown) {
         drawText(&smallFont, surface, left, top, hints[index][0], COLOR_INK);
         drawText(&smallFont, surface, left + 90, top, hints[index][1], COLOR_INK_QUIET);
     }
-    paragraph(surface, left, top + 10, right, "Programs for the Dreamcast (.elf, .bin) and discs (.gdi, .cue, .iso) go into /Home/Dcast. Sound is not there yet.", COLOR_INK_QUIET);
+    paragraph(surface, left, top + 10, right, "Programs for the Dreamcast (.elf, .bin) and discs (.gdi, .cue, .iso) go into /Home/Dcast.", COLOR_INK_QUIET);
 }
 static void draw(Window *shown) {
     const Surface *surface = &shown->surface;
@@ -337,6 +353,7 @@ static void fillScreen(Window *shown) { enterScreen(); }
 static void takeDisplay(int width, int height) { if (window != home) resizeWindow(window, width, height); }
 static void tend(void) { // what the machine's thread has noticed
     hasFocus = window->isFocused;
+    soundVolume = systemSettings.volume * systemSettings.volume;
     if (!machine) { takeControllerKeys(window, KeyEscape); return; }
     if (wantsPause) { wantsPause = 0; pauseProgram(NULL); }
     if (wantsList) showList(NULL);
@@ -365,12 +382,13 @@ int main(int count, char **arguments) {
     if (count > 2 || (count == 2 && arguments[1][0] == '-')) { fprintf(stderr, "usage: Dcast [FILE] | -c FILE FIELDS\n"); return 2; }
     startApplication("Dcast");
     mkdir(OWN_FOLDER, 0755);
+    soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     chosenRow = -1;
     home = window = createWindow("Dcast", 640, 480, WindowStyleResizable | WindowStyleFillsItself);
     home->smallestWidth = 480; home->smallestHeight = 360; home->fillWanted = fillScreen;
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
-    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files; sound is not there yet."), *run_ = addSubmenu(menu, "Program");
+    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files."), *run_ = addSubmenu(menu, "Program");
     pauseItem = addMenuItem(run_, "Pause", 'p', pauseProgram);
     resetItem = addMenuItem(run_, "Reset", 'r', restart);
     screenItem = addMenuItem(run_, "Full Screen", 'f', switchScreen);
