@@ -451,23 +451,29 @@ static void switchOff(Window *window, Button *button) { saveUse(); x51SwitchPowe
 static void closePower(Window *window) { powerWindow = NULL; closeWindow(window); }
 static void stayOn(Window *window, Button *button) { closePower(window); }
 
+#define POWER_DETAIL "Files and unsaved text are kept."
+
 static void drawPower(Window *window) {
     fill(&window->surface, 0, 0, window->width, window->height, COLOR_PAPER);
     placeSurface(X51DrawBlend, &items[powerPlace()].icon, &window->surface, 18, 16);
     drawText(&textFont, &window->surface, 98, 20, "Leave X51?", COLOR_INK);
-    drawText(&smallFont, &window->surface, 98, 48, "Files and unsaved text are kept.", COLOR_INK_QUIET);
+    drawText(&smallFont, &window->surface, 98, 48, POWER_DETAIL, COLOR_INK_QUIET);
 }
 
 static void askAboutPower(void) {
     if (powerWindow) return;
-    powerWindow = createWindow("Power", 330, 142, 0);
-    powerWindow->x = (shelf->width - 330) / 2;
+    static const char *const labels[] = { "Stay", "Restart", "Switch Off" };
+    static void (*const actions[])(Window *window, Button *button) = { stayOn, restartMachine, switchOff };
+    int width = 98 + textWidth(&smallFont, POWER_DETAIL) + 18, each = 0;
+    for (int index = 0; index < 3; index++) if (buttonWidth(labels[index]) > each) each = buttonWidth(labels[index]);
+    if (width < 3 * each + 54) width = 3 * each + 54;
+    each = (width - 54) / 3;
+    powerWindow = createWindow("Power", width, 142, 0);
+    powerWindow->x = (shelf->width - width) / 2;
     powerWindow->y = 260;
     powerWindow->draw = drawPower;
     powerWindow->closeWanted = closePower;
-    addButton(powerWindow, 18, 96, 92, 30, "Stay", stayOn);
-    addButton(powerWindow, 119, 96, 92, 30, "Restart", restartMachine);
-    addButton(powerWindow, 220, 96, 92, 30, "Switch Off", switchOff);
+    for (int index = 0; index < 3; index++) addButton(powerWindow, 18 + index * (each + 9), 96, each, 30, labels[index], actions[index]);
 }
 
 // MARK: - Size and hiding

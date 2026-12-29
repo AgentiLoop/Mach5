@@ -183,7 +183,9 @@ static void openDialog(const char *title, const char *detail, const char *const 
     if (dialog) closeDialog(dialog);
     strlcpy(dialogTitle, title, sizeof dialogTitle);
     strlcpy(dialogDetail, detail, sizeof dialogDetail);
-    int titleWidth = 36 + textWidth(&boldFont, dialogTitle), detailWidth = 36 + textWidth(&smallFont, dialogDetail), buttonsWidth = 26 + labelCount * 110;
+    int each = 100;     // all as wide as the widest needs
+    for (int index = 0; index < labelCount; index++) if (buttonWidth(labels[index]) > each) each = buttonWidth(labels[index]);
+    int titleWidth = 36 + textWidth(&boldFont, dialogTitle), detailWidth = 36 + textWidth(&smallFont, dialogDetail), buttonsWidth = 26 + labelCount * (each + 10);
     if (titleWidth > width) width = titleWidth;
     if (detailWidth > width) width = detailWidth;
     if (buttonsWidth > width) width = buttonsWidth;
@@ -201,7 +203,7 @@ static void openDialog(const char *title, const char *detail, const char *const 
     dialog->pointerEvent = clickDialog;
     dialog->focusChanged = redrawWindow;
     for (int index = 0; index < labelCount; index++) {
-        addButton(dialog, width - 18 - (labelCount - index) * 110 + 10, height - 44, 100, 30, labels[index], answerDialog)->tag = index;
+        addButton(dialog, width - 18 - (labelCount - index) * (each + 10) + 10, height - 44, each, 30, labels[index], answerDialog)->tag = index;
     }
 }
 

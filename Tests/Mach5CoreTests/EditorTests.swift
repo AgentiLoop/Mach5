@@ -217,6 +217,8 @@ final class EditorTests: DesktopTestCase {
         try answer(0, computer) // Cancel
         XCTAssertEqual(try contents("/Home/note", computer), "[third one]")
         try press(commandS, modifiers: 8, computer)
+        let question = try XCTUnwrap(windows(computer).first(where: \.isFocused)), room = roomBesideLabel(from: question.right - 18 - 2 * 136 - 10, to: question.right - 18 - 136 - 10, middle: question.bottom - 29, computer)
+        XCTAssertGreaterThanOrEqual(min(room.left, room.right), 10, "Save Anyway: \(room)")
         try answer(1, computer) // Save Anyway
         XCTAssertEqual(try contents("/Home/note", computer), "[the second]")
         // Closing: Cancel, then Discard.
