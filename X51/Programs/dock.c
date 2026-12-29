@@ -327,7 +327,7 @@ static void clearUnder(const Surface *surface, Rectangle frame, int corner) {
 static void drawShelf(const Surface *surface, int out) {
     const double opacity = systemSettings.dockOpacity / 100.0, upper = 0xB4 / 255.0;
     Rectangle frame = placed(shelfLeft, -SHELF_CORNER - out, shelfWidth, SHELF_HEIGHT + SHELF_CORNER);     // two corners are under the edge
-    Rectangle around = placed(shelfLeft - 22, -28 - out, shelfWidth + 44, SHELF_HEIGHT + 44), light = placed(shelfLeft + scaled(22), SHELF_HEIGHT - 2 - out, shelfWidth - 2 * scaled(22), 1);
+    Rectangle around = placed(shelfLeft - 22, -28 - out, shelfWidth + 44, SHELF_HEIGHT + 44);
     struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, around.x, around.y, around.width, around.height);
     shadow->firstColor = 0xFF000000;
     shadow->opacity = (uint32_t)(100 * opacity);    // under WINDOW_SOLID: the pointer goes through it
@@ -335,7 +335,6 @@ static void drawShelf(const Surface *surface, int out) {
     if (opacity < 1) clearUnder(surface, frame, SHELF_CORNER);
     fill(surface, frame.x, frame.y, frame.width, frame.height, faded(0xE0101722, opacity * (1 - upper) / (1 - upper * opacity)))->cornerRadius = (uint32_t)SHELF_CORNER;
     drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, faded(0xB44A5A74, opacity), faded(0xB4182230, opacity))->cornerRadius = (uint32_t)SHELF_CORNER - 1;
-    fill(surface, light.x, light.y, light.width, light.height, faded(0xFF647796, opacity));
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
     Rectangle divider = placed(dividerCenter() - (isLit ? 2 : 1), scaled(16) - out, isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16));
