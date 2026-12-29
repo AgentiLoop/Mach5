@@ -1846,7 +1846,8 @@ static int showCanvas(const FacetCanvasCommand *command) {
         if (command->isLast) unwanted = canvas;
         if (isStraight) { aimAt(ownHost->aim + command->place, rowBytes, byteCount, canvas->height); return endPass(1); }
     }
-    if (!endPass(0)) return 0;
+    // What was not stored has to be drawn now: in the middle of the pass below it would end that, whose tiles have no memory of their own.
+    if (!endPass(0) || !beforeLook(command->name) || !beforeLook(command->ground)) return 0;
 
     Texture **shown = &ownTextures[ShownTexture];       // only its size matters: what is drawn goes from the tiles to the window
     if (!*shown || (*shown)->width != (int)command->width || (*shown)->height != (int)command->height) {

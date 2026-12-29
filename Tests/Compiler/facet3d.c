@@ -272,6 +272,18 @@ int main(void) {
     finish();
     isSo("draws with indices that are merged", f3Report(space).merged - before.merged, 2); seen("the first of them", 20, 100, 0, 255, 255); seen("between", 50, 100, 0, 0, 0); seen("the last", 140, 100, 0, 255, 255);
 
+    // One with nothing in it after one with something, larger than a few tiles: the Raspberry Pi 5's GPU once hung there.
+    isSo("a larger size", f3Resize(space, 640, 480, 1), 1);
+    for (int turn = 0; turn < 12; turn++) {
+        uint32_t failed = f3Report(space).failed;
+        f3Target(space, &(F3Target){ .clears = F3ClearColor | F3ClearDepth, .clearColor = { 0, (float)turn / 255, 0, 1 }, .depth = 1 });
+        for (int index = 0; index < 50 && turn % 3 == 0; index++) drawSquare(deep, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f - (float)index / 200, 0xFF0000FF, &usual, 0);
+        f3HandOver(space); shown = f3Show(space, 1);
+        isSo("a picture with nothing in it", f3Report(space).failed - failed, 0);
+        seen("in it", 320, 240, turn % 3 ? 0 : 255, turn % 3 ? turn : 0, 0); seen("at its edge", 5, 5, 0, turn, 0);
+    }
+    isSo("the size from before", f3Resize(space, SIDE, SIDE, 1), 1);
+
     // Many pictures, one after another, each its own; a new size; things given back; and two of them.
     for (int turn = 0; turn < 40; turn++) { f3Target(space, &(F3Target){ .clears = F3ClearColor, .clearColor = { (float)turn / 255, 0, 0, 1 } }); f3HandOver(space); }
     shown = f3Show(space, 1); seen("the last of many", 100, 100, 39, 0, 0);
