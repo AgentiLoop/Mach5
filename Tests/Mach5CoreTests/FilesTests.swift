@@ -25,25 +25,72 @@ final class FilesTests: DesktopTestCase {
         XCTAssertEqual(try windows(computer).map(\.title), ["Welcome.txt"])
     }
 
-    func testIconsSnapTogetherAndMoveByTheirClasp() throws {
-        let computer = try clearedComputer("echo a > a; echo b > b; chmod 666 a b")
-        let a = try place(of: "a", computer), b = try place(of: "b", computer)
-        try drag(icon(a), (596, 332), computer)
+    /// Linked icons move together, whichever is dragged; a click on a link undoes it, and putting them together makes it again.
+    func testLinkedIconsMoveTogetherUntilTheirLinkIsClicked() throws {
+        let computer = try clearedComputer("echo a > a; echo b > b; mkdir Box; chmod 666 a b; chmod 777 Box")
+        func places(_ names: [String] = ["a", "b", "Welcome.txt"]) throws -> [[Int]] { try names.map { let p = try place(of: $0, computer); return [p.x, p.y] } }
+        try drag(icon(try place(of: "a", computer)), (596, 332), computer)
         // Near its right side, and near the place under that one.
-        try drag(icon(b), (596 + 192 + 13, 332 - 11), computer)
-        let beside = try place(of: "b", computer)
-        XCTAssertEqual([beside.x, beside.y], [692, 300])
+        try drag(icon(try place(of: "b", computer)), (596 + 192 + 13, 332 - 11), computer)
+        XCTAssertEqual(try places(["b"]), [[692, 300]])
         try drag(icon(try place(of: "Welcome.txt", computer)), (596 + 192 - 9, 332 + 100 + 14), computer)
-        let below = try place(of: "Welcome.txt", computer)
-        XCTAssertEqual([below.x, below.y], [692, 400])
-        // The clasp between the first two takes all three along.
-        try drag((692, 332), (592, 232), computer)
-        XCTAssertEqual(try ["a", "b", "Welcome.txt"].map { let p = try place(of: $0, computer); return [p.x, p.y] }, [[400, 200], [592, 200], [592, 300]])
-        // One by itself comes away; let go on top of another it finds room beside it.
-        try drag(icon((592, 200)), icon((400, 205)), computer)
-        let displaced = try place(of: "b", computer)
+        XCTAssertEqual(try places(["Welcome.txt"]), [[692, 400]])
+        // The links are in the middle of the sides: light, and as far to each end.
+        computer.input.movePointer(x: 1000, y: 700)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        func isLink(_ x: Int, _ y: Int) -> Bool { let color = part(picture(computer), x: x, y: y, width: 1, height: 1); return color[3] > 150 && color[1] > 90 && color[1] < 200 }
+        XCTAssertEqual((300..<400).filter { isLink(691, $0) && isLink(692, $0) }, Array(337..<363))
+        XCTAssertEqual((692..<884).filter { isLink($0, 399) && isLink($0, 400) }, Array(775..<801))
+        XCTAssertEqual((680..<704).filter { isLink($0, 350) }, Array(688..<696))
+        // Any of them takes all along.
+        try drag(icon((692, 400)), icon((592, 300)), computer)
+        XCTAssertEqual(try places(), [[400, 200], [592, 200], [592, 300]])
+        // Dragging a link does nothing, a click undoes it: a is by itself, and nothing has moved.
+        try drag((592, 250), (500, 500), computer)
+        XCTAssertEqual(try places(), [[400, 200], [592, 200], [592, 300]])
+        try drag(icon((400, 200)), icon((300, 200)), computer)
+        XCTAssertEqual(try places(), [[300, 200], [492, 200], [492, 300]], "the link is still there")
+        try click((492, 250), computer)
+        XCTAssertEqual(try places(), [[300, 200], [492, 200], [492, 300]])
+        XCTAssertFalse(isLink(492, 250))
+        XCTAssertTrue(try output(of: "attr /Home/b unlinked", computer).contains("1"))
+        try drag(icon((492, 200)), icon((692, 260)), computer)
+        XCTAssertEqual(try places(), [[300, 200], [692, 260], [692, 360]])
+        // Together again they are linked again.
+        try drag(icon((300, 200)), icon((496, 264)), computer)
+        XCTAssertEqual(try places(["a"]), [[500, 260]])
+        try drag(icon((500, 260)), icon((400, 200)), computer)
+        XCTAssertEqual(try places(), [[400, 200], [592, 200], [592, 300]])
+        // One of them alone, let go on top of another, finds room beside it; into a folder all of a group go.
+        try click((688, 300), computer)
+        try drag(icon((592, 300)), icon((400, 205)), computer)
+        let displaced = try place(of: "Welcome.txt", computer)
         XCTAssertTrue(abs(displaced.x - 400) >= 192 || abs(displaced.y - 200) >= 100, "\(displaced)")
-        XCTAssertEqual(try contents("/Home/a", computer) + contents("/Home/b", computer), "[a][b]")
+        try drag(icon((400, 200)), icon(try place(of: "Box", computer)), computer)
+        XCTAssertEqual(try contents("/Home/Box/a", computer) + contents("/Home/Box/b", computer), "[a][b]")
+    }
+
+    /// In a square of four each link is undone by itself, moves with the others, and is still undone after a restart.
+    func testAnUndoneLinkStaysSo() throws {
+        let names = ["a", "b", "c", "d"], square = [[500, 300], [692, 300], [500, 400], [692, 400]]
+        let computer = try clearedComputer("for n in a b c d; do echo $n > $n; chmod 666 $n; done; attr a position '500 300'; attr b position '692 300'; attr c position '500 400'; attr d position '692 400'")
+        for (name, wanted) in zip(names, square) { try drag(icon(try place(of: name, computer)), icon((wanted[0], wanted[1])), computer) }
+        func places() throws -> [[Int]] { try names.map { let p = try place(of: $0, computer); return [p.x, p.y] } }
+        XCTAssertEqual(try places(), square)
+        try click((692, 350), computer)             // a and b, still held by the two below
+        try drag(icon((500, 300)), icon((400, 200)), computer)
+        XCTAssertEqual(try places(), square.map { [$0[0] - 100, $0[1] - 100] })
+        XCTAssertTrue(try output(of: "attr b unlinked", computer).contains("1"), "it was linked again by moving the group")
+        try click((592, 350), computer)             // c and d: two pairs now
+        try drag(icon((400, 200)), icon((300, 200)), computer)
+        XCTAssertEqual(try places(), [[300, 200], [592, 200], [300, 300], [592, 300]])
+        try click((396, 300), computer)             // a and c
+        computer.console.type("sync; shutdown -r\n")
+        for _ in 0..<300 where computer.restartCount == 0 { try computer.run(Mach5Computer.coreFrequency / 100) }
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        try drag(icon((300, 200)), icon((300, 60)), computer)
+        XCTAssertEqual(try places()[1...], [[592, 200], [300, 300], [592, 300]])
+        XCTAssertNotEqual(try places()[0], [300, 200])
     }
 
     func testFilesGoIntoFoldersAndTheBasketAndBack() throws {

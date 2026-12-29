@@ -284,7 +284,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 
 ### Files
 
-* The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it, and dragging the clasp between two takes the whole group along. The icon itself always comes away alone.
+* The desktop is `/Home`. An icon stays where it is put; its place is an attribute of the file. Put beside another it snaps to it and the two are linked: drag any icon of a group and all of it goes along, also into a folder or the basket. Click the link between two to undo it; put together again they are linked again.
 * Under icons a name has up to three lines, and a longer one is cut in its middle, so that its end stays in sight; lists and columns always show it whole. Settings has four sizes for their letters, down to Tiny, and three widths for the lines under icons.
 * The three signs at the top of a folder window, or Command-1, 2 and 3, show it as icons, as a list or as columns. The list has the time of the last change, the size and the kind; click its head for the order, and again for the other way round. Columns have the folders above beside the one in sight: a click opens a folder in the next column, and the arrow keys go in and out. New windows are like the last one.
 * Drop things on folders, folder windows and the basket, or on a Terminal to type their paths. If a name is taken, Files asks, and what is replaced goes to the basket.
