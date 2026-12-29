@@ -1,9 +1,10 @@
 // The Dreamcast around its processor: memory, Holly's interrupts, timers, DMA, controllers, and what the graphics chip is told.
-// Not here yet: sound (its memory and registers only keep what is written), the disc, and the start from Sega's own ROM.
+// Not here yet: sound (its memory and registers only keep what is written). What Sega's ROM does for programs is in Rom.c.
 #ifndef DREAMCAST_H
 #define DREAMCAST_H
 
 #include <stddef.h>
+#include "Disc.h"
 #include "Sh4.h"
 
 #define DC_RAM (16u << 20)
@@ -16,7 +17,7 @@ enum { DcC = 1, DcB = 2, DcA = 4, DcStart = 8, DcUp = 16, DcDown = 32, DcLeft = 
 typedef struct { int isThere; uint32_t buttons; uint8_t left, right, x, y; } DcPad;     // left, right: triggers, 0 to 255; x, y: 128 is the middle
 
 enum { DcRenderVideo, DcRenderIsp, DcRenderDone, DcBlankIn, DcBlankOut, DcLineBlank, DcYuvDone, DcOpaque, DcOpaqueVolume, DcTranslucent, DcTranslucentVolume, DcVideoDma, DcPadDma,
-       DcPadsLate, DcDiscDma, DcSoundDma, DcChannelTwo = 19, DcSortDma, DcPunchThrough, DC_EVENTS };       // Holly's, by their bits
+       DcPadsLate, DcDiscDma, DcSoundDma, DcOtherDma, DcChannelTwo = 19, DcSortDma, DcPunchThrough, DC_EVENTS };       // Holly's, by their bits
 
 typedef struct Dreamcast {
     Sh4 cpu;
@@ -35,10 +36,15 @@ typedef struct Dreamcast {
     uint32_t channelControl;
     uint64_t lineAt;                    // when the line began that is shown
     uint32_t line, fields;
+    uint32_t clock;                     // the seconds since 1950 when the program began
     DcPad pads[4];
     uint8_t *list;                      // what the tile accelerator was told, 32 bytes each
     uint32_t listBytes, listKind, corner;       // listKind: + 1, 0 none; corner: how many bytes the next corner has
     int isHalf;                         // the second half of 64 bytes comes next
+    uint8_t *flash;                     // 128 KB: the settings; it stays from one program to the next
+    Disc *disc;                         // NULL: there is none. It belongs to whoever put it in
+    struct { uint32_t number, sector, offset, left, answer[4]; int state; uint64_t until; } disc_;      // what it was told to do last
+    struct { uint32_t base, count; uint8_t block[384]; } film;      // pictures of films, on their way into texture memory
     void (*draw)(struct Dreamcast *machine, void *context);     // a picture is to be made of `list`
     void *context;
     uint32_t unknownCount, unknownAddress;      // registers that nobody here knows
@@ -48,6 +54,8 @@ Dreamcast *dcOpen(void);                // NULL: there is no memory
 void dcClose(Dreamcast *machine);
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount);     // as Sega's ROM leaves it to a program at 0x8C010000. 0: it is too large
 int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem, size_t room);     // the same with a file: an ELF program, or one as it lies in memory. 0: `problem` says why
+int dcBoot(Dreamcast *machine, char *problem, size_t room);     // from `disc`. 0: `problem` says why
+void dcTakeBack(Dreamcast *machine, int event);      // it has not happened any more
 void dcRunField(Dreamcast *machine);    // until the next picture of the monitor begins
 uint32_t dcVideoPlace(uint32_t address);        // where a byte of the bus of 32 bits is in `video`
 

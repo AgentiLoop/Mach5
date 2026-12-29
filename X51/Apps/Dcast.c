@@ -1,5 +1,5 @@
 // Dcast: runs programs for the Dreamcast. The Dreamcast is in X51/Dreamcast; here is the window around it. It takes programs as files,
-// .elf or .bin, from /Home/Dcast; discs and sound are not there yet.
+// .elf or .bin, and discs, .gdi, .cue or .iso, from /Home/Dcast and the folders in it; sound is not there yet.
 //   Dcast [FILE]              the window, with that program if one is named
 //   Dcast -c FILE FIELDS      runs it without a window or anybody at it; the last picture's checksum, and how long it took
 #include <dirent.h>
@@ -33,6 +33,7 @@ static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
 static uint8_t *file;                   // the program that runs, for another start
 static size_t fileSize;
+static Disc *disc;                      // or the disc in it
 static char filePath[X51_LONGEST_PATH];
 
 // The Dreamcast has a thread of its own, which is on time whatever the window waits for. These are for both.
@@ -58,14 +59,16 @@ static int readFile(const char *path, char *problem, size_t room) {
     file = bytes; fileSize = (size_t)size;
     return 1;
 }
-static void closeMachine(void) { dcClose(machine); pvrClose(chip); machine = NULL; chip = NULL; }
+static int isDisc(const char *path) { const char *ending = strrchr(path, '.'); return ending && (!strcasecmp(ending, ".gdi") || !strcasecmp(ending, ".cue") || !strcasecmp(ending, ".iso")); }
+static void closeMachine(void) { dcClose(machine); pvrClose(chip); discClose(disc); machine = NULL; chip = NULL; disc = NULL; }
+static int begin(char *problem, size_t room) { return disc ? dcBoot(machine, problem, room) : dcLoad(machine, file, fileSize, problem, room); }
 static int openMachine(const char *path, int scale, char *problem, size_t room) {
-    if (!readFile(path, problem, room)) return 0;
+    if (isDisc(path) ? !(disc = discOpen(path, problem, room)) : !readFile(path, problem, room)) return 0;
     chip = pvrOpen(scale, problem, room);
     machine = chip ? dcOpen() : NULL;
     if (chip && !machine) snprintf(problem, room, "There is not enough memory.");
-    if (machine) { machine->draw = pvrDraw; machine->context = chip; }
-    if (!machine || !dcLoad(machine, file, fileSize, problem, room)) { closeMachine(); return 0; }
+    if (machine) { machine->draw = pvrDraw; machine->context = chip; machine->disc = disc; }
+    if (!machine || !begin(problem, room)) { closeMachine(); return 0; }
     return 1;
 }
 
@@ -100,7 +103,7 @@ static void *runMachine(void *nothing) {
     uint64_t due = now();
     while (!isLeaving) {
         usePads();
-        if (wantsReset) { char problem[100]; wantsReset = 0; dcLoad(machine, file, fileSize, problem, sizeof problem); due = now(); }
+        if (wantsReset) { char problem[100]; wantsReset = 0; begin(problem, sizeof problem); due = now(); }
         if (isPaused || machine->cpu.stopped) { x51Sleep(10); due = now(); continue; }
         uint64_t before = machine->cpu.steps;
         dcRunField(machine);
@@ -114,13 +117,18 @@ static void *runMachine(void *nothing) {
 // MARK: - What there is
 
 static int compareTitles(const void *left, const void *right) { return strcasecmp(((const Program *)left)->title, ((const Program *)right)->title); }
-static void readFolder(const char *path) {
+static void readFolder(const char *path, int depth) {
     DIR *folder = opendir(path);
     struct dirent *entry;
     int first = programCount;
     while (folder && (entry = readdir(folder))) {
         const char *ending = strrchr(entry->d_name, '.');
-        if (entry->d_name[0] == '.' || !ending || (strcasecmp(ending, ".elf") && strcasecmp(ending, ".bin"))) continue;
+        char inner[X51_LONGEST_PATH];
+        if (entry->d_name[0] == '.') continue;
+        if (!ending || (strcasecmp(ending, ".elf") && strcasecmp(ending, ".bin") && !isDisc(entry->d_name))) { // it may be a folder
+            if (depth < 2 && snprintf(inner, sizeof inner, "%s/%s", path, entry->d_name) < (int)sizeof inner) readFolder(inner, depth + 1);
+            continue;
+        }
         Program *grown = realloc(programs, (size_t)(programCount + 1) * sizeof *programs);
         if (!grown) break;
         programs = grown;
@@ -130,6 +138,12 @@ static void readFolder(const char *path) {
         programCount++;
     }
     if (folder) closedir(folder);
+    // Beside a disc, the .bin files are its tracks.
+    size_t length = strlen(path);
+    int hasDisc = 0;
+    #define IS_HERE(one) (strncmp((one)->path, path, length) == 0 && (one)->path[length] == '/' && !strchr((one)->path + length + 1, '/'))
+    for (int row = first; row < programCount; row++) hasDisc |= isDisc(programs[row].path) && IS_HERE(&programs[row]);
+    for (int row = first; hasDisc && row < programCount;) { const char *ending = strrchr(programs[row].path, '.'); if (!strcasecmp(ending, ".bin") && IS_HERE(&programs[row])) programs[row] = programs[--programCount]; else row++; }
     if (programCount > first) qsort(programs + first, (size_t)(programCount - first), sizeof *programs, compareTitles);
 }
 static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
@@ -152,7 +166,7 @@ static void lookAgain(MenuItem *item) {
     char selected[X51_LONGEST_PATH] = "";
     if (chosenRow >= 0 && chosenRow < programCount) strlcpy(selected, programs[chosenRow].path, sizeof selected);
     programCount = topRow = 0;
-    readFolder(OWN_FOLDER); readFolder(SYSTEM_FOLDER);
+    readFolder(OWN_FOLDER, 0); readFolder(SYSTEM_FOLDER, 0);
     chosenRow = programCount ? 0 : -1;
     for (int row = 0; row < programCount; row++) if (strcmp(programs[row].path, selected) == 0) chooseRow(row);
     showItems();
@@ -194,7 +208,7 @@ static void play(Window *shown, Button *button) { if (chosenRow >= 0) run(progra
 static void pauseProgram(MenuItem *item) { if (machine) { isPaused = !isPaused; showItems(); } }
 static void restart(MenuItem *item) { if (machine) { wantsReset = 1; isPaused = 0; showItems(); } }
 static void openWanted(const char *path) { if (path && *path) run(path); }
-static void openProgram(MenuItem *item) { askForText("Open a program", "Path of an .elf or .bin file for the Dreamcast.", filePath[0] ? filePath : OWN_FOLDER "/", "Open", openWanted); }
+static void openProgram(MenuItem *item) { askForText("Open a program", "Path of a program (.elf, .bin) or a disc (.gdi, .cue, .iso).", filePath[0] ? filePath : OWN_FOLDER "/", "Open", openWanted); }
 static void dropped(Window *shown, int x, int y, const char *payload) { char path[X51_LONGEST_PATH]; int left, top; if (nextCarried(payload, &left, &top, path)) run(path); }
 
 // MARK: - The window
@@ -274,7 +288,7 @@ static void drawList(Window *shown) {
         drawText(&smallFont, surface, left, top, hints[index][0], COLOR_INK);
         drawText(&smallFont, surface, left + 90, top, hints[index][1], COLOR_INK_QUIET);
     }
-    paragraph(surface, left, top + 10, right, "Programs for the Dreamcast, .elf or .bin, go into /Home/Dcast. Discs and sound are not there yet.", COLOR_INK_QUIET);
+    paragraph(surface, left, top + 10, right, "Programs for the Dreamcast (.elf, .bin) and discs (.gdi, .cue, .iso) go into /Home/Dcast. Sound is not there yet.", COLOR_INK_QUIET);
 }
 static void draw(Window *shown) {
     const Surface *surface = &shown->surface;
@@ -356,7 +370,7 @@ int main(int count, char **arguments) {
     home->smallestWidth = 480; home->smallestHeight = 360; home->fillWanted = fillScreen;
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
-    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs from files; discs and sound are not there yet."), *run_ = addSubmenu(menu, "Program");
+    Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files; sound is not there yet."), *run_ = addSubmenu(menu, "Program");
     pauseItem = addMenuItem(run_, "Pause", 'p', pauseProgram);
     resetItem = addMenuItem(run_, "Reset", 'r', restart);
     screenItem = addMenuItem(run_, "Full Screen", 'f', switchScreen);

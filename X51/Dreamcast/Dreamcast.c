@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Dreamcast.h"
+#include "Rom.h"
 
 #define SYSTEM(address) machine->system[((address) - 0x5F6000) / 4]
 #define GRAPHICS(address) machine->graphics[((address) - 0x5F8000) / 4]
@@ -27,6 +28,7 @@ static void lookForInterrupts(Dreamcast *machine) {
     sh4Ask(&machine->cpu, line, code);
 }
 static void happens(Dreamcast *machine, int event) { machine->happened |= 1u << event; machine->due[event] = 0; lookForInterrupts(machine); }
+void dcTakeBack(Dreamcast *machine, int event) { machine->happened &= ~(1u << event); lookForInterrupts(machine); }
 static void willHappen(Dreamcast *machine, int event, uint64_t steps) { machine->due[event] = machine->cpu.steps + steps; }
 
 // MARK: - Timers
@@ -131,9 +133,10 @@ static void tellAccelerator(Dreamcast *machine, const uint32_t words[8]) {
 // MARK: - DMA
 
 static void writeOut(Dreamcast *machine, uint32_t address, const uint32_t words[8]);
+static uint32_t readBoard(void *board, uint32_t address, int size);
 static void sendChannelTwo(Dreamcast *machine) {
     uint32_t from = machine->channels[2].from, to = SYSTEM(0x5F6800), count = SYSTEM(0x5F6804) & 0xFFFFE0, words[8];
-    int stays = (to & 0x01800000) == 0;         // the accelerator is one place, texture memory is many
+    int stays = (to & 0x01000000) == 0;         // the accelerator is one place, texture memory is many
     if (!count) count = 1 << 24;
     for (uint32_t done = 0; done < count; done += 32, from += 32) {
         for (uint32_t index = 0; index < 8; index++) words[index] = ramWord(machine, from + index * 4);
@@ -143,6 +146,65 @@ static void sendChannelTwo(Dreamcast *machine) {
     machine->channels[2].from = from; machine->channels[2].count = 0; machine->channels[2].control |= 2;
     SYSTEM(0x5F6800) = to; SYSTEM(0x5F6804) = 0; SYSTEM(0x5F6808) = 0;
     willHappen(machine, DcChannelTwo, count / 8 + 100);
+}
+
+// Between the main memory and what lies on another bus, a whole piece at once.
+static void sendAway(Dreamcast *machine, uint32_t other, uint32_t own, uint32_t count, int isBack) {
+    uint32_t words[8];
+    for (uint32_t done = 0; done < count; done += 32) {
+        for (uint32_t index = 0; index < 8; index++) if (isBack) setRamWord(machine, own + done + index * 4, readBoard(machine, (other & 0x1FFFFFE0) + done + index * 4, 4)); else words[index] = ramWord(machine, own + done + index * 4);
+        if (!isBack) writeOut(machine, (other & 0x1FFFFFE0) + done, words);
+    }
+}
+static void sendSound(Dreamcast *machine, uint32_t base) { // one of four channels, of which the first is for sound
+    uint32_t other = SYSTEM(base), own = SYSTEM(base + 4), count = SYSTEM(base + 8) & 0x01FFFFE0, index = (base - 0x5F7800) / 0x20;
+    sendAway(machine, other, own, count, SYSTEM(base + 12) & 1);
+    SYSTEM(base) = other + count; SYSTEM(base + 4) = own + count; SYSTEM(base + 8) = 0; SYSTEM(base + 24) = 0;
+    if (SYSTEM(base + 8) >> 31) SYSTEM(base + 20) = 0;
+    willHappen(machine, DcSoundDma + (int)index, count / 4 + 200);
+}
+static void sendVideo(Dreamcast *machine) {
+    uint32_t other = SYSTEM(0x5F7C00), own = SYSTEM(0x5F7C04), count = SYSTEM(0x5F7C08) & 0xFFFFE0;
+    sendAway(machine, other, own, count, SYSTEM(0x5F7C0C) & 1);
+    SYSTEM(0x5F7C08) = 0; SYSTEM(0x5F7C18) = 0;
+    willHappen(machine, DcVideoDma, count / 4 + 200);
+}
+// Lists of polygons that the program has put into drawers: from each drawer, one after the other, all that hang on it.
+static void sendSorted(Dreamcast *machine) {
+    uint32_t drawers = SYSTEM(0x5F6810), base = SYSTEM(0x5F6814), isWide = SYSTEM(0x5F6818) & 1, factor = SYSTEM(0x5F681C) & 1 ? 32 : 1, words[8], sent = 0;
+    for (int count = 0; count < 65536 && sent < DC_LIST; count++) {
+        uint32_t link = isWide ? ramWord(machine, drawers) : ramWord(machine, drawers) >> (drawers & 2) * 8 & 0xFFFF;
+        drawers += isWide ? 4 : 2;
+        while (link != 1 && link != 2 && sent < DC_LIST) {
+            uint32_t from = base + link * factor, size = ramWord(machine, from + 0x18), next = ramWord(machine, from + 0x1C);
+            for (uint32_t piece = 0; piece < (size ? size : 256) && sent < DC_LIST; piece++, sent += 32) {
+                for (uint32_t index = 0; index < 8; index++) words[index] = ramWord(machine, from + piece * 32 + index * 4);
+                writeOut(machine, 0x10000000, words);
+            }
+            link = next;
+        }
+        if (link == 2) break;
+    }
+    SYSTEM(0x5F6810) = drawers; SYSTEM(0x5F6820) = 0;
+    willHappen(machine, DcSortDma, sent / 8 + 200);
+}
+
+// MARK: - Pictures of films
+
+// They come as blocks of 16 x 16 dots: 64 bytes for how blue, 64 for how red, and four times 64 for how light, and become a texture.
+static void tellFilm(Dreamcast *machine, const uint32_t words[8]) {
+    uint32_t control = GRAPHICS(0x5F814C), across = (control & 63) + 1, down = (control >> 8 & 63) + 1, isFull = control >> 24 & 1;
+    memcpy(machine->film.block + machine->film.count % 384, words, 32);
+    machine->film.count += 32;
+    if (isFull || machine->film.count % 384) { if (isFull) { machine->unknownCount++; machine->unknownAddress = 0x005F814C; } return; }
+    uint32_t number = machine->film.count / 384 - 1, left = number % across * 16, top = number / across % down * 16;
+    const uint8_t *u = machine->film.block, *v = u + 64, *light = v + 64;
+    for (uint32_t y = 0; y < 16; y++) for (uint32_t x = 0; x < 16; x += 2) {
+        const uint8_t *own = light + (y / 8 * 2 + x / 8) * 64 + (y & 7) * 8 + (x & 7);
+        uint8_t four[4] = { u[y / 2 * 8 + x / 2], own[0], v[y / 2 * 8 + x / 2], own[1] };
+        memcpy(machine->video + ((machine->film.base + ((top + y) * across * 16 + left + x) * 2) & (DC_VIDEO - 4)), four, 4);
+    }
+    if (number + 1 == across * down) { machine->film.count = 0; willHappen(machine, DcYuvDone, 1000); }
 }
 
 // MARK: - Registers of the board
@@ -168,6 +230,9 @@ static void writeSystem(Dreamcast *machine, uint32_t address, uint32_t value) {
     if (address >= 0x5F6910 && address < 0x5F693C) lookForInterrupts(machine);
     if (address == 0x5F6808 && value & 1) sendChannelTwo(machine);
     if (address == 0x5F6C18 && value & 1 && SYSTEM(0x5F6C14) & 1) askPads(machine);
+    if (address == 0x5F6820 && value & 1) sendSorted(machine);
+    if (address >= 0x5F7800 && address < 0x5F7880 && (address & 0x1C) == 0x18 && value & 1 && SYSTEM(address - 4) & 1) sendSound(machine, address & ~0x1Fu);
+    if (address == 0x5F7C18 && value & 1 && SYSTEM(0x5F7C14) & 1) sendVideo(machine);
 }
 static uint32_t readGraphics(Dreamcast *machine, uint32_t address) {
     if (address == 0x5F810C) { // SPG_STATUS
@@ -181,6 +246,7 @@ static void writeGraphics(Dreamcast *machine, uint32_t address, uint32_t value) 
     if (address <= 0x5F8004 || address == 0x5F810C) return;
     GRAPHICS(address) = value;
     if (address == 0x5F8144 && value >> 31) { machine->listBytes = machine->listKind = 0; machine->isHalf = 0; GRAPHICS(address) = 0; }
+    if (address == 0x5F8148) { machine->film.base = value & 0x7FFFF8; machine->film.count = 0; }
     if (address == 0x5F8014) {
         if (machine->draw) machine->draw(machine, machine->context);
         willHappen(machine, DcRenderVideo, 200000); willHappen(machine, DcRenderIsp, 200000); willHappen(machine, DcRenderDone, 200000);
@@ -278,6 +344,8 @@ static uint32_t readBoard(void *board, uint32_t address, int size) {
     if (from) { memcpy(&value, from, (size_t)size); return value; }
     if (place >= 0x5F6000 && place < 0x5F8000) return readSystem(machine, place & ~3u) >> (place & 3) * 8 & mask;
     if (place >= 0x5F8000 && place < 0x5FA000) return readGraphics(machine, place & ~3u) >> (place & 3) * 8 & mask;
+    if (place >= 0x200000 && place < 0x200000 + ROM_FLASH) { memcpy(&value, machine->flash + (place - 0x200000), (size_t)size); return value; }
+    if (place == 0x710000 || place == 0x710004) { uint32_t seconds = machine->clock + (uint32_t)(machine->cpu.steps / DC_CLOCK); return place & 4 ? seconds & 0xFFFF : seconds >> 16; }
     if (place >= 0x700000 && place < 0x710000) return machine->soundRegisters[(place & 0xFFFF) / 4] >> (place & 3) * 8 & mask;
     machine->unknownCount++; machine->unknownAddress = address;
     return 0;
@@ -290,6 +358,8 @@ static void writeBoard(void *board, uint32_t address, uint32_t value, int size) 
     if (to) { memcpy(to, &value, (size_t)size); return; }
     if (place >= 0x5F6000 && place < 0x5F8000) { writeSystem(machine, place & ~3u, value); return; }
     if (place >= 0x5F8000 && place < 0x5FA000) { writeGraphics(machine, place & ~3u, value); return; }
+    if (place >= ROM_CALLS && place < ROM_CALLS + 32) { romCall(machine, (place - ROM_CALLS) / 4); return; }
+    if (place >= 0x710000 && place < 0x71000C) return;      // the clock is not set from here
     if (place >= 0x700000 && place < 0x710000) { machine->soundRegisters[(place & 0xFFFF) / 4] = value; return; }
     machine->unknownCount++; machine->unknownAddress = address;
 }
@@ -297,7 +367,7 @@ static void writeOut(Dreamcast *machine, uint32_t address, const uint32_t words[
     uint32_t place = address & 0x1FFFFFE0;
     if (place >> 26 == 4) { // the accelerator: lists, pictures of films, or straight into texture memory
         if (place & 0x01000000) memcpy(machine->video + (place & (DC_VIDEO - 1)), words, 32);
-        else if (place & 0x00800000) { machine->unknownCount++; machine->unknownAddress = address; }
+        else if (place & 0x00800000) tellFilm(machine, words);
         else tellAccelerator(machine, words);
         return;
     }
@@ -310,24 +380,26 @@ static void burstBoard(void *board, uint32_t address, const uint32_t words[8]) {
 Dreamcast *dcOpen(void) {
     Dreamcast *machine = calloc(1, sizeof *machine);
     if (!machine) return NULL;
-    machine->ram = calloc(1, DC_RAM + 8); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST);
-    if (!machine->ram || !machine->video || !machine->sound || !machine->list) { dcClose(machine); return NULL; }
+    machine->ram = calloc(1, DC_RAM + 8); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST); machine->flash = malloc(ROM_FLASH);
+    if (!machine->ram || !machine->video || !machine->sound || !machine->list || !machine->flash) { dcClose(machine); return NULL; }
+    romMakeFlash(machine->flash);
     machine->code = sh4MakeCode();
     return machine;
 }
 void dcClose(Dreamcast *machine) {
     if (!machine) return;
     sh4FreeCode(machine->code);
-    free(machine->ram); free(machine->video); free(machine->sound); free(machine->list); free(machine);
+    free(machine->ram); free(machine->video); free(machine->sound); free(machine->list); free(machine->flash); free(machine);
 }
 
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     static const Sh4Bus bus = { readBoard, writeBoard, burstBoard };
     if (byteCount > DC_RAM - 0x10000) return 0;
-    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context };
+    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .disc = machine->disc, .clock = machine->clock };
     memcpy(empty.pads, machine->pads, sizeof empty.pads);
     *machine = empty;
     memset(machine->ram, 0, DC_RAM); memset(machine->video, 0, DC_VIDEO); memset(machine->sound, 0, DC_SOUND);
+    romPutCalls(machine);
     memcpy(machine->ram + 0x10000, program, byteCount);
     GRAPHICS(0x5F8000) = 0x17FD11DB; GRAPHICS(0x5F8004) = 0x11;
     GRAPHICS(0x5F80CC) = 0x00150104; GRAPHICS(0x5F80D0) = 0x100; GRAPHICS(0x5F80D8) = 0x01060359; GRAPHICS(0x5F80DC) = 0x00120102;      // NTSC
@@ -361,6 +433,24 @@ int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem
     }
     if (!parts) { snprintf(problem, room, "There is no program in it."); return 0; }
     machine->cpu.pc = wordAt(bytes + 24);
+    return 1;
+}
+
+int dcBoot(Dreamcast *machine, char *problem, size_t room) {
+    const DiscTrack *track = machine->disc ? discDataTrack(machine->disc) : NULL;
+    uint8_t head[16 * DISC_SECTOR];
+    char name[17];
+    uint32_t sector, byteCount;
+    if (!track) { snprintf(problem, room, "There are no data on this disc."); return 0; }
+    for (uint32_t index = 0; index < 16; index++) if (!discRead(machine->disc, track->start + index, head + index * DISC_SECTOR)) { snprintf(problem, room, "The disc is not whole."); return 0; }
+    if (memcmp(head, "SEGA SEGAKATANA ", 16) != 0) { snprintf(problem, room, "It is no disc for the Dreamcast."); return 0; }
+    memcpy(name, head + 0x60, 16); name[16] = 0;
+    for (int index = 15; index >= 0 && name[index] == ' '; index--) name[index] = 0;
+    if (!discFind(machine->disc, name, &sector, &byteCount)) { snprintf(problem, room, "Its program %s is not on it.", name); return 0; }
+    if (byteCount > DC_RAM - 0x10000 - DISC_SECTOR) { snprintf(problem, room, "Its program is larger than the memory."); return 0; }
+    dcStart(machine, "", 0);
+    memcpy(machine->ram + 0x8000, head, sizeof head);
+    for (uint32_t done = 0; done < byteCount; done += DISC_SECTOR) if (!discRead(machine->disc, sector + done / DISC_SECTOR, machine->ram + 0x10000 + done)) { snprintf(problem, room, "Its program is not whole."); return 0; }
     return 1;
 }
 
