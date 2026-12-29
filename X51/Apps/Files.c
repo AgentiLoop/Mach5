@@ -302,6 +302,13 @@ static void measureTile(Entry *entry) {
     entry->height = tileHeight(labelOf(entry));
 }
 
+static int tileContentOffset(const Entry *entry) {
+    if (systemSettings.iconNameWidth != 3) return 0;
+    char shown[NAME_SIZE];
+    int starts[LINE_LIMIT + 1], count = wrapUnderIcon(labelOf(entry), shown, starts);
+    return (tileWidth - (LABEL_TOP - ICON_TOP + count * LINE_SPACING)) / 2 - ICON_TOP;
+}
+
 // MARK: - The desktop's places
 
 static int areaWidth(void) { return desktop->window->width - tileWidth; }
@@ -980,6 +987,7 @@ static int isRenamed(const View *view, const Entry *entry) { return view->isRena
 
 static void drawTile(const Surface *surface, const View *view, const Entry *entry, int left, int top, int scale) {
     int size = ICON_SIZE * scale / 256, isTarget = view->hoverName[0] && view->hoverColumn < 0 && strcmp(view->hoverName, entry->name) == 0;
+    top += tileContentOffset(entry);
     int centerX = left + tileWidth / 2, iconTop = top + ICON_TOP + (ICON_SIZE - size) / 2;
     if (isTarget) {
         fill(surface, centerX - PLATE_WIDTH / 2 - 1, top + 1, PLATE_WIDTH + 2, ICON_SIZE + 9, COLOR_ACCENT_WARM)->cornerRadius = 14;
@@ -1422,6 +1430,7 @@ static Entry *entryAt(const View *view, int x, int y) {
         Entry *entry = &view->entries[index];
         int inX = place.x - entry->x, inY = place.y - entry->y;
         if (view->shape != ShowIcons) { if (inX >= 0 && inY >= 0 && inY < entry->height) return entry; continue; }
+        inY -= tileContentOffset(entry);
         int aside = abs(inX - tileWidth / 2);
         if (aside <= PLATE_WIDTH / 2 && inY >= 2 && inY < LABEL_TOP) return entry;
         if (aside <= entry->labelWidth / 2 + 6 && inY >= LABEL_TOP && inY < LABEL_TOP + entry->lineCount * LINE_SPACING) return entry;
@@ -1511,7 +1520,7 @@ static Place carriedPlace(const View *view, const Entry *entry, int number, Plac
     int height = tileHeight(labelOf(entry));
     if (view->shape == ShowIcons) return (Place){ entry->x - pointer.x, entry->y - pointer.y, height };
     const int columns = 4 * 96 / tileWidth;
-    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - ICON_TOP - ICON_SIZE / 2, height };
+    return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * (systemSettings.iconNameWidth == 3 ? tileWidth : TILE_HEIGHT) - tileContentOffset(entry) - ICON_TOP - ICON_SIZE / 2, height };
 }
 
 // Selects everything that is linked to what is selected, over however many links; whether there was anything.
@@ -1567,7 +1576,7 @@ static void selectInBand(View *view) {
     if (!view->isDesktop) band.y += (int)view->scroll - contentTop(view);
     for (int index = 0; index < view->count; index++) {
         Entry *entry = &view->entries[index];
-        entry->isSelected = !isEmpty(intersection(band, view->shape == ShowIcons ? (Rectangle){ entry->x + (tileWidth - PLATE_WIDTH) / 2, entry->y + 4, PLATE_WIDTH, LABEL_TOP + LINE_SPACING - 8 }
+        entry->isSelected = !isEmpty(intersection(band, view->shape == ShowIcons ? (Rectangle){ entry->x + (tileWidth - PLATE_WIDTH) / 2, entry->y + tileContentOffset(entry) + 4, PLATE_WIDTH, LABEL_TOP + LINE_SPACING - 8 }
                                                                                  : (Rectangle){ entry->x, entry->y, entry->width, entry->height }));
     }
 }
