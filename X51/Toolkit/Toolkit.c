@@ -131,6 +131,8 @@ void rememberWindow(Window *window, const char *argument) {
     if (window->isOpen) sendArgument(window);
 }
 
+int buttonWidth(const char *label) { return textWidth(&boldFont, label) + 24; }
+
 Button *addButton(Window *window, int x, int y, int width, int height, const char *label, void (*action)(Window *window, Button *button)) {
     Button *button = calloc(1, sizeof *button);
     if (!button) stopWith("button", -X51ErrorOutOfMemory);
@@ -224,9 +226,8 @@ static void drawButton(const Window *window, const Button *button) {
     drawGradient(&window->surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, top, bottom)->cornerRadius = 6;
     if (!sunk) fill(&window->surface, frame.x + 6, frame.y + 1, frame.width - 12, 1, button->isUnderPointer ? 0xFF61738F : 0xFF53647F);
     if (button->drawSign) { button->drawSign(&window->surface, button, frame.x + frame.width / 2.0, frame.y + frame.height / 2.0 + sunk); return; }
-    setClip((Rectangle){ frame.x + 2, frame.y, frame.width - 4, frame.height });   // a label never runs into the next button
-    drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, button->label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, button->label, COLOR_INK);
-    clearClip();
+    const char *label = fittedText(&boldFont, button->label, frame.width - 8);      // it never runs into the next button, nor is a letter cut
+    drawText(&boldFont, &window->surface, frame.x + (frame.width - textWidth(&boldFont, label)) / 2, frame.y + (frame.height - boldFont.cellHeight) / 2 + sunk, label, COLOR_INK);
 }
 
 static void drawWindow(Window *window) {

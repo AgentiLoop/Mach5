@@ -684,10 +684,19 @@ final class ScreenTests: DesktopTestCase {
         let computer = try startedComputer()
         try click(Self.dockSlots[7], computer)
         let question = try window("Power", computer)
+        // Three as wide as each other, 9 apart, and each label whole.
+        computer.input.movePointer(x: 100, y: 600)
+        try computer.run(Mach5Computer.coreFrequency / 5)
+        let each = (question.width - 54) / 3
+        for index in 0..<3 {
+            let left = question.x + 18 + index * (each + 9), room = roomBesideLabel(from: left, to: left + each, middle: question.y + 32 + 111, computer)
+            XCTAssertGreaterThanOrEqual(min(room.left, room.right), 10, "button \(index): \(room)")
+            XCTAssertLessThanOrEqual(abs(room.left - room.right), 3, "button \(index): \(room)")
+        }
         try click((question.x + 64, question.y + 32 + 111), computer)
         XCTAssertFalse(try windows(computer).contains { $0.title == "Power" })
         try click(Self.dockSlots[7], computer)
-        try click((question.x + 266, question.y + 32 + 111), computer)
+        try click((question.right - 64, question.y + 32 + 111), computer)
         XCTAssertTrue(computer.isPoweredOff)
     }
 

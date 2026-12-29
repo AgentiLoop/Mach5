@@ -160,6 +160,14 @@ class DesktopTestCase: XCTestCase {
         return (window.x + 10 + index % columns * 192 + 96, window.y + 32 + 38 + 10 + index / columns * 100 + 32)
     }
 
+    /// How much is free at the left and the right of a button's label, from one edge of the button to the other.
+    func roomBesideLabel(from left: Int, to right: Int, middle: Int, _ computer: Mach5Computer) -> (left: Int, right: Int) {
+        let shown = picture(computer)
+        let written = (left + 3..<right - 3).filter { x in (middle - 8..<middle + 8).contains { shown[($0 * 1280 + x) * 4 + 1] > 140 } }
+        guard let first = written.first, let last = written.last else { return (0, 0) }
+        return (first - left, right - 1 - last)
+    }
+
     func drag(_ start: (x: Int, y: Int), _ end: (x: Int, y: Int), _ computer: Mach5Computer) throws {
         try computer.dragPointer(from: start, to: end)
         try computer.run(Mach5Computer.coreFrequency / 2)

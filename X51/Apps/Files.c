@@ -57,6 +57,7 @@ typedef struct {
     int x, y;                   // its tile's corner, or its row's
     int width, height, lineCount;   // of the tile or row; how many lines the name has
     int labelWidth;             // of the widest of them, under an icon
+    int cuts;                   // of links that were undone: CutLeft, CutAbove
     double shownX, shownY;      // on the way there
     uint32_t appearStart;       // 0: fully there
     int isSelected, isCarried;
@@ -66,6 +67,7 @@ typedef struct {
     Rectangle drawnFrame;
 } Entry;
 
+enum { CutLeft = 1, CutAbove = 2 };     // to the icon at its left, and to the one above it
 typedef struct { int x, y, height; } Place;
 
 typedef enum { ShowIcons, ShowList, ShowColumns } Shape;   // how a folder window shows what is in it
@@ -103,7 +105,8 @@ typedef struct View {
     uint32_t openedTime;        // a folder, by a click
 
     // The held button.
-    enum { HoldNothing, HoldEntry, HoldGroup, HoldBand, HoldKnob } hold;
+    enum { HoldNothing, HoldEntry, HoldGroup, HoldLink, HoldBand, HoldKnob } hold;
+    int heldLink[2];            // the numbers of its two icons
     char heldName[NAME_SIZE], clickedName[NAME_SIZE];
     uint32_t clickedTime;
     int holdX, holdY, bandX, bandY, isDoubleClick;
@@ -362,6 +365,31 @@ static void snapPlaces(Place *places, int count) {
 
 static int areJoined(const Entry *a, const Entry *b) {
     return (a->y == b->y && abs(a->x - b->x) == tileWidth) || (a->x == b->x && (a->y + a->height == b->y || b->y + b->height == a->y));
+}
+
+// Icons that stand together are linked until somebody undoes that. It is kept with the one at the right, or below.
+static Entry *laterOf(Entry *a, Entry *b) { return a->y == b->y ? (a->x > b->x ? a : b) : a->y > b->y ? a : b; }
+static int cutBetween(const Entry *a, const Entry *b) { return a->y == b->y ? CutLeft : CutAbove; }
+static int areLinked(const Entry *a, const Entry *b) { return areJoined(a, b) && !(laterOf((Entry *)a, (Entry *)b)->cuts & cutBetween(a, b)); }
+
+static void saveCuts(const Entry *entry) {
+    char text[2] = { (char)('0' + entry->cuts), 0 }, path[PATH_SIZE];
+    if (entry->isBasket) { if (entry->cuts) saveSetting("Files", "basketUnlinked", text); else forgetSetting("Files", "basketUnlinked"); return; }
+    joinPath(path, home, entry->name);
+    if (entry->cuts) x51SetAttribute(path, "unlinked", text, 1); else x51RemoveAttribute(path, "unlinked");
+}
+static int loadCuts(const Entry *entry) {
+    char text[2] = "", path[PATH_SIZE];
+    if (entry->isBasket) loadSetting("Files", "basketUnlinked", text, sizeof text);
+    else { joinPath(path, home, entry->name); if (x51GetAttribute(path, "unlinked", text, 1) != 1) return 0; }
+    return text[0] >= '0' && text[0] <= '3' ? text[0] - '0' : 0;
+}
+static void setLinked(Entry *a, Entry *b, int linked) {
+    Entry *later = laterOf(a, b);
+    int cuts = linked ? later->cuts & ~cutBetween(a, b) : later->cuts | cutBetween(a, b);
+    if (cuts == later->cuts) return;
+    later->cuts = cuts;
+    saveCuts(later);
 }
 
 static Place basketCorner(void) { return (Place){ areaWidth() - 16, areaHeight(TILE_HEIGHT) - 16, TILE_HEIGHT }; }
@@ -674,11 +702,13 @@ static void scan(View *view) {
             entry.x = before->x; entry.y = before->y;
             entry.shownX = before->shownX; entry.shownY = before->shownY;
             entry.appearStart = before->appearStart;
+            entry.cuts = before->cuts;
             entry.isSelected = before->isSelected; entry.isCarried = before->isCarried;
             entry.drawnState = before->drawnState; entry.drawnFrame = before->drawnFrame;
             if (view->isDesktop && (before->node != entry.node || before->height != entry.height)) entry.shownX = -1; // another file under the name, or a longer name: find its place
         } else {
             hasChanged = 1;
+            if (view->isDesktop) entry.cuts = loadCuts(&entry);
             entry.shownX = -1;
             entry.appearStart = now ? now : 1;
         }
@@ -783,6 +813,7 @@ static int discard(const char *path) {
     directoryOf(path, directory);
     x51SetAttribute(place, "cameFrom", directory, strlen(directory));
     x51RemoveAttribute(place, "position");
+    x51RemoveAttribute(place, "unlinked");
     return 0;
 }
 
@@ -831,9 +862,28 @@ static int transferOne(const TransferItem *item, int choice) {
     if (status < 0) { if (transfer.copies) removeTree(unfinished); return status; }
     x51RemoveAttribute(destination, "cameFrom");
     x51RemoveAttribute(destination, "position");
+    x51RemoveAttribute(destination, "unlinked");
     if (item->hasPlace) settleAt(destination, item->place);
     else if (positionLength > 0 && positionLength <= (int)sizeof position) x51SetAttribute(destination, "position", position, (size_t)positionLength);
     return 0;
+}
+
+// Whether it is one of those that are moved: by its name, or by the place it was given.
+static int isTransferred(const Entry *entry) {
+    char path[PATH_SIZE];
+    if (entry->isBasket) strlcpy(path, basket, sizeof path); else joinPath(path, home, entry->name);
+    for (int index = 0; index < transfer.count; index++) {
+        const TransferItem *item = &transfer.items[index];
+        if (strcmp(item->path, path) == 0 || (item->hasPlace && item->place.x == entry->x && item->place.y == entry->y)) return 1;
+    }
+    return 0;
+}
+// What comes away from an icon or is put beside one is linked again the next time; what moves together stays as it is.
+static void forgetCuts(void) {
+    for (int index = 0; desktop && index < desktop->count; index++) for (int other = index + 1; other < desktop->count; other++) {
+        Entry *a = &desktop->entries[index], *b = &desktop->entries[other];
+        if (areJoined(a, b) && !areLinked(a, b) && isTransferred(a) != isTransferred(b)) setLinked(a, b, 1);
+    }
 }
 
 static void runTransfer(int choice) {
@@ -858,11 +908,13 @@ static void runTransfer(int choice) {
     }
     const char *failed = NULL;
     int failure = 0;
+    forgetCuts();
     for (int index = 0; index < transfer.count; index++) {
         int status = transferOne(&transfer.items[index], choice);
         if (status < 0 && !failed) { failed = transfer.items[index].path; failure = status; }
     }
     rescanAll();
+    forgetCuts();
     if (failed) showFailure(failed, failure);
 }
 
@@ -1022,10 +1074,10 @@ static void drawBand(const Surface *surface, Rectangle band) {
 #define CLASP_LONG 26
 #define CLASP_SHORT 8
 
-// The clasp that holds two joined icons together; dragging it moves the whole group.
+// The clasp that links two icons, in the middle of the side they share; a click undoes it.
 static Rectangle claspBetween(const Entry *a, const Entry *b) {
-    if (a->y == b->y) return (Rectangle){ (a->x > b->x ? a->x : b->x) - CLASP_SHORT / 2, a->y + ICON_TOP + (ICON_SIZE - CLASP_LONG) / 2, CLASP_SHORT, CLASP_LONG };
-    return (Rectangle){ a->x + (tileWidth - CLASP_LONG) / 2, (a->y > b->y ? a->y : b->y) - CLASP_SHORT / 2 - 1, CLASP_LONG, CLASP_SHORT };
+    if (a->y == b->y) return (Rectangle){ (a->x > b->x ? a->x : b->x) - CLASP_SHORT / 2, a->y + ((a->height < b->height ? a->height : b->height) - CLASP_LONG) / 2, CLASP_SHORT, CLASP_LONG };
+    return (Rectangle){ a->x + (tileWidth - CLASP_LONG) / 2, (a->y > b->y ? a->y : b->y) - CLASP_SHORT / 2, CLASP_LONG, CLASP_SHORT };
 }
 
 static int isAtRest(const Entry *entry) { return entry->shownX == entry->x && entry->shownY == entry->y && !entry->isCarried; }
@@ -1035,7 +1087,7 @@ static uint32_t stateOf(const View *view, const Entry *entry, int scale) {
     int joints = 0;
     for (int index = 0; index < view->count && isAtRest(entry); index++) {
         const Entry *other = &view->entries[index];
-        if (other != entry && isAtRest(other) && areJoined(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
+        if (other != entry && isAtRest(other) && areLinked(entry, other)) joints |= entry->y == other->y ? (other->x > entry->x ? 1 : 2) : other->y > entry->y ? 4 : 8;
     }
     state = state * 31 + (uint32_t)(entry->isSelected | entry->isCarried << 1 | (strcmp(view->hoverName, entry->name) == 0) << 2 | joints << 3);
     state = (state * 31 + (uint32_t)(uintptr_t)entry->icon) * 31 + (uint32_t)(nameFont->cellHeight << 8 ^ tileWidth);
@@ -1092,10 +1144,10 @@ static void drawDesktop(Window *window) {
         fill(surface, view->ghosts[index].x + 3, view->ghosts[index].y + 2, tileWidth - 6, view->ghosts[index].height - 4, 0x90907040)->cornerRadius = 15;
         fill(surface, view->ghosts[index].x + 5, view->ghosts[index].y + 4, tileWidth - 10, view->ghosts[index].height - 8, 0x60152030)->cornerRadius = 13;
     }
-    for (int index = 0; index < view->count; index++) { // a common ground for the joined
+    for (int index = 0; index < view->count; index++) { // a common ground for the linked
         const Entry *entry = &view->entries[index];
         int isJoined = 0;
-        for (int other = 0; other < view->count && isAtRest(entry); other++) isJoined |= other != index && isAtRest(&view->entries[other]) && areJoined(entry, &view->entries[other]);
+        for (int other = 0; other < view->count && isAtRest(entry); other++) isJoined |= other != index && isAtRest(&view->entries[other]) && areLinked(entry, &view->entries[other]);
         if (isJoined) fill(surface, entry->x + 1, entry->y + 1, tileWidth - 2, entry->height - 2, 0x58101A28)->cornerRadius = 14;
     }
     for (int index = 0; index < view->count; index++) {
@@ -1105,7 +1157,7 @@ static void drawDesktop(Window *window) {
     }
     for (int index = 0; index < view->count; index++) for (int other = index + 1; other < view->count; other++) {
         const Entry *a = &view->entries[index], *b = &view->entries[other];
-        if (!isAtRest(a) || !isAtRest(b) || !areJoined(a, b)) continue;
+        if (!isAtRest(a) || !isAtRest(b) || !areLinked(a, b)) continue;
         Rectangle clasp = claspBetween(a, b);
         fill(surface, clasp.x - 1, clasp.y - 1, clasp.width + 2, clasp.height + 2, COLOR_EDGE)->cornerRadius = 5;
         drawGradient(surface, clasp.x, clasp.y, clasp.width, clasp.height, 0xFFB4C4F0, 0xFF6478B4)->cornerRadius = 4;
@@ -1388,21 +1440,14 @@ static int trailAt(const View *view, int x, int y, const Entry **found) {
 
 static int inside(Rectangle rectangle, int x, int y) { return x >= rectangle.x && x < rectangle.x + rectangle.width && y >= rectangle.y && y < rectangle.y + rectangle.height; }
 
-// If a clasp is there, selects the group it holds together.
-static int takeGroup(View *view, int x, int y) {
+// If a clasp is there, the two icons it links.
+static int linkAt(const View *view, int x, int y, int link[2]) {
     for (int index = 0; view->isDesktop && index < view->count; index++) for (int other = index + 1; other < view->count; other++) {
-        if (!areJoined(&view->entries[index], &view->entries[other])) continue;
+        if (!areLinked(&view->entries[index], &view->entries[other])) continue;
         Rectangle clasp = claspBetween(&view->entries[index], &view->entries[other]);
         if (!inside((Rectangle){ clasp.x - 4, clasp.y - 3, clasp.width + 8, clasp.height + 6 }, x, y)) continue;
-        clearSelection(view);
-        view->entries[index].isSelected = 1;
-        for (int hasGrown = 1; hasGrown;) {
-            hasGrown = 0;
-            for (int a = 0; a < view->count; a++) for (int b = 0; b < view->count; b++) {
-                if (!view->entries[a].isSelected || view->entries[b].isSelected || !areJoined(&view->entries[a], &view->entries[b])) continue;
-                view->entries[b].isSelected = hasGrown = 1;
-            }
-        }
+        link[0] = index;
+        link[1] = other;
         return 1;
     }
     return 0;
@@ -1440,7 +1485,7 @@ static void pressInView(View *view, int x, int y) {
     view->holdX = view->bandX = view->isDesktop ? place.x : x;
     view->holdY = view->bandY = view->isDesktop ? place.y : y;
     if (number < 0 && !view->isDesktop && x >= window->width - 13 && view->contentHeight > visibleHeight(view)) { view->hold = HoldKnob; view->bandY = view->wantedScroll; redrawWindow(window); return; }
-    if (takeGroup(view, x, y)) { view->hold = HoldGroup; return; }
+    if (linkAt(view, x, y, view->heldLink)) { view->hold = HoldLink; return; }
     Entry *entry = number >= 0 ? findEntry(view, passedName) : entryAt(view, x, y);
     if (!entry) { clearSelection(view); view->hold = HoldBand; view->clickedName[0] = 0; return; }
     uint32_t now = x51Milliseconds();
@@ -1464,9 +1509,23 @@ static Place carriedPlace(const View *view, const Entry *entry, int number, Plac
     return (Place){ number % columns * tileWidth - tileWidth / 2, number / columns * TILE_HEIGHT - ICON_TOP - ICON_SIZE / 2, height };
 }
 
-// Hands the selected icons to the pointer.
+// Selects everything that is linked to what is selected, over however many links; whether there was anything.
+static int selectLinked(View *view) {
+    int hasAny = 0;
+    for (int hasGrown = view->isDesktop; hasGrown;) {
+        hasGrown = 0;
+        for (int a = 0; a < view->count; a++) for (int b = 0; b < view->count; b++) {
+            if (!view->entries[a].isSelected || view->entries[b].isSelected || !areLinked(&view->entries[a], &view->entries[b])) continue;
+            view->entries[b].isSelected = hasGrown = hasAny = 1;
+        }
+    }
+    return hasAny;
+}
+
+// Hands the selected icons to the pointer, and those linked to them.
 static void carrySelection(View *view, int x, int y) {
     static char payload[WINDOW_PAYLOAD_BYTES];
+    if (selectLinked(view)) view->hold = HoldGroup;
     Place pointer = toContent(view, view->isDesktop ? view->holdX : x, view->isDesktop ? view->holdY : y);
     if (!view->isDesktop) pointer = toContent(view, view->holdX, view->holdY);
     Rectangle bounds = { 0, 0, 0, 0 };
@@ -1523,6 +1582,8 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
             view->bandY = y;
             selectInBand(view);
             redrawWindow(window);
+        } else if (view->hold == HoldLink) {
+            return;
         } else if (abs(x - view->holdX) > 4 || abs(y - view->holdY) > 4) {
             Entry *held = findEntry(view, view->heldName);
             if (held && held->isCarried) return;    // the server has them now
@@ -1530,8 +1591,12 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
         }
     } else if (kind == WindowButtonUp && button == 0) {
         int opens = view->hold == HoldEntry && view->isDoubleClick, opensColumn = view->hold == HoldEntry && view->shape == ShowColumns;
+        int link[2];
+        if (view->hold == HoldLink && linkAt(view, x, y, link) && link[0] == view->heldLink[0] && link[1] == view->heldLink[1]) setLinked(&view->entries[link[0]], &view->entries[link[1]], 0);
+        int wasLink = view->hold == HoldLink;
         view->hold = HoldNothing;
         redrawWindow(window);
+        if (wasLink) return;
         const Entry *entry = findEntry(view, view->heldName);
         if (entry && opensColumn && entry->kind == X51KindDirectory) { view->openedTime = x51Milliseconds(); opens = 1; }  // one click is enough
         if (entry && opens) { view->clickedName[0] = 0; openEntry(view, entry); }
@@ -1540,7 +1605,7 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
 
 static void endCarry(Window *window) {
     View *view = window->context;
-    if (view->hold == HoldGroup) clearSelection(view);  // its icons can be taken one by one again
+    if (view->hold == HoldGroup) clearSelection(view);  // only one of them was chosen
     view->hold = HoldNothing;
     for (int index = 0; index < view->count; index++) view->entries[index].isCarried = 0;
     redrawWindow(window);
