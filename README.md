@@ -340,7 +340,7 @@ His terms, as he states them. For the toolset:
 
 > All credit for the game goes to the team that made it. Crazy Taxi and its publisher's trademarks belong to their owners, and this project is not affiliated with or endorsed by them.
 
-StrataSphere's About window (Info > About) has a link to the game, [ct.gokart.games](https://ct.gokart.games/), and credits [@fmontserrat](https://github.com/fmontserrat) for the SH-4 engine.
+StrataSphere's About window (Info > About) has a link to the game, [ct.gokart.games](https://ct.gokart.games/), and credits [@fmontserrat](https://github.com/fmontserrat) for the simulator the SH-4 engine was checked against.
 
 ## License
 

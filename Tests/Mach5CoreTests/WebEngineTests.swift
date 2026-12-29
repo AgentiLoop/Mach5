@@ -1263,6 +1263,7 @@ final class WebEngineTests: DesktopTestCase {
         for _ in 0..<40 { try step(computer) }
         XCTAssertEqual(try browsers(), 1)
         for (count, y) in [(2, 126), (3, 170)] {
+            let about = try window("About StrataSphere", computer)     // it may have snapped to another
             try click((about.x + 110, about.y + 32 + y), computer)
             for _ in 0..<40 { try step(computer) }
             XCTAssertEqual(try browsers(), count)

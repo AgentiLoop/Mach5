@@ -35,6 +35,7 @@
 <p>It also runs on a real Raspberry Pi 5 with 4GB of RAM. There the Pi’s own graphics chip, a VideoCore VII, draws the 3D. X51 has its own driver for the chip and its own WebGL backend, which turns a page’s shaders into the chip’s instructions.</p>
 <p>The game is not at full speed on the Pi yet. The processor still runs its scripts and paints what lies over the 3D picture, and that is what we are making faster. The goal is 60 pictures a second.</p>
 <figure><img src="/stratasphere-crazy-taxi.png" width="960" height="540" alt="Crazy Taxi displayed in the StrataSphere web browser on the X51 desktop" loading="lazy"><figcaption>Crazy Taxi in StrataSphere. Our next goal is matching the Mac VM’s speed on the Raspberry Pi 5 4GB.</figcaption></figure>
+<p class="small">StrataSphere’s SH-4 engine was checked against the simulator of <a href="https://github.com/consolesplayingconsoles/crazy-taxi-decomp">crazy-taxi-decomp</a> by <a href="https://github.com/fmontserrat">Francesc Montserrat</a>, made with his <a href="https://github.com/consolesplayingconsoles/dc-decomp-kickoff">dc-decomp-kickoff</a>. All credit for the game goes to the team that made it. Crazy Taxi and its publisher’s trademarks belong to their owners; this project is not affiliated with or endorsed by them.</p>
 </section>
 <section><h2>A real processor on an invented board</h2>
 <div class="grid">
