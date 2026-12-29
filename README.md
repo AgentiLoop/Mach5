@@ -275,11 +275,14 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * The programs in `/Apps`: Files is always at the left, then come the others, the most used first. Working in a program earns it points, starting it from the dock a few more, and the points fade a little every day. A program that has clearly overtaken another rises and passes over it to its new place, but never while the pointer is on the dock.
 * Dock order by, in Settings under Windows, has two other orders: Name, and You, in which you drag the icons to where you want them and they stay there. Files is at the left in all three.
 * The line under an icon shows the program's share of the use, from the left, in blue while it runs.
+* The Clock's icon shows the time over the weekday, the day and the month, whether the Clock runs or not.
 * Click to start a program or bring its windows forward; click again for the next of them.
 * Click a program with the right button for Open Another, which starts one more, and Remove from Dock. One that is running stays until it quits, with Keep in Dock in the same menu. Files cannot be removed; the right button opens another of its windows.
 * Minimized windows stand between the divider and the power switch, each as a small window with its program's icon. Click one to bring it back; clicking the program does too when it has no other window open.
-* Drag the divider after the programs up or down to make the dock larger or smaller.
-* Click the divider with the right button for Turn Hiding On: the dock then stays under the bottom edge of the screen and comes up when the pointer goes there. Turn Hiding Off is in the same place, and so is Put Back Removed when programs were taken out of the dock.
+* Dock at the, in Settings under Windows, puts it at the bottom, the left, the right or the top of the screen. It slides out and comes in there. At the left and at the top it leaves the main menu's corner free, at the right the basket's, and becomes smaller if there is not enough room. Its icons then begin at the top, or at the left.
+* Dock opacity, below that, is how solid its shelf is, from Clear to 100%. The icons are always solid, and clicks on a clear shelf still are the dock's.
+* Drag the divider after the programs away from the edge or towards it to make the dock larger or smaller.
+* Click the divider with the right button for Turn Hiding On: the dock then stays under its edge of the screen and comes out when the pointer goes there. Turn Hiding Off is in the same place, and so is Put Back Removed when programs were taken out of the dock.
 * The switch at the end restarts the machine or turns it off.
 
 ### Files

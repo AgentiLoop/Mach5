@@ -45,6 +45,8 @@ enum WindowMessageKind {
     WindowHide,             // takes the windows of the program off the screen until it is activated or raises one
     WindowHideOthers,       // the same for the windows of every other program
     WindowPointerVisibility, // text: "hidden" or "visible"; only while this program has the focus
+    WindowSettlePanel,      // value: the edge of the screen a panel stands at, as systemSettings.dockEdge; detail: how far it reaches from there; x, y, width, height:
+                            // the part of it in which the pointer is its own, however clear that is
     // From the server.
     WindowKeyDown = 100,    // value: USB HID usage; detail: modifiers
     WindowPointerMoved,     // x, y

@@ -86,6 +86,13 @@ static inline bool jitJoinsText(JSValueConst list, int64_t index, JSValue *text)
 """
 
 
+def mend(source):
+    """A module that is read (JS_ReadObject) and cannot get another it wants is freed, and those that want it must not go on pointing to it, as when it is compiled."""
+    text = function_text(source, "JS_ReadModule")
+    source = replace_once(source, text, replace_once(text, "        js_free_module_def(ctx, m);\n", "        js_unresolve_modules(ctx, m);\n        js_free_module_def(ctx, m);\n", "where reading a module fails"), "how a module is read")
+    return source + "\nconst int quickjsReadsModules = 1;\n"
+
+
 def add_hooks(source):
     source = replace_once(source, "} JSFunctionBytecode;", "    int32_t jit_heat;\n    uint8_t jit_is_short;\n    struct JitCode *jit;\n    void *jit_call, *jit_core;\n    uint8_t jit_core_method, jit_keeps_arguments, jit_has_rest, jit_not_whole, jit_is_accessor, jit_is_loop;\n} JSFunctionBytecode;", "a function's machine code")
     source = replace_once(source, "\nvoid JS_RunGC(JSRuntime *rt)\n{\n", "\nvoid JS_RunGC(JSRuntime *rt)\n{\n    if (rt->jit_iterator || rt->jit_held || rt->jit_spare || rt->jit_characters || rt->jit_loops)\n        jitDropKept(rt);\n", "the garbage collection")
@@ -424,7 +431,12 @@ class QuickJS:
         os.makedirs(output, exist_ok=True)
         is_translated = CORE <= right
         text, count, interpreted = write_cases(self.cases, self.macros, self.formats, (self.fast & right) - CORE, {name[5:] for name in self.cut & right if name[5:] in self.formats}, is_translated, CALLS <= right)
-        for name, contents in (("quickjs.c", self.hooked if is_translated else self.source), ("JitCases.h", text)):
+        contents = self.hooked if is_translated else self.source
+        try:
+            contents = mend(contents)
+        except DoesNotFit as problem:
+            print(f"addjit: compiled modules are not kept ({problem})", file=sys.stderr)
+        for name, contents in (("quickjs.c", contents), ("JitCases.h", text)):
             with open(os.path.join(output, name), "w") as file:
                 file.write(contents)
         return is_translated, count, interpreted

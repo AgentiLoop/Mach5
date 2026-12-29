@@ -441,9 +441,10 @@ static void placeEntry(Entry *entry, int keeps) {
         entry->y = corner.y;
         return;
     }
-    entry->x = 20;
+    int left = systemSettings.dockEdge == DockAtLeft ? 20 + systemSettings.dockIconSize * 3 / 2 : 20;     // clear of the dock
+    entry->x = left;
     entry->y = ICONS_TOP;
-    for (int x = 20, isPlaced = 0; x <= areaWidth() && !isPlaced; x += tileWidth + AUTOMATIC_GAP) {
+    for (int x = left, isPlaced = 0; x <= areaWidth() && !isPlaced; x += tileWidth + AUTOMATIC_GAP) {
         for (int y = ICONS_TOP; y <= areaHeight(entry->height) - 20 && !isPlaced; y += 4) {
             if (isFree((Place){ x, y - AUTOMATIC_GAP, entry->height + 2 * AUTOMATIC_GAP }, entry, NULL, 0)) { entry->x = x; entry->y = y; isPlaced = 1; }
         }

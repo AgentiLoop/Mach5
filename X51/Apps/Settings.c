@@ -22,7 +22,10 @@
 #define APP_LIMIT 12
 #define REMEMBER_TOP 280
 #define VOLUME_TOP 60
-#define VOLUME_WIDTH 240
+#define SLIDER_WIDTH 240
+#define EDGE_TOP 288
+#define OPACITY_TOP 328
+#define OPACITY_STEP 5
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
 
@@ -33,8 +36,8 @@ static int windowWidth = 600, columnWidth = 178, columnSpacing = 191;     // thr
 
 static Window *window;
 static Surface swatches[BACKDROP_COUNT];
-static Button *snapButtons[3], *orderButtons[3], *nameButtons[4], *widthButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
-static int shownVolume, isSettingVolume;
+static Button *snapButtons[3], *orderButtons[3], *edgeButtons[4], *nameButtons[4], *widthButtons[3], *largeText, *movement, *remembering, *startSwitches[APP_LIMIT], *beepButtons[BEEP_COUNT];
+static int shownVolume, isSettingVolume, isSettingOpacity;
 // Which sounds there are: the name of the setting, its label, and what it is now.
 static const struct { const char *name, *label; const int *isOn; } soundKinds[] = {
     { "hasBeeps", "Beeps", &systemSettings.hasBeeps },
@@ -494,6 +497,7 @@ static int isStarted(const char *name) {
 static void showSettings(void) {
     for (int index = 0; index < 3; index++) snapButtons[index]->isOn = systemSettings.snapReach == snapReaches[index];
     for (int index = 0; index < 3; index++) orderButtons[index]->isOn = systemSettings.dockOrder == index;
+    for (int index = 0; index < 4; index++) edgeButtons[index]->isOn = systemSettings.dockEdge == index;
     for (int index = 0; index < 4; index++) nameButtons[index]->isOn = systemSettings.iconTextSize == nameButtons[index]->tag;
     for (int index = 0; index < 3; index++) widthButtons[index]->isOn = systemSettings.iconNameWidth == index;
     largeText->isOn = systemSettings.hasLargeText;
@@ -582,16 +586,26 @@ static void drawNetwork(void) {
     drawFact(7, "Frames", text);
 }
 
-static void drawSound(const Surface *surface) {
+// From 0 to 100.
+static void drawSlider(const Surface *surface, int top, int value, int isHeld, const char *none) {
     char text[16];
-    int middle = VOLUME_TOP + 14, knob = CHOICES_LEFT + shownVolume * VOLUME_WIDTH / 100;
-    drawHeading(66, "Volume");
-    fill(surface, CHOICES_LEFT - 4, middle - 4, VOLUME_WIDTH + 8, 8, COLOR_EDGE)->cornerRadius = 4;
+    int middle = top + 14, knob = CHOICES_LEFT + value * SLIDER_WIDTH / 100;
+    fill(surface, CHOICES_LEFT - 4, middle - 4, SLIDER_WIDTH + 8, 8, COLOR_EDGE)->cornerRadius = 4;
     fill(surface, CHOICES_LEFT - 3, middle - 3, knob - CHOICES_LEFT + 6, 6, COLOR_SLATE_BLUE)->cornerRadius = 3;
     fill(surface, knob - 10, middle - 10, 20, 20, COLOR_EDGE)->cornerRadius = 10;
-    drawGradient(surface, knob - 9, middle - 9, 18, 18, 0xFFFFFFFF, isSettingVolume ? 0xFFFFFFFF : 0xFFC3CEDC)->cornerRadius = 9;
-    if (shownVolume) snprintf(text, sizeof text, "%d%%", shownVolume); else strcpy(text, "Off");
-    drawText(&smallFont, surface, CHOICES_LEFT + VOLUME_WIDTH + 22, middle - smallFont.cellHeight / 2, text, COLOR_INK_QUIET);
+    drawGradient(surface, knob - 9, middle - 9, 18, 18, 0xFFFFFFFF, isHeld ? 0xFFFFFFFF : 0xFFC3CEDC)->cornerRadius = 9;
+    if (value) snprintf(text, sizeof text, "%d%%", value); else strlcpy(text, none, sizeof text);
+    drawText(&smallFont, surface, CHOICES_LEFT + SLIDER_WIDTH + 22, middle - smallFont.cellHeight / 2, text, COLOR_INK_QUIET);
+}
+static int isOnSlider(int top, int x, int y) { return y >= top && y < top + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + SLIDER_WIDTH + 12; }
+static int sliderValue(int x) {
+    int value = ((x - CHOICES_LEFT) * 100 + SLIDER_WIDTH / 2) / SLIDER_WIDTH;
+    return x < CHOICES_LEFT ? 0 : value > 100 ? 100 : value;
+}
+
+static void drawSound(const Surface *surface) {
+    drawHeading(66, "Volume");
+    drawSlider(surface, VOLUME_TOP, shownVolume, isSettingVolume, "Off");
     drawHeading(BEEP_TOP - 26, "Beep");
     drawHeading(SOUNDS_TOP - 26, "Sounds");
 }
@@ -607,6 +621,10 @@ static void drawSettings(Window *shown) {
         drawHeading(146, "Dock order by");
         drawNote(174, orderNotes[systemSettings.dockOrder]);
         drawNote(254, "Off, everything is in its place at once.");
+        drawHeading(EDGE_TOP + 6, "Dock at the");
+        drawHeading(OPACITY_TOP + 6, "Dock opacity");
+        drawSlider(&shown->surface, OPACITY_TOP, systemSettings.dockOpacity, isSettingOpacity, "Clear");
+        drawNote(OPACITY_TOP + 34, "Its icons always stay solid.");
         break;
     case PageSound: drawSound(&shown->surface); break;
     case PageScreen:
@@ -656,10 +674,16 @@ static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int
         } else chooseNetwork(x, y);
     }
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageTime) clickZone(x, y);
-    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && isOnSlider(VOLUME_TOP, x, y)) isSettingVolume = 1;
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageWindows && isOnSlider(OPACITY_TOP, x, y)) isSettingOpacity = 1;
+    if (isSettingOpacity && kind != WindowPointerLeft) { // the dock follows at once, in steps
+        int opacity = (sliderValue(x) + OPACITY_STEP / 2) / OPACITY_STEP * OPACITY_STEP;
+        if (kind == WindowButtonUp && button == 0) isSettingOpacity = 0;
+        if (opacity != systemSettings.dockOpacity) { systemSettings.dockOpacity = opacity; changeNumber("dockOpacity", opacity); }
+        redrawWindow(shown);
+    }
     if (!isSettingVolume || kind == WindowPointerLeft) return;
-    int volume = ((x - CHOICES_LEFT) * 100 + VOLUME_WIDTH / 2) / VOLUME_WIDTH;
-    shownVolume = x < CHOICES_LEFT ? 0 : volume > 100 ? 100 : volume;
+    shownVolume = sliderValue(x);
     redrawWindow(shown);
     if (kind != WindowButtonUp || button != 0) return;
     isSettingVolume = 0;
@@ -679,6 +703,7 @@ static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
 
 static void chooseSnap(Window *shown, Button *button) { changeNumber("snapReach", snapReaches[button->tag]); }
 static void chooseOrder(Window *shown, Button *button) { changeNumber("dockOrder", button->tag); }
+static void chooseEdge(Window *shown, Button *button) { changeNumber("dockEdge", button->tag); }
 static void chooseNameSize(Window *shown, Button *button) { changeNumber("iconTextSize", button->tag); }
 static void chooseNameWidth(Window *shown, Button *button) { changeNumber("iconNameWidth", button->tag); }
 static void switchLargeText(Window *shown, Button *button) { changeNumber("hasLargeText", !button->isOn); }
@@ -767,7 +792,7 @@ static Button *addControl(int page, enum ButtonKind kind, int x, int y, int widt
 }
 
 int main(void) {
-    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "Use", "Name", "You" }, *const nameLabels[] = { "Tiny", "Small", "Medium", "Large" }, *const widthLabels[] = { "Narrow", "Wide", "Widest" };
+    static const char *const snapLabels[] = { "Never", "Near", "Far" }, *const orderLabels[] = { "Use", "Name", "You" }, *const edgeLabels[] = { "Bottom", "Left", "Right", "Top" }, *const nameLabels[] = { "Tiny", "Small", "Medium", "Large" }, *const widthLabels[] = { "Narrow", "Wide", "Widest" };
     char names[APP_LIMIT][32];
     startApplication("Settings");
     DIR *directory = opendir("/Apps");
@@ -805,6 +830,7 @@ int main(void) {
     for (int index = 0; index < 3; index++) widthButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 372, 92, widthLabels[index], index, chooseNameWidth);
     for (int index = 0; index < 3; index++) snapButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 60, 98, snapLabels[index], index, chooseSnap);
     for (int index = 0; index < 3; index++) orderButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * CHOICE_SPACING, 140, 98, orderLabels[index], index, chooseOrder);
+    for (int index = 0; index < 4; index++) edgeButtons[index] = addControl(PageWindows, ButtonChoice, CHOICES_LEFT + index * 98, EDGE_TOP, 92, edgeLabels[index], index, chooseEdge);
     movement = addControl(PageWindows, ButtonSwitch, MARGIN, 222, 300, "Things glide into place", 0, switchMovement);
     for (int index = 0; index < BEEP_COUNT; index++) beepButtons[index] = addControl(PageSound, ButtonChoice, MARGIN + index % 3 * columnSpacing, BEEP_TOP + index / 3 * 36, columnWidth, beepName(index), index, chooseBeep);
     for (int index = 0; index < SOUND_KIND_COUNT; index++) soundSwitches[index] = addControl(PageSound, ButtonSwitch, MARGIN, SOUNDS_TOP + index * 33, 400, soundKinds[index].label, index, switchSound);

@@ -9,6 +9,7 @@
 #include "QuickJS/quickjs.h"
 #include "Script.h"
 #include "Sound.h"
+#include "Compiled.h"
 #include "PageScript.h"
 #ifdef HAS_PAGE_CODE
 #include "PageCode.h"
@@ -191,14 +192,24 @@ static void nameModule(JSContext *context, JSValueConst module, const char *addr
     JS_FreeValue(context, meta);
 }
 
+static uint64_t bytecodeMaker(void);
+static int readsModules(void);
+
+// As JS_Eval with JS_EVAL_FLAG_COMPILE_ONLY; a file's script may be there from the last visit.
+static JSValue compiled(Scripts *scripts, JSContext *context, const char *text, size_t length, const char *name, int isModule, int isFile) {
+    ScriptHost host = scripts->host;
+    if (!isFile || (isModule && !readsModules())) host.keptKey = NULL;
+    return compiledScript(context, &host, host.keptKey ? bytecodeMaker() : 0, text, length, name, isModule);
+}
+
 static void runText(Scripts *scripts, Entry *entry, const char *text, size_t length) {
     Node *before = scripts->running;
     JSContext *context = scripts->context;
     if (scripts->isStopped) return;
     enter(scripts);
     scripts->running = entry->isModule ? NULL : entry->node;
-    JSValue result = JS_Eval(context, text, length, entry->name, entry->isModule ? JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY : JS_EVAL_TYPE_GLOBAL);
-    if (entry->isModule && !JS_IsException(result)) { nameModule(context, result, entry->name); result = JS_EvalFunction(context, result); }
+    JSValue result = compiled(scripts, context, text, length, entry->name, entry->isModule, entry->file != NULL);
+    if (!JS_IsException(result)) { if (entry->isModule) nameModule(context, result, entry->name); result = JS_EvalFunction(context, result); }
     if (JS_IsException(result)) complain(scripts);
     JS_FreeValue(context, result);
     scripts->running = before;
@@ -1251,7 +1262,8 @@ static JSValue runIn(JSContext *context, JSValueConst this, int count, JSValueCo
     size_t length;
     const char *text = count > 1 ? JS_ToCStringLen(context, &length, values[1]) : NULL, *name = count > 2 ? JS_ToCString(context, values[2]) : NULL;
     int isModule = count > 3 && JS_ToBool(context, values[3]) > 0;
-    JSValue result = text && name ? JS_Eval(own, text, length, name, isModule ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    JSValue result = text && name ? compiled(scriptsOf(context), own, text, length, name, isModule, 1) : JS_EXCEPTION;
+    if (!JS_IsException(result)) result = JS_EvalFunction(own, result);
     JS_FreeCString(context, text);
     JS_FreeCString(context, name);
     return result;
@@ -1322,7 +1334,7 @@ static JSModuleDef *loadModule(JSContext *context, const char *name, void *opaqu
         if (file->state != FileHere) { file->state = text ? FileHere : FileFailed; file->text = text; file->length = length; } else free(text);
     }
     if (!file || file->state != FileHere) { JS_ThrowTypeError(context, "The module '%s' did not come", name); return NULL; }
-    JSValue module = JS_Eval(context, file->text, file->length, file->address, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue module = compiled(scripts, context, file->text, file->length, file->address, 1, 1);
     if (JS_IsException(module)) return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(module);
     nameModule(context, module, file->address);
@@ -1356,6 +1368,26 @@ int hasScripts(Document *document) {
     }
     return 0;
 }
+
+// Another number for each QuickJS that makes other bytecode: its version, and what it makes of Page.js, which is much of the language.
+static uint64_t bytecodeMaker(void) {
+    static uint64_t maker;
+    if (maker) return maker;
+    maker = 0xCBF29CE484222325u ^ sizeof(void *);
+    for (const char *at = JS_GetVersion(); *at; at++) maker = (maker ^ (uint8_t)*at) * 0x100000001B3u;
+#ifdef HAS_PAGE_CODE
+    for (size_t index = 0; index < sizeof pageCode; index++) maker = (maker ^ pageCode[index]) * 0x100000001B3u;
+#endif
+    return maker |= 1;
+}
+
+// QuickJS itself, when a module it reads cannot get another, frees it while others may still point to it. Tools/addjit.py mends that in its copy, and says so.
+#ifdef HAS_PAGE_CODE
+extern const int quickjsReadsModules __attribute__((weak));
+static int readsModules(void) { return &quickjsReadsModules != NULL; }
+#else
+static int readsModules(void) { return 0; }
+#endif
 
 // What Page.js is for QuickJS. Reading its text takes ten times as long as reading what QuickJS has
 // made of it: that is in this program (Tools/buildpagecode.c), or is kept for the next page. It

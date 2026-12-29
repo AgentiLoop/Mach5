@@ -728,6 +728,7 @@ static char *kindOfPage(const Load *load, char kind[128]) {
 static void takeHeadOf(Load *load) {
     if (load->cookies.length) takeCookies(load->cookies.bytes);
     freeBuffer(&load->cookies);
+    load->answer.cookieBytes = 0;       // or the page's next bytes would be taken for them
     if (load->answer.address[0]) strcpy(arrivingAddress, load->answer.address);
     if (!load->answer.isPost) { freeBuffer(&arrivingForm.body); memset(&arrivingForm, 0, sizeof arrivingForm); }
 }
@@ -1929,6 +1930,32 @@ static void sendFor(Node *form, Node *button) {
     wanted.what = WantSend;
 }
 static void clickFor(Node *node) { int before = isInScript; isInScript = 1; clickNode(node, 0, 0, 1, 0); isInScript = before; }
+// A secret of this user, made at first use, by which compiled scripts are known to be this program's own. It is not on the shelf:
+// what is kept there comes from pages, too. NULL: this computer has none.
+static const uint8_t *keyForScripts(void) {
+    static uint8_t key[KEPT_KEY_BYTES];
+    static int isKnown;
+    char path[X51_LONGEST_PATH];
+    const char *home = getenv("HOME");
+    snprintf(path, sizeof path, "%.900s/.desktop/ScriptKey", home ? home : "/Home");
+    for (int turn = 0; turn < 3 && !isKnown; turn++) {
+        int file = open(path, O_RDONLY | O_CLOEXEC);
+        if (file >= 0) {
+            isKnown = read(file, key, sizeof key) == sizeof key;
+            close(file);
+            if (!isKnown && turn) unlink(path);     // not one that another window is just writing
+            continue;
+        }
+        if (x51Random(key, sizeof key) < 0) break;
+        file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (file < 0) continue;
+        isKnown = write(file, key, sizeof key) == sizeof key;
+        close(file);
+        if (!isKnown) { unlink(path); break; }
+    }
+    return isKnown ? key : NULL;
+}
+
 static int randomFor(void *bytes, size_t count) { return x51Random(bytes, count) < 0 ? -1 : 0; }
 
 // What is to be heard next. /dev/sound takes only a little ahead, and scripts may be busy for longer than that lasts: so
@@ -2009,7 +2036,7 @@ static void beginScripts(void) {
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
-        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .isSlow = together < TOGETHER, .files = early
+        .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
     if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
@@ -2055,6 +2082,7 @@ static int arePicturesDone(void) {
 #define FRAME_PATIENCE 100              // milliseconds
 #define SHORT_LAYOUT 5                  // likewise
 #define FIRST_PATIENCE 150
+#define KEEP_PATIENCE 3000
 static int serveScripts(void) {
     if (!scripts) return -1;
     if (isUnseen && browser >= 0) { // they may be here already, and take long: first the page is seen as it came
@@ -2080,6 +2108,7 @@ static int serveScripts(void) {
             pause = 0;
         } else if (pause < 0 || (uint32_t)pause > left) pause = (int)left;
     }
+    if (isComplete || now - shownTime > KEEP_PATIENCE) keepCompiled(0);     // before that the page needs the time; some are never complete
     // What they changed is drawn soon, but a page that takes long to lay out is not drawn all the time.
     if (!changeTime && (document->wantsLayout || document->wantsStyles || document->hasMovedSheets || document->hasMovedControls)) changeTime = (now + (lastLayout * 2 > 1000 ? 1000 : lastLayout * 2)) | 1;
     if (changeTime) {
@@ -2235,6 +2264,7 @@ static int printPage(const char *address, int columns) {
         fwrite(item->text, 1, (size_t)item->length, stdout);
     }
     putchar('\n');
+    keepCompiled(1);
     writeStore();
     return 0;
 }

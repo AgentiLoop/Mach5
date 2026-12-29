@@ -24,6 +24,8 @@ void loadSystemSettings(void) {
     systemSettings.dockOrder = settingNumber("dockOrder", settingNumber("dockIsByName", DockByUse, DockByUse, DockByName), DockByUse, DockByYou); // the older name knew two
     systemSettings.dockIconSize = settingNumber("dockIconSize", DOCK_USUAL_ICON, DOCK_SMALLEST_ICON, DOCK_LARGEST_ICON);
     systemSettings.dockHides = settingNumber("dockHides", 0, 0, 1);
+    systemSettings.dockEdge = settingNumber("dockEdge", DockAtBottom, DockAtBottom, DockAtTop);
+    systemSettings.dockOpacity = settingNumber("dockOpacity", 100, 0, 100);
     systemSettings.remembersDesktop = settingNumber("remembersDesktop", 1, 0, 1);
     systemSettings.volume = settingNumber("volume", 100, 0, 100);
     systemSettings.beep = settingNumber("beep", 0, 0, BEEP_COUNT - 1);

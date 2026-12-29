@@ -45,6 +45,9 @@
 #define CAUSE_FLOW              0x20u
 #define CAUSE_FRAME             0x40u
 #define CAUSE_MESSAGE           0x80u
+#define MESSAGE_HALTED          0x10u       // the chip's own program has ended
+#define ANSWER_TAKEN            2u
+#define ANSWER_AGAIN            1u          // the last frame did not get here whole
 
 // What goes over function 2 has this in front.
 typedef struct __attribute__((packed)) { uint16_t length, notLength; uint8_t number, channel, next, dataPlace, flow, limit, version, unused; } Head;
@@ -70,6 +73,12 @@ typedef struct { uint8_t address[6]; uint16_t channel; int strength; } Station; 
 static Station best, tried;             // tried: the one that is joined now, or that refused
 static enum { StationIsChosen, StationIsWanted, StationsAreHeard } choice;
 static const char radioChannel;             // the process sleeps on this
+// Whether the chip is still there: it can stop without a word, and then everything looks as if it were joined.
+#define QUIET_SECONDS 10u               // after so long without a packet it is asked something
+#define UNANSWERED_SECONDS 25u          // so long frames may go out while none come, before the network is joined anew
+static const char *trouble;             // why it has to be started again; NULL: it does not
+static uint64_t lastPacket, firstUnanswered, noRoomSince;
+static uint32_t failedReads;
 static uint8_t ownAddress[6];
 
 static uint32_t common, processorControl, processorMemory, busPart, airControl, programBytes, window;
@@ -368,20 +377,25 @@ static void takeFrame(const uint8_t *frame, uint32_t length) {
     uint32_t place = (received->first + received->count++) % QUEUE_LENGTH;
     received->frames[place].length = length;
     memcpy(received->frames[place].bytes, frame, length);
+    firstUnanswered = 0;
     if (isListening) { isListening = 0; framesHaveArrived(); }
 }
 
 // One packet. 0: there was none.
 static int takePacket(void) {
     Head *head = (Head *)packet;
-    if (moveRadioBytes(RadioFrames, 0, 0, 0, packet, sizeof *head) < 0 || !head->length) return 0;
+    int isRead = moveRadioBytes(RadioFrames, 0, 0, 0, packet, sizeof *head) >= 0;
+    if (isRead && !head->length) return 0;
     uint32_t length = head->length;
-    if ((head->length ^ head->notLength) != 0xFFFF || length < sizeof *head || length > PACKET_BYTES
+    if (!isRead || (head->length ^ head->notLength) != 0xFFFF || length < sizeof *head || length > PACKET_BYTES
         || (length > sizeof *head && moveRadioBytes(RadioFrames, 0, 0, 0, packet + sizeof *head, (length - sizeof *head + 3) & ~3u) < 0)) {
         writeRadioByte(RadioInside, INSIDE_FRAMES, FRAMES_STOP_READING);
         for (uint32_t tries = 0; tries < 1000 && (readRadioByte(RadioInside, INSIDE_READ_LEFT) > 0 || readRadioByte(RadioInside, INSIDE_READ_LEFT + 1) > 0); tries++) {}
+        writeInside(busPart + BUS_ANSWER, ANSWER_AGAIN);
+        if (++failedReads == 1 || failedReads % 100 == 0) kernelPrint("Wi-Fi: a packet did not get here whole, %u by now\n", (unsigned)failedReads);
         return 1;
     }
+    lastPacket = readTimeBase();
     sendLimit = head->limit;
     sendFlow = head->flow;
     uint32_t place = head->dataPlace, channel = head->channel & 15;
@@ -405,8 +419,8 @@ static int takePackets(void) {
     writeInside(busPart + BUS_CAUSES, causes);
     if (causes & CAUSE_MESSAGE) {
         uint32_t message = readInside(busPart + BUS_MESSAGE);
-        writeInside(busPart + BUS_ANSWER, 2);
-        (void)message;
+        writeInside(busPart + BUS_ANSWER, ANSWER_TAKEN);
+        if (message & MESSAGE_HALTED) trouble = "its program has stopped";
     }
     while (count < 64 && takePacket()) count++;
     return count;
@@ -565,6 +579,7 @@ static void sendFrames(void) {
         toSend->first = (toSend->first + 1) % QUEUE_LENGTH;
         toSend->count--;
         if (sendPacket(message, FRAME_PLACE + length, ChannelFrames, sizeof(Head)) < 0) return;
+        if (!firstUnanswered) firstUnanswered = readTimeBase();
     }
 }
 
@@ -592,14 +607,51 @@ static void changeNetwork(void) {
     notifyStream(&radio);
 }
 
-static void runRadio(void) {
-    readCableAddress(ownAddress);
-    ownAddress[5]++;                // the next is the Wi-Fi's on a Pi
+static int startChip(void) {
+    sendNumber = sendLimit = sendFlow = 0;
     int status = startRadioBus();
     if (status == 0) status = prepareChip();
     if (status == 0) status = loadProgram();
     if (status == 0) status = startProgram();
     if (status == 0) status = setUp();
+    lastPacket = readTimeBase();
+    firstUnanswered = noRoomSince = 0;
+    return status;
+}
+
+// Finds out whether the chip still does its work.
+static void lookAfterChip(uint64_t now) {
+    uint32_t word;
+    if (!toSend->count || isReadyToSend()) noRoomSince = 0; else if (!noRoomSince) noRoomSince = now;
+    if (noRoomSince && now - noRoomSince > (uint64_t)QUIET_SECONDS * timeBaseHertz) trouble = "it takes no frames";
+    if (!trouble && now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz) {
+        for (int attempt = 0; attempt < 2 && now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz; attempt++) if (runCommand(CommandGet, 0, "chanspec", NULL, 0, &word, 4) == -X51ErrorTimedOut) now = readTimeBase();
+        if (now - lastPacket > (uint64_t)QUIET_SECONDS * timeBaseHertz) trouble = "it does not answer";
+    }
+    if (trouble || radio.state != X51RadioJoined || !firstUnanswered || now < firstUnanswered || now - firstUnanswered < (uint64_t)UNANSWERED_SECONDS * timeBaseHertz) return;
+    kernelPrint("Wi-Fi: nothing comes from %s any more\n", radio.name);
+    setNumber(CommandLeave, 0);
+    hasLink = hasKeys = 0;
+    firstUnanswered = 0;
+    showLink();
+}
+
+static void startChipAgain(void) {
+    kernelPrint("Wi-Fi: the chip is started again: %s\n", trouble);
+    trouble = NULL;
+    hasLink = hasKeys = isScanning = 0;
+    joinEnd = 0;
+    toSend->count = 0;
+    choice = StationIsChosen;
+    showLink();
+    if (startChip() < 0) { trouble = "it did not start"; sleepMilliseconds(10000); return; }
+    if (wanted.name[0]) nextJoin = readTimeBase();
+}
+
+static void runRadio(void) {
+    readCableAddress(ownAddress);
+    ownAddress[5]++;                // the next is the Wi-Fi's on a Pi
+    int status = startChip();
     if (status < 0) giveUpRadio(status);
     radio.state = X51RadioIdle;
     notifyStream(&radio);
@@ -608,6 +660,8 @@ static void runRadio(void) {
         uint64_t now = readTimeBase();
         if (toSend->count) { sendFrames(); quiet = 0; }
         if (count) quiet = 0; else quiet++;
+        lookAfterChip(now);
+        if (trouble) { startChipAgain(); continue; }
         if (wantsChange) changeNetwork();
         if (wantsLink) { readLink(); wantsLink = 0; notifyStream(&radio); }
         if (wantsScan) { startScan(); wantsScan = 0; if (!isScanning) notifyStream(&radio); }

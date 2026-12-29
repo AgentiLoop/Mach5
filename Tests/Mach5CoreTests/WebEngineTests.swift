@@ -1890,6 +1890,7 @@ final class WebEngineTests: DesktopTestCase {
             func file(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }
             switch path {
             case "/plain": pieces("", [Data(start.utf8), Data(rest.utf8)])
+            case "/cookie": pieces("Set-Cookie: seen=1; Path=/\r\n", [Data(start.utf8), Data(rest.utf8)])     // whose length is not missing from the page
             case "/gzip": pieces("Content-Encoding: gzip\r\n", gzip)
             case "/brotli": pieces("Content-Encoding: br\r\n", brotli)
             case "/cut": pieces("Content-Encoding: gzip\r\n", [gzip[0]])
@@ -1898,7 +1899,7 @@ final class WebEngineTests: DesktopTestCase {
             default: send(WebServer.head("404 Not Found", "Content-Length: 0"))
             }
         }
-        for path in ["/plain", "/gzip", "/brotli", "/cut"] {
+        for path in ["/plain", "/cookie", "/gzip", "/brotli", "/cut"] {
             let computer = try browsingComputer()
             lock.withLock { asked = [] }
             try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)\(path) &\n")
@@ -1948,6 +1949,46 @@ final class WebEngineTests: DesktopTestCase {
         try press(0x37, command: true, computer)
         _ = try waitForWindow("Stopped 1", computer)
         XCTAssertEqual(color(window, x: 200, y: 100, computer), [0xFF, 0x80, 0])
+    }
+
+    /// What was made of large scripts is there at the next visit, and does the same: functions still say their text, errors their
+    /// line. A damaged file, or another user's, is not believed, and modules in a circle fail as they did when one is gone.
+    func testCompiledScriptsAreKept() throws {
+        let much = (0..<200).map { "function part\($0)(a) { return a + \($0); }\n" }.joined()
+        var isGone = false, extra = ""
+        let lock = NSLock()
+        let server = try WebServer { [self] path, _, send in
+            let (gone, more) = lock.withLock { (isGone, extra) }
+            switch path {
+            case "/plain.js": send(page(much + "class Box { #inside = 3; get inside() { return this.#inside; } }\nfunction told(a, b) { /* kept */ return `${a}-${b}`; }\nlet line = 0; try { null.x; } catch (error) { line = error.stack.match(/plain.js:(\\d+)/)[1]; }\nwindow.plain = [told.toString().length, told(1, 2), new Box().inside, line, part199(1), /k(.)pt/.exec(told)[1]\(more)].join(' ');", "text/javascript"))
+            case "/main.js": send(page(much + "import { two } from './two.js'; export const one = 'one'; window.main = two();", "text/javascript"))
+            case "/two.js": if gone { send(WebServer.head("404 Not Found", "Content-Length: 0")) } else { send(page(much + "import { one } from './main.js'; import { three } from './three.js'; export const two = () => typeof one + three;", "text/javascript")) }
+            case "/three.js": send(page(much + "import * as all from './main.js'; export const three = 'three' + typeof all;", "text/javascript"))
+            default: send(page("<p id=x>x<script src=plain.js></script><script type=module src=main.js></script><script>onload = () => { document.getElementById('x').textContent = 'GOT ' + window.plain + ' ' + window.main; }</script>"))
+            }
+        }
+        let computer = try browsingComputer(), visit = "webpage -t http://10.0.51.1:\(server.port)/"
+        _ = try output(of: "mkdir -p /Home/.desktop", computer)
+        func kept() throws -> [String] { try output(of: "cd /Home/.desktop/Shelf; for f in .[0-9a-f]*; do grep X51c $f > /dev/null && echo kept $f; done; cd /", computer).split(separator: "\n").map(String.init).filter { $0.hasPrefix("kept ") } }
+        let right = "GOT 54 1-2 3 203 200 e stringthreeobject"
+        let first = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(first.contains(right), first)
+        let files = try kept(), modules = computer.processorKind == .arm64 ? 3 : 0
+        XCTAssertEqual(files.count, 1 + modules)
+        let second = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(second.contains(right), second)
+        XCTAssertEqual(try kept(), files)
+        // Another script at the same address is another.
+        lock.withLock { extra = ", 'other'" }
+        XCTAssertTrue(try outputInTime(of: visit, computer, seconds: 40).contains("200 e other stringthreeobject"))
+        XCTAssertEqual(try kept().count, files.count + 1)
+        // Damaged ones are made anew.
+        _ = try output(of: "cd /Home/.desktop/Shelf; for f in .[0-9a-f]*; do grep X51c $f > /dev/null && echo x >> $f; done; cd /", computer)
+        XCTAssertTrue(try outputInTime(of: visit, computer, seconds: 40).contains("200 e other stringthreeobject"))
+        // One of the modules is gone, while the others that want each other are kept.
+        lock.withLock { isGone = true }
+        let last = try outputInTime(of: visit, computer, seconds: 40)
+        XCTAssertTrue(last.contains("200 e other undefined") && last.contains("two.js' did not come"), last)
     }
 
     /// What a server allows to be kept is not asked for again; what is old is, but only whether it is another now; the rest always is.

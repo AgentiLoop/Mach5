@@ -873,13 +873,16 @@ typedef struct {
     const char *referrer;                               // the page that led here, or NULL
     void (*playSound)(const void *samples, size_t byteCount);      // goes on where the last ones end; as /dev/sound wants them. NULL: there is none
     void (*keep)(uint64_t name, const void *bytes, size_t length);  // on this computer, for the next time,
-    char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is
+    char *(*recall)(uint64_t name, size_t *length);     // and what was, to be freed, or NULL. Without these nothing is. `keep` is also called from another thread
+    const uint8_t *keptKey;                             // KEPT_KEY_BYTES that only this user has, for compiled scripts (Compiled.c); NULL: none are kept
     ScriptFile *files;                                  // that were asked for while the page was coming, in the document's memory
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
 typedef struct { double x, y; int button, clicks, modifiers; const char *key, *code, *text; double down; Node *other; } ScriptEvent;
 
+#define KEPT_KEY_BYTES 16
+void keepCompiled(int isWaitedFor);                     // writes, on a thread, what was compiled since the last time
 typedef struct Scripts Scripts;
 int hasScripts(Document *document);                     // whether there is anything to run
 int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity);      // whether this <script> or <link> will want a file, and which

@@ -69,6 +69,8 @@ typedef struct DeskWindow {
     char *argument;                 // brings it back the next time; NULL: it does not come back
     Rectangle seen;                 // of a bare window: all its pixels that are not clear, from its corner
     int knowsSeen;
+    int edge, depth;                // of the screen, where a panel stands, and how far it reaches from there
+    Rectangle kept;                 // the part of a panel that is solid for the pointer, however clear
 } DeskWindow;
 
 typedef struct { DeskWindow *first, *second; } Link;
@@ -601,13 +603,21 @@ static void shiftGroup(DeskWindow *window, int moveX, int moveY) {
 }
 
 // A program may take a little less than all, such as a Terminal for whole lines. The desktop has no title to keep clear.
+// Where windows begin: under a dock at the top, which would hide their titles.
+static int windowsTop(void) {
+    for (int index = 0; index < windowCount; index++) if (isPanel(windows[index]) && windows[index]->edge == DockAtTop && !systemSettings.dockHides) return windows[index]->depth;
+    return 0;
+}
+static int topFor(const DeskWindow *window) { return layerOf(window) == 0 ? windowsTop() : 0; }
+
 static int fillsScreen(const DeskWindow *window) {
-    return layerOf(window) == 0 && !window->x && !window->y && window->width <= glass.width && window->width > glass.width - 40 && fullHeight(window) <= glass.height && fullHeight(window) > glass.height - 60;
+    int height = fullHeight(window) + windowsTop();
+    return layerOf(window) == 0 && !window->x && window->y == windowsTop() && window->width <= glass.width && window->width > glass.width - 40 && height <= glass.height && height > glass.height - 60;
 }
 
 #define MENU_CLEARANCE 84           // below the title of a window that fills the screen, and what most have under it
 
-static int mainMenuTop(void) { return focused && fillsScreen(focused) && mainMenuY < MENU_CLEARANCE ? MENU_CLEARANCE : mainMenuY; }
+static int mainMenuTop(void) { return focused && fillsScreen(focused) && mainMenuY < windowsTop() + MENU_CLEARANCE ? windowsTop() + MENU_CLEARANCE : mainMenuY; }
 
 static void putMainMenuInPlace(DeskWindow *menu) {
     int top = mainMenuTop();
@@ -661,6 +671,14 @@ static DeskWindow *frontWindow(void) {
 static void focusInFront(DeskWindow *window) {
     DeskWindow *front = frontWindow();
     focusOn(front && isWhole(front) ? front : window);
+}
+
+// Its program draws it for that edge.
+static void placePanel(DeskWindow *window) {
+    damageWindow(window);
+    window->x = window->edge == DockAtRight ? glass.width - window->width : 0;
+    window->y = window->edge == DockAtBottom ? glass.height - window->height : 0;
+    damageWindow(window);
 }
 
 static void beginLeaving(DeskWindow *window) {
@@ -1012,7 +1030,7 @@ static int isNear(int distance) { return abs(distance) <= systemSettings.snapRea
 // directions at once.
 static void considerSnaps(Rectangle frame, int edgesAcross, int edgesDown, Pull *horizontal, Pull *vertical) {
     considerEdges(horizontal, frame.x, frame.width, 0, glass.width, 0, 1, edgesAcross);
-    considerEdges(vertical, frame.y, frame.height, 0, glass.height, 0, 1, edgesDown);
+    considerEdges(vertical, frame.y, frame.height, topFor(actedOn), glass.height - topFor(actedOn), 0, 1, edgesDown);
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *other = windows[index];
         // A window does not mind where the menus are, which come and go, or the dock.
@@ -1074,14 +1092,14 @@ static void continueDrag(void) {
         tearOff(actedOn);
     }
     // A title always stays within reach.
-    int x = limited(pointerX - grabX, 60 - actedOn->width, glass.width - 60), y = limited(pointerY - grabY, 0, glass.height - TITLE_HEIGHT);
+    int x = limited(pointerX - grabX, 60 - actedOn->width, glass.width - 60), y = limited(pointerY - grabY, topFor(actedOn), glass.height - TITLE_HEIGHT);
     Pull horizontal = { systemSettings.snapReach + 1 }, vertical = { systemSettings.snapReach + 1 };
     for (int index = 0; index < windowCount; index++) {
         const DeskWindow *window = windows[index];
         if (window->isMarked) considerSnaps((Rectangle){ x + window->dragX, y + window->dragY, window->width, window->height }, EdgeStart | EdgeEnd, EdgeStart | EdgeEnd, &horizontal, &vertical);
     }
     int newSnapX = distanceOf(horizontal), newSnapY = distanceOf(vertical);
-    if (y + newSnapY < 0) newSnapY = -y;
+    if (y + newSnapY < topFor(actedOn)) newSnapY = topFor(actedOn) - y;
     // Going into a snap and out of one is a short glide rather than a jump.
     int changeX = snapX - newSnapX, changeY = snapY - newSnapY;
     int jumpsX = (snapX == 0) != (newSnapX == 0), jumpsY = (snapY == 0) != (newSnapY == 0);
@@ -1158,7 +1176,7 @@ static void detachWindow(DeskWindow *window) {
     playSound(SoundUnlink);
     if (!pushX && !pushY) pushX = pushY = 1;    // hemmed in on opposite sides
     int newX = limited(window->x + (pushX > 0) * 24 - (pushX < 0) * 24, 60 - window->width, glass.width - 60);
-    int newY = limited(window->y + (pushY > 0) * 24 - (pushY < 0) * 24, 0, glass.height - TITLE_HEIGHT);
+    int newY = limited(window->y + (pushY > 0) * 24 - (pushY < 0) * 24, topFor(window), glass.height - TITLE_HEIGHT);
     damageWindow(window);
     if (systemSettings.hasMovement) {
         window->lagX += window->x - newX;
@@ -1201,7 +1219,7 @@ static void reachAim(DeskWindow *window) {
 
 // Makes the window as large as the screen, or puts it back to where it was before that.
 static void toggleFill(DeskWindow *window) {
-    Rectangle aim = { 0, 0, glass.width, glass.height };
+    Rectangle aim = { 0, windowsTop(), glass.width, glass.height - windowsTop() };
     if (window->isShaded) toggleShade(window);
     if (fillsScreen(window)) {
         aim = window->unfilled;
@@ -1267,11 +1285,13 @@ static int completesDoubleClick(const DeskWindow *window) {
 static int isInside(const DeskWindow *window, int x, int y) { return x >= window->x && x < window->x + window->width && y >= window->y && y < window->y + window->height; }
 
 static int isSolidAt(const DeskWindow *window, int x, int y) {
-    int scale = window->contents.scale, fromBottom = window->y + window->height - y;
+    int scale = window->contents.scale, right = window->x + window->width - x, down = window->y + window->height - y;
     if (!isPanel(window)) return 1;
+    int fromEdge = window->edge == DockAtBottom ? down : window->edge == DockAtRight ? right : window->edge == DockAtTop ? window->height + 1 - down : window->width + 1 - right;
     uint32_t alpha = bigEndian(((const uint32_t *)window->contents.memory)[((y - window->y) * scale * window->width + x - window->x) * scale]) >> 24;
     // A dock that hides comes back from the screen's edge, and stays while the pointer is just under it.
-    if (systemSettings.dockHides && fromBottom <= 10) return alpha || fromBottom <= 2;
+    if (systemSettings.dockHides && fromEdge <= 10) return alpha || fromEdge <= 2;
+    if (!isEmpty(intersection(window->kept, (Rectangle){ x - window->x, y - window->y, 1, 1 }))) return 1;
     return alpha >= WINDOW_SOLID;
 }
 
@@ -1519,6 +1539,7 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     }
     window->x = last ? last->x : message->x;
     window->y = last ? last->y : message->y;
+    window->edge = systemSettings.dockEdge;
     if (isWhole(window)) window->x = window->y = 0;
     else if (window->x == WINDOW_ANYWHERE || window->y == WINDOW_ANYWHERE) {
         window->x = 140 + cascade % 8 * 36;
@@ -1527,10 +1548,10 @@ static int openWindowFor(Client *client, const struct WindowMessage *message) {
     }
     if (isMenu(window)) placeMenu(window, hangsFrom, message->y);
     window->x = limited(window->x, 60 - window->width, glass.width - 60);
-    window->y = limited(window->y, 0, glass.height - TITLE_HEIGHT);
+    window->y = limited(window->y, topFor(window), glass.height - TITLE_HEIGHT);
     if (layerOf(window) == 0 && !last) { // whole if there is room
         if (window->x + window->width > glass.width) window->x = limited(glass.width - window->width, 0, window->x);
-        if (window->y + window->height > glass.height) window->y = limited(glass.height - window->height, 0, window->y);
+        if (window->y + window->height > glass.height) window->y = limited(glass.height - window->height, topFor(window), window->y);
     }
     int position = windowCount++;
     for (; position > 0 && layerOf(windows[position - 1]) > layerOf(window); position--) windows[position] = windows[position - 1];
@@ -1577,6 +1598,27 @@ static int takeArgument(Client *client, DeskWindow *window, const struct WindowM
 }
 
 // 0, or an error: the program does not keep to the protocol.
+// The dock is elsewhere or of another size: windows that filled the screen do so again, and no title stays under it.
+static void clearDock(int topBefore, const uint8_t *hadFilled) {
+    int top = windowsTop();
+    if (top == topBefore) return;
+    for (int index = 0; index < windowCount; index++) {
+        DeskWindow *window = windows[index];
+        if (layerOf(window) != 0 || window->phase == PhaseClosing) continue;
+        if (hadFilled[index]) {
+            Rectangle before = window->unfilled;
+            toggleFill(window);
+            window->unfilled = before;
+        } else if (window->y < top) shiftGroup(window, 0, top - window->y);
+    }
+    for (int index = 0; index < windowCount; index++) if (isMainMenu(windows[index]) && windows[index]->phase != PhaseClosing) putMainMenuInPlace(windows[index]);
+    if (actedOn) markGroup(actedOn);
+}
+static int noteFilled(uint8_t *filled) {
+    for (int index = 0; index < windowCount; index++) filled[index] = (uint8_t)fillsScreen(windows[index]);
+    return windowsTop();
+}
+
 static int handleRequest(Client *client, struct WindowMessage *message) {
     message->text[WINDOW_LONGEST_TITLE] = 0;
     DeskWindow *window = findWindow(client, message->window);
@@ -1584,8 +1626,10 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
     if (message->kind == WindowList) { listWindows(client, message->value == 1); return 0; }
     if (message->kind == WindowIntroduce) { memcpy(client->name, message->text, sizeof client->name); tellAbout(client->name); return 0; }
     if (message->kind == WindowSettingsChanged) {
-        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep;
+        uint8_t filled[WINDOW_LIMIT];
+        int backdropBefore = systemSettings.backdrop, beepBefore = systemSettings.beep, topBefore = noteFilled(filled);
         loadSystemSettings();
+        clearDock(topBefore, filled);
         if (systemSettings.backdrop != backdropBefore) prepareBackdrop();
         if (systemSettings.beep != beepBefore) loadBeep();
         tellEveryone(message);
@@ -1621,6 +1665,7 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
         // The program has given it up already for one of another scale, which comes next.
         if (status == -X51ErrorNotFound) return 0;
         window->awaitsSize = 0;
+        if (status == 0 && isPanel(window)) placePanel(window);
         if (status == 0 && window->isHidden && !window->isMinimized && !window->isAway && !isMenu(window)) { // as large as it was the last time
             window->isHidden = 0;
             beginOpening(window);
@@ -1634,6 +1679,17 @@ static int handleRequest(Client *client, struct WindowMessage *message) {
             clearTitles();
         }
         if (!window->awaitsSize && !(action == ActionResize && actedOn == window)) window->keepsRight = 0;
+        break;
+    case WindowSettlePanel:
+        if (!isPanel(window) || message->value > DockAtTop) return -X51ErrorInvalid;
+        {
+            uint8_t filled[WINDOW_LIMIT];
+            int topBefore = noteFilled(filled);
+            window->kept = (Rectangle){ message->x, message->y, message->width, message->height };
+            window->depth = limited((int)message->detail, 0, glass.height / 2);
+            if (window->edge != (int)message->value) { window->edge = (int)message->value; placePanel(window); }
+            clearDock(topBefore, filled);
+        }
         break;
     case WindowChanged:
         status = takeChange(window, message);
@@ -2160,7 +2216,7 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
             window->wantedHeight = glass.height;
             askForSize(window);
         }
-        if (isPanel(window)) window->y += glass.height - heightBefore;  // it hangs on the bottom edge
+        if (isPanel(window)) placePanel(window);
         if (isArranged[index] || isBare(window) || window->phase == PhaseClosing) continue;
         Rectangle bounds = { 0, 0, 0, 0 };
         markGroup(window);
@@ -2171,7 +2227,7 @@ static void arrangeWindows(int widthBefore, int heightBefore) {
             if (!moved->isMarked) continue;
             isArranged[other] = 1;
             moved->x = limited(moved->x, 60 - moved->width, glass.width - 60);  // a title always stays within reach
-            moved->y = limited(moved->y, 0, glass.height - TITLE_HEIGHT);
+            moved->y = limited(moved->y, topFor(moved), glass.height - TITLE_HEIGHT);
             if (!(moved->style & WindowStyleResizable) || (moved->width <= glass.width && fullHeight(moved) <= glass.height)) continue;
             moved->askedWidth = moved->width;
             moved->askedHeight = moved->contents.height;
