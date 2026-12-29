@@ -1169,6 +1169,9 @@ static void mixOverRows(void *context, int from, int until) { // drawn on black 
     }
 }
 
+static void noteCovered(Area area) {
+    for (int down = area.top / OVER_CELL; down * OVER_CELL < area.bottom && down < OVER_CELLS; down++) for (int across = area.left / OVER_CELL; across * OVER_CELL < area.right && across < OVER_CELLS; across++) over.cells[down][across] = 1;
+}
 static void noteUnsent(Area area) {
     for (int band = area.top / OVER_BAND; band * OVER_BAND < area.bottom; band++) {
         if (over.unsent[band].left >= over.unsent[band].right) { over.unsent[band].left = area.left; over.unsent[band].right = area.right; }
@@ -1221,6 +1224,7 @@ static int copyOver(const Page *page, const Node *node, int first, double scroll
         if (end > some) to[some] = from[some - 1];
     }
     noteUnsent(all);
+    noteCovered(all);
     double one = 1.0 / over.scale, side = round * one, left = all.left * one, top = all.top * one, right = all.right * one, bottom = all.bottom * one, less = 2 * one;      // forgetOverAt takes two pixels more
     if (round) for (int corner = 0; corner < 4; corner++) {
         double x = corner & 1 ? right - side : left, y = corner >> 1 ? bottom - side : top;
@@ -1260,6 +1264,7 @@ static int paintOver(const Page *page, const Node *node, int first, int veil, do
     if (over.isAll) {
         memset(over.pixels, 0, (size_t)over.width * (size_t)over.height * 4);
         noteUnsent(all);
+        memset(over.cells, 0, sizeof over.cells);
         over.isAll = 0;
         over.count = 0;
         for (int index = first; index < page->count; index++) {
@@ -1288,6 +1293,7 @@ static int paintOver(const Page *page, const Node *node, int first, int veil, do
         for (int part = 0; part < 2; part++) if (parts[part].pixels) freePart(&parts[part], area);
         if (!isThere) { bounds = bounds_; forgetOver(); return 0; }
         noteUnsent(area);
+        noteCovered(area);
     }
     over.count = 0;
     bounds = bounds_;
@@ -1346,7 +1352,7 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
     if (isWindow) {
         CardHost *host = (CardHost *)cardHost;
         int isOver = over_ < overEnd, isTogether = isOver && paintOver(page, item->node, first + 1, next, scroll, picture);
-        if (isTogether) { canvas.over = over.pixels + (size_t)area.top * (size_t)over.width + area.left; canvas.overRow = over.width; isOver = 0; }
+        if (isTogether) { canvas.over = over.pixels + (size_t)area.top * (size_t)over.width + area.left; canvas.overRow = over.width; isOver = 0; host->overCells = (const uint8_t (*)[OVER_CELLS])over.cells; }
         host->showsLater = mayBeLate && host->awaitCanvas && (host->isDirect || !isOver);      // nobody is to see it without what is over it
         int isShown = showCanvasOnCard(&canvas, &area, 1, (Area){ 0, 0, 0, 0 }, picture, picture);
         late.isLate = isShown && host->showsLater;

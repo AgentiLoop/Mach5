@@ -1245,7 +1245,9 @@ static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t 
     if (shader->fragPlace[1] >= 0) add(OpPlaceY, shader->fragPlace[1], NONE, NONE);
     if (shader->fragPlace[3] >= 0) add(OpInverse, shader->fragPlace[3], w, NONE);
     if (shader->isFront >= 0) do2(OpAdd, shader->isFront, new1(OpIsBack, NONE), SMALL(31));
-    translateSteps();
+    int isSeen = 0;                 // it has to write something
+    for (int which = 0; which < targetCount; which++) isSeen |= targets[which] != GpuNoTarget;
+    if (isSeen || shader->discarded >= 0 || shader->depth >= 0 || fades) translateSteps();
     #define RESULT(which) ((which) >= 0 ? from(which) : SMALL(0))
     if (!g.problem) {
         // All that is wanted is made ready first: nothing may come between what is written to the tile.
@@ -1261,8 +1263,6 @@ static GpuCode pixelsWith(const Shader *shader, const int *links, const uint8_t 
             needFlags(from(shader->discarded));
             add(OpSetMask, TO_NOTHING, SMALL(0), NONE)->when = (uint8_t)whenTrue();
         }
-        int isSeen = 0;             // it has to write something
-        for (int which = 0; which < targetCount; which++) isSeen |= targets[which] != GpuNoTarget;
         code.writesDepth = shader->discarded >= 0 || shader->depth >= 0 || samples != NONE || !isSeen;
         if (code.writesDepth) add(OpMove, TO_TILE_AS_SAID, deep == NONE ? REAL(0) : deep, NONE)->number = (GpuNumber){ GpuConstant, deep == NONE ? 0xFFFFFF84u : 0xFFFFFF8Cu };     // the pixel's own depth, or this
         for (int which = 0; which < targetCount; which++) {
