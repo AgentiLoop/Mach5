@@ -27,6 +27,15 @@ int x51ListProcesses(struct X51ProcessInformation *processes, uint32_t capacity)
 int x51SystemInformation(struct X51SystemInformation *information);
 void x51ReadClock(struct X51Clock *clock);
 int x51ReadUptime(struct X51Clock *clock);       // much faster, but wallSeconds is 0
+// Universal time (0 seconds: only the offset changes) and how many seconds the wall clock is ahead of it. Not where the clock is the Mac's.
+int x51SetClock(uint32_t universalSeconds, uint32_t milliseconds, int32_t offset);
+// Time zones (TimeZone.c). The program timekeeper keeps the clock to the one that was chosen.
+#define X51_LONGEST_TIME_ZONE 64
+#define X51_TIME_ZONE_FILE "/Home/.desktop/TimeZone"
+#define X51_TIME_SERVER_FILE "/Temporary/TimeServer"   // which one has set the clock, and when in universal time; none: it was not set yet
+void x51ReadTimeZone(char *name, size_t capacity);     // UTC if there is none
+int x51TimeZoneRule(const char *name, char *rule, size_t capacity);    // the one in /System/TimeZones. 0 or an error
+int x51ZoneOffset(const char *rule, uint32_t universalSeconds);        // how many seconds clocks there are ahead at that time
 int x51ForgetMemory(void *memory, size_t byteCount);   // of the heap, as malloc gives it: what is in its whole pages is lost, and the machine has them back until they are used again
 void *x51MapMemory(size_t byteCount);   // empty, besides the heap; NULL: there is no room. A program can have some dozens
 int x51UnmapMemory(void *memory);

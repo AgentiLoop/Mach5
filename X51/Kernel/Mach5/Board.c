@@ -28,6 +28,7 @@ int videoMemoryPart(uint32_t index, PhysicalAddress *start, PhysicalAddress *end
 uint32_t processorMegahertz(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_CORE_MEGAHERTZ); }
 uint32_t wallClockSeconds(void) { return readBoardRegister(KEYSTONE_BASE, KEYSTONE_WALL_CLOCK); }
 int32_t clockOffset(void) { return (int32_t)readBoardRegister(KEYSTONE_BASE, KEYSTONE_CLOCK_OFFSET); }
+int setUniversalClock(uint32_t seconds, uint32_t milliseconds, int32_t offset) { (void)seconds; (void)milliseconds; (void)offset; return -X51ErrorNotSupported; }
 int readRandomWord(uint32_t *word) { *word = readBoardRegister(KEYSTONE_BASE, KEYSTONE_RANDOM); return 1; }
 void noteTime(uint32_t seconds) { (void)seconds; }
 void readSerialNumber(uint32_t serial[2]) { serial[0] = serial[1] = 0; }

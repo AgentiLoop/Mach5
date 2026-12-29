@@ -156,6 +156,7 @@ void x51ReadClock(struct X51Clock *clock) { CALL1(X51CallClock, clock); }
 int x51ForgetMemory(void *memory, size_t byteCount) { return CALL2(X51CallForgetMemory, memory, byteCount); }
 void *x51MapMemory(size_t byteCount) { intptr_t result = x51Call(X51CallMapMemory, byteCount, 0, 0, 0); return result < 0 ? NULL : (void *)result; }
 int x51UnmapMemory(void *memory) { return CALL1(X51CallUnmapMemory, memory); }
+int x51SetClock(uint32_t universalSeconds, uint32_t milliseconds, int32_t offset) { return CALL3(X51CallSetClock, universalSeconds, milliseconds, offset); }
 int x51ReadUptime(struct X51Clock *clock) { return CALL2(X51CallClock, clock, 1); }
 uint32_t x51Milliseconds(void) { struct X51Clock clock; x51ReadUptime(&clock); return clock.uptimeSeconds * 1000 + clock.uptimeMicroseconds / 1000; }
 int x51Sleep(uint32_t milliseconds) { return CALL1(X51CallSleep, milliseconds); }

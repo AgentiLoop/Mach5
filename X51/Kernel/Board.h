@@ -20,6 +20,7 @@ uint32_t processorMegahertz(void);  // 0: not known
 void readSerialNumber(uint32_t serial[2]);  // of this one computer; zeros: it has none
 uint32_t wallClockSeconds(void);    // since 1970
 int32_t clockOffset(void);          // how far that is ahead of universal time
+int setUniversalClock(uint32_t seconds, uint32_t milliseconds, int32_t offset);     // 0 seconds: only the offset is another. An error if the computer has a clock of its own
 int readRandomWord(uint32_t *word); // one that nobody can guess; 0: the board has no source of them, or none ready yet
 // It is at least that late: a computer without a clock that goes on when it is off takes it from there.
 void noteTime(uint32_t seconds);
