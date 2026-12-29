@@ -1148,6 +1148,21 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertTrue(page.picture(height: 80) == before, "the letters are gone")
     }
 
+    /// A strip of frames is shifted through a box that cuts off the rest, however far. The drivers of mk64js.gokart.games
+    /// covered each other, and the one whose strip was shifted most was not there.
+    func testAFrameOfAStripIsSeenInItsBox() throws {
+        func page(_ holder: String, _ top: Int) -> LaidOut {
+            LaidOut("<body style='margin:0;background:#fff'><div style='position:absolute;left:0;top:50px;width:60px;height:60px;overflow:hidden;\(holder)'><div style='position:absolute;left:0;top:\(top)px;width:60px;height:1020px;background:linear-gradient(#f00 960px,#00f 960px)'></div></div>")
+        }
+        func colors(_ page: LaidOut) -> [UInt32] { let all = page.picture(height: 300); return [40, 80, 105, 130].map { all[$0 * page.width + 30] & 0xFFFFFF } }
+        XCTAssertEqual(colors(page("", 0)), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFFFFFF])
+        XCTAssertEqual(colors(page("", -960)), [0xFFFFFF, 0x0000FF, 0x0000FF, 0xFFFFFF])
+        // A box that is not what it is placed in cuts nothing off.
+        XCTAssertEqual(colors(page("position:static", 70)), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFF0000])
+        // What is put aside for those who listen to a page is still not laid out.
+        XCTAssertEqual(LaidOut("<p>seen</p><p style='position:absolute;left:-9999px'>aside</p>").lines, ["seen"])
+    }
+
     // MARK: In X51
 
     /// X51 with the gateway, for StrataSphere.

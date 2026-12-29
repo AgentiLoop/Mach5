@@ -180,16 +180,18 @@ static void showPlaceItems(void) {
     redrawMenu(expandItem->menu);
 }
 
+// Others' copies of a game, which their maker says, are not in Game Changer unless somebody wants them there.
+static int isShownInLauncher(const Game *one) { return isInGameChanger("Arcade", one->name, strncmp(one->maker, "bootleg", 7) && strncmp(one->maker, "hack", 4)); }
+
 // The games in a folder or an archive, and how many of them Game Changer shows. `names` may be NULL.
 static int gamesWithin(int place, const char **names, int *shown) {
     int count = 0;
     *shown = 0;
     for (int number = 0; number < collection.listedCount; number++) {
         if (!isWithin(collection.listed[number].place, place)) continue;
-        const char *name = collection.listed[number].game->name;
-        if (names) names[count] = name;
+        if (names) names[count] = collection.listed[number].game->name;
         count++;
-        *shown += isInGameChanger("Arcade", name);
+        *shown += isShownInLauncher(collection.listed[number].game);
     }
     return count;
 }
@@ -532,7 +534,7 @@ static void drawPlaceSign(const Surface *surface, int left, int top, int isArchi
 static void drawRow(const Surface *surface, int row, int top) {
     const Row *one = &rows[row];
     int isChosen = row == chosenRow, left = MARGIN + one->depth * INDENT, right = LIST_WIDTH - MARGIN, textTop = top + (ROW_HEIGHT - smallFont.cellHeight) / 2;
-    int isQuiet = one->kind == RowUnknown || (one->kind == RowGame && !isInGameChanger("Arcade", one->game->name));
+    int isQuiet = one->kind == RowUnknown || (one->kind == RowGame && !isShownInLauncher(one->game));
     uint32_t ink = isChosen ? 0xFFFFFFFF : isQuiet ? COLOR_INK_QUIET : COLOR_INK;
     char line[32];
     if (isChosen) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
@@ -656,7 +658,7 @@ static void drawOptions(const Surface *surface, const Game *one, int left, int r
     drawOptionTitle(surface, left, SCREEN_TOP, right - left - 70, "Full screen", ScreenOption);
     drawOnOrOff(surface, right, SCREEN_TOP, opensWholeScreen());
     drawOptionTitle(surface, left, LAUNCHER_TOP, right - left - 70, "Show in Game Changer", LauncherOption);
-    drawOnOrOff(surface, right, LAUNCHER_TOP, isInGameChanger("Arcade", one->name));
+    drawOnOrOff(surface, right, LAUNCHER_TOP, isShownInLauncher(one));
     if (!count) return;
     drawText(&smallFont, surface, left, SWITCHES_TOP - 6 - smallFont.cellHeight, "Cabinet settings", COLOR_INK_QUIET);
     drawCard(surface, left, SWITCHES_TOP, right, count);
@@ -794,7 +796,7 @@ static void switchLauncher(void) {
     const char **names = calloc((size_t)collection.listedCount + 1, sizeof *names);
     int shown = 0, count = 1;
     if (!names) return;
-    if (one) { names[0] = one->name; shown = isInGameChanger("Arcade", one->name); }
+    if (one) { names[0] = one->name; shown = isShownInLauncher(one); }
     else count = gamesWithin(chosenPlace(), names, &shown);
     if (!showInGameChanger("Arcade", names, count, shown < count)) showNotice("Arcade", "What Game Changer shows could not be kept.");
     free(names);
@@ -1024,10 +1026,10 @@ static void hearLauncher(int port) {
     raiseWindow(window);
 }
 
-// By its board, or by its name where it was made for another's.
+// By its board, or by its name where it was made for another's. Crazy Mazey and Ghost Muncher are such ones with names of their own.
 static int isPacMan(const Game *one) {
-    return one->kind == &pacManKind || one->kind == &pacManLargeKind || one->kind == &piranhaKind
-        || !strncmp(one->title, "Pac-Man", 7) || !strncmp(one->title, "Pac Man", 7) || !strncmp(one->title, "Puck Man", 8);
+    return one->kind == &pacManKind || one->kind == &pacManLargeKind || one->kind == &piranhaKind || one->kind == &crazyMazeyKind
+        || strstr(one->title, "Pac-Man") || strstr(one->title, "Pac Man") || strstr(one->title, "Puck Man") || !strcmp(one->name, "ghostmun");
 }
 
 int main(int count, char **arguments) {
@@ -1036,7 +1038,7 @@ int main(int count, char **arguments) {
         int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, and in which section
         for (int number = 0; number < shownCount; number++) {
             Game *one = shownGames[number];
-            if (isForLauncher && !isInGameChanger("Arcade", one->name)) continue;
+            if (isForLauncher && !isShownInLauncher(one)) continue;
             if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) {
                 printf("%s\t%s", one->name, one->title);
                 if (isForLauncher) printf("\t%s", isPacMan(one) ? "Pac-Man" : "Arcade");

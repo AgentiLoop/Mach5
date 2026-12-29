@@ -71,15 +71,27 @@ Node *nextBeside(Node *node) {
 
 int isPlaced(const Style *style) { return style->position == PositionAbsolute || style->position == PositionFixed; }
 
+// Whether something placed far outside may be seen all the same: it is large enough to reach back in, or it is in a box that
+// cuts off what is outside of it, as the frames of a moving picture that are shifted through one.
+static int mayReachIn(const Node *node, int side) {
+    const Style *style = node->style;
+    const Length *offset = &style->offsets[side], *size = side == SideLeft || side == SideRight ? &style->width : &style->height;
+    if (!size->isAuto && size->pixels + offset->pixels > 0 && size->percent + offset->percent >= 0) return 1;
+    if (!size->isAuto && size->percent + offset->percent > 0 && size->pixels + offset->pixels >= 0) return 1;
+    for (const Node *around = node->parent; around && around->parent && strcmp(around->name, "body") != 0; around = around->parent) if (around->style->overflow) return 1;
+    return 0;
+}
+
 // What pages take out of sight, though not out of the document.
-static int isOutOfSight(const Style *style) {
+static int isOutOfSight(const Node *node) {
+    const Style *style = node->style;
     if (style->overflow && ((!style->height.isAuto && style->height.pixels <= 1 && style->height.percent == 0) || (!style->mostHeight.isAuto && style->mostHeight.pixels <= 1 && style->mostHeight.percent == 0))) return 1;
     if (!isPlaced(style)) return 0;
-    for (int side = 0; side < 4; side++) if (!style->offsets[side].isAuto && (style->offsets[side].pixels <= -500 || style->offsets[side].percent <= -100)) return 1;
+    for (int side = 0; side < 4; side++) if (!style->offsets[side].isAuto && (style->offsets[side].pixels <= -500 || style->offsets[side].percent <= -100) && !mayReachIn(node, side)) return 1;
     return style->opacity == 0 || style->isHidden;
 }
 
-int isGone(const Node *node) { return node->kind == NodeElement && (node->style->display == DisplayNone || isOutOfSight(node->style)); }
+int isGone(const Node *node) { return node->kind == NodeElement && (node->style->display == DisplayNone || isOutOfSight(node)); }
 
 int isEmptyText(const Node *node) {
     if (node->kind != NodeText) return 0;
@@ -1315,7 +1327,7 @@ static const Clip *clipAround(const Node *own, int isOutside) {
     const Node *node = own;
     // A thing that has a place of its own is only cut off by what it is placed in.
     for (int isFree = 0; node; node = node->parent) {
-        if (node != own && node->clip && !isFree) return node->clip;
+        if (node != own && node->clip && (!isFree || node->turned || (node->kind == NodeElement && node->style->position != PositionStatic))) return node->clip;
         if (node->kind == NodeElement && (node == own || !isFree || node->style->position != PositionStatic)) {
             isFree = node->style->position == PositionAbsolute;
             if (node->style->position == PositionFixed) return NULL;

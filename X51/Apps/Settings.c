@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include "Toolkit.h"
 
@@ -25,9 +26,9 @@
 #define BEEP_TOP 132
 #define SOUNDS_TOP 238
 
-enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageStartup, PageAbout };
-static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Startup", "About" };
-static int hasRadio;            // without one there is no such page, and those after it are one tab further left
+enum { PageLook = 1, PageWindows, PageSound, PageScreen, PageNetwork, PageRadio, PageTime, PageStartup, PageAbout };
+static const char *const pageNames[] = { "Look", "Windows", "Sound", "Screen", "Network", "Wi-Fi", "Time", "Startup", "About" };
+static int hasRadio, hasOwnClock;       // without them there are no pages for them, and those after are further left
 static int windowWidth = 600, columnWidth = 178, columnSpacing = 191;     // three columns with a gap between fill the window
 
 static Window *window;
@@ -60,8 +61,17 @@ static Surface emblem;
 static struct X51VolumeInformation volume;
 static struct X51NetworkInformation network;
 
-static int tabOf(int page) { return page - (!hasRadio && page > PageRadio); }
-static int pageInSight(void) { return window->page + (!hasRadio && window->page >= PageRadio); }
+static int hasPage(int page) { return (page != PageRadio || hasRadio) && (page != PageTime || hasOwnClock); }
+static int tabOf(int page) {
+    int tab = page;
+    for (int before = PageLook; before < page; before++) tab -= !hasPage(before);
+    return tab;
+}
+static int pageInSight(void) {
+    int page = PageLook;
+    while (!hasPage(page) || tabOf(page) != window->page) page++;
+    return page;
+}
 
 static void changeNumber(const char *name, int number) {
     char text[16];
@@ -229,12 +239,6 @@ static void chooseNetwork(int x, int y) {
     choose(firstFound + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
 }
 
-static void scrollNetworks(Window *shown, int lines) {
-    if (pageInSight() != PageRadio) return;
-    scrollNetworksTo(firstFound + lines);
-    redrawWindow(shown);
-}
-
 // Whether the key was for this page: the arrows go through the list, and what is typed is the password.
 static int useRadioKey(uint32_t usage, uint32_t modifiers) {
     const struct X51RadioFound *chosen = chosenNetwork();
@@ -328,6 +332,154 @@ static void drawRadio(const Surface *surface) {
         drawHeading(PASSWORD_TOP + 5, "Password");
         drawField(surface, passwordFrame(), &field, window->isFocused, 0);
     } else drawNote(PASSWORD_TOP + 5, !chosen ? "Choose a network to join it." : isJoined(chosen->name) ? "This is the network X51 is in." : "An open network: others can listen in.");
+}
+
+// MARK: - The time. The program timekeeper sets the clock by a time server, and to the zone that is chosen here.
+
+#define SEARCH_LEFT 92
+
+static char *zoneText;                  // /System/TimeZones, cut into names and rules
+static struct { const char *name, *rule; } *zones;
+static int *foundZones;                 // those with what was typed in their names
+static int zoneCount, foundZoneCount, firstZone;
+static char chosenZone[X51_LONGEST_TIME_ZONE], zoneTrouble[96];
+static TextField search;
+
+static Rectangle searchFrame(void) { return (Rectangle){ SEARCH_LEFT, PASSWORD_TOP, windowWidth - MARGIN - SEARCH_LEFT, 28 }; }
+
+// As people write it: New York for New_York.
+static const char *shownZone(const char *name) {
+    static char text[X51_LONGEST_TIME_ZONE];
+    strlcpy(text, name, sizeof text);
+    for (char *letter = text; *letter; letter++) if (*letter == '_') *letter = ' ';
+    return text;
+}
+
+static void readZones(void) {
+    struct X51FileInformation information;
+    if (x51FileInformation("/System/TimeZones", &information, 1) < 0) return;
+    FILE *file = fopen("/System/TimeZones", "r");
+    if (!file) return;
+    zoneText = malloc(information.size + 1);
+    size_t length = zoneText ? fread(zoneText, 1, information.size, file) : 0;
+    fclose(file);
+    if (!length) return;
+    zoneText[length] = 0;
+    int lines = 0;
+    for (const char *letter = zoneText; *letter; letter++) lines += *letter == '\n';
+    zones = malloc((size_t)lines * sizeof *zones);
+    foundZones = malloc((size_t)lines * sizeof *foundZones);
+    if (!zones || !foundZones) return;
+    for (char *line = zoneText, *end; zoneCount < lines && (end = strchr(line, '\n')); line = end + 1) {
+        *end = 0;
+        char *space = strchr(line, ' ');
+        if (!space) continue;
+        *space = 0;
+        zones[zoneCount].name = line;
+        zones[zoneCount++].rule = space + 1;
+    }
+}
+
+static void scrollZonesTo(int first) {
+    int last = foundZoneCount > NETWORK_ROWS ? foundZoneCount - NETWORK_ROWS : 0;
+    firstZone = first < 0 ? 0 : first > last ? last : first;
+}
+
+// How well the name fits what was typed: 2 if a word in it begins so, 1 if it is anywhere else.
+static int fitOf(const char *name) {
+    size_t length = strlen(search.text);
+    int fit = 0;
+    for (const char *letter = name; *letter; letter++) {
+        if (strncasecmp(letter, search.text, length) != 0) continue;
+        if (letter == name || letter[-1] == '/' || letter[-1] == ' ') return 2;
+        fit = 1;
+    }
+    return fit;
+}
+
+static void findZones(void) {
+    foundZoneCount = 0;
+    for (int fit = 2; fit; fit--) for (int index = 0; index < zoneCount; index++) if (fitOf(shownZone(zones[index].name)) == fit) foundZones[foundZoneCount++] = index;
+    scrollZonesTo(0);
+}
+
+static void showChosenZone(void) {
+    for (int row = 0; row < foundZoneCount; row++) if (strcmp(zones[foundZones[row]].name, chosenZone) == 0) scrollZonesTo(row - NETWORK_ROWS / 2 + 1);
+}
+
+static void chooseZone(int row) {
+    if (row < 0 || row >= foundZoneCount) return;
+    const char *name = zones[foundZones[row]].name;
+    int status = 1, process = fork();
+    if (process == 0) {
+        execve("/System/Programs/timekeeper", (char *[]){ "timekeeper", "zone", (char *)name, NULL }, environ);
+        _exit(1);
+    }
+    if (process > 0) waitpid(process, &status, 0);
+    strcpy(zoneTrouble, status ? "The time zone could not be changed." : "");
+    x51ReadTimeZone(chosenZone, sizeof chosenZone);
+    redrawWindow(window);
+}
+
+static void clickZone(int x, int y) {
+    Rectangle frame = searchFrame();
+    if (!isEmpty(intersection(frame, (Rectangle){ x, y, 1, 1 }))) { clickField(&search, frame, x); redrawWindow(window); return; }
+    if (x < MARGIN || x >= windowWidth - MARGIN || y < NETWORKS_TOP || y >= NETWORKS_TOP + NETWORK_ROWS * NETWORK_HEIGHT) return;
+    chooseZone(firstZone + (y - NETWORKS_TOP) / NETWORK_HEIGHT);
+}
+
+// Whether the key was for this page: the arrows go through the list, what is typed is looked for, and Return takes the first of what was found.
+static int useTimeKey(uint32_t usage, uint32_t modifiers) {
+    if (usage == 0x51 || usage == 0x52) { scrollZonesTo(firstZone + (usage == 0x51 ? 1 : -1)); redrawWindow(window); return 1; }
+    if (usage == 0x28 || usage == 0x58) { if (search.text[0]) chooseZone(0); return 1; }
+    if ((usage == 0x4F || usage == 0x50) && !search.text[0]) return 0;
+    if (!editField(&search, usage, modifiers)) return 0;
+    findZones();
+    if (!search.text[0]) showChosenZone();
+    redrawWindow(window);
+    return 1;
+}
+
+static void tendTime(void) { if (pageInSight() == PageTime) redrawWindow(window); }
+
+static void drawTime(const Surface *surface) {
+    char text[200] = "No time server has answered yet.", server[160];
+    int width = windowWidth - 2 * MARGIN, height = NETWORK_ROWS * NETWORK_HEIGHT;
+    time_t now = time(NULL);
+    uint32_t universal = (uint32_t)now - (uint32_t)network.clockOffset;
+    FILE *file = fopen(X51_TIME_SERVER_FILE, "r");
+    char *space = file && fgets(server, sizeof server, file) ? strchr(server, ' ') : NULL;
+    if (file) fclose(file);
+    if (space) {
+        time_t moment = (time_t)strtoul(space + 1, NULL, 10);
+        char time[8], rule[96];
+        if (x51TimeZoneRule(chosenZone, rule, sizeof rule) == 0) moment += x51ZoneOffset(rule, (uint32_t)moment);
+        *space = 0;
+        strftime(time, sizeof time, "%H:%M", localtime(&moment));
+        snprintf(text, sizeof text, "Set by %s at %s.", server, time);
+    }
+    drawText(&smallFont, surface, MARGIN, 82, fittedText(&smallFont, zoneTrouble[0] ? zoneTrouble : text, width), zoneTrouble[0] ? COLOR_ACCENT_WARM : COLOR_INK_QUIET);
+    strftime(text, sizeof text, "%A, %B %d, %Y  %H:%M:%S", localtime(&now));
+    drawText(&boldFont, surface, MARGIN, 58, text, COLOR_INK);
+
+    fill(surface, MARGIN - 1, NETWORKS_TOP - 1, width + 2, height + 2, COLOR_EDGE)->cornerRadius = 7;
+    fill(surface, MARGIN, NETWORKS_TOP, width, height, 0xFF121A26)->cornerRadius = 6;
+    for (int row = 0; row < NETWORK_ROWS && firstZone + row < foundZoneCount; row++) {
+        int zone = foundZones[firstZone + row], top = NETWORKS_TOP + row * NETWORK_HEIGHT, middle = top + (NETWORK_HEIGHT - smallFont.cellHeight) / 2;
+        int minutes = x51ZoneOffset(zones[zone].rule, universal) / 60, distance = minutes < 0 ? -minutes : minutes;
+        if (strcmp(zones[zone].name, chosenZone) == 0) fill(surface, MARGIN + 2, top + 2, width - 4, NETWORK_HEIGHT - 4, 0xFF2F5F96)->cornerRadius = 5;
+        drawText(&smallFont, surface, MARGIN + 14, middle, fittedText(&smallFont, shownZone(zones[zone].name), width - 130), COLOR_INK);
+        snprintf(text, sizeof text, "UTC%c%02d:%02d", minutes < 0 ? '-' : '+', distance / 60, distance % 60);
+        drawText(&smallFont, surface, MARGIN + width - 20 - textWidth(&smallFont, text), middle, text, COLOR_INK_QUIET);
+    }
+    if (!foundZoneCount) drawText(&smallFont, surface, MARGIN + 14, NETWORKS_TOP + 7, "No time zone has that in its name.", COLOR_INK_QUIET);
+    if (foundZoneCount > NETWORK_ROWS) {
+        int length = height * NETWORK_ROWS / foundZoneCount;
+        if (length < 20) length = 20;
+        fill(surface, MARGIN + width - 7, NETWORKS_TOP + 3 + (height - 6 - length) * firstZone / (foundZoneCount - NETWORK_ROWS), 4, length, 0xFF53647F)->cornerRadius = 2;
+    }
+    drawHeading(PASSWORD_TOP + 5, "Search");
+    drawField(surface, searchFrame(), &search, window->isFocused, 0);
 }
 
 // MARK: - Showing what is set
@@ -463,6 +615,7 @@ static void drawSettings(Window *shown) {
         break;
     case PageNetwork: drawNetwork(); break;
     case PageRadio: drawRadio(&shown->surface); break;
+    case PageTime: drawTime(&shown->surface); break;
     case PageStartup:
         drawHeading(HEADING_TOP, "Start with the desktop");
         drawNote(NOTE_TOP, "These open by themselves when X51 starts.");
@@ -474,6 +627,13 @@ static void drawSettings(Window *shown) {
 }
 
 // MARK: - Changing it
+
+static void scrollLists(Window *shown, int lines) {
+    if (pageInSight() == PageRadio) scrollNetworksTo(firstFound + lines);
+    else if (pageInSight() == PageTime) scrollZonesTo(firstZone + lines);
+    else return;
+    redrawWindow(shown);
+}
 
 static void chooseBackdrop(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     if (kind != WindowButtonDown || button != 0 || pageInSight() != PageLook) return;
@@ -495,6 +655,7 @@ static void followPointer(Window *shown, enum WindowMessageKind kind, int x, int
             redrawWindow(shown);
         } else chooseNetwork(x, y);
     }
+    if (kind == WindowButtonDown && button == 0 && pageInSight() == PageTime) clickZone(x, y);
     if (kind == WindowButtonDown && button == 0 && pageInSight() == PageSound && y >= VOLUME_TOP && y < VOLUME_TOP + 28 && x >= CHOICES_LEFT - 12 && x <= CHOICES_LEFT + VOLUME_WIDTH + 12) isSettingVolume = 1;
     if (!isSettingVolume || kind == WindowPointerLeft) return;
     int volume = ((x - CHOICES_LEFT) * 100 + VOLUME_WIDTH / 2) / VOLUME_WIDTH;
@@ -511,6 +672,7 @@ static void switchSound(Window *shown, Button *button) { changeNumber(soundKinds
 
 static void turnPage(Window *shown, uint32_t usage, uint32_t modifiers) {
     if (pageInSight() == PageRadio && useRadioKey(usage, modifiers)) return;
+    if (pageInSight() == PageTime && useTimeKey(usage, modifiers)) return;
     if (usage == 0x4F) showPage(shown, shown->page + 1);
     if (usage == 0x50) showPage(shown, shown->page - 1);
 }
@@ -615,6 +777,8 @@ int main(void) {
     }
     if (directory) closedir(directory);
     hasRadio = x51ControlNetwork(X51NetworkGetRadio, (uintptr_t)&radio) == 0;
+    x51ControlNetwork(X51NetworkGetInformation, (uintptr_t)&network);
+    hasOwnClock = x51SetClock(0, 0, network.clockOffset) == 0;
     if (hasRadio) { windowWidth = 660; columnWidth = 198; columnSpacing = 211; }
     if (startCount) qsort(names, (size_t)startCount, sizeof names[0], compareNames);
     for (int index = 0; index < BACKDROP_COUNT; index++) {
@@ -631,10 +795,10 @@ int main(void) {
     window->draw = drawSettings;
     window->pointerEvent = followPointer;
     window->keyPressed = turnPage;
-    window->scrolled = scrollNetworks;
+    window->scrolled = scrollLists;
     window->focusChanged = redrawWindow;
     const char *tabs[PageAbout];
-    for (int page = PageLook; page <= PageAbout; page++) if (page != PageRadio || hasRadio) tabs[tabOf(page) - 1] = pageNames[page - 1];
+    for (int page = PageLook; page <= PageAbout; page++) if (hasPage(page)) tabs[tabOf(page) - 1] = pageNames[page - 1];
     addTabs(window, tabs, tabOf(PageAbout));
     largeText = addControl(PageLook, ButtonSwitch, MARGIN, 298, 400, "Large text in Editor and Terminal", 0, switchLargeText);
     for (int index = 0; index < 4; index++) nameButtons[index] = addControl(PageLook, ButtonChoice, CHOICES_LEFT + index * 98, 338, 92, nameLabels[index], index - 1, chooseNameSize);
@@ -655,6 +819,13 @@ int main(void) {
         showButton = addControl(PageRadio, ButtonSwitch, windowWidth - MARGIN - 212, PASSWORD_TOP, 100, "Show", 0, showPassword);
         updateRadio();
         repeatEvery(500, tendRadio);
+    }
+    if (hasOwnClock) {
+        readZones();
+        x51ReadTimeZone(chosenZone, sizeof chosenZone);
+        findZones();
+        showChosenZone();
+        repeatEvery(1000, tendTime);
     }
     x51ControlDisplay(X51DisplayGetSizes, (uintptr_t)&sizes);
     struct X51DisplayInformation display = readDisplay();
