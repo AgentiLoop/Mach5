@@ -29,6 +29,10 @@ static int isElse(uint32_t op) {
     if (kind == 4 && (isNaN(n) || isNaN(m))) return 1;                  // FCMP/EQ: which it says is invalid
     return (kind < 6 && (isDenormal(n) || isDenormal(m))) || (kind == 14 && (isDenormal(0) || isDenormal(n) || isDenormal(m)));     // which it neither takes for 0 nor for an error
 }
+static int isSmallest(uint32_t op) { // 6.7: what was rounded up to the smallest normal number is that, also with DN; there it is 0 already
+    uint32_t bits = cpu.f[op >> 8 & (cpu.fpscr & SH4Double ? 14 : 15)] & 0x7FFFFFFF;
+    return op >> 12 == 15 && ((op & 15) < 4 || (op & 15) == 14 || (op & 0xFF) == 0xBD) && (bits == (cpu.fpscr & SH4Double ? 0x00100000 : 0x00800000) || (cpu.fpul & 0x7FFFFFFF) == 0x00800000);
+}
 
 int main(int count, char **words) {
     uint8_t *memory = calloc(16, 1 << 20);
@@ -41,9 +45,11 @@ int main(int count, char **words) {
     cpu.pc = 0x8C000000;
     for (int left = atoi(words[3]), last = -1; left > 0; left--) {
         uint32_t place = (cpu.pc & 0x1FFFFFFF) - 0x0C000000;
-        if (place >= 0x100000 && place + 4 <= size && (isElse(memory[place] | (uint32_t)memory[place + 1] << 8) || isElse(memory[place + 2] | (uint32_t)memory[place + 3] << 8)) && last != (int)((place - 0x100000) / 512))
-            fprintf(leftOut, "%d\n", last = (place - 0x100000) / 512);
+        int isInside = place >= 0x100000 && place + 4 <= size, number = isInside ? (int)((place - 0x100000) / 512) : -1;
+        uint32_t op = isInside ? memory[place] | (uint32_t)memory[place + 1] << 8 : 0, after = isInside ? memory[place + 2] | (uint32_t)memory[place + 3] << 8 : 0;
+        int isOther = isElse(op) || isElse(after);
         sh4Run(&cpu, 1);
+        if (isInside && number != last && (isOther || isSmallest(op) || isSmallest(after))) fprintf(leftOut, "%d\n", last = number);
     }
     fclose(leftOut);
     file = fopen(words[2], "wb");
