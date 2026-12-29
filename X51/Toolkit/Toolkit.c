@@ -60,6 +60,10 @@ void tryBeep(void) { sendMessage(&(struct WindowMessage){ .kind = WindowBeep, .v
 
 void restoreWindow(uint32_t serial) { sendMessage(&(struct WindowMessage){ .kind = WindowRestore, .value = serial }); }
 
+void settlePanel(const Window *window, int edge, int depth, Rectangle kept) {
+    sendMessage(&(struct WindowMessage){ .kind = WindowSettlePanel, .window = window->number, .value = (uint32_t)edge, .detail = (uint32_t)depth, .x = kept.x, .y = kept.y, .width = kept.width, .height = kept.height });
+}
+
 static void (*programsHeard)(const struct WindowMessage *message);
 
 void watchPrograms(void (*heard)(const struct WindowMessage *message)) {

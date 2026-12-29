@@ -1,5 +1,8 @@
-// dock: every program in /Apps on a shelf at the bottom of the screen: Files at the
-// left, always, then the most used first.
+// dock: every program in /Apps on a shelf at an edge of the screen: Files first, always,
+// then the most used.
+//
+// Where something is, is said along the edge, from the left or from the top, and in its depth,
+// from the edge inwards. Only `placed` and those beside it know which edge that is.
 //
 // A program earns points while someone works in it and for being started here. When it has
 // clearly more than its neighbour it rises out of the shelf, passes over it and settles in
@@ -38,11 +41,12 @@
 #define DIVIDER_WIDTH scaled(14)        // after the programs
 #define DIVIDER_REACH 7         // to each side of it, for the pointer
 #define ROOM_ABOVE 84           // over the shelf, for names, the menu and what rises
-#define WINDOW_HEIGHT 240       // enough for DOCK_LARGEST_ICON
-#define SHELF_TOP (WINDOW_HEIGHT - SHELF_HEIGHT)
-#define ICON_TOP (SHELF_TOP + scaled(9))
+#define WINDOW_DEPTH 240        // enough for DOCK_LARGEST_ICON
+#define SIDE_DEPTH 440          // at the left and right, where names are beside the icons
+#define MENU_CORNER_WIDTH 136   // at the top left, left to the main menu
+#define MENU_CORNER_HEIGHT 184
+#define BASKET_CORNER 124       // at the bottom right, left to the basket
 #define MENU_ROW_HEIGHT 28
-#define MENU_BOTTOM (SHELF_TOP - 8)
 #define HOVER_LIFT 7.0
 #define PASSING_LIFT 40.0
 #define DRAG_THRESHOLD 6        // the pointer goes this far before a click becomes a drag
@@ -78,13 +82,16 @@ static int appCount, keptCount;
 static Item removed[APP_LIMIT];     // programs that were taken out and do not run
 static int removedCount;
 static Window *shelf, *powerWindow;
-static int shelfLeft, shelfWidth;
+static int edge, screenWidth, screenHeight;
+static int shelfLeft, shelfWidth;      // along the edge
+static int toldEdge = -1, toldDepth;
+static Rectangle toldKept;
 static Item *underPointer, *pressed;
 static int pointerIsInside;
 static int iconSize = DOCK_USUAL_ICON;
 static Rectangle lastDrawn;
-static int isOnDivider, isScaling, grabY, grabSize;
-static int hasDragged, grabX;       // since the button went down on `pressed`
+static int isOnDivider, isScaling, grabDepth, grabSize;
+static int hasDragged, grabAlong;       // since the button went down on `pressed`
 static double grabLeft, heldLeft;   // the left edge of its slot then, and now
 static int menuIsOpen, menuRow = -1;    // the row under the pointer; -1: none
 static char menuProgram[WINDOW_LONGEST_TITLE + 1];  // whose menu it is; empty: the divider's
@@ -96,6 +103,23 @@ static uint32_t slideStart;         // 0: not yet drawn
 static int scaled(int length) { return (length * iconSize + DOCK_USUAL_ICON / 2) / DOCK_USUAL_ICON; }
 static int powerPlace(void) { return appCount + keptCount; }
 static double slotLeft(int position) { return shelfLeft + SHELF_PADDING + position * SLOT_WIDTH + (position >= appCount ? DIVIDER_WIDTH : 0); }
+static int isUpright(void) { return edge == DockAtLeft || edge == DockAtRight; }
+static int windowWidth(void) { return isUpright() ? SIDE_DEPTH : screenWidth; }
+static int windowHeight(void) { return isUpright() ? screenHeight : WINDOW_DEPTH; }
+static Rectangle placed(int along, int depth, int length, int thickness) {
+    if (edge == DockAtLeft) return (Rectangle){ depth, along, thickness, length };
+    if (edge == DockAtRight) return (Rectangle){ SIDE_DEPTH - depth - thickness, along, thickness, length };
+    return (Rectangle){ along, edge == DockAtTop ? depth : WINDOW_DEPTH - depth - thickness, length, thickness };
+}
+static int alongAt(int x, int y) { return isUpright() ? y : x; }
+static int depthAt(int x, int y) { return edge == DockAtLeft ? x : edge == DockAtRight ? SIDE_DEPTH - 1 - x : edge == DockAtTop ? y : WINDOW_DEPTH - 1 - y; }
+// Something that is read, over the shelf at `center` and wholly on the screen.
+static Rectangle placedOver(int center, int depth, int width, int height) {
+    int length = isUpright() ? height : width, screenLength = isUpright() ? screenHeight : screenWidth, along = center - length / 2;
+    if (along + length > screenLength - 8) along = screenLength - 8 - length;
+    if (along < 8) along = 8;
+    return placed(along, depth, length, isUpright() ? width : height);
+}
 static double eased(double progress) { return progress >= 1 ? 1 : progress * progress * (3 - 2 * progress); }
 static int isArranging(void) { return pressed && hasDragged; }
 static uint32_t today(void) { return (uint32_t)time(NULL) / 86400; }
@@ -188,7 +212,7 @@ static void addUse(Item *item, int points) {
     settleOrder();              // `item` may stand elsewhere now
 }
 
-static void takeIconSize(int wanted, int screenWidth);
+static void takeIconSize(int wanted);
 
 static void takeOut(int place) {
     saveUse();
@@ -210,7 +234,7 @@ static Item *putBack(int index) {
 }
 
 static void fitShelf(void) {
-    takeIconSize(isScaling ? iconSize : systemSettings.dockIconSize, shelf->width);
+    takeIconSize(isScaling ? iconSize : systemSettings.dockIconSize);
     redrawWindow(shelf);
 }
 
@@ -277,18 +301,40 @@ static void hearOfProgram(const struct WindowMessage *message) {
 
 static int dividerCenter(void) { return (int)slotLeft(appCount) - DIVIDER_WIDTH / 2; }
 
-static void drawShelf(const Surface *surface, int down) {
-    int left = shelfLeft, top = SHELF_TOP + down, height = SHELF_HEIGHT + SHELF_CORNER;     // the lower corners are under the edge
-    struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, left - 22, top - 16, shelfWidth + 44, SHELF_HEIGHT + 44);
+// The shelf is two colors, one over the other. At a lower opacity both together have to be as much clearer.
+static uint32_t faded(uint32_t color, double portion) {
+    uint32_t result = 0;
+    for (int shift = 0; shift < 32; shift += 8) result |= (uint32_t)((color >> shift & 255) * portion + 0.5) << shift;
+    return result;
+}
+
+// Makes the place of the shelf empty, round corners and all: a clear one would show its own shadow.
+static void clearUnder(const Surface *surface, Rectangle frame, int corner) {
+    fill(surface, frame.x, frame.y + corner, frame.width, frame.height - 2 * corner, 0);
+    for (int row = 0; row < corner; row++) {
+        int inset = (int)(corner - sqrt((double)corner * corner - (corner - row - 0.5) * (corner - row - 0.5)) + 0.5);
+        fill(surface, frame.x + inset, frame.y + row, frame.width - 2 * inset, 1, 0);
+        fill(surface, frame.x + inset, frame.y + frame.height - 1 - row, frame.width - 2 * inset, 1, 0);
+    }
+}
+
+// `out` is how far it is under the edge.
+static void drawShelf(const Surface *surface, int out) {
+    const double opacity = systemSettings.dockOpacity / 100.0, upper = 0xB4 / 255.0;
+    Rectangle frame = placed(shelfLeft, -SHELF_CORNER - out, shelfWidth, SHELF_HEIGHT + SHELF_CORNER);     // two corners are under the edge
+    Rectangle around = placed(shelfLeft - 22, -28 - out, shelfWidth + 44, SHELF_HEIGHT + 44), light = placed(shelfLeft + scaled(22), SHELF_HEIGHT - 2 - out, shelfWidth - 2 * scaled(22), 1);
+    struct X51DrawCommand *shadow = addCommand(X51DrawShadow, surface, around.x, around.y, around.width, around.height);
     shadow->firstColor = 0xFF000000;
-    shadow->opacity = 100;      // under WINDOW_SOLID: the pointer goes through it
+    shadow->opacity = (uint32_t)(100 * opacity);    // under WINDOW_SOLID: the pointer goes through it
     shadow->cornerRadius = 40;
-    fill(surface, left, top, shelfWidth, height, 0xE0101722)->cornerRadius = (uint32_t)SHELF_CORNER;
-    drawGradient(surface, left + 1, top + 1, shelfWidth - 2, height - 2, 0xB44A5A74, 0xB4182230)->cornerRadius = (uint32_t)SHELF_CORNER - 1;
-    fill(surface, left + scaled(22), top + 1, shelfWidth - 2 * scaled(22), 1, 0xFF647796);
+    if (opacity < 1) clearUnder(surface, frame, SHELF_CORNER);
+    fill(surface, frame.x, frame.y, frame.width, frame.height, faded(0xE0101722, opacity * (1 - upper) / (1 - upper * opacity)))->cornerRadius = (uint32_t)SHELF_CORNER;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, faded(0xB44A5A74, opacity), faded(0xB4182230, opacity))->cornerRadius = (uint32_t)SHELF_CORNER - 1;
+    fill(surface, light.x, light.y, light.width, light.height, faded(0xFF647796, opacity));
     // Solid, or the pointer would go through it.
     int isLit = isOnDivider || isScaling || (menuIsOpen && !menuProgram[0]);
-    fill(surface, dividerCenter() - (isLit ? 2 : 1), top + scaled(16), isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16), isLit ? COLOR_POINTED : 0xFF8593BC)->cornerRadius = isLit ? 2 : 1;
+    Rectangle divider = placed(dividerCenter() - (isLit ? 2 : 1), scaled(16) - out, isLit ? 4 : 2, SHELF_HEIGHT - 2 * scaled(16));
+    fill(surface, divider.x, divider.y, divider.width, divider.height, isLit ? COLOR_POINTED : 0xFF8593BC)->cornerRadius = isLit ? 2 : 1;
 }
 
 static int hasRemoved(void) {
@@ -314,10 +360,7 @@ static Rectangle menuFrame(void) {
     const Item *program = findItem(menuProgram);
     int count = menuTitles(titles), width = 0, center = program ? (int)(program->x + SLOT_WIDTH / 2.0) : dividerCenter();
     for (int row = 0; row < count; row++) if (textWidth(&smallFont, titles[row]) + 32 > width) width = textWidth(&smallFont, titles[row]) + 32;
-    int left = center - width / 2;
-    if (left + width > shelf->width - 8) left = shelf->width - 8 - width;
-    if (left < 8) left = 8;
-    return (Rectangle){ left, MENU_BOTTOM - count * MENU_ROW_HEIGHT, width, count * MENU_ROW_HEIGHT };
+    return placedOver(center, SHELF_HEIGHT + 8, width, count * MENU_ROW_HEIGHT);
 }
 
 static void drawMenu(const Surface *surface) {
@@ -333,15 +376,13 @@ static void drawMenu(const Surface *surface) {
     }
 }
 
-static void drawLabel(const Surface *surface, const Item *item, int centerX, int bottom) {
+static void drawLabel(const Surface *surface, const Item *item, int center, int depth) {
     const char *label = item->serial ? item->title : item->name;
-    label = fittedText(&boldFont, label, surface->width - 40);
-    int width = textWidth(&boldFont, label) + 24, height = 26, left = centerX - width / 2, top = bottom - height;
-    if (left + width > surface->width - 8) left = surface->width - 8 - width;
-    if (left < 8) left = 8;
-    fill(surface, left, top, width, height, 0xF00B111A)->cornerRadius = 13;
-    drawGradient(surface, left + 1, top + 1, width - 2, height - 2, 0xFF3D4D67, 0xFF243046)->cornerRadius = 12;
-    drawText(&boldFont, surface, left + 12, top + (height - boldFont.cellHeight) / 2, label, COLOR_INK);
+    label = fittedText(&boldFont, label, isUpright() ? SIDE_DEPTH - SHELF_HEIGHT - 44 : surface->width - 40);
+    Rectangle frame = placedOver(center, depth, textWidth(&boldFont, label) + 24, 26);
+    fill(surface, frame.x, frame.y, frame.width, frame.height, 0xF00B111A)->cornerRadius = 13;
+    drawGradient(surface, frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2, 0xFF3D4D67, 0xFF243046)->cornerRadius = 12;
+    drawText(&boldFont, surface, frame.x + 12, frame.y + (frame.height - boldFont.cellHeight) / 2, label, COLOR_INK);
 }
 
 static void drawIcon(const Surface *surface, const Item *item, int left, int top, int size) {
@@ -363,7 +404,7 @@ static void drawKept(const Surface *surface, const Item *item, int left, int top
 }
 
 // Moves the item on and draws it; whether it goes on moving.
-static int drawItem(const Surface *surface, Item *item, int position, double mostPoints, int down, uint32_t now) {
+static int drawItem(const Surface *surface, Item *item, int position, double mostPoints, int out, uint32_t now) {
     double target = slotLeft(position), rise = 0;
     int isMoving = 0;
     if (item->moveStart) {
@@ -383,11 +424,13 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
 
     int isSunk = item == pressed && item == underPointer && !hasDragged;
     double grown = item->lift + rise / 5 - (isSunk ? 4 : 0);
-    int size = iconSize + (int)(grown + 0.5), centerX = (int)(item->x + SLOT_WIDTH / 2.0 + 0.5);
-    int left = centerX - size / 2, top = ICON_TOP + down + (iconSize - size) / 2 - (int)(item->lift + rise + 0.5) + (isSunk ? 3 : 0);
-    int lineTop = SHELF_TOP + SHELF_HEIGHT - scaled(11) + down, lineHeight = scaled(4);
+    int size = iconSize + (int)(grown + 0.5), center = (int)(item->x + SLOT_WIDTH / 2.0 + 0.5);
+    int depth = SHELF_HEIGHT - scaled(9) - size - (iconSize - size) / 2 + (int)(item->lift + rise + 0.5) - (isSunk ? 3 : 0) - out;
+    int lineHeight = scaled(4), lineDepth = scaled(11) - lineHeight - out;
+    Rectangle icon = placed(center - size / 2, depth, size, size);
     if (item->isInFront) {      // a light on the shelf; with all its opacity a fill would take the shelf's place and leave a hole
-        struct X51DrawCommand *light = fill(surface, centerX - scaled(33), SHELF_TOP + scaled(5) + down, 2 * scaled(33), SHELF_HEIGHT - 2 * scaled(5), 0xFFFFFFFF);
+        Rectangle lit = placed(center - scaled(33), scaled(5) - out, 2 * scaled(33), SHELF_HEIGHT - 2 * scaled(5));
+        struct X51DrawCommand *light = fill(surface, lit.x, lit.y, lit.width, lit.height, 0xFFFFFFFF);
         light->cornerRadius = (uint32_t)scaled(17);
         light->opacity = 42;
     }
@@ -398,20 +441,21 @@ static int drawItem(const Surface *surface, Item *item, int position, double mos
             for (int wave = 0; wave < 2; wave++) {
                 double progress = fmod(elapsed / 900.0 + wave * 0.5, 1);
                 int reach = (int)(scaled(26) * (1 + progress));
-                struct X51DrawCommand *light = fill(surface, centerX - reach, top + size / 2 - reach, 2 * reach, 2 * reach, COLOR_ACCENT_WARM);
+                struct X51DrawCommand *light = fill(surface, icon.x + size / 2 - reach, icon.y + size / 2 - reach, 2 * reach, 2 * reach, COLOR_ACCENT_WARM);
                 light->cornerRadius = (uint32_t)reach;
                 light->opacity = (uint32_t)((1 - progress) * 110);
             }
             isMoving = 1;
         }
     }
-    if (item->serial) drawKept(surface, item, left, top, size); else drawIcon(surface, item, left, top, size);
+    if (item->serial) drawKept(surface, item, icon.x, icon.y, size); else drawIcon(surface, item, icon.x, icon.y, size);
     if (position >= appCount) return isMoving;
     int length = scaled(6 + (mostPoints > 0 ? (int)(item->points / mostPoints * 34) : 0));
-    struct X51DrawCommand *groove = fill(surface, centerX - scaled(20), lineTop, 2 * scaled(20), lineHeight, 0xFF0C1420);
+    Rectangle whole = placed(center - scaled(20), lineDepth, 2 * scaled(20), lineHeight), part = placed(center - scaled(20), lineDepth, length, lineHeight);
+    struct X51DrawCommand *groove = fill(surface, whole.x, whole.y, whole.width, whole.height, 0xFF0C1420);
     groove->cornerRadius = (uint32_t)lineHeight / 2;
     groove->opacity = 128;      // on the shelf, not in its place
-    fill(surface, centerX - scaled(20), lineTop, length, lineHeight, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
+    fill(surface, part.x, part.y, part.width, part.height, !item->runningCount ? 0xFF55627A : item == underPointer ? COLOR_POINTED : COLOR_RUNNING)->cornerRadius = (uint32_t)lineHeight / 2;
     return isMoving;
 }
 
@@ -427,20 +471,24 @@ static void drawDock(Window *window) {
     const Surface *surface = &window->surface;
     uint32_t now = x51Milliseconds();
     double mostPoints = 0;
-    int isMoving = slide(now), down = (int)(away * (SHELF_HEIGHT + 30));
-    Rectangle drawn = { shelfLeft - 90, SHELF_TOP - ROOM_ABOVE, shelfWidth + 180, window->height - SHELF_TOP + ROOM_ABOVE };
+    int isMoving = slide(now), out = (int)(away * (SHELF_HEIGHT + 30));
+    Rectangle drawn = intersection(placed(shelfLeft - 90, 0, shelfWidth + 180, isUpright() ? SIDE_DEPTH : SHELF_HEIGHT + ROOM_ABOVE), (Rectangle){ 0, 0, window->width, window->height });
     if (!window->needsEverything) window->changed = unionOf(drawn, lastDrawn);     // it may have been larger
     lastDrawn = drawn;
     fill(surface, window->changed.x, window->changed.y, window->changed.width, window->changed.height, 0);
-    drawShelf(surface, down);
+    drawShelf(surface, out);
     for (int index = 0; index < appCount; index++) if (items[index].points > mostPoints) mostPoints = items[index].points;
     // Those that pass over the others come last, and so does the one that is dragged.
     for (int rising = 0; rising < 2; rising++) for (int index = 0; index <= powerPlace(); index++) {
         int isAbove = (items[index].moveStart && items[index].isRising) || (isArranging() && &items[index] == pressed);
-        if (isAbove == rising) isMoving |= drawItem(surface, &items[index], index, mostPoints, down, now);
+        if (isAbove == rising) isMoving |= drawItem(surface, &items[index], index, mostPoints, out, now);
     }
     if (menuIsOpen) drawMenu(surface);
-    else if (underPointer && !underPointer->moveStart) drawLabel(surface, underPointer, (int)(underPointer->x + SLOT_WIDTH / 2.0), SHELF_TOP - 12 + down);
+    else if (underPointer && !underPointer->moveStart) drawLabel(surface, underPointer, (int)(underPointer->x + SLOT_WIDTH / 2.0), SHELF_HEIGHT + 12 - out);
+    Rectangle kept = systemSettings.dockOpacity < 100 && away == 0 ? placed(shelfLeft, 0, shelfWidth, SHELF_HEIGHT) : (Rectangle){ 0, 0, 0, 0 };
+    if (edge != toldEdge || SHELF_HEIGHT != toldDepth || memcmp(&kept, &toldKept, sizeof kept) != 0) {
+        if (window->isOpen) { settlePanel(window, edge, SHELF_HEIGHT, kept); toldEdge = edge; toldDepth = SHELF_HEIGHT; toldKept = kept; } else isMoving = 1;    // the server does not know it yet
+    }
     window->isAnimating = isMoving;
 }
 
@@ -469,7 +517,7 @@ static void askAboutPower(void) {
     if (width < 3 * each + 54) width = 3 * each + 54;
     each = (width - 54) / 3;
     powerWindow = createWindow("Power", width, 142, 0);
-    powerWindow->x = (shelf->width - width) / 2;
+    powerWindow->x = (screenWidth - width) / 2;
     powerWindow->y = 260;
     powerWindow->draw = drawPower;
     powerWindow->closeWanted = closePower;
@@ -478,27 +526,47 @@ static void askAboutPower(void) {
 
 // MARK: - Size and hiding
 
-static void takePlace(int screenWidth) {
-    shelfLeft = (screenWidth - shelfWidth) / 2;
+// The part of the edge there is for the shelf: not where the main menu and the basket usually are.
+static int roomStart(void) { return SHELF_MARGIN + (edge == DockAtLeft ? MENU_CORNER_HEIGHT : edge == DockAtTop ? MENU_CORNER_WIDTH : 0); }
+static int roomEnd(void) { return (isUpright() ? screenHeight : screenWidth) - SHELF_MARGIN - (edge == DockAtRight ? BASKET_CORNER : 0); }
+
+static void takePlace(void) { // in the middle of the edge, if there is room
+    shelfLeft = ((isUpright() ? screenHeight : screenWidth) - shelfWidth) / 2;
+    if (shelfLeft + shelfWidth > roomEnd()) shelfLeft = roomEnd() - shelfWidth;
+    if (shelfLeft < roomStart()) shelfLeft = roomStart();
     for (int index = 0; index <= powerPlace(); index++) { items[index].x = slotLeft(index); items[index].moveStart = 0; }
 }
 
-// Takes the wanted size, or the largest that the screen is wide enough for.
-static void takeIconSize(int wanted, int screenWidth) {
+// Takes the wanted size, or the largest that there is room for.
+static void takeIconSize(int wanted) {
     iconSize = wanted > DOCK_LARGEST_ICON ? DOCK_LARGEST_ICON : wanted < DOCK_SMALLEST_ICON ? DOCK_SMALLEST_ICON : wanted;
     do shelfWidth = 2 * SHELF_PADDING + (powerPlace() + 1) * SLOT_WIDTH + DIVIDER_WIDTH;
-    while (shelfWidth > screenWidth - 2 * SHELF_MARGIN && iconSize > DOCK_SMALLEST_ICON && iconSize--);
-    takePlace(screenWidth);
+    while (shelfWidth > roomEnd() - roomStart() && iconSize > DOCK_SMALLEST_ICON && iconSize--);
+    takePlace();
 }
 
 static void considerHiding(void) {
-    int wantsAway = systemSettings.dockHides && !pointerIsInside && !menuIsOpen && !isScaling && !isArranging();
+    int isLeaving = edge != systemSettings.dockEdge;    // for another edge, where it comes in again
+    int wantsAway = isLeaving || (systemSettings.dockHides && !pointerIsInside && !menuIsOpen && !isScaling && !isArranging());
     if (wantsAway == isAway) return;
     isAway = wantsAway;
     slideFrom = away;
-    slideStart = x51Milliseconds() + (wantsAway ? HIDING_DELAY : 0);
+    slideStart = x51Milliseconds() + (wantsAway && !isLeaving ? HIDING_DELAY : 0);
     if (!slideStart) slideStart = 1;
     redrawWindow(shelf);
+}
+
+static void changeEdge(void) { // while it is out of sight
+    stopRepeating(changeEdge);
+    edge = systemSettings.dockEdge;
+    underPointer = pressed = NULL;
+    pointerIsInside = isOnDivider = isScaling = hasDragged = menuIsOpen = 0;
+    menuRow = -1;
+    takeIconSize(systemSettings.dockIconSize);
+    lastDrawn = (Rectangle){ 0, 0, windowWidth(), windowHeight() };
+    if (shelf->width != windowWidth() || shelf->height != windowHeight()) resizeWindow(shelf, windowWidth(), windowHeight());
+    redrawWindow(shelf);
+    considerHiding();
 }
 
 static void closeMenu(Window *window) { // the server asks for it when something else is clicked
@@ -521,8 +589,9 @@ static void changeNumber(const char *name, int number) {
 static int isIn(Rectangle frame, int x, int y) { return !isEmpty(intersection(frame, (Rectangle){ x, y, 1, 1 })); }
 
 static Item *itemAt(int x, int y) {
-    if (y < SHELF_TOP) return NULL;
-    for (int index = 0; index <= powerPlace(); index++) if (x >= items[index].x && x < items[index].x + SLOT_WIDTH) return &items[index];
+    int along = alongAt(x, y);
+    if (depthAt(x, y) >= SHELF_HEIGHT) return NULL;
+    for (int index = 0; index <= powerPlace(); index++) if (along >= items[index].x && along < items[index].x + SLOT_WIDTH) return &items[index];
     return NULL;
 }
 
@@ -555,9 +624,9 @@ static void chooseFromMenu(Window *window, int row) {
 static int canArrange(const Item *item) { return systemSettings.dockOrder == DockByYou && item < items + appCount && strcmp(item->name, "Files") != 0; }
 
 // The dragged program follows the pointer, and those it passes make room.
-static void arrange(int x) {
+static void arrange(int along) {
     int first = strcmp(items[0].name, "Files") == 0, place = (int)(pressed - items);
-    heldLeft = fmin(fmax(grabLeft + x - grabX, slotLeft(first)), slotLeft(appCount - 1));
+    heldLeft = fmin(fmax(grabLeft + along - grabAlong, slotLeft(first)), slotLeft(appCount - 1));
     int wanted = (int)((heldLeft - slotLeft(0)) / SLOT_WIDTH + 0.5), step = wanted > place ? 1 : -1;
     uint32_t now = x51Milliseconds();
     for (; place != wanted; place += step) {
@@ -580,20 +649,20 @@ static void endArranging(void) {
 }
 
 static void followPointer(Window *window, enum WindowMessageKind kind, int x, int y, uint32_t button) {
-    int isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, oldRow = menuRow;
-    pointerIsInside = isPresent && x >= shelfLeft && x < shelfLeft + shelfWidth;
+    int along = alongAt(x, y), depth = depthAt(x, y), isPresent = kind != WindowPointerLeft, wasOnDivider = isOnDivider, oldRow = menuRow;
+    pointerIsInside = isPresent && along >= shelfLeft && along < shelfLeft + shelfWidth;
     menuRow = isPresent && menuIsOpen && isIn(menuFrame(), x, y) ? (y - menuFrame().y) / MENU_ROW_HEIGHT : -1;
-    isOnDivider = isPresent && isIn((Rectangle){ dividerCenter() - DIVIDER_REACH, SHELF_TOP, 2 * DIVIDER_REACH, WINDOW_HEIGHT - SHELF_TOP }, x, y);
+    isOnDivider = isPresent && isIn(placed(dividerCenter() - DIVIDER_REACH, 0, 2 * DIVIDER_REACH, SHELF_HEIGHT), x, y);
     if (isOnDivider != wasOnDivider || menuRow != oldRow) redrawWindow(window);
     considerHiding();
     if (isScaling) {
-        if (iconSize != grabSize + grabY - y) { takeIconSize(grabSize + grabY - y, window->width); redrawWindow(window); }
+        if (iconSize != grabSize + depth - grabDepth) { takeIconSize(grabSize + depth - grabDepth); redrawWindow(window); }
         if (kind == WindowButtonUp) { isScaling = 0; changeNumber("dockIconSize", iconSize); considerHiding(); }
         return;
     }
-    if (pressed && kind == WindowPointerMoved && !hasDragged && canArrange(pressed) && abs(x - grabX) > DRAG_THRESHOLD) hasDragged = 1;
+    if (pressed && kind == WindowPointerMoved && !hasDragged && canArrange(pressed) && abs(along - grabAlong) > DRAG_THRESHOLD) hasDragged = 1;
     if (isArranging()) {
-        arrange(x);
+        arrange(along);
         if (kind == WindowButtonUp) endArranging();
         return;
     }
@@ -602,7 +671,7 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
         if (kind == WindowButtonDown && menuRow < 0) closeMenu(window);
         if (kind == WindowButtonUp && menuRow >= 0) chooseFromMenu(window, menuRow);
     } else if (kind == WindowButtonDown && isOnDivider) {
-        if (button == 0) { isScaling = 1; grabY = y; grabSize = iconSize; } else openMenu(window, "");
+        if (button == 0) { isScaling = 1; grabDepth = depth; grabSize = iconSize; } else openMenu(window, "");
         redrawWindow(window);
     } else if (kind == WindowButtonDown && button != 0 && item && item < items + appCount && strcmp(item->name, "Files") != 0) { // Files always stays
         openMenu(window, item->name);
@@ -612,7 +681,7 @@ static void followPointer(Window *window, enum WindowMessageKind kind, int x, in
     if (kind == WindowButtonDown) {
         pressed = item;
         hasDragged = 0;
-        grabX = x;
+        grabAlong = along;
         if (item) grabLeft = item->x;
         redrawWindow(window);
     }
@@ -651,10 +720,12 @@ static void findPrograms(void) {
     for (int index = appCount - 1; index >= 0; index--) if (items[index].isRemoved) takeOut(index);
 }
 
-static void takeDisplay(int width, int height) { // the server keeps the dock at the bottom
-    if (width == shelf->width) return;
-    takeIconSize(systemSettings.dockIconSize, width);
-    resizeWindow(shelf, width, WINDOW_HEIGHT);
+static void takeDisplay(int width, int height) { // the server keeps the dock at its edge
+    screenWidth = width;
+    screenHeight = height;
+    if (windowWidth() == shelf->width && windowHeight() == shelf->height) return;
+    takeIconSize(systemSettings.dockIconSize);
+    resizeWindow(shelf, windowWidth(), windowHeight());
 }
 
 // The user's own order begins as the one that is there.
@@ -665,7 +736,9 @@ static void startOwnOrder(void) {
 }
 
 static void takeSettings(void) {
-    if (!isScaling && systemSettings.dockIconSize != iconSize) takeIconSize(systemSettings.dockIconSize, shelf->width);
+    if (!isScaling && systemSettings.dockIconSize != iconSize) takeIconSize(systemSettings.dockIconSize);
+    stopRepeating(changeEdge);
+    if (edge != systemSettings.dockEdge) repeatEvery(systemSettings.hasMovement ? SLIDE_MILLISECONDS + 80 : 1, changeEdge);
     considerHiding();
     startOwnOrder();
     settleOrder();
@@ -676,11 +749,14 @@ int main(void) {
     startApplication(NULL);
     struct X51DisplayInformation display = readDisplay();
     findPrograms();
-    takeIconSize(systemSettings.dockIconSize, (int)display.width);
+    screenWidth = (int)display.width;
+    screenHeight = (int)display.height;
+    edge = systemSettings.dockEdge;
+    takeIconSize(systemSettings.dockIconSize);
     isAway = systemSettings.dockHides;
-    shelf = createWindow("Dock", (int)display.width, WINDOW_HEIGHT, WindowStylePanel | WindowStyleStays);
-    shelf->x = 0;
-    shelf->y = (int)display.height - WINDOW_HEIGHT;
+    shelf = createWindow("Dock", windowWidth(), windowHeight(), WindowStylePanel | WindowStyleStays);
+    shelf->x = edge == DockAtRight ? screenWidth - SIDE_DEPTH : 0;
+    shelf->y = edge == DockAtBottom ? screenHeight - WINDOW_DEPTH : 0;
     shelf->draw = drawDock;
     shelf->pointerEvent = followPointer;
     shelf->closeWanted = closeMenu;

@@ -180,6 +180,8 @@ void beep(void);
 void tryBeep(void);
 // Brings back a minimized window, by the number WindowMinimized gave.
 void restoreWindow(uint32_t serial);
+// Puts an open panel at that edge of the screen. In `kept`, which may be empty, the pointer is its own however clear it is.
+void settlePanel(const Window *window, int edge, int depth, Rectangle kept);      // depth: how far it reaches from there
 // Calls `heard` with each WindowProgram, WindowProgramUsed, WindowMinimized and WindowMinimizedTitle, once WindowWatchPrograms has been told.
 void watchPrograms(void (*heard)(const struct WindowMessage *message));
 // Starts a program on its own; its process or a negated X51Error.
@@ -241,6 +243,8 @@ typedef struct {
     int dockOrder;              // DockByUse, DockByName or DockByYou
     int dockIconSize;           // DOCK_SMALLEST_ICON to DOCK_LARGEST_ICON
     int dockHides;              // under the screen's edge, until the pointer goes there
+    int dockEdge;               // of the screen, where it stands: DockAtBottom, ...
+    int dockOpacity;            // of its shelf, 0 to 100; the icons are always solid
     int remembersDesktop;       // whether the windows of the last time come back
     int volume;                 // of every sound, 0 to 100
     int beep;                   // a number below BEEP_COUNT
@@ -249,6 +253,7 @@ typedef struct {
     char startPrograms[128];    // names in /Apps with spaces between, for a fresh desktop
 } SystemSettings;
 enum { DockByUse, DockByName, DockByYou };     // by you: as the icons were dragged
+enum { DockAtBottom, DockAtLeft, DockAtRight, DockAtTop };
 #define DOCK_SMALLEST_ICON 24
 #define DOCK_USUAL_ICON 56
 #define DOCK_LARGEST_ICON 96
