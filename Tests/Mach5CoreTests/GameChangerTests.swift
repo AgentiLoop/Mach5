@@ -175,10 +175,10 @@ final class GameChangerTests: DesktopTestCase {
         let temporary = fixture.appendingPathComponent("Temporary")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         let games = ["/Home/VCS/LaneCatch.bin", "/Home/VCS/LaneDodge.bin"]
-        try Data("\(games[0])\tLane Catch\n\(games[1])\tLane Dodge\n".utf8).write(to: temporary.appendingPathComponent("vcs-games"))
+        try Data("\(games[0])\tLane Catch\tAtari\n\(games[1])\tLane Dodge\tAtari\n".utf8).write(to: temporary.appendingPathComponent("vcs-games"))
         let emulator = """
         #!/System/Programs/sh
-        if [ "$1" = "--list-games" ]; then
+        if [ "$1" = "--list-launcher-games" ]; then
             cat /Temporary/vcs-games
         else
             echo "$1" > /Temporary/vcs-action
@@ -192,7 +192,7 @@ final class GameChangerTests: DesktopTestCase {
         let computer = try startedComputer(build: fixture)
         computer.display.pointerIsSeparate = true
         _ = try output(of: "cp /Temporary/VCS /Apps/VCS; chmod 755 /Apps/VCS", computer)
-        XCTAssertTrue(try output(of: "/Apps/VCS --list-games", computer).contains("Lane Dodge"))
+        XCTAssertTrue(try output(of: "/Apps/VCS --list-launcher-games", computer).contains("Lane Dodge"))
         for mode in ["--widescreen", "--letterbox"] {
             _ = try output(of: "/Apps/GameChanger \(mode) & true", computer)
             try computer.run(Mach5Computer.coreFrequency * 5)
@@ -256,19 +256,18 @@ final class GameChangerTests: DesktopTestCase {
         var games: [(String, String, String)] = definitions.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: " ", maxSplits: 7)
             guard fields.count == 8, fields[0] == "game", ["pacman", "pacman32k", "piranha"].contains(fields[3]) else { return nil }
-            return (String(fields[1]), String(fields[7]), String(fields[3]))
+            return (String(fields[1]), String(fields[7]), "Pac-Man")
         }
         games += [
-            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)", "galaxian"),
-            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)", "galaxian"),
-            ("legacy", "Pac Man (legacy listing)", "")
+            ("pacmanblv", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 1)", "Pac-Man"),
+            ("pacmanblva", "Pac-Man (Video Dens, Spanish bootleg on Galaxian hardware, set 2)", "Pac-Man")
         ]
         XCTAssertEqual(games.first?.0, "puckman")
         for identifier in ["abscam", "baracuda", "bucaner", "bucanera", "mspacmab", "piranha", "theglobme"] {
             XCTAssertTrue(games.contains { $0.0 == identifier }, identifier)
         }
         // Replace the emulator only on this test's disposable disk: no protected game material is needed.
-        let catalog = (games + [("galaxian", "Galaxian (Namco set 1)", "galaxian"), ("lamp", "Lamp", "worldcup")])
+        let catalog = (games + [("galaxian", "Galaxian (Namco set 1)", "Arcade"), ("lamp", "Lamp", "")])      // one that names no section is in the emulator's
             .map { "\($0.0)\t\($0.1)" + ($0.2.isEmpty ? "" : "\t\($0.2)") }.joined(separator: "\n")
         let emulator = """
         #!/System/Programs/sh
@@ -353,6 +352,72 @@ final class GameChangerTests: DesktopTestCase {
     }
 
 
+
+    /// Up to ten pages have a dot each, in one line; more have two arrows and the page's number. The emulators are asked
+    /// again when one comes back, and the chosen card stays chosen.
+    func testManyPagesHaveArrowsAndNewGamesAppear() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("many-pages-\(UUID().uuidString)"), temporary = fixture.appendingPathComponent("Temporary")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: fixture.appendingPathComponent(file)) }
+        func list(_ numbers: ClosedRange<Int>) -> String { numbers.map { "/Home/VCS/\($0).bin\tGame \($0)\tAtari\n" }.joined() }
+        // With the emulator's own card: 40 cards are ten pages, 45 are twelve.
+        for (name, text) in [("ten", list(1...39)), ("twelve", list(1...44)), ("less", list(8...12)),
+                             ("VCS", "#!/System/Programs/sh\nif [ \"$1\" = \"--list-launcher-games\" ]; then\n    cat /Temporary/games\nelse\n    cat \"$2\" > /Temporary/action\n    cp /Temporary/next /Temporary/games\nfi\n")] {
+            try Data(text.utf8).write(to: temporary.appendingPathComponent(name))
+        }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: fixture.appendingPathComponent("X51.img")))
+        try volume.importFolder(temporary, into: volume.node(at: "Temporary"))
+        try volume.commit()
+        let computer = try startedComputer(build: fixture)
+        computer.display.pointerIsSeparate = true
+        _ = try output(of: "cp /Temporary/VCS /Apps/VCS; chmod 755 /Apps/VCS; cp /Temporary/ten /Temporary/games", computer)
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
+        func rows() -> [UInt8] { part(picture(computer), x: 400, y: 690, width: 480, height: 100) }
+        func step(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) } }
+        /// Starts the chosen game, whose emulator leaves another list behind and ends.
+        func playAndLeave(_ next: String) throws -> String {
+            _ = try output(of: "cp /Temporary/\(next) /Temporary/next", computer)
+            try step([0x28])
+            try computer.run(Mach5Computer.coreFrequency * 3)
+            XCTAssertEqual(try title(inFront: computer), "Game Changer")
+            return try contents("/Temporary/action", computer)
+        }
+        try press(0x19, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        // Ten dots: 14 wide and 42 apart, the first of them white.
+        let dotTop = 800 - 54
+        func dot(_ index: Int) -> [UInt8] { part(picture(computer), x: 640 - (9 * 42 + 14) / 2 + index * 42 + 7, y: dotTop + 7, width: 1, height: 1) }
+        XCTAssertEqual(dot(0), [255, 255, 255, 255])
+        for index in 1..<10 { XCTAssertNotEqual(dot(index), [255, 255, 255, 255]); XCTAssertNotEqual(dot(index), part(picture(computer), x: 640 - 196 + index * 42 - 14, y: dotTop + 7, width: 1, height: 1), "no dot \(index)") }
+        try step([0x4F, 0x4F])
+        let second = cards(), withDots = rows()
+        XCTAssertTrue(try playAndLeave("twelve").contains("game=/Home/VCS/2.bin\n"))
+        XCTAssertTrue(cards() == second, "the chosen game stays chosen")
+        XCTAssertFalse(rows() == withDots, "twelve pages have no dots")
+        // The arrows at both sides of the number, and the keys, turn the pages; they go round.
+        let first = rows()
+        func arrow(_ side: Int) throws { try click((640 + side * 90, 800 - 47), computer); try computer.run(Mach5Computer.coreFrequency) }
+        try arrow(1)
+        XCTAssertFalse(rows() == first, "the number did not change")
+        XCTAssertFalse(cards() == second)
+        try arrow(-1)
+        XCTAssertTrue(rows() == first)
+        try arrow(-1)
+        let last = cards()
+        XCTAssertTrue(try playAndLeave("twelve").contains("game=/Home/VCS/44.bin\n"), "the last page has the last game alone")
+        XCTAssertTrue(cards() == last)
+        try arrow(1)
+        XCTAssertTrue(rows() == first)
+        // Of a list that has become shorter the same game is chosen, if it is still there; if not, the nearest.
+        try step(Array(repeating: 0x4F, count: 10))
+        XCTAssertTrue(try playAndLeave("less").contains("game=/Home/VCS/10.bin\n"))
+        XCTAssertTrue(try playAndLeave("ten").contains("game=/Home/VCS/10.bin\n"), "another game was chosen")
+        XCTAssertTrue(try playAndLeave("ten").contains("game=/Home/VCS/10.bin\n"))
+        try press(0x14, computer)
+    }
 
     func testHighlightNeverDarkensTheBackdrop() throws {
         let computer = try startedComputer()

@@ -27,7 +27,8 @@
 #define WIDEST_PANEL 440        // beside the list, however wide the window is
 #define PLAY_TOP 148            // from here on what is beside the list stays where it is, whatever game is chosen
 #define SCREEN_TOP 198          // the option for the full screen
-#define SWITCHES_TOP 258        // the switches inside the cabinet
+#define LAUNCHER_TOP 224        // whether Game Changer shows it, or all in a folder
+#define SWITCHES_TOP 276        // the switches inside the cabinet
 #define OPTION_HEIGHT 26
 #define HINTS_HEIGHT 72         // the keys, along the bottom
 #define SHORTEST_HOLD 4         // pictures: how long a game sees a key that was only touched
@@ -43,7 +44,7 @@ typedef enum { RowPlace, RowGame, RowUnknown } RowKind;     // RowUnknown: the f
 typedef struct { RowKind kind; int depth, place; Game *game; } Row;     // place: of a game, the one it is listed under
 static Row *rows;               // what is to be seen of the tree
 static int rowCount, rowCapacity, chosenRow, topRow;
-enum { NoOption = -2, ScreenOption = -1 };  // the others are the numbers of switches
+enum { NoOption = -3, ScreenOption = -2, LauncherOption = -1 };  // the others are the numbers of switches
 static int optionUnderPointer = NoOption;
 static uint8_t *openPlaces;     // for each place whether what is in it is shown
 static Window *home, *window;   // the ordinary one, and the one in use: that, or one that is the whole screen
@@ -177,6 +178,20 @@ static void showPlaceItems(void) {
     expandItem->isDisabled = !expands;
     compressItem->isDisabled = !compresses;
     redrawMenu(expandItem->menu);
+}
+
+// The games in a folder or an archive, and how many of them Game Changer shows. `names` may be NULL.
+static int gamesWithin(int place, const char **names, int *shown) {
+    int count = 0;
+    *shown = 0;
+    for (int number = 0; number < collection.listedCount; number++) {
+        if (!isWithin(collection.listed[number].place, place)) continue;
+        const char *name = collection.listed[number].game->name;
+        if (names) names[count] = name;
+        count++;
+        *shown += isInGameChanger("Arcade", name);
+    }
+    return count;
 }
 
 static Game *chosenGame(void) { return chosenRow < rowCount && rows[chosenRow].kind == RowGame ? rows[chosenRow].game : NULL; }
@@ -517,7 +532,8 @@ static void drawPlaceSign(const Surface *surface, int left, int top, int isArchi
 static void drawRow(const Surface *surface, int row, int top) {
     const Row *one = &rows[row];
     int isChosen = row == chosenRow, left = MARGIN + one->depth * INDENT, right = LIST_WIDTH - MARGIN, textTop = top + (ROW_HEIGHT - smallFont.cellHeight) / 2;
-    uint32_t ink = isChosen ? 0xFFFFFFFF : one->kind == RowUnknown ? COLOR_INK_QUIET : COLOR_INK;
+    int isQuiet = one->kind == RowUnknown || (one->kind == RowGame && !isInGameChanger("Arcade", one->game->name));
+    uint32_t ink = isChosen ? 0xFFFFFFFF : isQuiet ? COLOR_INK_QUIET : COLOR_INK;
     char line[32];
     if (isChosen) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
     if (one->kind == RowPlace) {
@@ -539,35 +555,6 @@ static void drawRow(const Surface *surface, int row, int top) {
     drawText(&smallFont, surface, left, textTop, fittedText(&smallFont, one->kind == RowGame ? one->game->title : line, right - left), ink);
 }
 
-// What is in a folder or an archive, and if that is no whole game, what comes closest to one.
-static void drawPlace(const Surface *surface, int left, int number) {
-    const Place *place = &collection.places[number];
-    int right = window->width - MARGIN;
-    char line[256];
-    setClip((Rectangle){ left, 0, right - left, 52 });
-    paragraph(&boldFont, surface, left, MARGIN, right, place->name, COLOR_INK);
-    clearClip();
-    int top = detail(surface, left, 58, place->isArchive ? "Zip archive" : "Folder", COLOR_INK_QUIET);
-    snprintf(line, sizeof line, place->gameCount == 1 ? "1 game" : "%d games", place->gameCount);
-    top = detail(surface, left, top, line, COLOR_INK) + 8;
-    if (place->isDamaged) top = paragraph(&smallFont, surface, left, top, right, "Not all of it can be read: it is damaged, needs a password, is larger than 32 MB or is packed in a way Arcade does not know.", COLOR_ACCENT_WARM) + 8;
-    if (place->gameCount) { detail(surface, left, top, openPlaces[number] ? "Return closes it" : "Return shows them", COLOR_INK_QUIET); return; }
-    const Game *closest = NULL;
-    int most = 0;
-    for (int other = 0; other < collection.gameCount; other++) {
-        int count = collection.games[other].missingCount ? countChips(&collection, &collection.games[other], number) : 0;
-        if (count > most) { most = count; closest = &collection.games[other]; }
-    }
-    if (!closest) return;
-    snprintf(line, sizeof line, "Closest to a game: %s. Still missing:", closest->title);
-    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK) + 4;
-    for (int index = 0; index < closest->chipCount && top < window->height - 20; index++) {
-        if (closest->chips[index].source >= 0) continue;
-        snprintf(line, sizeof line, "%08x  %s", (unsigned)closest->chips[index].checksum, closest->chips[index].name);
-        top = detail(surface, left, top, line, COLOR_INK_QUIET);
-    }
-}
-
 static int panelRight(void) { return (window->width < LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN ? window->width : LIST_WIDTH + MARGIN + WIDEST_PANEL + MARGIN) - MARGIN; }
 static int stepperLeft(void) { return LIST_WIDTH + MARGIN + (panelRight() - LIST_WIDTH - MARGIN) * 45 / 100; }
 static int opensWholeScreen(void) { return startItem->isChecked || window != home; }
@@ -580,7 +567,9 @@ static int switchesInSight(const Game *one) {
 
 static int optionAt(int x, int y) {
     const Game *one = chosenGame();
-    if (board || !one || x < LIST_WIDTH + MARGIN || x >= panelRight()) return NoOption;
+    if (board || x < LIST_WIDTH + MARGIN || x >= panelRight()) return NoOption;
+    if (y >= LAUNCHER_TOP && y < LAUNCHER_TOP + OPTION_HEIGHT && (one || (chosenPlace() >= 0 && collection.places[chosenPlace()].gameCount))) return LauncherOption;
+    if (!one) return NoOption;
     if (y >= SCREEN_TOP && y < SCREEN_TOP + OPTION_HEIGHT) return ScreenOption;
     int number = (y - SWITCHES_TOP) / OPTION_HEIGHT;
     return y >= SWITCHES_TOP && number < switchesInSight(one) && one->controls->switches[number].settingCount ? number : NoOption;
@@ -623,11 +612,51 @@ static void drawStepper(const Surface *surface, int left, int right, int top, co
     drawText(&smallFont, surface, (left + right - 4 - textWidth(&smallFont, name)) / 2, top + (OPTION_HEIGHT - smallFont.cellHeight) / 2, name, COLOR_ACCENT);
 }
 
+// What is in a folder or an archive, and if that is no whole game, what comes closest to one.
+static void drawPlace(const Surface *surface, int left, int number) {
+    const Place *place = &collection.places[number];
+    int right = window->width - MARGIN;
+    char line[256];
+    setClip((Rectangle){ left, 0, right - left, 52 });
+    paragraph(&boldFont, surface, left, MARGIN, right, place->name, COLOR_INK);
+    clearClip();
+    int top = detail(surface, left, 58, place->isArchive ? "Zip archive" : "Folder", COLOR_INK_QUIET);
+    snprintf(line, sizeof line, place->gameCount == 1 ? "1 game" : "%d games", place->gameCount);
+    top = detail(surface, left, top, line, COLOR_INK) + 8;
+    if (place->isDamaged) top = paragraph(&smallFont, surface, left, top, right, "Not all of it can be read: it is damaged, needs a password, is larger than 32 MB or is packed in a way Arcade does not know.", COLOR_ACCENT_WARM) + 8;
+    if (place->gameCount) {
+        int shown, count = gamesWithin(number, NULL, &shown);
+        detail(surface, left, top, openPlaces[number] ? "Return closes it" : "Return shows them", COLOR_INK_QUIET);
+        snprintf(line, sizeof line, "%d of %d shown in Game Changer", shown, count);
+        drawText(&smallFont, surface, left, LAUNCHER_TOP - 6 - smallFont.cellHeight, line, COLOR_INK_QUIET);
+        drawCard(surface, left, LAUNCHER_TOP, panelRight(), 1);
+        drawOptionTitle(surface, left, LAUNCHER_TOP, panelRight() - left - 70, "Show all in Game Changer", LauncherOption);
+        drawOnOrOff(surface, panelRight(), LAUNCHER_TOP, shown == count);
+        return;
+    }
+    const Game *closest = NULL;
+    int most = 0;
+    for (int other = 0; other < collection.gameCount; other++) {
+        int count = collection.games[other].missingCount ? countChips(&collection, &collection.games[other], number) : 0;
+        if (count > most) { most = count; closest = &collection.games[other]; }
+    }
+    if (!closest) return;
+    snprintf(line, sizeof line, "Closest to a game: %s. Still missing:", closest->title);
+    top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK) + 4;
+    for (int index = 0; index < closest->chipCount && top < window->height - 20; index++) {
+        if (closest->chips[index].source >= 0) continue;
+        snprintf(line, sizeof line, "%08x  %s", (unsigned)closest->chips[index].checksum, closest->chips[index].name);
+        top = detail(surface, left, top, line, COLOR_INK_QUIET);
+    }
+}
+
 static void drawOptions(const Surface *surface, const Game *one, int left, int right) {
     int count = switchesInSight(one), middle = stepperLeft();
-    drawCard(surface, left, SCREEN_TOP, right, 1);
+    drawCard(surface, left, SCREEN_TOP, right, 2);
     drawOptionTitle(surface, left, SCREEN_TOP, right - left - 70, "Full screen", ScreenOption);
     drawOnOrOff(surface, right, SCREEN_TOP, opensWholeScreen());
+    drawOptionTitle(surface, left, LAUNCHER_TOP, right - left - 70, "Show in Game Changer", LauncherOption);
+    drawOnOrOff(surface, right, LAUNCHER_TOP, isInGameChanger("Arcade", one->name));
     if (!count) return;
     drawText(&smallFont, surface, left, SWITCHES_TOP - 6 - smallFont.cellHeight, "Cabinet settings", COLOR_INK_QUIET);
     drawCard(surface, left, SWITCHES_TOP, right, count);
@@ -759,6 +788,19 @@ static void switchWholeScreen(void) {
     if (isInUse) repeatEvery(1, leaveScreen);      // not now, as this is about something in that window
 }
 
+// The chosen game, or all in the chosen folder: they are taken out only if every one is there.
+static void switchLauncher(void) {
+    const Game *one = chosenGame();
+    const char **names = calloc((size_t)collection.listedCount + 1, sizeof *names);
+    int shown = 0, count = 1;
+    if (!names) return;
+    if (one) { names[0] = one->name; shown = isInGameChanger("Arcade", one->name); }
+    else count = gamesWithin(chosenPlace(), names, &shown);
+    if (!showInGameChanger("Arcade", names, count, shown < count)) showNotice("Arcade", "What Game Changer shows could not be kept.");
+    free(names);
+    redrawWindow(window);
+}
+
 static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y, uint32_t button) {
     static uint32_t lastClick;
     static int lastRow = -1;
@@ -778,6 +820,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         return;
     }
     if (option == ScreenOption) switchWholeScreen();
+    if (option == LauncherOption) switchLauncher();
     if (option < 0) return;
     Game *one = chosenGame();
     const Switch *turned = &one->controls->switches[option];
@@ -981,15 +1024,22 @@ static void hearLauncher(int port) {
     raiseWindow(window);
 }
 
+// By its board, or by its name where it was made for another's.
+static int isPacMan(const Game *one) {
+    return one->kind == &pacManKind || one->kind == &pacManLargeKind || one->kind == &piranhaKind
+        || !strncmp(one->title, "Pac-Man", 7) || !strncmp(one->title, "Pac Man", 7) || !strncmp(one->title, "Puck Man", 8);
+}
+
 int main(int count, char **arguments) {
     findGames();
     if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
-        int withBoard = !strcmp(arguments[1], "--list-launcher-games");
+        int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, and in which section
         for (int number = 0; number < shownCount; number++) {
             Game *one = shownGames[number];
+            if (isForLauncher && !isInGameChanger("Arcade", one->name)) continue;
             if (!strpbrk(one->name, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) {
                 printf("%s\t%s", one->name, one->title);
-                if (withBoard) printf("\t%s", one->kind->name);
+                if (isForLauncher) printf("\t%s", isPacMan(one) ? "Pac-Man" : "Arcade");
                 putchar('\n');
             }
         }
@@ -1019,7 +1069,7 @@ int main(int count, char **arguments) {
     soundDevice = open("/dev/sound", O_WRONLY | O_APPEND | O_CLOEXEC);
     home = window = createWindow("Arcade", 720, 600, WindowStyleResizable | WindowStyleFillsItself);
     home->smallestWidth = 660;
-    home->smallestHeight = 540;
+    home->smallestHeight = 560;
     home->fillWanted = fillScreen;
     rememberWindow(home, "");
     homeButton = playButton = prepareWindow(home);

@@ -14,6 +14,7 @@
 #define ROW_HEIGHT 24
 #define PLAY_TOP 148
 #define SCREEN_TOP 198
+#define LAUNCHER_TOP 224
 #define HINTS_HEIGHT 100
 
 typedef struct {
@@ -136,7 +137,30 @@ static int rowAt(int position) {
 }
 static int positionOf(int row) { int position = 0; for (int before = 0; before < row; before++) position += isVisible(before); return position; }
 static int visibleRows(void) { return (window->height - 2 * MARGIN) / ROW_HEIGHT; }
-static int canPlay(void) { return chosenRow >= 0 && chosenRow < cartridgeCount && !cartridges[chosenRow].isFolder && (cartridges[chosenRow].size == 2048 || cartridges[chosenRow].size == 4096 || cartridges[chosenRow].size == 8192); }
+static int isPlayable(int row) { const Cartridge *one = &cartridges[row]; return !one->isFolder && (one->size == 2048 || one->size == 4096 || one->size == 8192); }
+static int canPlay(void) { return chosenRow >= 0 && chosenRow < cartridgeCount && isPlayable(chosenRow); }
+// The cartridges that can be played in a row, itself or what is in that folder, and how many of them Game Changer shows. `paths` may be NULL.
+static int gamesWithin(int row, const char **paths, int *shown) {
+    int count = 0;
+    *shown = 0;
+    for (int number = 0; number < cartridgeCount; number++) {
+        int around = number;
+        while (around >= 0 && around != row) around = cartridges[around].parent;
+        if (around < 0 || !isPlayable(number)) continue;
+        if (paths) paths[count] = cartridges[number].path;
+        count++;
+        *shown += isInGameChanger("VCS", cartridges[number].path);
+    }
+    return count;
+}
+// They are taken out only if every one is there.
+static void switchLauncher(void) {
+    const char **paths = calloc((size_t)cartridgeCount + 1, sizeof *paths);
+    int shown, count = paths ? gamesWithin(chosenRow, paths, &shown) : 0;
+    if (count && !showInGameChanger("VCS", paths, count, shown < count)) showNotice("VCS", "What Game Changer shows could not be kept.");
+    free(paths);
+    redrawWindow(window);
+}
 static int panelRight(void) { return (window->width < LIST_WIDTH + 468 ? window->width : LIST_WIDTH + 468) - MARGIN; }
 
 static void showItems(void) {
@@ -328,7 +352,7 @@ static void usePointer(Window *shown, enum WindowMessageKind kind, int x, int y,
         int wasFull = window != home;
         if (startItem->isChecked || !wasFull) switchStart(NULL);
         if (wasFull) repeatEvery(1, leaveScreen);
-    }
+    } else if (chosenRow >= 0 && x >= LIST_WIDTH + MARGIN && x < panelRight() && y >= LAUNCHER_TOP && y < LAUNCHER_TOP + 26) switchLauncher();
 }
 static void scroll(Window *shown, int lines) {
     if (shown != window || isLoaded) return;
@@ -417,6 +441,17 @@ static void drawPlayButton(const Surface *surface, const Button *button, double 
     for (int step = 0; step <= 8; step++) drawLine(surface, left + step, centerY - 5 + step * 5 / 8.0, left + step, centerY + 5 - step * 5 / 8.0, 1.6, 0xFFFFFFFF);
     drawText(&boldFont, surface, (int)left + 20, (int)centerY - boldFont.cellHeight / 2, button->label, 0xFFFFFFFF);
 }
+static void drawSwitch(const Surface *surface, int left, int right, int top, const char *title, int isOn) {
+    drawText(&smallFont, surface, left + 12, top + (26 - smallFont.cellHeight) / 2, title, COLOR_INK);
+    int switchLeft = right - 48, switchTop = top + 3;
+    fill(surface, switchLeft, switchTop, 38, 20, COLOR_EDGE)->cornerRadius = 10;
+    drawGradient(surface, switchLeft + 1, switchTop + 1, 36, 18, isOn ? 0xFFC07F2A : 0xFF1F2A3B, isOn ? 0xFFF2B95A : 0xFF3A4A62)->cornerRadius = 9;
+    drawGradient(surface, switchLeft + (isOn ? 20 : 2), switchTop + 2, 16, 16, 0xFFFFFFFF, 0xFFC3CEDC)->cornerRadius = 8;
+}
+static void drawCard(const Surface *surface, int left, int right, int top, int height) {
+    fill(surface, left, top - 1, right - left, height + 2, COLOR_EDGE)->cornerRadius = 8;
+    fill(surface, left + 1, top, right - left - 2, height, 0xFF212C3E)->cornerRadius = 7;
+}
 static void drawList(Window *shown) {
     const Surface *surface = &shown->surface;
     int left = LIST_WIDTH + MARGIN, right = panelRight();
@@ -428,7 +463,7 @@ static void drawList(Window *shown) {
         if (row < 0) break;
         Cartridge *one = &cartridges[row];
         int top = MARGIN + (position - topRow) * ROW_HEIGHT, x = MARGIN + one->depth * 16;
-        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : COLOR_INK;
+        uint32_t ink = row == chosenRow ? 0xFFFFFFFF : isPlayable(row) && !isInGameChanger("VCS", one->path) ? COLOR_INK_QUIET : COLOR_INK;
         if (row == chosenRow) fill(surface, 6, top, LIST_WIDTH - 12, ROW_HEIGHT, COLOR_ACCENT)->cornerRadius = 6;
         if (one->isFolder) {
             double middle = top + ROW_HEIGHT / 2.0;
@@ -442,27 +477,32 @@ static void drawList(Window *shown) {
     }
     if (chosenRow < 0) { paragraph(&boldFont, surface, left, MARGIN, right, "There are no cartridges yet", COLOR_INK); return; }
     Cartridge *one = &cartridges[chosenRow];
-    int top = paragraph(&boldFont, surface, left, MARGIN, right, one->title, COLOR_INK) + 8;
+    int top = paragraph(&boldFont, surface, left, MARGIN, right, one->title, COLOR_INK) + 8, shownCount, count = gamesWithin(chosenRow, NULL, &shownCount);
+    char line[80];
     if (one->isFolder) {
+        if (count) {
+            snprintf(line, sizeof line, "%d of %d shown in Game Changer", shownCount, count);
+            drawText(&smallFont, surface, left, LAUNCHER_TOP - 6 - smallFont.cellHeight, line, COLOR_INK_QUIET);
+            drawCard(surface, left, right, LAUNCHER_TOP, 26);
+            drawSwitch(surface, left, right, LAUNCHER_TOP, "Show all in Game Changer", shownCount == count);
+        }
         top = paragraph(&smallFont, surface, left, top, right, "Folder", COLOR_INK_QUIET) + 8;
         top = paragraph(&smallFont, surface, left, top, right, one->path, COLOR_INK_QUIET) + 8;
         paragraph(&smallFont, surface, left, top, right, "Return opens or closes this folder. Add .bin or .a26 cartridges to /Home/VCS and choose Look Again.", COLOR_INK);
         return;
     }
-    char line[80];
     snprintf(line, sizeof line, "Cartridge: %ld bytes", one->size);
     top = paragraph(&smallFont, surface, left, top, right, "Atari 2600 / NTSC", COLOR_INK_QUIET);
     top = paragraph(&smallFont, surface, left, top, right, line, COLOR_INK);
     paragraph(&smallFont, surface, left, top, right, "6507 CPU, TIA video, RIOT", COLOR_INK_QUIET);
     if (!canPlay()) paragraph(&smallFont, surface, left, PLAY_TOP, right, "Unsupported cartridge size. Only flat 2 KB / 4 KB or 8 KB F8 ROMs can play.", COLOR_ACCENT_WARM);
-    fill(surface, left, SCREEN_TOP - 1, right - left, 28, COLOR_EDGE)->cornerRadius = 8;
-    fill(surface, left + 1, SCREEN_TOP, right - left - 2, 26, 0xFF212C3E)->cornerRadius = 7;
-    drawText(&smallFont, surface, left + 12, SCREEN_TOP + (26 - smallFont.cellHeight) / 2, "Full screen", COLOR_INK);
-    int switchLeft = right - 48, switchTop = SCREEN_TOP + 3, isOn = startItem->isChecked || window != home;
-    fill(surface, switchLeft, switchTop, 38, 20, COLOR_EDGE)->cornerRadius = 10;
-    drawGradient(surface, switchLeft + 1, switchTop + 1, 36, 18, isOn ? 0xFFC07F2A : 0xFF1F2A3B, isOn ? 0xFFF2B95A : 0xFF3A4A62)->cornerRadius = 9;
-    drawGradient(surface, switchLeft + (isOn ? 20 : 2), switchTop + 2, 16, 16, 0xFFFFFFFF, 0xFFC3CEDC)->cornerRadius = 8;
-    top = 250;
+    drawCard(surface, left, right, SCREEN_TOP, count ? 52 : 26);
+    drawSwitch(surface, left, right, SCREEN_TOP, "Full screen", startItem->isChecked || window != home);
+    if (count) {
+        fill(surface, left + 10, LAUNCHER_TOP, right - left - 20, 1, 0xFF2C394E);
+        drawSwitch(surface, left, right, LAUNCHER_TOP, "Show in Game Changer", shownCount == count);
+    }
+    top = 276;
     if (strcmp(one->path, "/System/VCS/LaneCatch.bin") == 0 || strcmp(one->path, "/System/VCS/LaneDodge.bin") == 0) {
         top = paragraph(&smallFont, surface, left, top, right, "Original silent CC0 test game. Tap Left / Right to change lanes. Space restarts. Green: success; red: miss.", COLOR_INK) + 12;
     }
@@ -578,12 +618,14 @@ static void hearLauncher(int port) {
 }
 
 int main(int count, char **arguments) {
-    if (count == 2 && !strcmp(arguments[1], "--list-games")) {
+    if (count == 2 && (!strcmp(arguments[1], "--list-games") || !strcmp(arguments[1], "--list-launcher-games"))) {
+        int isForLauncher = !strcmp(arguments[1], "--list-launcher-games");     // what it is to show, and in which section
         readFolder("/Home/VCS", "My cartridges", -1, 0);
         for (int row = 0; row < cartridgeCount; row++) {
             Cartridge *one = &cartridges[row];
-            if (!one->isFolder && (one->size == 2048 || one->size == 4096 || one->size == 8192)
-                && !strpbrk(one->path, "\t\r\n") && !strpbrk(one->title, "\t\r\n")) printf("%s\t%s\n", one->path, one->title);
+            if (!isPlayable(row) || strpbrk(one->path, "\t\r\n") || strpbrk(one->title, "\t\r\n")) continue;
+            if (!isForLauncher) printf("%s\t%s\n", one->path, one->title);
+            else if (isInGameChanger("VCS", one->path)) printf("%s\t%s\tAtari\n", one->path, one->title);
         }
         return 0;
     }

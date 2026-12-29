@@ -29,7 +29,7 @@ Implementation: `X51/Apps/GameChanger.c:101–145,176–195,390–394,463–491`
 | Command-A | Open the native Arcade browser |
 | Q / Command-Q | Quit |
 | Pointer movement, cursor hidden | Accumulate horizontal movement toward previous / next selection |
-| Pointer click, in pointer mode | Activate an item or page indicator |
+| Pointer click, in pointer mode | Activate an item, a page's dot or an arrow |
 | Horizontal drag, in pointer mode | Change carousel selection |
 | Right mouse button | Back |
 | Middle mouse button | Activate carousel selection |
@@ -56,7 +56,15 @@ In grid mode, switch to pointer mode to click entries. Of the first 20 catalog i
 | Restart / Power | Require a second activation, then request restart / power-off |
 | Sleep | Explain that sleep is unavailable |
 
-Cards with nothing behind them are hidden, in the carousel and in the grid: makers and consoles without games, BigPEmu (it needs Wine), Pac Man when none of its games are installed, and any section left empty by that, such as Console and Computer (`leadsSomewhere` and `hideEmpty` in `X51/Apps/GameChanger.c`). The games are looked up at every start of the launcher.
+Cards with nothing behind them are hidden, in the carousel and in the grid: makers and consoles without games, BigPEmu (it needs Wine), Pac Man when none of its games are installed, and any section left empty by that, such as Console and Computer (`leadsSomewhere` and `hideEmpty` in `X51/Apps/GameChanger.c`).
+
+## The emulators' games
+
+The launcher has no list of games. It asks each emulator, `--list-launcher-games`, at its start and again whenever one comes back to it, without waiting for the answer; if something has changed the cards are made again and the chosen one stays chosen. Each line has a game's identifier, title and section with tabs between. Another emulator needs a line in `programs` in `X51/Apps/GameChanger.c`, with its icon and the section for games that name none, and has to understand `--list-launcher-games`, `--config FILE` and `--configure FILE`.
+
+Every game is shown unless its emulator is told otherwise: **Show in Game Changer** beside a game in Arcade or VCS, and **Show all in Game Changer** beside a folder or archive, which takes all out if all are there and otherwise puts all in. Games that are left out are grey in the emulator's list and still play there. They are kept, a line each, in `/Home/GameChanger/Hidden/Arcade` and `/Home/GameChanger/Hidden/VCS` (`X51/Toolkit/Launcher.c`); `--list-games` still names all.
+
+A section of up to ten pages has a dot for each. One with more has the page's number between two arrows, which can be clicked.
 
 A program that is running already is not started again: its card leads to it. An emulator's card leads to the emulator whatever it is playing. A game's card leads to the game if it is being played, and otherwise the running emulator plays it in place of the one before (`launch` in `X51/Apps/GameChanger.c`, `hearLauncher` in `Arcade.c` and `VCS.c`, over the ports "Arcade" and "VCS").
 
@@ -102,7 +110,7 @@ Tests/arm64.sh ArcadeTests/testLauncherPlaysNativeGamesAndReturns
 
 The Arm64 script requires a slash between class and method; a dot selects no tests.
 
-Ten launcher regression tests cover:
+The launcher regression tests cover:
 
 - 38 layout checks; launch, artwork, carousel section navigation, letterbox toggling and quit.
 - Browser launch and return, including cursor visibility.
@@ -113,6 +121,7 @@ Ten launcher regression tests cover:
 - Left/right movement with interleaved vertical-only events, preserving progress until 175 points.
 - Startup animation without input and stable card pixels after settling, in both layouts.
 - Persistent carousel highlight after arrow keys in pointer mode and movement away from cards.
+- Ten pages with dots, more with arrows, and lists that change while the launcher is open.
 - Visible VCS/Arcade button labels and shortcut hints, click-launch-return and retained layout in carousel/grid and widescreen/letterbox modes.
 
 All ten launcher tests passed on both PowerPC and Arm64 on December 27, 2026 after adding the persistent highlight and visible game controls. The additional gameplay test opens Arcade and VCS from each launcher layout, plays the local fixtures with held directional input, toggles fullscreen and verifies return to the unchanged launcher. That gameplay test passed on both processors earlier on the same date; it was not rerun for the visible-controls change.

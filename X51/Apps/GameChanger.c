@@ -14,9 +14,10 @@
 #include "GameChangerCatalog.h"
 
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
+#define MOST_DOTS 10        // with more pages than that there are two arrows and the page's number
 typedef struct { char name[64]; Surface surface; } Artwork;
 typedef struct {
-    Rectangle viewport, cards[4], icons[4], dots[16];
+    Rectangle viewport, cards[4], icons[4], dots[MOST_DOTS], arrows[2];     // arrows: instead of the dots
     const LauncherSizing *sizing;
     double scale;
     int titleY, labelY, dotCount;
@@ -51,38 +52,76 @@ static void addEntry(int section, LauncherItem item, int label, const char *game
     list->items = grown;
     list->items[list->count++] = (GameEntry){item, label, game ? strdup(game) : NULL};
 }
-static void readGames(int section, const char *program, const char *icon) {
+// The programs behind the cards, each at most once. An emulator has an icon for its games and the section they are in
+// unless it names another. `process` is 0 for one somebody else started: then `descriptor` is a channel to its port,
+// which ends with it, and otherwise what the program prints.
+static struct { const char *path, *icon; int section, process, descriptor, length; char said[256]; } programs[] =
+    {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = 5}};
+
+// MARK: The emulators' games
+
+// What each says to --list-launcher-games: a line for a game, its identifier, title and section, with tabs between.
+static struct { char *text, *coming; size_t length; int process, descriptor; } lists[COUNT(programs)];
+static int hasNewLists, asksAgain;
+
+static void askForList(int number) {
     int descriptors[2];
-    if (pipe(descriptors) < 0) { perror(program); return; }
+    if (pipe(descriptors) < 0) { perror(programs[number].path); return; }
     int process = fork();
     if (!process) {
         dup2(descriptors[1], 1); close(descriptors[0]); close(descriptors[1]);
-        execve(program, (char *[]){(char *)program, section == 2 ? "--list-launcher-games" : "--list-games", NULL}, environ);
+        execve(programs[number].path, (char *[]){(char *)programs[number].path, "--list-launcher-games", NULL}, environ);
         _exit(127);
     }
     close(descriptors[1]);
-    if (process < 0) { close(descriptors[0]); perror(program); return; }
-    FILE *file = fdopen(descriptors[0], "r");
-    if (file) {
-        char *line = NULL; size_t capacity = 0;
-        while (getline(&line, &capacity, file) >= 0) {
-            line[strcspn(line, "\r\n")] = 0;
-            char *title = strchr(line, '\t');
-            if (!title) continue;
-            *title++ = 0;
-            char *board = section == 2 ? strchr(title, '\t') : NULL;
-            if (board) *board++ = 0;
-            if (!line[0] || !title[0] || strpbrk(title, "\t\r\n") || (board && strpbrk(board, "\t\r\n"))) continue;
-            if (section == 2 && !strcmp(line, "puckman")) { hasPuckman = 1; continue; } // Already the first game in the Pac-Man section.
-            int destination = section;
-            if (section == 2 && ((board && (!strcmp(board, "pacman") || !strcmp(board, "pacman32k") || !strcmp(board, "piranha")))
-                || !strncmp(title, "Pac-Man", 7) || !strncmp(title, "Pac Man", 7) || !strncmp(title, "Puck Man", 8))) destination = 6;
-            addEntry(destination, (LauncherItem){strdup(title), destination == 6 ? "pacman" : icon, "game", program, destination}, -1, line);
-        }
-        free(line); fclose(file);
-    } else close(descriptors[0]);
+    if (process < 0) { close(descriptors[0]); perror(programs[number].path); return; }
+    lists[number].process = process; lists[number].descriptor = descriptors[0];
+}
+// Reads some of a list; 0 when that was all. One that is not whole does not take the place of the last.
+static int readList(int number) {
+    char part[1024];
+    ssize_t count = read(lists[number].descriptor, part, sizeof part);
+    if (count > 0) {
+        char *grown = realloc(lists[number].coming, lists[number].length + (size_t)count + 1);
+        if (!grown) { fprintf(stderr, "GameChanger: out of memory\n"); exit(1); }
+        memcpy(grown + lists[number].length, part, (size_t)count);
+        lists[number].length += (size_t)count;
+        grown[lists[number].length] = 0;
+        lists[number].coming = grown;
+        return 1;
+    }
     int status = 0;
-    if (waitpid(process, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) fprintf(stderr, "GameChanger: cannot list %s games\n", program);
+    close(lists[number].descriptor);
+    if (waitpid(lists[number].process, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        fprintf(stderr, "GameChanger: cannot list %s games\n", programs[number].path);
+        free(lists[number].coming);
+    } else {
+        const char *before = lists[number].text ? lists[number].text : "", *now = lists[number].coming ? lists[number].coming : "";
+        if (strcmp(before, now)) hasNewLists = 1;
+        free(lists[number].text);
+        lists[number].text = lists[number].coming;
+    }
+    lists[number].coming = NULL; lists[number].length = 0; lists[number].process = 0;
+    return 0;
+}
+// What comes before the next of the separators, which becomes the end of it; NULL after the last.
+static char *nextPart(char **rest, const char *separators) {
+    char *part = *rest, *end = part ? strpbrk(part, separators) : NULL;
+    if (end) *end++ = 0;
+    *rest = end;
+    return part;
+}
+static void addGames(int number) {
+    char *text = lists[number].text ? strdup(lists[number].text) : NULL, *rest = text;
+    for (char *line; (line = nextPart(&rest, "\r\n"));) {
+        char *identifier = nextPart(&line, "\t"), *title = nextPart(&line, "\t"), *place = nextPart(&line, "\t");
+        if (!identifier[0] || !title || !title[0] || line) continue;
+        if (!strcmp(identifier, "puckman")) { hasPuckman = 1; continue; } // Already the first game in the Pac-Man section.
+        int destination = programs[number].section;
+        for (int section = 0; place && section < COUNT(gameSections); section++) if (!strcmp(gameSections[section].name, place)) destination = section;
+        addEntry(destination, (LauncherItem){strdup(title), destination == 6 ? "pacman" : programs[number].icon, "game", programs[number].path, destination}, -1, identifier);
+    }
+    free(text);
 }
 // Whether there is anything behind a card: a game, a program, or a section that is not empty itself.
 static int leadsSomewhere(const GameEntry *entry) {
@@ -110,7 +149,16 @@ static void hideEmpty(void) {
     }
     for (int number = 0; number < COUNT(gridItems); number++) if (entryOfItem(number)) gridItems[gridCount++] = number;
 }
-static void readCatalog(void) {
+static void makeCatalog(void) {
+    hasPuckman = gridCount = 0;
+    for (int section = 0; section < COUNT(gameSections); section++) {
+        GameSection *list = &gameSections[section];
+        for (int index = 0; index < list->count; index++) {
+            if (list->items[index].label < 0 && list->items[index].game) free((char *)list->items[index].item.name);
+            free(list->items[index].game);
+        }
+        list->count = 0;
+    }
     for (int section = 0; section < COUNT(launcherSections); section++) {
         const LauncherSection *source = &launcherSections[section];
         gameSections[section].name = source->name;
@@ -123,8 +171,7 @@ static void readCatalog(void) {
     addEntry(6, (LauncherItem){"Pac Man", "pacman", "game", "/Apps/Arcade", 6}, 15, "puckman");
     gameSections[5].name = "Atari"; gameSections[5].parent = 2;
     addEntry(5, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", 5}, -1, NULL);
-    readGames(2, "/Apps/Arcade", "arcade");
-    readGames(5, "/Apps/VCS", "atari-arcade");
+    for (int number = 0; number < COUNT(programs); number++) addGames(number);
     hideEmpty();
 }
 static int pages(void) { return (gameSections[section].count + 3) / 4; }
@@ -134,7 +181,7 @@ static int configuration(const char *program, const char *game, char path[X51_LO
     mkdir("/Home/GameChanger", 0755); mkdir("/Home/GameChanger/Games", 0755);
     uint32_t hash = 2166136261u;
     for (const unsigned char *byte = (const unsigned char *)game; *byte; byte++) hash = (hash ^ *byte) * 16777619u;
-    const char *emulator = !strcmp(program, "/Apps/VCS") ? "VCS" : "Arcade";
+    const char *emulator = strrchr(program, '/') + 1;
     for (unsigned collision = 0; collision < 1000; collision++) {
         snprintf(path, X51_LONGEST_PATH, "/Home/GameChanger/Games/%s-%08x-%u.conf", emulator, (unsigned)hash, collision);
         FILE *file = fopen(path, "r");
@@ -254,14 +301,16 @@ static Layout makeLayout(int width, int height, int boxed, int numberOfPages) {
     }
     made.labelY = top + selection;
     made.titleY = made.viewport.y + rounded(s->titleTop * scale);
-    made.dotCount = numberOfPages > 16 ? 16 : numberOfPages;
+    int middle = made.viewport.x + made.viewport.width / 2, bottom = made.viewport.y + made.viewport.height;
+    made.dotCount = numberOfPages > MOST_DOTS ? 0 : numberOfPages;
     for (int index = 0; index < made.dotCount; index++) {
-        int row = index / 12, inRow = made.dotCount - row * 12;
-        if (inRow > 12) inRow = 12;
         int diameter = rounded(14 * scale), stride = rounded(42 * scale);
-        int total = (inRow - 1) * stride + diameter;
-        made.dots[index] = (Rectangle){made.viewport.x + (made.viewport.width - total) / 2 + index % 12 * stride,
-            made.viewport.y + made.viewport.height - rounded((54 + row * 28) * scale), diameter, diameter};
+        int total = (made.dotCount - 1) * stride + diameter;
+        made.dots[index] = (Rectangle){middle - total / 2 + index * stride, bottom - rounded(54 * scale), diameter, diameter};
+    }
+    if (numberOfPages > MOST_DOTS) for (int side = 0; side < 2; side++) {
+        int size = rounded(44 * scale);
+        made.arrows[side] = (Rectangle){middle + rounded((side ? 90 : -90) * scale) - size / 2, bottom - rounded(47 * scale) - size / 2, size, size};
     }
     return made;
 }
@@ -390,6 +439,19 @@ static double slideProgress(double elapsed) {
     }
     return 3 * (1 - t) * t * t + t * t * t;
 }
+static void drawPageNumber(const Surface *target) {
+    double scale = layout.scale, size = 22 * scale;
+    char number[32]; snprintf(number, sizeof number, "%d / %d", page() + 1, pages());
+    Rectangle left = layout.arrows[0], right = layout.arrows[1];
+    string(target, number, (left.x + right.x + right.width - stringWidth(number, size)) / 2, left.y + rounded((left.height - size * 1.36) / 2), size, 217);
+    for (int side = 0; side < 2; side++) {
+        Rectangle arrow = layout.arrows[side];
+        double x = arrow.x + arrow.width / 2.0, y = arrow.y + arrow.height / 2.0, half = (side ? 11 : -11) * scale, head = (side ? 7 : -7) * scale;
+        drawLine(target, x - half, y, x + half, y, 2.5 * scale, 0xd9d9d9d9);
+        drawLine(target, x + half - head, y - 7 * scale, x + half, y, 2.5 * scale, 0xd9d9d9d9);
+        drawLine(target, x + half, y, x + half - head, y + 7 * scale, 2.5 * scale, 0xd9d9d9d9);
+    }
+}
 static void draw(Window *shown) {
     const Surface *target = &shown->surface;
     if (!backdrop.memory || backdrop.scale != displayScale) changedSize(shown);
@@ -437,6 +499,7 @@ static void draw(Window *shown) {
         Rectangle dot = layout.dots[index];
         fill(target, dot.x, dot.y, dot.width, dot.height, index == page() ? 0xffffffff : 0x4d4d4d4d)->cornerRadius = dot.width / 2;
     }
+    if (!grid && pages() > MOST_DOTS) drawPageNumber(target);
     Surface *hint = picture(pointerMode ? "hideMouse" : "showMouse"), *escape = picture("escape");
     int hintX = v.x + rounded(38 * scale), hintY = v.y + v.height - rounded((38 + s->hintTitle * 1.4 + s->hintSubtitle * 1.4) * scale);
     if (hint) stretch(hint, target, (Rectangle){hintX, hintY, rounded(hint->width * s->hintTitle / 24 * scale), rounded(hint->height * s->hintTitle / 24 * scale)}, 255, 0);
@@ -476,15 +539,69 @@ static void moveSelection(int direction) {
     if (page() != oldPage) { slideDirection = direction; transitionTime = milliseconds(); }
     hovered = -1; notice[0] = 0; confirmsPower = 0; redrawWindow(window);
 }
+static void turnPage(int direction) {
+    if (fading || grid) return;
+    oldSection = section; oldPage = page();
+    selected = (page() + direction + pages()) % pages() * 4;
+    slideDirection = direction; transitionTime = milliseconds();
+    hovered = -1; notice[0] = 0; confirmsPower = 0; redrawWindow(window);
+}
+
+// Makes the cards again after the emulators' games have changed, and stays with the card that is chosen, or else near it.
+static void takeLists(void) {
+    if (!hasNewLists || fading || slideDirection || dragging) return;
+    hasNewLists = 0;
+    GameEntry before = gameSections[section].items[selected];
+    int item = gridSelected >= 0 ? gridItems[gridSelected] : -1;
+    char *game = before.game ? strdup(before.game) : NULL;
+    makeCatalog();
+    if (!gameSections[section].count) selected = 0;
+    while (!gameSections[section].count) section = gameSections[section].parent;
+    const GameSection *list = &gameSections[section];
+    if (selected >= list->count) selected = list->count - 1;
+    for (int index = 0; index < list->count; index++) {
+        const GameEntry *entry = &list->items[index];
+        if (entry->label == before.label && (game ? entry->game && !strcmp(entry->game, game) : !entry->game)) selected = index;
+    }
+    free(game);
+    gridSelected = -1;
+    for (int index = 0; index < gridCount; index++) if (gridItems[index] == item) gridSelected = index;
+    hovered = -1; confirmsPower = 0;
+    layout = makeLayout(window->width, window->height, letterbox, pages());
+    redrawWindow(window);
+}
+static void askForLists(void);
+static void hearList(int descriptor) {
+    int number = 0, isBusy = 0;
+    while (!lists[number].process || lists[number].descriptor != descriptor) number++;
+    if (readList(number)) return;
+    watchDescriptor(descriptor, NULL);
+    for (int other = 0; other < COUNT(lists); other++) isBusy |= lists[other].process;
+    if (isBusy) return;
+    takeLists();
+    if (asksAgain) askForLists();
+}
+// Without waiting for it: looking through many chips takes a while.
+static void askForLists(void) {
+    asksAgain = 0;
+    for (int number = 0; number < COUNT(lists); number++) if (lists[number].process) { asksAgain = 1; return; }
+    for (int number = 0; number < COUNT(programs); number++) if (programs[number].icon) {
+        askForList(number);
+        if (lists[number].process) watchDescriptor(lists[number].descriptor, hearList);
+    }
+}
+// Whoever comes back may have been in an emulator, or added a game.
+static void changeFocus(Window *shown) {
+    static int wasAway;
+    if (shown->isFocused && wasAway) askForLists();
+    wasAway = !shown->isFocused;
+}
+
 static void finished(int status, const char *said) {
     raiseWindow(window);
     if (status) say(said[0] ? said : "The application did not start.");
     else redrawWindow(window);
 }
-
-// The programs behind the cards, each at most once. `process` is 0 for one somebody else started: then `descriptor`
-// is a channel to its port, which ends with it, and otherwise what the program prints.
-static struct { const char *path; int process, descriptor, length; char said[256]; } programs[] = {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade"}, {.path = "/Apps/VCS"}};
 
 static void hearProgram(int descriptor) {
     int number = 0, status = 0;
@@ -642,6 +759,7 @@ static void pointer(Window *shown, enum WindowMessageKind kind, int x, int y, ui
         int count = gameSections[section].count - page() * 4;
         for (int index = 0; index < count && index < 4; index++) if (contains(layout.cards[index], x, y)) { selected = page() * 4 + index; selectItem(); return; }
         if (pages() > 1) for (int index = 0; index < layout.dotCount; index++) if (contains(layout.dots[index], x, y)) { selected = index * 4; redrawWindow(shown); return; }
+        if (pages() > MOST_DOTS) for (int side = 0; side < 2; side++) if (contains(layout.arrows[side], x, y)) { turnPage(side ? 1 : -1); return; }
     }
     uint32_t now = milliseconds();
     if (lastClick && now - lastClick < 400) { back(); lastClick = 0; } else lastClick = now;
@@ -655,7 +773,7 @@ static void scroll(Window *shown, int lines) {
         redrawWindow(shown);
     } else if (lines) moveSelection(lines > 0 ? 1 : -1);
 }
-static void tick(void) { if (motion && milliseconds() - lastMovement >= 5000) motion = 0; redrawWindow(window); }
+static void tick(void) { if (motion && milliseconds() - lastMovement >= 5000) motion = 0; takeLists(); redrawWindow(window); }
 static void displayChanged(int width, int height) { resizeWindow(window, width, height); }
 static int checkLayouts(void) {
     const int sizes[][2] = {{640,480},{800,600},{1024,768},{1280,720},{1280,800},{1366,768},{1366,1024},{1440,810},{1600,900},{1920,1080},{1920,1200},{2048,1152},{2560,1080},{2560,1440},{2880,1620},{3440,1440},{3840,2160},{5120,1440},{5120,2880}};
@@ -668,6 +786,15 @@ static int checkLayouts(void) {
             if (card && one.cards[card - 1].x + one.cards[card - 1].width > r.x) return 2;
         }
         for (int dot = 0; dot < one.dotCount; dot++) if (!contains(v, one.dots[dot].x, one.dots[dot].y)) return 3;
+        for (int count = MOST_DOTS; count <= MOST_DOTS + 1; count++) {
+            Layout many = makeLayout(sizes[index][0], sizes[index][1], boxed, count);
+            for (int dot = 0; dot < many.dotCount; dot++) if (many.dots[dot].y != many.dots[0].y || !contains(v, many.dots[dot].x, many.dots[dot].y)) return 5;
+            if (many.dotCount != (count > MOST_DOTS ? 0 : count)) return 6;
+            for (int side = 0; side < 2 && !many.dotCount; side++) {
+                Rectangle r = many.arrows[side];
+                if (!contains(v, r.x, r.y) || !contains(v, r.x + r.width - 1, r.y + r.height - 1) || r.y < one.cards[0].y + one.cards[0].height) return 7;
+            }
+        }
         if (boxed && abs(v.width * 9 - v.height * 16) > 16) return 4;
         printf("%dx%d %s: %d,%d %dx%d, square icons %d\n", sizes[index][0], sizes[index][1], boxed ? "letterbox" : "widescreen", v.x, v.y, v.width, v.height, one.icons[0].width);
     }
@@ -676,7 +803,10 @@ static int checkLayouts(void) {
 }
 int main(int count, char **arguments) {
     if (count > 1 && !strcmp(arguments[1], "--check-layout")) return checkLayouts();
-    readCatalog();
+    for (int number = 0; number < COUNT(programs); number++) if (programs[number].icon) askForList(number);
+    for (int number = 0; number < COUNT(programs); number++) while (lists[number].process) readList(number);
+    hasNewLists = 0;
+    makeCatalog();
     startApplication("GameChanger");
     if (!readArtwork()) { fprintf(stderr, "GameChanger: cannot read /System/GameChanger/Artwork\n"); return 1; }
     char setting[8];
@@ -687,6 +817,7 @@ int main(int count, char **arguments) {
     window = createWindow("Game Changer", display.width, display.height, WindowStyleWhole);
     window->x = window->y = 0;
     window->draw = draw; window->resized = changedSize; window->pointerEvent = pointer;
+    window->focusChanged = changeFocus;
     window->keyPressed = pressKey; window->scrolled = scroll;
     Menu *menu = createMainMenu("GameChanger", "Game Changer, with its original artwork and catalog, for X51.");
     addMenuItem(menu, "Atari 2600 Games", 'v', launchVCS);

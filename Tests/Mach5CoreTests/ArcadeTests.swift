@@ -336,7 +336,7 @@ final class ArcadeTests: DesktopTestCase {
         // Games of the Pac-Man's boards, as Lamp is, and of its name are in its own section, where Puck Man is the first.
         let arcadeGames = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }.filter { $0.count == 3 }
         let pacManGames = arcadeGames.filter { game in
-            game[0] != "puckman" && (["pacman", "pacman32k", "piranha"].contains(game[2]) || ["Pac-Man", "Pac Man", "Puck Man"].contains { game[1].hasPrefix($0) })
+            game[0] != "puckman" && game[2] == "Pac-Man"
         }
         let lampIndex = try XCTUnwrap(pacManGames.firstIndex { $0[0] == "lamp" })
         let vcsGames = try output(of: "/Apps/VCS --list-games", computer).split(separator: "\n").filter { $0.hasPrefix("/Home/VCS/") && $0.contains("\t") }
@@ -496,7 +496,7 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(try open(arcade, right(1)), "Arcade")
         try backToLauncher()
         let games = try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }.filter { $0.count == 3 }
-        let pacManGames = games.filter { game in ["pacman", "pacman32k", "piranha"].contains(game[2]) || ["Pac-Man", "Pac Man", "Puck Man"].contains { game[1].hasPrefix($0) } }
+        let pacManGames = games.filter { $0[2] == "Pac-Man" }
         let others = pacManGames.filter { $0[0] != "puckman" }
         let lampPlace = (others.count < pacManGames.count ? 1 : 0) + (try XCTUnwrap(others.firstIndex { $0[0] == "lamp" }))
         XCTAssertEqual(try open(arcade, right(2) + [0x28] + right(lampPlace)), "Lamp")
@@ -514,6 +514,80 @@ final class ArcadeTests: DesktopTestCase {
         XCTAssertEqual(try title(inFront: computer), "Game Changer")
         XCTAssertFalse(try windows(computer).contains { $0.title == "Lane Dodge" })
         XCTAssertEqual(try open(vcs, right(catchPlace)), "Lane Catch", "nothing is running: it is started")
+    }
+
+    /// A game is in Game Changer until its emulator is told otherwise, by the game or by all in a folder, and that is kept.
+    func testTheEmulatorsSayWhatGameChangerShows() throws {
+        let home = folder.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeLamp(in: home)
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        generator.arguments = ["python3", Self.project.appendingPathComponent("Tests/vcs-games.py").path, home.appendingPathComponent("VCS").path]
+        try generator.run(); generator.waitUntilExit()
+        XCTAssertEqual(generator.terminationStatus, 0)
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img")))
+        try volume.importFolder(home, into: volume.node(at: "Home"), owner: SystemVolume.desktopUser)
+        try volume.commit()
+        let computer = try startedComputer(build: folder)
+        func games(_ emulator: String, _ option: String = "--list-launcher-games") throws -> [String] {
+            try output(of: "/Apps/\(emulator) \(option)", computer).split(separator: "\n").compactMap { let parts = $0.split(separator: "\t"); return parts.count > 1 ? String(parts[1]) : nil }
+        }
+        computer.display.pointerIsSeparate = true
+        /// The switch in the window, which says "Show in Game Changer" for a game and "Show all" for a folder.
+        func turnSwitch(_ emulator: String) throws {
+            let shown = try window(emulator, computer)
+            try click((shown.x + min(shown.width, 330 + 14 + 440 + 14) - 14 - 29, shown.y + 32 + 224 + 13), computer)
+            computer.input.movePointer(x: 640, y: 650)      // over no card, or it would choose that one
+        }
+        func cards() -> [UInt8] { part(picture(computer), x: 70, y: 250, width: 1140, height: 300) }
+        func step(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try computer.run(Mach5Computer.coreFrequency) } }
+        let arcade = try games("Arcade"), vcs = try games("VCS")
+        XCTAssertTrue(arcade.contains("Lamp") && vcs.contains("Lane Catch") && vcs.contains("Lane Dodge"))
+        XCTAssertEqual(vcs, try games("VCS", "--list-games"))
+        // Game Changer, in Atari, on the emulator's card: VCS is opened from there.
+        _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 5)
+        try press(0x19, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency)
+        let all = cards()
+        try step([0x28])
+        XCTAssertEqual(try title(inFront: computer), "VCS")
+        for _ in 0..<20 { try press(0x52, computer) }                       // the folder around all
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), [])
+        XCTAssertEqual(try games("VCS", "--list-games"), vcs, "they are still in the emulator")
+        try press(0x51, computer)                                           // the first in it, back alone
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), [vcs[0]])
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertEqual(try title(inFront: computer), "Game Changer")
+        XCTAssertFalse(cards() == all, "Game Changer still shows what was taken out")
+        // Kept: the emulator says so too when it is started again, and the folder's switch brings all back.
+        try step([0x28])
+        for _ in 0..<20 { try press(0x52, computer) }
+        try turnSwitch("VCS")
+        XCTAssertEqual(try games("VCS"), vcs)
+        try press(0x14, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency * 3)
+        XCTAssertTrue(cards() == all)
+        try press(0x14, computer)
+        // Arcade: L goes to Lamp, once some.zip is open.
+        _ = try output(of: "/Apps/Arcade & true", computer)
+        try computer.run(Mach5Computer.coreFrequency * 2)
+        for key in [UInt32(0x16), 0x4F, 0x0F] { try press(key, computer) }
+        try turnSwitch("Arcade")
+        XCTAssertEqual(try games("Arcade"), arcade.filter { $0 != "Lamp" })
+        XCTAssertEqual(try games("Arcade", "--list-games"), arcade)
+        XCTAssertEqual(try contents("/Home/GameChanger/Hidden/Arcade", computer), "[lamp]")
+        try press(0x50, computer)                                           // some.zip: none of one is there, so all are wanted
+        try turnSwitch("Arcade")
+        XCTAssertEqual(try games("Arcade"), arcade)
+        try turnSwitch("Arcade")
+        XCTAssertFalse(try games("Arcade").contains("Lamp"))
+        try press(0x14, command: true, computer)
     }
 
     func testAGameIsPlayedInItsWindow() throws {

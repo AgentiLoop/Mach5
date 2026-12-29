@@ -152,6 +152,13 @@ int loadSetting(const char *owner, const char *name, char *value, int capacity);
 void saveSetting(const char *owner, const char *name, const char *value);
 void forgetSetting(const char *owner, const char *name);
 
+// MARK: What an emulator shows in Game Changer (Launcher.c)
+
+// Every game is there unless it was taken out. `emulator` is the program's name, and always the same in one program.
+int isInGameChanger(const char *emulator, const char *game);
+// Takes games out or puts them back, and keeps that. 0: it could not be written down.
+int showInGameChanger(const char *emulator, const char *const *games, int count, int isShown);
+
 // The bytes a key sends to a program on a terminal; how many, up to 7.
 int textForKey(uint32_t usage, uint32_t modifiers, char text[8]);
 // Tells the window server something that is about no window.
