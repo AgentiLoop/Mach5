@@ -275,6 +275,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * The programs in `/Apps`: Files is always at the left, then come the others, the most used first. Working in a program earns it points, starting it from the dock a few more, and the points fade a little every day. A program that has clearly overtaken another rises and passes over it to its new place, but never while the pointer is on the dock.
 * Dock order by, in Settings under Windows, has two other orders: Name, and You, in which you drag the icons to where you want them and they stay there. Files is at the left in all three.
 * The line under an icon shows the program's share of the use, from the left, in blue while it runs.
+* The Clock's icon shows the time over the weekday, the day and the month, whether the Clock runs or not.
 * Click to start a program or bring its windows forward; click again for the next of them.
 * Click a program with the right button for Open Another, which starts one more, and Remove from Dock. One that is running stays until it quits, with Keep in Dock in the same menu. Files cannot be removed; the right button opens another of its windows.
 * Minimized windows stand between the divider and the power switch, each as a small window with its program's icon. Click one to bring it back; clicking the program does too when it has no other window open.

@@ -447,6 +447,41 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try menu("Info", computer).height, torn.height)
     }
 
+    /// The time over the date, both as they are now: each minute the one is another, and at midnight the other too.
+    func testTheClocksIconShowsTheTimeAndTheDate() throws {
+        var date = DateComponents(year: 2026, month: 12, day: 28, hour: 22, minute: 58, second: 0)
+        date.timeZone = TimeZone(identifier: "UTC")
+        var seconds = UInt32(try XCTUnwrap(Calendar(identifier: .gregorian).date(from: date)).timeIntervalSince1970)
+        let computer = try startedComputer { $0.keystone.wallClockSeconds = { seconds } }
+        computer.display.pointerIsSeparate = true
+        let place = Self.dockSlots[1]
+        func icon() -> (time: [UInt8], day: [UInt8]) {
+            let shown = picture(computer)
+            return (part(shown, x: place.x - 22, y: 727, width: 44, height: 13), part(shown, x: place.x - 17, y: 742, width: 34, height: 31))
+        }
+        func at(_ later: UInt32) throws -> (time: [UInt8], day: [UInt8]) {
+            seconds += later
+            try computer.run(Mach5Computer.coreFrequency * 3 / 2)
+            return icon()
+        }
+        let first = try at(0)
+        XCTAssertGreaterThan(stride(from: 0, to: first.time.count, by: 4).filter { first.time[$0 + 2] > 130 && first.time[$0 + 1] < 110 }.count, 60, "no green digits")
+        XCTAssertGreaterThan(stride(from: 0, to: first.day.count, by: 4).filter { first.day[$0 + 1] > 200 && first.day[$0 + 3] > 200 }.count, 500, "no white page")
+        XCTAssertTrue(try at(30).time == first.time, "it is the same minute")
+        let next = try at(30)
+        XCTAssertFalse(next.time == first.time)
+        XCTAssertTrue(next.day == first.day)
+        let tomorrow = try at(3600)             // 23:59, and then the 29th
+        XCTAssertTrue(tomorrow.day == first.day)
+        XCTAssertFalse(try at(60).day == first.day)
+        // The same time of day a week later: the same time and weekday, another day and month.
+        let january = try at(7 * 86400 - 120 - 3600 + 60)
+        XCTAssertFalse(january.day == first.day)
+        XCTAssertTrue(january.time == next.time || january.time == first.time)
+        try click(place, computer)
+        XCTAssertEqual(try title(inFront: computer), "Clock")
+    }
+
     /// The dock shows a program without one as any other.
     func testEveryProgramHasAnIconOfItsOwn() throws {
         let root = Self.buildFolder.appendingPathComponent("Root"), usual = try Data(contentsOf: root.appendingPathComponent("System/Icons/Program"))

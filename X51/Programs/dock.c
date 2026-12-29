@@ -18,6 +18,8 @@
 // Dragging the divider up or down makes everything larger or smaller. The other button on it
 // opens a menu that has the dock hide under the edge of the screen until the pointer goes there.
 //
+// The Clock's icon shows the time and the date, as the clock on a NeXT did.
+//
 // The other button on a program opens a menu that takes it out of the dock. It is still there
 // while it runs. The divider's menu puts back all that were taken out.
 #include <dirent.h>
@@ -82,11 +84,14 @@ static int appCount, keptCount;
 static Item removed[APP_LIMIT];     // programs that were taken out and do not run
 static int removedCount;
 static Window *shelf, *powerWindow;
+static Font tinyFont;
 static int edge, screenWidth, screenHeight;
 static int shelfLeft, shelfWidth;      // along the edge
 static int toldEdge = -1, toldDepth;
 static Rectangle toldKept;
 static Item *underPointer, *pressed;
+static Surface clockIcon;           // the Clock's, whoever has it: a program or a minimized window
+static long shownMinute = -1;       // on it
 static int pointerIsInside;
 static int iconSize = DOCK_USUAL_ICON;
 static Rectangle lastDrawn;
@@ -385,6 +390,58 @@ static void drawLabel(const Surface *surface, const Item *item, int center, int 
     drawText(&boldFont, surface, frame.x + 12, frame.y + (frame.height - boldFont.cellHeight) / 2, label, COLOR_INK);
 }
 
+// A digit of seven bars, leaning a little; `x`, `y` is its upper left corner.
+static void drawDigit(const Surface *surface, double x, double y, int digit, uint32_t color) {
+    static const uint8_t bars[10] = { 0x77, 0x24, 0x5D, 0x6D, 0x2E, 0x6B, 0x7B, 0x25, 0x7F, 0x6F };
+    static const struct { double fromX, fromY, toX, toY; } ends[7] = { { 0, 0, 1, 0 }, { 0, 0, 0, 1 }, { 1, 0, 1, 1 }, { 0, 1, 1, 1 }, { 0, 1, 0, 2 }, { 1, 1, 1, 2 }, { 0, 2, 1, 2 } };
+    const double width = 4.2, half = 4.4, lean = 0.55;
+    for (int bar = 0; bar < 7; bar++) {
+        if (!(bars[digit] >> bar & 1)) continue;
+        drawLine(surface, x + ends[bar].fromX * width + (2 - ends[bar].fromY) * lean, y + ends[bar].fromY * half, x + ends[bar].toX * width + (2 - ends[bar].toY) * lean, y + ends[bar].toY * half, 1.3, color);
+    }
+}
+
+static void drawCentered(const Font *font, const Surface *surface, int y, const char *text, uint32_t color) {
+    drawText(font, surface, (surface->width - textWidth(font, text)) / 2 + 1, y, text, color);
+}
+
+// The time over a page of a calendar.
+static void drawTime(const Surface *surface, const struct tm *moment) {
+    const uint32_t green = 0xFF5BF09A, ink = 0xFF1B2433;
+    int hour = moment->tm_hour % 12 ? moment->tm_hour % 12 : 12;
+    char text[8];
+    fill(surface, 0, 0, surface->width, surface->height, 0);
+    fill(surface, 2, 3, 60, 60, 0x80000000)->cornerRadius = 16;
+    drawGradient(surface, 2, 1, 60, 60, 0xFF8D9BB2, 0xFF141B26)->cornerRadius = 16;
+    drawGradient(surface, 3, 2, 58, 58, 0xFF4A586F, 0xFF222C3B)->cornerRadius = 15;
+    fill(surface, 7, 5, 50, 14, 0xFF07130D)->cornerRadius = 5;
+    if (hour > 9) drawDigit(surface, 9.5, 7.6, 1, green);
+    drawDigit(surface, 16, 7.6, hour % 10, green);
+    for (int dot = 0; dot < 2; dot++) drawLine(surface, 24.3 - dot * 0.6, 10 + dot * 4.2, 24.3 - dot * 0.6, 10 + dot * 4.2, 1.5, green);
+    drawDigit(surface, 27, 7.6, moment->tm_min / 10, green);
+    drawDigit(surface, 34, 7.6, moment->tm_min % 10, green);
+    drawText(&tinyFont, surface, 42, 8, moment->tm_hour < 12 ? "AM" : "PM", green);
+    drawGradient(surface, 12, 20, 40, 38, 0xFFFFFFFF, 0xFFDDE3EC)->cornerRadius = 4;
+    strftime(text, sizeof text, "%a", moment);
+    for (char *letter = text; *letter; letter++) if (*letter >= 'a') *letter -= 'a' - 'A';
+    drawCentered(&tinyFont, surface, 22, text, 0xFFC0392F);
+    snprintf(text, sizeof text, "%d", moment->tm_mday);
+    drawCentered(&boldFont, surface, 32, text, ink);
+    strftime(text, sizeof text, "%b", moment);
+    for (char *letter = text; *letter; letter++) if (*letter >= 'a') *letter -= 'a' - 'A';
+    drawCentered(&tinyFont, surface, 48, text, ink);
+}
+
+static long minuteNow(void) { return (long)(time(NULL) / 60); }
+static void refreshClock(void) {
+    time_t now = time(NULL);
+    if (!clockIcon.memory || shownMinute == minuteNow()) return;
+    shownMinute = minuteNow();
+    drawTime(&clockIcon, localtime(&now));
+    if (clockIcon.fine) drawTime(clockIcon.fine, localtime(&now));
+}
+static void tickClock(void) { if (clockIcon.memory && shownMinute != minuteNow()) redrawWindow(shelf); }
+
 static void drawIcon(const Surface *surface, const Item *item, int left, int top, int size) {
     const Surface *icon = size > item->icon.width && item->icon.fine ? item->icon.fine : &item->icon;
     if (!icon->memory) return;
@@ -475,6 +532,7 @@ static void drawDock(Window *window) {
     Rectangle drawn = intersection(placed(shelfLeft - 90, 0, shelfWidth + 180, isUpright() ? SIDE_DEPTH : SHELF_HEIGHT + ROOM_ABOVE), (Rectangle){ 0, 0, window->width, window->height });
     if (!window->needsEverything) window->changed = unionOf(drawn, lastDrawn);     // it may have been larger
     lastDrawn = drawn;
+    refreshClock();
     fill(surface, window->changed.x, window->changed.y, window->changed.width, window->changed.height, 0);
     drawShelf(surface, out);
     for (int index = 0; index < appCount; index++) if (items[index].points > mostPoints) mostPoints = items[index].points;
@@ -715,6 +773,7 @@ static void findPrograms(void) {
     strlcpy(items[appCount].name, "Power", sizeof items[0].name);
     for (int index = 0; index <= powerPlace(); index++) {
         items[index].icon = loadIcon(items[index].name);
+        if (strcmp(items[index].name, "Clock") == 0) clockIcon = items[index].icon;
         if (!items[index].icon.memory) { fprintf(stderr, "dock: there is no icon for %s\n", items[index].name); exit(1); }
     }
     for (int index = appCount - 1; index >= 0; index--) if (items[index].isRemoved) takeOut(index);
@@ -747,6 +806,7 @@ static void takeSettings(void) {
 
 int main(void) {
     startApplication(NULL);
+    if (loadFont(&tinyFont, "/System/Fonts/MeridianTiny") < 0) tinyFont = smallFont;
     struct X51DisplayInformation display = readDisplay();
     findPrograms();
     screenWidth = (int)display.width;
@@ -764,6 +824,7 @@ int main(void) {
     watchSystemSettings(takeSettings);
     watchDisplay(takeDisplay);
     repeatEvery(5000, saveUse);
+    repeatEvery(1000, tickClock);
     runApplication();
     return 0;
 }
