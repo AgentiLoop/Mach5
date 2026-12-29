@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include "X51.h"
 #include "MediaVideo.h"
-#include "Video.h"
+#include "VideoPlayer.h"
 
 #define ROOM (1u << 20)
 #define CHECK(condition) do { if (!(condition)) { printf("video failed at %d\n", __LINE__); exit(1); } } while (0)
@@ -26,15 +26,72 @@ static void request(enum FacetVideoOperation operation, const void *packet, uint
                           operation == FacetVideoTake ? 7 : 0, operation == FacetVideoTake ? 709 : 0, &reply));
     CHECK(reply.status == status);
 }
+static uint32_t shownTexture = 7;
 static void readPicture(const void *expected) {
-    FacetTexelsCommand command = { FacetTakeTexels, sizeof command / 4, 7, 0, 0, 0, 64, 128 };
+    FacetTexelsCommand command = { FacetTakeTexels, sizeof command / 4, shownTexture, 0, 0, 0, 64, 128 };
     memcpy(memory, &command, sizeof command);
     FacetWork work = { share, 128 + 64 * 64 * 4, sizeof command, 0, 0, 0, 0 };
     CHECK(write(descriptor, &work, sizeof work) == sizeof work && !work.failed);
     CHECK(!memcmp(memory + 128, expected, 64 * 64 * 4));
 }
+static void checkPlayback(const char *path, void **pictures) {
+    FILE *file = fopen(path, "rb");
+    CHECK(file && !fseek(file, 0, SEEK_END));
+    long length = ftell(file);
+    CHECK(length > 0 && length < ROOM && !fseek(file, 0, SEEK_SET));
+    void *bytes = malloc((size_t)length);
+    CHECK(bytes && fread(bytes, 1, (size_t)length, file) == (size_t)length);
+    fclose(file);
+    VideoPlayer player = { 0 };
+    CHECK(!openVideoPlayer(&player, bytes, (size_t)length, descriptor, share, memory, 128, 1, 20, 709));
+    for (int pass = 0; pass < 3; pass++) {
+        CHECK(openVideoPlayer(&player, bytes, (size_t)length, descriptor, share, memory, ROOM, 1, 20, 709));
+        CHECK(player.backend == FacetVideoHardware && player.paused && !player.texture);
+        CHECK(stepVideoPlayer(&player, 10) == 0 && !player.submitted);
+        CHECK(!pauseVideoPlayer(&player, 0, NAN));
+        CHECK(pauseVideoPlayer(&player, 0, 10));
+        double elapsed = 0;
+        for (unsigned i = 0; i < 9; i++) {
+            double due = (double)player.order[i].time / player.movie->timescale;
+            double now = 10 + elapsed + due + 0.000001;
+            int changed = 0;
+            for (unsigned turn = 0; turn < 10000 && !changed; turn++) {
+                changed = stepVideoPlayer(&player, now);
+                CHECK(changed >= 0 && player.submitted - player.presented <= VIDEO_PLAYER_AHEAD);
+                if (!changed) usleep(100);
+            }
+            CHECK(changed == 1 && player.presented == i + 1 && player.texture);
+            shownTexture = player.texture; readPicture(pictures[i]);
+            CHECK(stepVideoPlayer(&player, now) == 0);
+            if (i == 2) {
+                CHECK(pauseVideoPlayer(&player, 1, now));
+                double held = player.position;
+                CHECK(stepVideoPlayer(&player, now + 100) == 0 && player.position == held && player.texture == shownTexture);
+                CHECK(stepVideoPlayer(&player, now + 99) == -1 && !player.failed);
+                CHECK(pauseVideoPlayer(&player, 0, now + 100));
+                elapsed += 100;
+            }
+            if (pass == 1 && i == 3) break; // closing while decoded future textures are queued
+        }
+        if (pass != 1) {
+            CHECK(!player.ended);
+            CHECK(stepVideoPlayer(&player, 10 + elapsed + player.duration + 0.01) == 0 && player.ended);
+            CHECK(stepVideoPlayer(&player, 1000) == 0);
+        }
+        CHECK(closeVideoPlayer(&player) && closeVideoPlayer(&player));
+        request(FacetVideoTake, NULL, 0, FacetVideoMissing);
+        for (uint32_t texture = 20; texture <= 28; texture++) {
+            FacetTexelsCommand command = { FacetTakeTexels, sizeof command / 4, texture, 0, 0, 0, 64, 128 };
+            memcpy(memory, &command, sizeof command);
+            FacetWork work = { share, 128 + 64 * 64 * 4, sizeof command, 0, 0, 0, 0 };
+            CHECK(write(descriptor, &work, sizeof work) == sizeof work && work.failed);
+        }
+    }
+    free(bytes);
+    puts("guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK");
+}
 int main(int count, char **arguments) {
-    CHECK(count == 2);
+    CHECK(count == 2 || count == 3);
     FILE *file = fopen(arguments[1], "rb");
     CHECK(file);
     descriptor = open("/dev/facet", O_RDWR | O_CLOEXEC);
@@ -89,6 +146,7 @@ int main(int count, char **arguments) {
     request(FacetVideoTake, NULL, 0, FacetVideoMissing);
     request(FacetVideoOpen, config, configBytes, FacetVideoOK);
     request(FacetVideoClose, NULL, 0, FacetVideoOK);
+    if (count == 3) checkPlayback(arguments[2], pictures);
     close(descriptor);
     x51UnmapShare(memory);
     for (int index = 0; index < 9; index++) { free(packets[index]); free(pictures[index]); }
