@@ -17,6 +17,8 @@
 enum { DcC = 1, DcB = 2, DcA = 4, DcStart = 8, DcUp = 16, DcDown = 32, DcLeft = 64, DcRight = 128, DcZ = 256, DcY = 512, DcX = 1024, DcD = 2048 };
 typedef struct { int isThere; uint32_t buttons; uint8_t left, right, x, y; } DcPad;     // left, right: triggers, 0 to 255; x, y: 128 is the middle
 
+#define DC_CARD (128u << 10)            // bytes of a memory card, in 256 blocks
+
 enum { DcRenderVideo, DcRenderIsp, DcRenderDone, DcBlankIn, DcBlankOut, DcLineBlank, DcYuvDone, DcOpaque, DcOpaqueVolume, DcTranslucent, DcTranslucentVolume, DcVideoDma, DcPadDma,
        DcPadsLate, DcDiscDma, DcSoundDma, DcOtherDma, DcChannelTwo = 19, DcSortDma, DcPunchThrough, DC_EVENTS };       // Holly's, by their bits
 
@@ -41,6 +43,8 @@ typedef struct Dreamcast {
     uint32_t line, fields;
     uint32_t clock;                     // the seconds since 1950 when the program began
     DcPad pads[4];
+    uint8_t *card;                      // the memory card in the first controller; it stays from one program to the next
+    uint32_t cardChanges;               // counted, for whoever keeps it in a file
     uint8_t *list;                      // what the tile accelerator was told, 32 bytes each
     uint32_t listBytes, listKind, corner;       // listKind: + 1, 0 none; corner: how many bytes the next corner has
     int isHalf;                         // the second half of 64 bytes comes next
@@ -60,6 +64,8 @@ int dcLoad(Dreamcast *machine, const void *file, size_t byteCount, char *problem
 int dcBoot(Dreamcast *machine, char *problem, size_t room);     // from `disc`. 0: `problem` says why
 void dcTakeBack(Dreamcast *machine, int event);      // it has not happened any more
 void dcRunField(Dreamcast *machine);    // until the next picture of the monitor begins
+void dcMakeCard(uint8_t *card);         // an empty one, as a program would format it
+int dcIsCard(const uint8_t *card);       // whether it is formatted
 uint32_t dcVideoPlace(uint32_t address);        // where a byte of the bus of 32 bits is in `video`
 
 #endif

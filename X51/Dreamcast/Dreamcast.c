@@ -79,37 +79,92 @@ static void nextLine(Dreamcast *machine) {
 static uint32_t ramWord(const Dreamcast *machine, uint32_t address) { uint32_t word; memcpy(&word, machine->ram + (address & 0xFFFFFC), 4); return word; }
 static void setRamWord(Dreamcast *machine, uint32_t address, uint32_t word) { memcpy(machine->ram + (address & 0xFFFFFC), &word, 4); sh4Touch(&machine->cpu, address & ~3u, 4); }
 
-static uint32_t answerPad(const DcPad *pad, uint32_t question, uint32_t *answer) { // how many words
-    uint32_t command = question & 255, to = question >> 8 & 255, from = question >> 16 & 255, words, code;
+// The memory card (VMU). Its last block says where all is: the table of blocks before it, and before that 13 blocks of the names of files.
+void dcMakeCard(uint8_t *card) {
+    static const uint16_t places[12] = { 255, 0, 255, 254, 1, 253, 13, 0, 200, 31, 0, 0 };      // its last block, that with all this, the table and how many blocks of it, the names likewise, its icon, blocks for files
+    static const uint8_t made[8] = { 0x19, 0x99, 0x01, 0x01, 0, 0, 0, 4 };
+    uint8_t *root = card + 255 * 512, *table = card + 254 * 512;
+    memset(card, 0, DC_CARD);
+    memset(root, 0x55, 16);
+    memcpy(root + 0x30, made, 8);
+    for (int index = 0; index < 12; index++) { root[0x40 + index * 2] = (uint8_t)places[index]; root[0x41 + index * 2] = (uint8_t)(places[index] >> 8); }
+    for (int block = 0; block < 256; block++) { // free, the last one of a file, or which comes next
+        uint32_t next = block >= 254 || block == 241 ? 0xFFFA : block > 241 ? (uint32_t)block - 1 : 0xFFFC;
+        table[block * 2] = (uint8_t)next; table[block * 2 + 1] = (uint8_t)(next >> 8);
+    }
+}
+int dcIsCard(const uint8_t *card) { for (int index = 0; index < 16; index++) if (card[255 * 512 + index] != 0x55) return 0; return 1; }
+
+static uint32_t describe(uint32_t *answer, const char *name, uint32_t power) { // what a part says of itself, behind what it can do
+    static const char maker[] = "X51";
     uint8_t *bytes = (uint8_t *)(answer + 1);
-    memset(answer, 0, 32 * 4);
-    if (!pad->isThere || to & 0x1F) { answer[0] = 0xFFFFFFFF; return 1; }
-    if (command == 1 || command == 2) {
-        static const char name[] = "Dreamcast Controller", maker[] = "X51";
-        code = 5; words = 28;
+    bytes[16] = 0xFF;
+    memset(bytes + 18, ' ', 90); memcpy(bytes + 18, name, strlen(name)); memcpy(bytes + 48, maker, sizeof maker - 1);
+    memcpy(bytes + 108, &power, 4);
+    answer[0] = 5;
+    return 28;
+}
+// words: what comes with the command. Numbers in them have their highest byte first.
+static uint32_t answerCard(Dreamcast *machine, uint32_t command, const uint32_t *words, uint32_t count, uint32_t *answer) {
+    enum { Memory = 0x02000000, Screen = 0x04000000, Clock = 0x08000000 };
+    uint32_t what = count ? words[0] : 0, place = count > 1 ? words[1] : 0, block = (place >> 24) | (place >> 8 & 0xFF00), phase = place >> 8 & 255;
+    answer[0] = 7;
+    switch (command) {
+    case 1: case 2:
+        answer[1] = Memory | Screen | Clock; answer[2] = 0x403F7E7E; answer[3] = 0x00100500; answer[4] = 0x00410F00;
+        return describe(answer, "Visual Memory", 0x0082007C);
+    case 3: case 4: case 13: case 14: return 0;             // it begins anew, is done with a block, or beeps
+    case 9: answer[0] = 8; answer[1] = what; answer[2] = 0xFF; return 2;       // none of its own buttons is held
+    case 10:
+        answer[0] = 8; answer[1] = what;
+        if (what == Memory) { memcpy(answer + 2, machine->card + 255 * 512 + 0x40, 24); return 7; }
+        if (what == Screen) { answer[2] = 0x00021F2F; return 2; }
+        break;
+    case 11:
+        if (what != Memory || block > 255 || phase) break;
+        answer[0] = 8; answer[1] = what; answer[2] = place;
+        memcpy(answer + 3, machine->card + block * 512, 512);
+        return 130;
+    case 12: // a block comes in four parts
+        if (what == Screen) return 0;
+        if (what != Memory || block > 255 || phase > 3 || count != 34) break;
+        if (memcmp(machine->card + block * 512 + phase * 128, words + 2, 128) != 0) { memcpy(machine->card + block * 512 + phase * 128, words + 2, 128); machine->cardChanges++; }
+        return 0;
+    }
+    answer[0] = what && !(what & (Memory | Screen | Clock)) ? 0xFE : 0xFC;      // it cannot do that, or not so
+    return 0;
+}
+static uint32_t answerPad(Dreamcast *machine, uint32_t port, const uint32_t *question, uint32_t *answer) { // how many words
+    const DcPad *pad = &machine->pads[port];
+    uint32_t command = question[0] & 255, to = question[0] >> 8 & 255, from = question[0] >> 16 & 255, words = 0, hasCard = port == 0;
+    memset(answer, 0, 132 * 4);
+    if (!pad->isThere || (to & 0x1F && !(hasCard && (to & 0x1F) == 1))) { answer[0] = 0xFFFFFFFF; return 1; }
+    if (to & 0x1F) words = answerCard(machine, command, question + 1, question[0] >> 24, answer);
+    else if (command == 1 || command == 2) {
         answer[1] = 0x01000000; answer[2] = 0xFE060F00;     // a controller, and what it has
-        bytes[16] = 0xFF;
-        memset(bytes + 18, ' ', 90); memcpy(bytes + 18, name, sizeof name - 1); memcpy(bytes + 48, maker, sizeof maker - 1);
-        bytes[108] = 0xAE; bytes[109] = 0x01; bytes[110] = 0xF4; bytes[111] = 0x01;
+        words = describe(answer, "Dreamcast Controller", 0x01F401AE);
     } else if (command == 9) {
-        uint32_t buttons = ~pad->buttons & 0xFFFF;
-        code = 8; words = 3;
+        answer[0] = 8; words = 3;
         answer[1] = 0x01000000;
-        answer[2] = buttons | (uint32_t)pad->right << 16 | (uint32_t)pad->left << 24;
+        answer[2] = (~pad->buttons & 0xFFFF) | (uint32_t)pad->right << 16 | (uint32_t)pad->left << 24;
         answer[3] = pad->x | (uint32_t)pad->y << 8 | 0x80800000u;
-    } else { code = command == 3 || command == 4 ? 7 : 0xFD; words = 0; }
-    answer[0] = code | from << 8 | to << 16 | words << 24;
+    } else answer[0] = command == 3 || command == 4 ? 7 : 0xFD;
+    answer[0] |= from << 8 | (to | (to & 0x1F ? 0 : hasCard)) << 16 | words << 24;       // a controller also says what is in it
     return words + 1;
 }
 static void askPads(Dreamcast *machine) {
-    uint32_t at = SYSTEM(0x5F6C04) & 0x1FFFFFE0, answer[32];
+    uint32_t at = SYSTEM(0x5F6C04) & 0x1FFFFFE0, question[256], answer[132];
     for (int count = 0; count < 1024; count++) {
         uint32_t what = ramWord(machine, at), kind = what >> 8 & 7;
         if (kind) at += 4;                                  // a pause, or a reset
         else {
-            uint32_t to = ramWord(machine, at + 4), words = answerPad(&machine->pads[what >> 16 & 3], ramWord(machine, at + 8), answer);
+            uint32_t to = ramWord(machine, at + 4), length = (what & 255) + 1;
+            memset(question, 0, sizeof question);
+            for (uint32_t index = 0; index < length; index++) question[index] = ramWord(machine, at + 8 + index * 4);
+            if (question[0] >> 24 >= length) question[0] = (question[0] & 0xFFFFFF) | (length - 1) << 24;
+            uint32_t words = answerPad(machine, what >> 16 & 3, question, answer);
             for (uint32_t index = 0; index < words; index++) setRamWord(machine, to + index * 4, answer[index]);
-            at += 8 + ((what & 255) + 1) * 4;
+            at += 8 + length * 4;
         }
         if (what >> 31) break;
     }
@@ -389,22 +444,23 @@ static void burstBoard(void *board, uint32_t address, const uint32_t words[8]) {
 Dreamcast *dcOpen(void) {
     Dreamcast *machine = calloc(1, sizeof *machine);
     if (!machine) return NULL;
-    machine->ram = calloc(1, DC_RAM + 8); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST); machine->flash = malloc(ROM_FLASH);
-    if (!machine->ram || !machine->video || !machine->sound || !machine->list || !machine->flash) { dcClose(machine); return NULL; }
+    machine->ram = calloc(1, DC_RAM + 8); machine->video = calloc(1, DC_VIDEO); machine->sound = calloc(1, DC_SOUND); machine->list = malloc(DC_LIST); machine->flash = malloc(ROM_FLASH); machine->card = malloc(DC_CARD);
+    if (!machine->ram || !machine->video || !machine->sound || !machine->list || !machine->flash || !machine->card) { dcClose(machine); return NULL; }
     romMakeFlash(machine->flash);
+    dcMakeCard(machine->card);
     machine->code = sh4MakeCode();
     return machine;
 }
 void dcClose(Dreamcast *machine) {
     if (!machine) return;
     sh4FreeCode(machine->code);
-    free(machine->ram); free(machine->video); free(machine->sound); free(machine->list); free(machine->flash); free(machine);
+    free(machine->ram); free(machine->video); free(machine->sound); free(machine->list); free(machine->flash); free(machine->card); free(machine);
 }
 
 int dcStart(Dreamcast *machine, const void *program, size_t byteCount) {
     static const Sh4Bus bus = { readBoard, writeBoard, burstBoard };
     if (byteCount > DC_RAM - 0x10000) return 0;
-    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .disc = machine->disc, .clock = machine->clock };
+    Dreamcast empty = { .code = machine->code, .ram = machine->ram, .video = machine->video, .sound = machine->sound, .list = machine->list, .draw = machine->draw, .context = machine->context, .flash = machine->flash, .card = machine->card, .cardChanges = machine->cardChanges, .disc = machine->disc, .clock = machine->clock };
     empty.writes = machine->writes + 1;
     memcpy(empty.pads, machine->pads, sizeof empty.pads);
     *machine = empty;

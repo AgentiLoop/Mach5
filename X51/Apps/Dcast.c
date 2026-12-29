@@ -15,6 +15,8 @@
 
 #define OWN_FOLDER "/Home/Dcast"
 #define SYSTEM_FOLDER "/System/Dcast"
+#define CARD_FILE OWN_FOLDER "/Memory Card.vmu"
+#define CARD_REST 30                    // fields without a change, before what is on the memory card goes into its file
 #define LIST_WIDTH 250
 #define MARGIN 14
 #define ROW_HEIGHT 24
@@ -48,6 +50,31 @@ static volatile int heldTriggers;       // 1 left, 2 right
 static uint64_t now(void) { struct X51Clock clock; x51ReadUptime(&clock); return (uint64_t)clock.uptimeSeconds * 1000000 + clock.uptimeMicroseconds; }
 
 // MARK: - The machine
+
+// The memory card is a file, for all programs the same one.
+static uint32_t savedChanges;
+static int isCardKept;                  // 0: what is in the file is no card, or it could not be read; it is left alone
+static void readCard(void) {
+    static uint8_t bytes[DC_CARD + 1];
+    FILE *from = fopen(CARD_FILE, "rb");
+    size_t size = from ? fread(bytes, 1, sizeof bytes, from) : 0;
+    if (from) fclose(from);
+    isCardKept = !from || (size == DC_CARD && dcIsCard(bytes));
+    if (from && isCardKept) memcpy(machine->card, bytes, DC_CARD);
+    savedChanges = machine->cardChanges;
+}
+static void saveCard(void) { // beside the old one, which it then takes the place of
+    static const char next[] = CARD_FILE ".new";
+    if (!isCardKept || machine->cardChanges == savedChanges) return;
+    FILE *to = fopen(next, "wb");
+    int isGood = to && fwrite(machine->card, 1, DC_CARD, to) == DC_CARD;
+    if (to && fclose(to) != 0) isGood = 0;
+    if (isGood && rename(next, CARD_FILE) == 0) savedChanges = machine->cardChanges; else remove(next);
+}
+static void tendCard(void) {
+    static uint32_t seen, rest;
+    if (machine->cardChanges != seen) { seen = machine->cardChanges; rest = 0; } else if (++rest == CARD_REST) saveCard();
+}
 
 static int readFile(const char *path, char *problem, size_t room) {
     FILE *from = fopen(path, "rb");
@@ -123,6 +150,7 @@ static void *runMachine(void *nothing) {
         uint64_t before = machine->cpu.steps;
         dcRunField(machine);
         playSound();
+        tendCard();
         due += (machine->cpu.steps - before) / (DC_CLOCK / 1000000);
         uint64_t time = now();
         if (time < due) x51Sleep((uint32_t)((due - time) / 1000)); else if (time > due + MOST_LATE) due = time;
@@ -201,6 +229,7 @@ static void leaveScreen(void);
 static void showList(MenuItem *item) {
     if (!machine) return;
     isLeaving = 1; pthread_join(thread, NULL);
+    saveCard();
     closeMachine();
     isPaused = wantsList = wantsPause = 0; heldKeys = 0; heldTriggers = 0; filePath[0] = 0;
     if (window != home) leaveScreen();
@@ -213,6 +242,7 @@ static void run(const char *path) {
     showList(NULL);
     if (!openMachine(path, 1, problem, sizeof problem)) { showNotice("Dcast cannot run this", problem); showItems(); return; }
     isLeaving = isPaused = wantsReset = 0;
+    readCard();
     fitPicture();
     if (pthread_create(&thread, NULL, runMachine, NULL)) { closeMachine(); showNotice("Dcast cannot run this", "There is not enough memory."); showItems(); return; }
     strlcpy(filePath, path, sizeof filePath);

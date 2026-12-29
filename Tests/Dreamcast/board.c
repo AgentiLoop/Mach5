@@ -11,6 +11,14 @@ static void draw(Dreamcast *machine, void *context) { pictures++; told = machine
 static void isSo(const char *name, uint64_t got, uint64_t least, uint64_t most) { if (got < least || got > most) { bad++; printf("DIFF %s is %llx, not %llx to %llx\n", name, (unsigned long long)got, (unsigned long long)least, (unsigned long long)most); } }
 static uint32_t word(Dreamcast *machine, uint32_t place) { uint32_t value; memcpy(&value, machine->ram + 0x10000 + place, 4); return value; }
 
+static uint32_t answered[132];
+static void card(Dreamcast *machine, const uint32_t *words, uint32_t count) { // asks what is in the first controller
+    uint32_t head[2] = { 0x80000000 | (count - 1), 0x0C200000 };
+    memcpy(machine->ram + 0x180000, head, 8); memcpy(machine->ram + 0x180008, words, count * 4);
+    machine->cpu.bus.write(machine, 0xA05F6C04, 0x0C180000, 4); machine->cpu.bus.write(machine, 0xA05F6C14, 1, 4); machine->cpu.bus.write(machine, 0xA05F6C18, 1, 4);
+    memcpy(answered, machine->ram + 0x200000, sizeof answered);
+}
+
 int main(void) {
     Dreamcast *machine = dcOpen();
     if (!machine) return 1;
@@ -26,10 +34,27 @@ int main(void) {
     isSo("the list has", told, 160, 160);
     isSo("its first word", toldWords[0], 0x80000000, 0x80000000); isSo("a corner's color", toldWords[14], 0xFFFF0000, 0xFFFF0000);
     isSo("ends of lists, and the DMA", machine->happened & (1u << DcOpaque | 1u << DcTranslucent | 1u << DcChannelTwo | 1u << DcPadDma), 0, 0);
-    isSo("the controller says what it is", word(machine, first_answer), 0x1C200005, 0x1C200005); isSo("a controller", word(machine, first_answer + 4), 0x01000000, 0x01000000);
+    isSo("the controller says what it is", word(machine, first_answer), 0x1C210005, 0x1C210005); isSo("a controller", word(machine, first_answer + 4), 0x01000000, 0x01000000);
     isSo("no second one", word(machine, first_answer3), 0xFFFFFFFF, 0xFFFFFFFF);
     isSo("its buttons and triggers", word(machine, first_answer2 + 8), 0x0AC8FFBB, 0x0AC8FFBB); isSo("its stick", word(machine, first_answer2 + 12), 0x8080FF00, 0x8080FF00);
     isSo("registers nobody knows", machine->unknownCount, 0, 0);
+    // The memory card: what it is, where all is on it, a block written in four parts and read again.
+    {
+        #define ASK(...) do { const uint32_t asked[] = { __VA_ARGS__ }; card(machine, asked, sizeof asked / 4); } while (0)
+        uint32_t part[37] = { 0 };
+        ASK(0x00002101); isSo("a card", answered[0], 0x1C210005, 0x1C210005); isSo("what it can do", answered[1], 0x0E000000, 0x0E000000);
+        ASK(0x0200210A, 0x02000000, 0); isSo("where all is", answered[0], 0x07210008, 0x07210008); isSo("the last block", answered[2], 255, 255); isSo("the table", answered[3], 254u << 16 | 255, 254u << 16 | 255); isSo("the names", answered[4], 253u << 16 | 1, 253u << 16 | 1); isSo("free ones for files", answered[6], 31u << 16 | 200, 31u << 16 | 200);
+        uint32_t before = machine->cardChanges;
+        for (uint32_t phase = 0; phase < 4; phase++) { part[0] = 0x2200210C; part[1] = 0x02000000; part[2] = 0x67000000 | phase << 8; for (uint32_t index = 0; index < 32; index++) part[3 + index] = 0xCAFE0000 + phase * 32 + index; card(machine, part, 35); isSo("a part is taken", answered[0], 0x00210007, 0x00210007); }
+        isSo("it says that it has changed", machine->cardChanges - before, 4, 4);
+        ASK(0x0200210D, 0x02000000, 0x67000400); isSo("the block is done", answered[0], 0x00210007, 0x00210007);
+        ASK(0x0200210B, 0x02000000, 0x67000000); isSo("read again", answered[0], 0x82210008, 0x82210008); for (uint32_t index = 0; index < 128; index++) if (answered[3 + index] != 0xCAFE0000 + index) { isSo("a word of it", answered[3 + index], 0xCAFE0000 + index, 0xCAFE0000 + index); break; }
+        ASK(0x0200210B, 0x02000000, 0x00010000); isSo("no block 256", answered[0] & 255, 0xFC, 0xFC); ASK(0x0100210C, 0x02000000); isSo("nor half a command", answered[0] & 255, 0xFC, 0xFC);
+        ASK(0x00002201); isSo("nothing in the other place", answered[0], 0xFFFFFFFF, 0xFFFFFFFF);
+        isSo("it is formatted", (uint64_t)dcIsCard(machine->card), 1, 1); isSo("free blocks", machine->card[254 * 512 + 199 * 2], 0xFC, 0xFC); isSo("the names' next block", machine->card[254 * 512 + 253 * 2], 252, 252);
+        uint32_t random = 1;
+        for (int turn = 0; turn < 20000; turn++) { for (int index = 0; index < 37; index++) { random = random * 1103515245 + 12345; part[index] = random >> 3 ^ random << 17; } part[0] = (part[0] & 0xFF00000F) | 0x2100; if (turn & 1) part[1] = 0x02000000; card(machine, part, 35); }
+    }
     // The two ways to the same texture memory.
     isSo("32 bits, first half", dcVideoPlace(4), 8, 8); isSo("32 bits, second half", dcVideoPlace(0x400004), 12, 12); isSo("a byte of it", dcVideoPlace(0x400007), 15, 15);
     // The program that comes with Dcast: a picture each field, and the controller moves what is in it.
