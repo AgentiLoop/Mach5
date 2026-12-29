@@ -85,6 +85,41 @@ final class DcastTests: DesktopTestCase {
         XCTAssertGreaterThan(computer.facet.drawCount, 0); XCTAssertEqual(computer.facet.failureCount, 0)
     }
 
+    /// The airplane once more, but its instruction that reads the stick reads the right trigger: at rest it flies to the left, held whole to the right.
+    func testATriggerThatIsHeldALittleIsHeldALittle() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Dcast-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for file in ["BootROM.bin", "X51.img"] { try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(file), to: folder.appendingPathComponent(file)) }
+        do {
+            let volume = try VolumeImage(mounting: FileVolumeMedium(url: folder.appendingPathComponent("X51.img"))), node = try volume.node(at: "/System/Dcast/Paper Airplane.bin")
+            let stick = try XCTUnwrap(Data(volume.contents(of: node)).range(of: Data([0x23, 0x50, 0x0C, 0x64])), "mov.l @(12,r2),r0; extu.b r0,r4")
+            try volume.write([0x2A, 0x84], to: node, at: UInt32(stick.lowerBound))      // mov.b @(10,r2),r0
+            try volume.commit()
+        }
+        let computer = try startedComputer(build: folder)
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the Dreamcast needs a GPU") }
+        _ = try output(of: "/Apps/Dcast & true", computer)
+        try seconds(1, computer)
+        let window = try window("Dcast", computer), pad = try XCTUnwrap(computer.input.addController(X51ControllerPad, name: "Pad"))
+        func isThere(_ x: Int, _ y: Int) -> Bool { part(picture(computer), x: window.x + x - 10, y: window.y + 32 + y - 10, width: 1, height: 1)[1...].allSatisfy { $0 > 215 } }
+        /// macOS calls a trigger pressed as soon as it moves at all.
+        func pull(_ way: Int32, _ count: Double = 2.5) throws { computer.input.changeController(pad) { $0.axes.5 = way; $0.buttons = way > 0 ? 1 << X51ButtonRightTrigger.rawValue : 0 }; try seconds(count, computer) }
+        try press(0x28, computer)
+        try seconds(2.5, computer)
+        XCTAssertTrue(isThere(40, 230), "at rest")
+        try pull(128); XCTAssertTrue(isThere(40, 230), "touched")
+        try pull(8000); XCTAssertTrue(isThere(40, 230), "a quarter")
+        try pull(32767); XCTAssertTrue(isThere(600, 230), "whole")
+        try pull(8000, 6); XCTAssertTrue(isThere(40, 230), "a quarter again, which is half as fast")
+        // One that is only a button has no way to say how far, and the shoulder is a trigger too.
+        for button in [X51ButtonRightTrigger, X51ButtonRightShoulder] {
+            computer.input.changeController(pad) { $0.axes.5 = 0; $0.buttons = 1 << button.rawValue }
+            try seconds(2.5, computer); XCTAssertTrue(isThere(600, 230), "only a button: \(button)")
+            try pull(0); XCTAssertTrue(isThere(40, 230), "let go")
+        }
+    }
+
     func testFilesThatAreNoProgramsAreRefused() throws {
         let computer = try startedComputer()
         guard computer.processorKind == .arm64 else { throw XCTSkip("the Dreamcast needs a GPU") }

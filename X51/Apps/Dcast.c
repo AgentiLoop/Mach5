@@ -116,8 +116,9 @@ static void usePads(void) {
         DcPad *to = &pads[pad++];
         *to = (DcPad){ .isThere = 1, .x = stickByte(one->axes[X51AxisLeftX]), .y = stickByte(one->axes[X51AxisLeftY]), .left = (uint8_t)(one->axes[X51AxisLeftTrigger] / 129), .right = (uint8_t)(one->axes[X51AxisRightTrigger] / 129) };
         for (size_t index = 0; index < sizeof buttons / sizeof buttons[0]; index++) if (one->buttons >> buttons[index].from & 1) to->buttons |= buttons[index].to;
-        if (one->buttons & (1u << X51ButtonLeftShoulder | 1u << X51ButtonLeftTrigger) && to->left < 128) to->left = 255;
-        if (one->buttons & (1u << X51ButtonRightShoulder | 1u << X51ButtonRightTrigger) && to->right < 128) to->right = 255;
+        // A trigger is a button too as soon as it moves: that counts only where nothing says how far it is.
+        if (one->buttons >> X51ButtonLeftShoulder & 1 || (one->buttons >> X51ButtonLeftTrigger & 1 && !one->axes[X51AxisLeftTrigger])) to->left = 255;
+        if (one->buttons >> X51ButtonRightShoulder & 1 || (one->buttons >> X51ButtonRightTrigger & 1 && !one->axes[X51AxisRightTrigger])) to->right = 255;
         const uint32_t both = 1u << X51ButtonSelect | 1u << X51ButtonStart;
         if ((one->buttons & both) == both) wantsList = 1;
         isGuide |= one->buttons >> X51ButtonGuide & 1;
