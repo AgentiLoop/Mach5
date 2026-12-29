@@ -452,6 +452,7 @@ final class BrowserTests: DesktopTestCase {
         var pictureSize = NSSize(width: 1280, height: 800)
         var keysBack = 0
         func show(_ pane: PagePane) { addSubview(pane) }
+        override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
         override var acceptsFirstResponder: Bool { true }
         override func keyDown(with event: NSEvent) { keysBack += 1 }
     }
