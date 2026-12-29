@@ -26,7 +26,7 @@ enum FacetCommand {
     FacetPutBuffer, FacetForgetBuffer, FacetMakeProgram, FacetForgetProgram,
     FacetClear, FacetDraw, FacetTakePicture, FacetShowLayers, FacetShowCanvas,
     FacetTakeBuffer, FacetMakeKernel, FacetCompute, FacetCopy, FacetUnwanted,
-    FacetCountNext, FacetTakeCount, FacetForgetCount
+    FacetCountNext, FacetTakeCount, FacetForgetCount, FacetCapture
 };
 
 typedef struct { uint32_t command, wordCount, name, shape, format, width, height, depth, levels, samples, isWritten; } FacetTextureCommand;     // isWritten: a FacetCompute may have it as an image
@@ -100,6 +100,13 @@ typedef struct {
 typedef struct { uint32_t name, level, isLayered, layer; } FacetImage;      // one level of a texture that was made with isWritten: all of it, or a layer or side
 typedef struct { uint32_t buffer, offset, byteCount; } FacetStorage;     // buffer 0: there is none, so nothing can be read or written
 typedef struct { uint32_t command, wordCount, program, uniforms, same, counts[3]; FacetStorage storages[FACET_STORAGES]; FacetTexture textures[FACET_TEXTURES]; FacetImage images[FACET_IMAGES]; } FacetComputeCommand;
+
+// What the corners of a program that draws make goes into buffers (transform feedback); the Pi does not know it. outputs: the registers
+// of the words of a corner, or -1 for 0: first those for the first part, partWords[0] of them, and so on. Each part gets its words of
+// all corners of the first copy, then those of the next. byteCount: exactly that much. No part is a buffer that is read here.
+#define FACET_CAPTURES 4
+#define FACET_CAPTURED_WORDS 64
+typedef struct { uint32_t command, wordCount, program, uniforms, same, first, count, copies; int32_t outputs[FACET_CAPTURED_WORDS]; uint32_t partWords[FACET_CAPTURES]; FacetStorage parts[FACET_CAPTURES]; FacetAttribute attributes[FACET_ATTRIBUTES]; FacetTexture textures[FACET_TEXTURES]; } FacetCaptureCommand;
 
 // The picture of a canvas as a page has it: rows from the top, 0xAARRGGBB, colors weakened by alpha.
 // `width` and `height` are those it is shown in; of that only some rows, to have room for a large one.

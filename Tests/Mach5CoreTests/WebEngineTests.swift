@@ -1632,6 +1632,8 @@ final class WebEngineTests: DesktopTestCase {
 
     /// Transform feedback, and what WebGL 2 tells of itself. Chrome has nothing to say against this page either.
     func testCornersGoIntoBuffers() throws { try drawsAsABrowser("feedback") }
+    /// The GPU does it, all 36 times and what is drawn between, and the page gets what it made whatever it does with it.
+    func testWhatIsCapturedIsUsed() throws { try drawsAsABrowser("capture", least: 36) }
     func testUniformsComeInBlocks() throws { try drawsAsABrowser("blocks") }
     func testTexturesComePacked() throws { try drawsAsABrowser("packed") }
     /// Corners whose four numbers are in one word; the GPU reads them itself.

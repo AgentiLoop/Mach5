@@ -175,7 +175,7 @@ GL(bufferData) {
     if (bytes) memcpy(own, bytes, length);
     free((*place)->bytes);
     (*place)->bytes = own;
-    (*place)->isSent = 0;
+    (*place)->isSent = (*place)->isOnCard = 0;
     (*place)->length = length;
     (*place)->usage = N(2);
     return JS_UNDEFINED;
@@ -189,7 +189,7 @@ GL(bufferSubData) {
     if (!place) FAIL(GL_INVALID_ENUM);
     if (!*place) FAIL(GL_INVALID_OPERATION);
     if (!bytes || !(offset >= 0) || offset + (double)length > (double)(*place)->length) FAIL(GL_INVALID_VALUE);
-    (*place)->isSent = 0;
+    useBufferHere(*place, 1);
     memcpy((*place)->bytes + (size_t)(uint32_t)offset, bytes, length);
     return JS_UNDEFINED;
 }
@@ -201,6 +201,7 @@ GL(getBufferSubData) {
     uint8_t *bytes = (uint8_t *)partOfView(context, count, values, 2, 3, &length);
     if (!place || !*place) FAIL(GL_INVALID_OPERATION);
     if (!bytes || !(offset >= 0) || offset + (double)length > (double)(*place)->length) FAIL(GL_INVALID_VALUE);
+    useBufferHere(*place, 0);
     memcpy(bytes, (*place)->bytes + (size_t)(uint32_t)offset, length);
     return JS_UNDEFINED;
 }
@@ -210,7 +211,8 @@ GL(copyBufferSubData) {
     double start = realAt(context, count, values, 2), end = realAt(context, count, values, 3), size = realAt(context, count, values, 4);
     if (!from || !to || !*from || !*to) FAIL(GL_INVALID_OPERATION);
     if (!(start >= 0) || !(end >= 0) || !(size >= 0) || start + size > (double)(*from)->length || end + size > (double)(*to)->length) FAIL(GL_INVALID_VALUE);
-    (*to)->isSent = 0;
+    useBufferHere(*from, 0);
+    useBufferHere(*to, 1);
     memmove((*to)->bytes + (size_t)(uint32_t)end, (*from)->bytes + (size_t)(uint32_t)start, (size_t)(uint32_t)size);
     return JS_UNDEFINED;
 }
@@ -610,6 +612,7 @@ static Source sourceOf(JSContext *context, Gl *gl, int count, JSValueConst *valu
     if (JS_IsNumber(values[index])) {
         double offset = realAt(context, count, values, index);
         if (!gl->unpackBuffer || !(offset >= 0) || offset > (double)gl->unpackBuffer->length) { source.isBad = GL_INVALID_OPERATION; return source; }
+        useBufferHere(gl->unpackBuffer, 0);
         source.bytes = gl->unpackBuffer->bytes + (size_t)(uint32_t)offset;
         source.length = gl->unpackBuffer->length - (size_t)(uint32_t)offset;
         return source;
@@ -889,7 +892,7 @@ GL(readPixels) {
     } else bytes = (uint8_t *)partOfView(context, count, values, 6, 7, &length);
     if (!bytes) FAIL(GL_INVALID_VALUE);
     if (!isComplete(gl->read)) FAIL(GL_INVALID_FRAMEBUFFER_OPERATION);
-    if (gl->packBuffer) gl->packBuffer->isSent = 0;
+    if (gl->packBuffer) useBufferHere(gl->packBuffer, 1);
     writeTexels(gl, N(0), N(1), width, height, format, type, bytes, length);
     return JS_UNDEFINED;
 }
