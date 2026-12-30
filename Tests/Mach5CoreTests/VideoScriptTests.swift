@@ -29,6 +29,54 @@ final class VideoScriptTests: XCTestCase {
         }
     }
 
+    func testVideoImageSizingAndInvalidationWithoutCPUPixels() throws {
+        let previous = pagesHaveScripts
+        pagesHaveScripts = 1
+        defer { pagesHaveScripts = previous }
+        let html = "<html><body style='margin:0'><video id='film'></video></body></html>"
+        let document = try XCTUnwrap(html.withCString { readDocument($0, html.utf8.count, "utf-8") })
+        var page = Page()
+        defer { freePage(&page); freeDocument(document) }
+        let node = try XCTUnwrap(nodeWithIdentity(document, "film"))
+        let image = try XCTUnwrap(imageOf(document, node))
+        XCTAssertEqual(imageOf(document, node), image)
+        XCTAssertEqual(image.pointee.video, node)
+        XCTAssertNil(image.pointee.canvas)
+        XCTAssertNil(image.pointee.board)
+        XCTAssertNil(image.pointee.bitmap.pixels)
+        XCTAssertEqual(image.pointee.bitmap.width, 300)
+        XCTAssertEqual(image.pointee.bitmap.height, 150)
+        XCTAssertEqual(image.pointee.bitmap.isOpaque, 1)
+        XCTAssertEqual(document.pointee.drawings, image)
+        XCTAssertNil(document.pointee.images)
+        styleDocument(document, 640, 480)
+        layOutDocument(document, 640, 480, &page)
+        let initial = try XCTUnwrap((0..<Int(page.count)).map { page.items[$0] }.first { $0.kind == ItemImage && $0.node == node })
+        XCTAssertEqual(initial.width, 300)
+        XCTAssertEqual(initial.height, 150)
+        image.pointee.bitmap.width = 64
+        image.pointee.bitmap.columns = 64
+        image.pointee.bitmap.height = 48
+        image.pointee.bitmap.rows = 48
+        layOutDocument(document, 640, 480, &page)
+        let resized = try XCTUnwrap((0..<Int(page.count)).map { page.items[$0] }.first { $0.kind == ItemImage && $0.node == node })
+        XCTAssertEqual(resized.width, 64)
+        XCTAssertEqual(resized.height, 48)
+        touchCanvas(document, image)
+        XCTAssertEqual(document.pointee.hasNewPixels, 1)
+        XCTAssertEqual(image.pointee.isChanged, 1)
+        var patches = Patches()
+        showCanvases(document, &page, 0, 480, &patches)
+        XCTAssertGreaterThan(patches.count, 0)
+        XCTAssertEqual(document.pointee.hasNewPixels, 0)
+        XCTAssertEqual(image.pointee.isChanged, 0)
+        XCTAssertNil(image.pointee.bitmap.pixels)
+        XCTAssertNil(image.pointee.shown)
+        patches.count = 0
+        showCanvases(document, &page, 0, 480, &patches)
+        XCTAssertEqual(patches.count, 0)
+    }
+
     private final class Host {
         var notes: [String] = []
         var requests: [(Int32, String)] = []
