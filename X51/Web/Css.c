@@ -119,7 +119,8 @@ static struct Sheets { // for the document whose styles are being made
     const Condition *condition;     // that rules being read are under, or NULL
     const Node *subject;            // whose style is being made
     int isGenerated;                // or that of what is put into it
-    Rule *rules[RULE_BUCKETS], *others;
+    Rule *rules[RULE_BUCKETS], *others, *attributes[RULE_BUCKETS];
+    int hasAttributeRules;
     Mention *mentions[MENTION_BUCKETS];
     Frames *frames;                 // the last one is first
     struct Shared { const Style *around; Style *style; int count; const Declaration **declarations; } shared[256];    // styles that elements with the same rules in the same place have together
@@ -132,6 +133,12 @@ static struct Sheets { // for the document whose styles are being made
     const Node *scope;      // that a script looks in
     const char *base;       // where the sheet that is read is, or the one a declaration was in
 } sheet;
+static Rule **attributeBucket(const char *name, const char *value) {
+    uintptr_t number = (uintptr_t)name >> 4;
+    uint32_t hash = (uint32_t)(number ^ number >> 8);
+    for (const unsigned char *letter = (const unsigned char *)value; *letter; letter++) hash = hash * 33 + *letter;
+    return &sheet.attributes[hash % RULE_BUCKETS];
+}
 
 static void *take(size_t byteCount) { return takeFromPool(sheet.pool, byteCount); }
 static Rule **bucketOf(const char *name) { uintptr_t number = (uintptr_t)name >> 4; return &sheet.rules[(number ^ number >> 8) % RULE_BUCKETS]; }
@@ -1970,6 +1977,14 @@ static void addRules(const char *from, const char *end, Declaration *declaration
         const char *key = selector->identity ? selector->identity : selector->classCount ? selector->classes[0] : selector->name;
         Rule **bucket = key ? bucketOf(key) : &sheet.others;
         rule->key = key;
+        // Keep mutation bookkeeping keyless; only candidate lookup uses an equality pair.
+        if (!key) for (const Test *test = selector->tests; test; test = test->next) {
+            if (test->kind != TestEqual || strcmp(test->name, "type") == 0) continue;
+            bucket = attributeBucket(test->name, test->value);
+            rule->key = test->name;
+            sheet.hasAttributeRules = 1;
+            break;
+        }
         rule->selector = one->selector;
         rule->declarations = declarations;
         rule->weight = one->weight + (sheet.isUsual ? 0 : 0x1000000);
@@ -2177,6 +2192,8 @@ static void findRules(const Node *node, const Rule *rule, const char *key, int g
 static void findAllRules(const Node *node, int generated) {
     foundCount = 0;
     findRules(node, sheet.others, NULL, generated);
+    if (sheet.hasAttributeRules) for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next)
+        findRules(node, *attributeBucket(attribute->name, attribute->value), attribute->name, generated);
     findRules(node, *bucketOf(node->name), node->name, generated);
     if (node->identity && node->identity != node->name) findRules(node, *bucketOf(node->identity), node->identity, generated);
     for (int index = 0; index < node->classCount; index++) {
