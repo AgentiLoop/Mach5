@@ -85,6 +85,48 @@ final class DcastTests: DesktopTestCase {
         XCTAssertGreaterThan(computer.facet.drawCount, 0); XCTAssertEqual(computer.facet.failureCount, 0)
     }
 
+    /// The menu Video: its choices are seen in the picture, and Dcast has them again when it is opened the next time.
+    func testThePictureIsAsTheMenuVideoSays() throws {
+        let computer = try startedComputer()
+        guard computer.processorKind == .arm64 else { throw XCTSkip("the PowerPC has no GPU") }
+        computer.display.pointerIsSeparate = true
+        func open() throws {
+            _ = try output(of: "/Apps/Dcast '/Home/Dcast/Paper Airplane.bin' & true", computer)
+            try seconds(2, computer)
+        }
+        func choose(_ row: Int) throws {
+            let entry = try menu("Dcast", computer), rows = try menuTitles(computer)
+            if !rows.contains("Video") { try click(item(2, of: entry), computer); try seconds(0.5, computer) }
+            try click(item(row, of: menu("Video", computer)), computer)
+            try seconds(0.5, computer)
+        }
+        /// Where the picture is in the window: how much is black above it, and at its left.
+        func edges() throws -> [Int] {
+            let window = try window("Paper Airplane", computer), shown = picture(computer)
+            func isBlack(_ x: Int, _ y: Int) -> Bool { part(shown, x: window.x + x, y: window.y + 32 + y, width: 1, height: 1)[1...].allSatisfy { $0 == 0 } }
+            return [(0..<300).first { !isBlack(360, $0) } ?? -1, (0..<300).first { !isBlack($0, 300) } ?? -1]
+        }
+        func airplane() throws -> [UInt8] { let window = try window("Paper Airplane", computer); return part(picture(computer), x: window.x + 100, y: window.y + 132, width: 500, height: 300) }
+        try open()
+        try press(0x13, computer); try press(0x13, computer)
+        XCTAssertEqual(try edges(), [30, 0], "720 x 540 of 720 x 600")
+        let usual = try airplane()
+        try choose(2)
+        XCTAssertEqual(try edges(), [30, 0]); XCTAssertFalse(try airplane() == usual, "antialiasing changes nothing")
+        try choose(2)
+        XCTAssertTrue(try airplane() == usual, "it stays without antialiasing")
+        try choose(1)
+        XCTAssertEqual(try edges(), [60, 40], "640 x 480 of 720 x 600")
+        let original = try airplane()
+        try press(0x14, command: true, computer)
+        try seconds(1, computer)
+        try open()
+        XCTAssertEqual(try edges(), [60, 40], "it was forgotten"); XCTAssertTrue(try airplane() == original)
+        try choose(0)
+        XCTAssertEqual(try edges(), [30, 0]); XCTAssertTrue(try airplane() == usual)
+        XCTAssertEqual(computer.facet.failureCount, 0)
+    }
+
     /// The airplane once more, but its instruction that reads the stick reads the right trigger: at rest it flies to the left, held whole to the right.
     func testATriggerThatIsHeldALittleIsHeldALittle() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Dcast-\(UUID().uuidString)")

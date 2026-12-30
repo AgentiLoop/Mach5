@@ -36,7 +36,7 @@ static Program *programs;               // and the folders they are in, each bef
 static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem;
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem;
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
 static uint8_t *file;                   // the program that runs, for another start
@@ -316,7 +316,14 @@ static void lookAgain(MenuItem *item) {
 static void fitPicture(void) { // as large as fits, of the shape of a television
     if (!chip) return;
     int width = window->width, height = window->height, scale = window->surface.scale ? window->surface.scale : 1;
-    if (width * 3 > height * 4) width = height * 4 / 3; else height = width * 3 / 4;
+    pvrOptions(chip, (originalItem->isChecked ? PvrOriginal : 0) | (smoothItem->isChecked ? PvrSmooth : 0) | (distantItem->isChecked ? PvrDistant : 0));
+    if (originalItem->isChecked) { // so many pixels for each of its own, the same everywhere
+        int across = width * scale / 640, times = height * scale / 480;
+        if (across < times) times = across;
+        while (times > 1 && (640 * times % scale || 480 * times % scale)) times--;
+        if (times < 1) times = 1;
+        width = 640 * times / scale; height = 480 * times / scale;
+    } else if (width * 3 > height * 4) width = height * 4 / 3; else height = width * 3 / 4;
     pvrResize(chip, width, height, scale);
 }
 static void enterScreen(void);
@@ -381,6 +388,16 @@ static void switchStart(MenuItem *item) {
     startItem->isChecked = !startItem->isChecked;
     if (launcherPath) saveLauncher(); else saveSetting("Dcast", "Full Screen", startItem->isChecked ? "yes" : "no");
     showItems();
+}
+static void chooseResolution(MenuItem *item) {
+    windowItem->isChecked = item == windowItem; originalItem->isChecked = item == originalItem;
+    saveSetting("Dcast", "Resolution", item == originalItem ? "original" : "window");
+    redrawMenu(item->menu); redrawWindow(window);
+}
+static void switchVideo(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    saveSetting("Dcast", item == smoothItem ? "Antialiasing" : "Distant Textures", item->isChecked ? "yes" : "no");
+    redrawMenu(item->menu); redrawWindow(window);
 }
 static void switchSound(MenuItem *item) {
     item->isChecked = !item->isChecked;
@@ -701,7 +718,7 @@ int main(int count, char **arguments) {
     homeButton = playButton = prepareWindow(home);
     rememberWindow(home, ""); watchDisplay(takeDisplay);
     Menu *menu = createMainMenu("Dcast", "A Dreamcast, written for X51 from scratch. It runs programs and discs from files."), *game = addSubmenu(menu, "Game");
-    char setting[8];
+    char setting[16];
     pauseItem = addMenuItem(game, "Pause", 'p', pauseProgram);
     resetItem = addMenuItem(game, "Reset", 'r', restart);
     screenItem = addMenuItem(game, "Full Screen", 'f', switchScreen);
@@ -709,6 +726,15 @@ int main(int count, char **arguments) {
     startItem->isChecked = screen >= 0 ? screen : loadSetting("Dcast", "Full Screen", setting, sizeof setting) > 0 && setting[0] == 'y';
     soundItem = addMenuItem(game, "Sound", 's', switchSound);
     soundItem->isChecked = sound >= 0 ? sound : loadSetting("Dcast", "Sound", setting, sizeof setting) <= 0 || setting[0] == 'y';
+    Menu *video = addSubmenu(menu, "Video");
+    windowItem = addMenuItem(video, "Resolution of the Window", 0, chooseResolution);
+    originalItem = addMenuItem(video, "Original Pixels (640 x 480)", 0, chooseResolution);
+    originalItem->isChecked = loadSetting("Dcast", "Resolution", setting, sizeof setting) > 0 && setting[0] == 'o';
+    windowItem->isChecked = !originalItem->isChecked;
+    smoothItem = addMenuItem(video, "Antialiasing", 0, switchVideo);
+    smoothItem->isChecked = loadSetting("Dcast", "Antialiasing", setting, sizeof setting) > 0 && setting[0] == 'y';
+    distantItem = addMenuItem(video, "Smooth Distant Textures", 0, switchVideo);
+    distantItem->isChecked = loadSetting("Dcast", "Distant Textures", setting, sizeof setting) <= 0 || setting[0] == 'y';
     listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open...", 'o', openProgram);

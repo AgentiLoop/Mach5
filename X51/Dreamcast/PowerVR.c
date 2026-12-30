@@ -25,6 +25,13 @@ struct PowerVR {
     int stateCount;
     int width, height, scale;                       // in points, and pixels to one
     volatile int wantedWidth, wantedHeight, wantedScale;
+    volatile unsigned options;
+    unsigned drawing;                               // the options of this picture
+    F3Program gathering;                            // from the picture as it was drawn to the one that is shown, where they are not of one size
+    F3State gatherings[2];                          // the second one is smooth
+    F3Buffer whole;
+    F3Texture drawn, drawnDepth;
+    int drawnWidth, drawnHeight;
     Kept textures[MOST_TEXTURES];
     int textureCount;
     uint32_t picture;
@@ -46,6 +53,12 @@ static const char pixelShader[] = "#version 300 es\nprecision highp float; unifo
     "    o.rgb = min(o.rgb + more.rgb, vec3(1.0));\n"
     "    if (kind.z > 0.0) { if (o.a < kind.z - 0.001) discard; o.a = 1.0; } }\n";
 
+static const char wholeShader[] = "#version 300 es\nlayout(location = 0) in vec2 place; out vec2 uv; void main() { uv = place * 0.5 + 0.5; gl_Position = vec4(place, 0.0, 1.0); }\n";
+// The picture is of so many cells, and each is the middle of four places in it.
+static const char gatherShader[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; layout(std140) uniform Cells { vec4 cells; }; in vec2 uv; out vec4 o;\n"
+    "void main() { vec2 at = (floor(uv * cells.xy) + 0.5) / cells.xy, by = 0.25 / cells.xy;\n"
+    "    o = (texture(picture, at - by) + texture(picture, at + by) + texture(picture, at + vec2(by.x, -by.y)) + texture(picture, at + vec2(-by.x, by.y))) * 0.25; }\n";
+
 PowerVR *pvrOpen(int scale, char *problem, size_t room) {
     PowerVR *chip = calloc(1, sizeof *chip);
     if (chip) { chip->corners = malloc(MOST_CORNERS * sizeof *chip->corners); chip->triangles = malloc(MOST_CORNERS / 3 * sizeof *chip->triangles); chip->spare = malloc(MOST_CORNERS / 3 * sizeof *chip->spare); chip->looks = malloc(MOST_CORNERS / 3 * sizeof *chip->looks); }
@@ -55,6 +68,10 @@ PowerVR *pvrOpen(int scale, char *problem, size_t room) {
     if (!chip->space) { snprintf(problem, room, "This computer has no GPU that X51 knows."); pvrClose(chip); return NULL; }
     chip->program = f3MakeProgram(chip->space, &(F3ProgramDescription){ .corners = cornerShader, .pixels = pixelShader, .textures = { "picture" }, .isSorted = 1 }, problem, room);
     if (!chip->program) { pvrClose(chip); return NULL; }
+    chip->gathering = f3MakeProgram(chip->space, &(F3ProgramDescription){ .corners = wholeShader, .pixels = gatherShader, .blocks = { "Cells" }, .textures = { "picture" } }, problem, room);
+    if (!chip->gathering) { pvrClose(chip); return NULL; }
+    for (int isSmooth = 0; isSmooth < 2; isSmooth++) chip->gatherings[isSmooth] = f3MakeState(chip->space, &(F3StateDescription){ .program = chip->gathering, .attributes = { { 0, 0, 2, 0, 0, F3Float, 0 } }, .attributeCount = 1, .streams = { { 8, 0 } }, .looks = { { .isSmooth = isSmooth, .across = F3Clamp, .down = F3Clamp } } });
+    chip->whole = f3MakeBuffer(chip->space, (const float[]){ -1, -1, 3, -1, -1, 3 }, 24);
     chip->white = f3MakeTexture(chip->space, &(F3TextureDescription){ .width = 1, .height = 1, .format = F3Bytes });
     f3PutTexels(chip->space, chip->white, 0, 0, 0, 1, (const uint8_t[]){ 255, 255, 255, 255 });
     return chip;
@@ -66,6 +83,8 @@ void pvrClose(PowerVR *chip) {
 }
 Facet3D *pvrSpace(PowerVR *chip) { return chip->space; }
 void pvrResize(PowerVR *chip, int width, int height, int scale) { chip->wantedWidth = width; chip->wantedHeight = height; chip->wantedScale = scale; }
+
+void pvrOptions(PowerVR *chip, unsigned options) { chip->options = options; }
 
 // MARK: - Textures
 
@@ -96,19 +115,54 @@ static uint64_t sumOf(const uint8_t *bytes, uint32_t byteCount) {
     return sum;
 }
 
+typedef struct { const uint32_t *graphics; const uint8_t *book; uint32_t format, bits, isPacked, isTwisted, palette, paletteFormat; } Kind;
+static void readTexels(const Kind *kind, const uint8_t *data, uint32_t width, uint32_t height, uint32_t row, uint32_t *texels) {
+    const uint32_t format = kind->format, bits = kind->bits, isPacked = kind->isPacked, isTwisted = kind->isTwisted, palette = kind->palette, paletteFormat = kind->paletteFormat;
+    const uint8_t *book = kind->book;
+    for (uint32_t y = 0; y < height; y++) for (uint32_t x = 0; x < width; x++) {
+        uint32_t texel = 0, *to = &texels[y * width + x];
+        const uint8_t *place;
+        if (isPacked) place = book + data[isTwisted ? twisted(x / 2, y / 2, width / 2, height / 2) : y / 2 * (row / 2) + x / 2] * 8 + ((x & 1) << 1 | (y & 1)) * 2;
+        else {
+            uint32_t at = isTwisted ? twisted(x, y, width, height) : y * row + x;
+            if (bits == 4) { *to = colorOf(kind->graphics[0x1000 / 4 + palette + (data[at / 2] >> (at & 1) * 4 & 15)], paletteFormat); continue; }
+            if (bits == 8) { *to = colorOf(kind->graphics[0x1000 / 4 + palette + data[at]], paletteFormat); continue; }
+            place = data + at * 2;
+        }
+        if (format == 3) { // two texels share their color
+            uint32_t mate = x ^ 1, other = 0;
+            const uint8_t *second = isPacked ? place + ((x & 1) ? -4 : 4) : data + (isTwisted ? twisted(mate, y, width, height) : y * row + mate) * 2;
+            memcpy(&texel, place, 2); memcpy(&other, second, 2);
+            uint32_t even = x & 1 ? other : texel, odd = x & 1 ? texel : other;
+            *to = filmColor((int)(texel >> 8), (int)(even & 255), (int)(odd & 255));
+            continue;
+        }
+        memcpy(&texel, place, 2);
+        *to = colorOf(texel, format);
+    }
+}
+
+static int hasSmaller(uint32_t tcw) { uint32_t format = tcw >> 27 & 7; return tcw >> 31 && (format == 5 || format == 6 || !(tcw >> 26 & 1)); }
+// How many bytes the smaller pictures take that come before the one with that side.
+static uint32_t beforeLevel(uint32_t width, uint32_t isPacked, uint32_t bits) {
+    uint32_t smaller = 0;
+    for (uint32_t side = 1; side < width; side *= 2) smaller += side * side;
+    return isPacked ? 1 + (smaller - 1) / 4 : (6 + 2 * smaller) * bits / 16;
+}
+
 static F3Texture textureOf(PowerVR *chip, Dreamcast *machine, uint32_t tsp, uint32_t tcw) {
     uint32_t width = 8u << (tsp >> 3 & 7), height = 8u << (tsp & 7), format = tcw >> 27 & 7, start = (tcw & 0x1FFFFF) << 3, isPacked = tcw >> 30 & 1, isTwisted = format == 5 || format == 6 || !(tcw >> 26 & 1), row = width;
-    uint32_t bits = format == 5 ? 4 : format == 6 ? 8 : 16, isSmaller = tcw >> 31 && isTwisted, palette = 0, paletteCount = 0, paletteFormat = GRAPHICS(0x5F8108) & 3, stride = 0;
+    uint32_t bits = format == 5 ? 4 : format == 6 ? 8 : 16, isSmaller = (uint32_t)hasSmaller(tcw), palette = 0, paletteCount = 0, paletteFormat = GRAPHICS(0x5F8108) & 3, stride = 0;
     if (format == 7 || format == 4) return chip->white;
     if (isSmaller) height = width;
     if (!isTwisted && tcw >> 25 & 1) { stride = GRAPHICS(0x5F80E4) & 31; if (stride) row = stride * 32; }
     if (format == 5) { palette = (tcw >> 21 & 63) << 4; paletteCount = 16; }
     if (format == 6) { palette = (tcw >> 25 & 3) << 8; paletteCount = 256; }
     uint32_t places = isPacked ? width / 2 * (height / 2) : row * height, before = 0;
-    if (isSmaller) { // its smaller pictures come first
-        uint32_t smaller = 0;
-        for (uint32_t side = 1; side < width; side *= 2) smaller += side * side;
-        before = isPacked ? 1 + (smaller - 1) / 4 : (6 + 2 * smaller) * bits / 16;
+    int levels = 1;
+    if (isSmaller) { // its smaller pictures come first; the last one, of a single texel, is kept in a way of its own and left out
+        before = beforeLevel(width, isPacked, bits);
+        while (width >> levels > 1) levels++;
     }
     uint32_t byteCount = isPacked ? 2048 + before + places : before + places * bits / 8;
     if (start + byteCount > DC_VIDEO) return chip->white;
@@ -131,47 +185,31 @@ static F3Texture textureOf(PowerVR *chip, Dreamcast *machine, uint32_t tsp, uint
     if (chip->textureCount < MOST_TEXTURES) kept = &chip->textures[chip->textureCount++];
     else { kept = oldest; f3ForgetTexture(chip->space, kept->name); }
 
-    const uint8_t *book = from, *data = from + (isPacked ? 2048 : 0) + before;
-    for (uint32_t y = 0; y < height; y++) for (uint32_t x = 0; x < width; x++) {
-        uint32_t texel = 0, *to = &chip->texels[y * width + x];
-        const uint8_t *place;
-        if (isPacked) place = book + data[isTwisted ? twisted(x / 2, y / 2, width / 2, height / 2) : y / 2 * (row / 2) + x / 2] * 8 + ((x & 1) << 1 | (y & 1)) * 2;
-        else {
-            uint32_t at = isTwisted ? twisted(x, y, width, height) : y * row + x;
-            if (bits == 4) { *to = colorOf(machine->graphics[0x1000 / 4 + palette + (data[at / 2] >> (at & 1) * 4 & 15)], paletteFormat); continue; }
-            if (bits == 8) { *to = colorOf(machine->graphics[0x1000 / 4 + palette + data[at]], paletteFormat); continue; }
-            place = data + at * 2;
-        }
-        if (format == 3) { // two texels share their color
-            uint32_t mate = x ^ 1, other = 0;
-            const uint8_t *second = isPacked ? place + ((x & 1) ? -4 : 4) : data + (isTwisted ? twisted(mate, y, width, height) : y * row + mate) * 2;
-            memcpy(&texel, place, 2); memcpy(&other, second, 2);
-            uint32_t even = x & 1 ? other : texel, odd = x & 1 ? texel : other;
-            *to = filmColor((int)(texel >> 8), (int)(even & 255), (int)(odd & 255));
-            continue;
-        }
-        memcpy(&texel, place, 2);
-        *to = colorOf(texel, format);
+    *kept = (Kept){ tcw, tsp & 63, stride, sum, f3MakeTexture(chip->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .levels = levels, .format = F3Bytes }), chip->picture, machine->writes };
+    const Kind kind = { machine->graphics, from, format, bits, isPacked, isTwisted, palette, paletteFormat };
+    const uint8_t *data = from + (isPacked ? 2048 : 0);
+    for (int level = 0; level < levels; level++) {
+        uint32_t side = width >> level;
+        readTexels(&kind, data + (isSmaller ? beforeLevel(side, isPacked, bits) : 0), side, isSmaller ? side : height, isSmaller ? side : row, chip->texels);
+        f3PutTexels(chip->space, kept->name, level, 0, 0, (int)(isSmaller ? side : height), chip->texels);
     }
-    *kept = (Kept){ tcw, tsp & 63, stride, sum, f3MakeTexture(chip->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .format = F3Bytes }), chip->picture, machine->writes };
-    f3PutTexels(chip->space, kept->name, 0, 0, 0, (int)height, chip->texels);
     return kept->name;
 }
 
 // MARK: - States
 
 enum { Opaque, PunchThrough, Transparent, KINDS };
-static uint32_t stateOf(PowerVR *chip, int kind, uint32_t isp, uint32_t tsp, int isSorted) {
+static uint32_t stateOf(PowerVR *chip, int kind, uint32_t isp, uint32_t tsp, int isSorted, int hasLevels) {
     static const enum F3Test tests[8] = { F3Never, F3Greater, F3Equal, F3GreaterEqual, F3Less, F3NotEqual, F3LessEqual, F3Always };      // for the chip more is nearer
     static const enum F3Factor factors[2][8] = { { F3Zero, F3One, F3AimColor, F3OtherAimColor, F3SourceAlpha, F3OtherSourceAlpha, F3AimAlpha, F3OtherAimAlpha }, { F3Zero, F3One, F3SourceColor, F3OtherSourceColor, F3SourceAlpha, F3OtherSourceAlpha, F3AimAlpha, F3OtherAimAlpha } };
     uint32_t test = isSorted ? 6 : isp >> 29, writes = !isSorted && !(isp >> 26 & 1), source = tsp >> 29, aim = tsp >> 26 & 7, blends = kind == Transparent, wraps = tsp >> 15 & 15, isSmooth = (tsp >> 13 & 3) != 0;
-    uint32_t key = test | writes << 3 | blends << 4 | wraps << 11 | isSmooth << 15;
+    uint32_t key = test | writes << 3 | blends << 4 | wraps << 11 | isSmooth << 15 | (uint32_t)hasLevels << 16;
     if (blends) key |= source << 5 | aim << 8;
     for (int index = 0; index < chip->stateCount; index++) if (chip->states[index].key == key) return chip->states[index].name;
     if (chip->stateCount == MOST_STATES) return chip->states[0].name;
     F3State made = f3MakeState(chip->space, &(F3StateDescription){ .program = chip->program,
         .attributes = { { 0, 0, 4, 0, 0, F3Float, 0 }, { 0, 1, 2, 0, 0, F3Float, 16 }, { 0, 2, 4, 1, 0, F3UnsignedByte, 24 }, { 0, 3, 4, 1, 0, F3UnsignedByte, 28 }, { 0, 4, 4, 1, 0, F3UnsignedByte, 32 }, { 0, 5, 4, 0, 0, F3Float, 36 } }, .attributeCount = 6, .streams = { { sizeof(Corner), 0 } },
-        .looks = { { .isSmooth = (int)isSmooth, .across = wraps & 2 ? F3Clamp : wraps & 8 ? F3Mirror : F3Repeat, .down = wraps & 1 ? F3Clamp : wraps & 4 ? F3Mirror : F3Repeat } },
+        .looks = { { .isSmooth = (int)isSmooth, .levels = !hasLevels ? F3OneLevel : isSmooth ? F3SmoothLevels : F3NearestLevel, .across = wraps & 2 ? F3Clamp : wraps & 8 ? F3Mirror : F3Repeat, .down = wraps & 1 ? F3Clamp : wraps & 4 ? F3Mirror : F3Repeat } },
         .depthTest = tests[test], .writesDepth = (int)writes, .blends = (int)blends,
         .color = { factors[0][source], factors[1][aim], F3Add }, .alpha = { factors[0][source], factors[1][aim], F3Add } });
     chip->states[chip->stateCount].key = key; chip->states[chip->stateCount++].name = made;
@@ -228,7 +266,7 @@ static void addTriangle(PowerVR *chip, const Material *material, const Point *a,
 
 static void setLook(PowerVR *chip, Dreamcast *machine, Material *material, const int area[4], int isSorted) {
     uint32_t tsp = material->tsp, isSorting = material->kind == Transparent && isSorted;
-    Look look = { stateOf(chip, material->kind, material->isp, tsp, (int)isSorting), material->isTextured ? textureOf(chip, machine, tsp, material->tcw) : chip->white, { area[0], area[1], area[2], area[3] } };
+    Look look = { stateOf(chip, material->kind, material->isp, tsp, (int)isSorting, material->isTextured && chip->drawing & PvrDistant && hasSmaller(material->tcw)), material->isTextured ? textureOf(chip, machine, tsp, material->tcw) : chip->white, { area[0], area[1], area[2], area[3] } };
     if (!chip->lookCount || memcmp(&chip->looks[chip->lookCount - 1], &look, sizeof look) != 0) if (chip->lookCount < MOST_CORNERS / 3) chip->looks[chip->lookCount++] = look;
     material->look = chip->lookCount - 1;
     material->how[0] = material->isTextured ? (uint8_t)(tsp >> 6 & 3) : 3;
@@ -357,6 +395,35 @@ static int countLayers(const PowerVR *chip) {
 
 static uint32_t videoWord(const Dreamcast *machine, uint32_t address) { uint32_t word; memcpy(&word, machine->video + dcVideoPlace(address & (DC_VIDEO - 4)), 4); return word; }
 
+// How large it is drawn: 640 x 480 or as it is shown, and twice that each way where four are to become one. 4096 is the most there is; what has nearly
+// that many pixels already is left as it is. 0: straight to the picture that is shown.
+static int prepareDrawing(PowerVR *chip, int *width, int *height) {
+    int shownWidth = chip->width * chip->scale, shownHeight = chip->height * chip->scale;
+    *width = chip->drawing & PvrOriginal ? 640 : shownWidth; *height = chip->drawing & PvrOriginal ? 480 : shownHeight;
+    if (chip->drawing & PvrSmooth) {
+        int longest = *width > *height ? *width : *height;
+        if (longest <= 2048) { *width *= 2; *height *= 2; }
+        else if (longest <= 3276) { *width = (int)((int64_t)*width * 4096 / longest); *height = (int)((int64_t)*height * 4096 / longest); }
+    }
+    int isApart = *width != shownWidth || *height != shownHeight;
+    if (chip->drawn && (!isApart || *width != chip->drawnWidth || *height != chip->drawnHeight)) {
+        f3ForgetTexture(chip->space, chip->drawn); f3ForgetTexture(chip->space, chip->drawnDepth);
+        chip->drawn = chip->drawnDepth = 0;
+    }
+    if (isApart && !chip->drawn) {
+        chip->drawn = f3MakeTexture(chip->space, &(F3TextureDescription){ .width = *width, .height = *height, .format = F3Bytes });
+        chip->drawnDepth = f3MakeTexture(chip->space, &(F3TextureDescription){ .width = *width, .height = *height, .format = F3Depth });
+        chip->drawnWidth = *width; chip->drawnHeight = *height;
+    }
+    return isApart;
+}
+static void gather(PowerVR *chip) {
+    int isOriginal = chip->drawing & PvrOriginal, wide = isOriginal ? 640 : chip->width * chip->scale, high = isOriginal ? 480 : chip->height * chip->scale;
+    const float cells[4] = { (float)wide, (float)high };
+    f3Target(chip->space, &(F3Target){ 0 });
+    f3Draw(chip->space, &(F3Draw){ .state = chip->gatherings[chip->drawnWidth % wide != 0 || chip->drawnHeight % high != 0], .streams = { chip->whole }, .count = 3, .textures = { chip->drawn }, .blocks = { cells } });
+}
+
 void pvrDraw(Dreamcast *machine, void *context) {
     PowerVR *chip = context;
     int isSorted = !(GRAPHICS(0x5F8098) & 1);
@@ -366,6 +433,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
         else { chip->wantedWidth = chip->width; chip->wantedHeight = chip->height; chip->wantedScale = chip->scale; }
     }
     chip->picture++;
+    chip->drawing = chip->options;
     chip->cornerCount = chip->lookCount = 0;
     for (int kind = 0; kind < KINDS; kind++) {
         uint32_t first = chip->cornerCount / 3;
@@ -378,9 +446,10 @@ void pvrDraw(Dreamcast *machine, void *context) {
     int layers = isSorted ? countLayers(chip) : 0;
     if (layers > MOST_LAYERS) layers = MOST_LAYERS;
     if ((uint32_t)layers * chip->counts[Transparent] > MOST_SORTING) layers = 0;       // they are in order by their middles (sortTriangles)
-    float across = (float)(chip->width * chip->scale) / 640, down = (float)(chip->height * chip->scale) / 480;
+    int width, height, isApart = prepareDrawing(chip, &width, &height);
+    float across = (float)width / 640, down = (float)height / 480;
     setDepths(chip);
-    f3Target(chip->space, &(F3Target){ .clears = F3ClearColor | F3ClearDepth, .clearColor = { (float)(color >> 16 & 255) / 255, (float)(color >> 8 & 255) / 255, (float)(color & 255) / 255, 1 }, .depth = 1 });
+    f3Target(chip->space, &(F3Target){ .color = isApart ? chip->drawn : 0, .depthTexture = isApart ? chip->drawnDepth : 0, .clears = F3ClearColor | F3ClearDepth, .clearColor = { (float)(color >> 16 & 255) / 255, (float)(color >> 8 & 255) / 255, (float)(color & 255) / 255, 1 }, .depth = 1 });
     uint32_t count = chip->cornerCount / 3;
     for (uint32_t index = 0; index < count;) {
         uint32_t last = index + 1, first, end = index < chip->starts[Transparent] ? chip->starts[Transparent] : count;
@@ -393,5 +462,6 @@ void pvrDraw(Dreamcast *machine, void *context) {
         f3Draw(chip->space, &(F3Draw){ .state = look->state, .streams = { F3StreamBuffer }, .first = first, .count = (last - index) * 3, .textures = { look->texture }, .area = { (int)((float)look->area[0] * across), (int)((float)look->area[1] * down), (int)((float)look->area[2] * across + 0.99f), (int)((float)look->area[3] * down + 0.99f) } });
         index = last;
     }
+    if (isApart) gather(chip);
     f3HandOver(chip->space);
 }

@@ -93,6 +93,44 @@ int main(void) {
     seen("its first row", 260, 200, 255, 0, 0); seen("its last row", 260, 327, 0, 0, 255); seen("a sprite's first row", 460, 200, 255, 0, 0); seen("a sprite's last row", 460, 327, 0, 0, 255); seen("smooth inside", 260, 264, 120, 0, 135);
     pvrResize(chip, 640, 480, 1);
 
+    // Original pixels: 640 x 480, each of them a block of 3 x 3 with one color, also at a slanted edge; and a texture of the same size texel for texel.
+    pvrOptions(chip, PvrOriginal); pvrResize(chip, 640, 480, 3);
+    for (int isSmooth = 0; isSmooth < 2; isSmooth++) {
+        pvrOptions(chip, PvrOriginal | (isSmooth ? PvrSmooth : 0));
+        polygon(OPAQUE, DEPTH, 0, 0); corner(0, 300, 50, 0.4f, 0, 0, 0xFFFFFFFF, 0); corner(0, 300, 450, 0.4f, 0, 0, 0xFFFFFFFF, 0); corner(1, 500, 50, 0.4f, 0, 0, 0xFFFFFFFF, 0);
+        polygon(OPAQUE | 8, DEPTH, 1u << 13 | 1u << 6, 1u << 27 | 1u << 26 | 0x101000 >> 3); square(100, 100, 108, 108, 0.5f, 0xFFFFFFFF); endList();
+        polygon(TRANSPARENT, DEPTH, MIXES, 0); square(10, 10, 50, 50, 0.9f, 0x80FFFFFF); square(10, 10, 50, 50, 0.5f, 0x80FF0000); endList(); finish();
+        int broken = 0, between = 0;
+        for (int y = 0; shown && y < 1440; y++) for (int x = 0; x < 1920; x++) {
+            const uint8_t *row = (const uint8_t *)shown->memory + (size_t)y * shown->bytesPerRow, *first = (const uint8_t *)shown->memory + (size_t)(y / 3 * 3) * shown->bytesPerRow + (size_t)(x / 3 * 3) * 4;
+            broken += memcmp(row + (size_t)x * 4 + 1, first + 1, 3) != 0;
+            if (x > 900 && x < 1500) between += row[x * 4 + 1] > 70 && row[x * 4 + 1] < 250;
+        }
+        if (!shown || broken) printf("DIFF %d pixels are not as the first of their block\n", broken);
+        if (isSmooth ? between < 1000 : between != 0) printf("DIFF %d pixels are between the triangle and what is behind it\n", between);
+        seen("texel 3", 103 * 3 + 1, 103 * 3 + 1, isSmooth ? 223 : 255, 0, isSmooth ? 32 : 0); seen("texel 4", 103 * 3 + 1, 104 * 3 + 1, isSmooth ? 32 : 0, 0, isSmooth ? 223 : 255);     // four places are not quite in the middle of a texel seen("sorted, too", 90, 90, 207, 144, 144);
+    }
+    // As many pixels as are shown, each the middle of four.
+    pvrOptions(chip, PvrSmooth); pvrResize(chip, 640, 480, 1);
+    polygon(OPAQUE, DEPTH, 0, 0); square(100.5f, 100, 200, 200, 0.5f, 0xFFFFFFFF); endList();
+    finish(); seen("half a pixel", 100, 150, 160, 160, 160); seen("a whole one", 101, 150, 255, 255, 255); seen("none", 99, 150, 64, 64, 64); seen("the right way up", 150, 210, 64, 64, 64);
+    // Smaller pictures of a texture, twisted, 565: 8 x 8 red, 4 x 4 green, 2 x 2 blue; and packed, by a book with those colors.
+    pvrOptions(chip, 0);
+    for (uint32_t index = 0; index < 88; index++) machine->cpu.bus.write(machine, 0xA4120000 + index * 2, index < 4 ? 0xFFFF : index < 8 ? 0x001F : index < 24 ? 0x07E0 : 0xF800, 2);
+    for (uint32_t index = 0; index < 12; index++) machine->cpu.bus.write(machine, 0xA4130000 + index * 2, index < 4 ? 0x001F : index < 8 ? 0x07E0 : 0xF800, 2);
+    for (uint32_t index = 0; index < 22; index++) machine->cpu.bus.write(machine, 0xA4130800 + index, index < 2 ? 0 : index < 6 ? 1 : 2, 1);
+    for (int isDistant = 0; isDistant < 2; isDistant++) {
+        pvrOptions(chip, isDistant ? PvrDistant : 0);
+        for (int isPacked = 0; isPacked < 2; isPacked++) {
+            float top = isPacked ? 200 : 100;
+            polygon(OPAQUE | 8, DEPTH, 1u << 13 | 1u << 6, 1u << 31 | (uint32_t)isPacked << 30 | 1u << 27 | (isPacked ? 0x130000 : 0x120000) >> 3);
+            square(100, top, 108, top + 8, 0.5f, 0xFFFFFFFF); square(200, top, 204, top + 4, 0.5f, 0xFFFFFFFF); square(300, top, 302, top + 2, 0.5f, 0xFFFFFFFF);
+        }
+        endList(); finish();
+        for (int y = 101; y < 202; y += 100) { seen("near", 103, y + 2, 255, 0, 0); seen("farther", 201, y, isDistant ? 0 : 255, isDistant ? 255 : 0, 0); seen("far", 300, y, isDistant ? 0 : 255, 0, isDistant ? 255 : 0); }
+    }
+    pvrOptions(chip, 0);
+
     // Packed: a book with one entry of four texels, all the same.
     for (uint32_t index = 0; index < 4; index++) machine->cpu.bus.write(machine, 0xA4110000 + 5 * 8 + index * 2, 0x07E0, 2);
     for (uint32_t index = 0; index < 16; index++) machine->cpu.bus.write(machine, 0xA4110800 + index, 5, 1);
