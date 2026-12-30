@@ -476,6 +476,60 @@ final class VideoScriptTests: XCTestCase {
         XCTAssertEqual(host.finishedInputs, [bytes])
         XCTAssertEqual(host.pulls.count, 4)
     }
+    func testLongPhasedVideoInputUnderScriptMemoryLimit() {
+        let host = Host(streaming: true)
+        host.state.ready = 3
+        host.run("v.play().catch(e => results.push(e.name))")
+        host.answer(0, phase: ScriptFetchHeaders)
+        let request = host.requests[0].0
+        var delivered = 0
+        for chunk in 0..<640 {
+            var bytes = (0..<65536).map { UInt8(truncatingIfNeeded: $0 + chunk) }
+            if chunk == 0 { bytes.replaceSubrange(0..<16, with: fragmentedInput(0)) }
+            let pulls = host.pulls.count
+            XCTAssertEqual(pulls, chunk + 1)
+            XCTAssertEqual(host.pulls.last, request)
+            let paused = chunk % 64 == 63, blocked = chunk % 32 == 31
+            if paused { host.run("v.pause()") }
+            host.appendLimit = blocked ? 0 : 65536
+            host.answer(0, phase: ScriptFetchPart, bytes: bytes)
+            if blocked {
+                XCTAssertTrue(host.accepted.isEmpty)
+                XCTAssertEqual(host.pulls.count, pulls)
+                if paused { XCTAssertTrue(host.appended.isEmpty) }
+                else {
+                    XCTAssertFalse(host.appended.isEmpty)
+                    XCTAssertTrue(host.appended.allSatisfy { $0 == bytes })
+                }
+                host.appendLimit = 65536
+                if paused { host.run("v.play().catch(e => results.push(e.name))") }
+                host.pump()
+            }
+            XCTAssertEqual(host.accepted, bytes, "chunk \(chunk)")
+            XCTAssertEqual(host.pulls.count, pulls + 1)
+            XCTAssertTrue(host.finishedInputs.isEmpty)
+            XCTAssertTrue(host.opened.isEmpty)
+            XCTAssertEqual(host.jobs.count, 1)
+            delivered += host.accepted.count
+            // The recorder must not retain the stream whose script-side lifetime is under test.
+            host.accepted.removeAll(keepingCapacity: true)
+            host.appended.removeAll(keepingCapacity: true)
+            host.operations.removeAll(keepingCapacity: true)
+            host.notes.removeAll(keepingCapacity: true)
+        }
+        XCTAssertEqual(delivered, 40 << 20)
+        host.answer(0, phase: ScriptFetchEnd)
+        host.pump()
+        XCTAssertEqual(host.finishedInputs, [[]])
+        XCTAssertEqual(host.pulls.count, 641)
+        host.run("check(!v.error && results.length === 0)")
+        let closes = host.closes
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertEqual(host.closes, closes + 1)
+        print("LONG_VIDEO_SCRIPT delivered_bytes=\(delivered) chunks=640 script_memory_limit=33554432 backpressure_pause_eof_cleanup=OK")
+    }
+
 
     func testPhasedFragmentPausePendingReadReplacementAndTeardown() {
         let host = Host(streaming: true), bytes = fragmentedInput()
