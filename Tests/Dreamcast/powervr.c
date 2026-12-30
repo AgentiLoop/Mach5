@@ -131,6 +131,30 @@ int main(void) {
     }
     pvrOptions(chip, 0);
 
+    // Wide, with a scene of 60 triangles that lean: the score is at both sides and in the middle, three quarters as wide, pieces that touch each other together.
+    pvrOptions(chip, PvrPinned); machine->isWide = 1; machine->wideAt = 4;
+    for (int kind = 0; kind < 4; kind++) { // played; a menu with a scene; one without; and a program that is not known
+        if (kind == 3) machine->wideAt = 0;
+        polygon(OPAQUE, DEPTH, 0, 0);
+        if (kind != 2) for (int index = 0; index < 60; index++) { corner(0, 0, 440, 0.01f, 0, 0, 0xFF0000FF, 0); corner(0, 0, 470, 0.01f, 0, 0, 0xFF0000FF, 0); corner(1, 640, 470, 0.02f, 0, 0, 0xFF0000FF, 0); }
+        endList();
+        polygon(TRANSPARENT, DEPTH, MIXES, 0); square(40, 20, 140, 100, 20, 0xFFFF0000); square(400, 20, 520, 60, 10, 0xFF00FF00); square(520, 20, 640, 60, 5, 0xFFFFFF00); square(280, 200, 360, 260, 5, 0xFFFFFFFF); square(200, 300, 300, 340, 0.02f, 0xFFFF00FF);
+        if (kind == 1) square(0, 400, 640, 420, 1, 0xFF00FFFF);
+        endList(); finish();
+        int isPlayed = kind == 0, isMenu = kind == 1 || kind == 2, x[] = { 32, 103, 462, 548, 552, 638, 292, 348 }, menu[] = { 112, 183, 382, 468, 472, 558, 292, 348 }, usual[] = { 42, 138, 402, 518, 522, 638, 282, 358 }, colors[4][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 255, 255, 0 }, { 255, 255, 255 } };
+        for (int index = 0; index < 8; index++) seen("a piece of the score", (isPlayed ? x : isMenu ? menu : usual)[index], index < 6 ? 40 : 230, colors[index / 2][0], colors[index / 2][1], colors[index / 2][2]);
+        if (kind != 3) { seen("left of the middle", 285, 230, 64, 64, 64); seen("right of it", 355, 230, 64, 64, 64); seen("left of the right one", (isPlayed ? x : menu)[2] - 5, 40, 64, 64, 64); }
+        seen("smoke in the scene", isMenu ? 232 : 202, 320, 255, 0, 255);
+        if (isMenu) seen("not in a menu", 215, 320, 64, 64, 64);
+        if (kind != 2) seen("the scene", isMenu ? 85 : 5, 460, 0, 0, 255);
+        if (kind == 1) { seen("a line", 85, 410, 0, 255, 255); seen("beside the menu", 75, 410, 64, 64, 64); seen("the scene beside it", 40, 460, 64, 64, 64); }
+    }
+    // It gets dark everywhere, also beside a menu.
+    machine->wideAt = 4;
+    polygon(TRANSPARENT, DEPTH, MIXES, 0); square(0, 0, 640, 480, 5, 0xFF000000); endList();
+    finish(); seen("dark at the left", 2, 240, 0, 0, 0); seen("dark at the right", 637, 240, 0, 0, 0);
+    machine->isWide = 0; machine->wideAt = 0; pvrOptions(chip, 0);
+
     // Packed: a book with one entry of four texels, all the same.
     for (uint32_t index = 0; index < 4; index++) machine->cpu.bus.write(machine, 0xA4110000 + 5 * 8 + index * 2, 0x07E0, 2);
     for (uint32_t index = 0; index < 16; index++) machine->cpu.bus.write(machine, 0xA4110800 + index, 5, 1);

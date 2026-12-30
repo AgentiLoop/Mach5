@@ -397,6 +397,85 @@ static int countLayers(const PowerVR *chip) {
     return most;
 }
 
+// MARK: - Score and text in a wide picture
+
+#define SCORE_DEPTH 3.4f                // what is flat and as near as this is the score; the scene ends at 3.34
+#define MOST_PIECES 512
+typedef struct { float left, top, right, bottom; uint32_t triangle; int group; } Piece;
+static Piece pieceOf(const Corner *three, uint32_t triangle) {
+    Piece piece = { three->x, three->y, three->x, three->y, triangle, 0 };
+    for (int index = 1; index < 3; index++) {
+        if (three[index].x < piece.left) piece.left = three[index].x;
+        if (three[index].x > piece.right) piece.right = three[index].x;
+        if (three[index].y < piece.top) piece.top = three[index].y;
+        if (three[index].y > piece.bottom) piece.bottom = three[index].y;
+    }
+    return piece;
+}
+static int isFlat(const Corner *three) { return three[0].z == three[1].z && three[1].z == three[2].z; }
+static int coversAll(const Piece *piece) { return piece->left <= 0 && piece->right >= 639 && piece->top <= 0 && piece->bottom >= 479; }
+static void narrow(Corner *three, float middle) { for (int index = 0; index < 3; index++) three[index].x = middle + (three[index].x - middle) * 0.75f; }
+
+// While something is played: what is above and below goes to the side that it is nearer to, all pieces that touch each other together; the rest
+// stays in the middle. What covers everything, as when it gets dark, still does.
+static void pinScore(PowerVR *chip) {
+    static Piece pieces[MOST_PIECES];
+    int count = 0;
+    for (uint32_t index = chip->starts[Transparent]; index < chip->starts[Transparent] + chip->counts[Transparent]; index++) {
+        Corner *three = chip->corners + chip->triangles[index].first;
+        if (!isFlat(three) || three->z < SCORE_DEPTH) continue;
+        Piece piece = pieceOf(three, index);
+        float middle = (piece.top + piece.bottom) / 2;
+        if (coversAll(&piece)) continue;
+        if ((middle >= 120 && middle <= 360) || piece.right - piece.left > 300 || count == MOST_PIECES) { narrow(three, 320); continue; }
+        piece.group = count;
+        pieces[count++] = piece;
+    }
+    for (int one = 0; one < count; one++) for (int other = 0; other < one; other++) {
+        const Piece *a = &pieces[one], *b = &pieces[other];
+        if (a->group == b->group || a->left > b->right + 8 || b->left > a->right + 8 || a->top > b->bottom + 8 || b->top > a->bottom + 8) continue;
+        int from = a->group, to = b->group;
+        for (int index = 0; index <= one; index++) if (pieces[index].group == from) pieces[index].group = to;
+    }
+    for (int one = 0; one < count; one++) {
+        float left = 1e9f, right = -1e9f;
+        for (int other = 0; other < count; other++) if (pieces[other].group == pieces[one].group) {
+            if (pieces[other].left < left) left = pieces[other].left;
+            if (pieces[other].right > right) right = pieces[other].right;
+        }
+        float middle = (left + right) / 2;
+        narrow(chip->corners + chip->triangles[pieces[one].triangle].first, right - left > 400 ? 320 : middle < 213 ? 0 : middle > 427 ? 640 : 320);
+    }
+}
+// A menu is as on a television, in the middle, with nothing of it beside that; the scene in it has that shape already.
+static void centerMenu(PowerVR *chip, int hasScene) {
+    uint32_t count = chip->cornerCount / 3, before = UINT32_MAX, cut = 0;
+    for (uint32_t index = 0; index < count; index++) {
+        Triangle *triangle = &chip->triangles[index];
+        Corner *three = chip->corners + triangle->first;
+        Piece piece = pieceOf(three, index);
+        if (coversAll(&piece) && chip->looks[triangle->look].texture == chip->white) continue;
+        if (isFlat(three) && (!hasScene || index >= chip->starts[Transparent])) narrow(three, 320);
+        if (triangle->look != before) {
+            if (chip->lookCount == MOST_CORNERS / 3) return;
+            Look look = chip->looks[before = triangle->look];
+            int isWhole = !(look.area[0] | look.area[1] | look.area[2] | look.area[3]);
+            look.area[0] = isWhole ? 80 : 80 + look.area[0] * 3 / 4; look.area[2] = isWhole || look.area[2] > 640 ? 560 : 80 + look.area[2] * 3 / 4;
+            if (isWhole) look.area[3] = 480;
+            chip->looks[cut = chip->lookCount++] = look;
+        }
+        triangle->look = cut;
+    }
+}
+static void keepShapes(PowerVR *chip) {
+    uint32_t leaning = 0, isMenu = 0;
+    for (uint32_t index = 0; index < chip->cornerCount / 3; index++) {
+        const Corner *three = chip->corners + chip->triangles[index].first;
+        if (!isFlat(three)) leaning++; else if (index >= chip->starts[Transparent] && three->z == 1) isMenu = 1;        // the line that says which buttons there are
+    }
+    if (leaning < 50 || isMenu) centerMenu(chip, leaning >= 50); else pinScore(chip);
+}
+
 static uint32_t videoWord(const Dreamcast *machine, uint32_t address) { uint32_t word; memcpy(&word, machine->video + dcVideoPlace(address & (DC_VIDEO - 4)), 4); return word; }
 
 // How large it is drawn: 640 x 480 or as it is shown, and twice that each way where four are to become one. 4096 is the most there is; what has nearly
@@ -445,6 +524,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
         chip->starts[kind] = first; chip->counts[kind] = chip->cornerCount / 3 - first;
         if (kind == Transparent && isSorted) sortTriangles(chip, first, chip->counts[kind]);
     }
+    if (chip->drawing & PvrPinned && machine->isWide && machine->wideAt) keepShapes(chip);
     // What is behind everything: a polygon of its own in texture memory, of which only the color is taken.
     uint32_t tag = GRAPHICS(0x5F808C), behind = (GRAPHICS(0x5F8020) & 0xF00000) + (tag >> 3 & 0x1FFFFF) * 4, isp = videoWord(machine, behind), color = videoWord(machine, behind + (6 + (isp >> 25 & 1 ? isp >> 22 & 1 ? 1 : 2 : 0)) * 4);
     int layers = isSorted ? countLayers(chip) : 0;
