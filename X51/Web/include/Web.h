@@ -911,6 +911,9 @@ typedef struct Scripts Scripts;
 int hasScripts(Document *document);                     // whether there is anything to run
 int earlyScript(const Document *document, const char *pageAddress, const Node *node, char *address, size_t capacity);      // whether this <script> or <link> will want a file, and which
 Scripts *startScripts(Document *document, const char *address, const ScriptHost *host);     // NULL: there is no memory for them
+// Independent runtime, explicitly supplied document-specific host (files must be NULL).
+// End children before freeing their Documents; ending the parent also ends all descendants.
+Scripts *startChildScripts(Scripts *parent, Document *document, const char *address, const ScriptHost *host);
 void endScripts(Scripts *scripts);
 int runScripts(Scripts *scripts);                       // a part of what there is to do; milliseconds until there is more, or -1
 int tellScripts(Scripts *scripts, Node *node, const char *kind, const ScriptEvent *event);      // node NULL: the document; 1: nothing else is to come of it
