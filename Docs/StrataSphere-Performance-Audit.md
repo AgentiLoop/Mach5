@@ -1,123 +1,104 @@
 # StrataSphere performance audit
 
-## Result and scope
+## Conclusion and scope
 
-**First optimization: index attribute-equality CSS rules.** This is the strongest measured engine-level opportunity in this audit. Next, reduce main-thread module-loading stalls and repeated DOM/style work; then reduce broad layout and paint invalidation. For the separate video goal, complete actual streaming delivery and bounded fragment prefetch before treating decoder FPS as browser playback performance.
+**Start with attribute-equality CSS candidate indexing.** It is the strongest measured opportunity in this audit. Next priorities are module-loading responsiveness, repeated declaration/storage work, and reducing broad layout work. Optimize paint scans/copies only after representative rendering measurements justify it.
 
-This is a broad source audit with a controlled host microbenchmark, **not an exhaustive browser profile or proof of sustained YouTube playback**. Findings below distinguish measurements from source-derived candidates. No production optimization was applied. Snapshot: HEAD `77c3fbc`, with the existing uncommitted `X51/Web/Main.c` streaming bridge preserved. References describe that working tree; Main.c line numbers may move.
+Refreshed December 30, 2026 against production commit `ca780e3`. This is a source-backed performance audit plus a controlled host microbenchmark, **not a complete end-to-end browser profile**. Measurements and unmeasured candidates are separated below. Earlier measurements and shifted references in this document are superseded.
 
-Reviewed areas: CSS matching/invalidation, layout/text/font paths, paint/scroll caches, worker scheduling, canvas-overlay/GPU transfer interfaces, JavaScript DOM/API plumbing, module loading, fetch/cache scheduling, allocator/bytecode-cache paths, and worker-side video buffering. Independent read-only reviews supplied additional source coverage; important priority mechanisms were checked directly.
+Directly checked for this refresh: selector indexing, layout orchestration, paint/scroll paths, module loading, inline declaration operations, storage serialization, shelf maintenance, image lookup, JS video input, and host build exclusions. This refresh does not establish findings for every browser subsystem. QuickJS/JIT internals, shaders, codec internals, kernel/network/window-server behavior, native Pi drivers, and long-session memory remain unprofiled. Cryptographic internals were not assessed. No external media was fetched.
 
-Not comprehensively audited: QuickJS/JIT compiler internals, WebGL/shader execution, every image/audio codec, kernel networking/window server, native Raspberry Pi drivers, or long-session memory behavior. Cryptographic internals were not assessed. No external media was fetched.
+The separate resumed video task produced commit `ca780e3`; that is not an attribute-selector optimization or evidence of browser-wide speedup. No further production changes were made for this audit refresh.
 
 ## Controlled measurements
 
-Host: Apple M4, 16 GiB, macOS 27.3.1. `swift build -c release --target WebEngine` passed. Standalone C harness linked release WebEngine, QuickJS and OpusDecoder objects. Five samples per case; median milliseconds. Synthetic local HTML, 1280x720, scale 1, one painting worker, fallback font folder `/none`, scripts-enabled layout but no script execution. Each row has both `class='row kN'` and `data-k='N'`, allowing equivalent class versus attribute selectors. No images, filters, network, canvas, GPU presentation or physical display measurement.
+A standalone C harness linked release WebEngine, QuickJS and OpusDecoder objects. Five samples per case, median milliseconds. Synthetic local HTML, 1280×720, scale 1, one paint worker, fallback fonts from `/none`, scripts-enabled layout without script execution. Rows have equivalent class and attribute selector targets. The harness measures parsing, styling, layout, software painting, one 32-pixel scroll, and unchanged relayout (`/tmp/stratasphere-audit-bench.c:8–34`). No network, GPU, real fonts, media playback or display timing is exercised.
 
-| Rows | Added rule kind/count | Parse | Style | First layout | Full paint | Cold-strip scroll | Unchanged relayout |
+| Rows | Added rules | Parse | Style | First layout | Full paint | Cold-strip scroll | Unchanged relayout |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 100 | none | 0.073 | 0.060 | 0.101 | 0.306 | 0.292 | 0.032 |
-| 1,000 | none | 0.724 | 0.142 | 1.019 | 0.354 | 0.230 | 0.328 |
-| 10,000 | none | 8.858 | 0.998 | 11.538 | 0.813 | 0.837 | 5.118 |
-| 100 | attribute / 200 | 0.069 | 0.466 | 0.100 | 0.307 | 0.294 | 0.032 |
-| 1,000 | attribute / 200 | 0.686 | 3.265 | 1.026 | 0.344 | 0.239 | 0.348 |
-| 10,000 | attribute / 200 | 8.935 | 31.660 | 13.072 | 0.985 | 0.928 | 6.516 |
-| 10,000 | class / 200 | 8.575 | 3.034 | 12.744 | 0.971 | 0.932 | 6.590 |
+| 100 | none | 0.071 | 0.069 | 0.097 | 0.336 | 0.337 | 0.036 |
+| 1,000 | none | 0.730 | 0.151 | 1.028 | 0.349 | 0.236 | 0.330 |
+| 10,000 | none | 9.132 | 0.950 | 12.421 | 0.798 | 0.840 | 7.590 |
+| 100 | attribute / 200 | 0.066 | 0.484 | 0.097 | 0.336 | 0.296 | 0.032 |
+| 1,000 | attribute / 200 | 0.692 | 3.630 | 1.038 | 0.378 | 0.249 | 0.347 |
+| 10,000 | attribute / 200 | 9.008 | **34.000** | 13.722 | 0.993 | 0.913 | 7.269 |
+| 10,000 | class / 200 | 9.045 | **3.117** | 13.244 | 1.035 | 1.028 | 6.886 |
 
-Attribute selectors cost about **10.4 times the styling stage** of equivalent class selectors in this fixture. This is not a measured optimization speedup or a browser-wide multiplier. First layout also exceeds paint time substantially in this fixture; do not extrapolate to graphics-heavy pages.
+The attribute-selector case spends approximately **10.9× as long in styling** as the equivalent class-selector case. That is a workload comparison, **not an achieved optimization speedup or a browser-wide multiplier**. This fixture also spends much more time in first layout than in painting. It does not represent graphics-heavy pages.
 
-Artifacts: `/tmp/stratasphere-audit-bench.c`, `/tmp/stratasphere-audit-final-attributes.log`, `/tmp/stratasphere-audit-final-classes.log`, `/tmp/stratasphere-audit-build.log`. Reproduce by linking the harness with `clang -O2 -I X51/Web/include -I X51/Shared`, `.build/release/WebEngine.o`, `.build/release/QuickJS.o`, and `.build/release/OpusDecoder.o`; run normally for attributes and with `AUDIT_CLASS=1` for classes. Temporary artifacts are not durable repository fixtures.
+All 60 scroll/full-paint comparisons across both runs matched. The harness calls `forgetAhead()` after layout and before destruction, as required by the cache API (`/tmp/stratasphere-audit-bench.c:24–32`; `X51/Web/include/Web.h:819–821`). This is a narrow correctness check, not general rendering validation.
 
-### Benchmark correctness correction
+Artifacts: `/tmp/stratasphere-audit-bench.c`, `/tmp/stratasphere-audit-refresh-bench`, `/tmp/stratasphere-audit-refresh-attributes.log`, `/tmp/stratasphere-audit-refresh-classes.log`. These are temporary, not durable repository fixtures. Reproduction: compile the harness with `clang -O2`, include `X51/Web/include` and `X51/Shared`, and link `.build/release/WebEngine.o`, `.build/release/QuickJS.o`, `.build/release/OpusDecoder.o`; run normally and with `AUDIT_CLASS=1`.
 
-Initial scroll comparisons failed because the harness did not invalidate process-global strip caches between documents. The API explicitly requires `forgetAhead()` after page changes (`X51/Web/include/Web.h:819–821`); strips are global and looked up by strip number (`X51/Web/Paint.c:1464–1466,1489–1492`). Adding the invalidation after layout and before destruction produced **zero mismatches across all 60 comparisons**. Earlier scroll timings are superseded. The extra NUL in the generated HTML was also removed. This investigation did **not** establish a production rendering bug.
+The host target excludes Main.c, Fetch.c, Machine.c, GpuCard.c, CardHost.c and Jit (`Package.swift:28–29`). These timings therefore cannot establish guest loading, allocator, JIT or presentation performance.
 
-The host WebEngine target excludes Main.c, Fetch.c, Machine.c, CardHost.c, GpuCard.c and Jit (`Package.swift:28–29`), so these timings cannot validate guest network, allocator, JIT or presentation performance.
+## Prioritized findings
 
-## Prioritized changes
+### 1. Index attribute-equality selector candidates — measured priority
 
-### 1. Attribute-selector candidate indexing — highest measured priority
+Rules choose an ID, first class or tag key; otherwise they enter `sheet.others`. Every node visits that global list (`X51/Web/Css.c:1965–1983,2177–2187`). The controlled class-versus-attribute result above makes this the best-supported first optimization.
 
-Rules are bucketed by ID, first class or tag; attribute-only selectors enter `sheet.others`, which every node visits (`X51/Web/Css.c:1965–1983,2177–2187`). Matching then performs attribute lookup and string comparisons (`Css.c:380–387`).
+**Proposed change:** add an attribute name/value candidate index for eligible equality selectors. A name-only index cannot discriminate the benchmark rows because all have `data-k`. Preserve fallback matching, specificity, source order, generated-content behavior, ancestor filtering and mutation bookkeeping (`Css.c:1975–1981,2165–2173`).
 
-**Change:** add a dedicated name/value index for equality selectors and a name index for other attribute tests. A name-only index will not help this fixture because every row has the same attribute name. Preserve specificity/order, case behavior for `type`, generated content and mutation invalidation. Do not simply replace `rule->key`: it also feeds invalidation bookkeeping (`Css.c:1979–1981`).
+**Gate:** candidate-count and timing comparisons across rule counts, matching/nonmatching/missing attributes, case handling, combined selectors, late sheets and attribute mutations; identical computed styles and pixels. Validate separately on the host and guest. No index has been implemented by this audit.
 
-**Acceptance:** identical computed styles and pixels; candidate counts across 0/50/200/800 rules; absent, unmatched and matched attributes; class/tag combinations; late sheets and setAttribute; host and guest timing. The class result demonstrates opportunity, not the speed of an unimplemented index.
+### 2. Remove synchronous module-fetch waits — responsiveness candidate
 
-### 2. Eliminate blocking module-fetch dependencies — high-impact loading candidate
+A module not yet `FileHere` calls synchronous `fetchNow`; this branch does not separately handle an already-loading file (`X51/Web/Script.c:1364–1381`). `fetchNow` polls its dedicated pipe and checks cancellation rather than dispatching the normal browser event loop (`X51/Web/Main.c:1882–1903`).
 
-Missing module imports synchronously call `fetchNow` even when the file is not yet `FileHere`; the loader does not special-case an already loading file (`X51/Web/Script.c:1363–1375`). `fetchNow` waits on its own pipe, checking navigation cancellation but not running the normal browser loop (`X51/Web/Main.c:1831–1852`).
+**Proposed change:** schedule dependencies early, reuse in-flight requests and resume evaluation when dependencies are ready. Preserve module linking, evaluation and error ordering; do not simply introduce arbitrary reentrant event dispatch inside the blocking wait.
 
-**Change:** discover and queue module dependencies early, reuse in-flight loads, and resume module evaluation once dependencies are ready. Preserve module evaluation/error order. This is more substantial than increasing the six-fetcher limit.
+**Gate:** delayed local module graphs; requests per URL; time to execution; input latency and cancellation. Source evidence establishes the wait mechanism, not its share of real-page load time.
 
-**Acceptance:** local delayed module graph, requests per URL, maximum input latency, time to first script execution and page completion. No measured gain established here.
+### 3. Cache declaration work and coalesce storage serialization — local candidates
 
-### 3. Cache inline declarations; avoid repeated storage serialization — smaller local changes
+Declaration parsing performs regex/string processing, while CSSStyleDeclaration operations read a map and write updated declarations (`X51/Web/Page.js:277–309`). Profile repeated property operations, then cache parsed declarations against their source text with correct invalidation.
 
-CSSStyleDeclaration operations read a map, change it, and write it back; declaration parsing uses regex/string processing (`X51/Web/Page.js:277–309`). Cache the parsed representation against the current attribute text, invalidating on direct attribute/cssText writes.
+Changed localStorage values invoke save, whose callback serializes the entire map (`Page.js:1212–1220`). The native layer coalesces disk writes with a 500 ms timer, but receives and copies each serialized value (`X51/Web/Main.c:1939–1945`). Coalesce serialization or use incremental native updates while preserving synchronous visibility, error semantics and navigation/shutdown persistence.
 
-Every changed localStorage value calls save, and the save callback serializes the entire map (`Page.js:1120–1128`). Only the native disk write is coalesced by the 500 ms timer (`X51/Web/Main.c:1889–1895`). Coalesce serialization too, preserving synchronous reads, quota/error behavior and navigation/shutdown flushing.
+**Gate:** repeated style/storage updates, direct attribute changes, cssText round trips, mutation notifications and navigation; elapsed time and allocations. Gains have not been measured.
 
-**Acceptance:** repeated style-property and storage updates, mutation observers, round-trip cssText, script-driven navigation; allocation and elapsed-time measurements. Historical comparison numbers in project memory were not rerun and are intentionally not used as current evidence.
+### 4. Reduce broad layout work — measured cost, unmeasured proposed remedy
 
-### 4. Reduce whole-document restyle/layout work — high potential, higher correctness risk
+The engine retains line-generation caching, but the top-level layout path still traverses nodes, starts layout from the root and runs several item passes (`X51/Web/Layout.c:1515–1567`). Container-size changes can trigger another style/layout pass (`Layout.c:1568–1583`). Unchanged relayout measured 6.886–7.269 ms in the two 10,000-row/200-rule cases.
 
-Layout traverses all nodes, lays out from the root and runs several item passes (`X51/Web/Layout.c:1521–1566`). Unchanged relayout still costs 5–7 ms for the 10,000-row fixture, despite useful existing caches. Full styling empties the style pool and increments the layout generation; viewport-size changes invalidate sheet reuse (`X51/Web/Css.c:2756–2779`). Mutation queue overflow falls back to ChangedAll (`X51/Web/Html.c:604–613`).
+**Proposed change:** instrument why each layout runs and which subtrees change; then preserve subtree geometry where dependency rules permit. Avoid unconditional bypasses that break synchronous geometry reads or ancestor/sibling dependencies.
 
-**Change:** instrument invalidation reasons first; avoid full stylesheet reparsing when viewport changes do not alter relevant conditions; retain cached subtree geometry only where dependencies permit. Do not remove layout required by synchronous geometry reads. Existing paint-only changes already bypass layout (`X51/Web/Main.c:381–399`).
+**Gate:** text/style changes, wrapping, flex/grid, floats, sticky positioning, viewport changes and container queries; compare geometry/pixels and time. The unchanged-relayout result does not by itself prove identical costs for actual mutations.
 
-**Acceptance:** single text/style changes in large pages, flex/grid, wrapping, floats, sticky positioning, viewport/media changes. Compare geometry and pixels, not timing alone.
+### 5. Reduce paint scans and temporary copies — profile before redesign
 
-### 5. Reduce per-frame scans and temporary paint copies — rendering candidates
+Scroll processing scans all items to find fixed/sticky damage (`X51/Web/Paint.c:1647–1659`). Full painting creates a temporary picture, paints, copies and frees it (`Paint.c:1385–1398`). Existing scrolling already moves pixels and repaints regions, with a full-paint fallback (`Paint.c:1631–1671`).
 
-Scroll processing scans every item for fixed/sticky content (`X51/Web/Paint.c:1647–1659`). Full painting allocates an intermediate picture, paints it, copies it and frees it (`Paint.c:1385–1398`). Switching shared picture surfaces forces a whole repaint (`X51/Web/Main.c:1112–1126`).
+**Proposed change:** precompute fixed/sticky candidate lists and reuse scratch painting storage. Consider direct painting only when surface ownership prevents partially rendered content from becoming visible.
 
-**Change:** precompute fixed/sticky lists and filter-presence metadata; consider order-preserving visibility buckets. Reuse temporary paint storage. Only paint directly into a spare surface when ownership guarantees it cannot be displayed partially. Buffer-age/damage tracking must respect rotating-surface lifetime.
+**Gate:** long pages, filters, transforms, fixed/sticky elements, resize and scale changes; bytes copied, allocation counts, warm/cold timings and pixel equivalence. Approximately 1 ms synthetic full-paint results do not justify making a renderer rewrite the first task.
 
-**Acceptance:** long pages at fixed viewport, filters, transforms, sticky/fixed content, buffer rotation, resize and scale changes; cold/warm strip timing and pixel equivalence. Current synthetic paint times do not justify a renderer rewrite.
+### 6. Amortize cache maintenance and image lookup — secondary candidates
 
-### 6. Move cache maintenance off response completion — small scheduling candidate
+Shelf maintenance scans directory entries and file metadata, potentially sorts/evicts, and is invoked after successful cache-file rename (`X51/Web/Fetch.c:100–135,153–158`). Measure store latency with large shelves; consider bounded, coalesced maintenance outside latency-sensitive completion work while preserving atomic publication and cache-size control.
 
-`tidyShelf` scans entries and stats files; its per-process counter causes the first eligible store to run it (`X51/Web/Fetch.c:100–123`). It runs after rename (`Fetch.c:153–158`) through `endKeeping`, before the fetch response completion marker (`Fetch.c:745–749,807,876–879`). Cookie loading also precedes the shelf-hit check (`Fetch.c:775–778,876–877`).
+Image lookup linearly searches the document image list by request mode and address (`X51/Web/Images.c:25–26`). Existing node-level chosen-image caching and lazy-image flags must be preserved (`Images.c:142–195`). Consider a document-scoped lookup index only if image-heavy profiles show significant lookup cost.
 
-**Change:** keep atomic cache publication before completion, defer/coalesce eviction bookkeeping afterward, and avoid unnecessary cookie parsing on eligible cache hits. Bound deferred maintenance so it cannot starve or permit unbounded cache growth.
+Neither candidate has a measured performance gain in this audit.
 
-**Acceptance:** large populated shelf, cold/warm fetchers, simultaneous stores, immediate refetch, eviction and cookie-dependent requests. Moving work may improve current response latency while still delaying the next request; measure both.
+### 7. Video: streaming exists; bounded fallback and presentation validation remain
 
-### 7. Improve DOM queries and timer scheduling — workload-dependent
+The earlier whole-response-only finding is obsolete. The current JS path uses a response reader, a 262,144-byte classification probe, one outstanding read and 65,536-byte decoder append slices with partial-consumption tracking (`X51/Web/Page.js:590–621,643–672`). Recognized fragmented input can open before EOF. Ordinary input, or input not classified within the probe, accumulates parts and assembles the full body at EOF; the probe cap therefore does **not** bound total fallback memory (`Page.js:648–669`). Video `canPlayType()` still returns an empty string (`Page.js:674–677`).
 
-Identity lookup walks the document and then searches named anchors (`X51/Web/Html.c:160–167`). Timer dispatch searches all timers and executes one due timer or one frame batch (`X51/Web/Page.js:962–974`), after which the native loop revisits resource and event work (`X51/Web/Main.c:2278–2311`). Sibling-position matching walks siblings (`X51/Web/Css.c:364–369`).
+**Next:** test genuinely phased delivery, backpressure, pause/resume, EOF, failure and replacement; measure retained bytes and fragment-boundary stalls. Investigate bounded ordinary-file handling and accurate capability reporting separately. Audit worker/decoder/presentation interactions before selecting pipeline optimizations.
 
-**Change:** maintain an ID index with duplicate-ID/tree-order handling; cache parsed selectors with bounded memory; cache sibling positions with structural invalidation. Use a timer heap and bounded task batching only if profiling shows queue cost; preserve microtask checkpoints, input priority and frame deadlines.
+Validation observed: all 12 release VideoScriptTests passed in 2.744 seconds (`/tmp/mach5-cycle18-video-http-fix.log`). This is regression evidence, not proof of phased streaming, actual-site compatibility, audio synchronization, seeking or sustained physical presentation. Neither 1080p60 nor 4K30 playback is established here.
 
-**Acceptance:** misses, duplicate IDs, detach/adopt/reorder, large sibling lists, thousands of timers and cancellation, promise ordering and input responsiveness.
+## Recommended implementation order
 
-### 8. Finish streaming video, then reduce pipeline bubbles — separate from general browsing
+1. Preserve the benchmark as a durable fixture and add stage/candidate/invalidation counters.
+2. Implement attribute-equality candidate indexing with correctness comparisons.
+3. Measure and independently improve declaration/storage work and cache maintenance.
+4. Address module dependency scheduling and subtree layout with dedicated semantic tests.
+5. Optimize paint scans/copies where representative profiles show a material cost.
+6. Validate streaming/media compatibility and physical presentation as a separate workstream.
 
-The JS loader currently waits for `response.arrayBuffer()` and opens the whole result; video `canPlayType()` returns an empty string (`X51/Web/Page.js:572–601`). Native response delivery copies bytes into JS (`X51/Web/Script.c:1624–1628`). The worker has a bounded copied mailbox but consumes streaming bytes only when no current fragment is active (`X51/Web/VideoWorker.h:87–108,197–220`). The player retains a fragment until presentation completes and drains at fragment boundaries (`X51/Web/VideoPlayer.h:128–143,198–200,233–237`).
+For each change record median and p95/p99 latency, allocations and peak memory, selector/layout work, damaged pixels, bytes copied and worker/GPU waits. Keep host, guest and physical-device results separate. Require unchanged rendering/behavior and no security-policy relaxation.
 
-**Change:** connect browser response streaming to the mailbox with real backpressure; add bounded next-fragment prefetch; measure boundary stalls. Preserve texture leases and cancellation. Later replace fixed polling with deadline/event-based wakeups where supported; native video polling currently requests 4 ms turns (`X51/Web/Main.c:2174–2182`). Honest capability reporting and actual-site media API support remain separate requirements.
-
-**Acceptance:** bounded memory, partial acceptance, abort/navigation, input starvation, presentation ordering, audio synchronization and seeking, long authorized playback. Do not infer sustained FPS from decoder throughput or framebuffer notifications.
-
-## Existing optimizations to retain
-
-- ID/class/tag rule buckets and ancestor rejection: `X51/Web/Css.c:2165–2187`.
-- Saved line generations and cached relayout work: `X51/Web/Layout.c:1515–1519`; the unchanged-relayout measurements demonstrate some reuse.
-- Paint-only style changes: `X51/Web/Main.c:386–390`.
-- Pixel-moving scroll and regional repaint with whole-paint fallback: `X51/Web/Paint.c:1632–1671`.
-- Bounded strip cache: `X51/Web/Paint.c:1460–1466,1494–1496`.
-- Worker-owned decoding outside the mailbox lock, leased/adopted textures: `X51/Web/VideoWorker.h:110–145,240–254`.
-
-## Recommended execution order and measurement gates
-
-1. Commit a durable, correctness-checked benchmark suite and stage counters; retain cold/warm cases separately.
-2. Implement attribute-selector indexing, then validate on guest builds and representative local pages.
-3. Implement small declaration/storage/cache-completion changes independently, measuring each.
-4. Tackle module dependency scheduling and broad layout invalidation with dedicated semantic tests.
-5. Optimize paint scans/copies only after representative rendering profiles justify them.
-6. Complete streaming media functionality and independently validate sustained presentation.
-
-For each change capture median and p95/p99 load/input/frame latency, allocations and peak memory, selector/layout counts, damage area, bytes copied and worker/GPU wait time. Use native host, Arm64 guest and native Pi measurements separately. Require identical rendering/behavior and no security-policy relaxation.
-
-The existing page measurement helper counts `pictureState` changes and guest-loop deadlines (`Sources/Measure/Page.swift:78–104`); it does not prove physical scanout or unique video-frame delivery. This audit does not establish a browser-wide speedup, Chrome parity, sustained 1080p60/4K30 playback, or completion of every subsystem review. No production files or running system volumes were changed for this audit.
+**Remaining audit coverage:** representative page traces, JS/GC/JIT profiles, font/image-heavy workloads, GPU/driver timing, network scheduling, long-session memory, and physical input-to-display/media timing. Until those are measured, this report identifies a defensible first optimization and a ranked investigation plan—not a completed full-system profile or a quantified overall browser speedup.
