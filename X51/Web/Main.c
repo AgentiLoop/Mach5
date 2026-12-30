@@ -2253,6 +2253,33 @@ static void paintFrames(void) {
             beginCanvases(frame->document);
             showCanvases(frame->document, &frame->page, frame->scroll, frame->height, &changed);
         }
+        size_t videoPixels = 0;
+        for (Image *video = frame->document->drawings; video; video = video->next) {
+            if (!video->video) continue;
+            const Item *shown = NULL;
+            double place[4];
+            for (int index = 0; index < frame->page.count; index++) {
+                const Item *one = &frame->page.items[index];
+                if (one->node == video->video && one->kind == ItemImage && !one->style->isHidden &&
+                    seenPlace(one, frame->scroll, place) && place[2] > 0 && place[0] < frame->width && place[3] > 0 && place[1] < frame->height) { shown = one; break; }
+            }
+            double wide = shown ? ceil(shown->width * scale) : 0, high = shown ? ceil(shown->height * scale) : 0;
+            free(video->shown); video->shown = NULL;
+            if (!video->videoTexture || !isfinite(wide) || !isfinite(high) || wide < 1 || high < 1 || wide * high > 4000000 || videoPixels + (size_t)(wide * high) > 4000000) {
+                free(video->bitmap.pixels); video->bitmap.pixels = NULL;
+                continue;
+            }
+            int w = (int)wide, h = (int)high;
+            size_t pixels = (size_t)w * h;
+            videoPixels += pixels;
+            if (video->bitmap.columns != w || video->bitmap.rows != h) { free(video->bitmap.pixels); video->bitmap.pixels = NULL; }
+            video->bitmap.columns = w; video->bitmap.rows = h;
+            if (!video->bitmap.pixels) video->bitmap.pixels = malloc(pixels * sizeof *video->bitmap.pixels);
+            if (video->bitmap.pixels && !takeCardPicture(video->videoTexture, video->bitmap.pixels, w, h)) {
+                free(video->bitmap.pixels); video->bitmap.pixels = NULL;
+            }
+            forgetKeptAround(video->video, 1);
+        }
         Picture picture = { image->bitmap.pixels, columns * 4, columns, rows, scale };
         paintPage(&frame->page, frame->scroll, &picture);
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -2478,7 +2505,7 @@ static void playSound(const void *samples, size_t byteCount) {
 // Browser-owned slots; workers never keep the node or image. Retired textures are forgotten
 // outside script callbacks, after any delayed presentation has finished.
 #define VIDEO_JOBS 16
-typedef struct { Node *node; Image *image; VideoWorker *worker; uint32_t retired[2]; } VideoJob;
+typedef struct { Document *owner; Node *node; Image *image; VideoWorker *worker; uint32_t retired[2]; } VideoJob;
 static VideoJob videoJobs[VIDEO_JOBS];
 
 static void retireVideoTextures(void) {
@@ -2494,20 +2521,27 @@ static void retireVideoTextures(void) {
 
 static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation operation, const uint8_t *bytes, size_t length, ScriptVideoState *state) {
     VideoJob *job = NULL;
-    for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].node == node) { job = &videoJobs[index]; break; }
+    for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].owner == owner && videoJobs[index].node == node) { job = &videoJobs[index]; break; }
     if (operation == ScriptVideoClose) {
         if (!job) return 1;
         job->retired[1] = job->image->videoTexture;
         job->image->videoTexture = 0;
+        if (owner != document) {
+            free(job->image->bitmap.pixels); job->image->bitmap.pixels = NULL;
+            free(job->image->shown); job->image->shown = NULL;
+        }
         touchCanvas(owner, job->image);
         closeVideoWorker(job->worker);
+        job->owner = NULL;
         job->node = NULL;
         job->image = NULL;
         job->worker = NULL;
         return 1;
     }
+    Frame *frame = owner == document ? NULL : frameOf(owner);
+    if (!owner || (!frame && owner != document)) return 0;
     if (operation == ScriptVideoOpen || operation == ScriptVideoOpenStream) {
-        if (job || owner != document) return 0;
+        if (job || !node || !isInDocument(owner, node)) return 0;
         for (int index = 0; index < VIDEO_JOBS; index++) if (!videoJobs[index].worker && !videoJobs[index].retired[0] && !videoJobs[index].retired[1]) { job = &videoJobs[index]; break; }
         int presentation = presentationFacet();
         uint32_t texture = job && presentation >= 0 ? reserveCardNames(1) : 0;
@@ -2516,9 +2550,9 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
         VideoWorker *worker = operation == ScriptVideoOpenStream ? openStreamingVideoWorker(presentation, texture) :
             openPresentedVideoWorker(bytes, length, presentation, texture);
         if (!worker) return 0;
-        *job = (VideoJob){ .node = node, .image = image, .worker = worker };
+        *job = (VideoJob){ .owner = owner, .node = node, .image = image, .worker = worker };
     }
-    if (!job || owner != document) return 0;
+    if (!job) return 0;
     if (isfinite(state->gain)) volumeVideoWorker(job->worker, state->gain);
     size_t consumed = 0;
     if (operation == ScriptVideoAppend && appendVideoWorker(job->worker, bytes, length, &consumed) < 0) return 0;
@@ -2537,8 +2571,9 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
         }
     }
     if (current.ready && current.width && current.height && (image->bitmap.width != (int)current.width || image->bitmap.height != (int)current.height)) {
-        image->bitmap.width = image->bitmap.columns = (int)current.width;
-        image->bitmap.height = image->bitmap.rows = (int)current.height;
+        image->bitmap.width = (int)current.width;
+        image->bitmap.height = (int)current.height;
+        if (!frame) { image->bitmap.columns = (int)current.width; image->bitmap.rows = (int)current.height; }
         owner->wantsLayout = 1;
     }
     *state = (ScriptVideoState){ .position = current.position, .duration = current.ready ? current.duration : NAN,
@@ -2567,7 +2602,6 @@ static void beginScripts(void) {
     frameHost.focusIn = focusIn; frameHost.focusedIn = focusedIn; frameHost.sendIn = sendIn; frameHost.clickIn = clickIn;
     frameHost.files = NULL;
     frameHost.memory = 48u << 20;
-    frameHost.video = NULL; // child presentation is not yet connected to the parent picture
     scripts = startScripts(document, history[visit].address, &host);
     if (!scripts) dropEarly();
     early = NULL;       // they have them now
@@ -2672,9 +2706,11 @@ static int serveScripts(void) {
     // on native event-loop turns, with the same backpressure and texture retirement as scripts.
     int videoPause = -1;
     for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].worker) {
+        Document *owner = videoJobs[index].owner;
+        if (owner != document) owner->holdsFrames = document->holdsFrames || owner->hasNewPixels;
         ScriptVideoState state = { .gain = NAN };
-        if (videoForPage(document, videoJobs[index].node, ScriptVideoPoll, NULL, 0, &state) &&
-            !state.paused && !state.ended && !state.error && !document->holdsFrames && !latePicture)
+        if (videoForPage(owner, videoJobs[index].node, ScriptVideoPoll, NULL, 0, &state) &&
+            !state.paused && !state.ended && !state.error && !owner->holdsFrames && !latePicture)
             videoPause = 4;
     }
     int pause = runScripts(scripts);
