@@ -1033,8 +1033,8 @@ const bodyOf = body => {
 const forbidden = /^(accept-(charset|encoding)|access-control-.*|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|te|trailer|transfer-encoding|upgrade|via|user-agent|proxy-.*|sec-.*)$/;
 const pending = new Map();
 let requestCount = 0;
-// Asks a server. `done(status, address, headers, bytes)` has a status below 0 when nothing came.
-const ask = (method, address, headers, body, { isOpen = false, credentials = "same-origin", mode = "cors", cache = "default" } = {}, done) => {
+// Asks a server. Streaming callbacks keep the request until End or Error.
+const ask = (method, address, headers, body, { isOpen = false, credentials = "same-origin", mode = "cors", cache = "default", isStreaming = false } = {}, done) => {
     const number = ++requestCount, url = new URL(address, document.baseURI);
     pending.set(number, done);
     if (url.protocol === "blob:" || url.protocol === "data:") {
@@ -1056,23 +1056,24 @@ const ask = (method, address, headers, body, { isOpen = false, credentials = "sa
         if (!(/^(accept|accept-language|content-language)$/.test(name) || name === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\b/i.test(value))) isSimple = false;
     }
     if (/^(no-store|reload|no-cache)$/.test(cache)) lines += "cache-control: no-cache\r\n";
-    if (!native.fetch(number, method, url.href.replace(/#.*$/, ""), lines, body, isOpen, isSimple, credentials === "include")) setTimeout(() => { if (pending.delete(number)) done(-1, address, "", null); }, 0);
+    if (!native.fetch(number, method, url.href.replace(/#.*$/, ""), lines, body, isOpen, isSimple, credentials === "include", isStreaming && !!native.streamsFetch)) setTimeout(() => { if (pending.delete(number)) done(-1, address, "", null); }, 0);
     return number;
 };
-native.setAnswer((number, ...answer) => { const done = pending.get(number); if (pending.delete(number)) done(...answer); });
+native.setAnswer((number, status, address, headers, bytes, phase = 0) => { const done = pending.get(number); if (!done) return; if (phase !== 1 && phase !== 2) pending.delete(number); done(status, address, headers, bytes, phase); });
 const stopAsking = number => { if (pending.delete(number)) native.stopFetching(number); };
 const headersOf = (lines, isOpen) => new Headers(lines.split("\r\n").filter(Boolean).map(line => { const mark = line.indexOf(":"); return [line.slice(0, mark), line.slice(mark + 1)]; }));
 const bodyMembers = {
-    get body() { const own = this[hidden]; if (own.source) return own.source; if (!own.bytes) return null; return own.stream ??= { locked: false, getReader: () => { let isRead = false; return { read: () => { if (isRead) return Promise.resolve({ done: true, value: undefined }); isRead = true; this[hidden].isUsed = true; return Promise.resolve({ done: false, value: own.bytes }); }, cancel: () => Promise.resolve(), releaseLock() {}, closed: Promise.resolve() }; }, cancel: () => Promise.resolve() }; }, get bodyUsed() { return this[hidden].isUsed; },
+    get body() { const own = this[hidden]; if (!own.source && own.bytes) own.source = new ReadableStream({ start(controller) { controller.enqueue(own.bytes); controller.close(); } }); return own.source ?? null; }, get bodyUsed() { const own = this[hidden]; return own.isUsed || !!own.source?.[hidden]?.isUsed; },
     text() { return takeBody(this).then(bytes => new TextDecoder().decode(bytes)); }, json() { return this.text().then(JSON.parse); }, arrayBuffer() { return takeBody(this).then(bytes => bytes.slice().buffer); }, bytes() { return takeBody(this); }, blob() { return takeBody(this).then(bytes => new Blob([bytes], { type: this.headers.get("content-type") ?? "" })); }, formData() { return this.text().then(text => { const made = new FormData(); for (const [name, value] of new URLSearchParams(text)) made.append(name, value); return made; }); }
 };
 // All of a stream's pieces, one after the other.
 const readAll = async stream => {
     const reader = stream.getReader(), parts = [];
-    for (;;) { const { value, done } = await reader.read(); if (done) break; parts.push(typeof value === "string" ? new TextEncoder().encode(value) : value); }
+    try { for (;;) { const { value, done } = await reader.read(); if (done) break; parts.push(typeof value === "string" ? new TextEncoder().encode(value) : value); } }
+    finally { reader.releaseLock(); }
     return new Blob(parts)[hidden];
 };
-const takeBody = from => { const own = from[hidden]; if (own.isUsed) return Promise.reject(new TypeError("It was read already")); own.isUsed = true; if (own.source) return readAll(own.source); return Promise.resolve(own.bytes ?? new Uint8Array(0)); };
+const takeBody = from => { const own = from[hidden]; if (from.bodyUsed || own.source?.locked) return Promise.reject(new TypeError("It was read already or is locked")); own.isUsed = true; if (own.source) return readAll(own.source); return Promise.resolve(own.bytes ?? new Uint8Array(0)); };
 const asBytes = body => typeof body === "string" ? new TextEncoder().encode(body) : body;
 class Request {
     constructor(from, init = {}) {
@@ -1082,24 +1083,37 @@ class Request {
         if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind);
         define(this, hidden, { value: { bytes: asBytes(body), isUsed: false } });
     }
-    clone() { return new Request(this); }
+    clone() { if (this.bodyUsed || this.body?.locked) throw new TypeError("It was read already or is locked"); return new Request(this); }
 }
 class Response {
     constructor(body = null, init = {}) { const source = typeof body?.getReader === "function" ? body : null, [bytes, kind] = source ? [null, null] : bodyOf(body); this.status = init.status ?? 200; this.statusText = init.statusText ?? ""; this.headers = new Headers(init.headers); this.type = "default"; this.url = ""; this.redirected = false; if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind); define(this, hidden, { value: { bytes: asBytes(bytes), isUsed: false, source } }); }
-    get ok() { return this.status >= 200 && this.status < 300; } clone() { const own = this[hidden]; let from = own.bytes; if (own.source) [own.source, from] = own.source.tee(); const made = new Response(from, this); made.url = this.url; made.type = this.type; return made; }
+    get ok() { return this.status >= 200 && this.status < 300; } clone() { const own = this[hidden]; if (this.bodyUsed || own.source?.locked) throw new TypeError("It was read already or is locked"); let from = own.bytes; if (own.source) [own.source, from] = own.source.tee(); const made = new Response(from, this); made.url = this.url; made.type = this.type; made.redirected = this.redirected; return made; }
     static json(value, init = {}) { const made = new Response(JSON.stringify(value), init); made.headers.set("content-type", "application/json"); return made; } static error() { const made = new Response(); made.status = 0; made.type = "error"; return made; } static redirect(address, status = 302) { return new Response(null, { status, headers: { location: address } }); }
 }
 copy(Request.prototype, bodyMembers); copy(Response.prototype, bodyMembers);
 const fetch = (from, init) => new Promise((yes, no) => {
     const request = new Request(from, init), { signal } = request, isOpen = request.mode === "no-cors";
     if (signal.aborted) { no(signal.reason); return; }
-    const number = ask(request.method, request.url, request.headers, request[hidden].bytes, { isOpen, credentials: request.credentials, mode: request.mode, cache: request.cache }, (status, address, lines, bytes) => {
-        if (status < 0) { no(new TypeError("Failed to fetch " + request.url)); return; }
-        const answer = new Response(null); answer[hidden].bytes = status === 204 || isOpen && status === 0 ? null : bytes;
+    let controller = null, finishPull = null;
+    const releasePull = () => { const finish = finishPull; finishPull = null; finish?.(); };
+    const clean = () => signal.removeEventListener("abort", abort);
+    const abort = () => { stopAsking(number); clean(); controller?.error(signal.reason); releasePull(); no(signal.reason); };
+    const number = ask(request.method, request.url, request.headers, request[hidden].bytes, { isOpen, credentials: request.credentials, mode: request.mode, cache: request.cache, isStreaming: true }, (status, address, lines, bytes, phase = 0) => {
+        if (status < 0 || phase === 4) { const problem = new TypeError("Failed to fetch " + request.url); clean(); controller?.error(problem); releasePull(); no(problem); return; }
+        if (phase === 2) { controller?.enqueue(bytes); releasePull(); return; }
+        if (phase === 3) { clean(); controller?.close(); releasePull(); return; }
+        const hasBody = request.method !== "HEAD" && status !== 204 && status !== 205 && status !== 304 && !(isOpen && status === 0);
+        const source = phase === 1 && hasBody ? new ReadableStream({
+            start(own) { controller = own; },
+            pull() { return new Promise(finish => { finishPull = finish; native.pullFetching(number); }); },
+            cancel() { stopAsking(number); clean(); releasePull(); }
+        }) : null;
+        const answer = new Response(source); answer[hidden].bytes = hasBody && phase === 0 ? bytes : null;
         answer.status = status; answer.headers = headersOf(lines); answer.url = address; answer.redirected = address !== request.url.replace(/#.*$/, ""); answer.type = isOpen && status === 0 ? "opaque" : new URL(address).origin === location.origin ? "basic" : "cors";
+        if (phase === 0 || !hasBody) { if (phase === 1) stopAsking(number); clean(); }
         yes(answer);
     });
-    signal.addEventListener("abort", () => { stopAsking(number); no(signal.reason); });
+    signal.addEventListener("abort", abort);
 });
 class XMLHttpRequestUpload extends EventTarget {}
 class XMLHttpRequest extends EventTarget {
@@ -1456,20 +1470,64 @@ class EventSource extends EventTarget { constructor(address) { super(); this.url
 for (const kind of [WebSocket, EventSource]) { addHandlers(kind.prototype, ["open", "message", "error", "close"]); const states = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: kind === WebSocket ? 3 : 2 }; give(kind, states); give(kind.prototype, states); }
 class ReadableStream {
     constructor(source = {}) {
-        const own = { list: [], waiting: [], isClosed: false, problem: null, locked: false, source };
+        const own = { list: [], waiting: [], isClosed: false, problem: null, locked: false, isUsed: false, isPulling: false, isStarted: false, source, reader: null };
         define(this, hidden, { value: own });
-        own.controller = { get desiredSize() { return 1 - own.list.length; }, enqueue: value => { const next = own.waiting.shift(); if (next) next.yes({ value, done: false }); else own.list.push(value); }, close: () => { own.isClosed = true; for (const next of own.waiting.splice(0)) next.yes({ value: undefined, done: true }); }, error: problem => { own.problem = { problem }; for (const next of own.waiting.splice(0)) next.no(problem); } };
-        Promise.resolve(source.start?.(own.controller)).catch(own.controller.error);
+        own.settle = () => { if (own.reader && (own.problem || own.isClosed && !own.list.length)) { if (own.problem) own.reader.no(own.problem.problem); else own.reader.yes(); } };
+        own.pull = () => {
+            if (!own.isStarted || own.isPulling || own.isClosed || own.problem || !own.waiting.length || !source.pull) return;
+            own.isPulling = true;
+            Promise.resolve().then(() => { if (!own.isClosed && !own.problem) return source.pull(own.controller); }).then(() => { own.isPulling = false; own.pull(); }, own.controller.error);
+        };
+        own.controller = {
+            get desiredSize() { return own.problem ? null : own.isClosed ? 0 : 1 - own.list.length; },
+            enqueue: value => { if (own.isClosed || own.problem) throw new TypeError("The stream has ended"); const next = own.waiting.shift(); if (next) next.yes({ value, done: false }); else own.list.push(value); },
+            close: () => { if (own.isClosed || own.problem) return; own.isClosed = true; for (const next of own.waiting.splice(0)) next.yes({ value: undefined, done: true }); own.settle(); },
+            error: problem => { if (own.problem || own.isClosed && !own.list.length) return; own.problem = { problem }; own.list = []; for (const next of own.waiting.splice(0)) next.no(problem); own.settle(); }
+        };
+        own.cancel = reason => {
+            own.isUsed = true;
+            if (own.problem) return Promise.reject(own.problem.problem);
+            const wasClosed = own.isClosed; own.list = []; own.controller.close(); own.settle();
+            if (wasClosed) return Promise.resolve();
+            return Promise.resolve().then(() => source.cancel?.(reason));
+        };
+        try { Promise.resolve(source.start?.(own.controller)).then(() => { own.isStarted = true; own.pull(); }, own.controller.error); }
+        catch (problem) { own.controller.error(problem); }
     }
     get locked() { return this[hidden].locked; }
     getReader() {
-        const own = this[hidden]; own.locked = true;
-        const read = () => own.list.length ? Promise.resolve({ value: own.list.shift(), done: false }) : own.problem ? Promise.reject(own.problem.problem) : own.isClosed ? Promise.resolve({ value: undefined, done: true }) : new Promise((yes, no) => { own.waiting.push({ yes, no }); if (own.source.pull) Promise.resolve(own.source.pull(own.controller)).catch(own.controller.error); });
-        return { read, releaseLock() { own.locked = false; }, cancel: reason => this.cancel(reason), closed: new Promise(() => {}) };
+        const own = this[hidden]; if (own.locked) throw new TypeError("The stream is locked"); own.locked = true;
+        const reader = {}; reader.closed = new Promise((yes, no) => { reader.yes = yes; reader.no = no; }); reader.closed.catch(() => {}); own.reader = reader; own.settle();
+        const read = () => {
+            if (own.reader !== reader) return Promise.reject(new TypeError("The reader was released"));
+            own.isUsed = true;
+            if (own.problem) return Promise.reject(own.problem.problem);
+            if (own.list.length) { const value = own.list.shift(); own.settle(); return Promise.resolve({ value, done: false }); }
+            if (own.isClosed) return Promise.resolve({ value: undefined, done: true });
+            return new Promise((yes, no) => { own.waiting.push({ yes, no }); own.pull(); });
+        };
+        return { read, closed: reader.closed, releaseLock() { if (own.reader !== reader) return; const problem = new TypeError("The reader was released"); for (const next of own.waiting.splice(0)) next.no(problem); reader.no(problem); own.reader = null; own.locked = false; }, cancel: reason => own.reader !== reader ? Promise.reject(new TypeError("The reader was released")) : own.cancel(reason) };
     }
-    cancel(reason) { this[hidden].isClosed = true; this[hidden].list = []; return Promise.resolve(this[hidden].source.cancel?.(reason)); }
-    async *[Symbol.asyncIterator]() { const reader = this.getReader(); for (;;) { const { value, done } = await reader.read(); if (done) return; yield value; } }
-    tee() { const lists = [[], []], reader = this.getReader(); let end = null; const part = own => new ReadableStream({ async pull(controller) { if (!lists[own].length) { end ??= reader.read(); const { value, done } = await end; end = null; if (done) { controller.close(); return; } lists[own].push(value); lists[1 - own].push(value); } controller.enqueue(lists[own].shift()); } }); return [part(0), part(1)]; }
+    cancel(reason) { const own = this[hidden]; return own.locked ? Promise.reject(new TypeError("The stream is locked")) : own.cancel(reason); }
+    async *[Symbol.asyncIterator]() { const reader = this.getReader(); let ended = false; try { for (;;) { const { value, done } = await reader.read(); if (done) { ended = true; return; } yield value; } } finally { try { if (!ended) await reader.cancel(); } finally { reader.releaseLock(); } } }
+    tee() {
+        const reader = this.getReader(), controllers = [], cancelled = [false, false], reasons = [];
+        let reading = null, ended = false, finishCancel;
+        const cancellation = new Promise(resolve => { finishCancel = resolve; });
+        const part = index => new ReadableStream({
+            start(controller) { controllers[index] = controller; },
+            pull() {
+                if (ended) return;
+                if (!reading) reading = reader.read().then(({ value, done }) => {
+                    if (done) { ended = true; reader.releaseLock(); finishCancel(); }
+                    for (let place = 0; place < 2; place++) if (!cancelled[place]) { if (done) controllers[place].close(); else controllers[place].enqueue(value instanceof Uint8Array ? value.slice() : value); }
+                }, problem => { ended = true; for (let place = 0; place < 2; place++) if (!cancelled[place]) controllers[place].error(problem); reader.releaseLock(); finishCancel(); }).finally(() => { reading = null; });
+                return reading;
+            },
+            cancel(reason) { cancelled[index] = true; reasons[index] = reason; if (cancelled[0] && cancelled[1] && !ended) { ended = true; return reader.cancel(reasons).finally(() => { reader.releaseLock(); finishCancel(); }); } return cancellation; }
+        });
+        return [part(0), part(1)];
+    }
 }
 expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {}, NamedNodeMap: Array });
 
