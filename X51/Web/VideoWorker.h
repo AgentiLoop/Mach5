@@ -9,6 +9,8 @@
 #include "X51.h"
 #include "VideoPlayer.h"
 
+#define VIDEO_WORKER_INPUT (64u << 10)
+
 typedef struct {
     double position, duration;
     uint32_t width, height, texture;
@@ -18,7 +20,8 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t changed;
     uint8_t *bytes;
-    size_t length;
+    size_t length, offset;
+    int streaming, inputEnded;
     int stopped, wantsPause, leased, descriptor, presentation;
     uint32_t share, previous, destination, ownedTexture;
     double clock;
@@ -58,11 +61,13 @@ static void *runVideoWorker(void *argument) {
     VideoPlayer player = { 0 };
     worker->descriptor = open("/dev/facet", O_RDWR | O_CLOEXEC);
     if (worker->descriptor >= 0) worker->memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &worker->share);
-    int opened = worker->memory && openVideoPlayer(&player, worker->bytes, worker->length,
-        worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK, 1, 1, 709);
+    int opened = worker->memory && (worker->streaming ?
+        openStreamingVideoPlayer(&player, worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK, 1, 1, 709) :
+        openVideoPlayer(&player, worker->bytes, worker->length,
+            worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK, 1, 1, 709));
     pthread_mutex_lock(&worker->mutex);
     if (!opened) worker->state.error = 4;
-    else {
+    else if (player.movie) {
         worker->state.duration = player.duration;
         worker->state.width = player.movie->width;
         worker->state.height = player.movie->height;
@@ -79,7 +84,26 @@ static void *runVideoWorker(void *argument) {
             if (!forgotten) worker->state.error = 3;
             continue;
         }
-        if (!opened || worker->state.error || worker->leased || worker->wantsPause || player.ended) {
+        if (opened && !worker->state.error && worker->streaming && !player.movie && !player.inputEnded &&
+            (worker->length || worker->inputEnded)) {
+            size_t offset = worker->offset, length = worker->length, consumed = 0;
+            pthread_mutex_unlock(&worker->mutex);
+            int result = length ? appendVideoPlayer(&player, worker->bytes + offset, length - offset, &consumed) :
+                finishVideoPlayerInput(&player);
+            pthread_mutex_lock(&worker->mutex);
+            worker->offset += consumed;
+            if (worker->offset == worker->length) worker->offset = worker->length = 0;
+            if (result < 0) { worker->state.error = 4; worker->state.paused = 1; }
+            else if (player.movie) {
+                worker->state.duration = player.duration;
+                worker->state.width = player.movie->width;
+                worker->state.height = player.movie->height;
+                if (!worker->state.ready) worker->state.ready = 1;
+            }
+            continue;
+        }
+        if (!opened || worker->state.error || worker->leased || worker->wantsPause || player.ended ||
+            (worker->streaming && !player.movie && !player.inputEnded)) {
             pthread_cond_wait(&worker->changed, &worker->mutex);
             continue;
         }
@@ -136,18 +160,19 @@ static void *runVideoWorker(void *argument) {
 // Copies the fetch result and retains the presentation descriptor. No decoder or GPU operation
 // occurs on the calling thread. destination is an unused name reserved by the presentation owner.
 // presentation -1 and destination 0 select the original worker-context lease interface.
-static inline VideoWorker *openPresentedVideoWorker(const void *bytes, size_t length, int presentation, uint32_t destination) {
-    if (!bytes || !length || length > (256u << 20) || presentation < -1 ||
+static inline VideoWorker *createVideoWorker(const void *bytes, size_t length, int streaming, int presentation, uint32_t destination) {
+    if ((streaming ? bytes != NULL || length != 0 : !bytes || !length || length > (256u << 20)) || presentation < -1 ||
         (presentation >= 0 ? !destination : destination != 0)) return NULL;
     VideoWorker *worker = calloc(1, sizeof *worker);
     if (!worker) return NULL;
     worker->descriptor = worker->presentation = -1;
     worker->destination = destination;
     worker->wantsPause = worker->state.paused = 1;
+    worker->streaming = streaming;
     worker->length = length;
-    worker->bytes = malloc(length);
+    worker->bytes = malloc(streaming ? VIDEO_WORKER_INPUT : length);
     if (!worker->bytes) { free(worker); return NULL; }
-    memcpy(worker->bytes, bytes, length);
+    if (length) memcpy(worker->bytes, bytes, length);
     if (pthread_mutex_init(&worker->mutex, NULL)) { free(worker->bytes); free(worker); return NULL; }
     if (pthread_cond_init(&worker->changed, NULL)) { pthread_mutex_destroy(&worker->mutex); free(worker->bytes); free(worker); return NULL; }
     if (presentation >= 0) {
@@ -163,8 +188,46 @@ static inline VideoWorker *openPresentedVideoWorker(const void *bytes, size_t le
     if (failed) { disposeVideoWorker(worker); return NULL; }
     return worker;
 }
+static inline VideoWorker *openPresentedVideoWorker(const void *bytes, size_t length, int presentation, uint32_t destination) {
+    return createVideoWorker(bytes, length, 0, presentation, destination);
+}
 static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
     return openPresentedVideoWorker(bytes, length, -1, 0);
+}
+// One bounded mailbox chunk plus the player's bounded fragment. The owner serializes all
+// calls, including close. Parsing, decoder work and EOF validation stay on the worker thread.
+static inline VideoWorker *openStreamingVideoWorker(int presentation, uint32_t destination) {
+    return createVideoWorker(NULL, 0, 1, presentation, destination);
+}
+// 1: copied a prefix, 0: backpressure, -1: closed input or failure. Retry the unconsumed suffix.
+// The occupied buffer stays immutable until the worker has consumed it outside the lock.
+static inline int appendVideoWorker(VideoWorker *worker, const void *bytes, size_t length, size_t *consumed) {
+    *consumed = 0;
+    if (!worker || !bytes || !length) return -1;
+    pthread_mutex_lock(&worker->mutex);
+    int result = -1;
+    if (worker->streaming && !worker->stopped && !worker->inputEnded && !worker->state.error) {
+        result = 0;
+        if (!worker->length) {
+            *consumed = length < VIDEO_WORKER_INPUT ? length : VIDEO_WORKER_INPUT;
+            memcpy(worker->bytes, bytes, *consumed);
+            worker->length = *consumed;
+            result = 1;
+            pthread_cond_signal(&worker->changed);
+        }
+    }
+    pthread_mutex_unlock(&worker->mutex);
+    return result;
+}
+// Marks EOF after the accepted bytes, without waiting for pending frames. poll reports an
+// empty or truncated stream as an error; ended is published only after the final frame.
+static inline int finishVideoWorkerInput(VideoWorker *worker) {
+    if (!worker) return 0;
+    pthread_mutex_lock(&worker->mutex);
+    int ok = worker->streaming && !worker->stopped && !worker->state.error;
+    if (ok) { worker->inputEnded = 1; pthread_cond_signal(&worker->changed); }
+    pthread_mutex_unlock(&worker->mutex);
+    return ok;
 }
 
 // The owner serializes these calls. A lease survives Pause; release it only after GPU use ends.
