@@ -184,6 +184,19 @@ Image *imageOf(Document *document, Node *node) {
         node->density = 1;
         return image;
     }
+    if (strcmp(node->name, "iframe") == 0) {
+        Image *image = node->image = takeFromPool(&document->pool, sizeof *image);
+        image->address = "";
+        image->state = ImageHere;
+        image->bitmap.width = image->bitmap.columns = 300;
+        image->bitmap.height = image->bitmap.rows = 150;
+        image->bitmap.isOpaque = 1;
+        image->next = document->drawings;
+        document->drawings = image;
+        node->hasChosenImage = 1;
+        node->density = 1;
+        return image;
+    }
     int isImage = strcmp(node->name, "img") == 0;
     if (!isImage && strcmp(node->name, "input") == 0) { const char *type = attributeOf(node, "type"); isImage = type && isSameWord(type, "image"); }
     node->hasChosenImage = 1;
