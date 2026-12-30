@@ -76,6 +76,64 @@ final class VideoScriptTests: XCTestCase {
         showCanvases(document, &page, 0, 480, &patches)
         XCTAssertEqual(patches.count, 0)
     }
+    func testVideoTextureOnlyPresentationEligibility() throws {
+        let previousScripts = pagesHaveScripts, previousHost = cardHost
+        pagesHaveScripts = 1
+        defer { pagesHaveScripts = previousScripts; cardHost = previousHost }
+        let html = "<html><body style='margin:0'><video id='film' style='display:block;width:64px;height:48px'></video></body></html>"
+        let document = try XCTUnwrap(html.withCString { readDocument($0, html.utf8.count, "utf-8") })
+        var page = Page()
+        defer { freePage(&page); freeDocument(document) }
+        let node = try XCTUnwrap(nodeWithIdentity(document, "film"))
+        let image = try XCTUnwrap(imageOf(document, node))
+        image.pointee.bitmap.width = 64; image.pointee.bitmap.columns = 64
+        image.pointee.bitmap.height = 48; image.pointee.bitmap.rows = 48
+        styleDocument(document, 64, 48)
+        layOutDocument(document, 64, 48, &page)
+        let memory = UnsafeMutablePointer<UInt8>.allocate(capacity: 2 << 20)
+        let pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: 64 * 48 * 4)
+        memory.initialize(repeating: 0, count: 2 << 20)
+        pixels.initialize(repeating: 0, count: 64 * 48 * 4)
+        defer { memory.deallocate(); pixels.deallocate() }
+        var host = CardHost()
+        host.memory = memory; host.size = 2 << 20
+        host.aim = pixels; host.aimBytes = 64 * 48 * 4
+        host.open = { VideoScriptTests.cardCalls += 1; return 1 }
+        host.run = { _, commands in
+            XCTAssertGreaterThan(commands, 0)
+            VideoScriptTests.cardCalls += 1
+            return 1
+        }
+        var picture = Picture(pixels: UnsafeMutableRawPointer(pixels), bytesPerRow: 64 * 4, width: 64, height: 48, scale: 1)
+        withUnsafeMutablePointer(to: &host) { pointer in
+            cardHost = UnsafePointer(pointer)
+            XCTAssertEqual(hasCard(), 1)
+            let calls = Self.cardCalls
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 0)
+            image.pointee.videoTexture = 7
+            pointer.pointee.aim = nil
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 0)
+            pointer.pointee.aim = pixels
+            pointer.pointee.isDirect = 1
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 0)
+            pointer.pointee.isDirect = 0
+            cardHost = nil
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 0)
+            XCTAssertEqual(Self.cardCalls, calls)
+            cardHost = UnsafePointer(pointer)
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 1)
+            XCTAssertEqual(Self.cardCalls, calls + 1)
+            XCTAssertNil(image.pointee.board)
+            XCTAssertNil(image.pointee.bitmap.pixels)
+            XCTAssertNil(image.pointee.shown)
+            image.pointee.videoTexture = 0
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 0)
+            XCTAssertEqual(Self.cardCalls, calls + 1)
+            cardHost = previousHost
+        }
+    }
+
+
 
     private final class Host {
         var notes: [String] = []
