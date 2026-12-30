@@ -120,7 +120,77 @@ static void testOwners(void) {
     endFetchingIn(other);
     fclose(file);
 }
+static Document *expectedDocument;
+static Node sheetLink;
+static int sheetEvents, importsFound, wishesSent;
+static const char *expectedSheetEvent = "load";
+uint32_t x51Milliseconds(void) { return 42; }
+int originLength(const char *address) { return (int)strlen(address); }
+int resolveAddress(const char *base, const char *reference, char *address, size_t capacity) { abort(); }
+const char *attributeOf(const Node *node, const char *name) { assert(node == &sheetLink && strcmp(name, "href") == 0); return "frame.css"; }
+int sendWish(int pipe, const Wish *wish, int isAgain) {
+    assert(wish->sheet && strcmp(wish->from, "https://child.test/frame") == 0);
+    wishesSent++;
+    return 1;
+}
+void serveWishes(void) { abort(); }
+void findImports(Document *owner, SheetSource *sheet) {
+    assert(owner == expectedDocument && sheet->text);
+    importsFound++;
+}
+int tellScripts(Scripts *owner, Node *node, const char *kind, const ScriptEvent *event) {
+    assert(owner == expectedOwner && node == &sheetLink && strcmp(kind, expectedSheetEvent) == 0);
+    assert(!loads[0].pipe);
+    sheetEvents++;
+    return 0;
+}
+static void testSheets(void) {
+    Document parent = { 0 }, child = { 0 }, next = { 0 };
+    SheetSource sheet = { .address = "https://child.test/frame.css", .link = &sheetLink };
+    child.sheets = &sheet;
+    document = &parent; arriving = &next;
+    expectedDocument = &child;
+    expectedOwner = (Scripts *)&ownerTokens[1];
+    FILE *file = tmpfile();
+    assert(file);
+    fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(file), .answers = fileno(file) };
+    assert(!fetchSheets(&child, "https://child.test/frame", expectedOwner));
+    assert(wishesSent == 1 && sheet.isLoading && sheet.tries == 1);
+    assert(loads[0].document == &child && loads[0].owner == expectedOwner && loads[0].sheet == &sheet);
+    assert(!fetchSheets(&child, "https://child.test/frame", expectedOwner) && wishesSent == 1);
+    assert(fetchSheets(&parent, "https://parent.test/page", NULL));
+    memset(&fetchers[0], 0, sizeof fetchers[0]);
+    loads[0].answer.status = 200;
+    strcpy(loads[0].answer.address, "https://child.test/redirect.css");
+    addToBuffer(&loads[0].bytes, "body{color:red}", 15);
+    loads[0].isDone = 1;
+    finishSheet(&loads[0]);
+    assert(!sheet.isLoading && !sheet.isLost && importsFound == 1 && sheetEvents == 1);
+    assert(strcmp(sheet.text, "body{color:red}") == 0 && strcmp(sheet.address, "https://child.test/redirect.css") == 0);
+    assert(child.hasOtherSheets && child.wantsLayout && !parent.wantsLayout && !next.wantsLayout);
+    assert(!parent.pool.pieces && !next.pool.pieces && child.pool.pieces);
+
+    SheetSource canceled = { .isLoading = 1 }, untouched = { .isLoading = 1 };
+    loads[0] = (Load){ .pipe = fileno(file), .sheet = &canceled, .document = &child, .owner = expectedOwner };
+    loads[1] = (Load){ .pipe = fileno(file), .sheet = &untouched, .document = &parent, .owner = (Scripts *)&ownerTokens[0] };
+    endFetchingIn(expectedOwner);
+    assert(!loads[0].pipe && !canceled.isLoading && canceled.isLost);
+    assert(loads[1].pipe && untouched.isLoading);
+    endLoad(&loads[1]);
+
+    child.hasOtherSheets = child.wantsLayout = 0;
+    SheetSource failed = { .isLoading = 1, .link = &sheetLink };
+    loads[0] = (Load){ .pipe = fileno(file), .sheet = &failed, .document = &child, .owner = expectedOwner, .answer.status = -X51ErrorConnectionLost };
+    expectedSheetEvent = "error";
+    finishSheet(&loads[0]);
+    assert(!failed.isLoading && failed.isLost && !failed.text && sheetEvents == 2 && importsFound == 1);
+    assert(!child.hasOtherSheets && !child.wantsLayout);
+    emptyPool(&child.pool);
+    fclose(file);
+    document = arriving = NULL;
+}
 int main(void) {
+    testSheets();
     testOwners();
     FILE *file = prepare(1, 50000, 1, 0);
     headers();
@@ -156,6 +226,6 @@ int main(void) {
     for (int turn = 0; requests && turn < 20; turn++) step();
     assert(!requests && phases[ScriptFetchError] == 1 && !phases[ScriptFetchHeaders]);
     fclose(file);
-    puts("fetch load: header-first, 16KiB demand, no eager allocation, split framing, EOF/error, immediate transport failure, truncated headers, cancellation/reentry, teardown and whole-response fallback passed");
+    puts("fetch load: document-owned stylesheet scheduling/completion/cancellation, header-first, 16KiB demand, no eager allocation, split framing, EOF/error, immediate transport failure, truncated headers, cancellation/reentry, teardown and whole-response fallback passed");
     return 0;
 }
