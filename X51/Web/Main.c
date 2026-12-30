@@ -91,7 +91,19 @@ static void sendOne(void) {
 
 // MARK: Orders to the programs that fetch, and what comes of them
 
-typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; Scripts *owner; Document *document; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
+typedef struct Frame {
+    Node *node;
+    Document *parent, *document;
+    Scripts *owner;
+    char *source, *inlineText;
+    char address[ADDRESS_LIMIT];
+    enum { FrameWanted, FrameLoading, FrameHere, FrameFailed } state;
+    struct Frame *next;
+} Frame;
+static Frame *frames;
+#define FRAME_LIMIT 32
+
+typedef struct { int pipe; Answer answer; size_t answerCount; Buffer cookies, headers, bytes; SheetSource *sheet; Image *image; ScriptFile *file; Request *request; Scripts *owner; Document *document; Frame *frame; int isDone, isNewest, hasHeaders; uint32_t portion; int portionCount; } Load;    // portion: how much of the one that is coming is still to come, or as much of its length as is known
 static Load loads[TOGETHER + 1];    // pipe 0: not in use. The last is for what a script waits for
 static int together = TOGETHER;     // how many of them are used
 
@@ -194,6 +206,7 @@ static void endLoad(Load *load) {
     freeBuffer(&load->cookies);
     freeBuffer(&load->headers);
     if (load->sheet && load->sheet->isLoading) { load->sheet->isLoading = 0; load->sheet->isLost = 1; }
+    if (load->frame && load->frame->state == FrameLoading) load->frame->state = FrameFailed;
     if (load->file && load->file->state == FileLoading) load->file->state = FileWanted;
     if (load->request) load->request->isStarted = 0;
     if (load->image && load->image->state == ImageLoading) load->image->state = ImageWanted;    // perhaps later
@@ -202,7 +215,7 @@ static void endLoad(Load *load) {
 
 static size_t pictureBytes;         // that the page in sight has
 
-static int isPageLoad(const Load *load) { return load->pipe && !load->sheet && !load->image && !load->file && !load->request; }
+static int isPageLoad(const Load *load) { return load->pipe && !load->sheet && !load->image && !load->file && !load->request && !load->frame; }
 static int isStreamingLoad(const Load *load) { return load->request && load->request->isStreaming; }
 static int wantsLoad(const Load *load) { return load->pipe && (!isStreamingLoad(load) || !load->hasHeaders || load->request->wantsPart); }
 static int hasLoadHeaders(const Load *load) { return load->hasHeaders || (load->answerCount == sizeof load->answer && load->cookies.length == load->answer.cookieBytes && load->headers.length == load->answer.headerBytes); }
@@ -570,10 +583,12 @@ static void completePage(void) {
     beginScripts();
 }
 
+static void endFrames(void);
 static void showArriving(void) {
     closeChoices(&choices);
     tellWindow(scripts, "pagehide");
     writeStore();
+    endFrames();
     endRequests();
     endScripts(scripts);
     endPlaying();
@@ -1048,6 +1063,99 @@ static void finishSheet(Load *load) {
     if (sheet->link) tellScripts(runtime, (Node *)sheet->link, sheet->text ? "load" : "error", &plainEvent);
 }
 
+static void takeFrameDocument(Frame *frame, Document *taken) {
+    frame->document = taken;
+    frame->state = taken ? FrameHere : FrameFailed;
+    if (!taken) return;
+    char base[ADDRESS_LIMIT];
+    if (!taken->base || !resolveAddress(frame->address, taken->base, base, sizeof base)) strcpy(base, frame->address);
+    taken->address = copyToPool(&taken->pool, base, strlen(base));
+    taken->hasMovement = hasMovement;
+    for (SheetSource *sheet = taken->sheets; sheet; sheet = sheet->next) if (sheet->text) findImports(taken, sheet);
+}
+
+static void finishFrame(Load *load) {
+    Frame *frame = load->frame;
+    char kind[128];
+    const char *charset = kindOfPage(load, kind);
+    Document *taken = NULL;
+    if (load->answer.status >= 200 && load->answer.status < 300 && load->isDone &&
+        isAmong(kind, "text/html application/xhtml+xml")) {
+        if (load->answer.address[0]) strlcpy(frame->address, load->answer.address, sizeof frame->address);
+        taken = readDocument(load->bytes.bytes ? load->bytes.bytes : "", load->bytes.length, charset);
+    }
+    endLoad(load);
+    takeFrameDocument(frame, taken);
+}
+
+static void dropFrame(Frame *frame) {
+    for (int index = 0; index <= TOGETHER; index++)
+        if (loads[index].frame == frame || (frame->document && loads[index].document == frame->document)) endLoad(&loads[index]);
+    freeDocument(frame->document);
+    free(frame->source);
+    free(frame->inlineText);
+    free(frame);
+}
+
+static void endFrames(void) {
+    while (frames) {
+        Frame *frame = frames;
+        frames = frame->next;
+        dropFrame(frame);
+    }
+}
+
+static int sameFrameText(const char *one, const char *other) { return one && other ? strcmp(one, other) == 0 : one == other; }
+
+static void fetchFrames(void) {
+    Frame **place = &frames;
+    int count = 0;
+    while (*place) {
+        Frame *frame = *place;
+        if (frame->parent != document || !isInDocument(document, frame->node) ||
+            !sameFrameText(frame->source, attributeOf(frame->node, "src")) ||
+            !sameFrameText(frame->inlineText, attributeOf(frame->node, "srcdoc"))) {
+            *place = frame->next;
+            dropFrame(frame);
+        } else { count++; place = &frame->next; }
+    }
+    if (!document || arriving || isStopped) return;
+    for (Node *node = document->root; node && count < FRAME_LIMIT; node = nodeAfter(node, document->root)) {
+        if (strcmp(node->name, "iframe") != 0) continue;
+        Frame *frame = frames;
+        while (frame && frame->node != node) frame = frame->next;
+        if (frame) continue;
+        frame = calloc(1, sizeof *frame);
+        if (!frame) return;
+        frame->node = node;
+        frame->parent = document;
+        frame->owner = scripts;
+        const char *source = attributeOf(node, "src"), *inlineText = attributeOf(node, "srcdoc");
+        frame->source = source ? strdup(source) : NULL;
+        frame->inlineText = inlineText ? strdup(inlineText) : NULL;
+        if ((source && !frame->source) || (inlineText && !frame->inlineText)) { dropFrame(frame); return; }
+        frame->next = frames;
+        frames = frame;
+        count++;
+        if (inlineText || !source || !source[0] || strcmp(source, "about:blank") == 0) {
+            strlcpy(frame->address, history[visit].address, sizeof frame->address);
+            takeFrameDocument(frame, readDocument(inlineText ? inlineText : "", inlineText ? strlen(inlineText) : 0, "utf-8"));
+        } else if (!resolveAddress(document->address, source, frame->address, sizeof frame->address) ||
+                   !(strncmp(frame->address, "https://", 8) == 0 ||
+                     (strncmp(frame->address, "http://", 7) == 0 && strncmp(history[visit].address, "https:", 6) != 0) ||
+                     (strncmp(frame->address, "file://", 7) == 0 && strncmp(history[visit].address, "file:", 5) == 0))) frame->state = FrameFailed;
+    }
+    for (Frame *frame = frames; frame; frame = frame->next) {
+        if (frame->state == FrameWanted) {
+            Load *load = startLoad(&(Wish){ .address = frame->address, .from = history[visit].address });
+            if (!load) return;
+            load->frame = frame;
+            load->owner = frame->owner;
+            frame->state = FrameLoading;
+        }
+    }
+}
+
 // All of it is here, or as much as there will be.
 static void finishLoad(Load *load) {
     char kind[128], *charset;
@@ -1060,6 +1168,7 @@ static void finishLoad(Load *load) {
         return;
     }
     if (isPageLoad(load)) takeHeadOf(load); else if (load->cookies.length) takeCookies(load->cookies.bytes);
+    if (load->frame) { finishFrame(load); return; }
     if (load->image) { finishPicture(load); return; }
     if (load->file) { finishFile(load); return; }
     if (load->request) { finishRequest(load); return; }
@@ -2359,6 +2468,7 @@ static void run(uint32_t limit) {
         }
         if (browser >= 0 || (document && document->asksForFonts)) fetchFonts();
         fetchForScripts();
+        fetchFrames();
         int arrives = goOnArriving();
         int later = browser >= 0 ? fetchPictures() : -1;
         noteStates();
