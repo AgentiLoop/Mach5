@@ -1323,7 +1323,7 @@ static int paintCanvas(const Page *page, double scroll, const Picture *picture, 
     uint32_t plain = isAll ? isSeenThrough(item->node->image) ? plainGround(page, scroll, picture, first) : 0xFF000000 : 0;
     isAll = plain != 0;
     if (isAll && behind.node == item->node) forgetBehind();
-    if (!isAll && (!findBehind(page, item->node, first, scroll, picture) || !behind.isStill)) return 0;     // what changes all the time would have to be sent all the time
+    if (!isAll && (!findBehind(page, item->node, first, scroll, picture) || (!behind.isStill && !item->node->image->video))) return 0;     // video has no CPU pixels to fall back to
     int isWindow = all.left == area.left && all.right == area.right && all.top == area.top && all.bottom == area.bottom;       // all of it goes to the window at once: what is over it is drawn there
     int width = behind.area.right - behind.area.left, height = behind.area.bottom - behind.area.top, over_ = area.bottom, overEnd = area.top;
     for (int index = first + 1, veil = next; index < page->count; index++) {

@@ -136,7 +136,7 @@ final class VideoScriptTests: XCTestCase {
         let previousScripts = pagesHaveScripts, previousHost = cardHost
         pagesHaveScripts = 1
         defer { pagesHaveScripts = previousScripts; cardHost = previousHost }
-        let html = "<html><body style='margin:0;height:240px'><video id='film' style='display:block;width:64px;height:96px'></video></body></html>"
+        let html = "<html><body style='margin:0;height:240px'><video id='film' style='display:block;margin-left:8px;width:48px;height:96px'></video></body></html>"
         let document = try XCTUnwrap(html.withCString { readDocument($0, html.utf8.count, "utf-8") })
         var page = Page()
         defer { forgetAhead(); forgetBehind(); freePage(&page); freeDocument(document) }
@@ -172,6 +172,13 @@ final class VideoScriptTests: XCTestCase {
                 XCTAssertGreaterThan(Self.cardCalls, calls, "Video was not presented when scrolling from \(before) to \(scroll)")
                 XCTAssertNil(image.pointee.bitmap.pixels)
                 XCTAssertEqual(image.pointee.videoTexture, 7)
+                forgetBehindAt(nil, 0, 0, 0, 64, 48)
+                var patches = Patches()
+                patches.count = 1
+                patches.list.0 = Patch(left: 0, top: 0, right: 64, bottom: 48)
+                let repaintCalls = Self.cardCalls
+                _ = paintPatches(&page, scroll, &picture, &patches)
+                XCTAssertGreaterThan(Self.cardCalls, repaintCalls, "Video was not presented after its background changed at \(scroll)")
                 before = scroll
             }
         }
