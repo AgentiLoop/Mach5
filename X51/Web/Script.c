@@ -45,6 +45,7 @@ struct Scripts {
     JSValue messageTeller;
     JSClassID nodeClass, listClass;
     Node *top;                      // stands for the document itself: what `document` is for scripts
+    Node *frame;                    // the iframe in the parent's document, or NULL
     Node **wrapped;                 // that have an object
     int wrappedCount;
     ScriptFile *files;
@@ -869,6 +870,14 @@ ASK(postWindow) {
     target->messageBytes += length;
     return JS_UNDEFINED;
 }
+ASK(frameWindow) {
+    Scripts *scripts = scriptsOf(context);
+    Node *frame = count ? nodeIn(context, values[0]) : NULL;
+    if (!frame || strcmp(frame->name, "iframe") || !isInDocument(scripts->document, frame)) return JS_NULL;
+    for (Scripts *child = scripts->children; child; child = child->next)
+        if (child->frame == frame && !child->isEnding) return JS_NewUint32(context, child->windowID);
+    return JS_NULL;
+}
 ASK(setMessageTeller) {
     Scripts *scripts = scriptsOf(context);
     JS_FreeValue(context, scripts->messageTeller);
@@ -1377,6 +1386,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 }
 
 static const JSCFunctionListEntry natives[] = {
+    JS_CFUNC_DEF("frameWindow", 1, frameWindow),
     JS_CFUNC_DEF("windowInfo", 1, windowInfo), JS_CFUNC_DEF("postWindow", 2, postWindow), JS_CFUNC_DEF("setMessageTeller", 1, setMessageTeller),
     JS_CFUNC_DEF("video", 3, videoFor),
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
@@ -1609,6 +1619,14 @@ Scripts *startChildScripts(Scripts *parent, Document *document, const char *addr
     }
     if (root->lastWindowID == UINT32_MAX) return NULL;
     return startScriptsIn(parent, document, address, host);
+}
+
+Scripts *startFrameScripts(Scripts *parent, Node *frame, Document *document, const char *address, const ScriptHost *host) {
+    if (!parent || !frame || strcmp(frame->name, "iframe") || !isInDocument(parent->document, frame)) return NULL;
+    for (Scripts *child = parent->children; child; child = child->next) if (child->frame == frame) return NULL;
+    Scripts *child = startChildScripts(parent, document, address, host);
+    if (child) child->frame = frame;
+    return child;
 }
 
 void endScripts(Scripts *scripts) {
