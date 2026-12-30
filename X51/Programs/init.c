@@ -1,6 +1,6 @@
 // The first process: has the drivers loaded, gives the console a shell, starts the window server, and takes in
-// processes whose parents ended. Where somebody looks at the computer while it starts, it waits a moment
-// before the desktop, and any key then keeps the console alone.
+// processes whose parents ended. Where somebody looks at the computer while it starts, it waits a moment before
+// all that, and Cmd-S then gives a shell alone, without drivers, network and desktop, until that ends.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,26 +34,47 @@ static int startWindows(void) { return start("/System/Programs/windowserver", "w
 
 static void say(const char *text) { write(1, text, strlen(text)); }
 
+#define SINGLE_USER_KEY 0x13    // control-S, which the kernel's console also makes of Cmd-S
+
+static void takeKeysAtOnce(void) { // not by lines, and without showing them
+    struct X51TerminalSettings settings;
+    if (x51GetTerminalSettings(0, &settings) < 0) return;
+    settings.flags = 0;
+    x51SetTerminalSettings(0, &settings);
+}
+static void takeLines(void) {
+    struct X51TerminalSettings settings;
+    if (x51GetTerminalSettings(0, &settings) < 0) return;
+    settings.flags = X51_TERMINAL_LINES | X51_TERMINAL_ECHO | X51_TERMINAL_SIGNALS;
+    x51SetTerminalSettings(0, &settings);
+}
+
 // Gives whoever looks so long to read what was said while X51 started, a dot for every quarter of a second,
-// and to press a key. 1: the console is wanted without the desktop.
-static int waitToBeRead(uint32_t milliseconds) {
-    struct X51TerminalSettings usual, keyByKey;
-    if (milliseconds == 0 || x51GetTerminalSettings(0, &usual) < 0) return 0;
-    keyByKey = usual;
-    keyByKey.flags = 0;
-    x51SetTerminalSettings(0, &keyByKey);
-    int wasPressed = 0;
-    say("The desktop starts in a moment; any key keeps the console alone ");
-    for (uint32_t waited = 0; waited < milliseconds && !wasPressed; waited += 250) {
+// and to press Cmd-S, which may be held since before. Other keys do nothing. 1: only a shell is wanted.
+static int waitForSingleUser(uint32_t milliseconds) {
+    int isWanted = 0;
+    say("Starting the desktop. Hold Cmd-S for single-user mode ");
+    for (uint32_t start = x51Milliseconds(), dots = 1; dots * 250 <= milliseconds && !isWanted;) {
+        uint32_t waited = x51Milliseconds() - start;
+        if (waited >= dots * 250) { say("."); dots++; continue; }
         struct X51PollEntry console = { 0, X51_POLL_READ, 0 };
-        wasPressed = x51Poll(&console, 1, 250) > 0;
-        if (!wasPressed) say(".");
+        char typed[16];
+        if (x51Poll(&console, 1, (int)(dots * 250 - waited)) <= 0) continue;
+        ssize_t count = read(0, typed, sizeof typed);
+        if (count > 0) isWanted = memchr(typed, SINGLE_USER_KEY, (size_t)count) != NULL; else x51Sleep(10);
     }
-    char typed[16];     // the key is used up, with all it sent
-    if (wasPressed) read(0, typed, sizeof typed);
-    x51SetTerminalSettings(0, &usual);
-    say(wasPressed ? "\nThe console alone; exit starts the desktop.\n" : "\n");
-    return wasPressed;
+    takeLines();
+    say(isWanted ? "\nSingle-user mode. Type exit to start the desktop.\n" : "\n");
+    return isWanted;
+}
+
+// What single-user mode is without. The desktop comes after the drivers, unless one takes too long.
+static void startServices(void) {
+    int drivers = start("/System/Programs/driver", "driver", "start", 0, 0);
+    start("/System/Programs/wifi", "wifi", "start", 0, 0);
+    start("/System/Programs/remote", "remote", "start", 0, 0);
+    start("/System/Programs/timekeeper", "timekeeper", "start", 0, 0);
+    for (uint32_t begun = x51Milliseconds(); drivers > 0 && x51Milliseconds() - begun < 3000 && waitpid(drivers, NULL, WNOHANG) == 0;) x51Sleep(10);
 }
 
 static int checksumOfFile(const char *path, uint32_t *checksum) {
@@ -200,20 +221,19 @@ int main(void) {
     open("/dev/console", O_RDWR);
     dup2(0, 1);
     dup2(0, 2);
-    prepareCartridges();
+    struct X51SystemInformation system;
     struct X51DisplayInformation display;
     int hasDisplay = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display) == 0;
-    start("/System/Programs/driver", "driver", "start", 0, 0);
-    start("/System/Programs/wifi", "wifi", "start", 0, 0);
-    start("/System/Programs/remote", "remote", "start", 0, 0);
-    start("/System/Programs/timekeeper", "timekeeper", "start", 0, 0);
-    struct X51SystemInformation system;
-    int isConsoleAlone = hasDisplay && x51SystemInformation(&system) == 0 && waitToBeRead(system.startHoldMilliseconds);
-    int shell = startShell(), windows = hasDisplay && !isConsoleAlone ? startWindows() : -1;
+    uint32_t hold = hasDisplay && x51SystemInformation(&system) == 0 ? system.startHoldMilliseconds : 0;
+    if (hold) takeKeysAtOnce();         // from here on Cmd-S counts
+    prepareCartridges();
+    int isSingleUser = hold && waitForSingleUser(hold);
+    if (!isSingleUser) startServices();
+    int shell = startShell(), windows = hasDisplay && !isSingleUser ? startWindows() : -1;
     for (;;) {
         int status, process = wait(&status);
         if (process == shell) {
-            if (isConsoleAlone) { isConsoleAlone = 0; windows = startWindows(); }
+            if (isSingleUser) { isSingleUser = 0; startServices(); windows = startWindows(); }
             shell = startShell();
         }
         else if (process == windows) { sleep(1); windows = startWindows(); }

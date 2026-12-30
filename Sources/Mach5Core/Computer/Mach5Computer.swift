@@ -113,7 +113,7 @@ public final class Mach5Computer {
     }
 
     /// For somebody who looks at the display while the computer starts: X51 leaves what it says there on the
-    /// glass for so many milliseconds before the desktop, and a key in that time keeps the console alone.
+    /// glass for so many milliseconds before the desktop, and Cmd-S in that time gives a shell alone.
     /// 0, as it is unless set: the desktop comes at once.
     public var startHoldMilliseconds: UInt32 {
         get { keystone.startHoldMilliseconds }

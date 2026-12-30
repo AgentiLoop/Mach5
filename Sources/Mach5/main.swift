@@ -47,7 +47,7 @@ Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--i
     including X51's own webpage process; it cannot make a slow guest run faster.
     --screenshot saves what the display shows at the end as a PNG.
     --hold makes X51 wait N seconds before the desktop, as in a window, with what it said while
-    it started on the display; a key in that time keeps the console alone.
+    it started on the display; Cmd-S or control-S in that time gives a shell alone.
     --processors gives an Arm64 Mach5 that many: 1, 2 or 4. Without it there is one.
 """
 

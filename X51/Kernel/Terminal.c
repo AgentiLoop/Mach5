@@ -162,8 +162,11 @@ void typeKeyAtConsole(uint32_t usage, uint32_t modifiers) {
     int isShifted = (modifiers & X51_MODIFIER_SHIFT) != 0;
     const char *sequence = NULL;
     char letter = 0;
-    if (modifiers & X51_MODIFIER_COMMAND) return;
-    if (usage >= 0x04 && usage <= 0x1D) {
+    if (modifiers & X51_MODIFIER_COMMAND) {
+        if (usage != 0x16) return;
+        letter = 0x13;                  // Cmd-S is control-S, which a serial console can send too: init waits for it
+    }
+    else if (usage >= 0x04 && usage <= 0x1D) {
         letter = (char)('a' + usage - 0x04);
         if (modifiers & X51_MODIFIER_CONTROL) letter -= 'a' - 1;
         else if (isShifted != ((modifiers & X51_MODIFIER_CAPS_LOCK) != 0)) letter -= 'a' - 'A';

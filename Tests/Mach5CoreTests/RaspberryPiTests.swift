@@ -735,8 +735,8 @@ final class RaspberryPiTests: DesktopTestCase {
         XCTAssertFalse(try remote("ls /Home").output.contains("done"))
     }
 
-    /// As on the Pi 5: a moment to read, and then the desktop; or with a key the console alone, which the keyboard types at.
-    func testTheDesktopStartsByItselfOrAKeyKeepsTheConsole() throws {
+    /// As on the Pi 5: a moment to read, and then the desktop; or with Cmd-S a shell alone, which the keyboard types at.
+    func testTheDesktopStartsByItselfOrCommandSGivesAShell() throws {
         guard FileManager.default.fileExists(atPath: Self.qemu) else { throw XCTSkip("needs QEMU: brew install qemu") }
         try start(Self.project.appendingPathComponent("card.sh").path, ["RaspberryPi4Radio"])
         let build = Self.project.appendingPathComponent("X51/Build/Arm64/RaspberryPi4Radio")
@@ -766,8 +766,8 @@ final class RaspberryPiTests: DesktopTestCase {
                 for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(160_000) }
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
             }
-            try waitFor("The desktop starts in a moment; any key keeps the console alone ......")
-            if presses { press("spc"); try waitFor("The console alone;") }
+            try waitFor("Starting the desktop. Hold Cmd-S for single-user mode ...")
+            if presses { press("meta_l-s"); try waitFor("Single-user mode.") }
             try waitFor("~ # ")
             if presses { press("e c h o spc k e y s spc shift-dot spc slash shift-h o m e slash k ret") }
             sleep(3)
@@ -775,6 +775,19 @@ final class RaspberryPiTests: DesktopTestCase {
             try waitFor("\nfinished")
             XCTAssertEqual(lock.withLock { text }.contains(" windowserver"), !presses)
             XCTAssertEqual(lock.withLock { text }.contains("\nkeys\n"), presses)
+            // Single-user mode has no drivers and no services until its shell ends.
+            func hasServices(_ word: String) throws -> [Bool] {
+                let start = lock.withLock { text.count }
+                input.fileHandleForWriting.write(Data("driver list; ps; echo \(word.prefix(2))''\(word.dropFirst(2))\n".utf8))
+                try waitFor("\n" + word)
+                let said = String(lock.withLock { text }.dropFirst(start))
+                return [" DEVICES ", " timekeeper", " windowserver"].map { said.contains($0) }
+            }
+            XCTAssertEqual(try hasServices("looked"), [!presses, !presses, !presses])
+            guard presses else { continue }
+            input.fileHandleForWriting.write(Data("exit\n".utf8))
+            sleep(6)
+            XCTAssertEqual(try hasServices("again"), [true, true, true])
         }
     }
 

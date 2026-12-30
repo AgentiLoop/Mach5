@@ -2,12 +2,12 @@ import XCTest
 @testable import Mach5Core
 
 /// The console on the display: what X51 says while it starts, for somebody who looks at the computer, and the
-/// console alone for whoever presses a key then.
+/// single-user mode for whoever presses Cmd-S then.
 final class ConsoleOnGlassTests: DesktopTestCase {
-    private static let waiting = "The desktop starts in a moment; any key keeps the console alone "
+    private static let waiting = "Starting the desktop. Hold Cmd-S for single-user mode "
 
     /// A computer that somebody looks at, a second after it was switched on.
-    private func watchedComputer(_ changeVolume: ((VolumeImage) throws -> Void)? = nil) throws -> Mach5Computer {
+    private func watchedComputer(_ changeVolume: ((VolumeImage) throws -> Void)? = nil, seconds: Int = 1, using use: ((Mach5Computer) throws -> Void)? = nil) throws -> Mach5Computer {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Mach5-\(UUID().uuidString).img")
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("X51.img"), to: copy)
         disk = copy
@@ -20,7 +20,8 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         try computer.storage.attach(image: copy)
         computer.compilesBlocks = true
         computer.startHoldMilliseconds = 3000
-        try computer.run(Mach5Computer.coreFrequency)
+        try use?(computer)
+        if seconds > 0 { try computer.run(Mach5Computer.coreFrequency * seconds) }
         return computer
     }
 
@@ -78,11 +79,34 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "............\n"), computer.console.transcriptText)
     }
 
-    func testAKeyKeepsTheConsoleAloneUntilItsShellEnds() throws {
+    /// Neither letters nor other keys with Cmd, and all of them are gone by the time the shell reads.
+    func testOtherKeysDoNotHoldUpTheDesktop() throws {
         let computer = try watchedComputer()
-        try computer.typeOnKeyboard(" ")
+        try computer.typeOnKeyboard("s x\n")
+        try press(0x04, command: true, computer)
+        try computer.run(Mach5Computer.coreFrequency * 4)
+        XCTAssertNil(try linesOnGlass(computer))
+        XCTAssertTrue(try output(of: "ps", computer).contains("windowserver"))
+        XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "............\n"), computer.console.transcriptText)
+        XCTAssertFalse(computer.console.transcriptText.contains("s x"), computer.console.transcriptText)
+    }
+
+    /// A serial console has no Cmd.
+    func testControlSIsAsGood() throws {
+        let computer = try watchedComputer()
+        computer.console.type("\u{13}")
         try computer.run(Mach5Computer.coreFrequency / 2)
-        XCTAssertEqual(try XCTUnwrap(linesOnGlass(computer)).suffix(2), ["The console alone; exit starts the desktop.", "~ # █"])
+        XCTAssertEqual(try XCTUnwrap(linesOnGlass(computer)).suffix(2), ["Single-user mode. Type exit to start the desktop.", "~ # █"])
+    }
+
+    /// Held down from the start, as a keyboard repeats it, and still when the shell is there.
+    func testCommandSGivesAShellAloneUntilItEnds() throws {
+        let computer = try watchedComputer(seconds: 0, using: { computer in
+            for _ in 0..<60 { computer.input.key(usage: 0x16, down: true, modifiers: 8); try computer.run(Mach5Computer.coreFrequency / 30) }
+            computer.input.key(usage: 0x16, down: false, modifiers: 8)
+        })
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try XCTUnwrap(linesOnGlass(computer)).suffix(2), ["Single-user mode. Type exit to start the desktop.", "~ # █"])
 
         // The keyboard types at the console, and what the shell answers is on the display.
         try computer.typeOnKeyboard("echo $((6 * 7)) and 'So On'\n")
