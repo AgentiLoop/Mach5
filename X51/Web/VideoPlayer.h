@@ -206,16 +206,18 @@ static inline int stepVideoPlayer(VideoPlayer *player, double now) {
         if (reply.status != FacetVideoOK) goto bad;
         player->submitted++; player->pending++;
     }
-    if (player->submitted == movie->count && !player->drained) {
-        if (!videoPlayerRequest(player, FacetVideoDrain, NULL, 0, 0, &reply) || reply.status != FacetVideoOK) goto bad;
-        player->drained = 1;
-    }
     for (unsigned turn = 0; turn < VIDEO_PLAYER_AHEAD && player->pending; turn++) {
         unsigned slot = 0;
         while (slot <= VIDEO_PLAYER_AHEAD && (player->frames[slot].ready || player->texture == player->firstTexture + slot)) slot++;
         if (slot > VIDEO_PLAYER_AHEAD) goto bad;
         uint32_t texture = player->firstTexture + slot;
         if (!videoPlayerRequest(player, FacetVideoTake, NULL, 0, texture, &reply)) goto bad;
+        if (reply.status == FacetVideoEmpty && player->submitted == movie->count && !player->drained) {
+            // Flush delayed output only when Take needs it, not before consuming ready frames.
+            if (!videoPlayerRequest(player, FacetVideoDrain, NULL, 0, 0, &reply) || reply.status != FacetVideoOK) goto bad;
+            player->drained = 1;
+            if (!videoPlayerRequest(player, FacetVideoTake, NULL, 0, texture, &reply)) goto bad;
+        }
         if (reply.status == FacetVideoEmpty || reply.status == FacetVideoRetry) {
             if (player->drained && reply.status == FacetVideoEmpty) goto bad;
             break;

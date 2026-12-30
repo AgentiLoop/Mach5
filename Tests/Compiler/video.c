@@ -535,8 +535,11 @@ static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pict
                 CHECK(changed == 1 && player.presented == frame + 1 && picture < 9);
                 shownTexture = player.texture; readPicture(pictures[picture++]);
             }
+            CHECK(!player.pending && player.presented == count);
+            // All output is already received: reaching the boundary needs no decoder flush.
+            player.drained = 0;
             now += player.duration - player.position + 0.007;
-            CHECK(stepVideoPlayer(&player, now) == 0 && !player.movie);
+            CHECK(stepVideoPlayer(&player, now) == 0 && !player.movie && !player.drained);
             CHECK(player.position == duration); // Public time stays within the current input.
             fragments++;
             Mp4Video *prefetched = ahead.fragment;
