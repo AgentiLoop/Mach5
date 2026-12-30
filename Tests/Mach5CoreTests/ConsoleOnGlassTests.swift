@@ -68,15 +68,15 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         XCTAssertTrue(lines[2].hasPrefix("Volume \"Mach5\", generation "), lines[2])
         XCTAssertTrue(lines[3].hasPrefix(Self.waiting) && lines[3].hasSuffix(".█"), lines[3])
 
-        // A dot for each second, and after three the desktop.
+        // Ten dots in three seconds, and then the desktop.
         try computer.run(Mach5Computer.coreFrequency)
         let later = try XCTUnwrap(linesOnGlass(computer))
-        XCTAssertEqual(later[3].count - lines[3].count, 1, "\(later)")
+        XCTAssertTrue((3...4).contains(later[3].count - lines[3].count), "\(later)")
         XCTAssertEqual(later[3].dropFirst(Self.waiting.count).filter { $0 != "." }, "█")
         try computer.run(Mach5Computer.coreFrequency * 5 / 2)
         XCTAssertNil(try linesOnGlass(computer))
         XCTAssertEqual(Set(try windows(computer).map(\.title)), ["Clock", "Monitor", "Terminal"])
-        XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "...\n"), computer.console.transcriptText)
+        XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "..........\n"), computer.console.transcriptText)
     }
 
     /// Neither letters nor other keys with Cmd, and all of them are gone by the time the shell reads.
@@ -87,7 +87,7 @@ final class ConsoleOnGlassTests: DesktopTestCase {
         try computer.run(Mach5Computer.coreFrequency * 4)
         XCTAssertNil(try linesOnGlass(computer))
         XCTAssertTrue(try output(of: "ps", computer).contains("windowserver"))
-        XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "...\n"), computer.console.transcriptText)
+        XCTAssertTrue(computer.console.transcriptText.contains(Self.waiting + "..........\n"), computer.console.transcriptText)
         XCTAssertFalse(computer.console.transcriptText.contains("s x"), computer.console.transcriptText)
     }
 

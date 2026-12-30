@@ -766,8 +766,8 @@ final class RaspberryPiTests: DesktopTestCase {
                 for key in keys.split(separator: " ") { input.fileHandleForWriting.write(Data("sendkey \(key) 20\n".utf8)); usleep(160_000) }
                 input.fileHandleForWriting.write(Data("\u{1}c".utf8))
             }
-            try waitFor("Starting the desktop. Hold Cmd-S for single-user mode ..")      // the first dot may be there before the keyboard was found
-            if !presses { try waitFor("single-user mode ...\n") }
+            try waitFor("Starting the desktop. Hold Cmd-S for single-user mode ....")      // the first dots may be there before the keyboard was found
+            if !presses { try waitFor("single-user mode ..........\n") }
             if presses { press("meta_l-s"); try waitFor("Single-user mode.") }
             try waitFor("~ # ")
             if presses { press("e c h o spc k e y s spc shift-dot spc slash shift-h o m e slash k ret") }

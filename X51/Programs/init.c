@@ -49,13 +49,13 @@ static void takeLines(void) {
     x51SetTerminalSettings(0, &settings);
 }
 
-// Gives whoever looks so long to read what was said while X51 started, a dot as each second begins,
+// Gives whoever looks so long to read what was said while X51 started, ten dots in that time,
 // and to press Cmd-S, which may be held since before. Other keys do nothing. 1: only a shell is wanted.
 static int waitForSingleUser(uint32_t milliseconds) {
     int isWanted = 0;
     say("Starting the desktop. Hold Cmd-S for single-user mode ");
     for (uint32_t start = x51Milliseconds(), dots = 0; !isWanted;) {
-        uint32_t waited = x51Milliseconds() - start, next = dots * 1000 < milliseconds ? dots * 1000 : milliseconds;
+        uint32_t waited = x51Milliseconds() - start, next = dots < 10 ? milliseconds / 10 * dots : milliseconds;
         if (waited >= milliseconds) break;
         if (waited >= next) { say("."); dots++; continue; }
         struct X51PollEntry console = { 0, X51_POLL_READ, 0 };
