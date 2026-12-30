@@ -99,6 +99,19 @@ int main(void) {
     file = prepare(1, 3, 1, 0); headers(); cancelAt = ScriptFetchPart; drain(); assert(received == 3 && !phases[ScriptFetchEnd]); fclose(file);
     file = prepare(1, 3, 1, 0); pullAt = ScriptFetchHeaders; headers(); assert(wantsLoad(&loads[0])); endRequests(); assert(!requests && !loads[0].pipe); fclose(file);
     file = prepare(0, 50000, 1, 0); drain(); assert(received == 50000 && phases[ScriptFetchWhole] == 1 && !phases[ScriptFetchHeaders]); fclose(file);
-    puts("fetch load: header-first, 16KiB demand, no eager allocation, split framing, EOF/error, cancellation/reentry, teardown and whole-response fallback passed");
+    file = prepare(1, 0, 1, 0);
+    int failedStatus = -X51ErrorConnectionLost;
+    assert(fseek(file, 4 + offsetof(Answer, status), SEEK_SET) == 0);
+    writeBytes(file, &failedStatus, sizeof failedStatus);
+    assert(fflush(file) == 0); rewind(file);
+    for (int turn = 0; requests && turn < 20; turn++) step();
+    assert(!requests && phases[ScriptFetchError] == 1 && !phases[ScriptFetchHeaders] && !phases[ScriptFetchEnd] && !received);
+    fclose(file);
+    file = prepare(1, 0, 1, 0);
+    assert(ftruncate(fileno(file), 5) == 0);
+    for (int turn = 0; requests && turn < 20; turn++) step();
+    assert(!requests && phases[ScriptFetchError] == 1 && !phases[ScriptFetchHeaders]);
+    fclose(file);
+    puts("fetch load: header-first, 16KiB demand, no eager allocation, split framing, EOF/error, immediate transport failure, truncated headers, cancellation/reentry, teardown and whole-response fallback passed");
     return 0;
 }
