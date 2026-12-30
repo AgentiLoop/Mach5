@@ -224,6 +224,16 @@ void endScripts(Scripts *runtime) {
     runtimeDocument = NULL;
     runtimesEnded++;
 }
+// Rendering is exercised with the real engine in frame-runtime.c, not these transport fixtures.
+void closeChoices(ChoiceList *list) { abort(); }
+void forgetAhead(void) { }
+void forgetOver(void) { }
+void forgetKeptAround(const Node *node, int including) { abort(); }
+void lookAgain(Scripts *runtime) { assert(runtime == (Scripts *)&frameToken); }
+void styleDocument(Document *owner, double wide, double high) { assert(owner == runtimeDocument); }
+int updateLooks(Document *owner, double wide, double high) { assert(owner == runtimeDocument); return 0; }
+void layOutDocument(Document *owner, double wide, double high, Page *laid) { assert(owner == runtimeDocument); laid->document = owner; }
+void showLooks(Document *owner, Page *laid, double place, double high, Patches *changed) { abort(); }
 void freePage(Page *page) { free(page->items); free(page->veils); memset(page, 0, sizeof *page); }
 int runScripts(Scripts *runtime) { assert(runtime == (Scripts *)&frameToken); runtimeTurns++; return 17; }
 int areScriptsDone(const Scripts *runtime) { assert(runtime == (Scripts *)&frameToken); return frameDone; }
