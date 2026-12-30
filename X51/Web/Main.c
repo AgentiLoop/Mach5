@@ -629,16 +629,16 @@ static void showArriving(void) {
 }
 
 // Pictures that are only wanted when somebody comes near them: those in sight are, and the ones of the next screen when nothing else is on its way.
-static void needPictures(void) {
+static void needPicturesIn(Document *owner, const Page *shown, double place, double high) {
     int isWaiting = 0;
-    double reach = height;
-    for (const Image *image = document->images; image && !isWaiting; image = image->next) isWaiting = image->state == ImageWanted && !image->isNeeded;
+    double reach = high;
+    for (const Image *image = owner->images; image && !isWaiting; image = image->next) isWaiting = image->state == ImageWanted && !image->isNeeded;
     if (!isWaiting) return;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe) reach = 0;
-    for (int index = 0; index < page.count; index++) {
-        const Item *item = &page.items[index];
+    for (int index = 0; index < shown->count; index++) {
+        const Item *item = &shown->items[index];
         Image *image = item->kind == ItemImage ? item->node->image : NULL;
-        if (image && !image->isNeeded && (item->isFixed || item->stick || (item->y < scroll + height + reach && item->y + item->height > scroll - reach))) image->isNeeded = 1;
+        if (image && !image->isNeeded && (item->isFixed || item->stick || (item->y < place + high + reach && item->y + item->height > place - reach))) image->isNeeded = 1;
     }
 }
 
@@ -650,6 +650,26 @@ static Load *startPictureIn(Document *owner, Scripts *runtime, const char *from,
 
 static Load *startPicture(Image *image) { return startPictureIn(document, scripts, history[visit].address, image); }
 
+static int fetchFramePictures(int most) {
+    int pause = -1;
+    for (Frame *frame = frames; frame && most > 0; frame = frame->next) {
+        if (!frame->document || frame->wantsNavigation) continue;
+        int left = (int)(SCRIPT_PATIENCE - (x51Milliseconds() - frame->started));
+        if (frame->scripts && left > 0 && !areOwnScriptsDone(frame->scripts)) {
+            if (pause < 0 || left < pause) pause = left;
+            continue;
+        }
+        needPicturesIn(frame->document, &frame->page, frame->scroll, frame->height);
+        int count = 0;
+        for (Image *image = frame->document->images; image && count < PICTURE_LIMIT && most > 0; image = image->next, count++) {
+            if (image->state != ImageWanted || !image->isNeeded) continue;
+            if (!startPictureIn(frame->document, frame->scripts, frame->address, image)) return pause;
+            most--;
+        }
+    }
+    return pause;
+}
+
 // Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
 // pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
 static int fetchPictures(void) {
@@ -658,7 +678,7 @@ static int fetchPictures(void) {
     int left = (int)(SCRIPT_PATIENCE - (x51Milliseconds() - shownTime));
     if (left > 0 && !areOwnScriptsDone(scripts)) return left;
     for (int index = 0; index < TOGETHER; index++) if (loads[index].pipe && !loads[index].image && !loads[index].request && (left > 0 || !loads[index].file) && !(reader && isPageLoad(&loads[index]))) return left > 0 ? left : -1;
-    needPictures();
+    needPicturesIn(document, &page, scroll, height);
     // On a slow line large pictures would keep all else waiting. So some fetchers are left to what scripts ask for, and one
     // takes the picture that was wanted last, which is what the page is about now.
     int most = (scripts || reader) && together > SCRIPT_LOADS + 1 ? together - SCRIPT_LOADS : together, hasNewest = most == together;
@@ -677,7 +697,7 @@ static int fetchPictures(void) {
         if (!startPicture(image)) return -1;
         most--;
     }
-    return -1;
+    return fetchFramePictures(most);
 }
 
 static void finishPicture(Load *load) {
