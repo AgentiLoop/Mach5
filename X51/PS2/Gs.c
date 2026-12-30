@@ -160,6 +160,21 @@ void gsTexture(const Gs *gs, uint64_t tex0, uint32_t width, uint32_t height, uin
     }
 }
 
+uint64_t gsContent(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t across, uint32_t down) {
+    int layout = layoutOf(format), bits = gsBits(format);
+    uint32_t wide = layout <= Like32Z ? 8 : layout == Like4 ? 32 : 16, high = layout < Like8 ? 8 : 16;
+    uint64_t sums[4] = { 1, 2, 3, 4 };
+    for (uint32_t y = 0; y < down; y += high) for (uint32_t x = 0; x < across; x += wide) { // block by block
+        const uint8_t *from = gs->memory + ((uint64_t)placeOf(layout, at, width, x, y) * (uint32_t)bits / 8 & (GS_MEMORY - 256));
+        for (uint32_t place = 0; place < 256; place += 32) {
+            uint64_t four[4];
+            memcpy(four, from + place, 32);
+            for (int part = 0; part < 4; part++) { sums[part] = (sums[part] ^ four[part]) * 0x9E3779B97F4A7C15ull; sums[part] ^= sums[part] >> 32; }
+        }
+    }
+    return ((sums[0] * 31 + sums[1]) * 31 + sums[2]) * 31 + sums[3];
+}
+
 // MARK: - Copies
 
 static void startCopy(Gs *gs) {

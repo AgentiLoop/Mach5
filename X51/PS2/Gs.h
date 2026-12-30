@@ -62,6 +62,7 @@ void gsSetPixel(Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t x
 uint32_t gsColor(uint32_t format, uint32_t value, uint64_t textureAlpha);       // a pixel as red, green, blue, alpha from the lowest byte on
 uint32_t gsUncolor(uint32_t format, uint32_t color);
 void gsTexture(const Gs *gs, uint64_t tex0, uint32_t width, uint32_t height, uint32_t *colors);
+uint64_t gsContent(const Gs *gs, uint32_t at, uint32_t width, uint32_t format, uint32_t across, uint32_t down);      // a sum of what is there
 int gsPages(const GsArea *area, uint32_t *first);       // how many pages it is in, from which on
 int gsBits(uint32_t format);
 

@@ -19,7 +19,7 @@ typedef struct { float x, y, z, s, t, q, fog; uint8_t color[4]; } Corner;
 typedef struct { float screen[4], size[4], ends[4], fog[4], way[4], tests[4], blend[4], alphas[4], wraps[4]; } Frame;
 typedef struct { uint32_t at, width, height, mark; int isThere; F3Texture color; uint32_t format, seen[GS_PAGES]; } Aim;        // a picture that is drawn into; seen: which version of a page is in it
 typedef struct { uint32_t at, width, height, mark; int isThere; F3Texture name; } Depth;
-typedef struct { uint64_t tex0, alpha; uint32_t table, sum, mark; F3Texture name; } Kept;
+typedef struct { uint64_t tex0, alpha, content; uint32_t table, sum, mark; F3Texture name; } Kept;     // sum: of the versions of its pages; content: of what is in it
 typedef struct { uint8_t program, isSmooth, isRepeated, test, writesDepth, blends, source, aim, equation, leaves; } How;
 typedef struct { F3Texture name; uint32_t width, height; int isAim; } Seen;      // width and height: in the PlayStation's pixels
 
@@ -237,15 +237,19 @@ static Seen textureFor(GsDraw *drawer, uint64_t tex0, uint32_t width, uint32_t h
     Kept *kept = NULL, *oldest = &drawer->textures[0];
     for (int index = 0; index < drawer->textureCount && !kept; index++) {
         Kept *one = &drawer->textures[index];
-        if (one->tex0 == key && one->alpha == gs->textureAlpha && one->table == table) kept = one;
+        if (one->tex0 == key && one->alpha == gs->textureAlpha && one->table == table && one->sum == sum) kept = one;
         if (one->mark < oldest->mark) oldest = one;
     }
-    if (kept && kept->sum == sum) { kept->mark = ++drawer->mark; return (Seen){ kept->name, width, height, 0 }; }
-    if (!kept) {
-        if (drawer->textureCount < MOST_TEXTURES) kept = &drawer->textures[drawer->textureCount++]; else { kept = oldest; f3ForgetTexture(drawer->space, kept->name); }
-        kept->name = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .format = F3Bytes });
+    // Programs bring the same textures to the same places again and again: what is there may be known.
+    uint64_t content = kept ? 0 : gsContent(gs, area.at, area.width, area.format, (uint32_t)area.across, height);
+    for (int index = 0; index < drawer->textureCount && !kept; index++) {
+        Kept *one = &drawer->textures[index];
+        if (one->tex0 == key && one->alpha == gs->textureAlpha && one->table == table && one->content == content) { kept = one; kept->sum = sum; }
     }
-    kept->tex0 = key; kept->alpha = gs->textureAlpha; kept->table = table; kept->sum = sum; kept->mark = ++drawer->mark;
+    if (kept) { kept->mark = ++drawer->mark; return (Seen){ kept->name, width, height, 0 }; }
+    if (drawer->textureCount < MOST_TEXTURES) kept = &drawer->textures[drawer->textureCount++]; else { kept = oldest; f3ForgetTexture(drawer->space, kept->name); }
+    kept->name = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = (int)width, .height = (int)height, .format = F3Bytes });
+    kept->content = content; kept->tex0 = key; kept->alpha = gs->textureAlpha; kept->table = table; kept->sum = sum; kept->mark = ++drawer->mark;
     gsTexture(gs, tex0, width, height, drawer->texels);
     f3PutTexels(drawer->space, kept->name, 0, 0, 0, (int)height, drawer->texels);
     drawer->report.decoded++;
