@@ -42,6 +42,7 @@ extern uint32_t facetAim;           // the share of the window that `aim` is
 // A picture that is on Facet too.
 typedef struct { uint32_t name; int width, height; } CardPicture;      // name 0: it is not
 int hasCard(void);
+uint32_t reserveCardNames(uint32_t count); // browser thread only; unused consecutive names on an already-open card, or 0; never opens or waits
 int sendToCard(CardPicture *there, const uint32_t *pixels, size_t rowPixels, int width, int height, int first, int end);     // these rows of it, or all if it was not there; 0: it cannot be there
 void forgetCardPicture(CardPicture *there);
 
