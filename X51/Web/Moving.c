@@ -507,12 +507,13 @@ void showCanvases(Document *document, const Page *page, double scroll, double he
         image->isChanged = 0;
         free(image->shown);
         image->shown = NULL;
-        if (!isInDocument(document, image->canvas)) continue;
-        insideCount = 0;            // nothing in a canvas is drawn, so there is only itself
-        if (!inside) findInside(page, image->canvas);
-        else for (int index = 0; index < page->count; index++) if (page->items[index].node == image->canvas) inside[insideCount++] = index;
-        isNotedOver = noteOverCanvas(image->canvas);
-        addPatch(patches, image->canvas, seenPart(page, image->canvas, scroll), scroll, height);
+        Node *node = image->video ? image->video : image->canvas;
+        if (!isInDocument(document, node)) continue;
+        insideCount = 0;            // nothing in a canvas or video is drawn, so there is only itself
+        if (!inside) findInside(page, node);
+        else for (int index = 0; index < page->count; index++) if (page->items[index].node == node) inside[insideCount++] = index;
+        isNotedOver = noteOverCanvas(node);
+        addPatch(patches, node, seenPart(page, node, scroll), scroll, height);
         isNotedOver = 0;
     }
 }
