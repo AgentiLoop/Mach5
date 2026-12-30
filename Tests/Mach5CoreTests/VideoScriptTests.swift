@@ -346,6 +346,37 @@ final class VideoScriptTests: XCTestCase {
         XCTAssertTrue(host.jobs.isEmpty)
     }
 
+    func testRestartAtZeroDuringPlaybackPauseAndEnd() {
+        for mode in ["playing", "paused", "ended"] {
+            let host = Host()
+            host.state.ready = 3
+            host.run("v.volume = 0.5; v.play().catch(() => {})")
+            host.answer(0)
+            host.pump()
+            host.state.position = 1
+            if mode == "ended" { host.state.ended = 1; host.state.paused = 1 }
+            host.pump()
+            if mode == "paused" { host.run("v.pause()") }
+            let closes = host.closes
+            host.run("check(v.currentTime === 1); v.currentTime = 0; check(v.currentTime === 0 && !v.ended); v.play().then(() => results.push('restarted'), () => {})")
+            XCTAssertEqual(host.closes, closes + 1, mode)
+            XCTAssertEqual(host.requests.count, 2, mode)
+            guard host.requests.count == 2 else { host.finish(); continue }
+            XCTAssertEqual(host.requests[0].1, host.requests[1].1)
+            host.state.position = 0; host.state.ended = 0; host.state.paused = 1
+            host.answer(1)
+            host.pump()
+            host.run("check(results.includes('restarted') && !v.paused && v.currentTime === 0 && v.volume === 0.5)")
+            XCTAssertEqual(host.opened.count, 2, mode)
+            XCTAssertEqual(host.gains.last, 0.5, mode)
+            host.state.position = 0.25
+            host.pump()
+            host.run("check(v.currentTime === 0.25); var rejected = false; try { v.currentTime = 1; } catch (e) { rejected = e.name === 'NotSupportedError'; } check(rejected)")
+            host.finish()
+            XCTAssertTrue(host.jobs.isEmpty)
+        }
+    }
+
     func testInitialMutedAttributeSuppliesZeroGain() {
         let host = Host()
         host.run("v.setAttribute('muted', ''); check(v.muted && v.defaultMuted); v.play().catch(() => {})")

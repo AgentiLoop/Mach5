@@ -780,7 +780,16 @@ copy(videoMedia, {
     },
     get defaultMuted() { return this.hasAttribute("muted"); }, set defaultMuted(value) { if (value) this.setAttribute("muted", ""); else this.removeAttribute("muted"); },
     get paused() { return filmOf(this).paused; }, get duration() { return filmOf(this).duration; },
-    get currentTime() { return filmOf(this).position; }, set currentTime(value) { if (+value !== filmOf(this).position) fail("NotSupportedError", "Seeking is not available"); },
+    get currentTime() { return filmOf(this).position; }, set currentTime(value) {
+        value = +value;
+        const film = filmOf(this);
+        if (value === film.position) return;
+        if (value !== 0) fail("NotSupportedError", "Seeking is not available");
+        const paused = film.paused;
+        loadFilm(this, film);
+        film.paused = paused;
+        filmTimeUpdate(this, film, true);
+    },
     get currentSrc() { return filmOf(this).source; }, get videoWidth() { return filmOf(this).width; }, get videoHeight() { return filmOf(this).height; },
     get readyState() { return filmOf(this).ready; }, get networkState() { return filmOf(this).network; }, get ended() { return filmOf(this).ended; }, get error() { return filmOf(this).error; },
     setAttribute(name, value) { superSetAttribute.call(this, name, value); if (small(name) === "src") this.load(); },
