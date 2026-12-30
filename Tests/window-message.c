@@ -183,6 +183,42 @@ static void testCrossWindowMessages(const ScriptHost *host) {
     endScripts(parent);
     for (int index = 0; index < 4; index++) freeDocument(documents[index]);
 }
+static void testFrameBinding(const ScriptHost *host) {
+    const char *html = "<html><body><iframe id='player'></iframe></body></html>";
+    Document *document = readDocument(html, strlen(html), "utf-8");
+    Document *inside = readDocument(html, strlen(html), "utf-8");
+    Scripts *parent = startScripts(document, "https://parent.test/page", host);
+    assert(parent);
+    settle(parent);
+    evaluate(parent,
+        "function check(ok, label) { if (!ok) throw Error(label); }"
+        "var frame = document.getElementById('player'), inbox = [];"
+        "addEventListener('message', e => inbox.push(e));"
+        "check(frame.contentWindow === null, 'unbound frame');");
+    Node *frame = document->body->first;
+    assert(frame && strcmp(frame->name, "iframe") == 0);
+    assert(!startFrameScripts(NULL, frame, inside, "https://child.test/frame", host));
+    assert(!startFrameScripts(parent, NULL, inside, "https://child.test/frame", host));
+    assert(!startFrameScripts(parent, document->body, inside, "https://child.test/frame", host));
+    assert(!startFrameScripts(parent, inside->body->first, inside, "https://child.test/frame", host));
+    Scripts *child = startFrameScripts(parent, frame, inside, "https://child.test/frame", host);
+    assert(child && child->frame == frame);
+    assert(!startFrameScripts(parent, frame, inside, "https://child.test/frame", host));
+    settle(child);
+    evaluate(child, "var inbox = []; addEventListener('message', e => { inbox.push(e); e.source.postMessage('ready', e.origin); });");
+    evaluate(parent,
+        "var player = frame.contentWindow; check(player !== null && player !== window && player === frame.contentWindow, 'bound frame identity');"
+        "check(frame.contentDocument === null && player.parent === window, 'cross-origin document isolation');"
+        "player.postMessage('listening', 'https://child.test');");
+    settle(child); settle(parent);
+    evaluate(child, "if (inbox.length !== 1 || inbox[0].data !== 'listening' || inbox[0].source !== parent) throw Error('frame command');");
+    evaluate(parent, "check(inbox.length === 1 && inbox[0].data === 'ready' && inbox[0].source === frame.contentWindow, 'frame response source');");
+    endScripts(child);
+    evaluate(parent, "check(frame.contentWindow === null && player.closed && length === 0, 'frame teardown'); frame.remove();");
+    assert(!startFrameScripts(parent, frame, inside, "https://child.test/frame", host));
+    endScripts(parent);
+    freeDocument(inside); freeDocument(document);
+}
 int main(void) {
     const char *html = "<html><body></body></html>";
     Document *document = readDocument(html, strlen(html), "utf-8");
@@ -240,6 +276,7 @@ int main(void) {
         "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
     testAddressRouting(&host);
     testCrossWindowMessages(&host);
+    testFrameBinding(&host);
     testChildScripts(scripts, &host);
     freeDocument(document);
     puts("window messages and child runtimes: cross-window round trips, identities, ancestry, origin filtering, cloning, transfer, document/global/host isolation, task routing, replacement, and teardown passed");
