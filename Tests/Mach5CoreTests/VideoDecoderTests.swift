@@ -1094,7 +1094,9 @@ final class VideoDecoderTests: DesktopTestCase {
 let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragments, 288 exact pictures, stable buffers, bounded queues, starvation, cleanup OK").count - 1
         XCTAssertEqual(longStreamRuns, 2, output)
         print("LONG_STREAM completed_codec_runs=\(longStreamRuns) fragments_per_run=96 exact_pictures_per_run=288")
-        
+        let longPrefetchRuns = output.components(separatedBy: "guest long prefetch: 96 fragments, 288 exact pictures, stable dual buffers, full/partial swaps, cleanup OK").count - 1
+        XCTAssertEqual(longPrefetchRuns, 2, output)
+        print("LONG_PREFETCH completed_codec_runs=\(longPrefetchRuns) fragments_per_run=96 exact_pictures_per_run=288")
 
         XCTAssertEqual(output.components(separatedBy: "guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK").count, 3, output)
 
