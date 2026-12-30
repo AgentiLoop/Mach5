@@ -169,6 +169,11 @@ final class VideoScriptTests: XCTestCase {
             host.view = { width, height, scroll, scale in
                 width?.pointee = 640; height?.pointee = 480; scroll?.pointee = 0; scale?.pointee = 1
             }
+            host.randomBytes = { bytes, length in
+                guard let bytes else { return -1 }
+                arc4random_buf(bytes, length)
+                return 0
+            }
             host.readStore = { _ in }
             host.cookies = { _ in }
             host.note = { text in VideoScriptTests.active.notes.append(String(cString: text!)) }
@@ -259,6 +264,106 @@ final class VideoScriptTests: XCTestCase {
         Self.active?.finish()
         Self.active = nil
         super.tearDown()
+    }
+
+    func testMediaSourceAttachmentAndReplacement() {
+        let host = Host()
+        host.run(#"""
+            var source = new MediaSource(), url = URL.createObjectURL(source), sourceEvents = [];
+            source.onsourceopen = () => sourceEvents.push('open');
+            source.onsourceclose = () => sourceEvents.push('close');
+            check(source.readyState === 'closed' && Number.isNaN(source.duration));
+            check(source.sourceBuffers.length === 0 && [...source.activeSourceBuffers].length === 0);
+            check(!MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'));
+            function throwsName(call, name) { var caught = ''; try { call(); } catch (e) { caught = e.name; } check(caught === name); }
+            throwsName(() => source.addSourceBuffer(), 'TypeError');
+            throwsName(() => source.addSourceBuffer('video/mp4'), 'InvalidStateError');
+            v.src = url;
+            check(source.readyState === 'closed' && sourceEvents.length === 0);
+            """#)
+        host.pump()
+        host.run(#"""
+            check(source.readyState === 'open' && sourceEvents.join() === 'open');
+            check(v.currentSrc === url && v.readyState === 0);
+            throwsName(() => source.addSourceBuffer('video/mp4'), 'NotSupportedError');
+            v.src = '';
+            check(source.readyState === 'closed');
+            v.src = url;
+            """#)
+        host.pump()
+        host.run("check(source.readyState === 'open' && sourceEvents.join() === 'open,close,open'); v.src = '/replacement.mp4'; check(source.readyState === 'closed')")
+        host.pump()
+        host.run("check(sourceEvents.join() === 'open,close,open,close')")
+        XCTAssertEqual(host.requests.map { $0.1 }, ["https://example.test/replacement.mp4"])
+        XCTAssertTrue(host.jobs.isEmpty)
+        XCTAssertTrue(host.opened.isEmpty)
+    }
+
+    func testMediaSourceStaleOpenIsCancelled() {
+        let host = Host()
+        host.run("var source = new MediaSource(), seen = []; source.onsourceopen = () => seen.push('open'); v.src = URL.createObjectURL(source); v.src = ''")
+        host.pump()
+        host.run("check(source.readyState === 'closed' && seen.length === 0)")
+        XCTAssertTrue(host.requests.isEmpty)
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testMediaSourceDuplicateAttachmentPreservesOwner() {
+        let host = Host()
+        host.run("var source = new MediaSource(), url = URL.createObjectURL(source), other = document.createElement('video'), opens = 0; source.onsourceopen = () => opens++; v.src = url; other.src = url")
+        host.pump()
+        host.run("check(source.readyState === 'open' && opens === 1 && v.error === null); check(other.error.code === 4); v.src = ''; other.src = url")
+        host.pump()
+        host.run("check(source.readyState === 'open' && opens === 2 && other.error === null)")
+        XCTAssertTrue(host.requests.isEmpty)
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testMediaSourceRevocationBeforeAndAfterAttachment() {
+        let host = Host()
+        host.run("var source = new MediaSource(), url = URL.createObjectURL(source); v.src = url; URL.revokeObjectURL({ toString() { return url; } })")
+        host.pump()
+        host.run("check(source.readyState === 'open' && v.error === null); v.src = ''; v.src = url")
+        host.pump()
+        host.run("check(source.readyState === 'closed' && v.error !== null); var fresh = new MediaSource(), gone = URL.createObjectURL(fresh); URL.revokeObjectURL(gone); v.src = gone")
+        host.pump()
+        host.run("check(fresh.readyState === 'closed' && v.error !== null)")
+        XCTAssertTrue(host.requests.isEmpty)
+    }
+
+    func testMediaSourceMissingHostDoesNotAttach() {
+        let host = Host(supported: false)
+        host.run("var source = new MediaSource(), opens = 0; source.onsourceopen = () => opens++; v.src = URL.createObjectURL(source); v.play().catch(e => results.push(e.name))")
+        host.pump()
+        host.run("check(source.readyState === 'closed' && opens === 0 && v.error.code === 4); check(results.join() === 'NotSupportedError')")
+        XCTAssertTrue(host.requests.isEmpty)
+    }
+
+    func testMediaSourceURLsAreNotBlobPayloads() {
+        let host = Host()
+        host.run(#"""
+            var sourceURL = URL.createObjectURL(new MediaSource()), blobURL = URL.createObjectURL(new Blob(['fixture'], {type:'text/plain'}));
+            var invalid = 0;
+            for (const value of [null, undefined, {}, 'text']) { try { URL.createObjectURL(value); } catch (e) { if (e.name === 'TypeError') invalid++; } }
+            check(invalid === 4);
+            fetch(blobURL).then(r => r.text()).then(text => results.push(text));
+            fetch(sourceURL).then(() => results.push('wrong'), e => results.push(e.name));
+            var image = new Image(); image.src = sourceURL; check(image.src === sourceURL);
+            image.src = blobURL; check(image.src.startsWith('data:text/plain;base64,'));
+            var workerURL = URL.createObjectURL(new Blob([`onmessage = e => {
+                var answer = [];
+                for (const url of e.data) { try { importScripts(url); answer.push('loaded'); } catch (e) { answer.push(e.name); } }
+                postMessage(answer.join());
+            }`]));
+            var worker = new Worker(workerURL);
+            worker.onmessage = e => results.push(e.data);
+            var scriptURL = URL.createObjectURL(new Blob(['self.fixture = 1'])), revoked = URL.createObjectURL(new Blob(['self.fixture = 2']));
+            URL.revokeObjectURL(revoked);
+            worker.postMessage([scriptURL, sourceURL, revoked]);
+            """#)
+        host.pump()
+        host.run("check(results.includes('fixture') && results.includes('TypeError')); check(results.includes('loaded,NetworkError,NetworkError')); worker.terminate()")
+        XCTAssertTrue(host.requests.isEmpty)
     }
 
     func testMissingHostRejectsWithoutFetching() {
