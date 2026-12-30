@@ -1632,6 +1632,7 @@ void paintScrolled(const Page *page, double before, double scroll, const Picture
     int scale = picture->scale, distance = pixelAt(scroll - before, scale), width = picture->width, height = picture->height, away = distance < 0 ? -distance : distance;
     Regions regions = { .count = 0 };
     Area all = { 0, 0, width, height };
+    if (distance && paintAroundCanvas(page, scroll, picture)) return;
     if (away >= height * 3 / 4) { paintPage(page, scroll, picture); return; }
     // What comes into sight. What was blurred beside it did not know yet what comes.
     int reach = blurReach(page, scroll, picture, all, 0);

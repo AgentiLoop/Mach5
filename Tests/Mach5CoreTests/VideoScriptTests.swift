@@ -132,7 +132,50 @@ final class VideoScriptTests: XCTestCase {
             cardHost = previousHost
         }
     }
-
+    func testScrollingPresentsVideoWithoutANewFrame() throws {
+        let previousScripts = pagesHaveScripts, previousHost = cardHost
+        pagesHaveScripts = 1
+        defer { pagesHaveScripts = previousScripts; cardHost = previousHost }
+        let html = "<html><body style='margin:0;height:240px'><video id='film' style='display:block;width:64px;height:96px'></video></body></html>"
+        let document = try XCTUnwrap(html.withCString { readDocument($0, html.utf8.count, "utf-8") })
+        var page = Page()
+        defer { forgetAhead(); forgetBehind(); freePage(&page); freeDocument(document) }
+        let node = try XCTUnwrap(nodeWithIdentity(document, "film"))
+        let image = try XCTUnwrap(imageOf(document, node))
+        image.pointee.bitmap.width = 64; image.pointee.bitmap.columns = 64
+        image.pointee.bitmap.height = 96; image.pointee.bitmap.rows = 96
+        image.pointee.videoTexture = 7
+        styleDocument(document, 64, 48)
+        layOutDocument(document, 64, 48, &page)
+        let memory = UnsafeMutablePointer<UInt8>.allocate(capacity: 2 << 20)
+        let pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: 64 * 48 * 4)
+        memory.initialize(repeating: 0, count: 2 << 20)
+        pixels.initialize(repeating: 0, count: 64 * 48 * 4)
+        defer { memory.deallocate(); pixels.deallocate() }
+        var host = CardHost()
+        host.memory = memory; host.size = 2 << 20
+        host.aim = pixels; host.aimBytes = 64 * 48 * 4
+        host.open = { return 1 }
+        host.run = { _, commands in
+            XCTAssertGreaterThan(commands, 0)
+            VideoScriptTests.cardCalls += 1
+            return 1
+        }
+        var picture = Picture(pixels: UnsafeMutableRawPointer(pixels), bytesPerRow: 64 * 4, width: 64, height: 48, scale: 1)
+        withUnsafePointer(to: &host) { pointer in
+            cardHost = pointer
+            XCTAssertEqual(paintAroundCanvas(&page, 0, &picture), 1)
+            var before = 0.0
+            for scroll in [8.0, 16.0, 0.0, 40.0, 48.0, 8.0] {
+                let calls = Self.cardCalls
+                paintScrolled(&page, before, scroll, &picture)
+                XCTAssertGreaterThan(Self.cardCalls, calls, "Video was not presented when scrolling from \(before) to \(scroll)")
+                XCTAssertNil(image.pointee.bitmap.pixels)
+                XCTAssertEqual(image.pointee.videoTexture, 7)
+                before = scroll
+            }
+        }
+    }
 
 
     private final class Host {
