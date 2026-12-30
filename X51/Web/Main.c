@@ -2165,7 +2165,17 @@ static int serveScripts(void) {
     // out of sight takes none, and there they go on slowly.
     int patience = isAnnounced ? (int)(announcedTime + FRAME_PATIENCE - x51Milliseconds()) : 0;
     document->holdsFrames = patience > 0 || document->hasNewPixels;
+    // Presentation must not wait for the JavaScript media-status timer. Take worker mailboxes
+    // on native event-loop turns, with the same backpressure and texture retirement as scripts.
+    int videoPause = -1;
+    for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].worker) {
+        ScriptVideoState state = { 0 };
+        if (videoForPage(document, videoJobs[index].node, ScriptVideoPoll, NULL, 0, &state) &&
+            !state.paused && !state.ended && !state.error && !document->holdsFrames && !latePicture)
+            videoPause = 4;
+    }
     int pause = runScripts(scripts);
+    if (videoPause >= 0 && (pause < 0 || videoPause < pause)) pause = videoPause;
     if (patience > 0 && (pause < 0 || patience < pause)) pause = patience;
     uint32_t now = x51Milliseconds();
     if (!isComplete && areScriptsDone(scripts)) {
