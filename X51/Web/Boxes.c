@@ -388,6 +388,20 @@ static void placeBox(int item, double x, double y, double width, double height) 
     box->x = x; box->y = y; box->width = width; box->height = height;
 }
 
+// Whether there are only parts of a table in a block that is none itself: they get a table around them, as wide as they need.
+// Pages make a <table> a block so that it can be scrolled.
+int holdsTable(Node *node) {
+    int count = 0;
+    for (Node *child = firstWithin(node); child; child = nextBeside(child)) {
+        if (isGone(child) || isEmptyText(child)) continue;
+        if (child->kind != NodeElement || isPlaced(child->style) || child->style->floating) return 0;
+        enum Display display = child->style->display;
+        if (display == DisplayRowGroup || display == DisplayRow || display == DisplayCell) count++;
+        else if (display != DisplayCaption && display != DisplayColumn) return 0;
+    }
+    return count > 0;
+}
+
 void layOutTable(Container *container, Node *node) {
     const Style *style = container->style;
     Table table = { 0 };
@@ -432,11 +446,16 @@ void layOutTable(Container *container, Node *node) {
         return;
     }
 
+    int isImplied = style->inside != InsideTable;
+    if (isImplied) { // the size of the block is not that of the table in it
+        container->width = fmax(sumLeast + gaps, fmin(sumMost + gaps, container->width));
+        container->height = -1;
+    }
     double y = container->flow->y;
     for (Node *caption = node->first; caption; caption = caption->next)
         if (caption->kind == NodeElement && caption->style->display == DisplayCaption && !isGone(caption)) y += layOutAlone(caption, container->x, y, container->width, (Given){ -1, -1, 1 });
     if (cells->cellCount) {
-        if (style->hasFixedTable && !style->width.isAuto) shareFixed(cells, container->width - gaps); else shareWidth(cells, container->width - gaps);
+        if (style->hasFixedTable && !style->width.isAuto && !isImplied) shareFixed(cells, container->width - gaps); else shareWidth(cells, container->width - gaps);
         placeColumns(cells, container->x + outside * cells->gapAcross);
         double left = container->x + outside * cells->gapAcross, width = container->width - 2 * outside * cells->gapAcross;
         y += outside * cells->gapDown;

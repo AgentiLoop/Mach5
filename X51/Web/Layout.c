@@ -1113,6 +1113,9 @@ double layOutBlock(Flow *flow, Node *node, double x, double available) {
         item->width = container.width;
         container.needed = wide;
         flow->y += high;
+    } else if (style->inside == InsideFlow && !isBesideFloats(flow) && holdsTable(node)) {
+        settle(flow);
+        layOutTable(&container, node);
     } else if (style->inside == InsideFlow) {
         const Flow before = *flow;
         const Container empty = container;

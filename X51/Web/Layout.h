@@ -86,6 +86,7 @@ double layOutBlock(Flow *flow, Node *node, double x, double available);
 double layOutAlone(Node *node, double x, double y, double available, Given given);     // its height, margins and all
 
 // Boxes.c. Each lays out what is in the container, below flow->y.
+int holdsTable(Node *node);
 void layOutTable(Container *container, Node *node);
 void layOutFlex(Container *container, Node *node);
 void layOutGrid(Container *container, Node *node);

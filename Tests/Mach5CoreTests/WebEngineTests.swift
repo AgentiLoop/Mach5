@@ -294,6 +294,15 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(LaidOut("<table><tr><td>one<td>two<tr><td>three<td>four</table>").lines, ["one two", "three four"])
     }
 
+    /// GitHub makes its tables blocks that scroll: the rows in them are still those of a table.
+    func testRowsInABlockAreATable() throws {
+        try check("table{display:block;width:max-content;max-width:100%;overflow:auto;border-spacing:0;border-collapse:collapse}td,th{padding:0}", """
+            <table id=t><thead><tr><th id=a><div class=b></div><th id=b><div class=b></div></thead><tbody><tr><td id=c><div class=b></div><td id=d><div class=b></div></tbody></table>
+            <div id=u style="height:50px"><span id=e style="display:table-cell"><div class=b></div></span><span id=f style="display:table-cell"><div class=b></div></span></div>
+            """, ["t": [0, 0, 100, 60], "a": [0, 0, 50, 30], "b": [50, 0, 50, 30], "c": [0, 30, 50, 30], "d": [50, 30, 50, 30], "u": [0, 60, 800, 50], "e": [0, 60, 50, 30], "f": [50, 60, 50, 30]])
+        XCTAssertEqual(LaidOut("<table style='display:block'><thead><tr><th>one<th>two</thead><tr><td>three<td>four</table>").lines, ["one two", "three four"])
+    }
+
     func testThingsWithAPlaceOfTheirOwn() throws {
         try check("", """
             <div id=w style="position:relative;height:200px;margin:20px;border:3px solid red"><div id=a class=b style="position:absolute;right:10px;bottom:5px"></div><div id=b style="position:absolute;inset:10px 20px auto 30px;height:20px"></div>
