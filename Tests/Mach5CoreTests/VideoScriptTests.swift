@@ -4,6 +4,30 @@ import WebEngine
 /// The real Page.js and native bridge, with a host whose readiness is controlled by the test.
 final class VideoScriptTests: XCTestCase {
     private static var active: Host!
+    private static var cardCalls = 0
+
+    func testPresentationNamesAreReservedWithoutCardWork() {
+        let previous = cardHost
+        defer { cardHost = previous }
+        var host = CardHost()
+        host.open = { VideoScriptTests.cardCalls += 1; return 1 }
+        host.run = { _, _ in VideoScriptTests.cardCalls += 1; return 1 }
+        withUnsafePointer(to: &host) { pointer in
+            cardHost = pointer
+            XCTAssertEqual(hasCard(), 1)
+            let calls = Self.cardCalls
+            let first = reserveCardNames(3)
+            XCTAssertNotEqual(first, 0)
+            XCTAssertEqual(reserveCardNames(2), first + 3)
+            XCTAssertEqual(reserveCardNames(0), 0)
+            XCTAssertEqual(reserveCardNames(UInt32.max), 0)
+            XCTAssertEqual(reserveCardNames(1), first + 5)
+            XCTAssertEqual(Self.cardCalls, calls)
+            cardHost = nil
+            XCTAssertEqual(reserveCardNames(1), 0)
+            XCTAssertEqual(Self.cardCalls, calls)
+        }
+    }
 
     private final class Host {
         var notes: [String] = []
