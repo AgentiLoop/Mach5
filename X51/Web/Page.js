@@ -524,9 +524,37 @@ element("HTMLImageElement", "img", "alt srcset sizes loading decoding useMap nam
 expose({ Image: function (width, height) { const made = document.createElement("img"); if (width !== undefined) made.width = width; if (height !== undefined) made.height = height; return made; } });
 window.Image.prototype = window.HTMLImageElement.prototype;
 const pictureAddress = Object.getOwnPropertyDescriptor(protos.img, "src");
-define(protos.img, "src", { ...pictureAddress, set(value) { const blob = /^blob:/.test(value) ? blobs.get(String(value)) : null; pictureAddress.set.call(this, blob ? "data:" + (blob.type || "image/png") + ";base64," + encodeBytes(blob[hidden]) : value); } });
+define(protos.img, "src", { ...pictureAddress, set(value) { const blob = /^blob:/.test(value) ? blobs.get(String(value)) : null; pictureAddress.set.call(this, blob instanceof Blob ? "data:" + (blob.type || "image/png") + ";base64," + encodeBytes(blob[hidden]) : value); } });
 const media = { play() { return Promise.reject(new DOMException("There is no sound or film here", "NotSupportedError")); }, pause() {}, load() {}, canPlayType(kind) { return /^audio\/(ogg.*opus|wav)/i.test(kind) ? "probably" : ""; }, get paused() { return true; }, get duration() { return NaN; }, currentTime: 0, volume: 1, playbackRate: 1, get textTracks() { return listLike([...this.querySelectorAll("track")].map(one => one.track)); }, addTextTrack() { return { addCue() {}, removeCue() {}, cues: listLike([]), mode: "hidden" }; }, get currentSrc() { return this.src; }, get seeking() { return false; }, get videoWidth() { return 0; }, get videoHeight() { return 0; }, get readyState() { return 0; }, get networkState() { return 3; }, get ended() { return false; }, get error() { return null; }, get buffered() { return { length: 0 }; } };
 const films = new WeakMap();
+// Attachment only: no codec is advertised until SourceBuffer input is available.
+class SourceBufferList extends EventTarget {
+    get length() { return 0; }
+    *[Symbol.iterator]() {}
+}
+class MediaSource extends EventTarget {
+    constructor() { super(); define(this, hidden, { value: { state: "closed", node: null, buffers: new SourceBufferList(), active: new SourceBufferList() } }); }
+    get readyState() { return this[hidden].state; }
+    get duration() { return NaN; }
+    get sourceBuffers() { return this[hidden].buffers; }
+    get activeSourceBuffers() { return this[hidden].active; }
+    static isTypeSupported(type) { return false; }
+    addSourceBuffer(type) {
+        if (!arguments.length || !String(type)) throw new TypeError("A media type is required");
+        if (this.readyState !== "open") fail("InvalidStateError", "The media source is not open");
+        fail("NotSupportedError", "SourceBuffer input is not available");
+    }
+}
+addHandlers(MediaSource.prototype, ["sourceopen", "sourceended", "sourceclose"]);
+addHandlers(SourceBufferList.prototype, ["addsourcebuffer", "removesourcebuffer"]);
+expose({ MediaSource, SourceBufferList });
+const detachFilmSource = film => {
+    const source = film.mediaSource;
+    if (!source) return;
+    film.mediaSource = null;
+    source[hidden].node = null; source[hidden].state = "closed";
+    setTimeout(() => simple(source, "sourceclose"), 0);
+};
 const filmOf = node => {
     if (!films.has(node)) films.set(node, { generation: 0, source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0, pending: [], opened: false, timer: 0, loading: false, playing: false });
     return films.get(node);
@@ -550,6 +578,7 @@ const stopFilm = (node, film) => {
     const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
     if (reader) reader.releaseLock();
+    detachFilmSource(film);
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.input = null; film.inputOffset = 0;
     rejectFilm(film, "AbortError");
@@ -560,6 +589,7 @@ const failFilm = (node, film, code) => {
     const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
     if (reader) reader.releaseLock();
+    detachFilmSource(film);
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.paused = true; film.input = null; film.inputOffset = 0;
     film.error = { code, message: "The video could not be played" }; film.network = 3;
@@ -651,6 +681,17 @@ const loadFilm = (node, film) => {
     filmEvent(node, film, "loadstart");
     const generation = film.generation;
     if (!native.video(node, 0)) { film.loading = false; setTimeout(() => { if (film.generation === generation) failFilm(node, film, 4); }, 0); return; }
+    const mediaSource = blobs.get(film.source);
+    if (mediaSource instanceof MediaSource) {
+        if (mediaSource[hidden].node) { setTimeout(() => { if (film.generation === generation) failFilm(node, film, 4); }, 0); return; }
+        film.mediaSource = mediaSource; mediaSource[hidden].node = node;
+        setTimeout(() => {
+            if (film.generation !== generation || film.mediaSource !== mediaSource) return;
+            mediaSource[hidden].state = "open";
+            simple(mediaSource, "sourceopen");
+        }, 0);
+        return;
+    }
     film.abort = new AbortController();
     fetch(film.source, { signal: film.abort.signal }).then(async response => {
         if (film.generation !== generation) return;
@@ -994,7 +1035,7 @@ class URL {
         if (isWeb && (!parts.hostname || /[\s<>^|%]/.test(parts.hostname))) throw new TypeError("Invalid URL: " + address);
         define(this, hidden, { value: parts });
     }
-    static canParse(address, base) { try { new URL(address, base); return true; } catch { return false; } } static parse(address, base) { try { return new URL(address, base); } catch { return null; } } static createObjectURL(blob) { const name = "blob:" + location.origin + "/" + crypto.randomUUID(); blobs.set(name, blob); return name; } static revokeObjectURL(name) { blobs.delete(name); }
+    static canParse(address, base) { try { new URL(address, base); return true; } catch { return false; } } static parse(address, base) { try { return new URL(address, base); } catch { return null; } } static createObjectURL(blob) { if (!(blob instanceof Blob || blob instanceof MediaSource)) throw new TypeError("An object URL needs a Blob or MediaSource"); const name = "blob:" + location.origin + "/" + crypto.randomUUID(); blobs.set(name, blob); return name; } static revokeObjectURL(name) { blobs.delete(String(name)); }
     get protocol() { return this[hidden].protocol; } set protocol(text) { this[hidden].protocol = small(text).replace(/:.*$/, "") + ":"; }
     get host() { const { hostname, port } = this[hidden]; return hostname + (port ? ":" + port : ""); } set host(text) { const [name, port = ""] = String(text).split(":"); this[hidden].hostname = small(name); this.port = port; }
     get href() { const one = this[hidden]; return one.protocol + (one.hasPlace ? "//" + (one.username ? one.username + (one.password ? ":" + one.password : "") + "@" : "") + this.host : "") + one.pathname + one.search + one.hash; } set href(text) { Object.assign(this[hidden], new URL(text)[hidden]); this[hidden].params?.[hidden].list.splice(0, Infinity, ...new URLSearchParams(this.search)); }
@@ -1118,7 +1159,7 @@ const ask = (method, address, headers, body, { isOpen = false, credentials = "sa
     if (url.protocol === "blob:" || url.protocol === "data:") {
         setTimeout(() => {
             if (!pending.delete(number)) return;
-            if (url.protocol === "blob:") { const blob = blobs.get(address); if (blob) done(200, address, "content-type: " + blob.type + "\r\n", blob[hidden]); else done(-1, address, "", null); return; }
+            if (url.protocol === "blob:") { const blob = blobs.get(address); if (blob instanceof Blob) done(200, address, "content-type: " + blob.type + "\r\n", blob[hidden]); else done(-1, address, "", null); return; }
             const comma = address.indexOf(","), kind = address.slice(5, comma), text = address.slice(comma + 1);
             const bytes = /;base64$/i.test(kind) ? Uint8Array.from(atob(decodeURIComponent(text)), letter => letter.charCodeAt(0)) : new TextEncoder().encode(decodePart(text.replace(/\+/g, "%2B")));
             done(200, address, "content-type: " + (kind.replace(/;base64$/i, "") || "text/plain") + "\r\n", bytes);
@@ -1682,7 +1723,7 @@ class Worker extends EventTarget {
                 setTimeout: (call, pause, ...values) => start(call, pause, false, values), setInterval: (call, pause, ...values) => start(call, pause, true, values), clearTimeout: stop, clearInterval: stop, requestAnimationFrame: call => start(() => call.call(home, performance.now()), 16, false, []), cancelAnimationFrame: stop,
                 addEventListener: (...n) => scope.addEventListener(...n), removeEventListener: (...n) => scope.removeEventListener(...n), dispatchEvent: event => scope.dispatchEvent(event), close: () => this.terminate(),
                 postMessage: (data, moved) => { const name = own.decoder?.names.get(data?.id); if (name && data.type === "transcode" && data.data) try { own.decoder.names.delete(data.id); native.keep(name, pack(data.data)); } catch {} const copied = cloned(data, new Map(), window, movedOf(moved)); setTimeout(() => { if (!own.isOver) fire(this, new MessageEvent("message", { data: copied })); }, 0); },
-                importScripts: (...addresses) => { for (const one of addresses) { const at = new URL(one, /^blob:/.test(url) ? document.baseURI : url).href, blob = blobs.get(at), text = blob ? new TextDecoder().decode(blob[hidden]) : native.fetchNow(at); if (text === null) fail("NetworkError", "The script " + at + " did not come"); native.runIn(number, text, at, false); } },
+                importScripts: (...addresses) => { for (const one of addresses) { const at = new URL(one, /^blob:/.test(url) ? document.baseURI : url).href, blob = blobs.get(at), text = /^blob:/.test(at) ? blob instanceof Blob ? new TextDecoder().decode(blob[hidden]) : null : native.fetchNow(at); if (text === null) fail("NetworkError", "The script " + at + " did not come"); native.runIn(number, text, at, false); } },
                 WorkerGlobalScope: class WorkerGlobalScope {}, DedicatedWorkerGlobalScope: class DedicatedWorkerGlobalScope {}, reportError: failed
             });
             for (const name in lent) define(home, name, { value: lent[name], writable: true, configurable: true, enumerable: false });
