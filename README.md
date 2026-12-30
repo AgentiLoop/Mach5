@@ -272,6 +272,7 @@ In a Terminal it has the whole screen: the conversation, a box to type in, and a
 * Click an item to open its menu, or press and slide through to an item and let go.
 * Drag an open menu by its title to tear it off. It stays there, works with one click, and is back in the same place the next time the program starts. The red dot puts it away.
 * The letter beside an item performs it with Command.
+* Command-Escape hides the menus of the program in front, those torn off too, and shows them again. The letters work all the same, and other programs keep their menus.
 * Hide, Command-H, takes all windows of the program off the screen; it goes on working. Click it in the dock to have them back. Its minimized windows stay in the dock, and hiding Files leaves the desktop. Hide Others, Command-Option-H, in the Info menu, does it to every program but the one in front. In the Mac's app Command-H, Command-Option-H and Command-Q are X51's while the mouse is in the picture, and the Mac's anywhere else.
 
 ### Dock

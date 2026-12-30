@@ -68,6 +68,33 @@ final class ScreenTests: DesktopTestCase {
         XCTAssertEqual(try title(inFront: computer), "Clock")
     }
 
+    func testCommandEscapeHidesAndShowsTheMenusOfTheProgramInFront() throws {
+        let computer = try startedComputer()
+        let before = try windows(computer), main = try menu("Terminal", computer)
+        try click(item(1, of: main), computer)
+        XCTAssertEqual(try menuTitles(computer), ["Terminal", "Shell"])
+        try press(0x29, command: true, computer)
+        XCTAssertEqual(try menuTitles(computer), [])
+        XCTAssertEqual(try windows(computer), before, "the windows did not stay as they were")
+        // Another program has its own, and these stay hidden when it is in front again.
+        try click(Self.dockSlots[1], computer)
+        XCTAssertEqual(try menuTitles(computer), ["Clock"])
+        try click(Self.dockSlots[6], computer)
+        XCTAssertEqual(try title(inFront: computer), "Terminal")
+        XCTAssertEqual(try menuTitles(computer), [])
+        // Held down, as the Pi's keyboard repeats it, it counts once; the open menu was closed.
+        for _ in 0..<4 { computer.input.key(usage: 0x29, down: true, modifiers: 8) }
+        computer.input.key(usage: 0x29, down: false, modifiers: 8)
+        try computer.run(Mach5Computer.coreFrequency / 2)
+        XCTAssertEqual(try windows(computer, menus: true), [main])
+        // Hidden, their keys still work.
+        try press(0x29, command: true, computer)
+        XCTAssertEqual(try menuTitles(computer), [])
+        try press(0x14, command: true, computer)
+        XCTAssertFalse(try windows(computer).contains { $0.title == "Terminal" }, "Command-Q did not quit it")
+        XCTAssertFalse(try menuTitles(computer).isEmpty)
+    }
+
     func testAWindowJoinedToAHiddenOneIsLeftAlone() throws {
         let computer = try startedComputer()
         let clock = try window("Clock", computer)

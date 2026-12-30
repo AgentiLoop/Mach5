@@ -32,6 +32,7 @@ typedef struct {
     int channel;                    // -1: free
     char name[WINDOW_LONGEST_TITLE + 1];
     int hidesPointer;
+    int hidesMenus;                 // by Command-Escape
     char *argument;                 // from WindowRemember, for the window it opens next
 } Client;
 
@@ -638,12 +639,13 @@ static void clearTitles(void) {
     if (actedOn) markGroup(actedOn);
 }
 
-// Shows the menus of the program that has the focus and no others.
+static int showsMenus(const Client *client) { return focused && focused->client == client && !client->hidesMenus; }
+
+// Shows the menus of the program that has the focus, unless it hides them, and no others.
 static void updateMenus(void) {
-    const Client *active = focused ? focused->client : NULL;
     for (int index = 0; index < windowCount; index++) {
         DeskWindow *window = windows[index];
-        if (!isMenu(window) || window->phase == PhaseClosing || window->isHidden == (window->client != active)) continue;
+        if (!isMenu(window) || window->phase == PhaseClosing || window->isHidden == !showsMenus(window->client)) continue;
         damageWindow(window);
         window->isHidden = !window->isHidden;
         damageWindow(window);
@@ -1458,14 +1460,34 @@ static void releaseButton(uint32_t button, uint32_t modifiers) {
     }
 }
 
+// Command-Escape: takes the menus of the program in front off the screen, those torn off too, or
+// brings them back. Their keys work all the same.
+static void toggleMenus(void) {
+    if (!focused || !focused->client || isWhole(focused) || action != ActionNone || captured) return;
+    Client *client = focused->client;
+    client->hidesMenus = !client->hidesMenus;
+    for (int index = 0; client->hidesMenus && index < windowCount; index++) {
+        if (windows[index]->client == client && windows[index]->style & WindowStyleAttached) sendTo(windows[index], (struct WindowMessage){ .kind = WindowCloseWanted });
+    }
+    updateMenus();
+    if (underPointer && underPointer->isHidden) pointAt(NULL);
+}
+
 static void handleInput(const struct X51InputEvent *event) {
+    static int menuKeyIsHeld;       // a key held down comes again and again
     switch (event->kind) {
     case X51InputKeyDown:
         noteUse(focused);
-        if (event->code == 0x29 && focused && !isEmpty(focused->beforeWhole)) toggleWhole(focused);
+        if (event->code == 0x29 && (event->value & ~(uint32_t)X51_MODIFIER_CAPS_LOCK) == X51_MODIFIER_COMMAND) {
+            if (!menuKeyIsHeld) toggleMenus();
+            menuKeyIsHeld = 1;
+        } else if (event->code == 0x29 && focused && !isEmpty(focused->beforeWhole)) toggleWhole(focused);
         else sendTo(focused, (struct WindowMessage){ .kind = WindowKeyDown, .value = event->code, .detail = event->value });
         break;
-    case X51InputKeyUp: sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code }); break;
+    case X51InputKeyUp:
+        if (event->code == 0x29 && menuKeyIsHeld) { menuKeyIsHeld = 0; break; }
+        sendTo(focused, (struct WindowMessage){ .kind = WindowKeyUp, .value = event->code });
+        break;
     case X51InputPointerMoved: movePointer(event->value); break;
     case X51InputButtonDown: movePointer(event->value); pressButton(event->code & 255); break;
     case X51InputButtonUp: movePointer(event->value); releaseButton(event->code & 255, event->code >> 8); break;
@@ -1488,9 +1510,7 @@ static void tellEveryone(const struct WindowMessage *message) {
 }
 
 static void prepareBackdrop(void) {
-    struct X51SystemInformation system;
     drawBackdrop(&backdrop, systemSettings.backdrop);
-    if (x51SystemInformation(&system) == 0) drawText(&textFont, &backdrop, 24, backdrop.height - 40, system.machine, 0xFFFFFFFF);
     damage((Rectangle){ 0, 0, glass.width, glass.height });
 }
 
@@ -1511,7 +1531,7 @@ static void placeMenu(DeskWindow *menu, DeskWindow *hangsFrom, int distanceDown)
         menu->x = mainMenuX;
         menu->y = mainMenuTop();
     }
-    menu->isHidden = !focused || focused->client != menu->client;
+    menu->isHidden = !showsMenus(menu->client);
 }
 
 static int openWindowFor(Client *client, const struct WindowMessage *message) {
@@ -1718,7 +1738,7 @@ static void readClient(Client *client) {
 static void acceptClient(int port) {
     int channel = x51AcceptPort(port, X51_OPEN_NONBLOCKING);
     if (channel < 0) return;
-    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; clients[index].name[0] = 0; clients[index].hidesPointer = 0; return; }
+    for (int index = 0; index < CLIENT_LIMIT; index++) if (clients[index].channel < 0) { clients[index].channel = channel; clients[index].name[0] = 0; clients[index].hidesPointer = clients[index].hidesMenus = 0; return; }
     close(channel);
 }
 
@@ -2343,7 +2363,6 @@ static void prepareDisplay(void) {
     struct X51DisplayInformation display;
     int status = x51ControlDisplay(X51DisplayClaim, 0);
     if (status == 0) status = x51ControlDisplay(X51DisplayGetInformation, (uintptr_t)&display);
-    if (status == 0) status = loadFont(&textFont, "/System/Fonts/Meridian");
     if (status == 0) status = loadFont(&boldFont, "/System/Fonts/MeridianBold");
     if (status < 0) stopWith("display", status);
     loadSystemSettings();

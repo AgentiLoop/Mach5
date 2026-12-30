@@ -223,8 +223,13 @@ final class ComputerView: NSView, PageGlass {
 
     /// Cmd-Q, Cmd-H and Cmd-Option-H are X51's while the mouse is in the picture, and this Mac's anywhere else. The
     /// window asks here before the menus. A key held down quits or hides one program, not all of them in turn.
+    /// Cmd-Escape is always X51's. macOS does not tell when a key is let go while Command is held, so that is said here.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.type == .keyDown, flags == .command, MacKeys.usages[event.keyCode] == 0x29 {
+            if !event.isARepeat { passKey(event, down: true); passKey(event, down: false) }
+            return true
+        }
         let key = event.charactersIgnoringModifiers?.lowercased()
         guard event.type == .keyDown, (flags == .command && ["q", "h"].contains(key)) || (flags == [.command, .option] && key == "h"),
               let window, bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return super.performKeyEquivalent(with: event) }
