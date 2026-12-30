@@ -1650,7 +1650,7 @@ static const char pageScript[] =
     "        return [part(0), part(1)];\n"
     "    }\n"
     "}\n"
-    "expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {}, NamedNodeMap: Array });\n"
+    "expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {} });\n"
     "\n"
     "// MARK: WebAssembly, and workers\n"
     "\n"

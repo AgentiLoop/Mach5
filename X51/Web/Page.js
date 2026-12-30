@@ -1648,7 +1648,7 @@ class ReadableStream {
         return [part(0), part(1)];
     }
 }
-expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {}, NamedNodeMap: Array });
+expose({ DOMPoint, DOMPointReadOnly: DOMPoint, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, WebKitCSSMatrix: DOMMatrix, WebSocket, EventSource, ReadableStream, reportError: report, captureEvents() {}, releaseEvents() {}, crossOriginIsolated: false, locationbar: { visible: true }, menubar: { visible: true }, toolbar: { visible: true }, statusbar: { visible: true }, personalbar: { visible: true }, moveBy() {}, resizeBy() {} });
 
 // MARK: WebAssembly, and workers
 
