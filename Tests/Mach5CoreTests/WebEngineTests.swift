@@ -1268,6 +1268,44 @@ final class WebEngineTests: DesktopTestCase {
         Array(part(picture(computer), x: window.x + x, y: window.y + 32 + 44 + y, width: 1, height: 1)[1...])
     }
 
+    func testResultLinksNavigateThroughAHiddenFrame() throws {
+        let server = try WebServer { path, _, send in
+            let text: String
+            switch path {
+            case "/": text = """
+                <title>Results</title><body style='margin:0'>
+                <a id=result href='/destination' style='display:block;height:100px'>Open result</a>
+                <script>
+                document.getElementById('result').addEventListener('click', event => {
+                    event.preventDefault();
+                    const frame = document.createElement('iframe');
+                    frame.style.display = 'none';
+                    const target = event.currentTarget.href;
+                    frame.onload = () => frame.contentWindow.postMessage('ddg:' + target, location.origin);
+                    frame.src = '/redirect';
+                    document.body.appendChild(frame);
+                });
+                </script>
+                """
+            case "/redirect": text = """
+                <script>addEventListener('message', event => {
+                    if (event.source === parent && event.origin === location.origin && typeof event.data === 'string' && event.data.startsWith('ddg:'))
+                        parent.window.location.href = event.data.slice(4);
+                });</script>
+                """
+            case "/destination": text = "<title>Result opened</title><body>Destination loaded</body>"
+            default: text = "<title>Unexpected address</title>"
+            }
+            send(WebServer.head("200 OK", "Content-Type: text/html; charset=utf-8", "Content-Length: \(text.utf8.count)") + Data(text.utf8))
+        }
+        let computer = try browsingComputer()
+        try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+        let window = try waitForWindow("Results", computer)
+        for _ in 0..<40 { try step(computer) }
+        try click((window.x + 100, window.y + 32 + 44 + 40), computer)
+        _ = try waitForWindow("Result opened", computer)
+    }
+
     func testPagesAreReadFollowedAndScrolled() throws {
         let server = try WebServer { path, _, send in
             func answer(_ kind: String, _ text: String) { send(WebServer.head("200 OK", "Content-Type: \(kind)", "Content-Length: \(text.utf8.count)") + Data(text.utf8)) }

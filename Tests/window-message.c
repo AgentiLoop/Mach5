@@ -219,6 +219,41 @@ static void testFrameBinding(const ScriptHost *host) {
     endScripts(parent);
     freeDocument(inside); freeDocument(document);
 }
+static Document *navigatedDocument;
+static char navigatedAddress[ADDRESS_LIMIT];
+static void navigateIn(Document *document, const char *address, int isInstead) {
+    (void)isInstead;
+    navigatedDocument = document;
+    snprintf(navigatedAddress, sizeof navigatedAddress, "%s", address);
+}
+static void testFrameRedirect(const ScriptHost *host) {
+    const char *html = "<html><body><iframe id='redirect'></iframe></body></html>";
+    Document *document = readDocument(html, strlen(html), "utf-8"), *inside = readDocument(html, strlen(html), "utf-8");
+    ScriptHost navigationHost = *host;
+    navigationHost.leadToIn = navigateIn;
+    Scripts *parent = startScripts(document, "https://search.test/results", &navigationHost);
+    Scripts *child = startFrameScripts(parent, document->body->first, inside, "https://search.test/redirect", &navigationHost);
+    assert(parent && child);
+    settle(parent); settle(child);
+    evaluate(child,
+        "addEventListener('message', e => {"
+        " if (e.source === parent && e.origin === location.origin) parent.window.location.href = e.data;"
+        "});");
+    evaluate(parent, "document.getElementById('redirect').contentWindow.postMessage('https://result.test/page', location.origin);");
+    settle(child);
+    assert(navigatedDocument == document && strcmp(navigatedAddress, "https://result.test/page") == 0);
+    evaluate(child, "var savedLocation = parent.location; parent.location = '/next';");
+    assert(navigatedDocument == document && strcmp(navigatedAddress, "https://search.test/next") == 0);
+    moveScripts(parent, "https://other.test/page", "");
+    evaluate(child,
+        "for (const operation of [() => parent.location, () => { parent.location = '/bad'; }, () => { savedLocation.href = '/bad'; }]) {"
+        " let error; try { operation(); } catch (e) { error = e; }"
+        " if (error?.name !== 'SecurityError') throw Error('cross-origin navigation was allowed');"
+        "}");
+    assert(strcmp(navigatedAddress, "https://search.test/next") == 0);
+    endScripts(parent);
+    freeDocument(inside); freeDocument(document);
+}
 int main(void) {
     const char *html = "<html><body></body></html>";
     Document *document = readDocument(html, strlen(html), "utf-8");
@@ -277,6 +312,7 @@ int main(void) {
     testAddressRouting(&host);
     testCrossWindowMessages(&host);
     testFrameBinding(&host);
+    testFrameRedirect(&host);
     testChildScripts(scripts, &host);
     freeDocument(document);
     puts("window messages and child runtimes: cross-window round trips, identities, ancestry, origin filtering, cloning, transfer, document/global/host isolation, task routing, replacement, and teardown passed");

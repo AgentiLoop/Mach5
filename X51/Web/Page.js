@@ -2046,6 +2046,22 @@ const windowFor = identity => {
     if (identity === ownWindow) return window;
     if (otherWindows.has(identity)) return otherWindows.get(identity);
     const postMessage = (data, where, moved) => postToWindow(identity, data, where, moved);
+    const addressOf = () => {
+        const info = native.windowInfo(identity), origin = new URL(native.address()).origin;
+        if (!info || origin === "null" || new URL(info[4]).origin !== origin) fail("SecurityError", "Another site's location is not accessible");
+        return info[4];
+    };
+    const lead = (value, isInstead) => {
+        const address = new URL(String(value), native.address()).href;
+        addressOf();
+        native.leadWindow(identity, address, isInstead);
+    };
+    const location = Object.freeze({
+        get href() { return addressOf(); }, set href(value) { lead(value, false); },
+        get origin() { return new URL(addressOf()).origin; },
+        assign(value) { lead(value, false); }, replace(value) { lead(value, true); },
+        toString() { return addressOf(); }
+    });
     const proxy = new Proxy(Object.create(null), {
         get(own, name) {
             if (name === "postMessage") return postMessage;
@@ -2055,9 +2071,10 @@ const windowFor = identity => {
             if (name === "closed") return !info;
             if (name === "length") return info?.[3] ?? 0;
             if (name === "parent" || name === "top") return info ? windowFor(info[name === "parent" ? 1 : 2]) : null;
+            if (name === "location") { addressOf(); return location; }
             fail("SecurityError", "Another window's properties are not accessible");
         },
-        set() { fail("SecurityError", "Another window's properties are not writable"); },
+        set(own, name, value) { if (name === "location") { lead(value, false); return true; } fail("SecurityError", "Another window's properties are not writable"); },
         defineProperty() { fail("SecurityError", "Another window's properties are not writable"); },
         deleteProperty() { fail("SecurityError", "Another window's properties are not writable"); },
         setPrototypeOf() { fail("SecurityError", "Another window's prototype is not writable"); }

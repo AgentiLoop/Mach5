@@ -850,8 +850,23 @@ ASK(windowInfo) {
     if (!one || one->isEnding) return JS_NULL;
     int children = 0;
     for (Scripts *child = one->children; child; child = child->next) children++;
-    JSValue parts[] = { JS_NewUint32(context, one->windowID), JS_NewUint32(context, one->parent ? one->parent->windowID : one->windowID), JS_NewUint32(context, rootScripts(one)->windowID), JS_NewInt32(context, children) };
-    return JS_NewArrayFrom(context, 4, parts);
+    JSValue parts[] = { JS_NewUint32(context, one->windowID), JS_NewUint32(context, one->parent ? one->parent->windowID : one->windowID), JS_NewUint32(context, rootScripts(one)->windowID), JS_NewInt32(context, children), JS_NewString(context, one->address) };
+    return JS_NewArrayFrom(context, 5, parts);
+}
+ASK(leadWindow) {
+    uint32_t identity;
+    if (JS_ToUint32(context, &identity, values[0]) < 0) return JS_EXCEPTION;
+    Scripts *target = windowScripts(scriptsOf(context), identity);
+    if (!target || target->isStopped || target->isEnding) return JS_UNDEFINED;
+    const char *address = textOf(context, values[1]);
+    if (!address) return JS_EXCEPTION;
+    int isInstead = JS_ToBool(context, values[2]) > 0;
+    if (strlen(address) < ADDRESS_LIMIT && strncmp(address, "javascript:", 11) != 0) {
+        if (target->host.leadToIn) target->host.leadToIn(target->document, address, isInstead);
+        else if (target->host.leadTo) target->host.leadTo(address, isInstead);
+    }
+    JS_FreeCString(context, address);
+    return JS_UNDEFINED;
 }
 ASK(postWindow) {
     uint32_t identity;
@@ -1404,7 +1419,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 
 static const JSCFunctionListEntry natives[] = {
     JS_CFUNC_DEF("frameWindow", 1, frameWindow),
-    JS_CFUNC_DEF("windowInfo", 1, windowInfo), JS_CFUNC_DEF("postWindow", 2, postWindow), JS_CFUNC_DEF("setMessageTeller", 1, setMessageTeller),
+    JS_CFUNC_DEF("windowInfo", 1, windowInfo), JS_CFUNC_DEF("leadWindow", 3, leadWindow), JS_CFUNC_DEF("postWindow", 2, postWindow), JS_CFUNC_DEF("setMessageTeller", 1, setMessageTeller),
     JS_CFUNC_DEF("video", 3, videoFor),
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
