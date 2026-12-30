@@ -532,7 +532,11 @@ final class VideoDecoderTests: DesktopTestCase {
         }
     }
 
-    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false, seconds: Int = 3) throws {
+    func testVideoStartupSurvivesRepeatedPlayDuringFirstPicture() throws {
+        try fullResolutionVideoThroughDesktop(slowMediaTimer: false, phased: true, repeatStartupPlay: true)
+    }
+
+    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false, seconds: Int = 3, repeatStartupPlay: Bool = false) throws {
         guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests") }
         let testStart = ProcessInfo.processInfo.systemUptime
         var phaseStart = testStart
@@ -625,8 +629,18 @@ final class VideoDecoderTests: DesktopTestCase {
                     return originalTimeout(call, delay, ...args);
                 };
             }
+            let repeatedStartup = false;
+            if (\(repeatStartupPlay ? "true" : "false")) film.addEventListener('loadedmetadata', () => {
+                repeatedStartup = true;
+                const until = performance.now() + 250;
+                const again = () => {
+                    for (let call = 0; call < 32; call++) film.play().catch(() => { document.title = 'failed'; });
+                    if (performance.now() < until) setTimeout(again, 1);
+                };
+                again();
+            });
             film.addEventListener('error', () => { document.title = 'failed'; });
-            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) && (\(slowMediaTimer ? "false" : "true") || delayedMediaTimers > 0) ? 'ended' : 'failed'; });
+            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) && (\(slowMediaTimer ? "false" : "true") || delayedMediaTimers > 0) && (\(repeatStartupPlay ? "false" : "true") || repeatedStartup) ? 'ended' : 'failed'; });
             film.addEventListener('click', () => { film.play().catch(() => { document.title = 'failed'; }); });
             </script></body></html>
             """
