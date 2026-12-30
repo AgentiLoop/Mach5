@@ -111,7 +111,7 @@ static void *runVideoWorker(void *argument) {
         double now = worker->clock;
         uint32_t destination = worker->destination, adopted = 0;
         pthread_mutex_unlock(&worker->mutex);
-        if (player.paused) pauseVideoPlayer(&player, 0, 0);
+        if (player.paused) pauseVideoPlayer(&player, 0, now);
         int changed = stepVideoPlayer(&player, now);
         if (changed > 0) {
             FacetWork wait = { worker->share, 1, 0, 0, 0, 0, 0 };

@@ -516,7 +516,19 @@ final class VideoDecoderTests: DesktopTestCase {
         try fullResolutionVideoThroughDesktop(slowMediaTimer: true)
     }
 
-    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool) throws {
+    func testFullResolutionVideoPixelsBeforeHTTPCompletion() throws {
+        try fullResolutionVideoThroughDesktop(slowMediaTimer: false, phased: true)
+    }
+
+    private final class MovieSegments: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
+        let lock = NSLock()
+        var bytes = Data()
+        func assetWriter(_ writer: AVAssetWriter, didOutputSegmentData segmentData: Data, segmentType: AVAssetSegmentType) {
+            lock.withLock { bytes.append(segmentData) }
+        }
+    }
+
+    private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false) throws {
         guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests") }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desktop-video-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -531,9 +543,17 @@ final class VideoDecoderTests: DesktopTestCase {
         }
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("BootROM.bin"), to: folder.appendingPathComponent("BootROM.bin"))
         for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
-            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate, frameIDs: true)
+            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate, frameIDs: true, fragmented: phased)
             let movie = folder.appendingPathComponent("\(height).mp4")
-            let writer = try AVAssetWriter(outputURL: movie, fileType: .mp4)
+            let segments = MovieSegments()
+            let writer: AVAssetWriter
+            if phased {
+                writer = AVAssetWriter(contentType: .mpeg4Movie)
+                writer.outputFileTypeProfile = .mpeg4AppleHLS
+                writer.preferredOutputSegmentInterval = CMTime(value: 1, timescale: 2)
+                writer.initialSegmentStartTime = .zero
+                writer.delegate = segments
+            } else { writer = try AVAssetWriter(outputURL: movie, fileType: .mp4) }
             let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0])))
             writer.add(track); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
             for sample in input {
@@ -547,7 +567,32 @@ final class VideoDecoderTests: DesktopTestCase {
             writer.finishWriting { finished.fulfill() }
             XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
             XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
-            let body = try Data(contentsOf: movie)
+            let body = try phased ? segments.lock.withLock { segments.bytes } : Data(contentsOf: movie)
+            var firstFragmentEnd = 0
+            if phased {
+                var sawFragment = false, sawMedia = false
+                while firstFragmentEnd + 8 <= body.count {
+                    let offset = firstFragmentEnd
+                    var length = body[offset..<offset + 4].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                    let kind = String(decoding: body[offset + 4..<offset + 8], as: UTF8.self)
+                    var header = 8
+                    if length == 1 {
+                        guard offset + 16 <= body.count else { XCTFail("short extended fixture box"); return }
+                        length = body[offset + 8..<offset + 16].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                        header = 16
+                    } else if length == 0 { length = UInt64(body.count - offset) }
+                    guard length >= header && length <= body.count - offset else { XCTFail("invalid fixture box \(kind) size=\(length)"); return }
+                    firstFragmentEnd += Int(length)
+                    if kind == "moof" { sawFragment = true }
+                    if kind == "mdat" && sawFragment && length > header { sawMedia = true; break }
+                }
+                XCTAssertTrue(sawFragment && sawMedia, "fixture must contain fragmented media")
+                XCTAssertGreaterThan(firstFragmentEnd, 8)
+                XCTAssertLessThan(firstFragmentEnd, body.count, "fixture must have later fragments")
+                guard firstFragmentEnd > 8 && firstFragmentEnd < body.count else { return }
+            }
+            let pixelsSeen = DispatchSemaphore(value: 0), deliveryLock = NSLock()
+            var released = false, releasedAfterPixels = false
             let html = """
             <html><head><title>ready</title><style>html,body{margin:0;overflow:hidden}video{display:block;width:\(width)px;height:\(height)px}</style></head><body><video id="film" src="film.mp4"></video><script>
             const film = document.getElementById('film');
@@ -566,8 +611,15 @@ final class VideoDecoderTests: DesktopTestCase {
             """
             let server = try WebServer { path, _, send in
                 let content = path == "/film.mp4" ? body : Data(html.utf8)
-                send(WebServer.head("200 OK", "Content-Type: \(path == "/film.mp4" ? "video/mp4" : "text/html; charset=utf-8")", "Content-Length: \(content.count)", "Connection: close") + content)
+                let head = WebServer.head("200 OK", "Content-Type: \(path == "/film.mp4" ? "video/mp4" : "text/html; charset=utf-8")", "Content-Length: \(content.count)", "Connection: close")
+                if phased && path == "/film.mp4" {
+                    send(head + content.prefix(firstFragmentEnd))
+                    let observed = pixelsSeen.wait(timeout: .now() + 5) == .success
+                    deliveryLock.withLock { released = true; releasedAfterPixels = observed }
+                    send(Data(content.dropFirst(firstFragmentEnd)))
+                } else { send(head + content) }
             }
+            defer { pixelsSeen.signal() }
             let image = folder.appendingPathComponent("X51.img")
             try SystemVolume.create(at: image, from: root, name: "Video test", megabytes: nil)
             do {
@@ -603,6 +655,7 @@ final class VideoDecoderTests: DesktopTestCase {
             defer { pixels.deallocate() }
             let copied = PrismDisplay.CopiedPicture()
             var frames: [(id: Int, wall: Double, guest: Double)] = []
+            var earlyFrames: [Int] = []
             var invalid = 0, repeats = 0, copySeconds = 0.0
             let start = ProcessInfo.processInfo.systemUptime
             let steps = 6 * 240
@@ -635,12 +688,23 @@ final class VideoDecoderTests: DesktopTestCase {
                     for channel in 1...3 { XCTAssertEqual(pixel(x, y, channel), shade, accuracy: 5, "frame \(id) at \(x),\(y)") }
                 }
                 frames.append((id, now - start, guest))
+                if phased && earlyFrames.count < 2 {
+                    deliveryLock.withLock {
+                        if !released { earlyFrames.append(id) }
+                    }
+                    if earlyFrames.count == 2 { pixelsSeen.signal() }
+                }
             }
             let wall = ProcessInfo.processInfo.systemUptime - start
             let titles = try windows(computer).map(\.title)
             XCTAssertTrue(titles.contains("ended"), "\(titles): \(computer.console.transcriptText.suffix(2000))")
             XCTAssertFalse(titles.contains("failed"))
             XCTAssertFalse(computer.console.transcriptText.contains("panic"))
+            if phased {
+                XCTAssertEqual(earlyFrames.count, 2, "two distinct decoded pictures must reach the desktop before HTTP completion")
+                XCTAssertTrue(deliveryLock.withLock { releasedAfterPixels }, "server must not release later fragments on timeout")
+                print("PHASED_DESKTOP \(width)x\(height) pre_eof_ids=\(earlyFrames)")
+            }
             // A continuity regression gate, not a claim that every source frame was presented.
             XCTAssertGreaterThanOrEqual(frames.count, Int(rate))
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
@@ -653,7 +717,7 @@ final class VideoDecoderTests: DesktopTestCase {
                 XCTAssertGreaterThanOrEqual(frames.count, Int(rate) * 3 * 9 / 10, "frame pickup must not follow the 250 ms script timer")
                 XCTAssertLessThan(gaps.max() ?? 0, 0.1, "native presentation must continue between media-status polls")
             }
-            print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
+            print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) phased=\(phased) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
             print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
             computer.discardProcessor()
             if let disk { try FileManager.default.removeItem(at: disk); self.disk = nil }
@@ -1186,7 +1250,7 @@ final class VideoDecoderTests: DesktopTestCase {
     /// Original silent footage, compressed locally; distinct levels identify short guest sequences.
     private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12,
                          width: Int = 64, height: Int = 64, rate: Int32 = 30, frameIDs: Bool = false,
-                         distinctFrames: Bool = false) throws -> [CMSampleBuffer] {
+                         distinctFrames: Bool = false, fragmented: Bool = false) throws -> [CMSampleBuffer] {
         if frameIDs { precondition(count < 256 && width >= 320 && height >= 128) }
         if distinctFrames { precondition(count <= 10) }
         let output = Encoded()
@@ -1226,7 +1290,8 @@ final class VideoDecoderTests: DesktopTestCase {
             XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
             let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
                 presentationTimeStamp: CMTime(value: Int64(index), timescale: rate), duration: CMTime(value: 1, timescale: rate),
-                frameProperties: nil, infoFlagsOut: nil) { status, _, sample in
+                frameProperties: fragmented && index % Int(rate / 2) == 0
+                    ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, _, sample in
                 output.lock.withLock {
                     if status != noErr { output.failure = status }
                     else if let sample { output.samples.append(sample) }
