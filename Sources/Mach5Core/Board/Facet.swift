@@ -28,6 +28,7 @@ public final class Facet: RegisterDevice {
         init(_ decoder: VideoPacketDecoder) { self.decoder = decoder }
     }
     private var videos: [UInt32: [UInt32: VideoSession]] = [:]
+    private var audios: [UInt32: [UInt32: AudioPacketDecoder]] = [:]
     private struct Transfer { let owner: UInt32, texture: MTLTexture }
     private var transfers: [[UInt32]: Transfer] = [:]
     private var address = 0, byteCount = 0, aimAddress = 0, aimBytes = 0
@@ -52,7 +53,7 @@ public final class Facet: RegisterDevice {
     public static func prepare() { queue.async { _ = sharedRenderer?.kernel("showLayers") } }
 
     func reset() {
-        Self.queue.sync { transfers = [:]; videos = [:]; for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
+        Self.queue.sync { transfers = [:]; videos = [:]; audios = [:]; for context in contexts.values { context.finish() }; contexts = [:]; videoCache = nil }
         settle()
         address = 0; byteCount = 0; aimAddress = 0; aimBytes = 0; runAddress = 0; isBusy = false; raisesInterrupt = false
     }
@@ -62,7 +63,7 @@ public final class Facet: RegisterDevice {
     override func writeRegister(_ offset: UInt32, _ value: UInt32) {
         switch offset {
         case 0x10: run(Int(value))
-        case 0x18: Self.queue.sync { transfers = transfers.filter { $0.value.owner != value }; videos[value] = nil; contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
+        case 0x18: Self.queue.sync { transfers = transfers.filter { $0.value.owner != value }; videos[value] = nil; audios[value] = nil; contexts[value]?.finish(); contexts[value] = nil }     // the memory it draws in is somebody else's soon
         case 0x1C: raisesInterrupt = false
         default: break
         }
@@ -92,12 +93,14 @@ public final class Facet: RegisterDevice {
             lock.withLock { outcome = Outcome(failed: failed + laterFailed, draws: draws + laterDraws, hasWritten: hasWritten); laterFailed = 0; laterDraws = 0 }
             onDone()
         }
-        if commandBytes >= 4, memory.load(as: UInt32.self) == FacetVideo.rawValue || memory.load(as: UInt32.self) == FacetTransfer.rawValue {
+        if commandBytes >= 4, [FacetVideo.rawValue, FacetTransfer.rawValue, FacetAudio.rawValue].contains(memory.load(as: UInt32.self)) {
             Self.queue.async { [self] in
                 let result = autoreleasepool {
-                    memory.load(as: UInt32.self) == FacetTransfer.rawValue
-                        ? runTransfer(memory, commandBytes: commandBytes, number: number, isLater: isLater)
-                        : runVideo(memory, commandBytes: commandBytes, number: number, isLater: isLater)
+                    memory.load(as: UInt32.self) == FacetAudio.rawValue
+                        ? runAudio(memory, commandBytes: commandBytes, number: number, isLater: isLater)
+                        : memory.load(as: UInt32.self) == FacetTransfer.rawValue
+                            ? runTransfer(memory, commandBytes: commandBytes, number: number, isLater: isLater)
+                            : runVideo(memory, commandBytes: commandBytes, number: number, isLater: isLater)
                 }
                 tell(result ? 0 : 1, 0, result)
             }
@@ -234,6 +237,48 @@ public final class Facet: RegisterDevice {
             reply.status = FacetVideoFailed.rawValue
             reply.detail = (error as? VideoDecoder.Failure)?.status ?? -1
         }
+        return true
+    }
+
+    /// Decoder-only service; all regions are checked before any guest memory is written.
+    private func runAudio(_ memory: UnsafeMutableRawBufferPointer, commandBytes: Int, number: UInt32, isLater: Bool) -> Bool {
+        guard !isLater, commandBytes == MemoryLayout<FacetAudioCommand>.size else { return false }
+        let command = memory.load(as: FacetAudioCommand.self)
+        let packet = Int(command.packetPlace)..<Int(command.packetPlace) + Int(command.packetBytes)
+        let output = Int(command.outputPlace)..<Int(command.outputPlace) + Int(command.outputBytes)
+        let result = Int(command.replyPlace)..<Int(command.replyPlace) + MemoryLayout<FacetAudioReply>.size
+        guard command.wordCount == commandBytes / 4, command.reserved == 0,
+              result.lowerBound & 7 == 0, result.lowerBound >= commandBytes, result.upperBound <= memory.count,
+              command.packetBytes <= 65536, command.outputBytes <= 4096 else { return false }
+        for region in [packet, output] {
+            if region.isEmpty { guard region.lowerBound == 0 else { return false }; continue }
+            guard region.lowerBound >= commandBytes, region.upperBound <= memory.count, !region.overlaps(result) else { return false }
+        }
+        guard !packet.overlaps(output), output.lowerBound & 1 == 0 else { return false }
+        var reply = FacetAudioReply(status: 1, frames: 0, sampleRate: 0, channels: 0)
+        defer { memory.storeBytes(of: reply, toByteOffset: result.lowerBound, as: FacetAudioReply.self) }
+        guard command.session != 0 else { return true }
+        do {
+            switch FacetAudioOperation(command.operation) {
+            case FacetAudioOpen:
+                guard output.isEmpty, packet.count == 2 || packet.count == 5,
+                      audios[number]?[command.session] == nil, (audios[number]?.count ?? 0) < 4 else { return true }
+                let decoder = try AudioPacketDecoder(configuration: UnsafeRawBufferPointer(rebasing: memory[packet]))
+                audios[number, default: [:]][command.session] = decoder
+                reply.sampleRate = decoder.rate; reply.channels = decoder.channels
+            case FacetAudioDecode:
+                guard !packet.isEmpty, let decoder = audios[number]?[command.session],
+                      output.count == 1024 * Int(decoder.channels) * 2 else { return true }
+                let samples = try decoder.decode(UnsafeRawBufferPointer(rebasing: memory[packet]))
+                samples.withUnsafeBytes { memory.baseAddress!.advanced(by: output.lowerBound).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+                reply.frames = 1024; reply.sampleRate = decoder.rate; reply.channels = decoder.channels
+            case FacetAudioClose:
+                guard packet.isEmpty, output.isEmpty else { return true }
+                audios[number]?[command.session] = nil
+            default: return true
+            }
+            reply.status = 0
+        } catch { reply.status = 2 }
         return true
     }
 
