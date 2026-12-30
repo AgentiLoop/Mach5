@@ -147,6 +147,115 @@ static void checkFragmentDamage(uint8_t *bytes, uint32_t length) {
         bytes[at] ^= 0x80; closeMp4Video(openMp4Video(bytes, length)); bytes[at] ^= 0x80;
     }
 }
+static void compareStreamFragment(Mp4Stream *stream, const Mp4Video *whole, uint32_t *sample) {
+    CHECK(stream->fragment && stream->fragment->count && stream->capacity <= MP4_STREAM_LIMIT);
+    CHECK(stream->fragment->configurationBytes == whole->configurationBytes &&
+        !memcmp(stream->fragment->configuration, whole->configuration, whole->configurationBytes));
+    for (uint32_t i = 0; i < stream->fragment->count; i++, (*sample)++) {
+        CHECK(*sample < whole->count);
+        uint32_t size = MEDIA_VIDEO_FRAME_BYTES + whole->samples[*sample].size;
+        uint8_t *a = malloc(size), *b = malloc(size); CHECK(a && b);
+        CHECK(mp4VideoPacket(stream->fragment, i, a, size) == size);
+        CHECK(mp4VideoPacket(whole, *sample, b, size) == size && !memcmp(a, b, size));
+        free(a); free(b);
+    }
+    size_t used = 99;
+    const uint8_t *kept = stream->fragment->bytes;
+    CHECK(appendMp4Stream(stream, "unused", 6, &used) == 1 && !used && stream->fragment->bytes == kept);
+    CHECK(finishMp4Stream(stream) == 0);
+    releaseMp4StreamFragment(stream);
+    CHECK(!stream->fragment && !stream->length && !stream->boxStart);
+}
+static void checkStream(uint8_t *bytes, uint32_t length, const Mp4Video *whole) {
+    const uint32_t chunks[] = { 1, 2, 7, 8, 15, 16, 31, 4096, UINT32_MAX };
+    for (unsigned i = 0; i < sizeof chunks / sizeof chunks[0]; i++) {
+        Mp4Stream stream = { 0 }; uint32_t sample = 0; size_t at = 0, used;
+        CHECK(appendMp4Stream(&stream, NULL, 0, &used) == 0 && !used);
+        while (at < length) {
+            size_t amount = length - at; if (amount > chunks[i]) amount = chunks[i];
+            int state = appendMp4Stream(&stream, bytes + at, amount, &used);
+            CHECK(state >= 0 && used && used <= amount); at += used;
+            if (state == 1) compareStreamFragment(&stream, whole, &sample);
+        }
+        CHECK(sample == whole->count && finishMp4Stream(&stream) == 1 && finishMp4Stream(&stream) == 1);
+        CHECK(appendMp4Stream(&stream, bytes, 1, &used) == -1 && !used);
+        closeMp4Stream(&stream); CHECK(!stream.bytes && !stream.initialization);
+    }
+    // Every split, and every truncated prefix. End is valid only at complete media boundaries.
+    for (uint32_t cut = 0; cut <= length; cut++) {
+        Mp4Stream stream = { 0 }; uint32_t sample = 0; size_t at = 0, used;
+        while (at < cut) {
+            int state = appendMp4Stream(&stream, bytes + at, cut - at, &used);
+            CHECK(state >= 0 && used); at += used;
+            if (state == 1) compareStreamFragment(&stream, whole, &sample);
+        }
+        int complete = !stream.length && sample;
+        // A copy permits testing end-of-input without changing the original stream state.
+        Mp4Stream ending = stream;
+        CHECK(finishMp4Stream(&ending) == (complete ? 1 : -1));
+        while (at < length) {
+            int state = appendMp4Stream(&stream, bytes + at, length - at, &used);
+            CHECK(state >= 0 && used); at += used;
+            if (state == 1) compareStreamFragment(&stream, whole, &sample);
+        }
+        CHECK(sample == whole->count && finishMp4Stream(&stream) == 1);
+        closeMp4Stream(&stream);
+    }
+    Mp4Box input = { bytes, length }, box; uint32_t kind, initLength = 0, firstLength = 0;
+    while (mp4Next(&input, &box, &kind) == 1) {
+        if (kind == MP4_TYPE('m','o','o','f') && !initLength) initLength = (uint32_t)(box.bytes - bytes - 8);
+        if (kind == MP4_TYPE('m','d','a','t')) { firstLength = (uint32_t)(input.bytes - bytes) - initLength; break; }
+    }
+    CHECK(initLength && firstLength);
+    uint8_t *copy = malloc(initLength); CHECK(copy); memcpy(copy, bytes, initLength);
+    Mp4Video *init = openMp4Initialization(copy, initLength); CHECK(init && !init->bytes && !init->samples);
+    memset(copy, 0, initLength); free(copy); // no borrowed initialization pointers
+    Mp4Video *first = openMp4Fragment(init, bytes + initLength, firstLength); CHECK(first);
+    init->continuation = first->continuation; closeMp4Video(first);
+    Mp4Continuation saved = init->continuation;
+    CHECK(!openMp4Fragment(init, bytes + initLength, firstLength)); // replay
+    CHECK(!memcmp(&saved, &init->continuation, sizeof saved));
+    uint8_t *fragment = malloc(firstLength); CHECK(fragment); memcpy(fragment, bytes + initLength, firstLength);
+    Mp4Box moof = child((Mp4Box){ fragment, firstLength }, "moof");
+    uint8_t *sequence = (uint8_t *)child(moof, "mfhd").bytes + 4;
+    uint8_t *decode = (uint8_t *)child(child(moof, "traf"), "tfdt").bytes;
+    putBig(sequence, saved.sequence + 1);
+    CHECK(!openMp4Fragment(init, fragment, firstLength)); // decode overlap despite increasing sequence
+    CHECK(!memcmp(&saved, &init->continuation, sizeof saved));
+    closeMp4Video(init);
+    Mp4Stream longStream = { 0 }; size_t used;
+    CHECK(appendMp4Stream(&longStream, bytes, initLength, &used) == 0 && used == initLength);
+    uint64_t clock = 0;
+    size_t capacity = 0;
+    for (uint32_t i = 0; i < 96; i++) {
+        putBig(sequence, i + 1);
+        CHECK(decode[0] == 1); putBig(decode + 4, (uint32_t)(clock >> 32)); putBig(decode + 8, (uint32_t)clock);
+        CHECK(appendMp4Stream(&longStream, fragment, firstLength, &used) == 1 && used == firstLength);
+        clock = longStream.fragment->continuation.decodeEnd;
+        if (!i) capacity = longStream.capacity;
+        CHECK(longStream.capacity == capacity); // no accumulation or 64-mdat whole-file limit
+        releaseMp4StreamFragment(&longStream);
+    }
+    CHECK(finishMp4Stream(&longStream) == 1); closeMp4Stream(&longStream); free(fragment);
+    const uint32_t sizes[] = { 0, 7, MP4_STREAM_LIMIT + 1, UINT32_MAX };
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        uint8_t header[8] = { 0, 0, 0, 0, 'f', 'r', 'e', 'e' }; putBig(header, sizes[i]);
+        Mp4Stream stream = { 0 };
+        CHECK(appendMp4Stream(&stream, header, sizeof header, &used) == -1 && stream.capacity <= 4096);
+        CHECK(appendMp4Stream(&stream, bytes, length, &used) == -1 && !used);
+        CHECK(finishMp4Stream(&stream) == -1); closeMp4Stream(&stream);
+    }
+    uint8_t extended[16] = { 0, 0, 0, 1, 'f', 'r', 'e', 'e', 0, 0, 0, 0, 0, 0, 0, 16 };
+    Mp4Stream stream = { 0 };
+    for (unsigned i = 0; i < sizeof extended; i++) CHECK(appendMp4Stream(&stream, extended + i, 1, &used) == 0 && used == 1);
+    CHECK(!stream.length && finishMp4Stream(&stream) == -1); closeMp4Stream(&stream);
+    extended[8] = 1;
+    CHECK(appendMp4Stream(&stream, extended, sizeof extended, &used) == -1); closeMp4Stream(&stream);
+    CHECK(appendMp4Stream(&stream, bytes + initLength, firstLength, &used) == -1); closeMp4Stream(&stream);
+    CHECK(appendMp4Stream(&stream, bytes, initLength, &used) == 0);
+    CHECK(appendMp4Stream(&stream, bytes, initLength, &used) == -1); closeMp4Stream(&stream);
+    puts("mp4: incremental splits, packets, backpressure, ordering, truncation, bounded storage OK");
+}
 static void checkFragments(uint8_t *bytes, uint32_t length, const Mp4Video *original, const char *path) {
     MovieBytes out = { malloc(1u << 20), 0 }; CHECK(out.bytes);
     Mp4Box root = { bytes, length }, header = child(child(child(root, "moov"), "trak"), "tkhd");
@@ -192,6 +301,7 @@ static void checkFragments(uint8_t *bytes, uint32_t length, const Mp4Video *orig
         CHECK(a->size == b->size && a->duration == b->duration && a->decodeTime == b->decodeTime && a->presentationTime == b->presentationTime);
         CHECK(!memcmp(out.bytes + a->offset, bytes + b->offset, a->size));
     }
+    checkStream(out.bytes, out.length, video);
     closeMp4Video(video);
     if (path) { FILE *file = fopen(path, "wb"); CHECK(file && fwrite(out.bytes, 1, out.length, file) == out.length && !fclose(file)); }
     checkFragmentDamage(out.bytes, out.length); free(out.bytes);
