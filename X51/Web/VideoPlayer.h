@@ -19,7 +19,7 @@ typedef struct {
     VideoOrder *order;
     uint8_t *packet, *memory;
     int descriptor, paused, ended, failed, opened, drained;
-    uint32_t share, room, session, firstTexture, matrix, packetRoom;
+    uint32_t share, room, session, firstTexture, matrix, packetRoom, orderRoom;
     uint32_t submitted, presented, pending, used, texture, backend;
     struct { int ready; FacetVideoReply reply; } frames[VIDEO_PLAYER_AHEAD + 1];
     int64_t presentationEnd;
@@ -58,10 +58,14 @@ static inline int closeVideoPlayer(VideoPlayer *player) {
 // previous fragment has already been presented; presentation intervals must not overlap.
 static inline int prepareVideoPlayerMovie(VideoPlayer *player) {
     Mp4Video *movie = player->movie;
-    VideoOrder *order = realloc(player->order, (size_t)movie->count * sizeof *order);
-    if (!order) return 0;
-    player->order = order;
+    if (movie->count > player->orderRoom) {
+        VideoOrder *order = realloc(player->order, (size_t)movie->count * sizeof *order);
+        if (!order) return 0;
+        player->order = order;
+        player->orderRoom = movie->count;
+    }
     if (movie->configurationBytes > player->room - 128) return 0;
+    uint32_t packetRoom = player->packetRoom;
     for (uint32_t i = 0; i < movie->count; i++) {
         Mp4Sample *sample = &movie->samples[i];
         if (sample->presentationTime < 0 || sample->duration > (uint64_t)(INT64_MAX - sample->presentationTime) ||
@@ -69,7 +73,7 @@ static inline int prepareVideoPlayerMovie(VideoPlayer *player) {
         player->order[i] = (VideoOrder){ sample->presentationTime, i };
         uint32_t size = MEDIA_VIDEO_FRAME_BYTES + sample->size;
         if (size > player->room - 128) return 0;
-        if (size > player->packetRoom) player->packetRoom = size;
+        if (size > packetRoom) packetRoom = size;
     }
     qsort(player->order, movie->count, sizeof *player->order, videoOrderCompare);
     uint32_t prefix = 0;
@@ -78,9 +82,12 @@ static inline int prepareVideoPlayerMovie(VideoPlayer *player) {
         if (player->order[i].sample >= prefix) prefix = player->order[i].sample + 1;
         if (prefix - i > VIDEO_PLAYER_AHEAD) return 0;
     }
-    uint8_t *packet = realloc(player->packet, player->packetRoom);
-    if (!packet) return 0;
-    player->packet = packet;
+    if (packetRoom > player->packetRoom) {
+        uint8_t *packet = realloc(player->packet, packetRoom);
+        if (!packet) return 0;
+        player->packet = packet;
+        player->packetRoom = packetRoom;
+    }
     if (!player->opened) {
         FacetVideoReply reply;
         if (!videoPlayerRequest(player, FacetVideoOpen, movie->configuration, movie->configurationBytes, 0, &reply) || reply.status != FacetVideoOK) return 0;
