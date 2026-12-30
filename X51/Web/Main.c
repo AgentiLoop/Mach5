@@ -1902,20 +1902,20 @@ static char *fetchNow(const char *address, size_t *length, int isOpen) {
     return text;
 }
 
-static void giveCookies(Buffer *text) { readCookies(); addCookies(&jar, history[visit].address, ReachScript, universalTime(), text); }
-static void takeScriptCookie(const char *line) {
+static void giveCookiesAt(const char *address, Buffer *text) { readCookies(); addCookies(&jar, address, ReachScript, universalTime(), text); }
+static void takeScriptCookieAt(const char *address, const char *line) {
     Buffer whole = { 0 };
-    if (strpbrk(line, "\t\n\r") || strncmp(history[visit].address, "http", 4) != 0) return;
+    if (strpbrk(line, "\t\n\r") || strncmp(address, "http", 4) != 0) return;
     for (const char *part = strchr(line, ';'); part; part = strchr(part + 1, ';')) { const char *name = part + 1; while (*name == ' ') name++; if (strcspn(name, "; =") == 8 && tolower((unsigned char)*name) == 'h' && tolower((unsigned char)name[4]) == 'o') return; }     // HttpOnly: only a server says so
-    const char *const parts[] = { history[visit].address, "\t", line, "\n" };
+    const char *const parts[] = { address, "\t", line, "\n" };
     for (int index = 0; index < 4; index++) addToBuffer(&whole, parts[index], strlen(parts[index]));
     takeCookies(whole.bytes);
     freeBuffer(&whole);
 }
 
 // What a site keeps here is a file of its own, called after it.
-static int findStore(char *path, size_t capacity) {
-    const char *home = getenv("HOME"), *address = history[visit].address;
+static int findStore(const char *address, char *path, size_t capacity) {
+    const char *home = getenv("HOME");
     int length = originLength(address);
     uint32_t hash = 2166136261u;
     char name[96];
@@ -1928,27 +1928,14 @@ static int findStore(char *path, size_t capacity) {
     snprintf(path + strlen(path), capacity - strlen(path), "/%s-%08x", name, (unsigned)hash);
     return 1;
 }
-static void readStore(Buffer *text) {
-    char path[X51_LONGEST_PATH], bytes[4096];
-    int file = findStore(path, sizeof path) ? open(path, O_RDONLY | O_CLOEXEC) : -1, count;
-    addToBuffer(text, "", 0);
-    if (file < 0) return;
-    while ((count = (int)read(file, bytes, sizeof bytes)) > 0 && text->length < STORE_LIMIT) addToBuffer(text, bytes, (size_t)count);
-    close(file);
-}
-static Buffer stored;           // that is still to be written
+static Buffer stored;           // that is still to be written, for the address at the time of the call
+static char storedAddress[ADDRESS_LIMIT];
 static uint32_t storeTime;
-static void keepStore(const char *text, size_t length) {
-    if (length > STORE_LIMIT) return;
-    stored.length = 0;
-    addToBuffer(&stored, text, length);
-    if (!storeTime) storeTime = (x51Milliseconds() + 500) | 1;
-}
 static void writeStore(void) {
     char path[X51_LONGEST_PATH], fresh[X51_LONGEST_PATH + 16];
     if (!storeTime) return;
     storeTime = 0;
-    if (!findStore(path, sizeof path)) return;
+    if (!findStore(storedAddress, path, sizeof path)) { freeBuffer(&stored); return; }
     snprintf(fresh, sizeof fresh, "%s.%d", path, (int)getpid());
     int file = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (file < 0) return;
@@ -1956,6 +1943,23 @@ static void writeStore(void) {
     close(file);
     if (!isWritten || rename(fresh, path) < 0) unlink(fresh);
     freeBuffer(&stored);
+}
+static void readStoreAt(const char *address, Buffer *text) {
+    char path[X51_LONGEST_PATH], bytes[4096];
+    writeStore();
+    int file = findStore(address, path, sizeof path) ? open(path, O_RDONLY | O_CLOEXEC) : -1, count;
+    addToBuffer(text, "", 0);
+    if (file < 0) return;
+    while ((count = (int)read(file, bytes, sizeof bytes)) > 0 && text->length < STORE_LIMIT) addToBuffer(text, bytes, (size_t)count);
+    close(file);
+}
+static void keepStoreAt(const char *address, const char *text, size_t length) {
+    if (length > STORE_LIMIT || strlen(address) >= sizeof storedAddress) return;
+    if (storeTime && strcmp(address, storedAddress) != 0) writeStore();
+    strcpy(storedAddress, address);
+    stored.length = 0;
+    addToBuffer(&stored, text, length);
+    if (!storeTime) storeTime = (x51Milliseconds() + 500) | 1;
 }
 
 static void sayAloud(const char *text) { if (browser < 0) printf("%s\n", text); else say(X51WebQuestion, 0, text); }
@@ -2157,7 +2161,7 @@ static void beginScripts(void) {
     struct X51SystemInformation system;
     ScriptHost host = {
         .machine = machineForScripts(), .memory = 48u << 20, .patience = 60000, .milliseconds = x51Milliseconds, .isUnwanted = isUnwanted, .layOut = pageNow, .view = giveView, .scroll = scrollTo, .leadTo = lead, .move = move,
-        .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .pullFetching = pullRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
+        .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .pullFetching = pullRequest, .fetchNow = fetchNow, .cookiesAt = giveCookiesAt, .takeCookieAt = takeScriptCookieAt, .readStoreAt = readStoreAt, .writeStoreAt = keepStoreAt, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
     if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
