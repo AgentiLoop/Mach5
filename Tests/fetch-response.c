@@ -139,9 +139,32 @@ static void exercise(int supportsStreaming) {
         evaluate(scripts, "clone = response.clone(); result = 0; response.body.cancel('a').then(() => result++); clone.body.cancel('b').then(() => result++);");
         assert(stops == stopped + 1); evaluate(scripts, "check(result === 2);");
 
+        evaluate(scripts, "aborter = new AbortController(); begin({signal: aborter.signal});"); answer(scripts, ScriptFetchHeaders, 200, NULL);
+        int requested = pulls; stopped = stops;
+        evaluate(scripts, "reader = response.body.getReader(); reader.closed.catch(e => failure = e); reader.releaseLock();"
+            "check(!response.bodyUsed && !response.body.locked); reader = response.body.getReader();"
+            "reader.closed.catch(e => result = e); aborter.abort('paused');");
+        assert(pulls == requested && stops == stopped + 1);
+        evaluate(scripts, "check(failure instanceof TypeError && result === 'paused'); reader.read().catch(e => failure = e);");
+        evaluate(scripts, "check(failure === 'paused'); reader.releaseLock();");
+
+        evaluate(scripts, "begin();"); answer(scripts, ScriptFetchHeaders, 200, NULL);
+        evaluate(scripts, "clone = response.clone(); other = null; response.text().catch(e => failure = e); clone.text().catch(e => other = e);");
+        answer(scripts, ScriptFetchError, -1, NULL);
+        evaluate(scripts, "check(failure instanceof TypeError && other === failure && !response.body.locked && !clone.body.locked);");
+
+        evaluate(scripts, "aborter = new AbortController(); begin({signal: aborter.signal});"); answer(scripts, ScriptFetchHeaders, 200, NULL);
+        evaluate(scripts, "response.text().then(v => result = v, e => failure = e);");
+        answer(scripts, ScriptFetchPart, 200, "finished"); answer(scripts, ScriptFetchEnd, 200, NULL);
+        stopped = stops;
+        evaluate(scripts, "aborter.abort('late'); check(result === 'finished' && failure === null);");
+        assert(stops == stopped);
+
         evaluate(scripts, "begin();"); answer(scripts, ScriptFetchWhole, 200, "fallback");
         evaluate(scripts, "response.text().then(v => result = v);"); evaluate(scripts, "check(result === 'fallback');");
     }
+    evaluate(scripts, "check(response.bodyUsed && !response.body.locked); result = null; reader = response.body.getReader(); reader.read().then(v => result = v);");
+    evaluate(scripts, "check(result && result.done && result.value === undefined, 'consumed fallback must stay exhausted'); reader.releaseLock();");
     int before = requestCount;
     evaluate(scripts, "begin({signal: AbortSignal.abort('already')});"); assert(requestCount == before);
     evaluate(scripts, "check(failure === 'already'); var xhr = new XMLHttpRequest(); xhr.open('GET', '/movie'); xhr.send();");
