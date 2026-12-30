@@ -548,6 +548,7 @@ final class VideoDecoderTests: XCTestCase {
         for name in ["h264", "hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
         XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 5, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
+        XCTAssertEqual(output.components(separatedBy: "guest publication: retained context, ownership, GPU pixels, release, cancellation OK").count, 3, output)
         XCTAssertEqual(output.components(separatedBy: "guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK").count, 3, output)
     }
     #endif
