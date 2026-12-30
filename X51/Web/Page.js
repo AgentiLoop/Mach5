@@ -535,14 +535,20 @@ const filmEvent = (node, film, kind) => { const generation = film.generation; se
 const rejectFilm = (film, name) => { for (const one of film.pending.splice(0)) one.no(new DOMException("Playback could not continue", name)); };
 const stopFilm = (node, film) => {
     film.generation++; clearTimeout(film.timer); film.timer = 0;
+    film.resumeInput?.(); film.resumeInput = null;
+    const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
+    if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); }
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.input = null; film.inputOffset = 0;
     rejectFilm(film, "AbortError");
 };
 const failFilm = (node, film, code) => {
     clearTimeout(film.timer); film.timer = 0;
+    film.resumeInput?.(); film.resumeInput = null;
+    const reader = film.reader; film.reader = null; film.reading = false;
     film.abort?.abort(); film.abort = null;
+    if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); }
     if (film.opened) native.video(node, 5);
     film.opened = film.loading = film.playing = false; film.paused = true; film.input = null; film.inputOffset = 0;
     film.error = { code, message: "The video could not be played" }; film.network = 3;
@@ -566,22 +572,41 @@ const updateFilm = (node, film, state) => {
     return true;
 };
 // Select the incremental parser only for a top-level fragment, never a name inside a box.
-// The native parser remains responsible for validating initialization and samples.
-const fragmentedFilm = bytes => {
+// null means that a bounded prefix needs more bytes before it can be classified.
+const fragmentedFilm = (bytes, complete = true) => {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     for (let at = 0; at + 8 <= bytes.length;) {
         let size = view.getUint32(at), header = 8;
-        if (size === 1) { if (at + 16 > bytes.length) return false; size = view.getUint32(at + 8) * 4294967296 + view.getUint32(at + 12); header = 16; }
-        if (size < header || size > bytes.length - at) return false;
+        if (size === 1) { if (at + 16 > bytes.length) return complete ? false : null; size = view.getUint32(at + 8) * 4294967296 + view.getUint32(at + 12); header = 16; }
+        if (!Number.isSafeInteger(size) || size < header) return false;
         const kind = view.getUint32(at + 4);
-        if (kind === 0x6d6f6f66) return true;
         if (kind === 0x6d646174) return false;
+        if (size > bytes.length - at) return complete ? false : null;
+        if (kind === 0x6d6f6f66) return true;
         at += size;
     }
-    return false;
+    return complete ? false : null;
+};
+const readFilm = (node, film) => {
+    if (!film.reader || film.reading || film.input || film.inputPaused) return;
+    const reader = film.reader, generation = film.generation;
+    film.reading = true;
+    reader.read().then(part => {
+        if (film.generation !== generation || film.reader !== reader) return;
+        film.reading = false;
+        if (part.done) {
+            film.reader = null; reader.releaseLock(); film.abort = null;
+            film.loading = false; film.network = 1;
+            updateFilm(node, film, native.video(node, 8));
+        } else {
+            film.input = part.value; film.inputOffset = 0;
+            if (!film.inputPaused && (!film.paused || film.ready < 2)) pollFilm(node, film);
+        }
+    }).catch(() => { if (film.generation === generation && film.reader === reader) failFilm(node, film, 2); });
 };
 const pollFilm = (node, film) => {
     clearTimeout(film.timer); film.timer = 0;
+    if (film.inputPaused) return;
     if (!film.opened || !updateFilm(node, film, native.video(node, 2))) return;
     if (film.input) {
         const part = film.input.subarray(film.inputOffset, film.inputOffset + 65536), state = native.video(node, 7, part);
@@ -589,15 +614,24 @@ const pollFilm = (node, film) => {
         film.inputOffset += state[8];
         if (film.inputOffset === film.input.length) {
             film.input = null; film.inputOffset = 0;
-            if (!updateFilm(node, film, native.video(node, 8))) return;
+            if (!film.reader && !updateFilm(node, film, native.video(node, 8))) return;
         }
     }
+    if (!film.ended && (!film.paused || film.ready < 2)) readFilm(node, film);
     if (!film.ended && (!film.paused || film.ready < 2)) film.timer = setTimeout(() => pollFilm(node, film), 16);
+};
+const openFilm = (node, film, bytes, streaming) => {
+    const state = native.video(node, streaming ? 6 : 1, streaming ? undefined : bytes);
+    if (!state) { failFilm(node, film, 4); return; }
+    film.opened = true; film.input = streaming ? bytes : null; film.inputOffset = 0;
+    if (!updateFilm(node, film, state)) return;
+    if (!film.paused && !updateFilm(node, film, native.video(node, 3))) return;
+    pollFilm(node, film);
 };
 const loadFilm = (node, film) => {
     const wasLoaded = film.network !== 0;
     stopFilm(node, film);
-    Object.assign(film, { source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0 });
+    Object.assign(film, { source: "", position: 0, duration: NaN, width: 0, height: 0, ready: 0, paused: true, ended: false, error: null, network: 0, inputPaused: false });
     if (wasLoaded) filmEvent(node, film, "emptied");
     const reference = node.getAttribute("src") ?? node.querySelector("source[src]")?.getAttribute("src");
     if (!reference) return;
@@ -606,19 +640,36 @@ const loadFilm = (node, film) => {
     const generation = film.generation;
     if (!native.video(node, 0)) { film.loading = false; setTimeout(() => { if (film.generation === generation) failFilm(node, film, 4); }, 0); return; }
     film.abort = new AbortController();
-    fetch(film.source, { signal: film.abort.signal }).then(response => {
-        if (!response.ok) throw new Error("Video request failed");
-        return response.bytes();
-    }).then(bytes => {
+    fetch(film.source, { signal: film.abort.signal }).then(async response => {
         if (film.generation !== generation) return;
-        film.loading = false; film.abort = null; film.network = 1;
-        const streaming = fragmentedFilm(bytes), state = native.video(node, streaming ? 6 : 1, streaming ? undefined : bytes);
-        if (!state) { failFilm(node, film, 4); return; }
-        film.opened = true; film.input = streaming ? bytes : null; film.inputOffset = 0;
-        if (!updateFilm(node, film, state)) return;
-        if (!film.paused && !updateFilm(node, film, native.video(node, 3))) return;
-        pollFilm(node, film);
-    }).catch(() => { if (film.generation === generation) failFilm(node, film, 2); });
+        if (!response.ok || !response.body) { failFilm(node, film, 2); return; }
+        const reader = response.body.getReader(); film.reader = reader;
+        reader.closed.catch(() => { if (film.generation === generation && film.reader === reader) failFilm(node, film, 2); });
+        let bytes = new Uint8Array(0), probe = true, parts = [], length = 0;
+        for (;;) {
+            while (film.inputPaused && film.generation === generation && film.reader === reader) await new Promise(yes => { film.resumeInput = yes; });
+            if (film.generation !== generation || film.reader !== reader) return;
+            const part = await reader.read();
+            while (film.inputPaused && film.generation === generation && film.reader === reader) await new Promise(yes => { film.resumeInput = yes; });
+            if (film.generation !== generation || film.reader !== reader) return;
+            if (part.done) {
+                film.reader = null; reader.releaseLock(); film.abort = null;
+                film.loading = false; film.network = 1;
+                if (!probe) { bytes = new Uint8Array(length); let at = 0; for (const one of parts) { bytes.set(one, at); at += one.length; } }
+                openFilm(node, film, bytes, fragmentedFilm(bytes)); return;
+            }
+            if (probe && bytes.length + part.value.length <= 262144) {
+                const joined = new Uint8Array(bytes.length + part.value.length); joined.set(bytes); joined.set(part.value, bytes.length); bytes = joined;
+                const fragmented = fragmentedFilm(bytes, false);
+                if (fragmented) { openFilm(node, film, bytes, true); return; }
+                if (fragmented === null) continue;
+                parts = [bytes]; length = bytes.length; probe = false;
+            } else {
+                if (probe) { parts = [bytes]; length = bytes.length; probe = false; }
+                parts.push(part.value); length += part.value.length;
+            }
+        }
+    }).catch(() => { if (film.generation === generation && !film.error) failFilm(node, film, 2); });
 };
 const videoMedia = {};
 copy(videoMedia, media);
@@ -629,6 +680,7 @@ copy(videoMedia, {
         const film = filmOf(this);
         if (!film.source || film.ended) loadFilm(this, film);
         if (film.error || !film.source) return Promise.reject(new DOMException("There is no playable video", "NotSupportedError"));
+        film.inputPaused = false; film.resumeInput?.(); film.resumeInput = null;
         const promise = new Promise((yes, no) => film.pending.push({ yes, no }));
         if (film.paused) { film.paused = false; filmEvent(this, film, "play"); }
         if (film.opened) { if (updateFilm(this, film, native.video(this, 3))) pollFilm(this, film); }
@@ -636,6 +688,7 @@ copy(videoMedia, {
     },
     pause() {
         const film = filmOf(this);
+        film.inputPaused = true;
         if (film.paused) return;
         film.paused = true; film.playing = false; rejectFilm(film, "AbortError");
         if (film.opened) updateFilm(this, film, native.video(this, 4));
