@@ -842,6 +842,7 @@ typedef struct {
     const char *method, *address, *headers, *body;      // headers: lines ended by \r\n; body: NULL if there is none
     size_t bodyLength;
     int isOpen, isSimple, sendsCookies; // isOpen: its answer is not for the script to see; isSimple: another site's server need not be asked first; sendsCookies: to another site too
+    int isStreaming;                    // headers first, then one body portion for each pullFetching call
 } ScriptRequest;
 
 // Video jobs belong to one document and are addressed by its node. Every call is nonblocking:
@@ -897,6 +898,7 @@ typedef struct {
     const uint8_t *keptKey;                             // KEPT_KEY_BYTES that only this user has, for compiled scripts (Compiled.c); NULL: none are kept
     ScriptFile *files;                                  // that were asked for while the page was coming, in the document's memory
     int (*video)(Document *document, Node *node, enum ScriptVideoOperation operation, const uint8_t *bytes, size_t length, ScriptVideoState *state); // 0: failed/unsupported
+    void (*pullFetching)(int number);                    // grant one bounded response portion; NULL: whole-response delivery only
     int isSlow;                                         // this computer cannot draw in space in any useful time, so pages are told there is no WebGL
 } ScriptHost;
 
@@ -915,6 +917,10 @@ int tellWindow(Scripts *scripts, const char *kind);
 ScriptFile *scriptFiles(Scripts *scripts);
 void tellPicture(Scripts *scripts, const Image *image);  // it is here now, or never will be
 void answerScripts(Scripts *scripts, int number, int status, const char *address, const char *headers, const char *body, size_t length);     // status below 0: it did not come
+// Streaming answers use the same callback, with an additional phase. Headers and parts retain
+// the request; End and Error release it. A part is at most 16384 bytes, supplied only on demand.
+enum ScriptFetchPhase { ScriptFetchWhole, ScriptFetchHeaders, ScriptFetchPart, ScriptFetchEnd, ScriptFetchError };
+void streamAnswerScripts(Scripts *scripts, int number, enum ScriptFetchPhase phase, int status, const char *address, const char *headers, const char *body, size_t length);
 int areScriptsDone(const Scripts *scripts);             // those the page came with
 int areOwnScriptsDone(const Scripts *scripts);          // those written in the page, but not the ones it does not wait for
 void moveScripts(Scripts *scripts, const char *address, const char *kind);     // to another place on the page or in its history: hashchange or popstate
