@@ -637,7 +637,7 @@ static JSValue videoFor(JSContext *context, JSValueConst this, int count, JSValu
     JSValue list[] = { JS_NewNumber(context, state.position), JS_NewNumber(context, state.duration),
         JS_NewUint32(context, state.width), JS_NewUint32(context, state.height), JS_NewInt32(context, state.ready),
         JS_NewBool(context, state.paused), JS_NewBool(context, state.ended), JS_NewInt32(context, state.error),
-        JS_NewNumber(context, (double)state.consumed) };
+        JS_NewNumber(context, (double)state.consumed), JS_NewNumber(context, (double)state.inputPending) };
     return JS_NewArrayFrom(context, sizeof list / sizeof *list, list);
 }
 
