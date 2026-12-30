@@ -56,6 +56,17 @@ int main(void) {
     scripts = startScripts(document, history[visit].address, &frameHost);
     assert(scripts);
     runScripts(scripts);
+    styleDocument(document, width, height);
+    layOutDocument(document, width, height, &page);
+    Node *player = nodeWithIdentity(document, "player");
+    assert(player && player->image && player->image->state == ImageHere);
+    assert(player->image->bitmap.width == 300 && player->image->bitmap.height == 150);
+    int pictured = 0;
+    for (int index = 0; index < page.count; index++) if (page.items[index].node == player && page.items[index].kind == ItemImage) {
+        assert(page.items[index].width == 300 && page.items[index].height == 150);
+        pictured++;
+    }
+    assert(pictured == 1);
     FILE *transport = tmpfile();
     assert(transport);
     together = 1;
