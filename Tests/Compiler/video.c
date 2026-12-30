@@ -346,7 +346,89 @@ static void checkLongStreamingPlayback(const uint8_t *bytes, size_t length, void
     free(fragment);
     puts("guest long stream: 96 fragments, 288 exact pictures, stable buffers, bounded queues, starvation, cleanup OK");
 }
+static void checkWorkerPrefetch(const uint8_t *bytes, size_t length, void **pictures) {
+    for (unsigned pass = 0; pass < 4; pass++) {
+        VideoPlayer player = { 0 };
+        Mp4Stream ahead = { 0 };
+        size_t offset = 0, consumed;
+        CHECK(openStreamingVideoPlayer(&player, descriptor, share, memory, ROOM, 1, 20, 709));
+        CHECK(appendVideoPlayer(&player, bytes, length, &offset) == 1 && offset < length);
+        CHECK(pauseVideoPlayer(&player, 0, 10));
+        double now = 10;
+        unsigned picture = 0, fragments = 0;
+        while (player.movie) {
+            Mp4Video *current = player.movie;
+            uint8_t *activeBytes = player.stream.bytes;
+            uint32_t submitted = player.submitted, presented = player.presented;
+            double duration = player.duration;
+            if (offset < length) {
+                size_t chunk = pass == 1 ? 1 : length - offset;
+                uint8_t *copy = malloc(chunk);
+                CHECK(copy);
+                memcpy(copy, bytes + offset, chunk);
+                if (pass == 2) memset(copy, 0, chunk);
+                int result = prefetchVideoWorkerInput(&player, &ahead, copy, chunk, &consumed);
+                memset(copy, 0, chunk); free(copy);
+                CHECK(player.movie == current && player.stream.bytes == activeBytes &&
+                      player.submitted == submitted && player.presented == presented && player.duration == duration);
+                CHECK(player.stream.capacity <= MP4_STREAM_LIMIT && ahead.capacity <= MP4_STREAM_LIMIT);
+                if (pass == 2) { CHECK(result == -1 && ahead.failed); break; }
+                CHECK(result == (pass == 1 ? 0 : 1) && consumed && consumed <= chunk);
+                offset += consumed;
+                CHECK(advanceVideoWorkerInput(&player, &ahead) == 0 && player.movie == current);
+                if (ahead.fragment) {
+                    CHECK(prefetchVideoWorkerInput(&player, &ahead, bytes + offset, length - offset, &consumed) == 1 && !consumed);
+                    CHECK(ahead.fragment->continuation.sequence > current->continuation.sequence);
+                }
+                if (pass == 3) break; // cancellation with both owned fragments alive
+            }
+            uint32_t count = current->count;
+            for (uint32_t frame = 0; frame < count; frame++) {
+                double due = (double)player.order[frame].time / current->timescale;
+                now += fmax(0, due - player.position) + 0.000001;
+                int changed = 0;
+                for (unsigned turn = 0; turn < 10000 && !changed; turn++) {
+                    changed = stepVideoPlayer(&player, now);
+                    CHECK(changed >= 0 && player.pending <= VIDEO_PLAYER_AHEAD);
+                    if (!changed) usleep(100);
+                }
+                CHECK(changed == 1 && player.presented == frame + 1 && picture < 9);
+                shownTexture = player.texture; readPicture(pictures[picture++]);
+            }
+            now += player.duration - player.position + 0.000001;
+            CHECK(stepVideoPlayer(&player, now) == 0 && !player.movie);
+            fragments++;
+            Mp4Video *prefetched = ahead.fragment;
+            uint8_t *prefetchedBytes = ahead.bytes;
+            size_t partial = ahead.length;
+            int advanced = advanceVideoWorkerInput(&player, &ahead);
+            CHECK(advanced == (prefetched ? 1 : 0));
+            if (prefetched || partial) {
+                CHECK(player.stream.bytes == prefetchedBytes && ahead.bytes == activeBytes);
+                CHECK(!ahead.fragment && !ahead.length);
+            }
+            if (prefetched) CHECK(player.movie == prefetched);
+            else if (partial) {
+                CHECK(!player.movie && player.stream.length == partial);
+                CHECK(appendVideoPlayer(&player, bytes + offset, length - offset, &consumed) == 1 && consumed);
+                offset += consumed;
+            }
+            CHECK(clockVideoPlayer(&player, now));
+        }
+        if (pass < 2) {
+            CHECK(picture == 9 && fragments >= 2 && offset == length);
+            CHECK(finishVideoPlayerInput(&player) == 1);
+            CHECK(stepVideoPlayer(&player, now) == 0 && player.ended);
+        }
+        closeMp4Stream(&ahead);
+        CHECK(closeVideoPlayer(&player));
+        request(FacetVideoTake, NULL, 0, FacetVideoMissing);
+        for (uint32_t texture = 20; texture <= 28; texture++) CHECK(!hasVideoTexture(texture));
+    }
+    puts("guest prefetch: full/partial swaps, bounded input, backpressure, exact pixels, malformed input, cancellation OK");
+}
 static void checkStreamingPlayback(const uint8_t *bytes, size_t length, void **pictures) {
+    checkWorkerPrefetch(bytes, length, pictures);
     checkLongStreamingPlayback(bytes, length, pictures);
     checkStreamingWorker(bytes, length, pictures);
     for (unsigned pass = 0; pass < 3; pass++) {
