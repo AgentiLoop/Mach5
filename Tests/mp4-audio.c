@@ -96,8 +96,43 @@ static void localFile(const char *path, int packets) {
         audio->sampleRate, audio->channels, (double)audio->duration / audio->timescale);
     closeMp4Audio(audio); free(bytes);
 }
+static void testConfiguration(void) {
+    for (unsigned length = 0; length <= 17; length++) {
+        memset(fixture, 0, sizeof fixture); used = 0;
+        word(0);
+        fixture[used++] = 3; fixture[used++] = (uint8_t)(23 + length);
+        fixture[used++] = 0; fixture[used++] = 1; fixture[used++] = 0;
+        fixture[used++] = 4; fixture[used++] = (uint8_t)(15 + length);
+        fixture[used++] = 0x40; fixture[used++] = 0x15; zero(11);
+        fixture[used++] = 5; fixture[used++] = (uint8_t)length;
+        size_t configuration = used; zero(length);
+        if (length) fixture[configuration] = 0x12;
+        if (length > 1) fixture[configuration + 1] = 0x10;
+        fixture[used++] = 6; fixture[used++] = 1; fixture[used++] = 2;
+        Mp4Audio audio = { 0 };
+        int valid = length >= 2 && length <= 16;
+        assert(mp4AudioConfiguration(&audio, (Mp4Box){ fixture, used }) == valid);
+        if (!valid) continue;
+        assert(audio.sampleRate == 44100 && audio.channels == 2);
+        assert(audio.configurationBytes == 2 && audio.configuration[0] == 0x12 && audio.configuration[1] == 0x10);
+        for (unsigned i = 2; i < length; i++) {
+            fixture[configuration + i] = 1;
+            assert(!mp4AudioConfiguration(&audio, (Mp4Box){ fixture, used }));
+            fixture[configuration + i] = 0;
+        }
+        if (length == 5) {
+            fixture[configuration + 2] = 0x56; fixture[configuration + 3] = 0xe5;
+            assert(mp4AudioConfiguration(&audio, (Mp4Box){ fixture, used }));
+            assert(audio.configurationBytes == 5);
+            fixture[configuration + 4] = 0x80;
+            assert(!mp4AudioConfiguration(&audio, (Mp4Box){ fixture, used }));
+        }
+    }
+    puts("AAC configuration: bounded zero padding, absent-SBR extension and invalid extensions passed");
+}
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--packets") == 0) { localFile(argv[2], 1); return 0; }
+    testConfiguration();
     testFixture();
     for (int i = 1; i < argc; i++) localFile(argv[i], 0);
     return 0;
