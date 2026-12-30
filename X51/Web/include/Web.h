@@ -919,6 +919,9 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
 // Independent runtime, explicitly supplied document-specific host (files must be NULL).
 // End children before freeing their Documents; ending the parent also ends all descendants.
 Scripts *startChildScripts(Scripts *parent, Document *document, const char *address, const ScriptHost *host);
+// Binds an independent child runtime to a connected iframe in the parent's document.
+// The host loads and owns the child Document; end its Scripts before removing the frame.
+Scripts *startFrameScripts(Scripts *parent, Node *frame, Document *document, const char *address, const ScriptHost *host);
 void endScripts(Scripts *scripts);
 int runScripts(Scripts *scripts);                       // a part of what there is to do; milliseconds until there is more, or -1
 int tellScripts(Scripts *scripts, Node *node, const char *kind, const ScriptEvent *event);      // node NULL: the document; 1: nothing else is to come of it
