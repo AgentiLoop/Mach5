@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include "X51.h"
 #include "VideoPlayer.h"
+#include "AudioPlayer.h"
 
 #define VIDEO_WORKER_INPUT (64u << 10)
 
@@ -25,7 +26,7 @@ typedef struct {
     int streaming, inputEnded;
     int stopped, wantsPause, leased, descriptor, presentation;
     uint32_t share, previous, destination, ownedTexture;
-    double clock;
+    double clock, gain;
     uint8_t *memory;
     VideoWorkerState state;
 } VideoWorker;
@@ -112,6 +113,7 @@ static inline int advanceVideoWorkerInput(VideoPlayer *player, Mp4Stream *ahead)
 static void *runVideoWorker(void *argument) {
     VideoWorker *worker = argument;
     VideoPlayer player = { 0 };
+    AudioPlayer audio = { .sound = -1 };
     Mp4Stream ahead = { 0 };
     worker->descriptor = open("/dev/facet", O_RDWR | O_CLOEXEC);
     if (worker->descriptor >= 0) worker->memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &worker->share);
@@ -119,6 +121,8 @@ static void *runVideoWorker(void *argument) {
         openStreamingVideoPlayer(&player, worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK, 1, 1, 709) :
         openVideoPlayer(&player, worker->bytes, worker->length,
             worker->descriptor, worker->share, worker->memory, FACET_LONGEST_WORK, 1, 1, 709));
+    if (opened && !worker->streaming)
+        opened = openAudioPlayer(&audio, worker->bytes, worker->length, worker->descriptor, worker->share, worker->memory);
     pthread_mutex_lock(&worker->mutex);
     if (!opened) worker->state.error = 4;
     else if (player.movie) {
@@ -164,7 +168,8 @@ static void *runVideoWorker(void *argument) {
             }
             continue;
         }
-        if (!opened || worker->state.error || worker->leased || worker->wantsPause || player.ended ||
+        if (!opened || worker->state.error || worker->wantsPause || player.ended ||
+            (worker->leased && !audio.movie) ||
             (worker->streaming && !player.movie && !player.inputEnded)) {
             pthread_cond_wait(&worker->changed, &worker->mutex);
             continue;
@@ -180,11 +185,15 @@ static void *runVideoWorker(void *argument) {
             // At most one mailbox chunk per presentation step; input cannot starve playback.
         }
         clockVideoWorker(worker);
-        double now = worker->clock;
+        double now = worker->clock, gain = worker->gain;
+        int leased = worker->leased;
         uint32_t destination = worker->destination, adopted = 0;
         pthread_mutex_unlock(&worker->mutex);
         if (player.paused) pauseVideoPlayer(&player, 0, now);
-        int changed = stepVideoPlayer(&player, now);
+        // A slow browser may retain a frame while scrolling. Keep audio moving without
+        // replacing that leased texture or blocking on the browser's rendering work.
+        int changed = leased ? (clockVideoPlayer(&player, now) ? 0 : -1) : stepVideoPlayer(&player, now);
+        if (changed >= 0 && player.started && !stepAudioPlayer(&audio, player.position, gain)) changed = -1;
         if (changed > 0) {
             FacetWork wait = { worker->share, 1, 0, 0, 0, 0, 0 };
             if (write(worker->descriptor, &wait, sizeof wait) != sizeof wait || wait.failed) changed = -1;
@@ -206,7 +215,7 @@ static void *runVideoWorker(void *argument) {
             }
         }
         pthread_mutex_lock(&worker->mutex);
-        worker->ownedTexture = adopted;
+        if (!leased) worker->ownedTexture = adopted;
         worker->state.position = player.position;
         worker->state.paused = worker->wantsPause || player.ended || changed < 0;
         worker->state.ended = player.ended;
@@ -216,11 +225,11 @@ static void *runVideoWorker(void *argument) {
             worker->state.ready = 3;
             worker->leased = 1;
         }
-        if (!worker->stopped && !worker->leased && !worker->wantsPause && !player.ended && !worker->state.error &&
+        if (!worker->stopped && (!worker->leased || audio.movie) && !worker->wantsPause && !player.ended && !worker->state.error &&
             !(worker->streaming && !player.movie && !player.inputEnded &&
               (worker->length || worker->inputEnded || ahead.length || ahead.fragment))) {
             clockVideoWorker(worker);
-            unsigned delay = videoWorkerDelay(&player, worker->clock);
+            unsigned delay = worker->leased ? 4 : videoWorkerDelay(&player, worker->clock);
             pthread_mutex_unlock(&worker->mutex);
             if (delay) x51Sleep(delay);
             pthread_mutex_lock(&worker->mutex);
@@ -229,6 +238,7 @@ static void *runVideoWorker(void *argument) {
     pthread_mutex_unlock(&worker->mutex);
     if (worker->ownedTexture) forgetVideoWorkerTexture(worker, worker->ownedTexture);
     closeMp4Stream(&ahead);
+    closeAudioPlayer(&audio);
     closeVideoPlayer(&player);
     disposeVideoWorker(worker);
     return NULL;
@@ -244,6 +254,7 @@ static inline VideoWorker *createVideoWorker(const void *bytes, size_t length, i
     if (!worker) return NULL;
     worker->descriptor = worker->presentation = -1;
     worker->destination = destination;
+    worker->gain = 1;
     worker->wantsPause = worker->state.paused = 1;
     worker->streaming = streaming;
     worker->length = length;
@@ -331,6 +342,11 @@ static inline VideoWorkerState takeVideoWorkerFrame(VideoWorker *worker, uint32_
     } else state.texture = 0;
     pthread_mutex_unlock(&worker->mutex);
     return state;
+}
+static inline void volumeVideoWorker(VideoWorker *worker, double gain) {
+    pthread_mutex_lock(&worker->mutex);
+    worker->gain = isfinite(gain) && gain >= 0 && gain <= 1 ? gain : 0;
+    pthread_mutex_unlock(&worker->mutex);
 }
 static inline void pauseVideoWorker(VideoWorker *worker, int paused) {
     pthread_mutex_lock(&worker->mutex);
