@@ -294,6 +294,13 @@ final class WebEngineTests: DesktopTestCase {
         XCTAssertEqual(LaidOut("<table><tr><td>one<td>two<tr><td>three<td>four</table>").lines, ["one two", "three four"])
     }
 
+    /// The words of GitHub's buttons are in such a column: the button is as wide as they are.
+    func testAButtonIsAsWideAsItsColumnOfAtLeastNothing() throws {
+        try check("", """
+            <div style="display:flex"><div id=a style="display:flex;padding:0 10px"><span id=c style="flex:1 0 auto;display:grid;grid-template-columns:min-content minmax(0,auto) min-content"><i style="display:block;width:16px;height:16px"></i><div id=w class=b></div></span></div><div id=n class=b></div></div>
+            """, ["a": [0, 0, 86, 30], "c": [10, 0, 66, 30], "w": [26, 0, 50, 30], "n": [86, 0, 50, 30]])
+    }
+
     /// GitHub makes its tables blocks that scroll: the rows in them are still those of a table.
     func testRowsInABlockAreATable() throws {
         try check("table{display:block;width:max-content;max-width:100%;overflow:auto;border-spacing:0;border-collapse:collapse}td,th{padding:0}", """

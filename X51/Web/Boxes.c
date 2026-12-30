@@ -920,7 +920,8 @@ void layOutGrid(Container *container, Node *node) {
         for (int index = 0; index < columnCount; index++) {
             const Track *track = index < trackCount ? &tracks[index] : NULL;
             double size = isMost && track && track->fraction > 0 ? share * track->fraction : isMost ? cells.columns[index].most : cells.columns[index].least;
-            if (track && !track->least.isAuto && track->least.percent == 0 && (track->least.pixels > size || track->fraction <= 0)) size = track->least.pixels;
+            int isOpen = isMost && track && track->fraction <= 0 && track->most.isAuto;     // minmax(0, auto): as wide as what is in it, if there is room
+            if (track && !track->least.isAuto && track->least.percent == 0 && (track->least.pixels > size || (track->fraction <= 0 && !isOpen))) size = track->least.pixels;
             sum += size;
         }
         container->needed = sum;
