@@ -111,6 +111,78 @@ static void testAddressRouting(const ScriptHost *host) {
     endScripts(parent);
     freeDocument(childDocument); freeDocument(parentDocument);
 }
+static void testCrossWindowMessages(const ScriptHost *host) {
+    const char *html = "<html><body></body></html>";
+    Document *documents[4];
+    for (int index = 0; index < 4; index++) documents[index] = readDocument(html, strlen(html), "utf-8");
+    Scripts *parent = startScripts(documents[0], "https://parent.test/page", host);
+    Scripts *child = startChildScripts(parent, documents[1], "https://child.test/frame", host);
+    Scripts *sibling = startChildScripts(parent, documents[2], "https://sibling.test/frame", host);
+    Scripts *nested = startChildScripts(child, documents[3], "https://nested.test/frame", host);
+    assert(parent && child && sibling && nested);
+    Scripts *windows[] = { parent, child, sibling, nested };
+    for (int index = 0; index < 4; index++) {
+        settle(windows[index]);
+        evaluate(windows[index], "function check(ok, label) { if (!ok) throw Error(label); } var inbox = []; addEventListener('message', e => inbox.push(e));");
+    }
+    evaluate(parent, "check(parent === window && top === window && frames === window && length === 2, 'root identities');");
+    evaluate(child,
+        "check(parent !== window && parent === top && parent.parent === parent && parent.top === top, 'child identities');"
+        "check(parent.window === parent && parent.self === parent && parent.frames === parent && !parent.closed, 'proxy aliases');"
+        "check(length === 1 && parent.length === 2, 'child counts');"
+        "for (const name of ['document', 'location', 'localStorage']) { let error; try { parent[name]; } catch (e) { error = e; } check(error?.name === 'SecurityError', 'cross-origin read ' + name); }"
+        "let error; try { parent.secret = 1; } catch (e) { error = e; } check(error?.name === 'SecurityError', 'cross-origin write');"
+        "var payload = {nested: {value: 7}}; payload.self = payload;"
+        "parent.postMessage(payload, 'https://PARENT.test:443/path'); payload.nested.value = 9;"
+        "parent.postMessage('wrong host', 'https://wrong.test'); parent.postMessage('default');"
+        "parent.postMessage('wrong scheme', 'http://parent.test'); parent.postMessage('wrong port', 'https://parent.test:444');"
+        "check(inbox.length === 0, 'must not echo');");
+    assert(parent->messages && parent->messageBytes);
+    evaluate(parent, "check(inbox.length === 0, 'remote delivery is asynchronous');");
+    settle(child); settle(sibling);
+    evaluate(parent, "check(inbox.length === 0, 'sender cannot run receiver tasks');");
+    settle(parent);
+    assert(!parent->messages && !parent->lastMessage && !parent->messageBytes);
+    evaluate(parent,
+        "check(inbox.length === 1, 'filter remote target origins'); var childWindow = inbox[0].source;"
+        "check(inbox[0].origin === 'https://child.test' && childWindow !== window && childWindow.parent === window, 'remote source identity');"
+        "check(inbox[0].data.nested.value === 7 && inbox[0].data.self === inbox[0].data, 'remote snapshot and cycle');"
+        "childWindow.postMessage('reply', {targetOrigin: inbox[0].origin}); inbox.length = 0;");
+    settle(child);
+    evaluate(child,
+        "check(inbox.length === 1 && inbox[0].data === 'reply' && inbox[0].source === parent && inbox[0].origin === 'https://parent.test', 'reply round trip'); inbox.length = 0;"
+        "var bytes = new ArrayBuffer(3); new Uint8Array(bytes)[0] = 42; parent.postMessage(bytes, {targetOrigin: '*', transfer: [bytes]});"
+        "check(bytes.byteLength === 0, 'remote transfer detaches'); parent.postMessage('second', '*');"
+        "let failure; try { parent.postMessage(() => {}, '*'); } catch (e) { failure = e; } check(failure?.name === 'DataCloneError', 'remote clone error');");
+    settle(parent);
+    evaluate(parent,
+        "check(inbox.length === 2 && new Uint8Array(inbox[0].data)[0] === 42 && inbox[1].data === 'second', 'remote transfer and FIFO');"
+        "check(inbox.every(e => e.source === childWindow), 'stable source proxy'); inbox.length = 0;");
+    evaluate(nested, "check(parent !== top && parent.parent === top && top.parent === top, 'nested ancestry'); top.postMessage('nested', '*');");
+    settle(parent);
+    evaluate(parent, "check(inbox.length === 1 && inbox[0].source.parent === childWindow && inbox[0].source.top === window, 'nested source'); inbox.length = 0;");
+    evaluate(sibling, "check(inbox.length === 0, 'no sibling delivery');");
+    evaluate(child, "parent.postMessage('before navigation', '*'); parent.postMessage('old target', 'https://parent.test');");
+    moveScripts(parent, "https://changed.test/page", "");
+    moveScripts(child, "https://changed-child.test/frame", "");
+    settle(parent);
+    evaluate(parent,
+        "check(inbox.length === 1 && inbox[0].data === 'before navigation' && inbox[0].origin === 'https://child.test', 'delivery origin check and captured sender'); inbox.length = 0;"
+        "childWindow.postMessage('pending teardown', '*');");
+    assert(child->messages && child->messageBytes);
+    uint32_t oldIdentity = child->windowID;
+    endScripts(child);
+    evaluate(parent, "check(childWindow.closed && length === 1, 'closed child and count'); childWindow.postMessage('discarded', '*');");
+    child = startChildScripts(parent, documents[1], "https://child.test/replacement", host);
+    assert(child && child->windowID != oldIdentity && !child->messages);
+    settle(child);
+    evaluate(parent, "check(childWindow.closed, 'old identity must not reach replacement');");
+    evaluate(child, "parent.postMessage('new child', '*');");
+    settle(parent);
+    evaluate(parent, "check(inbox.length === 1 && inbox[0].source !== childWindow && !inbox[0].source.closed, 'replacement has distinct identity');");
+    endScripts(parent);
+    for (int index = 0; index < 4; index++) freeDocument(documents[index]);
+}
 int main(void) {
     const char *html = "<html><body></body></html>";
     Document *document = readDocument(html, strlen(html), "utf-8");
@@ -167,8 +239,9 @@ int main(void) {
         "check(messages.length === 1 && messages[0].data === 'before navigation', 'recheck target at delivery');"
         "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
     testAddressRouting(&host);
+    testCrossWindowMessages(&host);
     testChildScripts(scripts, &host);
     freeDocument(document);
-    puts("window messages and child runtimes: origin filtering, cloning, transfer, document/global/host isolation, task routing, duplicate ownership, and teardown passed");
+    puts("window messages and child runtimes: cross-window round trips, identities, ancestry, origin filtering, cloning, transfer, document/global/host isolation, task routing, replacement, and teardown passed");
     return 0;
 }
