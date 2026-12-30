@@ -6,8 +6,9 @@ import Metal
 import VideoToolbox
 import XCTest
 @testable import Mach5Core
+import Mach5Network
 
-final class VideoDecoderTests: XCTestCase {
+final class VideoDecoderTests: DesktopTestCase {
     private func readVideo(_ context: FacetContext, name: UInt32 = 1) throws -> [UInt8] {
         let commandBytes = MemoryLayout<FacetTexelsCommand>.size
         let memory = UnsafeMutableRawBufferPointer.allocate(byteCount: commandBytes + 64 * 64 * 4, alignment: 16)
@@ -506,6 +507,139 @@ final class VideoDecoderTests: XCTestCase {
     }
 
     #if arch(arm64)
+    /// Samples the guest framebuffer after the real browser and window server; not physical scanout.
+    func testFullResolutionVideoThroughDesktop() throws {
+        guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests/testFullResolutionVideoThroughDesktop") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desktop-video-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Root")
+        try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("Root"), to: root)
+        for name in ["System/Programs/webpage", "Apps/StrataSphere"] {
+            let target = root.appendingPathComponent(name)
+            try FileManager.default.removeItem(at: target)
+            let built = name.hasPrefix("System/") ? String(name.dropFirst(7)) : name
+            try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(built), to: target)
+        }
+        try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("BootROM.bin"), to: folder.appendingPathComponent("BootROM.bin"))
+        for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
+            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate, frameIDs: true)
+            let movie = folder.appendingPathComponent("\(height).mp4")
+            let writer = try AVAssetWriter(outputURL: movie, fileType: .mp4)
+            let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0])))
+            writer.add(track); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+            for sample in input {
+                let deadline = Date().addingTimeInterval(10)
+                while !track.isReadyForMoreMediaData && writer.status == .writing && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertTrue(track.isReadyForMoreMediaData)
+                XCTAssertTrue(track.append(sample), String(describing: writer.error))
+            }
+            track.markAsFinished()
+            let finished = expectation(description: "desktop silent MP4")
+            writer.finishWriting { finished.fulfill() }
+            XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
+            XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
+            let body = try Data(contentsOf: movie)
+            let html = """
+            <html><head><title>ready</title><style>html,body{margin:0;overflow:hidden}video{display:block;width:\(width)px;height:\(height)px}</style></head><body><video id="film" src="film.mp4"></video><script>
+            const film = document.getElementById('film');
+            film.addEventListener('error', () => { document.title = 'failed'; });
+            film.addEventListener('ended', () => { document.title = film.videoWidth === \(width) && film.videoHeight === \(height) ? 'ended' : 'failed'; });
+            film.addEventListener('click', () => { film.play().catch(() => { document.title = 'failed'; }); });
+            </script></body></html>
+            """
+            let server = try WebServer { path, _, send in
+                let content = path == "/film.mp4" ? body : Data(html.utf8)
+                send(WebServer.head("200 OK", "Content-Type: \(path == "/film.mp4" ? "video/mp4" : "text/html; charset=utf-8")", "Content-Length: \(content.count)", "Connection: close") + content)
+            }
+            let image = folder.appendingPathComponent("X51.img")
+            try SystemVolume.create(at: image, from: root, name: "Video test", megabytes: nil)
+            do {
+                let volume = try VolumeImage(mounting: FileVolumeMedium(url: image))
+                let home = try volume.node(at: "Home")
+                let desktop = try volume.entries(of: home)[".desktop"] ?? volume.create(".desktop", in: home, kind: VolumeImage.kindDirectory, permissions: 0o755, owner: SystemVolume.desktopUser)
+                let settings = try volume.entries(of: desktop)["System"] ?? volume.create("System", in: desktop, kind: VolumeImage.kindFile, permissions: 0o644, owner: SystemVolume.desktopUser)
+                try volume.setAttribute("displaySize", of: settings, to: Array("\(width) \(height + 256)".utf8))
+                try volume.commit()
+            }
+            let computer = try startedComputer(build: folder) {
+                $0.causeway.cable = Gateway()
+                $0.display.addSize(width: width, height: height + 256)
+            }
+            defer { computer.discardProcessor() }
+            XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height + 256, 1])
+            _ = try output(of: "network wait", computer)
+            try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
+            var opened: ListedWindow?
+            for _ in 0..<200 where opened == nil {
+                try computer.run(Mach5Computer.coreFrequency / 100)
+                Thread.sleep(forTimeInterval: 0.005)
+                opened = try windows(computer).first { $0.title == "ready" }
+            }
+            let small = try XCTUnwrap(opened, computer.console.transcriptText)
+            try click((small.x + 42, small.y + 16), computer)
+            let shown = try window("ready", computer), top = shown.y + 44
+            XCTAssertEqual(shown.width, width)
+            XCTAssertGreaterThanOrEqual(shown.height - 44, height)
+            guard shown.width == width, shown.height - 44 >= height else { return }
+            computer.display.pointerIsSeparate = true
+            let pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: width * (height + 256) * 4)
+            defer { pixels.deallocate() }
+            let copied = PrismDisplay.CopiedPicture()
+            var frames: [(id: Int, wall: Double, guest: Double)] = []
+            var invalid = 0, repeats = 0, copySeconds = 0.0
+            let start = ProcessInfo.processInfo.systemUptime
+            let steps = 6 * 240
+            computer.input.movePointer(x: shown.x + width / 2, y: top + height / 2)
+            computer.input.button(0, down: true)
+            for tick in 0..<steps {
+                if tick == 1 { computer.input.button(0, down: false) }
+                try computer.run(Mach5Computer.coreFrequency / 240)
+                let guest = Double(tick + 1) / 240
+                let wait = start + guest - ProcessInfo.processInfo.systemUptime
+                if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+                let copyStart = ProcessInfo.processInfo.systemUptime
+                computer.display.copyPicture(into: pixels, since: copied)
+                let now = ProcessInfo.processInfo.systemUptime
+                copySeconds += now - copyStart
+                func pixel(_ x: Int, _ y: Int, _ channel: Int = 1) -> Int { Int(pixels[((top + y) * width + shown.x + x) * 4 + channel]) }
+                var encoded = 0, valid = true
+                for bit in 0..<16 {
+                    let shade = pixel(40 + bit * 16, height / 4 + 16)
+                    if shade < 10 || (shade > 60 && shade < 170) || shade > 230 { valid = false }
+                    if shade > 128 { encoded |= 1 << bit }
+                }
+                let id = (encoded & 255) - 1
+                valid = valid && ((encoded >> 8) ^ (encoded & 255)) == 255 && id >= 0 && id < Int(rate) * 3
+                if !valid { invalid += 1; continue }
+                if id == frames.last?.id { repeats += 1; continue }
+                XCTAssertGreaterThan(id, frames.last?.id ?? -1, "frame order at \(height)")
+                let shade = id % 2 == 0 ? 19 : 205
+                for (x, y) in [(width / 2, height / 2), (4, 4), (width - 5, 4), (4, height - 5), (width - 5, height - 5)] {
+                    for channel in 1...3 { XCTAssertEqual(pixel(x, y, channel), shade, accuracy: 5, "frame \(id) at \(x),\(y)") }
+                }
+                frames.append((id, now - start, guest))
+            }
+            let wall = ProcessInfo.processInfo.systemUptime - start
+            let titles = try windows(computer).map(\.title)
+            XCTAssertTrue(titles.contains("ended"), "\(titles): \(computer.console.transcriptText.suffix(2000))")
+            XCTAssertFalse(titles.contains("failed"))
+            XCTAssertFalse(computer.console.transcriptText.contains("panic"))
+            // A continuity regression gate, not a claim that every source frame was presented.
+            XCTAssertGreaterThanOrEqual(frames.count, Int(rate))
+            let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
+            XCTAssertLessThanOrEqual(first.id, 2)
+            XCTAssertEqual(last.id, Int(rate) * 3 - 1)
+            XCTAssertEqual(wall, 6, accuracy: 0.5, "the paced guest must keep up")
+            XCTAssertEqual(last.wall - first.wall, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
+            let gaps = zip(frames, frames.dropFirst()).map { $1.wall - $0.wall }
+            print("DESKTOP_VIDEO \(width)x\(height) target=\(rate) unique=\(frames.count) unobserved=\(Int(rate) * 3 - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
+            print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
+            computer.discardProcessor()
+            if let disk { try FileManager.default.removeItem(at: disk); self.disk = nil }
+        }
+    }
+
     func testFullResolutionBrowserVideoPictures() throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let build = project.appendingPathComponent("X51/Build/Arm64")
