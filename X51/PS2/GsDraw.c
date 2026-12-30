@@ -9,6 +9,7 @@
 #define MOST_DEPTHS 12
 #define MOST_TEXTURES 768
 #define MOST_STATES 512
+#define PATCHES 64                      // pages that the texture for them has room for, one below the other
 #define MOST_TIMES 4                    // pixels for one of the PlayStation's, each way
 
 typedef struct { float x, y, z, s, t, q, fog; uint8_t color[4]; } Corner;
@@ -26,6 +27,10 @@ typedef struct { F3Texture name; uint32_t width, height; int isAim; } Seen;     
 struct GsDraw {
     Gs *gs;
     Facet3D *space;
+    F3Program patching;                             // pages from the memory into a picture. They all go through one texture: to forget one makes the GPU finish first
+    F3State patchState;
+    F3Texture patches;
+    uint32_t nextPatch, *patchTexels;
     F3Program programs[4], showing;                 // 1: with a texture, 2: some pixels are left out
     F3State showings[2], loading;
     F3Buffer whole;
@@ -81,6 +86,7 @@ static const char pixelText[] = "#if HAS_TEXTURE\nuniform sampler2D picture;\n#e
     "    o = vec4(min(out_, vec3(1.0)), alphas.x > 0.5 ? min(alpha, 1.0) : r.a / 255.0); }\n";
 static const char wholeText[] = "#version 300 es\nlayout(location = 0) in vec2 place; layout(std140) uniform Part { vec4 aim; vec4 from; vec4 how; }; out vec2 at;\n"
     "void main() { at = from.xy + place * from.zw; gl_Position = vec4(aim.xy + place * aim.zw, 0.0, 1.0); }\n";
+static const char patchText[] = "#version 300 es\nlayout(location = 0) in vec4 place; out vec2 at; void main() { at = place.zw; gl_Position = vec4(place.xy, 0.0, 1.0); }\n";
 // how: whether alpha is a given one, and which
 static const char showText[] = "#version 300 es\nprecision highp float; uniform sampler2D picture; layout(std140) uniform Part { vec4 aim; vec4 from; vec4 how; }; in vec2 at; out vec4 o;\n"
     "void main() { vec4 t = texture(picture, at); o = how.x > 1.5 ? t : vec4(t.rgb, how.x > 0.5 ? how.y : min(t.a * 255.0 / 128.0, 1.0)); }\n";
@@ -168,36 +174,51 @@ static void forgetAim(GsDraw *drawer, int number) {
     f3ForgetTexture(drawer->space, drawer->aims[number].color);
     drawer->aims[number].isThere = 0;
 }
+// The pages that were collected, `count` of them, into the picture. Those blocks stay that are newer in it.
+static void putPatches(GsDraw *drawer, int number, const uint32_t (*places)[2], uint32_t count) {
+    const Aim *aim = &drawer->aims[number];
+    const GsArea all = areaOf(aim);
+    uint32_t across = aim->width * 64, down = pageDown(aim->format), first, corners = 0;
+    if (!count) return;
+    f3PutTexels(drawer->space, drawer->patches, 0, 0, (int)drawer->nextPatch * 64, (int)count * 64, drawer->patchTexels);
+    f3Target(drawer->space, &(F3Target){ .color = aim->color });
+    float (*to)[4] = f3Stream(drawer->space, count * GS_BLOCKS * 6, sizeof *to, &first);
+    for (uint32_t index = 0; to && index < count; index++) {
+        uint32_t x = places[index][0], y = places[index][1], page = pageOf(aim, x, y), wide = 64, high = down;
+        int isMixed = drawer->wholes[page] == Mixed;
+        if (isMixed) gsBlockSize(aim->format, &wide, &high);
+        for (uint32_t top = 0; top < down; top += high) for (uint32_t left = 0; left < 64; left += wide) {
+            if (isMixed && drawer->owners[page][gsBlock(&all, x + left, y + top) % GS_BLOCKS] == number) continue;
+            static const uint8_t order[6] = { 0, 1, 2, 2, 1, 3 };
+            for (int corner = 0; corner < 6; corner++) {
+                uint32_t column = left + (order[corner] & 1 ? wide : 0), row = top + (order[corner] & 2 ? high : 0);
+                float *one = to[corners++];
+                one[0] = (float)(x + column) * 2 / (float)across - 1; one[1] = (float)(y + row) * 2 / (float)aim->height - 1;
+                one[2] = (float)column / 64; one[3] = (float)((drawer->nextPatch + index) * 64 + row) / (PATCHES * 64);
+            }
+        }
+    }
+    if (corners) f3Draw(drawer->space, &(F3Draw){ .state = drawer->patchState, .streams = { F3StreamBuffer }, .first = first, .count = corners, .textures = { drawer->patches }, .blocks = { (const float[12]){ [8] = 2 } } });
+    drawer->nextPatch += count;
+    drawer->report.loaded += count;
+}
 // The pages that this area is in are as in the memory, where that is newer.
 static void load(GsDraw *drawer, int number, uint32_t start, uint32_t above, uint32_t right, uint32_t bottom) {
     Aim *aim = &drawer->aims[number];
-    uint32_t down = pageDown(aim->format), across = aim->width * 64;
-    int isAimed = 0;
+    uint32_t down = pageDown(aim->format), across = aim->width * 64, count = 0, places[PATCHES][2];
     for (uint32_t y = above / down * down; y < bottom && y < aim->height; y += down) for (uint32_t x = start / 64 * 64; x < right && x < across; x += 64) {
         uint32_t page = pageOf(aim, x, y);
         if (drawer->wholes[page] == number) continue;
-        if (bringPage(drawer, page, number)) isAimed = 0;
+        bringPage(drawer, page, number);
         if (aim->seen[page] == drawer->gs->versions[page]) continue;
         aim->seen[page] = drawer->gs->versions[page];
-        uint32_t rows = aim->height - y < down ? aim->height - y : down, wide = 64, high = rows;
-        int isMixed = drawer->wholes[page] == Mixed;
-        static uint32_t texels[64 * 64];
-        gsPixels(drawer->gs, &(GsArea){ aim->at, aim->width, aim->format, (int)x, (int)y, 64, (int)rows }, texels);
-        for (uint32_t index = 0; index < rows * 64; index++) texels[index] = gsColor(aim->format, texels[index], 0x8000000080ull);
-        F3Texture from = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = 64, .height = (int)rows, .format = F3Bytes });
-        f3PutTexels(drawer->space, from, 0, 0, 0, (int)rows, texels);
-        if (!isAimed) { f3Target(drawer->space, &(F3Target){ .color = aim->color }); isAimed = 1; }
-        GsArea all = areaOf(aim);
-        if (isMixed) gsBlockSize(aim->format, &wide, &high);
-        for (uint32_t top = 0; top < rows; top += high) for (uint32_t left = 0; left < 64; left += wide) { // without those that are newer in the picture
-            if (isMixed && drawer->owners[page][gsBlock(&all, x + left, y + top) % GS_BLOCKS] == number) continue;
-            const float part[12] = { (float)(x + left) * 2 / (float)across - 1, (float)(y + top) * 2 / (float)aim->height - 1, (float)wide * 2 / (float)across, (float)high * 2 / (float)aim->height,
-                (float)left / 64, (float)top / (float)rows, (float)wide / 64, (float)high / (float)rows, 2, 0, 0, 0 };
-            f3Draw(drawer->space, &(F3Draw){ .state = drawer->loading, .streams = { drawer->whole }, .count = 6, .textures = { from }, .blocks = { part } });
-        }
-        f3ForgetTexture(drawer->space, from);
-        drawer->report.loaded++;
+        if (drawer->nextPatch + count == PATCHES) { putPatches(drawer, number, places, count); drawer->nextPatch = count = 0; }
+        uint32_t *texels = drawer->patchTexels + count * 64 * 64;
+        gsPixels(drawer->gs, &(GsArea){ aim->at, aim->width, aim->format, (int)x, (int)y, 64, (int)down }, texels);
+        for (uint32_t index = 0; index < down * 64; index++) texels[index] = gsColor(aim->format, texels[index], 0x8000000080ull);
+        places[count][0] = x; places[count++][1] = y;
     }
+    putPatches(drawer, number, places, count);
 }
 static int findAim(const GsDraw *drawer, uint32_t at, uint32_t width, uint32_t format) {
     for (int number = 0; number < MOST_AIMS; number++) { const Aim *aim = &drawer->aims[number]; if (aim->isThere && aim->at == at && aim->width == width && isLike(aim->format, format)) return number; }
@@ -555,8 +576,8 @@ static void show(Gs *gs, void *context) {
 
 GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size_t room) {
     GsDraw *drawer = calloc(1, sizeof *drawer);
-    if (drawer) { drawer->corners = malloc(MOST_CORNERS * sizeof *drawer->corners); drawer->texels = malloc(1024 * 1024 * 4); }
-    if (!drawer || !drawer->corners || !drawer->texels) { snprintf(problem, room, "There is not enough memory."); gsDrawClose(drawer); return NULL; }
+    if (drawer) { drawer->corners = malloc(MOST_CORNERS * sizeof *drawer->corners); drawer->texels = malloc(1024 * 1024 * 4); drawer->patchTexels = calloc(PATCHES, 64 * 64 * 4); }
+    if (!drawer || !drawer->corners || !drawer->texels || !drawer->patchTexels) { snprintf(problem, room, "There is not enough memory."); gsDrawClose(drawer); return NULL; }
     drawer->gs = gs; drawer->times = 1;
     drawer->width = drawer->wantedWidth = width; drawer->height = drawer->wantedHeight = height; drawer->scale = drawer->wantedScale = scale;
     memset(drawer->owners, -1, sizeof drawer->owners); memset(drawer->wholes, -1, sizeof drawer->wholes);
@@ -564,10 +585,15 @@ GsDraw *gsDrawOpen(Gs *gs, int width, int height, int scale, char *problem, size
     if (!drawer->space) { snprintf(problem, room, "This computer has no GPU that X51 knows."); gsDrawClose(drawer); return NULL; }
     for (int kind = 0; kind < 4; kind++) if (!(drawer->programs[kind] = makeProgram(drawer, kind, problem, room))) { gsDrawClose(drawer); return NULL; }
     drawer->showing = f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = wholeText, .pixels = showText, .blocks = { "Part" }, .textures = { "picture" } }, problem, room);
-    if (!drawer->showing) { gsDrawClose(drawer); return NULL; }
+    if (drawer->showing) drawer->patching = f3MakeProgram(drawer->space, &(F3ProgramDescription){ .corners = patchText, .pixels = showText, .blocks = { "Part" }, .textures = { "picture" } }, problem, room);
+    if (!drawer->patching) { gsDrawClose(drawer); return NULL; }
+    drawer->patches = f3MakeTexture(drawer->space, &(F3TextureDescription){ .width = 64, .height = PATCHES * 64, .format = F3Bytes });
     drawer->whole = f3MakeBuffer(drawer->space, (const float[]){ 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1 }, 48);
     F3StateDescription plain = { .program = drawer->showing, .attributes = { { 0, 0, 2, 0, 0, F3Float, 0 } }, .attributeCount = 1, .streams = { { 8, 0 } }, .looks = { { .across = F3Clamp, .down = F3Clamp } } };
     drawer->loading = f3MakeState(drawer->space, &plain);
+    F3StateDescription patch = plain;
+    patch.program = drawer->patching; patch.attributes[0].size = 4; patch.streams[0].stride = 16;
+    drawer->patchState = f3MakeState(drawer->space, &patch);
     plain.looks[0].isSmooth = 1;
     drawer->showings[0] = f3MakeState(drawer->space, &plain);
     plain.blends = 1; plain.color.source = F3SourceAlpha; plain.color.aim = F3OtherSourceAlpha; plain.alpha.source = F3Zero; plain.alpha.aim = F3One;
@@ -580,7 +606,7 @@ void gsDrawClose(GsDraw *drawer) {
     if (drawer->gs) gsFinish(drawer->gs);
     if (drawer->gs && drawer->gs->drawer.context == drawer) drawer->gs->drawer = (GsDrawer){ 0 };
     if (drawer->space) f3Close(drawer->space);
-    free(drawer->corners); free(drawer->texels); free(drawer);
+    free(drawer->corners); free(drawer->texels); free(drawer->patchTexels); free(drawer);
 }
 void gsDrawResize(GsDraw *drawer, int width, int height, int scale) { drawer->wantedWidth = width; drawer->wantedHeight = height; drawer->wantedScale = scale; }
 void gsDrawOptions(GsDraw *drawer, int isOriginal) { drawer->isOriginal = isOriginal; }

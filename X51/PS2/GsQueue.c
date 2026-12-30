@@ -8,7 +8,7 @@
 
 #define ROOM (8u << 20)
 #define MOST_UNSAID (128u << 10)        // bytes that may lie there before the thread is woken up for them, which takes long
-#define MOST_FIELDS 2                   // that may wait to be drawn
+#define MOST_FIELDS 3                   // that may wait to be drawn
 typedef void Perform(Gs *gs, const GsRecord *record, const uint8_t *data);
 struct GsQueue {
     Gs *gs;
