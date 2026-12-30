@@ -534,9 +534,20 @@ final class VideoDecoderTests: DesktopTestCase {
 
     private func fullResolutionVideoThroughDesktop(slowMediaTimer: Bool, phased: Bool = false, seconds: Int = 3) throws {
         guard Self.buildFolder.lastPathComponent == "Arm64" else { throw XCTSkip("run with Tests/arm64.sh VideoDecoderTests") }
+        let testStart = ProcessInfo.processInfo.systemUptime
+        var phaseStart = testStart
+        func phase(_ name: String) {
+            let now = ProcessInfo.processInfo.systemUptime
+            print("DESKTOP_PHASE \(name) seconds=\(now - phaseStart) elapsed_s=\(now - testStart)")
+            phaseStart = now
+        }
+        defer { phase("total-exit") }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desktop-video-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            phase("temporary-cleanup")
+        }
         let root = folder.appendingPathComponent("Root")
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("Root"), to: root)
         for name in ["System/Programs/webpage", "Apps/StrataSphere"] {
@@ -546,10 +557,13 @@ final class VideoDecoderTests: DesktopTestCase {
             try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent(built), to: target)
         }
         try FileManager.default.copyItem(at: Self.buildFolder.appendingPathComponent("BootROM.bin"), to: folder.appendingPathComponent("BootROM.bin"))
+        phase("root-copy")
         for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
+            defer { phase("\(height)-scope-exit") }
             let frameCount = Int(rate) * seconds, idBits = seconds > 3 ? 12 : 8
             let idMask = (1 << idBits) - 1
             let input = try samples(count: frameCount, width: width, height: height, rate: rate, frameIDs: true, fragmented: phased, idBits: idBits)
+            phase("\(height)-encode")
             let movie = folder.appendingPathComponent("\(height).mp4")
             let segments = MovieSegments()
             let writer: AVAssetWriter
@@ -574,6 +588,7 @@ final class VideoDecoderTests: DesktopTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
             XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
             let body = try phased ? segments.lock.withLock { segments.bytes } : Data(contentsOf: movie)
+            phase("\(height)-mux")
             var firstFragmentEnd = 0
             if phased {
                 var sawFragment = false, sawMedia = false
@@ -626,6 +641,7 @@ final class VideoDecoderTests: DesktopTestCase {
                 } else { send(head + content) }
             }
             defer { pixelsSeen.signal() }
+            phase("\(height)-server")
             let image = folder.appendingPathComponent("X51.img")
             try SystemVolume.create(at: image, from: root, name: "Video test", megabytes: nil)
             do {
@@ -636,11 +652,16 @@ final class VideoDecoderTests: DesktopTestCase {
                 try volume.setAttribute("displaySize", of: settings, to: Array("\(width) \(height + 256)".utf8))
                 try volume.commit()
             }
+            phase("\(height)-volume")
             let computer = try startedComputer(build: folder) {
                 $0.causeway.cable = Gateway()
                 $0.display.addSize(width: width, height: height + 256)
             }
-            defer { computer.discardProcessor() }
+            defer {
+                computer.discardProcessor()
+                phase("\(height)-processor-cleanup")
+            }
+            phase("\(height)-boot")
             XCTAssertEqual([computer.display.width, computer.display.height, computer.display.scale], [width, height + 256, 1])
             _ = try output(of: "network wait", computer)
             try computer.typeOnKeyboard("/Apps/StrataSphere http://10.0.51.1:\(server.port)/ &\n")
@@ -660,6 +681,7 @@ final class VideoDecoderTests: DesktopTestCase {
             let pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: width * (height + 256) * 4)
             defer { pixels.deallocate() }
             let copied = PrismDisplay.CopiedPicture()
+            phase("\(height)-navigation")
             var frames: [(id: Int, wall: Double, guest: Double)] = []
             var earlyFrames: [Int] = []
             var invalid = 0, repeats = 0, copySeconds = 0.0
@@ -702,6 +724,7 @@ final class VideoDecoderTests: DesktopTestCase {
                 }
             }
             let wall = ProcessInfo.processInfo.systemUptime - start
+            phase("\(height)-playback")
             let titles = try windows(computer).map(\.title)
             XCTAssertTrue(titles.contains("ended"), "\(titles): \(computer.console.transcriptText.suffix(2000))")
             XCTAssertFalse(titles.contains("failed"))
@@ -726,8 +749,10 @@ final class VideoDecoderTests: DesktopTestCase {
             }
             print("DESKTOP_VIDEO \(width)x\(height) slow_timer=\(slowMediaTimer) phased=\(phased) seconds=\(seconds) target=\(rate) unique=\(frames.count) unobserved=\(frameCount - frames.count) repeated_samples=\(repeats) invalid_samples=\(invalid) span_s=\(last.wall - first.wall) gap_max_s=\(gaps.max() ?? 0) wall_s=\(wall) copy_s=\(copySeconds)")
             print("DESKTOP_IDS \(height) " + frames.map { "\($0.id):\($0.wall):\($0.guest)" }.joined(separator: " "))
+            phase("\(height)-assertions")
             computer.discardProcessor()
             if let disk { try FileManager.default.removeItem(at: disk); self.disk = nil }
+            phase("\(height)-discard-disk")
         }
     }
 
@@ -1264,9 +1289,57 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
     }
 
     private final class Encoded {
+        enum Failure: Error { case incomplete, timeline }
         let lock = NSLock()
         var samples: [CMSampleBuffer] = []
         var failure: OSStatus?
+        var dropped: Set<Int> = []
+        var missing: Set<Int> = []
+
+        func record(index: Int, status: OSStatus, flags: VTEncodeInfoFlags, sample: CMSampleBuffer?) {
+            lock.withLock {
+                if flags.contains(.frameDropped) { dropped.insert(index) }
+                if status != noErr { failure = status }
+                else if let sample { samples.append(sample) }
+                else { missing.insert(index) }
+            }
+        }
+
+        func validated(count: Int, rate: Int32) throws -> [CMSampleBuffer] {
+            try lock.withLock {
+                if let failure { throw VideoDecoder.Failure(status: failure) }
+                guard samples.count == count, dropped.isEmpty, missing.isEmpty else { throw Failure.incomplete }
+                let sorted = samples.sorted { CMSampleBufferGetPresentationTimeStamp($0) < CMSampleBufferGetPresentationTimeStamp($1) }
+                for (index, sample) in sorted.enumerated() {
+                    guard CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), CMTime(value: Int64(index), timescale: rate)) == 0,
+                          CMTimeCompare(CMSampleBufferGetDuration(sample), CMTime(value: 1, timescale: rate)) == 0 else { throw Failure.timeline }
+                }
+                return sorted
+            }
+        }
+    }
+
+    func testEncodedFixtureRejectsIncompleteOutput() throws {
+        let input = try samples(count: 3)
+        let output = Encoded()
+        output.record(index: 2, status: noErr, flags: [], sample: input[2])
+        output.record(index: 0, status: noErr, flags: [], sample: input[0])
+        XCTAssertThrowsError(try output.validated(count: 3, rate: 30))
+        output.record(index: 1, status: noErr, flags: [], sample: input[1])
+        let sorted = try output.validated(count: 3, rate: 30)
+        XCTAssertEqual(sorted.map { CMSampleBufferGetPresentationTimeStamp($0).seconds }, [0, 1.0 / 30, 2.0 / 30])
+        XCTAssertThrowsError(try output.validated(count: 3, rate: 60))
+        let failures: [(OSStatus, VTEncodeInfoFlags)] = [(noErr, .frameDropped), (noErr, []), (-1, [])]
+        for (status, flags) in failures {
+            let invalid = Encoded()
+            for (index, sample) in input.enumerated() { invalid.record(index: index, status: noErr, flags: [], sample: sample) }
+            invalid.record(index: 3, status: status, flags: flags, sample: nil)
+            XCTAssertThrowsError(try invalid.validated(count: 3, rate: 30))
+            XCTAssertEqual(invalid.dropped, flags.contains(.frameDropped) ? [3] : [])
+        }
+        let duplicate = Encoded()
+        for index in 0..<3 { duplicate.record(index: index, status: noErr, flags: [], sample: input[0]) }
+        XCTAssertThrowsError(try duplicate.validated(count: 3, rate: 30))
     }
 
     /// Original silent footage, compressed locally; distinct levels identify short guest sequences.
@@ -1275,13 +1348,19 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
                          distinctFrames: Bool = false, fragmented: Bool = false, idBits: Int = 8) throws -> [CMSampleBuffer] {
         if frameIDs { precondition((8...12).contains(idBits) && count < (1 << idBits) && width >= 32 + idBits * 32 && height >= 128) }
         if distinctFrames { precondition(count <= 10) }
+        let start = ProcessInfo.processInfo.systemUptime
         let output = Encoded()
+        var synchronousDrops: [Int] = []
         var made: VTCompressionSession?
         XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
             codecType: codec, encoderSpecification: nil, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made), noErr)
         let session = try XCTUnwrap(made)
-        defer { VTCompressionSessionInvalidate(session) }
+        defer {
+            let before = ProcessInfo.processInfo.systemUptime
+            VTCompressionSessionInvalidate(session)
+            print("FIXTURE_INVALIDATE \(width)x\(height) seconds=\(ProcessInfo.processInfo.systemUptime - before)")
+        }
         XCTAssertEqual(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse), noErr)
         XCTAssertEqual(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue), noErr)
         XCTAssertEqual(VTCompressionSessionPrepareToEncodeFrames(session), noErr)
@@ -1310,23 +1389,24 @@ let longStreamRuns = output.components(separatedBy: "guest long stream: 96 fragm
                 }
             }
             XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
+            var flags: VTEncodeInfoFlags = []
             let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
                 presentationTimeStamp: CMTime(value: Int64(index), timescale: rate), duration: CMTime(value: 1, timescale: rate),
                 frameProperties: fragmented && index % Int(rate / 2) == 0
-                    ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, _, sample in
-                output.lock.withLock {
-                    if status != noErr { output.failure = status }
-                    else if let sample { output.samples.append(sample) }
-                }
+                    ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: &flags) { status, flags, sample in
+                output.record(index: index, status: status, flags: flags, sample: sample)
             }
-            XCTAssertEqual(status, noErr)
+            if flags.contains(.frameDropped) { synchronousDrops.append(index) }
+            guard status == noErr else { throw VideoDecoder.Failure(status: status) }
         }
-        XCTAssertEqual(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid), noErr)
-        return try output.lock.withLock {
-            if let failure = output.failure { throw VideoDecoder.Failure(status: failure) }
-            XCTAssertEqual(output.samples.count, count)
-            return output.samples.sorted { CMSampleBufferGetPresentationTimeStamp($0) < CMSampleBufferGetPresentationTimeStamp($1) }
+        let submitted = ProcessInfo.processInfo.systemUptime
+        let status = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        output.lock.withLock {
+            print("FIXTURE_ENCODE \(width)x\(height) requested=\(count) received=\(output.samples.count) synchronous_drops=\(synchronousDrops) callback_drops=\(output.dropped.sorted()) missing_samples=\(output.missing.sorted()) failure=\(String(describing: output.failure)) submit_s=\(submitted - start) drain_s=\(ProcessInfo.processInfo.systemUptime - submitted)")
         }
+        guard status == noErr else { throw VideoDecoder.Failure(status: status) }
+        guard synchronousDrops.isEmpty else { throw Encoded.Failure.incomplete }
+        return try output.validated(count: count, rate: rate)
     }
 
     private func hardwareFrames(codec: CMVideoCodecType) throws {
