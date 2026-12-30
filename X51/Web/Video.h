@@ -40,4 +40,27 @@ static inline int runVideoRequest(int descriptor, uint32_t share, void *memory, 
     return 1;
 }
 
+// One synchronous ownership transfer, on a worker. Export writes token; Adopt and Discard
+// consume it only on success. The caller serializes use of this share, not the destination's.
+static inline int runVideoTransfer(int descriptor, uint32_t share, void *memory, uint32_t room,
+                                   enum FacetTransferOperation operation, uint32_t name, uint32_t token[4]) {
+    if (descriptor < 0 || !share || !memory || room < 80 || room > FACET_LONGEST_WORK || !token ||
+        operation < FacetTransferExport || operation > FacetTransferDiscard ||
+        (operation == FacetTransferDiscard ? name != 0 : name == 0)) return 0;
+    FacetTransferCommand command = { .command = FacetTransfer, .wordCount = sizeof command / 4,
+        .operation = operation, .name = name, .replyPlace = operation == FacetTransferExport ? 64 : 0 };
+    if (operation != FacetTransferExport) memcpy(command.token, token, sizeof command.token);
+    memcpy(memory, &command, sizeof command);
+    memset((uint8_t *)memory + 64, 0, 16);
+    FacetWork work = { share, 80, sizeof command, 0, 0, 0, 0 };
+    if (write(descriptor, &work, sizeof work) != sizeof work || work.failed) return 0;
+    if (operation == FacetTransferExport) {
+        uint32_t received[4];
+        memcpy(received, (uint8_t *)memory + 64, sizeof received);
+        if (!(received[0] | received[1] | received[2] | received[3])) return 0;
+        memcpy(token, received, sizeof received);
+    } else memset(token, 0, 16);
+    return 1;
+}
+
 #endif
