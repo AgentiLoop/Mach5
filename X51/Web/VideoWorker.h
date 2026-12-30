@@ -144,7 +144,8 @@ static void *runVideoWorker(void *argument) {
             worker->state.ready = 3;
             worker->leased = 1;
         }
-        if (!worker->stopped && !worker->leased && !worker->wantsPause && !player.ended && !worker->state.error) {
+        if (!worker->stopped && !worker->leased && !worker->wantsPause && !player.ended && !worker->state.error &&
+            !(worker->streaming && !player.movie && !player.inputEnded && (worker->length || worker->inputEnded))) {
             pthread_mutex_unlock(&worker->mutex);
             x51Sleep(4);
             pthread_mutex_lock(&worker->mutex);
