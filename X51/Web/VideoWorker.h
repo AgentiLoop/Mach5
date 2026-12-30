@@ -76,9 +76,39 @@ static inline unsigned videoWorkerDelay(const VideoPlayer *player, double now) {
 
 
 
+// The worker may parse one following fragment without touching the current decoder or textures.
+// Both streams retain their allocations across swaps; each remains bounded by MP4_STREAM_LIMIT.
+static inline int prefetchVideoWorkerInput(VideoPlayer *player, Mp4Stream *ahead,
+                                          const void *bytes, size_t length, size_t *consumed) {
+    *consumed = 0;
+    if (!player->movie || ahead->failed) return -1;
+    if (ahead->fragment) return 1;
+    if (!ahead->initialization) {
+        ahead->initialization = malloc(sizeof *ahead->initialization);
+        if (!ahead->initialization) return -1;
+        *ahead->initialization = *player->stream.initialization;
+        ahead->initialization->samples = NULL;
+        ahead->initialization->bytes = NULL;
+    }
+    ahead->initialization->continuation = player->movie->continuation;
+    return appendMp4Stream(ahead, bytes, length, consumed);
+}
+static inline int advanceVideoWorkerInput(VideoPlayer *player, Mp4Stream *ahead) {
+    if (player->movie || (!ahead->length && !ahead->fragment)) return 0;
+    Mp4Stream previous = player->stream;
+    player->stream = *ahead;
+    *ahead = previous;
+    if (!player->stream.fragment) return 0; // partial input continues in the active parser
+    player->movie = player->stream.fragment;
+    if (prepareVideoPlayerMovie(player)) return 1;
+    player->failed = 1;
+    return -1;
+}
+
 static void *runVideoWorker(void *argument) {
     VideoWorker *worker = argument;
     VideoPlayer player = { 0 };
+    Mp4Stream ahead = { 0 };
     worker->descriptor = open("/dev/facet", O_RDWR | O_CLOEXEC);
     if (worker->descriptor >= 0) worker->memory = x51CreateShare(FACET_LONGEST_WORK, X51ShareMain, &worker->share);
     int opened = worker->memory && (worker->streaming ?
@@ -104,6 +134,14 @@ static void *runVideoWorker(void *argument) {
             if (!forgotten) worker->state.error = 3;
             continue;
         }
+        if (opened && !worker->state.error && worker->streaming && !player.movie &&
+            (ahead.length || ahead.fragment)) {
+            pthread_mutex_unlock(&worker->mutex);
+            int result = advanceVideoWorkerInput(&player, &ahead);
+            pthread_mutex_lock(&worker->mutex);
+            if (result < 0) { worker->state.error = 4; worker->state.paused = 1; }
+            else if (player.movie) worker->state.duration = player.duration;
+        }
         if (opened && !worker->state.error && worker->streaming && !player.movie && !player.inputEnded &&
             (worker->length || worker->inputEnded)) {
             size_t offset = worker->offset, length = worker->length, consumed = 0;
@@ -126,6 +164,16 @@ static void *runVideoWorker(void *argument) {
             (worker->streaming && !player.movie && !player.inputEnded)) {
             pthread_cond_wait(&worker->changed, &worker->mutex);
             continue;
+        }
+        if (worker->streaming && player.movie && !ahead.fragment && worker->length) {
+            size_t offset = worker->offset, length = worker->length, consumed = 0;
+            pthread_mutex_unlock(&worker->mutex);
+            int result = prefetchVideoWorkerInput(&player, &ahead, worker->bytes + offset, length - offset, &consumed);
+            pthread_mutex_lock(&worker->mutex);
+            worker->offset += consumed;
+            if (worker->offset == worker->length) worker->offset = worker->length = 0;
+            if (result < 0) { worker->state.error = 4; worker->state.paused = 1; continue; }
+            // At most one mailbox chunk per presentation step; input cannot starve playback.
         }
         clockVideoWorker(worker);
         double now = worker->clock;
@@ -165,7 +213,8 @@ static void *runVideoWorker(void *argument) {
             worker->leased = 1;
         }
         if (!worker->stopped && !worker->leased && !worker->wantsPause && !player.ended && !worker->state.error &&
-            !(worker->streaming && !player.movie && !player.inputEnded && (worker->length || worker->inputEnded))) {
+            !(worker->streaming && !player.movie && !player.inputEnded &&
+              (worker->length || worker->inputEnded || ahead.length || ahead.fragment))) {
             clockVideoWorker(worker);
             unsigned delay = videoWorkerDelay(&player, worker->clock);
             pthread_mutex_unlock(&worker->mutex);
@@ -175,6 +224,7 @@ static void *runVideoWorker(void *argument) {
     }
     pthread_mutex_unlock(&worker->mutex);
     if (worker->ownedTexture) forgetVideoWorkerTexture(worker, worker->ownedTexture);
+    closeMp4Stream(&ahead);
     closeVideoPlayer(&player);
     disposeVideoWorker(worker);
     return NULL;
@@ -217,7 +267,7 @@ static inline VideoWorker *openPresentedVideoWorker(const void *bytes, size_t le
 static inline VideoWorker *openVideoWorker(const void *bytes, size_t length) {
     return openPresentedVideoWorker(bytes, length, -1, 0);
 }
-// One bounded mailbox chunk plus the player's bounded fragment. The owner serializes all
+// One bounded mailbox chunk plus active and prefetched fragments. The owner serializes all
 // calls, including close. Parsing, decoder work and EOF validation stay on the worker thread.
 static inline VideoWorker *openStreamingVideoWorker(int presentation, uint32_t destination) {
     return createVideoWorker(NULL, 0, 1, presentation, destination);
