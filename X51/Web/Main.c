@@ -636,9 +636,13 @@ static void needPictures(void) {
     }
 }
 
-static Load *startPicture(Image *image) {
-    return startLoad(&(Wish){ .address = image->address, .from = history[visit].address, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL });
+static Load *startPictureIn(Document *owner, Scripts *runtime, const char *from, Image *image) {
+    Load *load = startLoad(&(Wish){ .address = image->address, .from = from, .image = image, .request = image->asks ? &(Request){ .method = "GET", .headers = "", .isSimple = 1, .sendsCookies = image->asks == 2 } : NULL });
+    if (load) { load->document = owner; load->owner = runtime; }
+    return load;
 }
+
+static Load *startPicture(Image *image) { return startPictureIn(document, scripts, history[visit].address, image); }
 
 // Fetches what the page in sight wants to show, unless another one is on its way. The page's scripts come first: large
 // pictures would take most of a slow line from them. Milliseconds until pictures wait for them no longer, or -1.
@@ -671,11 +675,13 @@ static int fetchPictures(void) {
 }
 
 static void finishPicture(Load *load) {
+    Document *owner = load->document;
+    Scripts *runtime = load->owner;
     Image *image = load->image;
     size_t length = load->bytes.length;
     Bitmap bitmap;
     image->state = load->answer.status == -X51ErrorConnectionLost && ++image->tries < TRY_LIMIT ? ImageWanted : ImageFailed;
-    if (load->answer.status == 200 && load->answer.isDrawing && length && length == load->answer.size) { if (!openDrawing(document, image, load->bytes.bytes, length)) image->state = ImageFailed; }
+    if (load->answer.status == 200 && load->answer.isDrawing && length && length == load->answer.size) { if (!openDrawing(owner, image, load->bytes.bytes, length)) image->state = ImageFailed; }
     else if (load->answer.status == 200 && length > sizeof bitmap && length == load->answer.size) {
         memcpy(&bitmap, load->bytes.bytes + length - sizeof bitmap, sizeof bitmap);
         bitmap.pixels = (uint32_t *)load->bytes.bytes;      // which are its beginning, and now the picture's
@@ -683,15 +689,17 @@ static void finishPicture(Load *load) {
         image->bitmap = bitmap;
         image->state = ImageHere;
         pictureBytes += length;
-        forgetDrawings(document, 1);
+        forgetDrawings(owner, 1);
     }
     // Where it had its room already it only has to be drawn.
+    int moves = image->state == ImageFailed ? image->isContent : image->movesPage;
     uint32_t pause = lastLayout * 4 > LAYOUT_PAUSE ? lastLayout * 4 : LAYOUT_PAUSE;
-    if ((image->state == ImageFailed ? image->isContent : image->movesPage) && !layoutTime) layoutTime = (x51Milliseconds() + pause) | 1;
+    if (owner == document) {
+        if (moves && !layoutTime) layoutTime = (x51Milliseconds() + pause) | 1;
+    } else if (moves) owner->wantsLayout = 1;
     endLoad(load);
-    if (image->state != ImageWanted) tellPicture(scripts, image);
-    tellProgress();
-    showAgain();
+    if (image->state != ImageWanted) tellPicture(runtime, image);
+    if (owner == document) { tellProgress(); showAgain(); }
 }
 
 // Fetches the sheets a document still needs. 1: they are all here.
