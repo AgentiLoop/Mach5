@@ -769,14 +769,14 @@ copy(videoMedia, {
         if (film.volume === value) return;
         film.volume = value;
         if (film.opened) updateFilm(this, film, native.video(this, 2, undefined, this.muted ? 0 : value));
-        filmEvent(this, film, "volumechange");
+        setTimeout(() => simple(this, "volumechange"), 0);
     },
     get muted() { return filmOf(this).muted; }, set muted(value) {
         const film = filmOf(this);
         if (film.muted === !!value) return;
         film.muted = !!value;
         if (film.opened) updateFilm(this, film, native.video(this, 2, undefined, film.muted ? 0 : film.volume));
-        filmEvent(this, film, "volumechange");
+        setTimeout(() => simple(this, "volumechange"), 0);
     },
     get defaultMuted() { return this.hasAttribute("muted"); }, set defaultMuted(value) { if (value) this.setAttribute("muted", ""); else this.removeAttribute("muted"); },
     get paused() { return filmOf(this).paused; }, get duration() { return filmOf(this).duration; },

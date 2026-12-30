@@ -203,7 +203,8 @@ final class VideoScriptTests: XCTestCase {
         var jobs = Set<UnsafeMutablePointer<Node>>()
         var closes = 0
         var failsOpen = false
-        var state = ScriptVideoState(position: 0, duration: 2, width: 64, height: 48, ready: 1, paused: 1, ended: 0, error: 0, consumed: 0, inputPending: 0)
+        var gains: [Double] = []
+        var state = ScriptVideoState(position: 0, duration: 2, gain: .nan, width: 64, height: 48, ready: 1, paused: 1, ended: 0, error: 0, consumed: 0, inputPending: 0)
         let document: UnsafeMutablePointer<Document>
         var scripts: OpaquePointer!
 
@@ -238,6 +239,7 @@ final class VideoScriptTests: XCTestCase {
                 host.video = { _, node, operation, bytes, length, state in
                     let host = VideoScriptTests.active!, node = node!
                     host.operations.append(operation)
+                    if operation != ScriptVideoClose, let gain = state?.pointee.gain, gain.isFinite { host.gains.append(gain) }
                     if operation == ScriptVideoClose {
                         host.jobs.remove(node); host.closes += 1
                         return 1
@@ -315,6 +317,44 @@ final class VideoScriptTests: XCTestCase {
         Self.active = nil
         super.tearDown()
     }
+    func testVideoGainMutePauseAndReplacement() {
+        let host = Host()
+        host.state.ready = 3
+        host.run(#"""
+            check(v.volume === 1 && !v.muted && !v.defaultMuted);
+            var changes = 0; v.onvolumechange = () => changes++;
+            for (const value of [-1, 2, NaN, Infinity]) {
+                var rejected = false; try { v.volume = value; } catch (e) { rejected = true; }
+                check(rejected && v.volume === 1);
+            }
+            v.volume = 0.5; v.muted = true;
+            v.play().catch(() => {});
+            """#)
+        host.answer(0)
+        host.pump()
+        XCTAssertEqual(host.gains, [0])
+        host.run("check(changes === 2); v.muted = false; v.volume = 0.25; v.pause(); v.muted = true; v.volume = 0.75; v.muted = false")
+        host.pump()
+        XCTAssertEqual(host.gains, [0, 0.5, 0.25, 0, 0, 0.75])
+        host.run("check(changes === 7 && v.paused && !v.defaultMuted); v.volume = 0.75; v.muted = false; v.defaultMuted = true; check(v.defaultMuted && !v.muted); v.play().catch(() => {})")
+        host.pump()
+        host.run("check(changes === 7); v.src = '/next.mp4'; v.play().catch(() => {})")
+        host.answer(1)
+        host.pump()
+        XCTAssertEqual(host.gains.last, 0.75)
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+    func testInitialMutedAttributeSuppliesZeroGain() {
+        let host = Host()
+        host.run("v.setAttribute('muted', ''); check(v.muted && v.defaultMuted); v.play().catch(() => {})")
+        host.answer(0)
+        host.pump()
+        XCTAssertEqual(host.gains, [0])
+        host.finish()
+    }
+
     func testNativeVideoSnapshotsKeepPendingInputSeparateFromConsumptionAndReadiness() {
         let host = Host(), bytes = fragmentedInput(24)
         host.appendLimit = 0
