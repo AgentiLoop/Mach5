@@ -1,4 +1,5 @@
-// Bounded, self-contained, unfragmented MP4 video input. No audio, MSE, seeking, encryption,
+// Bounded, self-contained MP4 video input, including single-track movie fragments with
+// moof-relative addressing and explicit decode times. No audio, MSE, seeking, encryption,
 // external data, changing sample descriptions or non-identity edits. One avc1/hvc1 video track.
 // The file's bytes are borrowed and must stay unchanged until closeMp4Video. Samples stay in
 // decode order; their presentation times may differ. Configuration and packets use MediaVideo.h.
@@ -98,21 +99,123 @@ static inline int mp4Configuration(Mp4Video *video, Mp4Box box, int hevc) {
     return 1;
 }
 static inline void closeMp4Video(Mp4Video *video) { if (video) { free(video->samples); free(video); } }
+// Each fragment is independent of file offsets outside this buffer. Only one traf is accepted;
+// base-data-offset and implicit decode times are deliberately unsupported. Two passes bound
+// allocation before materializing samples, including runs using only default values.
+static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, uint32_t trackID,
+                               const Mp4Box *data, uint32_t dataCount) {
+    Mp4Box defaults;
+    if (mp4Child(extends, MP4_TYPE('t','r','e','x'), &defaults) != 1 || defaults.length != 24 ||
+        mp4Word(defaults.bytes) || mp4Word(defaults.bytes + 4) != trackID || mp4Word(defaults.bytes + 8) != 1) return 0;
+    uint32_t total = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        Mp4Box file = { video->bytes, length }, fragment;
+        uint32_t kind, made = 0, previousSequence = 0, fragments = 0;
+        uint64_t previousEnd = 0;
+        int state;
+        while (file.length) {
+            size_t base = (size_t)(file.bytes - video->bytes);
+            if (mp4Next(&file, &fragment, &kind) != 1) return 0;
+            if (kind != MP4_TYPE('m','o','o','f')) continue;
+            Mp4Box header, track, decode, child;
+            if (mp4Child(fragment, MP4_TYPE('m','f','h','d'), &header) != 1 || header.length != 8 || mp4Word(header.bytes)) return 0;
+            uint32_t sequence = mp4Word(header.bytes + 4);
+            if (fragments++ && sequence <= previousSequence) return 0;
+            previousSequence = sequence;
+            if (mp4Child(fragment, MP4_TYPE('t','r','a','f'), &track) != 1 ||
+                mp4Child(track, MP4_TYPE('t','f','h','d'), &header) != 1 || header.length < 8 ||
+                mp4Word(header.bytes + 4) != trackID ||
+                mp4Child(track, MP4_TYPE('t','f','d','t'), &decode) != 1 || decode.length < 8) return 0;
+            uint32_t flags = mp4Word(header.bytes);
+            if (flags & ~0x02003Au) return 0;
+            size_t at = 8;
+            uint32_t duration = mp4Word(defaults.bytes + 12), size = mp4Word(defaults.bytes + 16), sampleFlags = mp4Word(defaults.bytes + 20);
+            if (flags & 2) { if (header.length - at < 4 || mp4Word(header.bytes + at) != 1) return 0; at += 4; }
+            if (flags & 8) { if (header.length - at < 4) return 0; duration = mp4Word(header.bytes + at); at += 4; }
+            if (flags & 16) { if (header.length - at < 4) return 0; size = mp4Word(header.bytes + at); at += 4; }
+            if (flags & 32) { if (header.length - at < 4) return 0; sampleFlags = mp4Word(header.bytes + at); at += 4; }
+            if (at != header.length || (mp4Word(decode.bytes) != 0 && mp4Word(decode.bytes) != 0x01000000) ||
+                decode.length != (decode.bytes[0] ? 12u : 8u)) return 0;
+            uint64_t clock = decode.bytes[0] ? mp4Wide(decode.bytes + 4) : mp4Word(decode.bytes + 4);
+            if (clock > INT64_MAX || (made && clock < previousEnd)) return 0;
+            uint64_t offset = 0;
+            unsigned runs = 0;
+            while ((state = mp4Next(&track, &child, &kind)) == 1) {
+                if (kind == MP4_TYPE('s','e','n','c') || kind == MP4_TYPE('s','a','i','z') ||
+                    kind == MP4_TYPE('s','a','i','o') || kind == MP4_TYPE('s','b','g','p') || kind == MP4_TYPE('s','g','p','d')) return 0;
+                if (kind != MP4_TYPE('t','r','u','n')) continue;
+                if (++runs > 4096 || child.length < 8) return 0;
+                uint32_t fields = mp4Word(child.bytes), count = mp4Word(child.bytes + 4);
+                if ((fields & ~0x01000F05u) || !count || count > MP4_SAMPLE_LIMIT - made ||
+                    ((fields & 4) && (fields & 0x400))) return 0;
+                at = 8;
+                if (fields & 1) {
+                    if (child.length - at < 4) return 0;
+                    uint32_t raw = mp4Word(child.bytes + at); at += 4;
+                    int64_t relative = raw > INT32_MAX ? (int64_t)raw - 0x100000000LL : raw;
+                    int64_t absolute = (int64_t)base + relative;
+                    if (absolute < 0) return 0;
+                    offset = (uint64_t)absolute;
+                } else if (runs == 1) return 0;
+                uint32_t firstFlags = sampleFlags;
+                if (fields & 4) { if (child.length - at < 4) return 0; firstFlags = mp4Word(child.bytes + at); at += 4; }
+                unsigned stride = ((fields & 0x100) ? 4 : 0) + ((fields & 0x200) ? 4 : 0) +
+                    ((fields & 0x400) ? 4 : 0) + ((fields & 0x800) ? 4 : 0);
+                if (child.length - at != (uint64_t)count * stride) return 0;
+                for (uint32_t i = 0; i < count; i++, made++) {
+                    uint32_t span = duration, bytes = size, attributes = i ? sampleFlags : firstFlags;
+                    int64_t composition = 0;
+                    if (fields & 0x100) { span = mp4Word(child.bytes + at); at += 4; }
+                    if (fields & 0x200) { bytes = mp4Word(child.bytes + at); at += 4; }
+                    if (fields & 0x400) { attributes = mp4Word(child.bytes + at); at += 4; }
+                    if (fields & 0x800) {
+                        uint32_t raw = mp4Word(child.bytes + at); at += 4;
+                        composition = (fields & 0x01000000) && raw > INT32_MAX ? (int64_t)raw - 0x100000000LL : raw;
+                    }
+                    if (!span || !bytes || bytes > MEDIA_VIDEO_LONGEST_FRAME - MEDIA_VIDEO_FRAME_BYTES ||
+                        offset > length || bytes > length - offset || clock > (uint64_t)INT64_MAX - span ||
+                        (composition > 0 && clock > (uint64_t)(INT64_MAX - composition)) ||
+                        (!made && ((attributes & 0x10000) || (attributes & 0x03000000) == 0x01000000))) return 0;
+                    int inside = 0;
+                    for (uint32_t part = 0; part < dataCount; part++) {
+                        size_t start = (size_t)(data[part].bytes - video->bytes);
+                        if (offset >= start && offset - start <= data[part].length && bytes <= data[part].length - (offset - start)) { inside = 1; break; }
+                    }
+                    if (!inside) return 0;
+                    if (pass) video->samples[made] = (Mp4Sample){ (uint32_t)offset, bytes, span, (int64_t)clock, (int64_t)clock + composition };
+                    offset += bytes; clock += span;
+                }
+            }
+            if (state < 0 || !runs) return 0;
+            previousEnd = clock;
+        }
+        if (!pass) {
+            if (!made) return 0;
+            total = made;
+            video->samples = calloc(total, sizeof *video->samples);
+            if (!video->samples) return 0;
+        } else if (made != total) return 0;
+    }
+    video->count = total;
+    return 1;
+}
 // NULL: malformed, unsupported, over a resource limit, or no memory. No partial output escapes.
 static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
     if (!bytes || length > MP4_FILE_LIMIT || length < 8) return NULL;
     Mp4Video *video = calloc(1, sizeof *video);
     if (!video) return NULL;
     video->bytes = bytes;
-    Mp4Box file = { bytes, length }, moov = { 0 }, data[64], box, track = { 0 }, media, table, edits = { 0 };
-    uint32_t kind, dataCount = 0, boxCount = 0, movieScale = 0; int state;
+    Mp4Box file = { bytes, length }, moov = { 0 }, data[64], box, track = { 0 }, media, table, edits = { 0 }, extends;
+    uint32_t kind, dataCount = 0, boxCount = 0, movieScale = 0, fragments = 0, tracks = 0; int state;
     while ((state = mp4Next(&file, &box, &kind)) == 1) {
-        if (++boxCount > 4096 || kind == MP4_TYPE('m','o','o','f')) goto bad;
+        if (++boxCount > 4096) goto bad;
+        if (kind == MP4_TYPE('m','o','o','f')) { if (!moov.bytes) goto bad; fragments++; }
         if (kind == MP4_TYPE('m','o','o','v')) { if (moov.bytes) goto bad; moov = box; }
         if (kind == MP4_TYPE('m','d','a','t')) { if (dataCount == 64) goto bad; data[dataCount++] = box; }
     }
     if (state < 0 || !moov.bytes || !dataCount) goto bad;
-    if (mp4Child(moov, MP4_TYPE('m','v','e','x'), &box) != 0) goto bad;
+    int fragmented = mp4Child(moov, MP4_TYPE('m','v','e','x'), &extends);
+    if (fragmented < 0 || (!fragmented && fragments)) goto bad;
     if (mp4Child(moov, MP4_TYPE('m','v','h','d'), &box) != 1 || box.length < 20 || box.bytes[0] > 1) goto bad;
     if (box.bytes[0] && box.length < 32) goto bad;
     movieScale = mp4Word(box.bytes + (box.bytes[0] ? 20 : 12));
@@ -121,6 +224,7 @@ static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
     while ((state = mp4Next(&file, &box, &kind)) == 1) {
         if (++boxCount > 4096) goto bad;
         if (kind != MP4_TYPE('t','r','a','k')) continue;
+        tracks++;
         Mp4Box mdia, handler;
         if (mp4Child(box, MP4_TYPE('m','d','i','a'), &mdia) != 1 ||
             mp4Child(mdia, MP4_TYPE('h','d','l','r'), &handler) != 1 || handler.length < 12) goto bad;
@@ -166,6 +270,15 @@ static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
         !mp4Configuration(video, description, hevc)) goto bad;
     uint32_t uniformSize = mp4Word(sizes.bytes + 4), chunkCount, mappingCount, timeCount;
     video->count = mp4Word(sizes.bytes + 8);
+    if (fragmented) {
+        if (!fragments || tracks != 1 || edits.bytes || video->count || uniformSize || sizes.length != 12 || composition.bytes || sync.bytes ||
+            !mp4Table(chunks, wide ? 8 : 4, &chunkCount) || chunkCount ||
+            !mp4Table(mapping, 12, &mappingCount) || mappingCount || !mp4Table(times, 8, &timeCount) || timeCount ||
+            mp4Child(track, MP4_TYPE('t','k','h','d'), &box) != 1 || box.length < 24 || box.bytes[0] > 1) goto bad;
+        uint32_t trackID = mp4Word(box.bytes + (box.bytes[0] ? 20 : 12));
+        if (!trackID || !mp4Fragments(video, length, extends, trackID, data, dataCount)) goto bad;
+        return video;
+    }
     if (!video->count || video->count > MP4_SAMPLE_LIMIT || sizes.length - 12 != (uniformSize ? 0 : (uint64_t)video->count * 4) ||
         !mp4Table(chunks, wide ? 8 : 4, &chunkCount) || !chunkCount ||
         !mp4Table(mapping, 12, &mappingCount) || !mappingCount ||
