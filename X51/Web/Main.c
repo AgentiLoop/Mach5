@@ -2147,7 +2147,7 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
     }
     *state = (ScriptVideoState){ .position = current.position, .duration = current.ready ? current.duration : NAN,
         .width = current.width, .height = current.height, .ready = !image->videoTexture && current.ready > 1 ? 1 : current.ready,
-        .paused = current.paused, .ended = current.ended, .error = current.error, .consumed = consumed };
+        .paused = current.paused, .ended = current.ended, .error = current.error, .consumed = consumed, .inputPending = current.inputPending };
     return 1;
 }
 
