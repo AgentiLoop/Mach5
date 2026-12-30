@@ -108,6 +108,25 @@ static void effects(void) {
         seen(name, 20 + way % 8 * 60 + 25, 20 + way / 8 * 60 + 25, is[0], is[1], is[2]);
     }
 
+    // Two ways to mix in turns, from back to front: beside each other they are drawn together, above each other they keep their order. What is outside is not drawn.
+    pvrOptions(chip, 0);
+    for (int isStacked = 0; isStacked < 2; isStacked++) {
+        polygon(OPAQUE, DEPTH, 0, 0); square(0, 0, 640, 480, 0.01f, 0xFF404040); endList();
+        for (int index = 0; index < 20; index++) {
+            polygon(TRANSPARENT, DEPTH, index & 1 ? MIXES : 1u << 29 | 1u << 26, 0);
+            float left = isStacked ? 100 : 20 + (float)index * 30;
+            if (!isStacked || index < 3) square(left, 100, left + 20, 120, 0.1f + (float)index * 0.02f, index & 1 ? 0x80000000 : 0xFF404040);
+            square(left, index & 2 ? -50 : 490, left + 20, index & 2 ? 0 : 520, 0.3f, 0xFFFFFFFF);
+        }
+        endList();
+        uint32_t draws = f3Report(pvrSpace(chip)).draws;
+        finish();
+        draws = f3Report(pvrSpace(chip)).draws - draws;
+        if (isStacked) { seen("the third of three above each other", 110, 110, 128, 128, 128); continue; }
+        for (int index = 0; index < 20; index++) seen("one of twenty", 30 + index * 30, 110, index & 1 ? 32 : 128, index & 1 ? 32 : 128, index & 1 ? 32 : 128);
+        if (draws > 12) printf("DIFF %u draws for things that are beside each other\n", (unsigned)draws);
+    }
+
     // All is flat and near, as a menu: what is nearer is in front, whatever the order; also where two that lean go through each other, which only pixels can say.
     pvrOptions(chip, 0);
     for (int isCrossed = 0; isCrossed < 2; isCrossed++) {

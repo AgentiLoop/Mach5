@@ -11,6 +11,7 @@
 #define MOST_TEXTURES 2048
 
 #define MOST_SORTING 1000                   // triangles times layers, up to which pixels are sorted: each layer draws them all twice
+#define MOST_GATHERED 3000                  // transparent triangles
 #define MOST_LAYERS 8                       // of what is transparent, behind each other at one pixel
 
 typedef struct { float x, y, z, depth, u, v; uint8_t color[4], offset[4], how[4]; float reach[4]; } Corner;     // z: 1 / distance, as the chip has it. how: see the shader. depth: 0 is the nearest. reach: the least and the most of u and v that are looked at
@@ -626,6 +627,65 @@ static int isInOrder(const PowerVR *chip) {
     return 1;
 }
 
+// From back to front nearly each transparent triangle looks different from the one before, and each change is a draw of its own, which costs a GPU more than such a
+// triangle. So each goes to those before it that look the same, if it has no pixel in common with any that it passes on its way: then nobody can see that.
+#define MOST_PASSED 64                      // groups
+typedef struct { float left, top, right, bottom; uint32_t look, first, last; } Group;      // first and last: of its triangles, in `follows`
+static uint32_t knownLook(const PowerVR *chip, uint32_t number, uint32_t turn) { // the first one that is the same. turn: another number for each picture
+    static struct { uint32_t turn, look; } places[4096];
+    const Look *look = &chip->looks[number];
+    uint32_t place = (look->state * 31 + look->texture * 17 + (uint32_t)look->area[0] + (uint32_t)look->area[1] * 7) & 4095;
+    for (; places[place].turn == turn; place = (place + 1) & 4095) if (memcmp(&chip->looks[places[place].look], look, sizeof *look) == 0) return places[place].look;
+    places[place].turn = turn; places[place].look = number;
+    return number;
+}
+static void gatherAlike(PowerVR *chip) {
+    static Group groups[MOST_GATHERED];
+    static float boxes[MOST_GATHERED][4];
+    static uint32_t follows[MOST_GATHERED], turn;
+    Triangle *triangles = chip->triangles + chip->starts[Transparent];
+    uint32_t count = chip->counts[Transparent], groupCount = 0, before = UINT32_MAX, known = 0, to = 0;
+    if (count > MOST_GATHERED) return;
+    turn++;
+    for (uint32_t index = 0; index < count; index++) {
+        const Corner *three = chip->corners + triangles[index].first;
+        float *box = boxes[index];
+        box[0] = box[2] = three->x; box[1] = box[3] = three->y;
+        for (int corner = 1; corner < 3; corner++) {
+            if (three[corner].x < box[0]) box[0] = three[corner].x;
+            if (three[corner].y < box[1]) box[1] = three[corner].y;
+            if (three[corner].x > box[2]) box[2] = three[corner].x;
+            if (three[corner].y > box[3]) box[3] = three[corner].y;
+        }
+        if (triangles[index].look != before) known = knownLook(chip, before = triangles[index].look, turn);
+        Group *found = NULL;
+        for (uint32_t back = 1; back <= groupCount && back <= MOST_PASSED && !found; back++) {
+            Group *group = &groups[groupCount - back];
+            if (group->look == known) { found = group; break; }
+            if (box[0] > group->right || group->left > box[2] || box[1] > group->bottom || group->top > box[3]) continue;
+            int isFree = 1;
+            for (uint32_t one = group->first; isFree; one = follows[one]) {
+                const float *other = boxes[one];
+                isFree = box[0] > other[2] || other[0] > box[2] || box[1] > other[3] || other[1] > box[3] || areApart(three, chip->corners + triangles[one].first);
+                if (one == group->last) break;
+            }
+            if (!isFree) break;
+        }
+        if (found) {
+            follows[found->last] = index; found->last = index;
+            if (box[0] < found->left) found->left = box[0];
+            if (box[1] < found->top) found->top = box[1];
+            if (box[2] > found->right) found->right = box[2];
+            if (box[3] > found->bottom) found->bottom = box[3];
+        } else groups[groupCount++] = (Group){ box[0], box[1], box[2], box[3], known, index, index };
+    }
+    for (uint32_t number = 0; number < groupCount; number++) for (uint32_t one = groups[number].first;; one = follows[one]) {
+        chip->spare[to++] = triangles[one];
+        if (one == groups[number].last) break;
+    }
+    memcpy(triangles, chip->spare, count * sizeof *triangles);
+}
+
 // MARK: - Score and text in a wide picture
 
 #define SCORE_DEPTH 3.4f                // what is flat and as near as this is the score; the scene ends at 3.34
@@ -745,6 +805,11 @@ static void gather(PowerVR *chip) {
     f3Draw(chip->space, &(F3Draw){ .state = chip->gatherings[chip->drawnWidth % wide != 0 || chip->drawnHeight % high != 0], .streams = { chip->whole }, .count = 3, .textures = { chip->drawn }, .blocks = { cells } });
 }
 
+// Whether nothing of it can be in the picture.
+static int isOutside(const Corner *three, float wide, float high) {
+    return (three[0].x <= 0 && three[1].x <= 0 && three[2].x <= 0) || (three[0].y <= 0 && three[1].y <= 0 && three[2].y <= 0)
+        || (three[0].x >= wide && three[1].x >= wide && three[2].x >= wide) || (three[0].y >= high && three[1].y >= high && three[2].y >= high);
+}
 // Triangles in their order; as many as look the same at once.
 static void drawTriangles(PowerVR *chip, const Frame *frame, uint32_t index, uint32_t end, float across, float down) {
     while (index < end) {
@@ -753,14 +818,21 @@ static void drawTriangles(PowerVR *chip, const Frame *frame, uint32_t index, uin
         while (last < end && last - index < 1000 && memcmp(&chip->looks[chip->triangles[last].look], look, sizeof *look) == 0) last++;
         Corner *to = f3Stream(chip->space, (last - index) * 3, sizeof *to, &first);
         if (!to) return;
-        for (uint32_t one = index; one < last; one++) memcpy(to + (one - index) * 3, chip->corners + chip->triangles[one].first, 3 * sizeof *to);
-        F3Draw draw = { .state = look->state, .streams = { F3StreamBuffer }, .first = first, .count = (last - index) * 3, .textures = { look->texture, chip->fogs }, .blocks = { frame } };
+        uint32_t count = 0;
+        for (uint32_t one = index; one < last; one++) {
+            const Corner *three = chip->corners + chip->triangles[one].first;
+            if (isOutside(three, frame->screen[0] * 2, frame->screen[1] * 2)) continue;
+            memcpy(to + count, three, 3 * sizeof *to);
+            count += 3;
+        }
+        index = last;
+        if (!count) continue;
+        F3Draw draw = { .state = look->state, .streams = { F3StreamBuffer }, .first = first, .count = count, .textures = { look->texture, chip->fogs }, .blocks = { frame } };
         int bottom = look->area[1], top = look->area[3];
         if (frame->screen[2] < 0) { bottom = 480 - look->area[3]; top = 480 - look->area[1]; }
         if (look->area[2] > 0) { draw.area[0] = (int)((float)look->area[0] * across); draw.area[1] = bottom > 0 ? (int)((float)bottom * down) : 0; draw.area[2] = (int)((float)look->area[2] * across + 0.99f); draw.area[3] = (int)((float)top * down + 0.99f); }
         f3Draw(chip->space, &draw);
-        if (look->shaded && chip->shadedCount < MOST_SHADED) { chip->shaded[chip->shadedCount].look = number; chip->shaded[chip->shadedCount].first = first; chip->shaded[chip->shadedCount++].count = (last - index) * 3; }
-        index = last;
+        if (look->shaded && chip->shadedCount < MOST_SHADED) { chip->shaded[chip->shadedCount].look = number; chip->shaded[chip->shadedCount].first = first; chip->shaded[chip->shadedCount++].count = count; }
     }
 }
 
@@ -867,6 +939,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
     if (layers > MOST_LAYERS) layers = MOST_LAYERS;
     if ((uint32_t)layers * chip->counts[Transparent] > MOST_SORTING) layers = 0;       // they are in order by their middles (sortTriangles)
     if (layers > 1 && isInOrder(chip)) layers = 0;
+    gatherAlike(chip);
     Aside *aside = isAside ? beginAside(chip, machine) : NULL;
     if (isAside && !aside) return;
     int width, height, isApart = 0;
