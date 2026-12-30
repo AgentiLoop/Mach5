@@ -153,7 +153,7 @@ final class VideoScriptTests: XCTestCase {
         var jobs = Set<UnsafeMutablePointer<Node>>()
         var closes = 0
         var failsOpen = false
-        var state = ScriptVideoState(position: 0, duration: 2, width: 64, height: 48, ready: 1, paused: 1, ended: 0, error: 0, consumed: 0)
+        var state = ScriptVideoState(position: 0, duration: 2, width: 64, height: 48, ready: 1, paused: 1, ended: 0, error: 0, consumed: 0, inputPending: 0)
         let document: UnsafeMutablePointer<Document>
         var scripts: OpaquePointer!
 
