@@ -620,23 +620,24 @@ static JSValue videoFor(JSContext *context, JSValueConst this, int count, JSValu
     Node *node = nodeIn(context, values[0]);
     if (!node || node->kind != NodeElement || strcmp(node->name, "video") != 0) return JS_NULL;
     if (!operation) return JS_NewBool(context, scripts->host.video != NULL);
-    if (!scripts->host.video || operation < ScriptVideoOpen || operation > ScriptVideoClose) return JS_NULL;
+    if (!scripts->host.video || operation < ScriptVideoOpen || operation > ScriptVideoFinish) return JS_NULL;
     if (operation == ScriptVideoClose) { closeVideo(scripts, node); return JS_UNDEFINED; }
     size_t length = 0;
     const uint8_t *bytes = NULL;
-    if (operation == ScriptVideoOpen) {
-        closeVideo(scripts, node);
+    if (operation == ScriptVideoOpen || operation == ScriptVideoOpenStream) closeVideo(scripts, node);
+    if (operation == ScriptVideoOpen || operation == ScriptVideoAppend) {
         bytes = count > 2 ? bytesOfValue(context, values[2], &length) : NULL;
         if (!bytes || !length || length > (256u << 20)) return JS_NULL;
     }
     ScriptVideoState state = { .duration = NAN, .paused = 1 };
-    if (!scripts->host.video(scripts->document, node, operation, bytes, length, &state)) {
+    if (!scripts->host.video(scripts->document, node, operation, bytes, length, &state) || state.consumed > length) {
         closeVideo(scripts, node);
         return JS_NULL;
     }
     JSValue list[] = { JS_NewNumber(context, state.position), JS_NewNumber(context, state.duration),
         JS_NewUint32(context, state.width), JS_NewUint32(context, state.height), JS_NewInt32(context, state.ready),
-        JS_NewBool(context, state.paused), JS_NewBool(context, state.ended), JS_NewInt32(context, state.error) };
+        JS_NewBool(context, state.paused), JS_NewBool(context, state.ended), JS_NewInt32(context, state.error),
+        JS_NewNumber(context, (double)state.consumed) };
     return JS_NewArrayFrom(context, sizeof list / sizeof *list, list);
 }
 
