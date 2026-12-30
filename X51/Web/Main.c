@@ -23,6 +23,7 @@
 #include "Fetch.h"
 #include "Machine.h"
 #include "CardHost.h"
+#include "VideoWorker.h"
 
 #define LOAD_LIMIT 24               // sheets of one page
 #define TOGETHER 6                  // that are fetched at the same time
@@ -2029,6 +2030,73 @@ static void playSound(const void *samples, size_t byteCount) {
     }
 }
 
+// Browser-owned slots; workers never keep the node or image. Retired textures are forgotten
+// outside script callbacks, after any delayed presentation has finished.
+#define VIDEO_JOBS 16
+typedef struct { Node *node; Image *image; VideoWorker *worker; uint32_t retired[2]; } VideoJob;
+static VideoJob videoJobs[VIDEO_JOBS];
+
+static void retireVideoTextures(void) {
+    if (isCanvasLate()) return;
+    for (int index = 0; index < VIDEO_JOBS; index++) for (int old = 0; old < 2; old++) {
+        uint32_t *texture = &videoJobs[index].retired[old];
+        if (!*texture) continue;
+        CardPicture picture = { .name = *texture };
+        forgetCardPicture(&picture);
+        *texture = 0;
+    }
+}
+
+static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation operation, const uint8_t *bytes, size_t length, ScriptVideoState *state) {
+    VideoJob *job = NULL;
+    for (int index = 0; index < VIDEO_JOBS; index++) if (videoJobs[index].node == node) { job = &videoJobs[index]; break; }
+    if (operation == ScriptVideoClose) {
+        if (!job) return 1;
+        job->retired[1] = job->image->videoTexture;
+        job->image->videoTexture = 0;
+        touchCanvas(owner, job->image);
+        closeVideoWorker(job->worker);
+        job->node = NULL;
+        job->image = NULL;
+        job->worker = NULL;
+        return 1;
+    }
+    if (operation == ScriptVideoOpen) {
+        if (job || owner != document) return 0;
+        for (int index = 0; index < VIDEO_JOBS; index++) if (!videoJobs[index].worker && !videoJobs[index].retired[0] && !videoJobs[index].retired[1]) { job = &videoJobs[index]; break; }
+        int presentation = presentationFacet();
+        uint32_t texture = job && presentation >= 0 ? reserveCardNames(1) : 0;
+        Image *image = texture ? imageOf(owner, node) : NULL;
+        if (!image || image->video != node) return 0;
+        VideoWorker *worker = openPresentedVideoWorker(bytes, length, presentation, texture);
+        if (!worker) return 0;
+        *job = (VideoJob){ .node = node, .image = image, .worker = worker };
+    }
+    if (!job || owner != document) return 0;
+    if (operation == ScriptVideoPlay || operation == ScriptVideoPause) pauseVideoWorker(job->worker, operation == ScriptVideoPause);
+    VideoWorkerState current = pollVideoWorker(job->worker);
+    Image *image = job->image;
+    if (current.texture && !current.error && !owner->holdsFrames && !latePicture && !job->retired[0]) {
+        uint32_t next = reserveCardNames(1);
+        if (!next) return 0;
+        current = takeVideoWorkerFrame(job->worker, next);
+        if (current.texture) {
+            job->retired[0] = image->videoTexture;
+            image->videoTexture = current.texture;
+            touchCanvas(owner, image);
+        }
+    }
+    if (current.ready && current.width && current.height && (image->bitmap.width != (int)current.width || image->bitmap.height != (int)current.height)) {
+        image->bitmap.width = image->bitmap.columns = (int)current.width;
+        image->bitmap.height = image->bitmap.rows = (int)current.height;
+        owner->wantsLayout = 1;
+    }
+    *state = (ScriptVideoState){ .position = current.position, .duration = current.ready ? current.duration : NAN,
+        .width = current.width, .height = current.height, .ready = !image->videoTexture && current.ready > 1 ? 1 : current.ready,
+        .paused = current.paused, .ended = current.ended, .error = current.error };
+    return 1;
+}
+
 static void beginScripts(void) {
     memset(heldKeys, 0, sizeof heldKeys);
     if (!runsScripts || !hasScripts(document)) { dropEarly(); return; }
@@ -2038,6 +2106,7 @@ static void beginScripts(void) {
         .visit = visitAs, .visitCount = countVisits, .fetch = addRequest, .stopFetching = stopRequest, .fetchNow = fetchNow, .cookies = giveCookies, .takeCookie = takeScriptCookie, .readStore = readStore, .writeStore = keepStore, .say = sayAloud, .ask = askUser,
         .focus = focusOn, .focused = focusedNode, .send = sendFor, .note = notePage, .click = clickFor, .randomBytes = randomFor, .referrer = arrivingFrom, .playSound = playSound, .keep = keepOnShelf, .recall = takeFromShelf, .keptKey = keyForScripts(), .isSlow = together < TOGETHER, .files = early
     };
+    if (hasCard() && presentationFacet() >= 0) host.video = videoForPage;
     uint64_t most = x51SystemInformation(&system) >= 0 ? system.freeMemoryBytes / 4 * 3 : 0;       // games need hundreds of megabytes
     if (most > host.memory) host.memory = most > 1024u << 20 ? 1024u << 20 : (size_t)most;
     scripts = startScripts(document, history[visit].address, &host);
@@ -2084,6 +2153,7 @@ static int arePicturesDone(void) {
 #define FIRST_PATIENCE 150
 #define KEEP_PATIENCE 3000
 static int serveScripts(void) {
+    retireVideoTextures();
     if (!scripts) return -1;
     if (isUnseen && browser >= 0) { // they may be here already, and take long: first the page is seen as it came
         int left = (int)(shownTime + FIRST_PATIENCE - x51Milliseconds());
