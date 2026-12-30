@@ -954,13 +954,19 @@ final class VideoDecoderTests: DesktopTestCase {
             let page = """
             <html><body><p id="result">browser video pending</p><video id="film" src="\(name).mp4"></video><script>
             const film = document.getElementById('film'), result = document.getElementById('result');
-            let ended = 0, played = 0;
+            let ended = 0, played = 0, reported = false;
             function fail(error) { result.textContent = 'browser video failed: ' + (error && error.message) + ' code=' + (film.error && film.error.code) + ' ended=' + ended + ' played=' + played + ' ready=' + film.readyState; }
             film.addEventListener('error', fail);
+            film.addEventListener('timeupdate', () => {
+                if (ended === 1 && !reported && film.currentTime > 0 && film.readyState >= 2) {
+                    reported = true;
+                    fetch('\(name)-progress').catch(fail);
+                }
+            });
             film.addEventListener('ended', () => {
                 if (film.videoWidth !== 64 || film.videoHeight !== 64 || film.readyState < 2 || !film.paused) { fail(); return; }
                 if (++ended === 1) { film.src = '\(name)-fragmented.mp4'; film.play().then(() => ++played, fail); }
-                else if (played === 2) { film.removeAttribute('src'); film.load(); result.textContent = 'browser \(name): playback, fragmented replacement, close OK'; }
+                else if (played === 2 && reported) { film.removeAttribute('src'); film.load(); result.textContent = 'browser \(name): playback, fragmented replacement, close OK'; }
                 else fail();
             });
             film.play().then(() => ++played, fail);
@@ -968,13 +974,39 @@ final class VideoDecoderTests: DesktopTestCase {
             """
             try page.write(to: home.appendingPathComponent(name + ".html"), atomically: true, encoding: .utf8)
         }
+        let progress = ["h264": DispatchSemaphore(value: 0), "hevc": DispatchSemaphore(value: 0)]
+        let deliveryLock = NSLock()
+        var earlyPlayback: [String: Double] = [:]
         let server = try WebServer { path, _, send in
             let name = String(path.split(separator: "?")[0].dropFirst())
+            if name.hasSuffix("-progress"), let gate = progress[String(name.dropLast(9))] {
+                gate.signal()
+                send(WebServer.head("200 OK", "Content-Length: 0", "Connection: close")); return
+            }
             guard ["h264.html", "hevc.html", "h264.mp4", "hevc.mp4", "h264-fragmented.mp4", "hevc-fragmented.mp4"].contains(name),
                   let body = try? Data(contentsOf: home.appendingPathComponent(name)) else {
                 send(WebServer.head("404 Not Found", "Content-Length: 0", "Connection: close")); return
             }
-            send(WebServer.head("200 OK", "Content-Type: \(name.hasSuffix(".mp4") ? "video/mp4" : "text/html")", "Content-Length: \(body.count)", "Connection: close") + body)
+            let head = WebServer.head("200 OK", "Content-Type: \(name.hasSuffix(".mp4") ? "video/mp4" : "text/html")", "Content-Length: \(body.count)", "Connection: close")
+            guard name.hasSuffix("-fragmented.mp4") else { send(head + body); return }
+            // Keep later fragments off the wire until the real decoder advances the page clock.
+            // A whole-response implementation must time out here, even if it eventually plays.
+            var end = 0
+            while end + 8 <= body.count {
+                let length = body[end..<end + 4].reduce(0) { ($0 << 8) | Int($1) }
+                guard length >= 8 && length <= body.count - end else { XCTFail("invalid fixture box"); return }
+                let kind = String(decoding: body[end + 4..<end + 8], as: UTF8.self)
+                end += length
+                if kind == "mdat" { break }
+            }
+            guard end > 11 && end < body.count else { XCTFail("fixture needs later fragments"); return }
+            let codec = String(name.prefix { $0 != "-" }), began = ProcessInfo.processInfo.systemUptime
+            send(head + body.prefix(11))
+            send(Data(body[11..<end]))
+            let advanced = progress[codec]!.wait(timeout: .now() + 5) == .success
+            let elapsed = ProcessInfo.processInfo.systemUptime - began
+            if advanced { deliveryLock.withLock { earlyPlayback[codec] = elapsed } }
+            send(Data(body.dropFirst(end)))
         }
         let address = "http://10.0.51.1:\(server.port)"
         let disk = folder.appendingPathComponent("X51.img")
@@ -984,7 +1016,12 @@ final class VideoDecoderTests: DesktopTestCase {
         XCTAssertTrue(output.contains("\nbrowser-picture 0\n"), output)
         XCTAssertEqual(output.components(separatedBy: "browser picture: single-share ownership, coalescing, pending redraw, spare pipeline OK").count, 2, output)
         XCTAssertFalse(output.contains("panic") || output.contains("video failed") || output.contains("mp4 failed"), output)
-        for name in ["h264", "hevc"] { XCTAssertTrue(output.contains("browser \(name): playback, fragmented replacement, close OK"), output) }
+        for name in ["h264", "hevc"] {
+            XCTAssertTrue(output.contains("browser \(name): playback, fragmented replacement, close OK"), output)
+            let elapsed = deliveryLock.withLock { earlyPlayback[name] }
+            XCTAssertNotNil(elapsed, "\(name) must advance before the server releases later fragments")
+            if let elapsed { print("PHASED_VIDEO \(name) progress_before_eof_s=\(elapsed)") }
+        }
         for name in ["h264", "hevc", "fragmented-h264", "fragmented-hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
         XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 7, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
