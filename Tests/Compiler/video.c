@@ -257,7 +257,30 @@ static void checkWorkerDeadlines(void) {
     player.reanchor = 1; CHECK(videoWorkerDelay(&player, 0.003) == 4); player.reanchor = 0;
     player.movie = NULL; CHECK(videoWorkerDelay(&player, 0.003) == 4);
 }
+static void checkStartupClock(void) {
+    Mp4Video movie = { .count = 3, .timescale = 1000, .width = 64, .height = 64 };
+    VideoOrder order[] = { { 0, 0 }, { 33, 1 }, { 66, 2 } };
+    for (int streaming = 0; streaming < 2; streaming++) {
+        VideoPlayer player = { .movie = &movie, .order = order, .opened = 1, .paused = 1,
+            .streaming = streaming, .duration = 0.1, .submitted = 3, .firstTexture = 20 };
+        CHECK(pauseVideoPlayer(&player, 0, 10));
+        CHECK(clockVideoPlayer(&player, 15) && player.position == 0);
+        CHECK(pauseVideoPlayer(&player, 1, 16));
+        CHECK(pauseVideoPlayer(&player, 0, 19) && player.position == 0);
+        CHECK(!clockVideoPlayer(&player, 18) && player.anchor == 19);
+        for (unsigned frame = 0; frame < 3; frame++) {
+            player.frames[frame].ready = 1;
+            player.frames[frame].reply.presentationTime = order[frame].time;
+            player.frames[frame].reply.timescale = 1000;
+        }
+        CHECK(stepVideoPlayer(&player, 20) == 1 && player.presented == 1 && player.position == 0);
+        CHECK(stepVideoPlayer(&player, 20.034) == 1 && player.presented == 2);
+        CHECK(stepVideoPlayer(&player, 20.067) == 1 && player.presented == 3);
+    }
+    puts("guest startup clock: delayed first output, pause, invalid time, ordered presentation OK");
+}
 static void checkPlayerBufferReuse(void) {
+    checkStartupClock();
     checkWorkerDeadlines();
     Mp4Sample samples[4] = { 0 };
     Mp4Video movie = { .samples = samples, .timescale = 30 };
@@ -688,7 +711,7 @@ static void checkPlayback(const char *path, void **pictures) {
         double elapsed = 0;
         for (unsigned i = 0; i < 9; i++) {
             double due = (double)player.order[i].time / player.movie->timescale;
-            double now = 10 + elapsed + due + 0.000001;
+            double now = player.anchor + fmax(0, due - player.position) + 0.000001;
             int changed = 0;
             for (unsigned turn = 0; turn < 10000 && !changed; turn++) {
                 changed = stepVideoPlayer(&player, now);

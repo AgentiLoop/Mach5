@@ -18,7 +18,7 @@ typedef struct {
     int streaming, inputEnded, reanchor;
     VideoOrder *order;
     uint8_t *packet, *memory;
-    int descriptor, paused, ended, failed, opened, drained;
+    int descriptor, paused, ended, failed, opened, drained, started;
     uint32_t share, room, session, firstTexture, matrix, packetRoom, orderRoom;
     uint32_t submitted, presented, pending, used, texture, backend;
     struct { int ready; FacetVideoReply reply; } frames[VIDEO_PLAYER_AHEAD + 1];
@@ -168,6 +168,8 @@ static inline int clockVideoPlayer(VideoPlayer *player, double now) {
     if (player->reanchor || !player->movie) player->overshoot = 0;
     if (!player->paused && !player->ended && !player->reanchor && player->movie) {
         double position = player->position + player->overshoot + (now - player->anchor);
+        // Decoder startup cannot make the first picture late. Keep nonzero initial timestamps.
+        if (!player->started) position = fmin(position, (double)player->order[0].time / player->movie->timescale);
         player->position = fmin(player->duration, position);
         // A ready prefetch keeps this time; starvation/reanchoring discards it.
         player->overshoot = player->streaming ? fmax(0, position - player->duration) : 0;
@@ -241,7 +243,7 @@ static inline int stepVideoPlayer(VideoPlayer *player, double now) {
             break;
         }
         player->texture = player->firstTexture + slot; player->frames[slot].ready = 0;
-        player->presented++; changed = 1;
+        player->presented++; player->started = 1; changed = 1;
     }
     if (player->presented == movie->count && player->position >= player->duration) {
         if (player->streaming) {
