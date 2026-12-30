@@ -999,6 +999,7 @@ static void streamRequest(Load *load) {
     char address[ADDRESS_LIMIT];
     strlcpy(address, load->answer.address, sizeof address);
     if (!load->hasHeaders && hasLoadHeaders(load)) {
+        if (status < 0) { finishRequest(load); return; }
         if (load->cookies.length) takeCookies(load->cookies.bytes);
         freeBuffer(&load->cookies);
         Buffer headers = load->headers;
