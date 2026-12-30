@@ -127,7 +127,7 @@ static const char *expectedSheetEvent = "load";
 uint32_t x51Milliseconds(void) { return 42; }
 int originLength(const char *address) { return (int)strlen(address); }
 static const char *expectedFrom = "https://child.test/frame";
-static int expectsFrame;
+static int expectsFrame, frameEvents;
 int resolveAddress(const char *base, const char *reference, char *address, size_t capacity) {
     assert(base && reference);
     if (!strstr(reference, "://")) return 0;
@@ -150,6 +150,11 @@ void findImports(Document *owner, SheetSource *sheet) {
     importsFound++;
 }
 int tellScripts(Scripts *owner, Node *node, const char *kind, const ScriptEvent *event) {
+    if (expectsFrame) {
+        assert(owner == scripts && node == frames->node && strcmp(kind, "load") == 0);
+        frameEvents++;
+        return 0;
+    }
     assert(owner == expectedOwner && node == &sheetLink && strcmp(kind, expectedSheetEvent) == 0);
     assert(!loads[0].pipe);
     sheetEvents++;
@@ -200,7 +205,33 @@ static void testSheets(void) {
     fclose(file);
     document = arriving = NULL;
 }
-static int documentsRead, documentsFreed;
+static int documentsRead, documentsFreed, runtimesStarted, runtimesEnded, runtimeTurns, windowEvents;
+static char frameToken;
+static Document *runtimeDocument;
+static int frameDone;
+Scripts *startFrameScripts(Scripts *parent, Node *node, Document *child, const char *address, const ScriptHost *host) {
+    assert(parent == scripts && node && child && address[0] && !host->files);
+    assert(!runtimeDocument);
+    runtimeDocument = child;
+    runtimesStarted++;
+    return (Scripts *)&frameToken;
+}
+void endScripts(Scripts *runtime) {
+    if (!runtime) return;
+    assert(runtime == (Scripts *)&frameToken && runtimeDocument);
+    endFetchingIn(runtime);
+    runtimeDocument = NULL;
+    runtimesEnded++;
+}
+void freePage(Page *page) { free(page->items); free(page->veils); memset(page, 0, sizeof *page); }
+int runScripts(Scripts *runtime) { assert(runtime == (Scripts *)&frameToken); runtimeTurns++; return 17; }
+int areScriptsDone(const Scripts *runtime) { assert(runtime == (Scripts *)&frameToken); return frameDone; }
+int tellWindow(Scripts *runtime, const char *kind) {
+    assert(runtime == (Scripts *)&frameToken);
+    assert(strcmp(kind, windowEvents % 3 == 0 ? "complete" : windowEvents % 3 == 1 ? "load" : "pageshow") == 0);
+    windowEvents++;
+    return 0;
+}
 static const char *expectedHtml = "", *expectedCharset = "utf-8";
 Document *readDocument(const char *bytes, size_t length, const char *charset) {
     assert(length == strlen(expectedHtml) && memcmp(bytes, expectedHtml, length) == 0);
@@ -212,7 +243,7 @@ Document *readDocument(const char *bytes, size_t length, const char *charset) {
 }
 void freeDocument(Document *taken) {
     if (!taken) return;
-    assert(taken != document && taken != arriving);
+    assert(taken != document && taken != arriving && taken != runtimeDocument);
     for (int index = 0; index <= TOGETHER; index++) assert(!loads[index].pipe || loads[index].document != taken);
     emptyPool(&taken->pool);
     free(taken);
@@ -265,6 +296,20 @@ static void testFrames(void) {
     assert(document == &parent && arriving == &next && !parent.pool.pieces && !next.pool.pieces);
     assert(strcmp(arrivingAddress, "https://next.test/page") == 0);
     assert(strcmp(history[visit].address, parent.address) == 0);
+
+    // A departing parent does not start another runtime; the next normal turn does.
+    fetchFrames();
+    assert(!frames->scripts && !runtimesStarted);
+    arriving = NULL;
+    fetchFrames();
+    assert(frames->scripts == (Scripts *)&frameToken && runtimesStarted == 1);
+    fetchFrames();
+    assert(runtimesStarted == 1);
+    assert(serveFrameScripts() == 17 && runtimeTurns == 1 && !windowEvents);
+    frameDone = 1;
+    assert(serveFrameScripts() == 0 && windowEvents == 3 && frameEvents == 1);
+    assert(serveFrameScripts() == 17 && windowEvents == 3 && frameEvents == 1);
+    arriving = &next;
 
     // The document's pending sheet is canceled before the child document is freed.
     SheetSource pending = { .isLoading = 1 }, unrelated = { .isLoading = 1 };
@@ -319,6 +364,7 @@ static void testFrames(void) {
     assert(!loads[0].pipe && frames->state == FrameHere && documentsRead == 5);
     endFrames();
     assert(!frames && documentsFreed == 5);
+    assert(runtimesStarted == 5 && runtimesEnded == 5 && !runtimeDocument);
 
     // Errors, incomplete bodies and non-HTML responses cannot become child documents.
     for (int test = 0; test < 3; test++) {
