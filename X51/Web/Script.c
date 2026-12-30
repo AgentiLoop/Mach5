@@ -362,8 +362,13 @@ static void collectScripts(Scripts *scripts) {
 
 // Shows the page after changes, for a script that asks where something is.
 static const Page *laidOutPage(Scripts *scripts) {
-    scripts->page = scripts->host.layOut();
+    scripts->page = scripts->host.layOutIn ? scripts->host.layOutIn(scripts->document) : scripts->host.layOut();
     return scripts->page;
+}
+
+static void viewOf(Scripts *scripts, double *width, double *height, double *scroll, int *scale) {
+    if (scripts->host.viewIn) scripts->host.viewIn(scripts->document, width, height, scroll, scale);
+    else scripts->host.view(width, height, scroll, scale);
 }
 
 // MARK: - Lists that change with the page
@@ -983,7 +988,7 @@ ASK(boxOf) {
         const Style *style = node->style;
         if (place->isKnown && style) {
             double edges[4], pads[4];
-            scripts->host.view(&width, &height, &scroll, &scale);
+            viewOf(scripts, &width, &height, &scroll, &scale);
             for (int side = 0; side < 4; side++) { edges[side] = style->borders[side].isShown ? style->borders[side].width : 0; pads[side] = pixelsOf(style->padding[side], place->width); }
             double left = place->x, top = place->y, right = left + place->width, bottom = top + place->height;
             const Node *turned = node;
@@ -1012,11 +1017,11 @@ ASK(pageHeight) { const Page *page = laidOutPage(scriptsOf(context)); return JS_
 ASK(view) {
     double width, height, scroll;
     int scale;
-    HOST->view(&width, &height, &scroll, &scale);
+    viewOf(scriptsOf(context), &width, &height, &scroll, &scale);
     JSValue list[] = { JS_NewNumber(context, width), JS_NewNumber(context, height), JS_NewNumber(context, scroll), JS_NewInt32(context, scale) };
     return JS_NewArrayFrom(context, 4, list);
 }
-ASK(scrollTo) { double place = 0; if (JS_ToFloat64(context, &place, values[0]) < 0) return JS_EXCEPTION; laidOutPage(scriptsOf(context)); HOST->scroll(place); return JS_UNDEFINED; }
+ASK(scrollTo) { double place = 0; if (JS_ToFloat64(context, &place, values[0]) < 0) return JS_EXCEPTION; Scripts *scripts = scriptsOf(context); laidOutPage(scripts); if (HOST->scrollIn) HOST->scrollIn(scripts->document, place); else HOST->scroll(place); return JS_UNDEFINED; }
 ASK(scrolled) {
     Node *node = neededNode(context, values[0]);
     double place;
@@ -1036,7 +1041,7 @@ ASK(elementAt) {
     int scale;
     if (JS_ToFloat64(context, &x, values[0]) < 0 || JS_ToFloat64(context, &y, values[1]) < 0) return JS_EXCEPTION;
     const Page *page = laidOutPage(scripts);
-    scripts->host.view(&width, &height, &scroll, &scale);
+    viewOf(scripts, &width, &height, &scroll, &scale);
     if (x < 0 || y < 0 || x >= width || y >= height) return JS_NULL;
     Node *node = nodeAt(page, x, y + scroll, scroll);
     while (node && (!isElement(node) || !node->name[0])) node = node->parent;
@@ -1168,11 +1173,11 @@ ASK(formOf) {
     while (form && strcmp(form->name, "form") != 0) form = form->parent;
     return objectFor(scripts, form ? form : node->control ? node->control->form : NULL);
 }
-ASK(sendForm) { Scripts *scripts = scriptsOf(context); Node *form = neededNode(context, values[0]); if (!form) return JS_EXCEPTION; if (scripts->document->hasMovedControls) renewControls(scripts->document); scripts->host.send(form, count > 1 ? nodeIn(context, values[1]) : NULL); return JS_UNDEFINED; }
+ASK(sendForm) { Scripts *scripts = scriptsOf(context); Node *form = neededNode(context, values[0]); if (!form) return JS_EXCEPTION; if (scripts->document->hasMovedControls) renewControls(scripts->document); Node *button = count > 1 ? nodeIn(context, values[1]) : NULL; if (HOST->sendIn) HOST->sendIn(scripts->document, form, button); else HOST->send(form, button); return JS_UNDEFINED; }
 ASK(resetFields) { Scripts *scripts = scriptsOf(context); Node *form = neededNode(context, values[0]); if (!form) return JS_EXCEPTION; if (scripts->document->hasMovedControls) renewControls(scripts->document); resetForm(scripts->document, form); scripts->document->wantsLayout = 1; if (scripts->document->hasCheckRules) noteStyles(scripts->document, form); return JS_UNDEFINED; }
-ASK(focusOn) { Scripts *scripts = scriptsOf(context); Node *node = nodeIn(context, values[0]); if (node && !isInDocument(scripts->document, node)) return JS_UNDEFINED; laidOutPage(scripts); scripts->host.focus(node); return JS_UNDEFINED; }
-ASK(focusedNode) { Scripts *scripts = scriptsOf(context); return objectFor(scripts, (Node *)scripts->host.focused()); }
-ASK(clickOn) { Scripts *scripts = scriptsOf(context); Node *node = neededNode(context, values[0]); if (!node) return JS_EXCEPTION; if (scripts->document->hasMovedControls) renewControls(scripts->document); if (scripts->depth < 30) scripts->host.click(node); return JS_UNDEFINED; }
+ASK(focusOn) { Scripts *scripts = scriptsOf(context); Node *node = nodeIn(context, values[0]); if (node && !isInDocument(scripts->document, node)) return JS_UNDEFINED; laidOutPage(scripts); if (HOST->focusIn) HOST->focusIn(scripts->document, node); else HOST->focus(node); return JS_UNDEFINED; }
+ASK(focusedNode) { Scripts *scripts = scriptsOf(context); return objectFor(scripts, (Node *)(HOST->focusedIn ? HOST->focusedIn(scripts->document) : HOST->focused())); }
+ASK(clickOn) { Scripts *scripts = scriptsOf(context); Node *node = neededNode(context, values[0]); if (!node) return JS_EXCEPTION; if (scripts->document->hasMovedControls) renewControls(scripts->document); if (scripts->depth < 30) { if (HOST->clickIn) HOST->clickIn(scripts->document, node); else HOST->click(node); } return JS_UNDEFINED; }
 ASK(changeSheet) {
     Scripts *scripts = scriptsOf(context);
     Node *node = neededNode(context, values[0]);
@@ -1221,13 +1226,13 @@ static JSValue goSomewhere(JSContext *context, JSValueConst this, int count, JSV
     if (!text) return JS_EXCEPTION;
     if (strlen(text) >= ADDRESS_LIMIT) { JS_FreeCString(context, text); return JS_ThrowDOMException(context, "SyntaxError", "The address is too long"); }
     int isInstead = JS_ToBool(context, values[1]) > 0;
-    if (what == VisitAs) { strcpy(scripts->address, text); scripts->host.visit(text, isInstead); }
-    else if (strncmp(text, "javascript:", 11) != 0) scripts->host.leadTo(text, isInstead);
+    if (what == VisitAs) { strcpy(scripts->address, text); if (HOST->visitIn) HOST->visitIn(scripts->document, text, isInstead); else HOST->visit(text, isInstead); }
+    else if (strncmp(text, "javascript:", 11) != 0) { if (HOST->leadToIn) HOST->leadToIn(scripts->document, text, isInstead); else HOST->leadTo(text, isInstead); }
     JS_FreeCString(context, text);
     return JS_UNDEFINED;
 }
-ASK(moveInHistory) { int32_t steps = 0; if (JS_ToInt32(context, &steps, values[0]) < 0) return JS_EXCEPTION; HOST->move(steps); return JS_UNDEFINED; }
-ASK(visitCountOf) { return JS_NewInt32(context, HOST->visitCount()); }
+ASK(moveInHistory) { int32_t steps = 0; if (JS_ToInt32(context, &steps, values[0]) < 0) return JS_EXCEPTION; if (HOST->moveIn) HOST->moveIn(scriptsOf(context)->document, steps); else HOST->move(steps); return JS_UNDEFINED; }
+ASK(visitCountOf) { return JS_NewInt32(context, HOST->visitCountIn ? HOST->visitCountIn(scriptsOf(context)->document) : HOST->visitCount()); }
 
 // The world outside.
 ASK(fetchFor) { // whether it is asked at all: only what is in the web, and safely where the page came so
