@@ -30,6 +30,8 @@ typedef struct Entry {
     struct Entry *next;
 } Entry;
 
+typedef struct WindowMessage { struct WindowMessage *next; size_t length; uint8_t bytes[]; } WindowMessage;
+
 struct Scripts {
     Document *document;
     ScriptHost host;
@@ -37,6 +39,10 @@ struct Scripts {
     JSRuntime *runtime;
     JSContext *context;
     Scripts *parent, *children, *next;    // child documents own their runtimes; the parent owns their lifetime
+    uint32_t windowID, lastWindowID;
+    WindowMessage *messages, *lastMessage;
+    size_t messageBytes;
+    JSValue messageTeller;
     JSClassID nodeClass, listClass;
     Node *top;                      // stands for the document itself: what `document` is for scripts
     Node **wrapped;                 // that have an object
@@ -813,10 +819,65 @@ static const JSCFunctionListEntry elementMembers[] = {
     JS_CFUNC_MAGIC_DEF("getElementsByTagName", 1, elementsNamed, ListTags), JS_CFUNC_MAGIC_DEF("getElementsByClassName", 1, elementsNamed, ListClasses), JS_CGETSET_DEF("innerHTML", innerHtml, setInnerHtml)
 };
 static const JSCFunctionListEntry listMembers[] = { JS_CGETSET_DEF("length", listLength, NULL) };
+#define ASK(name) static JSValue name(JSContext *context, JSValueConst this, int count, JSValueConst *values)
+
+static Scripts *rootScripts(Scripts *scripts) { while (scripts->parent) scripts = scripts->parent; return scripts; }
+static Scripts *windowScripts(Scripts *scripts, uint32_t identity) {
+    if (!identity) return scripts;
+    Scripts *root = rootScripts(scripts);
+    for (Scripts *one = root; one;) {
+        if (one->windowID == identity) return one;
+        if (one->children) { one = one->children; continue; }
+        while (one != root && !one->next) one = one->parent;
+        one = one == root ? NULL : one->next;
+    }
+    return NULL;
+}
+ASK(windowInfo) {
+    uint32_t identity;
+    if (JS_ToUint32(context, &identity, values[0]) < 0) return JS_EXCEPTION;
+    Scripts *one = windowScripts(scriptsOf(context), identity);
+    if (!one || one->isEnding) return JS_NULL;
+    int children = 0;
+    for (Scripts *child = one->children; child; child = child->next) children++;
+    JSValue parts[] = { JS_NewUint32(context, one->windowID), JS_NewUint32(context, one->parent ? one->parent->windowID : one->windowID), JS_NewUint32(context, rootScripts(one)->windowID), JS_NewInt32(context, children) };
+    return JS_NewArrayFrom(context, 4, parts);
+}
+ASK(postWindow) {
+    uint32_t identity;
+    if (JS_ToUint32(context, &identity, values[0]) < 0) return JS_EXCEPTION;
+    size_t length = 0;
+    uint8_t *bytes = JS_WriteObject(context, &length, values[1], JS_WRITE_OBJ_REFERENCE);
+    if (!bytes) {
+        JS_FreeValue(context, JS_GetException(context));
+        return JS_ThrowDOMException(context, "DataCloneError", "The message cannot be copied to another window");
+    }
+    Scripts *target = windowScripts(scriptsOf(context), identity);
+    if (!target || target->isStopped || target->isEnding) { js_free(context, bytes); return JS_UNDEFINED; }
+    if (length > target->host.memory || target->messageBytes > target->host.memory - length || length > SIZE_MAX - sizeof(WindowMessage)) {
+        js_free(context, bytes);
+        return JS_ThrowRangeError(context, "There are too many window messages");
+    }
+    WindowMessage *message = malloc(sizeof *message + length);
+    if (!message) { js_free(context, bytes); return JS_ThrowOutOfMemory(context); }
+    message->next = NULL;
+    message->length = length;
+    memcpy(message->bytes, bytes, length);
+    js_free(context, bytes);
+    if (target->lastMessage) target->lastMessage->next = message; else target->messages = message;
+    target->lastMessage = message;
+    target->messageBytes += length;
+    return JS_UNDEFINED;
+}
+ASK(setMessageTeller) {
+    Scripts *scripts = scriptsOf(context);
+    JS_FreeValue(context, scripts->messageTeller);
+    scripts->messageTeller = JS_DupValue(context, values[0]);
+    return JS_UNDEFINED;
+}
 
 // MARK: - What Page.js asks for
 
-#define ASK(name) static JSValue name(JSContext *context, JSValueConst this, int count, JSValueConst *values)
 #define HOST (&scriptsOf(context)->host)
 
 enum { MakeElement, MakeText, MakeComment, MakePart };
@@ -1316,6 +1377,7 @@ static JSValue endRealm(JSContext *context, JSValueConst this, int count, JSValu
 }
 
 static const JSCFunctionListEntry natives[] = {
+    JS_CFUNC_DEF("windowInfo", 1, windowInfo), JS_CFUNC_DEF("postWindow", 2, postWindow), JS_CFUNC_DEF("setMessageTeller", 1, setMessageTeller),
     JS_CFUNC_DEF("video", 3, videoFor),
     JS_CFUNC_DEF("playSound", 1, playSound), JS_CFUNC_DEF("readSoundFile", 1, readSoundFile), JS_CFUNC_DEF("soundOfFile", 1, soundOfFile), JS_CFUNC_DEF("makeRealm", 0, makeRealm), JS_CFUNC_DEF("runIn", 4, runIn), JS_CFUNC_DEF("endRealm", 1, endRealm),
     JS_CFUNC_MAGIC_DEF("createElement", 1, make, MakeElement), JS_CFUNC_MAGIC_DEF("createText", 1, make, MakeText), JS_CFUNC_MAGIC_DEF("createComment", 1, make, MakeComment), JS_CFUNC_MAGIC_DEF("createFragment", 0, make, MakePart),
@@ -1459,7 +1521,7 @@ static JSValue readPageScript(JSContext *context, const ScriptHost *host) {
     return JS_EvalFunction(context, code);
 }
 
-Scripts *startScripts(Document *document, const char *address, const ScriptHost *host) {
+static Scripts *startScriptsIn(Scripts *parent, Document *document, const char *address, const ScriptHost *host) {
     static JSClassExoticMethods listMethods = { .get_own_property = listProperty, .get_own_property_names = listNames };
     Scripts *scripts = calloc(1, sizeof *scripts);
     if (!scripts) return NULL;
@@ -1474,6 +1536,14 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     scripts->host = *host;
     scripts->files = host->files;
     snprintf(scripts->address, sizeof scripts->address, "%s", address);
+    scripts->messageTeller = JS_UNDEFINED;
+    scripts->windowID = scripts->lastWindowID = 1;
+    if (parent) {
+        scripts->windowID = ++rootScripts(parent)->lastWindowID;
+        scripts->parent = parent;
+        scripts->next = parent->children;
+        parent->children = scripts;
+    }
     scripts->protos = JS_NewObject(context);
     scripts->empty = JS_NewString(context, "");
     scripts->watcher = scripts->answer = scripts->teller = scripts->windowTeller = scripts->reporter = scripts->clock = scripts->importMap = scripts->listKinds[0] = scripts->listKinds[1] = JS_UNDEFINED;
@@ -1521,6 +1591,9 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     collectScripts(scripts);
     return scripts;
 }
+Scripts *startScripts(Document *document, const char *address, const ScriptHost *host) { return startScriptsIn(NULL, document, address, host); }
+
+
 
 // Child hosts must be supplied explicitly: storage, cookies and requests belong to their document,
 // not to the embedding page. No JavaScript value is shared between these runtimes.
@@ -1534,12 +1607,8 @@ Scripts *startChildScripts(Scripts *parent, Document *document, const char *addr
         while (one != root && !one->next) one = one->parent;
         one = one == root ? NULL : one->next;
     }
-    Scripts *child = startScripts(document, address, host);
-    if (!child) return NULL;
-    child->parent = parent;
-    child->next = parent->children;
-    parent->children = child;
-    return child;
+    if (root->lastWindowID == UINT32_MAX) return NULL;
+    return startScriptsIn(parent, document, address, host);
 }
 
 void endScripts(Scripts *scripts) {
@@ -1547,6 +1616,8 @@ void endScripts(Scripts *scripts) {
     JSContext *context = scripts->context;
     JSValue *const kept[] = { &scripts->protos, &scripts->watcher, &scripts->answer, &scripts->teller, &scripts->windowTeller, &scripts->reporter, &scripts->clock, &scripts->importMap, &scripts->empty, &scripts->listKinds[0], &scripts->listKinds[1] };
     scripts->isEnding = scripts->isStopped = 1;
+    JS_FreeValue(context, scripts->messageTeller);
+    while (scripts->messages) { WindowMessage *message = scripts->messages; scripts->messages = message->next; free(message); }
     while (scripts->children) endScripts(scripts->children);
     if (scripts->parent) {
         Scripts **place = &scripts->parent->children;
@@ -1620,6 +1691,18 @@ int runScripts(Scripts *scripts) {
     if (scripts->stage != StageScripts) for (Entry *entry = scripts->entries; entry; entry = entry->next) {
         if (entry->isDone || (entry->file && entry->file->state < FileHere)) continue;
         runEntry(scripts, entry);       // modules that were put in later
+        return 0;
+    }
+    if (scripts->messages) {
+        WindowMessage *message = scripts->messages;
+        scripts->messages = message->next;
+        if (!scripts->messages) scripts->lastMessage = NULL;
+        scripts->messageBytes -= message->length;
+        JSValue value = JS_ReadObject(scripts->context, message->bytes, message->length, JS_READ_OBJ_REFERENCE);
+        free(message);
+        if (JS_IsException(value)) complain(scripts);
+        else if (JS_IsFunction(scripts->context, scripts->messageTeller)) JS_FreeValue(scripts->context, call(scripts, scripts->messageTeller, 1, &value));
+        else JS_FreeValue(scripts->context, value);
         return 0;
     }
     if (scripts->wantsLook) { scripts->wantsLook = 0; tellWindow(scripts, "look"); return 0; }
