@@ -265,6 +265,56 @@ final class VideoScriptTests: XCTestCase {
         Self.active = nil
         super.tearDown()
     }
+    func testNativeVideoSnapshotsKeepPendingInputSeparateFromConsumptionAndReadiness() {
+        let host = Host(), bytes = fragmentedInput(24)
+        host.appendLimit = 0
+        host.state.inputPending = 65536
+        host.run(#"""
+            var snapshots = [], originalIterator = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function () {
+                if (this.length === 10 && this[2] === 64 && this[3] === 48 && typeof this[5] === 'boolean')
+                    snapshots.push(this.slice());
+                return originalIterator.call(this);
+            };
+            v.play().then(() => results.push('played'), e => results.push(e.name));
+            """#)
+        host.answer(0, bytes: bytes)
+        host.pump()
+        host.run(#"""
+            check(snapshots.length > 0);
+            check(snapshots.every(s => s[8] === 0 && s[9] === 65536));
+            var blockedSnapshot = snapshots.at(-1);
+            snapshots.length = 0;
+            """#)
+        XCTAssertTrue(host.accepted.isEmpty)
+        XCTAssertTrue(host.finishedInputs.isEmpty)
+
+        host.appendLimit = 7
+        host.state.inputPending = 17
+        for _ in 0..<4 { host.pump() }
+        XCTAssertEqual(host.accepted, bytes)
+        XCTAssertEqual(host.finishedInputs, [bytes])
+        host.run(#"""
+            check(snapshots.some(s => s[8] === 7 && s[9] === 17));
+            check(snapshots.some(s => s[8] === 0 && s[9] === 17));
+            check(snapshots.every(s => s[9] === 17));
+            check(blockedSnapshot[8] === 0 && blockedSnapshot[9] === 65536);
+            snapshots.length = 0;
+            """#)
+
+        host.state.inputPending = 0
+        host.pump()
+        host.run(#"""
+            check(snapshots.length > 0 && snapshots.every(s => s[8] === 0 && s[9] === 0));
+            check(v.readyState === 1 && !v.ended && results.length === 0);
+            check(!events.includes('loadeddata') && !events.includes('playing'));
+            Array.prototype[Symbol.iterator] = originalIterator;
+            """#)
+        host.finish()
+        XCTAssertTrue(host.jobs.isEmpty)
+    }
+
+
 
     func testMediaSourceAttachmentAndReplacement() {
         let host = Host()
