@@ -386,6 +386,42 @@ final class VideoScriptTests: XCTestCase {
         XCTAssertTrue(host.jobs.isEmpty)
     }
 
+    func testBufferedFragmentInputUsesBoundedBurstsAndStopsOnBackpressure() {
+        for limit in [65536, 10000, 0] {
+            let host = Host(), bytes = fragmentedInput(300000)
+            host.appendLimit = limit
+            host.run("v.play().catch(e => results.push(e.name))")
+            host.answer(0, bytes: bytes)
+            host.pump()
+            let polls = host.operations.indices.filter { host.operations[$0] == ScriptVideoPoll }
+            XCTAssertGreaterThan(polls.count, 1)
+            if polls.count > 1 {
+                let first = host.operations[(polls[0] + 1)..<polls[1]]
+                XCTAssertEqual(first.filter { $0 == ScriptVideoAppend }.count, limit == 65536 ? 4 : 1)
+            }
+            for (start, end) in zip(polls, polls.dropFirst()) {
+                XCTAssertLessThanOrEqual(host.operations[(start + 1)..<end].filter { $0 == ScriptVideoAppend }.count, 4)
+            }
+            if limit == 0 {
+                XCTAssertTrue(host.accepted.isEmpty)
+                XCTAssertTrue(host.finishedInputs.isEmpty)
+                XCTAssertTrue(host.appended.allSatisfy { $0 == Array(bytes.prefix(65536)) })
+                host.run("v.pause()")
+                let writes = host.appended.count
+                host.pump()
+                XCTAssertEqual(host.appended.count, writes)
+                host.appendLimit = 65536
+                host.run("v.play().catch(() => {})")
+            }
+            for _ in 0..<10 { host.pump() }
+            XCTAssertEqual(host.accepted, bytes)
+            XCTAssertEqual(host.finishedInputs, [bytes])
+            XCTAssertTrue(host.appended.allSatisfy { $0.count <= 65536 })
+            host.finish()
+            XCTAssertTrue(host.jobs.isEmpty)
+        }
+    }
+
     func testFragmentInputPauseReplacementAndTeardown() {
         let host = Host(), bytes = fragmentedInput()
         host.appendLimit = 0; host.state.ready = 3

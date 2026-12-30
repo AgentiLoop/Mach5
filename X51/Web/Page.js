@@ -608,14 +608,15 @@ const pollFilm = (node, film) => {
     clearTimeout(film.timer); film.timer = 0;
     if (film.inputPaused) return;
     if (!film.opened || !updateFilm(node, film, native.video(node, 2))) return;
-    if (film.input) {
+    for (let sent = 0; film.input && sent < 262144;) {
         const part = film.input.subarray(film.inputOffset, film.inputOffset + 65536), state = native.video(node, 7, part);
         if (!updateFilm(node, film, state)) return;
-        film.inputOffset += state[8];
+        film.inputOffset += state[8]; sent += state[8];
         if (film.inputOffset === film.input.length) {
             film.input = null; film.inputOffset = 0;
             if (!film.reader && !updateFilm(node, film, native.video(node, 8))) return;
         }
+        if (state[8] < part.length || film.ended || film.paused && film.ready >= 2) break;
     }
     if (!film.ended && (!film.paused || film.ready < 2)) readFilm(node, film);
     if (!film.ended && (!film.paused || film.ready < 2)) film.timer = setTimeout(() => pollFilm(node, film), 16);
