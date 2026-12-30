@@ -126,10 +126,21 @@ static int sheetEvents, importsFound, wishesSent;
 static const char *expectedSheetEvent = "load";
 uint32_t x51Milliseconds(void) { return 42; }
 int originLength(const char *address) { return (int)strlen(address); }
-int resolveAddress(const char *base, const char *reference, char *address, size_t capacity) { abort(); }
-const char *attributeOf(const Node *node, const char *name) { assert(node == &sheetLink && strcmp(name, "href") == 0); return "frame.css"; }
+static const char *expectedFrom = "https://child.test/frame";
+static int expectsFrame;
+int resolveAddress(const char *base, const char *reference, char *address, size_t capacity) {
+    assert(base && reference);
+    if (!strstr(reference, "://")) return 0;
+    return strlcpy(address, reference, capacity) < capacity;
+}
+const char *attributeOf(const Node *node, const char *name) {
+    if (node == &sheetLink) { assert(strcmp(name, "href") == 0); return "frame.css"; }
+    for (const Attribute *attribute = node->attributes; attribute; attribute = attribute->next)
+        if (strcmp(attribute->name, name) == 0) return attribute->value;
+    return NULL;
+}
 int sendWish(int pipe, const Wish *wish, int isAgain) {
-    assert(wish->sheet && strcmp(wish->from, "https://child.test/frame") == 0);
+    assert((expectsFrame ? !wish->sheet : wish->sheet != NULL) && strcmp(wish->from, expectedFrom) == 0);
     wishesSent++;
     return 1;
 }
@@ -189,8 +200,151 @@ static void testSheets(void) {
     fclose(file);
     document = arriving = NULL;
 }
+static int documentsRead, documentsFreed;
+static const char *expectedHtml = "", *expectedCharset = "utf-8";
+Document *readDocument(const char *bytes, size_t length, const char *charset) {
+    assert(length == strlen(expectedHtml) && memcmp(bytes, expectedHtml, length) == 0);
+    assert(charset && strcmp(charset, expectedCharset) == 0);
+    Document *taken = calloc(1, sizeof *taken);
+    assert(taken);
+    documentsRead++;
+    return taken;
+}
+void freeDocument(Document *taken) {
+    if (!taken) return;
+    assert(taken != document && taken != arriving);
+    for (int index = 0; index <= TOGETHER; index++) assert(!loads[index].pipe || loads[index].document != taken);
+    emptyPool(&taken->pool);
+    free(taken);
+    documentsFreed++;
+}
+int isInDocument(const Document *owner, const Node *node) {
+    while (node->parent) node = node->parent;
+    return node == owner->root;
+}
+Node *nodeAfter(const Node *node, const Node *root) {
+    if (node->first) return node->first;
+    while (node != root && !node->next) node = node->parent;
+    return node == root ? NULL : node->next;
+}
+static void testFrames(void) {
+    Node root = { .name = "html" }, embedded = { .name = "iframe", .parent = &root };
+    Attribute source = { .name = "src", .value = "https://child.test/frame" };
+    embedded.attributes = &source;
+    root.first = root.last = &embedded;
+    Document parent = { .root = &root, .address = "https://parent.test/page" }, next = { 0 };
+    document = &parent;
+    scripts = (Scripts *)&ownerTokens[0];
+    visit = 0;
+    strcpy(history[visit].address, parent.address);
+    strcpy(arrivingAddress, "https://next.test/page");
+    expectedFrom = parent.address;
+    expectsFrame = 1;
+    together = 1;
+    FILE *file = tmpfile();
+    assert(file);
+    fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(file), .answers = fileno(file) };
+    int sent = wishesSent;
+    fetchFrames();
+    assert(frames && !frames->next && frames->state == FrameLoading && wishesSent == sent + 1);
+    assert(loads[0].frame == frames && loads[0].owner == scripts && !isPageLoad(&loads[0]));
+    fetchFrames();
+    assert(wishesSent == sent + 1);
+    memset(fetchers, 0, sizeof fetchers);
+    arriving = &next;
+    loads[0].isDone = 1;
+    loads[0].answer.status = 200;
+    strcpy(loads[0].answer.kind, "Text/HTML; charset=utf-8");
+    strcpy(loads[0].answer.address, "https://child.test/redirect");
+    expectedHtml = "<p>child</p>";
+    addToBuffer(&loads[0].bytes, expectedHtml, strlen(expectedHtml));
+    finishFrame(&loads[0]);
+    assert(!loads[0].pipe && frames->state == FrameHere && documentsRead == 1);
+    assert(strcmp(frames->document->address, "https://child.test/redirect") == 0);
+    assert(frames->document->hasMovement == hasMovement);
+    assert(document == &parent && arriving == &next && !parent.pool.pieces && !next.pool.pieces);
+    assert(strcmp(arrivingAddress, "https://next.test/page") == 0);
+    assert(strcmp(history[visit].address, parent.address) == 0);
+
+    // The document's pending sheet is canceled before the child document is freed.
+    SheetSource pending = { .isLoading = 1 }, unrelated = { .isLoading = 1 };
+    loads[TOGETHER] = (Load){ .pipe = fileno(file), .sheet = &pending, .document = frames->document };
+    loads[1] = (Load){ .pipe = fileno(file), .sheet = &unrelated, .document = &parent };
+    root.first = root.last = NULL;
+    embedded.parent = NULL;
+    fetchFrames();
+    assert(!frames && !loads[TOGETHER].pipe && !pending.isLoading && pending.isLost && documentsFreed == 1);
+    assert(loads[1].pipe && unrelated.isLoading);
+    endLoad(&loads[1]);
+    arriving = NULL;
+    root.first = root.last = &embedded;
+    embedded.parent = &root;
+
+    // srcdoc wins over src, including an explicitly empty srcdoc.
+    Attribute inlineText = { .name = "srcdoc", .value = "<p>inline</p>" };
+    source.next = &inlineText;
+    expectedHtml = inlineText.value;
+    fetchFrames();
+    assert(frames->state == FrameHere && documentsRead == 2 && wishesSent == sent + 1);
+    assert(strcmp(frames->document->address, parent.address) == 0);
+    inlineText.value = expectedHtml = "";
+    fetchFrames();
+    assert(frames->state == FrameHere && documentsRead == 3 && documentsFreed == 2);
+    source.next = NULL;
+    source.value = "about:blank";
+    fetchFrames();
+    assert(frames->state == FrameHere && documentsRead == 4 && documentsFreed == 3);
+
+    // Unsafe sources never get a fetch slot.
+    const char *blocked[] = { "http://child.test/frame", "file:///private", "javascript:alert(1)" };
+    for (size_t index = 0; index < sizeof blocked / sizeof *blocked; index++) {
+        source.value = blocked[index];
+        fetchFrames();
+        assert(frames->state == FrameFailed && !frames->document && !loads[0].pipe);
+    }
+    assert(wishesSent == sent + 1 && documentsFreed == 4);
+
+    // A full fetch queue leaves the frame pending; changing src cancels the old load.
+    source.value = "https://child.test/one";
+    loads[0] = (Load){ .pipe = fileno(file), .isDone = 1 };
+    fetchFrames();
+    assert(frames->state == FrameWanted && !loads[0].frame);
+    endLoad(&loads[0]);
+    fetchers[0] = (Fetcher){ .process = 1, .orders = fileno(file), .answers = fileno(file) };
+    fetchFrames();
+    assert(frames->state == FrameLoading && wishesSent == sent + 2);
+    memset(fetchers, 0, sizeof fetchers);
+    source.value = "about:blank";
+    fetchFrames();
+    assert(!loads[0].pipe && frames->state == FrameHere && documentsRead == 5);
+    endFrames();
+    assert(!frames && documentsFreed == 5);
+
+    // Errors, incomplete bodies and non-HTML responses cannot become child documents.
+    for (int test = 0; test < 3; test++) {
+        Frame child = { .state = FrameLoading };
+        loads[0] = (Load){ .pipe = fileno(file), .frame = &child, .isDone = test != 1 };
+        loads[0].answer.status = test == 0 ? 404 : 200;
+        strcpy(loads[0].answer.kind, test == 2 ? "video/mp4" : "text/html; charset=utf-8");
+        finishFrame(&loads[0]);
+        assert(child.state == FrameFailed && !child.document && !loads[0].pipe);
+    }
+    assert(documentsRead == 5);
+    Frame canceled = { .state = FrameLoading };
+    loads[0] = (Load){ .pipe = fileno(file), .frame = &canceled };
+    endLoad(&loads[0]);
+    assert(canceled.state == FrameFailed);
+    fclose(file);
+    document = arriving = NULL;
+    scripts = NULL;
+    visit = -1;
+    together = TOGETHER;
+    expectsFrame = 0;
+    puts("iframe load: parent isolation, redirects, srcdoc, blank, source policy, queueing, retargeting, teardown and failures passed");
+}
 int main(void) {
     testSheets();
+    testFrames();
     testOwners();
     FILE *file = prepare(1, 50000, 1, 0);
     headers();
