@@ -2004,25 +2004,56 @@ const getComputedStyle = (target, part) => {
     });
 };
 const CSS = { escape: text => String(text).replace(/^-$|^-?\d|[^\w\-\u0080-\uffff]/g, letters => letters === "-" ? "\\-" : letters.replace(/\d/, digit => "\\3" + digit + " ").replace(/[^\w\-\u0080-\uffff\\ ]/g, "\\$&")), supports(name, value) { if (value === undefined) { const found = /^\s*\(?\s*([\w-]+)\s*:/.exec(name); return found ? native.knowsProperty(small(found[1])) : false; } return native.knowsProperty(small(name)); } };
+const ownWindow = native.windowInfo(0)[0], otherWindows = new Map();
+const postToWindow = (identity, data, where, moved) => {
+    const options = where == null || typeof where === "object" || typeof where === "function";
+    const origin = new URL(native.address()).origin;
+    let target = String(options ? where?.targetOrigin === undefined ? "/" : where.targetOrigin : where);
+    if (target === "/") target = origin;
+    else if (target !== "*") { try { target = new URL(target).origin; } catch { fail("SyntaxError", "The target origin is not a URL"); } }
+    const copied = structuredClone(data, { transfer: movedOf(options ? where : moved) });
+    if (identity === ownWindow) setTimeout(() => { if (target === "*" || target === new URL(native.address()).origin) fire(window, new MessageEvent("message", { data: copied, origin, source: window })); }, 0);
+    else native.postWindow(identity, [copied, origin, ownWindow, target]);
+};
+const windowFor = identity => {
+    if (identity === ownWindow) return window;
+    if (otherWindows.has(identity)) return otherWindows.get(identity);
+    const postMessage = (data, where, moved) => postToWindow(identity, data, where, moved);
+    const proxy = new Proxy(Object.create(null), {
+        get(own, name) {
+            if (name === "postMessage") return postMessage;
+            if (name === "window" || name === "self" || name === "frames") return proxy;
+            if (name === "then" || name === Symbol.toStringTag) return undefined;
+            const info = native.windowInfo(identity);
+            if (name === "closed") return !info;
+            if (name === "length") return info?.[3] ?? 0;
+            if (name === "parent" || name === "top") return info ? windowFor(info[name === "parent" ? 1 : 2]) : null;
+            fail("SecurityError", "Another window's properties are not accessible");
+        },
+        set() { fail("SecurityError", "Another window's properties are not writable"); },
+        defineProperty() { fail("SecurityError", "Another window's properties are not writable"); },
+        deleteProperty() { fail("SecurityError", "Another window's properties are not writable"); },
+        setPrototypeOf() { fail("SecurityError", "Another window's prototype is not writable"); }
+    });
+    otherWindows.set(identity, proxy);
+    return proxy;
+};
+native.setMessageTeller(([data, origin, source, target]) => {
+    if (target === "*" || target === new URL(native.address()).origin) fire(window, new MessageEvent("message", { data, origin, source: windowFor(source) }));
+});
 const scrollWindow = (x, y) => { const place = typeof x === "object" && x ? x.top : y; if (place !== undefined) native.scrollTo(+place || 0); };
 expose({
     console, navigator, Navigator: class Navigator {}, clientInformation: navigator, MediaQueryList, matchMedia: media => new MediaQueryList(media), getComputedStyle, CSS, getSelection: () => selection,
     scrollTo: scrollWindow, scroll: scrollWindow, scrollBy(x, y) { scrollWindow(0, window.scrollY + ((typeof x === "object" && x ? x.top : y) || 0)); },
     alert(text = "") { native.say(String(text)); }, confirm: text => native.ask(String(text ?? "")), prompt: () => null, print() {}, open(address) { if (address) location.href = address; return null; }, close() {}, focus() {}, blur() {}, stop() {}, moveTo() {}, resizeTo() {},
-    postMessage(data, where, moved) {
-        const options = where == null || typeof where === "object" || typeof where === "function";
-        const origin = location.origin;
-        let target = String(options ? where?.targetOrigin === undefined ? "/" : where.targetOrigin : where);
-        if (target === "/") target = origin;
-        else if (target !== "*") { try { target = new URL(target).origin; } catch { fail("SyntaxError", "The target origin is not a URL"); } }
-        const copied = structuredClone(data, { transfer: movedOf(options ? where : moved) });
-        setTimeout(() => { if (target === "*" || target === location.origin) fire(window, new MessageEvent("message", { data: copied, origin, source: window })); }, 0);
-    },
+    postMessage(data, where, moved) { postToWindow(ownWindow, data, where, moved); },
     name: "", status: "", closed: false, length: 0, opener: null, frameElement: null, isSecureContext: native.address().startsWith("https:"), origin: location.origin, devicePixelRatio: native.view()[3], screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, external: {}, chrome: undefined, scrollbars: { visible: true }, visualViewport: Object.assign(new EventTarget(), { scale: 1, offsetLeft: 0, offsetTop: 0, get width() { return window.innerWidth; }, get height() { return window.innerHeight; }, get pageTop() { return window.scrollY; } })
 });
 delete window.chrome;
 expose({ MessageChannel: class MessageChannel { constructor() { const make = () => Object.assign(new EventTarget(), { start() {}, close() {} }), [one, other] = [make(), make()], link = (from, to) => { from.postMessage = (data, moved) => { const copied = structuredClone(data, { transfer: movedOf(moved) }); setTimeout(() => { const event = new MessageEvent("message", { data: copied }); fire(to, event); }, 0); }; addHandlers(from, ["message"]); }; link(one, other); link(other, one); this.port1 = one; this.port2 = other; } }, BroadcastChannel: class BroadcastChannel extends EventTarget { constructor(name) { super(); this.name = name; } postMessage() {} close() {} } });
-for (const name of ["window", "self", "frames", "parent", "top"]) define(window, name, { value: window, configurable: true, writable: name !== "window", enumerable: true });
+for (const name of ["window", "self", "frames"]) define(window, name, { value: window, configurable: true, writable: name !== "window", enumerable: true });
+for (const [name, index] of [["parent", 1], ["top", 2]]) define(window, name, { get() { return windowFor(native.windowInfo(0)[index]); }, configurable: true, enumerable: true });
+define(window, "length", { get() { return native.windowInfo(0)[3]; }, configurable: true, enumerable: true });
 define(window, "document", { value: document, enumerable: true, configurable: true });
 for (const [name, get] of Object.entries({ innerWidth: () => native.view()[0], innerHeight: () => native.view()[1], outerWidth: () => native.view()[0], outerHeight: () => native.view()[1], scrollY: () => native.view()[2], pageYOffset: () => native.view()[2], scrollX: () => 0, pageXOffset: () => 0, screen: () => ({ width: Math.max(1024, native.view()[0]), height: Math.max(768, native.view()[1]), availWidth: Math.max(1024, native.view()[0]), availHeight: Math.max(768, native.view()[1]), colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0, addEventListener() {} } }), event: () => current }))
     define(window, name, { get, set(value) { define(window, name, { value, writable: true, configurable: true }); }, configurable: true, enumerable: true });
