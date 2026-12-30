@@ -537,13 +537,14 @@ const stopFilm = (node, film) => {
     film.generation++; clearTimeout(film.timer); film.timer = 0;
     film.abort?.abort(); film.abort = null;
     if (film.opened) native.video(node, 5);
-    film.opened = film.loading = film.playing = false;
+    film.opened = film.loading = film.playing = false; film.input = null; film.inputOffset = 0;
     rejectFilm(film, "AbortError");
 };
 const failFilm = (node, film, code) => {
     clearTimeout(film.timer); film.timer = 0;
+    film.abort?.abort(); film.abort = null;
     if (film.opened) native.video(node, 5);
-    film.opened = film.loading = film.playing = false; film.paused = true;
+    film.opened = film.loading = film.playing = false; film.paused = true; film.input = null; film.inputOffset = 0;
     film.error = { code, message: "The video could not be played" }; film.network = 3;
     rejectFilm(film, "NotSupportedError"); filmEvent(node, film, "error");
 };
@@ -564,9 +565,33 @@ const updateFilm = (node, film, state) => {
     if (ended && !film.ended) { film.ended = true; film.paused = true; film.playing = false; rejectFilm(film, "AbortError"); filmEvent(node, film, "ended"); }
     return true;
 };
+// Select the incremental parser only for a top-level fragment, never a name inside a box.
+// The native parser remains responsible for validating initialization and samples.
+const fragmentedFilm = bytes => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let at = 0; at + 8 <= bytes.length;) {
+        let size = view.getUint32(at), header = 8;
+        if (size === 1) { if (at + 16 > bytes.length) return false; size = view.getUint32(at + 8) * 4294967296 + view.getUint32(at + 12); header = 16; }
+        if (size < header || size > bytes.length - at) return false;
+        const kind = view.getUint32(at + 4);
+        if (kind === 0x6d6f6f66) return true;
+        if (kind === 0x6d646174) return false;
+        at += size;
+    }
+    return false;
+};
 const pollFilm = (node, film) => {
     clearTimeout(film.timer); film.timer = 0;
     if (!film.opened || !updateFilm(node, film, native.video(node, 2))) return;
+    if (film.input) {
+        const part = film.input.subarray(film.inputOffset, film.inputOffset + 65536), state = native.video(node, 7, part);
+        if (!updateFilm(node, film, state)) return;
+        film.inputOffset += state[8];
+        if (film.inputOffset === film.input.length) {
+            film.input = null; film.inputOffset = 0;
+            if (!updateFilm(node, film, native.video(node, 8))) return;
+        }
+    }
     if (!film.ended && (!film.paused || film.ready < 2)) film.timer = setTimeout(() => pollFilm(node, film), 16);
 };
 const loadFilm = (node, film) => {
@@ -583,13 +608,13 @@ const loadFilm = (node, film) => {
     film.abort = new AbortController();
     fetch(film.source, { signal: film.abort.signal }).then(response => {
         if (!response.ok) throw new Error("Video request failed");
-        return response.arrayBuffer();
+        return response.bytes();
     }).then(bytes => {
         if (film.generation !== generation) return;
         film.loading = false; film.abort = null; film.network = 1;
-        const state = native.video(node, 1, new Uint8Array(bytes));
+        const streaming = fragmentedFilm(bytes), state = native.video(node, streaming ? 6 : 1, streaming ? undefined : bytes);
         if (!state) { failFilm(node, film, 4); return; }
-        film.opened = true;
+        film.opened = true; film.input = streaming ? bytes : null; film.inputOffset = 0;
         if (!updateFilm(node, film, state)) return;
         if (!film.paused && !updateFilm(node, film, native.video(node, 3))) return;
         pollFilm(node, film);
