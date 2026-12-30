@@ -549,12 +549,16 @@ final class VideoScriptTests: XCTestCase {
         host.run(#"""
             for (const type of ['video/mp4', ' VIDEO/MP4 ', 'video/mp4; codecs="avc1"',
                 'video/mp4; codecs="avc1.42E01E"', 'video/mp4;codecs=avc1.640028',
-                'video/mp4; CODECS = " hvc1.1.6.L93.B0 "', 'video/mp4;codecs=hvc1']) {
+                'video/mp4; CODECS = " hvc1.1.6.L93.B0 "', 'video/mp4;codecs=hvc1',
+                'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                'video/mp4; codecs=" mp4a.40.2 , hvc1.1.6.L93.B0 "']) {
                 check(v.canPlayType(type) === 'maybe');
             }
             for (const type of ['', 'video/webm', 'audio/mp4', 'application/octet-stream',
                 'video/mp4x', 'video/mp4; codecs=""', 'video/mp4; codecs="avc1.bad"',
-                'video/mp4; codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="mp4a.40.2"',
+                'video/mp4; codecs="avc1.42E01E, mp4a.40.5"', 'video/mp4; codecs="mp4a.40.2"',
+                'video/mp4; codecs="avc1.42E01E, opus"', 'video/mp4; codecs="avc1.42E01E,"',
+                'video/mp4; codecs=",avc1.42E01E"', 'video/mp4; codecs="avc1.42E01E, ,mp4a.40.2"',
                 'video/mp4; codecs="vp09.00.10.08"', 'video/mp4; codecs="av01.0.04M.08"',
                 'video/mp4; codecs="avc3.42E01E"', 'video/mp4; codecs="hev1.1.6.L93.B0"',
                 'video/mp4; codecs="AVC1.42E01E"', 'video/mp4; codecs="avc1',
