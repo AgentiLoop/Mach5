@@ -467,6 +467,7 @@ final class VideoDecoderTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("browser-video-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        var arrivals: [Int: [(id: Int, time: Double)]] = [:]
         func start(_ program: URL, _ arguments: [String]) throws -> String {
             let process = Process(), pipe = Pipe()
             process.executableURL = program; process.arguments = arguments
@@ -475,7 +476,22 @@ final class VideoDecoderTests: XCTestCase {
             try process.run()
             let limit = DispatchWorkItem { process.terminate() }
             DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: limit)
-            let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+            var bytes = Data(), pending = Data()
+            while true {
+                let chunk = pipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                let now = ProcessInfo.processInfo.systemUptime
+                bytes.append(chunk); pending.append(chunk)
+                while let newline = pending.firstIndex(of: 10) {
+                    let line = String(decoding: pending[..<newline], as: UTF8.self)
+                    pending.removeSubrange(...newline)
+                    let fields = line.split(whereSeparator: { $0.isWhitespace })
+                    if fields.count == 4 && fields[0] == "BROWSER_FRAME",
+                       let height = Int(fields[1]), let id = Int(fields[2]) {
+                        arrivals[height, default: []].append((id, now))
+                    }
+                }
+            }
             process.waitUntilExit(); limit.cancel()
             let output = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
             XCTAssertEqual(process.terminationStatus, 0, output)
@@ -527,6 +543,7 @@ final class VideoDecoderTests: XCTestCase {
             sendMessage(channel, &message);
             uint32_t begin = x51Milliseconds(), first = 0, last = 0, longest = 0, requested = 0, latency = 0;
             int changes = 0, pictures = 0, previous = -1, ended = 0, pending = 0, ready = 0;
+            int repeated = 0, seen[256] = {0};
             while (x51Milliseconds() - begin < 20000 && !ended) {
                 entry = (struct X51PollEntry){ channel, X51_POLL_READ, 0 };
                 if (x51Poll(&entry, 1, 100) <= 0) continue;
@@ -545,13 +562,29 @@ final class VideoDecoderTests: XCTestCase {
                     pictures++;
                     unsigned char *center = pixels + ((height / 2) * width + width / 2) * 4;
                     int shade = center[1] < 60 ? 0 : center[1] > 170 && center[1] < 230 ? 1 : -1;
-                    if (shade >= 0 && shade != previous) {
-                        CHECK(center[0] == 255 && abs(center[1] - center[2]) < 4 && abs(center[1] - center[3]) < 4);
-                        int places[] = { width + 1, width * 2 - 2, (height - 2) * width + 1, (height - 1) * width - 2 };
-                        for (int i = 0; i < 4; i++) CHECK(abs(pixels[places[i] * 4 + 1] - center[1]) < 4);
-                        if (!changes) first = now;
-                        else if (now - last > longest) longest = now - last;
-                        changes++; last = now; previous = shade;
+                    int encoded = 0, valid = 1;
+                    for (int bit = 0; bit < 16; bit++) {
+                        unsigned char *cell = pixels + ((height / 4 + 16) * width + 40 + bit * 16) * 4;
+                        if (cell[1] < 10 || (cell[1] > 60 && cell[1] < 170) || cell[1] > 230) valid = 0;
+                        if (cell[1] > 128) encoded |= 1 << bit;
+                    }
+                    int id = (encoded & 255) - 1;
+                    valid = valid && ((encoded >> 8) ^ (encoded & 255)) == 255 && id >= 0;
+                    if (shade >= 0 && valid) {
+                        CHECK(id < (height == 1080 ? 180 : 90));
+                        CHECK(id >= previous);
+                        if (seen[id]) repeated++;
+                        else {
+                            seen[id] = 1;
+                            CHECK(center[0] == 255 && abs(center[1] - center[2]) < 4 && abs(center[1] - center[3]) < 4);
+                            int places[] = { width + 1, width * 2 - 2, (height - 2) * width + 1, (height - 1) * width - 2 };
+                            for (int i = 0; i < 4; i++) CHECK(abs(pixels[places[i] * 4 + 1] - center[1]) < 4);
+                            if (!changes) first = now;
+                            else if (now - last > longest) longest = now - last;
+                            changes++; last = now; previous = id;
+                            printf("BROWSER_FRAME %d %d %u\n", height, id, now);
+                            fflush(stdout);
+                        }
                     }
                 }
                 if (ready && !pending && !ended) {
@@ -561,8 +594,8 @@ final class VideoDecoderTests: XCTestCase {
                 }
             }
             close(channel); kill(child, SIGTERM); waitpid(child, NULL, 0); x51UnmapShare(pixels);
-            printf("BROWSER_PICTURES %dx%d pictures=%d changes=%d span_ms=%u longest_ms=%u request_max_ms=%u ended=%d\n",
-                width, height, pictures, changes, last - first, longest, latency, ended);
+            printf("BROWSER_PICTURES %dx%d pictures=%d unique=%d unobserved=%d repeated=%d span_ms=%u longest_ms=%u request_max_ms=%u ended=%d\n",
+                width, height, pictures, changes, (height == 1080 ? 180 : 90) - changes, repeated, last - first, longest, latency, ended);
             CHECK(ended && changes >= 2 && last > first);
             return 0;
         }
@@ -572,7 +605,7 @@ final class VideoDecoderTests: XCTestCase {
         XCTAssertEqual(try start(build.appendingPathComponent("cc"), ["-I", project.appendingPathComponent("X51/Shared").path,
             "-o", home.appendingPathComponent("pictures").path, sourceURL.path]), "")
         for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
-            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate)
+            let input = try samples(count: Int(rate) * 3, width: width, height: height, rate: rate, frameIDs: true)
             let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(input[0]))
             let writer = try AVAssetWriter(outputURL: home.appendingPathComponent("\(height).mp4"), fileType: .mp4)
             let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
@@ -609,10 +642,25 @@ final class VideoDecoderTests: XCTestCase {
         let address = "http://10.0.51.1:\(server.port)", disk = folder.appendingPathComponent("X51.img")
         _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
         let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
-            "--seconds", "60", "--type", "cd /Home; ./pictures \(address)/1080.html 1920 1080; echo pictures-1080 $?; ./pictures \(address)/2160.html 3840 2160; echo pictures-2160 $?; shutdown\\n", "--processors", "1"])
+            "--real-time", "--seconds", "60", "--type", "cd /Home; ./pictures \(address)/1080.html 1920 1080; echo pictures-1080 $?; ./pictures \(address)/2160.html 3840 2160; echo pictures-2160 $?; shutdown\\n", "--processors", "1"])
         print(output)
         XCTAssertFalse(output.contains("panic") || output.contains("browser picture failed"), output)
         for height in [1080, 2160] { XCTAssertTrue(output.contains("\npictures-\(height) 0\n"), output) }
+        let timing = try XCTUnwrap(output.split(separator: "\n").first { $0.contains("guest seconds in") })
+        let fields = timing.split(separator: " ")
+        let guest = try XCTUnwrap(Double(fields[0])), wall = try XCTUnwrap(Double(fields[4]))
+        XCTAssertGreaterThanOrEqual(wall + 0.02, guest, "guest must not outrun wall time")
+        XCTAssertLessThan(abs(wall - guest), 0.5, "this run must keep up for pacing measurements")
+        for (height, rate) in [(1080, 60), (2160, 30)] {
+            let frames = try XCTUnwrap(arrivals[height])
+            XCTAssertGreaterThanOrEqual(frames.count, 2)
+            let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
+            let span = last.time - first.time
+            let gaps = zip(frames, frames.dropFirst()).map { $1.time - $0.time }
+            // Serial-report receipt times, not display presentation timestamps.
+            XCTAssertEqual(span, Double(last.id - first.id) / Double(rate), accuracy: 0.2)
+            print("BROWSER_HOST \(height) unique=\(frames.count) unobserved=\(rate * 3 - frames.count) span_s=\(span) receipt_gap_max_s=\(gaps.max() ?? 0)")
+        }
     }
 
     func testVideoFromAnArm64Guest() throws {
@@ -884,7 +932,8 @@ final class VideoDecoderTests: XCTestCase {
 
     /// Original silent footage: alternating dark and light NV12 frames, compressed locally.
     private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12,
-                         width: Int = 64, height: Int = 64, rate: Int32 = 30) throws -> [CMSampleBuffer] {
+                         width: Int = 64, height: Int = 64, rate: Int32 = 30, frameIDs: Bool = false) throws -> [CMSampleBuffer] {
+        if frameIDs { precondition(count < 256 && width >= 320 && height >= 128) }
         let output = Encoded()
         var made: VTCompressionSession?
         XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
@@ -906,6 +955,17 @@ final class VideoDecoderTests: XCTestCase {
                 let address = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, plane))
                 memset(address, plane == 0 ? (index % 2 == 0 ? 32 : 192) : 128,
                     CVPixelBufferGetBytesPerRowOfPlane(pixels, plane) * CVPixelBufferGetHeightOfPlane(pixels, plane))
+            }
+            if frameIDs {
+                // Eight ID bits and their complement distinguish frames from a blank page.
+                let address = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 0))
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+                let encoded = (index + 1) | (((index + 1) ^ 255) << 8)
+                for row in 0..<height {
+                    for bit in 0..<16 {
+                        memset(address + row * stride + 32 + bit * 16, encoded & (1 << bit) == 0 ? 32 : 192, 16)
+                    }
+                }
             }
             XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
             let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
