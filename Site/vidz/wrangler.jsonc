@@ -1,0 +1,8 @@
+{
+  "name": "vidz-xcf-ai",
+  "account_id": "de8aa8c61fee13dabcdd934006b20d89",
+  "compatibility_date": "2026-12-12",
+  "routes": [{ "pattern": "vidz.xcf.ai", "custom_domain": true }],
+  "main": "worker.mjs",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/media/*"] }
+}

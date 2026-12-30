@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vidz — X51 video test</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111820;color:#eef4fa;font:16px system-ui,sans-serif;line-height:1.6}main{max-width:840px;margin:36px auto;padding:0 24px}a{color:#82d8ff}header{border-bottom:1px solid #344452;margin-bottom:28px;padding-bottom:20px}.brand{font-size:30px;font-weight:bold;color:#82d8ff}h1{font-size:28px;margin:8px 0}p{margin:8px 0 18px}.quiet{color:#b3c3d1}.card{background:#1c2834;border:1px solid #344452;border-radius:12px;padding:20px;margin:20px 0}video{display:block;width:100%;height:auto;background:#000}button{font:inherit;color:#111820;background:#82d8ff;border:0;border-radius:6px;padding:10px 18px;margin:12px 8px 6px 0;cursor:pointer}button:focus{outline:3px solid white}pre{white-space:pre-wrap;overflow-wrap:break-word;font:13px monospace;color:#c9dce9}#status{font-weight:bold}footer{font-size:14px;margin:24px 0}
+</style>
+</head>
+<body>
+<main>
+<header><span class="brand">Vidz</span><div class="quiet">X51 how-tos · first playback test</div></header>
+<h1>Let's get video playing.</h1>
+<p class="quiet">A simple player, with no accounts, embeds, or JavaScript framework.</p>
+<section class="card" aria-label="Video player">
+<video id="video" width="640" height="360" controls playsinline muted preload="metadata" src="/media/x51-test.mp4">Your browser does not support this video element. Use the direct MP4 link below.</video>
+<div><button id="play" type="button">Play</button><button id="pause" type="button">Pause</button><button id="restart" type="button">Restart</button></div>
+<p id="status" role="status" aria-live="polite">Ready to test. Press Play.</p>
+<p class="quiet">12 seconds · 640 × 360 · 30 fps · H.264 MP4 · silent</p>
+<a href="/media/x51-test.mp4">Open the MP4 directly</a>
+</section>
+<section class="card">
+<h2>What to check</h2>
+<p>The colored test pattern should move and the playback time should advance. Try Pause, Play, and Restart. This is an original generated test clip, not a tutorial yet.</p>
+<p>Once playback works in StrataSphere, this will become a home for X51 how-to videos. Uploading and a tutorial library are not part of this first test.</p>
+<h2>Playback diagnostics</h2>
+<pre id="details">Waiting for video metadata…</pre>
+<pre id="events" aria-label="Recent playback events"></pre>
+<noscript>The native video controls and direct MP4 link still work without JavaScript. Diagnostics require JavaScript.</noscript>
+</section>
+<footer><a href="https://x51.xcf.ai">X51 home</a> <span class="quiet"> / Built small to test the basics.</span></footer>
+</main>
+<script>
+(function () {
+  var video = document.getElementById('video');
+  var status = document.getElementById('status');
+  var details = document.getElementById('details');
+  var events = document.getElementById('events');
+  var history = [];
+  function seconds(value) { return isFinite(value) ? value.toFixed(2) : 'unknown'; }
+  function update() {
+    details.textContent = 'Time: ' + seconds(video.currentTime) + ' / ' + seconds(video.duration) + ' seconds\n' +
+      'Picture: ' + video.videoWidth + ' × ' + video.videoHeight + '\n' +
+      'Ready state: ' + video.readyState + ' | Network state: ' + video.networkState + '\n' +
+      'Paused: ' + video.paused + ' | Ended: ' + video.ended;
+  }
+  function note(message) {
+    history.push(seconds(video.currentTime) + 's  ' + message);
+    if (history.length > 12) history.shift();
+    events.textContent = history.join('\n');
+    update();
+  }
+  function play() {
+    try {
+      var result = video.play();
+      if (result && result.catch) result.catch(function (error) { status.textContent = 'Could not play: ' + error.message; note(status.textContent); });
+    } catch (error) { status.textContent = 'Could not play: ' + error.message; note(status.textContent); }
+  }
+  document.getElementById('play').onclick = play;
+  document.getElementById('pause').onclick = function () { video.pause(); };
+  document.getElementById('restart').onclick = function () { video.currentTime = 0; play(); };
+  ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'seeking', 'seeked', 'ended', 'error'].forEach(function (name) {
+    video.addEventListener(name, function () {
+      if (name === 'playing') status.textContent = 'Playing — check that the pattern moves.';
+      if (name === 'pause') status.textContent = 'Paused.';
+      if (name === 'waiting') status.textContent = 'Waiting for video data…';
+      if (name === 'ended') status.textContent = 'Clip finished. Press Restart to test again.';
+      if (name === 'error') status.textContent = 'Video error ' + (video.error ? video.error.code + ': ' + (video.error.message || 'Playback failed') : 'unknown');
+      note(name === 'error' ? status.textContent : name);
+    });
+  });
+  video.addEventListener('timeupdate', update);
+  update();
+}());
+</script>
+</body>
+</html>
