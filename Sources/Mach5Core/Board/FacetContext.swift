@@ -340,7 +340,7 @@ final class FacetContext {
         float blue = luma + 2.0 * (1.0 - kb) * chroma.x;
         float green = luma - 2.0 * kb * (1.0 - kb) / kg * chroma.x
                            - 2.0 * kr * (1.0 - kr) / kg * chroma.y;
-        out.write(float4(saturate(float3(red, green, blue)), 1.0), at);
+        out.write(float4(saturate(float3(red, green, blue)), 1.0), uint2(at.x, out.get_height() - 1 - at.y));
     }
     """
 

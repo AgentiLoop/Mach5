@@ -69,6 +69,51 @@ final class VideoDecoderTests: XCTestCase {
             XCTAssertNil(released)
         }
     }
+    func testVideoCanvasPreservesTopAndBottom() throws {
+        let renderer = try XCTUnwrap(FacetRenderer()), context = FacetContext(renderer)
+        var madeCache: CVMetalTextureCache?
+        XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
+        let cache = try XCTUnwrap(madeCache)
+        var made: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &made), kCVReturnSuccess)
+        let pixels = try XCTUnwrap(made)
+        XCTAssertEqual(CVPixelBufferLockBaseAddress(pixels, []), kCVReturnSuccess)
+        let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 0))
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+        for row in 0..<64 { memset(luma + row * stride, row < 32 ? 32 : 192, 64) }
+        memset(try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 1)), 128,
+            CVPixelBufferGetBytesPerRowOfPlane(pixels, 1) * 32)
+        XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
+        let frame = VideoDecoder.Frame(pixels: pixels, time: .zero, duration: CMTime(value: 1, timescale: 30))
+        let views = try VideoFrameTextures(frame: frame, cache: cache)
+        XCTAssertTrue(context.importVideo(views, name: 1, matrix: .bt709))
+        for size in [64, 128] {
+            let commandBytes = MemoryLayout<FacetCanvasCommand>.size
+            let memory = UnsafeMutableRawBufferPointer.allocate(byteCount: commandBytes + size * size * 4, alignment: 16)
+            defer { memory.deallocate() }
+            memory.initializeMemory(as: UInt8.self, repeating: 0)
+            var command = FacetCanvasCommand()
+            command.command = FacetShowCanvas.rawValue; command.wordCount = UInt32(commandBytes / 4)
+            command.name = 1; command.isWeakened = 1
+            command.shownWidth = UInt32(size); command.shownHeight = UInt32(size)
+            command.clip = (0, 0, Int32(size), Int32(size))
+            command.width = UInt32(size); command.height = UInt32(size); command.rowPixels = UInt32(size)
+            command.place = UInt32(commandBytes)
+            memory.storeBytes(of: command, as: FacetCanvasCommand.self)
+            let result = context.run(memory, commandBytes: commandBytes, ram: nil, ramPlace: 0)
+            XCTAssertEqual(result.failed, 0)
+            XCTAssertTrue(result.hasWritten)
+            for (row, shade) in [(size / 4, 19), (size * 3 / 4, 205)] {
+                let offset = commandBytes + (row * size + size / 2) * 4
+                XCTAssertEqual(memory[offset], 255)
+                for channel in 1...3 { XCTAssertEqual(Int(memory[offset + channel]), shade, accuracy: 2, "canvas row \(row) at size \(size)") }
+            }
+        }
+    }
+
     func testFacetVideoDrainWithoutReadback() throws {
         final class WeakFrame {
             weak var value: VideoFrameTextures?
@@ -961,7 +1006,7 @@ final class VideoDecoderTests: XCTestCase {
                 let address = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(pixels, 0))
                 let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
                 let encoded = (index + 1) | (((index + 1) ^ 255) << 8)
-                for row in 0..<height {
+                for row in height / 4..<height / 4 + 32 {
                     for bit in 0..<16 {
                         memset(address + row * stride + 32 + bit * 16, encoded & (1 << bit) == 0 ? 32 : 192, 16)
                     }
@@ -1052,7 +1097,7 @@ final class VideoDecoderTests: XCTestCase {
                     let uv = row / 2 * CVPixelBufferGetBytesPerRowOfPlane(frame.pixels, 1) + column / 2 * 2
                     let cb = (Double(uvPlane[uv]) - 128) / 224, cr = (Double(uvPlane[uv + 1]) - 128) / 224
                     let expected = [y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb]
-                    let offset = (row * 64 + column) * 4
+                    let offset = ((63 - row) * 64 + column) * 4
                     for channel in 0..<3 {
                         XCTAssertEqual(Int(bytes[offset + channel]), Int((min(1, max(0, expected[channel])) * 255).rounded()), accuracy: 1)
                     }
