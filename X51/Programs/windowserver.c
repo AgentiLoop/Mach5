@@ -2374,6 +2374,8 @@ static int patience(int isAnimating) {
     return shortest > 60000 ? -1 : shortest;
 }
 
+static uint32_t microseconds(void) { struct X51Clock clock; x51ReadUptime(&clock); return clock.uptimeSeconds * 1000000u + clock.uptimeMicroseconds; }
+
 int main(void) {
     for (int index = 0; index < CLIENT_LIMIT; index++) clients[index].channel = -1;
     signal(SIGPIPE, SIG_IGN);
@@ -2390,6 +2392,7 @@ int main(void) {
     startNextProgram();
 
     uint32_t lastFrame = 0;         // the last one this waited for
+    uint32_t screenTime = 0;        // when that was, for WindowShown
     for (;;) {
         struct X51PollEntry entries[2 + CLIENT_LIMIT] = { { input, X51_POLL_READ, 0 }, { port, X51_POLL_READ, 0 } };
         for (int index = 0; index < CLIENT_LIMIT; index++) entries[2 + index] = (struct X51PollEntry){ clients[index].channel, X51_POLL_READ, 0 };
@@ -2411,10 +2414,13 @@ int main(void) {
         if (hidePointer != pointerIsHidden) { pointerIsHidden = hidePointer; setPointerImage(); }
         int hasNewPicture = !isEmpty(stale) || hasNewPage;
         showStale();
-        for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown, .value = otherGlass.memory != NULL })) windows[index]->owesShown = 0;
+        for (int index = 0; index < windowCount; index++) if (windows[index]->owesShown && sendTo(windows[index], (struct WindowMessage){ .kind = WindowShown, .value = otherGlass.memory != NULL, .detail = screenTime })) windows[index]->owesShown = 0;
         for (int index = 0; index < windowCount; index++) if (windows[index]->watchesSight) tellSight(windows[index]);
         // No more often than the glass is refreshed; but if that has happened while this was drawn, the next picture is due already.
+        uint32_t before = microseconds();
         if (hasNewPicture && otherGlass.memory) x51ControlDisplay(X51DisplayAwaitFlip, 0);      // the monitor itself says when
         else if (hasNewPicture || isAnimating) { int count = x51ControlDisplay(X51DisplayWaitForFrame, X51_DISPLAY_SINCE | lastFrame); if (count >= 0) lastFrame = (uint32_t)count; }
+        uint32_t after = microseconds();
+        if (after - before > 300) screenTime = after ? after : 1;       // it did wait, so the screen has only just begun
     }
 }

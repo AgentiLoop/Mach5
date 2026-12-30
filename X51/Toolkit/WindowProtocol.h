@@ -57,7 +57,7 @@ enum WindowMessageKind {
     WindowFocusChanged,     // value: 1 when keys come here
     WindowCloseWanted,      // to a panel: something else was clicked, so a menu it shows should close
     WindowSizeWanted,       // width, height; answered with WindowContents of any size
-    WindowShown,            // value: 1 if the display can show a share of a program's itself
+    WindowShown,            // value: 1 if the display can show a share of a program's itself. detail: when the screen last began a picture, the lowest 32 bits of the uptime's microseconds; 0: not known
     WindowTornOff,          // an attached menu was pulled away and now stands by itself
     WindowMoved,            // a menu was put down at x, y
     WindowProgram,          // text: a name; value: how many programs have it; detail: 1 when keys go to one

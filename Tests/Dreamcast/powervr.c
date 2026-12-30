@@ -84,6 +84,16 @@ static void effects(void) {
     finish(); seen("half of the sum", 150, 150, 112, 64, 32); seen("half of more than white", 250, 150, 160, 64, 32); seen("a texture alone", 350, 150, 255, 255, 255); seen("fog in the shadow", 450, 150, 64, 0, 128);
     set(0x5F80B8, 0);
 
+    // All is flat and near, as a menu: what is nearer is in front, whatever the order; also where two that lean go through each other, which only pixels can say.
+    pvrOptions(chip, 0);
+    for (int isCrossed = 0; isCrossed < 2; isCrossed++) {
+        polygon(TRANSPARENT, DEPTH, MIXES, 0); square(100, 100, 300, 300, 5, 0xFFFFFFFF); square(50, 50, 400, 400, 3.5f, 0xFF0000FF); square(150, 150, 200, 200, 8, 0x80FF0000);
+        if (isCrossed) for (int part = 0; part < 2; part++) for (int index = 0; index < 4; index++) corner(index == 3, index & 2 ? 600 : 450, index & 1 ? 200 : 100, ((index & 2) != 0) == part ? 0.9f : 0.3f, 0, 0, part ? 0xFF00FF00 : 0xFFFF0000, 0);
+        endList(); finish();
+        seen("a letter before its ground", 250, 250, 255, 255, 255); seen("the ground", 60, 250, 0, 0, 255); seen("mixed with the letter", 175, 175, 255, 127, 127);
+        if (isCrossed) { seen("one is nearer here", 470, 150, 255, 0, 0); seen("and the other one there", 580, 150, 0, 255, 0); }
+    }
+
     // A texture of bumps, twisted, all of them steep by 45 degrees and to 90: light from there, from the other side, and from above. Mixed with alpha.
     for (uint32_t index = 0; index < 64; index++) machine->cpu.bus.write(machine, 0xA4140000 + index * 2, 0x8040, 2);
     pvrOptions(chip, PvrBumps);

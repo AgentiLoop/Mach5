@@ -132,8 +132,8 @@ final class DcastTests: DesktopTestCase {
         XCTAssertTrue(try output(of: "attr /Home/.desktop/Dcast", computer).contains("Keep Shapes: no"))
         try choose(5)
         XCTAssertTrue(try output(of: "attr /Home/.desktop/Dcast", computer).contains("Keep Shapes: yes"))
-        // Fog, shadows, bump maps and drawing into textures are on until they are switched off. The airplane has none of them.
-        for (row, name) in [(6, "Fog"), (7, "Shadows"), (8, "Bump Maps"), (9, "Drawn Textures")] {
+        // Fog, shadows, bump maps, drawing into textures and the pace of the screen are on until they are switched off. The airplane has none of them.
+        for (row, name) in [(6, "Fog"), (7, "Shadows"), (8, "Bump Maps"), (9, "Drawn Textures"), (10, "Match Screen")] {
             try choose(row)
             XCTAssertTrue(try output(of: "attr /Home/.desktop/Dcast", computer).contains("\(name): no"))
             XCTAssertTrue(try airplane() == wide, name)

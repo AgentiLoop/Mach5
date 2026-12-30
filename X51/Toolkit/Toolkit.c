@@ -421,6 +421,7 @@ static void handleMessage(const struct WindowMessage *message) {
     case WindowShown:
         window->awaitsShown = 0;
         window->canBeDirect = (int)message->value;
+        window->screenTime = message->detail;
         if (window->shown) window->shown(window);
         break;
     case WindowCarriedOver: passCarried(window, message, window->carriedOver); break;

@@ -37,7 +37,7 @@ static Program *programs;               // and the folders they are in, each bef
 static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem, *effectItems[4];
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem, *paceItem, *effectItems[4];
 static const struct { const char *title, *setting; unsigned option; } effects[4] = { { "Fog", "Fog", PvrFog }, { "Shadows", "Shadows", PvrShadows }, { "Bump Maps", "Bump Maps", PvrBumps }, { "Drawing into Textures", "Drawn Textures", PvrAsides } };
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
@@ -146,7 +146,23 @@ static void usePads(void) {
     if (heldTriggers & 2) pads[0].right = 255;
     memcpy(machine->pads, pads, sizeof pads);
 }
-static void playSound(void) { // /dev/sound has one channel and half as many samples
+// Where a Dreamcast's field takes nearly as long as a picture on the screen, it is made to take just that long: at 59.94 of 60 a second one would be seen twice every 17 seconds.
+#define SCREEN_PERIOD 16667             // microseconds
+#define AFTER_SCREEN 2000               // a field begins so long after the screen began a picture
+static volatile uint32_t screenTime;    // when it did, as the window server says
+static uint64_t onTime(uint64_t due) {
+    static uint32_t seen, thirds;
+    uint32_t time = screenTime;
+    due += SCREEN_PERIOD - (thirds++ % 3 == 0);
+    if (time == seen) return due;
+    seen = time;
+    int off = (int)((uint32_t)due - time - AFTER_SCREEN) % SCREEN_PERIOD;      // it may be before that
+    if (off > SCREEN_PERIOD / 2) off -= SCREEN_PERIOD; else if (off < -SCREEN_PERIOD / 2) off += SCREEN_PERIOD;
+    off /= 32;
+    return due - (uint64_t)(int64_t)(off > 100 ? 100 : off < -100 ? -100 : off);
+}
+static void playSound(int excess) { // /dev/sound has one channel and half as many samples. excess: so many microseconds of the field have no time
+    static int left;
     static int16_t heard[4096][2];
     static uint8_t bytes[4096];
     uint32_t count = aicaTake(&machine->aica, heard, 4096) / 2 * 2;
@@ -156,6 +172,8 @@ static void playSound(void) { // /dev/sound has one channel and half as many sam
         int sample = (heard[index][0] + heard[index][1] + heard[index + 1][0] + heard[index + 1][1]) / 4 * volume / 10000;
         bytes[index] = (uint8_t)(sample >> 8); bytes[index + 1] = (uint8_t)sample;
     }
+    left = excess ? left + (int)count / 2 * excess : 0;
+    if (left >= SCREEN_PERIOD && count >= 4) { left -= SCREEN_PERIOD; count -= 2; }     // one in a thousand is left out
     write(soundDevice, bytes, count);           // fails where there is no sound
 }
 static void *runMachine(void *nothing) {
@@ -167,9 +185,11 @@ static void *runMachine(void *nothing) {
         uint64_t before = machine->cpu.steps;
         machine->isWide = wideItem->isChecked;
         dcRunField(machine);
-        playSound();
+        uint32_t length = (uint32_t)((machine->cpu.steps - before) / (DC_CLOCK / 1000000));
+        int isMatched = paceItem->isChecked && length > SCREEN_PERIOD - 170 && length < SCREEN_PERIOD + 170;
+        playSound(isMatched && length > SCREEN_PERIOD ? (int)length - SCREEN_PERIOD : 0);
         tendCard();
-        due += (machine->cpu.steps - before) / (DC_CLOCK / 1000000);
+        due = isMatched ? onTime(due) : due + length;
         uint64_t time = now();
         if (time < due) x51Sleep((uint32_t)((due - time) / 1000)); else if (time > due + MOST_LATE) due = time;
     }
@@ -369,7 +389,9 @@ static void startLending(void) {
 }
 // The one before the last one is on the screen now, or will be next: nobody sees those before it any more.
 static void pictureShown(Window *shown) {
-    if (shown != window || !isLending) return;
+    if (shown != window) return;
+    screenTime = shown->screenTime;
+    if (!isLending) return;
     while (heldCount > 1) { f3Give(pvrSpace(chip), &held[0]); memmove(held, held + 1, (size_t)--heldCount * sizeof held[0]); }
     redrawWindow(shown);                // another picture may be finished already
 }
@@ -455,7 +477,7 @@ static void chooseResolution(MenuItem *item) {
 }
 static void switchVideo(MenuItem *item) {
     item->isChecked = !item->isChecked;
-    saveSetting("Dcast", item == smoothItem ? "Antialiasing" : item == wideItem ? "Widescreen" : item == shapeItem ? "Keep Shapes" : "Distant Textures", item->isChecked ? "yes" : "no");
+    saveSetting("Dcast", item == smoothItem ? "Antialiasing" : item == wideItem ? "Widescreen" : item == shapeItem ? "Keep Shapes" : item == paceItem ? "Match Screen" : "Distant Textures", item->isChecked ? "yes" : "no");
     redrawMenu(item->menu); redrawWindow(window);
 }
 static void switchSound(MenuItem *item) {
@@ -816,6 +838,8 @@ int main(int count, char **arguments) {
         effectItems[index] = addMenuItem(video, effects[index].title, 0, switchEffect);
         effectItems[index]->isChecked = loadSetting("Dcast", effects[index].setting, setting, sizeof setting) <= 0 || setting[0] == 'y';
     }
+    paceItem = addMenuItem(video, "Match the Screen", 0, switchVideo);
+    paceItem->isChecked = loadSetting("Dcast", "Match Screen", setting, sizeof setting) <= 0 || setting[0] == 'y';
     listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open...", 'o', openProgram);

@@ -15,7 +15,7 @@
 #define SLOWER              200u            // megahertz a second
 #define FASTER              100u
 
-static uint32_t least, most, limit, allowed, isEnding, isRunning;     // allowed: by the temperature
+static uint32_t least, most, limit, allowed, chosen, isEnding, isRunning;     // allowed: by the temperature; chosen: what the firmware was told last
 
 static uint32_t clockOf(uint32_t tag) { // 0: the firmware does not say
     uint32_t values[2] = { PROCESSOR_CLOCK, 0 };
@@ -28,9 +28,9 @@ static void chooseClock(void) {
     else if (now >= TOO_HOT) allowed = allowed > least + SLOWER ? allowed - SLOWER : least;
     else if (now <= COOL_ENOUGH) allowed = allowed + FASTER < most ? allowed + FASTER : most;
     uint32_t wanted = allowed < limit ? allowed : limit;
-    if (clockOf(TAG_CLOCK) == wanted) return;
+    if (chosen == wanted) return;           // it is not asked each time: that can take it 0.1 s, in which nobody else can have the kernel
     uint32_t values[3] = { PROCESSOR_CLOCK, wanted * 1000000, 0 };
-    askFirmware(TAG_CLOCK_SET, values, 3);
+    if (askFirmware(TAG_CLOCK_SET, values, 3) >= 0) chosen = wanted;
 }
 
 static void watchClock(void *context) {

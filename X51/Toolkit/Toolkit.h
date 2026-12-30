@@ -79,6 +79,7 @@ struct Window {
     int isAnimating;                    // draw is called again for the next frame
     int isOpen, isStale, awaitsShown;
     uint32_t sentShare;                 // the server has the window's picture from
+    uint32_t screenTime;                // of WindowShown: its detail
     int isDirect, canBeDirect;          // of WindowChanged and WindowShown: for a program that gives `surface` another share each time
     char *argument;                     // as rememberWindow was given it
     Window *next;

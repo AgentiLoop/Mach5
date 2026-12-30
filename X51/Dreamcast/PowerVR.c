@@ -541,6 +541,7 @@ static void setDepths(PowerVR *chip) {
     }
     for (uint32_t at = 0; at < chip->cornerCount; at++) if (chip->corners[at].z > knee) isFar = 1;
     if (knee == 0) for (uint32_t at = 0; at < chip->cornerCount; at++) if (chip->corners[at].z < 2 && chip->corners[at].z > knee) knee = chip->corners[at].z;     // all is flat
+    if (knee == 0) { isFar = 0; for (uint32_t at = 0; at < chip->cornerCount; at++) if (chip->corners[at].z > knee) knee = chip->corners[at].z; }                  // and near
     for (uint32_t at = 0; at < chip->cornerCount; at++) {
         Corner *corner = &chip->corners[at];
         float near = corner->z <= knee ? corner->z / knee * (isFar ? 0.9f : 0.999f) : 0.9f + (1 - knee / corner->z) * 0.099f;
@@ -568,6 +569,40 @@ static int countLayers(const PowerVR *chip) {
         for (int y = top; y <= bottom; y++) for (int x = left; x <= right; x++) if (cells[y][x] < 60000 && ++cells[y][x] > most) most = cells[y][x];
     }
     return most;
+}
+
+// Whether two triangles have no point of the picture in common but at their edges: then one side of one of them has the other one behind it.
+static int areApart(const Corner *one, const Corner *other) {
+    for (int turn = 0; turn < 2; turn++) {
+        const Corner *a = turn ? other : one, *b = turn ? one : other;
+        for (int index = 0; index < 3; index++) {
+            const Corner *from = &a[index], *to = &a[(index + 1) % 3], *last = &a[(index + 2) % 3];
+            float x = to->x - from->x, y = to->y - from->y, inside = x * (last->y - from->y) - y * (last->x - from->x);
+            int isBehind = inside != 0;
+            for (int corner = 0; corner < 3 && isBehind; corner++) { float side = x * (b[corner].y - from->y) - y * (b[corner].x - from->x); isBehind = inside > 0 ? side <= 0 : side >= 0; }
+            if (isBehind) return 1;
+        }
+    }
+    return 0;
+}
+// What is transparent is in order by its middles. Where each is behind all that come after it and are at the same place, that order is right for every pixel already:
+// so it is for what is flat, as menus are, which are as large as the picture and would take the longest to be sorted by pixels.
+static int isInOrder(const PowerVR *chip) {
+    const Triangle *triangles = chip->triangles + chip->starts[Transparent];
+    uint32_t count = chip->counts[Transparent];
+    float nearest = -1;                 // of those before
+    for (uint32_t index = 0; index < count; index++) {
+        const Corner *three = chip->corners + triangles[index].first;
+        float least = three[0].z < three[1].z ? three[0].z : three[1].z, most = three[0].z > three[1].z ? three[0].z : three[1].z;
+        if (three[2].z < least) least = three[2].z;
+        if (three[2].z > most) most = three[2].z;
+        if (least < nearest) for (uint32_t before = 0; before < index; before++) {
+            const Corner *other = chip->corners + triangles[before].first;
+            if ((other[0].z > least || other[1].z > least || other[2].z > least) && !areApart(three, other)) return 0;
+        }
+        if (most > nearest) nearest = most;
+    }
+    return 1;
 }
 
 // MARK: - Score and text in a wide picture
@@ -795,6 +830,7 @@ void pvrDraw(Dreamcast *machine, void *context) {
     int layers = isSorted ? countLayers(chip) : 0;
     if (layers > MOST_LAYERS) layers = MOST_LAYERS;
     if ((uint32_t)layers * chip->counts[Transparent] > MOST_SORTING) layers = 0;       // they are in order by their middles (sortTriangles)
+    if (layers > 1 && isInOrder(chip)) layers = 0;
     Aside *aside = isAside ? beginAside(chip, machine) : NULL;
     if (isAside && !aside) return;
     int width, height, isApart = 0;
