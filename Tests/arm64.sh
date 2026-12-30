@@ -15,7 +15,7 @@ zsystem flock -t 0 $turn || { echo "Another run of these tests is not over yet; 
 runner=.build/xctest-arm64
 cp "$(xcrun -f xctest)" $runner
 codesign --force --sign - --entitlements Mach5.entitlements $runner 2> /dev/null
-[[ $# -gt 0 ]] || set -- TerminalTests SystemTests ScreenTests DisplayTests FilesTests EditorTests LastDesktopTests ConsoleOnGlassTests BrowserTests ArcadeTests DcastTests ArchiveTests WebEngineTests SecureTests NetworkTests AgentTests
+[[ $# -gt 0 ]] || set -- TerminalTests SystemTests ScreenTests DisplayTests FilesTests EditorTests LastDesktopTests ConsoleOnGlassTests BrowserTests ArcadeTests DcastTests PS2Tests ArchiveTests WebEngineTests SecureTests NetworkTests AgentTests
 tests=()
 for name in "$@"; do tests+=(Mach5CoreTests.$name); done
 MACH5_PROCESSOR=Arm64 DYLD_FRAMEWORK_PATH=$platform/Library/Frameworks:$platform/Library/PrivateFrameworks DYLD_LIBRARY_PATH=$platform/usr/lib \

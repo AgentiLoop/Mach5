@@ -42,9 +42,10 @@ static uint32_t milliseconds(void) { return x51Milliseconds(); }
 static int page(void) { return selected / 4; }
 typedef struct { LauncherItem item; int label; char *game; int leadsTo; } GameEntry;    // leadsTo: a folder's section, or 0
 typedef struct { GameEntry *items; int count, parent; const char *name; char *folder, *icon; } GameSection;
-#define ATARI 5             // the two consoles with an emulator, whose sections are not in the catalog
+#define ATARI 5             // the three consoles with an emulator, whose sections are not in the catalog
 #define DREAMCAST 6
-#define FIRST_FOLDER 7      // the sections before it are always there; those from it on are the folders and archives of the emulators
+#define PLAYSTATION2 7
+#define FIRST_FOLDER 8      // the sections before it are always there; those from it on are the folders and archives of the emulators
 static GameSection *gameSections;
 static int sectionCount;
 #define CATALOG_CELLS 20    // the first of the catalog are in the grid, and then the folders
@@ -63,7 +64,8 @@ static void addEntry(int section, LauncherItem item, int label, const char *game
 // and the games that are in none, and an icon for those. `process` is 0 for one somebody else started: then `descriptor` is a channel to its port,
 // which ends with it, and otherwise what the program prints.
 static struct { const char *path, *icon; int section, process, descriptor, length; char said[256]; } programs[] =
-    {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = ATARI}, {.path = "/Apps/Dcast", .icon = "dreamcast", .section = DREAMCAST}};
+    {{.path = "/Apps/Browser"}, {.path = "/Apps/Arcade", .icon = "arcade", .section = 2}, {.path = "/Apps/VCS", .icon = "atari-arcade", .section = ATARI}, {.path = "/Apps/Dcast", .icon = "dreamcast", .section = DREAMCAST},
+     {.path = "/Apps/PS2", .icon = "ps2", .section = PLAYSTATION2}};
 
 // MARK: The emulators' games
 
@@ -223,12 +225,15 @@ static void makeCatalog(void) {
             int number = source->first + index;
             addEntry(section, launcherItems[number], number, NULL);
             if (!strcmp(launcherItems[number].name, "Dreamcast")) gameSections[section].items[index].leadsTo = DREAMCAST;
+            if (!strcmp(launcherItems[number].name, "PlayStation 2")) gameSections[section].items[index].leadsTo = PLAYSTATION2;
         }
     }
     gameSections[ATARI].name = "Atari"; gameSections[ATARI].parent = 2;
     addEntry(ATARI, (LauncherItem){"VCS Emulator", "atari-arcade", "emulator", "/Apps/VCS", ATARI}, -1, NULL);
     gameSections[DREAMCAST].name = "Dreamcast"; gameSections[DREAMCAST].parent = 3;
     addEntry(DREAMCAST, (LauncherItem){"Dcast Emulator", "dreamcast", "emulator", "/Apps/Dcast", DREAMCAST}, -1, NULL);
+    gameSections[PLAYSTATION2].name = "PlayStation 2"; gameSections[PLAYSTATION2].parent = 3;
+    addEntry(PLAYSTATION2, (LauncherItem){"PS2 Emulator", "ps2", "emulator", "/Apps/PS2", PLAYSTATION2}, -1, NULL);
     for (int number = 0; number < COUNT(programs); number++) addGames(number);
     shortenNames();
     hideEmpty();
@@ -788,6 +793,7 @@ static void launch(const char *path, const char *argument, const char *configura
 }
 static void launchVCS(MenuItem *item) { grid = 0; changeSection(ATARI); }
 static void launchDcast(MenuItem *item) { grid = 0; changeSection(DREAMCAST); }
+static void launchPS2(MenuItem *item) { grid = 0; changeSection(PLAYSTATION2); }
 static void launchArcade(MenuItem *item) { grid = 0; changeSection(2); }
 static void launchGame(const GameEntry *entry, int configureOnly) {
     char path[X51_LONGEST_PATH];
@@ -945,6 +951,7 @@ int main(int count, char **arguments) {
     addMenuItem(menu, "Atari 2600 Games", 'v', launchVCS);
     addMenuItem(menu, "Arcade Games", 'a', launchArcade);
     addMenuItem(menu, "Dreamcast Games", 'd', launchDcast);
+    addMenuItem(menu, "PlayStation 2 Games", 'p', launchPS2);
     addMenuItem(menu, "Configure Selected Game", 'c', configureGame);
     letterboxItem = addMenuItem(menu, "Letterbox 16:9", 'l', toggleLetterbox);
     letterboxItem->isChecked = letterbox;

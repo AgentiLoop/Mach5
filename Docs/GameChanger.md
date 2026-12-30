@@ -28,6 +28,7 @@ Implementation: `X51/Apps/GameChanger.c:101–145,176–195,390–394,463–491`
 | Command-V | Open the native VCS browser |
 | Command-A | Open the native Arcade browser |
 | Command-D | Open the section Dreamcast |
+| Command-P | Open the section PlayStation 2 |
 | Q / Command-Q | Quit |
 | Pointer movement, cursor hidden | Accumulate horizontal movement toward previous / next selection |
 | Pointer click, in pointer mode | Activate an item, a page's dot or an arrow |
@@ -53,6 +54,7 @@ In grid mode, switch to pointer mode to click entries. Of the first 20 catalog i
 | Command-A | Launch `/Apps/Arcade` |
 | Command-V | Launch `/Apps/VCS` |
 | Dreamcast, in Console; Command-D | Open the section with Dcast and its games |
+| PlayStation 2, in Console; Command-P | Open the section with PS2 and its games |
 | Quit | Close the launcher |
 | Restart / Power | Require a second activation, then request restart / power-off |
 | Sleep | Explain that sleep is unavailable |
@@ -63,9 +65,9 @@ Cards with nothing behind them are hidden, in the carousel and in the grid: make
 
 The launcher has no list of games. It asks each emulator, `--list-launcher-games`, at its start and again whenever one comes back to it, without waiting for the answer; if something has changed the cards are made again and the chosen one stays chosen. Each line has a game's identifier, its title, the folder it is in and that one's picture, with tabs between; without the last two it is in none. Another emulator needs a line in `programs` in `X51/Apps/GameChanger.c`, with its icon and the section where its folders and loose games are, and has to understand `--list-launcher-games`, `--config FILE` and `--configure FILE`.
 
-At first every game is shown but for others' copies, which are those whose maker in `X51/Arcade/Games` is `bootleg` or `hack`. The emulator can be told otherwise: **Show in Game Changer** beside a game in Arcade, VCS or Dcast, and **Show all in Game Changer** beside a folder or archive, which takes all out if all are there and otherwise puts all in. Games that are left out are grey in the emulator's list and still play there. What somebody chose is kept, a line for a game and with a + before it if it is shown, in `/Home/GameChanger/Hidden/Arcade`, `/Home/GameChanger/Hidden/VCS` and `/Home/GameChanger/Hidden/Dcast` (`X51/Toolkit/Launcher.c`); `--list-games` still names all.
+At first every game is shown but for others' copies, which are those whose maker in `X51/Arcade/Games` is `bootleg` or `hack`. The emulator can be told otherwise: **Show in Game Changer** beside a game in Arcade, VCS, Dcast or PS2, and **Show all in Game Changer** beside a folder or archive, which takes all out if all are there and otherwise puts all in. Games that are left out are grey in the emulator's list and still play there. What somebody chose is kept, a line for a game and with a + before it if it is shown, in `/Home/GameChanger/Hidden/Arcade`, `/Home/GameChanger/Hidden/VCS`, `/Home/GameChanger/Hidden/Dcast` and `/Home/GameChanger/Hidden/PS2` (`X51/Toolkit/Launcher.c`); `--list-games` still names all.
 
-Each folder right in `/Home/Arcade`, `/Home/VCS` or `/Home/Dcast` is a section with all that is in it, however deep, and so is each `.zip` archive right in `/Home/Arcade`; an archive in a folder is part of that folder. Its card has the folder's name, without `.zip`, and is in Arcade, in Atari or in Dreamcast, and in the grid. A game that is in no folder is beside those cards, and one that is in two folders is in both sections. Nothing about them is in the launcher: a folder that is added, renamed or left without shown games changes the cards.
+Each folder right in `/Home/Arcade`, `/Home/VCS`, `/Home/Dcast` or `/Home/PS2` is a section with all that is in it, however deep, and so is each `.zip` archive right in `/Home/Arcade`; an archive in a folder is part of that folder. Its card has the folder's name, without `.zip`, and is in Arcade, in Atari, in Dreamcast or in PlayStation 2, and in the grid. A game that is in no folder is beside those cards, and one that is in two folders is in both sections. Nothing about them is in the launcher: a folder that is added, renamed or left without shown games changes the cards.
 
 A Dreamcast's disc is several files, so a folder with one disc (`.gdi`, `.cue` or `.iso`) is no section but that game, with the folder's name; `.bin` files beside a disc are its tracks and not listed:
 
@@ -75,13 +77,15 @@ A Dreamcast's disc is several files, so a folder with one disc (`.gdi`, `.cue` o
 /Home/Dcast/Racing/Fast Cars/disc.gdi ...  the section Racing with the game Fast Cars
 ```
 
+For PS2 it is the same with `.iso` and `.bin`. The ROMs of consoles in `/Home/PS2` are no games and are not listed; if there is one, there or in `/System/PS2`, **PS2 Browser** is a game too: what the console itself shows without a disc.
+
 A folder's card and its games have the Pac-Man's picture if all in it are for that board or have its name, and otherwise the emulator's. **Picture in Game Changer** beside the folder or archive in the emulator gives it another: Choose... asks for the path of an SVG, PNG or WebP file, a file can be dropped on the window, and Usual takes it away again. `webpage -p FILE TO` makes a square of 512 points of it with the web engine's readers, with the whole picture in its middle, which is kept in `/Home/GameChanger/Pictures` under a number made of the folder's path; so the file itself is not needed afterwards, and a folder that is renamed has the usual picture again.
 
 A game's name is shown without what is in brackets if no other in its section has the same name; what is still too long for its card ends after a whole word with three dots (`shortenNames` and `fitName`).
 
 A section of up to ten pages has a dot for each. One with more has the page's number between two arrows, which can be clicked.
 
-A program that is running already is not started again: its card leads to it. An emulator's card leads to the emulator whatever it is playing. A game's card leads to the game if it is being played, and otherwise the running emulator plays it in place of the one before (`launch` in `X51/Apps/GameChanger.c`, `hearLauncher` in `Arcade.c`, `VCS.c` and `Dcast.c`, over the ports "Arcade", "VCS" and "Dcast").
+A program that is running already is not started again: its card leads to it. An emulator's card leads to the emulator whatever it is playing. A game's card leads to the game if it is being played, and otherwise the running emulator plays it in place of the one before (`launch` in `X51/Apps/GameChanger.c`, `hearLauncher` in `Arcade.c`, `VCS.c`, `Dcast.c` and `PS2.c`, over the ports "Arcade", "VCS", "Dcast" and "PS2").
 
 Launching an application hides the launcher; its exit callback restores the launcher and its selection. These mappings do not install ROMs, Wine, or additional emulators. Native game launch, fullscreen input and return are tested using the original Lamp arcade diagnostic and Lane Catch VCS fixture, not downloaded commercial games. Command-F toggles fullscreen in those native applications; Command-Q closes them and returns to Game Changer.
 

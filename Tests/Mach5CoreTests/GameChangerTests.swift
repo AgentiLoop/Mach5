@@ -74,6 +74,9 @@ final class GameChangerTests: DesktopTestCase {
     func testGridActionsAndSavedLetterbox() throws {
         let computer = try startedComputer()
         computer.display.pointerIsSeparate = true
+        let folders = Set(try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").compactMap { line -> Substring? in let parts = line.split(separator: "\t"); return parts.count == 4 ? parts[2] : nil })
+        // Nine cards are always there. The grid is in the middle, so with a third row the first two are half a row higher.
+        let up = ((9 + folders.count + 4) / 5 - 2) * 104
         _ = try output(of: "/Apps/GameChanger --widescreen & true", computer)
         try computer.run(Mach5Computer.coreFrequency * 5)
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "mouse navigation must be enabled by default")
@@ -83,38 +86,37 @@ final class GameChangerTests: DesktopTestCase {
         XCTAssertEqual(part(grid, x: 10, y: 350, width: 10, height: 10), Array(repeating: [UInt8](arrayLiteral: 255, 0, 0, 0), count: 100).flatMap { $0 })
         XCTAssertNotEqual(part(grid, x: 100, y: 300, width: 1000, height: 200), home)
         // Console's 21-point system-font label centers its 172-point stack in a 192-point cell.
-        XCTAssertEqual(part(grid, x: 454, y: 202, width: 1, height: 1), [255, 0, 0, 0])
-        XCTAssertEqual(part(grid, x: 454, y: 210, width: 1, height: 1), [255, 26, 26, 26])
-        let label = part(grid, x: 374, y: 361, width: 160, height: 21)
+        XCTAssertEqual(part(grid, x: 454, y: 202 - up, width: 1, height: 1), [255, 0, 0, 0])
+        XCTAssertEqual(part(grid, x: 454, y: 210 - up, width: 1, height: 1), [255, 26, 26, 26])
+        let label = part(grid, x: 374, y: 361 - up, width: 160, height: 21)
         XCTAssertTrue(stride(from: 1, to: label.count, by: 4).contains { label[$0] > 200 }, "the separate system-font grid label must be visible")
-        let belowLabel = part(grid, x: 374, y: 382, width: 160, height: 10)
+        let belowLabel = part(grid, x: 374, y: 382 - up, width: 160, height: 10)
         XCTAssertTrue(stride(from: 1, to: belowLabel.count, by: 4).allSatisfy { belowLabel[$0] == 0 }, "the text must fit inside the centered stack")
-        func cellBackground() -> [UInt8] { part(picture(computer), x: 200, y: 268, width: 2, height: 2) }
+        func cellBackground() -> [UInt8] { part(picture(computer), x: 200, y: 268 - up, width: 2, height: 2) }
         let inactive = cellBackground()
-        computer.input.movePointer(x: 268, y: 268)
+        computer.input.movePointer(x: 268, y: 268 - up)
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertEqual(cellBackground(), inactive, "hover must not select a grid cell")
-        try click((320, 268), computer) // Arcade has no direct action in grid mode
+        try click((320, 268 - up), computer) // Arcade has no direct action in grid mode
         let selected = cellBackground()
         XCTAssertNotEqual(selected, inactive)
-        computer.input.movePointer(x: 454, y: 268)
+        computer.input.movePointer(x: 454, y: 268 - up)
         try computer.run(Mach5Computer.coreFrequency / 10)
         XCTAssertEqual(cellBackground(), selected, "selection must survive moving to another cell")
         func gridMiddle() -> [UInt8] { part(picture(computer), x: 190, y: 260, width: 900, height: 350) }
         let unscrolled = gridMiddle()
         computer.input.scroll(lines: 100)
         try computer.run(Mach5Computer.coreFrequency / 10)
-        XCTAssertTrue(gridMiddle() == unscrolled, "two rows fit, so there is nothing to scroll")
+        XCTAssertTrue(gridMiddle() == unscrolled, "the rows fit, so there is nothing to scroll")
         let black: [UInt8] = [255, 0, 0, 0]
-        // After Atari and Arcade64 in the second row are the folders with games, as many as this Mac has, and Dreamcast.
-        let folders = Set(try output(of: "/Apps/Arcade --list-launcher-games", computer).split(separator: "\n").compactMap { line -> Substring? in let parts = line.split(separator: "\t"); return parts.count == 4 ? parts[2] : nil })
-        for (cell, x) in [268, 454, 640, 826, 1012].enumerated() where cell > folders.count + 2 { XCTAssertEqual(part(picture(computer), x: x, y: 418, width: 1, height: 1), black, "a card with nothing behind it is shown") }
+        // After Atari and Arcade64 in the second row are the folders with games, as many as this Mac has, PlayStation 2 and Dreamcast.
+        for (cell, x) in [268, 454, 640, 826, 1012].enumerated() where cell > folders.count + 3 { XCTAssertEqual(part(picture(computer), x: x, y: 418 - up, width: 1, height: 1), black, "a card with nothing behind it is shown") }
         XCTAssertEqual(cellBackground(), selected)
         try press(0x0A, computer)
         try computer.run(Mach5Computer.coreFrequency)
         XCTAssertEqual(part(picture(computer), x: 100, y: 300, width: 1000, height: 200), home)
         try press(0x0A, computer)
-        try click((1012, 268), computer) // Safari, last cell of the first row
+        try click((1012, 268 - up), computer) // Safari, last cell of the first row
         try computer.run(Mach5Computer.coreFrequency * 2)
         XCTAssertEqual(try title(inFront: computer), "Not found")      // it begins with a page from the net, and there is none
         XCTAssertTrue(computer.display.pointerImage.contains { $0 != 0 }, "the child must restore the pointer")

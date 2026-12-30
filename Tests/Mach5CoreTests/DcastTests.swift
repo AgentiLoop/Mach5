@@ -225,6 +225,7 @@ final class DcastTests: DesktopTestCase {
         func step(_ keys: [UInt32]) throws { for key in keys { try press(key, computer); try seconds(1, computer) } }
         let first = cards()
         try step([0x4F, 0x28])
+        try step([0x4F])                                    // PlayStation 2 is before it
         let console = cards()
         try step([0x28])
         let dreamcast = cards()
@@ -238,6 +239,7 @@ final class DcastTests: DesktopTestCase {
         try step([0x52])
         XCTAssertTrue(cards() == dreamcast, "back from Racing")
         try step([0x52])
+        try step([0x4F])
         XCTAssertTrue(cards() == console, "Dreamcast is in Console")
         try press(0x07, command: true, computer)
         try seconds(1, computer)
