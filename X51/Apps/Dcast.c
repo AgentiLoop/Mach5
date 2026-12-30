@@ -36,7 +36,8 @@ static Program *programs;               // and the folders they are in, each bef
 static int programCount, programCapacity, chosenRow, topRow;
 static Window *home, *window;           // the ordinary one, and the one in use: that, or one that is the whole screen
 static Button *homeButton, *playButton;
-static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem;
+static MenuItem *pauseItem, *resetItem, *listItem, *screenItem, *startItem, *soundItem, *windowItem, *originalItem, *smoothItem, *distantItem, *wideItem, *shapeItem, *effectItems[4];
+static const struct { const char *title, *setting; unsigned option; } effects[4] = { { "Fog", "Fog", PvrFog }, { "Shadows", "Shadows", PvrShadows }, { "Bump Maps", "Bump Maps", PvrBumps }, { "Drawing into Textures", "Drawn Textures", PvrAsides } };
 static Dreamcast *machine;              // NULL while the list is shown
 static PowerVR *chip;
 static uint8_t *file;                   // the program that runs, for another start
@@ -317,7 +318,9 @@ static void lookAgain(MenuItem *item) {
 static void fitPicture(void) { // as large as fits, of the shape of a television, or of a wide one
     if (!chip) return;
     int width = window->width, height = window->height, scale = window->surface.scale ? window->surface.scale : 1, shapeWidth = wideItem->isChecked ? 16 : 4, shapeHeight = wideItem->isChecked ? 9 : 3;
-    pvrOptions(chip, (originalItem->isChecked ? PvrOriginal : 0) | (smoothItem->isChecked ? PvrSmooth : 0) | (distantItem->isChecked ? PvrDistant : 0) | (shapeItem->isChecked ? PvrPinned : 0));
+    unsigned effectOptions = 0;
+    for (int index = 0; index < 4; index++) if (effectItems[index]->isChecked) effectOptions |= effects[index].option;
+    pvrOptions(chip, effectOptions | (originalItem->isChecked ? PvrOriginal : 0) | (smoothItem->isChecked ? PvrSmooth : 0) | (distantItem->isChecked ? PvrDistant : 0) | (shapeItem->isChecked ? PvrPinned : 0));
     if (originalItem->isChecked) { // so many pixels for each of its own, the same everywhere; a wide picture has them a third wider
         int across = width * scale * shapeHeight / (480 * shapeWidth), times = height * scale / 480;
         if (across < times) times = across;
@@ -389,6 +392,11 @@ static void switchStart(MenuItem *item) {
     startItem->isChecked = !startItem->isChecked;
     if (launcherPath) saveLauncher(); else saveSetting("Dcast", "Full Screen", startItem->isChecked ? "yes" : "no");
     showItems();
+}
+static void switchEffect(MenuItem *item) {
+    item->isChecked = !item->isChecked;
+    for (int index = 0; index < 4; index++) if (item == effectItems[index]) saveSetting("Dcast", effects[index].setting, item->isChecked ? "yes" : "no");
+    redrawMenu(item->menu); redrawWindow(window);
 }
 static void chooseResolution(MenuItem *item) {
     windowItem->isChecked = item == windowItem; originalItem->isChecked = item == originalItem;
@@ -740,6 +748,10 @@ int main(int count, char **arguments) {
     wideItem->isChecked = loadSetting("Dcast", "Widescreen", setting, sizeof setting) > 0 && setting[0] == 'y';
     shapeItem = addMenuItem(video, "Keep Score and Text Unstretched", 0, switchVideo);
     shapeItem->isChecked = loadSetting("Dcast", "Keep Shapes", setting, sizeof setting) <= 0 || setting[0] == 'y';
+    for (int index = 0; index < 4; index++) {
+        effectItems[index] = addMenuItem(video, effects[index].title, 0, switchEffect);
+        effectItems[index]->isChecked = loadSetting("Dcast", effects[index].setting, setting, sizeof setting) <= 0 || setting[0] == 'y';
+    }
     listItem = addMenuItem(menu, "All Games", 'g', showList);
     addMenuItem(menu, "Look Again", 'l', lookAgain);
     addMenuItem(menu, "Open...", 'o', openProgram);
