@@ -3,16 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vidz — X51 video test</title>
+<title>Vidz — X51 how-to videos</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#111820;color:#eef4fa;font:16px system-ui,sans-serif;line-height:1.6}main{max-width:840px;margin:36px auto;padding:0 24px}a{color:#82d8ff}header{border-bottom:1px solid #344452;margin-bottom:28px;padding-bottom:20px}.brand{font-size:30px;font-weight:bold;color:#82d8ff}h1{font-size:28px;margin:8px 0}p{margin:8px 0 18px}.quiet{color:#b3c3d1}.card{background:#1c2834;border:1px solid #344452;border-radius:12px;padding:20px;margin:20px 0}video{display:block;width:100%;height:auto;background:#000}button{font:inherit;color:#111820;background:#82d8ff;border:0;border-radius:6px;padding:10px 18px;margin:12px 8px 6px 0;cursor:pointer}button:focus{outline:3px solid white}pre{white-space:pre-wrap;overflow-wrap:break-word;font:13px monospace;color:#c9dce9}#status{font-weight:bold}footer{font-size:14px;margin:24px 0}
 </style>
 </head>
 <body>
 <main>
-<header><span class="brand">Vidz</span><div class="quiet">X51 how-tos · first playback test</div></header>
-<h1>Let's get video playing.</h1>
-<p class="quiet">A simple player, with no accounts, embeds, or JavaScript framework.</p>
+<header><span class="brand">Vidz</span><div class="quiet">X51 explained · illustrated video guides</div></header>
+<h1>Get to know X51.</h1>
+<p>Three short guides to the system, getting it running, and its documented beginnings. Each includes synthetic English narration, on-screen text, captions, and a transcript. No music or YouTube embeds.</p>
+<section class="card" aria-label="X51 tutorial library">
+<h2>Start watching</h2>
+<article><a href="/what-is-x51"><img src="/media/what-is-x51.jpg" width="960" height="540" style="width:100%;height:auto" alt="What is X51? Illustrated introduction"></a><h3><a href="/what-is-x51">1. What is X51?</a></h3><p>1:08 · Meet Mach5, X51, and the desktop. Learn where the operating system fits and what you can explore.</p></article>
+<article><a href="/install-x51-mac"><img src="/media/install-x51-mac.jpg" width="960" height="540" style="width:100%;height:auto" loading="lazy" alt="Install X51 on a Mac: requirements and build steps"></a><h3><a href="/install-x51-mac">2. Install X51 on a Mac</a></h3><p>1:50 · Apple silicon requirements, source checkout, build, launch, and a first C program. This source snapshot declares macOS 27.0 as the app minimum.</p></article>
+<article><a href="/x51-origins"><img src="/media/x51-origins.jpg" width="960" height="540" style="width:100%;height:auto" loading="lazy" alt="How X51 got started: the documented origins"></a><h3><a href="/x51-origins">3. How X51 got started</a></h3><p>1:23 · From BeigeBox's processor core to an original board, Strata, and a desktop—following the repository's recorded history.</p></article>
+<p class="quiet">These are illustrated guides, not live installation recordings. Every guide includes repository source links. Playback inside X51 has not yet been verified.</p>
+</section>
+<h2 id="playback-test">Original playback test</h2>
+<p class="quiet">The silent 12-second clip is still here for browser diagnostics.</p>
 <section class="card" aria-label="Video player">
 <video id="video" width="640" height="360" controls playsinline muted preload="metadata" src="/media/x51-test.mp4">Your browser does not support this video element. Use the direct MP4 link below.</video>
 <div><button id="play" type="button">Play</button><button id="pause" type="button">Pause</button><button id="restart" type="button">Restart</button></div>
@@ -22,8 +31,8 @@
 </section>
 <section class="card">
 <h2>What to check</h2>
-<p>The colored test pattern should move and the playback time should advance. Try Pause, Play, and Restart. This is an original generated test clip, not a tutorial yet.</p>
-<p>Once playback works in StrataSphere, this will become a home for X51 how-to videos. Uploading and a tutorial library are not part of this first test.</p>
+<p>The colored test pattern should move and the playback time should advance. Try Pause, Play, and Restart. This original generated test clip is separate from the narrated tutorials above.</p>
+<p>Use this clip to check basic playback in StrataSphere. Successful playback in Safari does not establish playback inside X51.</p>
 <h2>Playback diagnostics</h2>
 <pre id="details">Waiting for video metadata…</pre>
 <pre id="events" aria-label="Recent playback events"></pre>
