@@ -1,6 +1,7 @@
 // Bounded, self-contained MP4 video input, including single-track movie fragments with
 // moof-relative addressing and explicit decode times. No audio, MSE, seeking, encryption,
-// external data, changing sample descriptions or non-identity edits. One avc1/hvc1 video track.
+// external data or changing sample descriptions. One avc1/hvc1 video track; one rate-1 edit
+// may shift composition timestamps without trimming samples or changing the duration.
 // The file's bytes are borrowed and must stay unchanged until closeMp4Video. Samples stay in
 // decode order; their presentation times may differ. Configuration and packets use MediaVideo.h.
 // Tables follow ISO BMFF and Apple's QuickTime File Format sample-atom documentation.
@@ -368,8 +369,15 @@ static inline Mp4Video *mp4OpenInput(const void *bytes, size_t length, int initi
         if (box.length != (version ? 28u : 20u)) goto bad;
         uint64_t duration = version ? mp4Wide(box.bytes + 8) : mp4Word(box.bytes + 8);
         uint64_t start = version ? mp4Wide(box.bytes + 16) : mp4Word(box.bytes + 12);
-        if (start || mp4Word(box.bytes + (version ? 24 : 16)) != 0x10000 ||
+        if (start > (version ? (uint64_t)INT64_MAX : INT32_MAX) || mp4Word(box.bytes + (version ? 24 : 16)) != 0x10000 ||
             duration > UINT32_MAX || (uint64_t)clock > UINT64_MAX / movieScale || duration * video->timescale != (uint64_t)clock * movieScale) goto bad;
+        if (start) for (uint32_t i = 0; i < video->count; i++) {
+            Mp4Sample *sample = &video->samples[i];
+            if (sample->presentationTime < (int64_t)start ||
+                sample->presentationTime - (int64_t)start > clock - sample->duration) goto bad;
+            sample->presentationTime -= (int64_t)start;
+            sample->decodeTime -= (int64_t)start;
+        }
     }
     return video;
 bad:

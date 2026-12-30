@@ -307,6 +307,79 @@ static void checkFragments(uint8_t *bytes, uint32_t length, const Mp4Video *orig
     checkFragmentDamage(out.bytes, out.length); free(out.bytes);
     puts("mp4: fragments, defaults, multiple runs, signed timestamps, malformed input OK");
 }
+static void shiftedMovie(MovieBytes *out, Mp4Box input, const Mp4Video *video, unsigned version, unsigned depth) {
+    CHECK(depth < 8);
+    Mp4Box box; uint32_t kind; int state;
+    while ((state = mp4Next(&input, &box, &kind)) == 1) {
+        if (kind == MP4_TYPE('e','d','t','s') || kind == MP4_TYPE('c','t','t','s')) continue;
+        uint32_t start = out->length;
+        movieWord(out, 0); movieWord(out, kind);
+        if (kind == MP4_TYPE('m','o','o','v') || kind == MP4_TYPE('t','r','a','k') ||
+            kind == MP4_TYPE('m','d','i','a') || kind == MP4_TYPE('m','i','n','f') || kind == MP4_TYPE('s','t','b','l')) {
+            shiftedMovie(out, box, video, version, depth + 1);
+            if (kind == MP4_TYPE('t','r','a','k')) {
+                uint32_t edits = beginBox(out, "edts"), list = beginBox(out, "elst");
+                movieWord(out, version << 24); movieWord(out, 1);
+                if (version) movieWord(out, 0);
+                movieWord(out, video->count * video->samples[0].duration);
+                if (version) movieWord(out, 0);
+                movieWord(out, 1024); movieWord(out, 0x10000);
+                endBox(out, list); endBox(out, edits);
+            } else if (kind == MP4_TYPE('s','t','b','l')) {
+                uint32_t composition = beginBox(out, "ctts");
+                movieWord(out, 0); movieWord(out, 1);
+                movieWord(out, video->count); movieWord(out, 1024);
+                endBox(out, composition);
+            }
+        } else appendMovie(out, box.bytes, (uint32_t)box.length);
+        endBox(out, start);
+    }
+    CHECK(state == 0);
+}
+static void checkEdits(uint8_t *bytes, uint32_t length, const Mp4Video *original) {
+    for (unsigned version = 0; version <= 1; version++) {
+        MovieBytes out = { malloc(1u << 20), 0 }; CHECK(out.bytes);
+        appendMovie(&out, bytes, length);
+        Mp4Box old = child((Mp4Box){ out.bytes, length }, "moov");
+        putBig((uint8_t *)old.bytes - 4, MP4_TYPE('f','r','e','e'));
+        Mp4Box moov = child((Mp4Box){ bytes, length }, "moov");
+        shiftedMovie(&out, (Mp4Box){ moov.bytes - 8, moov.length + 8 }, original, version, 0);
+        moov = child((Mp4Box){ out.bytes, out.length }, "moov");
+        uint8_t *header = (uint8_t *)child(moov, "mvhd").bytes;
+        putBig(header + (header[0] ? 20 : 12), original->timescale);
+        Mp4Box track = child(moov, "trak"), edit = child(child(track, "edts"), "elst");
+        Mp4Box table = child(child(child(track, "mdia"), "minf"), "stbl");
+        uint8_t *composition = (uint8_t *)child(table, "ctts").bytes;
+        Mp4Video *video = openMp4Video(out.bytes, out.length);
+        CHECK(video && video->count == original->count);
+        uint8_t *packet = malloc(MEDIA_VIDEO_LONGEST_FRAME); CHECK(packet);
+        for (uint32_t i = 0; i < video->count; i++) {
+            CHECK(video->samples[i].presentationTime == original->samples[i].decodeTime);
+            CHECK(video->samples[i].decodeTime == original->samples[i].decodeTime - 1024);
+            CHECK(mp4VideoPacket(video, i, packet, MEDIA_VIDEO_LONGEST_FRAME));
+            MediaVideoFrame frame; memcpy(&frame, packet, sizeof frame);
+            CHECK(frame.presentationTime == video->samples[i].presentationTime);
+            CHECK(frame.decodeTime == video->samples[i].decodeTime);
+        }
+        free(packet); closeMp4Video(video);
+        refuseWord(out.bytes, out.length, edit.bytes + 4, 2);
+        refuseWord(out.bytes, out.length, edit.bytes + (version ? 24 : 16), 0x20000);
+        refuseWord(out.bytes, out.length, edit.bytes + (version ? 12 : 8), 1);
+        refuseWord(out.bytes, out.length, edit.bytes + (version ? 20 : 12), 1025);
+        refuseWord(out.bytes, out.length, edit.bytes + (version ? 20 : 12), 1023);
+        refuseWord(out.bytes, out.length, composition + 12, 0);
+        putBig(composition, 0x01000000);
+        refuseWord(out.bytes, out.length, composition + 12, UINT32_MAX);
+        putBig(composition, 0);
+        if (version) refuseWord(out.bytes, out.length, edit.bytes + 16, 0x80000000);
+        else {
+            putBig(composition + 12, 0x80000000);
+            refuseWord(out.bytes, out.length, edit.bytes + 12, 0x80000000);
+        }
+        free(out.bytes);
+    }
+    puts("mp4: edit offsets, negative decode times, packet timestamps, invalid edits OK");
+}
 int main(int count, char **arguments) {
     CHECK(count == 4 || count == 5);
     FILE *file = fopen(arguments[1], "rb");
@@ -319,6 +392,7 @@ int main(int count, char **arguments) {
     checkDamage(bytes, (size_t)length);
     Mp4Video *video = openMp4Video(bytes, (size_t)length);
     CHECK(video && video->count == 9 && video->width == 64 && video->height == 64);
+    checkEdits(bytes, (uint32_t)length, video);
     checkFragments(bytes, (uint32_t)length, video, count == 5 ? arguments[4] : NULL);
     FILE *reference = fopen(arguments[2], "rb"), *output = fopen(arguments[3], "wb");
     CHECK(reference && output);
