@@ -18,6 +18,11 @@ int sendWish(int pipe, const Wish *wish, int isAgain) {
     return 1;
 }
 void serveWishes(void) { abort(); }
+int presentationFacet(void) { return -1; }
+void *x51CreateShare(uint32_t count, enum X51ShareKind kind, uint32_t *share) { abort(); }
+int x51GetAttribute(const char *path, const char *name, void *value, size_t capacity) { abort(); }
+int x51Sleep(uint32_t milliseconds) { abort(); }
+int x51UnmapShare(void *memory) { abort(); }
 void takeCookies(char *text) { assert(!text || !text[0]); }
 static int wantedByHost(void) { return 0; }
 static void viewForHost(double *wide, double *high, double *place, int *times) { *wide = 640; *high = 360; *place = 0; *times = 1; }
@@ -105,6 +110,95 @@ static void checkPresentation(Scripts *runtime) {
     assert(image->bitmap.pixels);
     free(picture.pixels);
 }
+static uint8_t cardMemory[(1u << 20) + 4096];
+static int readbacks, forgotten, failReadback;
+static uint32_t videoColor = 0xff2468ac;
+static int openTestCard(void) { return 1; }
+static int runTestCard(uint32_t byteCount, uint32_t commandBytes) {
+    for (uint32_t offset = 0; offset < commandBytes;) {
+        const uint32_t *words = (const uint32_t *)(cardMemory + offset);
+        assert(words[1] && offset + words[1] * 4 <= commandBytes);
+        if (words[0] == FacetTakePicture) {
+            const FacetPictureCommand *command = (const FacetPictureCommand *)words;
+            assert(!command->hasAlpha && command->isWeakened && command->name);
+            assert(command->firstRow + command->rowCount <= command->height);
+            assert(command->place + command->width * command->rowCount * 4 <= byteCount);
+            readbacks++;
+            if (failReadback) return 0;
+            uint32_t *pixels = (uint32_t *)(cardMemory + command->place);
+            for (uint32_t y = 0; y < command->rowCount; y++) for (uint32_t x = 0; x < command->width; x++)
+                pixels[y * command->width + x] = command->firstRow + y < command->height / 2 ? videoColor : 0xff13579b;
+        } else { assert(words[0] == FacetForgetTexture); forgotten++; }
+        offset += words[1] * 4;
+    }
+    return 1;
+}
+static CardHost testCard = { .memory = cardMemory, .size = sizeof cardMemory, .open = openTestCard, .run = runTestCard };
+static VideoWorker testWorker;
+static void checkVideo(Scripts *runtime) {
+    cardHost = &testCard;
+    assert(hasCard());
+    pagesHaveScripts = 1;
+    runLink(runtime, "document.body.style.cssText='margin:0;background:#ffffff';let movie=document.createElement('video');movie.id='movie';movie.style.cssText='display:block;width:80px;height:40px';document.body.appendChild(movie);");
+    frames->scroll = 0;
+    settle();
+    Document *owner = frames->document;
+    Node *node = nodeWithIdentity(owner, "movie");
+    Image *image = imageOf(owner, node);
+    assert(image && image->video == node);
+    memset(&testWorker, 0, sizeof testWorker);
+    assert(!pthread_mutex_init(&testWorker.mutex, NULL));
+    assert(!pthread_cond_init(&testWorker.changed, NULL));
+    testWorker.presentation = 1;
+    testWorker.leased = 1;
+    testWorker.state = (VideoWorkerState){ .position = 1, .duration = 10, .width = 160, .height = 80, .texture = reserveCardNames(1), .ready = 2 };
+    videoJobs[0] = (VideoJob){ .owner = owner, .node = node, .image = image, .worker = &testWorker };
+    ScriptVideoState state = { .gain = NAN };
+    assert(!videoForPage(document, node, ScriptVideoPoll, NULL, 0, &state));
+    assert(videoForPage(document, node, ScriptVideoClose, NULL, 0, &state));
+    assert(videoJobs[0].worker == &testWorker && !testWorker.stopped);
+    owner->holdsFrames = 1;
+    assert(videoForPage(owner, node, ScriptVideoPoll, NULL, 0, &state));
+    assert(!image->videoTexture && testWorker.leased);
+    owner->holdsFrames = 0;
+    assert(videoForPage(owner, node, ScriptVideoPoll, NULL, 0, &state));
+    assert(image->videoTexture && !testWorker.leased && state.position == 1);
+    settle();
+    int before = readbacks;
+    paintFrames();
+    assert(readbacks > before + 1); // the deliberately small command share forces row chunks
+    assert(image->bitmap.width == 160 && image->bitmap.height == 80);
+    assert(image->bitmap.columns == 80 && image->bitmap.rows == 40);
+    assert(image->bitmap.pixels[10 * 80 + 20] == videoColor);
+    assert(image->bitmap.pixels[30 * 80 + 20] == 0xff13579b);
+    const Item *shown = NULL;
+    for (int i = 0; i < frames->page.count; i++) if (frames->page.items[i].node == node && frames->page.items[i].kind == ItemImage) shown = &frames->page.items[i];
+    assert(shown);
+    Image *surface = frames->node->image;
+    assert(surface->bitmap.pixels[((int)shown->y + 10) * surface->bitmap.columns + (int)shown->x + 20] == videoColor);
+    uint32_t previous = image->videoTexture;
+    testWorker.state.texture = reserveCardNames(1);
+    testWorker.state.position = 2;
+    testWorker.leased = 1;
+    owner->holdsFrames = 0;
+    assert(videoForPage(owner, node, ScriptVideoPoll, NULL, 0, &state));
+    assert(state.position == 2 && image->videoTexture != previous && videoJobs[0].retired[0] == previous);
+    videoColor = 0xffbc8642;
+    paintFrames();
+    assert(image->bitmap.pixels[10 * 80 + 20] == videoColor);
+    failReadback = 1;
+    paintFrames();
+    assert(!image->bitmap.pixels);
+    failReadback = 0;
+    scale = 2;
+    settle();
+    paintFrames();
+    assert(image->bitmap.columns == 160 && image->bitmap.rows == 80);
+    assert(image->bitmap.pixels[20 * 160 + 40] == videoColor);
+    scale = 1;
+    retireVideoTextures();
+    // The real child runtime must close the seeded job on navigation/removal.
+}
 int main(void) {
     const char *html = "<html><body><p id='status'></p><iframe id='player' src='https://child.test/frame'></iframe>"
         "<script>addEventListener('message',e=>{if(e.origin==='https://child.test' && e.source===document.getElementById('player').contentWindow){"
@@ -116,7 +210,7 @@ int main(void) {
     strcpy(history[visit].address, document->address);
     frameHost = (ScriptHost){ .memory = 48u << 20, .patience = 5000, .milliseconds = x51Milliseconds,
         .isUnwanted = wantedByHost, .view = viewForHost, .readStore = emptyStore, .cookies = emptyStore,
-        .note = report, .fetchIn = addRequest, .stopFetchingIn = stopRequest, .pullFetchingIn = pullRequest, .endFetchingIn = endFetchingIn };
+        .note = report, .fetchIn = addRequest, .stopFetchingIn = stopRequest, .pullFetchingIn = pullRequest, .endFetchingIn = endFetchingIn, .video = videoForPage };
     scripts = startScripts(document, history[visit].address, &frameHost);
     assert(scripts);
     runScripts(scripts);
@@ -167,6 +261,7 @@ int main(void) {
         assert(strcmp(attributeOf(child, "data-ack"), "ack") == 0);
         assert(strcmp(attributeOf(nodeWithIdentity(document, "status"), "data-message"), "ready") == 0);
         checkPresentation(runtime);
+        checkVideo(runtime);
         runLink(runtime, "fetch('https://child.test/pending').catch(()=>{});");
         assert(requests && requests->owner == runtime);
         fetchForScripts();
@@ -188,6 +283,14 @@ int main(void) {
             assert(!frames && !requests && !pending());
         }
         assert(!player->image->bitmap.pixels && !player->image->shown);
+        assert(testWorker.stopped && !videoJobs[0].worker && !videoJobs[0].owner);
+        retireVideoTextures();
+        uint32_t pixel;
+        assert(takeCardPicture(reserveCardNames(1), &pixel, 1, 1));
+        assert(forgotten == (cycle + 1) * 2);
+        pthread_cond_destroy(&testWorker.changed);
+        pthread_mutex_destroy(&testWorker.mutex);
+        cardHost = NULL;
     }
     endScripts(scripts); scripts = NULL;
     freePage(&page);
