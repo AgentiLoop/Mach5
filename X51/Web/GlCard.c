@@ -19,6 +19,13 @@ int hasCard(void) {
     return !card.hasFailed;
 }
 
+uint32_t reserveCardNames(uint32_t count) {
+    if (!cardHost || !card.isOpen || card.hasFailed || !count || count > UINT32_MAX - card.names) return 0;
+    uint32_t first = card.names + 1;
+    card.names += count;
+    return first;
+}
+
 static uint32_t roundedTo(uint32_t value, uint32_t step) { return (value + step - 1) / step * step; }
 
 static int flushCard(void) { // 0: something of it was not done
