@@ -43,7 +43,8 @@ Mach5 run --rom FILE --disk FILE [--type TEXT] [--seconds N] [--until TEXT] [--i
     console once it asks for something, --until stops when TEXT has been printed.
     One second in, --keys types TEXT on the keyboard and --drag then drags the pointer;
     An open web page, or a question to the network, slows the machine to the speed of the
-    clock on the wall.
+    clock on the wall. --real-time always paces guest time against the Mac's monotonic clock,
+    including X51's own webpage process; it cannot make a slow guest run faster.
     --screenshot saves what the display shows at the end as a PNG.
     --hold makes X51 wait N seconds before the desktop, as in a window, with what it said while
     it started on the display; a key in that time keeps the console alone.
@@ -94,7 +95,7 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     let keys = options.value("--keys")?.replacingOccurrences(of: "\\n", with: "\n"), screenshot = options.value("--screenshot")
     let drag = options.value("--drag").map { $0.split(separator: ",").compactMap { Int($0) } }
     if let drag, drag.count != 4 { throw EmulationError.configuration("--drag takes four numbers: from x,y to x,y") }
-    let stopText = options.value("--until"), interprets = options.flag("--interpret")
+    let stopText = options.value("--until"), interprets = options.flag("--interpret"), realTime = options.flag("--real-time")
     let hold = options.value("--hold").flatMap(Double.init) ?? 0
     let processorCount = try processorCount(&options)
     try options.finish()
@@ -111,18 +112,39 @@ func runComputer(_ options: inout CommandLineOptions) throws {
     let started = ProcessInfo.processInfo.systemUptime
     let slice = Mach5Computer.coreFrequency / 100
     var guestSeconds = 0.0
+    func pace() {
+        let deadline = started + guestSeconds
+        repeat {
+            let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+            let end = Date(timeIntervalSinceNow: remaining)
+            if !RunLoop.main.run(mode: .default, before: end) && remaining > 0 {
+                Thread.sleep(forTimeInterval: max(0, deadline - ProcessInfo.processInfo.systemUptime))
+            }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+    }
     if keys != nil || drag != nil {
-        try computer.run(Mach5Computer.coreFrequency)
-        guestSeconds = 1
+        if realTime {
+            for _ in 0..<100 {
+                try computer.run(slice)
+                guestSeconds += 0.01
+                pace()
+            }
+        } else {
+            try computer.run(Mach5Computer.coreFrequency)
+            guestSeconds = 1
+        }
         if let keys { try computer.typeOnKeyboard(keys) }
         if let drag { try computer.dragPointer(from: (drag[0], drag[1]), to: (drag[2], drag[3])) }
     }
     while !computer.isPoweredOff && guestSeconds < seconds {
         try computer.run(slice)
         guestSeconds += 0.01
-        // Pages live on this Mac's time, and on this thread; so does the network.
-        let end = Date(timeIntervalSinceNow: MainActor.assumeIsolated { WebPages.openCount } > 0 || gateway.awaitsAnswer ? 0.01 : 0)
-        repeat { _ = RunLoop.main.run(mode: .default, before: end) } while Date() < end
+        if realTime { pace() }
+        else {
+            // Pages live on this Mac's time, and on this thread; so does the network.
+            let end = Date(timeIntervalSinceNow: MainActor.assumeIsolated { WebPages.openCount } > 0 || gateway.awaitsAnswer ? 0.01 : 0)
+            repeat { _ = RunLoop.main.run(mode: .default, before: end) } while Date() < end
+        }
         if let stopText, computer.console.transcriptText.contains(stopText) { break }
     }
     if let screenshot { try savePicture(computer.display, to: URL(fileURLWithPath: screenshot)) }
