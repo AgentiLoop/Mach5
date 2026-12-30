@@ -2061,18 +2061,22 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
         job->worker = NULL;
         return 1;
     }
-    if (operation == ScriptVideoOpen) {
+    if (operation == ScriptVideoOpen || operation == ScriptVideoOpenStream) {
         if (job || owner != document) return 0;
         for (int index = 0; index < VIDEO_JOBS; index++) if (!videoJobs[index].worker && !videoJobs[index].retired[0] && !videoJobs[index].retired[1]) { job = &videoJobs[index]; break; }
         int presentation = presentationFacet();
         uint32_t texture = job && presentation >= 0 ? reserveCardNames(1) : 0;
         Image *image = texture ? imageOf(owner, node) : NULL;
         if (!image || image->video != node) return 0;
-        VideoWorker *worker = openPresentedVideoWorker(bytes, length, presentation, texture);
+        VideoWorker *worker = operation == ScriptVideoOpenStream ? openStreamingVideoWorker(presentation, texture) :
+            openPresentedVideoWorker(bytes, length, presentation, texture);
         if (!worker) return 0;
         *job = (VideoJob){ .node = node, .image = image, .worker = worker };
     }
     if (!job || owner != document) return 0;
+    size_t consumed = 0;
+    if (operation == ScriptVideoAppend && appendVideoWorker(job->worker, bytes, length, &consumed) < 0) return 0;
+    if (operation == ScriptVideoFinish && !finishVideoWorkerInput(job->worker)) return 0;
     if (operation == ScriptVideoPlay || operation == ScriptVideoPause) pauseVideoWorker(job->worker, operation == ScriptVideoPause);
     VideoWorkerState current = pollVideoWorker(job->worker);
     Image *image = job->image;
@@ -2093,7 +2097,7 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
     }
     *state = (ScriptVideoState){ .position = current.position, .duration = current.ready ? current.duration : NAN,
         .width = current.width, .height = current.height, .ready = !image->videoTexture && current.ready > 1 ? 1 : current.ready,
-        .paused = current.paused, .ended = current.ended, .error = current.error };
+        .paused = current.paused, .ended = current.ended, .error = current.error, .consumed = consumed };
     return 1;
 }
 
