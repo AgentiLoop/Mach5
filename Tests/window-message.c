@@ -68,6 +68,49 @@ static void testChildScripts(Scripts *parent, const ScriptHost *host) {
     assert(second->body->script == NULL);
     freeDocument(second);
 }
+static char routedAddress[4][ADDRESS_LIMIT];
+static unsigned routedCalls[4];
+static void recordAddress(int operation, const char *address) {
+    snprintf(routedAddress[operation], sizeof routedAddress[operation], "%s", address);
+    routedCalls[operation]++;
+}
+static void cookiesAt(const char *address, Buffer *text) { recordAddress(0, address); addToBuffer(text, address, strlen(address)); }
+static void takeCookieAt(const char *address, const char *line) { assert(strcmp(line, "test=1") == 0); recordAddress(1, address); }
+static void readStoreAt(const char *address, Buffer *text) { recordAddress(2, address); addToBuffer(text, "[]", 2); }
+static void writeStoreAt(const char *address, const char *text, size_t length) { assert(length && text[0] == '['); recordAddress(3, address); }
+static void unexpectedRead(Buffer *text) { (void)text; abort(); }
+static void unexpectedCookie(const char *text) { (void)text; abort(); }
+static void unexpectedWrite(const char *text, size_t length) { (void)text; (void)length; abort(); }
+static void testAddressRouting(const ScriptHost *host) {
+    const char *html = "<html><head><base href='https://base.test/'></head><body></body></html>";
+    Document *parentDocument = readDocument(html, strlen(html), "utf-8"), *childDocument = readDocument(html, strlen(html), "utf-8");
+    parentDocument->address = "https://base.test/";
+    childDocument->address = "https://base.test/";
+    ScriptHost shared = *host;
+    shared.cookies = unexpectedRead; shared.takeCookie = unexpectedCookie;
+    shared.readStore = unexpectedRead; shared.writeStore = unexpectedWrite;
+    shared.cookiesAt = cookiesAt; shared.takeCookieAt = takeCookieAt;
+    shared.readStoreAt = readStoreAt; shared.writeStoreAt = writeStoreAt;
+    Scripts *parent = startScripts(parentDocument, "https://parent.test/page", &shared);
+    Scripts *child = startChildScripts(parent, childDocument, "https://child.test/frame", &shared);
+    assert(parent && child);
+    settle(parent); settle(child);
+    Scripts *owners[] = { parent, child, parent, child };
+    const char *addresses[] = { "https://parent.test/page", "https://child.test/frame", "https://parent.test/page", "https://child.test/next#mark" };
+    for (int index = 0; index < 4; index++) {
+        if (index == 3) moveScripts(child, addresses[index], "hashchange");
+        unsigned before[4]; memcpy(before, routedCalls, sizeof before);
+        evaluate(owners[index], "if (document.cookie !== location.href) throw Error('cookie address'); document.cookie = 'test=1'; globalThis.routeTurn = (globalThis.routeTurn || 0) + 1; localStorage.setItem('test', location.href + routeTurn);");
+        assert(routedCalls[0] > before[0] && routedCalls[1] > before[1] && routedCalls[3] > before[3]);
+        for (int operation = 0; operation < 4; operation++) {
+            if (operation == 2 && routedCalls[operation] == before[operation]) continue;
+            assert(strcmp(routedAddress[operation], addresses[index]) == 0);
+        }
+    }
+    assert(routedCalls[2] == 2);
+    endScripts(parent);
+    freeDocument(childDocument); freeDocument(parentDocument);
+}
 int main(void) {
     const char *html = "<html><body></body></html>";
     Document *document = readDocument(html, strlen(html), "utf-8");
@@ -123,6 +166,7 @@ int main(void) {
     evaluate(scripts,
         "check(messages.length === 1 && messages[0].data === 'before navigation', 'recheck target at delivery');"
         "check(messages[0].origin === 'https://example.test', 'retain sender origin from send time');");
+    testAddressRouting(&host);
     testChildScripts(scripts, &host);
     freeDocument(document);
     puts("window messages and child runtimes: origin filtering, cloning, transfer, document/global/host isolation, task routing, duplicate ownership, and teardown passed");
