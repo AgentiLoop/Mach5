@@ -1,6 +1,6 @@
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== '/media/x51-test.mp4') return env.ASSETS.fetch(request);
+    if (!/^\/media\/[a-z0-9-]+\.mp4$/.test(new URL(request.url).pathname)) return env.ASSETS.fetch(request);
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
     const source = new Request(request);
     source.headers.delete('Range');
