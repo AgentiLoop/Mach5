@@ -1165,13 +1165,14 @@ ASK(fetchFor) { // whether it is asked at all: only what is in the web, and safe
     if (JS_HasException(context)) JS_FreeValue(context, JS_GetException(context));
     if (!body && !JS_IsNull(values[4])) body = "";
     int isAsked = strncmp(where, "http", 4) == 0 && isWebAddress(scriptsOf(context), where);
-    if (isAsked) HOST->fetch(&(ScriptRequest){ .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0 });
+    if (isAsked) HOST->fetch(&(ScriptRequest){ .number = number, .method = method, .address = where, .headers = headers, .body = body, .bodyLength = length, .isOpen = JS_ToBool(context, values[5]) > 0, .isSimple = JS_ToBool(context, values[6]) > 0, .sendsCookies = JS_ToBool(context, values[7]) > 0, .isStreaming = HOST->pullFetching && count > 8 && JS_ToBool(context, values[8]) > 0 });
     if (text) JS_FreeCString(context, text);
     JS_FreeCString(context, method);
     JS_FreeCString(context, where);
     JS_FreeCString(context, headers);
     return JS_NewBool(context, isAsked);
 }
+ASK(pullFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; if (HOST->pullFetching) HOST->pullFetching(number); return JS_UNDEFINED; }
 ASK(stopFetching) { int32_t number = 0; if (JS_ToInt32(context, &number, values[0]) < 0) return JS_EXCEPTION; HOST->stopFetching(number); return JS_UNDEFINED; }
 ASK(fetchNow) {
     Scripts *scripts = scriptsOf(context);
@@ -1323,7 +1324,7 @@ static const JSCFunctionListEntry natives[] = {
     JS_CFUNC_DEF("selectedText", 0, selectedPart), JS_CFUNC_DEF("picture", 1, pictureOf), JS_CFUNC_DEF("value", 1, controlValue), JS_CFUNC_DEF("checked", 1, controlChecked), JS_CFUNC_DEF("selection", 1, selectionOf), JS_CFUNC_DEF("formOf", 1, formOf),
     JS_CFUNC_DEF("send", 2, sendForm), JS_CFUNC_DEF("reset", 1, resetFields), JS_CFUNC_DEF("focus", 1, focusOn), JS_CFUNC_DEF("focused", 0, focusedNode), JS_CFUNC_DEF("click", 1, clickOn), JS_CFUNC_DEF("changeSheet", 3, changeSheet), JS_CFUNC_DEF("write", 1, writeText),
     JS_CFUNC_DEF("retitle", 0, retitle), JS_CFUNC_DEF("watch", 1, watch), JS_CFUNC_DEF("look", 0, look), JS_CFUNC_DEF("address", 0, address), JS_CFUNC_DEF("resolve", 1, resolve), JS_CFUNC_MAGIC_DEF("lead", 2, goSomewhere, GoTo), JS_CFUNC_MAGIC_DEF("visit", 2, goSomewhere, VisitAs),
-    JS_CFUNC_DEF("move", 1, moveInHistory), JS_CFUNC_DEF("visitCount", 0, visitCountOf), JS_CFUNC_DEF("fetch", 8, fetchFor), JS_CFUNC_DEF("stopFetching", 1, stopFetching), JS_CFUNC_DEF("fetchNow", 1, fetchNow), JS_CFUNC_DEF("sum", 2, sumOf), JS_CFUNC_DEF("keep", 2, keepFor), JS_CFUNC_DEF("recall", 1, recallFor), JS_CFUNC_DEF("cookies", 0, cookies),
+    JS_CFUNC_DEF("move", 1, moveInHistory), JS_CFUNC_DEF("visitCount", 0, visitCountOf), JS_CFUNC_DEF("fetch", 9, fetchFor), JS_CFUNC_DEF("pullFetching", 1, pullFetching), JS_CFUNC_DEF("stopFetching", 1, stopFetching), JS_CFUNC_DEF("fetchNow", 1, fetchNow), JS_CFUNC_DEF("sum", 2, sumOf), JS_CFUNC_DEF("keep", 2, keepFor), JS_CFUNC_DEF("recall", 1, recallFor), JS_CFUNC_DEF("cookies", 0, cookies),
     JS_CFUNC_MAGIC_DEF("takeCookie", 1, passText, TakeCookie), JS_CFUNC_MAGIC_DEF("say", 1, passText, SayText), JS_CFUNC_MAGIC_DEF("ask", 1, passText, AskText), JS_CFUNC_MAGIC_DEF("note", 1, passText, NoteText), JS_CFUNC_DEF("readStore", 0, readStore), JS_CFUNC_DEF("writeStore", 1, writeStore),
     JS_CFUNC_DEF("encode", 1, encode), JS_CFUNC_DEF("decode", 1, decode), JS_CFUNC_DEF("random", 1, randomFor), JS_CFUNC_DEF("setListKinds", 2, setListKinds), JS_CFUNC_MAGIC_DEF("setWatcher", 1, keep, KeepWatcher), JS_CFUNC_MAGIC_DEF("setAnswer", 1, keep, KeepAnswer),
     JS_CFUNC_MAGIC_DEF("setTeller", 1, keep, KeepTeller), JS_CFUNC_MAGIC_DEF("setWindowTeller", 1, keep, KeepWindowTeller), JS_CFUNC_MAGIC_DEF("setReporter", 1, keep, KeepReporter), JS_CFUNC_MAGIC_DEF("setClock", 1, keep, KeepClock)
@@ -1493,6 +1494,7 @@ Scripts *startScripts(Document *document, const char *address, const ScriptHost 
     addWasm(context, native);
     for (int index = 0; index < 3; index++) { members[index] = JS_NewObject(context); JS_SetPropertyFunctionList(context, members[index], parts[index].list, parts[index].count); JS_SetPropertyStr(context, native, parts[index].name, members[index]); }
     JS_SetPropertyStr(context, native, "protos", JS_DupValue(context, scripts->protos));
+    JS_SetPropertyStr(context, native, "streamsFetch", JS_NewBool(context, host->pullFetching != NULL));
     JS_SetPropertyStr(context, native, "referrer", JS_NewString(context, host->referrer ? host->referrer : ""));
     JS_SetPropertyStr(context, native, "document", objectFor(scripts, scripts->top));
     enter(scripts);
@@ -1621,11 +1623,15 @@ void tellPicture(Scripts *scripts, const Image *image) {
     for (Node *node = scripts->document->root; node; node = nodeAfter(node, scripts->document->root)) if (node->image == image && !node->script && attributeOf(node, image->state == ImageHere ? "onload" : "onerror")) tellNode(scripts, node, kind);
 }
 
-void answerScripts(Scripts *scripts, int number, int status, const char *where, const char *headers, const char *body, size_t length) {
+void streamAnswerScripts(Scripts *scripts, int number, enum ScriptFetchPhase phase, int status, const char *where, const char *headers, const char *body, size_t length) {
     if (!scripts || scripts->isStopped) return;
     JSContext *context = scripts->context;
-    JSValue values[] = { JS_NewInt32(context, number), JS_NewInt32(context, status), JS_NewString(context, where), JS_NewString(context, headers), body ? JS_NewUint8ArrayCopy(context, (const uint8_t *)body, length) : JS_NULL };
-    JS_FreeValue(context, call(scripts, scripts->answer, 5, values));
+    JSValue values[] = { JS_NewInt32(context, number), JS_NewInt32(context, status), JS_NewString(context, where), JS_NewString(context, headers), body ? JS_NewUint8ArrayCopy(context, (const uint8_t *)body, length) : JS_NULL, JS_NewInt32(context, phase) };
+    JS_FreeValue(context, call(scripts, scripts->answer, 6, values));
+}
+
+void answerScripts(Scripts *scripts, int number, int status, const char *where, const char *headers, const char *body, size_t length) {
+    streamAnswerScripts(scripts, number, ScriptFetchWhole, status, where, headers, body, length);
 }
 
 void moveScripts(Scripts *scripts, const char *where, const char *kind) {
