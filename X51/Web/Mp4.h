@@ -16,10 +16,17 @@
 typedef struct { const uint8_t *bytes; size_t length; } Mp4Box;
 typedef struct { uint32_t offset, size, duration; int64_t decodeTime, presentationTime; } Mp4Sample;
 typedef struct {
+    uint32_t trackID, sequence;
+    uint64_t decodeEnd;
+    int started;
+    uint8_t defaults[24];
+} Mp4Continuation;
+typedef struct {
     const uint8_t *bytes;
     Mp4Sample *samples;
     uint32_t count, timescale, width, height, configurationBytes;
     uint8_t configuration[MEDIA_VIDEO_LONGEST_CONFIG];
+    Mp4Continuation continuation;
 } Mp4Video;
 
 static inline uint32_t mp4Word(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -102,17 +109,15 @@ static inline void closeMp4Video(Mp4Video *video) { if (video) { free(video->sam
 // Each fragment is independent of file offsets outside this buffer. Only one traf is accepted;
 // base-data-offset and implicit decode times are deliberately unsupported. Two passes bound
 // allocation before materializing samples, including runs using only default values.
-static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, uint32_t trackID,
-                               const Mp4Box *data, uint32_t dataCount) {
-    Mp4Box defaults;
-    if (mp4Child(extends, MP4_TYPE('t','r','e','x'), &defaults) != 1 || defaults.length != 24 ||
-        mp4Word(defaults.bytes) || mp4Word(defaults.bytes + 4) != trackID || mp4Word(defaults.bytes + 8) != 1) return 0;
+static inline int mp4Fragments(Mp4Video *video, size_t length, const Mp4Box *data, uint32_t dataCount) {
+    Mp4Continuation continuation = video->continuation;
+    Mp4Box defaults = { continuation.defaults, sizeof continuation.defaults };
     uint32_t total = 0;
     for (unsigned pass = 0; pass < 2; pass++) {
         Mp4Box file = { video->bytes, length }, fragment;
-        uint32_t kind, made = 0, previousSequence = 0, fragments = 0;
-        uint64_t previousEnd = 0;
-        int state;
+        uint32_t kind, made = 0, previousSequence = continuation.sequence;
+        uint64_t previousEnd = continuation.decodeEnd;
+        int state, started = continuation.started;
         while (file.length) {
             size_t base = (size_t)(file.bytes - video->bytes);
             if (mp4Next(&file, &fragment, &kind) != 1) return 0;
@@ -120,11 +125,11 @@ static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, u
             Mp4Box header, track, decode, child;
             if (mp4Child(fragment, MP4_TYPE('m','f','h','d'), &header) != 1 || header.length != 8 || mp4Word(header.bytes)) return 0;
             uint32_t sequence = mp4Word(header.bytes + 4);
-            if (fragments++ && sequence <= previousSequence) return 0;
+            if (started && sequence <= previousSequence) return 0;
             previousSequence = sequence;
             if (mp4Child(fragment, MP4_TYPE('t','r','a','f'), &track) != 1 ||
                 mp4Child(track, MP4_TYPE('t','f','h','d'), &header) != 1 || header.length < 8 ||
-                mp4Word(header.bytes + 4) != trackID ||
+                mp4Word(header.bytes + 4) != continuation.trackID ||
                 mp4Child(track, MP4_TYPE('t','f','d','t'), &decode) != 1 || decode.length < 8) return 0;
             uint32_t flags = mp4Word(header.bytes);
             if (flags & ~0x02003Au) return 0;
@@ -137,7 +142,7 @@ static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, u
             if (at != header.length || (mp4Word(decode.bytes) != 0 && mp4Word(decode.bytes) != 0x01000000) ||
                 decode.length != (decode.bytes[0] ? 12u : 8u)) return 0;
             uint64_t clock = decode.bytes[0] ? mp4Wide(decode.bytes + 4) : mp4Word(decode.bytes + 4);
-            if (clock > INT64_MAX || (made && clock < previousEnd)) return 0;
+            if (clock > INT64_MAX || (started && clock < previousEnd)) return 0;
             uint64_t offset = 0;
             unsigned runs = 0;
             while ((state = mp4Next(&track, &child, &kind)) == 1) {
@@ -175,7 +180,7 @@ static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, u
                     if (!span || !bytes || bytes > MEDIA_VIDEO_LONGEST_FRAME - MEDIA_VIDEO_FRAME_BYTES ||
                         offset > length || bytes > length - offset || clock > (uint64_t)INT64_MAX - span ||
                         (composition > 0 && clock > (uint64_t)(INT64_MAX - composition)) ||
-                        (!made && ((attributes & 0x10000) || (attributes & 0x03000000) == 0x01000000))) return 0;
+                        (!continuation.started && !made && ((attributes & 0x10000) || (attributes & 0x03000000) == 0x01000000))) return 0;
                     int inside = 0;
                     for (uint32_t part = 0; part < dataCount; part++) {
                         size_t start = (size_t)(data[part].bytes - video->bytes);
@@ -187,20 +192,25 @@ static inline int mp4Fragments(Mp4Video *video, size_t length, Mp4Box extends, u
                 }
             }
             if (state < 0 || !runs) return 0;
-            previousEnd = clock;
+            previousEnd = clock; started = 1;
         }
         if (!pass) {
             if (!made) return 0;
             total = made;
             video->samples = calloc(total, sizeof *video->samples);
             if (!video->samples) return 0;
-        } else if (made != total) return 0;
+        } else {
+            if (made != total) return 0;
+            video->continuation.sequence = previousSequence;
+            video->continuation.decodeEnd = previousEnd;
+            video->continuation.started = started;
+        }
     }
     video->count = total;
     return 1;
 }
 // NULL: malformed, unsupported, over a resource limit, or no memory. No partial output escapes.
-static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
+static inline Mp4Video *mp4OpenInput(const void *bytes, size_t length, int initialization) {
     if (!bytes || length > MP4_FILE_LIMIT || length < 8) return NULL;
     Mp4Video *video = calloc(1, sizeof *video);
     if (!video) return NULL;
@@ -213,9 +223,9 @@ static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
         if (kind == MP4_TYPE('m','o','o','v')) { if (moov.bytes) goto bad; moov = box; }
         if (kind == MP4_TYPE('m','d','a','t')) { if (dataCount == 64) goto bad; data[dataCount++] = box; }
     }
-    if (state < 0 || !moov.bytes || !dataCount) goto bad;
+    if (state < 0 || !moov.bytes || (!initialization && !dataCount) || (initialization && (dataCount || fragments))) goto bad;
     int fragmented = mp4Child(moov, MP4_TYPE('m','v','e','x'), &extends);
-    if (fragmented < 0 || (!fragmented && fragments)) goto bad;
+    if (fragmented < 0 || (!fragmented && (fragments || initialization))) goto bad;
     if (mp4Child(moov, MP4_TYPE('m','v','h','d'), &box) != 1 || box.length < 20 || box.bytes[0] > 1) goto bad;
     if (box.bytes[0] && box.length < 32) goto bad;
     movieScale = mp4Word(box.bytes + (box.bytes[0] ? 20 : 12));
@@ -271,12 +281,18 @@ static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
     uint32_t uniformSize = mp4Word(sizes.bytes + 4), chunkCount, mappingCount, timeCount;
     video->count = mp4Word(sizes.bytes + 8);
     if (fragmented) {
-        if (!fragments || tracks != 1 || edits.bytes || video->count || uniformSize || sizes.length != 12 || composition.bytes || sync.bytes ||
+        if ((!initialization && !fragments) || tracks != 1 || edits.bytes || video->count || uniformSize || sizes.length != 12 || composition.bytes || sync.bytes ||
             !mp4Table(chunks, wide ? 8 : 4, &chunkCount) || chunkCount ||
             !mp4Table(mapping, 12, &mappingCount) || mappingCount || !mp4Table(times, 8, &timeCount) || timeCount ||
             mp4Child(track, MP4_TYPE('t','k','h','d'), &box) != 1 || box.length < 24 || box.bytes[0] > 1) goto bad;
         uint32_t trackID = mp4Word(box.bytes + (box.bytes[0] ? 20 : 12));
-        if (!trackID || !mp4Fragments(video, length, extends, trackID, data, dataCount)) goto bad;
+        Mp4Box defaults;
+        if (!trackID || mp4Child(extends, MP4_TYPE('t','r','e','x'), &defaults) != 1 || defaults.length != 24 ||
+            mp4Word(defaults.bytes) || mp4Word(defaults.bytes + 4) != trackID || mp4Word(defaults.bytes + 8) != 1) goto bad;
+        video->continuation.trackID = trackID;
+        memcpy(video->continuation.defaults, defaults.bytes, sizeof video->continuation.defaults);
+        if (initialization) video->bytes = NULL;
+        else if (!mp4Fragments(video, length, data, dataCount)) goto bad;
         return video;
     }
     if (!video->count || video->count > MP4_SAMPLE_LIMIT || sizes.length - 12 != (uniformSize ? 0 : (uint64_t)video->count * 4) ||
@@ -359,6 +375,24 @@ static inline Mp4Video *openMp4Video(const void *bytes, size_t length) {
 bad:
     closeMp4Video(video);
     return NULL;
+}
+static inline Mp4Video *openMp4Video(const void *bytes, size_t length) { return mp4OpenInput(bytes, length, 0); }
+// Owns all metadata; initialization bytes can be released immediately.
+static inline Mp4Video *openMp4Initialization(const void *bytes, size_t length) { return mp4OpenInput(bytes, length, 1); }
+// One complete moof/mdat pair, borrowed until close. Input metadata is unchanged on failure.
+// Copy the returned continuation into the initialization after accepting a fragment.
+static inline Mp4Video *openMp4Fragment(const Mp4Video *initialization, const void *bytes, size_t length) {
+    if (!initialization || !initialization->continuation.trackID || !bytes || length > MP4_FILE_LIMIT) return NULL;
+    Mp4Box input = { bytes, length }, fragment, data;
+    uint32_t kind;
+    if (mp4Next(&input, &fragment, &kind) != 1 || kind != MP4_TYPE('m','o','o','f') ||
+        mp4Next(&input, &data, &kind) != 1 || kind != MP4_TYPE('m','d','a','t') || input.length) return NULL;
+    Mp4Video *video = malloc(sizeof *video);
+    if (!video) return NULL;
+    *video = *initialization;
+    video->samples = NULL; video->count = 0; video->bytes = bytes;
+    if (!mp4Fragments(video, length, &data, 1)) { closeMp4Video(video); return NULL; }
+    return video;
 }
 // 0: index out of range or too little room. No decoder state changes here, so Retry can reuse it.
 static inline uint32_t mp4VideoPacket(const Mp4Video *video, uint32_t index, void *packet, uint32_t room) {
