@@ -941,8 +941,10 @@ final class VideoDecoderTests: DesktopTestCase {
             writer.finishWriting { finished.fulfill() }
             XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
             XCTAssertEqual(writer.status, .completed, String(describing: writer.error))
-            let result = try start(checked, [movie.path, home.appendingPathComponent(name).path, folder.appendingPathComponent(name + ".packets").path])
+            let fragmented = home.appendingPathComponent(name + "-fragmented.mp4")
+            let result = try start(checked, [movie.path, home.appendingPathComponent(name).path, folder.appendingPathComponent(name + ".packets").path, fragmented.path])
             XCTAssertTrue(result.contains("mp4: bounds, malformed input, configuration, samples, timestamps OK"), result)
+            XCTAssertTrue(result.contains("mp4: fragments, defaults, multiple runs, signed timestamps, malformed input OK"), result)
             let page = """
             <html><body><p id="result">browser video pending</p><video id="film" src="\(name).mp4"></video><script>
             const film = document.getElementById('film'), result = document.getElementById('result');
@@ -951,8 +953,8 @@ final class VideoDecoderTests: DesktopTestCase {
             film.addEventListener('error', fail);
             film.addEventListener('ended', () => {
                 if (film.videoWidth !== 64 || film.videoHeight !== 64 || film.readyState < 2 || !film.paused) { fail(); return; }
-                if (++ended === 1) { film.src = '\(name).mp4?again'; film.play().then(() => ++played, fail); }
-                else if (played === 2) { film.removeAttribute('src'); film.load(); result.textContent = 'browser \(name): playback, replacement, close OK'; }
+                if (++ended === 1) { film.src = '\(name)-fragmented.mp4'; film.play().then(() => ++played, fail); }
+                else if (played === 2) { film.removeAttribute('src'); film.load(); result.textContent = 'browser \(name): playback, fragmented replacement, close OK'; }
                 else fail();
             });
             film.play().then(() => ++played, fail);
@@ -962,7 +964,7 @@ final class VideoDecoderTests: DesktopTestCase {
         }
         let server = try WebServer { path, _, send in
             let name = String(path.split(separator: "?")[0].dropFirst())
-            guard ["h264.html", "hevc.html", "h264.mp4", "hevc.mp4"].contains(name),
+            guard ["h264.html", "hevc.html", "h264.mp4", "hevc.mp4", "h264-fragmented.mp4", "hevc-fragmented.mp4"].contains(name),
                   let body = try? Data(contentsOf: home.appendingPathComponent(name)) else {
                 send(WebServer.head("404 Not Found", "Content-Length: 0", "Connection: close")); return
             }
@@ -972,14 +974,15 @@ final class VideoDecoderTests: DesktopTestCase {
         let disk = folder.appendingPathComponent("X51.img")
         _ = try start(program, ["create-volume", "--from", root.path, "--image", disk.path])
         let output = try start(program, ["run", "--rom", build.appendingPathComponent("BootROM.bin").path, "--disk", disk.path,
-            "--seconds", "60", "--type", "cd /Home; ./video h264 h264.mp4; echo h264 $?; ./video hevc hevc.mp4; echo hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; webpage -t \(address)/h264.html; webpage -t \(address)/hevc.html; shutdown\\n", "--processors", "1"])
+            "--seconds", "60", "--type", "cd /Home; ./video h264 h264.mp4; echo h264 $?; ./video hevc hevc.mp4; echo hevc $?; ./video h264 h264-fragmented.mp4; echo fragmented-h264 $?; ./video hevc hevc-fragmented.mp4; echo fragmented-hevc $?; ./mp4 h264.mp4 h264 h264-demux && ./video h264-demux; echo mp4-h264 $?; ./mp4 hevc.mp4 hevc hevc-demux && ./video hevc-demux; echo mp4-hevc $?; webpage -t \(address)/h264.html; webpage -t \(address)/hevc.html; shutdown\\n", "--processors", "1"])
         XCTAssertFalse(output.contains("panic") || output.contains("video failed") || output.contains("mp4 failed"), output)
-        for name in ["h264", "hevc"] { XCTAssertTrue(output.contains("browser \(name): playback, replacement, close OK"), output) }
-        for name in ["h264", "hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
-        XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 5, output)
+        for name in ["h264", "hevc"] { XCTAssertTrue(output.contains("browser \(name): playback, fragmented replacement, close OK"), output) }
+        for name in ["h264", "hevc", "fragmented-h264", "fragmented-hevc", "mp4-h264", "mp4-hevc"] { XCTAssertTrue(output.contains("\n\(name) 0\n"), output) }
+        XCTAssertEqual(output.components(separatedBy: "guest video: hardware, 9 frames, timestamps, retry, pixels, cleanup OK").count, 7, output)
         XCTAssertEqual(output.components(separatedBy: "mp4: bounds, malformed input, configuration, samples, timestamps OK").count, 3, output)
-        XCTAssertEqual(output.components(separatedBy: "guest publication: retained context, ownership, GPU pixels, release, cancellation OK").count, 3, output)
-        XCTAssertEqual(output.components(separatedBy: "guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK").count, 3, output)
+        XCTAssertEqual(output.components(separatedBy: "mp4: fragments, defaults, multiple runs, signed timestamps, malformed input OK").count, 3, output)
+        XCTAssertEqual(output.components(separatedBy: "guest publication: retained context, ownership, GPU pixels, release, cancellation OK").count, 5, output)
+        XCTAssertEqual(output.components(separatedBy: "guest player: clock, pause, resume, deadlines, pixels, end, cleanup OK").count, 5, output)
     }
     #endif
 
