@@ -729,10 +729,11 @@ final class VideoDecoderTests: XCTestCase {
     }
 
     /// Original silent footage: alternating dark and light NV12 frames, compressed locally.
-    private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12) throws -> [CMSampleBuffer] {
+    private func samples(codec: CMVideoCodecType = kCMVideoCodecType_H264, count: Int = 12,
+                         width: Int = 64, height: Int = 64, rate: Int32 = 30) throws -> [CMSampleBuffer] {
         let output = Encoded()
         var made: VTCompressionSession?
-        XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: 64, height: 64,
+        XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
             codecType: codec, encoderSpecification: nil, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made), noErr)
         let session = try XCTUnwrap(made)
@@ -743,7 +744,7 @@ final class VideoDecoderTests: XCTestCase {
         for index in 0..<count {
             var madePixels: CVPixelBuffer?
             let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
-            XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64,
+            XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, width, height,
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &madePixels), kCVReturnSuccess)
             let pixels = try XCTUnwrap(madePixels)
             XCTAssertEqual(CVPixelBufferLockBaseAddress(pixels, []), kCVReturnSuccess)
@@ -754,7 +755,7 @@ final class VideoDecoderTests: XCTestCase {
             }
             XCTAssertEqual(CVPixelBufferUnlockBaseAddress(pixels, []), kCVReturnSuccess)
             let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
-                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30), duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: rate), duration: CMTime(value: 1, timescale: rate),
                 frameProperties: nil, infoFlagsOut: nil) { status, _, sample in
                 output.lock.withLock {
                     if status != noErr { output.failure = status }
@@ -846,6 +847,60 @@ final class VideoDecoderTests: XCTestCase {
             }
         }
     }
+    /// Throughput of packet decoding and GPU conversion, not browser or display frame pacing.
+    func testFullResolutionVideoDecodeAndGPUThroughput() throws {
+        for codec in [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC] {
+            for (width, height, rate): (Int, Int, Int32) in [(1920, 1080, 60), (3840, 2160, 30)] {
+                try autoreleasepool {
+                    let count = Int(rate) * 3
+                    let input = try samples(codec: codec, count: count, width: width, height: height, rate: rate)
+                    let firstSample = try XCTUnwrap(input.first)
+                    let config = try configurationPacket(XCTUnwrap(CMSampleBufferGetFormatDescription(firstSample)))
+                    let packets = try input.map(framePacket)
+                    let decoder = try config.withUnsafeBytes { try VideoPacketDecoder(configuration: $0) }
+                    defer { decoder.close() }
+                    XCTAssertEqual(decoder.backend, .hardware)
+                    let renderer = try XCTUnwrap(FacetRenderer()), context = FacetContext(renderer)
+                    var madeCache: CVMetalTextureCache?
+                    XCTAssertEqual(CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &madeCache), kCVReturnSuccess)
+                    let cache = try XCTUnwrap(madeCache)
+                    var timestamps = Set<Int64>(), converted = 0
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    for first in stride(from: 0, to: packets.count, by: VideoDecoder.capacity) {
+                        let end = min(packets.count, first + VideoDecoder.capacity)
+                        for packet in packets[first..<end] {
+                            XCTAssertTrue(try packet.withUnsafeBytes { try decoder.submit($0) })
+                        }
+                        try decoder.finish()
+                        var received = 0
+                        while let frame = try decoder.takeFrame() {
+                            XCTAssertEqual(CVPixelBufferGetWidth(frame.pixels), width)
+                            XCTAssertEqual(CVPixelBufferGetHeight(frame.pixels), height)
+                            let tick = CMTimeConvertScale(frame.time, timescale: rate, method: .default)
+                            XCTAssertEqual(CMTimeCompare(tick, frame.time), 0)
+                            XCTAssertTrue((0..<Int64(count)).contains(tick.value))
+                            XCTAssertTrue(timestamps.insert(tick.value).inserted)
+                            XCTAssertEqual(CMTimeCompare(frame.duration, CMTime(value: 1, timescale: rate)), 0)
+                            let views = try VideoFrameTextures(frame: frame, cache: cache)
+                            XCTAssertTrue(context.importVideo(views, name: 1, matrix: .bt709))
+                            received += 1; converted += 1
+                        }
+                        XCTAssertEqual(received, end - first)
+                        // Include GPU completion, not just submission, with bounded in-flight work.
+                        XCTAssertTrue(context.finish())
+                    }
+                    let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+                    XCTAssertEqual(converted, count)
+                    XCTAssertEqual(timestamps.count, count)
+                    let name = codec == kCMVideoCodecType_H264 ? "H264" : "HEVC"
+                    print("VIDEO_THROUGHPUT \(name) \(width)x\(height) target=\(rate) frames=\(converted) seconds=\(seconds) fps=\(Double(converted) / seconds)")
+                    XCTAssertLessThanOrEqual(seconds, Double(count) / Double(rate), "decode + GPU conversion must sustain the fixture rate")
+                }
+            }
+        }
+    }
+
+
 
     func testH264HardwareDecodeAndMetalPlanes() throws { try hardwareFrames(codec: kCMVideoCodecType_H264) }
     func testHEVCHardwareDecodeAndMetalPlanes() throws { try hardwareFrames(codec: kCMVideoCodecType_HEVC) }
