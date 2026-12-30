@@ -2541,7 +2541,7 @@ static int videoForPage(Document *owner, Node *node, enum ScriptVideoOperation o
     Frame *frame = owner == document ? NULL : frameOf(owner);
     if (!owner || (!frame && owner != document)) return 0;
     if (operation == ScriptVideoOpen || operation == ScriptVideoOpenStream) {
-        if (job || !node || !isInDocument(owner, node)) return 0;
+        if (job || !node || (frame && !isInDocument(owner, node))) return 0;     // a page may open one before it puts it in
         for (int index = 0; index < VIDEO_JOBS; index++) if (!videoJobs[index].worker && !videoJobs[index].retired[0] && !videoJobs[index].retired[1]) { job = &videoJobs[index]; break; }
         int presentation = presentationFacet();
         uint32_t texture = job && presentation >= 0 ? reserveCardNames(1) : 0;
