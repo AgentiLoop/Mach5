@@ -227,7 +227,35 @@ static void checkStreamingWorker(const uint8_t *bytes, size_t length, void **pic
     }
     puts("guest streaming worker: chunks, owned input, backpressure, pixels, pause, starvation, EOF, cancellation OK");
 }
+static void checkWorkerDeadlines(void) {
+    Mp4Video movie = { .count = 1, .timescale = 1000 };
+    VideoOrder order = { .time = 100, .sample = 0 };
+    VideoPlayer player = { .movie = &movie, .order = &order, .duration = 0.2, .position = 0.0975 };
+    CHECK(videoWorkerDelay(&player, 0) == 4); // no decoded output: keep polling bounded
+    player.frames[0].ready = 1;
+    player.frames[0].reply.presentationTime = 1;
+    player.frames[0].reply.timescale = 10;
+    CHECK(videoWorkerDelay(&player, 0) == 2);
+    CHECK(videoWorkerDelay(&player, 0.001) == 1);
+    CHECK(videoWorkerDelay(&player, 0.002) == 1); // sub-millisecond deadlines still yield
+    CHECK(videoWorkerDelay(&player, 0.003) == 0);
+    CHECK(videoWorkerDelay(&player, 0.1) == 0);
+    player.frames[0].reply.presentationTime = 2;
+    CHECK(videoWorkerDelay(&player, 0.003) == 4); // another frame is not the next deadline
+    player.frames[0].reply.presentationTime = 1;
+    player.position = 0;
+    CHECK(videoWorkerDelay(&player, 0) == 4);
+    player.position = 0.1975; player.presented = 1;
+    CHECK(videoWorkerDelay(&player, 0) == 2); // final frame's duration / fragment boundary
+    CHECK(videoWorkerDelay(&player, 0.003) == 0);
+    player.paused = 1; CHECK(videoWorkerDelay(&player, 0.003) == 4); player.paused = 0;
+    player.ended = 1; CHECK(videoWorkerDelay(&player, 0.003) == 4); player.ended = 0;
+    player.failed = 1; CHECK(videoWorkerDelay(&player, 0.003) == 4); player.failed = 0;
+    player.reanchor = 1; CHECK(videoWorkerDelay(&player, 0.003) == 4); player.reanchor = 0;
+    player.movie = NULL; CHECK(videoWorkerDelay(&player, 0.003) == 4);
+}
 static void checkPlayerBufferReuse(void) {
+    checkWorkerDeadlines();
     Mp4Sample samples[4] = { 0 };
     Mp4Video movie = { .samples = samples, .timescale = 30 };
     VideoPlayer player = { .movie = &movie, .room = ROOM, .opened = 1 };
