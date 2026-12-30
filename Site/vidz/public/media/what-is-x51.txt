@@ -1,0 +1,38 @@
+What is X51?
+
+Illustrated guide; synthetic narration; no music.
+Sources pinned to c33ab8be182332c97515fd1f3a704023c9aeb5b0
+
+A computer. An operating system.
+Mach five is a virtual computer with its own board design. X fifty one is the Unix-style operating system written for it. They are two parts of the same project: the machine, and the system running inside it.
+Mach5 = the virtual computer
+X51 = its Unix-style operating system
+Source: README.md#L5-L9
+
+Two ways to run on a Mac
+On an Apple silicon Mac, Mach five can emulate a Power P C seven fifty, or run the Arm sixty four version using Apple virtualization. The Processor menu switches between them. Both use the same desktop volume.
+PowerPC 750: emulated processor
+Arm64: Apple silicon virtualization
+Choose in the Processor menu
+Source: README.md#L35-L48
+
+A desktop with its own habits
+The desktop has windows that snap together and move as a group. Menus can tear off and stay where you put them. Start with Files, Editor, Terminal, and Settings to explore the system.
+Windows snap and move together
+Tear-off menus stay within reach
+Files, Editor, Terminal and Settings
+Source: README.md#L13-L15
+
+More than a desktop
+Under the desktop are a kernel, a C library, a shell, and the Strata file system. Strata layers keep earlier volume states. A window server and toolkit give applications their windows, menus, and controls.
+Kernel + C library + shell
+Strata file system and layers
+Window server + Toolkit + apps
+Source: README.md#L195-L204
+
+Your first small project
+On Arm sixty four, you can try the included C compiler. Copy the examples into Home, then compile hello dot C. Keep your own work in Home, because a new build replaces System. The installation guide shows how to get started.
+On Arm64, open Terminal
+Copy examples into /Home
+Compile hello.c with cc
+Source: README.md#L50-L69

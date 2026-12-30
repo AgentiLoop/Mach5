@@ -1,0 +1,47 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:16.167
+This is an illustrated source-build guide, not a recording of an
+installation. You need an Apple silicon Mac, Swift six, and L L V M eighteen
+with L L D. This source snapshot declares mac O S twenty seven as the app
+minimum. Check your system before starting.
+
+2
+00:00:16.167 --> 00:00:30.583
+In the Mac Terminal, clone the Mach five repository from AgentiLoop on
+GitHub, then change into the Mach five folder. These commands run on the
+Mac, not inside X fifty one. Keep this project folder in its final location.
+
+3
+00:00:30.583 --> 00:00:44.333
+Check that your Swift toolchain reports version six or later. With Homebrew
+already installed, install L L V M eighteen using the command shown. The
+project requires its linker, L L D, as well as the compiler.
+
+4
+00:00:44.333 --> 00:01:00.792
+From the repository folder, run dot slash build dot sh. This builds the
+emulator, boot ROMs, and X fifty one system volumes for both processors.
+Wait for it to finish successfully. If it fails, read the first error before
+trying to launch the app.
+
+5
+00:01:00.792 --> 00:01:15.208
+Open dot build slash Mach five dot app. Let the boot console reach the
+desktop. To try Arm sixty four, choose it in the Processor menu. Use this
+signed app, because the virtual machine needs its Hypervisor entitlement.
+
+6
+00:01:15.208 --> 00:01:33.458
+Your desktop disk is Desktop dot image under X fifty one slash Build. Keep
+your own files in Home. New builds replace System, Apps, and dev. For a
+backup, shut down the app before copying the desktop disk. Keep the
+repository in place, because the app embeds its paths.
+
+7
+00:01:33.458 --> 00:01:50.042
+With Arm sixty four selected, open Terminal inside X fifty one. Copy the
+examples into Home, change into Home, then compile and run hello dot C with
+the commands shown. This compiler is available on Arm sixty four, not on the
+Power P C version.

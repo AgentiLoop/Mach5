@@ -1,0 +1,36 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:16.375
+The documented story starts with BeigeBox. Mach five inherited its Power P C
+interpreter, memory management, floating point unit, and Power P C to Arm
+sixty four compiler. The Macintosh hardware that BeigeBox emulates was not
+carried over.
+
+2
+00:00:16.375 --> 00:00:32.792
+The repository history begins on December twenty second, twenty twenty six.
+Its first recorded commit describes a Power P C seven fifty from BeigeBox on
+an original board. That tells us when this recorded history begins, not when
+the idea was first conceived.
+
+3
+00:00:32.792 --> 00:00:47.917
+The next early commits add Strata, a copy on write file system with
+checksums and layers, then X fifty one itself: a boot ROM, kernel, C
+library, shell, and commands that boot from Strata. These are all recorded
+on the same date.
+
+4
+00:00:47.917 --> 00:01:05.417
+The early history then adds display, keyboard, mouse, and a typeface. A
+window server, toolkit, and apps follow, with joining windows, tear off
+menus, a dock, Files, Editor, and Settings. The commit sequence shows the
+desktop taking shape.
+
+5
+00:01:05.417 --> 00:01:23.333
+The project documentation now describes both Power P C and Arm sixty four
+versions. For the fuller story, read the repository and its commit history.
+This guide sticks to that record, without inventing a founder motivation.
+Next, use the installation guide to explore it yourself.

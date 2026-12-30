@@ -1,0 +1,23 @@
+[
+  {
+    "slug": "what-is-x51",
+    "title": "What is X51?",
+    "description": "Meet the operating system, its virtual computer, and the desktop you can explore.",
+    "duration": 68.27,
+    "bytes": 1316929
+  },
+  {
+    "slug": "install-x51-mac",
+    "title": "Install X51 on a Mac",
+    "description": "An illustrated source-build walkthrough for Apple silicon Macs, with requirements and disk-care notes.",
+    "duration": 110.06,
+    "bytes": 2075721
+  },
+  {
+    "slug": "x51-origins",
+    "title": "How X51 got started",
+    "description": "The documented path from BeigeBox processor code to a new machine, file system, and desktop.",
+    "duration": 83.35,
+    "bytes": 1616975
+  }
+]

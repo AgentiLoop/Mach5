@@ -1,0 +1,31 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:12.875
+Mach five is a virtual computer with its own board design. X fifty one is
+the Unix-style operating system written for it. They are two parts of the
+same project: the machine, and the system running inside it.
+
+2
+00:00:12.875 --> 00:00:27.417
+On an Apple silicon Mac, Mach five can emulate a Power P C seven fifty, or
+run the Arm sixty four version using Apple virtualization. The Processor
+menu switches between them. Both use the same desktop volume.
+
+3
+00:00:27.417 --> 00:00:39.333
+The desktop has windows that snap together and move as a group. Menus can
+tear off and stay where you put them. Start with Files, Editor, Terminal,
+and Settings to explore the system.
+
+4
+00:00:39.333 --> 00:00:53.542
+Under the desktop are a kernel, a C library, a shell, and the Strata file
+system. Strata layers keep earlier volume states. A window server and
+toolkit give applications their windows, menus, and controls.
+
+5
+00:00:53.542 --> 00:01:08.250
+On Arm sixty four, you can try the included C compiler. Copy the examples
+into Home, then compile hello dot C. Keep your own work in Home, because a
+new build replaces System. The installation guide shows how to get started.

@@ -1,0 +1,39 @@
+How X51 got started
+
+Illustrated guide; synthetic narration; no music.
+Sources pinned to c33ab8be182332c97515fd1f3a704023c9aeb5b0
+
+The documented starting point
+The documented story starts with BeigeBox. Mach five inherited its Power P C interpreter, memory management, floating point unit, and Power P C to Arm sixty four compiler. The Macintosh hardware that BeigeBox emulates was not carried over.
+BeigeBox supplied the PowerPC core
+Interpreter, MMU, FPU and compiler
+Mach5 uses its own board design
+Source: README.md#L5-L9
+
+December 22, 2026
+The repository history begins on December twenty second, twenty twenty six. Its first recorded commit describes a Power P C seven fifty from BeigeBox on an original board. That tells us when this recorded history begins, not when the idea was first conceived.
+First recorded Mach5 commit
+PowerPC 750 on an original board
+Repository history, not a conception date
+Source: commit:94264b9
+
+Storage, then a working system
+The next early commits add Strata, a copy on write file system with checksums and layers, then X fifty one itself: a boot ROM, kernel, C library, shell, and commands that boot from Strata. These are all recorded on the same date.
+Strata: checksums and layers
+X51: boot ROM, kernel and C library
+Shell and commands boot from Strata
+Source: commit:998d4c8,fde5d04
+
+From console to desktop
+The early history then adds display, keyboard, mouse, and a typeface. A window server, toolkit, and apps follow, with joining windows, tear off menus, a dock, Files, Editor, and Settings. The commit sequence shows the desktop taking shape.
+Display, keyboard, mouse and typeface
+Window server, toolkit and apps
+Tear-off menus, dock, Files and Editor
+Source: commit:256ed76,71aafef,31d46bb,ffd270a,669da8a,e4e7d1f
+
+Follow the project from here
+The project documentation now describes both Power P C and Arm sixty four versions. For the fuller story, read the repository and its commit history. This guide sticks to that record, without inventing a founder motivation. Next, use the installation guide to explore it yourself.
+Read the README and commit history
+Separate documented facts from guesses
+Next: build and explore X51 yourself
+Source: README.md#L35-L48
