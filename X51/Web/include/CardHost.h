@@ -35,6 +35,7 @@ int openGpu(CardHost *host);        // GpuCard.c: the Raspberry Pi 5's GPU inste
 
 // CardHost.c, in X51: whatever the computer has, from the first drawing on. X51_NO_FACET in the environment: nothing.
 void useFacet(void);
+int presentationFacet(void);        // borrowed descriptor of the already-open Facet context, or -1; never opens or waits
 extern CardHost facet;
 extern uint32_t facetAim;           // the share of the window that `aim` is
 
